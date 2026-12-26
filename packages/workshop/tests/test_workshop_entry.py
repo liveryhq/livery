@@ -386,6 +386,48 @@ def test_a_failed_sync_is_named_after_one_retry(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(BASH is None, reason="no bash on this machine")
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the stubbed curl and sh are the POSIX entry's install path",
+)
+def test_bootstrapped_uv_dir_is_appended_to_github_path(tmp_path: Path) -> None:
+    root, bin_dir, env = _script_home(tmp_path)
+    data = tmp_path / "data"
+    gh_path = tmp_path / "github-path"
+    gh_env = tmp_path / "github-env"
+    gh_path.write_text("", encoding="utf-8")
+    gh_env.write_text("", encoding="utf-8")
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir(exist_ok=True)
+    _stub(bin_dir / "curl", "#!/bin/sh\nexit 0\n")
+    _stub(
+        bin_dir / "sh",
+        f'#!{BASH}\nmkdir -p "$UV_UNMANAGED_INSTALL"\n'
+        f"cat > \"$UV_UNMANAGED_INSTALL/uv\" <<'EOF'\n#!/bin/sh\n{_AT_PIN}"
+        f'mkdir -p "{root}/.venv"\nexit 0\nEOF\n'
+        f'chmod +x "$UV_UNMANAGED_INSTALL/uv"\n',
+    )
+    run_env = {
+        **env,
+        "FOOTMAN_DATA_DIR": str(data),
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_PATH": str(gh_path),
+        "GITHUB_ENV": str(gh_env),
+        "RUNNER_TEMP": str(runner_temp),
+    }
+    done = subprocess.run(
+        [str(BASH), "setup.sh", "github"],
+        cwd=root,
+        env=run_env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    expected = str(data / "uv" / "0.12.7")
+    assert expected in gh_path.read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash on this machine")
 @pytest.mark.parametrize("kind", sorted(_CI_JOBS))
 def test_a_ci_entry_whose_runner_names_no_job_directory_refuses_naming_it(
     tmp_path: Path, kind: str, declaring: str

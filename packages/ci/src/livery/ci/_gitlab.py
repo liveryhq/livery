@@ -245,15 +245,20 @@ def _cond_to_gitlab_rule(cond: Condition) -> str:
     )  # pragma: no cover
 
 
+#: GitLab enforces at most 4 cache entries per job and at most 2 key files each.
+MAX_GITLAB_CACHES = 4
+MAX_GITLAB_CACHE_KEY_FILES = 2
+
+
 def _extract_cache_files_and_prefix(
     cache: CacheSpec,
 ) -> tuple[tuple[str, ...], str]:
     """Extract `(files, prefix)` for GitLab `cache: key: files:` when applicable."""
     if cache.key_files:
         prefix = _expr_to_gitlab_var(cache.key, allow_input_interpolation=False)
-        return cache.key_files, prefix
+        return cache.key_files[:MAX_GITLAB_CACHE_KEY_FILES], prefix
     if isinstance(cache.key, HashFiles):
-        return cache.key.patterns, ""
+        return cache.key.patterns[:MAX_GITLAB_CACHE_KEY_FILES], ""
     if isinstance(cache.key, FormatExpr):
         files: list[str] = []
         prefix_parts: list[str] = []
@@ -266,8 +271,36 @@ def _extract_cache_files_and_prefix(
                 )
         if files:
             prefix = "".join(prefix_parts).rstrip("-")
-            return tuple(dict.fromkeys(files)), prefix
+            return tuple(dict.fromkeys(files))[:MAX_GITLAB_CACHE_KEY_FILES], prefix
     return (), ""
+
+
+def _cap_gitlab_caches(caches: tuple[CacheSpec, ...]) -> tuple[CacheSpec, ...]:
+    """Keep at most `MAX_GITLAB_CACHES` entries, preserving writable caches."""
+    if len(caches) <= MAX_GITLAB_CACHES:
+        return caches
+    writable_idx = [
+        i for i, c in enumerate(caches) if c.mode in ("restore-save", "save")
+    ]
+    readonly_idx = [
+        i for i, c in enumerate(caches) if c.mode not in ("restore-save", "save")
+    ]
+    if len(writable_idx) <= MAX_GITLAB_CACHES:
+        kept = set(writable_idx) | set(
+            readonly_idx[: MAX_GITLAB_CACHES - len(writable_idx)]
+        )
+        return tuple(c for i, c in enumerate(caches) if i in kept)
+    head = [caches[i] for i in writable_idx[: MAX_GITLAB_CACHES - 1]]
+    tail = [caches[i] for i in writable_idx[MAX_GITLAB_CACHES - 1 :]]
+    merged = CacheSpec(
+        paths=tuple(dict.fromkeys(p for c in tail for p in c.paths)),
+        key=tail[0].key,
+        restore_keys=tail[0].restore_keys,
+        mode="restore-save" if any(c.mode == "restore-save" for c in tail) else "save",
+        key_files=tail[0].key_files[:MAX_GITLAB_CACHE_KEY_FILES],
+        name=tail[0].name,
+    )
+    return (*head, merged)
 
 
 def _matrix_scalar(value: str | int | bool | tuple[str, ...]) -> str:
@@ -495,7 +528,7 @@ class GitlabCI:
 
     def _render_cache(self, caches: tuple[CacheSpec, ...]) -> str:
         lines = ["  cache:\n"]
-        for cache in caches:
+        for cache in _cap_gitlab_caches(caches):
             files, prefix = _extract_cache_files_and_prefix(cache)
             if files:
                 lines.append("    - key:\n")

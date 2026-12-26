@@ -490,6 +490,23 @@ def _publishes_index_for(root: Path | None, job: Job) -> bool:
     return True
 
 
+def _gitea_uv_bootstrap_prefix(root: Path | None) -> str:
+    """Return an inline POSIX ``uv`` bootstrap prefix for Gitea Tier-1 jobs."""
+    from livery.workshop._entry import installer_url, locked_uv_version
+
+    pin = locked_uv_version(root) if root is not None else ""
+    url = installer_url(pin)
+    sub = f"uv/{pin}" if pin else "uv/any"
+    return (
+        "if ! command -v uv >/dev/null 2>&1; then"
+        ' _uv_dir="${WORKSHOP_RUNNER_CACHE_DIR:-${HOME:-${RUNNER_TEMP:-/tmp}}/.local/share/footman}/'
+        f'{sub}";'
+        ' if [ ! -x "$_uv_dir/uv" ]; then'
+        f' curl -LsSf {url} | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2;'
+        ' fi; PATH="$_uv_dir:$PATH"; export PATH; fi && '
+    )
+
+
 def _isolated_commands(
     root: Path | None,
     trigger: Trigger,
@@ -548,6 +565,8 @@ def _isolated_commands(
             ]
         )
 
+    prefix = _gitea_uv_bootstrap_prefix(root) if host_kind == "gitea-actions" else ""
+    command = f"{prefix}{command}"
     has_workshop_input = any(item.name == "workshop" for item in trigger.inputs)
     if not has_workshop_input:
         return command, "", ""
@@ -563,7 +582,7 @@ def _isolated_commands(
         if root is not None
         else "https://pypi.org/simple",
     )
-    return command, override_env, override_cmd
+    return command, override_env, f"{prefix}{override_cmd}"
 
 
 def _req_tool_name(text: str) -> str:
