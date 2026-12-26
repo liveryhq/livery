@@ -7,11 +7,15 @@ import shutil
 import socket
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 import livery.footman as footman
 from livery.footman import fail
+from livery.lodge._paths import CACHE_MODES
 from livery.lodge._tools import this_host
+
+#: Valid runner cache persistence qualifiers.
+CacheMode = Literal["persistent", "ephemeral"]
 
 #: Valid container runner architectures.
 CONTAINER_ARCHES: tuple[str, ...] = ("linux-arm", "linux-x64")
@@ -38,6 +42,7 @@ class RunnerSpec:
     arch: str
     emulated: bool
     raw: str
+    cache: CacheMode = "persistent"
 
     @property
     def docker_platform(self) -> str:
@@ -60,16 +65,24 @@ def _native_container_arch(native_host: str) -> str:
     return "linux-arm" if native_host.endswith("-arm") else "linux-x64"
 
 
-def parse_runners(spec: str, *, native_host: str = "") -> tuple[RunnerSpec, ...]:
+def parse_runners(
+    spec: str,
+    *,
+    native_host: str = "",
+    default_cache: str = "persistent",
+) -> tuple[RunnerSpec, ...]:
     """Parse ``--runners`` specification into an ordered tuple of `RunnerSpec` items.
 
-    Accepted shapes (comma-separated, optional ``*<n>`` multiplier with ``n >= 1``):
+    Accepted shapes (comma-separated, optional ``:persistent`` / ``:ephemeral``
+    qualifier, optional ``*<n>`` multiplier with ``n >= 1``):
     - ``host`` — native host runner (default).
     - ``host:macos-x64`` — Apple Silicon Rosetta runner (refuses on non-``macos-arm``).
     - ``container`` — native-arch Linux container runner (no forced amd64 emulation).
     - ``container:linux-arm`` — arm64 Linux container runner.
     - ``container:linux-x64`` — x86_64 Linux container runner.
     """
+    if default_cache not in CACHE_MODES:
+        fail(f"--cache={default_cache!r} is not one of {', '.join(CACHE_MODES)}")
     current_host = native_host or this_host()
     native_linux = _native_container_arch(current_host)
     parsed: list[RunnerSpec] = []
@@ -87,21 +100,53 @@ def parse_runners(spec: str, *, native_host: str = "") -> tuple[RunnerSpec, ...]
                 )
             times = int(count)
 
-        kind_part, sep, arch_part = shape.partition(":")
+        parts = shape.split(":")
+        if len(parts) > 3:
+            fail(
+                f"--runners: {token!r} has too many ':' qualifiers; use"
+                " kind[:arch][:persistent|ephemeral]"
+            )
+        kind_part = parts[0]
+        arch_part = ""
+        cache_part = ""
+        if len(parts) == 2:
+            if parts[1] in CACHE_MODES:
+                cache_part = parts[1]
+            else:
+                arch_part = parts[1]
+        elif len(parts) == 3:
+            arch_part = parts[1]
+            cache_part = parts[2]
+            if cache_part not in CACHE_MODES:
+                fail(
+                    f"--runners: unsupported cache qualifier {cache_part!r};"
+                    f" use one of {', '.join(CACHE_MODES)}"
+                )
+        explicit_cache = bool(cache_part)
+        effective_cache = cast("CacheMode", cache_part or default_cache)
+        sep = bool(arch_part) or (len(parts) == 3)
+
         if kind_part == "host":
             if not sep:
                 item = RunnerSpec(
                     kind="host",
                     arch=current_host,
                     emulated=False,
-                    raw="host",
+                    raw="host"
+                    if not explicit_cache and effective_cache == "persistent"
+                    else f"host:{effective_cache}",
+                    cache=effective_cache,
                 )
             elif arch_part == current_host:
+                base_raw = f"host:{current_host}"
                 item = RunnerSpec(
                     kind="host",
                     arch=current_host,
                     emulated=False,
-                    raw=f"host:{current_host}",
+                    raw=base_raw
+                    if not explicit_cache and effective_cache == "persistent"
+                    else f"{base_raw}:{effective_cache}",
+                    cache=effective_cache,
                 )
             elif arch_part == "macos-x64":
                 if current_host != "macos-arm":
@@ -109,11 +154,15 @@ def parse_runners(spec: str, *, native_host: str = "") -> tuple[RunnerSpec, ...]
                         "--runners: host:macos-x64 (Rosetta) requires an Apple"
                         f" Silicon (macos-arm) host; this machine is {current_host}"
                     )
+                base_raw = "host:macos-x64"
                 item = RunnerSpec(
                     kind="host",
                     arch="macos-x64",
                     emulated=True,
-                    raw="host:macos-x64",
+                    raw=base_raw
+                    if not explicit_cache and effective_cache == "persistent"
+                    else f"{base_raw}:{effective_cache}",
+                    cache=effective_cache,
                 )
             else:
                 fail(
@@ -122,18 +171,26 @@ def parse_runners(spec: str, *, native_host: str = "") -> tuple[RunnerSpec, ...]
                 )
         elif kind_part == "container":
             if not sep:
+                base_raw = f"container:{native_linux}"
                 item = RunnerSpec(
                     kind="container",
                     arch=native_linux,
                     emulated=False,
-                    raw=f"container:{native_linux}",
+                    raw=base_raw
+                    if not explicit_cache and effective_cache == "persistent"
+                    else f"{base_raw}:{effective_cache}",
+                    cache=effective_cache,
                 )
             elif arch_part in CONTAINER_ARCHES:
+                base_raw = f"container:{arch_part}"
                 item = RunnerSpec(
                     kind="container",
                     arch=arch_part,
                     emulated=(arch_part != native_linux),
-                    raw=f"container:{arch_part}",
+                    raw=base_raw
+                    if not explicit_cache and effective_cache == "persistent"
+                    else f"{base_raw}:{effective_cache}",
+                    cache=effective_cache,
                 )
             else:
                 valid = ", ".join(CONTAINER_ARCHES)

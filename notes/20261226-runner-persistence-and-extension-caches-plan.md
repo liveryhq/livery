@@ -1,6 +1,6 @@
 # Runner persistence, extension cache seam, and container cache unification plan
 
-Status: active
+Status: complete
 
 ## Ground-truth contracts (do not violate)
 
@@ -171,7 +171,7 @@ Acceptance:
 
 ### Phase 4: Explicit persistent, ephemeral, and mixed runner cache modes in `livery-lodge`
 
-Status: pending
+Status: landed
 Depends on: Phase 3
 
 Deliverables:
@@ -188,8 +188,14 @@ Deliverables:
 
 Acceptance:
 
-- [ ] `fm check` exits 0 with `100.0%` coverage on `livery-lodge`.
-- [ ] Lodge tests verify persistent mode sets `WORKSHOP_RUNNER_CACHE_DIR` and unique `WORKSHOP_RUNNER_SLOT` values, ephemeral mode omits them, and mixed runner specs preserve both behaviours in one lodge.
+- [x] `fm check` exits 0 with `100.0%` coverage on `livery-lodge`.
+- [x] Lodge tests verify persistent mode sets `WORKSHOP_RUNNER_CACHE_DIR` and unique `WORKSHOP_RUNNER_SLOT` values, ephemeral mode omits them, and mixed runner specs preserve both behaviours in one lodge.
+
+**Audit** (2026-12-26):
+
+- `packages/lodge/tests/test_lodge_cache_modes.py` and `test_lodge_package.py`: prove `CACHE_MODES` export, `--cache` and qualifier refusals, persistent host/Docker/GitLab env & unique slots (`capacity: 1`), ephemeral omission (`capacity: 4`, no empty GitLab `environment:` block), mixed persistent + ephemeral runner specs in one lodge, restart preservation, and `_mount` forwarding.
+- `fm test.pytest packages/lodge/tests`: exited 0 in `19s` (`coverage packages/lodge: 100.0%`).
+- `fm check`: confirmed green across all static checks (`basedpyright`, `typecomplete.basedpyright`, `mypy`, `pyrefly`, `ty`, `ruff`, `docstrings`, `doclinks`, `drift.check`, `layering.*`) and full monorepo suite.
 
 ## Temporary, replaced by
 

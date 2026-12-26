@@ -14,6 +14,7 @@ import livery.footman as footman
 from livery.footman import fail
 from livery.lodge._paths import (
     ADMIN_USER,
+    CACHE_MODES,
     DEFAULT_LODGE,
     FORGES,
     MODES,
@@ -55,11 +56,14 @@ def _validate_up_options(
     *,
     forge: str,
     mode: str,
+    cache: str = "persistent",
 ) -> Lodge:
     if mode not in MODES:
         fail(f"--mode={mode!r} is not one of {', '.join(MODES)}")
     if forge not in FORGES:
         fail(f"--forge={forge!r} is not one of {', '.join(FORGES)}")
+    if cache not in CACHE_MODES:
+        fail(f"--cache={cache!r} is not one of {', '.join(CACHE_MODES)}")
     if mode == "host" and forge == "gitlab":
         fail("host mode supports gitea only; gitlab requires --mode=docker")
     target = lodge(name)
@@ -73,6 +77,11 @@ def _validate_up_options(
             f"{name} already exists with forge {target.forge_kind};"
             f" `{footman.prog()} lodge.rm {name}` first, or pick another name"
         )
+    if target.mode and target.cache_mode != cache:
+        fail(
+            f"{name} already exists with cache {target.cache_mode};"
+            f" `{footman.prog()} lodge.rm {name}` first, or pick another name"
+        )
     return target
 
 
@@ -82,6 +91,7 @@ def up(
     forge: str = "gitea",
     mode: str = "host",
     runners: str = "host",
+    cache: str = "persistent",
     port: int = 0,
     with_docker: bool = False,
     offline: bool = False,
@@ -93,8 +103,8 @@ def up(
     """Bring lodge *name* up idempotently; re-running recovers partial failures."""
     from livery.lodge._runners import parse_runners
 
-    target = _validate_up_options(name, forge=forge, mode=mode)
-    specs = parse_runners(runners)
+    target = _validate_up_options(name, forge=forge, mode=mode, cache=cache)
+    specs = parse_runners(runners, default_cache=cache)
     if mode == "docker":
         from livery.lodge._docker import up_docker
 
@@ -103,6 +113,7 @@ def up(
             forge_kind=forge,
             specs=specs,
             port=port,
+            cache=cache,
             with_docker=with_docker,
             offline=offline,
             push_config=push_config,
@@ -116,6 +127,7 @@ def up(
             target,
             specs,
             port=port,
+            cache=cache,
             with_docker=with_docker,
             offline=offline,
             push_config=push_config,
@@ -140,6 +152,7 @@ def create(
     forge: str = "gitea",
     mode: str = "host",
     runners: str = "host",
+    cache: str = "persistent",
     port: int = 0,
     with_docker: bool = False,
     offline: bool = False,
@@ -152,8 +165,8 @@ def create(
 
     inferred = infer_repo_name(source)
     lodge_name = name or inferred
-    target = _validate_up_options(lodge_name, forge=forge, mode=mode)
-    specs = parse_runners(runners)
+    target = _validate_up_options(lodge_name, forge=forge, mode=mode, cache=cache)
+    specs = parse_runners(runners, default_cache=cache)
     if not is_url(source):
         src_path = Path(source).expanduser().resolve()
         if not src_path.is_dir():
@@ -168,6 +181,7 @@ def create(
             forge_kind=forge,
             specs=specs,
             port=port,
+            cache=cache,
             with_docker=with_docker,
             offline=offline,
             push_config=push_remote,
@@ -179,6 +193,7 @@ def create(
             target,
             specs,
             port=port,
+            cache=cache,
             with_docker=with_docker,
             offline=offline,
             push_config=push_remote,

@@ -21,6 +21,9 @@ def lodge_up(
         str,
         doc("runner spec: host, host*<n>, host:macos-x64, container[:linux-arm|x64]"),
     ] = "host",
+    cache: Annotated[
+        str, doc("runner cache mode: persistent or ephemeral")
+    ] = "persistent",
     port: Annotated[int, doc("explicit HTTP port (0 picks a free port)")] = 0,
     with_docker: Annotated[bool, doc("mount host docker socket into runners")] = False,
     offline: Annotated[bool, doc("supply tools from the local store only")] = False,
@@ -34,6 +37,7 @@ def lodge_up(
         forge=forge,
         mode=mode,
         runners=runners,
+        cache=cache,
         port=port,
         with_docker=with_docker,
         offline=offline,
@@ -52,6 +56,9 @@ def lodge_create(
         str,
         doc("runner spec: host, host*<n>, host:macos-x64, container[:linux-arm|x64]"),
     ] = "host",
+    cache: Annotated[
+        str, doc("runner cache mode: persistent or ephemeral")
+    ] = "persistent",
     port: Annotated[int, doc("explicit HTTP port (0 picks a free port)")] = 0,
     with_docker: Annotated[bool, doc("mount host docker socket into runners")] = False,
     offline: Annotated[bool, doc("supply tools from the local store only")] = False,
@@ -67,6 +74,7 @@ def lodge_create(
         forge=forge,
         mode=mode,
         runners=runners,
+        cache=cache,
         port=port,
         with_docker=with_docker,
         offline=offline,

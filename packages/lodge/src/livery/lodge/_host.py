@@ -112,20 +112,31 @@ def runner_config(
     target: Lodge,
     number: int,
     *,
-    capacity: int = 4,
+    capacity: int | None = None,
     cache_suffix: str = "",
+    cache_mode: str = "persistent",
 ) -> str:
-    """Render ``act_runner`` ``config.yaml`` sharing ``lodge/cache/`` across lodges."""
+    """Render ``act_runner`` ``config.yaml`` for persistent or ephemeral caching."""
     caches = cache_dir()
+    effective_capacity = (
+        (1 if cache_mode == "persistent" else 4) if capacity is None else capacity
+    )
+    envs_block = (
+        "  envs:\n"
+        f"    WORKSHOP_RUNNER_CACHE_DIR: {caches}\n"
+        f"    WORKSHOP_RUNNER_SLOT: {target.name}-{number:02d}\n"
+        f"    {directory_variable('DATA_DIR')}: {caches / f'footman{cache_suffix}'}\n"
+        f"    UV_CACHE_DIR: {caches / 'uv'}\n"
+        if cache_mode == "persistent"
+        else ""
+    )
     return (
         "log:\n"
         "  level: info\n"
         "runner:\n"
         "  file: .runner\n"
-        f"  capacity: {capacity}\n"
-        "  envs:\n"
-        f"    {directory_variable('DATA_DIR')}: {caches / f'footman{cache_suffix}'}\n"
-        f"    UV_CACHE_DIR: {caches / 'uv'}\n"
+        f"  capacity: {effective_capacity}\n"
+        f"{envs_block}"
         "  timeout: 3h\n"
         "  fetch_interval: 2s\n"
         "cache:\n"
@@ -376,12 +387,16 @@ def start_host_gitea_runner(
                 f"runner {label} registration failed:"
                 f"\n{registered.stdout}{registered.stderr}"
             )
+    cache_mode = spec.cache if spec is not None else target.cache_mode
     (home / "config.yaml").write_text(
-        runner_config(target, number, cache_suffix=cache_suffix), encoding="utf-8"
+        runner_config(target, number, cache_suffix=cache_suffix, cache_mode=cache_mode),
+        encoding="utf-8",
     )
-    for name in CACHES:
-        (cache_dir() / name).mkdir(parents=True, exist_ok=True)
-    (cache_dir() / f"footman{cache_suffix}").mkdir(parents=True, exist_ok=True)
+    (cache_dir() / "actcache").mkdir(parents=True, exist_ok=True)
+    if cache_mode == "persistent":
+        for name in CACHES:
+            (cache_dir() / name).mkdir(parents=True, exist_ok=True)
+        (cache_dir() / f"footman{cache_suffix}").mkdir(parents=True, exist_ok=True)
     spawn_argv = [*prefix, str(exe), "daemon", "--config", str(home / "config.yaml")]
     if with_docker:
         pid = SPAWN(spawn_argv, cwd=home, log=home / "runner.log", allow_docker=True)
@@ -396,6 +411,7 @@ def up_host(
     runners: tuple[RunnerSpec, ...],
     *,
     port: int = 0,
+    cache: str = "persistent",
     with_docker: bool = False,
     offline: bool = False,
     push_config: bool = True,
@@ -487,6 +503,7 @@ def up_host(
             "preview_port": preview_port,
             "url": url,
             "org": org,
+            "cache": cache,
             "runners": [spec.raw for spec in runners],
             "labels": labels,
             "with_docker": with_docker,
@@ -562,6 +579,14 @@ def restart_runners_host(
     if not numbers:
         fail(f"{target.name}: no runners registered; run `lodge.up` first")
     with_docker = bool(target.meta().get("with_docker", False))
+    raw_runners = target.meta().get("runners", ())
+    runner_specs = (
+        tuple(str(item) for item in raw_runners)
+        if isinstance(raw_runners, list)
+        else ()
+    )
+    from livery.lodge._runners import parse_runners
+
     lines: list[str] = []
     for number in numbers:
         home = target.runner_dir(number)
@@ -570,12 +595,18 @@ def restart_runners_host(
         if pid and ALIVE(pid):
             STOP(pid)
         pid_file.unlink(missing_ok=True)
+        spec: RunnerSpec | None = None
+        if number - 1 < len(runner_specs):
+            spec = parse_runners(
+                runner_specs[number - 1], default_cache=target.cache_mode
+            )[0]
         label, new_pid = start_host_gitea_runner(
             target,
             runner_exe,
             number,
             target.url,
             "",
+            spec=spec,
             host=host,
             with_docker=with_docker,
         )

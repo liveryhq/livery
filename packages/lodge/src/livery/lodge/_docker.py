@@ -307,15 +307,18 @@ def render_compose_yaml(
                     '    command: ["run", "--working-directory", "/builds"]\n',
                 ]
             )
-        lines.extend(
-            [
-                "    environment:\n",
-                f"      {directory_variable('DATA_DIR')}: /cache/footman\n",
-                "      UV_CACHE_DIR: /cache/uv\n",
-            ]
-        )
+        env_lines: list[str] = []
+        if spec.cache == "persistent":
+            env_lines.extend(
+                [
+                    "      WORKSHOP_RUNNER_CACHE_DIR: /cache\n",
+                    f"      WORKSHOP_RUNNER_SLOT: {target.name}-{number:02d}\n",
+                    f"      {directory_variable('DATA_DIR')}: /cache/footman\n",
+                    "      UV_CACHE_DIR: /cache/uv\n",
+                ]
+            )
         if forge_kind == "gitea":
-            lines.extend(
+            env_lines.extend(
                 [
                     f"      GITEA_INSTANCE_URL: {target_url}\n",
                     "      GITEA_RUNNER_REGISTRATION_TOKEN: ${LODGE_RUNNER_TOKEN:-}\n",
@@ -323,16 +326,25 @@ def render_compose_yaml(
                     f"      GITEA_RUNNER_LABELS: {label}:host\n",
                 ]
             )
+        if env_lines:
+            lines.append("    environment:\n")
+            lines.extend(env_lines)
         vol_mount = "/etc/gitlab-runner" if forge_kind == "gitlab" else "/data"
         lines.extend(
             [
                 "    volumes:\n",
                 f"      - {vol}:{vol_mount}\n",
-                f"      - {footman_cache}:/cache/footman\n",
-                f"      - {uv_cache}:/cache/uv\n",
-                f"      - {target.deploys_dir}:{target.deploys_dir}\n",
             ]
         )
+        if spec.cache == "persistent":
+            lines.extend(
+                [
+                    f"      - {caches}:/cache\n",
+                    f"      - {footman_cache}:/cache/footman\n",
+                    f"      - {uv_cache}:/cache/uv\n",
+                ]
+            )
+        lines.append(f"      - {target.deploys_dir}:{target.deploys_dir}\n")
         if with_docker:
             lines.append("      - /var/run/docker.sock:/var/run/docker.sock\n")
         lines.append("\n")
@@ -534,11 +546,27 @@ def _start_host_gitlab_runner(
     caches = cache_dir()
     footman_cache = caches / f"footman{spec.cache_suffix}"
     uv_cache = caches / "uv"
-    footman_cache.mkdir(parents=True, exist_ok=True)
-    uv_cache.mkdir(parents=True, exist_ok=True)
+    (caches / "actcache").mkdir(parents=True, exist_ok=True)
+    if spec.cache == "persistent":
+        footman_cache.mkdir(parents=True, exist_ok=True)
+        uv_cache.mkdir(parents=True, exist_ok=True)
 
     builds_dir = _gitlab_builds_dir(home)
     prefix = ["arch", "-x86_64"] if spec.emulated and spec.arch == "macos-x64" else []
+    cache_env_args = (
+        [
+            "--env",
+            f"WORKSHOP_RUNNER_CACHE_DIR={caches}",
+            "--env",
+            f"WORKSHOP_RUNNER_SLOT={target.name}-{number:02d}",
+            "--env",
+            f"{directory_variable('DATA_DIR')}={footman_cache}",
+            "--env",
+            f"UV_CACHE_DIR={uv_cache}",
+        ]
+        if spec.cache == "persistent"
+        else []
+    )
     if not config_toml.is_file() or "url =" not in config_toml.read_text("utf-8"):
         registered = footman.run(
             [
@@ -560,10 +588,7 @@ def _start_host_gitlab_runner(
                 _gitlab_runner_shell_path(builds_dir),
                 "--cache-dir",
                 _gitlab_runner_shell_path(caches / "actcache"),
-                "--env",
-                f"{directory_variable('DATA_DIR')}={footman_cache}",
-                "--env",
-                f"UV_CACHE_DIR={uv_cache}",
+                *cache_env_args,
             ],
             cwd=home,
             nofail=True,
@@ -689,6 +714,7 @@ def up_docker(
     forge_kind: str,
     specs: tuple[RunnerSpec, ...],
     port: int = 0,
+    cache: str = "persistent",
     with_docker: bool = False,
     offline: bool = False,
     push_config: bool = True,
@@ -774,6 +800,7 @@ def up_docker(
             "port": chosen_port,
             "url": url,
             "org": org,
+            "cache": cache,
             "with_docker": with_docker,
         }
     )
@@ -883,6 +910,7 @@ def up_docker(
             "preview_port": preview_port,
             "url": url,
             "org": org,
+            "cache": cache,
             "runners": [spec.raw for spec in specs],
             "labels": labels,
             "with_docker": with_docker,
@@ -998,7 +1026,7 @@ def restart_runners_docker(
             spec_str = specs[idx - 1] if idx - 1 < len(specs) else "host"
             from livery.lodge._runners import parse_runners
 
-            spec = parse_runners(spec_str)[0]
+            spec = parse_runners(spec_str, default_cache=target.cache_mode)[0]
             if target.forge_kind == "gitlab":
                 exe = BINARY(
                     target,

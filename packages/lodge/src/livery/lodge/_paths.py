@@ -19,6 +19,9 @@ from livery.footman import data_dir, fail
 #: Supported execution modes for a lodge.
 MODES: tuple[str, ...] = ("host", "docker")
 
+#: Supported runner cache persistence modes for a lodge.
+CACHE_MODES: tuple[str, ...] = ("persistent", "ephemeral")
+
 #: Supported forge kinds for a lodge.
 FORGES: tuple[str, ...] = ("gitea", "gitlab")
 
@@ -242,6 +245,12 @@ class Lodge:
     def mode(self) -> str:
         """Execution mode (``host`` or ``docker``), empty before first ``up``."""
         return str(self.meta().get("mode", ""))
+
+    @property
+    def cache_mode(self) -> str:
+        """Runner cache mode (``persistent`` or ``ephemeral``), default persistent."""
+        raw = str(self.meta().get("cache", "")).strip()
+        return raw if raw in CACHE_MODES else "persistent"
 
     @property
     def forge_kind(self) -> str:

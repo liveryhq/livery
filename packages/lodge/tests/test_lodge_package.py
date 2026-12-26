@@ -14,6 +14,7 @@ def test_imports_and_carries_a_version() -> None:
 def test_the_public_surface_is_pinned() -> None:
     assert set(package.__all__) == {
         "ADMIN_USER",
+        "CACHE_MODES",
         "CACHES",
         "DEFAULT_LODGE",
         "DEFAULT_ORG",
