@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.13] - 2026-12-26
+
+### Fixed
+
+- Support 2-parent release merge commits and .workshop Conan builds by @willemkokke
+
 ## [0.22.12] - 2026-12-26
 
 ### Fixed
