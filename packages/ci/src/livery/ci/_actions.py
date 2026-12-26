@@ -19,6 +19,7 @@ from livery.ci._expr import (
     Condition,
     Contains,
     DefaultToken,
+    EnvRef,
     Eq,
     EventRef,
     ExprValue,
@@ -186,6 +187,8 @@ def _expr_to_actions(node: ExprValue) -> str:
         return f"secrets.{node.name}"
     if isinstance(node, VarRef):
         return f"vars.{node.name}"
+    if isinstance(node, EnvRef):
+        return f"env.{node.name}"
     if isinstance(node, RunnerRef):
         return f"runner.{node.field}"
     if isinstance(node, EventRef):

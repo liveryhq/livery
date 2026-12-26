@@ -39,7 +39,7 @@ one write of its row.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated
 
@@ -1612,18 +1612,41 @@ def ci_run(
         note = sweep_tool_store()
         if note:
             print(f"  {note}")
+        for cache_note in prepare_extension_caches(root, ephemeral_only=True):
+            print(f"  {cache_note}")
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _store_is_persistent(environ: Mapping[str, str]) -> bool:
+    from livery.footman import directory_variable
+    from livery.workshop._variables import RUNNER_CACHE_VAR
+
+    if environ.get(RUNNER_CACHE_VAR, "").strip():
+        return True
+    data_raw = environ.get(directory_variable("DATA_DIR"), "").strip()
+    temp_raw = environ.get("RUNNER_TEMP", "").strip()
+    if data_raw and temp_raw:
+        return not _is_within(Path(data_raw), Path(temp_raw))
+    return bool(environ.get("GITEA_ACTIONS"))
 
 
 def sweep_tool_store(environ: dict[str, str] | None = None) -> str:
-    """Sweep the tool store on a GitHub job, before the post-job save; the note.
+    """Sweep the tool store on an ephemeral Actions job before post-job save.
 
     A tool's archive stays in the store as an object once its tree is
     extracted and named, and nothing reaches it again: the tree is what
-    a pinned version runs from. The workflow saves the whole store,
-    so those objects would ride in every archive and cost every restore.
-    Off a GitHub job nothing runs and the note is empty; on Gitea's
-    runner, which sets the same variable, shares one store across its
-    jobs and saves none, the store is kept whole and the note says so.
+    a pinned version runs from. Ephemeral jobs save the store, so those
+    objects would ride in every archive and cost every restore.
+    Persistent runners (setting ``WORKSHOP_RUNNER_CACHE_DIR``, placing
+    ``FOOTMAN_DATA_DIR`` outside ``RUNNER_TEMP``, or Gitea runners
+    without a temp-scoped store) keep their store whole.
     A failed sweep is named and never decides the job.
     """
     import os as _os
@@ -1631,10 +1654,7 @@ def sweep_tool_store(environ: dict[str, str] | None = None) -> str:
     found = _os.environ if environ is None else environ
     if not found.get("GITHUB_ACTIONS"):
         return ""
-    if found.get("GITEA_ACTIONS"):
-        # Gitea's runner sets GITHUB_ACTIONS for compatibility, shares
-        # one store across its jobs and saves no archive, so a sweep
-        # there only makes the next job fetch the catalogue again.
+    if _store_is_persistent(found):
         return (
             "tool store: kept whole; this runner shares it across jobs and saves none"
         )
@@ -1644,6 +1664,63 @@ def sweep_tool_store(environ: dict[str, str] | None = None) -> str:
     if error:
         return f"tool store: sweep failed ({error}); the archive saves unswept"
     return f"tool store: {removed} unreached object(s) swept before the save"
+
+
+def prepare_extension_caches(
+    root: Path | None,
+    environ: Mapping[str, str] | None = None,
+    *,
+    ephemeral_only: bool = False,
+) -> list[str]:
+    """Run extension-declared ``[ci.cache] prepare`` hooks on active caches."""
+    import os as _os
+
+    if root is None or not (root / "workshop.toml").is_file():
+        return []
+    from livery.workshop._composition import closure
+    from livery.workshop._extensions import installed_declaration, installed_set
+    from livery.workshop._variables import RUNNER_CACHE_VAR
+
+    found = _os.environ if environ is None else environ
+    active = closure(tuple(sorted(installed_set(root))), installed_declaration)
+    runner_cache = found.get(RUNNER_CACHE_VAR, "").strip()
+    runner_temp = found.get("RUNNER_TEMP", "").strip()
+    ephemeral_roots: list[Path] = [root / ".workshop"]
+    if runner_temp:
+        ephemeral_roots.append(Path(runner_temp))
+
+    notes: list[str] = []
+    seen_prefixes: set[str] = set()
+    for ext in sorted(active):
+        decl = installed_declaration(ext)
+        if (
+            decl is None
+            or decl.ci_cache is None
+            or (prepare_fn := decl.ci_cache.prepare) is None
+        ):
+            continue
+        meta = decl.ci_cache
+        if meta.key_prefix in seen_prefixes:
+            continue
+        seen_prefixes.add(meta.key_prefix)
+        raw_target = found.get(meta.env, "").strip() if meta.env else ""
+        if not raw_target:
+            if "{place}" in meta.path:
+                continue
+            target = root / meta.path
+        else:
+            target = Path(raw_target)
+        if not target.is_dir():
+            continue
+        if ephemeral_only:
+            if runner_cache and _is_within(target, Path(runner_cache)):
+                continue
+            if not any(_is_within(target, base) for base in ephemeral_roots):
+                continue
+        result = prepare_fn(target)
+        if result:
+            notes.append(str(result))
+    return notes
 
 
 def _conclusion_words(repo: Repository, run: Run, job: Job) -> str:
@@ -3372,3 +3449,5 @@ def ci_cache_prepare(
         f"  uv-cache: pruned {editables} editable and {builds} build"
         " entry(s); prebuilt wheels kept"
     )
+    for cache_note in prepare_extension_caches(workspace_root(), ephemeral_only=False):
+        print(f"  {cache_note}")

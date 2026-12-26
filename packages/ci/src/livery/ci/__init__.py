@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from livery.ci._expr import Condition as Condition
     from livery.ci._expr import Contains as Contains
     from livery.ci._expr import DefaultToken as DefaultToken
+    from livery.ci._expr import EnvRef as EnvRef
     from livery.ci._expr import Eq as Eq
     from livery.ci._expr import EventField as EventField
     from livery.ci._expr import EventRef as EventRef
@@ -126,6 +127,7 @@ __all__ = [
     "CredentialSpec",
     "DefaultToken",
     "DispatchTrigger",
+    "EnvRef",
     "Eq",
     "EventField",
     "EventRef",
@@ -209,6 +211,7 @@ _EXPORTS: dict[str, str] = {
     "DEFAULT_PATH_GLOB_LIMIT": "livery.ci._yaml",
     "DefaultToken": "livery.ci._expr",
     "DispatchTrigger": "livery.ci._ir",
+    "EnvRef": "livery.ci._expr",
     "Eq": "livery.ci._expr",
     "EventField": "livery.ci._expr",
     "EventRef": "livery.ci._expr",

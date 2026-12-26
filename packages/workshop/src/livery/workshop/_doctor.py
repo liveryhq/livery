@@ -367,6 +367,67 @@ def uv_cache(**facts: Any) -> list[Finding]:
     ]
 
 
+def extension_caches(**facts: Any) -> list[Finding]:
+    """Check extension-declared ``[ci.cache]`` directories exposing ``prune``."""
+    del facts
+    root = workspace_root()
+    if root is None:
+        return [Finding("extension caches: no workspace here, not checked")]
+    from livery.workshop._composition import closure
+    from livery.workshop._extensions import installed_declaration, installed_set
+
+    workspace = load_contract(root / "workshop.toml").get("workspace") or {}
+    declared = str(workspace.get("uv-cache-limit", UV_CACHE_LIMIT))
+    try:
+        limit = parse_size(declared)
+    except ValueError as error:
+        return [
+            Finding(
+                "extension caches",
+                f"[workspace] uv-cache-limit: {error}",
+                "set it to a size such as 10G in workshop.toml",
+            )
+        ]
+    findings: list[Finding] = []
+    seen: set[str] = set()
+    active = closure(tuple(sorted(installed_set(root))), installed_declaration)
+    for ext in sorted(active):
+        decl = installed_declaration(ext)
+        if decl is None or decl.ci_cache is None or decl.ci_cache.prune is None:
+            continue
+        meta = decl.ci_cache
+        if meta.key_prefix in seen or not meta.env:
+            continue
+        seen.add(meta.key_prefix)
+        raw = os.environ.get(meta.env, "").strip()
+        if not raw:
+            continue
+        target = Path(raw)
+        if not target.is_dir():
+            continue
+        size = _tree_size(target)
+        label = f"{meta.key_prefix} cache"
+        if size <= limit:
+            findings.append(
+                Finding(f"{label}: {show_size(size)}, under the {declared} limit")
+            )
+        else:
+            prune_ref = meta.prune
+
+            def _repair(ref: Any = prune_ref, path: Path = target) -> None:
+                ref(path)
+
+            findings.append(
+                Finding(
+                    label,
+                    f"{show_size(size)}, over the {declared} limit",
+                    f"fm doctor --fix prunes {label} at {target}",
+                    _repair,
+                )
+            )
+    return findings
+
+
 def security(**facts: Any) -> list[Finding]:
     """The security doctor: CODEOWNERS boundary, isolated jobs, and secret scopes."""
     from livery.workshop._security import security_findings

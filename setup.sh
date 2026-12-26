@@ -57,20 +57,32 @@ _declared() {
 # caches across jobs sets them in its own environment, and the temp is
 # only where nothing is set.
 _ci_sync_args=()
+_cache_base=""
 if [ "${1:-}" = github ]; then
     _ci_sync_args+=(--before-venv)
     WORKSHOP_DEFERRED_SYNC=1
     export WORKSHOP_DEFERRED_SYNC
-    if [ -n "${RUNNER_TEMP:-}" ]; then
+    if [ -n "${WORKSHOP_RUNNER_CACHE_DIR:-}" ]; then
+        _cache_base="${WORKSHOP_RUNNER_CACHE_DIR%/}"
+        UV_CACHE_DIR="${UV_CACHE_DIR:-$_cache_base/uv}"
+        FOOTMAN_DATA_DIR="${FOOTMAN_DATA_DIR:-$_cache_base/footman}"
+    elif [ -n "${RUNNER_TEMP:-}" ]; then
         UV_CACHE_DIR="${UV_CACHE_DIR:-$RUNNER_TEMP/uv-cache}"
         FOOTMAN_DATA_DIR="${FOOTMAN_DATA_DIR:-$RUNNER_TEMP/footman}"
-        export UV_CACHE_DIR FOOTMAN_DATA_DIR
     fi
 elif [ "${1:-}" = gitlab ]; then
     _ci_sync_args+=(--before-venv)
     WORKSHOP_DEFERRED_SYNC=1
     export WORKSHOP_DEFERRED_SYNC
     :
+    if [ -n "${WORKSHOP_RUNNER_CACHE_DIR:-}" ]; then
+        _cache_base="${WORKSHOP_RUNNER_CACHE_DIR%/}"
+        UV_CACHE_DIR="${UV_CACHE_DIR:-$_cache_base/uv}"
+        FOOTMAN_DATA_DIR="${FOOTMAN_DATA_DIR:-$_cache_base/footman}"
+    fi
+fi
+if [ -n "$_cache_base" ]     || { [ "${1:-}" = github ] && [ -n "${RUNNER_TEMP:-}" ]; }; then
+    export UV_CACHE_DIR FOOTMAN_DATA_DIR
 fi
 if [ "${WORKSHOP_SYNC_TOOLS+set}" = set ]; then
     if [ "$WORKSHOP_SYNC_TOOLS" = "*" ]; then

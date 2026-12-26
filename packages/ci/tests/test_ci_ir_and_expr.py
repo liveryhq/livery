@@ -19,6 +19,7 @@ from livery.ci import (
     CredentialSpec,
     DefaultToken,
     DispatchTrigger,
+    EnvRef,
     Eq,
     EventRef,
     ExpressionError,
@@ -98,6 +99,10 @@ def test_expr_node_validation_refusals() -> None:
     with pytest.raises(ExpressionError):
         VarRef("")
     with pytest.raises(ExpressionError):
+        EnvRef("")
+    with pytest.raises(ExpressionError):
+        EnvRef("${{ x }}")
+    with pytest.raises(ExpressionError):
         NeedResultRef("")
     with pytest.raises(ExpressionError):
         RunnerRef("bad")  # type: ignore[arg-type]
@@ -138,6 +143,7 @@ def test_expr_nodes_valid_construction() -> None:
     assert LiteralVal(True).value is True
     assert LiteralVal("ok").value == "ok"
     assert DefaultToken() == DefaultToken()
+    assert EnvRef("WORKSHOP_RUNNER_CACHE_DIR").name == "WORKSHOP_RUNNER_CACHE_DIR"
     assert Not(Eq(RunnerRef("os"), "Linux")).term == Eq(RunnerRef("os"), "Linux")
     assert In(EventRef("name"), ("push", "pull_request")).values == (
         "push",

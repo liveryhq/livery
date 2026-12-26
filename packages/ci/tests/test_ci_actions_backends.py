@@ -546,6 +546,10 @@ def test_setup_uv_and_expr_cache_paths_across_backends() -> None:
     assert "enable-cache: false" in gh_yml
     assert "enable-cache: true" in gh_yml
     assert "path: ${{ runner.temp }}/uv-cache" in gh_yml
+    from livery.ci._actions import _expr_to_actions
+    from livery.ci._expr import EnvRef
+
+    assert _expr_to_actions(EnvRef("FOO")) == "env.FOO"
     assert "name: ${{ matrix.label }}" in gh_yml
 
     gt_yml = GiteaActions().render(pipe)[".gitea/workflows/uv-test.yml"]

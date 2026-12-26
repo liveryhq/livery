@@ -194,20 +194,33 @@ _declared() {
 # caches across jobs sets them in its own environment, and the temp is
 # only where nothing is set.
 _ci_sync_args=()
+_cache_base=""
 if [ "${1:-}" = github ]; then
     _ci_sync_args+=(--before-venv)
     WORKSHOP_DEFERRED_SYNC=1
     export WORKSHOP_DEFERRED_SYNC
-__GITHUB_PLACE__    if [ -n "${RUNNER_TEMP:-}" ]; then
+__GITHUB_PLACE__    if [ -n "${WORKSHOP_RUNNER_CACHE_DIR:-}" ]; then
+        _cache_base="${WORKSHOP_RUNNER_CACHE_DIR%/}"
+        UV_CACHE_DIR="${UV_CACHE_DIR:-$_cache_base/uv}"
+        __DATA_DIR_VAR__="${__DATA_DIR_VAR__:-$_cache_base/footman}"
+    elif [ -n "${RUNNER_TEMP:-}" ]; then
         UV_CACHE_DIR="${UV_CACHE_DIR:-$RUNNER_TEMP/uv-cache}"
         __DATA_DIR_VAR__="${__DATA_DIR_VAR__:-$RUNNER_TEMP/footman}"
-        export UV_CACHE_DIR __DATA_DIR_VAR__
     fi
 elif [ "${1:-}" = gitlab ]; then
     _ci_sync_args+=(--before-venv)
     WORKSHOP_DEFERRED_SYNC=1
     export WORKSHOP_DEFERRED_SYNC
-__GITLAB_PLACE__fi
+__GITLAB_PLACE__    if [ -n "${WORKSHOP_RUNNER_CACHE_DIR:-}" ]; then
+        _cache_base="${WORKSHOP_RUNNER_CACHE_DIR%/}"
+        UV_CACHE_DIR="${UV_CACHE_DIR:-$_cache_base/uv}"
+        __DATA_DIR_VAR__="${__DATA_DIR_VAR__:-$_cache_base/footman}"
+    fi
+fi
+if [ -n "$_cache_base" ] \
+    || { [ "${1:-}" = github ] && [ -n "${RUNNER_TEMP:-}" ]; }; then
+    export UV_CACHE_DIR __DATA_DIR_VAR__
+fi
 if [ "${WORKSHOP_SYNC_TOOLS+set}" = set ]; then
     if [ "$WORKSHOP_SYNC_TOOLS" = "*" ]; then
         :
@@ -348,29 +361,81 @@ def _job_place(mode: str, variables: tuple[DeclaredVariable, ...]) -> str:
 def _declared_lines(variables: tuple[DeclaredVariable, ...]) -> str:
     """One ``_declared`` line for each of *variables*, as the script calls it.
 
-    A value naming ``{place}`` is set only where the script found one.
+    A value naming ``{place}`` is set only where the script found one,
+    unless a persistent runner cache override (``shared`` or ``slot``)
+    applies via ``WORKSHOP_RUNNER_CACHE_DIR``.
     """
     from livery.workshop._variables import PLACE_WORD
 
     lines: list[str] = []
+    has_runner_cache = any(
+        variable.sharing in ("shared", "slot") and variable.cache_key
+        for variable in variables
+    )
+    if has_runner_cache:
+        lines.extend(
+            (
+                '_cache_root="${WORKSHOP_RUNNER_CACHE_DIR:-}"\n',
+                '_cache_root="${_cache_root%/}"\n',
+                '_slot="${WORKSHOP_RUNNER_SLOT:-}"\n',
+                'case "$_slot" in */*|*\\\\*|*..*) _slot="" ;; esac\n',
+                'if [ -n "$_slot" ] && [ -n "${CI_CONCURRENT_ID:-}" ]; then\n',
+                '    case "$CI_CONCURRENT_ID" in */*|*\\\\*|*..*) ;;'
+                ' *) _slot="${_slot}-${CI_CONCURRENT_ID}" ;; esac\n',
+                "fi\n",
+            )
+        )
     for variable in variables:
         value = '"$_place"'.join(
             shlex.quote(part) if part else ""
             for part in variable.value.split(PLACE_WORD)
         )
-        line = " ".join(
-            (
-                "_declared",
-                variable.name,
-                value or "''",
-                "always" if variable.always else "''",
-                shlex.quote(variable.extension),
-                shlex.quote(variable.doc),
+        always_arg = "always" if variable.always else "''"
+        ext_arg = shlex.quote(variable.extension)
+        doc_arg = shlex.quote(variable.doc)
+        fallback = value or "''"
+        if variable.sharing == "shared" and variable.cache_key:
+            key = shlex.quote(variable.cache_key)
+            lines.append(
+                f'if [ -n "$_cache_root" ]; then\n'
+                f'    _declared {variable.name} "$_cache_root"/{key}'
+                f" {always_arg} {ext_arg} {doc_arg}\n"
             )
-        )
-        lines.append(
-            f'[ -z "$_place" ] || {line}\n' if variable.placed else f"{line}\n"
-        )
+            if variable.placed:
+                lines.append(
+                    f'elif [ -n "$_place" ]; then\n'
+                    f"    _declared {variable.name} {fallback}"
+                    f" {always_arg} {ext_arg} {doc_arg}\n"
+                )
+            lines.append("fi\n")
+        elif variable.sharing == "slot" and variable.cache_key:
+            key = shlex.quote(variable.cache_key)
+            lines.append(
+                f'if [ -n "$_cache_root" ] && [ -n "$_slot" ]; then\n'
+                f'    _declared {variable.name} "$_cache_root/slots/$_slot"/{key}'
+                f" {always_arg} {ext_arg} {doc_arg}\n"
+            )
+            if variable.placed:
+                lines.append(
+                    f'elif [ -n "$_place" ]; then\n'
+                    f"    _declared {variable.name} {fallback}"
+                    f" {always_arg} {ext_arg} {doc_arg}\n"
+                )
+            lines.append("fi\n")
+        else:
+            line = " ".join(
+                (
+                    "_declared",
+                    variable.name,
+                    fallback,
+                    always_arg,
+                    ext_arg,
+                    doc_arg,
+                )
+            )
+            lines.append(
+                f'[ -z "$_place" ] || {line}\n' if variable.placed else f"{line}\n"
+            )
     return "".join(lines)
 
 

@@ -763,6 +763,27 @@ doc = "cached directory path ({place} expands to the runner's job directory)"
 types = ["strs"]
 doc = "workspace-relative file globs hashed into the cache key"
 
+[contract.extension.ci.cache.env]
+types = ["str"]
+doc = "environment variable naming this cache directory at runtime (matching a declared [env.<NAME>] entry)"
+
+[contract.extension.ci.cache.sharing]
+types = ["str"]
+values = ["shared", "slot", "job"]
+doc = "concurrency mode on persistent CI runners: shared across concurrent jobs, slot-isolated per worker slot, or job-local (default)"
+
+[contract.extension.ci.cache.save-paths]
+types = ["strs"]
+doc = "relative link-free and credential-free subpaths under path archived on ephemeral CI; archives path itself when absent"
+
+[contract.extension.ci.cache.prepare]
+types = ["str"]
+doc = "optional module:function reference invoked on the cache directory before ephemeral CI archive upload"
+
+[contract.extension.ci.cache.prune]
+types = ["str"]
+doc = "optional module:function reference invoked by fm doctor --fix to prune the local cache directory"
+
 [contract.extension.ci.jobs]
 types = ["table"]
 doc = "the jobs the extension adds to the builtin triggers, by trigger"

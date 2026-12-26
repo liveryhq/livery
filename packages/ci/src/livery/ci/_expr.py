@@ -201,6 +201,21 @@ class VarRef:
 
 
 @dataclass(frozen=True)
+class EnvRef:
+    """Reference to a runtime environment variable inside a CI expression.
+
+    Attributes:
+        name: Environment variable identifier.
+    """
+
+    name: str
+
+    def __post_init__(self) -> None:
+        """Validate the environment variable name."""
+        _require_identifier(self.name, label="EnvRef.name")
+
+
+@dataclass(frozen=True)
 class RunnerRef:
     """Reference to runner runtime metadata.
 
@@ -471,6 +486,7 @@ ExprValue: TypeAlias = (
     | InputRef
     | SecretRef
     | VarRef
+    | EnvRef
     | RunnerRef
     | EventRef
     | NeedResultRef
