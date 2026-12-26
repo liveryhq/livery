@@ -1,0 +1,1 @@
+{"branch": "feat-rust-p10-maturin", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51537125204", "schema": 1, "sha": "45e3280d4c0baa67b0fa56082b39ade21550b88a", "tree": "8f76bb325263d61434ed359c13ebc7598b4bc898", "when": "2026-12-24T07:46:53.385778+00:00"}

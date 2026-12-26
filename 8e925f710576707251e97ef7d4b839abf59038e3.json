@@ -1,0 +1,1 @@
+{"branch": "feat-ci-wave1-scoping-and-compiler", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50563691654", "schema": 1, "sha": "a32755cd3611c2bc08f82524ff5ea0bf9fecb0c0", "tree": "8e925f710576707251e97ef7d4b839abf59038e3", "when": "2026-12-20T01:26:25.971344+00:00"}

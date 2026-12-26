@@ -1,0 +1,1 @@
+{"branch": "workflow-release-extensions-maturin-extensions-rust-workshop", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51796678000", "schema": 1, "sha": "9e1159d6032bf78e6cd0c9d12b7042b75e9f3a41", "tree": "80f77f007d672ee4c458dc5217173771c437baa7", "when": "2026-12-25T14:15:21.242408+00:00"}

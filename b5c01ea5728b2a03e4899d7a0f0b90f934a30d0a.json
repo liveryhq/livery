@@ -1,0 +1,1 @@
+{"branch": "feat-observatory-stateless-live-viewer", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51584189287", "schema": 1, "sha": "8b478242091929b53a3a68b77dd0f4af8740040b", "tree": "b5c01ea5728b2a03e4899d7a0f0b90f934a30d0a", "when": "2026-12-24T13:14:31.348722+00:00"}

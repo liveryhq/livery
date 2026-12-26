@@ -1,0 +1,1 @@
+{"branch": "fix-rust-stamp-lock-toolchain-env", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51903433197", "schema": 1, "sha": "0fc5626199d7d486743043cffa31d1def1d3cc6f", "tree": "5e33f4cbb038236138450bbf2d60610dd36617f0", "when": "2026-12-26T05:42:12.228113+00:00"}

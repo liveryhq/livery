@@ -1,0 +1,1 @@
+{"branch": "fix-nightly-suite-trigger-guard-and-coverage-count", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48475950551", "schema": 1, "sha": "da52e6db1a513e99498f6415fd051379d83bcd4f", "tree": "f343694b27d4b55e4d431696b01028973bcb6cda", "when": "2026-12-10T05:15:23.171275+00:00"}

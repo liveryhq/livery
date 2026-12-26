@@ -1,0 +1,1 @@
+{"branch": "feat-observatory-traces-perfetto-tab", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51852795296", "schema": 1, "sha": "f32205287643051d27fee3fcf9566c813b2804b5", "tree": "6baa5f4d69f105ac594a9d578d4dab792553ce02", "when": "2026-12-25T21:56:18.407754+00:00"}

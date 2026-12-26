@@ -1,0 +1,1 @@
+{"branch": "feat-wave-1c-composition", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47709884998", "schema": 1, "sha": "724c64ed65434fd411f517af4b13404644109d66", "tree": "0b0163854d14776b2fa95992f02e75d0dbfc74e5", "when": "2026-12-06T23:23:39.925620+00:00"}

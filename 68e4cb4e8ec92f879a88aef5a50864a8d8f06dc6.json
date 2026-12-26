@@ -1,0 +1,1 @@
+{"branch": "fix-2186-filter-dist-dotfiles-pin-host-wheel-pyth", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49327873819", "schema": 1, "sha": "55e4ba40817235a2e2310fd84e5daab290a50646", "tree": "68e4cb4e8ec92f879a88aef5a50864a8d8f06dc6", "when": "2026-12-14T16:13:13.846923+00:00"}

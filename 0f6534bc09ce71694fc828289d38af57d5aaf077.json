@@ -1,0 +1,1 @@
+{"branch": "fix-docs-prune-nav-and-public-api", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49195031077", "schema": 1, "sha": "9c6e5b3dd957273899a91399a765b4157cdd11c4", "tree": "0f6534bc09ce71694fc828289d38af57d5aaf077", "when": "2026-12-14T02:08:26.376412+00:00"}

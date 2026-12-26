@@ -1,0 +1,1 @@
+{"branch": "feat-observatory-multiforge-oauth-pkce", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51461115771", "schema": 1, "sha": "8f7191225d153a6108c180865d2ece4456872b19", "tree": "f00eeccae498d7e50cf8784f04367f2a8c3919aa", "when": "2026-12-23T23:20:07.852071+00:00"}

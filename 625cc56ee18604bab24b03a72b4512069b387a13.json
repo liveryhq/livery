@@ -1,0 +1,1 @@
+{"branch": "fix-2403-strongroom-remote-pack-cache", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51776783377", "schema": 1, "sha": "33e4fe024a6ffa677b6e0858d9e76fc55c416ea6", "tree": "625cc56ee18604bab24b03a72b4512069b387a13", "when": "2026-12-25T11:28:48.875770+00:00"}

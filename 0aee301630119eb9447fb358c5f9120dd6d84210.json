@@ -1,0 +1,1 @@
+{"branch": "feat-2248-fix-gitea-static-matrix", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49887830704", "schema": 1, "sha": "155af27f4c89ffb39b905d3884e2749f62410bd7", "tree": "0aee301630119eb9447fb358c5f9120dd6d84210", "when": "2026-12-16T19:55:37.023668+00:00"}

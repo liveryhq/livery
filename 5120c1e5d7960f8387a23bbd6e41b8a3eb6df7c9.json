@@ -1,0 +1,1 @@
+{"branch": "feat-rust-p1b-semver-caret-bounds", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "50745142739", "schema": 1, "sha": "e20dc74d28616728471d10ef5e7b0dd04bec51c7", "tree": "5120c1e5d7960f8387a23bbd6e41b8a3eb6df7c9", "when": "2026-12-21T06:58:42.971707+00:00"}

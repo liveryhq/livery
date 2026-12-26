@@ -1,0 +1,1 @@
+{"branch": "fix-supply-chain-t2", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50101850162", "schema": 1, "sha": "80f1bbe814770bcf57bd6256faaf8a51610f93ed", "tree": "98d4464beb024cd2ec536a6981e0742a121a1311", "when": "2026-12-17T16:48:11.436446+00:00"}

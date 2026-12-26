@@ -1,0 +1,1 @@
+{"branch": "fix-toolroom-strict-receipts", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51600175348", "schema": 1, "sha": "8cdd4d265e4223a65a74badf701626144a18486a", "tree": "631b1af3de6f9a1aacfde15e38bf1d07a086ff50", "when": "2026-12-24T14:29:31.997469+00:00"}

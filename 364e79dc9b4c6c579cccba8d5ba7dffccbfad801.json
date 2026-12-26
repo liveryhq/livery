@@ -1,0 +1,1 @@
+{"branch": "docs-per-phase-plan-skills", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50290780567", "schema": 1, "sha": "7841fd32cace733f625e8f743d16411fcc879877", "tree": "364e79dc9b4c6c579cccba8d5ba7dffccbfad801", "when": "2026-12-18T12:08:32.966413+00:00"}

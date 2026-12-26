@@ -1,0 +1,1 @@
+{"branch": "fix-rust-cooldown-order-and-conan-lock", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51802576420", "schema": 1, "sha": "53e3edb9ffb4b1e93b6df6efb2a22bc8d27f1d06", "tree": "daa3bf2493710db014f04e62a1cfc89314120f8b", "when": "2026-12-25T15:02:45.012189+00:00"}

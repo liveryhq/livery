@@ -1,0 +1,1 @@
+{"branch": "feat-cli-pytest-paths-footman-hint-pr-selector", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48196818383", "schema": 1, "sha": "5fd050b7ce082db27df5504ace41166a51354ddc", "tree": "19b9a97766c62d349ee5074e3bd8c8bd8e4fb740", "when": "2026-12-09T00:51:05.630562+00:00"}

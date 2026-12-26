@@ -1,0 +1,1 @@
+{"branch": "docs-ci-speed-proof-reuse-plan", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50429063659", "schema": 1, "sha": "0a5c31d8bd6388b5a2568fcaed8e31ee6a19c44a", "tree": "5cf32b9cafc0d32ffca5143782778728ef7722ee", "when": "2026-12-19T02:18:10.493241+00:00"}

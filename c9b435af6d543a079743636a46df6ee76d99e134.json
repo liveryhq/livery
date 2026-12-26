@@ -1,0 +1,1 @@
+{"branch": "fix-ci-workshop-config-fetch", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "50840474302", "schema": 1, "sha": "9c7c57a25dd0eb7705221705711b9da6f9ecded2", "tree": "c9b435af6d543a079743636a46df6ee76d99e134", "when": "2026-12-21T16:30:07.504560+00:00"}

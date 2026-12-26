@@ -1,0 +1,1 @@
+{"branch": "feat-toolroom-ssh-agent-and-rglob-guard", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48182870514", "schema": 1, "sha": "e33e71074c754c3a7d8f90a94d0ad66466df3c20", "tree": "49f5b64d7624eff5f19b939fbcc860d3b8b216f3", "when": "2026-12-08T23:43:03.922800+00:00"}

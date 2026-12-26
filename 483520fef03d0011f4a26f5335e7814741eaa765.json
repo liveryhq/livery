@@ -1,0 +1,1 @@
+{"branch": "fix-tier1-govern-and-metrics-fail-open", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49059039839", "schema": 1, "sha": "70f70189a8e74d0e30a71ef303f57e90a84aad79", "tree": "483520fef03d0011f4a26f5335e7814741eaa765", "when": "2026-12-13T03:16:09.763948+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "workflow-release-extensions-conan-extensions-rust", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51804666156", "schema": 1, "sha": "00402869c0d141a2bcd66bcb82bffc9bf64773f0", "tree": "ffbf4c3d594ea937a8b6badd9669cc20d69998ae", "when": "2026-12-25T15:20:16.722718+00:00"}

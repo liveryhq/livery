@@ -1,0 +1,1 @@
+{"branch": "feat-depgraph-p2-planner", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51460819953", "schema": 1, "sha": "f5de4bc2a1a811c1cae16ade8548cabf7c8a00c7", "tree": "9845feda99f84dac447f33ed9eabb0d6cd917ec3", "when": "2026-12-23T23:19:21.564239+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-strongroom-v2-cbor", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51644435977", "schema": 1, "sha": "6707434bd3373ff5c7a61a947e8037d5f9434f88", "tree": "74ad9e703dbc2ac716974ef9bb44d49b67138269", "when": "2026-12-24T18:41:38.294538+00:00"}

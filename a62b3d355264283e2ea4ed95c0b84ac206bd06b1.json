@@ -1,0 +1,1 @@
+{"branch": "fix-sync-tool-subset-and-release-runners", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51829994649", "schema": 1, "sha": "d52200028abd314e00b69c8d460c5b1ba6dcf482", "tree": "a62b3d355264283e2ea4ed95c0b84ac206bd06b1", "when": "2026-12-25T18:52:08.016150+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "workflow-release-extensions-mkdocstrings-workshop", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51848267215", "schema": 1, "sha": "fe34a4d9ae2a1b93ecaad78dea67822d8ba12d5a", "tree": "dbdfb207f0d6aac6b4741c90536f8b3a7ff00c9a", "when": "2026-12-25T21:19:24.129231+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "fix-2205-fix-lodge-changelog-rumdl-astro-preset-c", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49466460386", "schema": 1, "sha": "d45ee2fb3b0b64534dd8243f406d79cdd4ed3dbd", "tree": "81d21b4c4ea6026ed736fa1bf7a2c2b7fddc086a", "when": "2026-12-15T05:09:10.087812+00:00"}

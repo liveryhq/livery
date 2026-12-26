@@ -1,0 +1,1 @@
+{"branch": "feat-post-merge-ci-narrowing", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50526525222", "schema": 1, "sha": "1c93d132335cf5b9052904b0a30bd1e8848ebccf", "tree": "ed652e13cb96a3da61f61073d5b99e7399fa9fa9", "when": "2026-12-19T19:09:35.342511+00:00"}

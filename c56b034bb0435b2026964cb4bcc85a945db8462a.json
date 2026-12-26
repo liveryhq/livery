@@ -1,0 +1,1 @@
+{"branch": "fix-merge-commit-release-difftree", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52008187377", "schema": 1, "sha": "730504d5eb51d97ebc651c7a43aa6b0914f95513", "tree": "c56b034bb0435b2026964cb4bcc85a945db8462a", "when": "2026-12-26T21:46:45.275581+00:00"}

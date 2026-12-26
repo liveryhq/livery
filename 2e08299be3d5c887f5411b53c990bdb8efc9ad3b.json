@@ -1,0 +1,1 @@
+{"branch": "fix-security-s3", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49999022507", "schema": 1, "sha": "f2bb3e6d7a2f19a5be97b9c656cb3876f1ca803b", "tree": "2e08299be3d5c887f5411b53c990bdb8efc9ad3b", "when": "2026-12-17T07:31:40.931083+00:00"}

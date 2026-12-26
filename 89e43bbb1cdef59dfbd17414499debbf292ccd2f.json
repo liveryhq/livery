@@ -1,0 +1,1 @@
+{"branch": "feat-narrowing-split-docs-invariants", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48416060590", "schema": 1, "sha": "eb4d4993f15b93b35f8a4a27eede3bce195feeb3", "tree": "89e43bbb1cdef59dfbd17414499debbf292ccd2f", "when": "2026-12-09T22:38:51.850361+00:00"}

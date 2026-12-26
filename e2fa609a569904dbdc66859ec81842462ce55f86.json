@@ -1,0 +1,1 @@
+{"branch": "feat-depgraph-p5-hermetic", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51513423865", "schema": 1, "sha": "4c73306f6f2a7f4c7f173f82e549b7b9b973543d", "tree": "e2fa609a569904dbdc66859ec81842462ce55f86", "when": "2026-12-24T05:12:31.993538+00:00"}

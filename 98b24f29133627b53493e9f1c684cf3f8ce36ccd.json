@@ -1,0 +1,1 @@
+{"branch": "fix-toolroom-cache-key-version", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50274500905", "schema": 1, "sha": "bf1a6dc78c9de21849c639443d1bf80b3a3adfbb", "tree": "98b24f29133627b53493e9f1c684cf3f8ce36ccd", "when": "2026-12-18T10:36:35.637252+00:00"}

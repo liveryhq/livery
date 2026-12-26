@@ -1,0 +1,1 @@
+{"branch": "fix-windows-lodge-conformance", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48889004515", "schema": 1, "sha": "5e1bed8933358b8ae684da76259f34e59c6c7e97", "tree": "7cba61540d35c4923b2c0b44b5130445f8384e8b", "when": "2026-12-11T22:49:50.053259+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-footman-run-mode-single-spelling", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50212091366", "schema": 1, "sha": "fb816e718010c72bb24d652870a4a3310a99d757", "tree": "4ff8bc7b9b55c99c9f8c949423553d25e1ddf445", "when": "2026-12-18T03:03:38.480144+00:00"}

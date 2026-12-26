@@ -1,0 +1,1 @@
+{"branch": "docs-local-strongroom-and-watch-daemon", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51495764040", "schema": 1, "sha": "b0cb8fc1bce74a85e4e006015ff92142b0442c01", "tree": "be9c9971b6973ece3fc5812185ead41f49a597f5", "when": "2026-12-24T02:57:26.732228+00:00"}

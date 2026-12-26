@@ -1,0 +1,1 @@
+{"branch": "feat-toolroom-drop", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51688702913", "schema": 1, "sha": "5779abe350262cee0b9fdea9cb7e74c3e337ea0a", "tree": "54c51c6630f1e0429236f859610db8bf862a6dfc", "when": "2026-12-24T23:55:58.685615+00:00"}

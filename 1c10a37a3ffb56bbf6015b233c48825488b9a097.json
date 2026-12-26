@@ -1,0 +1,1 @@
+{"branch": "docs-ci-speed-plan-complete", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50506095833", "schema": 1, "sha": "7150ad68aa5948e2ea7e9f8cc27a26ea682513a1", "tree": "1c10a37a3ffb56bbf6015b233c48825488b9a097", "when": "2026-12-19T15:40:44.524660+00:00"}
