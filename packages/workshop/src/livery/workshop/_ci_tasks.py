@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -1666,60 +1667,129 @@ def sweep_tool_store(environ: dict[str, str] | None = None) -> str:
     return f"tool store: {removed} unreached object(s) swept before the save"
 
 
+@dataclass(frozen=True)
+class CacheHandler:
+    """Normalized cache preparation and pruning handler for CI and doctor."""
+
+    key_prefix: str
+    env: str
+    path: str = ""
+    prepare: Callable[[Path], str] | None = None
+    prune: Callable[[Path], None] | None = None
+
+
+def prepare_uv_cache(cache_dir: Path) -> str:
+    """Prune editable/build entries from *cache_dir* while keeping PyPI wheels."""
+    editables, builds = prune_uv_cache_editables(cache_dir)
+    return (
+        f"uv-cache: pruned {editables} editable and {builds} build"
+        " entry(s); prebuilt wheels kept"
+    )
+
+
+def _prune_uv_cache_dir(cache_dir: Path) -> None:
+    """Prune unreferenced entries from *cache_dir* using the locked ``uv``."""
+    import os as _os
+
+    from livery.toolroom import tools
+
+    tools.uv.opts(recorded=False, env={**_os.environ, "UV_CACHE_DIR": str(cache_dir)})(
+        "cache", "prune"
+    )
+
+
+def cache_handlers(
+    root: Path | None,
+    *,
+    include_uv: bool = True,
+) -> tuple[CacheHandler, ...]:
+    """Return active extension ``[ci.cache]`` handlers, plus builtin ``uv``."""
+    handlers: list[CacheHandler] = []
+    seen_prefixes: set[str] = set()
+    if root is not None and (root / "workshop.toml").is_file():
+        from livery.workshop._composition import closure
+        from livery.workshop._extensions import installed_declaration, installed_set
+
+        active = closure(tuple(sorted(installed_set(root))), installed_declaration)
+        for ext in sorted(active):
+            decl = installed_declaration(ext)
+            if decl is None or decl.ci_cache is None:
+                continue
+            meta = decl.ci_cache
+            if meta.key_prefix in seen_prefixes:
+                continue
+            seen_prefixes.add(meta.key_prefix)
+            handlers.append(
+                CacheHandler(
+                    key_prefix=meta.key_prefix,
+                    env=meta.env,
+                    path=meta.path,
+                    prepare=meta.prepare,
+                    prune=meta.prune,
+                )
+            )
+    if include_uv and "uv" not in seen_prefixes:
+        handlers.append(
+            CacheHandler(
+                key_prefix="uv",
+                env="UV_CACHE_DIR",
+                prepare=prepare_uv_cache,
+                prune=_prune_uv_cache_dir,
+            )
+        )
+    return tuple(handlers)
+
+
 def prepare_extension_caches(
     root: Path | None,
     environ: Mapping[str, str] | None = None,
     *,
     ephemeral_only: bool = False,
+    include_uv: bool = False,
+    overrides: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """Run extension-declared ``[ci.cache] prepare`` hooks on active caches."""
+    """Run declared ``[ci.cache] prepare`` hooks (and optionally ``uv``)."""
     import os as _os
 
-    if root is None or not (root / "workshop.toml").is_file():
-        return []
-    from livery.workshop._composition import closure
-    from livery.workshop._extensions import installed_declaration, installed_set
     from livery.workshop._variables import RUNNER_CACHE_VAR
 
     found = _os.environ if environ is None else environ
-    active = closure(tuple(sorted(installed_set(root))), installed_declaration)
     runner_cache = found.get(RUNNER_CACHE_VAR, "").strip()
     runner_temp = found.get("RUNNER_TEMP", "").strip()
-    ephemeral_roots: list[Path] = [root / ".workshop"]
+    ephemeral_roots: list[Path] = []
+    if root is not None:
+        ephemeral_roots.append(root / ".workshop")
     if runner_temp:
         ephemeral_roots.append(Path(runner_temp))
 
     notes: list[str] = []
-    seen_prefixes: set[str] = set()
-    for ext in sorted(active):
-        decl = installed_declaration(ext)
-        if (
-            decl is None
-            or decl.ci_cache is None
-            or (prepare_fn := decl.ci_cache.prepare) is None
-        ):
+    for handler in cache_handlers(root, include_uv=include_uv):
+        if handler.prepare is None:
             continue
-        meta = decl.ci_cache
-        if meta.key_prefix in seen_prefixes:
-            continue
-        seen_prefixes.add(meta.key_prefix)
-        raw_target = found.get(meta.env, "").strip() if meta.env else ""
+        raw_override = (overrides or {}).get(handler.key_prefix, "").strip()
+        raw_target = raw_override or (
+            found.get(handler.env, "").strip() if handler.env else ""
+        )
         if not raw_target:
-            if "{place}" in meta.path:
+            if not handler.path or "{place}" in handler.path or root is None:
+                if handler.key_prefix == "uv":
+                    notes.append("uv-cache: UV_CACHE_DIR unset; nothing to prune")
                 continue
-            target = root / meta.path
+            target = root / handler.path
         else:
             target = Path(raw_target)
         if not target.is_dir():
+            if handler.key_prefix == "uv":
+                notes.append(f"uv-cache: {target} absent; nothing to prune")
             continue
         if ephemeral_only:
             if runner_cache and _is_within(target, Path(runner_cache)):
                 continue
             if not any(_is_within(target, base) for base in ephemeral_roots):
                 continue
-        result = prepare_fn(target)
+        result = handler.prepare(target)
         if result:
-            notes.append(str(result))
+            notes.append(result)
     return notes
 
 
@@ -3424,8 +3494,6 @@ def ci_cache_prepare(
     (when present) and removes workspace editable builds from ``UV_CACHE_DIR``
     without running ``uv cache prune --ci``, keeping prebuilt PyPI wheels.
     """
-    import os
-
     if sweep_tools:
         from livery.workshop._tools import store_home
 
@@ -3436,18 +3504,11 @@ def ci_cache_prepare(
                 print(f"  toolroom sweep skipped ({error})")
             else:
                 print(f"  toolroom sweep: {removed} unreached object(s) removed")
-    target = uv_cache.strip() or os.environ.get("UV_CACHE_DIR", "").strip()
-    if not target:
-        print("  uv-cache: UV_CACHE_DIR unset; nothing to prune")
-        return
-    cache_path = Path(target)
-    if not cache_path.is_dir():
-        print(f"  uv-cache: {cache_path} absent; nothing to prune")
-        return
-    editables, builds = prune_uv_cache_editables(cache_path)
-    print(
-        f"  uv-cache: pruned {editables} editable and {builds} build"
-        " entry(s); prebuilt wheels kept"
-    )
-    for cache_note in prepare_extension_caches(workspace_root(), ephemeral_only=False):
+    overrides = {"uv": uv_cache.strip()} if uv_cache.strip() else None
+    for cache_note in prepare_extension_caches(
+        workspace_root(),
+        ephemeral_only=False,
+        include_uv=True,
+        overrides=overrides,
+    ):
         print(f"  {cache_note}")

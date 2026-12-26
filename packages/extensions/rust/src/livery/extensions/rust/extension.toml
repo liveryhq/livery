@@ -32,11 +32,16 @@ value = "{place}/cargo"
 always = true
 doc = "cargo's registry and git caches live per CI job, loop pass and scale fixture when {place} is named"
 
-# Declarative CI cache metadata for Cargo's job-local home directory.
+# Declarative CI cache metadata for Cargo's home directory.
 [ci.cache]
 key-prefix = "cargo"
+env = "CARGO_HOME"
+sharing = "shared"
 path = "{place}/cargo"
 hash-files = ["Cargo.lock"]
+save-paths = ["registry/index", "registry/cache", "git/db"]
+prepare = "livery.extensions.rust._cache:prepare_cargo_cache"
+prune = "livery.extensions.rust._cache:prune_cargo_cache"
 
 # What a Rust package's paths are to it: integration tests and
 # benchmarks, their support files, and crate sources + build script.

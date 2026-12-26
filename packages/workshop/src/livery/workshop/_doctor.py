@@ -331,6 +331,20 @@ def prune_uv_cache() -> None:
     tools.uv.opts(recorded=False)("cache", "prune")
 
 
+def _check_cache_dir(
+    label: str,
+    target: Path,
+    limit: int,
+    declared: str,
+    fix: str,
+    repair: Any,
+) -> Finding:
+    size = _tree_size(target) if target.is_dir() else 0
+    if size <= limit:
+        return Finding(f"{label}: {show_size(size)}, under the {declared} limit")
+    return Finding(label, f"{show_size(size)}, over the {declared} limit", fix, repair)
+
+
 def uv_cache(**facts: Any) -> list[Finding]:
     """The uv cache doctor: its size against the limit the workspace sets."""
     root = workspace_root()
@@ -352,13 +366,12 @@ def uv_cache(**facts: Any) -> list[Finding]:
         cache = uv_cache_dir()
     except RuntimeError as error:
         return [Finding("uv cache", str(error), "fm sync installs the locked uv")]
-    size = _tree_size(cache) if cache.is_dir() else 0
-    if size <= limit:
-        return [Finding(f"uv cache: {show_size(size)}, under the {declared} limit")]
     return [
-        Finding(
+        _check_cache_dir(
             "uv cache",
-            f"{show_size(size)}, over the {declared} limit",
+            cache,
+            limit,
+            declared,
             "fm doctor --fix runs `uv cache prune`; `uv cache clean` empties it;"
             " raise [workspace] uv-cache-limit in workshop.toml if this machine"
             " needs a larger one",
@@ -373,8 +386,7 @@ def extension_caches(**facts: Any) -> list[Finding]:
     root = workspace_root()
     if root is None:
         return [Finding("extension caches: no workspace here, not checked")]
-    from livery.workshop._composition import closure
-    from livery.workshop._extensions import installed_declaration, installed_set
+    from livery.workshop._ci_tasks import cache_handlers
 
     workspace = load_contract(root / "workshop.toml").get("workspace") or {}
     declared = str(workspace.get("uv-cache-limit", UV_CACHE_LIMIT))
@@ -389,42 +401,31 @@ def extension_caches(**facts: Any) -> list[Finding]:
             )
         ]
     findings: list[Finding] = []
-    seen: set[str] = set()
-    active = closure(tuple(sorted(installed_set(root))), installed_declaration)
-    for ext in sorted(active):
-        decl = installed_declaration(ext)
-        if decl is None or decl.ci_cache is None or decl.ci_cache.prune is None:
+    for handler in cache_handlers(root, include_uv=False):
+        if handler.prune is None or not handler.env:
             continue
-        meta = decl.ci_cache
-        if meta.key_prefix in seen or not meta.env:
-            continue
-        seen.add(meta.key_prefix)
-        raw = os.environ.get(meta.env, "").strip()
+        raw = os.environ.get(handler.env, "").strip()
         if not raw:
             continue
         target = Path(raw)
         if not target.is_dir():
             continue
-        size = _tree_size(target)
-        label = f"{meta.key_prefix} cache"
-        if size <= limit:
-            findings.append(
-                Finding(f"{label}: {show_size(size)}, under the {declared} limit")
-            )
-        else:
-            prune_ref = meta.prune
+        label = f"{handler.key_prefix} cache"
+        prune_fn = handler.prune
 
-            def _repair(ref: Any = prune_ref, path: Path = target) -> None:
-                ref(path)
+        def _repair(fn: Any = prune_fn, path: Path = target) -> None:
+            fn(path)
 
-            findings.append(
-                Finding(
-                    label,
-                    f"{show_size(size)}, over the {declared} limit",
-                    f"fm doctor --fix prunes {label} at {target}",
-                    _repair,
-                )
+        findings.append(
+            _check_cache_dir(
+                label,
+                target,
+                limit,
+                declared,
+                f"fm doctor --fix prunes {label} at {target}",
+                _repair,
             )
+        )
     return findings
 
 

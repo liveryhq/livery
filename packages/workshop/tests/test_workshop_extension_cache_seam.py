@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -522,3 +522,79 @@ prune = "acme_hook_ext._cache:prune"
     )
     under: list[Any] = _doctor.extension_caches()
     assert len(under) == 1 and under[0].repair is None
+
+
+def test_ci_cache_prepare_runs_extension_hooks_even_without_uv_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """ci_cache_prepare routes uv and extensions through one handler list."""
+    from livery.workshop import _ci_tasks
+    from livery.workshop._declaration import Declaration, DeclaredCache
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["acme-hook"]\n', encoding="utf-8"
+    )
+    cache_dir = tmp_path / "acme"
+    cache_dir.mkdir()
+    seen: list[Path] = []
+
+    def _prepare(path: Path) -> str:
+        seen.append(path)
+        return "acme prepared"
+
+    decl = Declaration(
+        extension="acme-hook",
+        package="acme_hook",
+        path=ws / "extension.toml",
+        ci_cache=DeclaredCache(
+            key_prefix="acme",
+            path="{place}/acme",
+            env="ACME_HOOK",
+            sharing="shared",
+            prepare=cast("Any", _prepare),
+        ),
+    )
+    monkeypatch.setattr(_ci_tasks, "workspace_root", lambda: ws)
+    monkeypatch.setattr(
+        "livery.workshop._extensions.installed_declaration",
+        lambda name: decl if name == "acme-hook" else None,
+    )
+    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+    monkeypatch.setenv("ACME_HOOK", str(cache_dir))
+
+    handlers = _ci_tasks.cache_handlers(ws, include_uv=True)
+    assert [h.key_prefix for h in handlers] == ["acme", "uv"]
+
+    _ci_tasks.ci_cache_prepare(sweep_tools=False)
+    out = capsys.readouterr().out
+    assert seen == [cache_dir]
+    assert "acme prepared" in out
+    assert "uv-cache: UV_CACHE_DIR unset; nothing to prune" in out
+
+    # Absent UV_CACHE_DIR path also reports clearly while keeping extension hooks.
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "no-such-uv"))
+    _ci_tasks.ci_cache_prepare(sweep_tools=False)
+    out2 = capsys.readouterr().out
+    assert "absent; nothing to prune" in out2
+    assert len(seen) == 2
+
+    # Builtin uv prune helper delegates to tools.uv without --ci.
+    calls: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+
+    class _FakeUv:
+        def opts(self, **kwargs: Any) -> Any:
+            def _call(*args: str) -> None:
+                calls.append((args, kwargs))
+
+            return _call
+
+    import livery.toolroom.tools as toolroom_tools
+
+    monkeypatch.setattr(toolroom_tools, "uv", _FakeUv())
+    uv_dir = tmp_path / "uv"
+    uv_dir.mkdir()
+    _ci_tasks._prune_uv_cache_dir(uv_dir)
+    assert calls[0][0] == ("cache", "prune")
+    assert calls[0][1]["env"]["UV_CACHE_DIR"] == str(uv_dir)
