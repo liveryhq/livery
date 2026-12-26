@@ -21,6 +21,7 @@ from livery.ci._expr import (
     Condition,
     Contains,
     DefaultToken,
+    EnvRef,
     Eq,
     EventRef,
     ExprValue,
@@ -122,6 +123,8 @@ def _expr_to_gitlab_var(
         return f"${node.name}"
     if isinstance(node, VarRef):
         return f"${node.name}"
+    if isinstance(node, EnvRef):
+        return f"${node.name}"
     if isinstance(node, MatrixRef):
         return f"${node.key}"
     if isinstance(node, RunnerRef):
@@ -171,6 +174,8 @@ def _expr_to_gitlab_rule(node: ExprValue) -> str:
     if isinstance(node, SecretRef):
         return f"${node.name}"
     if isinstance(node, VarRef):
+        return f"${node.name}"
+    if isinstance(node, EnvRef):
         return f"${node.name}"
     if isinstance(node, MatrixRef):
         return f"${node.key}"

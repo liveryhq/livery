@@ -54,6 +54,13 @@ if TYPE_CHECKING:
 #: variable's own.
 PLACE_WORD = "{place}"
 
+#: Environment variable naming a persistent runner's shared cache root.
+RUNNER_CACHE_VAR = "WORKSHOP_RUNNER_CACHE_DIR"
+
+#: Environment variable naming a persistent runner worker slot for
+#: single-writer caches (``sharing = "slot"``).
+RUNNER_SLOT_VAR = "WORKSHOP_RUNNER_SLOT"
+
 #: A name a shell exports: letters, digits and underscores, not starting
 #: with a digit.
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -125,17 +132,50 @@ def workspace_variables(root: Path) -> tuple[DeclaredVariable, ...]:
     return declared_variables(installed_set(root))
 
 
+def _safe_slot_part(raw: str) -> str:
+    value = raw.strip()
+    if not value or "/" in value or "\\" in value or ".." in value:
+        return ""
+    return value
+
+
+def effective_runner_slot(environ: Mapping[str, str]) -> str:
+    """Return the validated runner worker slot, appending ``CI_CONCURRENT_ID``."""
+    slot = _safe_slot_part(environ.get(RUNNER_SLOT_VAR, ""))
+    if not slot:
+        return ""
+    concurrent = _safe_slot_part(environ.get("CI_CONCURRENT_ID", ""))
+    return f"{slot}-{concurrent}" if concurrent else slot
+
+
+def runner_cache_value(
+    variable: DeclaredVariable, environ: Mapping[str, str]
+) -> str | None:
+    """Return the persistent runner cache path for *variable*, or None."""
+    cache_root = environ.get(RUNNER_CACHE_VAR, "").strip().rstrip("/\\")
+    if not cache_root or not variable.cache_key:
+        return None
+    if variable.sharing == "shared":
+        return f"{cache_root}/{variable.cache_key}"
+    if variable.sharing == "slot":
+        slot = effective_runner_slot(environ)
+        return f"{cache_root}/slots/{slot}/{variable.cache_key}" if slot else None
+    return None
+
+
 def placed(
     variables: Iterable[DeclaredVariable],
     place: str | None,
     environ: Mapping[str, str],
     *,
     forming: bool = False,
+    runner_cache: bool = False,
 ) -> dict[str, str]:
     """The value each of *variables* takes against *environ*, by name.
 
     A value naming ``{place}`` takes *place* there, and is left out
-    when *place* is None. A variable *environ* already carries keeps
+    when *place* is None unless *runner_cache* resolves a persistent
+    runner cache directory. A variable *environ* already carries keeps
     that value. *forming* says the caller forms an environment for what
     runs inside it, a CI job's, a loop pass's or the scale fixture's:
     there an ``always`` variable takes the declared value whatever
@@ -143,11 +183,14 @@ def placed(
     """
     found: dict[str, str] = {}
     for variable in variables:
-        if variable.placed and place is None:
+        override = runner_cache_value(variable, environ) if runner_cache else None
+        if override is None and variable.placed and place is None:
             continue
         held = environ.get(variable.name, "")
         if held and not (forming and variable.always):
             found[variable.name] = held
+        elif override is not None:
+            found[variable.name] = override
         else:
             found[variable.name] = variable.render(place or "")
     return found

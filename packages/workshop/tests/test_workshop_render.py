@@ -501,7 +501,13 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
     assert "python -I" in publish_runs
     assert "livery.workshop._publish_entry" in publish_runs
     assert "setup.sh" not in publish_runs
-    assert not [step for step in publish["steps"] if "if" in step]
+    assert [
+        (step.get("name"), step["if"]) for step in publish["steps"] if "if" in step
+    ] == (
+        [("Cache uv", "env.WORKSHOP_RUNNER_CACHE_DIR == ''")]
+        if kind == "github"
+        else []
+    )
     checkout = next(
         step["with"]
         for step in publish["steps"]

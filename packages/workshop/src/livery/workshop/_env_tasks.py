@@ -135,7 +135,9 @@ def apply_declared(root: Path, environ: MutableMapping[str, str]) -> dict[str, s
         sys.stderr.write(f"declared variables skipped ({error})\n")
         return {}
     written: dict[str, str] = {}
-    for key, value in placed(variables, job_place(environ), environ).items():
+    for key, value in placed(
+        variables, job_place(environ), environ, runner_cache=True
+    ).items():
         if environ.get(key) != value:
             environ[key] = value
             _APPLIED[key] = value
@@ -328,29 +330,37 @@ def runner_placements(
         SKIP_TOOLS_VAR,
         SYNC_TOOLS_VAR,
     )
-    from livery.workshop._variables import declarers, placed
+    from livery.workshop._variables import RUNNER_CACHE_VAR, declarers, placed
 
     held = tuple(variables)
     needing = declarers(variable for variable in held if variable.placed)
+    cache_root = environ.get(RUNNER_CACHE_VAR, "").strip().rstrip("/\\")
     runner_temp = environ.get("RUNNER_TEMP", "")
     if not runner_temp:
-        if environ.get("GITHUB_ACTIONS") and needing:
+        if environ.get("GITHUB_ACTIONS") and needing and not cache_root:
             fail(
                 f"this job's runner sets no RUNNER_TEMP: {needing} in a directory"
                 " of the job's own, so run it on a runner that sets one"
             )
-        return {}
-    if needing and not Path(runner_temp).is_dir():
+        if not cache_root:
+            return {}
+    if runner_temp and needing and not Path(runner_temp).is_dir():
         fail(
             f"RUNNER_TEMP names {runner_temp}, which is not a directory: {needing}"
             " in it, so its runner must create it first"
         )
     shared = {
-        "UV_CACHE_DIR": f"{runner_temp}/uv-cache",
-        directory_variable("DATA_DIR"): f"{runner_temp}/footman",
+        "UV_CACHE_DIR": (
+            f"{cache_root}/uv" if cache_root else f"{runner_temp}/uv-cache"
+        ),
+        directory_variable("DATA_DIR"): (
+            f"{cache_root}/footman" if cache_root else f"{runner_temp}/footman"
+        ),
     }
     found = {key: environ.get(key) or value for key, value in shared.items()}
-    found.update(placed(held, runner_temp, environ, forming=True))
+    found.update(
+        placed(held, runner_temp or None, environ, forming=True, runner_cache=True)
+    )
     # Persist CI entry sync flags so downstream steps (ci.run, ci.legs,
     # ci.due) and the per-command reconcile hook observe the same tool
     # scope and deferred-sync policy as setup.sh.

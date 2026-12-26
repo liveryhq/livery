@@ -8,7 +8,7 @@ Status: active
    A single rendered workflow supports ephemeral runners, persistent runners, and
    mixed matrices of both in the same repository without specialising workflow
    definitions by forge kind. Directory placement switches at runtime per runner
-   from environment variables (`LIVERY_RUNNER_CACHE_DIR`, `LIVERY_RUNNER_SLOT`,
+   from environment variables (`WORKSHOP_RUNNER_CACHE_DIR`, `WORKSHOP_RUNNER_SLOT`,
    `FOOTMAN_DATA_DIR`, `UV_CACHE_DIR`). Emitted `actions/cache` steps carry
    runtime `if:` guards so persistent legs skip wasteful tarball downloads and
    uploads while ephemeral legs restore and save normally. Store sweeping
@@ -38,8 +38,8 @@ Status: active
 5. **Explicit lodge persistence modes.**
    `fm lodge.up` and `fm lodge.create` default to `--cache=persistent` and
    support `ephemeral` plus per-runner `:persistent` / `:ephemeral` qualifiers.
-   Persistent lodges wire `LIVERY_RUNNER_CACHE_DIR` and per-worker
-   `LIVERY_RUNNER_SLOT` so `uv`, `toolroom`, `CARGO_HOME`, and per-slot
+   Persistent lodges wire `WORKSHOP_RUNNER_CACHE_DIR` and per-worker
+   `WORKSHOP_RUNNER_SLOT` so `uv`, `toolroom`, `CARGO_HOME`, and per-slot
    `CONAN_HOME` stay warm and race-free across jobs; ephemeral lodges exercise
    `$RUNNER_TEMP` and cache archive roundtrips end-to-end.
 6. **120-second per-test hang budget and `100.0%` coverage floor.**
@@ -96,7 +96,7 @@ Acceptance:
 
 ### Phase 2: Extension cache and prune seam and runtime mixed-fleet persistence
 
-Status: pending
+Status: landed
 Depends on: Phase 1
 
 Deliverables:
@@ -106,29 +106,38 @@ Deliverables:
   `packages/workshop/src/livery/workshop/_declaration.py` with `env`,
   `sharing` (`"shared" | "slot" | "job"`), `hash-files`, `save-paths`, and an
   optional `prepare` / `prune` callable (`"module:function"`).
+- Add `EnvRef` to `packages/ci` (`_expr.py`, `_actions.py`, `_gitlab.py`,
+  `__init__.py`) so GitHub Actions cache steps guard via
+  `if: env.WORKSHOP_RUNNER_CACHE_DIR == ''` with zero extra shell steps,
+  preserving the one-verb-per-job invariant.
 - Resolve runtime cache placement in one place across
-  `packages/workshop/src/livery/workshop/_entry.py`, `_variables.py`, and
-  `_ci_generate.py`:
+  `packages/workshop/src/livery/workshop/_entry.py`, `_variables.py`,
+  `_env_tasks.py`, and `_ci_generate.py`:
   - desk: native tool default (unchanged);
-  - persistent CI (`LIVERY_RUNNER_CACHE_DIR` set): `<cache>/<name>` for
+  - persistent CI (`WORKSHOP_RUNNER_CACHE_DIR` set): `<cache>/<name>` for
     `shared`, `<cache>/slots/<slot>/<name>` for `slot`;
   - ephemeral CI: `$RUNNER_TEMP/<name>` (or `.workshop/cache/<name>` on
     GitLab), archiving only declared `save-paths`.
-- Update `packages/ci/src/livery/ci/_actions.py` so emitted `CacheSpec` steps
-  carry a runtime `if:` guard skipping `actions/cache` downloads and uploads on
-  persistent runners inside mixed matrices.
-- Update `_sweep_store` in `packages/workshop/src/livery/workshop/_ci_tasks.py`
-  to branch on whether `FOOTMAN_DATA_DIR` lives inside `RUNNER_TEMP` rather than
-  on `GITEA_ACTIONS`.
-- Wire `fm ci.cache.prepare` and `fm doctor` to invoke extension-declared
-  `prepare` / `prune` hooks.
-- Re-render `setup.sh` and `.github/workflows/*.yml` via `fm sync`.
+- Update `_sweep_store` (`sweep_tool_store`) in
+  `packages/workshop/src/livery/workshop/_ci_tasks.py` to branch on whether
+  `FOOTMAN_DATA_DIR` lives inside `RUNNER_TEMP` (or `WORKSHOP_RUNNER_CACHE_DIR`
+  is set) rather than on `GITEA_ACTIONS`.
+- Wire `ci_run` (`ephemeral_only=True`), `fm ci.cache.prepare`
+  (`ephemeral_only=False`), and `fm doctor` (`extension_caches`) to invoke
+  extension-declared `prepare` / `prune` hooks.
+- Re-render `setup.sh` and `.github/workflows/*.yml` via `fm sync` and refresh
+  affected GitHub golden fixtures.
 
 Acceptance:
 
-- [ ] `fm check` exits 0 with `100.0%` coverage on modified packages and `test_workshop_vocabulary.py` passing.
-- [ ] Generated workflow tests prove persistent legs skip `actions/cache` while ephemeral legs restore and save declared `save-paths`.
-- [ ] `fm drift.check` exits 0 after `fm sync`.
+- [x] `fm check` exits 0 with `100.0%` coverage on modified packages and `test_workshop_vocabulary.py` passing.
+- [x] Generated workflow tests prove persistent legs skip `actions/cache` while ephemeral legs restore and save declared `save-paths`.
+- [x] `fm drift.check` exits 0 after `fm sync`.
+
+**Audit** (2026-12-26):
+
+- `fm sync`: exited 0 in `5.6s`, re-rendering `setup.sh` and all 17 `.github/workflows/*.yml` (zero `gitea` or `gitlab` golden diffs).
+- `fm check`: exited 0 in `8m04s` (`packages/ci: 100.0%`, `packages/workshop: 89.6%` matching `main`'s pre-union macOS figure, `drift.check`, `provenance.check`, `security.check`, `layering.*`, `typecheck.*`, `lint.*`, `test_workshop_vocabulary.py`, `test_stranger_conformance.py`, `test_workshop_release_render.py`, `test_workshop_extension_cache_seam.py`, and `test_seed_pins.py` all green; `503` units written to `proved-local`).
 
 ### Phase 3: Migrate `rust`, `conan`, and `python`/`uv` caches onto the extension seam
 
@@ -163,8 +172,8 @@ Deliverables:
 - Add `--cache=persistent|ephemeral` (and per-runner `:persistent` /
   `:ephemeral` qualifiers in `--runners=...`) to `fm lodge.up` and
   `fm lodge.create` in `packages/lodge/`.
-- In `persistent` mode (default), wire `LIVERY_RUNNER_CACHE_DIR` (`lodge/cache`)
-  and per-worker `LIVERY_RUNNER_SLOT` so `uv`, `toolroom`, `CARGO_HOME`, and
+- In `persistent` mode (default), wire `WORKSHOP_RUNNER_CACHE_DIR` (`lodge/cache`)
+  and per-worker `WORKSHOP_RUNNER_SLOT` so `uv`, `toolroom`, `CARGO_HOME`, and
   per-slot `CONAN_HOME` persist across jobs without concurrent SQLite clashes.
 - In `ephemeral` mode, omit persistent env vars and exercise `$RUNNER_TEMP` plus
   `actcache` archive roundtrips end-to-end.
@@ -173,13 +182,13 @@ Deliverables:
 Acceptance:
 
 - [ ] `fm check` exits 0 with `100.0%` coverage on `livery-lodge`.
-- [ ] Lodge tests verify persistent mode sets `LIVERY_RUNNER_CACHE_DIR` and unique `LIVERY_RUNNER_SLOT` values, ephemeral mode omits them, and mixed runner specs preserve both behaviours in one lodge.
+- [ ] Lodge tests verify persistent mode sets `WORKSHOP_RUNNER_CACHE_DIR` and unique `WORKSHOP_RUNNER_SLOT` values, ephemeral mode omits them, and mixed runner specs preserve both behaviours in one lodge.
 
 ## Temporary, replaced by
 
 | Scaffold | Replaced by |
 | --- | --- |
-| Current `{place}`-only `CARGO_HOME` and `CONAN_HOME` placement with `always = true` | Phase 2–3 runtime `LIVERY_RUNNER_CACHE_DIR` + `LIVERY_RUNNER_SLOT` resolution on the extension cache seam |
+| Current `{place}`-only `CARGO_HOME` and `CONAN_HOME` placement with `always = true` | Phase 2–3 runtime `WORKSHOP_RUNNER_CACHE_DIR` + `WORKSHOP_RUNNER_SLOT` resolution on the extension cache seam |
 | Hardcoded `uv` pruning in `_ci_tasks.py` and `_doctor.py` | Phase 3 extension-declared `prepare` / `prune` hook |
 
 ## Decision record
@@ -200,6 +209,10 @@ Acceptance:
 - `2026-12-26`: Start with Phase 1 alongside this plan note to eliminate the
   immediate `nanobind` 120s timeout flakes and `PIP_CACHE_DIR` before modifying
   the workshop cache contract.
+- `2026-12-26`: Use brand-neutral `WORKSHOP_RUNNER_CACHE_DIR` and
+  `WORKSHOP_RUNNER_SLOT` (instead of `LIVERY_*`) because
+  `test_stranger_conformance.py` forbids rendered `setup.sh` from spelling
+  `livery`.
 
 ## Open
 

@@ -468,6 +468,11 @@ def test_gitlab_script_refuses_input_interpolation_guard() -> None:
     assert _extract_cache_files_and_prefix(
         CacheSpec(paths=("p",), key=FormatExpr(("a-", "b")))
     ) == ((), "")
+    from livery.ci._expr import EnvRef
+    from livery.ci._gitlab import _expr_to_gitlab_rule, _expr_to_gitlab_var
+
+    assert _expr_to_gitlab_var(EnvRef("FOO")) == "$FOO"
+    assert _expr_to_gitlab_rule(EnvRef("FOO")) == "$FOO"
 
 
 def test_gitlab_child_parent_needs_renders_cross_pipeline_needs() -> None:

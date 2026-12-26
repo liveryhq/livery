@@ -120,6 +120,7 @@ test = [
 "livery.workshop.forge" = "livery.workshop._doctor:forge"
 "livery.workshop.host" = "livery.workshop._doctor:host"
 "livery.workshop.uv-cache" = "livery.workshop._doctor:uv_cache"
+"livery.workshop.extension-caches" = "livery.workshop._doctor:extension_caches"
 "livery.workshop.ssh" = "livery.workshop._doctor:ssh"
 "livery.workshop.security" = "livery.workshop._doctor:security"
 

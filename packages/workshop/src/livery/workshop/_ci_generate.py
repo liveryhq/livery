@@ -39,6 +39,7 @@ from livery.ci import (
     CredentialSpec,
     DefaultToken,
     DispatchTrigger,
+    EnvRef,
     Eq,
     EventRef,
     ExprValue,
@@ -1296,6 +1297,9 @@ def _gitlab_tags_for(
     return (runner,)
 
 
+EPHEMERAL_CACHE_CONDITION = Eq(EnvRef("WORKSHOP_RUNNER_CACHE_DIR"), "")
+
+
 def _extension_caches(
     root: Path | None,
     host_kind: CIHostKind,
@@ -1341,15 +1345,32 @@ def _extension_caches(
         if meta.key_prefix in seen_prefixes:
             continue
         seen_prefixes.add(meta.key_prefix)
-        cache_path: ExprValue
+        cache_paths: tuple[ExprValue, ...]
         if "{place}" in meta.path:
             if host_kind == "gitlab-ci":
-                cache_path = meta.path.replace("{place}", ".workshop/cache")
+                base = meta.path.replace("{place}", ".workshop/cache").rstrip("/")
+                cache_paths = (
+                    tuple(f"{base}/{sub}" for sub in meta.save_paths)
+                    if meta.save_paths
+                    else (base,)
+                )
             else:
-                suffix = meta.path.removeprefix("{place}")
-                cache_path = FormatExpr((RunnerRef("temp"), suffix))
+                suffix = meta.path.removeprefix("{place}").rstrip("/")
+                cache_paths = (
+                    tuple(
+                        FormatExpr((RunnerRef("temp"), f"{suffix}/{sub}"))
+                        for sub in meta.save_paths
+                    )
+                    if meta.save_paths
+                    else (FormatExpr((RunnerRef("temp"), suffix)),)
+                )
         else:
-            cache_path = meta.path
+            base = meta.path.rstrip("/")
+            cache_paths = (
+                tuple(f"{base}/{sub}" for sub in meta.save_paths)
+                if meta.save_paths
+                else (meta.path,)
+            )
         key_parts: list[ExprValue] = [
             f"{meta.key_prefix}-",
             RunnerRef("os"),
@@ -1361,7 +1382,7 @@ def _extension_caches(
             key_parts.append(HashFiles(meta.hash_files))
         caches.append(
             CacheSpec(
-                paths=(cache_path,),
+                paths=cache_paths,
                 key=FormatExpr(tuple(key_parts)),
                 restore_keys=(
                     FormatExpr(
@@ -1377,6 +1398,9 @@ def _extension_caches(
                 mode="restore-save",
                 key_files=meta.hash_files,
                 name=f"Cache {meta.key_prefix}",
+                condition=(
+                    EPHEMERAL_CACHE_CONDITION if host_kind == "github-actions" else None
+                ),
             )
         )
     return tuple(caches)
@@ -1418,6 +1442,7 @@ def _standard_cache_steps(
         return steps
     from livery.toolroom.env import CACHE_DIRS, LAYOUT_VERSION
 
+    cache_cond = EPHEMERAL_CACHE_CONDITION if host_kind == "github-actions" else None
     uv_path: ExprValue = (
         ".workshop/cache/uv"
         if host_kind == "gitlab-ci"
@@ -1447,6 +1472,7 @@ def _standard_cache_steps(
             mode=cache_mode,
             key_files=uv_key_files,
             name="Cache uv",
+            condition=cache_cond,
         )
     )
     if tool_mode != "none" and CACHE_DIRS:
@@ -1490,6 +1516,7 @@ def _standard_cache_steps(
                 mode=cache_mode,
                 key_files=("toolroom.lock",),
                 name="Cache toolroom",
+                condition=cache_cond,
             )
         )
     return steps

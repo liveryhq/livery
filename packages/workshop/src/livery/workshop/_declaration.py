@@ -87,7 +87,7 @@ import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -329,6 +329,8 @@ class DeclaredVariable:
     doc: str
     always: bool = False
     extension: str = ""
+    sharing: Literal["job", "shared", "slot"] = "job"
+    cache_key: str = ""
 
     @property
     def placed(self) -> bool:
@@ -344,6 +346,9 @@ class DeclaredVariable:
         return self.value.replace(PLACE_WORD, place)
 
 
+_CACHE_SHARING_MODES: tuple[str, ...] = ("job", "shared", "slot")
+
+
 @dataclass(frozen=True)
 class DeclaredCache:
     """An extension-contributed CI job cache declared under ``[ci.cache]``."""
@@ -352,12 +357,44 @@ class DeclaredCache:
     path: str
     hash_files: tuple[str, ...] = ()
     extension: str = ""
+    env: str = ""
+    sharing: Literal["job", "shared", "slot"] = "job"
+    save_paths: tuple[str, ...] = ()
+    prepare: Reference | None = None
+    prune: Reference | None = None
+
+
+def _parse_save_paths(raw: Any, path: Path) -> tuple[str, ...]:
+    """Validate and deduplicate relative ``[ci.cache] save-paths`` entries."""
+    if not isinstance(raw, list):
+        return ()
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for item in raw:
+        entry = str(item).strip()
+        if (
+            not entry
+            or entry.startswith(("/", "\\"))
+            or entry in (".", "..")
+            or ".." in entry.replace("\\", "/").split("/")
+        ):
+            raise DeclarationError(
+                f"{path}: [ci.cache] save-paths entry {entry!r} must be a relative"
+                " subpath with no leading separator or '..' segment"
+            )
+        if entry not in seen_set:
+            seen.append(entry)
+            seen_set.add(entry)
+    return tuple(seen)
 
 
 def _parse_ci_cache(
-    data: Mapping[str, Any], *, extension: str, path: Path
+    data: Mapping[str, Any], *, reader: _Reader
 ) -> DeclaredCache | None:
     """Parse optional ``[ci.cache]`` table from an extension declaration."""
+    from livery.workshop._variables import NAME
+
+    path = reader.path
     ci_tbl = data.get("ci")
     if not isinstance(ci_tbl, dict):
         return None
@@ -378,11 +415,45 @@ def _parse_ci_cache(
         if isinstance(raw_files, list)
         else ()
     )
+    env_name = str(cache_tbl.get("env", "") or "").strip()
+    if env_name:
+        if not NAME.fullmatch(env_name):
+            raise DeclarationError(
+                f"{path}: [ci.cache] env {env_name!r} is not a valid shell"
+                " variable name"
+            )
+        declared_env = data.get("env")
+        if not isinstance(declared_env, dict) or env_name not in declared_env:
+            raise DeclarationError(
+                f"{path}: [ci.cache] env {env_name!r} must match a declared"
+                f" [env.{env_name}] table"
+            )
+    raw_sharing = str(cache_tbl.get("sharing", "job") or "job").strip()
+    if raw_sharing not in _CACHE_SHARING_MODES:
+        allowed = ", ".join(_CACHE_SHARING_MODES)
+        raise DeclarationError(
+            f"{path}: [ci.cache] sharing {raw_sharing!r} must be one of {allowed}"
+        )
+    sharing = cast('Literal["job", "shared", "slot"]', raw_sharing)
+    save_paths = _parse_save_paths(cache_tbl.get("save-paths", ()), path)
+    raw_prepare = str(cache_tbl.get("prepare", "") or "").strip()
+    prepare = (
+        reader.reference(raw_prepare, ("ci", "cache", "prepare"))
+        if raw_prepare
+        else None
+    )
+    raw_prune = str(cache_tbl.get("prune", "") or "").strip()
+    prune = reader.reference(raw_prune, ("ci", "cache", "prune")) if raw_prune else None
     return DeclaredCache(
         key_prefix=key_prefix,
         path=cache_path,
         hash_files=hash_files,
-        extension=extension,
+        extension=reader.extension,
+        env=env_name,
+        sharing=sharing,
+        save_paths=save_paths,
+        prepare=prepare,
+        prune=prune,
     )
 
 
@@ -725,6 +796,7 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
     reader = _Reader(extension, package, path, verify_symbols=False)
     identity = data.get("extension", {})
     raw_for = data.get("for", {})
+    ci_cache = _parse_ci_cache(data, reader=reader)
     found = DeclMeta(
         path=path,
         requires=tuple(str(name) for name in identity.get("requires", ())),
@@ -741,7 +813,7 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
             (str(category), tuple(str(pattern) for pattern in patterns))
             for category, patterns in data.get("categories", {}).items()
         ),
-        env=reader.variables(data),
+        env=reader.variables(data, ci_cache=ci_cache),
         fragments=tuple(
             reader.output(str(target), table)
             for target, table in data.get("fragments", {}).items()
@@ -757,7 +829,7 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
         description=str(identity.get("description", "")).strip(),
         tags=_parse_tags(identity.get("tags", ()), path),
         manifests=_parse_manifests(identity.get("manifests", ()), path),
-        ci_cache=_parse_ci_cache(data, extension=extension, path=path),
+        ci_cache=ci_cache,
     )
     _META_CACHE[key] = found
     return found
@@ -1197,10 +1269,12 @@ def _read(
             for category, patterns in data.get("categories", {}).items()
         ),
         templates=templates,
-        env=reader.variables(data),
+        env=reader.variables(
+            data, ci_cache=(ci_cache := _parse_ci_cache(data, reader=reader))
+        ),
         governance=governance,
         platform_neutral=bool(data.get("ci", {}).get("platform-neutral", False)),
-        ci_cache=_parse_ci_cache(data, extension=extension, path=path),
+        ci_cache=ci_cache,
     )
 
 
@@ -2184,7 +2258,12 @@ class _Reader:
             executable=bool(table.get("executable", False)),
         )
 
-    def variables(self, data: dict[str, Any]) -> tuple[DeclaredVariable, ...]:
+    def variables(
+        self,
+        data: dict[str, Any],
+        *,
+        ci_cache: DeclaredCache | None = None,
+    ) -> tuple[DeclaredVariable, ...]:
         """The environment variables *data*'s ``[env]`` table declares, in its order.
 
         The schema judged the types of ``value``, ``doc`` and ``always``
@@ -2229,13 +2308,19 @@ class _Reader:
                     f" answer; it answers {PLACE_WORD} alone, a directory of the"
                     " variable's own",
                 )
+            var_name = str(name)
+            matched_cache = (
+                ci_cache if ci_cache is not None and ci_cache.env == var_name else None
+            )
             found.append(
                 DeclaredVariable(
-                    str(name),
+                    var_name,
                     value,
                     doc,
                     always=bool(entry.get("always", False)),
                     extension=self.extension,
+                    sharing=matched_cache.sharing if matched_cache else "job",
+                    cache_key=matched_cache.key_prefix if matched_cache else "",
                 )
             )
         return tuple(found)
