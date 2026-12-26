@@ -120,7 +120,7 @@ jobs:
           WORKSHOP_DRIVER: ${{ inputs.workshop }}
         run: |
           if [ -n "$WORKSHOP_DRIVER" ]; then
-            case "${WORKSHOP_DRIVER}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --no-config --isolated --no-project --default-index https://pypi.org/simple --with "livery-workshop==${WORKSHOP_DRIVER}" -- python -I -m livery.workshop._publish_entry
+            if ! command -v uv >/dev/null 2>&1; then _uv_dir="${WORKSHOP_RUNNER_CACHE_DIR:-${HOME:-${RUNNER_TEMP:-/tmp}}/.local/share/footman}/uv/any"; if [ ! -x "$_uv_dir/uv" ]; then curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2; fi; PATH="$_uv_dir:$PATH"; export PATH; fi && case "${WORKSHOP_DRIVER}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --no-config --isolated --no-project --default-index https://pypi.org/simple --with "livery-workshop==${WORKSHOP_DRIVER}" -- python -I -m livery.workshop._publish_entry
           else
-            uv run --no-config --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._publish_entry
+            if ! command -v uv >/dev/null 2>&1; then _uv_dir="${WORKSHOP_RUNNER_CACHE_DIR:-${HOME:-${RUNNER_TEMP:-/tmp}}/.local/share/footman}/uv/any"; if [ ! -x "$_uv_dir/uv" ]; then curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2; fi; PATH="$_uv_dir:$PATH"; export PATH; fi && uv run --no-config --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._publish_entry
           fi

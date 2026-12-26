@@ -132,6 +132,9 @@ if ! command -v uv >/dev/null 2>&1; then
             "check network access to astral.sh" >&2
         return 1 2>/dev/null || exit 1
     fi
+    if [ "${1:-}" = github ] && [ -n "${GITHUB_PATH:-}" ]; then
+        printf '%s\n' "$_uv_dir" >> "$GITHUB_PATH"
+    fi
 fi
 # An ARRAY, not a string: CI may invoke this with zsh, which does not
 # word-split unquoted expansions, so a two-word string would arrive

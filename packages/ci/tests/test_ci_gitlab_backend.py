@@ -605,3 +605,130 @@ def test_gitlab_topological_stage_ordering_and_cycle_refusal() -> None:
     )
     with pytest.raises(CIError, match="cyclic stage dependencies"):
         gl.render(cyclic)
+
+
+def test_gitlab_caps_job_caches_at_4_and_key_files_at_2() -> None:
+    """GitLab allows at most 4 caches per job and 2 files per cache key."""
+    gl = GitlabCI()
+
+    # > 4 caches (writable <= 4): keeps all writable, drops excess read-only.
+    five_mixed = PipelineSpec(
+        workflows=(
+            WorkflowSpec(
+                name="ci.yml",
+                triggers=TriggerSpec(push=PushTrigger()),
+                jobs=(
+                    JobSpec(
+                        name="test",
+                        stage="check",
+                        caches=(
+                            CacheSpec(
+                                paths=(".cache/uv",),
+                                key="uv-key",
+                                mode="restore",
+                            ),
+                            CacheSpec(
+                                paths=(".cache/tools",),
+                                key="tools-key",
+                                key_files=("a.lock", "b.lock", "c.lock"),
+                                mode="restore",
+                            ),
+                            CacheSpec(
+                                paths=(".cache/conan",),
+                                key="conan-key",
+                                mode="restore-save",
+                            ),
+                            CacheSpec(
+                                paths=(".cache/cargo",),
+                                key=HashFiles(("f1", "f2", "f3")),
+                                mode="restore-save",
+                            ),
+                            CacheSpec(
+                                paths=(".cache/docs",),
+                                key=FormatExpr(
+                                    (
+                                        "docs-",
+                                        HashFiles(("d1", "d2")),
+                                        HashFiles(("d3",)),
+                                    )
+                                ),
+                                mode="restore",
+                            ),
+                        ),
+                        steps=(StepSpec(run="echo ok"),),
+                    ),
+                ),
+            ),
+        )
+    )
+    yml_mixed = gl.render(five_mixed)[".gitlab-ci.yml"]
+    assert yml_mixed.count("      paths:\n") == 4
+    assert ".cache/uv" in yml_mixed
+    assert ".cache/tools" in yml_mixed
+    assert ".cache/conan" in yml_mixed
+    assert ".cache/cargo" in yml_mixed
+    assert ".cache/docs" not in yml_mixed
+    assert '"c.lock"' not in yml_mixed
+    assert '"f3"' not in yml_mixed
+
+    # > 4 writable caches: merges overflow tail into the 4th entry (restore-save).
+    five_writable_rs = PipelineSpec(
+        workflows=(
+            WorkflowSpec(
+                name="ci.yml",
+                triggers=TriggerSpec(push=PushTrigger()),
+                jobs=(
+                    JobSpec(
+                        name="test",
+                        stage="check",
+                        caches=(
+                            CacheSpec(paths=(".c/1",), key="k1", mode="save"),
+                            CacheSpec(paths=(".c/2",), key="k2", mode="save"),
+                            CacheSpec(paths=(".c/3",), key="k3", mode="save"),
+                            CacheSpec(
+                                paths=(".c/4",),
+                                key=FormatExpr(("k4-", HashFiles(("a", "b", "c")))),
+                                mode="save",
+                            ),
+                            CacheSpec(
+                                paths=(".c/5", ".c/4"),
+                                key="k5",
+                                mode="restore-save",
+                            ),
+                        ),
+                        steps=(StepSpec(run="echo ok"),),
+                    ),
+                ),
+            ),
+        )
+    )
+    yml_rs = gl.render(five_writable_rs)[".gitlab-ci.yml"]
+    assert yml_rs.count("      paths:\n") == 4
+    assert ".c/4" in yml_rs and ".c/5" in yml_rs
+    assert "policy: pull-push\n" in yml_rs
+    assert '"c"' not in yml_rs
+
+    # > 4 save-only writable caches: merged tail keeps policy: push.
+    five_save = PipelineSpec(
+        workflows=(
+            WorkflowSpec(
+                name="ci.yml",
+                triggers=TriggerSpec(push=PushTrigger()),
+                jobs=(
+                    JobSpec(
+                        name="test",
+                        stage="check",
+                        caches=tuple(
+                            CacheSpec(paths=(f".c/{i}",), key=f"k{i}", mode="save")
+                            for i in range(1, 6)
+                        ),
+                        steps=(StepSpec(run="echo ok"),),
+                    ),
+                ),
+            ),
+        )
+    )
+    yml_save = gl.render(five_save)[".gitlab-ci.yml"]
+    assert yml_save.count("      paths:\n") == 4
+    assert ".c/4" in yml_save and ".c/5" in yml_save
+    assert "policy: pull-push\n" not in yml_save

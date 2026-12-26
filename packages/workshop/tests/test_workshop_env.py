@@ -1370,6 +1370,68 @@ def test_ci_run_sweeps_the_tool_store_only_on_a_github_job(
     assert store.state(orphan) != "present" and store.state(kept) == "present"
 
 
+def test_unseal_ephemeral_tool_store_only_unseals_ephemeral_gitea(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import stat
+
+    from livery.workshop._ci_tasks import unseal_ephemeral_tool_store
+
+    # Non-Gitea or persistent stores are untouched.
+    assert unseal_ephemeral_tool_store({}) == 0
+    assert (
+        unseal_ephemeral_tool_store(
+            {"GITEA_ACTIONS": "true", "WORKSHOP_RUNNER_CACHE_DIR": str(tmp_path)}
+        )
+        == 0
+    )
+    # Missing DATA_DIR or missing toolroom/tools dir returns 0.
+    assert unseal_ephemeral_tool_store({"GITEA_ACTIONS": "true"}) == 0
+    temp = tmp_path / "runner-temp"
+    data = temp / "footman"
+    assert (
+        unseal_ephemeral_tool_store(
+            {
+                "GITEA_ACTIONS": "true",
+                "RUNNER_TEMP": str(temp),
+                "FOOTMAN_DATA_DIR": str(data),
+            }
+        )
+        == 0
+    )
+    # Sealed 0o555 toolroom view dirs gain owner-write; writable dirs are skipped.
+    view = data / "toolroom" / "tools" / "llvm_tools@1.0.0"
+    view.mkdir(parents=True)
+    nested = view / "bin"
+    nested.mkdir()
+    os.chmod(nested, 0o555)
+    os.chmod(view, 0o555)
+    try:
+        # Simulate OSError on chmod to verify resilience.
+        real_chmod = os.chmod
+
+        def _flaky_chmod(path: object, mode: int) -> None:
+            if str(path).endswith("bin"):
+                raise OSError("simulated")
+            real_chmod(path, mode)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "chmod", _flaky_chmod)
+        changed = unseal_ephemeral_tool_store(
+            {
+                "GITEA_ACTIONS": "true",
+                "RUNNER_TEMP": str(temp),
+                "FOOTMAN_DATA_DIR": str(data),
+            }
+        )
+        assert changed == 1
+        assert os.stat(view).st_mode & stat.S_IWUSR
+    finally:
+        for p in (view, nested):
+            with contextlib.suppress(OSError):
+                os.chmod(p, 0o755)
+
+
 def test_a_placement_the_job_already_sets_is_persisted_as_it_is(
     tmp_path: Path,
 ) -> None:

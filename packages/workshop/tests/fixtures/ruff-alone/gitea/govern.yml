@@ -34,4 +34,4 @@ jobs:
         shell: bash
         env:
           FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}
-        run: "uv run --no-config --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._govern_entry --if-changed"
+        run: "if ! command -v uv >/dev/null 2>&1; then _uv_dir=\"${WORKSHOP_RUNNER_CACHE_DIR:-${HOME:-${RUNNER_TEMP:-/tmp}}/.local/share/footman}/uv/any\"; if [ ! -x \"$_uv_dir/uv\" ]; then curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL=\"$_uv_dir\" sh >&2; fi; PATH=\"$_uv_dir:$PATH\"; export PATH; fi && uv run --no-config --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._govern_entry --if-changed"

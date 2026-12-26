@@ -1613,6 +1613,7 @@ def ci_run(
         note = sweep_tool_store()
         if note:
             print(f"  {note}")
+        unseal_ephemeral_tool_store()
         for cache_note in prepare_extension_caches(root, ephemeral_only=True):
             print(f"  {cache_note}")
 
@@ -1665,6 +1666,40 @@ def sweep_tool_store(environ: dict[str, str] | None = None) -> str:
     if error:
         return f"tool store: sweep failed ({error}); the archive saves unswept"
     return f"tool store: {removed} unreached object(s) swept before the save"
+
+
+def unseal_ephemeral_tool_store(
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    """Restore owner-write bits on ephemeral Gitea toolroom view dirs for cleanup.
+
+    On Gitea ``act_runner`` ``hostexecutor`` jobs where ``FOOTMAN_DATA_DIR``
+    lives under ``RUNNER_TEMP``, Go's ``os.RemoveAll`` fails with permission
+    denied when removing ``0o555`` sealed toolroom view directories.
+    """
+    import os as _os
+
+    from livery.footman import directory_variable
+
+    found = _os.environ if environ is None else environ
+    if not found.get("GITEA_ACTIONS") or _store_is_persistent(found):
+        return 0
+    data_raw = found.get(directory_variable("DATA_DIR"), "").strip()
+    if not data_raw:
+        return 0
+    tools_dir = Path(data_raw) / "toolroom" / "tools"
+    if not tools_dir.is_dir():
+        return 0
+    unsealed = 0
+    for dirpath, _dirnames, _filenames in _os.walk(tools_dir):
+        try:
+            mode = _os.stat(dirpath).st_mode
+            if mode & 0o200 == 0:
+                _os.chmod(dirpath, (mode & 0o777) | 0o200)
+                unsealed += 1
+        except OSError:
+            continue
+    return unsealed
 
 
 @dataclass(frozen=True)

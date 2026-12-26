@@ -1354,3 +1354,62 @@ def test_isolated_dual_manifest_prefers_runtime_manifest_identity(
         same, err2 = _resolve_manifest_identity(resolved)
         assert err2 == ""
         assert same is resolved
+
+
+def test_gitea_isolated_commands_bootstrap_uv_with_and_without_override(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._ci_generate import (
+        _gitea_uv_bootstrap_prefix,
+        _isolated_commands,
+    )
+    from livery.workshop._triggers import Input, Job, Trigger
+
+    # Unpinned prefix when root is None or has no lock.
+    unpinned = _gitea_uv_bootstrap_prefix(None)
+    assert "command -v uv" in unpinned
+    assert "https://astral.sh/uv/install.sh" in unpinned
+    assert "/uv/any" in unpinned
+    assert "setup-uv" not in unpinned
+    assert "setup.sh" not in unpinned
+    assert "uv run" not in unpinned
+    assert "uv sync" not in unpinned
+    assert "tomllib" not in unpinned
+
+    # Pinned prefix reads toolroom.lock.
+    (tmp_path / "toolroom.lock").write_text(
+        'schema = 1\nhosts = ["linux-x64"]\n\n[tools.uv]\nversion = "0.13.12"\n',
+        encoding="utf-8",
+    )
+    pinned = _gitea_uv_bootstrap_prefix(tmp_path)
+    assert "https://astral.sh/uv/0.13.12/install.sh" in pinned
+    assert "/uv/0.13.12" in pinned
+
+    job = Job(name="publish", isolated="livery.workshop._publish_entry")
+    trig_plain = Trigger(name="govern", workflow="govern.yml", events=(), jobs=(job,))
+    cmd_plain, ov_env, ov_cmd = _isolated_commands(
+        None, trig_plain, job, host_kind="gitea-actions"
+    )
+    assert cmd_plain.startswith(unpinned)
+    assert ov_env == ""
+    assert ov_cmd == ""
+
+    trig_ov = Trigger(
+        name="release",
+        workflow="release.yml",
+        events=(),
+        jobs=(job,),
+        inputs=(Input(name="workshop", description="driver"),),
+    )
+    cmd_ov, ov_env2, ov_cmd2 = _isolated_commands(
+        None, trig_ov, job, host_kind="gitea-actions"
+    )
+    assert cmd_ov.startswith(unpinned)
+    assert ov_env2 == "WORKSHOP_DRIVER"
+    assert ov_cmd2.startswith(unpinned)
+
+    cmd_gh, _, ov_gh = _isolated_commands(
+        None, trig_ov, job, host_kind="github-actions"
+    )
+    assert not cmd_gh.startswith("if ! command -v uv")
+    assert not ov_gh.startswith("if ! command -v uv")
