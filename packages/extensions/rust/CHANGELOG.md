@@ -4,6 +4,16 @@ All notable changes to livery-extensions-rust are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.6] - 2026-12-26
+
+### Added
+
+- Migrate cargo, conan, and uv onto extension cache seam by @willemkokke
+
+### Fixed
+
+- Defer Cargo.lock refresh across multi-crate floor stamps by @willemkokke
+
 ## [0.1.5] - 2026-12-26
 
 ### Fixed
