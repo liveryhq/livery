@@ -1376,5 +1376,13 @@ def test_snapshot_indexes_trace_refs_and_perfetto_tab_hooks(
         "async function discoverLiveTraceRefs(",
         "originEpochUs",
         "Open in ui.perfetto.dev",
+        "function parseHashState(",
+        "function formatHashState(",
+        "function applyHashState(",
+        "function syncUrlHash(",
+        'window.addEventListener("hashchange"',
+        "livery_obs_oauth_return_hash",
+        'id="runRollOffNotice"',
+        'id="brandObservatoryLink"',
     ):
         assert needle in html
