@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.22.11] - 2026-12-26
+
+### Added
+
+- Add blob-map prolly schema and auto-delta compaction by @willemkokke
+
+### Fixed
+
+- Cap GitLab job caches at 4 and harden Gitea uv and toolroom teardown by @willemkokke
+
 ## [0.22.10] - 2026-12-26
 
 ### Added
