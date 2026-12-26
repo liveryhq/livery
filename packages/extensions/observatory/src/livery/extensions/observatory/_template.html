@@ -272,7 +272,7 @@
           <span class="mono brand-tld">.sh</span>
         </a>
         <span class="brand-sep mono" aria-hidden="true">/</span>
-        <a href="#top" class="brand-section mono">observatory</a>
+        <a id="brandObservatoryLink" href="#top" class="brand-section mono">observatory</a>
       </div>
 
       <nav class="nav-links" aria-label="Primary">
@@ -370,6 +370,7 @@
           </div>
         </div>
         <div id="runChainBar" style="display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem; padding-top:0.45rem; border-top:1px solid var(--border);"></div>
+        <div id="runRollOffNotice" class="pill pill-warn hidden" style="align-self:flex-start;"></div>
       </section>
 
       <section class="card-flush">
@@ -540,9 +541,12 @@
       title: String((OBS && OBS.title) || "").trim(),
       oauth_client_id: String((OBS && OBS.oauth_client_id) || "").trim(),
     };
+    const VALID_TABS = ["runs", "queue", "cost", "health", "traces"];
     let activeTab = "runs";
     let diagramMode = "shards";
     let selectedRunId = (OBS.runs && OBS.runs[0] && OBS.runs[0].id) || "";
+    let pendingRequestedRun = "";
+    let runRollOffNotice = "";
     let selectedNodeId = "";
     let showSkipped = true;
     let dockBelow = false;
@@ -569,6 +573,9 @@
     let traceDiscoverError = "";
     let selectedTraceRunId = "";
     let selectedTraceLeg = "__all__";
+    let pendingRequestedTrace = "";
+    let pendingRequestedLeg = "";
+    let traceRollOffNotice = "";
     let traceLoading = false;
     let traceError = "";
     let traceStatusText = "";
@@ -637,6 +644,91 @@
       loadState = hasLoadedData(OBS)
         ? { status: "ready", repo: OBS.repo, httpStatus: 200, reason: "" }
         : { status: "loading", repo: OBS.repo, httpStatus: 0, reason: "" };
+    }
+
+    function parseHashState(hashStr) {
+      const raw = String(hashStr == null ? "" : hashStr).replace(/^#/, "").trim();
+      if (!raw || raw.toLowerCase() === "top") return {};
+      const low = raw.toLowerCase();
+      if (VALID_TABS.includes(low)) return { tab: low };
+      const params = new URLSearchParams(raw);
+      const out = {};
+      const tab = (params.get("tab") || "").trim().toLowerCase();
+      if (VALID_TABS.includes(tab)) out.tab = tab;
+      const run = (params.get("run") || "").trim();
+      if (run) out.run = run;
+      const mode = (params.get("mode") || "").trim().toLowerCase();
+      if (mode === "shards" || mode === "lifecycle") out.mode = mode;
+      const trace = (params.get("trace") || "").trim();
+      if (trace) out.trace = trace;
+      const leg = (params.get("leg") || "").trim();
+      if (leg) out.leg = leg;
+      if (!out.tab) {
+        if (out.trace || out.leg) out.tab = "traces";
+        else if (out.run || out.mode) out.tab = "runs";
+      }
+      return out;
+    }
+
+    function formatHashState(state) {
+      const s = state || {};
+      const tab = VALID_TABS.includes(s.tab) ? s.tab : "runs";
+      const params = new URLSearchParams();
+      params.set("tab", tab);
+      if (tab === "runs") {
+        const run = String(s.run || "").trim();
+        if (run) params.set("run", run);
+        if (s.mode === "lifecycle") params.set("mode", "lifecycle");
+      } else if (tab === "traces") {
+        const trace = String(s.trace || "").trim();
+        if (trace) params.set("trace", trace);
+        const leg = String(s.leg || "").trim();
+        if (leg && leg !== "__all__") params.set("leg", leg);
+      }
+      return `#${params.toString()}`;
+    }
+
+    function applyHashState(hashStr) {
+      const parsed = parseHashState(hashStr);
+      if (parsed.tab) activeTab = parsed.tab;
+      if (parsed.mode) diagramMode = parsed.mode;
+      if (parsed.run) {
+        selectedRunId = parsed.run;
+        pendingRequestedRun = parsed.run;
+        runRollOffNotice = "";
+      }
+      if (parsed.trace) {
+        selectedTraceRunId = parsed.trace;
+        pendingRequestedTrace = parsed.trace;
+        traceRollOffNotice = "";
+        if (parsed.leg) {
+          selectedTraceLeg = parsed.leg;
+          pendingRequestedLeg = parsed.leg;
+        } else {
+          selectedTraceLeg = "__all__";
+          pendingRequestedLeg = "";
+        }
+      } else if (parsed.leg) {
+        selectedTraceLeg = parsed.leg;
+        pendingRequestedLeg = parsed.leg;
+        traceRollOffNotice = "";
+      }
+      return parsed;
+    }
+
+    function syncUrlHash() {
+      try {
+        const nextHash = formatHashState({
+          tab: activeTab,
+          run: selectedRunId,
+          mode: diagramMode,
+          trace: selectedTraceRunId,
+          leg: selectedTraceLeg,
+        });
+        if (location.hash !== nextHash) {
+          history.replaceState(null, "", `${location.pathname}${location.search}${nextHash}`);
+        }
+      } catch (_) {}
     }
 
     function esc(s) {
@@ -1512,6 +1604,16 @@
         return `${idx > 0 ? "<span class='muted'>&rarr;</span>" : ""}<a href="${esc(forgeRunUrl(repo, c.id))}" target="_blank" rel="noopener" class="btn" style="padding:0.2rem 0.55rem;"><span style="width:7px;height:7px;border-radius:999px;background:${dot};"></span><span>${esc(lbl)}</span><span class="mono muted">${fmtMs(c.ms)}</span></a>`;
       }).join("");
       document.getElementById("runChainBar").innerHTML = `${prLink}${prTitleSpan}${rec.security_sensitive ? "<span class='pill pill-warn'>Security Review Flagged</span>" : ""}<span style="margin-left:auto; display:inline-flex; flex-wrap:wrap; align-items:center; gap:0.35rem;">${chainHtml}</span>`;
+      const rollOffEl = document.getElementById("runRollOffNotice");
+      if (rollOffEl) {
+        if (runRollOffNotice) {
+          rollOffEl.textContent = runRollOffNotice;
+          rollOffEl.classList.remove("hidden");
+        } else {
+          rollOffEl.textContent = "";
+          rollOffEl.classList.add("hidden");
+        }
+      }
 
       const g = diagramMode === "shards" ? buildWorkflowsShardsGraph(rec) : buildLifecycleGraph(rec);
       if (!selectedNodeId || !g.byId[selectedNodeId] || (!showSkipped && g.byId[selectedNodeId].tone === "dim")) {
@@ -1877,7 +1979,19 @@
       const sel = document.getElementById("selRun");
       const runs = OBS.runs || [];
       sel.innerHTML = runs.map((r) => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join("");
-      if (runs.length && !runs.some((r) => r.id === selectedRunId)) selectedRunId = runs[0].id;
+      if (runs.length) {
+        const hit = runs.find((r) => String(r.id) === String(selectedRunId));
+        if (hit) {
+          selectedRunId = hit.id;
+          pendingRequestedRun = "";
+        } else {
+          if (pendingRequestedRun) {
+            runRollOffNotice = `Run #${pendingRequestedRun} is no longer in the retention window; showing ${runs[0].label || `Run #${runs[0].id}`}.`;
+            pendingRequestedRun = "";
+          }
+          selectedRunId = runs[0].id;
+        }
+      }
       sel.value = selectedRunId;
     }
 
@@ -2440,14 +2554,32 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
+    function needsLiveTraceDiscovery(entries) {
+      if (liveTraceEntries !== null || traceDiscovering || forgeKind() === "gitlab") return false;
+      if (!entries.length) return true;
+      if (pendingRequestedTrace && !entries.some((e) => String(e.run_id) === String(pendingRequestedTrace))) {
+        return true;
+      }
+      return false;
+    }
+
     function renderTracesControls() {
       const el = document.getElementById("tracesControls");
       const card = document.getElementById("tracesViewerCard");
       const bar = document.getElementById("tracesViewerBar");
       if (!el) return;
       const entries = mergedTraceEntries();
+      const awaitingDiscovery = traceDiscovering || needsLiveTraceDiscovery(entries);
       if (!entries.length) {
         if (card) card.classList.add("hidden");
+        if (!awaitingDiscovery && pendingRequestedTrace) {
+          traceRollOffNotice = `Traced run #${pendingRequestedTrace} is no longer available in the state store.`;
+          pendingRequestedTrace = "";
+          pendingRequestedLeg = "";
+          selectedTraceRunId = "";
+          selectedTraceLeg = "__all__";
+          if (loadState.status === "ready" && activeTab === "traces") syncUrlHash();
+        }
         const profHint = OBS.profile_enabled
           ? `<code>[ci] profile = true</code> is enabled, so traces will appear here after the next profiled CI run pushes to <span class="mono">refs/workshop-trace/run/&lt;run&gt;/&lt;leg&gt;</span>.`
           : `Enable <code>[ci] profile = true</code> in <span class="mono">workshop.toml</span> to push per-leg Chrome Trace JSON files to <span class="mono">refs/workshop-trace/run/&lt;run&gt;/&lt;leg&gt;</span>.`;
@@ -2455,10 +2587,11 @@
           <div class="toolbar">
             <div>
               <strong>Perfetto CI Traces</strong>
-              <span class="muted" style="margin-left:0.5rem;">No pushed trace refs listed yet</span>
+              <span class="muted" style="margin-left:0.5rem;">${traceDiscovering ? "Scanning live trace refs..." : "No pushed trace refs listed yet"}</span>
             </div>
             ${forgeKind() !== "gitlab" ? `<button type="button" id="btnDiscoverTraces" class="btn" ${traceDiscovering ? "disabled" : ""}>${traceDiscovering ? "Scanning refs..." : "Discover Live Refs"}</button>` : ""}
           </div>
+          ${traceRollOffNotice ? `<div class="pill pill-warn" style="align-self:flex-start;">${esc(traceRollOffNotice)}</div>` : ""}
           ${traceDiscoverError ? `<div class="pill pill-warn" style="align-self:flex-start;">${esc(traceDiscoverError)}</div>` : ""}
           <p class="muted" style="margin:0;">${profHint}</p>
         `;
@@ -2467,10 +2600,31 @@
         return;
       }
 
-      const entry = entries.find((e) => e.run_id === selectedTraceRunId) || entries[0];
-      selectedTraceRunId = entry.run_id;
-      if (selectedTraceLeg !== "__all__" && !entry.legs.some((l) => l.leg === selectedTraceLeg)) {
-        selectedTraceLeg = "__all__";
+      const matchedEntry = entries.find((e) => String(e.run_id) === String(selectedTraceRunId));
+      const entry = matchedEntry || entries[0];
+      if (!awaitingDiscovery) {
+        if (matchedEntry) {
+          selectedTraceRunId = matchedEntry.run_id;
+          pendingRequestedTrace = "";
+          if (selectedTraceLeg !== "__all__" && !matchedEntry.legs.some((l) => l.leg === selectedTraceLeg)) {
+            if (pendingRequestedLeg) {
+              traceRollOffNotice = `Trace leg "${pendingRequestedLeg}" was not found for Run #${matchedEntry.run_id}; showing All Legs.`;
+              pendingRequestedLeg = "";
+            }
+            selectedTraceLeg = "__all__";
+          } else {
+            pendingRequestedLeg = "";
+          }
+        } else {
+          if (pendingRequestedTrace) {
+            traceRollOffNotice = `Traced run #${pendingRequestedTrace} is no longer in the retention window; showing Run #${entries[0].run_id}.`;
+            pendingRequestedTrace = "";
+            pendingRequestedLeg = "";
+          }
+          selectedTraceRunId = entries[0].run_id;
+          selectedTraceLeg = "__all__";
+        }
+        if (loadState.status === "ready" && activeTab === "traces") syncUrlHash();
       }
 
       const runOpts = entries.map((e) => {
@@ -2505,6 +2659,7 @@
           <span class="muted" style="font-size:12px; margin-right:0.25rem;">Timeline:</span>
           ${legButtons}
         </div>
+        ${traceRollOffNotice ? `<div class="pill pill-warn" style="align-self:flex-start;">${esc(traceRollOffNotice)}</div>` : ""}
         ${traceDiscoverError ? `<div class="pill pill-warn" style="align-self:flex-start;">${esc(traceDiscoverError)}</div>` : ""}
         ${traceError ? `<div class="pill pill-err" style="align-self:flex-start;">${esc(traceError)}</div>` : ""}
       `;
@@ -2531,6 +2686,10 @@
       if (sel) sel.addEventListener("change", (e) => {
         selectedTraceRunId = e.target.value;
         selectedTraceLeg = "__all__";
+        pendingRequestedTrace = "";
+        pendingRequestedLeg = "";
+        traceRollOffNotice = "";
+        syncUrlHash();
         loadSelectedTraceIntoViewer();
       });
       const lb = document.getElementById("btnLoadTrace");
@@ -2543,13 +2702,16 @@
       if (db) db.addEventListener("click", () => discoverLiveTraceRefs());
       document.querySelectorAll("[data-trace-leg]").forEach((b) => b.addEventListener("click", () => {
         selectedTraceLeg = b.getAttribute("data-trace-leg") || "__all__";
+        pendingRequestedLeg = "";
+        traceRollOffNotice = "";
+        syncUrlHash();
         loadSelectedTraceIntoViewer();
       }));
     }
 
     function renderTracesTab() {
       const entries = mergedTraceEntries();
-      if (!entries.length && liveTraceEntries === null && !traceDiscovering && forgeKind() !== "gitlab") {
+      if (needsLiveTraceDiscovery(entries)) {
         renderTracesControls();
         discoverLiveTraceRefs();
         return;
@@ -2566,6 +2728,9 @@
       traceDiscoverError = "";
       selectedTraceRunId = "";
       selectedTraceLeg = "__all__";
+      pendingRequestedTrace = "";
+      pendingRequestedLeg = "";
+      traceRollOffNotice = "";
       traceLoading = false;
       traceError = "";
       traceStatusText = "";
@@ -2581,22 +2746,27 @@
       }
     }
 
-    function switchTab(tab) {
-      activeTab = tab;
-      document.querySelectorAll(".obs-tab").forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === tab));
+    function switchTab(tab, opts = {}) {
+      const targetTab = VALID_TABS.includes(tab) ? tab : "runs";
+      activeTab = targetTab;
+      document.querySelectorAll(".obs-tab").forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === targetTab));
       if (loadState.status !== "ready") {
         renderDegradedBanner();
         renderStatePanel();
+        if (opts.updateHash !== false) syncUrlHash();
         return;
       }
       renderStatePanel();
-      ["runs", "queue", "cost", "health", "traces"].forEach((t) => document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab));
+      ["runs", "queue", "cost", "health", "traces"].forEach((t) => document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== targetTab));
       renderDegradedBanner();
-      if (tab === "runs") renderRunsTab();
-      if (tab === "queue") renderQueueTab();
-      if (tab === "cost") renderCostTab();
-      if (tab === "health") renderHealthTab();
-      if (tab === "traces") renderTracesTab();
+      if (targetTab === "runs") renderRunsTab();
+      if (targetTab === "queue") renderQueueTab();
+      if (targetTab === "cost") renderCostTab();
+      if (targetTab === "health") renderHealthTab();
+      if (targetTab === "traces") renderTracesTab();
+      if (opts.updateHash !== false && !(targetTab === "traces" && (traceDiscovering || needsLiveTraceDiscovery(mergedTraceEntries())))) {
+        syncUrlHash();
+      }
     }
 
     async function hydratePrTitles() {
@@ -2654,7 +2824,7 @@
         }
         if (changed) {
           populateRunSelect();
-          switchTab(activeTab);
+          switchTab(activeTab, { updateHash: false });
         }
       } catch (_) {}
     }
@@ -2669,7 +2839,7 @@
         OBS = makeEmptyShell(repo);
         loadState = { status: "unreachable", repo, httpStatus: 0, reason: "enter repository as owner/name" };
         st.textContent = "Enter repository as owner/name";
-        switchTab(activeTab);
+        switchTab(activeTab, { updateHash: false });
         return;
       }
       try {
@@ -2683,6 +2853,8 @@
       if (switchingRepo) {
         OBS = makeEmptyShell(repo);
         selectedRunId = "";
+        pendingRequestedRun = "";
+        runRollOffNotice = "";
         selectedNodeId = "";
         liveDegraded = null;
         degradedSource = "snapshot";
@@ -2693,7 +2865,7 @@
       const hadData = hasLoadedData(OBS) && OBS.repo === repo;
       if (!hadData) {
         loadState = { status: "loading", repo, httpStatus: 0, reason: "" };
-        switchTab(activeTab);
+        switchTab(activeTab, { updateHash: false });
       }
       if (!silent) st.textContent = `Fetching refs/workshop/observatory/index from ${forgeName()}...`;
 
@@ -2745,7 +2917,7 @@
         refreshWarning = `Could not reach ${forgeName()} (${failure.reason}); showing previously loaded data${when}.`;
         st.textContent = `${forgeName()} unreachable (${failure.reason})`;
         loadState = { status: "ready", repo, httpStatus: failure.httpStatus, reason: failure.reason };
-        switchTab(activeTab);
+        switchTab(activeTab, { updateHash: false });
         return;
       }
 
@@ -2755,7 +2927,7 @@
       st.textContent = failure.status === "auth_required"
         ? `Sign in to view ${repo}`
         : `${forgeName()} fetch failed (${failure.reason})`;
-      switchTab(activeTab);
+      switchTab(activeTab, { updateHash: false });
     }
 
     function setAuthCookie(enabled) {
@@ -2907,6 +3079,7 @@
         sessionStorage.setItem("livery_obs_oauth_state", st);
         sessionStorage.setItem("livery_obs_oauth_redirect", redirectUri);
         if (location.search) sessionStorage.setItem("livery_obs_oauth_return_search", location.search);
+        if (location.hash) sessionStorage.setItem("livery_obs_oauth_return_hash", location.hash);
       } catch (_) {}
       let challenge = "";
       if (k === "gitlab" || k === "gitea") {
@@ -2931,16 +3104,18 @@
         const oauthErrDesc = params.get("error_description") || "";
         const returnedState = params.get("state") || "";
         if (code || oauthErr) {
-          let expectedState = "", verifier = "", savedRedirect = "", returnSearch = "";
+          let expectedState = "", verifier = "", savedRedirect = "", returnSearch = "", returnHash = "";
           try {
             expectedState = sessionStorage.getItem("livery_obs_oauth_state") || "";
             verifier = sessionStorage.getItem("livery_obs_oauth_verifier") || "";
             savedRedirect = sessionStorage.getItem("livery_obs_oauth_redirect") || "";
             returnSearch = sessionStorage.getItem("livery_obs_oauth_return_search") || "";
+            returnHash = sessionStorage.getItem("livery_obs_oauth_return_hash") || "";
             sessionStorage.removeItem("livery_obs_oauth_state");
             sessionStorage.removeItem("livery_obs_oauth_verifier");
             sessionStorage.removeItem("livery_obs_oauth_redirect");
             sessionStorage.removeItem("livery_obs_oauth_return_search");
+            sessionStorage.removeItem("livery_obs_oauth_return_hash");
           } catch (_) {}
           params.delete("code");
           params.delete("state");
@@ -2955,8 +3130,10 @@
             }
           }
           const cleanSearch = params.toString() ? `?${params}` : "";
-          history.replaceState(null, "", location.pathname + cleanSearch + location.hash);
+          const restoredHash = location.hash || returnHash || "";
+          history.replaceState(null, "", location.pathname + cleanSearch + restoredHash);
           applyUrlOverrides(cleanSearch);
+          if (restoredHash) applyHashState(restoredHash);
           if (oauthErr) {
             document.getElementById("syncStatus").textContent = `OAuth sign-in cancelled: ${oauthErrDesc || oauthErr}`;
           } else if (expectedState && returnedState !== expectedState) {
@@ -2999,10 +3176,22 @@
       return false;
     }
 
+    const brandObsLink = document.getElementById("brandObservatoryLink");
+    if (brandObsLink) brandObsLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
     document.querySelectorAll(".obs-tab").forEach((b) => b.addEventListener("click", () => switchTab(b.getAttribute("data-tab"))));
-    document.getElementById("selRun").addEventListener("change", (e) => { selectedRunId = e.target.value; selectedNodeId = ""; renderRunsTab(); });
-    document.getElementById("btnModeShards").addEventListener("click", () => { diagramMode = "shards"; selectedNodeId = ""; renderRunsTab(); });
-    document.getElementById("btnModeLifecycle").addEventListener("click", () => { diagramMode = "lifecycle"; selectedNodeId = ""; renderRunsTab(); });
+    document.getElementById("selRun").addEventListener("change", (e) => {
+      selectedRunId = e.target.value;
+      pendingRequestedRun = "";
+      runRollOffNotice = "";
+      selectedNodeId = "";
+      renderRunsTab();
+      syncUrlHash();
+    });
+    document.getElementById("btnModeShards").addEventListener("click", () => { diagramMode = "shards"; selectedNodeId = ""; renderRunsTab(); syncUrlHash(); });
+    document.getElementById("btnModeLifecycle").addEventListener("click", () => { diagramMode = "lifecycle"; selectedNodeId = ""; renderRunsTab(); syncUrlHash(); });
     document.getElementById("btnDimUnused").addEventListener("click", (e) => { showSkipped = !showSkipped; e.currentTarget.textContent = `Show Skipped Steps: ${showSkipped ? "ON" : "OFF"}`; renderRunsTab(); });
     document.getElementById("btnRefresh").addEventListener("click", () => refreshFromRawRef(false));
     document.getElementById("inpRepo").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); refreshFromRawRef(false); } });
@@ -3053,11 +3242,29 @@
     window.addEventListener("pointermove", (e) => { if (!drag) return; const r = svgEl.getBoundingClientRect(); if (!r.width) return; const sc = vb.w / r.width; vb.x = sp.vbx - (e.clientX - sp.x) * sc; vb.y = sp.vby - (e.clientY - sp.y) * sc; applyVb(); });
     window.addEventListener("keydown", (e) => { if (e.key === "Escape" && traceFullscreen) setTraceFullscreen(false); });
     window.addEventListener("pointerup", () => { drag = false; vp.style.cursor = "grab"; });
+    window.addEventListener("hashchange", () => {
+      const prevTab = activeTab;
+      const prevTraceRun = selectedTraceRunId;
+      const prevTraceLeg = selectedTraceLeg;
+      const parsed = applyHashState(location.hash);
+      if (!Object.keys(parsed).length) return;
+      if (loadState.status === "ready") {
+        if (activeTab === "runs") populateRunSelect();
+        if (activeTab === "traces" && (selectedTraceRunId !== prevTraceRun || selectedTraceLeg !== prevTraceLeg)) {
+          lastTracePayload = null;
+          traceError = "";
+        }
+        switchTab(activeTab, { updateHash: false });
+      } else if (activeTab !== prevTab) {
+        switchTab(activeTab, { updateHash: false });
+      }
+    });
 
     applyUrlOverrides();
+    applyHashState(location.hash);
     syncAuthUi();
     populateRunSelect();
-    switchTab("runs");
+    switchTab(activeTab, { updateHash: false });
     (async () => {
       const redirecting = await initAuthOnLoad();
       if (!redirecting) await refreshFromRawRef(true);
