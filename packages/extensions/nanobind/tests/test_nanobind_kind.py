@@ -86,7 +86,7 @@ def build_rig(tmp_path: Path) -> None:
         materialise_test_toolenv(
             tmp_path,
             REPO_ROOT,
-            ("cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
+            ("uv", "cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
             offline=True,
         )
     except Exception as error:
@@ -535,17 +535,20 @@ def _render_library(tmp_path: Path) -> Package:
 
 
 def _consume_the_library(package: Package) -> None:
-    """Make the rendered extension call the library beside it, at HEAD.
+    """Make the rendered extension call the sibling Conan library at HEAD.
 
-    The template alone consumes one third-party package; the fixture
-    adds the sibling: a requirement at the floor, a `find_package`, a
-    second exported function, and a test the isolated leg runs.
+    Replaces the template's Conan Center ``fmt`` requirement with the
+    first-party sibling so the wheel build proves Conan + CMake +
+    ``conanws.yml`` + ``cibuildwheel`` + isolated import without paying a
+    cold third-party download and compile inside the Docker container
+    (``test_the_rendered_extension_configures_from_its_preset`` still
+    proves unmodified ``fmt/[>=11.0]`` resolution on the host).
     """
     recipe = package.directory / "conanfile.py"
     recipe.write_text(
         recipe.read_text().replace(
             'requires = ("fmt/[>=11.0]",)',
-            'requires = ("fmt/[>=11.0]", "acme-geometry/[^0.1.0]")',
+            'requires = ("acme-geometry/[^0.1.0]",)',
         )
     )
     cmake = package.directory / "CMakeLists.txt"
@@ -553,12 +556,11 @@ def _consume_the_library(package: Package) -> None:
         cmake.read_text()
         .replace(
             "find_package(fmt REQUIRED)",
-            "find_package(fmt REQUIRED)\nfind_package(acme-geometry REQUIRED)",
+            "find_package(acme-geometry REQUIRED)",
         )
         .replace(
             "target_link_libraries(_native PRIVATE fmt::fmt)",
-            "target_link_libraries(_native PRIVATE fmt::fmt"
-            " acme-geometry::acme-geometry)",
+            "target_link_libraries(_native PRIVATE acme-geometry::acme-geometry)",
         )
     )
     native = package.directory / "src" / "acme" / "ext" / "_native.cpp"
@@ -566,7 +568,11 @@ def _consume_the_library(package: Package) -> None:
         native.read_text()
         .replace(
             "#include <fmt/format.h>",
-            "#include <fmt/format.h>\n#include <geometry.hpp>",
+            "#include <geometry.hpp>",
+        )
+        .replace(
+            'fmt::format("native hello from {}", kPackage)',
+            'std::string("native hello from ") + kPackage',
         )
         .replace(
             "NB_MODULE(_native, m) {",
@@ -590,19 +596,18 @@ def _consume_the_library(package: Package) -> None:
     )
 
 
-# The build is the suite's largest cost by far (77 s on a linux leg),
-# and it is the only proof that the native kinds build on every
-# platform; proved-selection runs it on pull requests whenever affected.
+# The build is the suite's largest cost, and it is the only proof that
+# the native kinds build on every platform; proved-selection runs it on
+# pull requests whenever affected.
 def test_the_wheel_is_platform_tagged_and_imports(
     build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The extension links one third-party and one first-party symbol.
+    """The extension links the first-party sibling library via ``conanws.yml``.
 
-    fmt comes from Conan Center; the library beside the extension
-    resolves from its source at HEAD through the workspace's
-    conanws.yml; the isolated leg calls both. The conan home is the
-    test's own, so the packages it builds never reach the machine's
-    cache, and nothing is registered in it.
+    The library beside the extension resolves from its source at HEAD
+    through the workspace's ``conanws.yml`` and the isolated leg calls
+    it. The conan home is the test's own, so the packages it builds
+    never reach the machine's cache, and nothing is registered in it.
     """
     from livery.extensions.conan import _package as _conan
 
@@ -1206,8 +1211,10 @@ def test_the_conan_version_comes_from_the_receipt_else_the_binary(
     _receipt(tmp_path, "conan", "2.32.0", tool_dir=str(tmp_path), paths=[str(bin_dir)])
     assert _container.conan_version(tmp_path, str(bin_dir)) == "2.32.0"
     line = _container.container_conan_install("2.32.0")
-    assert line.startswith("python -m venv /opt/workshop-conan && ")
-    assert "pip install --quiet conan==2.32.0 ninja" in line
+    assert '"$_uv" venv --python python /opt/workshop-conan' in line
+    assert "--link-mode=copy --quiet conan==2.32.0 ninja" in line
+    assert "python -m venv /opt/workshop-conan" in line
+    assert "pip install --no-cache-dir --quiet conan==2.32.0 ninja" in line
     assert "ln -sf /opt/workshop-conan/bin/ninja /usr/local/bin/ninja" in line
     # Every build runs the script in front of that install as its conan.
     assert line.endswith(

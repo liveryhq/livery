@@ -819,10 +819,10 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     assert set(cast("list[str]", provided["changed"])) == {"conanfile.py"}
 
 
-def test_cmake_conan_environment_linux_sets_and_mounts_pip_cache(
+def test_cmake_conan_environment_linux_sets_and_mounts_uv_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Linux container env creates PIP_CACHE_DIR, passes it, and mounts externals."""
+    """Linux container env resolves/mounts UV_CACHE_DIR and receipted uv."""
     from livery.toolroom.env import Home
 
     root = tmp_path / "ws"
@@ -836,56 +836,102 @@ def test_cmake_conan_environment_linux_sets_and_mounts_pip_cache(
     provider.parent.mkdir(parents=True)
     provider.write_text("# provider\n", encoding="utf-8")
     conan_home = tmp_path / "conan-home"
+    fake_home = tmp_path / "home"
     monkeypatch.setattr("livery.workshop.store_home", lambda: home)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
     monkeypatch.setenv("CONAN_HOME", str(conan_home))
-    monkeypatch.setenv("FOOTMAN_CACHE_DIR", str(tmp_path / "footman-cache"))
     monkeypatch.setattr(sys, "platform", "linux")
 
-    # Default PIP_CACHE_DIR lives under footman.cache_dir()/conan/pip (outside Home)
-    # and gets its own container mount.
-    monkeypatch.delenv("PIP_CACHE_DIR", raising=False)
+    # 1. Default UV_CACHE_DIR falls back to $HOME/.cache/uv when env vars are unset.
+    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
     env_default = _consumer.cmake_conan_environment(
         root,
         tools_fn=lambda _r: (str(provider), str(tmp_path / "bin"), ""),
         version_fn=lambda _r, _c: "2.35.0",
     )
-    default_pip = footman.cache_dir() / "conan" / "pip"
-    assert default_pip == tmp_path / "footman-cache" / "conan" / "pip"
-    assert default_pip.is_dir()
-    assert not default_pip.is_relative_to(home.root)
-    assert not (home.root / "pip").exists()
-    assert env_default["PIP_CACHE_DIR"] == str(default_pip)
-    assert "PIP_CACHE_DIR" in env_default["CIBW_ENVIRONMENT_PASS_LINUX"].split()
+    default_uv = fake_home / ".cache" / "uv"
+    assert default_uv.is_dir()
+    assert not default_uv.is_relative_to(home.root)
+    assert env_default["UV_CACHE_DIR"] == str(default_uv)
+    passed = env_default["CIBW_ENVIRONMENT_PASS_LINUX"].split()
+    assert "UV_CACHE_DIR" in passed
+    assert "PIP_CACHE_DIR" not in passed
     assert f"-v {home.root}:{home.root}" in env_default["CIBW_CONTAINER_ENGINE"]
-    assert f"-v {default_pip}:{default_pip}" in env_default["CIBW_CONTAINER_ENGINE"]
+    assert f"-v {default_uv}:{default_uv}" in env_default["CIBW_CONTAINER_ENGINE"]
 
-    # Explicit external PIP_CACHE_DIR is created and mounted into Docker.
-    ext_pip = tmp_path / "external-pip-cache"
-    monkeypatch.setenv("PIP_CACHE_DIR", str(ext_pip))
+    # 2. XDG_CACHE_HOME/uv is used when UV_CACHE_DIR is unset.
+    xdg_cache = tmp_path / "xdg-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_cache))
+    env_xdg = _consumer.cmake_conan_environment(
+        root,
+        tools_fn=lambda _r: (str(provider), str(tmp_path / "bin"), ""),
+        version_fn=lambda _r, _c: "2.35.0",
+    )
+    assert env_xdg["UV_CACHE_DIR"] == str(xdg_cache / "uv")
+    assert (xdg_cache / "uv").is_dir()
+    assert (
+        f"-v {xdg_cache / 'uv'}:{xdg_cache / 'uv'}"
+        in (env_xdg["CIBW_CONTAINER_ENGINE"])
+    )
+
+    # 3. Explicit external UV_CACHE_DIR is created and mounted into Docker, and
+    # a receipted uv outside toolroom home has its parent mounted and passed.
+    ext_uv = tmp_path / "external-uv-cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(ext_uv))
+    uv_bin_dir = tmp_path / "receipted-uv-bin"
+    uv_bin_dir.mkdir()
+    uv_exe = uv_bin_dir / ("uv.exe" if sys.platform == "win32" else "uv")
+    uv_exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    uv_exe.chmod(0o755)
+    receipts_dir = root / ".toolenv" / "receipts"
+    receipts_dir.mkdir(parents=True)
+    (receipts_dir / "uv.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "tool": "uv",
+                "version": "0.11.25",
+                "host": "linux-x64",
+                "kind": "download",
+                "mode": "path",
+                "deployment": "sha256:" + "0" * 64,
+                "tool_dir": str(uv_bin_dir),
+                "paths": [str(uv_bin_dir)],
+                "env": {},
+                "entry_points": [uv_exe.name],
+            }
+        ),
+        encoding="utf-8",
+    )
     env_ext = _consumer.cmake_conan_environment(
         root,
         tools_fn=lambda _r: (str(provider), str(tmp_path / "bin"), ""),
         version_fn=lambda _r, _c: "2.35.0",
     )
-    assert ext_pip.is_dir()
-    assert env_ext["PIP_CACHE_DIR"] == str(ext_pip)
-    assert f"-v {ext_pip}:{ext_pip}" in env_ext["CIBW_CONTAINER_ENGINE"]
+    assert ext_uv.is_dir()
+    assert env_ext["UV_CACHE_DIR"] == str(ext_uv)
+    assert f"-v {ext_uv}:{ext_uv}" in env_ext["CIBW_CONTAINER_ENGINE"]
+    assert f"-v {uv_bin_dir}:{uv_bin_dir}" in env_ext["CIBW_CONTAINER_ENGINE"]
+    assert str(uv_exe) in env_ext["CIBW_BEFORE_ALL_LINUX"]
 
 
 @pytest.mark.skipif(
     sys.platform == "win32", reason="container_conan_install runs in a Linux container"
 )
-def test_container_conan_install_chowns_pip_cache_when_set(tmp_path: Path) -> None:
-    """The Linux install command returns PIP_CACHE_DIR ownership when set."""
+def test_container_conan_install_bootstraps_via_uv_or_pip_and_chowns_uv_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux install prefers uv, falls back to pip --no-cache-dir, and chowns."""
     import subprocess
 
-    line = _consumer.container_conan_install("2.35.0")
-    assert "PIP_CACHE_DIR" in line
-    # Execute just the chown guard fragment with stand-in stat/chown tools.
-    prefix = "ninja && "
-    suffix = " && ln -sf"
-    guard = line[line.index(prefix) + len(prefix) : line.index(suffix)]
-    assert 'chown -R "$(stat -c %u:%g "$PIP_CACHE_DIR")" "$PIP_CACHE_DIR"' in guard
+    conan_venv = tmp_path / "conan-venv"
+    monkeypatch.setattr(_consumer, "CONTAINER_CONAN", str(conan_venv))
+    line = _consumer.container_conan_install("2.35.0", uv=str(tmp_path / "bin" / "uv"))
+    assert "UV_CACHE_DIR" in line
+    assert "PIP_CACHE_DIR" not in line
+    fragment = line[: line.index(" && ln -sf")]
 
     stand_ins = tmp_path / "bin"
     stand_ins.mkdir()
@@ -893,26 +939,45 @@ def test_container_conan_install_chowns_pip_cache_when_set(tmp_path: Path) -> No
     for name, body in (
         ("stat", "echo 1001:118"),
         ("chown", f'echo "chown $*" >> "{said}"'),
+        ("uv", f'echo "uv $*" >> "{said}"'),
+        ("python", f'echo "python $*" >> "{said}"'),
     ):
         script = stand_ins / name
         script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         script.chmod(0o755)
+    pip_bin = conan_venv / "bin" / "pip"
+    pip_bin.parent.mkdir(parents=True)
+    pip_bin.write_text(f'#!/bin/sh\necho "pip $*" >> "{said}"\n', encoding="utf-8")
+    pip_bin.chmod(0o755)
     path = os.pathsep.join((str(stand_ins), "/usr/bin", "/bin"))
 
-    # Unset PIP_CACHE_DIR does nothing.
-    subprocess.run(["sh", "-c", guard], env={"PATH": path}, check=True)
-    assert not said.exists()
-
-    # Set PIP_CACHE_DIR pointing to an existing directory chowns it.
-    pip_cache = tmp_path / "pip-cache"
-    pip_cache.mkdir()
+    # 1. With uv present and UV_CACHE_DIR set: uses uv venv + uv pip --link-mode=copy
+    # and chowns UV_CACHE_DIR.
+    uv_cache = tmp_path / "uv-cache"
+    uv_cache.mkdir()
     subprocess.run(
-        ["sh", "-c", guard],
-        env={"PATH": path, "PIP_CACHE_DIR": str(pip_cache)},
+        ["sh", "-c", fragment],
+        env={"PATH": path, "UV_CACHE_DIR": str(uv_cache)},
         check=True,
     )
     assert said.read_text(encoding="utf-8").splitlines() == [
-        f"chown -R 1001:118 {pip_cache}"
+        "uv --version",
+        f"uv venv --python python {conan_venv}",
+        f"uv pip install --python {conan_venv}/bin/python"
+        " --link-mode=copy --quiet conan==2.35.0 ninja",
+        f"chown -R 1001:118 {uv_cache}",
+    ]
+
+    # 2. Without executable uv and UV_CACHE_DIR unset: falls back to python -m venv
+    # + pip --no-cache-dir and skips chown.
+    said.unlink()
+    uv_script = stand_ins / "uv"
+    uv_script.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    uv_script.chmod(0o755)
+    subprocess.run(["sh", "-c", fragment], env={"PATH": path}, check=True)
+    assert said.read_text(encoding="utf-8").splitlines() == [
+        f"python -m venv {conan_venv}",
+        "pip install --no-cache-dir --quiet conan==2.35.0 ninja",
     ]
 
 

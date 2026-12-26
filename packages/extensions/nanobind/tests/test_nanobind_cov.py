@@ -42,22 +42,25 @@ def test_conan_environment_linux_container_with_and_without_workspace(
         lambda _root: (str(provider), str(tmp_path / "bin"), ""),
     )
     monkeypatch.setattr(_container, "conan_version", lambda _root, _conan: "2.32.0")
+    fake_home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
     monkeypatch.setenv("CONAN_HOME", str(conan_home))
-    monkeypatch.delenv("PIP_CACHE_DIR", raising=False)
-    monkeypatch.setenv("FOOTMAN_CACHE_DIR", str(tmp_path / "footman-cache"))
+    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
     monkeypatch.setattr(sys, "platform", "linux")
 
     # Without conanws.yml: Linux env sets mounts and before-all install only.
     env_no_ws = _container.conan_environment(root)
     assert env_no_ws["CMAKE_CONAN_PROVIDER"] == str(provider)
     assert env_no_ws["CONAN_HOME"] == str(conan_home)
-    default_pip = footman.cache_dir() / "conan" / "pip"
-    assert env_no_ws["PIP_CACHE_DIR"] == str(default_pip)
-    assert default_pip.is_dir()
+    default_uv = fake_home / ".cache" / "uv"
+    assert env_no_ws["UV_CACHE_DIR"] == str(default_uv)
+    assert default_uv.is_dir()
     assert not (home.root / "pip").exists()
     assert env_no_ws["CIBW_ENVIRONMENT_PASS_LINUX"] == (
         "CMAKE_CONAN_PROVIDER CONAN_HOME CONAN_INSTALL_ARGS"
-        " SKBUILD_WHEEL_PY_API CMAKE_ARGS PIP_CACHE_DIR"
+        " SKBUILD_WHEEL_PY_API CMAKE_ARGS UV_CACHE_DIR"
     )
     assert env_no_ws["CIBW_BEFORE_ALL_LINUX"] == _container.container_conan_install(
         "2.32.0"
@@ -65,7 +68,7 @@ def test_conan_environment_linux_container_with_and_without_workspace(
     assert env_no_ws["CIBW_CONTAINER_ENGINE"].startswith("docker; create_args: ")
     assert f"-v {root}:{root}" in env_no_ws["CIBW_CONTAINER_ENGINE"]
     assert f"-v {home.root}:{home.root}" in env_no_ws["CIBW_CONTAINER_ENGINE"]
-    assert f"-v {default_pip}:{default_pip}" in env_no_ws["CIBW_CONTAINER_ENGINE"]
+    assert f"-v {default_uv}:{default_uv}" in env_no_ws["CIBW_CONTAINER_ENGINE"]
     assert f"-v {conan_home}:{conan_home}" in env_no_ws["CIBW_CONTAINER_ENGINE"]
     assert _container.CONTAINER_WORKSPACE not in env_no_ws["CIBW_CONTAINER_ENGINE"]
 

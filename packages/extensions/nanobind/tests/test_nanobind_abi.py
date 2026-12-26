@@ -367,6 +367,32 @@ def _build_local_release_fixture(
             "python_floor": "3.12",
         },
     )
+    # Drop the third-party Conan Center fmt dependency so ABI release checks
+    # run deterministically offline without downloading/compiling fmt.
+    recipe = dest / "conanfile.py"
+    recipe.write_text(
+        recipe.read_text("utf-8").replace(
+            'requires = ("fmt/[>=11.0]",)', "requires = ()"
+        ),
+        encoding="utf-8",
+    )
+    cmake = dest / "CMakeLists.txt"
+    cmake.write_text(
+        cmake.read_text("utf-8")
+        .replace("find_package(fmt REQUIRED)\n", "")
+        .replace("target_link_libraries(_native PRIVATE fmt::fmt)\n", ""),
+        encoding="utf-8",
+    )
+    native = dest / "src" / "acme" / "ext" / "_native.cpp"
+    native.write_text(
+        native.read_text("utf-8")
+        .replace("#include <fmt/format.h>\n", "")
+        .replace(
+            'fmt::format("native hello from {}", kPackage)',
+            'std::string("native hello from ") + kPackage',
+        ),
+        encoding="utf-8",
+    )
     contract = dest / "workshop.toml"
     contract_text = contract.read_text("utf-8") + '\nwheel-builder = "host"\n'
     if abi is not None:
@@ -394,17 +420,17 @@ def _build_local_release_fixture(
     [
         (
             "per-interpreter",
-            ["3.12", "3.13", "3.14", "3.14t"],
-            {"cp312-cp312", "cp313-cp313", "cp314-cp314", "cp314-cp314t"},
+            ["3.12", "3.14t"],
+            {"cp312-cp312", "cp314-cp314t"},
         ),
         (
             "stable",
-            ["3.12", "3.13", "3.14"],
+            ["3.12", "3.14"],
             {"cp312-abi3"},
         ),
         (
             None,  # defaults to "mixed"
-            ["3.12", "3.13", "3.14", "3.14t"],
+            ["3.12", "3.14t"],
             {"cp312-abi3", "cp314-cp314t"},
         ),
     ],

@@ -173,13 +173,33 @@ def container_conan_wrapper(conan: str = f"{CONTAINER_CONAN}/bin/conan") -> str:
     )
 
 
-def container_conan_install(version: str) -> str:
+def _linux_uv_cache_dir() -> Path:
+    """Return the host ``uv`` cache directory to bind-mount into Linux containers."""
+    if raw := os.environ.get("UV_CACHE_DIR"):
+        return Path(raw)
+    if xdg := os.environ.get("XDG_CACHE_HOME"):
+        return Path(xdg) / "uv"
+    return Path.home() / ".cache" / "uv"
+
+
+def container_conan_install(version: str, *, uv: str = "uv") -> str:
     """The shell line a Linux build container runs before any wheel builds."""
+    candidates = " ".join(dict.fromkeys((shlex.quote(uv), "uv")))
     return (
-        f"python -m venv {CONTAINER_CONAN}"
-        f" && {CONTAINER_CONAN}/bin/pip install --quiet conan=={version} ninja"
-        ' && if [ -n "${PIP_CACHE_DIR:-}" ] && [ -d "$PIP_CACHE_DIR" ]; then'
-        ' chown -R "$(stat -c %u:%g "$PIP_CACHE_DIR")" "$PIP_CACHE_DIR"; fi'
+        f'_uv=""; for _cand in {candidates}; do'
+        ' if "$_cand" --version >/dev/null 2>&1; then _uv="$_cand"; break; fi;'
+        " done;"
+        ' if [ -n "$_uv" ]; then'
+        f' "$_uv" venv --python python {CONTAINER_CONAN}'
+        f' && "$_uv" pip install --python {CONTAINER_CONAN}/bin/python'
+        f" --link-mode=copy --quiet conan=={version} ninja;"
+        " else"
+        f" python -m venv {CONTAINER_CONAN}"
+        f" && {CONTAINER_CONAN}/bin/pip install --no-cache-dir --quiet"
+        f" conan=={version} ninja;"
+        " fi"
+        ' && if [ -n "${UV_CACHE_DIR:-}" ] && [ -d "$UV_CACHE_DIR" ]; then'
+        ' chown -R "$(stat -c %u:%g "$UV_CACHE_DIR")" "$UV_CACHE_DIR"; fi'
         f" && ln -sf {CONTAINER_CONAN}/bin/ninja /usr/local/bin/ninja"
         f" && {write_script(CONTAINER_CONAN_COMMAND, container_conan_wrapper())}"
     )
@@ -212,7 +232,7 @@ def cmake_conan_environment(
     version_fn: Callable[[Path, str], str] | None = None,
 ) -> dict[str, str]:
     """Build the ``cmake-conan`` + container environment for a CMake consumer."""
-    from livery.workshop import store_home
+    from livery.workshop import store_home, try_deployed_tool
 
     home = store_home()
     resolve_tools = conan_tools if tools_fn is None else tools_fn
@@ -228,26 +248,30 @@ def cmake_conan_environment(
             if rust_env.get(key):
                 env[key] = rust_env[key]
     if sys.platform.startswith("linux"):
-        pip_cache = (
-            Path(raw_pip)
-            if (raw_pip := os.environ.get("PIP_CACHE_DIR"))
-            else footman.cache_dir() / "conan" / "pip"
+        uv_cache = _linux_uv_cache_dir()
+        uv_cache.mkdir(parents=True, exist_ok=True)
+        uv_bin = try_deployed_tool(root, "uv")
+        mount_paths: tuple[Path, ...] = (
+            root,
+            home.root,
+            conan_home,
+            uv_cache,
+            Path(provider).parent,
+            *((uv_bin.parent,) if uv_bin is not None else ()),
         )
-        pip_cache.mkdir(parents=True, exist_ok=True)
-        mounts = container_mounts(
-            (root, home.root, conan_home, pip_cache, Path(provider).parent)
-        )
+        mounts = container_mounts(mount_paths)
         workspace = container_workspace(root)
         if workspace is not None:
             mounts += f" -v {workspace}:{CONTAINER_WORKSPACE}:ro"
-        env["PIP_CACHE_DIR"] = str(pip_cache)
+        env["UV_CACHE_DIR"] = str(uv_cache)
         env["CIBW_ENVIRONMENT_PASS_LINUX"] = (
             "CMAKE_CONAN_PROVIDER CONAN_HOME CONAN_INSTALL_ARGS"
-            " SKBUILD_WHEEL_PY_API CMAKE_ARGS PIP_CACHE_DIR"
+            " SKBUILD_WHEEL_PY_API CMAKE_ARGS UV_CACHE_DIR"
         )
         env["CIBW_CONTAINER_ENGINE"] = f"docker; create_args: {mounts}"
         env["CIBW_BEFORE_ALL_LINUX"] = container_conan_install(
-            resolve_version(root, conan)
+            resolve_version(root, conan),
+            uv=str(uv_bin) if uv_bin is not None else "uv",
         )
     return env
 
