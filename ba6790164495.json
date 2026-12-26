@@ -1,0 +1,1 @@
+{"base_sha": "ee5b67399fb70a2146a6ee9f6444c96021e9f826", "batch_id": "ba6790164495", "branch": "livery-queue/batch-ba6790164495", "expected_trees": ["e8eda27325d668f32b847c3f1bda2341c7a91463"], "extra_bases": [], "member_bases": ["fix-2275-fix-forge-gitlab-ci-pipeline-variables-m"], "members": [2281], "parent_batch": "", "schema": 1, "when": "2026-12-17T12:27:45.380197+00:00"}

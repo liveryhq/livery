@@ -1,0 +1,1 @@
+{"base_sha": "9c0624f4e4d7651f7e822795c98ae6079319fea1", "batch_id": "09bfdd85f19e", "branch": "livery-queue/batch-09bfdd85f19e", "expected_trees": ["f910d5968e9f3b8e6e9fb57fd6a8d00445ec015a"], "extra_bases": [], "member_bases": ["feat-extensions-tags-and-registry"], "members": [2305], "parent_batch": "", "schema": 1, "when": "2026-12-18T04:11:54.321888+00:00"}

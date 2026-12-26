@@ -1,0 +1,1 @@
+{"base_sha": "29b4455e830003a10833bd738467a1ea0d6a64c8", "batch_id": "036c82b59ebc", "branch": "livery-queue/batch-036c82b59ebc", "expected_trees": ["b0b99afc40d61da99be6e3bfba8b1d129ed26b7f"], "extra_bases": [], "member_bases": ["refactor-cleanup-c6"], "members": [2262], "parent_batch": "", "schema": 1, "when": "2026-12-17T00:49:48.509064+00:00"}

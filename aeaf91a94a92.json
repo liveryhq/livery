@@ -1,0 +1,1 @@
+{"base_sha": "f06f7362637213676dcc1bf9bcb18a0bd919bd01", "batch_id": "aeaf91a94a92", "branch": "livery-queue/batch-aeaf91a94a92", "expected_trees": ["487ded72b82a7856141e9d9a692d30e8900ea190"], "extra_bases": [], "member_bases": ["fix-narrowing-lazy-workspace-answers"], "members": [2175], "parent_batch": "", "schema": 1, "when": "2026-12-13T19:54:19.614817+00:00"}

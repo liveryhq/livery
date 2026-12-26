@@ -1,0 +1,1 @@
+{"base_sha": "0fe971e1a8ece2ddc95f831d68b66d8f2405ad18", "batch_id": "c645edf1ec02", "branch": "livery-queue/batch-c645edf1ec02", "expected_trees": ["94e953a5befd71c2a55299f040e076b35e875690"], "extra_bases": [], "member_bases": ["feat-2313-fix-footman-pass-k-in-test-app-base-exce"], "members": [2315], "parent_batch": "", "schema": 1, "when": "2026-12-18T06:33:18.289127+00:00"}
