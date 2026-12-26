@@ -15,8 +15,9 @@ MAGIC_PROLLY: Final = b"SRP1"
 SCHEMA_GENERIC: Final = 0
 SCHEMA_DIRECTORY: Final = 1
 SCHEMA_REFS: Final = 2
+SCHEMA_BLOB_MAP: Final = 3
 VALID_SCHEMAS: Final[frozenset[int]] = frozenset(
-    {SCHEMA_GENERIC, SCHEMA_DIRECTORY, SCHEMA_REFS}
+    {SCHEMA_GENERIC, SCHEMA_DIRECTORY, SCHEMA_REFS, SCHEMA_BLOB_MAP}
 )
 MAX_PROLLY_LEVEL: Final = 255
 
@@ -71,6 +72,8 @@ def _validate_leaf_entry(schema_id: int, key: bytes, value: cbor.Value) -> None:
             raise FormatError(
                 "ref prolly value must be a 32-byte digest or conflict list"
             )
+    elif schema_id == SCHEMA_BLOB_MAP:
+        _check_digest(value, "blob-map prolly value")
 
 
 @dataclass(frozen=True)

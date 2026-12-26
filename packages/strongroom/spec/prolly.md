@@ -19,6 +19,7 @@ the root digest.
 - `0`: generic sorted map (`bstr -> any`).
 - `1`: large directory (`name_utf8 -> tree entry tail`).
 - `2`: ref namespace (`ref_key_utf8 -> digest | sorted conflict list`).
+- `3`: blob map (`bstr -> 32-byte object digest`).
 
 Parent-pointer aggregates enable `O(log N)` positional `rank(i)` alongside
 `O(log N)` lookup, range scan, and `O(k log N)` subtree-skipping `diff` and

@@ -692,3 +692,123 @@ def test_remote_pack_cache_avoids_thrashing_and_lazy_heads(tmp_path: Path) -> No
     with pytest.raises(MissingObject):
         unr_dst.get(d_a[0])
     unr_dst.close()
+
+
+def test_schema_blob_map_reachable_sweep_and_auto_delta_compact(
+    tmp_path: Path,
+) -> None:
+    """Cover SCHEMA_BLOB_MAP GC traversal, live_digests, and auto_delta compaction."""
+    import random
+
+    from livery.strongroom import (
+        SCHEMA_BLOB_MAP,
+        SCHEMA_GENERIC,
+        EngineBlockStore,
+        Namespace,
+        Store,
+        prolly_build_from_sorted,
+        sweep,
+    )
+    from livery.strongroom._formats._compression import ENCODING_ZSTD_DELTA
+    from livery.strongroom._formats._pack import decode_idx, rebuild_idx_from_pack
+
+    ns = Namespace(
+        "maps",
+        mutation="volatile",
+        merge="map-union",
+        history="none",
+        durability="os",
+    )
+    store = Store.create(
+        tmp_path / "blob_map_store",
+        namespaces=[ns],
+        policy=StoragePolicy(pack_threshold=256 * 1024),
+        auto_seal=True,
+    )
+    blocks = EngineBlockStore(store.engine)
+    rng = random.Random(20261226)
+
+    tiny = b"tiny"  # < 64 bytes, excluded from auto_delta candidates.
+    small_base = b"S" * 80  # enters recent_bases; < min_base_len for 4 KiB targets.
+    base_4k = bytes((i * 31 + 7) & 0xFF for i in range(4096))
+    sim_1 = base_4k[:-32] + b"ALPHA_VARIANT_ONE_0123456789abcd"
+    sim_2 = base_4k[:-32] + b"BRAVO_VARIANT_TWO_0123456789wxyz"
+    rand_1 = rng.randbytes(4096)
+    rand_2 = rng.randbytes(4096)
+    dead_packed = b"dead-packed-payload-" * 8
+
+    all_live = [tiny, small_base, base_4k, sim_1, sim_2, rand_1, rand_2]
+    live_digests = store.engine.put_many([(b, None) for b in all_live])
+    dead_d = store.engine.put(dead_packed)
+    store.seal()
+
+    # Pack a second loose dead file (> pack_threshold) to check sweep + live_digests.
+    dead_loose = rng.randbytes(300 * 1024)
+    dead_loose_d = store.engine.put(dead_loose)
+    assert store.engine._loose_path(dead_loose_d).is_file()
+
+    # Build a SCHEMA_BLOB_MAP root pointing to every live digest.
+    pairs = sorted(
+        ((f"k{i}".encode(), d) for i, d in enumerate(live_digests)),
+        key=lambda item: item[0],
+    )
+    map_root = prolly_build_from_sorted(blocks, pairs, schema_id=SCHEMA_BLOB_MAP)
+    generic_root = prolly_build_from_sorted(
+        blocks, [(b"meta", 1)], schema_id=SCHEMA_GENERIC
+    )
+    store.ref_engine.set_refs("maps", {"entries": map_root, "generic": generic_root})
+    store.seal()
+
+    # Store.reachable() traverses SCHEMA_BLOB_MAP and includes all mapped blobs.
+    reachable = store.reachable(Digest("sha256", map_root.hex()))
+    for d in live_digests:
+        assert Digest("sha256", d.hex()) in reachable
+    assert Digest("sha256", dead_d.hex()) not in reachable
+
+    # sweep() retains mapped blobs in res.live_digests and deletes dead loose file.
+    sw = sweep(store.engine, store.ref_engine)
+    for d in live_digests:
+        assert d in sw.live_digests
+    assert dead_d not in sw.live_digests
+    assert dead_loose_d not in sw.live_digests
+    assert sw.deleted_loose == 1
+
+    # Secondary readers opened before compaction verify stale-midx reload & cache
+    # eviction once the old pack is unlinked.
+    reader_uncached = Store.open(store.root)
+    reader_uncached.objects()
+    reader_cached = Store.open(store.root)
+    assert reader_cached.engine.get(live_digests[0]) == tiny
+
+    # auto_delta with delta_window=0 is a no-op for delta pairing.
+    res_no_delta = store.compact(
+        live_digests=set(sw.live_digests),
+        auto_delta=True,
+        delta_window=0,
+    )
+    assert res_no_delta.packs_after == 1
+    assert store.engine.stat(dead_d).location == "absent"
+    assert reader_uncached.engine.get(live_digests[2]) == base_4k
+    reader_cached.objects()
+    assert reader_cached.engine._pack_data_cache == {}
+    reader_uncached.close()
+    reader_cached.close()
+
+    # auto_delta with delta_window=2 pairs sim_1 and sim_2 as depth-1 deltas and
+    # evicts from recent_bases once rand_1/rand_2 overflow the window.
+    res_delta = store.compact(
+        live_digests=set(sw.live_digests),
+        train_dict=True,
+        auto_delta=True,
+        delta_window=2,
+    )
+    assert res_delta.packs_after == 1
+    pack_path = next((store.root / "objects" / "pack").glob("*.pack"))
+    idx_path = pack_path.with_suffix(".idx")
+    idx = decode_idx(idx_path.read_bytes())
+    assert any(row[3] == ENCODING_ZSTD_DELTA for row in idx.rows)
+    assert rebuild_idx_from_pack(pack_path.read_bytes()) == idx_path.read_bytes()
+
+    for expected, d in zip(all_live, live_digests, strict=True):
+        assert store.engine.get(d) == expected
+    store.close()

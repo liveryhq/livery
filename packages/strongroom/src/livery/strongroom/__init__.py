@@ -64,11 +64,15 @@ if TYPE_CHECKING:
     from livery.strongroom._formats._policy import MutationMode as MutationMode
     from livery.strongroom._formats._policy import NamespaceConfig as NamespaceConfig
     from livery.strongroom._formats._policy import StoragePolicy as StoragePolicy
+    from livery.strongroom._formats._prolly import SCHEMA_BLOB_MAP as SCHEMA_BLOB_MAP
     from livery.strongroom._formats._prolly import SCHEMA_GENERIC as SCHEMA_GENERIC
     from livery.strongroom._formats._prolly import ProllyChild as ProllyChild
     from livery.strongroom._formats._prolly import ProllyInternal as ProllyInternal
     from livery.strongroom._formats._prolly import ProllyLeaf as ProllyLeaf
     from livery.strongroom._formats._prolly import ProllyNode as ProllyNode
+    from livery.strongroom._formats._prolly import (
+        decode_prolly_node as decode_prolly_node,
+    )
     from livery.strongroom._formats._recipe import ChunkSeg as ChunkSeg
     from livery.strongroom._formats._recipe import HoleSeg as HoleSeg
     from livery.strongroom._formats._recipe import LiteralSeg as LiteralSeg
@@ -218,6 +222,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "RefTampered": ("livery.strongroom._errors", "RefTampered"),
     "Rung": ("livery.strongroom._rungs", "Rung"),
     "RungUnavailable": ("livery.strongroom._rungs", "RungUnavailable"),
+    "SCHEMA_BLOB_MAP": ("livery.strongroom._formats._prolly", "SCHEMA_BLOB_MAP"),
     "SCHEMA_GENERIC": ("livery.strongroom._formats._prolly", "SCHEMA_GENERIC"),
     "ScrubReport": ("livery.strongroom._store", "ScrubReport"),
     "ShedReport": ("livery.strongroom._store", "ShedReport"),
@@ -246,6 +251,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "WriterLease": ("livery.strongroom._formats._records", "WriterLease"),
     "check_timestamp": ("livery.strongroom._formats._records", "check_timestamp"),
     "compact": ("livery.strongroom._compact", "compact"),
+    "decode_prolly_node": ("livery.strongroom._formats._prolly", "decode_prolly_node"),
     "digest_of": ("livery.strongroom._digest", "digest_of"),
     "digest_stream": ("livery.strongroom._digest", "digest_stream"),
     "fetch_url": ("livery.strongroom._sources", "fetch_url"),
@@ -268,6 +274,7 @@ __all__ = [
     "NAME_BUDGET",
     "PROLLY_MISSING",
     "RUNGS",
+    "SCHEMA_BLOB_MAP",
     "SCHEMA_GENERIC",
     "SHA256",
     "Algorithm",
@@ -365,6 +372,7 @@ __all__ = [
     "cbor",
     "check_timestamp",
     "compact",
+    "decode_prolly_node",
     "digest_of",
     "digest_stream",
     "fetch_url",

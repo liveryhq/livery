@@ -482,6 +482,12 @@ class ObjectEngine:
                 decoded = decode_midx(raw, algorithm=self.manifest.algorithm)
             except FormatError:
                 return
+            active_packs = set(decoded.pack_names)
+            with self._pack_fd_lock:
+                for cached_name in list(self._pack_data_cache):
+                    if cached_name not in active_packs:
+                        self._pack_data_cache.pop(cached_name, None)
+                        self._pack_idx_cache.pop(cached_name, None)
             self._midx = decoded
             self._midx_stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
 
@@ -1107,7 +1113,10 @@ class ObjectEngine:
             rec = midx.lookup(digest)
             if rec is not None and rec.pack_id != LOOSE_PACK_ID:
                 pack_name = midx.pack_names[rec.pack_id - 1]
-                return self._read_from_pack(pack_name, rec.offset_or_size, digest)
+                try:
+                    return self._read_from_pack(pack_name, rec.offset_or_size, digest)
+                except FileNotFoundError:
+                    self._close_pack_cache(pack_name)
         loose = self._loose_path(digest)
         if loose.is_file():
             data = loose.read_bytes()
