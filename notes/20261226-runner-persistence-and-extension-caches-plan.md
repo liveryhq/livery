@@ -1,0 +1,200 @@
+# Runner persistence, extension cache seam, and container cache unification plan
+
+Status: active
+
+## Ground-truth contracts (do not violate)
+
+1. **Runtime-adaptive ephemeral, persistent, and mixed CI fleets.**
+   A single rendered workflow supports ephemeral runners, persistent runners, and
+   mixed matrices of both in the same repository without specialising workflow
+   definitions by forge kind. Directory placement switches at runtime per runner
+   from environment variables (`LIVERY_RUNNER_CACHE_DIR`, `LIVERY_RUNNER_SLOT`,
+   `FOOTMAN_DATA_DIR`, `UV_CACHE_DIR`). Emitted `actions/cache` steps carry
+   runtime `if:` guards so persistent legs skip wasteful tarball downloads and
+   uploads while ephemeral legs restore and save normally. Store sweeping
+   (`_sweep_store`) checks whether `FOOTMAN_DATA_DIR` lies inside `RUNNER_TEMP`
+   rather than branching on `GITEA_ACTIONS`.
+2. **Extension-owned mutable cache and prune seam (never `toolroom-registry`).**
+   `toolroom-registry` JSONL records hold immutable supply and install-layout
+   facts only (for example `CMAKE_CONAN_PROVIDER = "{tool_dir}/conan_provider.cmake"`).
+   Mutable third-party tool caches, state homes, concurrency modes
+   (`shared` | `slot` | `job`), `hash-files`, link-free `save-paths`, and
+   `prepare` / `prune` callables live on extensions (`extension.toml` plus
+   optional Python hooks). `livery.workshop` stays 100% language-neutral and
+   passes `test_workshop_vocabulary.py` and `test_workshop_without_docs.py`.
+   Never create `livery/__init__.py`; `livery.forge` stays stdlib-only at
+   import time.
+3. **Link-free, credential-free ephemeral cache archives.**
+   Ephemeral CI cache roundtrips archive only declared `save-paths` after
+   `fm ci.cache.prepare` strips credentials, hardlink/view trees, and unpacked
+   build scratch so tarballs stay compact, deterministic, and safe across jobs.
+4. **Single Python package cache (`UV_CACHE_DIR`) across host and Linux build containers.**
+   `livery.extensions.conan` bind-mounts `UV_CACHE_DIR` into Linux
+   `cibuildwheel` containers and bootstraps `/opt/workshop-conan` with
+   `uv venv --python python` and `uv pip install --link-mode=copy`, returning
+   cache ownership to host `UID:GID` and eliminating `~/.cache/footman/conan/pip`
+   (`PIP_CACHE_DIR`). Custom containers lacking `uv` fall back cleanly to
+   `python -m venv` with `pip install --no-cache-dir`.
+5. **Explicit lodge persistence modes.**
+   `fm lodge.up` and `fm lodge.create` default to `--cache=persistent` and
+   support `ephemeral` plus per-runner `:persistent` / `:ephemeral` qualifiers.
+   Persistent lodges wire `LIVERY_RUNNER_CACHE_DIR` and per-worker
+   `LIVERY_RUNNER_SLOT` so `uv`, `toolroom`, `CARGO_HOME`, and per-slot
+   `CONAN_HOME` stay warm and race-free across jobs; ephemeral lodges exercise
+   `$RUNNER_TEMP` and cache archive roundtrips end-to-end.
+6. **120-second per-test hang budget and `100.0%` coverage floor.**
+   Never raise the global `faulthandler_timeout = "120"` hang detector in
+   `pytest.toml` and never lower package coverage floors or add
+   `# pragma: no cover`.
+
+## Phases
+
+### Phase 1: Unify Linux container bootstrap on `UV_CACHE_DIR` and eliminate `nanobind` 120s timeout flakes
+
+Status: pending
+Depends on: none
+
+Deliverables:
+
+- `packages/extensions/conan/src/livery/extensions/conan/_consumer.py`: add
+  `_linux_uv_cache_dir()` (`UV_CACHE_DIR`, then `$XDG_CACHE_HOME/uv`, then
+  `~/.cache/uv`); update `container_conan_install(version, *, uv="uv")` to
+  prefer `uv venv` + `uv pip install --link-mode=copy` (falling back to
+  `python -m venv` + `pip install --no-cache-dir` only when no executable `uv`
+  exists) and return `UV_CACHE_DIR` ownership to host `UID:GID`; update
+  `cmake_conan_environment` to bind-mount `UV_CACHE_DIR` and receipted `uv`'s
+  parent directory instead of `PIP_CACHE_DIR` / `footman.cache_dir() / "conan" / "pip"`.
+- `packages/extensions/nanobind/src/livery/extensions/nanobind/_container.py`:
+  forward `*, uv: str = "uv"` in `container_conan_install`.
+- `packages/extensions/conan/tests/test_conan_consumer.py` and
+  `packages/extensions/nanobind/tests/test_nanobind_cov.py`: replace
+  `PIP_CACHE_DIR` assertions with `UV_CACHE_DIR` resolution, mounting, `uv`
+  bootstrap, `pip --no-cache-dir` fallback, and `chown` coverage.
+- `packages/extensions/nanobind/tests/test_nanobind_abi.py`: strip the
+  Conan Center `fmt/[>=11.0]` download/compile from `_build_local_release_fixture`
+  and narrow `test_local_release_builds_and_validates_all_abi_modes` to boundary
+  interpreters (`["3.12", "3.14t"]` for `per-interpreter` and `mixed`;
+  `["3.12", "3.14"]` for `stable`).
+- `packages/extensions/nanobind/tests/test_nanobind_kind.py`: include `"uv"` in
+  `build_rig`'s `materialise_test_toolenv` tuple and replace third-party
+  `fmt/[>=11.0]` in `_consume_the_library` with first-party
+  `acme-geometry/[^0.1.0]` (leaving
+  `test_the_rendered_extension_configures_from_its_preset` proving real `fmt`
+  resolution on the host).
+
+Acceptance:
+
+- [ ] `grep -rn "PIP_CACHE_DIR" packages/extensions/conan packages/extensions/nanobind` returns no matches.
+- [ ] `fm check` exits 0 with `100.0%` coverage on `livery-extensions-conan` and `livery-extensions-nanobind`.
+- [ ] `test_local_release_builds_and_validates_all_abi_modes` and `test_the_wheel_is_platform_tagged_and_imports` complete well inside the 120s `faulthandler_timeout`.
+
+### Phase 2: Extension cache and prune seam and runtime mixed-fleet persistence
+
+Status: pending
+Depends on: Phase 1
+
+Deliverables:
+
+- Extend the `[ci.cache]` / cache declaration contract in
+  `packages/workshop/src/livery/workshop/contract.toml` and
+  `packages/workshop/src/livery/workshop/_declaration.py` with `env`,
+  `sharing` (`"shared" | "slot" | "job"`), `hash-files`, `save-paths`, and an
+  optional `prepare` / `prune` callable (`"module:function"`).
+- Resolve runtime cache placement in one place across
+  `packages/workshop/src/livery/workshop/_entry.py`, `_variables.py`, and
+  `_ci_generate.py`:
+  - desk: native tool default (unchanged);
+  - persistent CI (`LIVERY_RUNNER_CACHE_DIR` set): `<cache>/<name>` for
+    `shared`, `<cache>/slots/<slot>/<name>` for `slot`;
+  - ephemeral CI: `$RUNNER_TEMP/<name>` (or `.workshop/cache/<name>` on
+    GitLab), archiving only declared `save-paths`.
+- Update `packages/ci/src/livery/ci/_actions.py` so emitted `CacheSpec` steps
+  carry a runtime `if:` guard skipping `actions/cache` downloads and uploads on
+  persistent runners inside mixed matrices.
+- Update `_sweep_store` in `packages/workshop/src/livery/workshop/_ci_tasks.py`
+  to branch on whether `FOOTMAN_DATA_DIR` lives inside `RUNNER_TEMP` rather than
+  on `GITEA_ACTIONS`.
+- Wire `fm ci.cache.prepare` and `fm doctor` to invoke extension-declared
+  `prepare` / `prune` hooks.
+- Re-render `setup.sh` and `.github/workflows/*.yml` via `fm sync`.
+
+Acceptance:
+
+- [ ] `fm check` exits 0 with `100.0%` coverage on modified packages and `test_workshop_vocabulary.py` passing.
+- [ ] Generated workflow tests prove persistent legs skip `actions/cache` while ephemeral legs restore and save declared `save-paths`.
+- [ ] `fm drift.check` exits 0 after `fm sync`.
+
+### Phase 3: Migrate `rust`, `conan`, and `python`/`uv` caches onto the extension seam
+
+Status: pending
+Depends on: Phase 2
+
+Deliverables:
+
+- `packages/extensions/rust`: declare `CARGO_HOME` with `sharing = "shared"`,
+  `hash-files = ["Cargo.lock"]`, `save-paths = ["registry/index", "registry/cache", "git/db"]`,
+  and a `prepare` hook stripping unpacked `registry/src`, `bin`, and
+  `credentials.toml`.
+- `packages/extensions/conan`: declare `CONAN_HOME` with `sharing = "slot"`,
+  `hash-files = ["packages/**/conanfile.py", "conanws.yml"]`, and a `prepare`
+  hook running `conan cache clean "*" -b -s -d` and removing auth credentials.
+- Unify `uv`'s hardcoded pruning in `_ci_tasks.py` and `_doctor.py` onto the
+  same extension cache and prune seam.
+
+Acceptance:
+
+- [ ] `fm check` exits 0 with `100.0%` coverage on `rust`, `conan`, `python`, and `workshop`.
+- [ ] Unit tests prove `rust`'s `prepare` strips `registry/src` and credentials while preserving `registry/index`, `registry/cache`, and `git/db`.
+- [ ] Unit tests prove `conan`'s `prepare` invokes cache cleaning and removes credentials while keeping binary packages.
+
+### Phase 4: Explicit persistent, ephemeral, and mixed runner cache modes in `livery-lodge`
+
+Status: pending
+Depends on: Phase 3
+
+Deliverables:
+
+- Add `--cache=persistent|ephemeral` (and per-runner `:persistent` /
+  `:ephemeral` qualifiers in `--runners=...`) to `fm lodge.up` and
+  `fm lodge.create` in `packages/lodge/`.
+- In `persistent` mode (default), wire `LIVERY_RUNNER_CACHE_DIR` (`lodge/cache`)
+  and per-worker `LIVERY_RUNNER_SLOT` so `uv`, `toolroom`, `CARGO_HOME`, and
+  per-slot `CONAN_HOME` persist across jobs without concurrent SQLite clashes.
+- In `ephemeral` mode, omit persistent env vars and exercise `$RUNNER_TEMP` plus
+  `actcache` archive roundtrips end-to-end.
+- Prove a mixed persistent + ephemeral runner matrix in lodge tests.
+
+Acceptance:
+
+- [ ] `fm check` exits 0 with `100.0%` coverage on `livery-lodge`.
+- [ ] Lodge tests verify persistent mode sets `LIVERY_RUNNER_CACHE_DIR` and unique `LIVERY_RUNNER_SLOT` values, ephemeral mode omits them, and mixed runner specs preserve both behaviours in one lodge.
+
+## Temporary, replaced by
+
+| Scaffold | Replaced by |
+| --- | --- |
+| Current `{place}`-only `CARGO_HOME` and `CONAN_HOME` placement with `always = true` | Phase 2–3 runtime `LIVERY_RUNNER_CACHE_DIR` + `LIVERY_RUNNER_SLOT` resolution on the extension cache seam |
+| Hardcoded `uv` pruning in `_ci_tasks.py` and `_doctor.py` | Phase 3 extension-declared `prepare` / `prune` hook |
+
+## Decision record
+
+- `2026-12-26`: Mutable third-party tool cache env vars, concurrency modes,
+  link-free archive paths, and prune logic belong on extensions rather than on
+  `toolroom-registry` JSONL records, because encoding cache pruning per tool
+  record would overload immutable supply metadata.
+- `2026-12-26`: Unify Linux `cibuildwheel` container package caching onto
+  `UV_CACHE_DIR` and drop `~/.cache/footman/conan/pip` (`PIP_CACHE_DIR`) so
+  caching policy stays in one place across host and container builds.
+- `2026-12-26`: Support pure ephemeral, pure persistent, and mixed fleets in a
+  single rendered CI workflow via runtime guards and env-driven placement,
+  rather than specialising workflows per forge.
+- `2026-12-26`: Default `livery-lodge` to persistent CI caching with explicit
+  `ephemeral` and mixed per-runner options so both modes and their combinations
+  can be exercised locally.
+- `2026-12-26`: Start with Phase 1 alongside this plan note to eliminate the
+  immediate `nanobind` 120s timeout flakes and `PIP_CACHE_DIR` before modifying
+  the workshop cache contract.
+
+## Open
+
+None.
