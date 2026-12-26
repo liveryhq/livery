@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -179,8 +180,12 @@ def test_python_interface_piece_ignores_bodies_and_tracks_public_surface(
         b'"""Module doc v1."""\n'
         b"import os\n"
         b"from typing import Any\n"
-        b"type Alias = int | str\n"
-        b"CONST: int = 1\n"
+        + (
+            b"type Alias = int | str\n"
+            if sys.version_info >= (3, 12)
+            else b"Alias = int | str\n"
+        )
+        + b"CONST: int = 1\n"
         b'"""Const doc v1."""\n'
         b"A, B = 1, 2\n"
         b"__all__: list[str] = ['greet']\n"
@@ -370,8 +375,12 @@ def test_python_interface_and_pieces_compound_and_error_branches(
         b"    return None\n"
         b"class _PrivCls:\n"
         b"    pass\n"
-        b"type _PrivType = int\n"
-        b"json.ann_attr: int = 1\n"
+        + (
+            b"type _PrivType = int\n"
+            if sys.version_info >= (3, 12)
+            else b"_PrivType = int\n"
+        )
+        + b"json.ann_attr: int = 1\n"
         b"__all__ = ['sep']\n"
     )
     surface = _interface.ast_public_surface(compound_src, include_docstrings=True)
@@ -392,9 +401,14 @@ def test_python_interface_and_pieces_compound_and_error_branches(
     gone.write_text("X = 1\n", encoding="utf-8")
     orig_stat = Path.stat
 
+    seen_gone = 0
+
     def _flaky_stat(self: Path, *args: object, **kwargs: object) -> object:
+        nonlocal seen_gone
         if self == gone:
-            raise OSError("vanished")
+            seen_gone += 1
+            if sys.version_info >= (3, 12) or seen_gone > 1:
+                raise OSError("vanished")
         return orig_stat(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "stat", _flaky_stat)

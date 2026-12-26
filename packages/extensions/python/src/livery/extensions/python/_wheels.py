@@ -186,7 +186,8 @@ def plan_wheel_passes(
         pythons: Explicit target interpreter list; when None, read from
             ``CIBW_BUILD``, ``python_matrix(root)``, or the running interpreter.
         one_host_wheel: When True, emit a single ``per-interpreter`` pass for
-            the running interpreter (used by floor-proof builds).
+            the running interpreter, or *package*'s minimum compatible target
+            when the running interpreter is below ``requires-python``.
 
     Returns:
         Ordered tuple of `WheelPass` objects describing each build pass.
@@ -197,6 +198,14 @@ def plan_wheel_passes(
     """
     if one_host_wheel:
         current = running_interpreter()
+        req_floor = requires_python_floor(package)
+        if req_floor is not None and _parse_python_version(current)[:2] < req_floor:
+            targets = [
+                v
+                for v in _resolve_target_pythons(package, root, pythons)
+                if _parse_python_version(v)[:2] >= req_floor
+            ]
+            current = targets[0] if targets else f"{req_floor[0]}.{req_floor[1]}"
         return (
             WheelPass(kind="per-interpreter", pythons=(current,), build_python=current),
         )
@@ -336,10 +345,6 @@ def run_wheel_passes(
 
     dist.mkdir(parents=True, exist_ok=True)
     running = running_interpreter()
-    is_ft = running.endswith("t")
-    this_interpreter = (
-        f"cp{sys.version_info.major}{sys.version_info.minor}{'t' if is_ft else ''}-*"
-    )
     raw_cibw = os.environ.get("CIBW_BUILD", "").strip()
     preserve_wildcard_cibw = (
         bool(raw_cibw)
@@ -383,7 +388,7 @@ def run_wheel_passes(
                         )
             else:
                 if one_host_wheel:
-                    pass_env["CIBW_BUILD"] = this_interpreter
+                    pass_env["CIBW_BUILD"] = cibw_build_set((wheel_pass.build_python,))
                     pass_env["CIBW_SKIP"] = cibw_skip
                     pass_env["CIBW_ARCHS"] = "native"
                 else:
@@ -580,9 +585,11 @@ def match_wheel_interpreters(
         return tuple(matched)
 
     current = running_interpreter()
-    candidates = [w for w in ordered if _wheel_matches_interpreter(w, current)]
-    if candidates:
-        return ((current, _pick_wheel(candidates)),)
+    req_floor = requires_python_floor(package)
+    if req_floor is None or _parse_python_version(current)[:2] >= req_floor:
+        candidates = [w for w in ordered if _wheel_matches_interpreter(w, current)]
+        if candidates:
+            return ((current, _pick_wheel(candidates)),)
     if len(ordered) == 1:
         return ((_interpreter_from_wheel(ordered[0]), ordered[0]),)
     listed_wheels = ", ".join(w.name for w in ordered)
