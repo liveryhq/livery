@@ -1,0 +1,1 @@
+{"completed_at": "2026-12-26T11:54:21.514200+00:00", "period": "2026-12-26", "run": "51943503300", "schema": 1, "sha": "2268fcef14e73c29bca5ce5e69f252c880e6d274", "trigger": "maintenance", "verdict": "green", "when": "2026-12-26T11:54:21.514471+00:00", "workflow": "maintenance.yml"}
