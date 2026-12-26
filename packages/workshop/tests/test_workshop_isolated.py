@@ -1292,3 +1292,65 @@ def test_github_app_identity_wires_cryptography_into_tier1_pins_and_commands(
     pins_no_app = isolated_pin_files(ws, triggers)
     assert ".workshop-pins/livery-workshop--github-app.txt" not in pins_no_app
     assert "cryptography==" not in pins_no_app[".workshop-pins/livery-workshop.txt"]
+
+
+def test_isolated_dual_manifest_prefers_runtime_manifest_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In Tier-1 without python ext, dual-manifest binding uses pyproject identity."""
+    from livery.workshop import _extensions
+    from livery.workshop._contract import unjudged
+    from livery.workshop._packages import (
+        Package,
+        _resolve_manifest_identity,
+    )
+    from livery.workshop._queries import ManifestIdentity
+
+    ws = tmp_path / "ws"
+    pkg_dir = ws / "packages" / "py-rs"
+    pkg_dir.mkdir(parents=True)
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["rust"]\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "acme-py-rs"\ndescription = "PyO3 binding."\n'
+        'version = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "Cargo.toml").write_text(
+        '[package]\nname = "acme_py_rs"\nversion = "0.1.0"\npublish = false\n',
+        encoding="utf-8",
+    )
+
+    orig_ships = _extensions.ships_declaration
+    monkeypatch.setattr(
+        _extensions,
+        "ships_declaration",
+        lambda name: False if name == "python" else orig_ships(name),
+    )
+    # Simulate rust's package.identity returning publish=False and Cargo crate name.
+    monkeypatch.setattr(
+        "livery.workshop._queries.answer",
+        lambda _pkg, _query: ManifestIdentity(
+            name="acme_py_rs", description="rust", publish=False
+        ),
+    )
+    pkg = Package(
+        directory=pkg_dir,
+        path="packages/py-rs",
+        name="",
+        depends=(),
+        extensions=("rust",),
+        publish=True,
+    )
+    with unjudged(live=True):
+        resolved, err = _resolve_manifest_identity(pkg)
+        assert err == ""
+        assert resolved.name == "acme-py-rs"
+        assert resolved.description == "PyO3 binding."
+        assert resolved.publish is True
+        # Already populated identity returns the same package object untouched.
+        same, err2 = _resolve_manifest_identity(resolved)
+        assert err2 == ""
+        assert same is resolved

@@ -43,7 +43,7 @@ def stamp(ctx: PhaseContext) -> None:
 
 
 def build(ctx: PhaseContext) -> None:
-    """Build the package into the conan cache; its ``build`` directory.
+    """Build the package into the conan cache and save its archive under ``dist/``.
 
     Conan writes its own metadata, so the step reads no epoch. A
     consumer's recipe (one naming no reference) creates no conan
@@ -51,7 +51,13 @@ def build(ctx: PhaseContext) -> None:
     """
     if not _package.names_a_reference(ctx.member):
         return
-    ctx.provide("conan-package", _package.build(ctx.member, ctx.root))
+    import shutil
+
+    dist = ctx.member.directory / "dist"
+    shutil.rmtree(dist, ignore_errors=True)
+    build_dir = _package.build(ctx.member, ctx.root)
+    _package.save_cache(ctx.member, _package.current_version(ctx.member), dist)
+    ctx.provide("conan-package", build_dir)
 
 
 def publish(ctx: PhaseContext) -> None:

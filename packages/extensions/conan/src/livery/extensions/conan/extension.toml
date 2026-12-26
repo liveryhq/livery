@@ -56,6 +56,7 @@ requirements = "livery.extensions.conan._answers:requirements"
 requirement-writers = "livery.extensions.conan._answers:requirement_writers"
 distributions = "livery.extensions.conan._answers:distributions"
 registry = "livery.extensions.conan._answers:registry"
+"publish.isolated" = "livery.extensions.conan._publish:isolated_publisher"
 "graph.manifest-edges" = "livery.extensions.conan._answers:manifest_edges"
 "graph.piece-digesters" = "livery.extensions.conan._answers:piece_digesters"
 "package.detect" = "livery.extensions.conan._answers:package_detect"
@@ -95,6 +96,16 @@ provides = { "conan-package" = "path" }
 main = "livery.extensions.conan._steps:publish"
 reads = ["version", "registry-target", "prebuilt"]
 provides = { "conan-published" = "bool" }
+
+# Include livery-extensions-conan in Tier-1 isolated publish/receipts pins
+# whenever a workspace uses the conan extension.
+[ci.jobs.release.publish]
+access = "write"
+isolated-with = ["livery-extensions-conan"]
+
+[ci.jobs.release.receipts]
+access = "write"
+isolated-with = ["livery-extensions-conan"]
 
 # The conan workspace at the root, written while a package's set holds
 # conan: each member resolves its siblings from their sources through it.

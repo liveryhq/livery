@@ -484,13 +484,26 @@ def test_the_conan_steps_stamp_build_and_publish(
         built.append(package.path)
         return package.directory / "build"
 
-    # The step calls the extension's own build, which conan create runs.
+    # The step calls the extension's own build, which conan create runs,
+    # then saves the built archive under dist/.
+    saved: list[tuple[str, str, Path]] = []
+
+    def _save_cache(package: Package, version: str, into: Path) -> Path:
+        saved.append((package.path, version, into))
+        return into / f"{package.name}-{version}.tgz"
+
     monkeypatch.setattr(_package, "build", _build)
+    monkeypatch.setattr(_package, "save_cache", _save_cache)
+    stale_dist = listing.directory / "dist"
+    stale_dist.mkdir()
+    (stale_dist / "stale.tgz").write_bytes(b"old")
     assert (
         _lifecycle.build_release(listing, tmp_path, epoch=7)
         == listing.directory / "build"
     )
     assert built == ["packages/listing"]
+    assert saved == [("packages/listing", "2.0.0", stale_dist)]
+    assert not (stale_dist / "stale.tgz").exists()
     uploads: list[tuple[str, str, str]] = []
 
     def _publish(

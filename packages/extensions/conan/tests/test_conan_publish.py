@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -794,3 +795,155 @@ def test_two_saved_caches_holding_one_package_restore_and_upload(
     ]
     packages = [pid for rev in revisions.values() for pid in rev.get("packages", {})]
     assert len(packages) == 1
+
+
+def test_login_env_uses_ci_job_token_user_and_registry_passes_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI_JOB_TOKEN selects ci_job_token username and ConanRegistry passes login env."""
+    import json
+
+    monkeypatch.setenv("CI_JOB_TOKEN", "gl-job-tok")
+    monkeypatch.delenv("CONAN_LOGIN_USERNAME", raising=False)
+    monkeypatch.delenv("CONAN_PASSWORD", raising=False)
+    monkeypatch.delenv("CONAN_LOGIN_USERNAME_WORKSHOP", raising=False)
+    monkeypatch.delenv("CONAN_PASSWORD_WORKSHOP", raising=False)
+    assert _conan._login_env("gl-job-tok") == {
+        "CONAN_LOGIN_USERNAME_WORKSHOP": "ci_job_token",
+        "CONAN_PASSWORD_WORKSHOP": "gl-job-tok",
+    }
+    captured_envs: list[dict[str, str] | None] = []
+
+    def _fake(cwd: Path, *args: str, env: dict[str, str] | None = None) -> Said:
+        del cwd
+        captured_envs.append(env)
+        if args[0] == "list":
+            payload: dict[str, object] = {"workshop": {"acme-lib/0.1.0": {}}}
+            return Said(stdout=json.dumps(payload))
+        return Said()
+
+    monkeypatch.setattr(_conan, "_conan", _fake)
+    registry = _conan.ConanRegistry(
+        RegistryTarget(kind="conan", url=_REMOTE, token="gl-job-tok"), root=tmp_path
+    )
+    assert registry.versions("acme-lib") == ("0.1.0",)
+    assert captured_envs == [
+        None,
+        {
+            "CONAN_LOGIN_USERNAME_WORKSHOP": "ci_job_token",
+            "CONAN_PASSWORD_WORKSHOP": "gl-job-tok",
+        },
+    ]
+
+
+def test_isolated_conan_publisher_covers_all_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover ConanIsolatedPublisher factory, validation, setup, probes, and upload."""
+    import livery.toolroom.tools as tools
+    from livery.extensions.conan import _publish
+    from livery.workshop._release_store import CompositeRegistry, ReleaseRegistry
+
+    consumer = _package(tmp_path / "packages" / "app", "acme-app", "cmake", "conan")
+    (consumer.directory / "conanfile.py").write_text(
+        'class C:\n    requires = ("acme-lib/[>=0.1.0]",)\n', encoding="utf-8"
+    )
+    assert _publish.isolated_publisher(consumer) is None
+
+    lib = _package(tmp_path / "packages" / "lib", "acme-lib", "cmake", "conan")
+    (lib.directory / "conanfile.py").write_text(
+        'class L:\n    name = "acme-lib"\n    version = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    pub = _publish.isolated_publisher(lib)
+    assert pub is not None
+    assert pub.ecosystem == "conan"
+    assert pub.is_publishable(lib) is True
+    assert pub.is_publishable(consumer) is False
+
+    # Missing saved cache refuses pre-wave.
+    with pytest.raises(_FAILURES, match=r"holds no saved conan cache for 0\.1\.0"):
+        pub.validate_wave(
+            tmp_path,
+            (lib,),
+            (RegistryTarget(kind="conan", url=_REMOTE),),
+            {"acme-lib": "0.1.0"},
+        )
+    _collected(lib, "linux-x64", version="0.1.0")
+    pub.validate_wave(
+        tmp_path,
+        (lib,),
+        (RegistryTarget(kind="conan", url=_REMOTE),),
+        {"acme-lib": "0.1.0"},
+    )
+
+    # Empty targets fail loudly.
+    with pytest.raises(_FAILURES, match="no Conan registry target configured"):
+        pub.registry_for(tmp_path, lib, ())
+
+    # _ensure_isolated_conan sets temp CONAN_HOME and materialises missing conan.
+    monkeypatch.delenv("CONAN_HOME", raising=False)
+    monkeypatch.setattr(tools.Tool, "is_live", classmethod(lambda _cls, _t: True))
+    monkeypatch.setattr("livery.workshop.try_deployed_tool", lambda _r, _n: None)
+    materialised: list[tuple[Path, tuple[str, ...]]] = []
+
+    def _fake_materialise(root: Path, names: tuple[str, ...]) -> tuple[object, ...]:
+        materialised.append((root, names))
+        return ()
+
+    monkeypatch.setattr("livery.workshop.materialise", _fake_materialise)
+    release_target = RegistryTarget(kind="conan", url="fake://acme/ws", releases=True)
+    remote_target = RegistryTarget(
+        kind="conan",
+        url=_REMOTE,
+        publish_url=f"{_REMOTE}/upload",
+        token="tok",
+    )
+    local_target = RegistryTarget(kind="conan", url=str(tmp_path / "share"), local=True)
+    assert isinstance(
+        pub.registry_for(tmp_path, lib, (release_target,)), ReleaseRegistry
+    )
+    assert isinstance(
+        pub.registry_for(tmp_path, lib, (local_target,)), _conan.ConanRegistry
+    )
+    assert materialised == []
+    combo = pub.registry_for(tmp_path, lib, (release_target, remote_target))
+    assert isinstance(combo, CompositeRegistry)
+    assert materialised == [(tmp_path, ("conan",))]
+    assert "livery-t1-conan-" in os.environ["CONAN_HOME"]
+    # Calling again with CONAN_HOME already set and conan deployed keeps both.
+    saved_home = os.environ["CONAN_HOME"]
+    monkeypatch.setattr(
+        "livery.workshop.try_deployed_tool", lambda _r, _n: tmp_path / "conan"
+    )
+    pub.registry_for(tmp_path, lib, (remote_target,))
+    assert os.environ["CONAN_HOME"] == saved_home
+    assert materialised == [(tmp_path, ("conan",))]
+
+    # Read-only and releases targets are skipped by upload(); remote uploads prebuilt.
+    assert (
+        pub.upload(
+            lib,
+            tmp_path,
+            version="0.1.0",
+            target=RegistryTarget(kind="conan", url=_REMOTE, read_only=True),
+        )
+        is False
+    )
+    assert pub.upload(lib, tmp_path, version="0.1.0", target=release_target) is False
+    uploaded: list[tuple[str, bool]] = []
+
+    def _fake_publish_artifact(
+        _p: Package,
+        _r: Path,
+        *,
+        version: str,
+        target: RegistryTarget,
+        prebuilt: bool = False,
+    ) -> bool:
+        uploaded.append((target.url, prebuilt))
+        return version == "0.1.0"
+
+    monkeypatch.setattr(_conan, "publish_artifact", _fake_publish_artifact)
+    assert pub.upload(lib, tmp_path, version="0.1.0", target=remote_target) is True
+    assert uploaded == [(f"{_REMOTE}/upload", True)]

@@ -1433,3 +1433,89 @@ def test_deploy_watch_paths_exclude_test_only_dependencies(
         assert "packages/testhelper" not in joined
     finally:
         _destinations.restore(dest_saved)
+
+
+def test_platform_neutral_single_shard_includes_top_up_tool_subset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single-shard platform-neutral PRs still query ci.leg.extra-items for tools."""
+    from livery.workshop import _graph, _plan
+    from livery.workshop._queries import LEG_EXTRA_ITEMS as _LEG_EXTRA_ITEMS
+
+    work, store = _init_multi_package_repo(tmp_path)
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n\n"
+        "[ci]\n"
+        'runners = ["ubuntu-latest", "macos-latest"]\n'
+        'python-versions = ["3.14"]\n'
+        'shards = { "ubuntu-latest" = 2 }\n'
+        "affected-legs = true\n",
+        encoding="utf-8",
+    )
+    (work / "packages" / "alpha" / "workshop.toml").write_text(
+        'name = "demo-alpha"\n[ci]\nplatform-neutral = true\n',
+        encoding="utf-8",
+    )
+    (work / "packages" / "beta" / "workshop.toml").write_text(
+        'name = "demo-beta"\n[toolroom]\nrequires = ["mypy"]\n',
+        encoding="utf-8",
+    )
+    (work / "packages" / "gamma" / "workshop.toml").write_text(
+        'name = "demo-gamma"\n[toolroom]\nrequires = ["typos"]\n',
+        encoding="utf-8",
+    )
+    (work / "tests" / "test_cross.py").unlink()
+    (work / "tests").rmdir()
+    git.run(work, "add", "-A")
+    git.run(work, "commit", "-m", "chore: configure platform-neutral tool test")
+
+    from livery.workshop import answer as real_answer
+
+    beta_item = "packages/beta/tests/test_beta.py"
+
+    def _extra_provider(*_args: Any, **_kwargs: Any) -> tuple[str, ...]:
+        return (beta_item, "packages/gamma")
+
+    monkeypatch.setattr(
+        _plan,
+        "answer",
+        lambda r, q: (
+            {"coverage": _extra_provider}
+            if q == _LEG_EXTRA_ITEMS
+            else real_answer(r, q)
+        ),
+    )
+
+    graph = _graph.build_repository_graph(work)
+    tree = _proved.head_tree_id(work)
+    pr_run = RunContext(
+        forge="github",
+        run_id="pn-tools-1",
+        event="pull_request",
+        ref="refs/pull/42/merge",
+        head_sha=git.head_sha(work),
+        base_ref="main",
+        head_ref="feat/alpha-only",
+        pull_request=42,
+    )
+    plan = _plan.plan_run(
+        graph,
+        tree,
+        store,
+        _plan.RunPolicy(
+            platform_neutral_mode="primary",
+            use_proved=True,
+            use_diff_narrowing=True,
+            changed_paths=("packages/alpha/src/alpha.py",),
+        ),
+        root=work,
+        run=pr_run,
+        trigger="pull-request",
+    )
+    lp = plan.legs["test-ubuntu-latest-3.14"]
+    assert plan.tier == "platform-neutral"
+    assert lp.shards == 1
+    assert "mypy" in lp.sync_tools
+    assert "typos" in lp.sync_tools

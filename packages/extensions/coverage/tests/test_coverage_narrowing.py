@@ -626,6 +626,103 @@ def test_planned_top_up_items_reports_uncached_items_for_shard_sizing(
     ) == (item_b,)
 
 
+def test_planned_top_up_items_reports_whole_packages_and_quiet_unrecorded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Whole-package suites missing on narrowed legs are reported quietly."""
+    from livery.extensions.coverage import _leg as coverage_leg
+    from livery.extensions.coverage import _record as coverage_record
+    from livery.workshop import Package
+
+    work, store = _make_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    sha = git.head_sha(work)
+    mac_leg = "test-macos-latest-3.14"
+
+    pkg_dir = work / "packages" / "whole"
+    (pkg_dir / "tests").mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "tests" / "test_w.py").write_text("def test_w(): pass\n", "utf-8")
+    whole_pkg = Package(
+        name="demo-whole",
+        path="packages/whole",
+        directory=pkg_dir,
+        depends=(),
+        extensions=("python",),
+        test_selection="off",
+    )
+    pr_run = RunContext(
+        "github",
+        "202",
+        "pull_request",
+        "refs/pull/3/merge",
+        sha,
+        base_ref="main",
+        head_ref="feat/whole",
+        pull_request=3,
+    )
+    # Full scope ignores whole-package candidates (early return).
+    assert (
+        coverage_leg.planned_top_up_items(
+            work,
+            leg=mac_leg,
+            suites=(whole_pkg,),
+            selected=frozenset(),
+            skipped_fingerprints={},
+            scope="full",
+            scope_packages=(),
+            run=pr_run,
+            extra_bases=(),
+        )
+        == ()
+    )
+    # Affected scope reports unrecorded whole-package suite without printing.
+    git.run(work, "add", "packages/whole")
+    git.run(work, "commit", "-m", "add whole")
+    capsys.readouterr()
+    assert coverage_leg.planned_top_up_items(
+        work,
+        leg=mac_leg,
+        suites=(whole_pkg,),
+        selected=frozenset(),
+        skipped_fingerprints={},
+        scope="affected",
+        scope_packages=(),
+        run=pr_run,
+        extra_bases=(),
+    ) == ("packages/whole",)
+    assert capsys.readouterr().out == ""
+
+    # quiet=True also silences unrecorded() for unlabelled legs and GitError.
+    no_leg_run = RunContext("github", "203", "pull_request", "refs/pull/4/merge", sha)
+    assert coverage_leg.unrecorded(
+        work, no_leg_run, (whole_pkg,), (whole_pkg,), bases=("main",), quiet=True
+    ) == (whole_pkg,)
+    assert capsys.readouterr().out == ""
+
+    def _boom(*_a: object, **_kw: object) -> str:
+        raise git.GitError("no object")
+
+    monkeypatch.setattr(coverage_record, "closure_id", _boom)
+    assert coverage_leg.unrecorded(
+        work,
+        RunContext(
+            "github",
+            "204",
+            "pull_request",
+            "refs/pull/5/merge",
+            sha,
+            leg=mac_leg,
+        ),
+        (whole_pkg,),
+        (whole_pkg,),
+        bases=("main",),
+        quiet=True,
+    ) == (whole_pkg,)
+    assert capsys.readouterr().out == ""
+
+
 def test_recorded_load_facts_false_skips_facts_reads_and_validates_missing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

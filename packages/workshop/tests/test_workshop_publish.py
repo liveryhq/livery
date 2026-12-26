@@ -914,7 +914,8 @@ def test_isolated_publish_handles_non_runtime_manifest_package(
     pkg_dir.mkdir(parents=True)
     (root / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["cmake", "conan"]\n'
-        '[forge]\nkind = "github"\nowner = "acme"\n',
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[registries.conan]]\nstore = "releases"\n',
         encoding="utf-8",
     )
     (pkg_dir / "workshop.toml").write_text('name = "acme-mathlib"\n', encoding="utf-8")
@@ -990,7 +991,20 @@ def test_isolated_publish_handles_non_runtime_manifest_package(
         encoding="utf-8",
     )
 
+    from livery.forge.testing import FakeForge
+
+    fake = FakeForge()
+    fake.create_repo("acme", "ws")
+    repository = fake.repository("acme", "ws")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.forge_repository", lambda _r: "acme/ws"
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_repository", lambda _r: repository
+    )
     uploaded: list[tuple[str, str, list[str]]] = []
+
+    from livery.workshop._release_store import upload_release_assets as real_upload
 
     def _fake_upload(
         _root: Path,
@@ -1000,19 +1014,33 @@ def test_isolated_publish_handles_non_runtime_manifest_package(
         files: list[Path],
         commit: str,
     ) -> bool:
-        del commit
+        tag = f"{package.path}/v{version}"
+        fake.create_tag("acme", "ws", tag)
+        did = real_upload(
+            _root,
+            package=package,
+            version=version,
+            files=files,
+            commit=commit,
+        )
         uploaded.append((package.name, version, [f.name for f in files]))
-        return True
+        return did
 
     cut_tags: list[tuple[str, str]] = []
+
+    def _fake_cut_tag(r: Path, tag: str, ref: str) -> None:
+        if (tag, ref) in cut_tags:
+            return
+        cut_tags.append((tag, ref))
+        _git(r, "tag", tag, ref)
+
     monkeypatch.setattr(
         "livery.workshop._release_store.upload_release_assets", _fake_upload
     )
-    monkeypatch.setattr(
-        "livery.workshop._publish.cut_tag",
-        lambda _r, tag, ref: cut_tags.append((tag, ref)),
+    monkeypatch.setattr("livery.workshop._publish.cut_tag", _fake_cut_tag)
+    receipts = isolated_publish_release(
+        root, ref=squash_sha, probe_timeout=5, probe_poll=0.01
     )
-    receipts = isolated_publish_release(root, ref=squash_sha)
     assert len(receipts) == 1
     assert receipts[0].package.name == "acme-mathlib"
     assert receipts[0].version == "0.1.0"
