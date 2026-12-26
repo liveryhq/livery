@@ -258,3 +258,51 @@ def restore_cargo_inputs(
         bumped_files=bumped,
         invalidated_crates=tuple(sorted(invalidated)),
     )
+
+
+#: Volatile auth and lock files stripped before archiving ``CARGO_HOME``.
+_VOLATILE_FILES: tuple[str, ...] = (
+    "credentials",
+    "credentials.toml",
+    ".package-cache",
+    ".package-cache-mutate",
+)
+
+#: Unpacked source checkouts and installed binaries excluded from archives.
+_VOLATILE_DIRS: tuple[str, ...] = ("registry/src", "git/checkouts", "bin")
+
+#: Reclaimable unpacked trees safe to prune on persistent runners and desks.
+_PRUNE_DIRS: tuple[str, ...] = ("registry/src", "git/checkouts")
+
+
+def prepare_cargo_cache(cache_dir: Path) -> str:
+    """Strip credentials, lock files, and unpacked trees from *cache_dir*.
+
+    Preserves compact archive inputs declared in ``[ci.cache] save-paths``
+    (``registry/index``, ``registry/cache``, and ``git/db``).
+    """
+    if not cache_dir.is_dir():
+        return ""
+    removed_files = 0
+    for name in _VOLATILE_FILES:
+        target = cache_dir / name
+        if target.is_file() or target.is_symlink():
+            target.unlink()
+            removed_files += 1
+    removed_dirs = 0
+    for rel in _VOLATILE_DIRS:
+        target = cache_dir / rel
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+            removed_dirs += 1
+    return f"cargo cache: stripped {removed_files} file(s) and {removed_dirs} dir(s)"
+
+
+def prune_cargo_cache(cache_dir: Path) -> None:
+    """Remove unpacked ``registry/src`` and ``git/checkouts`` under *cache_dir*."""
+    if not cache_dir.is_dir():
+        return
+    for rel in _PRUNE_DIRS:
+        target = cache_dir / rel
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)

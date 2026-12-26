@@ -35,13 +35,17 @@ value = "{place}/conan"
 always = true
 doc = "conan's cache takes one writer at a time, so each CI job, loop pass and scale fixture keeps a home of its own"
 
-# Declarative CI cache metadata for Conan's job-local home directory so the
-# workshop CI compiler derives native-build caching strictly from extension
-# metadata without hardcoding Conan paths or manifests.
+# Declarative CI cache metadata for Conan's home directory so the workshop
+# CI compiler derives native-build caching, slot isolation, and cleanup
+# strictly from extension metadata without hardcoding Conan paths or manifests.
 [ci.cache]
 key-prefix = "conan"
+env = "CONAN_HOME"
+sharing = "slot"
 path = "{place}/conan"
 hash-files = ["packages/**/conanfile.py", "conanws.yml"]
+prepare = "livery.extensions.conan._cache:prepare_conan_cache"
+prune = "livery.extensions.conan._cache:prune_conan_cache"
 
 # The questions about a package this extension answers, from its recipe.
 # Its requirement writer writes into the recipe for a sibling that is a

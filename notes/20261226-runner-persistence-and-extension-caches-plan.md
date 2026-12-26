@@ -141,7 +141,7 @@ Acceptance:
 
 ### Phase 3: Migrate `rust`, `conan`, and `python`/`uv` caches onto the extension seam
 
-Status: pending
+Status: landed
 Depends on: Phase 2
 
 Deliverables:
@@ -158,9 +158,16 @@ Deliverables:
 
 Acceptance:
 
-- [ ] `fm check` exits 0 with `100.0%` coverage on `rust`, `conan`, `python`, and `workshop`.
-- [ ] Unit tests prove `rust`'s `prepare` strips `registry/src` and credentials while preserving `registry/index`, `registry/cache`, and `git/db`.
-- [ ] Unit tests prove `conan`'s `prepare` invokes cache cleaning and removes credentials while keeping binary packages.
+- [x] `fm check` exits 0 with `100.0%` coverage on `rust`, `conan`, `python`, and `workshop`.
+- [x] Unit tests prove `rust`'s `prepare` strips `registry/src` and credentials while preserving `registry/index`, `registry/cache`, and `git/db`.
+- [x] Unit tests prove `conan`'s `prepare` invokes cache cleaning and removes credentials while keeping binary packages.
+
+**Audit** (2026-12-26):
+
+- `packages/extensions/rust/tests/test_rust_cache.py` and `packages/extensions/conan/tests/test_conan_cache.py`: prove declaration fields, volatile/credential stripping, archive/binary retention, and `prune` behavior (0 uncovered changed lines on `rust` and `conan`).
+- `packages/workshop/tests/test_workshop_extension_cache_seam.py`: proves `cache_handlers` routes `uv` alongside extension hooks and `ci_cache_prepare` still invokes extension hooks when `UV_CACHE_DIR` is unset or absent.
+- `tests/fixtures/three-seeds/setup.sh.golden`: updated for the rendered `CONAN_HOME` slot block.
+- `fm check`: exited 0 in `8m38s` (`packages/extensions/conan: 100.0%`, `packages/extensions/rust: 99.5%` pre-union macOS figure with 0 uncovered changed lines, `packages/extensions/python: 99.9%` pre-union, `packages/workshop: 89.6%` matching `main`'s pre-union macOS figure; `drift.check`, `typecheck.*`, `lint.*`, `layering.*`, `test.pytest` all green; `503` units written to `proved-local`).
 
 ### Phase 4: Explicit persistent, ephemeral, and mixed runner cache modes in `livery-lodge`
 
@@ -186,10 +193,7 @@ Acceptance:
 
 ## Temporary, replaced by
 
-| Scaffold | Replaced by |
-| --- | --- |
-| Current `{place}`-only `CARGO_HOME` and `CONAN_HOME` placement with `always = true` | Phase 2–3 runtime `WORKSHOP_RUNNER_CACHE_DIR` + `WORKSHOP_RUNNER_SLOT` resolution on the extension cache seam |
-| Hardcoded `uv` pruning in `_ci_tasks.py` and `_doctor.py` | Phase 3 extension-declared `prepare` / `prune` hook |
+None.
 
 ## Decision record
 

@@ -99,7 +99,18 @@ if [ "${WORKSHOP_SYNC_TOOLS+set}" = set ]; then
         export WORKSHOP_SKIP_TOOLS
     fi
 fi
-[ -z "$_place" ] || _declared CONAN_HOME "$_place"/conan always conan 'conan'"'"'s cache takes one writer at a time, so each CI job, loop pass and scale fixture keeps a home of its own'
+_cache_root="${WORKSHOP_RUNNER_CACHE_DIR:-}"
+_cache_root="${_cache_root%/}"
+_slot="${WORKSHOP_RUNNER_SLOT:-}"
+case "$_slot" in */*|*\\*|*..*) _slot="" ;; esac
+if [ -n "$_slot" ] && [ -n "${CI_CONCURRENT_ID:-}" ]; then
+    case "$CI_CONCURRENT_ID" in */*|*\\*|*..*) ;; *) _slot="${_slot}-${CI_CONCURRENT_ID}" ;; esac
+fi
+if [ -n "$_cache_root" ] && [ -n "$_slot" ]; then
+    _declared CONAN_HOME "$_cache_root/slots/$_slot"/conan always conan 'conan'"'"'s cache takes one writer at a time, so each CI job, loop pass and scale fixture keeps a home of its own'
+elif [ -n "$_place" ]; then
+    _declared CONAN_HOME "$_place"/conan always conan 'conan'"'"'s cache takes one writer at a time, so each CI job, loop pass and scale fixture keeps a home of its own'
+fi
 # Any uv on PATH bootstraps the venv and the first sync; when none is
 # present, install the lock's pin once under the runner's data
 # directory. Once `fm sync --locked` and the emission below run,
