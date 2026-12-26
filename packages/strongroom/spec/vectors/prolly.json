@@ -23,6 +23,12 @@
       "hex": "8444535250310001828441625820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb020a84417a58203e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d05182a",
       "schema_id": 0,
       "level": 1
+    },
+    {
+      "name": "blob-map-leaf",
+      "hex": "8444535250310300818248706b672f613a3a745820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+      "schema_id": 3,
+      "level": 0
     }
   ],
   "refusals": [
@@ -57,6 +63,10 @@
     {
       "name": "bad-ref-value",
       "hex": "84445352503102008182446d61696e187b"
+    },
+    {
+      "name": "bad-blob-map-value",
+      "hex": "8444535250310300818248706b672f613a3a744573686f7274"
     }
   ]
 }

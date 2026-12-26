@@ -911,6 +911,8 @@ class Store:
         live_digests: set[bytes] | None = None,
         train_dict: bool = False,
         delta_pairs: Mapping[bytes, bytes] | None = None,
+        auto_delta: bool = False,
+        delta_window: int = 4,
         dict_size: int = 8192,
     ) -> Any:
         from livery.strongroom._compact import compact
@@ -920,6 +922,8 @@ class Store:
             live_digests=live_digests,
             train_dict=train_dict,
             delta_pairs=delta_pairs,
+            auto_delta=auto_delta,
+            delta_window=delta_window,
             dict_size=dict_size,
         )
 

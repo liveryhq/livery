@@ -41,6 +41,8 @@ def compact(
     live_digests: set[bytes] | None = None,
     train_dict: bool = False,
     delta_pairs: Mapping[bytes, bytes] | None = None,
+    auto_delta: bool = False,
+    delta_window: int = 4,
     dict_size: int = 8192,
 ) -> CompactResult:
     """Compact sealed packs, optionally training a zstd dictionary or prefix deltas."""
@@ -87,6 +89,7 @@ def compact(
     entries: list[PackInputEntry] = []
     used_digests: set[bytes] = set()
     delta_map = dict(delta_pairs) if delta_pairs is not None else {}
+    protected_bases: set[bytes] = set(delta_map.values())
 
     # 1. Encode requested raw-prefix deltas when smaller than standalone.
     for target_d, base_d in sorted(delta_map.items()):
@@ -117,6 +120,57 @@ def compact(
             )
             used_digests.add(target_d)
 
+    # 1b. Optionally pair similar-sized entries as depth-1 raw-prefix deltas.
+    if auto_delta and delta_window >= 1:
+        candidates = sorted(
+            (
+                d
+                for d in plains
+                if d not in used_digests
+                and d not in protected_bases
+                and len(plains[d]) >= 64
+            ),
+            key=lambda d: (hints[d], len(plains[d]), d),
+        )
+        recent_bases: list[bytes] = []
+        for target_d in candidates:
+            target_plain = plains[target_d]
+            _std_enc, std_payload = compress_with_bypass(
+                target_plain,
+                level=engine.policy.zstd_level,
+                min_savings_pct=engine.policy.min_savings_pct,
+            )
+            best_base: bytes | None = None
+            best_payload = std_payload
+            min_base_len = len(target_plain) >> 1
+            for base_d in recent_bases:
+                base_plain = plains[base_d]
+                if len(base_plain) < min_base_len:
+                    continue
+                cand_payload = compress_zstd_delta(
+                    target_plain, base_plain, level=engine.policy.zstd_level
+                )
+                if len(cand_payload) + 32 < len(best_payload):
+                    best_payload = cand_payload
+                    best_base = base_d
+            if best_base is not None:
+                entries.append(
+                    PackInputEntry(
+                        digest=target_d,
+                        payload=best_payload,
+                        plain_size=len(target_plain),
+                        kind_hint=hints[target_d],
+                        encoding=ENCODING_ZSTD_DELTA,
+                        ref_digest=best_base,
+                    )
+                )
+                used_digests.add(target_d)
+                protected_bases.add(best_base)
+            else:
+                recent_bases.append(target_d)
+                if len(recent_bases) > delta_window:
+                    del recent_bases[0]
+
     # 2. Optionally train a shared zstd dictionary over remaining entries.
     dict_digest: bytes | None = None
     remaining_digests = [d for d in sorted(plains) if d not in used_digests]
@@ -124,7 +178,7 @@ def compact(
         samples = [
             plains[d]
             for d in remaining_digests
-            if d not in delta_map.values() and len(plains[d]) >= 16
+            if d not in protected_bases and len(plains[d]) >= 16
         ]
         if len(samples) >= 8:
             dict_bytes = train_dictionary(samples, dict_size=dict_size)
@@ -152,7 +206,7 @@ def compact(
                     )
                 )
                 std_total += len(s_pay)
-                if d not in delta_map.values() and d != candidate_dict_d:
+                if d not in protected_bases and d != candidate_dict_d:
                     d_pay = compress_zstd_dict(
                         raw, dict_bytes, level=engine.policy.zstd_level
                     )

@@ -25,18 +25,23 @@ from livery import git
 from livery.strongroom import (
     MANIFEST_NAME,
     PROLLY_MISSING,
-    SCHEMA_GENERIC,
+    SCHEMA_BLOB_MAP,
     EngineBlockStore,
     ManifestError,
     Namespace,
+    ObjectEngine,
     ProllyMissing,
     RefConflict,
+    StoragePolicy,
     Store,
     cbor,
+    compact,
+    decode_prolly_node,
     prolly_apply_mutations,
     prolly_build_from_sorted,
     prolly_get,
     prolly_range_iter,
+    sweep,
 )
 from livery.workshop._proved import (
     FAMILY,
@@ -51,6 +56,8 @@ from livery.workshop._proved import (
 )
 
 POOL_SUBPATH = Path(".workshop") / "strongroom"
+POOL_PACK_THRESHOLD = 4 * 1024 * 1024
+_POOL_POLICY = StoragePolicy(pack_threshold=POOL_PACK_THRESHOLD)
 _SEEDED_REF = "seeded"
 _UNITS_REF = "units"
 _READS_REF = "reads"
@@ -134,12 +141,27 @@ def resolve_local_strongroom(root: Path) -> tuple[Path, str]:
 def _open_pool(pool_dir: Path, namespaces: Sequence[Namespace]) -> Store:
     with _POOL_CREATE_LOCK:
         if (pool_dir / MANIFEST_NAME).is_file():
-            return Store.open(pool_dir, namespaces=namespaces, auto_seal=True)
+            return Store.open(
+                pool_dir,
+                namespaces=namespaces,
+                policy=_POOL_POLICY,
+                auto_seal=True,
+            )
         pool_dir.parent.mkdir(parents=True, exist_ok=True)
         try:
-            store = Store.create(pool_dir, namespaces=namespaces, auto_seal=True)
+            store = Store.create(
+                pool_dir,
+                namespaces=namespaces,
+                policy=_POOL_POLICY,
+                auto_seal=True,
+            )
         except ManifestError:
-            return Store.open(pool_dir, namespaces=namespaces, auto_seal=True)
+            return Store.open(
+                pool_dir,
+                namespaces=namespaces,
+                policy=_POOL_POLICY,
+                auto_seal=True,
+            )
         gitignore = pool_dir / ".gitignore"
         if not gitignore.exists():
             gitignore.write_text("*\n", encoding="utf-8")
@@ -157,7 +179,61 @@ def _ns_config(name: str) -> Namespace:
 
 
 def _empty_map(blocks: EngineBlockStore) -> bytes:
-    return prolly_build_from_sorted(blocks, [], schema_id=SCHEMA_GENERIC)
+    return prolly_build_from_sorted(blocks, [], schema_id=SCHEMA_BLOB_MAP)
+
+
+def _put_blobs(
+    engine: ObjectEngine, items: Mapping[bytes, cbor.Value]
+) -> dict[bytes, bytes]:
+    keys = list(items.keys())
+    digests = engine.put_many([(cbor.encode(items[k]), None) for k in keys])
+    return dict(zip(keys, digests, strict=True))
+
+
+def _load_blob_value(engine: ObjectEngine, raw_val: cbor.Value) -> cbor.Value:
+    if type(raw_val) is bytes and len(raw_val) == 32:
+        return cbor.decode(engine.get(raw_val))
+    return raw_val
+
+
+def _resolve_blob_map_root(
+    engine: ObjectEngine, blocks: EngineBlockStore, raw: bytes | None
+) -> bytes:
+    if raw is None:
+        return _empty_map(blocks)
+    node = decode_prolly_node(blocks.get_node(raw))
+    if node.schema_id == SCHEMA_BLOB_MAP:
+        return raw
+    existing = dict(prolly_range_iter(blocks, raw))
+    digests = _put_blobs(engine, existing)
+    pairs: list[tuple[bytes, cbor.Value]] = [(k, digests[k]) for k in sorted(digests)]
+    return prolly_build_from_sorted(blocks, pairs, schema_id=SCHEMA_BLOB_MAP)
+
+
+def _encode_muts(
+    engine: ObjectEngine,
+    muts: Mapping[bytes, cbor.Value | ProllyMissing],
+) -> dict[bytes, cbor.Value | ProllyMissing]:
+    to_store: dict[bytes, cbor.Value] = {}
+    out: dict[bytes, cbor.Value | ProllyMissing] = {}
+    for key, value in muts.items():
+        if isinstance(value, ProllyMissing):
+            out[key] = value
+        else:
+            to_store[key] = value
+    if to_store:
+        out.update(_put_blobs(engine, to_store))
+    return out
+
+
+def _sweep_and_compact(store: Store) -> None:
+    res = sweep(store.engine, store.ref_engine)
+    compact(
+        store.engine,
+        live_digests=set(res.live_digests),
+        train_dict=True,
+        auto_delta=True,
+    )
 
 
 class ProofStore:
@@ -180,7 +256,7 @@ class ProofStore:
 
     def _map_root(self, ref_name: str) -> bytes:
         raw = self._store.ref_engine.get_ref(self.namespace, ref_name)
-        return raw if raw is not None else _empty_map(self._blocks)
+        return _resolve_blob_map_root(self._store.engine, self._blocks, raw)
 
     def _update_maps(
         self,
@@ -189,23 +265,35 @@ class ProofStore:
         read_updates: Mapping[str, cbor.Value | ProllyMissing] | None = None,
         mark_seeded: bool = False,
     ) -> None:
+        unit_muts = (
+            _encode_muts(
+                self._store.engine,
+                {k.encode("utf-8"): v for k, v in unit_updates.items()},
+            )
+            if unit_updates
+            else None
+        )
+        read_muts = (
+            _encode_muts(
+                self._store.engine,
+                {k.encode("utf-8"): v for k, v in read_updates.items()},
+            )
+            if read_updates
+            else None
+        )
         with self._lock:
             for attempt in range(_MAX_CAS_RETRIES):
                 base_ver = self._store.ref_engine.head_version_digest(self.namespace)
                 updates: dict[str, bytes | None] = {}
-                if unit_updates:
+                if unit_muts:
                     units_root = self._map_root(_UNITS_REF)
                     updates[_UNITS_REF] = prolly_apply_mutations(
-                        self._blocks,
-                        units_root,
-                        {k.encode("utf-8"): v for k, v in unit_updates.items()},
+                        self._blocks, units_root, unit_muts
                     )
-                if read_updates:
+                if read_muts:
                     reads_root = self._map_root(_READS_REF)
                     updates[_READS_REF] = prolly_apply_mutations(
-                        self._blocks,
-                        reads_root,
-                        {k.encode("utf-8"): v for k, v in read_updates.items()},
+                        self._blocks, reads_root, read_muts
                     )
                 if mark_seeded:
                     seeded_blob = self._store.engine.put(b"1")
@@ -275,24 +363,34 @@ class ProofStore:
         if not observations:
             return ""
         incoming_rows = _rows_from_observations(observations, keep=keep)
-        read_updates: dict[str, cbor.Value | ProllyMissing] = {}
+        read_updates: dict[bytes, cbor.Value] = {}
         for obs in observations:
             if obs.read_set is not None:
                 fp = obs.read_set.fingerprint()
-                read_updates[fp] = _to_cbor_value(obs.read_set.to_dict())
+                read_updates[fp.encode("utf-8")] = _to_cbor_value(
+                    obs.read_set.to_dict()
+                )
+        read_digests: dict[bytes, cbor.Value | ProllyMissing] = (
+            dict(_put_blobs(self._store.engine, read_updates)) if read_updates else {}
+        )
 
         with self._lock:
             for attempt in range(_MAX_CAS_RETRIES):
                 base_ver = self._store.ref_engine.head_version_digest(self.namespace)
                 units_root = self._map_root(_UNITS_REF)
-                unit_muts: dict[bytes, cbor.Value | ProllyMissing] = {}
+                merged_values: dict[bytes, cbor.Value] = {}
                 for _slug_name, row_dict in incoming_rows.items():
                     unit_key = str(row_dict.get("unit", ""))
                     if not unit_key:
                         continue
                     key_bytes = unit_key.encode("utf-8")
-                    found, existing_val = prolly_get(
+                    found, existing_raw = prolly_get(
                         self._blocks, units_root, key_bytes
+                    )
+                    existing_val = (
+                        _load_blob_value(self._store.engine, existing_raw)
+                        if found
+                        else None
                     )
                     if found and isinstance(existing_val, Mapping):
                         merged_json = merge_unit_files(
@@ -301,22 +399,21 @@ class ProofStore:
                             keep=keep,
                         )
                         merged_dict = json.loads(merged_json[unit_key])
-                        unit_muts[key_bytes] = _to_cbor_value(merged_dict)
+                        merged_values[key_bytes] = _to_cbor_value(merged_dict)
                     else:
-                        unit_muts[key_bytes] = _to_cbor_value(row_dict)
+                        merged_values[key_bytes] = _to_cbor_value(row_dict)
                 updates: dict[str, bytes | None] = {}
-                if unit_muts:
-                    updates[_UNITS_REF] = prolly_apply_mutations(
-                        self._blocks,
-                        units_root,
-                        dict(unit_muts.items()),
+                if merged_values:
+                    unit_digests: dict[bytes, cbor.Value | ProllyMissing] = dict(
+                        _put_blobs(self._store.engine, merged_values)
                     )
-                if read_updates:
+                    updates[_UNITS_REF] = prolly_apply_mutations(
+                        self._blocks, units_root, unit_digests
+                    )
+                if read_digests:
                     reads_root = self._map_root(_READS_REF)
                     updates[_READS_REF] = prolly_apply_mutations(
-                        self._blocks,
-                        reads_root,
-                        {k.encode("utf-8"): v for k, v in read_updates.items()},
+                        self._blocks, reads_root, read_digests
                     )
                 if not updates:
                     return ""
@@ -338,7 +435,8 @@ class ProofStore:
         if raw_root is None:
             return ()
         rows: list[UnitRow] = []
-        for _k, val in prolly_range_iter(self._blocks, raw_root):
+        for _k, raw_val in prolly_range_iter(self._blocks, raw_root):
+            val = _load_blob_value(self._store.engine, raw_val)
             if isinstance(val, Mapping):
                 rows.append(UnitRow.from_dict(cast(Mapping[str, Any], val)))
         return tuple(rows)
@@ -348,8 +446,11 @@ class ProofStore:
         raw_root = self._store.ref_engine.get_ref(self.namespace, _READS_REF)
         if raw_root is None:
             return None
-        found, val = prolly_get(self._blocks, raw_root, fingerprint.encode("utf-8"))
-        if not found or not isinstance(val, Mapping):
+        found, raw_val = prolly_get(self._blocks, raw_root, fingerprint.encode("utf-8"))
+        if not found:
+            return None
+        val = _load_blob_value(self._store.engine, raw_val)
+        if not isinstance(val, Mapping):
             return None
         return dict(cast(Mapping[str, Any], val))
 
@@ -361,8 +462,9 @@ class ProofStore:
         blobs: dict[str, str] = {}
         raw_reads = self._store.ref_engine.get_ref(self.namespace, _READS_REF)
         if raw_reads is not None:
-            for k_bytes, val in prolly_range_iter(self._blocks, raw_reads):
+            for k_bytes, raw_val in prolly_range_iter(self._blocks, raw_reads):
                 fp = k_bytes.decode("utf-8")
+                val = _load_blob_value(self._store.engine, raw_val)
                 if isinstance(val, Mapping):
                     blobs[read_set_blob_name(fp)] = json.dumps(val, sort_keys=True)
         return rows, blobs
@@ -415,7 +517,7 @@ class ProofStore:
                 self._store.ref_engine.set_refs(
                     self.namespace, updates, base_version=base_ver
                 )
-            self._store.sweep()
+            _sweep_and_compact(self._store)
         return len(dropped_unit_keys), len(dropped_read_keys)
 
 
@@ -439,7 +541,7 @@ class CoverageStore:
 
     def _map_root(self, ref_name: str) -> bytes:
         raw = self._store.ref_engine.get_ref(self.namespace, ref_name)
-        return raw if raw is not None else _empty_map(self._blocks)
+        return _resolve_blob_map_root(self._store.engine, self._blocks, raw)
 
     def _commit(
         self,
@@ -448,17 +550,23 @@ class CoverageStore:
         fact_muts: Mapping[bytes, cbor.Value | ProllyMissing] | None = None,
         mark_seeded: bool = False,
     ) -> None:
+        encoded_parts = (
+            _encode_muts(self._store.engine, part_muts) if part_muts else None
+        )
+        encoded_facts = (
+            _encode_muts(self._store.engine, fact_muts) if fact_muts else None
+        )
         with self._lock:
             for attempt in range(_MAX_CAS_RETRIES):
                 base_ver = self._store.ref_engine.head_version_digest(self.namespace)
                 updates: dict[str, bytes | None] = {}
-                if part_muts:
+                if encoded_parts:
                     updates[_PARTS_REF] = prolly_apply_mutations(
-                        self._blocks, self._map_root(_PARTS_REF), part_muts
+                        self._blocks, self._map_root(_PARTS_REF), encoded_parts
                     )
-                if fact_muts:
+                if encoded_facts:
                     updates[_FACTS_REF] = prolly_apply_mutations(
-                        self._blocks, self._map_root(_FACTS_REF), fact_muts
+                        self._blocks, self._map_root(_FACTS_REF), encoded_facts
                     )
                 if mark_seeded:
                     updates[_SEEDED_REF] = self._store.engine.put(b"1")
@@ -552,8 +660,11 @@ class CoverageStore:
         raw_root = self._store.ref_engine.get_ref(self.namespace, _PARTS_REF)
         if raw_root is None:
             return None
-        found, val = prolly_get(self._blocks, raw_root, unit.encode("utf-8"))
-        if not found or not isinstance(val, Mapping):
+        found, raw_val = prolly_get(self._blocks, raw_root, unit.encode("utf-8"))
+        if not found:
+            return None
+        val = _load_blob_value(self._store.engine, raw_val)
+        if not isinstance(val, Mapping):
             return None
         entry = dict(cast(Mapping[str, Any], val))
         if row_key is not None:
@@ -569,7 +680,8 @@ class CoverageStore:
         if raw_root is None:
             return {}
         out: dict[str, dict[str, Any]] = {}
-        for k_bytes, val in prolly_range_iter(self._blocks, raw_root):
+        for k_bytes, raw_val in prolly_range_iter(self._blocks, raw_root):
+            val = _load_blob_value(self._store.engine, raw_val)
             if isinstance(val, Mapping):
                 out[k_bytes.decode("utf-8")] = dict(cast(Mapping[str, Any], val))
         return out
@@ -585,8 +697,11 @@ class CoverageStore:
         raw_root = self._store.ref_engine.get_ref(self.namespace, _FACTS_REF)
         if raw_root is None:
             return None
-        found, val = prolly_get(self._blocks, raw_root, name.encode("utf-8"))
-        if not found or type(val) is not str:
+        found, raw_val = prolly_get(self._blocks, raw_root, name.encode("utf-8"))
+        if not found:
+            return None
+        val = _load_blob_value(self._store.engine, raw_val)
+        if type(val) is not str:
             return None
         return val
 
@@ -625,11 +740,12 @@ class CoverageStore:
                 part_muts=part_muts or None,
                 fact_muts=fact_muts or None,
             )
-            self._store.sweep()
+            _sweep_and_compact(self._store)
         return len(dropped_parts), len(dropped_facts)
 
 
 __all__ = [
+    "POOL_PACK_THRESHOLD",
     "POOL_SUBPATH",
     "CoverageStore",
     "ProofStore",

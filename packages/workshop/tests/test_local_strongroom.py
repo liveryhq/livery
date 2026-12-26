@@ -615,3 +615,85 @@ def test_proved_local_delegation_and_sweep_integration(
     monkeypatch.setattr(cs._store.ref_engine, "set_refs", _always_conflict)
     with pytest.raises(RefConflict):
         cs._commit(part_muts={b"p": {"unit": "p"}})
+
+
+def test_large_coverage_parts_pack_with_zstd_delta_and_legacy_generic_migrates(
+    tmp_path: Path,
+) -> None:
+    from livery.strongroom import (
+        SCHEMA_BLOB_MAP,
+        SCHEMA_GENERIC,
+        decode_prolly_node,
+        prolly_build_from_sorted,
+    )
+
+    repo = _init_repo(tmp_path / "pack-repo")
+    cs = CoverageStore.for_checkout(repo)
+    base_lines = list(range(20_000))
+    for i in range(4):
+        payload = {"lines": [*base_lines[:-1], 20_000 + i], "unit": f"pkg-{i}"}
+        cs.put_part(f"pkg-{i}", f"k-{i}", payload)
+
+    ps = ProofStore.for_checkout(repo)
+    plat = _proved.Platform(os="linux", image="ubuntu:24", python="3.14.6")
+    big_files = {f"src/mod_{i:04d}.py": f"{i:064x}" for i in range(1800)}
+    big_rs = _proved.ItemReadSet(files=big_files)
+    ps.write_observations(
+        [
+            _proved.Observation(
+                step="test.pytest",
+                target="packages/big/tests/test_big.py",
+                verdict=_proved.GREEN,
+                fingerprint=big_rs.fingerprint(),
+                platform=plat,
+                read_set=big_rs,
+            )
+        ]
+    )
+
+    # All >64 KiB payloads up to 4 MiB pack into zstd-compressed .pack files.
+    loose_dir = cs.pool_dir / "objects" / "sha256"
+    loose_files = list(loose_dir.rglob("*")) if loose_dir.is_dir() else []
+    assert [p for p in loose_files if p.is_file()] == []
+
+    # ProllyMap leaf nodes store 32-byte digests under SCHEMA_BLOB_MAP (not inline).
+    parts_root = cs._store.ref_engine.get_ref(cs.namespace, "parts")
+    assert parts_root is not None
+    parts_node = decode_prolly_node(cs._blocks.get_node(parts_root))
+    assert parts_node.schema_id == SCHEMA_BLOB_MAP
+    assert len(cs._blocks.get_node(parts_root)) < 8192
+
+    pack_dir = cs.pool_dir / "objects" / "pack"
+    before_bytes = sum(p.stat().st_size for p in pack_dir.glob("*.pack"))
+    assert before_bytes > 0
+
+    # Pruning drops dead >100 KiB unit and compacts with trained dict + auto_delta.
+    dropped_parts, _ = cs.prune(valid_units={"pkg-0", "pkg-1", "pkg-2"})
+    assert dropped_parts == 1
+    after_bytes = sum(p.stat().st_size for p in pack_dir.glob("*.pack"))
+    assert after_bytes < before_bytes
+    for i in range(3):
+        got = cs.get_part(f"pkg-{i}", row_key=f"k-{i}")
+        assert got == {"lines": [*base_lines[:-1], 20_000 + i], "unit": f"pkg-{i}"}
+    assert cs.get_part("pkg-3") is None
+    assert ps.get_read_set(big_rs.fingerprint()) == big_rs.to_dict()
+
+    # Legacy SCHEMA_GENERIC inline-value root reads cleanly and migrates on write.
+    legacy_repo = _init_repo(tmp_path / "legacy-repo")
+    lcs = CoverageStore.for_checkout(legacy_repo)
+    legacy_root = prolly_build_from_sorted(
+        lcs._blocks,
+        [(b"old", {"unit": "old", "key": "ok", "payload": {"lines": [1, 2]}})],
+        schema_id=SCHEMA_GENERIC,
+    )
+    lcs._store.ref_engine.set_refs(lcs.namespace, {"parts": legacy_root})
+    assert lcs.get_part("old", row_key="ok") == {"lines": [1, 2]}
+    assert lcs.list_parts()["old"]["key"] == "ok"
+    lcs.put_part("new", "nk", {"lines": [3]})
+    migrated_root = lcs._store.ref_engine.get_ref(lcs.namespace, "parts")
+    assert migrated_root is not None
+    assert decode_prolly_node(lcs._blocks.get_node(migrated_root)).schema_id == (
+        SCHEMA_BLOB_MAP
+    )
+    assert lcs.get_part("old", row_key="ok") == {"lines": [1, 2]}
+    assert lcs.get_part("new", row_key="nk") == {"lines": [3]}

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from typing import cast
 
 from livery.strongroom._backends._local import read_bytes_retry, unlink_atomic
 from livery.strongroom._errors import MissingObject
 from livery.strongroom._formats._annotation import Annotation
 from livery.strongroom._formats._midx import LOOSE_PACK_ID
 from livery.strongroom._formats._prolly import (
+    SCHEMA_BLOB_MAP,
     SCHEMA_DIRECTORY,
     SCHEMA_REFS,
     ProllyInternal,
@@ -48,6 +50,7 @@ class SweepResult:
     deleted_loose: int
     deleted_packs: int
     bytes_reclaimed: int
+    live_digests: frozenset[bytes] = frozenset()
 
 
 def _active_epoch_cutoff(engine: ObjectEngine, *, grace_ns: int) -> int:
@@ -198,6 +201,9 @@ def sweep(
                                 for item in v_raw:
                                     if type(item) is bytes:
                                         work.append((item, "any_node"))
+                    elif node.schema_id == SCHEMA_BLOB_MAP:
+                        for _k, v_raw in node.entries:
+                            work.append((cast(bytes, v_raw), "blob_maybe_structured"))
             elif data.startswith(b"\x86\x44SRV1"):
                 ver = Version.decode(data)
                 work.append((ver.tree, "any_node"))
@@ -271,12 +277,15 @@ def sweep(
         with engine._seal_lock:
             engine._rebuild_midx_locked()
 
-    reachable = sum(bin(b).count("1") for b in bitset) + len(marked_extra)
+    live_set = frozenset(
+        d for i, d in enumerate(midx.digests) if bitset[i >> 3] & (1 << (i & 7))
+    ) | frozenset(marked_extra)
     return SweepResult(
-        reachable_objects=reachable,
+        reachable_objects=len(live_set),
         deleted_loose=deleted_loose,
         deleted_packs=deleted_packs,
         bytes_reclaimed=bytes_reclaimed,
+        live_digests=live_set,
     )
 
 
