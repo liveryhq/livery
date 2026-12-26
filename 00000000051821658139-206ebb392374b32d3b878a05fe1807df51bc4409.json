@@ -1,0 +1,1 @@
+{"commit": "206ebb392374b32d3b878a05fe1807df51bc4409", "runs": {"51820314089": {"event": "push", "ref": "workflow-release-extensions-maturin-extensions-rust", "run": "51820314089"}, "51821658139": {"event": "workflow_run", "ref": "main", "run": "51821658139"}}, "schema": 1, "when": "2026-12-25T17:27:30.564855+00:00"}
