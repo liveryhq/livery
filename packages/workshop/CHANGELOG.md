@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.12] - 2026-12-26
+
+### Fixed
+
+- Support quoted GitLab jobs, 429 cliff fallback, and Cargo sparse auth fallback by @willemkokke
+
 ## [0.22.11] - 2026-12-26
 
 ### Added
