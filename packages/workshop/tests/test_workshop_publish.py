@@ -1364,12 +1364,29 @@ def test_isolated_publish_defers_workflow_tag_refusal_and_receipts_only_verifies
     gh_out = tmp_path / "github_output.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
     monkeypatch.setenv("TARGET_REF", sha)
+    monkeypatch.delenv("WORKSHOP_INPUT_REF", raising=False)
     monkeypatch.setattr(
         "livery.workshop._publish_entry.isolated_publish_wave",
         lambda *_a, **_k: outcome,
     )
     assert _publish_entry.main(["--root", str(repo)]) == 0
     assert "pending_receipts=true\n" in gh_out.read_text("utf-8")
+
+    # 1c. WORKSHOP_INPUT_REF takes precedence when TARGET_REF is absent.
+    seen_refs: list[str] = []
+
+    def _capture_wave(*_a: object, **kwargs: object) -> object:
+        seen_refs.append(str(kwargs.get("ref", "")))
+        return outcome
+
+    monkeypatch.delenv("TARGET_REF", raising=False)
+    monkeypatch.setenv("WORKSHOP_INPUT_REF", sha)
+    monkeypatch.setattr(
+        "livery.workshop._publish_entry.isolated_publish_wave",
+        _capture_wave,
+    )
+    assert _publish_entry.main(["--root", str(repo)]) == 0
+    assert seen_refs == [sha]
 
     # 2. --receipts-only refuses if the package is not yet served on the HTTP index.
     served_versions.clear()
@@ -1806,3 +1823,35 @@ def test_tier1_unjudged_contractless_and_dual_manifest_publish(
     assert "acme_dual-0.1.0.tgz" in {
         a.name for a in fake_repo.release.assets("packages/dual/v0.1.0")
     }
+
+
+def test_manifest_paths_in_commit_reads_two_parent_merge_commit(
+    tmp_path: Path,
+) -> None:
+    """GitLab's default 2-parent merge commit still exposes .release-manifests/."""
+    from livery.workshop._publish import manifest_paths_in_commit
+
+    repo = tmp_path / "merge-repo"
+    repo.mkdir()
+    git.run(repo, "init", "-b", "main")
+    git.run(repo, "config", "user.email", "t@example.com")
+    git.run(repo, "config", "user.name", "Test")
+    git.run(repo, "config", "commit.gpgsign", "false")
+    (repo / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    git.run(repo, "add", "-A")
+    git.run(repo, "commit", "-q", "-m", "base")
+
+    git.run(repo, "checkout", "-q", "-b", "rel")
+    manifest = repo / ".release-manifests" / "wave.json"
+    manifest.parent.mkdir()
+    manifest.write_text('{"members": []}\n', encoding="utf-8")
+    git.run(repo, "add", "-A")
+    git.run(repo, "commit", "-q", "-m", "release")
+
+    git.run(repo, "checkout", "-q", "main")
+    git.run(repo, "merge", "--no-ff", "-q", "rel", "-m", "merge release")
+    merge_sha = git.head_sha(repo)
+
+    assert manifest_paths_in_commit(repo, merge_sha) == (
+        ".release-manifests/wave.json",
+    )

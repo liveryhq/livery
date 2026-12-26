@@ -3999,6 +3999,9 @@ def run_trigger(
             diff_out = _git.run(
                 root,
                 "diff-tree",
+                "-m",
+                "--first-parent",
+                "--root",
                 "--no-commit-id",
                 "--name-status",
                 "-r",

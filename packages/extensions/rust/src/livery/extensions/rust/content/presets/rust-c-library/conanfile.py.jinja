@@ -77,7 +77,15 @@ class {{ project_slug | capitalize }}Conan(ConanFile):
         self.settings.rm_safe("compiler.cppstd")
 
     def export_sources(self):
-        """Include the workspace root ``Cargo.lock`` when absent locally."""
+        """Include root ``Cargo.lock`` and isolate exported ``Cargo.toml``."""
+        dst = Path(self.export_sources_folder)
+        manifest = dst / "Cargo.toml"
+        if manifest.is_file():
+            text = manifest.read_text("utf-8")
+            if "[workspace]" not in text:
+                manifest.write_text(
+                    f"{text.rstrip()}\n\n[workspace]\n", encoding="utf-8"
+                )
         recipe_dir = Path(self.recipe_folder)
         if (recipe_dir / "Cargo.lock").is_file():
             return

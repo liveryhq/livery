@@ -459,6 +459,7 @@ def test_rendered_cargo_files_preserve_regions_and_cargo_lock_auto_heals_on_reba
     cargo_toml = (root / "Cargo.toml").read_text("utf-8")
     assert '"crates/b-rs"' in cargo_toml
     assert '"packages/a-rs"' in cargo_toml
+    assert 'exclude = [".workshop"]' in cargo_toml
     assert (root / ".cargo" / "config.toml").is_file()
     assert "/target/" in (root / ".gitignore").read_text("utf-8")
 
