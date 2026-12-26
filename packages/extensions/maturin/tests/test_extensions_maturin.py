@@ -461,6 +461,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
     )
 
     def _ok_package(argv: list[str], **_kw: Any) -> SimpleNamespace:
+        assert "--exclude-lockfile" in argv
         td = Path(argv[argv.index("--target-dir") + 1])
         pkg_out = td / "package"
         pkg_out.mkdir(parents=True, exist_ok=True)

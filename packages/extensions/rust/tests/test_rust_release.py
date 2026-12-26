@@ -1675,6 +1675,20 @@ def test_build_release_isolated_test_and_publish_steps(
         "app-rs": "0.1.0"
     }
 
+    # Head leg lockfile resolution failure refuses loudly
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda argv, **_k: SimpleNamespace(
+            code=101 if "metadata" in argv else 0,
+            stdout="",
+            stderr="lockfile prune failed",
+        ),
+    )
+    with pytest.raises(Failed, match="head leg lockfile resolution failed"):
+        _release.isolated_test(core_pkg, ws, resolution="head")
+    monkeypatch.setattr(footman, "run", _mock_cargo_prove)
+
     # publish_rust context & step branches
     ctx_ro = _step_ctx(
         ws,
@@ -1973,6 +1987,116 @@ def test_live_cargo_build_release_combined_floor_and_local_registry(
             set(),
             {},
         )
+
+
+def test_reachable_patched_paths_filters_unused_and_handles_diamond(
+    tmp_path: Path,
+) -> None:
+    b_dir = tmp_path / "b"
+    c_dir = tmp_path / "c"
+    u_dir = tmp_path / "unused"
+    for d, content in (
+        (
+            b_dir,
+            '[package]\nname = "b-rs"\nversion = "0.1.0"\n'
+            '[dependencies]\nc-rs = "0.1.0"\nitoa = "1.0"\n',
+        ),
+        (c_dir, '[package]\nname = "c-rs"\nversion = "0.1.0"\n'),
+        (u_dir, '[package]\nname = "unused-rs"\nversion = "0.1.0"\n'),
+    ):
+        d.mkdir()
+        (d / "Cargo.toml").write_text(content, encoding="utf-8")
+    root_toml = {
+        "package": {"name": "a-rs", "version": "0.1.0"},
+        "dependencies": {"b-rs": "0.1.0", "c-rs": "0.1.0", "serde": "1.0"},
+    }
+    filtered = _release._reachable_patched_paths(
+        root_toml,
+        {"b-rs": b_dir, "c-rs": c_dir, "unused-rs": u_dir},
+    )
+    assert filtered == {"b-rs": b_dir, "c-rs": c_dir}
+
+
+def test_live_multicrate_unpublished_sibling_package_and_head_prove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    if not _try_provision_rust(ws, monkeypatch):
+        pytest.skip("rust 1.100.1 is not cached in the offline toolroom store")
+    (ws / "workshop.toml").write_text(BASE_WS, encoding="utf-8")
+    core_dir = ws / "packages" / "core"
+    cli_dir = ws / "packages" / "cli"
+    extra_dir = ws / "packages" / "extra"
+    _make_crate(
+        core_dir,
+        crate_name="mc-core-rs",
+        version="0.1.0",
+        lib_rs="/// Return answer.\npub fn answer() -> i32 { 7 }\n",
+        test_rs=(
+            "use mc_core_rs::answer;\n#[test]\nfn ok() { assert_eq!(answer(), 7); }\n"
+        ),
+    )
+    _make_crate(
+        cli_dir,
+        crate_name="mc-cli-rs",
+        version="0.1.0",
+        extra_toml=(
+            '[dependencies]\nmc-core-rs = { path = "../core", version = "0.1.0" }\n'
+        ),
+        test_rs=("#[test]\nfn bin_ok() { assert_eq!(mc_core_rs::answer(), 7); }\n"),
+    )
+    (cli_dir / "src" / "lib.rs").unlink()
+    (cli_dir / "src" / "main.rs").write_text(
+        'fn main() { println!("{}", mc_core_rs::answer()); }\n',
+        encoding="utf-8",
+    )
+    _make_crate(
+        extra_dir,
+        crate_name="mc-extra-rs",
+        version="0.1.0",
+        lib_rs="/// Unrelated member.\npub fn extra() -> i32 { 9 }\n",
+    )
+    for d in (core_dir, cli_dir, extra_dir):
+        (d / "workshop.toml").write_text("", encoding="utf-8")
+    (ws / "Cargo.toml").write_text(
+        '[workspace]\nresolver = "2"\n'
+        'members = ["packages/core", "packages/cli", "packages/extra"]\n',
+        encoding="utf-8",
+    )
+    _init_git(ws)
+    _commit_all(ws, "init")
+    cargo = _toolchain._resolve_rust_tool(ws, "cargo")
+    lock_res = subprocess.run(
+        [str(cargo), "generate-lockfile", "--offline"],
+        cwd=ws,
+        env=_toolchain.rust_env(ws),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert lock_res.returncode == 0, lock_res.stderr
+
+    core_pkg = Package(core_dir, "packages/core", "mc-core", (), extensions=("rust",))
+    cli_pkg = Package(cli_dir, "packages/cli", "mc-cli", (), extensions=("rust",))
+    extra_pkg = Package(
+        extra_dir, "packages/extra", "mc-extra", (), extensions=("rust",)
+    )
+
+    core_dist = _release.build_release(core_pkg, ws, epoch=1700000000)
+    cli_dist = _release.build_release(cli_pkg, ws, epoch=1700000000)
+    extra_dist = _release.build_release(extra_pkg, ws, epoch=1700000000)
+    rdirs = (core_dist, cli_dist, extra_dist)
+
+    with tarfile.open(cli_dist / "mc-cli-rs-0.1.0.crate", "r:gz") as tf:
+        assert not any(name.endswith("/Cargo.lock") for name in tf.getnames())
+
+    for pkg, expected_key in ((core_pkg, "mc-core-rs"), (cli_pkg, "mc-cli-rs")):
+        for leg in ("floor", "latest", "head"):
+            resolved = _release.isolated_test(
+                pkg, ws, release_dirs=rdirs, resolution=leg
+            )
+            assert resolved[expected_key] == "0.1.0"
 
 
 # --- 6. Acceptance scenarios: digest, OIDC 0.1.0, GitHub, fan-out, Tier-1 CLI ---

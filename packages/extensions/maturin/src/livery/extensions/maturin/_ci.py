@@ -181,6 +181,7 @@ def _package_wave_crate(root: Path, package: Package, staging: Path) -> Path | N
             str(cargo),
             "package",
             "--no-verify",
+            "--exclude-lockfile",
             "--allow-dirty",
             "-p",
             crate,
