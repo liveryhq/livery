@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "mined-at": "347e284489f468a246116a7190125784cd0504ea",
+ "members": [
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.22.12"
+  },
+  {
+   "dir": "extensions/changelog",
+   "name": "livery-extensions-changelog",
+   "version": "0.5.2"
+  },
+  {
+   "dir": "extensions/rust",
+   "name": "livery-extensions-rust",
+   "version": "0.1.7"
+  }
+ ]
+}
