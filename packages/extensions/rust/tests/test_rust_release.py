@@ -930,7 +930,12 @@ def test_stamp_rust_updates_versions_sibling_floors_and_lock(
     cargo_bin.parent.mkdir(parents=True, exist_ok=True)
     cargo_bin.write_text("", encoding="utf-8")
     monkeypatch.setattr(_manifest, "_resolve_rust_tool", lambda r, t: cargo_bin)
-    monkeypatch.setattr(_manifest, "rust_env", lambda r: {})
+    monkeypatch.setattr(_manifest, "rust_toolchain_env", lambda r: {})
+
+    def _forbid_rust_env(_r: Path) -> dict[str, str]:
+        raise AssertionError("stamp must not call rust_env")
+
+    monkeypatch.setattr(_manifest, "rust_env", _forbid_rust_env)
 
     calls: list[list[str]] = []
 
@@ -1007,7 +1012,8 @@ def test_stamp_rust_updates_versions_sibling_floors_and_lock(
     (ws / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
 
     monkeypatch.setattr(_manifest, "_resolve_rust_tool", lambda r, t: cargo_bin)
-    monkeypatch.setattr(_manifest, "rust_env", lambda r: {})
+    monkeypatch.setattr(_manifest, "rust_toolchain_env", lambda r: {})
+    monkeypatch.setattr(_manifest, "rust_env", _forbid_rust_env)
     monkeypatch.setattr(
         footman,
         "run",
@@ -1023,6 +1029,216 @@ def test_stamp_rust_updates_versions_sibling_floors_and_lock(
     )
     with pytest.raises(Failed, match="cargo lock update after stamping"):
         _manifest._refresh_cargo_lock_after_stamp(app_pkg)
+
+
+def test_stamp_floor_only_skips_lock_refresh_and_handles_helpers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered_rust: None
+) -> None:
+    ws = tmp_path / "ws"
+    (ws / "packages" / "core").mkdir(parents=True)
+    (ws / "packages" / "app").mkdir(parents=True)
+    (ws / "packages" / "py").mkdir(parents=True)
+    (ws / "workshop.toml").write_text(
+        BASE_WS.replace('extensions = ["rust"]', 'extensions = ["rust", "python"]'),
+        encoding="utf-8",
+    )
+    (ws / "packages" / "core" / "workshop.toml").write_text("", encoding="utf-8")
+    _make_crate(ws / "packages" / "core", crate_name="core-rs", version="0.1.0")
+    (ws / "packages" / "app" / "workshop.toml").write_text("", encoding="utf-8")
+    (ws / "packages" / "app" / "src").mkdir(parents=True)
+    (ws / "packages" / "app" / "src" / "lib.rs").write_text("", encoding="utf-8")
+    (ws / "packages" / "app" / "Cargo.toml").write_text(
+        '[package]\nname = "app-rs"\nversion = "0.1.0"\nedition = "2024"\n\n'
+        "[dependencies]\n"
+        'core-rs = { path = "../core", version = "0.1.0" }\n'
+        'serde = "1.0"\n'
+        'missing = { path = "../missing", version = "0.1.0" }\n'
+        'unversioned = { path = "../core" }\n'
+        "[target.'cfg(unix)'.dependencies]\n"
+        'core-alias = { package = "core-rs", path = "../core", version = "0.1.0" }\n',
+        encoding="utf-8",
+    )
+    (ws / "packages" / "py" / "workshop.toml").write_text("", encoding="utf-8")
+    (ws / "packages" / "py" / "pyproject.toml").write_text(
+        '[project]\nname = "acme-py"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (ws / "Cargo.lock").write_text("# empty\n", encoding="utf-8")
+
+    app_pkg = Package(
+        ws / "packages" / "app", "packages/app", "acme-app", (), extensions=("rust",)
+    )
+
+    def _forbid_run(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("floor-only stamp must not refresh Cargo.lock")
+
+    monkeypatch.setattr(footman, "run", _forbid_run)
+    changed = _manifest.stamp(app_pkg, "0.1.0", {"packages/core": "0.2.0"})
+    assert changed == ["Cargo.toml"]
+    assert _manifest._workspace_has_pending_member_floor(ws) is True
+
+    # Already-satisfied floors return False, and non-matching/invalid entries skip.
+    (ws / "packages" / "core" / "Cargo.toml").write_text(
+        '[package]\nname = "core-rs"\nversion = "0.2.0"\nedition = "2024"\n',
+        encoding="utf-8",
+    )
+    assert _manifest._workspace_has_pending_member_floor(ws) is False
+
+    # Edge cases in helper parsers: invalid TOML, missing [package], non-mapping target,
+    # non-list package in Cargo.lock, registry package with source, and unmatched crate.
+    bad_dir = ws / "packages" / "bad"
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "workshop.toml").write_text("", encoding="utf-8")
+    (bad_dir / "Cargo.toml").write_text("[invalid", encoding="utf-8")
+    nopkg_dir = ws / "packages" / "nopkg"
+    nopkg_dir.mkdir(parents=True)
+    (nopkg_dir / "workshop.toml").write_text("", encoding="utf-8")
+    (nopkg_dir / "Cargo.toml").write_text('[lib]\nname = "nopkg"\n', encoding="utf-8")
+    nover_dir = ws / "packages" / "nover"
+    nover_dir.mkdir(parents=True)
+    (nover_dir / "workshop.toml").write_text("", encoding="utf-8")
+    (nover_dir / "Cargo.toml").write_text(
+        '[package]\nname = "nover"\n', encoding="utf-8"
+    )
+    (ws / "packages" / "app" / "Cargo.toml").write_text(
+        '[package]\nname = "app-rs"\nversion = "0.1.0"\nedition = "2024"\n\n'
+        '[target]\n"cfg(unix)" = "not-a-table"\n\n'
+        "[target.'cfg(windows)'.dependencies]\n"
+        'other = "1.0"\n',
+        encoding="utf-8",
+    )
+    bad_pkg = Package(bad_dir, "packages/bad", "acme-bad", (), extensions=("rust",))
+    nopkg_pkg = Package(
+        nopkg_dir, "packages/nopkg", "acme-nopkg", (), extensions=("rust",)
+    )
+    nover_pkg = Package(
+        nover_dir, "packages/nover", "acme-nover", (), extensions=("rust",)
+    )
+    core_pkg = Package(
+        ws / "packages" / "core", "packages/core", "acme-core", (), extensions=("rust",)
+    )
+    py_pkg = Package(
+        ws / "packages" / "py", "packages/py", "acme-py", (), extensions=("python",)
+    )
+    monkeypatch.setattr(
+        _manifest,
+        "raw_packages",
+        lambda _r: (core_pkg, app_pkg, py_pkg, bad_pkg, nopkg_pkg, nover_pkg),
+    )
+    assert _manifest._workspace_has_pending_member_floor(ws) is False
+
+    lock_path = ws / "Cargo.lock"
+    lock_path.write_text("[invalid", encoding="utf-8")
+    assert _manifest._lagging_workspace_crates(ws, lock_path) == ()
+
+    lock_path.write_text('package = "not-a-list"\n', encoding="utf-8")
+    assert _manifest._lagging_workspace_crates(ws, lock_path) == ()
+
+    lock_path.write_text(
+        '[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://example"\n'
+        '[[package]]\nname = "core-rs"\nversion = "0.1.0"\n'
+        '[[package]]\nname = "app-rs"\nversion = "0.1.0"\n'
+        '[[package]]\nname = "nameless"\n',
+        encoding="utf-8",
+    )
+    assert _manifest._lagging_workspace_crates(ws, lock_path) == ("core-rs",)
+
+
+def test_live_stamp_three_crate_chain_defers_and_catches_up_cargo_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered_rust: None
+) -> None:
+    cargo = _toolchain._resolve_rust_tool(REPO_ROOT, "cargo")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(BASE_WS, encoding="utf-8")
+    (ws / "Cargo.toml").write_text(
+        "[workspace]\n"
+        'resolver = "2"\n'
+        'members = ["packages/a", "packages/b", "packages/c"]\n',
+        encoding="utf-8",
+    )
+    for name in ("a", "b", "c"):
+        (ws / "packages" / name / "src").mkdir(parents=True)
+        (ws / "packages" / name / "workshop.toml").write_text("", encoding="utf-8")
+        (ws / "packages" / name / "src" / "lib.rs").write_text(
+            "pub fn ok() -> bool { true }\n", encoding="utf-8"
+        )
+    (ws / "packages" / "a" / "Cargo.toml").write_text(
+        '[package]\nname = "crate-a"\nversion = "0.1.0"\nedition = "2024"\n',
+        encoding="utf-8",
+    )
+    (ws / "packages" / "b" / "Cargo.toml").write_text(
+        '[package]\nname = "crate-b"\nversion = "0.1.0"\nedition = "2024"\n\n'
+        "[dependencies]\n"
+        'crate-a = { path = "../a", version = "0.1.0" }\n',
+        encoding="utf-8",
+    )
+    (ws / "packages" / "c" / "Cargo.toml").write_text(
+        '[package]\nname = "crate-c"\nversion = "0.1.0"\nedition = "2024"\n\n'
+        "[dependencies]\n"
+        'crate-b = { path = "../b", version = "0.1.0" }\n\n'
+        "[target.'cfg(unix)'.dependencies]\n"
+        'a-unix = { package = "crate-a", path = "../a", version = "0.1.0" }\n',
+        encoding="utf-8",
+    )
+    env = _toolchain.rust_toolchain_env(ws)
+    init = subprocess.run(
+        [str(cargo), "generate-lockfile", "--offline"],
+        cwd=ws,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert init.returncode == 0, init.stderr
+
+    pkg_a = Package(
+        ws / "packages" / "a", "packages/a", "crate-a", (), extensions=("rust",)
+    )
+    pkg_b = Package(
+        ws / "packages" / "b", "packages/b", "crate-b", (), extensions=("rust",)
+    )
+    pkg_c = Package(
+        ws / "packages" / "c", "packages/c", "crate-c", (), extensions=("rust",)
+    )
+
+    def _forbid_rust_env(_r: Path) -> dict[str, str]:
+        raise AssertionError("stamp must not call rust_env")
+
+    monkeypatch.setattr(_manifest, "rust_env", _forbid_rust_env)
+    monkeypatch.setattr(_manifest, "_resolve_rust_tool", lambda _r, _t: cargo)
+
+    # Simulate bump_set_floors: floor-only stamps leave Cargo.lock untouched.
+    floors = {
+        "packages/a": "0.2.0",
+        "packages/b": "0.2.0",
+        "packages/c": "0.2.0",
+    }
+    lock_before = (ws / "Cargo.lock").read_text("utf-8")
+    assert _manifest.stamp(pkg_a, "0.1.0", floors) == []
+    assert _manifest.stamp(pkg_b, "0.1.0", floors) == ["Cargo.toml"]
+    assert _manifest.stamp(pkg_c, "0.1.0", floors) == ["Cargo.toml"]
+    assert (ws / "Cargo.lock").read_text("utf-8") == lock_before
+
+    # Stamping a while c still requires b ^0.2.0 and b is 0.1.0 defers cleanly.
+    assert _manifest.stamp(pkg_a, "0.2.0", floors) == ["Cargo.toml"]
+    # Stamping b satisfies c's requirement and refreshes both lagging a and b.
+    assert _manifest.stamp(pkg_b, "0.2.0", floors) == ["Cargo.toml"]
+    # Stamping c finishes the workspace lock refresh.
+    assert _manifest.stamp(pkg_c, "0.2.0", floors) == ["Cargo.toml"]
+
+    meta = subprocess.run(
+        [str(cargo), "metadata", "--format-version=1", "--locked", "--offline"],
+        cwd=ws,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert meta.returncode == 0, meta.stderr
+    lock_text = (ws / "Cargo.lock").read_text("utf-8")
+    for crate in ("crate-a", "crate-b", "crate-c"):
+        assert f'name = "{crate}"\nversion = "0.2.0"' in lock_text
 
 
 # --- 4. build_release, isolated_test ([release] prove), publish_rust ---------

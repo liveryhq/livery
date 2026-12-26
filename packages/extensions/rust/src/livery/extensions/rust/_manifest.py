@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import livery.footman as footman
-from livery.extensions.rust._toolchain import _resolve_rust_tool, rust_env
+from livery.extensions.rust._toolchain import (
+    _resolve_rust_tool,
+    rust_env,
+    rust_toolchain_env,
+)
 from livery.footman import fail
 from livery.workshop import (
     ManifestEdge,
@@ -20,6 +24,7 @@ from livery.workshop import (
     is_sparse_checkout,
     raw_packages,
     sparse_head_blobs,
+    within_semver_caret,
 )
 
 if TYPE_CHECKING:
@@ -724,16 +729,124 @@ def _raise_dep_floors_in_text(text: str, crate_floors: Mapping[str, str]) -> str
     return "".join(out)
 
 
+_DEP_TABLE_NAMES = ("dependencies", "dev-dependencies", "build-dependencies")
+
+
+def _iter_dep_tables(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return top-level and ``[target.<expr>.<dep>]`` tables from parsed Cargo.toml."""
+    tables: list[dict[str, Any]] = []
+    for section in _DEP_TABLE_NAMES:
+        tbl = data.get(section)
+        if isinstance(tbl, dict):
+            tables.append(tbl)
+    targets = data.get("target")
+    if isinstance(targets, dict):
+        for target_tbl in targets.values():
+            if not isinstance(target_tbl, dict):
+                continue
+            for section in _DEP_TABLE_NAMES:
+                tbl = target_tbl.get(section)
+                if isinstance(tbl, dict):
+                    tables.append(tbl)
+    return tables
+
+
+def _workspace_cargo_manifests(root: Path) -> list[dict[str, Any]]:
+    """Parse ``Cargo.toml`` files across workspace Rust members."""
+    parsed: list[dict[str, Any]] = []
+    for member in raw_packages(root):
+        if EXTENSION not in extension_set(member):
+            continue
+        for manifest in version_files(member):
+            try:
+                data = tomllib.loads(manifest.read_text("utf-8"))
+            except (OSError, tomllib.TOMLDecodeError):
+                continue
+            parsed.append(data)
+    return parsed
+
+
+def _workspace_has_pending_member_floor(root: Path) -> bool:
+    """Return whether any Rust member's path dep floor exceeds a sibling's version."""
+    parsed = _workspace_cargo_manifests(root)
+    on_disk: dict[str, str] = {}
+    for data in parsed:
+        pkg = data.get("package")
+        if not isinstance(pkg, dict):
+            continue
+        name = pkg.get("name")
+        ver = pkg.get("version")
+        if isinstance(name, str) and name and isinstance(ver, str) and ver:
+            on_disk[name] = ver
+
+    for data in parsed:
+        for tbl in _iter_dep_tables(data):
+            for key, spec in tbl.items():
+                if not isinstance(spec, dict) or "path" not in spec:
+                    continue
+                raw_ver = spec.get("version")
+                if not isinstance(raw_ver, str):
+                    continue
+                dep_name = str(spec.get("package") or key)
+                if dep_name not in on_disk:
+                    continue
+                req_floor = raw_ver.strip().lstrip("^").strip()
+                if req_floor and not within_semver_caret(on_disk[dep_name], req_floor):
+                    return True
+    return False
+
+
+def _lagging_workspace_crates(root: Path, lock_path: Path) -> tuple[str, ...]:
+    """Return workspace Cargo crate names whose ``Cargo.lock`` version lags disk."""
+    try:
+        data = tomllib.loads(lock_path.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return ()
+    locked_local: dict[str, set[str]] = {}
+    packages = data.get("package")
+    if isinstance(packages, list):
+        for pkg in packages:
+            if not isinstance(pkg, dict) or "source" in pkg:
+                continue
+            name = pkg.get("name")
+            ver = pkg.get("version")
+            if isinstance(name, str) and isinstance(ver, str):
+                locked_local.setdefault(name, set()).add(ver)
+    if not locked_local:
+        return ()
+
+    lagging: list[str] = []
+    for manifest_data in _workspace_cargo_manifests(root):
+        pkg = manifest_data.get("package")
+        if not isinstance(pkg, dict):
+            continue
+        name = pkg.get("name")
+        ver = pkg.get("version")
+        if (
+            isinstance(name, str)
+            and isinstance(ver, str)
+            and name in locked_local
+            and ver not in locked_local[name]
+        ):
+            lagging.append(name)
+    return tuple(dict.fromkeys(lagging))
+
+
 def _refresh_cargo_lock_after_stamp(package: Package) -> None:
     """Refresh workspace crate versions in ``Cargo.lock`` offline when present."""
     lock_path = package.root / "Cargo.lock"
     if not lock_path.is_file():
         return
-    crates = crate_names_of(package)
-    if not crates:
+    own_crates = crate_names_of(package)
+    if not own_crates:
         return
+    crates = tuple(
+        dict.fromkeys(
+            (*own_crates, *_lagging_workspace_crates(package.root, lock_path))
+        )
+    )
     cargo = _resolve_rust_tool(package.root, "cargo")
-    env = rust_env(package.root)
+    env = rust_toolchain_env(package.root)
     args = [str(cargo), "update", "--offline", *(a for c in crates for a in ("-p", c))]
     res = footman.run(args, cwd=package.root, env=env, nofail=True, recorded=False)
     if res.code != 0:
@@ -748,6 +861,11 @@ def _refresh_cargo_lock_after_stamp(package: Package) -> None:
             detail = (
                 gen.stderr or gen.stdout or res.stderr or res.stdout or ""
             ).strip()
+            if (
+                "failed to select a version for the requirement" in detail
+                and _workspace_has_pending_member_floor(package.root)
+            ):
+                return
             fail(f"cargo lock update after stamping {package.path} failed:\n{detail}")
 
 
@@ -773,14 +891,17 @@ def stamp(
                 crate_floors[crate_name_of(member)] = active_floors[member.path]
 
     changed: list[str] = []
+    version_changed = False
     for manifest in manifests:
         original = manifest.read_text("utf-8")
-        updated = _replace_package_version(original, version, manifest)
-        updated = _raise_dep_floors_in_text(updated, crate_floors)
+        with_version = _replace_package_version(original, version, manifest)
+        if with_version != original:
+            version_changed = True
+        updated = _raise_dep_floors_in_text(with_version, crate_floors)
         if updated != original:
             manifest.write_text(updated, encoding="utf-8")
             changed.append(manifest.relative_to(package.directory).as_posix())
 
-    if changed:
+    if version_changed:
         _refresh_cargo_lock_after_stamp(package)
     return changed
