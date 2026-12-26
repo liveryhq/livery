@@ -83,8 +83,16 @@ def test_astro_manifest_edges_skips_empty_sibling_name(tmp_path: Path) -> None:
     )
     unnamed = root / "packages" / "unnamed"
     unnamed.mkdir(parents=True)
+    (unnamed / "astro.config.mjs").write_text("export default {};\n", encoding="utf-8")
     (unnamed / "package.json").write_text(
-        json.dumps({"name": "@acme/unnamed"}), encoding="utf-8"
+        json.dumps({"dependencies": {"astro": "^5.0.0"}}), encoding="utf-8"
     )
+    missing = Package(
+        directory=root / "packages" / "missing",
+        path="packages/missing",
+        name="",
+        depends=(),
+    )
+    assert _answers.manifest_edges(missing) == ()
     pkg = Package(directory=site, path="packages/site", name="@acme/site", depends=())
     assert _answers.manifest_edges(pkg) == ()
