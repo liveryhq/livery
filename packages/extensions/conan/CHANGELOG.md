@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.5] - 2026-12-26
+
+### Added
+
+- Migrate cargo, conan, and uv onto extension cache seam by @willemkokke
+
+### Fixed
+
+- Unify container bootstrap on UV_CACHE_DIR and eliminate 120s test timeouts by @willemkokke
+
 ## [0.3.4] - 2026-12-26
 
 ### Fixed
