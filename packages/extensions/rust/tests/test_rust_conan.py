@@ -1123,6 +1123,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
     monkeypatch.setenv("CONAN_HOME", str(conan_home))
 
     render_member(root, "ffi-rs", "rust-c-library")
+    render_member(root, "extra-rs", "rust-library")
     render_member(root, "app-cpp", "cpp-package")
 
     app_dir = root / "packages" / "app-cpp"

@@ -67,6 +67,7 @@ class {{ project_slug | capitalize }}Conan(ConanFile):
         "Cargo.lock",
         "build.rs",
         "cbindgen.toml",
+        "include/*",
         "src/*",
     )
 
@@ -108,6 +109,29 @@ class {{ project_slug | capitalize }}Conan(ConanFile):
         lib_dir = build_dir / "lib"
         bin_dir = build_dir / "bin"
         lib_dir.mkdir(parents=True, exist_ok=True)
+
+        source_dir = Path(self.source_folder)
+        if (source_dir / "Cargo.lock").is_file():
+            prune = subprocess.run(
+                ["cargo", "metadata", "--format-version=1", "--offline"],
+                cwd=self.source_folder,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if prune.returncode != 0:
+                prune = subprocess.run(
+                    ["cargo", "metadata", "--format-version=1"],
+                    cwd=self.source_folder,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            if prune.returncode != 0:
+                raise ConanException(
+                    f"cargo metadata failed ({prune.returncode}):\n"
+                    f"{prune.stdout}{prune.stderr}"
+                )
 
         os_name = str(self.settings.os)
         compiler = str(self.settings.compiler)

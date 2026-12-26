@@ -257,7 +257,14 @@ def build_release(package: Package, root: Path, *, epoch: int = 0) -> Path:
     if epoch:
         env["SOURCE_DATE_EPOCH"] = str(epoch)
 
-    cmd = ["package", "--locked", "--no-verify", "-p", crate_name]
+    cmd = [
+        "package",
+        "--locked",
+        "--no-verify",
+        "--exclude-lockfile",
+        "-p",
+        crate_name,
+    ]
     if _only_stamp_files_dirty(root, package):
         cmd.append("--allow-dirty")
 
@@ -303,6 +310,23 @@ def _unpack_crate(crate_path: Path, dest: Path) -> Path:
     if not dirs:
         fail(f"{crate_path}: unpacked archive contains no Cargo.toml")
     return dirs[0]
+
+
+def _reachable_patched_paths(
+    packaged_toml: Mapping[str, Any], candidates: Mapping[str, Path]
+) -> dict[str, Path]:
+    """Keep only *candidates* transitively reachable from *packaged_toml*."""
+    needed: dict[str, Path] = {}
+    queue: list[Mapping[str, Any]] = [packaged_toml]
+    while queue:
+        manifest = queue.pop(0)
+        for dep_name, _req, _reg in _direct_external_deps(manifest, set()):
+            if dep_name in candidates and dep_name not in needed:
+                sib_dir = candidates[dep_name]
+                needed[dep_name] = sib_dir
+                sib_toml = tomllib.loads((sib_dir / "Cargo.toml").read_text("utf-8"))
+                queue.append(sib_toml)
+    return needed
 
 
 def _direct_external_deps(
@@ -569,6 +593,8 @@ def isolated_test(
                                         )
                                         break
 
+        patched_paths = _reachable_patched_paths(packaged_toml, patched_paths)
+
         committed_regs = dict(_committed_cargo_registries(root))
         if not committed_regs:
             http_idx = 0
@@ -615,6 +641,13 @@ def isolated_test(
                     f" workspace Cargo.lock, which does not exist in {root}"
                 )
             shutil.copyfile(root_lock, unpack_dir / "Cargo.lock")
+            prune = _run_cargo(root, unpack_dir, ("metadata", "--format-version=1"))
+            if prune.code != 0:
+                detail = f"{prune.stdout or ''}{prune.stderr or ''}".strip()
+                fail(
+                    f"{package.name}: head leg lockfile resolution failed"
+                    f" (exit {prune.code}):\n{detail}"
+                )
             test_args: tuple[str, ...] = ("test", "--locked")
         elif resolution == "floor":
             _apply_combined_floor(
