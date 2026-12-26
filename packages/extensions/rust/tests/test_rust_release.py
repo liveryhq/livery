@@ -514,6 +514,18 @@ def test_cargo_registry_helpers_sparse_semver_oidc_and_put(
     assert _cargo_registry._auth_header("https://gitea.local/cargo", "gtok") == {
         "Authorization": "Bearer gtok"
     }
+    assert _cargo_registry._auth_header("https://gitea.local/cargo", "token abc") == {
+        "Authorization": "token abc"
+    }
+    assert _cargo_registry._auth_header_candidates(
+        "https://gitea.local/cargo", "token abc"
+    ) == ({"Authorization": "token abc"},)
+    cands = _cargo_registry._auth_header_candidates("https://gitea.local/cargo", "raw")
+    assert [c["Authorization"].split()[0] for c in cands] == [
+        "Bearer",
+        "token",
+        "Basic",
+    ]
 
     # Redirect stripping across origins vs same-origin (with non-Auth header retained)
     redir = _cargo_registry._StripCrossOriginAuthRedirect()
@@ -569,6 +581,38 @@ def test_cargo_registry_helpers_sparse_semver_oidc_and_put(
         opener=_Opener(lambda r: _fake_http_response(200, ndjson_body, r.full_url)),
     )
     assert reg_ok.versions("acme-core") == ("0.2.0",)
+
+    # 401 retries Bearer -> token -> Basic, succeeds on Basic, and re-raises if all 401.
+    auth_seen: list[str] = []
+
+    def _retry_401(r: urllib.request.Request) -> Any:
+        auth_seen.append(str(r.headers.get("Authorization", "")))
+        if len(auth_seen) < 3:
+            raise urllib.error.HTTPError(
+                r.full_url, 401, "Unauthorized", HTTPMessage(), io.BytesIO(b"denied")
+            )
+        return _fake_http_response(200, ndjson_body, r.full_url)
+
+    reg_retry = _cargo_registry.CargoSparseRegistry(
+        "https://gitea.local/cargo/",
+        token="rawtok",
+        opener=_Opener(_retry_401),
+    )
+    assert reg_retry.versions("core-rs") == ("0.2.0",)
+    assert [a.split()[0] for a in auth_seen] == ["Bearer", "token", "Basic"]
+
+    def _always_401(r: urllib.request.Request) -> Any:
+        raise urllib.error.HTTPError(
+            r.full_url, 401, "Unauthorized", HTTPMessage(), io.BytesIO(b"denied")
+        )
+
+    reg_401 = _cargo_registry.CargoSparseRegistry(
+        "https://gitea.local/cargo/",
+        token="rawtok",
+        opener=_Opener(_always_401),
+    )
+    with pytest.raises(ForgeError, match="HTTP 401"):
+        reg_401.versions("core-rs")
 
     # 404 -> ()
     def _raise_404(r: urllib.request.Request) -> Any:
@@ -1698,6 +1742,54 @@ def test_build_release_isolated_test_and_publish_steps(
                 {},
             )
             assert len(calls_p) >= 2
+
+        # 401 on an earlier private probe falls through to crates.io;
+        # a 401 on the final probe still raises ForgeError.
+        with monkeypatch.context() as mp_401:
+            seen_401: list[str] = []
+
+            def _entries_401_then_hit(
+                self_p: Any, name: str
+            ) -> tuple[dict[str, Any], ...]:
+                del name
+                seen_401.append(self_p._base)
+                if "index.crates.io" not in self_p._base:
+                    raise ForgeError(
+                        "cargo sparse index refused serde: HTTP 401", status=401
+                    )
+                return ({"vers": "1.0.100"},)
+
+            mp_401.setattr(
+                _cargo_registry.CargoSparseRegistry, "entries", _entries_401_then_hit
+            )
+            _release._apply_combined_floor(
+                ws,
+                app_pkg,
+                floor_scratch,
+                {"dependencies": {"serde": "^1.0"}},
+                set(),
+                {},
+            )
+            assert any("index.crates.io" in b for b in seen_401)
+
+            def _entries_all_401(self_p: Any, name: str) -> tuple[dict[str, Any], ...]:
+                del self_p, name
+                raise ForgeError(
+                    "cargo sparse index refused serde: HTTP 401", status=401
+                )
+
+            mp_401.setattr(
+                _cargo_registry.CargoSparseRegistry, "entries", _entries_all_401
+            )
+            with pytest.raises(ForgeError, match="HTTP 401"):
+                _release._apply_combined_floor(
+                    ws,
+                    app_pkg,
+                    floor_scratch,
+                    {"dependencies": {"serde": "^1.0"}},
+                    set(),
+                    {},
+                )
 
         (ws / "workshop.toml").write_text(
             BASE_WS + '[[registries.cargo]]\nurl = "https://index.crates.io/"\n',
@@ -3052,3 +3144,19 @@ def test_download_from_sparse_registry_variants(tmp_path: Path) -> None:
             dest=tmp_path / "d8",
             opener=_Opener(_dl_bad_cksum),
         )
+
+    def _cfg_non_dict(req: urllib.request.Request) -> Any:
+        if req.full_url.endswith("/co/re/core-rs"):
+            return _fake_http_response(200, _index_body("0.1.0", cksum), req.full_url)
+        if req.full_url.endswith("/config.json"):
+            return _fake_http_response(200, b"[]", req.full_url)
+        return _fake_http_response(200, crate_bytes, req.full_url)
+
+    non_dict_out = _cargo_registry.download_from_sparse_registry(
+        "https://idx.acme.test/",
+        "core-rs",
+        "0.1.0",
+        dest=tmp_path / "d9",
+        opener=_Opener(_cfg_non_dict),
+    )
+    assert non_dict_out == tmp_path / "d9" / "core-rs-0.1.0.crate"

@@ -24,6 +24,7 @@ from livery.extensions.rust._cargo_registry import (
 from livery.extensions.rust._toolchain import _resolve_rust_tool, rust_env
 from livery.extensions.rust._workspace import _committed_cargo_registries
 from livery.footman import fail
+from livery.forge import ForgeError
 
 if TYPE_CHECKING:
     from livery.workshop import Package
@@ -448,8 +449,13 @@ def _apply_combined_floor(
             else default_probes
         )
         lowest: str | None = None
-        for probe in probes:
-            entries = probe.entries(crate_name)
+        for idx, probe in enumerate(probes):
+            try:
+                entries = probe.entries(crate_name)
+            except ForgeError as exc:
+                if exc.status in (401, 403) and idx + 1 < len(probes):
+                    continue
+                raise
             if entries:
                 lowest = lowest_matching_version(entries, ver_req)
                 if lowest is not None:

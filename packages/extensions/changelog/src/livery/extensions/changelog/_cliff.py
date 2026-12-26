@@ -208,6 +208,24 @@ def _run(
             pause(delay)
             attempt += 1
             continue
+        if (
+            "429" in detail or "too many requests" in detail.lower()
+        ) and "--offline" not in command:
+            print(
+                "  writing the entry without its authors: forge rate-limited"
+                f" author lookup on {package.member}"
+            )
+            offline_res = tools.git_cliff.opts(
+                cwd=root, env=child_env, nofail=True, recorded=False
+            )(*command, "--offline")
+            if offline_res.code == 0:
+                return offline_res.stdout
+            detail = (
+                offline_res.stderr.strip()
+                or offline_res.stdout.strip()
+                or "(no output)"
+            )
+            result = offline_res
         if "metadata" in detail:
             detail += _refused_lookup(root)
         fail(f"git-cliff exited {result.code}:\n{detail}")

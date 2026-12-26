@@ -479,18 +479,25 @@ def _actions_job_block(text: str, job_name: str) -> str:
     return ""
 
 
-def _gitlab_job_block(text: str, job_name: str) -> str:
+def _gitlab_job_block(text: str, job_name: str, *, workflow: str = "") -> str:
     """Slice one top-level job block from ``.gitlab-ci.yml`` text."""
-    marker = f"\n{job_name}:\n"
-    start = text.find(marker)
-    if start == -1:
-        if text.startswith(f"{job_name}:\n"):
-            rest = text[len(f"{job_name}:\n") :]
-        else:
-            return ""
-    else:
-        rest = text[start + len(marker) :]
-    next_job = re.search(r"\n[A-Za-z0-9_.-]+:\n", rest)
+    candidates = [job_name]
+    if workflow:
+        candidates.extend((f'"{workflow}:{job_name}"', f"{workflow}:{job_name}"))
+    candidates.append(f'"{job_name}"')
+    rest = ""
+    for name in candidates:
+        marker = f"\n{name}:\n"
+        start = text.find(marker)
+        if start != -1:
+            rest = text[start + len(marker) :]
+            break
+        if text.startswith(f"{name}:\n"):
+            rest = text[len(f"{name}:\n") :]
+            break
+    if not rest:
+        return ""
+    next_job = re.search(r'\n(?:"[^"\n]+"|[A-Za-z0-9_.-]+):\n', rest)
     return rest[: next_job.start()] if next_job else rest
 
 
@@ -841,10 +848,10 @@ def _check_gitlab_queue_branch_isolation(
     if "livery-queue" not in text:
         return []
     privileged_secrets = declared_privileged_secrets(root)
-    headers = list(re.finditer(r"(?m)^([A-Za-z0-9_.-]+):\n", text))
+    headers = list(re.finditer(r'(?m)^(?:"([^"\n]+)"|([A-Za-z0-9_.-]+)):\n', text))
     findings: list[Finding] = []
     for idx, match in enumerate(headers):
-        job_name = match.group(1)
+        job_name = match.group(1) or match.group(2)
         if job_name in _GITLAB_RESERVED_KEYS or job_name.startswith("."):
             continue
         start = match.end()
@@ -1117,11 +1124,16 @@ def _check_workflows(root: Path) -> list[Finding]:
                     f"run `{prog} sync` so .repo.env maps to non-secret vars",
                 )
             )
-        isolated_names = {spec.job_name for spec in expected if spec.isolated}
+        isolated_names = {
+            name
+            for spec in expected
+            if spec.isolated
+            for name in (spec.job_name, f"{spec.workflow}:{spec.job_name}")
+        }
         for spec in expected:
             if not spec.isolated:
                 continue
-            block = _gitlab_job_block(text, spec.job_name)
+            block = _gitlab_job_block(text, spec.job_name, workflow=spec.workflow)
             if not block:
                 if spec.required:
                     findings.append(

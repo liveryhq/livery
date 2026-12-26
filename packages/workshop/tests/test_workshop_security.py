@@ -1203,3 +1203,36 @@ def test_security_version_specifiers_and_workflow_edge_cases(tmp_path: Path) -> 
     )
     gl_msgs = [f.found for f in offline_security_findings(gl_root) if f.found]
     assert any("expected Tier 1 job 'govern' is missing" in m for m in gl_msgs)
+
+    # GitLab: quoted colliding job keys ("release.yml:publish":) stay isolated and
+    # terminate preceding job blocks cleanly without tripping queue isolation.
+    gl_quoted = _make_workspace(tmp_path / "gl-quoted", kind="gitlab", approvals=1)
+    gl_q_ci = gl_quoted / ".gitlab-ci.yml"
+    q_text = gl_q_ci.read_text("utf-8")
+    q_text = q_text.replace("\npublish:\n", '\n"release.yml:publish":\n', 1)
+    q_text += (
+        "\nqueue:\n"
+        "  stage: release\n"
+        "  script:\n"
+        "    - python -I -m livery.extensions.queue._entry\n"
+        '\n"deploy-examples-status.yml:build":\n'
+        "  stage: build\n"
+        "  script:\n"
+        "    - . ./setup.sh gitlab\n"
+    )
+    gl_q_ci.write_text(q_text, encoding="utf-8")
+    from livery.workshop._security import _gitlab_job_block
+
+    assert "livery.extensions.queue._entry" in _gitlab_job_block(
+        q_text, "queue", workflow="queue.yml"
+    )
+    assert "setup.sh" not in _gitlab_job_block(q_text, "queue", workflow="queue.yml")
+    assert "livery.workshop._publish_entry" in _gitlab_job_block(
+        q_text, "publish", workflow="release.yml"
+    )
+    assert _gitlab_job_block(q_text, "missing", workflow="release.yml") == ""
+    gl_q_msgs = [f.found for f in offline_security_findings(gl_quoted) if f.found]
+    assert not any("expected Tier 1 job 'publish' is missing" in m for m in gl_q_msgs)
+    assert not any(
+        "queue job in .gitlab-ci.yml is not isolated" in m for m in gl_q_msgs
+    )
