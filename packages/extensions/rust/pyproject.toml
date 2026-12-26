@@ -23,7 +23,7 @@ dependencies = [
     "livery-extensions-cpp>=0.2.1,<0.3.0a0",
     "livery-footman>=0.67.1,<0.68.0a0",
     "livery-toolroom-env>=0.5.4,<0.6.0a0",
-    "livery-workshop>=0.22.12,<0.23.0a0",
+    "livery-workshop>=0.22.13,<0.23.0a0",
 ]
 
 [project.optional-dependencies]
