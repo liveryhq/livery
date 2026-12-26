@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.2.2] - 2026-12-26
+
+### Added
+
+- Add persistent, ephemeral, and mixed runner cache modes by @willemkokke
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

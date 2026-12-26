@@ -9,6 +9,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.1.2] - 2026-12-26
+
+### Added
+
+- Add extension cache seam and runtime mixed-fleet persistence by @willemkokke
+
 ## [0.1.1] - 2026-12-25
 
 ### Added

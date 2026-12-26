@@ -1070,7 +1070,7 @@ docs = [
 
 [[package]]
 name = "livery-ci"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/ci" }
 
 [[package]]
@@ -1313,7 +1313,7 @@ test = [
 
 [[package]]
 name = "livery-extensions-conan"
-version = "0.3.4"
+version = "0.3.5"
 source = { editable = "packages/extensions/conan" }
 dependencies = [
     { name = "livery-extensions-cpp" },
@@ -1974,7 +1974,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-rust"
-version = "0.1.5"
+version = "0.1.6"
 source = { editable = "packages/extensions/rust" }
 dependencies = [
     { name = "livery-extensions-conan" },
@@ -2271,7 +2271,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-lodge"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "packages/lodge" }
 dependencies = [
     { name = "livery-footman" },
@@ -2383,7 +2383,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.22.9"
+version = "0.22.10"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-ci" },

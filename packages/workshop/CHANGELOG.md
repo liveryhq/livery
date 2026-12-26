@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.10] - 2026-12-26
+
+### Added
+
+- Add extension cache seam and runtime mixed-fleet persistence by @willemkokke
+- Migrate cargo, conan, and uv onto extension cache seam by @willemkokke
+
 ## [0.22.9] - 2026-12-26
 
 ### Fixed

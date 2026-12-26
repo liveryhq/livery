@@ -1,0 +1,31 @@
+{
+ "schema": 1,
+ "mined-at": "8e12dbf901ccf8f92b3ea116842600edf6fcc963",
+ "members": [
+  {
+   "dir": "ci",
+   "name": "livery-ci",
+   "version": "0.1.2"
+  },
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.22.10"
+  },
+  {
+   "dir": "lodge",
+   "name": "livery-lodge",
+   "version": "0.2.2"
+  },
+  {
+   "dir": "extensions/conan",
+   "name": "livery-extensions-conan",
+   "version": "0.3.5"
+  },
+  {
+   "dir": "extensions/rust",
+   "name": "livery-extensions-rust",
+   "version": "0.1.6"
+  }
+ ]
+}
