@@ -59,8 +59,13 @@ def _flag(name: str) -> bool:
 
 
 def skip_native_sync() -> bool:
-    """Whether the current environment requests skipping native member builds."""
-    return _flag(SKIP_NATIVE_SYNC_VAR)
+    """Whether the current environment requests skipping native member builds.
+
+    Also true when ``skip_tools()`` is active: a job that skips external
+    toolroom binaries (such as ``maintenance.yml``'s control-plane job)
+    cannot compile native members that depend on them.
+    """
+    return _flag(SKIP_NATIVE_SYNC_VAR) or skip_tools()
 
 
 def skip_tools() -> bool:

@@ -1370,8 +1370,12 @@ class ReleaseDriver:
             )
             return
         transient = Transient(interval=_WAVE_POLL)
-        before = {run.id for run in _wave_runs_answered(self._repo, transient)}
         merge_sha = self._merge_sha()
+        before = {
+            run.id
+            for run in _wave_runs_answered(self._repo, transient)
+            if not (merge_sha and getattr(run, "head_sha", "") == merge_sha)
+        }
         run_id = await_wave(
             self._repo,
             before=before,

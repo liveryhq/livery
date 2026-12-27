@@ -774,6 +774,50 @@ def test_an_armed_release_follows_its_pull_request_and_then_the_wave(
     assert chained[0] != git.head_sha(root)
 
 
+def test_on_merged_does_not_exclude_already_started_wave_on_merge_sha(
+    workspace: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push-triggered release.yml already on merge_sha is followed, not ignored."""
+    from types import SimpleNamespace
+
+    from livery.extensions.workflow import _release_driver
+
+    fake, root = workspace
+    members = resolve_set(root, ("core",))
+    driver = ReleaseDriver(
+        root, fake.repository(OWNER, NAME), members, armed=True, wave_timeout=90
+    )
+    old_run = SimpleNamespace(
+        id=10, head_sha="0" * 40, status="completed", url="https://forge.test/run/10"
+    )
+    merge_sha = "a" * 40
+    merge_run = SimpleNamespace(
+        id=11, head_sha=merge_sha, status="in_progress", url="https://forge.test/run/11"
+    )
+    monkeypatch.setattr(driver, "_merge_sha", lambda: merge_sha)
+    monkeypatch.setattr(
+        _release_driver, "_wave_runs", lambda repo: (old_run, merge_run)
+    )
+    seen_before: list[set[int]] = []
+
+    def fake_await(
+        repo: object,
+        *,
+        before: set[int],
+        timeout: float,
+        transient: object,
+        merge_sha: str = "",
+    ) -> int:
+        seen_before.append(set(before))
+        return 11
+
+    monkeypatch.setattr(_release_driver, "await_wave", fake_await)
+    monkeypatch.setattr("livery.workshop._ci_tasks.follow_run", lambda *a, **k: 0)
+    monkeypatch.setattr("livery.workshop._traces.drop_chain", lambda *a, **k: "")
+    driver.on_merged()
+    assert seen_before == [{10}]
+
+
 def test_a_release_already_stamped_on_the_base_reprepares_cleanly(
     workspace: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
