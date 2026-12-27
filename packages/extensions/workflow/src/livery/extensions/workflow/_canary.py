@@ -37,7 +37,7 @@ from livery.extensions.workflow._release_driver import (
     run_release,
     unreleased_members,
 )
-from livery.extensions.workflow._update_driver import UpdateDriver
+from livery.extensions.workflow._update_driver import GATE_FAILED_TRAILER, UpdateDriver
 from livery.extensions.workflow._workflow_engine import run_workflow
 from livery.extensions.workflow._workflow_state import WorkflowState, workflow_states
 from livery.extensions.workflow._workflow_tasks import workflow
@@ -98,16 +98,37 @@ def canary_flow(
         fail(f"--keep-releases must be 0 or greater (got {keep_releases})")
 
     states = workflow_states(repo, root)
-    active = tuple(wf for wf in states if wf.state in _ACTIVE_STATES)
+    update_wf = next((wf for wf in states if wf.name == "update/dependencies"), None)
+    active = tuple(
+        wf
+        for wf in states
+        if wf.state in _ACTIVE_STATES
+        and not (
+            wf.name == "update/dependencies"
+            and wf.state in (WorkflowState.FAILED, WorkflowState.AWAITING_REVIEW)
+            and wf.armed is False
+        )
+    )
     if active:
         listed = ", ".join(f"{wf.name} ({wf.state.value})" for wf in active)
         print(f"  canary: reserved workflow already in flight ({listed}); skipping")
         return CanaryResult(action="busy", detail=listed)
+    refresh_blocked = (
+        update_wf is not None
+        and update_wf.state in (WorkflowState.FAILED, WorkflowState.AWAITING_REVIEW)
+        and update_wf.armed is False
+    )
 
     if dry_run:
         print("  canary: dry-run — would check dependency updates (workflow.update)")
     else:
-        update_driver = UpdateDriver(root, "dependencies", armed=armed)
+        update_driver = UpdateDriver(
+            root,
+            "dependencies",
+            armed=armed,
+            refresh=refresh_blocked,
+            allow_red_pr=True,
+        )
         try:
             run_workflow(update_driver, repo, root)
         except SystemExit as exc:
@@ -118,6 +139,13 @@ def canary_flow(
         opened = repo.pr.find_by_head(update_driver.branch)
         if opened is not None and opened.state == "open":
             detail = f"PR #{opened.number}"
+            pr_body = opened.body or ""
+            if GATE_FAILED_TRAILER in pr_body or "## Gate Failures" in pr_body:
+                print(
+                    f"  canary: update {detail} ({update_driver.branch}) is blocked"
+                    " with gate failure report; deferring release"
+                )
+                return CanaryResult(action="update-blocked", detail=detail)
             print(
                 f"  canary: opened update {detail} ({update_driver.branch});"
                 " deferring release until merged"

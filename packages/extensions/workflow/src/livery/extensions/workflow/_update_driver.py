@@ -23,6 +23,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -42,7 +43,7 @@ from livery.extensions.workflow._workflow_state import (
 from livery.extensions.workflow._workflow_tasks import workflow
 from livery.footman import doc, fail
 from livery.forge import Repository
-from livery.workshop import discover_packages, run_uv
+from livery.workshop import TRIGGER_VARIABLE, discover_packages, run_uv
 
 #: How long a non-interactive parked update waits before exit 0.
 BOUNDED_WAIT = 15 * 60
@@ -51,12 +52,40 @@ WAIT_POLL = 15
 #: The loop guard for the fresh-interpreter resubmit.
 _REEXEC_FLAG = "WORKSHOP_UPDATE_REEXEC"
 
+#: Preserves ``allow_red_pr`` across a fresh-interpreter ``_reexec()``.
+_ALLOW_RED_ENV = "WORKSHOP_UPDATE_ALLOW_RED"
+
+#: Trailer recorded on commits whose gate failed in unattended mode.
+GATE_FAILED_TRAILER = "Gate-Status: failed"
+
+_GATE_FAIL_MARKERS = ("FAIL ", "error:", "Failed:", "drift.check")
+
 _APPLY_PROJECT_SCRIPT = (
-    "import json, sys; from pathlib import Path; "
-    "from livery.workshop import apply_project; "
-    "Path(sys.argv[1]).write_text("
-    "json.dumps(list(apply_project(Path.cwd()))), encoding='utf-8')"
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "from livery.workshop import apply_project\n"
+    "from livery.workshop._shipped_files import deliver\n"
+    "root = Path.cwd()\n"
+    "delivered = list(deliver(root))\n"
+    "if (root / 'toolroom.lock').is_file():\n"
+    "    from livery.workshop._tools import lock_tools\n"
+    "    lock_tools(root)\n"
+    "generated = list(apply_project(root))\n"
+    "Path(sys.argv[1]).write_text(\n"
+    "    json.dumps({'delivered': delivered, 'generated': generated}),\n"
+    "    encoding='utf-8',\n"
+    ")\n"
 )
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """Outcome of running ``fm check --fix`` over an update branch."""
+
+    ok: bool
+    code: int
+    summary: tuple[str, ...] = ()
+    tail: str = ""
 
 
 class UpdateDriver:
@@ -75,10 +104,12 @@ class UpdateDriver:
         armed: bool,
         names: tuple[str, ...] = (),
         refresh: bool = False,
+        allow_red_pr: bool = False,
     ) -> None:
         self._root = root
         self._names = names
         self._refresh = refresh
+        self._allow_red_pr = allow_red_pr or bool(os.environ.get(_ALLOW_RED_ENV))
         self.name = f"update/{flavor}"
         self.armed = armed
 
@@ -137,7 +168,7 @@ class UpdateDriver:
                     )
                 if not self._refresh:
                     print("  resuming the committed update from its branch")
-                    return Submission(title=subjects[-1], body="")
+                    return _submission_from_head(root, subjects[-1])
                 resumed = True
         elif self.branch in git.remote_branches(root, ""):
             # The engine returns to the branch it started from and
@@ -160,14 +191,14 @@ class UpdateDriver:
             if resumed:
                 # A refresh with nothing new: the committed work stands.
                 subjects = git.subjects_ahead(root, self.base)
-                return Submission(title=subjects[-1], body="")
+                return _submission_from_head(root, subjects[-1])
             git.switch(root, self.base)
             git.delete_branch(root, self.branch)
             return None
 
         if git.is_clean(root):
             return _finish_clean()
-        run_gate(self._root)
+        verdict = run_gate(self._root, allow_red=self._allow_red_pr)
         if git.is_clean(root):
             return _finish_clean()
         git.run(root, "add", "-A")
@@ -175,6 +206,8 @@ class UpdateDriver:
             return _finish_clean()
         title = f"chore: {self.name.replace('/', ' ')}"
         body = "\n".join(f"- {n}" for n in notes)
+        if not verdict.ok:
+            body = f"{body}\n\n{_format_gate_failure(verdict)}"
         git.run(root, "commit", "-m", f"{title}\n\n{body}")
         toolchain_after = _locked_workshop(self._root)
         if (
@@ -188,7 +221,7 @@ class UpdateDriver:
             # update ships can protect its own submission; the resume
             # path submits the committed branch and redoes nothing.
             self._reexec()
-        return Submission(title=title, body="\n".join(f"- {n}" for n in notes))
+        return Submission(title=title, body=body, gate_ok=verdict.ok)
 
     def _work(self) -> list[str]:
         from livery.workshop import WORKSPACE_LOCKS, answer
@@ -238,7 +271,10 @@ class UpdateDriver:
         command += list(self._names)
         if self.armed:
             command.append("--armed")
-        code = _spawn(command, self._root, {**os.environ, _REEXEC_FLAG: "1"})
+        child_env = {**os.environ, _REEXEC_FLAG: "1"}
+        if self._allow_red_pr:
+            child_env[_ALLOW_RED_ENV] = "1"
+        code = _spawn(command, self._root, child_env)
         raise SystemExit(code)
 
     def on_merged(self) -> None:
@@ -251,14 +287,44 @@ def _spawn(command: list[str], root: Path, env: dict[str, str]) -> int:
     return child.returncode
 
 
+def _submission_from_head(root: Path, fallback_title: str) -> Submission:
+    """Rebuild ``Submission`` (title, body, ``gate_ok``) from ``HEAD``'s commit."""
+    message = git.commit_message(root, "HEAD")
+    subject, sep, body = message.partition("\n\n")
+    title = subject.strip() or fallback_title
+    cleaned_body = body.strip() if sep else ""
+    return Submission(
+        title=title,
+        body=cleaned_body,
+        gate_ok=GATE_FAILED_TRAILER not in cleaned_body,
+    )
+
+
+def _format_gate_failure(verdict: GateResult) -> str:
+    """Render a markdown failure summary and ``Gate-Status: failed`` trailer."""
+    bullets = (
+        "\n".join(f"- `{line}`" for line in verdict.summary)
+        if verdict.summary
+        else "- Gate exited without matching failure lines; see output below."
+    )
+    return (
+        f"## Gate Failures (`fm check --fix` exited {verdict.code})\n\n"
+        f"{bullets}\n\n"
+        "<details><summary>Diagnostic output</summary>\n\n"
+        f"```text\n{verdict.tail}\n```\n</details>\n\n"
+        f"{GATE_FAILED_TRAILER}"
+    )
+
+
 def run_apply_project(root: Path) -> list[str]:
     """Compose workspace files in a fresh interpreter from the synced venv.
 
     ``run_uv("sync")`` just replaced the packages on disk, including
     ``livery-workshop`` and any extensions whose ``extension.toml`` may
-    declare queries this older process does not know about. Composing in
-    a child interpreter lets the newly installed toolchain render its own
-    files without crashing on an out-of-date in-memory query registry.
+    declare queries this older process does not know about. Running
+    ``deliver``, ``lock_tools``, and ``apply_project`` in a child
+    interpreter lets the newly installed toolchain compose its own files
+    without crashing on an out-of-date in-memory query registry.
     """
     with tempfile.TemporaryDirectory(prefix="livery-apply-") as tmp:
         out = Path(tmp) / "composed.json"
@@ -273,27 +339,33 @@ def run_apply_project(root: Path) -> list[str]:
                 f" {result.code}):\n{result.stdout[-6000:]}"
                 f"{result.stderr[-3000:]}"
             )
-        paths: list[str] = json.loads(out.read_text(encoding="utf-8"))
-        return paths
+        payload = json.loads(out.read_text(encoding="utf-8"))
+        combined = [*payload.get("delivered", ()), *payload.get("generated", ())]
+        return list(dict.fromkeys(str(item) for item in combined))
 
 
-def run_gate(root: Path) -> None:
-    """Run the gate with ``--fix`` over the update's changes; red stops.
+def run_gate(root: Path, *, allow_red: bool = False) -> GateResult:
+    """Run the gate with ``--fix`` over the update's changes.
 
-    A red gate leaves the changes uncommitted on the workflow branch:
-    fix the tree there and run the same update verb again, it
-    resumes from that state. The gate's own output carries in the
-    refusal, because the caller is often a script that sees only
-    this message and would otherwise be told a gate is red with no
-    word about which step.
+    Strips ``WORKSHOP_TRIGGER`` so scheduled/maintenance runs prove the
+    candidate branch like a normal pull request instead of failing on
+    trigger-specific pytest marker filtering. When *allow_red* is False
+    (interactive desk updates), a red gate stops leaving the changes
+    uncommitted on the branch; when *allow_red* is True (unattended
+    canary updates), returns a structured failing ``GateResult`` so the
+    caller can commit and open an unarmed diagnostic PR.
     """
+    gate_env = {k: v for k, v in os.environ.items() if k != TRIGGER_VARIABLE}
+    gate_env["LIVERY_ALLOW_CI_FIX"] = "1"
     result = tools.uv.opts(
         cwd=root,
-        env={**os.environ, "LIVERY_ALLOW_CI_FIX": "1"},
+        env=gate_env,
         nofail=True,
         recorded=False,
     )("run", footman.prog(), "check", "--fix")
-    if result.code != 0:
+    if result.code == 0:
+        return GateResult(ok=True, code=0)
+    if not allow_red:
         fail(
             f"the gate is red on the update's changes (exit"
             f" {result.code}):\n{result.stdout[-6000:]}"
@@ -301,6 +373,18 @@ def run_gate(root: Path) -> None:
             "  The changes are uncommitted on this branch: fix the"
             " tree, then run the same update verb again to resume."
         )
+    combined = f"{result.stdout}{result.stderr}"
+    summary = tuple(
+        line.strip()
+        for line in combined.splitlines()
+        if any(marker in line for marker in _GATE_FAIL_MARKERS)
+    )[:25]
+    return GateResult(
+        ok=False,
+        code=result.code,
+        summary=summary,
+        tail=combined[-6000:].strip(),
+    )
 
 
 def _live_releases(repo: Repository, root: Path) -> tuple[str, ...]:

@@ -1589,3 +1589,90 @@ def test_stamp_and_build_if_served_skip_unserved_publish_false_only(
     monkeypatch.setattr("livery.workshop.build_release", _other_fail)
     with pytest.raises(Failed, match="boom"):
         build_if_served(priv, tmp_path)
+
+
+def test_rehearsal_receipt_round_trips_and_invalidates_on_drift(
+    workspace: tuple[FakeForge, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Clean local_release writes a receipt reused by ReleaseDriver.prepare()."""
+    from livery.extensions.workflow._release_driver import (
+        _rehearsal_receipt_path,
+        _rehearsed_members,
+        _write_rehearsal_receipt,
+        derive_plans,
+    )
+
+    skip_unless_installed("python")
+    fake, root = workspace
+    (root / ".gitignore").write_text("dist/\n", encoding="utf-8")
+    _grow(root, "core", "feat: core grows (#1)")
+    _git(root, "push", "origin", "main")
+    wire_pushes(monkeypatch, fake, OWNER, NAME)
+    repo = fake.repository(OWNER, NAME)
+    fake.push(OWNER, NAME, "main")
+    fake.settle(OWNER, NAME, git.head_sha(root))
+
+    builds: list[str] = []
+    validations: list[str] = []
+
+    def _fake_build(package: Package, ws: Path, **_kw: object) -> Path:
+        del ws
+        builds.append(package.name)
+        dist = package.directory / "dist"
+        dist.mkdir(parents=True, exist_ok=True)
+        wheel = dist / f"{package.name}-0.2.1-py3-none-any.whl"
+        wheel.write_bytes(b"wheel-bytes-v1")
+        return wheel
+
+    monkeypatch.setattr("livery.workshop.build_release", _fake_build)
+    monkeypatch.setattr(
+        "livery.extensions.workflow._release_driver.validate_member",
+        lambda _r, plan, _dirs: validations.append(plan.package.name),
+    )
+
+    members = resolve_set(root, ("core",))
+    local_release(root, members)
+    receipt = _rehearsal_receipt_path(root)
+    assert receipt.is_file()
+    assert builds == ["livery-core"]
+    assert validations == ["livery-core"]
+
+    # ReleaseDriver.prepare() reuses the wheel and skips build + validate.
+    builds.clear()
+    validations.clear()
+    capsys.readouterr()
+    driver = ReleaseDriver(root, repo, members, armed=False, force_unverified_base=True)
+    sub = driver.prepare()
+    assert sub is not None
+    assert builds == []
+    assert validations == []
+    assert "wheel and legs kept from local rehearsal" in capsys.readouterr().out
+
+    # Switch back to main to exercise invalidation paths cleanly.
+    git.switch(root, "main")
+    git.delete_branch(root, driver.branch)
+    head = git.head_sha(root)
+    plans = derive_plans(root, members)
+    assert _rehearsed_members(root, head, plans) == {"core"}
+    assert _rehearsed_members(root, "", plans) == set()
+    assert _rehearsed_members(root, "deadbeef", plans) == set()
+
+    # Tampered wheel invalidates.
+    wheel = plans[0].package.directory / "dist" / "livery-core-0.2.1-py3-none-any.whl"
+    wheel.write_bytes(b"tampered")
+    assert _rehearsed_members(root, head, plans) == set()
+
+    # Re-write receipt; changed version/plan invalidates.
+    _write_rehearsal_receipt(root, head, plans)
+    other = (MemberPlan(package=plans[0].package, version="9.9.9"),)
+    assert _rehearsed_members(root, head, other) == set()
+
+    # Corrupt receipt and bad schema invalidate.
+    receipt.write_text("{not-json", encoding="utf-8")
+    assert _rehearsed_members(root, head, plans) == set()
+    receipt.write_text('{"schema": 2}', encoding="utf-8")
+    assert _rehearsed_members(root, head, plans) == set()
+    receipt.unlink()
+    assert _rehearsed_members(root, head, plans) == set()

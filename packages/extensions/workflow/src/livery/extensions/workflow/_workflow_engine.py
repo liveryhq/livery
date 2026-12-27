@@ -53,6 +53,7 @@ class Submission:
     title: str
     body: str
     urgent: bool = False
+    gate_ok: bool = True
 
 
 class WorkflowDriver(Protocol):
@@ -204,6 +205,12 @@ def run_workflow(
         if submission is None:
             print("  nothing to submit: everything is already current")
             return
+        if not submission.gate_ok:
+            arm = False
+            print(
+                "  gate is red on the prepared branch: submitting unarmed"
+                " with failure report"
+            )
         from livery.extensions.workflow._submit import _arm_handler, submit_flow
 
         # The engine submits and reads the immediate outcome; the
