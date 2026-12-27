@@ -328,6 +328,28 @@ def test_reconcile_tools_current_honours_skip_tools_and_subset(
     assert seen_required == [("alpha",)]
 
 
+def test_skip_native_sync_follows_skip_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """skip_native_sync() is True whenever skip_tools() skips external toolroom."""
+    from livery.workshop import _entry
+
+    monkeypatch.delenv("WORKSHOP_SKIP_NATIVE_SYNC", raising=False)
+    monkeypatch.delenv("WORKSHOP_SKIP_TOOLS", raising=False)
+    monkeypatch.delenv("WORKSHOP_SYNC_TOOLS", raising=False)
+    assert _entry.skip_native_sync() is False
+
+    monkeypatch.setenv("WORKSHOP_SKIP_TOOLS", "1")
+    assert _entry.skip_native_sync() is True
+
+    monkeypatch.delenv("WORKSHOP_SKIP_TOOLS", raising=False)
+    monkeypatch.setenv("WORKSHOP_SYNC_TOOLS", "")
+    assert _entry.skip_native_sync() is True
+
+    monkeypatch.setenv("WORKSHOP_SYNC_TOOLS", "rust")
+    assert _entry.skip_native_sync() is False
+
+
 def test_prune_uv_cache_editables_keeps_pypi_wheels_and_avoids_ci_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
