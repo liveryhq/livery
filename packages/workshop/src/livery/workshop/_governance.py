@@ -13,6 +13,7 @@ forge-specific knowledge in their head.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -1675,6 +1676,27 @@ def assert_configuration(root: Path) -> None:
         )
 
     config = contract_config(root)
+    if (
+        str((contract.get("forge") or {}).get("kind", "")) == "gitea"
+        and config.protected_tag_patterns
+    ):
+        from livery.workshop._forge_lane import this_forge
+        from livery.workshop._tokens import forge_token
+
+        owner_users = owners_of(contract)[0]
+        extra_tag_users = list(owner_users)
+        forge_table = contract.get("forge") or {}
+        tok, _ = forge_token("gitea", str(forge_table.get("url", "")))
+        if tok:
+            with contextlib.suppress(Exception):
+                auto_user = this_forge(root).whoami()
+                if auto_user:
+                    extra_tag_users.append(auto_user)
+        if extra_tag_users:
+            config = replace(
+                config,
+                protected_tag_users=tuple(dict.fromkeys(extra_tag_users)),
+            )
     if config.min_approvals is not None and not forge.supports("min_approvals"):
         print(
             "  note: this instance cannot enforce approval counts"

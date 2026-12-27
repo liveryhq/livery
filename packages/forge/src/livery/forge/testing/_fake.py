@@ -143,6 +143,11 @@ class Faults:
             true state, as GitHub's ``/actions/runs/{run}/jobs`` listing
             can do after a job finishes and unlocks downstream ``needs:``
             jobs (especially after a ``--failed`` rerun).
+        tag_protection_omits_nonmember_whitelist: While True,
+            simulates Gitea v28.5 ``convert.ToTagProtection`` omitting
+            non-member site admins from read-back tag protection
+            whitelists while still storing them in the rule's persisted
+            allowlist.
     """
 
     lose_arm_schedule: int = 0
@@ -154,6 +159,7 @@ class Faults:
     rate_limit_reset: float | None = None
     computing_mergeability: int = 0
     stale_job_reads: int = 0
+    tag_protection_omits_nonmember_whitelist: bool = False
 
     def drop(self, endpoint: str) -> None:
         """Raise the armed poll fault: a spent budget first, then a dropped one."""
@@ -251,6 +257,7 @@ class _RepoState:
     allow_auto_merge: bool = False
     required_contexts: tuple[str, ...] = ()
     protected_tag_patterns: tuple[str, ...] = ()
+    protected_tag_whitelists: dict[str, tuple[str, ...]] = field(default_factory=dict)
     require_pipeline_success: bool = False
     pages_build_type: str = ""
     workflow_permissions: str = ""
@@ -387,6 +394,23 @@ class FakeForge:
     def set_teams(self, owner: str, teams: tuple[str, ...]) -> None:
         """Test helper: what ``teams(owner)`` answers for an org."""
         self._teams[owner] = teams
+
+    def protected_tag_whitelist(
+        self, owner: str, name: str, pattern: str
+    ) -> tuple[str, ...]:
+        """Test helper: the tag-protection whitelist as read back from the server.
+
+        When ``faults.tag_protection_omits_nonmember_whitelist`` is True,
+        non-members of *owner* are omitted from the read-back tuple (matching
+        Gitea v28.5 ``convert.ToTagProtection``) while remaining persisted on
+        ``state.protected_tag_whitelists``.
+        """
+        state = self._require_repo(owner, name)
+        persisted = state.protected_tag_whitelists.get(pattern, ())
+        if not self.faults.tag_protection_omits_nonmember_whitelist:
+            return persisted
+        members = set(self.members(owner))
+        return tuple(user for user in persisted if user in members)
 
     def members(self, owner: str) -> tuple[str, ...]:
         """Configured members; a namespace nobody configured is a user."""
@@ -972,6 +996,21 @@ class _FakeRepository:
             )
         if config.protected_tag_patterns is not None:
             state.protected_tag_patterns = config.protected_tag_patterns
+            required_users = tuple(
+                dict.fromkeys(
+                    user
+                    for user in (
+                        self._fake.whoami(),
+                        *(config.protected_tag_users or ()),
+                    )
+                    if user
+                )
+            )
+            for pattern in config.protected_tag_patterns:
+                existing_users = state.protected_tag_whitelists.get(pattern, ())
+                state.protected_tag_whitelists[pattern] = tuple(
+                    dict.fromkeys([*existing_users, *required_users])
+                )
         if config.required_contexts is not None:
             state.required_contexts = config.required_contexts
             # Asserting contexts creates the branch protection, as it

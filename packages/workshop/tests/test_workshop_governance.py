@@ -1859,3 +1859,50 @@ def test_reconcile_schedules_uses_emitted_triggers_with_typed_workflow_input(
     assert set(listed) == {"workshop: audit", "workshop: queue", "human job"}
     assert listed["workshop: audit"].inputs == (("workflow", "audit.yml"),)
     assert listed["workshop: queue"].inputs == (("workflow", "queue.yml"),)
+
+
+def test_assert_configuration_sets_gitea_protected_tag_users(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Gitea, assert_configuration sets protected_tag_users from owners + lane."""
+    from livery.forge import RepoConfig
+    from livery.workshop import _forge_lane, _governance, _tokens
+
+    root = tmp_path / "gt"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "gitea"\nowner = "acme"\nurl = "https://git.example"\n'
+        '[owners]\nusers = ["alice"]\n',
+        encoding="utf-8",
+    )
+    fake = FakeForge(user="gitea-admin")
+    repo = fake.create_repo("acme", "demo")
+    fake.set_members("acme", ("alice", "gitea-admin"))
+    seen: list[RepoConfig] = []
+    orig_configure = repo.configure
+
+    def _capture(cfg: RepoConfig) -> None:
+        seen.append(cfg)
+        orig_configure(cfg)
+
+    monkeypatch.setattr(repo, "configure", _capture)
+    monkeypatch.setattr(
+        _forge_lane, "admin_repository", lambda _r: (repo, "FORGE_ADMIN_TOKEN")
+    )
+    monkeypatch.setattr(
+        _forge_lane, "admin_forge", lambda _r: (fake, "FORGE_ADMIN_TOKEN")
+    )
+    monkeypatch.setattr(
+        _governance,
+        "contract_config",
+        lambda _r: RepoConfig(protected_tag_patterns=("packages/*/v*",)),
+    )
+    monkeypatch.setattr(_tokens, "forge_token", lambda *_a: ("tok", "FORGE_TOKEN"))
+    monkeypatch.setattr(
+        _forge_lane, "this_forge", lambda _r: FakeForge(user="automation-bot")
+    )
+
+    _governance.assert_configuration(root)
+    assert len(seen) == 1
+    assert seen[0].protected_tag_users == ("alice", "automation-bot")

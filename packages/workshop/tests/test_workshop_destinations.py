@@ -1332,6 +1332,8 @@ def test_scheduled_destination_with_build_task_renders_standalone_workflows(
     assert "schedule" in status_on
     build_job = gh_status["jobs"]["build"]
     build_yaml = yaml.safe_dump(build_job)
+    assert build_job["permissions"] == {"contents": "read"}
+    assert build_job["env"]["FORGE_TOKEN"] == "${{ github.token }}"
     assert "CLOUDFLARE_API_TOKEN" not in build_yaml
     assert "dest-deploy-status" in build_yaml
     assert "dist/status" in build_yaml
@@ -1355,6 +1357,9 @@ def test_scheduled_destination_with_build_task_renders_standalone_workflows(
     gl_doc = gl_docs[-1]
     assert "deploy-site.yml:publish" not in gl_doc
     assert "deploy-status.yml:build" in gl_doc
+    assert (
+        gl_doc["deploy-status.yml:build"]["variables"]["FORGE_TOKEN"] == "$CI_JOB_TOKEN"
+    )
     assert "deploy-status.yml:publish" in gl_doc
     assert any(
         "--target=status" in str(line)

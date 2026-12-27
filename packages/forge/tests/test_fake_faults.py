@@ -162,6 +162,34 @@ def test_configure_stores_protected_tag_patterns_idempotently() -> None:
     assert state.protected_tag_patterns == ("packages/*/v*",)
 
 
+def test_tag_protection_omits_nonmember_whitelist_preserves_persisted_users() -> None:
+    from livery.forge import RepoConfig
+
+    driver = FakeDriver()
+    repo = driver.fresh_repo()
+    driver.fake.set_members(repo.owner, ("owner",))
+    driver.fake.faults.tag_protection_omits_nonmember_whitelist = True
+    repo.configure(
+        RepoConfig(
+            protected_tag_patterns=("packages/*/v*",),
+            protected_tag_users=("owner", "site-admin"),
+        )
+    )
+    state = driver.fake._repos[(repo.owner, repo.name)]
+    assert state.protected_tag_whitelists["packages/*/v*"] == (
+        driver.fake.whoami(),
+        "owner",
+        "site-admin",
+    )
+    assert driver.fake.protected_tag_whitelist(
+        repo.owner, repo.name, "packages/*/v*"
+    ) == ("owner",)
+    driver.fake.faults.tag_protection_omits_nonmember_whitelist = False
+    assert driver.fake.protected_tag_whitelist(
+        repo.owner, repo.name, "packages/*/v*"
+    ) == (driver.fake.whoami(), "owner", "site-admin")
+
+
 def test_the_pipeline_success_block_refuses_red_without_contexts() -> None:
     # The GitLab shape: no named contexts anywhere, only the
     # pipeline-success block, and a red head still cannot merge; a

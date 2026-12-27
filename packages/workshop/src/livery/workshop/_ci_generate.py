@@ -3875,6 +3875,7 @@ def _compile_destination_workflow(
                 name="pages",
                 image=_gitlab_image(facts, gate_py[-1]),
                 access="minimal",
+                env=(("FORGE_TOKEN", DefaultToken()),) if build_job is not None else (),
                 pages=PagesDeploySpec(path=trigger.pages_path, environment=deploy_env),
                 timeout_minutes=timeout,
                 steps=tuple(steps),
@@ -3902,6 +3903,7 @@ def _compile_destination_workflow(
                     if host_kind == "gitlab-ci"
                     else None,
                     access="minimal",
+                    env=(("FORGE_TOKEN", DefaultToken()),),
                     timeout_minutes=timeout,
                     steps=tuple(b_steps),
                     stage="build",
