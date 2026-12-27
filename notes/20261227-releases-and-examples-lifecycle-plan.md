@@ -1,6 +1,6 @@
 # Releases, Rehearsal Receipt Reuse, and 3-Forge Examples Lifecycle
 
-Status: active
+Status: landed
 
 Make the 15-repository `livery-examples` fleet (`5` examples × `3` forges:
 GitHub, Work Gitea, GitLab) prove Livery's headline claims with zero manual
@@ -135,7 +135,7 @@ Acceptance:
 
 ### Phase 3: Local rehearsal, `example-web` fleet tools, pre-PyPI wheel proof, and single `livery` release
 
-Status: pending
+Status: landed
 Depends on: Phase 2
 
 Deliverables:
@@ -145,13 +145,18 @@ Deliverables:
 - Single `livery` PyPI release wave via `fm workflow.release forge workshop extensions/python extensions/workflow --armed` reusing the desk rehearsal receipt.
 
 Acceptance:
-- [ ] `<git-dir>/workshop/release-rehearsal.json` and candidate wheels exist after `--local` rehearsal.
-- [ ] `examples.prove-wheels` passes across all 5 example repositories against the candidate wheels before PyPI publish.
-- [ ] `fm workflow.release ... --armed` prints `wheel and legs kept from local rehearsal at <sha>` for all 4 packages, merges cleanly, and publishes all 4 receipt tags to PyPI.
+- [x] `<git-dir>/workshop/release-rehearsal.json` and candidate wheels exist after `--local` rehearsal.
+- [x] `examples.prove-wheels` passes across all 5 example repositories against the candidate wheels before PyPI publish.
+- [x] `fm workflow.release ... --armed` prints `wheel and legs kept from local rehearsal at <sha>` for all 4 packages, merges cleanly, and publishes all 4 receipt tags to PyPI.
+
+**Audit** (2026-12-27):
+- `--local` desk rehearsals wrote `<git-dir>/workshop/release-rehearsal.json` and candidate wheels in `packages/*/dist/`; `examples.prove-wheels` caught an `UpdateDriver` missing `import livery.workshop._mount` / `write_lock` bug before PyPI publish (fixed in PR `#2458`, `8929123d`), then passed 5/5 across `example-{python,native,rust,web,extension}` (`2m10s`).
+- Wave 1 PR `#2459` (`4f2c66ba8`, `release.yml` `#52142154591`) reused all 4 rehearsed wheels (`livery-forge v0.16.2`, `livery-workshop v0.22.14`, `livery-extensions-python v0.7.2`, `livery-extensions-workflow v0.7.2`).
+- Wave 2 PRs `#2460` (`5baeb8e1`, fixing `skip_native_sync()` under `WORKSHOP_SKIP_TOOLS=1`) and `#2461` (`cfd6ab97c`, `release.yml` `#52159811504`, `15m49s` total, fixing `ReleaseDriver.on_merged()` immediate wave tracking) reused both rehearsed wheels and published `livery-workshop v0.22.15` and `livery-extensions-workflow v0.7.3`.
 
 ### Phase 4: Status separation, schedule tuning, fleet rollout, and closeout
 
-Status: pending
+Status: landed
 Depends on: Phase 3
 
 Deliverables:
@@ -167,11 +172,19 @@ Deliverables:
   writing `5 fresh row(s)`, and verify `examples.livery.sh`.
 
 Acceptance:
-- [ ] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web check` exits `0`.
-- [ ] `examples.parity` confirms authored-tree parity across GitHub, Gitea, and GitLab local checkouts.
-- [ ] Work Gitea `deploy-examples-status.yml` succeeds writing `5 fresh row(s)` (`#2454` proven live).
-- [ ] `maintenance.yml` runs green on GitHub and Work Gitea examples without `WORKSHOP_TRIGGER` or `uv-cache` errors.
-- [ ] `https://examples.livery.sh/status/latest.json` reports all 15 `(repo, forge)` rows truthfully with zero false failures.
+- [x] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web check` exits `0`.
+- [x] `examples.parity` confirms authored-tree parity across GitHub, Gitea, and GitLab local checkouts.
+- [x] Work Gitea `deploy-examples-status.yml` succeeds writing `5 fresh row(s)` (`#2454` proven live).
+- [x] `maintenance.yml` runs green on GitHub and Work Gitea examples without `WORKSHOP_TRIGGER` or `uv-cache` errors.
+- [x] `https://examples.livery.sh/status/latest.json` reports all 15 `(repo, forge)` rows truthfully with zero false failures.
+
+**Audit** (2026-12-27):
+- `<org>/workshop-config` commits landed on GitHub (`d7020d9`), Work Gitea (`ed9088e`), and GitLab (`2be774f`; all 10 GitLab schedules kept `active: False` until `2027-01-01`).
+- Work Gitea upgrades landed (`example-web` `#10` `2d12992`, `example-extension` `#4` `559e1d9`, `example-rust` `#5` `bcb01f6`, `example-python` `#6` `430ff36`, `example-native` `#4` `d870bdd` and `#5` `77d25a2`); GitHub upgrades landed (`example-web` `#17` `758012a`, `example-extension` `#8` `51bd1e7`, `example-rust` `#3` `d7d04d4`, `example-python` `#8` `7aeec17`, `example-native` `#7` `0740671` and `#9` `0cb199c`); local `gitlab/example-web` holds matching parity files staged locally without pushing to GitLab.
+- Autonomous `maintenance.yml` -> `workflow/update/dependencies` PRs ran green and auto-merged via `queue.yml` on GitHub `example-python` (`2cb7b56`), `example-native` (`31e2ca6`), and `example-web` (`181bf90`), proving `skip_native_sync()` live on both Work Gitea (`#33742`, `2m21s`) and GitHub (`#52165910286`, `1m59s`).
+- After clearing GitHub hosted macOS arm64 outage bypasses (`ci.degrade --clear`) and stale proved test refs on `example-native`, both `example-native` `main` (`31e2ca6`, `#52166720822`, `13m38s`) and `example-python` `main` (`2cb7b56`, `#52153407618`, `7m01s`) turned green.
+- `examples.parity` exited `0` (`0.5s`, all 5 repos `parity ok` across `gitea, github, gitlab`).
+- Work Gitea `deploy-examples-status.yml` (`#33714` `48s` writing `5 fresh row(s)`, `#33756` `44s`) and GitHub `deploy-examples-status.yml` (`#52171082177` `1m46s`) succeeded; `https://examples.livery.sh/status/latest.json` (`updated_at: 2026-12-27T21:03:34Z`, `workshop: 0.22.15`) reported **15/15** rows `ci: "pass"` (`release: "pass"` on all 3 `example-rust` rows, `"skipped"` on non-release commits of the other 4), zero `gitea.humain-studios.com` URLs leaked, `Package types` terminology throughout (`0` occurrences of `Preset`/`Presets`), and hero banner `5 / 5 repositories passing across GitHub, GitLab & self-hosted Gitea · updated 21:03 UTC`.
 
 ## Temporary, replaced by
 
@@ -205,3 +218,18 @@ Acceptance:
 1. Re-enable weekly `workshop: maintenance` schedules on GitLab
    `livery-examples` after `2027-01-01` quota reset (owner: Willem / next
    scheduled check after `2027-01-01`).
+2. Whole-package (`test_selection = "off"`) proved-skip vs `coverage.leg`:
+   `packages/extensions/coverage/src/livery/extensions/coverage/_leg.py`
+   (`gather_leg` lines 627–635 and `top_up` line 1025) excludes
+   proved-skipped items only when `unit.item` is true (`ran_state.skipped`)
+   and assumes whole-package suites in `marker.packages` ran during `check`,
+   causing `Arcs.leg` to fail with `the leg left no coverage.py data
+   (.coverage.*)` when Workshop's unit-level `proved/<base>/<leg>` cache
+   skips whole-package `test.pytest` (observed on GitHub `example-native`
+   PR `#9` attempt 2 and `main` pushes `0cb199c` / `31e2ca6`).
+3. First-pass `fm sync` after `uv lock` upgrades `livery-*` runs `generated`
+   in-process with stale `sys.modules` before a second `fm sync` reloads the
+   upgraded `.venv`.
+4. `example-web/scripts/examples_fleet.py`: include region-bearing `tasks.py`
+   authored body in `fanout` and pass explicit `env=os.environ.copy()` /
+   `rehearse=True` for Footman's `popen-inject` check.
