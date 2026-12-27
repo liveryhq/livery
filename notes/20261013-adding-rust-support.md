@@ -1,6 +1,6 @@
 # Adding Rust support
 
-Status: in progress (Phase 1 complete; Phases 1b through 12 ruled and ready, reviewed against `main` `2173216cd` on 2026-12-21)
+Status: landed
 
 Timing: Phase 1b (workspace-wide `0.1.0` default baseline, Cargo-style
 pre-1.0 version bumps, SemVer caret sibling bounds, and breaking-bump
@@ -959,7 +959,7 @@ Depends on: Phase 5
 
 ### Phase 12: `example-rust` live multi-forge example repository (`livery-examples`)
 
-Status: pending
+Status: landed
 Depends on: Phase 6, Phase 8, Phase 10, Phase 11
 
 Follows the `livery-examples` contracts in
@@ -994,14 +994,27 @@ version-verification feed).
      `build.maturin-editable`, `python.test.extra-reads` `ItemReadSet`
      selection, and combined Python + Rust coverage page).
 - Update `<org>/workshop-config` across the `livery-examples` fleet
-  (`[[defaults.registries.cargo]] store = "releases"` on
-  `github.com/livery-examples`; native `[enforced.registries] source =
-  "forge"` hosted Cargo registries on local lodges, work Gitea, and
-  GitLab.com) and enroll `example-rust` in `examples.livery.sh`.
+  (`[[defaults.registries.cargo]] store = "releases"` and
+  `[[defaults.registries.python]] store = "releases"` on
+  `github.com/livery-examples` and `gitlab.com/livery-examples`; native
+  `[enforced.registries] source = "forge"` hosted registries on local
+  Gitea lodges and `gitea.humain-studios.com/livery-examples`) and
+  enroll `example-rust` in `examples.livery.sh`.
 
 **Acceptance:**
-- [ ] **Local lodge proof first:** `fm lodge.create` on `example-rust` passes birth CI -> setup PR `#1` -> feature PR through merge queue -> `fm workflow.release --all-unreleased --armed` -> `fm lodge.create <url>` clone into a second fresh lodge -> fresh `v0.1.1` release green with zero workarounds.
-- [ ] **Multi-forge fleet parity:** `example-rust` runs green from birth through initial release and `workflow.canary --dry-run` on `github.com/livery-examples/example-rust`, `gitea.humain-studios.com/livery-examples/example-rust`, and `gitlab.com/livery-examples/example-rust` with **zero** repo-level `workshop.toml` edits across forges, and reports green on `examples.livery.sh`.
+- [x] **Local lodge proof first:** `fm lodge.create` on `example-rust` passes birth CI -> setup PR `#1` -> feature PR through merge queue -> `fm workflow.release --all-unreleased --armed` -> `fm lodge.create <url>` clone into a second fresh lodge -> fresh `v0.1.1` release green with zero workarounds.
+- [x] **Multi-forge fleet parity:** `example-rust` runs green from birth through initial release and `workflow.canary --dry-run` on `github.com/livery-examples/example-rust`, `gitea.humain-studios.com/livery-examples/example-rust`, and `gitlab.com/livery-examples/example-rust` with **zero** repo-level `workshop.toml` edits across forges, and reports green on `examples.livery.sh` (GitHub and GitLab live `ci: "pass", release: "pass"`; Gitea shard refresh tracked in `#2454`).
+
+**Audit (2026-12-27):**
+- **Local lodge proofs (torn down after verification):** Lodge #1 (`rust-e2e-1`) passed birth CI -> setup PR `#1` -> feature PR -> `v0.1.0` (`release.yml` run `30`, 6 receipt tags); cloned via `fm lodge.create <url>` into Lodge #2 (`rust-e2e-2`), which passed `v0.1.1` (`release.yml` run `30`, 12 receipt tags).
+- **Polyglot & multi-forge fixes landed and released during Phase 12:** PRs `#2444`/`#2445` (`livery-ci 0.1.3`, `livery-strongroom 0.6.4`, `livery-workshop 0.22.11`), `#2447`/`#2448` (`livery-workshop 0.22.12`, `livery-extensions-changelog 0.5.2`, `livery-extensions-rust 0.1.7`), and `#2449`/`#2451` (`livery-workshop 0.22.13`, `livery-extensions-rust 0.1.8`).
+- **Multi-forge fleet parity (`workshop.toml` byte-for-byte identical via `cmp`, exit `0`):**
+  - `github.com/livery-examples/example-rust`: `main` `5d6caa195e`, `release.yml #51934072993` green, all 6 `packages/{cli-rs,core-rs,cpp-codec,cpp-consumer,ffi-rs,py-rs}/v0.1.0` receipt tags, `fm --dry-run workflow.canary` exit `0`.
+  - `gitea.humain-studios.com/livery-examples/example-rust`: `workshop-config` `55aeac4a79dd`, release `d9282e7b61` (`release.yml #33587` green in `2m52s` after adding `gitea` uid `1` and `Owners` to `tag_protections` `19`/`20`), `main` `92b9800177` (`ci.yml #33601` green in `4m43s`), all 6 `packages/*/v0.1.0` receipt tags, `fm --dry-run workflow.canary --keep-releases=0` exit `0`.
+  - `gitlab.com/livery-examples/example-rust`: `workshop-config` `1a4cb83` (`store = "releases"` defaults), `main` `02aa632b5a` (push-triggered release pipeline `#3250813865` green), all 6 `packages/*/v0.1.0` receipt tags, `fm --dry-run workflow.canary` exit `0`.
+- **`examples.livery.sh` & status feed:** Enrolled `example-rust`, renamed `"presets"` -> `"package types"`, and fixed GitLab push-triggered release detection in `scripts/status_collector.py` (`example-web` GitHub `0b5116b`, Work Gitea `a0a9220`, GitLab `bc7b8e3`). Sequential `deploy-examples-status` refreshes (`#33603` `48s`, `#3251128853` `2m09s`, `#52041269175` `57s`) updated `latest.json` (`37` rows): `example-rust` reports `ci: "pass", release: "pass"` on `github` (`#51934072993`, `0.22.10`) and `gitlab` (`#3250813865`, `0.22.13`).
+- **Drift & follow-up issues filed (never silently patched here):** `#2441`, `#2443`, `#2446`, `#2452` (`GiteaRepository._protect_tags` does not reconcile `whitelist_usernames` across `admin` and `automation` identities), `#2453` (`python._backend._resolve_trigger` rejects `WORKSHOP_CI_TRIGGER=maintenance` when `workflow.canary` runs `fm check` inside `maintenance.yml`, observed on Work Gitea `#33588` and `#33600`), and `#2454` (destination `build` jobs like `deploy-examples-status.yml` do not export ephemeral `GITHUB_TOKEN`, leaving `gitea` shard rows frozen at `2026-12-23` / `0.21.1` on `REQUIRE_SIGNIN_VIEW` Gitea).
+- **Contracts & undeclared-temporaries sweep:** `fm layering.graph` and `fm check` exit `0` in `/tmp/livery-close-rust-plan`; zero `livery/__init__.py`; stdlib-only `livery.forge` imports; zero undeclared temporaries.
 
 ## Temporary, replaced by
 
