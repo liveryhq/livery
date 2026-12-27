@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.7.3] - 2026-12-27
+
+### Fixed
+
+- Skip native builds without tools and track started wave by @willemkokke
+
 ## [0.7.2] - 2026-12-27
 
 ### Added
