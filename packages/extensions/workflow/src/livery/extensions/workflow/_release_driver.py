@@ -755,6 +755,85 @@ def verify_set(root: Path, plans: tuple[MemberPlan, ...]) -> None:
         )
 
 
+def _rehearsal_receipt_path(root: Path) -> Path:
+    """Per-worktree git-dir path for the local release rehearsal receipt."""
+    raw = Path(git.run(root, "rev-parse", "--git-dir").strip())
+    git_dir = raw if raw.is_absolute() else (root / raw)
+    return git_dir / "workshop" / "release-rehearsal.json"
+
+
+def _artifact_digests(root: Path, plans: tuple[MemberPlan, ...]) -> dict[str, str]:
+    """Map relative POSIX paths of built files in each member's ``dist/`` to SHA-256."""
+    import hashlib
+
+    digests: dict[str, str] = {}
+    for plan in plans:
+        dist = plan.package.directory / "dist"
+        if not dist.is_dir():
+            continue
+        for item in sorted(dist.iterdir()):
+            if item.is_file():
+                rel = item.relative_to(root).as_posix()
+                digests[rel] = hashlib.sha256(item.read_bytes()).hexdigest()
+    return digests
+
+
+def _plan_signature(root: Path, plans: tuple[MemberPlan, ...]) -> list[list[object]]:
+    """Canonical sorted signature of *(path, member, version, resolutions)*."""
+    rows: list[list[object]] = [
+        [
+            plan.package.path,
+            plan.package.member,
+            plan.version,
+            list(proved_resolutions(root, plan.package)[0]),
+        ]
+        for plan in plans
+    ]
+    rows.sort(key=lambda row: str(row[0]))
+    return rows
+
+
+def _write_rehearsal_receipt(
+    root: Path, head_sha: str, plans: tuple[MemberPlan, ...]
+) -> None:
+    """Write the rehearsal receipt for a clean passing ``local_release()``."""
+    import json
+
+    receipt_path = _rehearsal_receipt_path(root)
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": 1,
+        "head_sha": head_sha,
+        "plans": _plan_signature(root, plans),
+        "artifacts": _artifact_digests(root, plans),
+    }
+    receipt_path.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
+
+
+def _rehearsed_members(
+    root: Path, head_sha: str, plans: tuple[MemberPlan, ...]
+) -> set[str]:
+    """Return members whose wheels and legs match the local rehearsal receipt."""
+    import json
+
+    receipt_path = _rehearsal_receipt_path(root)
+    if not head_sha or not receipt_path.is_file():
+        return set()
+    try:
+        payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(payload, dict) or payload.get("schema") != 1:
+        return set()
+    if payload.get("head_sha") != head_sha:
+        return set()
+    if payload.get("plans") != _plan_signature(root, plans):
+        return set()
+    if payload.get("artifacts") != _artifact_digests(root, plans):
+        return set()
+    return {plan.package.member for plan in plans}
+
+
 def _wheel_dists(plans: tuple[MemberPlan, ...]) -> tuple[Path, ...]:
     """The find-links dirs: each member's ``dist/`` that exists, in set order.
 
@@ -1131,6 +1210,11 @@ class ReleaseDriver:
         plans = derive_plans(self._root, self._members)
         mined_at = git.head_sha(root)
         kept = self.legs_kept(plans, mined_at)
+        rehearsed = (
+            _rehearsed_members(self._root, mined_at, plans)
+            if git.is_clean(root)
+            else set()
+        )
         git.create_branch(root, self.branch)
         prepared = False
         floor_changes: list[str] = []
@@ -1141,7 +1225,8 @@ class ReleaseDriver:
             manifest_payload = _write_manifest(self._root, plans, mined_at=mined_at)
             for plan in plans:
                 prepare_release(self._root, plan.package.path, plan.version)
-                build_if_served(plan.package, self._root)
+                if plan.package.member not in rehearsed:
+                    build_if_served(plan.package, self._root)
                 if git.is_clean(root):
                     # Already stamped: a release squash-merged but never
                     # published leaves main carrying exactly these
@@ -1167,6 +1252,12 @@ class ReleaseDriver:
             # included, so nothing unvalidated survives.
             release_dirs = _wheel_dists(plans)
             for plan in plans:
+                if plan.package.member in rehearsed:
+                    print(
+                        f"  {plan.package.name} v{plan.version}: wheel and legs kept"
+                        f" from local rehearsal at {mined_at[:12]}"
+                    )
+                    continue
                 if plan.package.member in kept:
                     print(
                         f"  {plan.package.name} v{plan.version}: legs kept from the"
@@ -1450,6 +1541,8 @@ def local_release(
         print(f"  widened for breaking bump: {', '.join(added)}")
         members = widened
     _require_unchanged(root, members)
+    clean_before = git.is_clean(root)
+    head_sha = git.head_sha(root)
     plans = derive_plans(root, members)
     print("  act: local; nothing leaves this machine")
     floor_changes: list[str] = []
@@ -1461,6 +1554,8 @@ def local_release(
         verify_set(root, plans)
         release_dirs = _wheel_dists(plans)
         _validate_plans(root, plans, release_dirs, keep_going=keep_going)
+        if clean_before and head_sha:
+            _write_rehearsal_receipt(root, head_sha, plans)
         listed = ", ".join(f"{plan.package.name} v{plan.version}" for plan in plans)
         print(f"  would release: {listed}")
         print("  wheels in each member's dist/; the tree is restored")

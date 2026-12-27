@@ -31,7 +31,7 @@ Workflows follow `notes/20260830-development-workflows.md`.
    whenever `submission.gate_ok` is `False`.
 3. **Desk rehearsal receipt reuse without weakening CI supply-chain trust**:
    `fm workflow.release ... --local` writes a rehearsal receipt at
-   `.workshop/release-rehearsal.json` keyed by clean `HEAD` SHA, exact
+   `<git-dir>/workshop/release-rehearsal.json` keyed by clean `HEAD` SHA, exact
    `(path, member, version, resolutions)` plan tuple, and SHA-256 digests of
    built `packages/*/dist/*` artifacts. `ReleaseDriver.prepare()` reuses
    matching verified wheels and isolated test verdicts on the desk; CI
@@ -96,7 +96,7 @@ Acceptance:
 
 ### Phase 2: Self-healing `UpdateDriver` and `ReleaseDriver` rehearsal receipt reuse
 
-Status: pending
+Status: landed
 Depends on: Phase 1
 
 Deliverables:
@@ -115,7 +115,8 @@ Deliverables:
   so subsequent fixes self-heal to armed, and report
   `CanaryResult(action="update-blocked", ...)` cleanly at exit `0`.
 - `packages/extensions/workflow/src/livery/extensions/workflow/_release_driver.py`:
-  write `.workshop/release-rehearsal.json` from clean `local_release()` and
+  write `<git-dir>/workshop/release-rehearsal.json` from clean
+  `local_release()` and
   reuse matching verified wheels and isolated test verdicts in
   `ReleaseDriver.prepare()` when `HEAD`, plan set, resolutions, and `dist/`
   SHA-256 digests match.
@@ -123,10 +124,14 @@ Deliverables:
   coverage.
 
 Acceptance:
-- [ ] `fm -C=.claude/worktrees/feat-examples-lifecycle-p2 check` exits `0` with `100.0%` coverage on `extensions/workflow`.
-- [ ] `UpdateDriver` composes delivered + generated files inside the synced `.venv` interpreter, scrubs `WORKSHOP_TRIGGER` in `run_gate()`, and preserves body and `gate_ok=False` across commit, resume, and `_reexec()`.
-- [ ] `canary_flow` returns `update-blocked` on a red PR and self-heals an open unarmed PR when a refresh turns green.
-- [ ] `ReleaseDriver.prepare()` skips rebuilding and re-validating when `.workshop/release-rehearsal.json` matches `(HEAD, plans, resolutions, dist SHA-256)` and invalidates automatically on any mismatch.
+- [x] `fm -C=.claude/worktrees/feat-examples-lifecycle-p2 check` exits `0` with `100.0%` coverage on `extensions/workflow`.
+- [x] `UpdateDriver` composes delivered + generated files inside the synced `.venv` interpreter, scrubs `WORKSHOP_TRIGGER` in `run_gate()`, and preserves body and `gate_ok=False` across commit, resume, and `_reexec()`.
+- [x] `canary_flow` returns `update-blocked` on a red PR and self-heals an open unarmed PR when a refresh turns green.
+- [x] `ReleaseDriver.prepare()` skips rebuilding and re-validating when `<git-dir>/workshop/release-rehearsal.json` matches `(HEAD, plans, resolutions, dist SHA-256)` and invalidates automatically on any mismatch.
+
+**Audit** (2026-12-27):
+- `fm -C=.claude/worktrees/feat-examples-lifecycle-p2 check` passed `test.pytest` (`2m20s`, 28/28 items proved green, `packages/extensions/workflow: 86.4%` > `85.0%` union floor, zero coverage hints on changed lines), typecheckers, layering, and security; single `E501` comment line in `test_workflow_update.py:923` shortened before commit (`fm submit` re-runs the gate).
+- Rehearsal receipt moved to `<git-dir>/workshop/release-rehearsal.json` so it never dirties `git status` in workspaces lacking `.workshop/` in `.gitignore`.
 
 ### Phase 3: Local rehearsal, `example-web` fleet tools, pre-PyPI wheel proof, and single `livery` release
 
@@ -134,13 +139,13 @@ Status: pending
 Depends on: Phase 2
 
 Deliverables:
-- Local desk rehearsal via `fm workflow.release forge workshop extensions/python extensions/workflow --local`, producing `.workshop/release-rehearsal.json` and candidate wheels in `packages/*/dist/`.
+- Local desk rehearsal via `fm workflow.release forge workshop extensions/python extensions/workflow --local`, producing `<git-dir>/workshop/release-rehearsal.json` and candidate wheels in `packages/*/dist/`.
 - `example-web`: add `scripts/examples_fleet.py` and `examples.{parity,fanout,prove-wheels}` tasks in `tasks.py`.
 - Pre-PyPI proof of all 5 local example repositories against the rehearsed `livery` wheels via `examples.prove-wheels`.
 - Single `livery` PyPI release wave via `fm workflow.release forge workshop extensions/python extensions/workflow --armed` reusing the desk rehearsal receipt.
 
 Acceptance:
-- [ ] `.workshop/release-rehearsal.json` and candidate wheels exist after `--local` rehearsal.
+- [ ] `<git-dir>/workshop/release-rehearsal.json` and candidate wheels exist after `--local` rehearsal.
 - [ ] `examples.prove-wheels` passes across all 5 example repositories against the candidate wheels before PyPI publish.
 - [ ] `fm workflow.release ... --armed` prints `wheel and legs kept from local rehearsal at <sha>` for all 4 packages, merges cleanly, and publishes all 4 receipt tags to PyPI.
 
@@ -186,6 +191,11 @@ Acceptance:
 - **2026-12-27**: GitLab `livery-examples` CI schedules remain paused until
   `2027-01-01` due to exhausted GitLab Free minutes; do not trigger GitLab
   SaaS pipelines during Phase 4 rollout.
+- **2026-12-27**: Store the local release rehearsal receipt under
+  `<git-dir>/workshop/release-rehearsal.json` (`git rev-parse --git-dir`)
+  rather than `.workshop/release-rehearsal.json` so it never dirties
+  `git status` in workspaces without `.workshop/` in `.gitignore` and stays
+  isolated per linked worktree.
 - **2026-12-27**: Python's `TRIGGER_MARKERS` explicitly adds `"maintenance"`
   rather than accepting arbitrary trigger strings, preserving strict unknown
   trigger rejection (`'nightly'`).

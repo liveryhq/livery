@@ -254,6 +254,41 @@ def test_canary_stops_after_opening_update_pr_and_handles_reexec_exit_zero(
     assert not release_called
 
 
+def test_canary_reports_update_blocked_and_refreshes_unarmed_failed_pr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "ws", private=True, description="test")
+    blocked_state = (
+        WorkflowStatus(
+            kind=WorkflowKind.UPDATE,
+            state=WorkflowState.FAILED,
+            name="update/dependencies",
+            branch="workflow/update/dependencies",
+            armed=False,
+        ),
+    )
+    monkeypatch.setattr(
+        canary_mod, "workflow_states", lambda _repo, _root: blocked_state
+    )
+    seen: list[tuple[bool, bool]] = []
+
+    def _blocked_run(driver: Any, r: Any, _root: Path) -> None:
+        seen.append((driver._refresh, driver._allow_red_pr))
+        fake.push("acme", "ws", driver.branch)
+        r.pr.open(
+            driver.branch,
+            "main",
+            "chore: update dependencies",
+            "## Gate Failures (`fm check --fix` exited 1)\n\nGate-Status: failed",
+        )
+
+    monkeypatch.setattr(canary_mod, "run_workflow", _blocked_run)
+    res = canary_flow(repo, tmp_path, armed=True, release=True)
+    assert res == CanaryResult(action="update-blocked", detail="PR #1")
+    assert seen == [(True, True)]
+
+
 def test_canary_propagates_nonzero_update_exit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
