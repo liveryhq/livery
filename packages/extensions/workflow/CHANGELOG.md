@@ -2,6 +2,16 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.7.2] - 2026-12-27
+
+### Added
+
+- Self-healing diagnostic update PRs and rehearsal receipt reuse by @willemkokke
+
+### Fixed
+
+- Mount workspace extensions and refresh toolroom.lock in UpdateDriver by @willemkokke
+
 ## [0.7.1] - 2026-12-25
 
 ### Added

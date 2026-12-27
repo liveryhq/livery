@@ -1,0 +1,26 @@
+{
+ "schema": 1,
+ "mined-at": "8929123dab3d8302c41e4cc8f36799c84167b1c3",
+ "members": [
+  {
+   "dir": "forge",
+   "name": "livery-forge",
+   "version": "0.16.2"
+  },
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.22.14"
+  },
+  {
+   "dir": "extensions/python",
+   "name": "livery-extensions-python",
+   "version": "0.7.2"
+  },
+  {
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.7.2"
+  }
+ ]
+}

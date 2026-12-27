@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.14] - 2026-12-27
+
+### Fixed
+
+- Destination FORGE_TOKEN, Gitea tag protection PATCH, and maintenance trigger by @willemkokke
+
 ## [0.22.13] - 2026-12-26
 
 ### Fixed

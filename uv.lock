@@ -1856,7 +1856,7 @@ provides-extras = ["coverage", "examples", "test"]
 
 [[package]]
 name = "livery-extensions-python"
-version = "0.7.1"
+version = "0.7.2"
 source = { editable = "packages/extensions/python" }
 dependencies = [
     { name = "livery-footman" },
@@ -2135,7 +2135,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-workflow"
-version = "0.7.1"
+version = "0.7.2"
 source = { editable = "packages/extensions/workflow" }
 dependencies = [
     { name = "livery-footman" },
@@ -2221,7 +2221,7 @@ provides-extras = ["uv", "test"]
 
 [[package]]
 name = "livery-forge"
-version = "0.16.1"
+version = "0.16.2"
 source = { editable = "packages/forge" }
 
 [package.optional-dependencies]
@@ -2383,7 +2383,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.22.13"
+version = "0.22.14"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-ci" },
