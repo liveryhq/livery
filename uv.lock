@@ -2135,7 +2135,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-workflow"
-version = "0.7.2"
+version = "0.7.3"
 source = { editable = "packages/extensions/workflow" }
 dependencies = [
     { name = "livery-footman" },
@@ -2383,7 +2383,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.22.14"
+version = "0.22.15"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-ci" },
