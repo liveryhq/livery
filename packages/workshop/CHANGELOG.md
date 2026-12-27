@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.15] - 2026-12-27
+
+### Fixed
+
+- Skip native builds without tools and track started wave by @willemkokke
+
 ## [0.22.14] - 2026-12-27
 
 ### Fixed

@@ -1,16 +1,16 @@
 {
  "schema": 1,
- "mined-at": "7dcd3851c79f2414031bf4920d28c8bc59e84d9d",
+ "mined-at": "5baeb8e10db9aab9ed5012dc53799426c5f23c25",
  "members": [
   {
    "dir": "workshop",
    "name": "livery-workshop",
-   "version": "0.19.1"
+   "version": "0.22.15"
   },
   {
    "dir": "extensions/workflow",
    "name": "livery-extensions-workflow",
-   "version": "0.4.1"
+   "version": "0.7.3"
   }
  ]
 }
