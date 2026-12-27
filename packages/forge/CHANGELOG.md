@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.16.2] - 2026-12-27
+
+### Fixed
+
+- Cap GitLab job caches at 4 and harden Gitea uv and toolroom teardown by @willemkokke
+- Support quoted GitLab jobs, 429 cliff fallback, and Cargo sparse auth fallback by @willemkokke
+- Support 2-parent release merge commits and .workshop Conan builds by @willemkokke
+- Destination FORGE_TOKEN, Gitea tag protection PATCH, and maintenance trigger by @willemkokke
+
 ## [0.16.1] - 2026-12-25
 
 ### Added
