@@ -710,6 +710,73 @@ def _planned_scope(root: Path, run: RunContext) -> Any:
     return planned
 
 
+def _keep_whole_package_tests_atomic(
+    packages: Sequence[Package],
+    candidates: Sequence[tuple[_steps.StepRecord, str]],
+    skip_units: frozenset[str] | set[str],
+) -> frozenset[str]:
+    """Ensure whole-package (``test_selection != "on"``) test steps run atomically.
+
+    When a package has multiple eligible ``phase == "test"`` steps (for example
+    a hybrid binding package with both a native test runner and pytest) and any
+    eligible step is not in *skip_units*, remove every ``phase == "test"`` unit
+    ID for that package from *skip_units* so its coverage ``Unit`` row is never
+    left incomplete or empty.
+    """
+    from livery.workshop import _proved
+
+    selectable = {pkg.path for pkg in packages if pkg.test_selection == "on"}
+    unproved_whole = {
+        tgt
+        for rec, tgt in candidates
+        if rec.phase == "test"
+        and tgt not in selectable
+        and _proved.unit_id(rec.name, tgt) not in skip_units
+    }
+    if not unproved_whole:
+        return frozenset(skip_units)
+    return frozenset(
+        uid
+        for uid in skip_units
+        if not (
+            (sep := uid.partition("@"))[1]
+            and sep[2] in unproved_whole
+            and any(
+                rec.phase == "test" and rec.name == sep[0] and tgt == sep[2]
+                for rec, tgt in candidates
+            )
+        )
+    )
+
+
+def _record_skipped_whole_packages(
+    root: Path,
+    packages: Sequence[Package],
+    candidates: Sequence[tuple[_steps.StepRecord, str]],
+    skip_units: frozenset[str],
+    *,
+    running_test_pkgs: set[str],
+) -> None:
+    """Record whole-package test suites skipped entirely via proved verdicts."""
+    from livery.workshop import _proved
+
+    selectable = {pkg.path for pkg in packages if pkg.test_selection == "on"}
+    all_whole = {
+        tgt for rec, tgt in candidates if rec.phase == "test" and tgt not in selectable
+    }
+    skipped_whole = sorted(
+        tgt
+        for tgt in all_whole - running_test_pkgs
+        if all(
+            _proved.unit_id(rec.name, tgt) in skip_units
+            for rec, t in candidates
+            if rec.phase == "test" and t == tgt
+        )
+    )
+    if skipped_whole:
+        _proved.record_ran_items(root, skipped=dict.fromkeys(skipped_whole, ""))
+
+
 def _align_with_sibling(
     ctx_all: PhaseContext,
     proved_units: frozenset[str],
@@ -745,8 +812,11 @@ def _align_with_sibling(
                 skip_units.discard(uid)
             else:
                 skip_units.add(uid)
+        atomic_skip = _keep_whole_package_tests_atomic(
+            getattr(ctx_all, "packages", ()), candidates, skip_units
+        )
         return (
-            frozenset(skip_units),
+            atomic_skip,
             False,
             _scope.AFFECTED,
             tuple(sorted(wanted)),
@@ -1354,20 +1424,45 @@ def _run_check(
                 base_leg = platform_leg(run.leg) if run.leg else ""
                 leg_plan = run_plan.legs.get(base_leg)
                 if leg_plan is not None:
-                    l_skip = frozenset(leg_plan.skip_units)
-                    if not dry:
-                        _scope.write_marker(
-                            root_for_ci,
-                            leg_plan.scope,
-                            leg_plan.packages,
-                            leg=run.leg,
-                            branch=leg_plan.proving_branch,
-                        )
                     l_cands = (
                         _candidate_units(ctx_all, role=eff_role)
                         if eff_role
                         else _candidate_units(ctx_all)
                     )
+                    l_skip = _keep_whole_package_tests_atomic(
+                        ctx_all.packages, l_cands, frozenset(leg_plan.skip_units)
+                    )
+                    all_l_test_pkgs = {
+                        tgt for rec, tgt in l_cands if rec.phase == "test"
+                    }
+                    run_l_test_pkgs = {
+                        tgt
+                        for rec, tgt in l_cands
+                        if rec.phase == "test"
+                        and _proved.unit_id(rec.name, tgt) not in l_skip
+                    }
+                    marker_scope: str = leg_plan.scope
+                    marker_pkgs = leg_plan.packages
+                    if marker_scope == _scope.AFFECTED and not run_l_test_pkgs:
+                        marker_scope = _scope.NOTHING
+                        marker_pkgs = ()
+                    elif (
+                        marker_scope == _scope.AFFECTED
+                        and all_l_test_pkgs
+                        and run_l_test_pkgs >= all_l_test_pkgs
+                    ):
+                        marker_scope = _scope.FULL
+                        marker_pkgs = ()
+                    elif marker_scope == _scope.AFFECTED:
+                        marker_pkgs = tuple(sorted(run_l_test_pkgs))
+                    if not dry:
+                        _scope.write_marker(
+                            root_for_ci,
+                            marker_scope,
+                            marker_pkgs,
+                            leg=run.leg,
+                            branch=leg_plan.proving_branch,
+                        )
                     if leg_plan.scope in (_scope.NOTHING, _scope.VERIFIED) or (
                         l_cands
                         and all(
@@ -1380,6 +1475,14 @@ def _run_check(
                             " (from RunPlan); skipping the gate"
                         )
                         return
+                    if not dry:
+                        _record_skipped_whole_packages(
+                            root_for_ci,
+                            ctx_all.packages,
+                            l_cands,
+                            l_skip,
+                            running_test_pkgs=run_l_test_pkgs,
+                        )
                     walk(
                         ctx_all,
                         skip_units=l_skip,
@@ -1496,18 +1599,34 @@ def _run_check(
                 print(f"    {rec.name}@{tgt}: {why_run}")
             if len(running_units) > 10:
                 print(f"    ... and {len(running_units) - 10} more")
-            all_test_pkgs = {
-                tgt
-                for rec, tgt in (
-                    _candidate_units(ctx_all, role=eff_role)
-                    if eff_role
-                    else _candidate_units(ctx_all)
-                )
-                if rec.phase == "test"
-            }
+            d_cands = (
+                _candidate_units(ctx_all, role=eff_role)
+                if eff_role
+                else _candidate_units(ctx_all)
+            )
+            all_test_pkgs = {tgt for rec, tgt in d_cands if rec.phase == "test"}
             running_test_pkgs = {
                 tgt for rec, tgt, _ in running_units if rec.phase == "test"
             }
+            selectable = {
+                pkg.path for pkg in ctx_all.packages if pkg.test_selection == "on"
+            }
+            unproved_whole = running_test_pkgs - selectable
+            if unproved_whole:
+                effective_skip = frozenset(
+                    uid
+                    for uid in proved_units
+                    if not (
+                        (sep := uid.partition("@"))[1]
+                        and sep[2] in unproved_whole
+                        and any(
+                            rec.phase == "test" and rec.name == sep[0] and tgt == sep[2]
+                            for rec, tgt in d_cands
+                        )
+                    )
+                )
+            else:
+                effective_skip = proved_units
             if not dry:
                 if not running_test_pkgs:
                     _scope.write_marker(
@@ -1531,7 +1650,14 @@ def _run_check(
                         leg=run.leg,
                         branch=proving_branch,
                     )
-            walk(ctx_all, skip_units=proved_units, record_proved=True, role=eff_role)
+                _record_skipped_whole_packages(
+                    root_for_ci,
+                    ctx_all.packages,
+                    d_cands,
+                    effective_skip,
+                    running_test_pkgs=running_test_pkgs,
+                )
+            walk(ctx_all, skip_units=effective_skip, record_proved=True, role=eff_role)
             return
     announced_skips = False
     if run is None and root_for_ci is not None:

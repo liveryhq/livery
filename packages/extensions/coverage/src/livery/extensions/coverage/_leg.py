@@ -627,11 +627,7 @@ def gather_leg(
     ran = tuple(
         unit
         for unit in expanded
-        if not (
-            unit.item
-            and unit.path in ran_state.skipped
-            and unit.path not in ran_state.ran
-        )
+        if not (unit.path in ran_state.skipped and unit.path not in ran_state.ran)
     )
     if not ran:
         print(
@@ -1026,8 +1022,10 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
             unit.owner
             for unit in expanded
             if not unit.item
-            and unit.owner.path not in named
-            and unit.owner.path != WORKSPACE_TESTS
+            and (
+                (unit.owner.path not in named and unit.owner.path != WORKSPACE_TESTS)
+                or (unit.path in ran_state.skipped and unit.path not in ran_state.ran)
+            )
         )
         item_candidates = tuple(
             unit
@@ -1109,6 +1107,8 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
     print(f"  measuring: {names} run for their lines alone{proved}")
     # run_phase_over disables live per-item selection in-process via
     # without_item_selection() so missing coverage parts are not re-skipped.
+    if missing_pkgs:
+        record_ran_items(root, ran={pkg.path: "" for pkg in missing_pkgs})
     if tests_by_pkg:
         run_phase_over(
             "test",

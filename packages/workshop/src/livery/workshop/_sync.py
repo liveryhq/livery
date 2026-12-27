@@ -1446,7 +1446,11 @@ def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:
         native_members,
         skip_native_sync,
     )
-    from livery.workshop._extensions import install_places, stack_names
+    from livery.workshop._extensions import (
+        install_places,
+        stack_names,
+        support_places,
+    )
     from livery.workshop._uv import run_uv
 
     skipped: tuple[str, ...] = ()
@@ -1466,7 +1470,7 @@ def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:
                 f"  sync: skipping native build(s) ({', '.join(skipped)})"
                 f" ({SKIP_NATIVE_SYNC_VAR}=1)"
             )
-    before = install_places(stack_names(root))
+    before = {**install_places(stack_names(root)), **support_places()}
     run_uv("sync", *flags, *extra_flags, root=root)
     _sync_skipped_native_pth(root, skipped)
     # The install moves a member stamped to another version to a new
@@ -1474,8 +1478,8 @@ def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:
     # names no distribution after it. Every reader that follows, the
     # deliver step first, reads the installed metadata as it now is.
     rescan_entry_points()
-    after = install_places(before)
-    return tuple(name for name, place in before.items() if after[name] != place)
+    after = {**install_places(before), **support_places()}
+    return tuple(name for name, place in before.items() if after.get(name) != place)
 
 
 def _deliver_files(root: Path, *, local_only: bool) -> None:

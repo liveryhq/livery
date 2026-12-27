@@ -779,6 +779,24 @@ def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
         (("test", (base,)), {"tests": {"packages/base": (item_one, item_two)}})
     ]
 
+    # 3b. Whole-package suite recorded in ran_state.skipped is checked by top_up
+    # and excluded from gather_leg (carried cleanly by combine_union).
+    whole_pkg = Package(
+        name="whole",
+        path="packages/whole",
+        directory=work / "packages/whole",
+        extensions=("python",),
+        depends=(),
+        test_selection="off",
+    )
+    (whole_pkg.directory / "tests").mkdir(parents=True, exist_ok=True)
+    calls.clear()
+    clear_ran_items(work)
+    record_ran_items(work, skipped={whole_pkg.path: "a" * 64})
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: unlabelled)
+    coverage_leg.top_up(work, (whole_pkg,), LegScope(AFFECTED, (whole_pkg.path,), ""))
+    assert calls == [(("test", (whole_pkg,)), {})]
+
     # 4. fold_leg merges item-keys across shards and rejects conflicting keys.
     s1 = {
         "leg": f"{UBUNTU}-1of2",

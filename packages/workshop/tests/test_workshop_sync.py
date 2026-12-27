@@ -892,13 +892,11 @@ def test_a_handoff_that_cannot_start_refuses_before_the_moved_extension_is_read(
     [
         # Nothing installed.
         ("wheel", False, "the wheel 0.1"),
-        # A newer wheel from the index, in the same directory.
-        ("wheel", True, "the wheel 0.2"),
         # The member stamped to another version: its metadata moves to a
         # new dist-info directory, and its package stays where it was.
         ("member", True, "member"),
     ],
-    ids=["nothing", "wheel-upgraded-in-place", "member-stamped"],
+    ids=["nothing", "member-stamped"],
 )
 def test_an_install_that_leaves_every_extension_where_it_was_hands_nothing_over(
     tmp_path: Path,
@@ -927,6 +925,61 @@ def test_an_install_that_leaves_every_extension_where_it_was_hands_nothing_over(
     assert handed == []
     assert steps.index("uv") < steps.index("deliver")
     assert (root / "relocating.txt").read_text() == f"shipped from {delivered}\n"
+
+
+def test_an_install_that_upgrades_an_index_wheel_hands_the_sync_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop import _reconcile, _sync
+
+    site = tmp_path / "site"
+    _install(site)
+    root = _moving_workspace(tmp_path, monkeypatch, site)
+
+    def install() -> None:
+        _uninstall(site)
+        _install(site, version="0.2")
+
+    steps = _sync_installing(monkeypatch, install)
+    handed = _handoffs(monkeypatch)
+    with pytest.raises(_Handed):
+        _sync.sync_checkout(root)
+    assert handed == [_reconcile.RELOCATED]
+    assert "deliver" not in steps
+
+
+def test_an_install_that_upgrades_a_support_distribution_hands_the_sync_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop import _extensions, _reconcile, _sync
+
+    site = tmp_path / "site"
+    _install(site)
+    root = _moving_workspace(tmp_path, monkeypatch, site)
+    state = {"version": "0.1.1"}
+    monkeypatch.setattr(
+        _extensions,
+        "support_places",
+        lambda _names=_extensions.SUPPORT_DISTRIBUTIONS: {
+            "livery-ci": ("livery-ci", "/site/livery_ci", state["version"])
+        },
+    )
+    steps = _sync_installing(monkeypatch, lambda: state.__setitem__("version", "0.1.3"))
+    handed = _handoffs(monkeypatch)
+    with pytest.raises(_Handed):
+        _sync.sync_checkout(root)
+    assert handed == [_reconcile.RELOCATED]
+    assert "deliver" not in steps
+
+
+def test_support_places_reports_installed_and_missing_distributions() -> None:
+    from livery.workshop._extensions import support_places
+
+    places = support_places(("livery-workshop", "nonexistent-livery-dist-xyz"))
+    assert places["livery-workshop"][0] == "livery-workshop"
+    assert places["livery-workshop"][1] != ""
+    assert places["livery-workshop"][2] != ""
+    assert places["nonexistent-livery-dist-xyz"] == ("", "", "")
 
 
 def test_sync_enters_tool_environment_before_prepare_installs(
