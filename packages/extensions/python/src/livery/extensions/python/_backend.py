@@ -333,6 +333,7 @@ TRIGGER_MARKERS: Mapping[str, str] = {
     "pull-request": "not merge and not scheduled and not release",
     "merge": "(not scheduled and not release) or merge",
     "audit": "not release or scheduled",
+    "maintenance": "not release or scheduled",
     "scheduled": "not release or scheduled",
     "release": "release",
 }

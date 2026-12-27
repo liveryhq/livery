@@ -185,6 +185,78 @@ def test_gitea_repository_configure_and_misc_edges() -> None:
         repo.configure(RepoConfig(min_approvals=1))
 
 
+def test_gitea_protect_tags_reconciles_whitelist_and_preserves_teams() -> None:
+    opener = _ScriptedOpener(
+        [
+            # GET existing tag_protections (one missing admin, one already complete)
+            _FakeResponse(
+                [
+                    {
+                        "id": 19,
+                        "name_pattern": "packages/*/v*",
+                        "whitelist_usernames": ["owner"],
+                        "whitelist_teams": ["Owners"],
+                    },
+                    {
+                        "id": 20,
+                        "name_pattern": "packages/*/*/v*",
+                        "whitelist_usernames": ["owner", "gitea", "bot"],
+                    },
+                    {
+                        "id": 21,
+                        "name_pattern": "alt/*",
+                        "whitelist_usernames": ["owner"],
+                    },
+                ]
+            ),
+            # whoami
+            _FakeResponse({"login": "gitea"}),
+            # PATCH rule 19 (rule 20 is already complete)
+            _FakeResponse({}),
+            # PATCH rule 21 (no whitelist_teams)
+            _FakeResponse({}),
+            # POST rule rel/*
+            _FakeResponse({}),
+        ]
+    )
+    forge = GiteaForge("https://git.example/api/v1", token="tok", opener=opener)
+    repo = forge.repository("o", "r")
+    repo.configure(
+        RepoConfig(
+            protected_tag_patterns=(
+                "packages/*/v*",
+                "packages/*/*/v*",
+                "alt/*",
+                "rel/*",
+            ),
+            protected_tag_users=("owner", "bot"),
+        )
+    )
+    assert len(opener.requests) == 5
+    patch_req = opener.requests[2]
+    assert patch_req.get_method() == "PATCH"
+    assert patch_req.full_url.endswith("/tag_protections/19")
+    assert isinstance(patch_req.data, bytes)
+    assert json.loads(patch_req.data) == {
+        "whitelist_usernames": ["owner", "gitea", "bot"],
+        "whitelist_teams": ["Owners"],
+    }
+    patch_no_teams = opener.requests[3]
+    assert patch_no_teams.get_method() == "PATCH"
+    assert patch_no_teams.full_url.endswith("/tag_protections/21")
+    assert isinstance(patch_no_teams.data, bytes)
+    assert json.loads(patch_no_teams.data) == {
+        "whitelist_usernames": ["owner", "gitea", "bot"],
+    }
+    post_req = opener.requests[4]
+    assert post_req.get_method() == "POST"
+    assert isinstance(post_req.data, bytes)
+    assert json.loads(post_req.data) == {
+        "name_pattern": "rel/*",
+        "whitelist_usernames": ["gitea", "owner", "bot"],
+    }
+
+
 def test_gitea_is_fork_pr_all_branches() -> None:
     assert _is_fork_pr({"repo": {"id": 1}}, {"repo": {"id": 2}}) is True
     assert _is_fork_pr({"repo": {"id": 1}}, {"repo": {"id": 1}}) is False

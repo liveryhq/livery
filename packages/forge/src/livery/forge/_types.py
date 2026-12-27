@@ -290,9 +290,15 @@ class RepoConfig:
             way); GitHub leaves creation open and blocks deletion
             and movement through a tag ruleset; Gitea ties creation,
             deletion, and movement to one whitelist holding the
-            configuring identity, so its protection binds everyone
-            outside that lane rather than the lane itself. Patterns
-            already protected are left as they are.
+            configuring identity (plus any *protected_tag_users*), so
+            its protection binds everyone outside that lane rather
+            than the lane itself. Existing Gitea rules are reconciled
+            via ``PATCH`` when any required username is absent from
+            the reported whitelist.
+        protected_tag_users: Additional usernames whitelisted
+            alongside the configuring identity on forges whose tag
+            protections tie creation to a user whitelist (Gitea).
+            Ignored on forges that model tag protection differently.
         secrets: CI secrets to store, by name. Write-only: no protocol
             operation reads a secret back. Setting this on a forge
             without the ``ci_secrets`` capability raises
@@ -320,6 +326,7 @@ class RepoConfig:
     allow_auto_merge: bool | None = None
     required_contexts: tuple[str, ...] | None = None
     protected_tag_patterns: tuple[str, ...] | None = None
+    protected_tag_users: tuple[str, ...] | None = None
     require_pipeline_success: bool | None = None
     min_approvals: int | None = None
     require_codeowner_review: bool | None = None

@@ -706,30 +706,68 @@ class _GiteaRepository:
             " (capability: pages_config)"
         )
 
-    def _protect_tags(self, patterns: tuple[str, ...]) -> None:
+    def _protect_tags(
+        self,
+        patterns: tuple[str, ...],
+        extra_users: tuple[str, ...] | None = None,
+    ) -> None:
         """Protect *patterns*: matching tags cannot be deleted or moved.
 
-        Creation stays with the configuring identity: Gitea's
-        protected tags admit only whitelisted users, and the lane
-        that configures is the lane the release train pushes with.
-        Already-protected patterns are left as they are.
+        Creation stays with the configuring identity (plus any
+        *extra_users*): Gitea's protected tags admit only whitelisted
+        users, and the lane that configures may differ from the
+        automation lane that pushes receipts. Existing rules are
+        reconciled via ``PATCH`` whenever any required username is
+        absent from the reported ``whitelist_usernames`` (Gitea v28.5
+        ``convert.ToTagProtection`` omits non-member site admins from
+        ``GET`` responses even after ``PATCH`` persists them, so the
+        reconciliation stays idempotent while guaranteeing their UID is
+        saved).
         """
         existing = self._client.request(f"{self._base}/tag_protections")
-        present = {
-            str(entry.get("name_pattern", ""))
+        by_pattern: dict[str, dict[str, Any]] = {
+            str(entry.get("name_pattern", "")): entry
             for entry in existing or []
             if isinstance(entry, dict)
         }
+        required_users = tuple(
+            dict.fromkeys(
+                user for user in (self._forge.whoami(), *(extra_users or ())) if user
+            )
+        )
         for pattern in patterns:
-            if pattern in present:
+            entry = by_pattern.get(pattern)
+            if entry is None:
+                self._client.request(
+                    f"{self._base}/tag_protections",
+                    method="POST",
+                    data={
+                        "name_pattern": pattern,
+                        "whitelist_usernames": list(required_users),
+                    },
+                )
                 continue
+            existing_users = [
+                str(user) for user in (entry.get("whitelist_usernames") or []) if user
+            ]
+            missing = [user for user in required_users if user not in existing_users]
+            rule_id = entry.get("id")
+            if not missing or rule_id is None:
+                continue
+            payload: dict[str, Any] = {
+                "whitelist_usernames": list(
+                    dict.fromkeys([*existing_users, *required_users])
+                )
+            }
+            existing_teams = [
+                str(team) for team in (entry.get("whitelist_teams") or []) if team
+            ]
+            if existing_teams:
+                payload["whitelist_teams"] = existing_teams
             self._client.request(
-                f"{self._base}/tag_protections",
-                method="POST",
-                data={
-                    "name_pattern": pattern,
-                    "whitelist_usernames": [self._forge.whoami()],
-                },
+                f"{self._base}/tag_protections/{rule_id}",
+                method="PATCH",
+                data=payload,
             )
 
     def configure(self, config: RepoConfig) -> None:
@@ -766,7 +804,10 @@ class _GiteaRepository:
         ):
             self._protect_default_branch(config)
         if config.protected_tag_patterns is not None:
-            self._protect_tags(config.protected_tag_patterns)
+            self._protect_tags(
+                config.protected_tag_patterns,
+                extra_users=config.protected_tag_users,
+            )
         if config.secrets is not None:
             for key, value in config.secrets.items():
                 self._client.request(

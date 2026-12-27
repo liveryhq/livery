@@ -105,3 +105,96 @@ def test_a_uv_that_cannot_say_where_its_cache_is_stands_naming_the_sync(
     found = _doctor.uv_cache()
     assert found[0].found.startswith("uv cache dir exited 127")
     assert "fm sync" in found[0].fix
+
+
+def test_uv_cache_dir_and_prune_fall_back_to_bootstrapped_uv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+    import subprocess
+    from types import SimpleNamespace
+
+    import livery.footman as footman
+    from livery.toolroom import tools
+
+    # 1. UV_CACHE_DIR env fast-path bypasses invoking uv.
+    env_cache = tmp_path / "env-uv-cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(env_cache))
+    assert _doctor.uv_cache_dir() == env_cache
+    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+
+    # 2. Missing tools.uv with no bootstrapped binary raises RuntimeError.
+    data_dir = tmp_path / "footman-data"
+    monkeypatch.setattr(footman, "data_dir", lambda: data_dir)
+
+    class _MissingUv:
+        def opts(self, **_kw: object) -> _MissingUv:
+            return self
+
+        def __call__(self, *_args: str) -> object:
+            raise FileNotFoundError("no executable 'uv' found on PATH")
+
+    monkeypatch.setattr(tools, "uv", _MissingUv())
+    with pytest.raises(RuntimeError, match="no executable 'uv' found on PATH"):
+        _doctor.uv_cache_dir()
+    with pytest.raises(RuntimeError, match="no executable 'uv' found on PATH"):
+        _doctor.prune_uv_cache()
+
+    # Empty uv dir without an executable binary also returns None.
+    (data_dir / "uv" / "0.13.0").mkdir(parents=True)
+    assert _doctor._bootstrapped_uv() is None
+
+    # 3. Bootstrapped binary under <data_dir>/uv/<pin>/uv is discovered and used.
+    fake_uv = data_dir / "uv" / "0.13.0" / "uv"
+    fake_uv.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_uv.chmod(fake_uv.stat().st_mode | stat.S_IXUSR)
+    assert _doctor._bootstrapped_uv() == fake_uv
+
+    seen: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **_kw: object) -> SimpleNamespace:
+        seen.append(cmd)
+        if cmd[1:] == ["cache", "dir"]:
+            return SimpleNamespace(
+                returncode=0, stdout=f"{tmp_path}/boot-cache\n", stderr=""
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    assert _doctor.uv_cache_dir() == tmp_path / "boot-cache"
+    _doctor.prune_uv_cache()
+    assert seen == [[str(fake_uv), "cache", "dir"], [str(fake_uv), "cache", "prune"]]
+
+    # 4. Non-zero exit from bootstrapped uv raises RuntimeError with stderr.
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda _cmd, **_kw: SimpleNamespace(returncode=2, stdout="", stderr="boom\n"),
+    )
+    with pytest.raises(RuntimeError, match="uv cache dir exited 2: boom"):
+        _doctor.uv_cache_dir()
+
+    # 5. Non-zero exit and success from tools.uv directly.
+    class _FailingUv:
+        def opts(self, **_kw: object) -> _FailingUv:
+            return self
+
+        def __call__(self, *_args: str) -> SimpleNamespace:
+            return SimpleNamespace(code=3, stdout="", stderr="nope\n")
+
+    monkeypatch.setattr(tools, "uv", _FailingUv())
+    with pytest.raises(RuntimeError, match="uv cache dir exited 3: nope"):
+        _doctor.uv_cache_dir()
+
+    class _OkUv:
+        def opts(self, **_kw: object) -> _OkUv:
+            return self
+
+        def __call__(self, *args: str) -> SimpleNamespace:
+            seen.append(["tools.uv", *args])
+            return SimpleNamespace(code=0, stdout=f"{tmp_path}/ok-cache\n", stderr="")
+
+    monkeypatch.setattr(tools, "uv", _OkUv())
+    assert _doctor.uv_cache_dir() == tmp_path / "ok-cache"
+    _doctor.prune_uv_cache()
+    assert ["tools.uv", "cache", "prune"] in seen

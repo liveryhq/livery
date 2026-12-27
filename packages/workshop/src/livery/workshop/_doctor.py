@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -312,11 +313,44 @@ def _tree_size(root: Path) -> int:
     return total
 
 
+def _bootstrapped_uv() -> Path | None:
+    """Return a bootstrapped ``uv`` binary under footman's data dir, if present."""
+    import livery.footman as footman
+
+    uv_root = footman.data_dir() / "uv"
+    if not uv_root.is_dir():
+        return None
+    exe = "uv.exe" if os.name == "nt" else "uv"
+    for entry in sorted(uv_root.iterdir()):
+        candidate = entry / exe
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def uv_cache_dir() -> Path:
     """Where uv keeps its cache on this machine, as the locked uv answers."""
+    if env_dir := os.environ.get("UV_CACHE_DIR", "").strip():
+        return Path(env_dir)
     from livery.toolroom import tools
 
-    result = tools.uv.opts(nofail=True, recorded=False)("cache", "dir")
+    try:
+        result = tools.uv.opts(nofail=True, recorded=False)("cache", "dir")
+    except OSError:
+        fallback = _bootstrapped_uv()
+        if fallback is None:
+            raise RuntimeError("no executable 'uv' found on PATH") from None
+        proc = subprocess.run(
+            [str(fallback), "cache", "dir"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"uv cache dir exited {proc.returncode}: {proc.stderr.strip()}"
+            ) from None
+        return Path(proc.stdout.strip())
     if result.code != 0:
         raise RuntimeError(
             f"uv cache dir exited {result.code}: {result.stderr.strip()}"
@@ -328,7 +362,13 @@ def prune_uv_cache() -> None:
     """Drop the cache entries nothing references, through the locked uv."""
     from livery.toolroom import tools
 
-    tools.uv.opts(recorded=False)("cache", "prune")
+    try:
+        tools.uv.opts(recorded=False)("cache", "prune")
+    except OSError:
+        fallback = _bootstrapped_uv()
+        if fallback is None:
+            raise RuntimeError("no executable 'uv' found on PATH") from None
+        subprocess.run([str(fallback), "cache", "prune"], check=True)
 
 
 def _check_cache_dir(
