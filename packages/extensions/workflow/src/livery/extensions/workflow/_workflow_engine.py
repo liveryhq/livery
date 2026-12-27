@@ -221,6 +221,7 @@ def run_workflow(
             and (submission.urgent or bool(getattr(driver, "urgent", False)))
             and _arm_handler(root) is not None
         )
+        force = force or bool(getattr(driver, "rebased", False))
         submit_flow(
             repo,
             root,

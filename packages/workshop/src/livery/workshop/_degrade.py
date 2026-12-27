@@ -272,13 +272,15 @@ def active_degraded_runners(
 def is_degradable_run(event: str, ref: str = "") -> bool:
     """Whether a CI run (*event*, *ref*) honours ``LIVERY_SKIP_RUNNERS``.
 
-    Pull requests and batched merge-queue push runs (``livery-queue/**``)
-    may bypass degraded runners; main pushes, scheduled runs, and manual
-    dispatches always ignore degraded mode.
+    Pull requests, batched merge-queue push runs (``livery-queue/**``), and
+    ``main`` pushes may bypass degraded runners; tag pushes, other branches,
+    scheduled runs, and manual dispatches always ignore degraded mode.
     """
     if event == "pull_request":
         return True
     if event == "push" and ref:
+        if ref in ("main", "refs/heads/main"):
+            return True
         from livery.workshop._proved import is_queue_branch
 
         return is_queue_branch(ref)

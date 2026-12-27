@@ -273,7 +273,7 @@ def test_canary_reports_update_blocked_and_refreshes_unarmed_failed_pr(
     )
     seen: list[tuple[bool, bool]] = []
 
-    def _blocked_run(driver: Any, r: Any, _root: Path) -> None:
+    def _blocked_run(driver: Any, r: Any, _root: Path, **_kw: Any) -> None:
         seen.append((driver._refresh, driver._allow_red_pr))
         fake.push("acme", "ws", driver.branch)
         r.pr.open(
@@ -287,6 +287,57 @@ def test_canary_reports_update_blocked_and_refreshes_unarmed_failed_pr(
     res = canary_flow(repo, tmp_path, armed=True, release=True)
     assert res == CanaryResult(action="update-blocked", detail="PR #1")
     assert seen == [(True, True)]
+
+
+@pytest.mark.parametrize(
+    ("state", "armed", "blocker_name"),
+    [
+        (WorkflowState.FAILED, True, "NONE"),
+        (WorkflowState.FAILED, None, "NONE"),
+        (WorkflowState.IN_PROGRESS, True, "CONFLICTS"),
+        (WorkflowState.IN_PROGRESS, None, "CI_FAILING"),
+    ],
+)
+def test_canary_heals_recoverable_update_prs_regardless_of_armed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    state: WorkflowState,
+    armed: bool | None,
+    blocker_name: str,
+) -> None:
+    from livery.extensions.workflow._workflow_state import Blocker
+
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "ws", private=True, description="test")
+    stuck = (
+        WorkflowStatus(
+            kind=WorkflowKind.UPDATE,
+            state=state,
+            name="update/dependencies",
+            branch="workflow/update/dependencies",
+            armed=armed,
+            blocker=Blocker[blocker_name],
+        ),
+    )
+    monkeypatch.setattr(canary_mod, "workflow_states", lambda _repo, _root: stuck)
+    seen: list[tuple[bool, object]] = []
+
+    def _heal(driver: Any, _r: Any, _root: Path, **kw: Any) -> None:
+        seen.append((driver._refresh, kw.get("current_user")))
+        driver.obsolete = True
+
+    closed: list[str] = []
+    monkeypatch.setattr(canary_mod, "run_workflow", _heal)
+    monkeypatch.setattr(
+        "livery.extensions.workflow._submit.teardown_branch",
+        lambda _repo, _root, branch, _base: closed.append(branch),
+    )
+    monkeypatch.setattr(canary_mod, "pending_release_waves", lambda _root: ())
+    monkeypatch.setattr(canary_mod, "unreleased_members", lambda _root: ())
+    res = canary_flow(repo, tmp_path, armed=True, release=True, keep_releases=0)
+    assert res.action == "idle"
+    assert seen == [(True, "")]
+    assert closed == ["workflow/update/dependencies"]
 
 
 def test_canary_propagates_nonzero_update_exit(

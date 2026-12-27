@@ -525,13 +525,173 @@ def test_ci_degrade_cli_skip_status_clear_and_refusals(
         degrade_flow(repo, tmp_path, clear=True, status=True, now=now)
 
     # Clear deletes the variable and reports clean status.
+    repo.variables.set(SKIP_RUNNERS_VAR, "macos-latest@2099-01-01T00:00:00Z")
     degrade_flow(repo, tmp_path, clear=True, now=now)
     clear_out = capsys.readouterr().out
     assert f"cleared {SKIP_RUNNERS_VAR}" in clear_out
     assert repo.variables.get(SKIP_RUNNERS_VAR) is None
 
+    # Expired variable is cleaned up and triggers main re-proof in reconcile_ci.
+    from livery.workshop._ci_tasks import _workflow_exists_at_head, reconcile_ci
+
+    repo.variables.set(SKIP_RUNNERS_VAR, "macos-latest@2020-01-01T00:00:00Z")
+    rec_lines = reconcile_ci(repo, tmp_path, now=now)
+    assert repo.variables.get(SKIP_RUNNERS_VAR) is None
+    assert any("cleared expired LIVERY_SKIP_RUNNERS" in line for line in rec_lines)
+
+    # _workflow_exists_at_head filters deleted workflows while allowing empty/plain.
+    gh_wf = tmp_path / ".github" / "workflows"
+    gh_wf.mkdir(parents=True, exist_ok=True)
+    (gh_wf / "ci.yml").write_text("name: ci\n", encoding="utf-8")
+    assert _workflow_exists_at_head(tmp_path, "") is True
+    assert _workflow_exists_at_head(tmp_path, ".github/workflows/ci.yml") is True
+    assert _workflow_exists_at_head(tmp_path, ".github/workflows/audit.yml") is False
+    assert _workflow_exists_at_head(tmp_path, "ci.yml") is True
+    assert _workflow_exists_at_head(tmp_path, "scheduled.yml") is False
+    assert _workflow_exists_at_head(tmp_path, "non-yaml-check") is True
+    empty_dir = tmp_path / "empty-ws"
+    empty_dir.mkdir(parents=True, exist_ok=True)
+    assert _workflow_exists_at_head(empty_dir, "ci.yml") is True
+
     degrade_flow(repo, tmp_path, status=True, now=now)
     assert "no runners degraded" in capsys.readouterr().out
+
+
+def test_reprove_main_after_degrade_and_error_branches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from types import SimpleNamespace
+
+    from livery.forge import ForgeError
+    from livery.workshop._ci_tasks import _reprove_main_after_degrade, reconcile_ci
+
+    root, _store = _git_workspace(tmp_path)
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "demo")
+    orig_runs = repo.checks.runs
+    sha = git.head_sha(root)
+    now = datetime(2026, 12, 8, 22, 0, 0, tzinfo=UTC)
+
+    # Active (in-progress) run on main skips rerun/dispatch.
+    monkeypatch.setattr(
+        repo.checks,
+        "runs",
+        lambda **_kw: (
+            SimpleNamespace(
+                id=1,
+                ref="refs/heads/main",
+                event="push",
+                head_sha=sha,
+                status="in_progress",
+            ),
+        ),
+    )
+    assert _reprove_main_after_degrade(repo, root) == ""
+
+    # Completed run on main triggers rerun.
+    reran: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        repo.checks,
+        "runs",
+        lambda **_kw: (
+            SimpleNamespace(
+                id=77,
+                ref="refs/heads/main",
+                event="push",
+                head_sha=sha,
+                status="completed",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        repo.checks,
+        "rerun",
+        lambda run_id, *, failed_only=True: reran.append((run_id, failed_only)),
+    )
+    note = _reprove_main_after_degrade(repo, root)
+    assert "re-running ci.yml (run 77)" in note
+    assert reran == [(77, False)]
+
+    # Rerun failure falls back to dispatch.
+    orig_dispatch = repo.checks.dispatch
+    dispatched: list[tuple[str, str]] = []
+
+    def _fail_rerun(_run_id: int, *, failed_only: bool = True) -> None:
+        del failed_only
+        raise ForgeError("cannot rerun", status=403)
+
+    monkeypatch.setattr(repo.checks, "rerun", _fail_rerun)
+    monkeypatch.setattr(
+        repo.checks,
+        "dispatch",
+        lambda wf, *, ref="main": dispatched.append((wf, ref)),
+    )
+    assert "dispatched ci.yml on main" in _reprove_main_after_degrade(repo, root)
+    assert dispatched == [("ci.yml", "main")]
+
+    # Dispatch failure returns empty string.
+    def _fail_dispatch(_wf: str, *, ref: str = "main") -> None:
+        del ref
+        raise ForgeError("cannot dispatch", status=403)
+
+    monkeypatch.setattr(repo.checks, "dispatch", _fail_dispatch)
+    assert _reprove_main_after_degrade(repo, root) == ""
+
+    # checks.runs failure returns empty string; head_sha GitError still works.
+    def _fail_runs(**_kw: object) -> tuple[object, ...]:
+        raise ForgeError("boom", status=500)
+
+    monkeypatch.setattr(repo.checks, "runs", _fail_runs)
+    assert _reprove_main_after_degrade(repo, root) == ""
+    monkeypatch.setattr(repo.checks, "runs", orig_runs)
+
+    def _fail_head(_root: Path) -> str:
+        raise git.GitError("no HEAD")
+
+    monkeypatch.setattr(git, "head_sha", _fail_head)
+    assert _reprove_main_after_degrade(repo, root) == ""
+
+    # clear=True prints reprove_note when LIVERY_SKIP_RUNNERS was set.
+    monkeypatch.setattr(
+        "livery.workshop._ci_tasks._reprove_main_after_degrade",
+        lambda *_a, **_kw: "dispatched ci.yml on main to re-prove",
+    )
+    repo.variables.set(SKIP_RUNNERS_VAR, "macos-latest@2099-01-01T00:00:00Z")
+    degrade_flow(repo, root, clear=True, now=now)
+    assert "dispatched ci.yml on main to re-prove" in capsys.readouterr().out
+
+    # reconcile_ci appends reprove_note after deleting expired variable.
+    repo.variables.set(SKIP_RUNNERS_VAR, "macos-latest@2020-01-01T00:00:00Z")
+    rec_lines = reconcile_ci(repo, root, now=now)
+    assert any("cleared expired LIVERY_SKIP_RUNNERS" in line for line in rec_lines)
+    assert any("dispatched ci.yml on main to re-prove" in line for line in rec_lines)
+
+    # Error handling when variables.delete or variables.get raises ForgeError.
+    orig_delete = repo.variables.delete
+
+    def _fail_delete(_name: str) -> None:
+        raise ForgeError("delete denied", status=403)
+
+    repo.variables.set(SKIP_RUNNERS_VAR, "macos-latest@2020-01-01T00:00:00Z")
+    monkeypatch.setattr(repo.variables, "delete", _fail_delete)
+    err_lines = reconcile_ci(repo, root, now=now)
+    assert any(
+        "could not clear expired LIVERY_SKIP_RUNNERS" in line for line in err_lines
+    )
+
+    def _fail_get(_name: str) -> str:
+        raise ForgeError("read denied", status=403)
+
+    monkeypatch.setattr(repo.variables, "get", _fail_get)
+    monkeypatch.setattr(repo.variables, "delete", orig_delete)
+    monkeypatch.setattr(repo.checks, "dispatch", orig_dispatch)
+    assert not any(
+        "LIVERY_SKIP_RUNNERS" in line for line in reconcile_ci(repo, root, now=now)
+    )
+    degrade_flow(repo, root, clear=True, now=now)
+    assert f"cleared {SKIP_RUNNERS_VAR}" in capsys.readouterr().out
 
 
 def test_is_degradable_run_and_queue_batch_degrade(
@@ -541,7 +701,9 @@ def test_is_degradable_run_and_queue_batch_degrade(
 ) -> None:
     assert is_degradable_run("pull_request") is True
     assert is_degradable_run("push", "refs/heads/livery-queue/batch-abc123") is True
-    assert is_degradable_run("push", "refs/heads/main") is False
+    assert is_degradable_run("push", "refs/heads/main") is True
+    assert is_degradable_run("push", "main") is True
+    assert is_degradable_run("push", "refs/tags/v1.0.0") is False
     assert is_degradable_run("push", "") is False
     assert is_degradable_run("schedule", "refs/heads/main") is False
     assert is_degradable_run("workflow_dispatch", "refs/heads/main") is False
