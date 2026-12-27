@@ -110,6 +110,7 @@ def test_a_uv_that_cannot_say_where_its_cache_is_stands_naming_the_sync(
 def test_uv_cache_dir_and_prune_fall_back_to_bootstrapped_uv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import os
     import stat
     import subprocess
     from types import SimpleNamespace
@@ -144,8 +145,9 @@ def test_uv_cache_dir_and_prune_fall_back_to_bootstrapped_uv(
     (data_dir / "uv" / "0.13.0").mkdir(parents=True)
     assert _doctor._bootstrapped_uv() is None
 
-    # 3. Bootstrapped binary under <data_dir>/uv/<pin>/uv is discovered and used.
-    fake_uv = data_dir / "uv" / "0.13.0" / "uv"
+    # 3. Bootstrapped binary under <data_dir>/uv/<pin>/uv(.exe) is discovered and used.
+    exe_name = "uv.exe" if os.name == "nt" else "uv"
+    fake_uv = data_dir / "uv" / "0.13.0" / exe_name
     fake_uv.write_text("#!/bin/sh\n", encoding="utf-8")
     fake_uv.chmod(fake_uv.stat().st_mode | stat.S_IXUSR)
     assert _doctor._bootstrapped_uv() == fake_uv
