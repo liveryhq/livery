@@ -198,3 +198,80 @@ def test_generated_github_ci_emits_blob_filter_and_control_plane_skip_native(
         check_enter["env"][_entry.SKIP_NATIVE_SYNC_VAR]
         == "${{ matrix.skip_native_sync }}"
     )
+
+
+def test_keep_whole_package_tests_atomic_and_record_skipped(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from livery.workshop import _proved, _quality
+    from livery.workshop._packages import Package
+
+    hybrid = Package(
+        name="hybrid",
+        path="packages/hybrid",
+        directory=tmp_path / "packages/hybrid",
+        extensions=("python", "cmake"),
+        depends=(),
+        test_selection="off",
+    )
+    selective = Package(
+        name="selective",
+        path="packages/selective",
+        directory=tmp_path / "packages/selective",
+        extensions=("python",),
+        depends=(),
+        test_selection="on",
+    )
+    ctest_rec = SimpleNamespace(name="test.ctest", phase="test")
+    pytest_rec = SimpleNamespace(name="test.pytest", phase="test")
+    lint_rec = SimpleNamespace(name="lint.ruff", phase="lint")
+    cands = [
+        (ctest_rec, hybrid.path),
+        (pytest_rec, hybrid.path),
+        (pytest_rec, selective.path),
+        (lint_rec, hybrid.path),
+    ]
+    # Hybrid package has test.pytest proved and test.ctest unproved -> both run.
+    skip = frozenset(
+        {
+            _proved.unit_id("test.pytest", hybrid.path),
+            _proved.unit_id("test.pytest", selective.path),
+            _proved.unit_id("lint.ruff", hybrid.path),
+        }
+    )
+    from typing import cast
+
+    cands_typed = cast(Any, cands)
+    atomic = _quality._keep_whole_package_tests_atomic(  # pyright: ignore[reportPrivateUsage]
+        (hybrid, selective),
+        cands_typed,
+        skip,
+    )
+    assert _proved.unit_id("test.pytest", hybrid.path) not in atomic
+    assert _proved.unit_id("lint.ruff", hybrid.path) in atomic
+    assert _proved.unit_id("test.pytest", selective.path) in atomic
+
+    # When both test steps of hybrid are skipped, record_skipped writes hybrid.
+    both_skip = frozenset(
+        {
+            _proved.unit_id("test.ctest", hybrid.path),
+            _proved.unit_id("test.pytest", hybrid.path),
+        }
+    )
+    assert (
+        _quality._keep_whole_package_tests_atomic(  # pyright: ignore[reportPrivateUsage]
+            (hybrid, selective),
+            cands_typed,
+            both_skip,
+        )
+        == both_skip
+    )
+    _quality._record_skipped_whole_packages(  # pyright: ignore[reportPrivateUsage]
+        tmp_path,
+        (hybrid, selective),
+        cands_typed,
+        both_skip,
+        running_test_pkgs=set(),
+    )
+    state = _proved.read_ran_items(tmp_path)
+    assert hybrid.path in state.skipped

@@ -111,7 +111,8 @@ def _declared() -> dict[str, EntryPoint]:
     raw_hidden = os.environ.get(HIDDEN_DISTS_VARIABLE, "").strip()
     if (
         _DECLARED_CACHE is not None
-        and _DECLARED_CACHE[0] == raw_points
+        and len(_DECLARED_CACHE[0]) == len(raw_points)
+        and all(a is b for a, b in zip(_DECLARED_CACHE[0], raw_points, strict=True))
         and _DECLARED_CACHE[1] == raw_hidden
     ):
         return dict(_DECLARED_CACHE[2])
@@ -1177,25 +1178,62 @@ def declared_in_venv(root: Path, names: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(name for name in names if name in found)
 
 
+def _dist_place_tag(dist: Any) -> str:
+    """Origin metadata for editable/direct installs, else installed wheel version."""
+    origin = dist.read_text("direct_url.json") or ""
+    if origin:
+        return origin
+    return getattr(dist, "version", "") or ""
+
+
+#: Core non-extension support distributions imported inside the workshop process.
+SUPPORT_DISTRIBUTIONS: tuple[str, ...] = (
+    "livery-ci",
+    "livery-forge",
+    "livery-git",
+    "livery-toolroom",
+    "livery-toolroom-env",
+    "livery-footman",
+)
+
+
+def support_places(
+    names: Iterable[str] = SUPPORT_DISTRIBUTIONS,
+) -> dict[str, tuple[str, str, str]]:
+    """Installed location and version of each core support distribution in *names*."""
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    places: dict[str, tuple[str, str, str]] = {}
+    for name in names:
+        try:
+            dist = distribution(name)
+        except PackageNotFoundError:
+            places[name] = ("", "", "")
+            continue
+        places[name] = (name, str(dist.locate_file("")), _dist_place_tag(dist))
+    return places
+
+
 def install_places(names: Iterable[str]) -> dict[str, tuple[str, str, str]]:
     """Where each of *names*, the base or an extension, is installed, as read here.
 
     Each place is three parts: the package the extension's entry point
     names, the declaration file this process reads for it, and the
-    origin the installer recorded in the distribution's
-    ``direct_url.json``, which is empty for a distribution from an
-    index. The file is empty when the directory this process found the
-    package in no longer holds one, and every part is empty for an
-    extension no installed distribution declares. The base, named by
-    ``SELF``, has the same three parts: its package, the directory this
-    process imported it from (empty once that directory holds no
-    ``__init__.py``), and the origin of ``BASE_DISTRIBUTION``; every
-    part is empty when no distribution of that name is installed.
+    origin/version metadata recorded in the distribution's
+    ``direct_url.json`` and ``version``. The file is empty when the
+    directory this process found the package in no longer holds one, and
+    every part is empty for an extension no installed distribution
+    declares. The base, named by ``SELF``, has the same three parts: its
+    package, the directory this process imported it from (empty once
+    that directory holds no ``__init__.py``), and the origin/version of
+    ``BASE_DISTRIBUTION``; every part is empty when no distribution of
+    that name is installed.
 
     Read before an install and again after it, a place that differs
     names an extension this process cannot read where the environment
-    installs it now. The directory a package was found in is kept for
-    the process, and an editable install's path joins ``sys.path`` only
+    installs it now (or a wheel whose installed version changed in
+    place). The directory a package was found in is kept for the
+    process, and an editable install's path joins ``sys.path`` only
     when a process starts. The origin tells an editable install's tree
     that is still on disk from the tree the environment installs.
     Imports nothing.
@@ -1213,8 +1251,8 @@ def install_places(names: Iterable[str]) -> dict[str, tuple[str, str, str]]:
         package = entry.value.partition(":")[0]
         found = declaration_file(package)
         dist = entry.dist
-        origin = dist.read_text("direct_url.json") if dist is not None else None
-        places[name] = (package, str(found or ""), origin or "")
+        origin = _dist_place_tag(dist) if dist is not None else ""
+        places[name] = (package, str(found or ""), origin)
     return places
 
 
@@ -1228,7 +1266,7 @@ def _base_place() -> tuple[str, str, str]:
         return ("", "", "")
     directory = base_directory()
     found = str(directory) if (directory / "__init__.py").is_file() else ""
-    return (SELF, found, dist.read_text("direct_url.json") or "")
+    return (SELF, found, _dist_place_tag(dist))
 
 
 def _note(text: str) -> None:

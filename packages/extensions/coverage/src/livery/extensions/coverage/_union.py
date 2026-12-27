@@ -586,8 +586,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             missing = [
                 unit.path
                 for unit in expected
-                if unit.path not in leg.units
-                and not (unit.item and unit.path in leg.item_keys)
+                if unit.path not in leg.units and unit.path not in leg.item_keys
             ]
             if missing:
                 fail(

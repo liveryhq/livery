@@ -2579,12 +2579,20 @@ def _evaluate_leg_plan(
         all_test_pkgs = set(leg_pkg_paths)
 
     if has_proved_rows and not readset_store_error:
+        selectable_paths = {pkg.path for pkg in packages if pkg.test_selection == "on"}
         running_test_pkgs = {
             tgt
             for rec, tgt in candidates
             if rec.phase == "test" and unit_id(rec.name, tgt) not in skipped_units
         }
         running_test_pkgs.update(woke_by_readset & leg_pkg_paths)
+        unproved_whole = running_test_pkgs - selectable_paths
+        if unproved_whole:
+            skipped_units.difference_update(
+                unit_id(rec.name, tgt)
+                for rec, tgt in candidates
+                if rec.phase == "test" and tgt in unproved_whole
+            )
         if not running_test_pkgs and not any(
             unit_id(rec.name, tgt) not in skipped_units for rec, tgt in candidates
         ):
