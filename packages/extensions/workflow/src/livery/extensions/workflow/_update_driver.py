@@ -63,16 +63,18 @@ _GATE_FAIL_MARKERS = ("FAIL ", "error:", "Failed:", "drift.check")
 _APPLY_PROJECT_SCRIPT = (
     "import json, sys\n"
     "from pathlib import Path\n"
+    "import livery.workshop._mount  # noqa: F401\n"
     "from livery.workshop import apply_project\n"
-    "from livery.workshop._shipped_files import deliver\n"
     "root = Path.cwd()\n"
-    "delivered = list(deliver(root))\n"
+    "changed: list[str] = []\n"
     "if (root / 'toolroom.lock').is_file():\n"
-    "    from livery.workshop._tools import lock_tools\n"
-    "    lock_tools(root)\n"
-    "generated = list(apply_project(root))\n"
+    "    from livery.workshop._tools import has_index, lock_is_current, write_lock\n"
+    "    if has_index(root) and not lock_is_current(root)[0]:\n"
+    "        write_lock(root)\n"
+    "        changed.append('toolroom.lock')\n"
+    "changed.extend(apply_project(root))\n"
     "Path(sys.argv[1]).write_text(\n"
-    "    json.dumps({'delivered': delivered, 'generated': generated}),\n"
+    "    json.dumps(list(dict.fromkeys(changed))),\n"
     "    encoding='utf-8',\n"
     ")\n"
 )
@@ -321,10 +323,12 @@ def run_apply_project(root: Path) -> list[str]:
 
     ``run_uv("sync")`` just replaced the packages on disk, including
     ``livery-workshop`` and any extensions whose ``extension.toml`` may
-    declare queries this older process does not know about. Running
-    ``deliver``, ``lock_tools``, and ``apply_project`` in a child
-    interpreter lets the newly installed toolchain compose its own files
-    without crashing on an out-of-date in-memory query registry.
+    declare queries this older process does not know about. Importing
+    ``livery.workshop._mount`` mounts every listed extension before
+    refreshing ``toolroom.lock`` (when stale) and calling
+    ``apply_project`` in a child interpreter, so the newly installed
+    toolchain renders its own full file set without crashing on an
+    out-of-date in-memory query registry.
     """
     with tempfile.TemporaryDirectory(prefix="livery-apply-") as tmp:
         out = Path(tmp) / "composed.json"
@@ -339,9 +343,8 @@ def run_apply_project(root: Path) -> list[str]:
                 f" {result.code}):\n{result.stdout[-6000:]}"
                 f"{result.stderr[-3000:]}"
             )
-        payload = json.loads(out.read_text(encoding="utf-8"))
-        combined = [*payload.get("delivered", ()), *payload.get("generated", ())]
-        return list(dict.fromkeys(str(item) for item in combined))
+        paths: list[str] = json.loads(out.read_text(encoding="utf-8"))
+        return paths
 
 
 def run_gate(root: Path, *, allow_red: bool = False) -> GateResult:
