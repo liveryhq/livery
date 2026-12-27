@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2] - 2026-12-27
+
+### Fixed
+
+- Fix Python 3.11 audit wheel planning and AST tests by @willemkokke
+- Destination FORGE_TOKEN, Gitea tag protection PATCH, and maintenance trigger by @willemkokke
+
 ## [0.7.1] - 2026-12-25
 
 ### Added
