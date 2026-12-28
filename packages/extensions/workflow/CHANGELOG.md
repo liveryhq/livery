@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.7.5] - 2026-12-28
+
+### Added
+
+- Tighten test-dependent narrowing, glob cooldown discovery, and verdict 429 wait by @willemkokke
+
 ## [0.7.4] - 2026-12-28
 
 ### Added
