@@ -9,6 +9,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.7.3] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+
 ## [0.7.2] - 2026-12-25
 
 ### Added
