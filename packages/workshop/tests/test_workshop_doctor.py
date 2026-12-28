@@ -116,7 +116,7 @@ def test_uv_cache_dir_and_prune_fall_back_to_bootstrapped_uv(
     from types import SimpleNamespace
 
     import livery.footman as footman
-    from livery.toolroom import tools
+    import livery.tools as tools
 
     # 1. UV_CACHE_DIR env fast-path bypasses invoking uv.
     env_cache = tmp_path / "env-uv-cache"

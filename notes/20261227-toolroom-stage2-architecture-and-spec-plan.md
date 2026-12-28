@@ -233,7 +233,7 @@ Acceptance:
 
 ### Phase 3: Split `livery-tools` (`livery.tools`) and consolidate `livery-toolroom` (`livery.toolroom`), retiring `livery-toolroom-env`
 
-Status: pending
+Status: landed
 Depends on: Phase 1, Phase 2
 
 Deliverables:
@@ -326,9 +326,18 @@ Deliverables:
     `.github/workflows/*.yml`, and `typings/livery/tools_stubs/`.
 
 Acceptance:
-- [ ] `git -C <worktree> grep -n -E 'livery\.toolroom\.(tools|env|registry)|livery-toolroom-env' -- ':!notes/*' ':!**/CHANGELOG.md'` outputs nothing, and `test ! -e <worktree>/packages/tools/src/livery/__init__.py && test ! -e <worktree>/packages/toolroom/src/livery/__init__.py` exits `0`.
-- [ ] `fm -C=<worktree> test packages/tools packages/toolroom packages/toolroom-registry tests/test_namespaces.py tests/test_stranger_conformance.py` exits `0`, including isolated venv wheel-install tests proving `livery-tools` installs with zero third-party packages (`from livery.tools import Tool, Result`) and `livery-toolroom` runs `toolroom --help` and `toolroom create` with none of `livery-tools`, `livery-footman`, or `livery-workshop` installed.
-- [ ] `fm -C=<worktree> layering.graph`, `fm -C=<worktree> docs.build`, and `fm -C=<worktree> check` exit `0`.
+- [x] `git -C <worktree> grep -n -E 'livery\.toolroom\.(tools|env|registry)|livery-toolroom-env' -- ':!notes/*' ':!**/CHANGELOG.md'` outputs nothing, and `test ! -e <worktree>/packages/tools/src/livery/__init__.py && test ! -e <worktree>/packages/toolroom/src/livery/__init__.py` exits `0`.
+- [x] `fm -C=<worktree> test packages/tools packages/toolroom packages/toolroom-registry tests/test_namespaces.py tests/test_stranger_conformance.py` exits `0`, including isolated venv wheel-install tests proving `livery-tools` installs with zero third-party packages (`from livery.tools import Tool, Result`) and `livery-toolroom` runs `toolroom --help` and `toolroom create` with none of `livery-tools`, `livery-footman`, or `livery-workshop` installed.
+- [x] `fm -C=<worktree> layering.graph`, `fm -C=<worktree> docs.build`, and `fm -C=<worktree> check` exit `0`.
+
+**Audit** (2026-12-28): Verified all Phase 3 deliverables and ground-truth contracts 1, 2, 3, and 7 in `.claude/worktrees/toolroom-stage2-p3-split` (branch `feat/toolroom-stage2-p3-split` off `3a0d0af5b`). Evidence:
+- Split handle runtime/docs/tests into `packages/tools` (`livery-tools` `0.1.0`, `dependencies = []`, `livery.tools.__init__.pyi` re-exporting `from livery.tools_stubs.handles import *`), consolidated `packages/toolroom-env` into `packages/toolroom` (`livery-toolroom` `0.16.1`, `dependencies = ["livery-strongroom>=0.6.4,<0.7.0a0", "pynacl>=1.5"]`, inlined `_version_tuple`, closed 5-variant `OPTION_TYPES` Surface IR in `_surface.py`, Python `.pyi` renderer in `_stubs_python.py`), and removed `packages/toolroom-env/`.
+- All 66 records (931 surfaces, 113,556 options) under `packages/toolroom-registry/records/*.jsonl` parse cleanly through `spec_from`.
+- `fm -C=.claude/worktrees/toolroom-stage2-p3-split sync --offline` exited `0` (15s), `fm -C=.claude/worktrees/toolroom-stage2-p3-split toolroom.goldens` regenerated all 4 golden stubs, `fm -C=.claude/worktrees/toolroom-stage2-p3-split drift.check` exited `0` (4.5s), and `fm -C=.claude/worktrees/toolroom-stage2-p3-split layering.graph` exited `0` (0.6s).
+- `test ! -e .claude/worktrees/toolroom-stage2-p3-split/packages/tools/src/livery/__init__.py && test ! -e .claude/worktrees/toolroom-stage2-p3-split/packages/toolroom/src/livery/__init__.py` exited `0`, and stale-reference grep across tracked and untracked files (excluding `notes/`, `CHANGELOG.md`, `.release-manifests/`, `uv.lock`) returned zero matches.
+- `fm -C=.claude/worktrees/toolroom-stage2-p3-split test packages/tools packages/toolroom packages/toolroom-registry tests/test_namespaces.py tests/test_stranger_conformance.py tests/test_docs_workspace_invariants.py tests/test_mkdocstrings_workspace_invariants.py` exited `0` (32s; `packages/tools` `100.0%`, `packages/toolroom-registry` `89.6%` vs `89.0%` floor, `packages/toolroom` `99.5%`, including isolated wheel-install tests for both `livery-tools` and `livery-toolroom`). Removed dead `_class_name` alias in `_stubs_python.py` and added `banner=""` / multi-line banner tests in `test_stub.py`.
+- `fm -C=.claude/worktrees/toolroom-stage2-p3-split docs.build` exited `0` (2m18s, `886 page(s) under docs/`, `No issues found`).
+- `fm -C=.claude/worktrees/toolroom-stage2-p3-split check` exited `0` (4m59s, `proved: wrote 93 unit(s) to proved-local`, all lint, format, 5 typecheckers, Astro builds, security, layering, drift, and tests green; single-OS coverage: `packages/extensions/coverage` `99.6%`, `packages/extensions/pytest` `99.9%`, `packages/extensions/workflow` `86.5%`, `packages/footman` `93.1%`, `packages/git` `99.9%`, `packages/workshop` `89.1%`, `packages/workshop-e2e` `78.5%`).
 
 ### Phase 4: Multi-target `toolroom stubs` (`[toolroom.stubs]`), Python target & extension delegation, and `spec/stubs.md` golden-vector freeze
 

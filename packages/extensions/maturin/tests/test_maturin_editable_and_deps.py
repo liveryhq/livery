@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 import livery.extensions.rust as rust
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.extensions.maturin import _cargo_deps, _editable
 from livery.workshop import Package, PhaseContext, discover_packages
 

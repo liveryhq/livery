@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from livery.toolroom.tools.stub import Option, ToolSpec, Verb
+from livery.toolroom import Option, ToolSpec, Verb
 from toolroom_registry_readings import (
     chain_of,
     gathered,
@@ -457,7 +457,7 @@ def test_an_index_the_store_cannot_read_is_unreachable_naming_it(monkeypatch):
     an index that will not answer raises `Unreachable` naming the URL,
     never an empty listing.
     """
-    from livery.toolroom.env import FetchError
+    from livery.toolroom import FetchError
     from livery.toolroom_registry import _toolfetch
 
     def spent(url, **_kw):
@@ -771,7 +771,7 @@ def test_an_unreadable_index_is_not_an_empty_one(monkeypatch):
     A prime still skips such a tool rather than failing the run, but it has
     to *choose* to, which is the point of raising.
     """
-    from livery.toolroom.env import FetchError
+    from livery.toolroom import FetchError
     from livery.toolroom_registry import _drivers, _toolfetch
 
     def boom(*a, **k):

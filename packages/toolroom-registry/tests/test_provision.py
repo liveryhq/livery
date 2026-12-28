@@ -52,7 +52,7 @@ def test_only_takes_a_set_of_tools(tmp_path):
 
 def test_a_spent_fetch_is_a_provision_error_naming_the_url(tmp_path, monkeypatch):
     """The retry lives in the store; what the bench adds is its own refusal."""
-    from livery.toolroom.env import FetchError
+    from livery.toolroom import FetchError
 
     def spent(url, *_a, **_kw):
         raise FetchError(f"{url}: reset", status=None)
@@ -185,7 +185,7 @@ def test_node_tier_installs_through_each_runtime(tmp_path, monkeypatch):
     outcomes = _provision.provision(drivers, tmp_path)
     assert all(o.status == "ok" for o in outcomes)
     on_node, on_bun = calls
-    from livery.toolroom.env import npm_cli
+    from livery.toolroom import npm_cli
 
     assert on_node[0][:2] == [str(node), str(npm_cli(node))]
     assert on_node[0][2:4] == ["install", "--global"]
@@ -242,7 +242,7 @@ def test_nodejs_tier_unpacks_node_whole_and_links_it_into_bin(tmp_path, monkeypa
     node = _provision.provisioned_node(tmp_path)
     assert node is not None
     assert (node.parent if windows else node.parent.parent).name == root
-    from livery.toolroom.env import npm_cli
+    from livery.toolroom import npm_cli
 
     assert npm_cli(node).is_file()
     link = _provision.bin_dir(tmp_path) / (
@@ -464,7 +464,7 @@ def test_place_binary_writes_exe_trampoline_on_windows(tmp_path):
     The platform arrives as a parameter (the `_bash_path` idiom): patching
     `os.name` takes down the xdist worker.
     """
-    from livery.toolroom.env import read_trampoline
+    from livery.toolroom import read_trampoline
 
     archive = tmp_path / "eclint_Windows_x86_64.zip"
     _zip(archive, "eclint-0.6/eclint.exe", b"PE-ish")
@@ -527,7 +527,7 @@ def test_place_binary_finds_the_file_not_a_directory_of_the_same_name(tmp_path):
         zf.writestr("docker/", b"")
         zf.writestr("docker/docker.exe", b"the-real-binary")
     placed = _provision.place_binary(zipped, "docker", tmp_path / "bin2", windows=True)
-    from livery.toolroom.env import read_trampoline
+    from livery.toolroom import read_trampoline
 
     parsed = read_trampoline(placed)
     assert parsed is not None and "docker.exe" in parsed[0]
@@ -583,7 +583,7 @@ def test_release_github_flow(tmp_path, monkeypatch, mac_arm):
     launcher = _provision.bin_dir(tmp_path) / want
     binary = tmp_path / "trees" / "gh" / "gh" / "bin" / "gh"
     if sys.platform == "win32":
-        from livery.toolroom.env import read_trampoline
+        from livery.toolroom import read_trampoline
 
         assert read_trampoline(launcher) == (str(binary), f'"{binary}"')
     else:
@@ -788,7 +788,7 @@ def test_the_interpreter_is_placed_however_the_platform_allows(tmp_path, monkeyp
 
     monkeypatch.setattr(Path, "symlink_to", refuse)
     monkeypatch.setattr(os, "name", "nt")
-    from livery.toolroom.env import read_trampoline
+    from livery.toolroom import read_trampoline
 
     placed = _provision._place_interpreter(tmp_path / "win", target)
     assert placed is not None and placed.name == "python.exe"

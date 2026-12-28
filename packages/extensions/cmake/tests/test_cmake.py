@@ -119,7 +119,7 @@ def test_cmake_conan_configure_and_runtime_bin_dirs(
     from types import SimpleNamespace
 
     import livery.extensions.conan as conan
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.extensions.cmake import _build
     from livery.footman import Failed
     from livery.workshop._packages import Package

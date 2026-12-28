@@ -12,7 +12,7 @@ import pytest
 
 from livery.footman import Failed
 from livery.strongroom import digest_of
-from livery.toolroom.env import Home, Layout, Store, _engine
+from livery.toolroom import Home, Layout, Store, _engine
 from livery.toolroom_registry import (
     _artifacts,
     _drivers,
@@ -67,7 +67,7 @@ def _driver(kind: str = "github") -> _drivers.Driver:
 
 def _record(*versions: str, layout: Layout | None = None) -> Any:
     reads = [
-        (v, f"2026-0{n}-01", with_flags(f"--{n}")) for n, v in enumerate(versions, 1)
+        (v, f"2026-0{n}-01", with_flags(f"opt_{n}")) for n, v in enumerate(versions, 1)
     ]
     record = history("tool", *reads, kind="download")
     return replace(
@@ -324,7 +324,7 @@ def test_the_assembler_records_artifacts_for_a_fresh_forge_version_only(
     """A tool on a package tier is folded as before; a forge tool gains its hosts."""
     records = isolate(tools, monkeypatch, tmp_path)
     save(_record("1.0.0"), records)
-    pytool = history("pytool", ("1.0.0", "2026-01-01", with_flags("--p")))
+    pytool = history("pytool", ("1.0.0", "2026-01-01", with_flags("p")))
     save(pytool, records)
     _serve(monkeypatch, _payloads("1.1.0"), tags=("v1.1.0",))
     drivers = {"tool": _driver(), "pytool": _drivers.Driver("pytool")}
@@ -339,7 +339,7 @@ def test_the_assembler_records_artifacts_for_a_fresh_forge_version_only(
                 "1.1.0": {
                     "date": "2026-02-01",
                     "tag": "v1.1.0",
-                    "surface": with_flags("--q"),
+                    "surface": with_flags("q"),
                 }
             }
             for name in ("tool", "pytool")
@@ -382,7 +382,7 @@ def test_a_verb_bound_view_of_another_binary_records_nothing(
                 "1.1.0": {
                     "date": "2026-02-01",
                     "tag": "v1.1.0",
-                    "surface": with_flags("--q"),
+                    "surface": with_flags("q"),
                 }
             }
         },
@@ -402,7 +402,7 @@ def test_a_universal_asset_is_recorded_for_every_host_without_a_listing(
     a versioned address) records the same bytes on every host from the
     driver's URL template, and no forge listing is asked for.
     """
-    from livery.toolroom.env import HOSTS
+    from livery.toolroom import HOSTS
     from livery.toolroom_registry import _provision
     from livery.toolroom_registry._drivers import Driver, Provision
 
@@ -435,7 +435,7 @@ def test_fetch_error_converts_to_artifact_error_without_aborting_siblings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`record_version` turns `FetchError` into `ArtifactError` per tool."""
-    from livery.toolroom.env import FetchError
+    from livery.toolroom import FetchError
 
     records = isolate(tools, monkeypatch, tmp_path)
     save(_record("1.0.0"), records)
@@ -478,14 +478,14 @@ def test_fetch_error_converts_to_artifact_error_without_aborting_siblings(
                 "1.1.0": {
                     "date": "2026-02-01",
                     "tag": "v1.1.0",
-                    "surface": with_flags("--q"),
+                    "surface": with_flags("q"),
                 }
             },
             "other": {
                 "1.1.0": {
                     "date": "2026-02-01",
                     "tag": "v1.1.0",
-                    "surface": with_flags("--q"),
+                    "surface": with_flags("q"),
                 }
             },
         },

@@ -28,9 +28,9 @@ dependencies = [
     "livery-forge>=0.16.1,<0.17.0a0",
     # The store's conan, through its toolroom handle, so the version is
     # the one the checkout's lock pins.
-    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-tools>=0.1.0,<0.2.0a0",
     # The store's host keys, which name each host's saved cache.
-    "livery-toolroom-env>=0.5.4,<0.6.0a0",
+    "livery-toolroom>=0.16.1,<0.17.0a0",
     # The base.
     "livery-workshop>=0.22.10,<0.23.0a0",
 ]

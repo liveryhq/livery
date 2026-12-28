@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 import livery.workshop as workshop
 from livery import git
 from livery.footman import Failed, doc, fail, group
@@ -230,7 +230,7 @@ def release_driver(
     checkout's workshop drives the wave and nothing is installed; a
     re-run then does what the first run did.
     """
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     if not workshop:
         print("  driver: the checkout's own workshop drives the wave")

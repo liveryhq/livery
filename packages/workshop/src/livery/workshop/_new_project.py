@@ -37,7 +37,7 @@ new_group = group("new", help=NEW_HELP)
 package = new_group.group("package", help=PACKAGE_HELP)
 
 if TYPE_CHECKING:
-    from livery.toolroom.tools import Result
+    from livery.tools import Result
 
 #: The web host each kind means when the contract carries no URL.
 _PUBLIC_HOSTS = {"github": "https://github.com", "gitlab": "https://gitlab.com"}

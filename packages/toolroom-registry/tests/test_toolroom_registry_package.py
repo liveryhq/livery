@@ -34,7 +34,7 @@ def test_mounting_the_bench_loads_no_store_engine() -> None:
     script = (
         "import sys, livery.toolroom_registry;"
         " print(sorted(m for m in sys.modules if m in"
-        " ('livery.toolroom.env._engine', 'livery.strongroom._store')))"
+        " ('livery.toolroom._engine', 'livery.strongroom._store')))"
     )
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=True

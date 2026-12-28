@@ -288,7 +288,7 @@ def test_reconcile_tools_current_honours_skip_tools_and_subset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """tools_current honours WORKSHOP_SKIP_TOOLS=1 and WORKSHOP_SYNC_TOOLS."""
-    from livery.toolroom.env import Env, Lock, Locked
+    from livery.toolroom import Env, Lock, Locked
     from livery.workshop import _reconcile
 
     root = tmp_path / "ws"
@@ -388,7 +388,7 @@ def test_prune_uv_cache_editables_keeps_pypi_wheels_and_avoids_ci_flag(
         def __call__(self, *args: str) -> None:
             uv_calls.append(args)
 
-    import livery.toolroom.tools as toolroom_tools
+    import livery.tools as toolroom_tools
 
     monkeypatch.setattr(toolroom_tools, "uv", _FakeUv())
     (cache_dir / "sdists-v9" / "editable" / "def456").mkdir(parents=True)

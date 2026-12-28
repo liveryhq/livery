@@ -27,8 +27,8 @@ CORE_ECOSYSTEM_DISTS: tuple[str, ...] = (
     "livery-lodge",
     "livery-strongroom",
     "livery-toolroom",
-    "livery-toolroom-env",
     "livery-toolroom-registry",
+    "livery-tools",
     "livery-workshop",
 )
 
@@ -61,7 +61,7 @@ def dependencies_cooldown(root: Path) -> str:
         Failed: when the configured value is not a valid duration
             (``<N>h``/``<N>d``/``<N>w``), ISO date, or RFC 3339 timestamp.
     """
-    from livery.toolroom.env import TableError, parse_exclude_newer
+    from livery.toolroom import TableError, parse_exclude_newer
 
     raw = str(_dependencies_table(root).get("exclude-newer", "") or "").strip()
     if not raw:

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from git_seeds import repos_fixture, run_git, store_of  # noqa: F401
 from livery import git
 from livery.git import _objects

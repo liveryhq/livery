@@ -15,7 +15,7 @@ and functionally tested on five real shells, one `--json` envelope for
 machines, docstring-driven parameter docs, markdown export of the task
 surface, a progress bar that earns its confidence from duration history, and
 one colour palette across the whole CLI. The typed tool surface moved to
-[toolroom](https://docs.livery.sh/packages/toolroom/), which footman neither
+[tools](https://docs.livery.sh/packages/tools/), which footman neither
 imports nor names. Coverage is enforced at ≥ 92%, CI runs 3 OS × Python
 3.11–3.14 including free-threaded, and a tag cannot publish unless CI and
 the version checks agree.
@@ -33,7 +33,7 @@ that closed it:
   one source, so each fix lands in three places at once.
 - ~~**The tools surface, properly**~~ — **delivered, and no longer
   footman's to ship.** The surface moved to
-  [toolroom](https://docs.livery.sh/packages/toolroom/) unchanged in what it
+  [tools](https://docs.livery.sh/packages/tools/) unchanged in what it
   does, and every clause of this item landed there: stubs generated from
   each tool's own metadata (click's `opts`/`secondary_opts` read as data),
   a reference page per tool, a `tools.audit` task that fails on drift, and

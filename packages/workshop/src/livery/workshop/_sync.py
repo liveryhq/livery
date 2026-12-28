@@ -1026,9 +1026,9 @@ def stale_locks(root: Path, *, skip_tool_lock: bool = False) -> list[str]:
     judge. The installed plugins are read again first, since a sync in
     another process may have moved them under this one.
     """
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.footman import rescan_entry_points
-    from livery.toolroom.env import LOCK_FILE
+    from livery.toolroom import LOCK_FILE
     from livery.workshop._tools import lock_is_current
 
     problems: list[str] = []
@@ -1315,7 +1315,7 @@ def _pre_uv_tool_subset(
     store tools needed before ``uv sync`` without probing ``.venv`` binaries
     that ``uv sync`` is about to install or upgrade.
     """
-    from livery.toolroom.env import LOCK_FILE
+    from livery.toolroom import LOCK_FILE
     from livery.workshop._reconcile import (
         manifests_digest,
         manifests_receipt_path,
@@ -1375,7 +1375,7 @@ def _refresh_env_tools(
     tools: tuple[str, ...] = (),
 ) -> None:
     """Sync ``env``-mode lock versions, receipts, and stubs after ``uv sync``."""
-    from livery.toolroom.env import LOCK_FILE, Env
+    from livery.toolroom import LOCK_FILE, Env
     from livery.workshop._tool_tasks import _report
     from livery.workshop._tools import (
         current_lock,
@@ -1429,13 +1429,13 @@ def _sync_locked_tools(
     tools: tuple[str, ...] = (),
     skip: bool = False,
 ) -> None:
-    from livery.toolroom.env import LEGACY_ENV_DIR, Env
+    from livery.toolroom import LEGACY_ENV_DIR, Env
 
     legacy_dir = root / LEGACY_ENV_DIR
     if legacy_dir.is_dir():
         Env(legacy_dir).remove()
     if skip:
-        from livery.toolroom.env import LOCK_FILE
+        from livery.toolroom import LOCK_FILE
         from livery.workshop._tools import post_sync_tools
 
         print("  tools: skipped (WORKSHOP_SKIP_TOOLS=1)")
@@ -1608,7 +1608,7 @@ def materialise_tools(
     only those tools (present for this host) are materialised and
     workspace-wide tool stubs are skipped.
     """
-    from livery.toolroom.env import LOCK_FILE
+    from livery.toolroom import LOCK_FILE
     from livery.workshop._tools import (
         current_lock,
         materialise,

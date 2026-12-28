@@ -34,7 +34,7 @@ const REVISION_MARK = "example: revision";
 const DEFAULT_FILES = {
   "tasks.py": `from typing import Literal
 from livery.footman import fail, run, task
-from livery.toolroom.tools import pytest, ruff
+from livery.tools import pytest, ruff
 
 @task(rehearse=True)
 def lint(fix: bool = False):
@@ -277,17 +277,17 @@ def _fm_install_stubs(index_url, target=None):
     from types import SimpleNamespace
 
     try:
-        from livery.toolroom.tools.stub import render_observation
+        from livery.toolroom import render_python_observation
     except ImportError:
         return 0
 
-    # The target is the livery.toolroom namespace directory: the stubs go
+    # The target is the livery/tools_stubs namespace directory: the stubs go
     # under its stubs/, the handles beside them, never inside the tools
     # package's own directory.
     if target is None:
-        import livery.toolroom.tools as tools
+        import livery.tools as tools
 
-        target = Path(tools.__file__).resolve().parents[1]
+        target = Path(tools.__file__).resolve().parents[1] / "tools_stubs"
     target = Path(target)
     stubs_dir = target / "stubs"
     base = index_url.rstrip("/") + "/"
@@ -328,7 +328,7 @@ def _fm_install_stubs(index_url, target=None):
                 absent={},
             )
             (stubs_dir / (name + ".pyi")).write_text(
-                render_observation(name, seen), encoding="utf-8"
+                render_python_observation(name, seen), encoding="utf-8"
             )
             written.append(name)
             break
@@ -339,9 +339,9 @@ def _fm_install_stubs(index_url, target=None):
     def cls(name):
         return "".join(part.title() for part in name.replace("-", "_").split("_"))
 
-    index = ["from livery.toolroom.tools import Result"]
+    index = ["from livery.tools import Result"]
     index += [
-        "from livery.toolroom.stubs." + n + " import " + cls(n) + " as " + cls(n)
+        "from livery.tools_stubs.stubs." + n + " import " + cls(n) + " as " + cls(n)
         for n in written
     ]
     index += [""] + [n + ": " + cls(n) + "[Result]" for n in written]
@@ -1385,13 +1385,13 @@ function loadRuntime(status) {
       status("installing footman + toolroom…");
       await pyodide.loadPackage("micropip");
       const micropip = pyodide.pyimport("micropip");
-      await micropip.install(["livery-footman", "livery-toolroom"]);
+      await micropip.install(["livery-footman", "livery-tools"]);
       // The store renders the tool stubs; a release without it on the
       // index costs the typed completions, nothing else.
       try {
-        await micropip.install("livery-toolroom-env");
+        await micropip.install("livery-toolroom");
       } catch (error) {
-        console.warn("livery-toolroom-env not installed; handles complete as Tool", error);
+        console.warn("livery-toolroom not installed; handles complete as Tool", error);
       }
       pyodide.runPython(BOOTSTRAP);
       // The tool stubs, rendered from the site's own index: the wheel ships

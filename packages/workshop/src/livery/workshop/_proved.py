@@ -550,7 +550,7 @@ def unrecorded_fallback_fingerprint(
 
 def _receipt_tool_aliases(root: Path) -> dict[str, str]:
     """Map executable basenames from ``.toolroom/receipts/*.json`` to tool names."""
-    from livery.toolroom.env import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+    from livery.toolroom import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
 
     receipts_dir = root / DEFAULT_ENV_DIR / "receipts"
     if not receipts_dir.is_dir():
@@ -5071,7 +5071,7 @@ class FingerprintContext:
                 for p in root.rglob("*")
                 if p.is_file() and ".git" not in p.parts
             ]
-        from livery.toolroom.env import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+        from livery.toolroom import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
 
         listed = tuple(
             path
@@ -5827,7 +5827,7 @@ def step_fingerprint(
 
     # Pinned tool versions from ``record.tools`` and governing extensions'
     # ``[toolroom] requires``.
-    from livery.toolroom.env import Requirement
+    from livery.toolroom import Requirement
 
     raw_tools: list[str] = list(record.tools)
     for ext in governing_extensions:

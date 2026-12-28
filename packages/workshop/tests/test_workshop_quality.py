@@ -360,7 +360,7 @@ def _whole_gate(
     """
     import contextlib
 
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     # The block from its owner, not through the walk's re-export: the
     # name patched below is the walk's, the behaviour wrapped is

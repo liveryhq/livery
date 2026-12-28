@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.extensions.docs import _digest, _site
 from livery.extensions.docs._config import CONFIG
 from livery.extensions.docs._digest import (

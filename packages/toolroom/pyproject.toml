@@ -8,7 +8,7 @@ build-backend = "uv_build"
 [project]
 name = "livery-toolroom"
 version = "0.16.1"
-description = "Typed surfaces for command-line tools, generated from the tools themselves."
+description = "The pinned tool store over strongroom: specs, a machine-wide home, verified installs, and CLI stubs."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -21,26 +21,30 @@ classifiers = [
     "Typing :: Typed",
 ]
 
-# Dependency-free at runtime, pinned by test. The machinery that
-# makes and refreshes the handles is livery-toolroom-registry, which
-# depends on this package, never the other way round.
-dependencies = []
+dependencies = [
+    "livery-strongroom>=0.6.4,<0.7.0a0",
+    "pynacl>=1.5",
+]
 
-# The suite's needs beyond the (empty) runtime dependencies: the
-# hosted seam, the machinery, and the playground probe all drive
-# footman for real. The isolated release legs install this extra;
-# a consumer never sees it unasked.
+# The suite's needs beyond runtime dependencies. The isolated release
+# legs install this extra; a consumer never sees it unasked.
 [project.optional-dependencies]
 test = [
     "livery-footman>=0.67.1,<0.68.0a0",
 ]
 
+[project.scripts]
+toolroom = "livery.toolroom._cli:main"
+
+[project.entry-points."footman.doctors"]
+"livery.toolroom" = "livery.toolroom._doctor:doctor"
+
+[project.entry-points."footman.sweepers"]
+"livery.toolroom" = "livery.toolroom._sweep:sweep"
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 
 [tool.uv.build-backend]
-# PEP 420 namespaces: livery and livery.toolroom carry no __init__.py
-# anywhere, so the store and the machinery ship as their own
-# distributions under livery.toolroom; the handles are this one, its
-# entry module the root's __init__.py.
-module-name = "livery.toolroom.tools"
+# PEP 420 namespace: livery carries no __init__.py anywhere.
+module-name = "livery.toolroom"

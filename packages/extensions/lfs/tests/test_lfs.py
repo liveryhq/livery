@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed, installed_entry_points
-from livery.toolroom.tools import Result
-from livery.toolroom.tools.testing import answers
+from livery.tools import Result
+from livery.tools.testing import answers
 from livery.workshop import PhaseContext
 from livery.workshop import _extensions as extensions
 from livery.workshop import _steps as registry
@@ -335,7 +335,7 @@ def test_sync_lfs_prepends_receipted_git_lfs_dir_for_live_handle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Live git_lfs handle resolves strictly via deployed_tool and keeps PATH."""
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.extensions.lfs._hooks import install
 
     (tmp_path / ".git").mkdir()

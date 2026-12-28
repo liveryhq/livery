@@ -12,7 +12,7 @@ from typing import ClassVar
 import pytest
 
 from livery.footman import Failed
-from livery.toolroom.env import (
+from livery.toolroom import (
     Artifact,
     Deployment,
     Graph,
@@ -277,7 +277,7 @@ def test_a_contract_off_the_shape_refuses_naming_the_key(
     )
     with pytest.raises(Failed, match=r"\[workspace\] has no key 'hosts'"):
         _tools.supported_hosts(root)
-    from livery.toolroom.env import DEFAULT_INDEX
+    from livery.toolroom import DEFAULT_INDEX
 
     (root / "workshop.toml").write_text("[workspace]\n")
     assert _tools.index_source(root) == DEFAULT_INDEX
@@ -506,7 +506,7 @@ def test_add_declares_at_the_project_site_and_locks_with_no_network(
         raise AssertionError("the network was reached")
 
     monkeypatch.setattr(socket, "create_connection", no_network)
-    from livery.toolroom.env import _engine
+    from livery.toolroom import _engine
 
     def installing(argv: list[str], env: dict[str, str]) -> int:
         bin_dir = Path(env["UV_TOOL_BIN_DIR"])
@@ -676,7 +676,7 @@ def test_a_pypi_graph_names_no_path_of_the_run_that_wrote_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bytes are the resolution's alone, so unchanged versions re-lock identically."""
-    from livery.toolroom.env import _graph, resolve_pypi_graph
+    from livery.toolroom import _graph, resolve_pypi_graph
 
     seen: list[list[str]] = []
 
@@ -825,7 +825,7 @@ def test_a_dotnet_tool_locks_its_sdk_and_is_supplied_after_it(
     listing = _tools.catalogue(root)
     assert _tools.runtime_of(listing.listed("dotnet_coverage")) == "dotnet"
     assert _tools.runtime_of(listing.listed("dotnet")) == ""
-    from livery.toolroom.env._env import _runtimes_first
+    from livery.toolroom._env import _runtimes_first
 
     assert _runtimes_first(("dotnet_coverage",), lock, listing) == (
         "dotnet",
@@ -1032,7 +1032,7 @@ def test_a_native_member_requires_the_msvc_measurer_only_while_coverage_is_liste
 def test_a_tool_locked_for_other_hosts_is_skipped_here_and_its_receipt_swept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.toolroom.env import Store, StoreError
+    from livery.toolroom import Store, StoreError
     from workshop_hosts import HERE
 
     elsewhere = "linux-x64" if HERE != "linux-x64" else "macos-arm"
@@ -1054,7 +1054,7 @@ def test_a_tool_locked_for_other_hosts_is_skipped_here_and_its_receipt_swept(
             supplied.append(name)
             raise StoreError(f"{name}: stood in for")
 
-    monkeypatch.setattr("livery.toolroom.env.Store", _Store)
+    monkeypatch.setattr("livery.toolroom.Store", _Store)
     # Named outright, the tool refuses: it is locked for another host.
     with pytest.raises(
         Failed, match=rf"tea is locked for {elsewhere} and not for this host"
@@ -1076,7 +1076,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A host outside `[toolroom] hosts` refuses in CI and strict; a desk is told."""
-    from livery.toolroom.env import Store, StoreError
+    from livery.toolroom import Store, StoreError
     from workshop_hosts import HERE
 
     elsewhere = "linux-x64" if HERE != "linux-x64" else "macos-arm"
@@ -1100,7 +1100,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
             supplied.append(name)
             raise StoreError(f"{name}: stood in for")
 
-    monkeypatch.setattr("livery.toolroom.env.Store", _Store)
+    monkeypatch.setattr("livery.toolroom.Store", _Store)
     unsupported = (
         f"this host ({HERE}) is not one the workspace supports;"
         f" [toolroom] hosts supports {elsewhere}"
@@ -1128,7 +1128,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
 def test_the_supported_hosts_read_the_scope_tokens_and_refuse_a_bad_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.toolroom.env import HOSTS
+    from livery.toolroom import HOSTS
 
     monkeypatch.setattr(_tools, "DEFAULT_HOSTS", ())
     root = _workspace(tmp_path, monkeypatch)
@@ -1546,7 +1546,7 @@ class _Probing:
         pass
 
     def supply_many(self, requests: object, **kwargs: object) -> object:
-        from livery.toolroom.env._engine import Store
+        from livery.toolroom._engine import Store
 
         return Store.supply_many(self, requests, **kwargs)  # type: ignore[arg-type]
 
@@ -1560,7 +1560,7 @@ class _Probing:
         min_version: str = "",
         **kwargs: object,
     ) -> object:
-        from livery.toolroom.env import Ensured, _engine
+        from livery.toolroom import Ensured, _engine
 
         self.calls.append((name, kind, min_version))
         if kind == "system-check":
@@ -1590,7 +1590,7 @@ def _allowing_tea(
     _tools.write_lock(root)
     _Probing.answers = {}
     _Probing.calls = []
-    monkeypatch.setattr("livery.toolroom.env.Store", _Probing)
+    monkeypatch.setattr("livery.toolroom.Store", _Probing)
     return root
 
 
@@ -1615,7 +1615,7 @@ def test_a_host_copy_absent_or_below_the_floor_is_passed_over_for_the_stores(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The allowance is permission: with no satisfying copy the store serves."""
-    from livery.toolroom.env import StoreError
+    from livery.toolroom import StoreError
 
     root = _allowing_tea(tmp_path, monkeypatch, floor="1.0")
     _Probing.answers = {
@@ -1651,7 +1651,7 @@ def test_a_satisfying_host_copy_serves_and_a_fresh_receipt_is_reused_without_a_p
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The receipt says host, the version that answered, and the file it found."""
-    from livery.toolroom.env import Ensured, _engine
+    from livery.toolroom import Ensured, _engine
     from livery.workshop import _env_tasks
 
     root = _allowing_tea(tmp_path, monkeypatch)
@@ -1697,7 +1697,7 @@ def test_a_missing_system_tool_refuses_unless_it_is_optional(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A required host tool the machine lacks refuses; an optional one is named."""
-    from livery.toolroom.env import StoreError
+    from livery.toolroom import StoreError
 
     missing = (
         "dock: not on PATH; a system-check tool is the machine's own and the"
@@ -1711,7 +1711,7 @@ def test_a_missing_system_tool_refuses_unless_it_is_optional(
     _tools.write_lock(root)
     _Probing.answers = {"dock": StoreError(missing)}
     _Probing.calls = []
-    monkeypatch.setattr("livery.toolroom.env.Store", _Probing)
+    monkeypatch.setattr("livery.toolroom.Store", _Probing)
     with pytest.raises(Failed, match="dock: not on PATH"):
         _tools.materialise(root, ("dock",))
     (made,) = _tools.materialise(root, ("dock",), strict=False)
@@ -1831,7 +1831,7 @@ def test_strict_deployed_tool_never_falls_back_to_ambient_path(
     import os
     import stat
 
-    from livery.toolroom.env import ToolReceipt
+    from livery.toolroom import ToolReceipt
 
     fake_bin = tmp_path / "ambient-bin"
     fake_bin.mkdir()

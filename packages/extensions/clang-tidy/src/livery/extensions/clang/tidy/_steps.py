@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 import livery.footman as footman
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.footman import fail
 from livery.workshop import (
     COMPILE_COMMANDS,

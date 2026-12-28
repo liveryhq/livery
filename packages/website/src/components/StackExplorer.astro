@@ -5,8 +5,8 @@ interface Props {
   extensionCount: number;
   workshop: PackageFacts;
   footman: PackageFacts;
+  tools: PackageFacts;
   toolroom: PackageFacts;
-  toolroomStore: PackageFacts;
   git: PackageFacts;
   strongroom: PackageFacts;
   forge: PackageFacts;
@@ -16,8 +16,8 @@ const {
   extensionCount,
   workshop,
   footman,
+  tools,
   toolroom,
-  toolroomStore,
   git,
   strongroom,
   forge,
@@ -34,7 +34,7 @@ const stackData = {
   workshop: {
     name: workshop.distribution,
     badge: `${workshop.status} · ${workshop.minor}`,
-    deps: "footman, toolroom, toolroom-env, forge, git",
+    deps: "footman, tools, toolroom, forge, git",
     role: "The language-neutral development kit. Composes extensions into one gate, CI workflows, release trains, templates, and coding-agent rules.",
     fact: "Knows no language and no product. A layering check refuses any import from core into an extension.",
   },
@@ -43,11 +43,11 @@ const stackData = {
     badge: `${footman.status} · ${footman.minor}`,
     deps: "0 third-party runtime dependencies (stdlib only)",
     role: "Typed Python task runner with cached-manifest shell completion across 5 shells, parallel DAG scheduling, monorepo cascades, and JSON receipts.",
-    fact: "Reads no workshop.toml and never imports toolroom or workshop.",
+    fact: "Reads no workshop.toml and never imports tools, toolroom, or workshop.",
   },
-  toolroom: {
-    name: toolroom.distribution,
-    badge: `${toolroom.status} · ${toolroom.minor}`,
+  tools: {
+    name: tools.distribution,
+    badge: `${tools.status} · ${tools.minor}`,
     deps: "0 third-party runtime dependencies (stdlib only)",
     role: "Typed Python handles for CLI tools with stubs generated from --help and mechanical flag translation.",
     fact: "Detects footman dynamically at call time through a stdlib seam without importing or depending on it.",
@@ -55,7 +55,7 @@ const stackData = {
   git: {
     name: git.distribution,
     badge: `${git.status} · ${git.minor}`,
-    deps: "livery-toolroom-env",
+    deps: "livery-toolroom",
     role: "Repository-root-relative git operations routed through the pinned tool store, plus state-store ref helpers.",
     fact: "Every call takes an explicit repository root, never ambient cwd.",
   },
@@ -66,11 +66,11 @@ const stackData = {
     role: "Content-addressed storage: SHA-256 blobs, portable directory trees, compare-and-swap refs, and copy-on-write views.",
     fact: "Ships a language-neutral specification and golden test vectors so any language can implement the same store.",
   },
-  "toolroom-env": {
-    name: toolroomStore.distribution,
-    badge: `${toolroomStore.status} · ${toolroomStore.minor}`,
-    deps: "livery-strongroom",
-    role: "Machine-wide pinned binary store over strongroom. Resolves toolroom.lock, verifies SHA-256 digests, and supports offline mirrors.",
+  toolroom: {
+    name: toolroom.distribution,
+    badge: `${toolroom.status} · ${toolroom.minor}`,
+    deps: "livery-strongroom, PyNaCl",
+    role: "Machine-wide pinned binary store over strongroom and the toolroom CLI. Resolves toolroom.lock, verifies SHA-256 digests, and supports offline mirrors.",
     fact: "A tool version is downloaded once per machine and shared safely across every repository checkout.",
   },
   forge: {
@@ -113,13 +113,13 @@ const stackData = {
             <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{footman.distribution}</div>
             <div class="mono ok" style="font-size:0.72rem;">0 runtime deps</div>
           </button>
-          <button type="button" class="layer-node" data-node="toolroom" aria-pressed="false">
-            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{toolroom.distribution}</div>
+          <button type="button" class="layer-node" data-node="tools" aria-pressed="false">
+            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{tools.distribution}</div>
             <div class="mono ok" style="font-size:0.72rem;">0 runtime deps</div>
           </button>
           <button type="button" class="layer-node" data-node="git" aria-pressed="false">
             <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{git.distribution}</div>
-            <div class="mono muted" style="font-size:0.72rem;">uses toolroom-env</div>
+            <div class="mono muted" style="font-size:0.72rem;">uses toolroom</div>
           </button>
         </div>
 
@@ -128,8 +128,8 @@ const stackData = {
             <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{strongroom.distribution}</div>
             <div class="mono ok" style="font-size:0.72rem;">0 runtime deps &middot; CAS</div>
           </button>
-          <button type="button" class="layer-node" data-node="toolroom-env" aria-pressed="false">
-            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{toolroomStore.distribution}</div>
+          <button type="button" class="layer-node" data-node="toolroom" aria-pressed="false">
+            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{toolroom.distribution}</div>
             <div class="mono muted" style="font-size:0.72rem;">uses strongroom</div>
           </button>
           <button type="button" class="layer-node" data-node="forge" aria-pressed="false">

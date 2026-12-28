@@ -292,7 +292,7 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance() -
 
     import yaml
 
-    from livery.toolroom.env import CACHE_DIRS, Lock
+    from livery.toolroom import CACHE_DIRS, Lock
     from livery.workshop import _triggers
     from livery.workshop._ci_generate import _subset_lock_hash, generate
     from livery.workshop._extensions import declaration, register_jobs

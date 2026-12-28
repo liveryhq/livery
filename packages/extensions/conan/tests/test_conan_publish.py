@@ -104,7 +104,7 @@ class _TempSeen:
 
 
 def _seen_by_conan(monkeypatch: pytest.MonkeyPatch, handle: _TempSeen) -> _TempSeen:
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     monkeypatch.setattr(tools, "conan", handle)
     return handle
@@ -838,7 +838,7 @@ def test_isolated_conan_publisher_covers_all_routes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover ConanIsolatedPublisher factory, validation, setup, probes, and upload."""
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.extensions.conan import _publish
     from livery.workshop._release_store import CompositeRegistry, ReleaseRegistry
 

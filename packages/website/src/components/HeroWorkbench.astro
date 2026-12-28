@@ -57,7 +57,7 @@ const TOOLROOM_LOCK = `{
     </h1>
 
     <p class="hero-sub">
-      Start with <strong>footman</strong>, a Python task runner with 20 ms shell completion and zero runtime dependencies. Add <strong>toolroom</strong> for typed CLI handles and SHA-256 pinned binaries. Grow into <strong>workshop</strong> when you want one gate, CI, releases, and coding-agent workflow across GitHub, Gitea, and GitLab.
+      Start with <strong>footman</strong>, a Python task runner with 20 ms shell completion and zero runtime dependencies. Add <strong>tools</strong> for typed CLI handles and <strong>toolroom</strong> for SHA-256 pinned binaries. Grow into <strong>workshop</strong> when you want one gate, CI, releases, and coding-agent workflow across GitHub, Gitea, and GitLab.
     </p>
 
     <div class="cta-row">
@@ -169,8 +169,8 @@ const TOOLROOM_LOCK = `{
             <span>click a call to inspect translation</span>
           </div>
           <div class="tr-list">
-            <div class="mono" style="font-size: 0.75rem; color: var(--term-muted);">from livery.toolroom.tools import cmake, ruff</div>
-            <div class="mono" style="font-size: 0.75rem; color: var(--term-muted); margin-bottom: 0.25rem;">from livery.toolroom import tools as toolroom</div>
+            <div class="mono" style="font-size: 0.75rem; color: var(--term-muted);">from livery.tools import cmake, ruff</div>
+            <div class="mono" style="font-size: 0.75rem; color: var(--term-muted); margin-bottom: 0.25rem;">import livery.tools as tools</div>
             <button type="button" class="tr-call" aria-selected="true" data-tr-call="ruff">
               ruff.check("src", fix=True, select=["E", "F"])
             </button>
@@ -178,7 +178,7 @@ const TOOLROOM_LOCK = `{
               cmake.build("build", parallel=8)
             </button>
             <button type="button" class="tr-call" aria-selected="false" data-tr-call="terraform">
-              toolroom.terraform("plan", var_file="prod.tfvars")
+              tools.terraform("plan", var_file="prod.tfvars")
             </button>
           </div>
           <div id="tr-inspect" class="tr-inspect"></div>

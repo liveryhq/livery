@@ -314,7 +314,7 @@ def test_materialise_test_env_translates_env_error_to_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.footman import Failed
-    from livery.toolroom.env import Env, EnvError
+    from livery.toolroom import Env, EnvError
     from livery.workshop import _tools
     from livery.workshop.testing import materialise_test_env
 

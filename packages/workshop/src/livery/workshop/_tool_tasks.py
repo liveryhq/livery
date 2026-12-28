@@ -16,7 +16,7 @@ from livery.footman import doc, dry_run, fail, group, prog
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from livery.toolroom.env import Lock
+    from livery.toolroom import Lock
 
 tools = group(
     "toolroom",
@@ -34,7 +34,7 @@ def _root() -> Path:
 
 
 def _report(lock: Lock, moved: tuple[str, ...] = ()) -> None:
-    from livery.toolroom.env import LOCK_FILE
+    from livery.toolroom import LOCK_FILE
 
     for name in sorted(lock.tools):
         mark = "  moved" if name in moved else ""
@@ -86,7 +86,7 @@ def tools_lock(
     what an install asks for when it refuses because the runtime has no
     build for what the graph pins.
     """
-    from livery.toolroom.env import LOCK_FILE
+    from livery.toolroom import LOCK_FILE
     from livery.workshop._tools import (
         current_lock,
         lock_is_current,
@@ -145,7 +145,7 @@ def tools_add(
     written. A spelling that is not a requirement refuses before
     anything is written.
     """
-    from livery.toolroom.env import Requirement
+    from livery.toolroom import Requirement
     from livery.workshop._tools import (
         declare,
         materialise,
@@ -236,7 +236,7 @@ def sync_tools(
     the supply writes it again. When *names* is non-empty, only those
     tools (and their runtimes) are checked and materialised.
     """
-    from livery.toolroom.env import LOCK_FILE
+    from livery.toolroom import LOCK_FILE
     from livery.workshop._reconcile import tools_current
     from livery.workshop._sync import materialise_tools
     from livery.workshop._tools import lock_is_current, write_lock
@@ -275,7 +275,7 @@ def tools_restub(
     """Write the stubs the catalogue offers into `typings/`.
 
     One stub per tool the lock holds, at the locked version, as
-    `livery.toolroom.stubs` modules, and `livery.toolroom.handles`
+    `livery.tools_stubs.stubs` modules, and `livery.tools_stubs.handles`
     beside them declaring the handles for the tools package's index to
     import. The four checkers read `typings/` first,
     so a locked tool's handle completes with its own verbs and flags;

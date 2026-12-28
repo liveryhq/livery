@@ -74,13 +74,13 @@ _HANDLER_OPTIONS = {
 _PYTHON_INVENTORY = "https://docs.python.org/3/objects.inv"
 
 
-def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stubs(
+def test_this_workspaces_handler_reads_the_documented_members_and_tools_stubs(
     no_development_section: None,
 ) -> None:
-    """The handler of this repository's site, and of toolroom's preview.
+    """The handler of this repository's site, and of tools' preview.
 
     A path for each member that ships python modules, in the packages'
-    order, with toolroom's rendered stubs after its sources. footman
+    order, with tools' rendered stubs after its sources. footman
     declines its reference, and the members that ship no module give
     no path: clang-format, mypy, pyrefly, ruff and ty. No extension here
     answers the members policy, so the options carry no filter.
@@ -113,9 +113,9 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
                 "packages/lodge/src",
                 "packages/strongroom/src",
                 "packages/toolroom/src",
-                "packages/toolroom/docs/_generated/stubs",
-                "packages/toolroom-env/src",
                 "packages/toolroom-registry/src",
+                "packages/tools/src",
+                "packages/tools/docs/_generated/stubs",
                 "packages/workshop/src",
                 "packages/workshop-e2e/src",
             ],
@@ -125,12 +125,12 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
     }
     # The preview reads the same paths from two levels down, and
     # resolves the rest of the site through its published inventory.
-    preview = scoped_config(ROOT, named_package(ROOT, "toolroom"))
+    preview = scoped_config(ROOT, named_package(ROOT, "tools"))
     assert _handlers(preview) == {
         "python": {
             "paths": [
-                "../../packages/toolroom/src",
-                "../../packages/toolroom/docs/_generated/stubs",
+                "../../packages/tools/src",
+                "../../packages/tools/docs/_generated/stubs",
             ],
             "inventories": [
                 _PYTHON_INVENTORY,

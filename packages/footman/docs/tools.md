@@ -5,7 +5,7 @@ whatever else `check` does, it eventually shells out to ruff, to pytest, to
 git. So making that one act ergonomic was worth real effort, and the result
 turned out not to need a task runner at all. It is just as useful in a
 script or a test, so it lives in its own package now:
-**[toolroom](https://docs.livery.sh/packages/toolroom/)**, unchanged in what
+**[tools](https://docs.livery.sh/packages/tools/)**, unchanged in what
 it does, depending on nothing, least of all footman.
 
 Use them together. footman never imports or names toolroom, and toolroom
@@ -14,9 +14,9 @@ the run and routes through `run()` on its own, so it earns a receipt,
 obeys `--dry-run`, and shows up in `recording()` without opting in. That
 is the whole seam, and it is why this page can describe `run()` and leave
 the handles to
-[toolroom's own docs](https://docs.livery.sh/packages/toolroom/). The seam
+[tools' own docs](https://docs.livery.sh/packages/tools/). The seam
 has a testing half too: where `recording()` captures bridge calls,
-[`toolroom.testing.answers()`](https://docs.livery.sh/packages/toolroom/testing/)
+[`tools.testing.answers()`](https://docs.livery.sh/packages/tools/testing/)
 *answers* them — canned output and injected failures, footman present or
 not — see [Testing](testing.md).
 
@@ -30,12 +30,12 @@ exactly what broke:
 --8<-- "packages/footman/docs/examples/tools.py:part-1"
 ```
 
-Each toolroom handle is imported by name: `from livery.toolroom.tools import git` gives
+Each toolroom handle is imported by name: `from livery.tools import git` gives
 you a typed `git` you call as `git.commit(…)`, and a tool nobody has heard
 of imports just the same and runs as a subprocess. This page covers `run()` and
 the task context; the handles — flag translation, disabling flags,
 in-process execution, and why nothing is transcribed per tool — are
-[toolroom's story](https://docs.livery.sh/packages/toolroom/usage/).
+[tools' story](https://docs.livery.sh/packages/tools/usage/).
 
 ## `run()`
 

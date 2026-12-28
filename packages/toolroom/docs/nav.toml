@@ -1,22 +1,13 @@
 # This package's section of the workspace site, hand-authored.
 # Labels map to pages relative to this docs/ tree, or to nested
 # lists. Every authored page must appear here, and every entry must
-# name a real page; the changelog and API entries are appended by
-# the emitter. The tool entries are authored with the curated
-# driver set: `fm toolroom.docs` writes the pages, and a driver
-# added without its entry goes red in the strict build.
+# name a real page. A generator owns a block between `# nav:begin
+# <name>` and `# nav:end <name>` markers (tasks, tools); the emitter's
+# own sections, changelog, coverage and api, are blocks too: place a
+# pair where one belongs, and a section without one lands after the
+# authored entries, changelog and coverage ahead of the tasks block,
+# api last.
 nav = [
     { "Index" = "index.md" },
-    { "Playground" = "playground.md" },
-    { "Using the tools" = "usage.md" },
-    { "With footman" = "footman.md" },
-    { "Testing" = "testing.md" },
-    { "Typing and the stubs" = "typing.md" },
-    { "Colour" = "_generated/colour.md" },
-    { "API reference" = "reference.md" },
-    { "Tools" = [
-        { "The curated tools" = "_generated/tools/index.md" },
-        # nav:begin tools
-        # nav:end tools
-    ] },
+    { "CLI" = "cli.md" },
 ]

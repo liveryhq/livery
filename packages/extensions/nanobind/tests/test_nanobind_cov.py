@@ -14,7 +14,7 @@ import livery.footman as footman
 from extensions_nanobind_workspace import skip_unless_installed
 from livery.extensions import python
 from livery.extensions.nanobind import _ci, _container, _stubtest
-from livery.toolroom.env import Home
+from livery.toolroom import Home
 from livery.workshop import _tools
 from livery.workshop._packages import Package
 

@@ -38,9 +38,9 @@ def _handle_calls(src: Path) -> list[str]:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name == "livery.toolroom.tools":
+                    if alias.name == "livery.tools":
                         aliases.add(alias.asname or "tools")
-            elif isinstance(node, ast.ImportFrom) and node.module == "livery.toolroom":
+            elif isinstance(node, ast.ImportFrom) and node.module == "livery":
                 for alias in node.names:
                     if alias.name == "tools":
                         aliases.add(alias.asname or "tools")
@@ -61,12 +61,12 @@ def test_no_workshop_module_calls_the_git_handle() -> None:
 
 def test_the_scan_sees_a_call_of_the_handle(tmp_path: Path) -> None:
     (tmp_path / "m.py").write_text(
-        "import livery.toolroom.tools as tools\n"
+        "import livery.tools as tools\n"
         "def f(root):\n"
         "    return tools.git.opts(cwd=root)('status')\n"
     )
     (tmp_path / "n.py").write_text(
-        "from livery.toolroom import tools as t\n"
+        "from livery import tools as t\n"
         "def g(root):\n"
         "    return t.git_lfs.opts(cwd=root)('status'), t.git(root)\n"
     )

@@ -435,22 +435,20 @@ def test_explain_names_the_schema_a_contract_is_judged_by(
     # listed extension's, the installed set in composition order.
     assert schema("workshop.toml") == [
         "    schema: .workshop/schema/workshop.json"
-        " (livery.workshop, livery.toolroom.env, docs, python)"
+        " (livery.workshop, livery.toolroom, docs, python)"
     ]
     assert schema("packages/x/workshop.toml") == [
         "    schema: .workshop/schema/package.json"
-        " (livery.workshop, livery.toolroom.env, docs, python)"
+        " (livery.workshop, livery.toolroom, docs, python)"
     ]
     # An extension's file holds the base's and the store's keys alone, whatever
     # the root lists.
     assert schema("packages/x/src/livery/x/extension.toml") == [
-        "    schema: .workshop/schema/extension.json"
-        " (livery.workshop, livery.toolroom.env)"
+        "    schema: .workshop/schema/extension.json (livery.workshop, livery.toolroom)"
     ]
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     assert schema("workshop.toml") == [
-        "    schema: .workshop/schema/workshop.json"
-        " (livery.workshop, livery.toolroom.env)"
+        "    schema: .workshop/schema/workshop.json (livery.workshop, livery.toolroom)"
     ]
 
 

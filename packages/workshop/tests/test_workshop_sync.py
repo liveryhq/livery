@@ -1050,7 +1050,7 @@ def test_sync_locked_tools_cleans_legacy_env_dir_when_skipped(
     tmp_path: Path,
 ) -> None:
     """`_sync_locked_tools(..., skip=True)` removes managed legacy state only."""
-    from livery.toolroom.env import LEGACY_ENV_DIR, LEGACY_ENV_META
+    from livery.toolroom import LEGACY_ENV_DIR, LEGACY_ENV_META
     from livery.workshop import _sync
 
     legacy_dir = tmp_path / LEGACY_ENV_DIR
@@ -1075,7 +1075,7 @@ def test_proved_receipt_tool_aliases_falls_back_to_legacy_dir(
     """`_receipt_tool_aliases` reads `.toolroom/receipts` and falls back to legacy."""
     import json
 
-    from livery.toolroom.env import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+    from livery.toolroom import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
     from livery.workshop._proved import _receipt_tool_aliases
 
     legacy_receipts = tmp_path / LEGACY_ENV_DIR / "receipts"

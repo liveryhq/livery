@@ -345,7 +345,7 @@ export function mountToolsApp(): void {
       return `toolroom lock\ntoolroom create\ntoolroom run -- ${ep} --version`;
     }
     if (state.snippetTab === "python") {
-      return `from livery.toolroom.tools import ${meta.name}\n\n${meta.name}("--version")`;
+      return `from livery.tools import ${meta.name}\n\n${meta.name}("--version")`;
     }
     return `[toolroom]\nrequires = ["${req}"]`;
   }
@@ -653,7 +653,7 @@ export function mountToolsApp(): void {
             ${core.tool?.min_version ? `<span class="badge">min ${esc(core.tool.min_version)}</span>` : ""}
           </div>
           <div style="display:flex; gap:0.4rem;">
-            ${meta.has_surface ? `<a class="btn-ghost mono" href="https://docs.livery.sh/packages/toolroom/tools/${esc(meta.name)}/" target="_blank" rel="noopener">Docs &#8599;</a>` : ""}
+            ${meta.has_surface ? `<a class="btn-ghost mono" href="https://docs.livery.sh/packages/tools/tools/${esc(meta.name)}/" target="_blank" rel="noopener">Docs &#8599;</a>` : ""}
           </div>
         </div>
         <p class="inspector-desc">${formatDescription(meta.description || "No description recorded.")}</p>
@@ -779,7 +779,7 @@ export function mountToolsApp(): void {
         </p>
         <div class="status-actions">
           <button type="button" class="btn-ghost mono" id="retry-boot">Refresh</button>
-          <a href="https://docs.livery.sh/packages/toolroom-env/" class="btn-ghost">Read the docs &#8599;</a>
+          <a href="https://docs.livery.sh/packages/toolroom/" class="btn-ghost">Read the docs &#8599;</a>
           <a href="https://livery.sh/" class="btn-ghost">livery.sh &#8599;</a>
         </div>
       </div>

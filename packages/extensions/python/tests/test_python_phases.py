@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 import livery.footman as footman
-import livery.toolroom.tools as toolroom
+import livery.tools as toolroom
 from extensions_python_workspace import member
 from livery.footman import Failed
 from livery.workshop import Package, discover_packages, scripts_dir

@@ -226,7 +226,7 @@ def test_a_deletable_receipt_on_gitlab_is_the_contracts_failure(
     # refused delete holds on every forge.
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     pushes: list[tuple[str, ...]] = []
     deny = {"code": 0}
@@ -364,7 +364,7 @@ def test_the_tree_reset_keeps_what_sync_materialises(
     """A reset cleans a pass's residue and never the stubs, receipts or venv."""
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     calls: list[tuple[str, ...]] = []
 
@@ -1022,7 +1022,7 @@ def test_the_checkout_index_refuses_a_member_without_a_version(tmp_path: Path) -
 def test_the_checkout_index_builds_what_a_newborn_installs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
 
     skip_unless_installed("python")
     _member(tmp_path, "workshop", "toolroom")
@@ -1076,7 +1076,7 @@ def test_a_tree_rebuilt_at_one_version_installs_its_own_code(tmp_path: Path) -> 
     # tree's code, because each build names its content.
     import sys
 
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.workshop._packages import discover_packages
 
     skip_unless_installed("python")
@@ -1800,7 +1800,7 @@ def test_serve_local_toolroom_index_builds_signs_and_verifies_offline(
 ) -> None:
     import json
 
-    from livery.toolroom.env import Catalogue, CatalogueError, Home, generate_keypair
+    from livery.toolroom import Catalogue, CatalogueError, Home, generate_keypair
 
     # Missing records directory refuses cleanly.
     with (

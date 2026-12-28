@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from datetime import datetime
 
-    from livery.toolroom.env import Deployment, Record, Store, Surface
+    from livery.toolroom import Deployment, Record, Store, Surface
     from livery.toolroom_registry._verify import Fetcher, VerifierRunner
 
 import fnmatch
@@ -160,7 +160,7 @@ def verify(
     Raises:
         RecordError: when the record does not track *version*.
     """
-    from livery.toolroom.env import DOWNLOAD_KINDS, StoreError, resolve
+    from livery.toolroom import DOWNLOAD_KINDS, StoreError, resolve
 
     delta = record.delta_for(version)
     before = previous_with_hosts(record, version) if previous is None else previous
@@ -246,7 +246,7 @@ def _check_tree(
     into: Path,
 ) -> list[Finding]:
     """The checks over one host's unpacked tree, exclusions applied."""
-    from livery.toolroom.env import PACKAGE_VAR
+    from livery.toolroom import PACKAGE_VAR
 
     found: list[Finding] = []
     windows = host.startswith("windows")
@@ -443,7 +443,7 @@ def _utc_stamp(now: datetime | None = None) -> str:
 
 
 def _origin_ok(url: str, allowed_origins: tuple[str, ...]) -> bool:
-    from livery.toolroom.env import origin_matches
+    from livery.toolroom import origin_matches
 
     return not allowed_origins or any(
         origin_matches(url, origin) for origin in allowed_origins
@@ -458,7 +458,7 @@ def parse_upstream_record(raw: bytes, *, name: str) -> Record:
             not valid UTF-8, violates the record schema, or names a
             different tool than *name*.
     """
-    from livery.toolroom.env import Record, RecordError
+    from livery.toolroom import Record, RecordError
 
     if len(raw) > MAX_UPSTREAM_RECORD_BYTES:
         raise UpstreamRecordError(
@@ -489,7 +489,7 @@ def parse_upstream_record(raw: bytes, *, name: str) -> Record:
 
 
 def _resequence(deltas: Sequence[Any]) -> tuple[Any, ...]:
-    from livery.toolroom.env import version_key
+    from livery.toolroom import version_key
 
     ordered = sorted(deltas, key=lambda d: version_key(d.version, d.date))
     return tuple(replace(d, sequence=idx) for idx, d in enumerate(ordered, start=1))
@@ -517,7 +517,7 @@ def ingest_release(
     named in ``AdmissionReport.rejected``. Download-only records leave
     *surface* as `None`.
     """
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         HOSTS,
         Artifact,
         RecordDelta,
@@ -657,7 +657,7 @@ def poll_upstream(
     bytes against the upstream record's claimed SHA-256, and admits only
     passing new versions.
     """
-    from livery.toolroom.env import HOSTS, Artifact, RecordError, fetch_bytes
+    from livery.toolroom import HOSTS, Artifact, RecordError, fetch_bytes
     from livery.toolroom_registry import _verify
 
     candidate = parse_upstream_record(raw_record, name=pinned.name)
@@ -785,7 +785,7 @@ def poll_upstream(
 
 def _standard_surface_parser(tool: str, version: str, help_text: str) -> Surface:
     """Default parser reading standard GNU/clap/cobra/commander `--help` text."""
-    from livery.toolroom.env import Surface
+    from livery.toolroom import Surface
     from livery.toolroom_registry import _surfaces, _toolhelp
 
     verb = _toolhelp.parse_help(help_text)
@@ -800,7 +800,7 @@ def _standard_surface_parser(tool: str, version: str, help_text: str) -> Surface
             "flags": list(opt.flags),
             "negation": opt.negation,
             "help": opt.help,
-            "type": opt.type_name,
+            "type": "optvalue" if opt.optional_value else opt.type_name,
             "default": opt.default,
             "choices": list(opt.choices),
         }
@@ -871,7 +871,7 @@ def load_declarative_surface(source: Path | Mapping[str, Any]) -> Surface:
     }
     ```
     """
-    from livery.toolroom.env import RecordError, Surface
+    from livery.toolroom import RecordError, Surface
 
     if isinstance(source, Path):
         try:

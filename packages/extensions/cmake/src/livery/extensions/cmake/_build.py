@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, NoReturn
 from xml.etree import ElementTree
 
 import livery.footman as footman
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.extensions.coverage import (
     Reading,
     demangle,
@@ -50,7 +50,7 @@ from livery.extensions.coverage import (
 from livery.footman import fail
 
 if TYPE_CHECKING:
-    from livery.toolroom.tools import Result
+    from livery.tools import Result
     from livery.workshop import Package
 
 

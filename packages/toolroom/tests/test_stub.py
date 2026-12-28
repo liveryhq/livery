@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
-from livery.toolroom.tools.stub import Option, Verb, class_name
-from livery.toolroom.tools.stub._render import (
+import pytest
+
+from livery.toolroom import (
+    Option,
+    Verb,
+    normalize_option_type,
+    platforms_phrase,
+    python_class_name,
+    render_python_handles,
+)
+from livery.toolroom._stubs_python import (
     _annotation,
     _arg_lines,
     _argv_property,
@@ -11,7 +20,6 @@ from livery.toolroom.tools.stub._render import (
     _md_safe,
     _quoted,
     _verbs,
-    platforms_phrase,
 )
 
 
@@ -38,8 +46,6 @@ def test_the_stub_escapes_backslashes_in_help_text():
 
 def test_bracket_groups_a_space_apart_render_as_code_spans():
     """Markdown reads `[a] [b]` as a reference link; a usage line is code."""
-    from livery.toolroom.tools.stub._render import _esc
-
     assert _esc("git lfs fetch [options] [<remote> [<ref>...]]") == (
         "git lfs fetch `[options]` `[<remote>` `[<ref>...]]`"
     )
@@ -108,7 +114,64 @@ def test_the_platforms_phrase_names_none_one_and_many():
 
 
 def test_class_name_normalises_punctuation_and_casing():
-    assert class_name("ruff") == "Ruff"
-    assert class_name("gh") == "Gh"
-    assert class_name("git-lfs") == "GitLfs"
-    assert class_name("pre_commit") == "PreCommit"
+    assert python_class_name("ruff") == "Ruff"
+    assert python_class_name("gh") == "Gh"
+    assert python_class_name("git-lfs") == "GitLfs"
+    assert python_class_name("pre_commit") == "PreCommit"
+
+
+def test_normalize_option_type_and_option_validation():
+    assert normalize_option_type("choice") == ("str", False)
+    assert normalize_option_type("choice[]") == ("list[str]", False)
+    assert normalize_option_type("str[]") == ("list[str]", False)
+    assert normalize_option_type("list[str]") == ("list[str]", False)
+    assert normalize_option_type("optvalue") == ("str", True)
+    assert normalize_option_type("bool") == ("bool", False)
+    assert normalize_option_type("str") == ("str", False)
+    assert normalize_option_type("int") == ("int", False)
+    assert normalize_option_type("float") == ("float", False)
+    assert normalize_option_type("str", optional_value=True) == ("str", True)
+    with pytest.raises(ValueError, match="unsupported option type"):
+        normalize_option_type("bytes")
+
+    opt = Option("gpg_sign", type_name="optvalue")
+    assert opt.type_name == "str"
+    assert opt.optional_value is True
+
+    for bad in ("bad-name", "1abc", ""):
+        with pytest.raises(ValueError, match="invalid option name"):
+            Option(bad)
+
+
+def test_render_python_handles():
+    rendered = render_python_handles(["ruff", "git-lfs"])
+    assert rendered == (
+        "# Rendered by toolroom: the handles this workspace locks. Do not edit by hand.\n"
+        "from livery.tools import Result\n"
+        "from livery.tools_stubs.stubs.ruff import Ruff as Ruff\n"
+        "from livery.tools_stubs.stubs.git-lfs import GitLfs as GitLfs\n"
+        "\n"
+        "ruff: Ruff[Result]\n"
+        "git-lfs: GitLfs[Result]\n"
+    )
+    empty = render_python_handles([])
+    assert empty == (
+        "# Rendered by toolroom: the handles this workspace locks. Do not edit by hand.\n"
+        "from livery.tools import Result\n"
+        "\n"
+    )
+    assert render_python_handles(["ruff"], banner="") == (
+        "from livery.tools import Result\n"
+        "from livery.tools_stubs.stubs.ruff import Ruff as Ruff\n"
+        "\n"
+        "ruff: Ruff[Result]\n"
+    )
+    assert render_python_handles(["ruff"], banner="# Line 1\n\nLine 2") == (
+        "# Line 1\n"
+        "#\n"
+        "# Line 2\n"
+        "from livery.tools import Result\n"
+        "from livery.tools_stubs.stubs.ruff import Ruff as Ruff\n"
+        "\n"
+        "ruff: Ruff[Result]\n"
+    )

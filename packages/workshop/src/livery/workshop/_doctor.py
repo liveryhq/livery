@@ -332,7 +332,7 @@ def uv_cache_dir() -> Path:
     """Where uv keeps its cache on this machine, as the locked uv answers."""
     if env_dir := os.environ.get("UV_CACHE_DIR", "").strip():
         return Path(env_dir)
-    from livery.toolroom import tools
+    import livery.tools as tools
 
     try:
         result = tools.uv.opts(nofail=True, recorded=False)("cache", "dir")
@@ -360,7 +360,7 @@ def uv_cache_dir() -> Path:
 
 def prune_uv_cache() -> None:
     """Drop the cache entries nothing references, through the locked uv."""
-    from livery.toolroom import tools
+    import livery.tools as tools
 
     try:
         tools.uv.opts(recorded=False)("cache", "prune")

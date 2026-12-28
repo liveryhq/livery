@@ -137,7 +137,7 @@ def test_the_wave_builds_unless_ci_collected_what_a_job_built(
 def test_the_driver_pin_installs_nothing_on_an_empty_input(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.extensions.workflow._release import release_driver
 
     seen: list[tuple[str, ...]] = []

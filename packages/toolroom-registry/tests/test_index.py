@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from livery.strongroom import Digest, Entry, ManifestError, Tree, cbor
-from livery.toolroom.env import (
+from livery.toolroom import (
     Artifact,
     Layout,
     Record,
@@ -332,7 +332,7 @@ def test_the_checked_in_records_build_and_keys_verify_against_the_default_root()
     """
     import tempfile
 
-    from livery.toolroom.env import _catalogue, _signing
+    from livery.toolroom import _catalogue, _signing
     from livery.toolroom_registry import _tasks as tools
 
     records = pathlib.Path(tools._records_dir())
@@ -376,7 +376,7 @@ def test_a_build_after_which_nothing_moved_reads_no_record(tmp_path, monkeypatch
     import os
     import time
 
-    from livery.toolroom.env import build_current
+    from livery.toolroom import build_current
 
     root = _driven(tmp_path, monkeypatch)
     into = tmp_path / "index"
@@ -454,7 +454,7 @@ def test_index_build_refuses_mutating_a_published_artifact_digest(tmp_path):
 
 def test_index_build_supports_download_only_records_and_two_level_signing(tmp_path):
     """Download-only records omit surfaces; signed pointers verify in Catalogue."""
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         KEYS_FILE,
         Catalogue,
         CatalogueError,
@@ -524,7 +524,7 @@ def test_index_build_supports_download_only_records_and_two_level_signing(tmp_pa
 
 
 def test_gitlab_runner_record_covers_all_lodge_hosts() -> None:
-    from livery.toolroom.env import Catalogue
+    from livery.toolroom import Catalogue
 
     records_dir = pathlib.Path(__file__).resolve().parents[1] / "records"
     cat = Catalogue.of_records(records_dir)

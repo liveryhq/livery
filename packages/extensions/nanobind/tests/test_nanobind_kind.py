@@ -13,7 +13,7 @@ from typing import cast
 import pytest
 from _pytest.outcomes import Skipped  # the skip a fixture raises
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from extensions_nanobind_steps import python_steps_fixture  # noqa: F401
 from extensions_nanobind_workspace import seed_into, skip_unless_installed
 from livery.extensions.nanobind import _build, _ci, _container
@@ -792,7 +792,7 @@ def test_the_container_mounts_every_store_its_paths_name() -> None:
 def test_the_conan_environment_refuses_without_the_store_and_names_the_provider(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.toolroom.env import Home
+    from livery.toolroom import Home
     from livery.workshop import _tools
 
     home = Home(tmp_path / "toolroom")

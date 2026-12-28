@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from livery.toolroom.env import (
+from livery.toolroom import (
     Lock,
     Record,
     RecordDelta,
@@ -200,7 +200,7 @@ def test_updating_uv_lock_refreshes_env_tool_receipt_and_stub_on_sync(
     # Initial sync writes toolroom.lock, receipts, and stubs at 9.1.1.
     _tool_tasks.sync_tools(root)
     assert tool_receipts(root)["pytest"].version == "9.1.1"
-    stub_path = root / "typings" / "livery" / "toolroom" / "stubs" / "pytest.pyi"
+    stub_path = root / "typings" / "livery" / "tools_stubs" / "stubs" / "pytest.pyi"
     assert "Read from pytest 9.1.1" in stub_path.read_text(encoding="utf-8")
 
     # Simulate uv.lock updating pytest 9.1.1 -> 9.2.0 (no manual toolroom.lock edit).
@@ -244,7 +244,7 @@ def test_python_placeholder_and_ci_subset_skip_env_mode_tools(
     tmp_path: Path,
 ) -> None:
     """``{python}`` expands to ``.venv`` interpreter and CI skips ``env`` tools."""
-    from livery.toolroom.env import Locked
+    from livery.toolroom import Locked
     from livery.workshop._steps import StepRecord
 
     words = _words.Words(("mypy", "--python-executable={python}", "{paths}"))
@@ -316,7 +316,7 @@ def test_env_tools_report_and_source_drift_detection(
     assert "mypy 2.4.1\n" in out
 
     # Write a store receipt for env-mode pytest and an env receipt for store mypy.
-    from livery.toolroom.env import ToolReceipt
+    from livery.toolroom import ToolReceipt
 
     ToolReceipt(
         "pytest", "9.1.1", HERE, "pypi", "path", tool_dir=str(venv_bin), source="store"

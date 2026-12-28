@@ -15,7 +15,7 @@ docs = group("docs", help="Documentation")
 def docs_build(check: bool = False):
     "Build the docs site; regenerates the task reference first."
     from livery.footman.docs import globals_, page, site
-    from livery.toolroom.tools import zensical
+    from livery.tools import zensical
 
     site(Path("docs/tasks"))
     page(target="docs", heading=3, out=Path("_generated/tasks-page.md"))

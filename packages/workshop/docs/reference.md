@@ -1306,14 +1306,14 @@ The stubs the four type checkers read are materialised too. `fm
 toolroom.restub` writes them into `typings/` at the root, pyright's
 default stub path and a search path the rendered configuration hands
 mypy, ty and pyrefly: one stub per tool the lock holds, at the locked
-version, as `livery.toolroom.stubs` modules with `livery.toolroom.handles`
+version, as `livery.tools_stubs.stubs` modules with `livery.tools_stubs.handles`
 beside them declaring the handles for the installed tools package's
 index to import, under the namespace package and never inside the tools
 package's own directory; a tool the
 workspace does not deploy gets no stub. `fm sync`, the lock verbs
 and the entry script write them as well, so a checkout and a CI runner
 type against the same stubs. The python extension renders each stub from the
-locked version's own surface via `livery.toolroom.tools.stub`, from the records
+locked version's own surface via `livery.toolroom.render_python_observation`, from the records
 or the index, so no source holds a stub; a receipt under `.workshop/state/` names
 the lock and
 the source the last write rendered from, and while both stand nothing

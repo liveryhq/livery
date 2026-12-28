@@ -1576,7 +1576,7 @@ def rehearse_flow(root: Path, members: tuple[Package, ...]) -> None:
     ``keep_going=True`` so one broken package never hides others, and the
     working tree is always restored in ``finally``.
     """
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.extensions.workflow._release import (
         _last_released,
         build_if_served,

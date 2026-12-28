@@ -587,7 +587,7 @@ def _isolated_commands(
 
 def _req_tool_name(text: str) -> str:
     """Extract the bare tool or distribution name from a requirement string."""
-    from livery.toolroom.env import LockError, Requirement
+    from livery.toolroom import LockError, Requirement
 
     try:
         return Requirement.parse(text).name
@@ -634,7 +634,7 @@ def _subset_lock_hash(lock: Any, names: Sequence[str]) -> str:
     """Short SHA-256 of canonical TOML for *names* alone in *lock*."""
     import hashlib
 
-    from livery.toolroom.env import Lock
+    from livery.toolroom import Lock
 
     ordered = sorted(name for name in dict.fromkeys(names) if name in lock.tools)
     sub = Lock(
@@ -1459,7 +1459,7 @@ def _standard_cache_steps(
         steps.append(SetupUvSpec(version=resolved_uv, enable_cache=False))
     if host_kind == "gitea-actions":
         return steps
-    from livery.toolroom.env import CACHE_DIRS, LAYOUT_VERSION
+    from livery.toolroom import CACHE_DIRS, LAYOUT_VERSION
 
     cache_cond = EPHEMERAL_CACHE_CONDITION if host_kind == "github-actions" else None
     uv_path: ExprValue = (

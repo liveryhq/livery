@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 
 
 def test_manual_source_driver_is_never_extracted():
@@ -73,8 +73,8 @@ def test_negation_table_matches_what_the_tools_say():
     # can drive.
     import mkdocs.__main__ as entry
 
-    from livery.toolroom.tools import _NEGATIONS
     from livery.toolroom_registry._toolspec import from_click
+    from livery.tools import _NEGATIONS
 
     assert from_click(entry.cli, name="mkdocs").negations() == _NEGATIONS["mkdocs"]
 
@@ -92,8 +92,8 @@ def test_wrappers_table_matches_what_the_tools_declare():
     # from the curated table.
     from pathlib import Path
 
-    from livery.toolroom.tools import _WRAPPERS
     from livery.toolroom_registry import _drivers
+    from livery.tools import _WRAPPERS
 
     if (
         not Path(_drivers.__file__)

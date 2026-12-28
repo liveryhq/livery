@@ -70,7 +70,7 @@ def test_a_lock_that_is_not_current_is_named(
         ),
     )
     monkeypatch.setattr(
-        "livery.toolroom.tools.uv",
+        "livery.tools.uv",
         SimpleNamespace(opts=lambda **kwargs: lambda *args: refused),
     )
     monkeypatch.setattr(
@@ -91,7 +91,7 @@ def test_a_lock_uv_cannot_compare_is_not_called_stale(
         code=2, stdout="", stderr="error: Failed to fetch: `https://pypi.org/simple`\n"
     )
     monkeypatch.setattr(
-        "livery.toolroom.tools.uv",
+        "livery.tools.uv",
         SimpleNamespace(opts=lambda **kwargs: lambda *args: offline),
     )
     assert stale_locks(tmp_path) == [

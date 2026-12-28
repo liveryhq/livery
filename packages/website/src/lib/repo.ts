@@ -64,8 +64,8 @@ export function readHeroTasksExample(): string {
 
 export function readWorkspaceFacts(): {
   readonly footman: PackageFacts;
+  readonly tools: PackageFacts;
   readonly toolroom: PackageFacts;
-  readonly toolroomStore: PackageFacts;
   readonly workshop: PackageFacts;
   readonly forge: PackageFacts;
   readonly strongroom: PackageFacts;
@@ -80,8 +80,8 @@ export function readWorkspaceFacts(): {
 
   return {
     footman: parsePyproject("packages/footman"),
+    tools: parsePyproject("packages/tools"),
     toolroom: parsePyproject("packages/toolroom"),
-    toolroomStore: parsePyproject("packages/toolroom-env"),
     workshop: parsePyproject("packages/workshop"),
     forge: parsePyproject("packages/forge"),
     strongroom: parsePyproject("packages/strongroom"),

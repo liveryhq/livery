@@ -36,7 +36,7 @@ DECLARES = f"[workshop.extensions]\n{NAME} = livery_extensions_probe\n"
 STOCK = (
     ("uv", "0.0.1"),
     ("livery-footman", "0.52.2"),
-    ("livery-toolroom", "0.6.2"),
+    ("livery-tools", "0.1.0"),
     ("livery-workshop", "0.0.1"),
 )
 

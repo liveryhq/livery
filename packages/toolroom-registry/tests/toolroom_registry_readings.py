@@ -13,8 +13,7 @@ from typing import Any
 
 import pytest
 
-from livery.toolroom.env import Record
-from livery.toolroom.tools.stub import Option, ToolSpec, Verb, spec_from
+from livery.toolroom import Option, Record, ToolSpec, Verb, spec_from
 from livery.toolroom_registry import _surfaces, _tasks
 
 RECORDS = pathlib.Path(__file__).resolve().parents[1] / "records"

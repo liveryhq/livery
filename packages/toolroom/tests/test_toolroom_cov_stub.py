@@ -7,16 +7,20 @@ from typing import Any
 
 import pytest
 
-from livery.toolroom.tools.stub import (
+from livery.toolroom import (
     NameCollision,
     Option,
     ToolSpec,
     Verb,
-    render,
-    render_observation,
     spec_from,
 )
-from livery.toolroom.tools.stub._render import (
+from livery.toolroom import (
+    render_python_observation as render_observation,
+)
+from livery.toolroom import (
+    render_python_stub as render,
+)
+from livery.toolroom._stubs_python import (
     _arg_lines,
     _esc,
     _listed,
@@ -199,7 +203,7 @@ def test_render_full_tree_hoisted_aliases_positionals_and_docstrings() -> None:
     assert "from collections.abc import Sequence" in text
     assert "from os import PathLike" in text
     assert "from typing import Any, Literal, Self, TypeAlias, TypeVar" in text
-    assert "from livery.toolroom.tools import Argv, Flag, Value, ValuedFlag" in text
+    assert "from livery.tools import Argv, Flag, Value, ValuedFlag" in text
     assert 'Color: TypeAlias = Literal["auto", "always", "never"]' in text
     assert 'Color2: TypeAlias = Literal["yes", "no"]' in text
     assert 'Value2: TypeAlias = Literal["x", "y"]' in text

@@ -151,12 +151,12 @@ Head to [Getting started](getting-started.md) to go deeper.
 
 Tasks mostly run other programs, and `run("ruff check src --fix")` is a
 string your editor cannot help you with.
-[toolroom](https://docs.livery.sh/packages/toolroom/) makes those calls
+[tools](https://docs.livery.sh/packages/tools/) makes those calls
 Python:
 
 ```python
 from livery.footman import task
-from livery.toolroom.tools import ruff
+from livery.tools import ruff
 
 
 @task

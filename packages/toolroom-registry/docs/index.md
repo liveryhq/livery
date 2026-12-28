@@ -5,8 +5,8 @@ current. It enumerates each tool's releases at its forge or index,
 installs a release in a throwaway to read its help on the platform,
 writes what each version accepted into the tool's record,
 `records/<tool>.jsonl`, as that version's surface, generates the checked-in
-stubs of `livery.toolroom.tools` from the records, and renders the
-per-tool reference pages of toolroom's docs.
+stubs of `livery.tools` from the records, and renders the
+per-tool reference pages of `livery-tools`' docs.
 
 A new version is checked before its pull request merges. The refresh
 stages every host's artifact through the store, from whichever machine
@@ -36,7 +36,7 @@ installs every downloaded tool at its newest version with a build for
 the host, runs its entry point, and extracts its surface, which must
 describe the tool. The gate keeps its three runners.
 
-A record is the store's: `livery.toolroom.env` reads and validates
+A record is the store's: `livery.toolroom` reads and validates
 it, and the bench adds to it and publishes it. Each version's surface is carried one
 verb at a time, inherited forward from the version read before it, and
 the record keeps beside it who read the version and which options a
@@ -46,7 +46,7 @@ docstring says when it went; the standing claims, since, until and
 which platform lacks an option, are derived at render time from those
 observations and never written down.
 
-A consumer of the handles installs `livery-toolroom` alone. A
+A consumer of the handles installs `livery-tools` alone. A
 workspace that keeps the handles current names the bench as an extension,
 and its verbs mount under `fm toolroom.*`:
 
@@ -89,7 +89,7 @@ version's own surface: a workspace renders the versions it locks with
 the workshop's `fm toolroom.restub`, the docs pages render the union of
 every version read, and nothing, the index included, holds a stub.
 
-The bench depends on `livery-toolroom`, `livery-toolroom-env` and
+The bench depends on `livery-tools`, `livery-toolroom` and
 `livery-footman` and loads only through footman's plugin entry.
 
 ## The index

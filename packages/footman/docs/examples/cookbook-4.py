@@ -28,7 +28,7 @@ def serve(port: int = 8000):
 # --8<-- [end:part-2]
 
 # --8<-- [start:part-3]
-from livery.toolroom.tools import docker, mkdocs, terraform
+from livery.tools import docker, mkdocs, terraform
 
 
 @task

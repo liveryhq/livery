@@ -14,7 +14,7 @@ import pytest
 from livery.footman import Failed
 from livery.strongroom import Digest, digest_of
 from livery.strongroom import Store as ObjectStore
-from livery.toolroom.env import (
+from livery.toolroom import (
     Artifact,
     Layout,
     Record,
@@ -728,7 +728,7 @@ def test_the_receipt_round_trips_and_the_default_modes_follow_the_kind(
     path = tmp_path / "tea.json"
     path.write_text(json.dumps(receipt.to_json()))
     assert ToolReceipt.load(path) == receipt
-    from livery.toolroom.env import default_mode
+    from livery.toolroom import default_mode
 
     assert (
         default_mode("download"),
@@ -744,7 +744,7 @@ def test_the_receipt_round_trips_and_the_default_modes_follow_the_kind(
 
 def test_the_store_home_is_toolroom_in_the_runner_s_data_directory() -> None:
     from livery.footman import data_dir
-    from livery.toolroom.env import Home
+    from livery.toolroom import Home
 
     assert store_home() == Home(data_dir() / "toolroom")
 
@@ -754,7 +754,7 @@ def test_a_records_directory_is_read_once_until_a_record_changes(
 ) -> None:
     import os
 
-    from livery.toolroom.env import Catalogue, records_in
+    from livery.toolroom import Catalogue, records_in
 
     root = _workspace(tmp_path, monkeypatch)
     reads: list[Path] = []
@@ -809,7 +809,7 @@ def test_the_tools_step_supplies_when_a_receipt_is_off(
 def test_a_checkout_without_a_tool_lock_is_told_so_by_the_supply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.toolroom.env import LOCK_FILE
+    from livery.toolroom import LOCK_FILE
     from livery.workshop import _sync
     from livery.workshop._tool_tasks import sync_tools
     from workshop_receipts import synced
@@ -1071,7 +1071,7 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
 ) -> None:
     """One read of the pointer serves the process until the pointer moves."""
     from livery.strongroom import cbor
-    from livery.toolroom.env import POINTER, _catalogue
+    from livery.toolroom import POINTER, _catalogue
 
     root = tmp_path / "ws"
     (root / "packages" / "member").mkdir(parents=True)
@@ -1138,7 +1138,7 @@ def test_workshop_enforces_index_key_for_local_and_http_indexes(
     """`fm` honours `[toolroom] index-key` for local and self-hosted HTTP indexes."""
     from livery.footman import Failed
     from livery.strongroom import cbor
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         POINTER,
         _engine,
         generate_keypair,
@@ -1230,7 +1230,7 @@ def test_tools_current_catches_deployment_drift_and_write_lock_propagates_exclud
     import sys
     from dataclasses import replace
 
-    from livery.toolroom.env import Graph
+    from livery.toolroom import Graph
     from livery.workshop import _reconcile
 
     root = _workspace(tmp_path, monkeypatch)
@@ -1322,7 +1322,7 @@ def test_toolroom_drop_skips_reconcile_and_clears_home_and_receipts(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from livery.toolroom.env import Home
+    from livery.toolroom import Home
     from livery.workshop import _reconcile
 
     assert _reconcile.apply(tmp_path, "toolroom.drop", {}) is False

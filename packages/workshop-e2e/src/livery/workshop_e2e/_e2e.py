@@ -343,7 +343,7 @@ def _require_runner_docker(kind: str) -> None:
     """
     import json
 
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.lodge import compose_project
 
     if CURRENT.mode == "host" or CURRENT.label != "ubuntu-latest":
@@ -1121,7 +1121,7 @@ def build_content_named(package: Package, root: Path, out: Path) -> Path:
     """
     import tempfile
 
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
 
     skipped = shutil.ignore_patterns(
         ".venv", "dist", "build", "__pycache__", "_docs", "*.egg-info"
@@ -1530,7 +1530,7 @@ def serve_local_toolroom_index(
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
     from importlib.metadata import entry_points
 
-    from livery.toolroom.env import generate_keypair
+    from livery.toolroom import generate_keypair
 
     records_dir = (
         records
@@ -1708,7 +1708,7 @@ def _lock_pins(root: Path, pins: dict[str, str]) -> None:
     pins name the four versions outright; everything else keeps its
     locked version.
     """
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
 
     args = [f"--upgrade-package={name}=={version}" for name, version in pins.items()]
     result = toolroom.uv.opts(cwd=root, nofail=True)("lock", *args)
@@ -2368,7 +2368,7 @@ def _loop_fm(
     verb exercise the dev wheels end to end. ``--yes`` rides every
     call, because the loop is automation and silence never confirms.
     """
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
 
     # The caller's VIRTUAL_ENV points at the worktree; the loop's uv
     # must resolve the loop's own venv, so the variable stays behind.

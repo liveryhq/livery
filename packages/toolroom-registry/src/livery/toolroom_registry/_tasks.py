@@ -44,12 +44,11 @@ from livery.toolroom_registry import _artifacts, _drivers, _index, _surfaces
 if TYPE_CHECKING:
     from types import ModuleType
 
-    from livery.toolroom.env import Ensured, Record, Store
-    from livery.toolroom.tools import Result
-    from livery.toolroom.tools.stub import ToolSpec
+    from livery.toolroom import Ensured, Record, Store, ToolSpec
     from livery.toolroom_registry import _provision, _toolfetch
+    from livery.tools import Result
 
-import livery.toolroom.tools as _tools
+import livery.tools as _tools
 from livery.footman import (
     Group,
     current,
@@ -61,7 +60,7 @@ from livery.footman import (
     styled,
     wants_color,
 )
-from livery.toolroom.tools import version_tuple as _version_tuple
+from livery.tools import version_tuple as _version_tuple
 
 tasks: Group = Group("toolroom", help="Keep the tool records honest")
 
@@ -82,7 +81,7 @@ def _records_dir() -> Path:
         if owned.is_dir():
             return owned
         return root / "records"
-    return Path(__file__).resolve().parents[4] / "records"
+    return Path(__file__).resolve().parents[3] / "records"
 
 
 class _Ambiguous(Exception):
@@ -98,7 +97,7 @@ class _Ambiguous(Exception):
 
 
 def _record_path(key: str) -> Path:
-    from livery.toolroom.env import RECORD_SUFFIX
+    from livery.toolroom import RECORD_SUFFIX
 
     return _records_dir() / f"{key}{RECORD_SUFFIX}"
 
@@ -308,7 +307,7 @@ def _gh_auth_token() -> str:
 def _github_token() -> Generator[None]:
     """Expose a GitHub API token in `GH_TOKEN` when the environment carries none.
 
-    `livery.toolroom.env.api_headers` reads `GH_TOKEN` or `GITHUB_TOKEN`
+    `livery.toolroom.api_headers` reads `GH_TOKEN` or `GITHUB_TOKEN`
     from `os.environ` so the store stays CLI-free. On GitHub CI `fm ci.run`
     forwards `FORGE_TOKEN` into `GH_TOKEN`; on a developer workstation `gh`
     keeps its token in the OS keyring and `GH_TOKEN` is usually unset, which
@@ -434,11 +433,11 @@ def _stub_from(
     this machine's: the file says what was read, and a prime run elsewhere
     must not rewrite that claim.
     """
-    from livery.toolroom.tools.stub import render
+    from livery.toolroom import render_python_stub
 
     newest = _surfaces.versions(record)[0]
     spec = _surfaces.union(record, name=driver.name, in_process=in_process)
-    return render(
+    return render_python_stub(
         spec,
         # Every platform that read it, not the first alphabetically: a
         # version observed on two says so, or the header credits one
@@ -526,9 +525,9 @@ def _today() -> str:
 
 
 def _render(driver: _drivers.Driver, spec: ToolSpec) -> str:
-    from livery.toolroom.tools.stub import render
+    from livery.toolroom import render_python_stub
 
-    return render(
+    return render_python_stub(
         spec,
         platform=_platform(),
         class_name=_class_name(driver.key),
@@ -542,9 +541,9 @@ def _mode(driver: _drivers.Driver, spec: ToolSpec) -> str:
 
 
 def _class_name(key: str) -> str:
-    from livery.toolroom.tools.stub import class_name
+    from livery.toolroom import python_class_name
 
-    return class_name(key)
+    return python_class_name(key)
 
 
 @tasks.task(name="list", effect="query")
@@ -785,7 +784,7 @@ def audit(
 
 def _audit_supply_chain(only: str) -> dict[str, object]:
     """Report each record's newest version, published-at, and verification method."""
-    from livery.toolroom.env import Record, records_in
+    from livery.toolroom import Record, records_in
 
     rows: dict[str, dict[str, str]] = {}
     for path in records_in(_records_dir()):
@@ -824,7 +823,7 @@ def _audit_supply_chain(only: str) -> dict[str, object]:
 def _audit(
     only: str, fix: bool, strict: bool, root: Path | None = None
 ) -> dict[str, object]:
-    import livery.toolroom.tools as _bridge
+    import livery.tools as _bridge
 
     stale, skipped, wrong, checked = [], [], [], 0
     for driver in _drivers.DRIVERS:
@@ -922,7 +921,7 @@ def color(
 def _color_probe_and_write(
     only: str, write: bool, on: bool, root: Path | None = None
 ) -> None:
-    from livery.toolroom.tools.stub import ToolSpec
+    from livery.toolroom import ToolSpec
     from livery.toolroom_registry import _colorprobe
 
     installed: list[tuple[str, str, str, ToolSpec]] = []
@@ -1054,7 +1053,7 @@ def verify_host(
     """
     import subprocess
 
-    from livery.toolroom.env import DOWNLOAD_KINDS, StoreError
+    from livery.toolroom import DOWNLOAD_KINDS, StoreError
 
     engine = store or _bench_store()
     checks: list[HostCheck] = []
@@ -1288,7 +1287,7 @@ bytes, because it cannot tell a stray escape from a deliberate one).
 def colour_page() -> str:
     """The colour support page, rendered from the checked-in colour data.
 
-    Reads toolroom's probed table ([livery.toolroom.tools.colour_controls][]),
+    Reads toolroom's probed table ([livery.tools.colour_controls][]),
     not a live probe, so a docs build needs nothing on PATH and the page
     says exactly what ships — the same rule the per-tool pages follow.
     `fm toolroom.color` refreshes the data; the page follows on the next
@@ -1735,7 +1734,7 @@ def _plan_gather(
     """
     from datetime import UTC, datetime
 
-    from livery.toolroom.env import parse_exclude_newer
+    from livery.toolroom import parse_exclude_newer
 
     cutoff: datetime | None = None
     if isinstance(exclude_newer, datetime):
@@ -1835,7 +1834,7 @@ def _ingest_versions(
     machine, so the checks run wherever the refresh runs. A fresh download
     version with zero hosts is a failing finding rather than a silent skip.
     """
-    from livery.toolroom.env import DOWNLOAD_KINDS
+    from livery.toolroom import DOWNLOAD_KINDS
     from livery.toolroom_registry import _ingest
 
     lines: dict[str, list[str]] = {}
@@ -2242,7 +2241,7 @@ def refresh(
     checkout, a branch a rehearsal runs on among them, it observes nothing and
     says so.
     """
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
 
     if submit and not _on_default_branch(
         toolroom.git.opts(nofail=True, recorded=False)
@@ -2309,7 +2308,7 @@ def submit_refresh(
     Returns:
         The lines to print, one per step.
     """
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     updated = sorted(
         {
@@ -2477,7 +2476,7 @@ def _git_failed(args: tuple[str, ...], answer: Result) -> NoReturn:
 
 def _bench_store() -> Store:
     """The bench's own store, under its room in the runner's data directory."""
-    from livery.toolroom.env import Home, Store
+    from livery.toolroom import Home, Store
 
     return Store(Home(default_prefix() / "store"))
 
@@ -2527,7 +2526,7 @@ def _spawn_context() -> tuple[Path, dict[str, str]]:
 
 # The changelog stays a checkout fact: the release-note writer edits
 # the repository, never an installed copy.
-_CHANGELOG = Path(_tools.__file__).resolve().parents[4] / "CHANGELOG.md"
+_CHANGELOG = Path(_tools.__file__).resolve().parents[3] / "CHANGELOG.md"
 
 
 def _entry_for(key: str, record: Record, versions: list[str]) -> str:
@@ -3150,7 +3149,7 @@ def tools_verify(
 
 
 def _record_names() -> list[str]:
-    from livery.toolroom.env import records_in
+    from livery.toolroom import records_in
 
     return [path.stem for path in records_in(_records_dir())]
 
@@ -3171,7 +3170,7 @@ def tools_artifacts(
     before it moves to its own release, is addressed by its version
     when no forge tag is known for it.
     """
-    from livery.toolroom.env import RecordError
+    from livery.toolroom import RecordError
     from livery.toolroom_registry import _ingest, _toolfetch
 
     try:
@@ -3421,7 +3420,7 @@ def index_build(
     while still refusing any mutation of a previously published artifact
     digest.
     """
-    workspace = project_root() or Path(__file__).resolve().parents[6]
+    workspace = project_root() or Path(__file__).resolve().parents[5]
     if into:
         target = Path(into).expanduser().resolve()
     elif _RECORDS is not None:
@@ -3499,7 +3498,7 @@ def index_keygen(
     """
     import os
 
-    from livery.toolroom.env import generate_keypair, key_id
+    from livery.toolroom import generate_keypair, key_id
 
     dest = Path(out).expanduser().resolve()
     repo = _git_repo_ancestor(dest)
@@ -3530,7 +3529,7 @@ def index_keygen(
 
 def _resolve_root_pub(raw: str) -> str:
     """Accept a canonical key string, an OpenSSH .pub line, or a .pub file path."""
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         KEY_PREFIX,
         SK_KEY_PREFIX,
         parse_openssh_public_key,
@@ -3733,7 +3732,7 @@ def index_delegate(
     import tempfile
     from datetime import UTC, datetime
 
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         DEFAULT_INDEX_KEYS,
         KEYS_SCHEMA,
         SSHSIG_KEYS_NAMESPACE,
@@ -3991,7 +3990,7 @@ def validate_index_keys_file(
     """Validate *keys_path* against *root_keys* and check 30-day expiry margin."""
     from datetime import UTC, datetime, timedelta
 
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         DEFAULT_INDEX_KEYS,
         SignatureError,
         verify_keys_document,
@@ -4147,7 +4146,7 @@ def check_index_immutability(ctx: Any) -> None:
 # The golden records and the stubs they render to, checked in beside the
 # registry's tests. A render change fails the gate until
 # `fm toolroom.goldens` moves them in the same change.
-_GOLDENS = Path(__file__).resolve().parents[4] / "tests" / "goldens"
+_GOLDENS = Path(__file__).resolve().parents[3] / "tests" / "goldens"
 
 
 def golden_records() -> list[Record]:
@@ -4176,8 +4175,7 @@ def goldens(
     test, so it moves here too. `--check` names what would move and
     writes nothing.
     """
-    from livery.toolroom.env import Catalogue, export_schema
-    from livery.toolroom.tools.stub import render_observation
+    from livery.toolroom import Catalogue, export_schema, render_python_observation
 
     wrote: list[str] = []
     unchanged: list[str] = []
@@ -4196,7 +4194,7 @@ def goldens(
     for record in golden_records():
         for version in _surfaces.versions(record):
             path = golden_path(record, version)
-            text = render_observation(
+            text = render_python_observation(
                 record.name, catalogue.observation(record.name, version)
             )
             if path.is_file() and path.read_text(encoding="utf-8") == text:
@@ -4313,7 +4311,7 @@ icon: lucide/layout-grid
 
 # Tools
 
-Import a tool by name — `from livery.toolroom.tools import git` — and call it,
+Import a tool by name (`from livery.tools import git`) and call it,
 `git.commit(…)`. No declaration needed: [the bridge](../../usage.md)
 translates keyword arguments into flags mechanically, and every tool on
 your PATH already works. These pages document the **stubs**: what each

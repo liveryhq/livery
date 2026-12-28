@@ -145,8 +145,8 @@ def test_a_question_no_program_answers_reads_as_no_answer() -> None:
 def test_a_finding_refuses_with_clang_tidy_s_own_words(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.toolroom.tools import Result
-    from livery.toolroom.tools.testing import answers
+    from livery.tools import Result
+    from livery.tools.testing import answers
 
     package = _native(tmp_path)
     monkeypatch.setattr(_steps, "toolchain_arguments", lambda: (["--extra"], ""))

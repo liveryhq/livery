@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 import livery.footman as footman
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.extensions.cmake import _build as _cmake
 from livery.extensions.cmake._readings import write_part
 from livery.extensions.coverage._parts import part_files, read_part

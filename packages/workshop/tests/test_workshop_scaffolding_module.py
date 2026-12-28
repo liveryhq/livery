@@ -298,7 +298,7 @@ def test_multi_root_deep_package_with_module_and_dist_name(tmp_path: Path) -> No
     # import + metadata + pytest green.
     import zipfile
 
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     dist_dir = tmp_path / "dist"
     built = tools.uv.opts(cwd=pkg_dir, nofail=True)(

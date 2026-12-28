@@ -60,7 +60,7 @@ docs = [{% if queries['python.docs-group'] %}
 dev = [
     # Typed tool handles tasks.py runs through.
 {% if 'livery-footman' not in py | map(attribute='name') | list %}    "livery-footman>=0.52.2",
-{% endif %}{% if 'livery-toolroom' not in py | map(attribute='name') | list %}    "livery-toolroom>=0.6.2",
+{% endif %}{% if 'livery-tools' not in py | map(attribute='name') | list %}    "livery-tools>=0.1.0",
 {% endif %}    # The workspace members, so root tests import them; an entry may
     # carry extras the dev loop needs.
 {% for package in py %}    "{{ package.dev }}",

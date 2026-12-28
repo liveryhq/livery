@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from livery.footman import Failed
-from livery.toolroom.env import (
+from livery.toolroom import (
     KEYS_FILE,
     POINTER,
     SSHSIG_KEYS_NAMESPACE,
@@ -37,7 +37,7 @@ from livery.toolroom.env import (
     key_id,
     verify_keys_document,
 )
-from livery.toolroom.env._signing import _canonical_json as canonical
+from livery.toolroom._signing import _canonical_json as canonical
 from livery.toolroom_registry import _index, _publish_entry, _tasks
 
 
@@ -289,7 +289,7 @@ def test_index_keygen_and_delegate_refusals_and_modes(
 
     # 5. delegate via inline ssh-ed25519 public key + --ssh-program (1Password)
     #    and via a .pub file directly.
-    from livery.toolroom.env._signing import SSH_ED25519_KEY_TYPE, _ssh_pack_string
+    from livery.toolroom._signing import SSH_ED25519_KEY_TYPE, _ssh_pack_string
 
     op_seed, op_pub = generate_keypair()
     op_wire = _ssh_pack_string(SSH_ED25519_KEY_TYPE.encode()) + _ssh_pack_string(
@@ -663,7 +663,7 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         )
         assert list(built_boot.tools) == ["demo"]
 
-        from livery.toolroom.env import Artifact, SignatureError
+        from livery.toolroom import Artifact, SignatureError
 
         mutated_dir = tmp_path / "mutated-records"
         Record(
@@ -751,7 +751,7 @@ def test_published_digests_from_url_sends_explicit_user_agent(
     import io
     import urllib.request
 
-    from livery.toolroom.env import sign_document
+    from livery.toolroom import sign_document
     from livery.toolroom_registry import _index
 
     seed, pub = generate_keypair()
@@ -851,7 +851,7 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
     from datetime import UTC, datetime, timedelta
     from types import SimpleNamespace
 
-    from livery.toolroom.env import DelegatedKey, sign_keys_document
+    from livery.toolroom import DelegatedKey, sign_keys_document
 
     # 1. index_keygen refuses destinations inside a git repository.
     git_repo = tmp_path / "repo"
@@ -1071,7 +1071,7 @@ def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
     """Immutability ledger, yank, and relative build.json enforce Phase T4 rules."""
     from types import SimpleNamespace
 
-    from livery.toolroom.env import BUILD_FILE, Artifact, build_current
+    from livery.toolroom import BUILD_FILE, Artifact, build_current
 
     sha_a = "a" * 64
     sha_b = "b" * 64

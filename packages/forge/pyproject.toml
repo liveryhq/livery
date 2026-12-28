@@ -31,7 +31,7 @@ github-app = ["cryptography>=42"]
 test = [
     "cryptography>=42",
     "livery-footman>=0.67.1,<0.68.0a0",
-    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-tools>=0.1.0,<0.2.0a0",
 ]
 
 [project.entry-points."footman.tasks"]

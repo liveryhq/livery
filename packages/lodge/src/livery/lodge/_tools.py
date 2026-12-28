@@ -3,7 +3,7 @@
 Each lodge writes its own standalone ``toolroom.toml`` under
 ``<footman.data_dir()>/lodge/envs/<name>/toolroom.toml`` declaring only
 minimum compatible floors for the tools that lodge needs, resolves
-``toolroom.lock`` through ``livery.toolroom.env.resolve_lock``, and
+``toolroom.lock`` through ``livery.toolroom.resolve_lock``, and
 provisions binaries through ``Env`` backed by the shared machine-wide
 ``<footman.data_dir()>/toolroom`` store.
 
@@ -39,7 +39,7 @@ _URL_PREFIXES = ("http://", "https://", "file://")
 
 def this_host() -> str:
     """Return this machine's toolroom host key (for example ``macos-arm``)."""
-    from livery.toolroom.env import host_key
+    from livery.toolroom import host_key
 
     return host_key(platform.system(), platform.machine())
 
@@ -67,7 +67,7 @@ def _resolve_local_path(value: str, base: Path) -> str:
 
 def _inherited_toolroom_settings(start: Path | None = None) -> dict[str, object]:
     """Read catalogue/source settings from the nearest ``[toolroom]`` table."""
-    from livery.toolroom.env import TableError, read_table
+    from livery.toolroom import TableError, read_table
 
     ws_root = _nearest_toolroom_root(start)
     if ws_root is None:
@@ -157,7 +157,7 @@ def sync_lodge_tools(
     unique_tools = tuple(dict.fromkeys(tools))
     if not unique_tools:
         return {}
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         Catalogue,
         CatalogueError,
         Env,
@@ -255,7 +255,7 @@ def binary(
     offline: bool = False,
 ) -> Path:
     """Return the provisioned executable for *name* from ``toolroom.lock``."""
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         Catalogue,
         CatalogueError,
         Env,

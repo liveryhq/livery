@@ -388,7 +388,7 @@ def test_sweep_tool_store_uses_runtime_placement(
 ) -> None:
     """sweep_tool_store keeps persistent stores whole and sweeps temp stores."""
     from livery.strongroom import Subject
-    from livery.toolroom.env import Home
+    from livery.toolroom import Home
 
     temp_root = tmp_path / "runner-temp"
     store_root = temp_root / "footman"
@@ -590,7 +590,7 @@ def test_ci_cache_prepare_runs_extension_hooks_even_without_uv_cache(
 
             return _call
 
-    import livery.toolroom.tools as toolroom_tools
+    import livery.tools as toolroom_tools
 
     monkeypatch.setattr(toolroom_tools, "uv", _FakeUv())
     uv_dir = tmp_path / "uv"

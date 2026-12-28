@@ -1,0 +1,11 @@
+[docs]
+generators = ["toolroom.docs"]
+extra-javascript = [
+    { path = "assets/playground.js", type = "module", defer = true },
+]
+
+# The stubs the tool pages point at, rendered by the generator, which
+# the API reference's handler reads beside the package's sources.
+
+[phases.docs.mkdocstrings]
+paths = ["docs/_generated/stubs"]

@@ -540,7 +540,7 @@ def _entries_name_defined_tasks(subject: Subject) -> list[Violation]:
 
 
 def _words_are_answerable(subject: Subject) -> list[Violation]:
-    from livery.toolroom.env import Requirement
+    from livery.toolroom import Requirement
     from livery.workshop._contract_keys import shown
     from livery.workshop._steps import PACKAGE, PACKAGES
     from livery.workshop._words import PACKAGE_PLACEHOLDERS, PLACEHOLDERS

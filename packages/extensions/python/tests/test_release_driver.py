@@ -68,7 +68,7 @@ def test_the_head_leg_runs_for_real_at_the_pins_the_lock_holds(
     # The head leg unmocked: uv locks a workspace whose one dependency
     # the lock holds below its newest release, and the leg installs the
     # built wheel at that pin, where the latest leg takes the newest.
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.extensions.python import _backend
 
     root = workspace
@@ -280,7 +280,7 @@ def test_the_leg_refuses_without_a_wheel_and_names_the_red_tests(
     from typing import Any
 
     import livery.footman as footman
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.extensions.python import _backend as _python
 
     directory = tmp_path / "packages" / "core"
@@ -539,7 +539,7 @@ def test_the_leg_refreshes_the_co_released_members_before_installing(
     # under test with its argv recorded.
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.extensions.python import _backend as _python
 
     root = workspace
@@ -591,7 +591,7 @@ def test_the_head_leg_installs_at_the_pins_the_lock_holds(
     # after the command under test.
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.extensions.python import _backend as _python
 
     root = workspace

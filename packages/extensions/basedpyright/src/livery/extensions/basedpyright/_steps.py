@@ -16,7 +16,7 @@ its runner on this module when it runs, so a test that replaces
 
 from __future__ import annotations
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.footman import parallel, step
 from livery.workshop import PUBLIC_MODULES, PhaseContext, answer, scoped_packages
 

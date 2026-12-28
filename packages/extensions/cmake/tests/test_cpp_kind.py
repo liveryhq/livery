@@ -292,7 +292,7 @@ def _native_lines(root: Path) -> dict[str, dict[str, dict[int, int]]]:
 def test_a_native_build_without_coverage_is_not_instrumented(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     member = tmp_path / "packages" / "native"
     member.mkdir(parents=True)
@@ -824,7 +824,7 @@ def _msvc_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: _FakeEngine
 ) -> tuple[Package, Path]:
     """A rendered package whose gate build says MSVC, one test executable, fakes in."""
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     package = _render_cpp(tmp_path)
     _listing_coverage(tmp_path)
@@ -1128,7 +1128,7 @@ def test_run_ctest_oserror_and_live_dotnet_coverage_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover _run_ctest OSError refusal and live dotnet_coverage receipt paths."""
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.workshop import ToolReceipt
     from livery.workshop._tools import this_host
 
@@ -1179,7 +1179,7 @@ def test_run_ctest_oserror_and_live_dotnet_coverage_receipt(
         return SimpleNamespace(code=0, stdout="ok", stderr="")
 
     monkeypatch.setattr(_cmake, "_real_tool_handle", lambda _h: True)
-    monkeypatch.setattr("livery.toolroom.tools._host.run", _fake_run)
+    monkeypatch.setattr("livery.tools._host.run", _fake_run)
     result = _cmake._dotnet_coverage(package, {"PATH": ""}, "--version")
     assert result.code == 0
     assert str(tool_dir) in seen_env.get("PATH", "")

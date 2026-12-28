@@ -48,7 +48,7 @@ uv add --dev livery-footman        # or: pip install livery-footman
 # tasks.py
 from typing import Literal
 from livery.footman import task, group, run
-from livery.toolroom.tools import pytest, ruff
+from livery.tools import pytest, ruff
 
 
 @task
@@ -94,8 +94,8 @@ fm: deploy: <target> must be one of dev|staging|prod (got 'produ') — did you m
 $ fm --install-completion               # detects your shell; TAB answers from the cache
 ```
 
-> That `from livery.toolroom.tools import …` is optional.
-> [toolroom](https://docs.livery.sh/packages/toolroom/) makes command-line
+> That `from livery.tools import …` is optional.
+> [tools](https://docs.livery.sh/packages/tools/) makes command-line
 > calls Python: it wraps **any** program, not a fixed list, with keyword
 > arguments becoming flags — `toolroom.terraform("plan")` runs whether or
 > not toolroom has heard of terraform. For common tools it also ships type

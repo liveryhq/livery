@@ -200,7 +200,7 @@ def test_a_refused_upload_names_the_member_and_keeps_the_uploader_s_words(
     # its failure reaches the dev act whole, naming the member.
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     skip_unless_installed("python")
     root = _workspace(tmp_path)
@@ -511,7 +511,7 @@ _BUILT = (
 def test_a_set_s_requirer_wheel_admits_its_co_member_s_dev_wheel(
     tmp_path: Path,
 ) -> None:
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     skip_unless_installed("python")
     # core was never released: its dev version, 0.1.0.devN, sorts below

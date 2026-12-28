@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -85,7 +85,7 @@ def test_this_repository_s_ruff_config() -> None:
 
 
 def test_committed_toolroom_keys_verify_under_default_roots() -> None:
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         DEFAULT_INDEX_KEYS,
         validate_public_key,
         verify_keys_document,
@@ -104,7 +104,7 @@ def test_committed_toolroom_keys_verify_under_default_roots() -> None:
 
 
 def test_committed_toolroom_records_match_schema_and_resolve() -> None:
-    from livery.toolroom.env import Record, records_in, resolve, schema
+    from livery.toolroom import Record, records_in, resolve, schema
 
     records_dir = ROOT / "packages" / "toolroom-registry" / "records"
     assert (

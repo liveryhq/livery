@@ -21,7 +21,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-tools>=0.1.0,<0.2.0a0",
     "livery-workshop>=0.22.3,<0.23.0a0",
 ]
 

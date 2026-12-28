@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-import livery.toolroom.tools as toolroom_tools
+import livery.tools as toolroom_tools
 from livery.extensions.conan import _cache
 from livery.workshop._extensions import installed_declaration
 

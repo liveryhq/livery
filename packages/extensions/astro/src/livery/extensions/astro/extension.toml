@@ -14,7 +14,7 @@ manifests = ["package.json"]
 platform-neutral = true
 
 # Reuses the pinned Node runtime already in toolroom.lock across all six
-# hosts; npm is reached beside it via livery.toolroom.env.npm_cli.
+# hosts; npm is reached beside it via livery.toolroom.npm_cli.
 [toolroom]
 requires = ["node"]
 

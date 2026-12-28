@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.extensions.clang.tidy import _steps as clang_tidy
 from livery.workshop import Package, PhaseContext, try_deployed_tool
 from livery.workshop import _steps as registry

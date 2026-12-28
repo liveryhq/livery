@@ -108,7 +108,7 @@ workflow = "tools-publish.yml"
 events = ["push", "workflow_dispatch"]
 push-paths = [
     "packages/toolroom-registry/**",
-    "packages/toolroom-env/**",
+    "packages/toolroom/**",
     ".workshop-pins/livery-toolroom-registry+livery-extensions-cloudflare.txt",
     ".github/workflows/tools-publish.yml",
 ]

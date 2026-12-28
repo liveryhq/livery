@@ -3,7 +3,7 @@
 Our convention, not the workshop's: every distribution root with public
 names is a regular package whose __init__.py declares them, imports
 what need not load under TYPE_CHECKING and serves it on first use. The
-shared namespaces, livery, livery.toolroom and livery.extensions, carry
+shared namespaces, livery and livery.extensions, carry
 no __init__.py, nor does a root with no public names, as most
 extensions' are: the workshop mounts an extension through its entry
 point, and only an extension that requires another imports it, through
@@ -35,11 +35,11 @@ SOURCES = {
     "livery.forge": "packages/forge/src/livery/forge",
     "livery.strongroom": "packages/strongroom/src/livery/strongroom",
     "livery.workshop": "packages/workshop/src/livery/workshop",
-    "livery.toolroom.env": "packages/toolroom-env/src/livery/toolroom/env",
+    "livery.toolroom": "packages/toolroom/src/livery/toolroom",
     "livery.toolroom_registry": (
         "packages/toolroom-registry/src/livery/toolroom_registry"
     ),
-    "livery.toolroom.tools": "packages/toolroom/src/livery/toolroom/tools",
+    "livery.tools": "packages/tools/src/livery/tools",
     "livery.extensions.docs": "packages/extensions/docs/src/livery/extensions/docs",
     "livery.extensions.python": (
         "packages/extensions/python/src/livery/extensions/python"
@@ -57,7 +57,7 @@ BARE = {
 }
 
 #: The shared namespaces under a member's src directory.
-NAMESPACES = ("livery", "livery/toolroom", "livery/extensions")
+NAMESPACES = ("livery", "livery/extensions")
 
 #: The names a module takes only directly under a root.
 RESERVED = ("testing",)
@@ -66,9 +66,9 @@ RESERVED = ("testing",)
 #: what its entry module needs at runtime. The handles bind the result
 #: types for real and build the colour table at import.
 EAGER = {
-    "livery.toolroom.tools": [
-        "livery.toolroom.tools._colordata",
-        "livery.toolroom.tools._host",
+    "livery.tools": [
+        "livery.tools._colordata",
+        "livery.tools._host",
     ],
 }
 
