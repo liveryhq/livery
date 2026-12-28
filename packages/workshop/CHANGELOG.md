@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.23.1] - 2026-12-28
+
+### Added
+
+- Tighten test-dependent narrowing, glob cooldown discovery, and verdict 429 wait by @willemkokke
+
+### Fixed
+
+- Honour PEP 735 dependency-groups in sparse and fix-mode test requirements by @willemkokke
+- Name gitlab push pipelines and strip runner API URL env in git-cliff by @willemkokke
+
 ## [0.23.0] - 2026-12-28
 
 ### Added
