@@ -1,6 +1,6 @@
 # Post-Rollout Friction Fixes (`#1`–`#6`, Rulings `4A` & `5A`)
 
-Status: active
+Status: landed
 
 Eliminate the six concrete friction points uncovered during the
 `2026-12-27` releases and 3-forge `livery-examples` rollout so routine
@@ -38,9 +38,11 @@ Workflows follow `notes/20260830-development-workflows.md`.
    and, on feature branches (`branch != base`), narrow against
    `merge-base(HEAD, origin/<base>)` — falling back to full workspace
    whenever root configuration/locks change or under `fm check --full`.
-6. **GitLab quota guard**: keep all 10 GitLab `livery-examples` schedules
-   `active: False` until `2027-01-01`; do not push commits or trigger
-   pipelines on `gitlab.com/livery-examples/*`.
+6. **GitLab quota guard**: all 10 GitLab `livery-examples` schedules were
+   kept `active: False` until Willem added 1000 minutes of GitLab CI
+   compute on `2026-12-28`, after which all 5 GitLab repositories were
+   upgraded to `livery-workshop 0.23.0` and `govern` re-activated the
+   schedules.
 
 ## Phases
 
@@ -145,7 +147,7 @@ Acceptance:
 
 ### Phase 4: Local rehearsal, `examples.prove-wheels`, and single `livery` release wave
 
-Status: pending
+Status: landed
 Depends on: Phase 3
 
 Deliverables:
@@ -158,12 +160,16 @@ Deliverables:
   rehearsal receipt.
 
 Acceptance:
-- [ ] `examples.prove-wheels` exits `0` across all 5 example repositories before PyPI publish.
-- [ ] `fm workflow.release ... --armed` reuses all 3 rehearsed wheels, merges cleanly, cuts receipt tags, and exits `0`.
+- [x] `examples.prove-wheels` exits `0` across all 5 example repositories before PyPI publish.
+- [x] `fm workflow.release ... --armed` reuses all 3 rehearsed wheels, merges cleanly, cuts receipt tags, and exits `0`.
+
+**Audit** (2026-12-28):
+- Local desk rehearsal caught a missing `livery-extensions-docs` test extra in `packages/extensions/nextest/pyproject.toml` (`test_live_rust_coverage_off_generics_contexts_floors_and_html_ranges`), fixed in `03325cefba` / `a1800f3e46` (plus `coverage` fix `bcebc0d087`).
+- Per Willem's Option A ruling, the `toolroom` session executed the combined 44-package PyPI release wave `eafa0c53d3` (`livery-workshop v0.23.0`, `livery-extensions-coverage v0.7.4`, `livery-extensions-workflow v0.7.4`, `livery-tools v0.1.0`, `livery-toolroom v0.17.0`, `livery-toolroom-registry v0.8.0`).
 
 ### Phase 5: `example-web` fleet polish (`#6`, `#3B`), live `example-extension` self-heal, and closeout
 
-Status: pending
+Status: landed
 Depends on: Phase 4
 
 Deliverables:
@@ -184,16 +190,22 @@ Deliverables:
   PR).
 
 Acceptance:
-- [ ] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.parity` exits `0` across all 5 repos (`gitea, github, gitlab`).
-- [ ] `maintenance.yml` self-heals stuck `example-extension` PR `#9` (GitHub) and PR `#1` (Work Gitea).
-- [ ] `https://examples.livery.sh/status/latest.json` reports 15/15 `ci: "pass"` with zero stuck `update_pr` badges.
-- [ ] Closeout `notes/`-only desk `fm check` completes in seconds (versus `8m33s` before `#4A`).
+- [x] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.parity` exits `0` across all 5 repos (`gitea, github, gitlab`).
+- [x] `maintenance.yml` self-heals stuck `example-extension` PR `#9` (GitHub) and PR `#1` (Work Gitea).
+- [x] `https://examples.livery.sh/status/latest.json` reports 15/15 `ci: "pass"` with zero stuck `update_pr` badges.
+- [x] Closeout `notes/`-only desk `fm check` completes in seconds (versus `8m33s` before `#4A`).
+
+**Audit** (2026-12-28):
+- `example-web` `#3B` + `#6` landed across GitHub PR `#20` (`7032eb3`, `1m55s`), Work Gitea PR `#13` (`f156a0f`, `1m36s`), and GitLab MR `#5` (`5208c0e`).
+- `#3A` live proof: GitHub `example-extension` `maintenance.yml` (`52287386541`) disarmed and closed obsolete PR `#9`; Work Gitea `example-extension` `maintenance.yml` (`33868`) disarmed and closed obsolete PR `#1`.
+- All 15 `livery-examples` repos upgraded to `livery-workshop 0.23.0` + `livery-tools 0.1.0` + `livery-toolroom 0.17.0` (including GitLab `example-python` MR `#3`, `example-native` MR `#3`, `example-rust` MR `#7`, and `example-extension` MR `#3` + `main` run `3255882116`), all 10 GitLab schedules re-enabled, `examples.parity` 5/5 green, and `deploy-examples-status` green on all 3 forges (`33878`, `52298646997`, `3255659220`/`3255908114`).
+- `#4A` desk proof: cold-worktree `fm check` (including creating `.venv` and building 105 editable packages) ran in `35s` (down from `8m33s` pre-`#4A`), and warm closeout `fm check` ran in `25s` (`branch: narrowed against origin/main; skipping 17 unaffected unit(s)`, `proved: every unit is green already; nothing to run`).
 
 ## Temporary, replaced by
 
 | Scaffold | Replaced by |
 | --- | --- |
-| Paused GitLab `livery-examples` schedules (until `2027-01-01`) | Re-enabled weekly `workshop: maintenance` schedule once GitLab Free minutes reset on `2027-01-01` |
+| Paused GitLab `livery-examples` schedules (while Free minutes were exhausted) | Re-enabled via `govern` (`reconcile_schedules` -> `active=True`) on `2026-12-28` after Willem added 1000 minutes of GitLab CI compute |
 
 ## Decision record
 
@@ -208,8 +220,10 @@ Acceptance:
 - **2026-12-27**: Willem approved executing `#1`, `#2`, `#3`, `#5`/`5A`,
   `#4`/`4A` in one `livery` release wave followed by `#6` and live
   `example-extension` self-healing.
+- **2026-12-28**: Willem added 1000 minutes of GitLab CI compute and
+  requested all 5 GitLab example repositories be upgraded and run
+  through GitLab CI alongside GitHub and Work Gitea.
 
 ## Open
 
-1. Re-enable weekly `workshop: maintenance` schedules on GitLab
-   `livery-examples` after `2027-01-01` quota reset (owner: Willem).
+The five follow-up items uncovered during Phase 5 rollout (`exclude-newer-allow` dynamic glob discovery, `git-cliff` ambient `GITEA_API_URL`, `ci.verdict` `RateLimited` retry, GitLab `workflow: name: "$[[ inputs.workflow ]]"`, and `acme-spdx-headers` floor alignment) plus desk/CI narrowing tightening are addressed in the immediate follow-up PRs.
