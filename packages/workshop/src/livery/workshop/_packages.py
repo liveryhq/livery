@@ -1911,6 +1911,11 @@ def _runtime_manifest_fallback_edges(
                         "test" if str(extra_name) == "test" else f"extra:{extra_name}"
                     )
                     _collect(reqs, kind)
+    dep_groups = data.get("dependency-groups")
+    if isinstance(dep_groups, dict):
+        for reqs in dep_groups.values():
+            if isinstance(reqs, list):
+                _collect(reqs, "test")
     return found
 
 
@@ -2554,15 +2559,23 @@ def _sparse_manifest_requirements(
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         return {}, {}
     project = data.get("project")
-    if not isinstance(project, dict):
-        return {}, {}
-    runtime = _parse_manifest_constraints(project.get("dependencies") or [])
-    extras = project.get("optional-dependencies")
-    test_reqs = (
-        _parse_manifest_constraints(extras.get("test") or [])
-        if isinstance(extras, dict)
+    runtime = (
+        _parse_manifest_constraints(project.get("dependencies") or [])
+        if isinstance(project, dict)
         else {}
     )
+    test_entries: list[str] = []
+    dep_groups = data.get("dependency-groups")
+    if isinstance(dep_groups, dict):
+        for reqs in dep_groups.values():
+            if isinstance(reqs, list):
+                test_entries.extend(item for item in reqs if isinstance(item, str))
+    extras = project.get("optional-dependencies") if isinstance(project, dict) else None
+    if isinstance(extras, dict):
+        opt_test = extras.get("test")
+        if isinstance(opt_test, list):
+            test_entries.extend(item for item in opt_test if isinstance(item, str))
+    test_reqs = _parse_manifest_constraints(test_entries)
     return runtime, test_reqs
 
 
@@ -3290,6 +3303,8 @@ def write_test_requirements(root: Path) -> list[str]:
     by_path = {package.path: package for package in packages}
     written: list[str] = []
     for package in packages:
+        if not package.directory.is_dir():
+            continue
         tested = _lifecycle.declared_test_requirements(package)
         if tested is None:
             continue

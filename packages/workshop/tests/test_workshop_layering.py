@@ -1072,3 +1072,85 @@ def test_models_test_edges_without_cycles_and_accepts_manifestless(
         "packages/a",
         "packages/b",
     ]
+
+
+def test_pep735_dependency_groups_in_sparse_fallback_and_write_test_requirements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sparse reads, fallback edges, and test writes honour PEP 735 groups."""
+    from livery.workshop import _lifecycle
+    from livery.workshop._packages import (
+        Edge,
+        _runtime_manifest_fallback_edges,
+        _sparse_manifest_requirements,
+        write_test_requirements,
+    )
+
+    # _sparse_manifest_requirements: [dependency-groups] without [project] table,
+    # non-list group values, and optional-dependencies.test winning on duplicates.
+    no_proj = (
+        b"[dependency-groups]\n"
+        b'meta = "not-a-list"\n'
+        b'test = ["acme-a>=0.1.0", { include-group = "base" }]\n'
+    )
+    assert _sparse_manifest_requirements(no_proj) == ({}, {"acme-a": ">=0.1.0"})
+
+    both = (
+        b"[project]\n"
+        b'name = "acme-b"\n'
+        b'dependencies = ["acme-c>=0.2.0"]\n'
+        b"[project.optional-dependencies]\n"
+        b'test = ["acme-a>=0.3.0,<0.4.0a0"]\n'
+        b"[dependency-groups]\n"
+        b'test = ["acme-a>=0.1.0", "acme-d>=0.5.0"]\n'
+        b'extra = ["acme-e"]\n'
+    )
+    assert _sparse_manifest_requirements(both) == (
+        {"acme-c": ">=0.2.0"},
+        {"acme-a": ">=0.3.0,<0.4.0a0", "acme-d": ">=0.5.0", "acme-e": ""},
+    )
+
+    # _runtime_manifest_fallback_edges collects PEP 735 [dependency-groups] as test.
+    pkg_dir = tmp_path / "packages" / "leaf"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "acme-leaf"\n\n'
+        "[dependency-groups]\n"
+        'test = ["acme-dep>=0.2.0,<0.3.0a0"]\n'
+        'ignored = "not-a-list"\n',
+        encoding="utf-8",
+    )
+    leaf = Package(
+        directory=pkg_dir, path="packages/leaf", name="acme-leaf", depends=()
+    )
+    assert _runtime_manifest_fallback_edges(
+        leaf, {"acme-leaf": "packages/leaf", "acme-dep": "packages/dep"}
+    ) == [Edge(path="packages/dep", kind="test", floor="0.2.0")]
+
+    # write_test_requirements skips unmaterialized package directories cleanly.
+    ghost = Package(
+        directory=tmp_path / "packages" / "ghost",
+        path="packages/ghost",
+        name="acme-ghost",
+        depends=(Edge(path="packages/dep", kind="test", floor="0.2.0"),),
+    )
+    dep_dir = tmp_path / "packages" / "dep"
+    dep_dir.mkdir(parents=True)
+    dep = Package(
+        directory=dep_dir,
+        path="packages/dep",
+        name="acme-dep",
+        depends=(),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._packages.discover_packages", lambda _r: (ghost, dep)
+    )
+    called: list[str] = []
+
+    def _declared(pkg: Package) -> dict[str, str]:
+        called.append(pkg.path)
+        return {}
+
+    monkeypatch.setattr(_lifecycle, "declared_test_requirements", _declared)
+    assert write_test_requirements(tmp_path) == []
+    assert called == ["packages/dep"]
