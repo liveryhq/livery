@@ -776,3 +776,26 @@ def test_changelog_record_normalizes_trailing_blank_lines(tmp_path: Path) -> Non
     # Regenerating a stranded entry also keeps a single trailing newline.
     _cliff.NOTES.record(package, "0.1.0", "## [0.1.0]\n\n- Updated\n\n")
     assert changelog.read_text() == "# Changelog\n\n## [0.1.0]\n\n- Updated\n"
+
+
+def test_git_cliff_strips_ambient_runner_api_url_env_vars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runner-injected ``*_API_URL`` vars never override ``cliff.toml`` ``api_url``."""
+    from livery.extensions.changelog import _cliff
+    from livery.tools.testing import answers
+
+    root, package = _cliff_workspace(tmp_path, "gitea")
+    monkeypatch.delenv("GITEA_TOKEN", raising=False)
+    monkeypatch.delenv("FORGE_TOKEN__GITEA_COM", raising=False)
+    monkeypatch.setenv("FORGE_TOKEN", "a-token")
+    monkeypatch.setenv("GITEA_API_URL", "https://gitea.example.test/api/v1")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.github.com")
+    monkeypatch.setenv("GITLAB_API_URL", "https://gitlab.example.test/api/v4")
+    with answers({("git-cliff",): "## [1.0.0]\n"}) as calls:
+        _cliff.unreleased_entry(root, package, "1.0.0")
+    child_env = calls[0].env or {}
+    assert "GITEA_API_URL" not in child_env
+    assert "GITHUB_API_URL" not in child_env
+    assert "GITLAB_API_URL" not in child_env
+    assert child_env.get("GITEA_TOKEN") == "a-token"

@@ -33,6 +33,15 @@ TOKEN_VARIABLE = {
     "gitlab": "GITLAB_TOKEN",
 }
 
+#: Runner-injected API endpoint variables that override ``cliff.toml``'s
+#: server-root ``api_url`` (e.g. Gitea ``act_runner`` sets
+#: ``GITEA_API_URL=https://<host>/api/v1``, doubling ``/api/v1/api/v1``).
+AMBIENT_API_URL_VARIABLES: tuple[str, ...] = (
+    "GITHUB_API_URL",
+    "GITEA_API_URL",
+    "GITLAB_API_URL",
+)
+
 
 def _forge_facts(root: Path) -> tuple[str, str]:
     """The contract's forge kind and url, empty when unstated."""
@@ -167,6 +176,8 @@ def _run(
         print("  writing the entry without its authors: set FORGE_TOKEN to credit them")
         command.append("--offline")
     child_env = {**os.environ}
+    for api_var in AMBIENT_API_URL_VARIABLES:
+        child_env.pop(api_var, None)
     if token:
         child_env[variable] = token
     if tools.Tool.is_live(tools.git_cliff):

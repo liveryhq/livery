@@ -345,6 +345,7 @@ def test_gitlab_spec_inputs_auto_cancel_changes_pages_cache_trigger_and_quirks()
     assert 'regex: "^[A-Za-z0-9._/-]+$"' in yml
     assert 'CI_INPUT_REF: "$[[ inputs.ref ]]"' in yml
     assert 'BOUND_REF: "$[[ inputs.ref ]]"' in yml
+    assert 'workflow:\n  name: "$[[ inputs.workflow ]]"\n' in yml
     assert "auto_cancel:\n    on_new_commit: interruptible" in yml
     assert "interruptible: true" in yml
 
