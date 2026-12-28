@@ -137,7 +137,7 @@ def test_build_cargo_and_lint_rustdoc_refuse_on_non_zero_exit(
     fake_cargo = tmp_path / "bin" / "cargo"
     monkeypatch.setattr(_steps, "resolve_rust_tool", lambda root, binary: fake_cargo)
     monkeypatch.setattr(
-        _steps, "rust_env", lambda root: {"PATH": str(fake_cargo.parent)}
+        _steps, "rust_env", lambda root, **_kw: {"PATH": str(fake_cargo.parent)}
     )
     seen: list[tuple[list[str], dict[str, str]]] = []
 
@@ -209,13 +209,15 @@ def test_lint_rustdoc_preserves_existing_rustdocflags(
     monkeypatch.setattr(footman, "run", fake_run)
 
     monkeypatch.setattr(
-        _steps, "rust_env", lambda root: {"RUSTDOCFLAGS": "--cfg docsrs"}
+        _steps, "rust_env", lambda root, **_kw: {"RUSTDOCFLAGS": "--cfg docsrs"}
     )
     _steps.lint_rustdoc(PhaseContext(root=tmp_path, packages=(pkg,)))
     assert recorded_flags[-1] == "--cfg docsrs -D warnings"
 
     monkeypatch.setattr(
-        _steps, "rust_env", lambda root: {"RUSTDOCFLAGS": "-D warnings --cfg docsrs"}
+        _steps,
+        "rust_env",
+        lambda root, **_kw: {"RUSTDOCFLAGS": "-D warnings --cfg docsrs"},
     )
     _steps.lint_rustdoc(PhaseContext(root=tmp_path, packages=(pkg,)))
     assert recorded_flags[-1] == "-D warnings --cfg docsrs"
@@ -240,7 +242,7 @@ def test_build_cargo_accepts_workspace_context_without_package(
 
     fake_cargo = tmp_path / "bin" / "cargo"
     monkeypatch.setattr(_steps, "resolve_rust_tool", lambda root, binary: fake_cargo)
-    monkeypatch.setattr(_steps, "rust_env", lambda root: {})
+    monkeypatch.setattr(_steps, "rust_env", lambda root, **_kw: {})
     calls: list[list[str]] = []
 
     def ok_run(argv: list[str], **kwargs: object) -> SimpleNamespace:
@@ -281,7 +283,7 @@ def test_build_cargo_accepts_workspace_context_without_package(
     monkeypatch.setattr(
         _steps,
         "rust_env",
-        lambda root: {"RUSTFLAGS": "-D warnings -C instrument-coverage"},
+        lambda root, **_kw: {"RUSTFLAGS": "-D warnings -C instrument-coverage"},
     )
     _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg,)))
     assert seen_rustflags[-1] == "-D warnings -C instrument-coverage"

@@ -22,7 +22,7 @@ from livery.workshop import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from livery.workshop import Package
 
@@ -236,14 +236,19 @@ def rust_toolchain_env(root: Path | None = None) -> dict[str, str]:
     return apply_allow_features_guard(root, env)
 
 
-def rust_env(root: Path | None = None) -> dict[str, str]:
+def rust_env(
+    root: Path | None = None,
+    *,
+    packages: Sequence[Package] | None = None,
+) -> dict[str, str]:
     """Return the build environment for invoking ``rustc`` and ``cargo`` in *root*.
 
     Combines [livery.extensions.rust.rust_toolchain_env][] with workspace
     ``PYO3_PYTHON`` (pointing at ``.venv``'s interpreter when present) and
     Conan ``PkgConfigDeps`` preparation (``PKG_CONFIG``, ``PKG_CONFIG_PATH``,
-    and ``WORKSHOP_CXX_STDLIB``) whenever *root* holds any ``rust`` +
-    ``conan`` consumer crate.
+    and ``WORKSHOP_CXX_STDLIB``) whenever *root* (narrowed to *packages*'
+    transitive dependency closure when given, or to ``fm-gate.json`` on
+    narrowed CI legs) holds any ``rust`` + ``conan`` consumer crate.
     """
     env = rust_toolchain_env(root)
     env.setdefault("LLVM_PROFILE_FILE", os.devnull)
@@ -256,7 +261,7 @@ def rust_env(root: Path | None = None) -> dict[str, str]:
             py_exe = venv_python(venv_dir)
             if py_exe.exists():
                 env.setdefault("PYO3_PYTHON", str(py_exe))
-        env = prepare_conan_consumers(root, env)
+        env = prepare_conan_consumers(root, env, packages=packages)
     return env
 
 

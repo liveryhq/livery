@@ -1010,7 +1010,7 @@ def test_targets_cache_steps_and_toolchain_edge_branches(
     called: list[bool] = []
     monkeypatch.setattr(_steps, "scoped_packages", lambda *_a, **_k: (pkg_b,))
     monkeypatch.setattr(_steps, "resolve_rust_tool", lambda _r, _t: Path("/cargo"))
-    monkeypatch.setattr(_steps, "rust_env", lambda _r: {})
+    monkeypatch.setattr(_steps, "rust_env", lambda _r, **_kw: {})
     monkeypatch.setattr(_steps, "_coverage_active", lambda _r: False)
     monkeypatch.setattr(
         footman, "run", lambda *_a, **_k: SimpleNamespace(code=0, stdout="", stderr="")

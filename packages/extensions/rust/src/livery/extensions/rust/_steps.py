@@ -76,7 +76,7 @@ def build_cargo(ctx: PhaseContext) -> None:
         *pkg_flags,
         *ctx.arguments,
     ]
-    env = rust_env(ctx.root)
+    env = rust_env(ctx.root, packages=targets)
     if _coverage_active(ctx.root):
         existing_flags = env.get("RUSTFLAGS", "").strip()
         if "-C instrument-coverage" not in existing_flags:
@@ -106,7 +106,7 @@ def lint_rustdoc(ctx: PhaseContext) -> None:
         mark_unit_skipped()
         return
     cargo = resolve_rust_tool(ctx.root, "cargo")
-    env = rust_env(ctx.root)
+    env = rust_env(ctx.root, packages=targets)
     existing = env.get("RUSTDOCFLAGS", "").strip()
     if "-D warnings" not in existing:
         env["RUSTDOCFLAGS"] = f"{existing} -D warnings".strip()
