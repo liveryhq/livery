@@ -1269,7 +1269,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-cmake"
-version = "0.4.1"
+version = "0.4.2"
 source = { editable = "packages/extensions/cmake" }
 dependencies = [
     { name = "livery-extensions-coverage" },
