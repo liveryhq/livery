@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.3] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+
+### Fixed
+
+- Include top-up suites in 1-shard tool subsets and isolate conan release by @willemkokke
+- Unify container bootstrap on UV_CACHE_DIR and eliminate 120s test timeouts by @willemkokke
+
+### Changed
+
+- Retire Toolenv for Env and migrate .toolenv to .toolroom by @willemkokke
+
 ## [0.5.2] - 2026-12-25
 
 ### Fixed

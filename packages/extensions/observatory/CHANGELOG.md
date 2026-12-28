@@ -9,6 +9,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.1.2] - 2026-12-28
+
+### Added
+
+- Add Traces tab with embedded Perfetto UI viewer in Observatory by @willemkokke
+- Add Run overview track, auto-expand, and fullscreen toggle to Perfetto viewer by @willemkokke
+- Persist and share Observatory tab, run, and trace view state in URL hash by @willemkokke
+
+### Fixed
+
+- Remount embedded Perfetto iframe on each trace load by @willemkokke
+
 ## [0.1.1] - 2026-12-25
 
 ### Added

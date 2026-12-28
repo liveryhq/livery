@@ -2,6 +2,12 @@
 
 All notable changes to livery-extensions-issues are documented here.
 
+## [0.2.2] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

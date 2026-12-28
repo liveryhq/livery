@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-rumdl"
-version = "0.1.1"
+version = "0.1.2"
 description = "rumdl as a check of the livery workshop: the fast Rust Markdown formatter and linter, configured by the root .rumdl.toml."
 readme = "README.md"
 license = "MIT"
@@ -23,13 +23,13 @@ classifiers = [
 
 dependencies = [
     "livery-tools>=0.1.0,<0.2.0a0",
-    "livery-workshop>=0.22.3,<0.23.0a0",
+    "livery-workshop>=0.23.0,<0.24.0a0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
-test = ["livery-footman>=0.67.1,<0.68.0a0"]
+test = ["livery-footman>=0.67.2,<0.68.0a0"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

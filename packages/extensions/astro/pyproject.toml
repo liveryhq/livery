@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-astro"
-version = "0.2.1"
+version = "0.2.2"
 description = "Astro static sites as an extension of the livery workshop: dependencies synced on pinned Node, typechecked with astro check, built into a named static output, link-checked, and previewed through fm run."
 readme = "README.md"
 license = "MIT"
@@ -21,9 +21,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-footman>=0.67.1,<0.68.0a0",
-    "livery-toolroom>=0.16.1,<0.17.0a0",
-    "livery-workshop>=0.22.3,<0.23.0a0",
+    "livery-footman>=0.67.2,<0.68.0a0",
+    "livery-toolroom>=0.17.0,<0.18.0a0",
+    "livery-workshop>=0.23.0,<0.24.0a0",
 ]
 
 [project.urls]

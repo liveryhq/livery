@@ -5,6 +5,14 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
+## [0.17.0] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+- Add multi-target toolroom stubs and spec vectors by @willemkokke
+- Enforce signed-index version floor and version_key constraints by @willemkokke
+
 ## [0.16.1] - 2026-12-25
 
 ### Added

@@ -24,8 +24,8 @@ dependencies = [
     "livery-git>=0.7.0,<0.8.0a0",
     "livery-lodge>=0.2.0,<0.3.0a0",
     "livery-tools>=0.1.0,<0.2.0a0",
-    "livery-toolroom>=0.16.1,<0.17.0a0",
-    "livery-workshop>=0.22.0,<0.23.0a0",
+    "livery-toolroom>=0.17.0,<0.18.0a0",
+    "livery-workshop>=0.23.0,<0.24.0a0",
 ]
 
 [project.optional-dependencies]

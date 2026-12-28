@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.23.0] - 2026-12-28
+
+### Added
+
+- Self-heal stuck update PRs, guard ci.rerun, and degrade main pushes by @willemkokke
+- Refresh stale desk store mirrors and narrow feature-branch checks by @willemkokke
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+- Add multi-target toolroom stubs and spec vectors by @willemkokke
+- Enforce signed-index version floor and version_key constraints by @willemkokke
+
+### Fixed
+
+- Keep whole-package tests atomic and re-exec sync on wheel upgrades by @willemkokke
+
+### Changed
+
+- Retire Toolenv for Env and migrate .toolenv to .toolroom by @willemkokke
+
 ## [0.22.15] - 2026-12-27
 
 ### Fixed

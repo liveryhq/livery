@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-clippy"
-version = "0.1.0"
+version = "0.1.1"
 description = "clippy as a check of the livery workshop: linting Rust workspace crates with warnings denied and maintaining root clippy.toml."
 readme = "README.md"
 license = "MIT"
@@ -18,15 +18,15 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-extensions-rust>=0.1.1,<0.2.0a0",
-    "livery-footman>=0.67.1,<0.68.0a0",
-    "livery-workshop>=0.22.3,<0.23.0a0",
+    "livery-extensions-rust>=0.1.9,<0.2.0a0",
+    "livery-footman>=0.67.2,<0.68.0a0",
+    "livery-workshop>=0.23.0,<0.24.0a0",
 ]
 
 [project.optional-dependencies]
 test = [
-    "livery-toolroom>=0.16.1,<0.17.0a0",
-    "livery-toolroom-registry>=0.7.1,<0.8.0a0",
+    "livery-toolroom>=0.17.0,<0.18.0a0",
+    "livery-toolroom-registry>=0.8.0,<0.9.0a0",
 ]
 
 [project.urls]

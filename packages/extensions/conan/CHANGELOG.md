@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.6] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+
+### Changed
+
+- Retire Toolenv for Env and migrate .toolenv to .toolroom by @willemkokke
+
 ## [0.3.5] - 2026-12-26
 
 ### Added

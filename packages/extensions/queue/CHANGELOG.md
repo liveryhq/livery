@@ -2,6 +2,8 @@
 
 All notable changes to livery-extensions-queue are documented here.
 
+## [0.4.2] - 2026-12-28
+
 ## [0.4.1] - 2026-12-25
 
 ### Added

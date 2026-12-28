@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-ruff"
-version = "0.6.1"
+version = "0.6.2"
 description = "Ruff as a check of the livery workshop: the formatter and the linter, configured by the root ruff.toml."
 readme = "README.md"
 license = "MIT"
@@ -22,16 +22,16 @@ classifiers = [
 ]
 dependencies = [
     "livery-tools>=0.1.0,<0.2.0a0",
-    "livery-workshop>=0.22.3,<0.23.0a0",
+    "livery-workshop>=0.23.0,<0.24.0a0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
 test = [
-    "livery-extensions-astro>=0.2.1,<0.3.0a0",
-    "livery-extensions-python>=0.7.1,<0.8.0a0",
-    "livery-footman>=0.67.1,<0.68.0a0",
+    "livery-extensions-astro>=0.2.2,<0.3.0a0",
+    "livery-extensions-python>=0.7.3,<0.8.0a0",
+    "livery-footman>=0.67.2,<0.68.0a0",
 ]
 
 [project.urls]
