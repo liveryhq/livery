@@ -39,5 +39,6 @@ packages/**/_generated/
 # The data coverage.py's meter leaves where a test run is metered.
 .coverage
 .coverage.*
+/target/
 # -- workshop: region rules, yours to edit; the render keeps it --
 # -- workshop: end rules --

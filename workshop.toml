@@ -31,10 +31,6 @@ extensions = [
     "basedpyright",
     # Each package's CHANGELOG.md, written by git-cliff at release.
     "changelog",
-    # The C and C++ formatter, in each native package's .clang-format.
-    "clang-format",
-    # The C and C++ linter, in each native package's .clang-tidy.
-    "clang-tidy",
     # Cloudflare R2, Workers Static Assets, and Pages deployment destination,
     # in a distribution of its own, livery-extensions-cloudflare.
     "cloudflare",
@@ -73,6 +69,12 @@ extensions = [
     "queue",
     # The python formatter and linter, configured by the root ruff.toml.
     "ruff",
+    # The Rust linter clippy, judging workspace crates with warnings denied.
+    "clippy",
+    # The Rust test runner cargo-nextest with JUnit timings and doctests.
+    "nextest",
+    # The Rust formatter rustfmt, configured by the root rustfmt.toml.
+    "rustfmt",
     # Toolroom registry index publisher: generates tools-publish.yml and
     # governs its protected deployment environment.
     "toolroom-registry",
@@ -295,6 +297,14 @@ floor = 100
 
 [subtrees."packages/extensions".docs]
 prefix = "workshop.extensions"
+
+[subtrees."packages/rust".docs]
+prefix = "rust"
+
+[[registries.cargo]]
+url = "https://index.crates.io/"
+publish = "https://crates.io"
+oidc = true
 
 [tests]
 selection = "off"

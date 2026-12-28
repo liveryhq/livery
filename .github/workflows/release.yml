@@ -109,6 +109,7 @@ jobs:
     needs: build
     permissions:
       contents: write
+      id-token: write
     environment: publish
     outputs:
       pending_receipts: ${{ steps.publish.outputs.pending_receipts }}
@@ -117,6 +118,7 @@ jobs:
       GIT_COMMITTER_NAME: fm
       GIT_COMMITTER_EMAIL: "fm@fm.invalid"
       UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,12 +163,13 @@ jobs:
           WORKSHOP_INPUT_REF: ${{ inputs.ref || github.sha }}
           FORGE_TOKEN: ${{ github.token }}
           UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           WORKSHOP_DRIVER: ${{ inputs.workshop }}
         run: |
           if [ -n "$WORKSHOP_DRIVER" ]; then
-            case "${WORKSHOP_DRIVER}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --no-config --isolated --no-project --default-index https://pypi.org/simple --with "livery-workshop==${WORKSHOP_DRIVER}" -- python -I -m livery.workshop._publish_entry
+            case "${WORKSHOP_DRIVER}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --no-config --isolated --no-project --default-index https://pypi.org/simple --with "livery-workshop==${WORKSHOP_DRIVER}" --with livery-extensions-rust -- python -I -m livery.workshop._publish_entry
           else
-            _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-workshop.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/ci ./packages/footman ./packages/forge ./packages/tools ./packages/git ./packages/strongroom ./packages/toolroom ./packages/workshop && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.workshop._publish_entry
+            _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-workshop+livery-extensions-rust.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/ci ./packages/footman ./packages/forge ./packages/tools ./packages/git ./packages/strongroom ./packages/toolroom ./packages/workshop ./packages/extensions/cpp ./packages/extensions/conan ./packages/extensions/rust && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.workshop._publish_entry
           fi
   # Fallback receipt tag push: runs only when publish hit GitHub's
   # workflow-file restriction on GITHUB_TOKEN.
@@ -225,7 +228,7 @@ jobs:
           WORKSHOP_DRIVER: ${{ inputs.workshop }}
         run: |
           if [ -n "$WORKSHOP_DRIVER" ]; then
-            case "${WORKSHOP_DRIVER}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --no-config --isolated --no-project --default-index https://pypi.org/simple --with "livery-workshop[github-app]==${WORKSHOP_DRIVER}" -- python -I -m livery.workshop._publish_entry --receipts-only
+            case "${WORKSHOP_DRIVER}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --no-config --isolated --no-project --default-index https://pypi.org/simple --with "livery-workshop[github-app]==${WORKSHOP_DRIVER}" --with livery-extensions-rust -- python -I -m livery.workshop._publish_entry --receipts-only
           else
-            _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-workshop--github-app.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/ci ./packages/footman ./packages/forge ./packages/tools ./packages/git ./packages/strongroom ./packages/toolroom ./packages/workshop && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.workshop._publish_entry --receipts-only
+            _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-workshop+livery-extensions-rust--github-app.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/ci ./packages/footman ./packages/forge ./packages/tools ./packages/git ./packages/strongroom ./packages/toolroom ./packages/workshop ./packages/extensions/cpp ./packages/extensions/conan ./packages/extensions/rust && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.workshop._publish_entry --receipts-only
           fi

@@ -197,10 +197,9 @@ def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
         "astro",
         "basedpyright",
         "changelog",
-        "clang-format",
-        "clang-tidy",
         "cloudflare",
         "coverage",
+        "cpp",
         "docs",
         "mkdocstrings",
         "mypy",
@@ -211,6 +210,10 @@ def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
         "python",
         "queue",
         "ruff",
+        "rust",
+        "clippy",
+        "nextest",
+        "rustfmt",
         "toolroom-registry",
         "ty",
         "workflow",
@@ -313,14 +316,25 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance() -
         "group": "ci-${{ (github.event.pull_request.number || github.ref) }}",
         "cancel-in-progress": True,
     }
-    assert "uses: actions/cache@" not in ci_text
     assert "${{ runner.temp }}/footman/toolroom/tools" not in ci_text
+    extension_caches: list[tuple[str, object, object]] = []
     for job_name, job in doc["jobs"].items():
         for step in job["steps"]:
             uses = str(step.get("uses", ""))
             assert not uses.startswith("actions/cache/save@"), (
                 f"PR/queue job {job_name} must not save caches"
             )
+            if uses.startswith("actions/cache@"):
+                extension_caches.append(
+                    (job_name, step.get("name"), step.get("with", {}).get("key"))
+                )
+    assert extension_caches == [
+        (
+            "test",
+            "Cache cargo",
+            "cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}",
+        )
+    ]
 
     warm_doc = yaml.safe_load(rendered[".github/workflows/warm-cache.yml"])
     warm = warm_doc["jobs"]["warm-cache"]
