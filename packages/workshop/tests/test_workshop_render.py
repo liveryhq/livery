@@ -665,7 +665,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
     spec_doc, doc = docs
     assert "inputs" in spec_doc["spec"]
     assert "workflow" in spec_doc["spec"]["inputs"]
-    assert doc["workflow"]["name"] == "$CI_INPUT_WORKFLOW"
+    assert doc["workflow"]["name"] == "$[[ inputs.workflow ]]"
     jobs = {
         k: v for k, v in doc.items() if k not in ("workflow", "stages", "variables")
     }

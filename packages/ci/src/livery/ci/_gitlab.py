@@ -496,7 +496,7 @@ class GitlabCI:
     ) -> str:
         lines = ["workflow:\n"]
         if multi_routed:
-            lines.append("  name: $CI_INPUT_WORKFLOW\n")
+            lines.append('  name: "$[[ inputs.workflow ]]"\n')
         if pipeline.auto_cancel:
             lines.append("  auto_cancel:\n")
             lines.append("    on_new_commit: interruptible\n")

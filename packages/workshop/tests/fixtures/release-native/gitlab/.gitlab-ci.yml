@@ -27,7 +27,7 @@ spec:
 ---
 
 workflow:
-  name: $CI_INPUT_WORKFLOW
+  name: "$[[ inputs.workflow ]]"
   auto_cancel:
     on_new_commit: interruptible
   rules:
