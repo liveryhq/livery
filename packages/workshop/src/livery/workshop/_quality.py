@@ -561,11 +561,26 @@ def _narrow_branch_decision(
         if aff.interface_packages is not None
         else affected_targets
     )
+    by_path = {pkg.path: pkg for pkg in ctx_all.packages}
     branch_changes = Changes(root, branch_changed, branch_before)
     kept_running: list[tuple[_steps.StepRecord, str, str]] = []
     narrowed_proved: set[str] = set()
     for rec, tgt, why_run in decision.running:
         if tgt != ".":
+            if tgt in aff.test_dependents and tgt not in woken_pkgs:
+                dep_pkg = by_path.get(tgt)
+                if aff.tests.get(tgt) == () and not b_why:
+                    narrowed_proved.add(_proved.unit_id(rec.name, tgt))
+                    continue
+                if (
+                    rec.phase == "test"
+                    and dep_pkg is not None
+                    and dep_pkg.test_selection == "on"
+                    and has_primary
+                    and not b_why
+                ):
+                    narrowed_proved.add(_proved.unit_id(rec.name, tgt))
+                    continue
             targets = (
                 iface_targets
                 if getattr(rec, "dependency_surface", "") == "interface"
@@ -603,7 +618,11 @@ def _narrow_branch_decision(
             kept_running.append((rec, tgt, why_run))
         else:
             narrowed_proved.add(_proved.unit_id(rec.name, tgt))
-    ctx_all = replace(ctx_all, changes=branch_changes)
+    ctx_all = replace(
+        ctx_all,
+        changes=branch_changes,
+        test_only_packages=ctx_all.test_only_packages | aff.test_dependents,
+    )
     if not narrowed_proved:
         return ctx_all, decision
     merged_proved = _keep_whole_package_tests_atomic(

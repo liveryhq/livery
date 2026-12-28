@@ -1243,3 +1243,104 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
     )
     assert set(planned_miss) == set(all_legs)
     assert "run_docs=true" in out_missing.read_text("utf-8").splitlines()
+
+
+def test_classify_changes_defers_zero_hit_test_dependents(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1-hop ``test_dependents`` with ``selection="on"`` stay neutral at 0 hits."""
+    from livery.workshop import _packages as _pkgs
+
+    work, store = _init_narrowing_workspace(tmp_path)
+    seed_dir = work / "packages" / "neutral-ext"
+    (seed_dir / "src").mkdir(parents=True)
+    (seed_dir / "workshop.toml").write_text(
+        'name = "neutral-ext"\n[ci]\nplatform-neutral = true\n',
+        encoding="utf-8",
+    )
+    (seed_dir / "src" / "ext.py").write_text("X = 1\n", encoding="utf-8")
+
+    e2e_dir = work / "packages" / "e2e"
+    (e2e_dir / "tests").mkdir(parents=True)
+    (e2e_dir / "workshop.toml").write_text(
+        'name = "e2e"\n[tests]\nselection = "on"\n',
+        encoding="utf-8",
+    )
+    (e2e_dir / "tests" / "test_e2e.py").write_text(
+        "def test_ok(): pass\n", encoding="utf-8"
+    )
+
+    seed_pkg = _pkgs.Package(
+        name="neutral-ext",
+        path="packages/neutral-ext",
+        directory=seed_dir,
+        depends=(),
+        platform_neutral=True,
+    )
+    e2e_pkg = _pkgs.Package(
+        name="e2e",
+        path="packages/e2e",
+        directory=e2e_dir,
+        depends=(_pkgs.Edge(path="packages/neutral-ext", floor="", kind="test"),),
+        platform_neutral=False,
+        test_selection="on",
+    )
+    packages = (seed_pkg, e2e_pkg)
+
+    # 0 recorded hits -> stays platform-neutral (single_runner=True).
+    monkeypatch.setattr(_plan, "affected_recorded_items", lambda *_a, **_kw: ({}, ""))
+    neutral = _plan._classify_changes(
+        work, packages, ["packages/neutral-ext/src/ext.py"], store=store
+    )
+    assert neutral.tier == "platform-neutral"
+    assert neutral.single_runner is True
+
+    # Hit inside e2e -> widens back to full (single_runner=False).
+    monkeypatch.setattr(
+        _plan,
+        "affected_recorded_items",
+        lambda *_a, **_kw: ({"test.pytest": ("packages/e2e/tests/test_e2e.py",)}, ""),
+    )
+    widened = _plan._classify_changes(
+        work, packages, ["packages/neutral-ext/src/ext.py"], store=store
+    )
+    assert widened.tier == "full"
+    assert widened.single_runner is False
+
+    # Unavailable store (store=None, no remote) keeps fail-safe full.
+    monkeypatch.setattr(
+        "livery.git.call",
+        lambda *_a, **_kw: SimpleNamespace(code=1, stdout="", stderr=""),
+    )
+    offline_full = _plan._classify_changes(
+        work,
+        packages,
+        ["packages/neutral-ext/src/ext.py"],
+        store=None,
+        fetch_reads=False,
+    )
+    assert offline_full.tier == "full"
+    assert offline_full.single_runner is False
+
+    # Cold AST proved 0 test files in e2e -> stays platform-neutral even without store.
+    from livery.workshop import _graph
+
+    monkeypatch.setattr(
+        _graph,
+        "affected_from_paths",
+        lambda *_a, **_kw: _graph.Scope(
+            packages=packages,
+            tests={"packages/e2e": ()},
+            test_dependents=frozenset({"packages/e2e"}),
+        ),
+    )
+    ast_neutral = _plan._classify_changes(
+        work,
+        packages,
+        ["packages/neutral-ext/src/ext.py"],
+        store=None,
+        fetch_reads=False,
+    )
+    assert ast_neutral.tier == "platform-neutral"
+    assert ast_neutral.single_runner is True

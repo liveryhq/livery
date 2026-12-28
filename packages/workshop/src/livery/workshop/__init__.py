@@ -252,6 +252,9 @@ if TYPE_CHECKING:
     from livery.workshop._dependencies import (
         dependencies_exclude_newer_allow as dependencies_exclude_newer_allow,
     )
+    from livery.workshop._dependencies import (
+        probe_upgrade_exclude_newer_args as probe_upgrade_exclude_newer_args,
+    )
     from livery.workshop._destinations import (
         LOCAL_FOLDER_PROVIDER as LOCAL_FOLDER_PROVIDER,
     )
@@ -1216,6 +1219,7 @@ __all__ = [
     "platform_leg",
     "platform_runners",
     "prepare_merge_commit",
+    "probe_upgrade_exclude_newer_args",
     "promote_proved_tree_to_main",
     "proved_decision",
     "proved_item_keys",
@@ -1714,6 +1718,7 @@ _EXPORTS: dict[str, str] = {
     "platform_leg": "livery.workshop._shard",
     "platform_runners": "livery.workshop._runners",
     "prepare_merge_commit": "livery.workshop._rebase",
+    "probe_upgrade_exclude_newer_args": "livery.workshop._dependencies",
     "promote_proved_tree_to_main": "livery.workshop._proved",
     "proved_decision": "livery.workshop._quality",
     "proved_item_keys": "livery.workshop._proved",
