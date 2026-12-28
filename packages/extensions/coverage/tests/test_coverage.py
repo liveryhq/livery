@@ -3031,6 +3031,70 @@ def test_a_shard_expects_parts_only_for_the_suites_its_share_touched(
     assert ran() == []
 
 
+def test_sharded_native_rust_suite_runs_on_every_shard_when_nextest_measures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from livery.workshop import Shard, leave_shard
+
+    before = datetime(2026, 10, 17, 9, 30, tzinfo=UTC)
+    rust_dir = tmp_path / "packages" / "rust" / "demo"
+    rust_dir.mkdir(parents=True)
+    rust_pkg = Package(
+        directory=rust_dir,
+        path="packages/rust/demo",
+        name="demo",
+        depends=(),
+        extensions=("rust",),
+    )
+    hybrid_dir = tmp_path / "packages" / "hybrid"
+    hybrid_dir.mkdir(parents=True)
+    hybrid_pkg = Package(
+        directory=hybrid_dir,
+        path="packages/hybrid",
+        name="hybrid",
+        depends=(),
+        extensions=("python", "rust"),
+    )
+    leave_shard(
+        tmp_path,
+        shard=Shard(2, 2),
+        digest="d",
+        items=(),
+        rows=(),
+        before=before,
+        suites=("packages/x",),
+    )
+    # Without workshop.toml: pure-Rust suite is NOT treated as nextest-sharded.
+    assert not coverage_leg._sharded_native_suite(tmp_path, rust_pkg)  # pyright: ignore[reportPrivateUsage]
+    assert coverage_leg.on_this_shard(tmp_path, (rust_pkg,)) == ()
+
+    # With workshop.toml listing coverage without nextest: excluded on shard 2.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage"]\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "livery.workshop.contributions_for",
+        lambda target, start=None: {},
+    )
+    assert not coverage_leg._sharded_native_suite(tmp_path, rust_pkg)  # pyright: ignore[reportPrivateUsage]
+    assert coverage_leg.on_this_shard(tmp_path, (rust_pkg,)) == ()
+
+    # With nextest contributing to coverage: pure-Rust suite kept on shard 2;
+    # hybrid python+rust suite is NOT treated as a pure-Rust native suite.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["nextest", "coverage"]\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "livery.workshop.contributions_for",
+        lambda target, start=None: {"nextest": {}} if target == "coverage" else {},
+    )
+    assert coverage_leg._sharded_native_suite(tmp_path, rust_pkg)  # pyright: ignore[reportPrivateUsage]
+    assert not coverage_leg._sharded_native_suite(tmp_path, hybrid_pkg)  # pyright: ignore[reportPrivateUsage]
+    assert coverage_leg.on_this_shard(tmp_path, (rust_pkg, hybrid_pkg)) == (rust_pkg,)
+
+
 def test_a_suite_the_slice_did_not_partition_leaves_its_parts_on_the_first_shard(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

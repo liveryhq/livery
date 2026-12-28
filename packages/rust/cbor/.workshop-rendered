@@ -1,0 +1,13 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "src/lib.rs",
+    "src/tests.rs"
+  ],
+  "cliff.toml": "64da116b778f40832d216b8be035bc9415f55831d3f720d7b144ed9d6b664935"
+}

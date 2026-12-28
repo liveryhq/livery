@@ -62,6 +62,9 @@ if [ "${1:-}" = github ]; then
     _ci_sync_args+=(--before-venv)
     WORKSHOP_DEFERRED_SYNC=1
     export WORKSHOP_DEFERRED_SYNC
+    _job_place RUNNER_TEMP "${RUNNER_TEMP:-}" CARGO_HOME rust \
+        || { return 1 2>/dev/null || exit 1; }
+    _place="$RUNNER_TEMP"
     if [ -n "${WORKSHOP_RUNNER_CACHE_DIR:-}" ]; then
         _cache_base="${WORKSHOP_RUNNER_CACHE_DIR%/}"
         UV_CACHE_DIR="${UV_CACHE_DIR:-$_cache_base/uv}"
@@ -74,7 +77,9 @@ elif [ "${1:-}" = gitlab ]; then
     _ci_sync_args+=(--before-venv)
     WORKSHOP_DEFERRED_SYNC=1
     export WORKSHOP_DEFERRED_SYNC
-    :
+    _job_place CI_PROJECT_DIR "${CI_PROJECT_DIR:-}" CARGO_HOME rust \
+        || { return 1 2>/dev/null || exit 1; }
+    _place="$CI_PROJECT_DIR/.workshop"
     if [ -n "${WORKSHOP_RUNNER_CACHE_DIR:-}" ]; then
         _cache_base="${WORKSHOP_RUNNER_CACHE_DIR%/}"
         UV_CACHE_DIR="${UV_CACHE_DIR:-$_cache_base/uv}"
@@ -93,6 +98,18 @@ if [ "${WORKSHOP_SYNC_TOOLS+set}" = set ]; then
         WORKSHOP_SKIP_TOOLS=1
         export WORKSHOP_SKIP_TOOLS
     fi
+fi
+_cache_root="${WORKSHOP_RUNNER_CACHE_DIR:-}"
+_cache_root="${_cache_root%/}"
+_slot="${WORKSHOP_RUNNER_SLOT:-}"
+case "$_slot" in */*|*\\*|*..*) _slot="" ;; esac
+if [ -n "$_slot" ] && [ -n "${CI_CONCURRENT_ID:-}" ]; then
+    case "$CI_CONCURRENT_ID" in */*|*\\*|*..*) ;; *) _slot="${_slot}-${CI_CONCURRENT_ID}" ;; esac
+fi
+if [ -n "$_cache_root" ]; then
+    _declared CARGO_HOME "$_cache_root"/cargo always rust 'cargo'"'"'s registry and git caches live per CI job, loop pass and scale fixture when {place} is named'
+elif [ -n "$_place" ]; then
+    _declared CARGO_HOME "$_place"/cargo always rust 'cargo'"'"'s registry and git caches live per CI job, loop pass and scale fixture when {place} is named'
 fi
 # Any uv on PATH bootstraps the venv and the first sync; when none is
 # present, install the lock's pin once under the runner's data

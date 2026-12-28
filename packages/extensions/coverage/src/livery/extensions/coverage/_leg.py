@@ -197,6 +197,19 @@ def suites_that_ran(
     return ()
 
 
+def _sharded_native_suite(root: Path, unit: Package) -> bool:
+    """Whether *unit* is a pure-Rust suite partitioned across shards by ``nextest``."""
+    from livery.extensions.coverage._parts import is_python_package, is_rust_package
+    from livery.workshop import contributions_for
+
+    return (
+        is_rust_package(unit)
+        and not is_python_package(unit)
+        and (root / "workshop.toml").is_file()
+        and "nextest" in contributions_for("coverage", root)
+    )
+
+
 def on_this_shard_units(
     root: Path, units: tuple[CoverageUnit, ...]
 ) -> tuple[CoverageUnit, ...]:
@@ -223,7 +236,7 @@ def on_this_shard_units(
                 else any(_of_unit(unit.owner, name) for name in record.items)
             )
             if unit.owner.path in partitioned
-            else record.shard.first
+            else (record.shard.first or _sharded_native_suite(root, unit.owner))
         )
     )
 
@@ -236,11 +249,12 @@ def on_this_shard(root: Path, units: tuple[Package, ...]) -> tuple[Package, ...]
     partitioned ([livery.workshop.read_shard][]). A suite the record
     names ran here where a file of it is among the items; one with no
     file among them ran on another shard, whose parts the gate job
-    folds in before the union reads. A suite the record does not name,
-    a native suite with no python test file, ran whole on the first
-    shard with every step that does not read the shard, so the first
-    shard expects its parts and every other shard does not. Without a
-    record, or on one shard of one, every unit ran whole here.
+    folds in before the union reads. Pure-Rust suites measured by
+    ``nextest`` run partitioned across every shard, so every shard
+    expects their parts; other unpartitioned native suites run whole
+    on the first shard, so the first shard expects their parts and
+    every other shard does not. Without a record, or on one shard of
+    one, every unit ran whole here.
 
     Raises:
         Failed: When the record does not read, naming why: a sharded

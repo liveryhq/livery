@@ -37,6 +37,7 @@ on:
       - "packages/lodge/src/**"
       - "packages/lodge/README.md"
       - "packages/lodge/workshop.toml"
+      - "packages/rust/cbor/**"
       - "packages/strongroom/docs/**"
       - "packages/strongroom/src/**"
       - "packages/strongroom/README.md"
