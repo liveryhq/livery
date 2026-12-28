@@ -249,7 +249,7 @@ def assert_same(a, b):
     else:
         assert a == b
 
-data = json.load(sys.stdin)
+data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
 for idx, item in enumerate(data["cases"]):
     val = from_ast(item["ast"])
     expected = bytes.fromhex(item["hex"])
@@ -266,6 +266,7 @@ for h in data["refusals"]:
 "#;
 
     let mut child = Command::new(&python)
+        .env("PYTHONUTF8", "1")
         .args(["-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
