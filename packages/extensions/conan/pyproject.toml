@@ -8,8 +8,8 @@ name = "livery-extensions-conan"
 version = "0.3.6"
 description = "A C or C++ package's conan recipe, as an extension of the livery workshop: its version stamped, its package built into the conan cache, and its release published to a conan remote, a folder or the forge's releases."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [

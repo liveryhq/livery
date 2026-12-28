@@ -33,7 +33,15 @@ LOCK = "uv.lock"
 NAMED_SETS = frozenset({"graph", "extension-sources", "declarations", "tasks"})
 
 #: Prose and licences that never belong to ``graph`` or ``extension-sources``.
-_PROSE_OR_LICENCE = ("**/*.md", "LICENSE", "**/LICENSE")
+_PROSE_OR_LICENCE = (
+    "**/*.md",
+    "LICENSE",
+    "**/LICENSE",
+    "LICENSE-MIT",
+    "**/LICENSE-MIT",
+    "LICENSE-APACHE",
+    "**/LICENSE-APACHE",
+)
 
 
 @dataclass(frozen=True)

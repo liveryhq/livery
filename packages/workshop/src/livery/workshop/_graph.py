@@ -1289,9 +1289,33 @@ def workshop_toml_affected(
 
     tokens = set(delta.tokens)
     delta_matched = False
+    affected: set[str] = set()
     all_keys = set(old_data) | set(new_data)
     for key in all_keys:
         if key == "destinations":
+            continue
+        if key == "toolchain":
+            old_tc_raw = old_data.get("toolchain")
+            new_tc_raw = new_data.get("toolchain")
+            if (old_tc_raw is not None and not isinstance(old_tc_raw, Mapping)) or (
+                new_tc_raw is not None and not isinstance(new_tc_raw, Mapping)
+            ):
+                return None
+            old_tc = old_tc_raw or {}
+            new_tc = new_tc_raw or {}
+            from livery.workshop._composition import extension_set
+
+            for ext_key in set(old_tc) | set(new_tc):
+                if old_tc.get(ext_key) == new_tc.get(ext_key):
+                    continue
+                owners = {pkg.path for pkg in packages if ext_key in extension_set(pkg)}
+                if owners:
+                    affected |= owners
+                    delta_matched = True
+                elif ext_key in tokens:
+                    delta_matched = True
+                else:
+                    return None
             continue
         if key == "workspace":
             old_ws = old_data.get("workspace")
@@ -1332,7 +1356,6 @@ def workshop_toml_affected(
     if old_dests is None or new_dests is None:
         return None
 
-    affected: set[str] = set()
     for dkey in set(old_dests) | set(new_dests):
         old_entry = old_dests.get(dkey)
         new_entry = new_dests.get(dkey)

@@ -8,8 +8,8 @@ name = "livery-extensions-workflow"
 version = "0.7.5"
 description = "Trunk-based + pull-request + release-train workflow extension for the livery workshop."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [

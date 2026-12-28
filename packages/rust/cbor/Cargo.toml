@@ -4,11 +4,16 @@
 name = "livery-cbor"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 description = "Deterministic RFC 8949 CBOR codec for the Livery ecosystem."
 readme = "README.md"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 authors = ["Willem Kokke <mail@willem.net>"]
 repository = "https://github.com/liveryhq/livery"
+homepage = "https://livery.sh"
+keywords = ["cbor", "deterministic", "canonical", "no-std", "rfc8949"]
+categories = ["encoding", "no-std", "parser-implementations"]
+exclude = ["workshop.toml", ".workshop-rendered", "cliff.toml", "docs/"]
 
 [features]
 default = ["std"]

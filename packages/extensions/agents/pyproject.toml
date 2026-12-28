@@ -10,8 +10,8 @@ name = "livery-extensions-agents"
 version = "0.2.3"
 description = "Coding agents for the livery workshop: AGENTS.md, the delivered guidance rules, skills, hooks and hook verbs for the agents a workspace enables."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [

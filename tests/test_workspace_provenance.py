@@ -55,7 +55,8 @@ def test_the_channels_land_where_the_workspace_knows_them() -> None:
         "overrides/main.html": "computed",
         "AGENTS.md": "yours",
         "notes/20260830-development-workflows.md": "yours",
-        "LICENSE": "starter",
+        "LICENSE-MIT": "starter",
+        "LICENSE-APACHE": "starter",
         (
             "packages/workshop/src/livery/workshop/content/"
             "fragments/interaction-voice.md"

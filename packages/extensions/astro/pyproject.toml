@@ -10,8 +10,8 @@ name = "livery-extensions-astro"
 version = "0.2.2"
 description = "Astro static sites as an extension of the livery workshop: dependencies synced on pinned Node, typechecked with astro check, built into a named static output, link-checked, and previewed through fm run."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [

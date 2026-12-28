@@ -10,8 +10,8 @@ name = "livery-git"
 version = "0.7.3"
 description = "Git access for the livery ecosystem: every call a function of the repository's root, through the tool store's pinned git."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [

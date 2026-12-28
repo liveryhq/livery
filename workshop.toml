@@ -9,6 +9,7 @@ description = "The livery ecosystem monorepo (virtual root)."
 namespace = "livery"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 copyright-year = "2026"
+license = "MIT OR Apache-2.0"
 # The extensions, each by the name its distribution declares in the
 # workshop.extensions entry point group, written as the canonical list:
 # no extension another listed one requires, each after the ones it
@@ -204,6 +205,9 @@ profile = true
 # Keep the newest 20 runs of pushed Perfetto traces so origin's trace
 # channel stays bounded to ~15-20 MiB packed instead of accumulating 100 runs.
 profile-window = 20
+
+[toolchain.rust]
+rust-version = "1.100"
 
 [toolroom-publish]
 # Settings for the generated Tier-1 isolated tools-publish.yml workflow

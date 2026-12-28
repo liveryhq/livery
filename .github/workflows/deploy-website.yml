@@ -13,6 +13,8 @@ on:
       - "packages/*/pyproject.toml"
       - "packages/footman/docs/examples/index.py"
       - "packages/extensions/**/extension.toml"
+      - "packages/website/LICENSE-APACHE"
+      - "packages/website/LICENSE-MIT"
       - "packages/website/README.md"
       - "packages/website/astro.config.mjs"
       - "packages/website/cliff.toml"

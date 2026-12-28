@@ -10,8 +10,8 @@ name = "livery-extensions-clang-tidy"
 version = "0.3.4"
 description = "clang-tidy as a check of the livery workshop: each cpp package's sources, judged by its own .clang-tidy over its build's compilation database."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [
