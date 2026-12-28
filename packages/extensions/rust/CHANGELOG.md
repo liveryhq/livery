@@ -4,6 +4,16 @@ All notable changes to livery-extensions-rust are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.9] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+
+### Changed
+
+- Retire Toolenv for Env and migrate .toolenv to .toolroom by @willemkokke
+
 ## [0.1.8] - 2026-12-26
 
 ### Fixed
