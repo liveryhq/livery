@@ -9,6 +9,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.8.2] - 2026-12-28
+
+### Changed
+
+- Retire Toolenv for Env and migrate .toolenv to .toolroom by @willemkokke
+
 ## [0.8.1] - 2026-12-25
 
 ### Added
