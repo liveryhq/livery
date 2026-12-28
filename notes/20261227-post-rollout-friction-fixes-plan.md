@@ -116,7 +116,7 @@ Acceptance:
 
 ### Phase 3: Stale desk mirror refresh and feature-branch narrowing (`#4A`)
 
-Status: pending
+Status: landed
 Depends on: Phase 2
 
 Deliverables:
@@ -133,10 +133,15 @@ Deliverables:
   `packages/extensions/workflow/tests/`.
 
 Acceptance:
-- [ ] `fm -C=.claude/worktrees/feat-desk-check-branch-narrowing check` exits `0` with `100.0%` coverage on changed lines.
-- [ ] `ensure_fresh_desk_mirror()` fetches once when `origin/main` advances and makes zero network fetches when current.
-- [ ] Feature-branch `notes/`-only desk `fm check` skips unaffected package units, `drift.check`, and `layering.*`, while `--full` and root-config edits run everything.
-- [ ] Running `fm check` on `main` never branch-narrows.
+- [x] `fm -C=.claude/worktrees/feat-desk-check-branch-narrowing check` exits `0` with `100.0%` coverage on changed lines.
+- [x] `ensure_fresh_desk_mirror()` fetches once when `origin/main` advances and makes zero network fetches when current.
+- [x] Feature-branch `notes/`-only desk `fm check` skips unaffected package units, `drift.check`, and `layering.*`, while `--full` and root-config edits run everything.
+- [x] Running `fm check` on `main` never branch-narrows.
+
+**Audit** (2026-12-28):
+- `fm -C=.claude/worktrees/feat-desk-check-branch-narrowing check` exited `0` (`ok check (17m18s)` running concurrently with PR `#2464`'s check; 443 unit(s) proved green, `packages/extensions/workflow: 87.0%`, `packages/workshop: 89.7%` local / union judged, zero coverage hints).
+- Confirmed live during the Phase 3 run itself: `ensure_fresh_desk_mirror()` refreshed the stale desk mirror (`store: 8 ref(s) changed, 13 mirrored`) and `_narrow_branch_decision()` narrowed the feature branch (`branch: narrowed against origin/main; skipping 61 unaffected unit(s) (pass --full for all)`).
+- Unit tests in `packages/workshop/tests/test_workshop_desk_narrowing.py` and `packages/extensions/workflow/tests/test_workflow_submit_pregate.py` cover stamp creation, zero-fetch current mirror, non-`main` base stamps, fetch failure preservation, `notes/`-only narrowing (category `"notes"` skips `lint.prose` too), recorded item wakeups, `_provider_closure_touched`, root `workshop.toml` full fallback, `main` never narrowing, and `_submit._gate()` forwarding `base`.
 
 ### Phase 4: Local rehearsal, `examples.prove-wheels`, and single `livery` release wave
 

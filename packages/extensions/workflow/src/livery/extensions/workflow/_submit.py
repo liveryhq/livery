@@ -1335,6 +1335,7 @@ def _gate(fix: bool = False, *, root: Path, base: str = "main") -> None:
     from livery.git import fetched_snapshot
     from livery.workshop import (
         ONE,
+        ensure_fresh_desk_mirror,
         say_skipped,
         state_store,
     )
@@ -1347,8 +1348,9 @@ def _gate(fix: bool = False, *, root: Path, base: str = "main") -> None:
 
     with contextlib.suppress(git.GitError):
         git.fetch(root)
+    ensure_fresh_desk_mirror(root, base=base)
     with fetched_snapshot(state_store(root)):
-        decided = _proved_decision(root, run=None, trigger="", shard=ONE)
+        decided = _proved_decision(root, run=None, trigger="", shard=ONE, base=base)
     if decided is not None:
         _ctx_all, decision, _plat = decided
         if not decision.running:
