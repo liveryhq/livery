@@ -1903,15 +1903,16 @@ def dispatch_flow(
                 stamping, missing_tags = older[0]
                 missing = list(missing_tags)
                 receipts = list(missing_tags)
-        if not missing:
+        if not missing and not (again or workshop):
             return [
                 f"  every receipt is cut ({', '.join(receipts)}): nothing to dispatch"
             ]
+    missing_label = ", ".join(missing) or "none"
     live = [run for run in _wave_runs(repo) if run.status != "completed"]
     if live:
         return [
             f"  the wave is already in flight: run {live[0].id};"
-            f" uncut so far: {', '.join(missing)}"
+            f" uncut so far: {missing_label}"
         ]
     _require_release_squash(root, stamping, base)
     if not workshop and not again:
@@ -1940,7 +1941,7 @@ def dispatch_flow(
         # uncut until someone reads the log.
         fail(
             f"the forge refused the dispatch: {error}; uncut:"
-            f" {', '.join(missing)}. Nothing started; on GitHub the job"
+            f" {missing_label}. Nothing started; on GitHub the job"
             " needs the actions: write grant, and the recovery by hand"
             f" is `{footman.prog()} workflow.release.dispatch`"
         )
@@ -1953,7 +1954,7 @@ def dispatch_flow(
             driver = f" driven by {workshop}" if workshop else ""
             return [
                 f"  dispatched the wave at {stamping[:12]}{driver}: run {new[0].id};"
-                f" uncut: {', '.join(missing)}"
+                f" uncut: {missing_label}"
             ]
         time.sleep(interval)
     return [
