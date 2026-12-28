@@ -1824,7 +1824,7 @@ def _prune_uv_cache_dir(cache_dir: Path) -> None:
     """Prune unreferenced entries from *cache_dir* using the locked ``uv``."""
     import os as _os
 
-    from livery.toolroom import tools
+    import livery.tools as tools
 
     tools.uv.opts(recorded=False, env={**_os.environ, "UV_CACHE_DIR": str(cache_dir)})(
         "cache", "prune"
@@ -3610,7 +3610,7 @@ def prune_uv_cache_editables(
     if run_prune is not None:
         run_prune(cache_dir)
     else:
-        import livery.toolroom.tools as tools
+        import livery.tools as tools
 
         tools.uv.opts(
             nofail=True,

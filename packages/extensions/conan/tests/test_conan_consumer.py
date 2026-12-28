@@ -354,7 +354,7 @@ def test_cmake_conan_environment_and_container_helpers_cover_both_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover ``cmake_conan_environment``, ``conan_version``, and container helpers."""
-    from livery.toolroom.env import Home
+    from livery.toolroom import Home
     from livery.workshop import _tools
 
     root = tmp_path / "ws"
@@ -823,7 +823,7 @@ def test_cmake_conan_environment_linux_sets_and_mounts_uv_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Linux container env resolves/mounts UV_CACHE_DIR and receipted uv."""
-    from livery.toolroom.env import Home
+    from livery.toolroom import Home
 
     root = tmp_path / "ws"
     root.mkdir()

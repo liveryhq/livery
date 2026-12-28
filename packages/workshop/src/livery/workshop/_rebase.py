@@ -540,7 +540,7 @@ def _is_generated_trigger(path: str) -> bool:
         (
             "packages/workshop/",
             "packages/forge/",
-            "packages/toolroom-env/",
+            "packages/toolroom/",
             "packages/extensions/",
         )
     )

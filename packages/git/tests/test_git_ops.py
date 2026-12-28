@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery import git
 from livery.git import _ops
 
@@ -154,7 +154,7 @@ def test_call_hands_each_argument_to_the_tool_as_the_object_it_is(
     repo: tuple[Path, Path],
 ) -> None:
     from livery.footman import Secret
-    from livery.toolroom.tools.testing import answers
+    from livery.tools.testing import answers
 
     # A Secret that reaches the tool handle unchanged is shown as ***;
     # one turned into a plain str on the way would be shown in the clear.

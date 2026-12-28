@@ -918,7 +918,7 @@ def test_a_github_job_restores_caches_read_only_and_warms_on_main(
 ) -> None:
     import yaml
 
-    from livery.toolroom.env import CACHE_DIRS, LAYOUT_VERSION
+    from livery.toolroom import CACHE_DIRS, LAYOUT_VERSION
     from livery.workshop._ci_generate import generate
 
     version = f"v{LAYOUT_VERSION}"

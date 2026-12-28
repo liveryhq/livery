@@ -21,14 +21,14 @@ classifiers = [
     "Typing :: Typed",
 ]
 
-# The bench runs under footman, writes the stubs of
-# livery.toolroom.tools, and reads and writes the tool records through
-# the store: all three are runtime dependencies, and a consumer of the
-# handles never installs the bench.
+# The bench runs under footman, reads and writes tool records through
+# livery-toolroom (which also renders the stubs), and invokes the handle
+# runtime in livery-tools: all three are runtime dependencies, and a
+# consumer of the handles never installs the bench.
 dependencies = [
     "livery-footman>=0.67.1,<0.68.0a0",
     "livery-toolroom>=0.16.1,<0.17.0a0",
-    "livery-toolroom-env>=0.5.4,<0.6.0a0",
+    "livery-tools>=0.1.0,<0.2.0a0",
 ]
 
 [project.optional-dependencies]
@@ -39,7 +39,7 @@ test = [
     # cannot introspect.
     "mkdocs>=1.6",
     # The suite drives the store's records, which strongroom names.
-    "livery-strongroom>=0.6.2,<0.7.0a0",
+    "livery-strongroom>=0.6.4,<0.7.0a0",
     # test_publish_entry exercises the isolated Cloudflare R2 deploy entry.
     "livery-extensions-cloudflare>=0.4.1,<0.5.0a0",
 ]

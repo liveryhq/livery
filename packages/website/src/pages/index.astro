@@ -14,13 +14,14 @@ const facts = readWorkspaceFacts();
 ---
 <Base
   title="livery.sh: Typed Python tasks, typed CLI tools, and one workflow across every repository"
-  description="Start with footman, a Python task runner with 20 ms shell completion and zero runtime dependencies. Add toolroom for typed CLI handles and SHA-256 pinned binaries. Grow into workshop when you want one gate, CI, releases, and coding-agent workflow across GitHub, Gitea, and GitLab."
+  description="Start with footman, a Python task runner with 20 ms shell completion and zero runtime dependencies. Add tools for typed CLI handles and toolroom for SHA-256 pinned binaries. Grow into workshop when you want one gate, CI, releases, and coding-agent workflow across GitHub, Gitea, and GitLab."
 >
   <Header />
   <main>
     <HeroWorkbench heroTasksCode={facts.heroTasksCode} />
     <AdoptionLadder
       footman={facts.footman}
+      tools={facts.tools}
       toolroom={facts.toolroom}
       workshop={facts.workshop}
     />
@@ -31,8 +32,8 @@ const facts = readWorkspaceFacts();
       extensionCount={facts.extensionCount}
       workshop={facts.workshop}
       footman={facts.footman}
+      tools={facts.tools}
       toolroom={facts.toolroom}
-      toolroomStore={facts.toolroomStore}
       git={facts.git}
       strongroom={facts.strongroom}
       forge={facts.forge}
@@ -61,12 +62,12 @@ const facts = readWorkspaceFacts();
     const heroMeta = document.getElementById("hero-meta");
     const metaCopy: Record<string, string> = {
       footman: "0 runtime deps · 20 ms completion · 5 shells",
-      toolroom: "0 runtime deps · generated from --help · SHA-256 lock",
+      toolroom: "livery-tools: 0 runtime deps · generated from --help · toolroom: SHA-256 lock",
       workshop: "one gate · Linux / macOS / Windows · GitHub / Gitea / GitLab",
     };
     const installByTab: Record<string, string> = {
       footman: "uv add --dev livery-footman",
-      toolroom: "uv add --dev livery-toolroom",
+      toolroom: "uv add --dev livery-tools",
       workshop: "fm self.add livery-workshop",
     };
     const heroTabs = document.querySelectorAll<HTMLButtonElement>("[data-hero-tab]");
@@ -105,7 +106,7 @@ const facts = readWorkspaceFacts();
           ["feat/astro-site", "local branch from git"],
           ["release/0.62", "local branch from git"],
         ],
-        source: "Source: suggest(branches) · live git branches via toolroom",
+        source: "Source: suggest(branches) · live git branches via tools",
       },
       region: {
         prompt: "fm deploy --region=",
@@ -166,7 +167,7 @@ const facts = readWorkspaceFacts();
       });
     });
 
-    // Toolroom call inspector
+    // tools call inspector
     const trCalls: Record<string, { sig: string; argv: string; note: string }> = {
       ruff: {
         sig: "ruff.check(*files: str, fix: bool = False, select: list[str] | None = None, ...)",

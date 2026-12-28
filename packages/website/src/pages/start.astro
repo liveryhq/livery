@@ -674,7 +674,7 @@ const extRequires = readExtensionRequires();
             })}
             ${choiceCard({
               id: "layer:toolroom",
-              title: "Reproducible CLI tools only (toolroom-env)",
+              title: "Reproducible CLI tools only (toolroom)",
               badge: "toolroom.toml",
               summary: "Lock and install verified binaries into `.toolroom/` using the standalone `toolroom` CLI.",
               pro: "Zero commitment to a task runner or CI system; works in any repo.",
@@ -1410,7 +1410,7 @@ const extRequires = readExtensionRequires();
 
     function renderNextStepsHtml(): string {
       if (state.layer === "toolroom") {
-        const install = state.hasFm ? "" : "uv tool install livery-toolroom-env\n";
+        const install = state.hasFm ? "" : "uv tool install livery-toolroom\n";
         const cmd = `${install}# Save toolroom.toml to your project root, then:\ntoolroom lock\ntoolroom create\neval "$(toolroom env --shell posix)"`;
         return `
           <div class="toggle-row">

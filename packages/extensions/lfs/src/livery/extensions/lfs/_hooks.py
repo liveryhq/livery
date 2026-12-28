@@ -59,7 +59,7 @@ def install(ctx: PhaseContext) -> None:
         Failed: when ``git lfs install --local`` or ``git lfs pull``
             exits non-zero, with git-lfs's own words.
     """
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     if not (ctx.root / ".git").exists():
         return

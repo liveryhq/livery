@@ -34,8 +34,8 @@ ALLOWED = (
     "livery-forge",
     "livery.footman",
     "livery-footman",
-    "livery.toolroom.tools",
-    "livery-toolroom",
+    "livery.tools",
+    "livery-tools",
     # The workshop's forge CI outage-valve variable forwarded into Actions workflows.
     "LIVERY_SKIP_RUNNERS",
 )
@@ -70,6 +70,7 @@ _LOCAL_SOURCES = "".join(
     for distribution, member in (
         ("livery-workshop", "workshop"),
         ("livery-forge", "forge"),
+        ("livery-tools", "tools"),
         ("livery-toolroom", "toolroom"),
         ("livery-footman", "footman"),
         # The drive's root lists cmake and nanobind, which ship as
@@ -209,7 +210,7 @@ def _driven_root(tmp_path: Path) -> tuple[Path, dict[str, str]]:
             "run",
             "python",
             "-c",
-            "import livery.toolroom.tools as t;"
+            "import livery.tools as t;"
             " t.conan.opts(nofail=False)('profile', 'detect', '--exist-ok')",
         ],
     ):

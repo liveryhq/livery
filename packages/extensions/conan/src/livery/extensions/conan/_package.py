@@ -23,11 +23,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.footman import fail
 
 if TYPE_CHECKING:
-    from livery.toolroom.tools import Result
+    from livery.tools import Result
     from livery.workshop import ManifestEdge, ManifestIdentity, Package, RegistryTarget
 
 
@@ -488,7 +488,7 @@ def _conan(package_dir: Path, *args: str, env: dict[str, str] | None = None) -> 
     """
     child_env = {**os.environ, **(env or {})}
     if tools.Tool.is_live(tools.conan):
-        from livery.toolroom.env import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+        from livery.toolroom import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
         from livery.workshop import deployed_tool, undeployed, workspace_root
 
         ws_root = next(
@@ -542,7 +542,7 @@ def cache_name(name: str, version: str, host: str = "") -> str:
     *host* defaults to the machine running this, as the store keys
     hosts.
     """
-    from livery.toolroom.env import host_key
+    from livery.toolroom import host_key
 
     return CACHE_NAME.format(
         name=name,
@@ -720,7 +720,7 @@ def collected_caches(package: Package, version: str) -> list[Path]:
     caches read this: the releases route attaches them, and the folder
     and remote routes restore them before the upload.
     """
-    from livery.toolroom.env import HOSTS
+    from livery.toolroom import HOSTS
 
     dist = package.directory / "dist"
     named = (dist / cache_name(package.name, version, host) for host in HOSTS)

@@ -12,7 +12,7 @@ import pytest
 from livery.extensions.python import _stubs
 from livery.footman import Failed
 from livery.strongroom import Entry, MissingObject, Store, Tree, cbor
-from livery.toolroom.env import (
+from livery.toolroom import (
     LOCK_FILE,
     Artifact,
     Catalogue,
@@ -209,8 +209,8 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
     assert _stubs.handles_path(root).read_text() == (
         "# Rendered by `fm toolroom.restub`: the handles this workspace\n"
         "# locks. Do not edit by hand.\n"
-        "from livery.toolroom.tools import Result\n"
-        "from livery.toolroom.stubs.ruff import Ruff as Ruff\n"
+        "from livery.tools import Result\n"
+        "from livery.tools_stubs.stubs.ruff import Ruff as Ruff\n"
         "\n"
         "ruff: Ruff[Result]\n"
     )
@@ -219,7 +219,7 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
         "handles.pyi",
         "ruff.pyi",
     ]
-    assert not _stubs.typings_dir(root).joinpath("livery", "toolroom", "tools").exists()
+    assert not _stubs.typings_dir(root).joinpath("livery", "toolroom").exists()
     assert _stubs.stubs_present(root) == 1
     again = _stubs.write_stubs(root)
     assert again.written == () and again.kept == ("ruff",)

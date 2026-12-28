@@ -213,7 +213,7 @@ def current(root: Path) -> str:
 def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
     """Why the tool receipts do not match ``toolroom.lock``; empty when they do.
 
-    Delegates to [livery.toolroom.env.Env.check][] so version
+    Delegates to [livery.toolroom.Env.check][] so version
     mismatches, deployment or graph digest drift, missing views, and
     broken entry points all trigger reconciliation. The stubs the
     checkers read stand beside the receipts: a checkout locked for this
@@ -225,7 +225,7 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
     """
     import platform
 
-    from livery.toolroom.env import LOCK_FILE, Env, Lock, LockError, host_key
+    from livery.toolroom import LOCK_FILE, Env, Lock, LockError, host_key
     from livery.workshop._entry import skip_tools, sync_tools_subset
     from livery.workshop._tools import tool_artifacts_current
 

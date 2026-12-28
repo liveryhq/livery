@@ -26,7 +26,7 @@ def _link_matching_bins(
 
 
 def _real_store_home(src_receipts: dict[str, object]) -> object:
-    from livery.toolroom.env import Home, ToolReceipt
+    from livery.toolroom import Home, ToolReceipt
     from livery.workshop._tools import store_home
 
     for receipt in src_receipts.values():
@@ -55,7 +55,7 @@ def materialise_test_env(
         The names of tools whose receipts were written into *dummy_root*.
     """
     from livery.footman import fail
-    from livery.toolroom.env import LOCK_FILE, EnvError, Home
+    from livery.toolroom import LOCK_FILE, EnvError, Home
     from livery.workshop._tools import (
         bin_dir,
         catalogue,

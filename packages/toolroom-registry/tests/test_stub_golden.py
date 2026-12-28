@@ -15,8 +15,13 @@ from pathlib import Path
 
 import pytest
 
-from livery.toolroom.env import Catalogue, Record, observations, records_in
-from livery.toolroom.tools.stub import render_observation
+from livery.toolroom import (
+    Catalogue,
+    Record,
+    observations,
+    records_in,
+    render_python_observation,
+)
 
 GOLDENS = Path(__file__).resolve().parent / "goldens"
 
@@ -57,7 +62,7 @@ def test_the_goldens_cover_what_the_renderer_must_keep_deliberate():
 def test_a_golden_record_renders_to_its_checked_in_stub(name: str, version: str):
     path = golden_path(name, version)
     assert path.is_file(), f"{path} is missing; run `fm toolroom.goldens` and commit it"
-    rendered = render_observation(
+    rendered = render_python_observation(
         name, Catalogue.of_records(GOLDENS / "records").observation(name, version)
     )
     assert rendered == path.read_text(encoding="utf-8"), (

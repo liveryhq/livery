@@ -55,7 +55,7 @@ def requirement_writers(package: Package) -> tuple[RequirementWriter, ...]:
 
 
 def test_requirements(package: Package) -> Mapping[str, str]:
-    """The package's ``test`` extra, each name to its constraint."""
+    """The package's ``test`` extra and ``[dependency-groups]`` entries."""
     return _backend.declared_test_requirements(package)
 
 

@@ -21,9 +21,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import livery.footman as footman
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.footman import fail
-from livery.toolroom.tools import pytest
+from livery.tools import pytest
 from livery.workshop import Neighbours, Package, Query, SourceReferences
 
 if TYPE_CHECKING:
@@ -1261,14 +1261,30 @@ TEST_EXTRA = "test"
 
 
 def declared_test_requirements(package: Package) -> dict[str, str]:
-    """The package's ``test`` extra, name to constraint text.
+    """The package's ``test`` extra and ``[dependency-groups]`` entries.
 
-    Read from ``[project.optional-dependencies] test``; the layering
+    Reads PEP 735 ``[dependency-groups]`` first and ``[project.optional-dependencies]
+    test`` second so the optional extra wins on duplicate names. The layering
     lint compares these against the contract's test edges. Empty for a
-    package that declares no such extra.
+    package that declares neither.
     """
-    extras = _project_table(package).get("optional-dependencies") or {}
-    return _constraints(extras.get(TEST_EXTRA) or [])
+    pyproject = package.directory / "pyproject.toml"
+    if not pyproject.is_file():
+        return {}
+    data = tomllib.loads(pyproject.read_text("utf-8"))
+    entries: list[object] = []
+    dep_groups = data.get("dependency-groups")
+    if isinstance(dep_groups, dict):
+        for reqs in dep_groups.values():
+            if isinstance(reqs, list):
+                entries.extend(reqs)
+    project = data.get("project")
+    extras = project.get("optional-dependencies") if isinstance(project, dict) else None
+    if isinstance(extras, dict):
+        test_reqs = extras.get(TEST_EXTRA)
+        if isinstance(test_reqs, list):
+            entries.extend(test_reqs)
+    return _constraints(item for item in entries if isinstance(item, str))
 
 
 def _project_table(package: Package) -> dict[str, Any]:

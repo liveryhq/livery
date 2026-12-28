@@ -24,10 +24,10 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from livery.toolroom.env import HOSTS
+from livery.toolroom import HOSTS
 
 if TYPE_CHECKING:
-    from livery.toolroom.env import Record, Store
+    from livery.toolroom import Record, Store
     from livery.toolroom_registry._drivers import Driver
     from livery.toolroom_registry._verify import VerifierRunner
 
@@ -86,7 +86,7 @@ def lists_assets(driver: Driver) -> bool:
 
 def _fetch(url: str) -> bytes:
     """The bytes at *url*, retried on a transient failure; the seam a test replaces."""
-    from livery.toolroom.env import fetch_bytes
+    from livery.toolroom import fetch_bytes
 
     return fetch_bytes(url, connect_timeout=10.0, transfer_timeout=600.0)
 
@@ -121,7 +121,7 @@ def record_version(
             record does not track, a release with no asset for any
             host, or a host whose deployment does not resolve whole.
     """
-    from livery.toolroom.env import Artifact, RecordError
+    from livery.toolroom import Artifact, RecordError
     from livery.toolroom_registry import _provision, _verify
 
     if not lists_assets(driver):
@@ -167,7 +167,7 @@ def record_version(
         except _provision.ProvisionError:
             absent.append(host)
             continue
-        from livery.toolroom.env import FetchError, origin_matches
+        from livery.toolroom import FetchError, origin_matches
 
         if record.allowed_origins and not any(
             origin_matches(url, origin) for origin in record.allowed_origins

@@ -213,7 +213,7 @@ def test_the_changelog_runs_offline_when_no_credential_is_in_reach(
     # Without the token the run must go offline instead, or every
     # release on a private forge dies at the changelog.
     from livery.extensions.changelog import _cliff
-    from livery.toolroom.tools.testing import answers
+    from livery.tools.testing import answers
 
     root, package = _cliff_workspace(tmp_path, "gitea")
     for name in ("GITEA_TOKEN", "FORGE_TOKEN", "FORGE_TOKEN__GITEA_COM"):
@@ -243,7 +243,7 @@ def test_a_dev_build_s_excerpt_asks_the_forge_for_no_author(
     # every pull request the forge holds, once per package: the excerpt
     # goes offline with the credential in reach, and says nothing of it.
     from livery.extensions.changelog import _cliff
-    from livery.toolroom.tools.testing import answers
+    from livery.tools.testing import answers
 
     root, package = _cliff_workspace(tmp_path, "gitea")
     monkeypatch.delenv("GITEA_TOKEN", raising=False)
@@ -277,8 +277,8 @@ def test_a_refused_author_lookup_says_what_to_check(
 
     from livery.extensions.changelog import _cliff
     from livery.forge import ForgeError, RateLimited
-    from livery.toolroom.tools import Result
-    from livery.toolroom.tools.testing import answers
+    from livery.tools import Result
+    from livery.tools.testing import answers
 
     root, package = _cliff_workspace(tmp_path, "gitea")
     monkeypatch.delenv("GITEA_TOKEN", raising=False)
@@ -329,7 +329,7 @@ def test_a_missing_git_cliff_names_the_dependency(
     assert "git-cliff is not installed" in str(unreceipted.value)
 
     # The seam every handle call leaves through, standalone or hosted.
-    monkeypatch.setattr("livery.toolroom.tools._host.run", _absent)
+    monkeypatch.setattr("livery.tools._host.run", _absent)
     with pytest.raises(_FAILURES) as caught:
         _cliff.unreleased_entry(root, package)
     assert "git-cliff" in str(caught.value) and "fm sync" in str(caught.value)
@@ -531,7 +531,7 @@ def test_git_cliff_bumps_as_the_workshop_derives(
     # The release train derives the version itself and hands it to
     # git-cliff; the template's [bump] rules answer the same version,
     # so git-cliff run by hand agrees with the train.
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.workshop._shipped_files import deliver
     from livery.workshop._versions import derive_version
 
@@ -568,7 +568,7 @@ def test_git_cliff_retries_transient_errors_and_fails_fast_on_deterministic(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from livery.extensions.changelog import _cliff
-    from livery.toolroom.tools import Result
+    from livery.tools import Result
 
     root, package = _cliff_workspace(tmp_path, "github")
     monkeypatch.setenv("GITHUB_TOKEN", "tok")
@@ -581,7 +581,7 @@ def test_git_cliff_retries_transient_errors_and_fails_fast_on_deterministic(
             calls.append(1)
             return next(queue)
 
-        monkeypatch.setattr("livery.toolroom.tools._host.run", _fake_run)
+        monkeypatch.setattr("livery.tools._host.run", _fake_run)
         return calls
 
     # 1. Transient TLS/network error succeeds on retry 2.
@@ -648,7 +648,7 @@ def test_git_cliff_falls_back_to_offline_after_429_rate_limit(
 ) -> None:
     """HTTP 429 exhausting retries falls back to --offline; offline failure fails."""
     from livery.extensions.changelog import _cliff
-    from livery.toolroom.tools import Result
+    from livery.tools import Result
 
     root, package = _cliff_workspace(tmp_path, "gitlab")
     monkeypatch.setenv("GITLAB_TOKEN", "tok")
@@ -661,7 +661,7 @@ def test_git_cliff_falls_back_to_offline_after_429_rate_limit(
             seen.append(args)
             return next(queue)
 
-        monkeypatch.setattr("livery.toolroom.tools._host.run", _fake_run)
+        monkeypatch.setattr("livery.tools._host.run", _fake_run)
         return seen
 
     rate_limited = Result(101, stderr="HTTP 429 Too Many Requests")
@@ -701,7 +701,7 @@ def test_notes_entry_explicit_offline_flag_forces_offline_even_with_version_and_
 ) -> None:
     """Explicit offline=True runs git-cliff --offline even with version and token."""
     from livery.extensions.changelog import _cliff
-    from livery.toolroom.tools.testing import answers
+    from livery.tools.testing import answers
 
     root, package = _cliff_workspace(tmp_path, "github")
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
@@ -724,7 +724,7 @@ def test_multi_root_package_uses_package_path_in_cliff_config_and_tag(
 ) -> None:
     """Multi-root packages use <package.path>/v<semver> in cliff.toml and --tag."""
     from livery.extensions.changelog import _cliff
-    from livery.toolroom.tools.testing import answers
+    from livery.tools.testing import answers
     from livery.workshop import Package
     from livery.workshop._shipped_files import deliver
 

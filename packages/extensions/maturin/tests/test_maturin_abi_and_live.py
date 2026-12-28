@@ -24,7 +24,7 @@ import pytest
 import livery.extensions.coverage as coverage
 import livery.extensions.python as python
 import livery.extensions.rust as rust
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from extensions_maturin_workspace import IDENTITY, REPO_ROOT, seed_into
 from livery.extensions.coverage import _format as cov_format
 from livery.extensions.coverage import _pages as cov_pages

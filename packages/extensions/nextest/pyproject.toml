@@ -30,7 +30,7 @@ test = [
     "livery-extensions-pytest>=0.8.1,<0.9.0a0",
     "livery-extensions-python>=0.7.1,<0.8.0a0",
     "livery-extensions-rustfmt>=0.1.0,<0.2.0a0",
-    "livery-toolroom-env>=0.5.4,<0.6.0a0",
+    "livery-toolroom>=0.16.1,<0.17.0a0",
     "livery-toolroom-registry>=0.7.1,<0.8.0a0",
 ]
 

@@ -10,16 +10,18 @@ from typing import Any
 import pytest
 
 from livery.footman import Failed
-from livery.toolroom.env import (
+from livery.toolroom import (
     Artifact,
     Ensured,
     Layout,
+    Option,
     Record,
     RecordDelta,
     StoreError,
+    ToolSpec,
+    Verb,
     resolve,
 )
-from livery.toolroom.tools.stub import Option, ToolSpec, Verb
 from livery.toolroom_registry import _tasks
 from toolroom_registry_readings import repository_records  # noqa: F401
 

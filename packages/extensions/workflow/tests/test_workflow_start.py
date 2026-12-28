@@ -73,7 +73,7 @@ def rig(
 
 
 def _quiet_provision(monkeypatch: pytest.MonkeyPatch) -> None:
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
 
     monkeypatch.setattr(
         "livery.extensions.workflow._start.tools",
@@ -225,7 +225,7 @@ def test_start_opens_provisions_recovers_and_reenters_worktree(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
 
     root, fake = rig
     repo = fake.repository("willemkokke", "livery")
@@ -354,7 +354,7 @@ def test_start_from_refuses_unpushed_parent_then_records_stack(
 def test_open_work_and_agent_launch_helpers(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.workshop._env_tasks import START_PATH_VARIABLE
 
     def _missing(*_a: object, **_k: object) -> object:

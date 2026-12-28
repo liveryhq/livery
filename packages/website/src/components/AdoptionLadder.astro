@@ -3,11 +3,12 @@ import { DOCS_ORIGIN, type PackageFacts } from "../lib/repo";
 
 interface Props {
   footman: PackageFacts;
+  tools: PackageFacts;
   toolroom: PackageFacts;
   workshop: PackageFacts;
 }
 
-const { footman, toolroom, workshop } = Astro.props;
+const { footman, tools, toolroom, workshop } = Astro.props;
 ---
 <section id="ladder" class="band">
   <div class="container section-pad">
@@ -51,25 +52,25 @@ const { footman, toolroom, workshop } = Astro.props;
         <div>
           <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; margin-bottom:0.75rem;">
             <span class="mono muted" style="font-size:0.74rem;">02 &middot; TYPED CLI &amp; PINS</span>
-            <span class="badge warn">{toolroom.status} &middot; {toolroom.minor}</span>
+            <span class="badge warn">{tools.status} &middot; {tools.minor}</span>
           </div>
-          <h3 class="mono" style="margin:0 0 0.4rem; font-size:1.2rem;">toolroom</h3>
+          <h3 class="mono" style="margin:0 0 0.4rem; font-size:1.2rem;">tools + toolroom</h3>
           <p class="muted" style="margin:0; font-size:0.88rem;">
-            Call any CLI program as typed Python with stubs generated from <code class="mono">--help</code>, plus a machine-wide SHA-256 pinned binary store shared across checkouts.
+            Call any CLI program as typed Python with <code class="mono">{tools.distribution}</code> stubs generated from <code class="mono">--help</code>, paired with <code class="mono">toolroom</code>'s machine-wide SHA-256 pinned binary store shared across checkouts.
           </p>
           <div class="code-box">
             <div style="color:var(--term-muted);"># works in any script or test</div>
-            <div>uv add --dev {toolroom.distribution}</div>
+            <div>uv add --dev {tools.distribution}</div>
             <div style="color:var(--term-muted); margin-top:0.45rem;"># mechanical flag translation</div>
             <div>ruff.check("src", fix=True)</div>
           </div>
         </div>
         <div class="card-foot">
-          <div class="muted"><strong style="color:var(--fg);">Stop here?</strong> Yes. Zero runtime deps; auto-integrates if footman is present.</div>
+          <div class="muted"><strong style="color:var(--fg);">Stop here?</strong> Yes. <code class="mono">{tools.distribution}</code> has zero runtime deps; auto-integrates if footman is present. Add <code class="mono">{toolroom.distribution}</code> for pinned binaries.</div>
           <div class="link-row">
-            <a href={`${DOCS_ORIGIN}/packages/toolroom/`} class="accent" style="font-weight:500;">Docs &#8599;</a>
-            <a href={`${DOCS_ORIGIN}/packages/toolroom/playground/`} class="muted">Playground &#8599;</a>
-            <a href={`${DOCS_ORIGIN}/packages/toolroom-env/`} class="muted">Tool store &#8599;</a>
+            <a href={`${DOCS_ORIGIN}/packages/tools/`} class="accent" style="font-weight:500;">Docs &#8599;</a>
+            <a href={`${DOCS_ORIGIN}/packages/tools/playground/`} class="muted">Playground &#8599;</a>
+            <a href={`${DOCS_ORIGIN}/packages/toolroom/`} class="muted">Tool store &#8599;</a>
           </div>
         </div>
       </article>
@@ -82,7 +83,7 @@ const { footman, toolroom, workshop } = Astro.props;
           </div>
           <h3 class="mono" style="margin:0 0 0.4rem; font-size:1.2rem;">workshop</h3>
           <p class="muted" style="margin:0; font-size:0.88rem;">
-            Composes <code class="mono">footman</code>, <code class="mono">toolroom</code>, <code class="mono">forge</code>, and opt-in language extensions into one gate, CI matrix, release train, docs site, and coding-agent workflow.
+            Composes <code class="mono">footman</code>, <code class="mono">tools</code>, <code class="mono">toolroom</code>, <code class="mono">forge</code>, and opt-in language extensions into one gate, CI matrix, release train, docs site, and coding-agent workflow.
           </p>
           <div class="code-box">
             <div style="color:var(--term-muted);"># try locally without a forge</div>

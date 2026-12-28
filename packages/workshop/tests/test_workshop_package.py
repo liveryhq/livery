@@ -37,7 +37,7 @@ def test_the_workshop_wheel_ships_the_base_alone(tmp_path: Path) -> None:
     import zipfile
     from importlib.metadata import distribution
 
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     # It declares no extension: every extension ships in a distribution
     # of its own, and the wheel's one footman plugin is the base's.

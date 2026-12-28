@@ -47,7 +47,7 @@ docs = []
 dev = [
     # Typed tool handles tasks.py runs through.
     "livery-footman>=0.52.2",
-    "livery-toolroom>=0.6.2",
+    "livery-tools>=0.1.0",
     # The workspace members, so root tests import them; an entry may
     # carry extras the dev loop needs.
     "acme-echo",

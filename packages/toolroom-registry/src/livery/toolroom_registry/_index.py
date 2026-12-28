@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from livery.strongroom import Digest, Entry, Store
-    from livery.toolroom.env import Record
+    from livery.toolroom import Record
 
 import json
 import os
@@ -532,7 +532,7 @@ def load_records(records: Path) -> list[Record]:
         RecordError: for a record that does not validate, as the store
             refuses it.
     """
-    from livery.toolroom.env import Record, records_in
+    from livery.toolroom import Record, records_in
 
     return [Record.load(path) for path in records_in(records)]
 
@@ -608,7 +608,7 @@ def _published_state_from_url(
     import urllib.request
 
     from livery.strongroom import Digest
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         DEFAULT_INDEX_KEYS,
         KEYS_FILE,
         key_id,
@@ -781,7 +781,7 @@ def build(
         ValueError: for a corrupt existing pointer or missing live pointer
             without *bootstrap*.
     """
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         BUILD_FILE,
         KEYS_FILE,
         RECORD_SUFFIX,
@@ -1032,7 +1032,7 @@ def materialise_core(store: Store, record: Record) -> Digest:
 
 def materialise_surface(store: Store, record: Record) -> Digest | None:
     """Land *record*'s CLI surfaces as a separate tree, or `None` if unread."""
-    from livery.toolroom.env import observations
+    from livery.toolroom import observations
 
     seen = observations(record)
     if not seen:
@@ -1066,7 +1066,7 @@ def materialise(store: Store, record: Record) -> tuple[Digest, Digest | None]:
 
 
 def _deployment(record: Record, version: str, host: str) -> dict[str, Any]:
-    from livery.toolroom.env import resolve
+    from livery.toolroom import resolve
 
     return resolve(record, version, host).to_json()
 

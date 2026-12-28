@@ -20,7 +20,15 @@ from typing import Any
 import pytest
 
 from livery.footman import _globals
-from livery.toolroom.tools.stub import NameCollision, Option, ToolSpec, Verb, render
+from livery.toolroom import (
+    NameCollision,
+    Option,
+    ToolSpec,
+    Verb,
+)
+from livery.toolroom import (
+    render_python_stub as render,
+)
 from livery.toolroom_registry import _drivers, _toolhelp, _toolspec
 from toolroom_registry_readings import repository_records  # noqa: F401
 
@@ -190,7 +198,7 @@ def test_a_tools_own_switches_come_from_its_record_and_reads_inherit_them(
     """
     from pathlib import Path
 
-    from livery.toolroom.env import Record
+    from livery.toolroom import Record
     from livery.toolroom_registry import _drivers
 
     record = Record.load(Path(__file__).resolve().parents[1] / "records" / "gh.jsonl")
@@ -285,7 +293,7 @@ def test_clap_options_negations_and_choices():
     # `--watch` must NOT inherit the negation of the option printed below it.
     assert got["watch"].negation == ""
     assert got["color"].choices == ("auto", "always", "never")
-    assert got["color"].type_name == "choice"
+    assert got["color"].type_name == "str"
     assert got["line_length"].default == "88"
     assert got["fix"].type_name == "bool"
     assert got["line_length"].type_name == "str"
@@ -405,11 +413,14 @@ def test_optional_value_option_is_neither_switch_nor_required_value():
         "                          commit message\n"
     )
     got = flags(_toolhelp.parse_help(text, name="commit"))
-    assert got["gpg_sign"].type_name == "optvalue"
+    assert got["gpg_sign"].type_name == "str"
+    assert got["gpg_sign"].optional_value is True
     assert got["gpg_sign"].negation == "--no-gpg-sign"
-    assert got["untracked_files"].type_name == "optvalue"
-    # A required value (no brackets) stays a plain value, not optvalue.
+    assert got["untracked_files"].type_name == "str"
+    assert got["untracked_files"].optional_value is True
+    # A required value (no brackets) stays a plain value, not optional_value.
     assert got["message"].type_name == "str"
+    assert got["message"].optional_value is False
 
 
 def test_commander_and_summary_skips_usage():
@@ -668,8 +679,7 @@ def test_rendered_stub_imports_only_what_it_uses():
     # verb, and `uv tool` would otherwise write `class Tool(Tool)`. The rest
     # import bare: reader-facing names in every hover.
     assert (
-        "from livery.toolroom.tools import Argv, Flag\n"
-        "from livery.toolroom.tools import Tool as ToolBase"
+        "from livery.tools import Argv, Flag\nfrom livery.tools import Tool as ToolBase"
     ) in plain
 
     choosy = render(
@@ -896,7 +906,7 @@ def test_positionals_accept_paths():
 
 
 def test_every_driver_maps_to_a_bridge_attribute():
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     for driver in _drivers.DRIVERS:
         assert isinstance(getattr(tools, driver.key), tools.Tool)
@@ -1119,7 +1129,7 @@ def test_color_probes_git_as_flag_forced(capsys):
 
 
 def test_colorprobe_categorises_git_and_unprobed():
-    from livery.toolroom.tools.stub import ToolSpec
+    from livery.toolroom import ToolSpec
     from livery.toolroom_registry import _colorprobe, _drivers
 
     git = _drivers._resolve("git")
@@ -1270,7 +1280,7 @@ def test_audit_strict_gives_automation_something_to_trip_on(stubs, capsys):
 
 @needs_ruff
 def test_audit_reports_a_runtime_table_that_disagrees(stubs, monkeypatch):
-    import livery.toolroom.tools as bridge
+    import livery.tools as bridge
     from livery.toolroom_registry import _tasks as tools_tasks
 
     monkeypatch.setitem(bridge._NEGATIONS, "ruff", {"fix": "--never-fix"})
@@ -1280,7 +1290,7 @@ def test_audit_reports_a_runtime_table_that_disagrees(stubs, monkeypatch):
 
 @needs_uv
 def test_audit_reports_a_wrappers_table_that_disagrees(stubs, monkeypatch):
-    import livery.toolroom.tools as bridge
+    import livery.tools as bridge
     from livery.toolroom_registry import _tasks as tools_tasks
 
     monkeypatch.setitem(bridge._WRAPPERS, "uv", frozenset({"run"}))  # missing tool.run
@@ -1324,7 +1334,7 @@ def test_a_tool_with_no_entry_point_is_not_a_click_tool():
 
 
 def test_an_entry_point_that_is_not_click_falls_through(monkeypatch):
-    import livery.toolroom.tools as bridge
+    import livery.tools as bridge
 
     monkeypatch.setattr(
         bridge, "_console_entrypoint", lambda name: SimpleNamespace(load=lambda: len)
@@ -1333,7 +1343,7 @@ def test_an_entry_point_that_is_not_click_falls_through(monkeypatch):
 
 
 def test_an_entry_point_that_will_not_import_is_not_a_spec(monkeypatch):
-    import livery.toolroom.tools as bridge
+    import livery.tools as bridge
 
     def explode():
         raise ImportError("that tool is broken")
@@ -1931,7 +1941,7 @@ def test_toolroom_docs_writes_tool_pages_and_colour_and_retires_pages_verb(
     res = Runner().invoke("toolroom.docs", tasks=tree, cwd=tmp_path)
     assert res.ok, res.stderr
 
-    out = tmp_path / "packages" / "toolroom" / "docs" / "_generated"
+    out = tmp_path / "packages" / "tools" / "docs" / "_generated"
     assert (out / "tools" / "index.md").is_file()
     assert (out / "nav.tools.toml").is_file()
     assert (out / "colour.md").is_file()
@@ -1974,7 +1984,7 @@ def test_every_driver_mirrors_how_tools_py_builds_its_tool():
     drifted once (the Tool was in-process, the driver never said so, so its
     stub read "available"), so the two are pinned to each other here.
     """
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     for driver in _drivers.DRIVERS:
         tool = getattr(tools, driver.key)
@@ -2056,7 +2066,7 @@ def test_click_arguments_give_the_shape_exactly():
 
 
 def test_stub_renders_positional_only_and_keyword_only():
-    from livery.toolroom.tools.stub import Option
+    from livery.toolroom import Option
 
     # A keyword-only verb (positional="none") with an option forbids positionals
     # via `*,`; the option must be passed by keyword.
@@ -2092,7 +2102,7 @@ def test_stub_renders_positional_only_and_keyword_only():
 
 
 def test_stub_falls_back_when_the_lead_collides_with_an_option():
-    from livery.toolroom.tools.stub import Option
+    from livery.toolroom import Option
 
     verb = Verb(
         name="pip_install",
@@ -2483,7 +2493,7 @@ def test_version_tuple_reads_the_leading_integers_and_stops():
     "not newer". The chain breaks the tie on publication date; the snapshot
     guard, which has no second date to consult, declines to move.
     """
-    from livery.toolroom.tools import version_tuple
+    from livery.tools import version_tuple
 
     assert version_tuple("2.55.0") == (2, 55, 0)
     assert version_tuple("0.6.0-wk.5") == (0, 6, 0)  # the tail is anybody's grammar
@@ -2731,7 +2741,7 @@ def test_click_extraction_requires_the_import_and_the_binary_to_agree(monkeypatc
     """
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as bridge
+    import livery.tools as bridge
 
     driver = _drivers.find("mkdocs")
     assert driver is not None

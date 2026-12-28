@@ -265,7 +265,7 @@ def test_a_literal_program_name_is_caught(tmp_path: Path) -> None:
     # none of them names a program this tree could have resolved.
     (tmp_path / "bad.py").write_text(
         "import sys\nimport livery.footman as footman\n"
-        "import livery.toolroom.tools as tools\n\n"
+        "import livery.tools as tools\n\n"
         "def go() -> None:\n"
         '    tools.git.opts(nofail=True)("status")\n'
         '    footman.run([sys.executable, "-c", "pass"])\n'

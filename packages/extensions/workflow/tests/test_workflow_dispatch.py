@@ -414,9 +414,9 @@ def test_release_driver_and_dispatch_refuse_injected_workshop_versions(
     rig: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """release.driver and dispatch_flow reject non-version --workshop payloads."""
+    import livery.tools as tools
     from livery.extensions.workflow import _release, _release_driver
     from livery.footman import Failed
-    from livery.toolroom import tools
 
     called: list[tuple[str, ...]] = []
     monkeypatch.setattr(tools, "uv", lambda *args, **_kw: called.append(args))

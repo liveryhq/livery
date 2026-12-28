@@ -451,3 +451,49 @@ def test_a_source_that_does_not_parse_or_is_gone_is_left_out(tmp_path: Path) -> 
     parsed = _parse.parsed_source(broken)
     assert parsed is not None
     assert [reference.name for reference in parsed.references] == ["os"]
+
+
+def test_declared_test_requirements_reads_dependency_groups(tmp_path: Path) -> None:
+    """PEP 735 `[dependency-groups]` satisfies test edges without a `test` extra."""
+    low = _python_member(tmp_path, "low", '[project]\nname = "livery-low"\n', "python")
+    missing = Package(
+        directory=tmp_path / "packages" / "missing",
+        path="packages/missing",
+        name="livery-missing",
+        depends=(),
+        extensions=("python",),
+    )
+    assert _python.declared_test_requirements(missing) == {}
+
+    grouped = _python_member(
+        tmp_path,
+        "grouped",
+        (
+            '[project]\nname = "livery-grouped"\n'
+            '\n[dependency-groups]\ntest = ["livery-low", {include-group = "other"}]\n'
+            'other = ["pytest"]\n'
+            'ignored = "not-a-list"\n'
+        ),
+        "python",
+    )
+    assert _python.declared_test_requirements(grouped) == {
+        "livery-low": "",
+        "pytest": "",
+    }
+    assert _python.declare_test_requirement(grouped, low, "") == []
+    assert "optional-dependencies" not in (
+        grouped.directory / "pyproject.toml"
+    ).read_text(encoding="utf-8")
+
+    # Optional extra wins on duplicate names.
+    both = _python_member(
+        tmp_path,
+        "both",
+        (
+            '[project]\nname = "livery-both"\n'
+            '\n[project.optional-dependencies]\ntest = ["livery-low>=2.0.0"]\n'
+            '\n[dependency-groups]\ntest = ["livery-low>=1.0.0"]\n'
+        ),
+        "python",
+    )
+    assert _python.declared_test_requirements(both) == {"livery-low": ">=2.0.0"}

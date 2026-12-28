@@ -57,7 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from livery.toolroom.env import HOSTS, fetch_file, fetch_json, npm_cli
+from livery.toolroom import HOSTS, fetch_file, fetch_json, npm_cli
 from livery.toolroom_registry._drivers import Driver
 
 
@@ -350,7 +350,7 @@ def _place_interpreter(bindir: Path, target: Path) -> Path | None:
         pass
     if os.name != "nt":  # pragma: no cover - POSIX symlinks do not fail
         return None
-    from livery.toolroom.env import write_trampoline
+    from livery.toolroom import write_trampoline
 
     (bindir / "python.cmd").unlink(missing_ok=True)
     return write_trampoline(bindir / "python.exe", target)
@@ -420,7 +420,7 @@ def _node_tier(prefix: Path, drivers: list[Driver]) -> list[Outcome]:
     of them; a package whose driver names bun is installed by the
     provisioned bun as well.
     """
-    from livery.toolroom.env import bun_global_project
+    from livery.toolroom import bun_global_project
 
     if not drivers:
         return []
@@ -679,7 +679,7 @@ def _platform_tokens(host: str = "") -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 def _pick_asset(assets: list[tuple[str, str]], *, host: str = "") -> tuple[str, str]:
     """The one asset for *host*, or this OS and CPU; archives before bare binaries."""
-    from livery.toolroom.env import ARCHIVE_SUFFIXES
+    from livery.toolroom import ARCHIVE_SUFFIXES
 
     os_aliases, arch_aliases = _platform_tokens(host)
 
@@ -739,7 +739,7 @@ def _get_json(url: str) -> Any:
     Raises:
         ProvisionError: when the URL cannot be read or answers no JSON.
     """
-    from livery.toolroom.env import FetchError
+    from livery.toolroom import FetchError
 
     try:
         return fetch_json(url)
@@ -753,7 +753,7 @@ def _download(url: str, prefix: Path) -> Path:
     Raises:
         ProvisionError: when the URL cannot be read after the store's tries.
     """
-    from livery.toolroom.env import FetchError
+    from livery.toolroom import FetchError
 
     try:
         return fetch_file(url, prefix / ".cache")
@@ -788,7 +788,7 @@ def place_binary(
         ProvisionError: when the archive will not unpack or holds no
             such file.
     """
-    from livery.toolroom.env import ARCHIVE_SUFFIXES, UnpackError, unpack
+    from livery.toolroom import ARCHIVE_SUFFIXES, UnpackError, unpack
 
     if windows is None:
         windows = os.name == "nt"
@@ -844,7 +844,7 @@ def write_launcher(
     into.mkdir(parents=True, exist_ok=True)
     lead = "".join(f" {arg}" for arg in args)
     if windows:
-        from livery.toolroom.env import is_script_target, write_trampoline
+        from livery.toolroom import is_script_target, write_trampoline
 
         if is_script_target(target):
             (into / f"{name}.exe").unlink(missing_ok=True)

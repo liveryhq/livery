@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from livery.toolroom.env import LOCK_FILE
+from livery.toolroom import LOCK_FILE
 from livery.workshop import _reconcile, _sync
 from livery.workshop._fragment_engine import LOCAL_RECEIPT, apply_untracked
 from livery.workshop._tools import receipts_dir

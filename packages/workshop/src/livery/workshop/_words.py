@@ -404,7 +404,7 @@ def run_tool(
     Raises:
         Failed: when the tool exits non-zero, with the handle's reason.
     """
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.footman import RunFailed
 
     handle = getattr(tools, tool)
@@ -559,7 +559,7 @@ def _explain_availability(record: StepRecord, root: Path) -> list[str]:
 
 def _shown(argv: tuple[str, ...]) -> list[str]:
     """*argv* as the tool's handle spells its command, else as written."""
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     handle = getattr(tools, argv[0], None)
     if handle is None:

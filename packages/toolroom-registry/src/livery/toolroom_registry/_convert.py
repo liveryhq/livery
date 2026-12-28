@@ -29,7 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from livery.toolroom.env import (
+from livery.toolroom import (
     HOSTS,
     LAYOUT_KEYS,
     VERSION_VAR,
@@ -1240,7 +1240,7 @@ def _admit_hosts(
         if host not in host_candidates:
             continue
         asset_name, url, meta = host_candidates[host]
-        from livery.toolroom.env import origin_matches
+        from livery.toolroom import origin_matches
 
         if allowed_origins and not any(origin_matches(url, o) for o in allowed_origins):
             raise ConversionError(

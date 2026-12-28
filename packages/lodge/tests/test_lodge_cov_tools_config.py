@@ -132,7 +132,7 @@ def test_tools_sync_and_binary_materialization_and_errors(
     import http.server
     import threading
 
-    from livery.toolroom.env import (
+    from livery.toolroom import (
         Artifact,
         Catalogue,
         Env,
@@ -243,7 +243,7 @@ def test_tools_sync_and_binary_materialization_and_errors(
         )
 
         # Receipt matches version/host, but candidate file is missing.
-        from livery.toolroom.env import ToolReceipt
+        from livery.toolroom import ToolReceipt
 
         stale_receipt = ToolReceipt(
             tool="gitea",

@@ -27,15 +27,13 @@ dependencies = [
     # silent un-starving). 0.52.2 is the first livery-footman: the
     # workshop imports livery.footman directly, never the shim.
     "livery-footman>=0.67.1,<0.68.0a0",
-    # 0.7.0 is the first livery-toolroom with the livery.toolroom
-    # namespace, whose tools module the workshop imports; the release
-    # act's lowest-direct leg installs the floor and proves it.
-    "livery-toolroom>=0.16.1,<0.17.0a0",
+    # The typed CLI handle runtime that the workshop imports.
+    "livery-tools>=0.1.0,<0.2.0a0",
     # Every git call the workshop makes goes through livery.git.
     "livery-git>=0.7.2,<0.8.0a0",
     # The tool records, the catalogue and the lock: what `fm toolroom.*`
     # resolves against.
-    "livery-toolroom-env>=0.5.4,<0.6.0a0",
+    "livery-toolroom>=0.16.1,<0.17.0a0",
     # Content-addressed digest grammar and allowlist for release manifests.
     "livery-strongroom>=0.6.4,<0.7.0a0",
     # The fragment engine's renderer: one compiled template per

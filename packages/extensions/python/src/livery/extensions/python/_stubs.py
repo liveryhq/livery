@@ -1,7 +1,7 @@
 """Python `.pyi` stub generation under `typings/` for locked toolroom tools.
 
 Owned by the python extension so Python repositories automatically
-refresh `typings/livery/toolroom/stubs/` and `handles.pyi` on `fm sync`,
+refresh `typings/livery/tools_stubs/stubs/` and `handles.pyi` on `fm sync`,
 `fm toolroom.lock`, `fm toolroom.add`, and `fm toolroom.restub`, while
 non-Python repositories (C++, Astro, Rust) generate no Python stubs.
 """
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from livery.footman import Failed, fail, prog
-from livery.toolroom.env import (
+from livery.toolroom import (
     DOWNLOAD_KINDS,
     LOCK_FILE,
     Catalogue,
@@ -29,18 +29,19 @@ from livery.toolroom.env import (
     TableError,
     host_key,
     index_source,
+    python_class_name,
     read_table,
     records_source,
+    render_python_observation,
     source_mark,
     version_key,
 )
-from livery.toolroom.tools.stub import class_name, render_observation
 from livery.workshop import store_home
 
 TYPINGS = "typings"
 """The directory under the repository root holding the workspace's tool stubs."""
 
-TYPINGS_PACKAGE = ("livery", "toolroom")
+TYPINGS_PACKAGE = ("livery", "tools_stubs")
 """Namespace under `TYPINGS` holding `stubs/` and `handles.pyi`."""
 
 STUBS_RECEIPT = ".workshop/state/stubs.json"
@@ -159,15 +160,15 @@ def handles_index(names: list[str]) -> str:
     lines = [
         f"# Rendered by `{prog()} toolroom.restub`: the handles this workspace",
         "# locks. Do not edit by hand.",
-        "from livery.toolroom.tools import Result",
+        "from livery.tools import Result",
     ]
     lines += [
-        f"from livery.toolroom.stubs.{name} import"
-        f" {class_name(name)} as {class_name(name)}"
+        f"from livery.tools_stubs.stubs.{name} import"
+        f" {python_class_name(name)} as {python_class_name(name)}"
         for name in names
     ]
     lines.append("")
-    lines += [f"{name}: {class_name(name)}[Result]" for name in names]
+    lines += [f"{name}: {python_class_name(name)}[Result]" for name in names]
     return "\n".join(lines) + "\n"
 
 
@@ -229,6 +230,7 @@ def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
     local = records_source(table, root)
     lock = _load_lock(root)
     locked = dict(lock.tools) if lock is not None else {}
+    shutil.rmtree(typings_dir(root).joinpath("livery", "toolroom"), ignore_errors=True)
     shutil.rmtree(
         typings_dir(root).joinpath(*TYPINGS_PACKAGE, "tools"), ignore_errors=True
     )
@@ -270,7 +272,7 @@ def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
                 fail(str(error))
             skipped[name] = str(error)
             continue
-        text = render_observation(name, obs)
+        text = render_python_observation(name, obs)
         path = directory / f"{name}.pyi"
         if path.is_file() and path.read_text(encoding="utf-8") == text:
             kept.append(name)

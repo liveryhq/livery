@@ -10,7 +10,7 @@
         "tasks.py": [
           "from typing import Literal",
           "from livery.footman import fail, run, task",
-          "from livery.toolroom.tools import pytest, ruff",
+          "from livery.tools import pytest, ruff",
           "",
           "@task(rehearse=True)",
           "def lint(fix: bool = False):",

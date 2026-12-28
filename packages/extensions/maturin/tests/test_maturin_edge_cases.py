@@ -20,7 +20,7 @@ import pytest
 import livery.extensions.coverage as coverage
 import livery.extensions.rust as rust
 import livery.footman as footman
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.extensions.maturin import (
     _build,
     _cargo_deps,

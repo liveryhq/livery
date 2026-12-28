@@ -28,7 +28,7 @@ def _registry(port: int) -> str:
 
 def _point_the_remote(url: str, cwd: Path) -> None:
     """Point conan's ``workshop`` remote at *url*, as a release does first."""
-    from livery.toolroom.tools import conan
+    from livery.tools import conan
 
     added = conan.opts(cwd=cwd, env=dict(os.environ), nofail=True, recorded=False)(
         "remote", "add", "workshop", url, "--force"
@@ -38,7 +38,7 @@ def _point_the_remote(url: str, cwd: Path) -> None:
 
 def _remotes(home: Path, cwd: Path) -> dict[str, str]:
     """The remotes conan lists in *home*, name to URL, read from its JSON."""
-    from livery.toolroom.tools import conan
+    from livery.tools import conan
 
     listed = conan.opts(
         cwd=cwd,
@@ -72,7 +72,7 @@ def pass_environment(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
 def test_the_runner_probe_refuses_a_missing_runner_and_a_missing_socket(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     answer = {"code": 1, "stdout": ""}
     seen: list[tuple[str, ...]] = []

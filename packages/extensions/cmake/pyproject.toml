@@ -28,7 +28,7 @@ dependencies = [
     "livery-git>=0.7.2,<0.8.0a0",
     # The store's cmake, ctest and measurers, each through its toolroom
     # handle, so the version is the one the checkout's lock pins.
-    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-tools>=0.1.0,<0.2.0a0",
     "livery-workshop>=0.22.3,<0.23.0a0",
 ]
 

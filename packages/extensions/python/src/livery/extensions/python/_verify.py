@@ -69,7 +69,7 @@ def install(venv: Path, python: str, requirement: str, index: str) -> int:
     a plain one outside the workspace: no lock, no editable members,
     so the package can only come from the index.
     """
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.workshop import venv_python
 
     made = toolroom.uv.opts(nofail=True)("venv", str(venv), "--python", python)

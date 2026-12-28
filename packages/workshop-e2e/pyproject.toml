@@ -23,8 +23,8 @@ dependencies = [
     "livery-forge>=0.16.0,<0.17.0a0",
     "livery-git>=0.7.0,<0.8.0a0",
     "livery-lodge>=0.2.0,<0.3.0a0",
-    "livery-toolroom>=0.16.0,<0.17.0a0",
-    "livery-toolroom-env>=0.5.1,<0.6.0a0",
+    "livery-tools>=0.1.0,<0.2.0a0",
+    "livery-toolroom>=0.16.1,<0.17.0a0",
     "livery-workshop>=0.22.0,<0.23.0a0",
 ]
 
@@ -38,6 +38,15 @@ test = [
     "livery-extensions-python>=0.7.0,<0.8.0a0",
     "livery-extensions-queue>=0.4.0,<0.5.0a0",
     "livery-toolroom-registry>=0.7.0,<0.8.0a0",
+    "livery-extensions-basedpyright",
+    "livery-extensions-changelog",
+    "livery-extensions-cmake",
+    "livery-extensions-coverage",
+    "livery-extensions-issues",
+    "livery-extensions-mkdocstrings",
+    "livery-extensions-pytest",
+    "livery-extensions-ruff",
+    "livery-extensions-workflow",
 ]
 
 [dependency-groups]

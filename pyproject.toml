@@ -71,8 +71,8 @@ members = [
     "packages/lodge",
     "packages/strongroom",
     "packages/toolroom",
-    "packages/toolroom-env",
     "packages/toolroom-registry",
+    "packages/tools",
     "packages/workshop",
     "packages/workshop-e2e",
 ]
@@ -121,8 +121,8 @@ livery-git = { workspace = true }
 livery-lodge = { workspace = true }
 livery-strongroom = { workspace = true }
 livery-toolroom = { workspace = true }
-livery-toolroom-env = { workspace = true }
 livery-toolroom-registry = { workspace = true }
+livery-tools = { workspace = true }
 livery-workshop = { workspace = true }
 livery-workshop-e2e = { workspace = true }
 
@@ -184,8 +184,8 @@ dev = [
     "livery-lodge[test]",
     "livery-strongroom",
     "livery-toolroom[test]",
-    "livery-toolroom-env[test]",
     "livery-toolroom-registry[test]",
+    "livery-tools[test]",
     "livery-workshop[dev]",
     "livery-workshop-e2e[test]",
     # Every contract extension that is not already a member above, so a

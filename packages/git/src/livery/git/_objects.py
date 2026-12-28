@@ -45,7 +45,7 @@ from dulwich.objects import (
 from dulwich.refs import Ref
 from dulwich.repo import Repo
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 
 _SHA = re.compile(r"^[0-9a-f]{4,40}$")
 _TRUTHY_CONFIG = frozenset({"true", "yes", "on", "1"})

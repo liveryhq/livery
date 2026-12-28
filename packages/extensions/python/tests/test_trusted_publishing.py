@@ -116,7 +116,7 @@ def test_publish_wheels_oidc_flag_and_releases_store_upload(
 
             return _call
 
-    from livery.toolroom import tools
+    import livery.tools as tools
 
     monkeypatch.setattr(tools, "uv", _FakeUv())
     assert (

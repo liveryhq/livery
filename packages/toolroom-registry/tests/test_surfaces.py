@@ -16,8 +16,15 @@ from typing import Any
 
 import pytest
 
-from livery.toolroom.env import RecordDelta, RecordError, Surface
-from livery.toolroom.tools.stub import Option, ToolSpec, Verb, spec_from
+from livery.toolroom import (
+    Option,
+    RecordDelta,
+    RecordError,
+    Surface,
+    ToolSpec,
+    Verb,
+    spec_from,
+)
 from livery.toolroom_registry import _surfaces
 from toolroom_registry_readings import (
     chain_of,
@@ -467,7 +474,7 @@ def test_a_version_tracked_but_never_read_takes_its_first_reading():
     read. Its first reading is placed on it, and a merge into it is the same
     first reading, never a fold into a surface it does not have.
     """
-    from livery.toolroom.env import Artifact, Layout, Record
+    from livery.toolroom import Artifact, Layout, Record
 
     sha = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
     record = Record(

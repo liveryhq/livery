@@ -40,7 +40,7 @@ dependencies = [
     # The store's uv, through its toolroom handle, builds the sdist and
     # runs cibuildwheel, so the version is the one the checkout's lock
     # pins.
-    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-tools>=0.1.0,<0.2.0a0",
     # The base.
     "livery-workshop>=0.22.3,<0.23.0a0",
 ]
@@ -50,7 +50,7 @@ dependencies = [
 # for each test edge of its workshop.toml, at the edge's floor.
 test = [
     "livery-forge>=0.16.1,<0.17.0a0",
-    "livery-toolroom-env>=0.5.4,<0.6.0a0",
+    "livery-toolroom>=0.16.1,<0.17.0a0",
     "livery-extensions-workflow>=0.7.1,<0.8.0a0",
 ]
 

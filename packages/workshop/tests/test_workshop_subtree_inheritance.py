@@ -141,7 +141,7 @@ def test_base_and_extension_inheritable_keys_mirror_under_subtrees() -> None:
         ),
         (
             {"toolroom": {"requires": ["cmake"]}},
-            frozenset({"livery.workshop", "livery.toolroom.env", "python"}),
+            frozenset({"livery.workshop", "livery.toolroom", "python"}),
         ),
         (
             {"release": {"baseline": "1.0.0"}},

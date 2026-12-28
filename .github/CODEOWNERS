@@ -20,10 +20,10 @@
 /packages/ci/ @willemkokke
 /packages/footman/ @willemkokke
 /packages/forge/ @willemkokke
-/packages/toolroom/ @willemkokke
+/packages/tools/ @willemkokke
 /packages/git/ @willemkokke
 /packages/strongroom/ @willemkokke
-/packages/toolroom-env/ @willemkokke
+/packages/toolroom/ @willemkokke
 /packages/workshop/ @willemkokke
 /packages/extensions/queue/ @willemkokke
 /packages/toolroom-registry/ @willemkokke

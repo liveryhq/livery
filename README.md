@@ -9,8 +9,8 @@ adopt the full stack.
 | Package | Distribution | Status | What it does |
 | --- | --- | --- | --- |
 | [`packages/footman`](packages/footman/) | `livery-footman` | Beta | Typed Python task runner with 20 ms cached-manifest shell completion, default parallelism, and zero runtime dependencies |
-| [`packages/toolroom`](packages/toolroom/) | `livery-toolroom` | Alpha | Typed Python handles for CLI tools generated from `--help`, with mechanical flag translation and zero runtime dependencies |
-| [`packages/toolroom-env`](packages/toolroom-env/) | `livery-toolroom-env` | Alpha | Pinned binary tool store over content-addressed storage, verified by SHA-256 and shared across checkouts |
+| [`packages/tools`](packages/tools/) | `livery-tools` | Alpha | Typed Python handles for CLI tools with mechanical flag translation and zero runtime dependencies |
+| [`packages/toolroom`](packages/toolroom/) | `livery-toolroom` | Alpha | Pinned binary tool store over content-addressed storage, verified by SHA-256 and shared across checkouts, with the `toolroom` CLI |
 | [`packages/workshop`](packages/workshop/) | `livery-workshop` | Pre-Alpha | Composable repo devkit: one `fm check` gate, pinned tools, CI, releases, docs, and coding-agent workflow across forges |
 
 ### Foundations

@@ -73,7 +73,7 @@ def test_partial_clone_faults_in_historical_blobs_and_trees(tmp_path: Path) -> N
         assert local_spawns["git"] == 0
         # `fault_in` feeds raw LF-terminated bytes (never text-mode str, which
         # Windows translates to CRLF and `git fetch --stdin` rejects as `<oid>\r`).
-        from livery.toolroom.tools.testing import answers
+        from livery.tools.testing import answers
 
         with answers() as recorded_calls:
             _objects.fault_in(repo, (old_blob.encode(),))
@@ -354,8 +354,8 @@ def test_partial_clone_promisor_fetch_failure_carries_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Failed promisor fetches attach exit code and stderr to missing-object errors."""
-    from livery.toolroom.tools import Result
-    from livery.toolroom.tools.testing import answers
+    from livery.tools import Result
+    from livery.tools.testing import answers
 
     origin, c1, _c2, old_blob = _init_origin_with_history(tmp_path)
     missing_origin = tmp_path / "missing-origin"

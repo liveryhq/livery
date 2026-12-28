@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery import git
 from livery.extensions.docs._config import PageDigester, Scope, joined, page_digesters
 from livery.extensions.docs._contract import (
@@ -1733,7 +1733,7 @@ def _publish_ssh(root: Path) -> None:
     import os
 
     import livery.footman as footman
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
 
     host = os.environ.get("DOCS_HOST", "")
     user = os.environ.get("DOCS_USER", "")

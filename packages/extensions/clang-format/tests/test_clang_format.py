@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from livery.footman import Failed
 from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
@@ -142,8 +142,8 @@ def test_a_source_out_of_style_refuses_and_the_fix_heals_it(
 def test_a_package_with_no_file_to_read_calls_nothing(
     tmp_path: Path, registered: None
 ) -> None:
-    from livery.toolroom.tools import Result
-    from livery.toolroom.tools.testing import answers
+    from livery.tools import Result
+    from livery.tools.testing import answers
 
     package = _native(tmp_path)
     (package.directory / "src" / "native.cpp").unlink()

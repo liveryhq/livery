@@ -19,7 +19,7 @@ import pytest
 import livery.extensions.python as python
 import livery.extensions.rust as rust
 import livery.footman as footman
-import livery.toolroom.tools as tools
+import livery.tools as tools
 from extensions_maturin_workspace import (
     maturin_jobs as _maturin_jobs,
 )
@@ -28,7 +28,7 @@ from extensions_maturin_workspace import (
 )
 from livery.extensions.maturin import _build, _ci, _container, _stamp, _stubtest, _tasks
 from livery.footman import Context, Group
-from livery.toolroom.env import Home
+from livery.toolroom import Home
 from livery.workshop import Package, discover_packages
 from livery.workshop.testing import CLAUSES, Clause, Subject
 

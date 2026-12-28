@@ -103,8 +103,8 @@ def test_its_own_distribution_ships_python_and_the_workshop_wheel_none() -> None
     assert sorted(_floor_cut(line) for line in required) == [
         "livery-footman>=<floor>",
         "livery-forge>=<floor>",
-        "livery-toolroom-env>=<floor>",
         "livery-toolroom>=<floor>",
+        "livery-tools>=<floor>",
         "livery-workshop>=<floor>",
     ]
     declared = declaration("python")
@@ -152,7 +152,7 @@ def test_python_s_build_refuses_a_platform_wheel(
     """A platform tag is compiled code no leg built for any other platform."""
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.extensions.python import _backend
     from livery.footman import Failed
     from livery.workshop._packages import Package
@@ -498,7 +498,7 @@ def test_an_empty_publish_token_variable_never_reaches_uv(
     from types import SimpleNamespace
     from typing import cast
 
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.extensions.python._backend import publish_wheels
     from livery.workshop._packages import Package
 
@@ -558,7 +558,7 @@ def test_every_index_wording_of_a_duplicate_upload_is_walked_past(
     # surfaces verbatim.
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as tools
+    import livery.tools as tools
     from livery.extensions.python._backend import publish_wheels
     from livery.workshop._packages import Package
 
@@ -780,7 +780,7 @@ def test_the_released_version_installs_alone_into_a_plain_environment(
     # can come from the index alone.
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.extensions.python import _verify
 
     commands: list[tuple[str, ...]] = []
@@ -816,7 +816,7 @@ def test_a_red_plain_environment_installs_nothing_and_no_index_names_none(
 ) -> None:
     from types import SimpleNamespace
 
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.extensions.python import _verify
 
     commands: list[tuple[str, ...]] = []
@@ -859,7 +859,7 @@ def test_the_verify_phase_finds_the_interpreter_where_a_windows_venv_keeps_it(
     from types import SimpleNamespace
 
     import livery.footman
-    import livery.toolroom.tools as toolroom
+    import livery.tools as toolroom
     from livery.extensions.python import _verify
     from livery.workshop import _pythons
 

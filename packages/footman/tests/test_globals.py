@@ -1092,7 +1092,7 @@ def test_zero_arg_entry_parallelises_via_the_router(monkeypatch):
     # the cross-handshake deadlocks-and-fails if they serialise on a lock.
     import sys as _s
 
-    import livery.toolroom.tools as _tools
+    import livery.tools as _tools
 
     e1, e2 = threading.Event(), threading.Event()
     seen = {}
