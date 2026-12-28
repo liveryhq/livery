@@ -796,6 +796,22 @@ def test_live_rust_coverage_off_generics_contexts_floors_and_html_ranges(
         assert len(page_files) == 1
         markup = page_files[0].read_text(encoding="utf-8")
         assert ' nr">' in markup or 'class="nr"' in markup
+
+        # Two sharded runs (1of2 + 2of2) merge to cover both alpha_only and beta_only.
+        from livery.extensions.coverage._format import merge as merge_parts
+
+        shard_parts = []
+        for idx in (1, 2):
+            walk(
+                PhaseContext(root=root, packages=(core_pkg,), shard=Shard(idx, 2)),
+                only=frozenset({"build.cargo", "test.nextest"}),
+            )
+            (shard_file,) = part_files(root)
+            shard_parts.append(read_part(shard_file, root))
+        merged_shards = merge_parts(shard_parts)
+        merged_entry = merged_shards.files["packages/core-rs/src/lib.rs"].entry
+        assert 19 in merged_entry.counts
+        assert 23 in merged_entry.counts
     finally:
         registry.restore(state)
 
@@ -1121,15 +1137,52 @@ def test_coverage_collection_unit_edges_and_refusals(
             },
         }
     }
+    seen_cmds: list[list[str]] = []
+
+    def capture_list(argv: list[str], **kw: object) -> SimpleNamespace:
+        del kw
+        seen_cmds.append(list(argv))
+        return SimpleNamespace(code=0, stdout=json.dumps(listed_payload), stderr="")
+
+    monkeypatch.setattr(footman, "run", capture_list)
+    suites = _steps._list_test_suites(
+        root, cargo, (), {}, crate_map, ("--partition", "hash:2/2")
+    )  # pyright: ignore[reportPrivateUsage]
+    assert len(suites) == 1 and suites[0].testcases == ()
+    assert seen_cmds[-1][-2:] == ["--partition", "hash:2/2"]
+
+    listed_filtered = {
+        "rust-suites": {
+            "filtered": {
+                "package-name": "core-rs",
+                "kind": "lib",
+                "binary-name": "core-rs",
+                "binary-path": str(lib_bin),
+                "testcases": {
+                    "keep": {"ignored": False, "filter-match": {"status": "matches"}},
+                    "skip_ign": {"ignored": True},
+                    "skip_part": {"filter-match": {"status": "mismatch"}},
+                },
+            }
+        }
+    }
     monkeypatch.setattr(
         footman,
         "run",
         lambda *a, **kw: SimpleNamespace(
-            code=0, stdout=json.dumps(listed_payload), stderr=""
+            code=0, stdout=json.dumps(listed_filtered), stderr=""
         ),
     )
-    suites = _steps._list_test_suites(root, cargo, (), {}, crate_map)  # pyright: ignore[reportPrivateUsage]
-    assert len(suites) == 1 and suites[0].testcases == ()
+    filtered_suites = _steps._list_test_suites(
+        root, cargo, (), {}, crate_map, ("--partition", "hash:1/2")
+    )  # pyright: ignore[reportPrivateUsage]
+    assert filtered_suites[0].testcases == ("keep",)
+
+    assert _steps._testcase_selected("non-dict") is True  # pyright: ignore[reportPrivateUsage]
+    assert _steps._testcase_selected({"ignored": True}) is False  # pyright: ignore[reportPrivateUsage]
+    assert _steps._testcase_selected({"filter-match": {"status": "mismatch"}}) is False  # pyright: ignore[reportPrivateUsage]
+    assert _steps._testcase_selected({"filter-match": {"status": "matches"}}) is True  # pyright: ignore[reportPrivateUsage]
+    assert _steps._testcase_selected({"ignored": False}) is True  # pyright: ignore[reportPrivateUsage]
 
     # _profdata_functions & _match_profdatas_to_suites
     monkeypatch.setattr(

@@ -245,12 +245,23 @@ def _crate_to_package(packages: Sequence[Package]) -> dict[str, Package]:
     return mapping
 
 
+def _testcase_selected(meta: Any) -> bool:
+    """Whether a ``cargo nextest list`` testcase entry executes on this shard."""
+    if not isinstance(meta, dict):
+        return True
+    if meta.get("ignored", False):
+        return False
+    fmatch = meta.get("filter-match")
+    return not isinstance(fmatch, dict) or fmatch.get("status") == "matches"
+
+
 def _list_test_suites(
     root: Path,
     cargo: Path,
     pkg_flags: Sequence[str],
     env: dict[str, str],
     crate_map: Mapping[str, Package],
+    partition: Sequence[str] = (),
 ) -> list[_TestSuite]:
     """Collect compiled test suites via ``cargo nextest list``."""
     cmd = [
@@ -261,6 +272,7 @@ def _list_test_suites(
         "--message-format",
         "json",
         *pkg_flags,
+        *partition,
     ]
     res = footman.run(cmd, cwd=root, env=env, nofail=True, recorded=False)
     if res.code != 0:
@@ -287,7 +299,13 @@ def _list_test_suites(
             continue
         raw_cases = entry.get("testcases")
         cases = (
-            tuple(sorted(str(name) for name in raw_cases))
+            tuple(
+                sorted(
+                    str(name)
+                    for name, meta in raw_cases.items()
+                    if _testcase_selected(meta)
+                )
+            )
             if isinstance(raw_cases, dict)
             else ()
         )
@@ -447,10 +465,11 @@ def _collect_rust_coverage(
     profdata_bin: Path,
     cov_bin: Path,
     cxxfilt_bin: Path | None,
+    partition: Sequence[str] = (),
 ) -> None:
     """Merge ``.profraw`` files per binary, export via ``llvm-cov``, and write parts."""
     crate_map = _crate_to_package(scoped)
-    suites = _list_test_suites(root, cargo, pkg_flags, env, crate_map)
+    suites = _list_test_suites(root, cargo, pkg_flags, env, crate_map, partition)
     raws = sorted(profraw_dir.glob("*.profraw"))
     doc_raws = (
         sorted(doc_profraw_dir.glob("*.profraw")) if doc_profraw_dir.is_dir() else []
@@ -626,4 +645,5 @@ def run_nextest(ctx: PhaseContext) -> None:
             profdata_bin,
             cov_bin,
             cxxfilt_bin,
+            partition,
         )
