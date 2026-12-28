@@ -2014,7 +2014,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-rustfmt"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/extensions/rustfmt" }
 dependencies = [
     { name = "livery-extensions-rust" },
