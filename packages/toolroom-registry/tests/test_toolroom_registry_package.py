@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from importlib.metadata import version
 
-import livery.toolroom.registry as package
+import livery.toolroom_registry as package
 
 
 def test_the_version_is_the_installed_distributions() -> None:
@@ -32,7 +32,7 @@ def test_mounting_the_bench_loads_no_store_engine() -> None:
 
     # A fresh interpreter, so this suite's own imports do not count.
     script = (
-        "import sys, livery.toolroom.registry;"
+        "import sys, livery.toolroom_registry;"
         " print(sorted(m for m in sys.modules if m in"
         " ('livery.toolroom.env._engine', 'livery.strongroom._store')))"
     )

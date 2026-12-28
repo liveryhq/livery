@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from livery.toolroom.registry import _surfaces, _tasks
 from livery.toolroom.tools import Result
+from livery.toolroom_registry import _surfaces, _tasks
 
 
 def _classify(monkeypatch, spans: dict[str, dict[str, Any]]) -> bool:
@@ -247,7 +247,7 @@ def test_a_dry_run_says_what_it_would_do_and_touches_nothing():
 def test_the_event_versions_with_a_host_are_verified_and_a_finding_holds(monkeypatch):
     """A tool with no host stages nothing; one with a host is checked per version."""
     from livery.toolroom.env import Artifact, Layout, Record, RecordDelta
-    from livery.toolroom.registry import _ingest
+    from livery.toolroom_registry import _ingest
 
     sha = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
     hosted = Record(
@@ -579,7 +579,7 @@ def test_fresh_download_with_unchanged_help_runs_ingest_and_submits_pr(
     from datetime import date
 
     from livery.toolroom.env import Artifact, Layout, Record, RecordDelta, Surface
-    from livery.toolroom.registry import _ingest
+    from livery.toolroom_registry import _ingest
 
     sha = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
     surf = Surface(("Linux",), 1, "Tool.")

@@ -33,7 +33,7 @@ from livery.toolroom.env import (
     sign_keys_document,
     verify_pointer,
 )
-from livery.toolroom.registry import (
+from livery.toolroom_registry import (
     _artifacts,
     _drivers,
     _ingest,
@@ -495,7 +495,7 @@ def test_fake_vendor_gather_verify_assemble_and_index_build_pipeline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fake vendor: valid release publishes; tampered release is omitted."""
-    from livery.toolroom.registry import _provision, _toolfetch
+    from livery.toolroom_registry import _provision, _toolfetch
 
     records_dir = tmp_path / "records"
     index_dir = tmp_path / "index"
@@ -868,7 +868,7 @@ def test_version_placeholder_renders_across_verify_artifacts_and_ingest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Rules containing `{version}` render properly in verify, artifacts, and ingest."""
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     payload = _zip_bytes({"demo": b"#!/bin/sh\necho 2.3.4\n"})
     sha = hashlib.sha256(payload).hexdigest()

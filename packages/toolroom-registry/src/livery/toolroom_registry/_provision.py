@@ -58,7 +58,7 @@ from pathlib import Path
 from typing import Any
 
 from livery.toolroom.env import HOSTS, fetch_file, fetch_json, npm_cli
-from livery.toolroom.registry._drivers import Driver
+from livery.toolroom_registry._drivers import Driver
 
 
 class ProvisionError(Exception):
@@ -146,7 +146,7 @@ def _man_tier(prefix: Path, drivers: list[Driver]) -> list[Outcome]:
     manual the pages *are* the tool, so provisioning fetches the newest
     set and `toolroom.sync` reads those rather than the machine's own git.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     outcomes: list[Outcome] = []
     for driver in drivers:
@@ -182,7 +182,7 @@ def _docker_tier(prefix: Path, drivers: list[Driver]) -> list[Outcome]:
     to read that index, so provisioning asks it for the newest and installs
     exactly as a walk would.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     outcomes: list[Outcome] = []
     for driver in drivers:
@@ -282,7 +282,7 @@ def _newest_python(driver: Driver) -> str:
     And the provisioned head must be a release the listing can place, or a
     prime cannot position the floor it is walking back from.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     found = _toolfetch.releases(driver)
     return found[0].version if found else "3"
@@ -366,7 +366,7 @@ def _nodejs_tier(prefix: Path, drivers: list[Driver]) -> list[Outcome]:
     tier installs through it; the link in `bin` is what puts `node` on
     the prefix's PATH for the launchers the node tier writes.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     outcomes: list[Outcome] = []
     for driver in drivers:
@@ -477,7 +477,7 @@ def _dotnet_tier(prefix: Path, drivers: list[Driver]) -> list[Outcome]:
     finds its SDK beside itself; the launcher in `bin` is what puts
     `dotnet` on the prefix's PATH for the nuget tier.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     outcomes: list[Outcome] = []
     for driver in drivers:
@@ -530,7 +530,7 @@ def _nuget_tier(prefix: Path, drivers: list[Driver]) -> list[Outcome]:
             Outcome(d.key, "nuget", "fail", "dotnet was not provisioned first")
             for d in drivers
         ]
-    from livery.toolroom.registry._toolfetch import _dotnet_env
+    from livery.toolroom_registry._toolfetch import _dotnet_env
 
     env = {
         **os.environ,

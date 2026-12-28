@@ -190,7 +190,7 @@ Acceptance:
 
 ### Phase 2: Move `livery-toolroom-registry` off `livery.toolroom.registry` to `livery.toolroom_registry`
 
-Status: pending
+Status: landed
 Depends on: none
 
 Deliverables:
@@ -220,9 +220,16 @@ Deliverables:
     (`python -I -m livery.toolroom_registry._publish_entry`).
 
 Acceptance:
-- [ ] `fm -C=<worktree> test packages/toolroom-registry tests/test_namespaces.py tests/test_docs_workspace_invariants.py tests/test_run_mode_and_effects.py` exits `0`.
-- [ ] `git -C <worktree> grep -n 'livery\.toolroom\.registry' -- ':!notes/*' ':!**/CHANGELOG.md'` outputs nothing.
-- [ ] `fm -C=<worktree> layering.graph`, `fm -C=<worktree> docs.build`, and `fm -C=<worktree> check` exit `0`.
+- [x] `fm -C=<worktree> test packages/toolroom-registry tests/test_namespaces.py tests/test_docs_workspace_invariants.py tests/test_run_mode_and_effects.py` exits `0`.
+- [x] `git -C <worktree> grep -n 'livery\.toolroom\.registry' -- ':!notes/*' ':!**/CHANGELOG.md'` outputs nothing.
+- [x] `fm -C=<worktree> layering.graph`, `fm -C=<worktree> docs.build`, and `fm -C=<worktree> check` exit `0`.
+
+**Audit** (2026-12-28): Verified all Phase 2 deliverables and ground-truth contracts 1, 2, and 7 in `.claude/worktrees/toolroom-stage2-p2-registry` (branch `feat/toolroom-stage2-p2-registry`, rebased onto `6a5546117`). Evidence:
+- `git -C .claude/worktrees/toolroom-stage2-p2-registry grep -n 'livery\.toolroom\.registry' -- ':!notes/*' ':!**/CHANGELOG.md'` exited `1` (zero matches).
+- `fm -C=.claude/worktrees/toolroom-stage2-p2-registry sync --offline` exited `0` (22s), regenerating `.github/workflows/tools-publish.yml`.
+- `fm -C=.claude/worktrees/toolroom-stage2-p2-registry test packages/toolroom-registry tests/test_namespaces.py tests/test_docs_workspace_invariants.py tests/test_run_mode_and_effects.py` exited `0` (34s, `packages/toolroom-registry` `89.6%` vs `89.0%` floor).
+- `fm -C=.claude/worktrees/toolroom-stage2-p2-registry layering.graph` exited `0` (0.7s); `fm -C=.claude/worktrees/toolroom-stage2-p2-registry docs.build` exited `0` (3m13s, `887 page(s) under docs/`, `No issues found`).
+- `fm -C=.claude/worktrees/toolroom-stage2-p2-registry check` exited `0` (3m52s, `0` coverage hints on changed lines; all lint, format, 5 typecheckers, layering, security, and drift checks green).
 
 ### Phase 3: Split `livery-tools` (`livery.tools`) and consolidate `livery-toolroom` (`livery.toolroom`), retiring `livery-toolroom-env`
 

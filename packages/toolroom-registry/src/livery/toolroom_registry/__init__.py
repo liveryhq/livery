@@ -10,8 +10,8 @@ footman's plugin loading is the only way in.
 
 The package exposes its one group, `tasks`, the `tools` verbs, which
 its plugin entry point names; and the refresh's data,
-[livery.toolroom.registry.Refreshed][] and
-[livery.toolroom.registry.submit_refresh][], for a scheduled job that
+[livery.toolroom_registry.Refreshed][] and
+[livery.toolroom_registry.submit_refresh][], for a scheduled job that
 reads the release decision.
 """
 
@@ -24,10 +24,10 @@ from importlib.metadata import version as _distribution_version
 # `__getattr__` serves each from its module on first use.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from livery.toolroom.registry._index import build as build
-    from livery.toolroom.registry._tasks import Refreshed as Refreshed
-    from livery.toolroom.registry._tasks import submit_refresh as submit_refresh
-    from livery.toolroom.registry._tasks import tasks as tasks
+    from livery.toolroom_registry._index import build as build
+    from livery.toolroom_registry._tasks import Refreshed as Refreshed
+    from livery.toolroom_registry._tasks import submit_refresh as submit_refresh
+    from livery.toolroom_registry._tasks import tasks as tasks
 
 __all__ = ["Refreshed", "__version__", "build", "submit_refresh", "tasks"]
 
@@ -37,10 +37,10 @@ __version__: str = _distribution_version("livery-toolroom-registry")
 # _docsgen, which adds `toolroom.docs` to the group it imports, so the
 # group served is the whole one.
 _EXPORTS: dict[str, str] = {
-    "Refreshed": "livery.toolroom.registry._tasks",
-    "build": "livery.toolroom.registry._index",
-    "submit_refresh": "livery.toolroom.registry._tasks",
-    "tasks": "livery.toolroom.registry._docsgen",
+    "Refreshed": "livery.toolroom_registry._tasks",
+    "build": "livery.toolroom_registry._index",
+    "submit_refresh": "livery.toolroom_registry._tasks",
+    "tasks": "livery.toolroom_registry._docsgen",
 }
 
 
@@ -51,7 +51,7 @@ def __getattr__(name: str) -> object:
     module = _EXPORTS.get(name)
     if module is None:
         raise AttributeError(
-            f"module 'livery.toolroom.registry' has no attribute {name!r}"
+            f"module 'livery.toolroom_registry' has no attribute {name!r}"
         )
     value = getattr(importlib.import_module(module), name)
     globals()[name] = value

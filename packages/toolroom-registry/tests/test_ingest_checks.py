@@ -26,7 +26,7 @@ from livery.toolroom.env import (
     Surface,
     _engine,
 )
-from livery.toolroom.registry import _ingest
+from livery.toolroom_registry import _ingest
 from toolroom_registry_readings import repository_records  # noqa: F401
 
 LINUX, WINDOWS = "linux-x64", "windows-x64"
@@ -274,7 +274,7 @@ def test_the_verify_verb_prints_the_report_and_is_red_on_a_finding(
     tmp_path, monkeypatch, capsys
 ):
     from livery.footman import Failed
-    from livery.toolroom.registry import _tasks
+    from livery.toolroom_registry import _tasks
 
     rig = _Rig(tmp_path, monkeypatch)
     records = tmp_path / "records"

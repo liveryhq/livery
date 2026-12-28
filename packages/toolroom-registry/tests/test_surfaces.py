@@ -17,8 +17,8 @@ from typing import Any
 import pytest
 
 from livery.toolroom.env import RecordDelta, RecordError, Surface
-from livery.toolroom.registry import _surfaces
 from livery.toolroom.tools.stub import Option, ToolSpec, Verb, spec_from
+from livery.toolroom_registry import _surfaces
 from toolroom_registry_readings import (
     chain_of,
     described,
@@ -237,7 +237,7 @@ def test_save_writes_one_file_of_lines_and_load_reads_it_back(tmp_path):
 
 
 def _records_dir() -> pathlib.Path:
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     found = pathlib.Path(tools_tasks._records_dir())
     if not found.is_dir():
@@ -246,7 +246,7 @@ def _records_dir() -> pathlib.Path:
 
 
 def _curated_keys() -> list[str]:
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     return [d.key for d in _drivers.DRIVERS if d.source != "manual"]
 
@@ -282,8 +282,8 @@ def test_priming_changes_the_stub_the_record_renders_to():
     """
     import re
 
-    from livery.toolroom.registry import _drivers
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _drivers
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     record = _surfaces.load(_records_dir() / "prek.jsonl")
     assert record is not None
@@ -618,8 +618,8 @@ def test_an_older_reading_never_becomes_the_head(tmp_path, monkeypatch):
     place. Placed at its own position, an older reading is history and the
     newest version stays what it is.
     """
-    from livery.toolroom.registry import _drivers
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _drivers
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     monkeypatch.setattr(tools_tasks, "_RECORDS", tmp_path)
     driver = _drivers.find("prek")
@@ -650,8 +650,8 @@ def test_a_tie_the_comparator_cannot_break_leaves_the_record_alone(
     Treating the tie as "not older" is what let a stale checkout promote
     `wk.3` over the recorded `wk.5`.
     """
-    from livery.toolroom.registry import _drivers
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _drivers
+    from livery.toolroom_registry import _tasks as tools
 
     surface = _surfaces.surface_of(
         spec_of(verbs=(Verb(name="", options=(Option("fix", ("--fix",)),)),))
@@ -679,7 +679,7 @@ def test_an_entry_names_a_flag_once_however_many_verbs_carry_it():
     The same flag on the bare command and on one of its verbs is two keys in
     the surface and one thing to tell a reader about.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     def both(*names: str) -> dict[str, Any]:
         return _surfaces.surface_of(
@@ -708,7 +708,7 @@ def test_an_entry_tells_commands_apart_from_their_descriptions():
     first two are news: the third is a rewording, and counting it as a lost
     command would be a lie in both directions.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     def tree(*verbs: tuple[str, str]) -> dict[str, Any]:
         return _surfaces.surface_of(
@@ -745,7 +745,7 @@ def test_an_entry_tells_commands_apart_from_their_descriptions():
 
 
 def _release(version: str, date: str = "") -> Any:
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     return _toolfetch.Release(version=version, date=date)
 
@@ -761,7 +761,7 @@ def test_a_refresh_reads_every_release_it_missed_not_just_the_newest(
     whatever order the pool finishes; the record assembles the same either
     way.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.0", "2026-02-01", with_flags("quiet"))), root)
@@ -798,7 +798,7 @@ def test_a_release_that_will_not_install_is_a_hole_not_a_dead_walk(
     named in the report, and a later run fills it, at which point its
     changes are attributed exactly.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.0", "2026-02-01", with_flags("quiet"))), root)
@@ -836,7 +836,7 @@ def test_a_release_that_will_not_install_is_a_hole_not_a_dead_walk(
 
 
 def test_a_refresh_with_nothing_new_warrants_no_release(tmp_path, monkeypatch):
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.3", "2026-02-04", with_flags("quiet"))), root)
@@ -857,8 +857,8 @@ def test_a_refresh_that_could_not_look_does_not_report_nothing_new(
     A release job must never confuse an unreachable index with a tool that
     has nothing new: it exits 75 and names the tool instead.
     """
-    from livery.toolroom.registry import _tasks as tools
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _tasks as tools
+    from livery.toolroom_registry import _toolfetch
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.3", "2026-02-04", with_flags("quiet"))), root)
@@ -882,7 +882,7 @@ def test_a_refresh_asked_to_submit_off_the_default_branch_observes_nothing(
     tool's releases for minutes and then submit nothing, since it submits
     from the default branch alone. It stops before it looks.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     isolate(tools, monkeypatch, tmp_path)
     monkeypatch.setattr(tools, "_on_default_branch", lambda run: False)
@@ -901,7 +901,7 @@ def test_a_refresh_asked_to_submit_off_the_default_branch_observes_nothing(
 
 
 def test_a_refresh_writes_its_own_events_into_the_changelog(tmp_path, monkeypatch):
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.0", "2026-02-01", with_flags("quiet"))), root)
@@ -923,7 +923,7 @@ def test_the_pre_pass_answers_without_installing_anything(tmp_path, monkeypatch)
     observe, which is most weeks. Listing is network and nothing else, so
     the question can be answered before the work is prepared for.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.0", "2026-02-01", with_flags("quiet"))), root)
@@ -948,8 +948,8 @@ def test_an_unreadable_index_is_not_nothing_to_do(tmp_path, monkeypatch):
     the caller is told separately rather than reading a total of zero as
     "all quiet".
     """
-    from livery.toolroom.registry import _tasks as tools
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _tasks as tools
+    from livery.toolroom_registry import _toolfetch
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.0", "2026-02-01", with_flags("quiet"))), root)
@@ -972,7 +972,7 @@ def test_a_tool_with_no_record_is_skipped_by_name(tmp_path, monkeypatch):
     No record is no floor to walk from: the tool is named and left for a
     `sync`, never read as a tool with nothing owed.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     isolate(tools, monkeypatch, tmp_path)
     serve(monkeypatch, {"ruff": [_release("1.0.1", "2026-02-02")]}, {})
@@ -990,7 +990,7 @@ def test_a_backfill_is_recorded_but_never_announced(tmp_path, monkeypatch):
     reports a release nobody had seen before, not one footman had not got
     around to reading.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.3", "2026-02-04", with_flags("quiet", "fix"))), root)
@@ -1025,7 +1025,7 @@ def test_a_release_above_the_record_is_still_announced_beside_a_backfill(
     The rule is about direction, not about how much a run read: one run can
     do both, and only the release nobody had seen is news.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.2", "2026-02-03", with_flags("quiet"))), root)
@@ -1055,7 +1055,7 @@ def test_a_refresh_with_no_events_writes_no_note(tmp_path, monkeypatch):
     A new release that changed nothing is recorded as a delta naming no
     verb, and warrants neither a release nor a line about one.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.0", "2026-02-01", with_flags("quiet"))), root)
@@ -1079,7 +1079,7 @@ def test_a_prime_reaches_below_the_floor_and_only_below_it(tmp_path, monkeypatch
     and a prime must never lift the head, only deepen the tail up to its
     count.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.2", "2026-02-03", with_flags("quiet"))), root)
@@ -1108,7 +1108,7 @@ def test_a_floor_the_index_cannot_place_refuses_the_tool(tmp_path, monkeypatch):
     A stub synced from an outdated binary leaves a floor no listing holds;
     priming from the top would file the newest release as the oldest.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("0.9.9", "2026-01-01", with_flags("quiet"))), root)
@@ -1132,8 +1132,8 @@ def test_parallel_observations_each_own_their_environment(tmp_path, monkeypatch)
     import os
     import threading
 
-    from livery.toolroom.registry import _drivers, _toolfetch
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.0", "2026-02-01", with_flags("quiet"))), root)
@@ -1186,8 +1186,8 @@ def test_the_same_release_is_observed_once_per_run(tmp_path, monkeypatch):
     """
     from livery.footman import Group
     from livery.footman.testing import Runner
-    from livery.toolroom.registry import _drivers, _toolfetch
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _tasks as tools
 
     isolate(tools, monkeypatch, tmp_path)
     installed: list[str] = []
@@ -1572,7 +1572,7 @@ def test_gather_writes_a_document_another_machine_can_fold(tmp_path, monkeypatch
     self-describing document, copied off that machine by hand if that is how
     the week goes, and the assembler folds it wherever the records are.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(history("ruff", ("1.0.0", "2026-02-01", with_flags("quiet"))), root)
@@ -1606,7 +1606,7 @@ def test_a_correction_below_the_head_is_saved_and_stamped():
     every run and the walk that heals the record never records that it
     healed it.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     record = history(
         "ssh",
@@ -1652,7 +1652,7 @@ def test_two_platforms_fold_into_one_release_with_the_exception_named(
     One release, two witnesses, one record, and the option only one of them
     has is the exception the record keeps.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     save(
@@ -1715,7 +1715,7 @@ def test_a_platform_new_to_a_tool_backfills_the_version_people_run(
     version; otherwise its coverage would begin at whatever ships next, and
     the version everyone is actually running would stay unaccounted for.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     root = isolate(tools, monkeypatch, tmp_path)
     # Somebody, and never this machine: the test is about a platform's
@@ -1816,7 +1816,7 @@ def test_a_reading_older_than_the_extractor_is_offered_again(monkeypatch):
     learned to see more says so through it: a reading is only as good as the
     extractor that took it, and this is where that is acted on.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     surface = with_flags("quiet")
     record = history(
@@ -1870,7 +1870,7 @@ def test_a_per_driver_extractor_re_reads_only_that_driver():
     A driver-scoped extractor override re-queues that driver's older
     readings without forcing a re-read of every other curated tool.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     surface = with_flags("quiet")
     record = history(

@@ -36,8 +36,8 @@ SOURCES = {
     "livery.strongroom": "packages/strongroom/src/livery/strongroom",
     "livery.workshop": "packages/workshop/src/livery/workshop",
     "livery.toolroom.env": "packages/toolroom-env/src/livery/toolroom/env",
-    "livery.toolroom.registry": (
-        "packages/toolroom-registry/src/livery/toolroom/registry"
+    "livery.toolroom_registry": (
+        "packages/toolroom-registry/src/livery/toolroom_registry"
     ),
     "livery.toolroom.tools": "packages/toolroom/src/livery/toolroom/tools",
     "livery.extensions.docs": "packages/extensions/docs/src/livery/extensions/docs",

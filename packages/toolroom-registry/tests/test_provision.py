@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from livery.toolroom.registry import _provision
-from livery.toolroom.registry._drivers import Driver, Provision
+from livery.toolroom_registry import _provision
+from livery.toolroom_registry._drivers import Driver, Provision
 
 
 def _tar_gz(path: Path, arcname: str, data: bytes) -> None:
@@ -75,7 +75,7 @@ def test_strict_turns_a_failed_tier_into_a_failed_run(tmp_path, monkeypatch):
     tool that had failed two steps earlier.
     """
     from livery.footman import Failed
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     outcomes = [
         _provision.Outcome("ruff", "uv", "ok", "ruff"),
@@ -204,7 +204,7 @@ def test_nodejs_tier_unpacks_node_whole_and_links_it_into_bin(tmp_path, monkeypa
     beside itself, and `node` sits beside the launchers the node tier
     writes.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     # The build in this platform's own layout: node.exe with npm's script
     # under node_modules on Windows, bin/node with it under lib elsewhere.
@@ -666,7 +666,7 @@ def test_get_json_and_download_go_through_the_stores_reads(tmp_path, monkeypatch
 
 
 def test_task_prints_table_and_export(tmp_path, monkeypatch, capsys):
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     monkeypatch.setattr(
         _provision,
@@ -688,7 +688,7 @@ def test_task_sync_runs_the_reading_against_the_prefix(tmp_path, monkeypatch):
     """
     import os
 
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     monkeypatch.setattr(_provision, "provision", lambda *a, **k: [])
     seen: dict[str, str] = {}
@@ -713,7 +713,7 @@ def test_a_prefix_read_names_its_provisioned_sdk_for_the_dotnet_shims(
     """
     import os
 
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     monkeypatch.delenv("DOTNET_ROOT", raising=False)
     _provision.bin_dir(tmp_path).mkdir(parents=True, exist_ok=True)
@@ -727,7 +727,7 @@ def test_a_prefix_read_names_its_provisioned_sdk_for_the_dotnet_shims(
 
 
 def test_pytest_provisions_with_its_cov_plugin():
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     pytest_driver = next(d for d in _drivers.DRIVERS if d.key == "pytest")
     # The prefix install carries pytest-cov, so provision reads a pytest whose
@@ -736,7 +736,7 @@ def test_pytest_provisions_with_its_cov_plugin():
 
 
 def test_uv_tier_installs_plugins_as_with_packages(tmp_path, monkeypatch):
-    from livery.toolroom.registry._drivers import Driver, Provision
+    from livery.toolroom_registry._drivers import Driver, Provision
 
     calls: list[list[str]] = []
 
@@ -754,7 +754,7 @@ def test_uv_tier_installs_plugins_as_with_packages(tmp_path, monkeypatch):
 
 
 def test_task_clean_removes_prefix(tmp_path, monkeypatch):
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     prefix = tmp_path / "prefix"
     prefix.mkdir()
@@ -773,7 +773,7 @@ def test_the_interpreter_is_placed_however_the_platform_allows(tmp_path, monkeyp
     """
     import os
 
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     target = tmp_path / "real" / "python"
     target.parent.mkdir()
@@ -804,7 +804,7 @@ def test_the_interpreter_is_placed_however_the_platform_allows(tmp_path, monkeyp
 
 
 def test_default_prefix_rides_footman_data_dir(tmp_path, monkeypatch):
-    from livery.toolroom.registry import _tasks
+    from livery.toolroom_registry import _tasks
 
     monkeypatch.setenv("FOOTMAN_DATA_DIR", str(tmp_path / "data"))
     assert _tasks.default_prefix() == tmp_path / "data" / "toolroom-registry"
@@ -813,7 +813,7 @@ def test_default_prefix_rides_footman_data_dir(tmp_path, monkeypatch):
 def test_empty_prefix_resolves_to_the_default_room_once_provisioned(
     tmp_path, monkeypatch
 ):
-    from livery.toolroom.registry import _tasks
+    from livery.toolroom_registry import _tasks
 
     monkeypatch.setenv("FOOTMAN_DATA_DIR", str(tmp_path / "data"))
     assert _tasks._resolve_prefix("") is None  # nothing provisioned: host PATH
@@ -825,7 +825,7 @@ def test_empty_prefix_resolves_to_the_default_room_once_provisioned(
 
 
 def test_an_explicit_prefix_wins_over_the_default_room(tmp_path, monkeypatch):
-    from livery.toolroom.registry import _tasks
+    from livery.toolroom_registry import _tasks
 
     monkeypatch.setenv("FOOTMAN_DATA_DIR", str(tmp_path / "data"))
     (tmp_path / "data" / "toolroom-registry" / "bin").mkdir(parents=True)
@@ -888,7 +888,7 @@ def test_dotnet_tier_unpacks_the_sdk_whole_and_links_it_into_bin(tmp_path, monke
     itself, and `dotnet` sits beside the launchers for the nuget tier to
     install through.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     payload = io.BytesIO()
     windows = sys.platform == "win32"

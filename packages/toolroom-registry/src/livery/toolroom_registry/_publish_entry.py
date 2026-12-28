@@ -1,6 +1,6 @@
 """Isolated Tier 1 entry point to sign and publish a toolroom index to Cloudflare R2.
 
-Invoked as ``python3 -I -m livery.toolroom.registry._publish_entry`` inside a
+Invoked as ``python3 -I -m livery.toolroom_registry._publish_entry`` inside a
 protected CI environment holding only ``TOOLROOM_SIGNING_SEED`` and
 ``CLOUDFLARE_API_TOKEN``.
 
@@ -42,7 +42,7 @@ from livery.toolroom.env import (
     sign_document,
     verify_pointer,
 )
-from livery.toolroom.registry._index import DEFAULT_POINTER_TTL_DAYS
+from livery.toolroom_registry._index import DEFAULT_POINTER_TTL_DAYS
 
 #: Default environment variable carrying the rotating online Ed25519 signing seed.
 DEFAULT_SEED_ENV = "TOOLROOM_SIGNING_SEED"
@@ -335,9 +335,9 @@ def _contract_publish_config(root: Path) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point for ``python3 -I -m livery.toolroom.registry._publish_entry``."""
+    """CLI entry point for ``python3 -I -m livery.toolroom_registry._publish_entry``."""
     parser = argparse.ArgumentParser(
-        prog="livery.toolroom.registry._publish_entry",
+        prog="livery.toolroom_registry._publish_entry",
         description=(
             "Sign an already-built toolroom index and sync it atomically to"
             " Cloudflare R2 in Tier 1 isolation."

@@ -31,3 +31,6 @@ runners = [
 
 [toolroom]
 requires = ["ruff"]
+
+[docs]
+name = "toolroom.registry"

@@ -20,8 +20,8 @@ from typing import Any
 import pytest
 
 from livery.footman import _globals
-from livery.toolroom.registry import _drivers, _toolhelp, _toolspec
 from livery.toolroom.tools.stub import NameCollision, Option, ToolSpec, Verb, render
+from livery.toolroom_registry import _drivers, _toolhelp, _toolspec
 from toolroom_registry_readings import repository_records  # noqa: F401
 
 CLAP = """\
@@ -191,7 +191,7 @@ def test_a_tools_own_switches_come_from_its_record_and_reads_inherit_them(
     from pathlib import Path
 
     from livery.toolroom.env import Record
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     record = Record.load(Path(__file__).resolve().parents[1] / "records" / "gh.jsonl")
     assert record.layout.env == {"GH_NO_UPDATE_NOTIFIER": "1"}
@@ -947,7 +947,7 @@ def test_in_process_capability_is_the_entry_point():
 
 @pytest.mark.parametrize("key", [d.key for d in _drivers.DRIVERS])
 def test_every_curated_tool_has_a_record(key):
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     assert tools_tasks._record_path(key).exists(), f"no record for {key}"
 
@@ -968,7 +968,7 @@ def stubs(tmp_path, monkeypatch):
 
     Returns the scratch root; the records live under its `records/`.
     """
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     monkeypatch.setattr(tools_tasks, "_RECORDS", tmp_path / "records")
     monkeypatch.setattr(tools_tasks, "_CHANGELOG", tmp_path / "CHANGELOG.md")
@@ -977,8 +977,8 @@ def stubs(tmp_path, monkeypatch):
 
 def _rendered(stubs, key: str) -> str:
     """The stub the scratch record of *key* renders to, or empty without one."""
-    from livery.toolroom.registry import _drivers, _surfaces
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _drivers, _surfaces
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     record = _surfaces.load(stubs / "records" / f"{key}.jsonl")
     driver = _drivers.find(key)
@@ -988,8 +988,8 @@ def _rendered(stubs, key: str) -> str:
 
 def _rendered_checked_in(key: str) -> str:
     """The stub the repository's own record of *key* renders to."""
-    from livery.toolroom.registry import _surfaces
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _surfaces
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     record = _surfaces.load(tools_tasks._records_dir() / f"{key}.jsonl")
     driver = _drivers.find(key)
@@ -1005,7 +1005,7 @@ def _behind(stubs, key: str) -> None:
     """
     import shutil
 
-    from livery.toolroom.registry import _surfaces
+    from livery.toolroom_registry import _surfaces
 
     shutil.rmtree(stubs / "records" / key, ignore_errors=True)
     record = _surfaces.new(
@@ -1037,7 +1037,7 @@ needs_uv = pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on P
 
 
 def test_list_names_every_curated_tool(capsys):
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.list_()
     out = capsys.readouterr().out
@@ -1047,7 +1047,7 @@ def test_list_names_every_curated_tool(capsys):
 
 
 def test_list_missing_only_shows_what_is_absent(capsys):
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.list_(show="missing")
     out = capsys.readouterr().out
@@ -1056,7 +1056,7 @@ def test_list_missing_only_shows_what_is_absent(capsys):
 
 
 def test_list_installed_only_shows_what_is_present(capsys):
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.list_(show="installed")
     out = capsys.readouterr().out
@@ -1071,8 +1071,8 @@ def test_list_says_unreadable_when_a_present_tools_version_wont_read(
     # installed filter but whose `--version` stalls must never render the
     # false `not installed` — the contradiction two Windows CI slices caught
     # in one minute when gh's spawn stalled past the probe timeout.
-    from livery.toolroom.registry import _drivers
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _drivers
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     def stalled(name: str, *, timeout: float = 30.0) -> tuple[str, str]:
         return "", f"timed out after {timeout:g}s"
@@ -1091,7 +1091,7 @@ def test_list_says_unreadable_when_a_present_tools_version_wont_read(
 
 @needs_ruff
 def test_spec_prints_what_the_tool_says(capsys):
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.spec("ruff", verb="check")
     out = capsys.readouterr().out
@@ -1101,7 +1101,7 @@ def test_spec_prints_what_the_tool_says(capsys):
 
 
 def test_spec_refuses_an_unknown_or_absent_tool():
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     with pytest.raises(SystemExit, match="no driver"):
         tools_tasks.spec("not-a-curated-tool")
@@ -1111,7 +1111,7 @@ def test_color_probes_git_as_flag_forced(capsys):
     # git is a system tool (this is a git repo). Probed live, it forces colour
     # ON with its own switch (`-c color.ui=always`) and OFF via the environment.
     # `only=` skips the file write, so nothing on disk changes.
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.color(only="git")
     out = capsys.readouterr().out
@@ -1119,8 +1119,8 @@ def test_color_probes_git_as_flag_forced(capsys):
 
 
 def test_colorprobe_categorises_git_and_unprobed():
-    from livery.toolroom.registry import _colorprobe, _drivers
     from livery.toolroom.tools.stub import ToolSpec
+    from livery.toolroom_registry import _colorprobe, _drivers
 
     git = _drivers._resolve("git")
     assert git is not None
@@ -1134,7 +1134,7 @@ def test_colorprobe_categorises_git_and_unprobed():
 
 @needs_ruff
 def test_colorprobe_ruff_obeys_the_environment():
-    from livery.toolroom.registry import _colorprobe, _drivers
+    from livery.toolroom_registry import _colorprobe, _drivers
 
     driver = _drivers.find("ruff")
     assert driver is not None
@@ -1152,7 +1152,7 @@ def test_colorprobe_write_leaves_alone_what_it_could_not_probe():
     in no prefix, and a run that wrote only what it saw would drop its
     `-c color.ui=always` and take the bridge's colour forcing with it.
     """
-    from livery.toolroom.registry import _colorprobe
+    from livery.toolroom_registry import _colorprobe
 
     stored: dict[str, _colorprobe.Row] = {
         "git": ("git", "flag", "env", ("-c", "color.ui=always"), (), True),
@@ -1168,7 +1168,7 @@ def test_colorprobe_write_leaves_alone_what_it_could_not_probe():
 
 
 def test_colorprobe_render_round_trips():
-    from livery.toolroom.registry import _colorprobe
+    from livery.toolroom_registry import _colorprobe
 
     flag = _colorprobe.ColourFlag(("-c", "color.ui=always"), (), True)
     text = _colorprobe.render(
@@ -1188,7 +1188,7 @@ def test_colorprobe_render_round_trips():
 
 @needs_ruff
 def test_sync_records_a_reading_and_audit_then_agrees(stubs, capsys):
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.read(only="ruff")
     assert (stubs / "records" / "ruff.jsonl").exists()
@@ -1212,7 +1212,7 @@ def test_prefix_reads_binaries_from_the_provisioned_set(tmp_path, monkeypatch):
     """
     import os
 
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -1234,7 +1234,7 @@ def test_audit_reports_a_behind_snapshot_without_failing(stubs, capsys):
     not exit non-zero, or a weekly check reads as a broken build every time
     somebody else ships a release.
     """
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     _behind(stubs, "ruff")
     capsys.readouterr()
@@ -1257,7 +1257,7 @@ def test_audit_reports_a_behind_snapshot_without_failing(stubs, capsys):
 
 @needs_ruff
 def test_audit_strict_gives_automation_something_to_trip_on(stubs, capsys):
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     _behind(stubs, "ruff")
     capsys.readouterr()
@@ -1271,7 +1271,7 @@ def test_audit_strict_gives_automation_something_to_trip_on(stubs, capsys):
 @needs_ruff
 def test_audit_reports_a_runtime_table_that_disagrees(stubs, monkeypatch):
     import livery.toolroom.tools as bridge
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     monkeypatch.setitem(bridge._NEGATIONS, "ruff", {"fix": "--never-fix"})
     with pytest.raises(SystemExit, match=r"_NEGATIONS\['ruff'\]"):
@@ -1281,7 +1281,7 @@ def test_audit_reports_a_runtime_table_that_disagrees(stubs, monkeypatch):
 @needs_uv
 def test_audit_reports_a_wrappers_table_that_disagrees(stubs, monkeypatch):
     import livery.toolroom.tools as bridge
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     monkeypatch.setitem(bridge._WRAPPERS, "uv", frozenset({"run"}))  # missing tool.run
     with pytest.raises(SystemExit, match=r"_WRAPPERS\['uv'\]"):
@@ -1294,7 +1294,7 @@ def test_sync_skips_and_names_the_tools_it_cannot_ask(stubs, capsys):
     A check that quietly covered three of thirteen would be worse than
     no check, so what was skipped is printed.
     """
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.read(only="definitely-not-installed")
     out = capsys.readouterr().out
@@ -1484,7 +1484,7 @@ def test_no_record_carries_a_home_directory():
     """
     import re
 
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     looks_like_home = re.compile(r"/Users/[a-z]|/home/[a-z]|C:\\\\Users\\\\[a-z]", re.I)
     guilty = {
@@ -1718,7 +1718,7 @@ def test_a_verb_that_answers_with_the_root_help_is_not_that_verb(monkeypatch):
     recorded with docker's global options and docker's summary. Nothing
     downstream could tell: it is a real help text, just not this verb's.
     """
-    from livery.toolroom.registry import _toolhelp
+    from livery.toolroom_registry import _toolhelp
 
     root = "Usage:  docker [OPTIONS] COMMAND\n\nA runtime\n\nOptions:\n  --debug   On\n"
     own = (
@@ -1745,7 +1745,7 @@ def test_a_tool_with_plugins_is_read_under_the_home_they_were_fetched_into(
     user's home, so without this the machine's own compose answers for
     every release a walk installs.
     """
-    from livery.toolroom.registry import _tasks as task_module
+    from livery.toolroom_registry import _tasks as task_module
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -1784,7 +1784,7 @@ def test_the_walk_reads_the_home_it_made_not_the_one_on_path(monkeypatch, tmp_pa
 
     A caller that knows where it put things hands the home over.
     """
-    from livery.toolroom.registry import _tasks as task_module
+    from livery.toolroom_registry import _tasks as task_module
 
     # What a lookup would find: the prefix, plugins and all.
     decoy = tmp_path / "prefix"
@@ -1817,7 +1817,7 @@ def test_the_fetched_home_is_the_one_beside_what_was_installed(tmp_path):
     Nothing is claimed when the fetch made no home — a tool with no
     plugins, or a tier that places bare binaries.
     """
-    from livery.toolroom.registry import _tasks as task_module
+    from livery.toolroom_registry import _tasks as task_module
 
     placed = tmp_path / "release" / "bin"
     placed.mkdir(parents=True)
@@ -1833,7 +1833,7 @@ def test_the_fetched_home_is_the_one_beside_what_was_installed(tmp_path):
 
 def test_a_tool_with_no_plugin_home_is_read_exactly_as_before(monkeypatch, tmp_path):
     """The host's own docker, or a prefix from before this existed."""
-    from livery.toolroom.registry import _tasks as task_module
+    from livery.toolroom_registry import _tasks as task_module
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -1862,7 +1862,7 @@ def test_rebasing_a_verb_that_is_not_there():
 
 
 def test_pages_writes_one_per_tool_plus_an_index(tmp_path):
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.pages(tmp_path / "tools")
     index = (tmp_path / "tools" / "index.md").read_text()
@@ -1884,7 +1884,7 @@ def test_pages_writes_one_per_tool_plus_an_index(tmp_path):
 def test_pages_emits_the_tools_nav_block_beside_the_pages(tmp_path):
     import tomllib
 
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     generated = tmp_path / "_generated"
     tools_tasks.pages(generated / "tools", nav=generated)
@@ -1902,7 +1902,7 @@ def test_the_emitted_tools_nav_lists_every_stubbed_driver(tmp_path):
     # Fails when a driver is added without the block following: the
     # generator emits the sidebar from the drivers, never by hand.
     pytest.importorskip("livery.workshop")
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     generated = tmp_path / "_generated"
     tools_tasks.pages(generated / "tools", nav=generated)
@@ -1918,8 +1918,8 @@ def test_toolroom_docs_writes_tool_pages_and_colour_and_retires_pages_verb(
     """`toolroom.docs` emits pages, nav, and colour.md; `toolroom.pages` is gone."""
     from livery.footman import Group
     from livery.footman.testing import Runner
-    from livery.toolroom.registry import _docsgen
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _docsgen
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     assert _docsgen.docs_pages is not None
     assert "pages" not in tools_tasks.tasks.tasks
@@ -1939,7 +1939,7 @@ def test_toolroom_docs_writes_tool_pages_and_colour_and_retires_pages_verb(
 
 
 def test_the_index_states_the_version_each_stub_was_read_from(tmp_path):
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.pages(tmp_path)
     index = (tmp_path / "index.md").read_text()
@@ -1955,7 +1955,7 @@ def test_the_index_states_the_version_each_stub_was_read_from(tmp_path):
 
 
 def test_in_process_mode_is_detected_not_listed():
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     capable = ToolSpec(name="x", in_process=True)
     plain = ToolSpec(name="x", in_process=False)
@@ -2502,8 +2502,8 @@ def test_a_tool_older_than_the_snapshot_is_left_alone(stubs, capsys, monkeypatch
     Reading it would rewrite the stub *backwards*, dropping flags that exist
     upstream — so audit ignores it and sync leaves the file untouched.
     """
-    from livery.toolroom.registry import _drivers
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _drivers
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.read(only="ruff")
     written = _rendered(stubs, "ruff")
@@ -2528,7 +2528,7 @@ def test_a_tool_missing_from_the_prefix_is_left_alone(stubs, tmp_path, capsys):
     A partial provision must not read as drift: a provisioned tool that
     isn't in the prefix falls back to nothing, never to the host's copy.
     """
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     empty = tmp_path / "prefix"
     (empty / "bin").mkdir(parents=True)
@@ -2544,7 +2544,7 @@ def test_the_prefix_launcher_counts_not_where_it_points(tmp_path):
     interpreter in uv's store, so following the symlink out of the prefix
     would call two properly provisioned tools missing.
     """
-    from livery.toolroom.registry._tasks import _from_prefix
+    from livery.toolroom_registry._tasks import _from_prefix
 
     root = tmp_path / "prefix"
     (root / "bin").mkdir(parents=True)
@@ -2564,7 +2564,7 @@ def test_read_versions_retries_a_stall_alone_with_a_longer_budget(monkeypatch):
     # scans every binary at once, and gh and docker both read as stalled
     # twice inside 30s. The retry runs after the round, one tool at a time,
     # with a budget the scan fits in; a tool that stalls twice names both.
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     calls: list[tuple[str, float]] = []
 
@@ -2594,7 +2594,7 @@ def test_read_versions_retries_a_stall_alone_with_a_longer_budget(monkeypatch):
 
 
 def test_read_versions_keeps_a_retry_that_fails_another_way(monkeypatch):
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     answers = iter([("", "timed out after 30s"), ("", "spawn failed: OSError: gone")])
     monkeypatch.setattr(_drivers, "_read_version", lambda name, **_: next(answers))
@@ -2611,7 +2611,7 @@ def test_every_installed_driver_reports_a_readable_version(capsys):
     `audit` follows — a check that quietly covered three of thirteen would be
     worse than no check.
     """
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     read, unreadable, absent = [], [], []
     present = [d for d in _drivers.DRIVERS if _drivers._resolve(d.name) is not None]
@@ -2644,8 +2644,8 @@ def test_subcommand_groups_are_nested_classes():
     """
     import ast
 
-    from livery.toolroom.registry import _drivers
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _drivers
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     source = _rendered_checked_in("docker")
     tree = ast.parse(source)
@@ -2686,8 +2686,8 @@ def test_a_nested_class_flags_returns_self():
     A nested class cannot name itself from inside its own body, and `Self`
     is what the chain means anyway: `docker.flags(host=…).compose.up()`.
     """
-    from livery.toolroom.registry import _surfaces
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _surfaces
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     # Rendered from the repository's own record, as the index renders it.
     record = _surfaces.load(tools_tasks._records_dir() / "docker.jsonl")
@@ -2705,7 +2705,7 @@ def test_index_verbs_are_dotted_so_they_read_as_they_are_called(tmp_path):
     `install` verbs collapse into one — the index then claims a tool has
     fewer verbs than it has.
     """
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     (tmp_path / "uv.pyi").write_text(_rendered_checked_in("uv"), encoding="utf-8")
     (tmp_path / "docker.pyi").write_text(

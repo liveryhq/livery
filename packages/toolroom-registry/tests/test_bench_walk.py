@@ -27,7 +27,7 @@ def test_releases_break_a_same_day_tie_by_version(monkeypatch):
     """
     import json as _json
 
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     index = {
         "releases": {
@@ -54,7 +54,7 @@ def test_only_listable_tiers_are_primed():
 
     It is never treated as a tool with no history.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     uv_tier = _drivers.find("mypy")
     manual = _drivers.find("bash")
@@ -74,7 +74,7 @@ def test_release_is_read_in_the_era_it_shipped_in():
     release in its own era records what it actually printed, and the
     surface corrects itself as the walk crosses October 2024.
     """
-    from livery.toolroom.registry._toolfetch import (
+    from livery.toolroom_registry._toolfetch import (
         PYTHON_RELEASES,
         READ_PYTHON,
         read_python,
@@ -109,7 +109,7 @@ def test_cutoff_takes_the_far_edge_of_the_publishing_window(monkeypatch):
     """
     import json as _json
 
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     index = {
         "releases": {
@@ -142,7 +142,7 @@ def test_release_date_cutoff_is_spelled_in_utc(monkeypatch, tmp_path):
     0.11.32 went up at 23:05Z against a 23:00Z cutoff in BST, and resolved
     to "no version of uv==0.11.32". On a UTC CI runner it would have passed.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     calls: list[list[str]] = []
 
@@ -170,7 +170,7 @@ def test_releases_older_than_the_interpreter_are_not_offered(monkeypatch):
     """
     import json as _json
 
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     index = {
         "releases": {
@@ -202,7 +202,7 @@ def test_walk_caches_nothing_it_will_not_reread(tmp_path):
     """
     import os
 
-    from livery.toolroom.registry._tasks import _sandboxed
+    from livery.toolroom_registry._tasks import _sandboxed
 
     with _sandboxed(tmp_path):
         assert os.environ["UV_NO_CACHE"] == "1"
@@ -215,7 +215,7 @@ def _index(monkeypatch, payload):
     """Serve *payload* as the registry's JSON, whatever URL is asked for."""
     import json as _json
 
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     monkeypatch.setattr(
         _toolfetch, "fetch_bytes", lambda *a, **k: _json.dumps(payload).encode()
@@ -227,7 +227,7 @@ def test_npm_releases_come_from_the_time_map(monkeypatch):
 
     Two entries in `time` are not versions at all and must be ignored.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     _index(
         monkeypatch,
@@ -257,7 +257,7 @@ def test_github_releases_normalise_the_tag_and_drop_the_unreleased(monkeypatch):
     binary reports the bare number — and the history keys on what the binary
     says, or a primed release never matches the base it belongs under.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     _index(
         monkeypatch,
@@ -287,7 +287,7 @@ def _dirlisting(monkeypatch, html):
     The engine listing that dates those files is stubbed empty, so a test
     about the directory is about the directory; a test about dates says so.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     monkeypatch.setattr(_toolfetch, "fetch_bytes", lambda *a, **k: html.encode())
     monkeypatch.setattr(_toolfetch, "_docker_dates", dict)
@@ -313,7 +313,7 @@ def test_docker_reads_its_versions_from_a_directory_listing(monkeypatch):
     the rootless extras, the 2017 `-ce` spelling, and a `-2` rebuild of a
     version already there.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     _dirlisting(monkeypatch, DOCKER_LISTING)
     driver = _drivers.find("docker")
@@ -332,7 +332,7 @@ def test_docker_index_is_chosen_by_platform_and_architecture(monkeypatch):
     import platform as _platform_mod
     import sys
 
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     def channel(platform, machine, windows):
         monkeypatch.setattr(sys, "platform", platform)
@@ -351,7 +351,7 @@ def test_docker_is_fetched_rather_than_read_from_the_host():
     It used to be a `system` tool, read from whatever the laptop had
     installed — so its history could only ever hold one version.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     driver = _drivers.find("docker")
     assert driver is not None
@@ -369,7 +369,7 @@ COMPOSE_RELEASES = [
 
 def _plugin_fetch(monkeypatch, placed):
     """Serve the compose listing, and record what was asked for."""
-    from livery.toolroom.registry import _provision, _toolfetch
+    from livery.toolroom_registry import _provision, _toolfetch
 
     _index(monkeypatch, COMPOSE_RELEASES)
     monkeypatch.setattr(_toolfetch, "_LISTINGS", {})
@@ -407,7 +407,7 @@ def test_a_plugin_is_paired_with_the_release_that_shipped_alongside(
     — but "what a user of that docker would have had" is a fact the two
     dates settle between them, the same answer every time.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     asked = _plugin_fetch(monkeypatch, placed=True)
     docker = _drivers.find("docker")
@@ -424,7 +424,7 @@ def test_an_era_before_the_plugin_existed_pairs_with_nothing(monkeypatch, tmp_pa
     did not exist until 2.0, and dropping a 1.x binary into the plugin
     directory would not make it one.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     asked = _plugin_fetch(monkeypatch, placed=True)
     docker = _drivers.find("docker")
@@ -441,7 +441,7 @@ def test_a_plugin_that_cannot_be_fetched_is_unreachable_not_absent(
     A rate limit read past becomes "this docker had no compose" — a
     different claim, and one the history would write down as a removal.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     _plugin_fetch(monkeypatch, placed=False)
     docker = _drivers.find("docker")
@@ -458,7 +458,7 @@ def test_an_index_the_store_cannot_read_is_unreachable_naming_it(monkeypatch):
     never an empty listing.
     """
     from livery.toolroom.env import FetchError
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     def spent(url, **_kw):
         raise FetchError(f"{url}: HTTP 504", status=504)
@@ -474,7 +474,7 @@ def test_a_listing_is_read_once_per_process(monkeypatch):
     Every release of a walk asks the same question of the same repository,
     and the answer cannot change while the walk runs.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     calls: list[tuple[object, ...]] = []
     _index(monkeypatch, COMPOSE_RELEASES)
@@ -499,7 +499,7 @@ def test_docker_dates_come_from_the_engine_not_the_upload(monkeypatch):
     20.10.6, which shipped in April 2021. Those dates decide which compose
     a release is paired with.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     _dirlisting(monkeypatch, DOCKER_LISTING)
     monkeypatch.setattr(
@@ -521,8 +521,8 @@ def test_man_index_reads_a_dated_and_an_undated_listing(monkeypatch):
     in the next cell a line below, which is why its pattern crosses newlines
     where kernel.org's need not.
     """
-    from livery.toolroom.registry import _toolfetch
-    from livery.toolroom.registry._drivers import Driver, Manual, Provision
+    from livery.toolroom_registry import _toolfetch
+    from livery.toolroom_registry._drivers import Driver, Manual, Provision
 
     kernel = (
         '<a href="git-manpages-2.50.0.tar.gz">x</a> 16-Jun-2025 16:31\n'
@@ -595,8 +595,8 @@ def test_install_man_pulls_named_pages_from_a_source_tarball(tmp_path, monkeypat
     import io
     import tarfile
 
-    from livery.toolroom.registry import _provision, _toolfetch
-    from livery.toolroom.registry._drivers import Driver, Manual, Provision
+    from livery.toolroom_registry import _provision, _toolfetch
+    from livery.toolroom_registry._drivers import Driver, Manual, Provision
 
     archive = tmp_path / "openssh-9.9p2.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
@@ -634,8 +634,8 @@ def test_man_tier_merges_every_tools_pages(tmp_path, monkeypatch):
     The man tier holds more than one tool's pages: a second driver merges
     into the shared tree rather than replacing the first's.
     """
-    from livery.toolroom.registry import _provision, _toolfetch
-    from livery.toolroom.registry._drivers import Driver, Manual, Provision
+    from livery.toolroom_registry import _provision, _toolfetch
+    from livery.toolroom_registry._drivers import Driver, Manual, Provision
 
     manual = Manual(index="https://x/", archive="{version}.tar.gz", listing="x")
     drivers = [
@@ -662,7 +662,7 @@ def test_man_tier_merges_every_tools_pages(tmp_path, monkeypatch):
 
 
 def test_gitlab_releases_read_their_own_field_names(monkeypatch):
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     _index(
         monkeypatch,
@@ -683,8 +683,8 @@ def test_gitea_releases_read_the_github_shape(monkeypatch):
     Gitea's API answers with GitHub's field names, so one reading serves
     both hosts and applies the prerelease/draft filter the same way.
     """
-    from livery.toolroom.registry import _toolfetch
-    from livery.toolroom.registry._drivers import Driver, Provision
+    from livery.toolroom_registry import _toolfetch
+    from livery.toolroom_registry._drivers import Driver, Provision
 
     _index(
         monkeypatch,
@@ -713,7 +713,7 @@ def test_observe_carries_every_release_field_through(tmp_path, monkeypatch):
     cmake 4.3.1 kept resolving at the near edge and holing — while the
     identical install ran clean by hand.
     """
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     seen: list[Any] = []
 
@@ -721,7 +721,7 @@ def test_observe_carries_every_release_field_through(tmp_path, monkeypatch):
         seen.append(release)
         return None  # stop before extraction — the release is the assertion
 
-    monkeypatch.setattr("livery.toolroom.registry._toolfetch.install", fake_install)
+    monkeypatch.setattr("livery.toolroom_registry._toolfetch.install", fake_install)
     monkeypatch.setattr(tools_tasks, "_refuse_a_broken_environment", lambda p: None)
     tools_tasks.observe(
         "cmake",
@@ -743,7 +743,7 @@ def test_a_provision_floor_takes_releases_out_of_scope(monkeypatch):
     `deferred` the tool stays curated; its history just starts at the
     floor. tea's sits at 0.15.0, above the console-hang band.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     _index(
         monkeypatch,
@@ -772,7 +772,7 @@ def test_an_unreadable_index_is_not_an_empty_one(monkeypatch):
     to *choose* to, which is the point of raising.
     """
     from livery.toolroom.env import FetchError
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     def boom(*a, **k):
         raise FetchError("no network")
@@ -790,7 +790,7 @@ def test_which_tiers_can_be_listed():
     A hand-written stub has nothing to read at all, and a deferred tool is
     parked on purpose.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     expected = {
         "mypy": True,  # uv
@@ -818,7 +818,7 @@ def test_which_tiers_can_be_listed():
 
 
 def test_installing_an_unlistable_tier_declines(tmp_path):
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     # No curated tool sits in a tier that cannot be fetched any more — git
     # was the last, and it is read from kernel.org's manuals now (the
@@ -839,7 +839,7 @@ def test_the_npm_tier_needs_its_runtime_and_says_so(tmp_path, monkeypatch):
     """
     import shutil
 
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     driver = _drivers.find("cspell")
@@ -856,8 +856,8 @@ def test_the_npm_tier_needs_its_runtime_and_says_so(tmp_path, monkeypatch):
     # markdownlint as holes, "these could not be had", when every one of
     # them reads fine the moment the runtime is on PATH. Node is named
     # first, since every launcher runs on it; bun only once node is there.
-    from livery.toolroom.registry import _toolfetch as fetch
-    from livery.toolroom.registry._tasks import _curated
+    from livery.toolroom_registry import _toolfetch as fetch
+    from livery.toolroom_registry._tasks import _curated
 
     chosen, skipped = _curated("", fetch)
     assert "cspell (no node to install with)" in skipped
@@ -875,7 +875,7 @@ def _uv_listing(monkeypatch, entries):
     """Serve *entries* as `uv python list --output-format json` would."""
     import json as _json
 
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     monkeypatch.setattr(_toolfetch, "_capture", lambda _argv: _json.dumps(entries))
 
@@ -899,7 +899,7 @@ def test_the_python_listing_keeps_only_what_is_a_release(monkeypatch):
     free-threaded build is a build of a release rather than one of its own,
     and pypy is a different tool.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     _uv_listing(
         monkeypatch,
@@ -923,7 +923,7 @@ def test_the_python_listing_asks_only_for_downloads(monkeypatch):
     would therefore make the index answer differently on every machine — and a
     prime would erase releases from the listing it is walking.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     seen: list[list[str]] = []
 
@@ -944,7 +944,7 @@ def test_a_uv_that_will_not_answer_is_unreachable_not_empty(monkeypatch):
     Uv carries the index inside itself, so "no uv" is "nothing seen" — and
     emphatically not "CPython has no releases".
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     monkeypatch.setattr(_toolfetch, "_capture", lambda _argv: "")
     driver = _drivers.find("python")
@@ -965,7 +965,7 @@ def test_a_chain_is_ordered_by_version_not_by_publication_date(monkeypatch):
     interval derived from that chain is then wrong. The history answers a
     version question, so version is what orders it.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     _uv_listing(
         monkeypatch,
@@ -993,7 +993,7 @@ def test_an_entry_names_what_changed_and_counts_what_it_will_not_list():
     without changing what the tool accepts, and listing those turns a release
     note into a diff dump.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     doc, versions = chain_of(
         with_options("quiet", "install_hooks"),
@@ -1014,7 +1014,7 @@ def test_an_entry_spans_from_the_release_before_the_first_change():
     is exactly what a bullet saying "changes its option surface" looked
     like.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     doc, versions = chain_of(with_options("quiet"), with_options("quiet", "fix"))
     assert "adds `--fix`" in tools._entry_for("demo", doc, [versions[1]])
@@ -1027,7 +1027,7 @@ def test_the_entry_lands_under_unreleased_changed(tmp_path):
     — footman itself added nothing. And under `[Unreleased]`, never the
     released section above it, which is where a careless insert lands.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     path = tmp_path / "CHANGELOG.md"
     path.write_text(
@@ -1047,7 +1047,7 @@ def test_the_entry_lands_under_unreleased_changed(tmp_path):
 
 
 def test_an_entry_joins_a_changed_section_that_already_exists(tmp_path):
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     path = tmp_path / "CHANGELOG.md"
     path.write_text(
@@ -1067,7 +1067,7 @@ def test_a_changelog_with_nowhere_to_write_says_so(tmp_path):
     Reported rather than guessed at: a caller must not read "no entry
     written" as "there was nothing to write".
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     path = tmp_path / "CHANGELOG.md"
     path.write_text("# Changelog\n\n## [0.23.0]\n\n- Released.\n", encoding="utf-8")
@@ -1076,7 +1076,7 @@ def test_a_changelog_with_nowhere_to_write_says_so(tmp_path):
 
 
 def test_a_bullet_joins_several_names_and_clauses_readably():
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     assert tools._names(["--a"]) == "`--a`"
     assert tools._names(["--a", "--b"]) == "`--a` and `--b`"
@@ -1101,7 +1101,7 @@ def test_a_prime_keeps_uv_downloads_inside_its_own_scratch(tmp_path):
     """
     import os
 
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     was = {k: os.environ.get(k) for k in ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR")}
     with tools._sandboxed(tmp_path):
@@ -1118,7 +1118,7 @@ def test_an_overlay_restores_a_variable_that_was_not_set(tmp_path):
     """
     import os
 
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     os.environ.pop("FOOTMAN_TEST_ABSENT", None)
     with tools._overlay(FOOTMAN_TEST_ABSENT="x"):
@@ -1132,7 +1132,7 @@ def test_a_release_is_discarded_once_its_surface_is_read(tmp_path):
     Without this a prime holds everything it ever fetched until the run
     ends — ruff alone would stand up 416 environments at once.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     release = tmp_path / "1.2.3"
     (release / "bin").mkdir(parents=True)
@@ -1150,15 +1150,15 @@ def test_a_python_reading_leaves_the_run_s_own_interpreter_alone(tmp_path, monke
     run's own python is would then read the checkout's `.venv` and discard
     it, and the run's next spawn of its own interpreter finds nothing.
     """
-    from livery.toolroom.registry import _tasks as tools_tasks
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _toolfetch
 
     python = tmp_path / "checkout" / ".venv" / "bin" / "python3"
     python.parent.mkdir(parents=True)
     python.write_text("")
     monkeypatch.setattr(_toolfetch, "_run", lambda argv, env=None: True)
     monkeypatch.setattr(_toolfetch, "_capture", lambda argv, env=None: f"{python}\n")
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     monkeypatch.setattr(
         _drivers,
@@ -1180,8 +1180,8 @@ def test_a_release_is_discarded_by_the_directory_the_walk_made_for_it(
     Whatever directory an install answers, the walk deletes only the one
     it made for the release: an answer outside it is someone else's.
     """
-    from livery.toolroom.registry import _drivers
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _drivers
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     outside = tmp_path / "elsewhere" / "bin"
     outside.mkdir(parents=True)
@@ -1192,7 +1192,7 @@ def test_a_release_is_discarded_by_the_directory_the_walk_made_for_it(
         made.append(into)
         return outside
 
-    monkeypatch.setattr("livery.toolroom.registry._toolfetch.install", fake_install)
+    monkeypatch.setattr("livery.toolroom_registry._toolfetch.install", fake_install)
     monkeypatch.setattr(_drivers, "extract", lambda driver: spec_of(version="0.15.0"))
     scratch = tmp_path / "scratch"
     assert tools_tasks.observe("ruff", "0.15.0", scratch=str(scratch)) is not None
@@ -1208,7 +1208,7 @@ def test_a_bare_call_is_refused_with_directions(tmp_path, monkeypatch):
     degrading into the exact race it was built to remove.
     """
     from livery.footman import Failed
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     isolate(tools, monkeypatch, tmp_path)
     with pytest.raises(Failed, match=r"footman\.testing\.Runner"):
@@ -1226,7 +1226,7 @@ def test_the_sandbox_puts_nothing_of_its_own_on_path(tmp_path, monkeypatch):
     import os
     import shutil
 
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     before = os.environ["PATH"]
@@ -1258,7 +1258,7 @@ def test_a_reading_must_describe_a_tool_to_count_as_one(help_text, options, verd
     accepts nothing — which folds as 855 options "missing on Linux" for a
     tool that never ran.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     spec = ToolSpec(
         name="cspell",
@@ -1285,7 +1285,7 @@ def test_a_run_whose_holes_outnumber_its_readings_fails(capsys):
     mean the machine, not the tools.
     """
     from livery.footman import Failed
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     with pytest.raises(Failed) as failed:
         tools._report_gather(gathered(observed=33, missed=330))
@@ -1300,7 +1300,7 @@ def test_an_ordinary_hole_is_not_a_failure(capsys):
     Failing on it would teach a weekly job's readers to ignore the exit
     code, which is the only way the majority case can go unnoticed.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     tools._report_gather(gathered(observed=300, missed=2))  # no raise
     out = capsys.readouterr().out
@@ -1314,7 +1314,7 @@ def test_the_counts_are_stated_together(capsys):
     A truncated read of a long log still shows what was missed beside what
     was found.
     """
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     tools._report_gather(gathered(observed=5, missed=0))
     assert "Linux: 5 observed, 0 holes" in capsys.readouterr().out
@@ -1335,7 +1335,7 @@ def test_a_disk_with_no_room_stops_the_walk_instead_of_recording_holes(
     import shutil
 
     from livery.footman import Failed
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     Usage = collections.namedtuple("Usage", "total used free")
     monkeypatch.setattr(shutil, "disk_usage", lambda _p: Usage(1, 1, 4 * 1024 * 1024))
@@ -1358,7 +1358,7 @@ def test_a_skip_only_some_legs_reported_says_which():
     been read on both Linux and macOS. A skip every leg reported needs no
     attribution: it is a fact about the tool, not about a box.
     """
-    from livery.toolroom.registry._tasks import _attributed
+    from livery.toolroom_registry._tasks import _attributed
 
     lines = _attributed(
         {
@@ -1383,8 +1383,8 @@ def test_a_hand_written_stub_is_not_a_uv_tier_tool():
     asking it names the `uv` tier for a shell nobody fetches — six of them in
     every document's skipped list.
     """
-    from livery.toolroom.registry import _toolfetch
-    from livery.toolroom.registry._tasks import _curated
+    from livery.toolroom_registry import _toolfetch
+    from livery.toolroom_registry._tasks import _curated
 
     _, skipped = _curated("", _toolfetch)
     assert "bash (hand-written)" in skipped
@@ -1400,7 +1400,7 @@ def test_bin_on_path_overlays_the_directory_itself(tmp_path):
     """
     import os
 
-    from livery.toolroom.registry._tasks import _bin_on_path
+    from livery.toolroom_registry._tasks import _bin_on_path
 
     scripts = tmp_path / "Scripts"
     scripts.mkdir()
@@ -1417,7 +1417,7 @@ def test_observe_rejects_a_reading_of_the_wrong_binary(tmp_path, monkeypatch):
     Windows a whole platform's uv tier read as one tool, no holes to show
     for it. A reading that names a different version must be a hole.
     """
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     bindir = tmp_path / "release" / "bin"
 
@@ -1425,9 +1425,9 @@ def test_observe_rejects_a_reading_of_the_wrong_binary(tmp_path, monkeypatch):
         bindir.mkdir(parents=True, exist_ok=True)
         return bindir
 
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
-    monkeypatch.setattr("livery.toolroom.registry._toolfetch.install", fake_install)
+    monkeypatch.setattr("livery.toolroom_registry._toolfetch.install", fake_install)
     monkeypatch.setattr(_drivers, "extract", lambda driver: spec_of(version="0.99.9"))
     assert tools_tasks.observe("ruff", "0.15.0", scratch=str(tmp_path)) is None
 
@@ -1443,7 +1443,7 @@ def test_npm_install_spawns_the_resolved_bun(tmp_path, monkeypatch):
     a bare `["bun", ...]` that `which` just found still failed to spawn, and
     every npm-tier release on the platform read as a hole.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     fake = tmp_path / "bun.exe"
     calls: list[list[str]] = []
@@ -1472,7 +1472,7 @@ def test_the_nodejs_index_lists_support_lines_newest_first(monkeypatch):
     tools run on never lands on a current line, and the six builds a
     version's artifacts come from are named from the version alone.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     rows = [
         {"version": "v26.10.0", "date": "2026-09-21", "lts": False, "files": ["x"]},
@@ -1501,7 +1501,7 @@ def test_the_nodejs_index_lists_support_lines_newest_first(monkeypatch):
         "https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-arm64.zip"
     )
     # Each host picks its own build the way it picks a forge's asset.
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     picked = {
         host: _provision._pick_asset(list(assets.items()), host=host)[0]
@@ -1523,7 +1523,7 @@ def test_npm_install_runs_npm_on_the_resolved_node(tmp_path, monkeypatch):
     A package with no runtime named runs on node: npm's script beside the
     resolved node, with the release's prefix to itself.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     node = tmp_path / "node" / "bin" / "node"
     cli = tmp_path / "node" / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
@@ -1559,7 +1559,7 @@ def test_observe_accepts_a_repack_wheel_version(tmp_path, monkeypatch):
     dotted prefix though, and never the reverse: a binary reporting *more*
     components than its release is some other binary.
     """
-    from livery.toolroom.registry import _tasks as tools_tasks
+    from livery.toolroom_registry import _tasks as tools_tasks
 
     bindir = tmp_path / "release" / "bin"
 
@@ -1567,9 +1567,9 @@ def test_observe_accepts_a_repack_wheel_version(tmp_path, monkeypatch):
         bindir.mkdir(parents=True, exist_ok=True)
         return bindir
 
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
-    monkeypatch.setattr("livery.toolroom.registry._toolfetch.install", fake_install)
+    monkeypatch.setattr("livery.toolroom_registry._toolfetch.install", fake_install)
     monkeypatch.setattr(_drivers, "extract", lambda driver: spec_of(version="1.11.1"))
     assert tools_tasks.observe("ninja", "1.11.1.4", scratch=str(tmp_path)) is not None
     assert tools_tasks.observe("ninja", "1.11.14", scratch=str(tmp_path)) is None
@@ -1584,7 +1584,7 @@ def test_python_find_ignores_the_cwd_project(monkeypatch, tmp_path):
     inside footman's own checkout — whose `requires-python` has opinions.
     `--no-project` keeps the answer about the version that was asked.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     calls: list[list[str]] = []
 
@@ -1617,7 +1617,7 @@ def test_python_installs_into_a_private_store(monkeypatch, tmp_path):
     chain into holes. Each release installs into a store inside its own
     throwaway directory — discarded with the release, contended by nobody.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     envs: list[dict[str, str] | None] = []
 
@@ -1641,7 +1641,7 @@ def test_python_find_answers_from_the_release_s_own_store_alone(monkeypatch, tmp
     release's directory is refused all the same: the release's own copy is
     what is read, never the machine's.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     venv_python = tmp_path / "checkout" / ".venv" / "bin" / "python3"
     venv_python.parent.mkdir(parents=True)
@@ -1665,7 +1665,7 @@ def _indexes(monkeypatch, payloads: dict[str, object]) -> None:
     import gzip
     import json as _json
 
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     def fetch(url: str, *a: object, **k: object) -> bytes:
         body = _json.dumps(payloads[url]).encode()
@@ -1681,7 +1681,7 @@ def test_nuget_releases_come_from_the_flat_container_and_the_registration(monkey
     a page without its items inline is fetched by its address, and a
     pre-release is not offered.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     base = "https://api.nuget.org/v3"
     page_1 = f"{base}/registration5-gz-semver2/dotnet-coverage/page/1.json"
@@ -1741,7 +1741,7 @@ def test_dotnet_releases_come_from_the_supported_channels(monkeypatch):
     the release that shipped them; a preview channel, an end-of-life one,
     and a pre-release SDK are left out.
     """
-    from livery.toolroom.registry import _drivers, _toolfetch
+    from livery.toolroom_registry import _drivers, _toolfetch
 
     meta = "https://builds.dotnet.microsoft.com/dotnet/release-metadata"
     _indexes(
@@ -1811,8 +1811,8 @@ def test_the_nuget_tier_needs_its_runtime_and_says_so(tmp_path, monkeypatch):
     """
     import shutil
 
-    from livery.toolroom.registry import _drivers, _toolfetch
-    from livery.toolroom.registry._tasks import _curated
+    from livery.toolroom_registry import _drivers, _toolfetch
+    from livery.toolroom_registry._tasks import _curated
 
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     driver = _drivers.find("dotnet_coverage")
@@ -1830,7 +1830,7 @@ def test_stable_drops_commit_sha_prereleases_and_keeps_vendor_tags() -> None:
     `10.6p2` stay; 7+ hex-digit suffixes such as basedpyright's
     `1.40.2-<40-hex>` are filtered out before a gather tries to install them.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     releases = [
         _toolfetch.Release("1.40.2"),
@@ -1858,7 +1858,7 @@ def test_github_token_fallback_and_restoration(monkeypatch) -> None:
     import subprocess
     from types import SimpleNamespace
 
-    from livery.toolroom.registry import _tasks
+    from livery.toolroom_registry import _tasks
 
     called: list[list[str]] = []
 
@@ -1942,7 +1942,7 @@ def test_observed_tool_env_strips_tokens_across_help_version_fetch_and_gather(
     import subprocess
     from types import SimpleNamespace
 
-    from livery.toolroom.registry import _drivers, _tasks, _toolfetch, _toolhelp
+    from livery.toolroom_registry import _drivers, _tasks, _toolfetch, _toolhelp
     from toolroom_registry_readings import tools_run
 
     secrets = {
@@ -2056,7 +2056,7 @@ def test_plan_gather_enforces_release_age_cooldown_and_workspace_config(
     """`_plan_gather` skips releases inside cooldown and honors workspace config."""
     from datetime import UTC, datetime
 
-    from livery.toolroom.registry import _tasks, _toolfetch
+    from livery.toolroom_registry import _tasks, _toolfetch
     from toolroom_registry_readings import history, platform
 
     now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)

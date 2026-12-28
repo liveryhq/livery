@@ -9,7 +9,7 @@ declares the verb as its docs generator.
 
 from __future__ import annotations
 
-from livery.toolroom.registry._tasks import tasks
+from livery.toolroom_registry._tasks import tasks
 
 
 @tasks.task(name="docs")
@@ -22,7 +22,7 @@ def docs_pages() -> None:
     """
     from pathlib import Path
 
-    from livery.toolroom.registry._tasks import STUBS_MODULE, colour_page, pages
+    from livery.toolroom_registry._tasks import STUBS_MODULE, colour_page, pages
 
     out = Path("packages/toolroom/docs/_generated")
     pages(out / "tools", nav=out, stubs=out / "stubs" / STUBS_MODULE)

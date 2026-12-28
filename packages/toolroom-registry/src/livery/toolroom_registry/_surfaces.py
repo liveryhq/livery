@@ -634,7 +634,7 @@ def place(
             on every component the comparator has, since there is then no
             honest place for it.
     """
-    from livery.toolroom.registry._toolfetch import _patchlevel
+    from livery.toolroom_registry._toolfetch import _patchlevel
 
     generation = EXTRACTOR if extractor is None else extractor
     readings = _readings(record)
