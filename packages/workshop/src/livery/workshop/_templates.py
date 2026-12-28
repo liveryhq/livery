@@ -154,6 +154,17 @@ def render_injections(
     ]
     contract_path = root / "workshop.toml"
     root_contract = load_contract(contract_path) if contract_path.is_file() else {}
+    from livery.toolroom import TableError, parse_stub_targets
+
+    toolroom_table = root_contract.get("toolroom")
+    try:
+        stub_targets = (
+            parse_stub_targets(toolroom_table, where="workshop.toml: [toolroom] stubs")
+            if isinstance(toolroom_table, Mapping)
+            else {}
+        )
+    except TableError as error:
+        fail(str(error))
     ws_answers = workspace_answers(root)
     ext_reqs = _extension_requirements(
         entries,
@@ -175,6 +186,8 @@ def render_injections(
         # Workspace-level step option defaults and per-package boolean overrides.
         "step_options": step_defaults,
         "step_option_overrides": step_overrides,
+        # Configured toolroom stub directories by language target.
+        "stub_targets": stub_targets,
         # The workspace's own tests directory, which the checkers and
         # the test runner read only while it exists: a newborn has none.
         "root_tests": ["tests"] if (root / "tests").is_dir() else [],

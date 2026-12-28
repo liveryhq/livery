@@ -279,3 +279,29 @@ def test_the_file_names_the_root_tests_only_while_they_exist_and_skips_natives(
     deliver(tested)
     no_tests = _settings((tested / "pyrightconfig.json").read_text())
     assert no_tests["include"] == ["packages/**/src", "tasks.py"]
+
+
+def test_stub_path_follows_toolroom_stubs_config(tmp_path: Path) -> None:
+    from livery.workshop._shipped_files import deliver
+
+    root = _workspace(tmp_path / "ws", '["basedpyright"]')
+    deliver(root)
+    assert _settings((root / "pyrightconfig.json").read_text())["stubPath"] == "typings"
+
+    (root / "workshop.toml").write_text(
+        CONTRACT
+        + 'extensions = ["basedpyright"]\n\n[toolroom.stubs]\npython = "custom/stubs"\n'
+    )
+    deliver(root)
+    assert (
+        _settings((root / "pyrightconfig.json").read_text())["stubPath"]
+        == "custom/stubs"
+    )
+
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["basedpyright"]\n\n[toolroom.stubs]\npython = ""\n'
+    )
+    deliver(root)
+    text = (root / "pyrightconfig.json").read_text()
+    assert "stubPath" not in _settings(text)
+    assert "toolroom.restub" not in text

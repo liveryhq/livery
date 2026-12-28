@@ -41,6 +41,9 @@ CONFIG_FILES = ("workshop.toml", "toolroom.toml")
 SCHEMA_FRAGMENT = Path(__file__).with_name("contract.toml")
 """The table's schema: its keys in the root, package and extension contracts."""
 
+KNOWN_STUB_TARGETS: tuple[str, ...] = ("python",)
+"""Supported stub renderer targets configurable under `[toolroom.stubs]`."""
+
 
 class TableError(ValueError):
     """A configuration file the table cannot be read from; the message names it."""
@@ -100,6 +103,8 @@ def validate_table(
         if spec is None:
             raise TableError(f"{where}: unknown key {key!r}; valid keys are {known}")
         _validate_value(value, spec, where=f"{where} {key}")
+    if "stubs" in table:
+        parse_stub_targets(table, where=f"{where} stubs")
     return dict(table)
 
 
@@ -251,3 +256,70 @@ def parse_exclude_newer(
             " 'Z' or '+00:00')"
         )
     return parsed_dt.astimezone(UTC)
+
+
+def normalize_stub_relpath(raw: str, *, where: str) -> str:
+    """Validate and normalize a `[toolroom.stubs]` directory relative to the root.
+
+    An empty string `""` returns `""` to disable an extension's default for
+    that target. Backslashes are normalized to forward slashes and redundant
+    `.` or empty segments are collapsed.
+
+    Raises:
+        TableError: for whitespace-only strings, absolute paths (POSIX,
+            Windows drive, or backslash-rooted), `..` traversal, or paths
+            that collapse to the project root (for example `.` or `./`).
+    """
+    if raw == "":
+        return ""
+    if not raw.strip():
+        raise TableError(f"{where}: stub directory must not be whitespace-only")
+    if (
+        raw.startswith("/")
+        or raw.startswith("\\")
+        or (len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":")
+    ):
+        raise TableError(f"{where}: {raw!r} must be relative to the project root")
+    segments = raw.replace("\\", "/").split("/")
+    if ".." in segments:
+        raise TableError(f"{where}: {raw!r} must not traverse outside the project root")
+    parts = [part for part in segments if part and part != "."]
+    if not parts:
+        raise TableError(
+            f"{where}: {raw!r} must name a subdirectory under the project root"
+        )
+    return "/".join(parts)
+
+
+def parse_stub_targets(
+    table: Mapping[str, object],
+    *,
+    where: str = f"[{TABLE}.stubs]",
+) -> dict[str, str]:
+    """Return validated `{target: relpath}` entries from `[toolroom.stubs]`.
+
+    Returns `{}` when `"stubs"` is absent from *table*.
+
+    Raises:
+        TableError: when `"stubs"` is not a table, names an unknown target,
+            uses a non-string value, or gives an invalid output path.
+    """
+    if "stubs" not in table:
+        return {}
+    raw = table["stubs"]
+    if not isinstance(raw, Mapping):
+        raise TableError(f"{where} is {type(raw).__name__}; it must be a table")
+    known = ", ".join(KNOWN_STUB_TARGETS)
+    out: dict[str, str] = {}
+    for target, value in raw.items():
+        if not isinstance(target, str) or target not in KNOWN_STUB_TARGETS:
+            raise TableError(
+                f"{where}: unknown stub target {target!r};"
+                f" supported targets are {known}"
+            )
+        if not isinstance(value, str):
+            raise TableError(
+                f"{where}.{target} is {type(value).__name__}; it must be a string"
+            )
+        out[target] = normalize_stub_relpath(value, where=f"{where}.{target}")
+    return out

@@ -1,7 +1,7 @@
 """Standalone `toolroom` command-line interface (zero footman/workshop dependency).
 
-Provides `lock`, `create`, `env`, `list`, `check`, `audit`, `remove`,
-`drop`, and `run` over [livery.toolroom.Env][],
+Provides `lock`, `create`, `env`, `list`, `check`, `audit`, `stubs`,
+`remove`, `drop`, and `run` over [livery.toolroom.Env][],
 [livery.toolroom.Catalogue][], and [livery.toolroom.Home][].
 """
 
@@ -19,7 +19,9 @@ from typing import Literal, cast
 
 from livery.toolroom import (
     CONFIG_FILES,
+    KNOWN_STUB_TARGETS,
     LOCK_FILE,
+    STUB_TARGETS,
     Catalogue,
     CatalogueError,
     Env,
@@ -31,16 +33,23 @@ from livery.toolroom import (
     Requirement,
     SpecError,
     StoreError,
+    Stubbed,
     TableError,
     __version__,
+    check_stubs,
+    normalize_stub_relpath,
     parse_exclude_newer,
     parse_hosts,
+    parse_stub_targets,
+    patch_stub_targets_toml,
     read_table,
+    remove_target_stubs,
     resolve_graph,
     resolve_lock,
     runtime_of,
     sources_from_table,
     version_key,
+    write_stubs,
 )
 
 
@@ -249,6 +258,21 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
     for item in done:
         if item.note:
             print(f"  {item.note}")
+    if not args.name and env.directory == Env.for_project(project_dir).directory:
+        configured = parse_stub_targets(table)
+        if any(configured.values()):
+            stubbed = write_stubs(
+                project_dir,
+                home=home,
+                offline=args.offline,
+                config=config,
+                lock_path=lock_file,
+                table=table,
+                lock=lock,
+                catalogue=catalogue,
+            )
+            for line in _format_stubbed_lines(stubbed):
+                print(line)
     return 0
 
 
@@ -399,6 +423,148 @@ def _cmd_audit(args: argparse.Namespace, home: Home) -> int:
     return 0
 
 
+def _format_stubbed_lines(items: Sequence[Stubbed]) -> list[str]:
+    lines: list[str] = []
+    for item in items:
+        held = len(item.written) + len(item.kept)
+        line = f"stubs {item.target} ({item.out_dir}/): {held} stub(s)"
+        if item.written:
+            line += f", wrote {len(item.written)}"
+        if item.removed:
+            line += f", removed {len(item.removed)}"
+        lines.append(line)
+        for name, why in item.skipped.items():
+            lines.append(f"  stubs {item.target}: {name}: {why}")
+    return lines
+
+
+def _split_csv_items(values: Sequence[str]) -> list[str]:
+    items: list[str] = []
+    for raw in values:
+        items.extend(part.strip() for part in raw.split(",") if part.strip())
+    return items
+
+
+def _parse_add_targets(values: Sequence[str]) -> dict[str, str]:
+    known = ", ".join(KNOWN_STUB_TARGETS)
+    out: dict[str, str] = {}
+    for item in _split_csv_items(values):
+        if ":" in item:
+            target, raw_rel = item.split(":", 1)
+            target = target.strip()
+        else:
+            target, raw_rel = item.strip(), ""
+        if target not in STUB_TARGETS:
+            raise TableError(
+                f"unknown stub target {target!r}; supported targets are {known}"
+            )
+        if ":" in item:
+            out[target] = normalize_stub_relpath(raw_rel, where=f"--add {target}")
+        else:
+            out[target] = STUB_TARGETS[target].default_dir
+    return out
+
+
+def _parse_remove_targets(values: Sequence[str]) -> list[str]:
+    known = ", ".join(KNOWN_STUB_TARGETS)
+    out: list[str] = []
+    for item in _split_csv_items(values):
+        target = item.strip()
+        if target not in STUB_TARGETS:
+            raise TableError(
+                f"unknown stub target {target!r}; supported targets are {known}"
+            )
+        if target not in out:
+            out.append(target)
+    return out
+
+
+def _cmd_stubs(args: argparse.Namespace, home: Home) -> int:
+    if args.check and (args.add or args.remove or args.restub):
+        raise TableError("--check cannot be combined with --add, --remove, or --restub")
+
+    directory = Path(args.dir).resolve()
+    config = Path(args.config) if args.config else None
+    lock_file = Path(args.lock) if args.lock else None
+    table = read_table(directory, path=config)
+
+    if args.check:
+        configured = parse_stub_targets(table)
+        active = {target: out for target, out in configured.items() if out}
+        if not active:
+            print(
+                "no stub targets configured in [toolroom.stubs];"
+                " add one with `toolroom stubs --add=python`"
+            )
+            return 0
+        results = check_stubs(
+            directory,
+            home=home,
+            offline=args.offline,
+            config=config,
+            lock_path=lock_file,
+        )
+        problems = 0
+        for target, problem in results.items():
+            out_rel = active[target]
+            if problem:
+                print(f"{target} ({out_rel}/): {problem}")
+                problems += 1
+            else:
+                print(f"{target} ({out_rel}/): ok")
+        return 1 if problems else 0
+
+    add_map = _parse_add_targets(args.add)
+    remove_list = _parse_remove_targets(args.remove)
+    removed_notes: list[str] = []
+
+    if add_map or remove_list:
+        target_cfg = config if config is not None else _config_path(directory, None)
+        if target_cfg is None and add_map:
+            target_cfg = directory / "toolroom.toml"
+        if target_cfg is not None:
+            original = (
+                target_cfg.read_text(encoding="utf-8") if target_cfg.is_file() else ""
+            )
+            updated = patch_stub_targets_toml(original, add=add_map, remove=remove_list)
+            if updated != original or not target_cfg.is_file():
+                target_cfg.write_text(updated, encoding="utf-8")
+        for target in remove_list:
+            deleted = remove_target_stubs(directory, target)
+            if deleted:
+                removed_notes.append(f"stubs {target}: removed {len(deleted)} file(s)")
+            else:
+                removed_notes.append(f"stubs {target}: removed")
+        table = read_table(directory, path=config)
+
+    configured = parse_stub_targets(table)
+    active = {target: out for target, out in configured.items() if out}
+    if not active:
+        if removed_notes:
+            for note in removed_notes:
+                print(note)
+        else:
+            print(
+                "no stub targets configured in [toolroom.stubs];"
+                " add one with `toolroom stubs --add=python`"
+            )
+        return 0
+
+    done = write_stubs(
+        directory,
+        home=home,
+        offline=args.offline,
+        config=config,
+        lock_path=lock_file,
+        table=table,
+    )
+    for note in removed_notes:
+        print(note)
+    for line in _format_stubbed_lines(done):
+        print(line)
+    return 0
+
+
 def _cmd_drop(args: argparse.Namespace, home: Home) -> int:
     removed = home.drop(all=bool(args.all), dry_run=bool(args.dry_run))
     if removed:
@@ -540,6 +706,45 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Exit non-zero when any locked tool is behind, yanked, or unlisted.",
     )
     p_audit.set_defaults(handler=_cmd_audit)
+
+    p_stubs = sub.add_parser(
+        "stubs",
+        help="Configure, generate, or verify CLI stubs declared in [toolroom.stubs].",
+    )
+    p_stubs.add_argument("dir", nargs="?", default=".", help="Project directory.")
+    p_stubs.add_argument(
+        "--add",
+        action="append",
+        default=[],
+        help="Add or update target[:relpath] in [toolroom.stubs] (repeatable or CSV).",
+    )
+    p_stubs.add_argument(
+        "--remove",
+        action="append",
+        default=[],
+        help=(
+            "Remove target from [toolroom.stubs] and delete managed files"
+            " (repeatable or CSV)."
+        ),
+    )
+    p_stubs.add_argument(
+        "--restub",
+        action="store_true",
+        help="Reconcile configured stub targets against toolroom.lock.",
+    )
+    p_stubs.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify configured stub targets against toolroom.lock and disk.",
+    )
+    p_stubs.add_argument("--config", default=None, help="Explicit config TOML path.")
+    p_stubs.add_argument("--lock", default=None, help="Path to toolroom.lock.")
+    p_stubs.add_argument(
+        "--offline",
+        action="store_true",
+        help="Read only cached store objects without touching the network.",
+    )
+    p_stubs.set_defaults(handler=_cmd_stubs)
 
     p_remove = sub.add_parser(
         "remove",

@@ -52,6 +52,14 @@ doc = "the tools the repository needs beyond those the workshop, its extensions 
 types = ["strs"]
 doc = "the mirrors the store tries before a tool's origin: folders relative to the root, or URLs"
 
+[contract.root.toolroom.stubs]
+types = ["table"]
+doc = "per-language CLI stub output directories relative to the project root; empty string disables a target"
+
+[contract.root.toolroom.stubs."*"]
+types = ["str"]
+doc = "output directory relative to the project root for this stub target (for example 'typings'), or '' to disable it"
+
 [contract.package.toolroom]
 types = ["table"]
 doc = "the tools the package needs beyond those its extensions and their steps require"

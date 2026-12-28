@@ -13,12 +13,15 @@ import pytest
 from livery.strongroom import Digest, digest_of
 from livery.toolroom import (
     HOSTS,
+    STUBS_SCHEMA,
     Env,
     EnvError,
     Graph,
     Lock,
     Locked,
     LockError,
+    NameCollision,
+    Option,
     Record,
     RecordError,
     SignatureError,
@@ -26,12 +29,21 @@ from livery.toolroom import (
     SpecError,
     TableError,
     ToolReceipt,
+    ToolSpec,
+    Verb,
     ed25519_public_key,
     ed25519_sign,
     ed25519_verify,
     mode_of,
+    normalize_option_type,
     parse_hosts,
+    parse_stub_targets,
+    patch_stub_targets_toml,
+    platforms_phrase,
+    render_python_handles,
+    render_python_stub,
     resolve,
+    spec_from,
     verify_pointer,
     version_key,
 )
@@ -240,4 +252,134 @@ def test_pointer_signing_refusal_vector(case: dict[str, Any]) -> None:
             keys_doc=case["keys_doc"],
             now=now,
         )
+    assert case["reason"] in str(raised.value)
+
+
+@pytest.mark.parametrize("case", _params("stubs.json", "ir_cases"))
+def test_stub_ir_vector(case: dict[str, Any]) -> None:
+    canon, opt_val = normalize_option_type(
+        case["type"], optional_value=bool(case["optional_value"])
+    )
+    assert canon == case["expected_type"]
+    assert opt_val is case["expected_optional_value"]
+
+
+@pytest.mark.parametrize("case", _params("stubs.json", "ir_refusals"))
+def test_stub_ir_refusal_vector(case: dict[str, Any]) -> None:
+    with pytest.raises(ValueError) as raised:
+        if case["kind"] == "type":
+            normalize_option_type(case["type"])
+        else:
+            Option(case["name"])
+    assert case["reason"] in str(raised.value)
+
+
+@pytest.mark.parametrize("case", _params("stubs.json", "config_cases"))
+def test_stub_config_vector(case: dict[str, Any]) -> None:
+    assert parse_stub_targets(case["table"]) == case["expected"]
+
+
+@pytest.mark.parametrize("case", _params("stubs.json", "config_refusals"))
+def test_stub_config_refusal_vector(case: dict[str, Any]) -> None:
+    with pytest.raises(TableError) as raised:
+        parse_stub_targets(case["table"])
+    assert case["reason"] in str(raised.value)
+
+
+@pytest.mark.parametrize("case", _params("stubs.json", "toml_patch_cases"))
+def test_stub_toml_patch_vector(case: dict[str, Any]) -> None:
+    assert (
+        patch_stub_targets_toml(case["input"], add=case["add"], remove=case["remove"])
+        == case["expected"]
+    )
+
+
+@pytest.mark.parametrize("case", _params("stubs.json", "receipt_cases"))
+def test_stub_receipt_vector(case: dict[str, Any]) -> None:
+    assert case["schema"] == STUBS_SCHEMA
+    doc = case["document"]
+    assert doc["schema"] == STUBS_SCHEMA
+    assert "python" in doc["targets"]
+    assert isinstance(doc["targets"]["python"]["written"], list)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(c, id=c["id"])
+        for c in _load("stubs.json")["targets"]["python"]["platform_cases"]
+    ],
+)
+def test_stub_python_platform_vector(case: dict[str, Any]) -> None:
+    assert platforms_phrase(case["platforms"]) == case["expected"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(c, id=c["id"])
+        for c in _load("stubs.json")["targets"]["python"]["cases"]
+    ],
+)
+def test_stub_python_render_vector(case: dict[str, Any]) -> None:
+    if "direct_ir" in case:
+        verbs = tuple(
+            Verb(
+                name=v["name"],
+                help=v.get("help", ""),
+                options=tuple(
+                    Option(
+                        name=o["name"],
+                        type_name=o.get("type", "str"),
+                        help=o.get("help", ""),
+                        since=o.get("since", ""),
+                        until=o.get("until", ""),
+                        not_on=tuple(o.get("not_on", ())),
+                    )
+                    for o in v.get("options", ())
+                ),
+            )
+            for v in case["direct_ir"]["verbs"]
+        )
+        spec = ToolSpec(
+            name=case["name"],
+            version=case["version"],
+            in_process=bool(case["in_process"]),
+            verbs=verbs,
+        )
+    else:
+        spec = spec_from(
+            case["surface"],
+            name=case["name"],
+            version=case["version"],
+            in_process=bool(case["in_process"]),
+        )
+    rendered = render_python_stub(spec, platform=case["platform"])
+    assert rendered == case["expected"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(c, id=c["id"])
+        for c in _load("stubs.json")["targets"]["python"]["index_cases"]
+    ],
+)
+def test_stub_python_index_vector(case: dict[str, Any]) -> None:
+    assert (
+        render_python_handles(case["names"], banner=case["banner"]) == case["expected"]
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(c, id=c["id"])
+        for c in _load("stubs.json")["targets"]["python"]["refusals"]
+    ],
+)
+def test_stub_python_refusal_vector(case: dict[str, Any]) -> None:
+    spec = spec_from(case["surface"], name=case["name"], version=case["version"])
+    with pytest.raises(NameCollision) as raised:
+        render_python_stub(spec)
     assert case["reason"] in str(raised.value)

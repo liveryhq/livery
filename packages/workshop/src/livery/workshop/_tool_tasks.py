@@ -3,8 +3,9 @@
 Every verb resolves against the catalogue `[toolroom] index` names and
 writes `toolroom.lock` at the root; a lock that cannot be met refuses
 naming the tool, each floor with the site that declared it, and the
-host no eligible version has. Each lock verb then writes the stubs
-under `typings/`, and `restub` writes them alone.
+host no eligible version has. Each lock verb then runs the stub hooks
+configured by `[toolroom.stubs]` or mounted language extensions, and
+`restub` writes them alone.
 """
 
 from __future__ import annotations
@@ -272,16 +273,14 @@ def tools_restub(
         bool, doc("read the index from the machine's store only")
     ] = False,
 ) -> None:
-    """Write the stubs the catalogue offers into `typings/`.
+    """Write the tool stubs configured by `[toolroom.stubs]` or mounted extensions.
 
-    One stub per tool the lock holds, at the locked version, as
-    `livery.tools_stubs.stubs` modules, and `livery.tools_stubs.handles`
-    beside them declaring the handles for the tools package's index to
-    import. The four checkers read `typings/` first,
-    so a locked tool's handle completes with its own verbs and flags;
-    a tool the workspace does not deploy gets no stub and types as a
-    bare `Tool`. `sync` and the lock verbs write them too; this writes
-    them alone, offline from the machine's store with `--offline`.
+    Each mounted language extension (or configured target under
+    `[toolroom.stubs]`) renders stubs for the locked tools at their
+    locked versions into its target output directory (for Python,
+    `typings/` by default, or the configured path). `sync` and the lock
+    verbs write them too; this writes them alone, offline from the
+    machine's store with `--offline`.
     """
     from livery.workshop._tools import post_sync_tools
 

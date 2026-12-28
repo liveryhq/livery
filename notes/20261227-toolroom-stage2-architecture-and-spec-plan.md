@@ -341,7 +341,7 @@ Acceptance:
 
 ### Phase 4: Multi-target `toolroom stubs` (`[toolroom.stubs]`), Python target & extension delegation, and `spec/stubs.md` golden-vector freeze
 
-Status: pending
+Status: landed
 Depends on: Phase 3
 
 Deliverables:
@@ -435,8 +435,16 @@ Deliverables:
     catching invalid flag types) and `from livery.tools import Tool`.
 
 Acceptance:
-- [ ] `fm -C=<worktree> test packages/toolroom packages/tools packages/extensions/python packages/workshop` exits `0`, including `test_spec_vectors.py` over target-namespaced `spec/vectors/stubs.json`, multi-target `.toolroom/stubs.json` non-clobbering tests, isolated-wheel `toolroom stubs` verification, non-Python `toolroom create` zero-stub proof, and the 4-typechecker (`mypy`, `basedpyright`, `pyrefly`, `ty`) resolution test.
-- [ ] `fm -C=<worktree> layering.graph`, `fm -C=<worktree> docs.build`, and `fm -C=<worktree> check` exit `0`.
+- [x] `fm -C=<worktree> test packages/toolroom packages/tools packages/extensions/python packages/workshop` exits `0`, including `test_spec_vectors.py` over target-namespaced `spec/vectors/stubs.json`, multi-target `.toolroom/stubs.json` non-clobbering tests, isolated-wheel `toolroom stubs` verification, non-Python `toolroom create` zero-stub proof, and the 4-typechecker (`mypy`, `basedpyright`, `pyrefly`, `ty`) resolution test.
+- [x] `fm -C=<worktree> layering.graph`, `fm -C=<worktree> docs.build`, and `fm -C=<worktree> check` exit `0`.
+
+**Audit** (2026-12-28): Verified all Phase 4 deliverables and ground-truth contracts 1, 2, 3, 4, 5, and 7 in `.claude/worktrees/toolroom-stage2-p4-stubs` (branch `feat/toolroom-stage2-p4-stubs` off `169cb5e06`). Evidence:
+- Added `[contract.root.toolroom.stubs]` (`KNOWN_STUB_TARGETS = ("python",)`), `normalize_stub_relpath`, `parse_stub_targets`, eager `validate_table()` validation, target-dispatched `livery.toolroom._stubs` (`STUBS_SCHEMA = 1` keyed by `targets.<target>` in `.toolroom/stubs.json`), stdlib-only surgical TOML editor `patch_stub_targets_toml`, declarative standalone `toolroom stubs` (`--add`, `--remove`, `--restub`, `--check`), `[toolroom.stubs]` hook in `toolroom create`, two-layer `spec/stubs.md`, and `spec/vectors/stubs.json` (`ir_cases`, `ir_refusals`, `config_cases`, `config_refusals`, `toml_patch_cases`, `receipt_cases`, `targets.python.{platform_cases,cases,index_cases,refusals}`).
+- Delegated `livery-extensions-python` (`_stubs.py`) to `livery.toolroom`'s `write_target_stubs`, `check_target_stubs`, `target_stubs_current`, and `parse_stub_targets`; wired custom and disabled `[toolroom.stubs] python` paths into `basedpyright`, `mypy`, `pyrefly`, `ty`, and `.gitignore` (keeping default renders byte-identical); made `fm toolroom.restub` language-neutral.
+- Isolated wheel test (`test_wheel_install_stubs_lifecycle_and_typecheckers`) installed `livery-strongroom`, `livery-toolroom`, and `livery-tools` wheels into a fresh venv, exercised `toolroom stubs --add=python`, `--check`, and `--remove=python`, and verified `mypy`, `basedpyright`, `pyrefly`, and `ty` all resolve `from livery.tools import Tool, ruff` (accepting `ruff.check("a.py", fix=True)` and rejecting `ruff.check(fix=123)`).
+- `test ! -e .claude/worktrees/toolroom-stage2-p4-stubs/packages/toolroom/src/livery/__init__.py && test ! -e .claude/worktrees/toolroom-stage2-p4-stubs/packages/tools/src/livery/__init__.py` exited `0`; `toolenv` grep matched only the 6 `LEGACY_ENV_DIR` / `LEGACY_ENV_META` migration and ignore sites.
+- `fm -C=.claude/worktrees/toolroom-stage2-p4-stubs layering.graph` exited `0` (1.0s); `fm -C=.claude/worktrees/toolroom-stage2-p4-stubs docs.build` exited `0` (2m44s, `886 page(s) under docs/`, `No issues found`).
+- `fm -C=.claude/worktrees/toolroom-stage2-p4-stubs check` exited `0` (7m22s, `proved: wrote 446 unit(s) to proved-local`, `0` coverage hints; single-OS coverage: `packages/toolroom` `99.6%`, `packages/extensions/python` `99.9%`, `packages/extensions/basedpyright` `100.0%`, `packages/extensions/mypy` `100.0%`, `packages/extensions/pyrefly` `100.0%`, `packages/extensions/ty` `100.0%`, `packages/workshop` `89.7%`, `packages/extensions/workflow` `87.1%`, `packages/toolroom-registry` `89.6%`, `packages/footman` `93.1%`, `packages/workshop-e2e` `78.5%`).
 
 ### Phase 5: Retire unversioned signed-index tolerance, add comma-joined `version_key` constraints, and freeze `spec/` golden vectors
 
