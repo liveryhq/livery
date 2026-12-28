@@ -547,7 +547,7 @@ Deliverables:
     (and Stage 4's `version_key` constraint deliverable) complete.
 
 Acceptance:
-- [ ] `fm -C=<worktree> test packages/extensions/workflow` and `fm -C=<worktree> check` exit `0` for the `UpdateDriver` re-lock guard.
+- [x] `fm -C=<worktree> test packages/extensions/workflow` and `fm -C=<worktree> check` exit `0` for the `UpdateDriver` re-lock guard. (`2026-12-28`: `test packages/extensions/workflow` exit `0` in 1m50s, `packages/extensions/workflow` `86.2%`; full `check` exit `0` in 9m22s, `87.0%` vs `85.0%` floor, `0` coverage hints.)
 - [ ] `fm workflow.release ... --local` on clean `main` writes `<git-dir>/workshop/release-rehearsal.json` and candidate wheels under `packages/*/dist/`.
 - [ ] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.prove-wheels` exits `0` across all 5 example repositories against the local candidate wheels prior to PyPI publish.
 - [ ] `fm workflow.release ... --armed` merges and `release.yml`, `pages.yml`, `deploy-website.yml`, and `deploy-tools-site.yml` complete green, with `uv pip install --dry-run` resolving `livery-tools==0.1.0` and `livery-toolroom==0.17.0` from PyPI.

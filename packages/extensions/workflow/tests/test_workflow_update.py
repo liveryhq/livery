@@ -1008,3 +1008,112 @@ def test_refresh_update_driver_resets_behind_branch_and_marks_obsolete(
     assert driver.obsolete is True
     assert git.current_branch(root) == "main"
     assert not (root / "stale.txt").exists()
+
+
+def test_prepare_skips_relock_when_pyproject_is_unchanged(
+    seeds: Seeds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unchanged pyproject.toml after compose runs a single sync and compose pass."""
+    root = seeds("update", _build) / "ws"
+    _fake, root = _fake_pair(monkeypatch, root)
+    (root / "tasks.py").unlink()
+    _git(root, "commit", "-am", "chore: drift")
+    _git(root, "push", "origin", "main")
+
+    events: list[tuple[str, ...]] = []
+
+    def _fake_uv(*args: str, root: Path) -> None:
+        assert root == ws
+        events.append(args)
+
+    def _fake_apply(target: Path) -> list[str]:
+        assert target == ws
+        events.append(("apply",))
+        (target / "tasks.py").write_text("# composed\n", encoding="utf-8")
+        return ["tasks.py"]
+
+    def _fake_gate(target: Path, *, allow_red: bool = False) -> GateResult:
+        del allow_red
+        assert target == ws
+        events.append(("gate",))
+        return GateResult(ok=True, code=0)
+
+    ws = root
+    monkeypatch.setattr("livery.extensions.workflow._update_driver.run_uv", _fake_uv)
+    monkeypatch.setattr(
+        "livery.extensions.workflow._update_driver.run_apply_project", _fake_apply
+    )
+    monkeypatch.setattr(
+        "livery.extensions.workflow._update_driver.run_gate", _fake_gate
+    )
+
+    driver = UpdateDriver(root, "dependencies", armed=False)
+    submission = driver.prepare()
+    assert submission is not None
+    assert events == [("lock", "--upgrade"), ("sync",), ("apply",), ("gate",)]
+    assert submission.body.splitlines().count("- composed: tasks.py") == 1
+
+
+def test_prepare_relocks_resyncs_and_recomposes_when_pyproject_changes(
+    seeds: Seeds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rewritten pyproject.toml triggers one re-lock, re-sync, and re-compose."""
+    root = seeds("update", _build) / "ws"
+    _fake, root = _fake_pair(monkeypatch, root)
+    pyproject = root / "pyproject.toml"
+    original_pyproject = pyproject.read_text(encoding="utf-8")
+
+    events: list[tuple[str, ...]] = []
+    apply_calls = 0
+
+    def _fake_uv(*args: str, root: Path) -> None:
+        assert root == ws
+        events.append(args)
+
+    def _fake_apply(target: Path) -> list[str]:
+        nonlocal apply_calls
+        assert target == ws
+        apply_calls += 1
+        events.append(("apply", str(apply_calls)))
+        if apply_calls == 1:
+            (target / "pyproject.toml").write_text(
+                original_pyproject + "\n# migrated\n", encoding="utf-8"
+            )
+            return ["pyproject.toml", "tasks.py"]
+        return ["tasks.py", "uv.lock"]
+
+    def _fake_gate(target: Path, *, allow_red: bool = False) -> GateResult:
+        del allow_red
+        assert target == ws
+        events.append(("gate",))
+        return GateResult(ok=True, code=0)
+
+    ws = root
+    monkeypatch.setattr("livery.extensions.workflow._update_driver.run_uv", _fake_uv)
+    monkeypatch.setattr(
+        "livery.extensions.workflow._update_driver.run_apply_project", _fake_apply
+    )
+    monkeypatch.setattr(
+        "livery.extensions.workflow._update_driver.run_gate", _fake_gate
+    )
+
+    driver = UpdateDriver(root, "dependencies", armed=False)
+    submission = driver.prepare()
+    assert submission is not None
+    assert events == [
+        ("lock", "--upgrade"),
+        ("sync",),
+        ("apply", "1"),
+        ("lock",),
+        ("sync",),
+        ("apply", "2"),
+        ("gate",),
+    ]
+    composed_lines = [
+        line for line in submission.body.splitlines() if line.startswith("- composed: ")
+    ]
+    assert composed_lines == [
+        "- composed: pyproject.toml",
+        "- composed: tasks.py",
+        "- composed: uv.lock",
+    ]
