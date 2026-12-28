@@ -798,6 +798,9 @@ if TYPE_CHECKING:
     from livery.workshop._steps import step_option as step_option
     from livery.workshop._steps import tested as tested
     from livery.workshop._sync import continue_on_moved_code as continue_on_moved_code
+    from livery.workshop._sync import (
+        ensure_fresh_desk_mirror as ensure_fresh_desk_mirror,
+    )
     from livery.workshop._sync import restack as restack
     from livery.workshop._sync import stale_locks as stale_locks
     from livery.workshop._sync import store_lines as store_lines
@@ -1108,6 +1111,7 @@ __all__ = [
     "effective_package_contract",
     "effective_package_runners",
     "elapsed_label",
+    "ensure_fresh_desk_mirror",
     "event_payload",
     "explain_privileged_diff",
     "extension_governance",
@@ -1612,6 +1616,7 @@ _EXPORTS: dict[str, str] = {
     "drop_run": "livery.workshop._traces",
     "effective_package_runners": "livery.workshop._runners",
     "elapsed_label": "livery.workshop._verdict",
+    "ensure_fresh_desk_mirror": "livery.workshop._sync",
     "event_payload": "livery.workshop._ci_context",
     "explain_privileged_diff": "livery.workshop._governance",
     "extension_governance": "livery.workshop._governance",

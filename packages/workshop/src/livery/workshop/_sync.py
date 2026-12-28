@@ -1155,6 +1155,73 @@ def sweep_residue(root: Path) -> list[str]:
     return lines
 
 
+def mirror_stamp_path(root: Path, *, base: str = "main") -> Path | None:
+    """Path holding the last ``origin/<base>`` SHA mirrored into the desk store."""
+    from livery.workshop._sweep import _common_git_dir
+
+    common = _common_git_dir(root)
+    if common is None:
+        return None
+    eff_base = base or "main"
+    name = (
+        "store-mirror-main-sha"
+        if eff_base == "main"
+        else f"store-mirror-{git.slug(eff_base)}-sha"
+    )
+    return common / "workshop" / name
+
+
+def _record_mirror_stamp(root: Path, *, base: str = "main") -> None:
+    """Stamp ``origin/<base>`` after a successful desk store mirror fetch."""
+    eff_base = base or "main"
+    with contextlib.suppress(git.GitError, OSError):
+        origin_sha = git.remote_head(root, eff_base)
+        if not origin_sha:
+            return
+        stamp = mirror_stamp_path(root, base=eff_base)
+        if stamp is None:
+            return
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(f"{origin_sha}\n", encoding="utf-8")
+
+
+def ensure_fresh_desk_mirror(root: Path, *, base: str = "main") -> bool:
+    """Refresh the desk state-store mirror when ``origin/<base>`` moved ahead.
+
+    Returns ``True`` when a refresh fetch ran and succeeded, and ``False``
+    when the mirror is already current, unavailable, or skipped (CI/dry-run).
+    """
+    from livery.workshop._ci_context import run_context
+
+    if (
+        footman.dry_run()
+        or os.environ.get("CI")
+        or run_context() is not None
+        or not (root / ".git").exists()
+    ):
+        return False
+    eff_base = base or "main"
+    try:
+        origin_sha = git.remote_head(root, eff_base)
+    except git.GitError:
+        return False
+    if not origin_sha:
+        return False
+    stamp = mirror_stamp_path(root, base=eff_base)
+    if stamp is None:
+        return False
+    with contextlib.suppress(OSError):
+        if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == origin_sha:
+            return False
+    lines = fetch_store_lines(root)
+    ok = not any("not fetched" in line for line in lines)
+    if ok and eff_base != "main":
+        _record_mirror_stamp(root, base=eff_base)
+    for line in lines:
+        print(line)
+    return ok
+
+
 def fetch_store_lines(root: Path) -> list[str]:
     """Mirror the store's row series into the checkout; the line to print.
 
@@ -1169,13 +1236,14 @@ def fetch_store_lines(root: Path) -> list[str]:
     from livery.git import fetch_store
     from livery.workshop._series import mirrored_prefixes
 
-    return store_lines(
-        fetch_store(
-            state_store(root),
-            series=_mirrored(root),
-            prefixes=mirrored_prefixes(root),
-        )
+    fetched = fetch_store(
+        state_store(root),
+        series=_mirrored(root),
+        prefixes=mirrored_prefixes(root),
     )
+    if not fetched.why:
+        _record_mirror_stamp(root)
+    return store_lines(fetched)
 
 
 def _mirrored(root: Path) -> tuple[str, ...]:
@@ -1214,6 +1282,8 @@ def _fetch_origin(root: Path, series: tuple[str, ...]) -> bool:
         prefixes=mirrored_prefixes(root),
         branches=True,
     )
+    if not fetched.why:
+        _record_mirror_stamp(root)
     for line in store_lines(fetched):
         print(line)
     return not fetched.why

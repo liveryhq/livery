@@ -550,3 +550,44 @@ def test_submit_pregate_detects_fork_upstream_conflict_before_gate(
     assert "upstream/main" in msg
     assert "shared.txt" in msg
     assert gates == []
+
+
+def test_submit_gate_refreshes_desk_mirror_and_forwards_base(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_gate` refreshes the desk mirror and forwards `base` to `proved_decision`."""
+    import contextlib
+
+    from livery.extensions.workflow._submit import _gate
+    from livery.workshop import _proved, _quality, _sync
+
+    calls: list[str] = []
+    monkeypatch.setattr(git, "fetch", lambda _r: None)
+
+    def _fake_mirror(_r: Path, *, base: str = "main") -> bool:
+        calls.append(f"mirror:{base}")
+        return False
+
+    monkeypatch.setattr(_sync, "ensure_fresh_desk_mirror", _fake_mirror)
+    monkeypatch.setattr(
+        "livery.git.fetched_snapshot",
+        lambda _s: contextlib.nullcontext(),
+    )
+
+    def _fake_proved(
+        _r: Path,
+        *,
+        run: object,
+        trigger: str,
+        shard: object,
+        base: str = "main",
+        narrow_branch: bool = True,
+    ) -> tuple[object, object, object]:
+        del run, trigger, shard
+        calls.append(f"proved:{base}:{narrow_branch}")
+        return (None, _proved.UnitDecision(proved=frozenset({"a@."}), running=()), None)
+
+    monkeypatch.setattr(_quality, "proved_decision", _fake_proved)
+    _gate(fix=False, root=tmp_path, base="release/2.0")
+    assert calls == ["mirror:release/2.0", "proved:release/2.0:True"]

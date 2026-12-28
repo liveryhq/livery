@@ -490,6 +490,150 @@ def _candidate_units(
     return units
 
 
+def _narrow_branch_decision(
+    root: Path,
+    ctx_all: PhaseContext,
+    candidates: Sequence[tuple[_steps.StepRecord, str]],
+    decision: Any,
+    *,
+    base: str,
+    has_primary: bool,
+) -> tuple[PhaseContext, Any]:
+    """Narrow desk ``decision.running`` on feature branches vs ``origin/<base>``."""
+    from livery.workshop import _plan, _proved
+    from livery.workshop._extensions import extension_provider
+    from livery.workshop._graph import affected_from_paths
+    from livery.workshop._influence import Changes, select
+
+    eff_base = base or "main"
+    try:
+        cur_branch = git.current_branch(root)
+    except git.GitError:
+        return ctx_all, decision
+    if cur_branch in ("", eff_base):
+        return ctx_all, decision
+    try:
+        branch_changed = tuple(
+            p
+            for p in git.changed_paths(root, eff_base)
+            if not p.startswith(".workshop/")
+        )
+        branch_before = git.merge_base(root, eff_base)
+    except git.GitError:
+        return ctx_all, decision
+    if not branch_changed:
+        return ctx_all, decision
+    aff = affected_from_paths(
+        root, ctx_all.packages, branch_changed, before=branch_before
+    )
+    if aff is None:
+        return ctx_all, decision
+    b_hits, b_why = _proved.affected_recorded_items(
+        root,
+        branch_changed,
+        before=branch_before,
+        bases=(_proved.MAIN,) if has_primary else (),
+        legs=(),
+        local=True,
+    )
+    woken_pkgs: set[str] = set()
+    keep_all_tests = False
+    if b_why:
+        classification = _plan._classify_changes(  # pyright: ignore[reportPrivateUsage]
+            root,
+            ctx_all.packages,
+            branch_changed,
+            before=branch_before,
+            fetch_reads=False,
+        )
+        keep_all_tests = not classification.skip_test
+    elif b_hits:
+        for rec, tgt in candidates:
+            if tgt != "." and any(
+                item.startswith(tgt + "/") for item in b_hits.get(rec.name, ())
+            ):
+                woken_pkgs.add(tgt)
+    affected_targets = (
+        {pkg.path for pkg in aff.packages} | set(aff.examples) | woken_pkgs
+    )
+    iface_targets = (
+        {pkg.path for pkg in aff.interface_packages} | set(aff.examples) | woken_pkgs
+        if aff.interface_packages is not None
+        else affected_targets
+    )
+    branch_changes = Changes(root, branch_changed, branch_before)
+    kept_running: list[tuple[_steps.StepRecord, str, str]] = []
+    narrowed_proved: set[str] = set()
+    for rec, tgt, why_run in decision.running:
+        if tgt != ".":
+            targets = (
+                iface_targets
+                if getattr(rec, "dependency_surface", "") == "interface"
+                else affected_targets
+            )
+            if (keep_all_tests and rec.phase == "test") or tgt in targets:
+                kept_running.append((rec, tgt, why_run))
+            else:
+                narrowed_proved.add(_proved.unit_id(rec.name, tgt))
+            continue
+        if rec.inputs is None or rec.inputs.always:
+            kept_running.append((rec, tgt, why_run))
+            continue
+        provider = (
+            extension_provider(rec.extension, ctx_all.packages)
+            if rec.extension != _steps.BASE_EXTENSION
+            else ""
+        )
+        if _plan._provider_closure_touched(  # pyright: ignore[reportPrivateUsage]
+            ctx_all.packages, provider, branch_changed
+        ):
+            kept_running.append((rec, tgt, why_run))
+            continue
+        try:
+            sel = select(
+                rec.inputs,
+                branch_changes,
+                provider=provider,
+                packages=ctx_all.packages or None,
+            )
+        except Exception:
+            kept_running.append((rec, tgt, why_run))
+            continue
+        if sel.runs:
+            kept_running.append((rec, tgt, why_run))
+        else:
+            narrowed_proved.add(_proved.unit_id(rec.name, tgt))
+    ctx_all = replace(ctx_all, changes=branch_changes)
+    if not narrowed_proved:
+        return ctx_all, decision
+    merged_proved = _keep_whole_package_tests_atomic(
+        ctx_all.packages, candidates, decision.proved | narrowed_proved
+    )
+    reopened = [
+        item
+        for item in decision.running
+        if _proved.unit_id(item[0].name, item[1]) in narrowed_proved
+        and _proved.unit_id(item[0].name, item[1]) not in merged_proved
+    ]
+    if reopened:
+        kept_ids = {_proved.unit_id(r.name, t) for r, t, _ in kept_running}
+        for item in reopened:
+            if _proved.unit_id(item[0].name, item[1]) not in kept_ids:
+                kept_running.append(item)
+    skipped_count = len(decision.running) - len(kept_running)
+    if skipped_count > 0:
+        print(
+            f"  branch: narrowed against origin/{eff_base}; skipping"
+            f" {skipped_count} unaffected unit(s) (pass --full for all)"
+        )
+        decision = replace(
+            decision,
+            proved=merged_proved,
+            running=tuple(kept_running),
+        )
+    return ctx_all, decision
+
+
 def _proved_decision(
     root: Path,
     *,
@@ -499,6 +643,8 @@ def _proved_decision(
     pre_fix: Callable[[], None] | None = None,
     announce_runner_skips: bool = False,
     role: str = "",
+    base: str = "main",
+    narrow_branch: bool = True,
 ) -> tuple[PhaseContext, Any, Any] | None:
     """Compute the proved-record gate decision, or ``None`` when no rows exist."""
     from livery.workshop import _proved
@@ -559,6 +705,7 @@ def _proved_decision(
             platform=plat,
             exact_image=run is not None and shard == ONE and not has_pinned_scope,
         )
+        eff_base = base or "main"
         if decision.proved:
             proved_tests = [
                 (rec, tgt)
@@ -581,7 +728,7 @@ def _proved_decision(
                     try:
                         changed_paths = tuple(
                             p
-                            for p in git.changed_paths(root, "main")
+                            for p in git.changed_paths(root, eff_base)
                             if not p.startswith(".workshop/")
                         )
                     except git.GitError:
@@ -590,7 +737,7 @@ def _proved_decision(
                     bases = (
                         tuple(dict.fromkeys((_proved.MAIN, _proved.leg_base(run))))
                         if run is not None
-                        else ()
+                        else ((_proved.MAIN,) if primary else ())
                     )
                     legs = (_proved.leg_key(run),) if run is not None else ()
                     before_ref = ""
@@ -599,7 +746,7 @@ def _proved_decision(
                         if run is not None
                         and run.event == "pull_request"
                         and run.base_ref
-                        else ("main" if run is None else "")
+                        else (eff_base if run is None else "")
                     )
                     if base_name:
                         try:
@@ -640,6 +787,15 @@ def _proved_decision(
                             proved=frozenset(decision.proved - woke_ids),
                             running=(*decision.running, *woke),
                         )
+        if run is None and narrow_branch and decision.running:
+            ctx_all, decision = _narrow_branch_decision(
+                root,
+                ctx_all,
+                candidates,
+                decision,
+                base=eff_base,
+                has_primary=bool(primary),
+            )
         return ctx_all, decision, plat
     except Exception as error:
         print(f"  proved: decision failed ({error}); falling back")
@@ -994,6 +1150,10 @@ def check(
         )
         return
     root = workspace_root()
+    if root is not None and run_context() is None and not full:
+        from livery.workshop._sync import ensure_fresh_desk_mirror
+
+        ensure_fresh_desk_mirror(root, base=base)
     scope = (
         fetched_snapshot(state_store(root))
         if root is not None and run_context() is None
@@ -1356,7 +1516,7 @@ def _run_check(
     from livery.workshop import _proved, _scope
     from livery.workshop._ci_context import run_context
 
-    del base
+    eff_base = base or "main"
     if full and root_for_ci is not None and git.is_sparse_checkout(root_for_ci):
         fail(
             f"sparse cone active: cannot run `{footman.prog()} check --full` on a"
@@ -1684,6 +1844,7 @@ def _run_check(
                 pre_fix=pre_fix,
                 announce_runner_skips=True,
                 role=eff_role,
+                base=eff_base,
             )
             if decided is not None:
                 ctx_all, decision, _plat = decided
@@ -1837,8 +1998,16 @@ def proved_decision(
     trigger: str,
     shard: Shard,
     pre_fix: Callable[[], None] | None = None,
+    base: str = "main",
+    narrow_branch: bool = True,
 ) -> tuple[PhaseContext, Any, Any] | None:
     """Compute the proved-record gate decision; public alias of `_proved_decision`."""
     return _proved_decision(
-        root, run=run, trigger=trigger, shard=shard, pre_fix=pre_fix
+        root,
+        run=run,
+        trigger=trigger,
+        shard=shard,
+        pre_fix=pre_fix,
+        base=base,
+        narrow_branch=narrow_branch,
     )
