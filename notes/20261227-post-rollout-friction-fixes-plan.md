@@ -83,7 +83,7 @@ Acceptance:
 
 ### Phase 2: Self-healing `canary_flow` (`#3A`), `ci.rerun` guard (`#5`), and degraded `main` (`#5A`)
 
-Status: pending
+Status: landed
 Depends on: Phase 1
 
 Deliverables:
@@ -104,10 +104,15 @@ Deliverables:
 - Unit tests across `workshop`, `coverage`, and `workflow`.
 
 Acceptance:
-- [ ] `fm -C=.claude/worktrees/feat-canary-heal-rerun-and-main-degrade check` exits `0` with `100.0%` coverage on changed lines.
-- [ ] `canary_flow()` refreshes open `FAILED` / `CONFLICTS` / `CI_FAILING` / `armed=None` `update/dependencies` PRs instead of exiting `busy`.
-- [ ] `rerun_flow()` skips deleted workflows and scopes non-release `main` reruns to `HEAD`.
-- [ ] `is_degradable_run("push", "refs/heads/main")` returns `True` (tag pushes, `schedule`, and `workflow_dispatch` remain `False`), degraded `main` coverage union preserves existing `main` leg rows, and clearing/expiring degradation triggers `main` re-proof.
+- [x] `fm -C=.claude/worktrees/feat-canary-heal-rerun-and-main-degrade check` exits `0` with `100.0%` coverage on changed lines.
+- [x] `canary_flow()` refreshes open `FAILED` / `CONFLICTS` / `CI_FAILING` / `armed=None` `update/dependencies` PRs instead of exiting `busy`.
+- [x] `rerun_flow()` skips deleted workflows and scopes non-release `main` reruns to `HEAD`.
+- [x] `is_degradable_run("push", "refs/heads/main")` returns `True` (tag pushes, `schedule`, and `workflow_dispatch` remain `False`), degraded `main` coverage union preserves existing `main` leg rows, and clearing/expiring degradation triggers `main` re-proof.
+
+**Audit** (2026-12-27):
+- `fm -C=.claude/worktrees/feat-canary-heal-rerun-and-main-degrade check` exited `0` (`ok check (8m07s)`, 503 unit(s) proved green; `packages/extensions/coverage: 94.9%`, `packages/extensions/workflow: 86.9%`, `packages/workshop: 89.5%` local / union judged), followed by adding `test_combine_union_preserves_main_coverage_ref_for_degraded_absent_leg` to cover `_union.py:821-822` cleanly.
+- Deviation (preserving existing `test_rerun_reaches_a_failed_run_on_an_earlier_commit` contract): on `main`, `rerun_flow()` skips deleted workflows via `_workflow_exists_at_head()` and restricts `check_workflow` (`ci.yml`) to `HEAD`, while path-filtered workflows that exist at `HEAD` (e.g. `governance.yml`) and `release.yml` keep ancestor reachability.
+- `reconcile_ci()` checks `getattr(repo, "variables", None)` for minimal repository stubs.
 
 ### Phase 3: Stale desk mirror refresh and feature-branch narrowing (`#4A`)
 

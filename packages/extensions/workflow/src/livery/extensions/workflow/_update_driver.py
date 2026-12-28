@@ -18,6 +18,7 @@ its job.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pathlib
@@ -114,6 +115,8 @@ class UpdateDriver:
         self._allow_red_pr = allow_red_pr or bool(os.environ.get(_ALLOW_RED_ENV))
         self.name = f"update/{flavor}"
         self.armed = armed
+        self.rebased = False
+        self.obsolete = False
 
     @property
     def branch(self) -> str:
@@ -171,7 +174,15 @@ class UpdateDriver:
                 if not self._refresh:
                     print("  resuming the committed update from its branch")
                     return _submission_from_head(root, subjects[-1])
-                resumed = True
+                behind = False
+                with contextlib.suppress(git.GitError):
+                    behind = bool(git.behind_base(root, self.base))
+                if behind:
+                    git.reset_hard(root, f"origin/{self.base}")
+                    self.rebased = True
+                    resumed = False
+                else:
+                    resumed = True
         elif self.branch in git.remote_branches(root, ""):
             # The engine returns to the branch it started from and
             # drops the local copy once the pull request holds the
@@ -194,6 +205,8 @@ class UpdateDriver:
                 # A refresh with nothing new: the committed work stands.
                 subjects = git.subjects_ahead(root, self.base)
                 return _submission_from_head(root, subjects[-1])
+            if self.rebased:
+                self.obsolete = True
             git.switch(root, self.base)
             git.delete_branch(root, self.branch)
             return None

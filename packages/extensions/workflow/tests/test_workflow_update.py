@@ -972,3 +972,39 @@ def test_allow_red_pr_commits_report_submits_unarmed_and_preserves_across_reexec
     assert sub is not None
     assert sub.gate_ok is False
     assert GATE_FAILED_TRAILER in sub.body
+
+
+def test_refresh_update_driver_resets_behind_branch_and_marks_obsolete(
+    seeds: Seeds,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """refresh=True resets a behind update branch and marks it obsolete if clean."""
+    root = seeds("update", _build) / "ws"
+    _fake_pair(monkeypatch, root)
+
+    # Create an update branch with a stale chore commit.
+    _git(root, "checkout", "-b", "workflow/update/dependencies")
+    (root / "stale.txt").write_text("old\n", encoding="utf-8")
+    _git(root, "add", "stale.txt")
+    _git(root, "commit", "-m", "chore: update dependencies")
+    # Advance origin/main so the update branch is behind main.
+    _git(root, "checkout", "main")
+    (root / "main.txt").write_text("new\n", encoding="utf-8")
+    _git(root, "add", "main.txt")
+    _git(root, "commit", "-m", "feat: advance main")
+    _git(root, "push", "origin", "main")
+
+    monkeypatch.setattr(
+        "livery.extensions.workflow._update_driver.run_uv", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        "livery.extensions.workflow._update_driver.run_apply_project", lambda _r: []
+    )
+    monkeypatch.setattr(UpdateDriver, "_work", lambda _self: [])
+    driver = UpdateDriver(root, "dependencies", armed=True, refresh=True)
+    result = driver.prepare()
+    assert result is None
+    assert driver.rebased is True
+    assert driver.obsolete is True
+    assert git.current_branch(root) == "main"
+    assert not (root / "stale.txt").exists()

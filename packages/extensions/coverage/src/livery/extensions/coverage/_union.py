@@ -464,8 +464,9 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 else "planned runner scoping"
             )
         )
+        where = "on main" if is_main_push(run) else "on this pull request"
         print(
-            f"  coverage: leg {label} did not run on this pull request"
+            f"  coverage: leg {label} did not run {where}"
             f" ({cause}); every suite carried from the records"
         )
         legs.append(Leg(label, label, ABSENT, (), {}))
@@ -817,6 +818,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 f" {row.run} ({len(row.files)} files), {base}'s record{kept}"
             )
         if target:
+            if leg.label in degraded_absent_legs and target == "main":
+                continue
             own = _read_leg_record(target)
             rows_to_write = {
                 **leg.units,

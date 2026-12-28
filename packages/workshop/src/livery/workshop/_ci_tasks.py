@@ -181,6 +181,66 @@ def _confirm_rerun(
     return after
 
 
+def _workflow_exists_at_head(root: Path, workflow: str) -> bool:
+    """Whether *workflow* still exists in the checkout at *root*."""
+    if not workflow:
+        return True
+    if "/" in workflow:
+        return (root / workflow).is_file()
+    if workflow.endswith((".yml", ".yaml")):
+        dirs = [
+            root / rel
+            for rel in (".github/workflows", ".gitea/workflows")
+            if (root / rel).is_dir()
+        ]
+        if dirs:
+            return any((directory / workflow).is_file() for directory in dirs)
+    return True
+
+
+def _reprove_main_after_degrade(
+    repo: Repository,
+    root: Path,
+    *,
+    default_branch: str = "main",
+) -> str:
+    """Best-effort re-run/dispatch of ``main`` CI once runner degradation ends."""
+    from livery.workshop._triggers import workflow_of
+
+    ci_wf = workflow_of("pull-request")
+    try:
+        head_sha = git.head_sha(root)
+    except git.GitError:
+        head_sha = ""
+    try:
+        runs = tuple(repo.checks.runs(workflow=ci_wf, limit=15))
+    except (ForgeError, Unsupported, OSError):
+        return ""
+    main_runs = [
+        r
+        for r in runs
+        if (not r.ref or _short_ref(r.ref) == default_branch)
+        and r.event in ("push", "workflow_dispatch")
+        and (not head_sha or r.head_sha == head_sha)
+    ]
+    if any(r.status != "completed" for r in main_runs):
+        return ""
+    latest = main_runs[0] if main_runs else None
+    if latest is not None:
+        try:
+            repo.checks.rerun(latest.id, failed_only=False)
+            return (
+                f"re-running {ci_wf} (run {latest.id}) on {default_branch} to re-prove"
+            )
+        except (ForgeError, Unsupported, OSError):
+            pass
+    try:
+        repo.checks.dispatch(ci_wf, ref=default_branch)
+        return f"dispatched {ci_wf} on {default_branch} to re-prove"
+    except (ForgeError, Unsupported, OSError):
+        return ""
+
+
 def rerun_flow(
     repo: Repository,
     root: Path,
@@ -207,6 +267,10 @@ def rerun_flow(
     scheduled run, a merge-trigger run): it is named and left for a
     re-run from main.
     """
+    from livery.workshop._triggers import BUILTIN, workflow_of
+
+    release_workflow = workflow_of("release")
+    check_workflow = workflow_of("pull-request")
     if pr is not None:
         sha = pr.head_sha
         on_main = False
@@ -221,9 +285,17 @@ def rerun_flow(
         newest = {}
         # The newest hundred, asked of the forge so a repository with a
         # long run history stays cheap. A run on a sha this clone does not
-        # contain belongs to another branch and is skipped.
+        # contain belongs to another branch and is skipped. Workflows deleted
+        # at HEAD are never resurrected, and on main the check workflow
+        # matches HEAD alone while path-filtered and release workflows keep
+        # their newest ancestor verdict.
         for run in repo.checks.runs(limit=100):
             if run.workflow in newest:
+                continue
+            if not _workflow_exists_at_head(root, run.workflow or ""):
+                continue
+            wf_name = (run.workflow or "").rsplit("/", 1)[-1]
+            if on_main and wf_name == check_workflow and run.head_sha != sha:
                 continue
             if run.head_sha == sha or git.is_ancestor(root, run.head_sha, "HEAD"):
                 newest[run.workflow] = run
@@ -233,9 +305,6 @@ def rerun_flow(
         for run in newest.values()
         if run.status == "completed" and run.conclusion != "success"
     ]
-    from livery.workshop._triggers import BUILTIN, workflow_of
-
-    release_workflow = workflow_of("release")
     mains = [
         run
         for run in failed
@@ -1564,6 +1633,35 @@ def reconcile_ci(
                         f"  reconcile: {wf}: watched paths changed since"
                         f" {last_green.head_sha[:10]}; dispatched"
                     )
+    # 4. Expired LIVERY_SKIP_RUNNERS cleanup + main re-proof.
+    from livery.workshop._degrade import (
+        SKIP_RUNNERS_VAR,
+        active_degraded_runners,
+        parse_degraded_runners,
+    )
+
+    variables = getattr(repo, "variables", None)
+    if variables is not None and not active_degraded_runners(root, now=current):
+        try:
+            raw_skip = (variables.get(SKIP_RUNNERS_VAR) or "").strip()
+        except (ForgeError, Unsupported, OSError):
+            raw_skip = ""
+        if raw_skip and not parse_degraded_runners(
+            raw_skip, now=current, warn=lambda _msg: None
+        ):
+            try:
+                variables.delete(SKIP_RUNNERS_VAR)
+                lines.append(f"  reconcile: cleared expired {SKIP_RUNNERS_VAR}")
+            except (ForgeError, Unsupported, OSError) as exc:
+                lines.append(
+                    f"  reconcile: could not clear expired {SKIP_RUNNERS_VAR} ({exc})"
+                )
+            else:
+                reprove_note = _reprove_main_after_degrade(
+                    repo, root, default_branch=default_branch
+                )
+                if reprove_note:
+                    lines.append(f"  reconcile: {reprove_note}")
     if not lines:
         lines.append("  reconcile: all workflows current")
     return lines
@@ -3315,10 +3413,16 @@ def degrade_flow(
         }
 
     if clear:
+        had_degraded = False
+        try:
+            had_degraded = bool((repo.variables.get(SKIP_RUNNERS_VAR) or "").strip())
+        except (ForgeError, Unsupported, OSError):
+            had_degraded = False
         try:
             repo.variables.delete(SKIP_RUNNERS_VAR)
         except ForgeError as exc:
             fail(f"could not clear {SKIP_RUNNERS_VAR}: {exc}")
+        reprove_note = _reprove_main_after_degrade(repo, root) if had_degraded else ""
         clear_payload: dict[str, object] = {
             "variable": SKIP_RUNNERS_VAR,
             "cleared": True,
@@ -3328,6 +3432,8 @@ def degrade_flow(
             print(_json.dumps(clear_payload))
         else:
             print(f"  cleared {SKIP_RUNNERS_VAR} (no runners degraded)")
+            if reprove_note:
+                print(f"  {reprove_note}")
         return clear_payload
 
     if skip:

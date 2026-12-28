@@ -39,7 +39,12 @@ from livery.extensions.workflow._release_driver import (
 )
 from livery.extensions.workflow._update_driver import GATE_FAILED_TRAILER, UpdateDriver
 from livery.extensions.workflow._workflow_engine import run_workflow
-from livery.extensions.workflow._workflow_state import WorkflowState, workflow_states
+from livery.extensions.workflow._workflow_state import (
+    Blocker,
+    WorkflowState,
+    WorkflowStatus,
+    workflow_states,
+)
 from livery.extensions.workflow._workflow_tasks import workflow
 from livery.footman import doc, dry_run, fail
 from livery.forge import Forge, Repository
@@ -83,6 +88,20 @@ def _maybe_prune(
     return pruned
 
 
+def _is_recoverable_update(wf: WorkflowStatus) -> bool:
+    """Whether an open ``update/dependencies`` PR should be refreshed by canary."""
+    if wf.name != "update/dependencies":
+        return False
+    return wf.state in (
+        WorkflowState.FAILED,
+        WorkflowState.AWAITING_REVIEW,
+    ) or wf.blocker in (
+        Blocker.CONFLICTS,
+        Blocker.CI_FAILING,
+        Blocker.DISARMED,
+    )
+
+
 def canary_flow(
     repo: Repository,
     root: Path,
@@ -102,22 +121,13 @@ def canary_flow(
     active = tuple(
         wf
         for wf in states
-        if wf.state in _ACTIVE_STATES
-        and not (
-            wf.name == "update/dependencies"
-            and wf.state in (WorkflowState.FAILED, WorkflowState.AWAITING_REVIEW)
-            and wf.armed is False
-        )
+        if wf.state in _ACTIVE_STATES and not _is_recoverable_update(wf)
     )
     if active:
         listed = ", ".join(f"{wf.name} ({wf.state.value})" for wf in active)
         print(f"  canary: reserved workflow already in flight ({listed}); skipping")
         return CanaryResult(action="busy", detail=listed)
-    refresh_blocked = (
-        update_wf is not None
-        and update_wf.state in (WorkflowState.FAILED, WorkflowState.AWAITING_REVIEW)
-        and update_wf.armed is False
-    )
+    refresh_blocked = update_wf is not None and _is_recoverable_update(update_wf)
 
     if dry_run:
         print("  canary: dry-run — would check dependency updates (workflow.update)")
@@ -130,12 +140,23 @@ def canary_flow(
             allow_red_pr=True,
         )
         try:
-            run_workflow(update_driver, repo, root)
+            if refresh_blocked:
+                run_workflow(update_driver, repo, root, current_user="")
+            else:
+                run_workflow(update_driver, repo, root)
         except SystemExit as exc:
             # UpdateDriver._reexec exits 0 after a fresh-interpreter submit
             # when livery-workshop itself upgraded.
             if exc.code not in (0, None):
                 raise
+        if update_driver.obsolete:
+            from livery.extensions.workflow._submit import teardown_branch
+
+            print(
+                f"  canary: closing obsolete {update_driver.branch} (base already"
+                " caught up)"
+            )
+            teardown_branch(repo, root, update_driver.branch, update_driver.base)
         opened = repo.pr.find_by_head(update_driver.branch)
         if opened is not None and opened.state == "open":
             detail = f"PR #{opened.number}"
