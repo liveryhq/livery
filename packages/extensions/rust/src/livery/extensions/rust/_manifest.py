@@ -629,7 +629,13 @@ def run_executable(
         name,
         *(("--", *arguments) if arguments else ()),
     ]
-    res = footman.run(cmd, cwd=root, env=rust_env(root), capture=False, nofail=True)
+    res = footman.run(
+        cmd,
+        cwd=root,
+        env=rust_env(root, packages=(package,)),
+        capture=False,
+        nofail=True,
+    )
     return res.code
 
 

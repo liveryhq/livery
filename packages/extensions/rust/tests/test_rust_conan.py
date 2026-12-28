@@ -1395,12 +1395,16 @@ def test_conan_consumer_packages_respects_closure_and_leg_scope(
 
     marker = root / "fm-gate.json"
     marker.write_text(json.dumps({"scope": "nothing", "packages": []}), "utf-8")
-    assert _conan.conan_consumer_packages(root) == ()
+    assert _conan.conan_consumer_packages(root) == (core_pkg,)
+
+    marker.write_text(json.dumps({"scope": "verified", "packages": []}), "utf-8")
+    assert _conan.conan_consumer_packages(root) == (core_pkg,)
 
     marker.write_text(
         json.dumps({"scope": "affected", "packages": ["packages/py-rs"]}), "utf-8"
     )
     assert _conan.conan_consumer_packages(root) == ()
+    assert _conan.conan_consumer_packages(root, packages=(cli_pkg,)) == (core_pkg,)
 
     marker.write_text(json.dumps({"scope": "affected", "packages": []}), "utf-8")
     assert _conan.conan_consumer_packages(root) == ()

@@ -227,11 +227,13 @@ def test_failed_cargo_doc_refuses_cleanly(
 
     fake_cargo = tmp_path / "bin" / "cargo"
     monkeypatch.setattr(_docs, "resolve_rust_tool", lambda _r, _b: fake_cargo)
-    monkeypatch.setattr(
-        _docs,
-        "rust_env",
-        lambda _r: {"RUSTDOCFLAGS": "--cfg docsrs"},
-    )
+    seen_packages: list[object] = []
+
+    def fake_rust_env(_r: Path, **kw: object) -> dict[str, str]:
+        seen_packages.append(kw.get("packages"))
+        return {"RUSTDOCFLAGS": "--cfg docsrs"}
+
+    monkeypatch.setattr(_docs, "rust_env", fake_rust_env)
     seen: list[tuple[list[str], dict[str, str]]] = []
 
     def fail_run(argv: list[str], **kwargs: object) -> SimpleNamespace:
@@ -248,6 +250,7 @@ def test_failed_cargo_doc_refuses_cleanly(
     with pytest.raises(Failed, match="cargo doc exited 1:\nbroken rustdoc invocation"):
         _docs.rustdoc_run(PhaseContext(root=tmp_path, packages=(pkg,)))
 
+    assert seen_packages == [(pkg,)]
     argv, env = seen[0]
     assert argv[0] == str(fake_cargo)
     assert argv[1:4] == ["doc", "--no-deps", "--locked"]
@@ -369,7 +372,7 @@ def test_documented_crates_variants_and_multi_package_isolation(
     # Simulate cargo doc producing HTML for sub_lib and cli_rs, but missing my_custom
     fake_cargo = tmp_path / "bin" / "cargo"
     monkeypatch.setattr(_docs, "resolve_rust_tool", lambda _r, _b: fake_cargo)
-    monkeypatch.setattr(_docs, "rust_env", lambda _r: {})
+    monkeypatch.setattr(_docs, "rust_env", lambda _r, **_kw: {})
 
     def fake_doc(argv: list[str], **_k: object) -> SimpleNamespace:
         td_idx = argv.index("--target-dir")
