@@ -1,0 +1,11 @@
+{
+ "schema": 1,
+ "mined-at": "44ee74ff3060be6d99f677ab68c25196ff40c5f6",
+ "members": [
+  {
+   "dir": "rust/cbor",
+   "name": "livery-cbor",
+   "version": "0.1.0"
+  }
+ ]
+}
