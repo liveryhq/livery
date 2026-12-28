@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.23.2] - 2026-12-28
+
+### Fixed
+
+- Discover Tier-1 installed extensions when wrapper extensions are unmounted by @willemkokke
+
 ## [0.23.1] - 2026-12-28
 
 ### Added

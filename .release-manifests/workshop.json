@@ -1,11 +1,11 @@
 {
  "schema": 1,
- "mined-at": "90b3bcbb5974c5f791469d0e8a3c00184d68282c",
+ "mined-at": "a4f3ebc0ae3fea8b1531083ebf205d41f7a04744",
  "members": [
   {
    "dir": "workshop",
    "name": "livery-workshop",
-   "version": "0.22.8"
+   "version": "0.23.2"
   }
  ]
 }
