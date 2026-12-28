@@ -1329,3 +1329,83 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         check=False,
     )
     assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+def test_conan_consumer_packages_respects_closure_and_leg_scope(
+    tmp_path: Path,
+) -> None:
+    """Narrowed CI legs skip Conan consumer prep outside the active closure."""
+    from unittest.mock import patch
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["conan", "rust", "maturin"]\n',
+        encoding="utf-8",
+    )
+    # 1. Consumer crate (rust + conan, no reference, has Conan requires).
+    consumer_dir = root / "packages" / "core-rs"
+    (consumer_dir / "src").mkdir(parents=True)
+    (consumer_dir / "src" / "lib.rs").write_text("pub fn v() {}\n", encoding="utf-8")
+    (consumer_dir / "Cargo.toml").write_text(
+        '[package]\nname = "core-rs"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (consumer_dir / "conanfile.py").write_text(
+        "from conan import ConanFile\n\n"
+        "class CoreConsumer(ConanFile):\n"
+        '    requires = ("demo-lib/0.1.0",)\n',
+        encoding="utf-8",
+    )
+    # 2. Dependent Rust crate (depends on core-rs via Cargo.toml path edge).
+    cli_dir = root / "packages" / "cli-rs"
+    (cli_dir / "src").mkdir(parents=True)
+    (cli_dir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+    (cli_dir / "Cargo.toml").write_text(
+        '[package]\nname = "cli-rs"\nversion = "0.1.0"\n'
+        '[dependencies]\ncore-rs = { path = "../core-rs", version = "0.1.0" }\n',
+        encoding="utf-8",
+    )
+    # 3. Unrelated maturin crate (no Conan edge).
+    py_dir = root / "packages" / "py-rs"
+    (py_dir / "src").mkdir(parents=True)
+    (py_dir / "src" / "lib.rs").write_text("", encoding="utf-8")
+    (py_dir / "Cargo.toml").write_text(
+        '[package]\nname = "py-rs"\nversion = "0.1.0"\n'
+        '[lib]\ncrate-type = ["cdylib"]\n',
+        encoding="utf-8",
+    )
+    (py_dir / "pyproject.toml").write_text(
+        '[project]\nname = "py-rs"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["maturin"]\nbuild-backend = "maturin"\n',
+        encoding="utf-8",
+    )
+    pkgs = {pkg.path: pkg for pkg in discover_packages(root)}
+    core_pkg = pkgs["packages/core-rs"]
+    cli_pkg = pkgs["packages/cli-rs"]
+    py_pkg = pkgs["packages/py-rs"]
+
+    assert _conan.conan_consumer_packages(root, packages=()) == ()
+    assert _conan.conan_consumer_packages(root, packages=(py_pkg,)) == ()
+    assert _conan.conan_consumer_packages(root, packages=(cli_pkg,)) == (core_pkg,)
+    assert _conan.conan_consumer_packages(root) == (core_pkg,)
+
+    with patch.object(_toolchain, "rust_toolchain_env", return_value={}):
+        env = _toolchain.rust_env(root, packages=(py_pkg,))
+    assert "PKG_CONFIG" not in env
+
+    marker = root / "fm-gate.json"
+    marker.write_text(json.dumps({"scope": "nothing", "packages": []}), "utf-8")
+    assert _conan.conan_consumer_packages(root) == ()
+
+    marker.write_text(
+        json.dumps({"scope": "affected", "packages": ["packages/py-rs"]}), "utf-8"
+    )
+    assert _conan.conan_consumer_packages(root) == ()
+
+    marker.write_text(json.dumps({"scope": "affected", "packages": []}), "utf-8")
+    assert _conan.conan_consumer_packages(root) == ()
+
+    marker.write_text(
+        json.dumps({"scope": "affected", "packages": ["packages/cli-rs"]}), "utf-8"
+    )
+    assert _conan.conan_consumer_packages(root) == (core_pkg,)

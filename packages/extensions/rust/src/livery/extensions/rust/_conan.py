@@ -21,7 +21,7 @@ from livery.workshop import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from livery.workshop import Package
 
@@ -128,13 +128,45 @@ def _augment_pc_stdlib(output_dir: Path, stdlib: str) -> None:
             pc_file.write_text("".join(new_lines), encoding="utf-8")
 
 
-def conan_consumer_packages(root: Path) -> tuple[Package, ...]:
+def _allowed_package_paths(
+    root: Path,
+    all_pkgs: Sequence[Package],
+    packages: Sequence[Package] | None,
+) -> frozenset[str] | None:
+    """Return transitive dependency closure paths when narrowed, else ``None``."""
+    from livery.workshop import dependencies_closure, leg_scope
+
+    if packages is not None:
+        seed = {pkg.path for pkg in packages}
+    else:
+        scope = leg_scope(root)
+        if scope.scope in ("nothing", "verified"):
+            return frozenset()
+        if scope.scope != "affected":
+            return None
+        seed = set(scope.packages)
+    if not seed:
+        return frozenset()
+    return frozenset(pkg.path for pkg in dependencies_closure(tuple(all_pkgs), seed))
+
+
+def conan_consumer_packages(
+    root: Path,
+    *,
+    packages: Sequence[Package] | None = None,
+) -> tuple[Package, ...]:
     """Return packages under *root* holding ``rust`` + ``conan`` consumer recipes."""
     if not (root / "workshop.toml").is_file():
         return ()
+    all_pkgs = discover_packages(root)
+    allowed = _allowed_package_paths(root, all_pkgs, packages)
+    if allowed is not None and not allowed:
+        return ()
     conan = _conan_ext()
     found: list[Package] = []
-    for pkg in discover_packages(root):
+    for pkg in all_pkgs:
+        if allowed is not None and pkg.path not in allowed:
+            continue
         held = extension_set(pkg)
         if "rust" not in held or "conan" not in held:
             continue
@@ -146,7 +178,12 @@ def conan_consumer_packages(root: Path) -> tuple[Package, ...]:
     return tuple(found)
 
 
-def prepare_conan_consumers(root: Path, env: dict[str, str]) -> dict[str, str]:
+def prepare_conan_consumers(
+    root: Path,
+    env: dict[str, str],
+    *,
+    packages: Sequence[Package] | None = None,
+) -> dict[str, str]:
     """Install Conan ``PkgConfigDeps`` for Rust consumer crates and populate *env*.
 
     Resolves ``pkgconf`` (setting ``PKG_CONFIG``), validates the Conan
@@ -156,7 +193,7 @@ def prepare_conan_consumers(root: Path, env: dict[str, str]) -> dict[str, str]:
     ``Libs:`` with C++ standard library linkage from ``cpp``, and sets
     ``PKG_CONFIG_PATH`` and ``WORKSHOP_CXX_STDLIB``.
     """
-    consumers = conan_consumer_packages(root)
+    consumers = conan_consumer_packages(root, packages=packages)
     if not consumers:
         return env
 

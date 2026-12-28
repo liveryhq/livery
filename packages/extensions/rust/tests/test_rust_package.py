@@ -159,3 +159,38 @@ def test_pyo3_python_env_current_version_yield_and_raise_floors(
     changed = _manifest.raise_floors(ext, {"packages/core": "0.2.0"})
     assert changed == ["Cargo.toml"]
     assert 'version = "0.2.0"' in (pkg_dir / "Cargo.toml").read_text("utf-8")
+
+
+def test_has_lib_target_respects_doctest_and_crate_type(tmp_path: Path) -> None:
+    """``cdylib``/``staticlib``-only and ``doctest = false`` libs skip doctests."""
+    cases = (
+        ('[package]\nname = "a"\nversion = "0.1.0"\n[lib]\ndoctest = false\n', False),
+        (
+            '[package]\nname = "b"\nversion = "0.1.0"\n'
+            '[lib]\ncrate-type = ["cdylib"]\n',
+            False,
+        ),
+        (
+            '[package]\nname = "c"\nversion = "0.1.0"\n'
+            '[lib]\ncrate-type = ["staticlib"]\n',
+            False,
+        ),
+        (
+            '[package]\nname = "d"\nversion = "0.1.0"\n'
+            '[lib]\ncrate-type = ["cdylib", "rlib"]\n',
+            True,
+        ),
+        ('[package]\nname = "e"\nversion = "0.1.0"\n[lib]\n', True),
+    )
+    for idx, (toml_text, expected) in enumerate(cases):
+        pkg_dir = tmp_path / "packages" / f"p{idx}"
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "Cargo.toml").write_text(toml_text, encoding="utf-8")
+        pkg = Package(
+            directory=pkg_dir,
+            path=f"packages/p{idx}",
+            name=f"p{idx}",
+            depends=(),
+            extensions=("rust",),
+        )
+        assert _manifest.has_lib_target(pkg) is expected

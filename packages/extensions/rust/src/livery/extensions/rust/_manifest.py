@@ -87,12 +87,21 @@ def primary_cargo_dir(package: Package) -> Path | None:
     return None
 
 
+_DOCTEST_CRATE_TYPES: frozenset[str] = frozenset({"lib", "rlib", "dylib", "proc-macro"})
+
+
 def _dir_has_lib_target(root: Path, crate_dir: Path) -> bool:
-    """Return whether *crate_dir* declares or auto-discovers a Cargo ``lib`` target."""
+    """Return whether *crate_dir* exposes a doctest-capable Cargo ``lib`` target."""
     data = _read_cargo_toml(root, crate_dir)
     if not data:
         return False
-    if isinstance(data.get("lib"), dict):
+    lib_tbl = data.get("lib")
+    if isinstance(lib_tbl, dict):
+        if lib_tbl.get("doctest") is False:
+            return False
+        crate_types = lib_tbl.get("crate-type")
+        if isinstance(crate_types, list):
+            return any(str(item) in _DOCTEST_CRATE_TYPES for item in crate_types)
         return True
     pkg_tbl = data.get("package")
     autolib = (

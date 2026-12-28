@@ -354,6 +354,7 @@ def test_prune_uv_cache_editables_keeps_pypi_wheels_and_avoids_ci_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """prune_uv_cache_editables removes editables/builds and keeps PyPI wheels."""
+    from livery.workshop import _ci_tasks
     from livery.workshop._ci_tasks import ci_cache_prepare, prune_uv_cache_editables
 
     cache_dir = tmp_path / "uv-cache"
@@ -390,6 +391,13 @@ def test_prune_uv_cache_editables_keeps_pypi_wheels_and_avoids_ci_flag(
 
     import livery.tools as toolroom_tools
 
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(_ci_tasks, "workspace_root", lambda: ws)
+    monkeypatch.delenv("CARGO_HOME", raising=False)
     monkeypatch.setattr(toolroom_tools, "uv", _FakeUv())
     (cache_dir / "sdists-v9" / "editable" / "def456").mkdir(parents=True)
     monkeypatch.setenv("UV_CACHE_DIR", str(cache_dir))
