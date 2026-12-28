@@ -10,6 +10,49 @@ object has exactly one name and a call has exactly one key. The codec
 imports only the standard library, and importing the store does not
 load it: reach it by its own path.
 
+## Why CBOR
+
+Content-addressed objects and signed envelopes need a strict two-way
+bijection between canonical values and accepted byte sequences:
+
+- `decode(encode(v)) == v` ensures two distinct values (such as `1` and
+  `1.0`, or `-0.0` and `0.0`) never share a digest.
+- `encode(decode(b)) == b` rejects every alternate encoding of the same
+  value (such as non-shortest integer heads, widened floats, unsorted or
+  duplicate map keys, or trailing bytes), preventing malleable signed
+  envelopes and split-brain Merkle roots.
+
+Other common formats fall short on one or more of those requirements:
+
+| Format | Strength | Why it does not fit |
+| --- | --- | --- |
+| Canonical JSON (RFC 8785 JCS) | Human-readable | No raw byte strings (digests, keys, and signatures bloat to hex or base64); JavaScript loses precision past `2^53 - 1`; float canonicalization requires complex decimal-formatting tables |
+| Protobuf | Fixed-schema RPC | Non-canonical on the wire (field order, unknown fields, default omission); requires pre-compiled schemas and cannot canonically hash open-ended maps |
+| Postcard / Bincode | Pure-Rust IPC | Not self-describing; long-lived archives and polyglot tools cannot decode records without the exact compiled type definition |
+| Cap'n Proto / FlatBuffers | Zero-copy `mmap` | Pointer offsets and alignment padding permit multiple byte layouts per value without a separate canonicalization pass |
+| MessagePack | Compact JSON-like binary | No IETF deterministic encoding standard or canonical half-precision float rule |
+| ASN.1 DER | Legacy X.509 / PKI | Canonical, but carries a large parser surface and fits map-and-list data poorly |
+
+This restricted RFC 8949 section 4.2.1 subset fits four practical
+constraints at once:
+
+1. **First-class raw bytes and 65-bit integers:** a 32-byte digest
+   encodes in 34 raw bytes (`58 20` plus the digest) alongside full
+   `-2^64` to `2^64 - 1` integers and open-ended text-keyed maps across
+   Python, Rust, TypeScript, and WebAssembly.
+2. **Small enough to prove:** at roughly four hundred lines with zero
+   external dependencies, both Python and `#![no_std]` Rust
+   implementations can be audited line by line and checked with
+   property tests, differential fuzzing, and bounded symbolic bijection
+   proofs.
+3. **Shared with hardware keys:** CTAP2, FIDO2, WebAuthn, and COSE
+   speak canonical CBOR natively, so hardware-key verification shares
+   the same wire family instead of pulling in another parser.
+4. **Scoped to structured records:** CBOR encodes manifests, tree nodes,
+   recipes, grants, and receipts. Bulk blob payloads and memory-mapped
+   lookup tables (`pack` and `midx`) use fixed-stride binary layouts so
+   neither layer pays for the other's job.
+
 ## Using it
 
 ```python
