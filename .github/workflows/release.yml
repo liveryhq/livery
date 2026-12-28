@@ -109,7 +109,7 @@ jobs:
     needs: build
     permissions:
       contents: write
-    environment: pypi
+    environment: publish
     outputs:
       pending_receipts: ${{ steps.publish.outputs.pending_receipts }}
     env:
