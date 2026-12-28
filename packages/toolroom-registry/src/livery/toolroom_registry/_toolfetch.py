@@ -35,8 +35,8 @@ from pathlib import Path
 from typing import Any
 
 from livery.toolroom.env import fetch_bytes
-from livery.toolroom.registry._drivers import Driver, Plugin, Provision
-from livery.toolroom.registry._toolhelp import observed_tool_env
+from livery.toolroom_registry._drivers import Driver, Plugin, Provision
+from livery.toolroom_registry._toolhelp import observed_tool_env
 
 PYPI = "https://pypi.org/pypi/{package}/json"
 TIMEOUT = 30
@@ -504,7 +504,7 @@ def _install_dotnet(release: Release, into: Path) -> Path | None:
     finds its SDK beside itself.
     """
     from livery.toolroom.env import UnpackError, unpack
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     tree = into / "dotnet" / release.version
     try:
@@ -771,7 +771,7 @@ def _docker_index() -> list[Release]:
 
 def _install_docker(driver: Driver, release: Release, into: Path) -> Path | None:
     """Fetch one static build and place its binary where the walk reads it."""
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     os_name, arch, suffix = _docker_channel()
     index = _DOCKER_INDEX.format(os=os_name, arch=arch)
@@ -818,8 +818,8 @@ def install_plugin(plugin: Plugin, on_or_before: str, home: Path) -> bool:
     absent, which is what a walk of an era before the plugin existed
     should say.
     """
-    from livery.toolroom.registry import _provision
     from livery.toolroom.tools import version_tuple
+    from livery.toolroom_registry import _provision
 
     found = _listing(plugin.repo, 3)
     floor = version_tuple(plugin.since) if plugin.since else ()
@@ -893,7 +893,7 @@ def _install_man(driver: Driver, release: Release, into: Path) -> Path | None:
     """Unpack one release's manuals where the reader will look for them."""
     import tarfile
 
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     man = driver.provision.manual
     if man is None:
@@ -1145,7 +1145,7 @@ def _install_nodejs(release: Release, into: Path) -> Path | None:
     beside itself, and the node tier's installs need it there.
     """
     from livery.toolroom.env import UnpackError, unpack
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     tree = into / "node"
     try:
@@ -1171,7 +1171,7 @@ def _install_asset(driver: Driver, release: Release, into: Path) -> Path | None:
     listing it worked and only installing failed. The version is still tried
     as a fallback, for a listing that recorded no tag.
     """
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     kind = driver.provision.kind
     host = kind if kind in ("gitlab", "gitea") else "github"

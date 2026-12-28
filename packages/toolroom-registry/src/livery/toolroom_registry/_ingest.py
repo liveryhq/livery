@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from livery.toolroom.env import Deployment, Record, Store, Surface
-    from livery.toolroom.registry._verify import Fetcher, VerifierRunner
+    from livery.toolroom_registry._verify import Fetcher, VerifierRunner
 
 import fnmatch
 import hashlib
@@ -524,7 +524,7 @@ def ingest_release(
         RecordError,
         fetch_bytes,
     )
-    from livery.toolroom.registry import _verify
+    from livery.toolroom_registry import _verify
 
     do_fetch = fetch or (
         lambda u: fetch_bytes(u, connect_timeout=10.0, transfer_timeout=600.0)
@@ -658,7 +658,7 @@ def poll_upstream(
     passing new versions.
     """
     from livery.toolroom.env import HOSTS, Artifact, RecordError, fetch_bytes
-    from livery.toolroom.registry import _verify
+    from livery.toolroom_registry import _verify
 
     candidate = parse_upstream_record(raw_record, name=pinned.name)
     do_fetch = fetch or (
@@ -786,7 +786,7 @@ def poll_upstream(
 def _standard_surface_parser(tool: str, version: str, help_text: str) -> Surface:
     """Default parser reading standard GNU/clap/cobra/commander `--help` text."""
     from livery.toolroom.env import Surface
-    from livery.toolroom.registry import _surfaces, _toolhelp
+    from livery.toolroom_registry import _surfaces, _toolhelp
 
     verb = _toolhelp.parse_help(help_text)
     description = ""

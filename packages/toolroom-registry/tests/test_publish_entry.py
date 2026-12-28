@@ -38,7 +38,7 @@ from livery.toolroom.env import (
     verify_keys_document,
 )
 from livery.toolroom.env._signing import _canonical_json as canonical
-from livery.toolroom.registry import _index, _publish_entry, _tasks
+from livery.toolroom_registry import _index, _publish_entry, _tasks
 
 
 @dataclass
@@ -752,7 +752,7 @@ def test_published_digests_from_url_sends_explicit_user_agent(
     import urllib.request
 
     from livery.toolroom.env import sign_document
-    from livery.toolroom.registry import _index
+    from livery.toolroom_registry import _index
 
     seed, pub = generate_keypair()
     signed_ptr = json.dumps(sign_document({"schema": 1, "tools": {}}, seed)).encode()

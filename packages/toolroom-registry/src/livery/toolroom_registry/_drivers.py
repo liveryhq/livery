@@ -31,7 +31,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from livery.toolroom.registry import _toolhelp, _toolspec
+from livery.toolroom_registry import _toolhelp, _toolspec
 
 
 @dataclass(frozen=True)

@@ -134,7 +134,7 @@ Publishing separates build from signing (Tier 1 isolation):
    the built directory as a workflow artifact.
 2. The isolated `publish` job in the protected `tools-publish`
    environment downloads the artifact and runs
-   `python3 -I -m livery.toolroom.registry._publish_entry` using the
+   `python3 -I -m livery.toolroom_registry._publish_entry` using the
    rotating online Ed25519 pointer key (`TOOLROOM_SIGNING_SEED`),
    verifying against `DEFAULT_INDEX_KEYS` + `keys.json` before syncing
    incrementally to Cloudflare R2 (`objects/*` first, `keys.json` and

@@ -10,7 +10,7 @@ import livery.toolroom.tools as tools
 
 
 def test_manual_source_driver_is_never_extracted():
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     bash = _drivers.find("bash")
     assert bash is not None and bash.source == "manual"
@@ -25,7 +25,7 @@ def test_one_parser_serves_the_extractor_and_the_bridge():
     Homebrew keg for host-read tools — but never about how a version
     string reads.
     """
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     assert _drivers.version.__globals__  # imported lazily inside the function
     for text in ("git version 2.55.0", "gh version 2.96.0 (2026-01-01)"):
@@ -45,7 +45,7 @@ def test_click_extraction_reads_the_real_negations():
     # can drive.
     import mkdocs.__main__ as entry
 
-    from livery.toolroom.registry._toolspec import from_click
+    from livery.toolroom_registry._toolspec import from_click
 
     spec = from_click(entry.cli, name="mkdocs")
     assert spec.name == "mkdocs" and spec.in_process is True
@@ -73,8 +73,8 @@ def test_negation_table_matches_what_the_tools_say():
     # can drive.
     import mkdocs.__main__ as entry
 
-    from livery.toolroom.registry._toolspec import from_click
     from livery.toolroom.tools import _NEGATIONS
+    from livery.toolroom_registry._toolspec import from_click
 
     assert from_click(entry.cli, name="mkdocs").negations() == _NEGATIONS["mkdocs"]
 
@@ -92,8 +92,8 @@ def test_wrappers_table_matches_what_the_tools_declare():
     # from the curated table.
     from pathlib import Path
 
-    from livery.toolroom.registry import _drivers
     from livery.toolroom.tools import _WRAPPERS
+    from livery.toolroom_registry import _drivers
 
     if (
         not Path(_drivers.__file__)
@@ -141,7 +141,7 @@ LEAVING_PYPI: tuple[str, ...] = ()
 
 def test_the_pypi_tier_carries_python_programs_alone():
     """A tool that is not Python never enters through PyPI unnoticed."""
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     on_pypi = sorted(
         driver.key

@@ -5,12 +5,12 @@
 [extension]
 description = "Toolroom registry publisher: generates the Tier-1 isolated tools-publish CI workflow (unprivileged index build + signed atomic R2 sync) and governs its protected deployment environment."
 api-version = 1
-plugin = "livery.toolroom.registry"
+plugin = "livery.toolroom_registry"
 
 # Gate step verifying keys.json against pinned root keys and failing if the
 # active delegated pointer signing key is expired or within 30 days of expiry.
 [phases.security.toolroom-keys]
-main = "livery.toolroom.registry._tasks:check_index_keys"
+main = "livery.toolroom_registry._tasks:check_index_keys"
 platform-independent = true
 
 [phases.security.toolroom-keys.inputs]
@@ -23,7 +23,7 @@ reads = [
 # Gate step verifying record artifact digests and published-at timestamps
 # against the committed append-only immutability ledger.
 [phases.security.toolroom-immutability]
-main = "livery.toolroom.registry._tasks:check_index_immutability"
+main = "livery.toolroom_registry._tasks:check_index_immutability"
 platform-independent = true
 
 [phases.security.toolroom-immutability.inputs]
@@ -134,7 +134,7 @@ access = "write"
 token = "none"
 environment = "tools-publish"
 collects = "tools-index"
-isolated = "livery.toolroom.registry._publish_entry"
+isolated = "livery.toolroom_registry._publish_entry"
 isolated-package = "livery-toolroom-registry"
 isolated-with = ["livery-extensions-cloudflare"]
 note = "Sign pointer.json with the rotating online key, verify against pinned root keys, and sync atomically to Cloudflare R2 in Tier 1 isolation."

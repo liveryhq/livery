@@ -28,8 +28,8 @@ from livery.toolroom.env import HOSTS
 
 if TYPE_CHECKING:
     from livery.toolroom.env import Record, Store
-    from livery.toolroom.registry._drivers import Driver
-    from livery.toolroom.registry._verify import VerifierRunner
+    from livery.toolroom_registry._drivers import Driver
+    from livery.toolroom_registry._verify import VerifierRunner
 
 FORGE_TIERS = ("github", "gitlab", "gitea", "bun")
 """The provision tiers whose releases publish per-host assets on a forge."""
@@ -122,7 +122,7 @@ def record_version(
             host, or a host whose deployment does not resolve whole.
     """
     from livery.toolroom.env import Artifact, RecordError
-    from livery.toolroom.registry import _provision, _verify
+    from livery.toolroom_registry import _provision, _verify
 
     if not lists_assets(driver):
         raise ArtifactError(
@@ -141,7 +141,7 @@ def record_version(
         )
         assets = [(universal.rsplit("/", 1)[-1], universal)]
     elif driver.provision.kind in ("nodejs", "dotnet"):
-        from livery.toolroom.registry._toolfetch import dotnet_assets, nodejs_assets
+        from livery.toolroom_registry._toolfetch import dotnet_assets, nodejs_assets
 
         assets = (
             nodejs_assets(version)
@@ -253,7 +253,7 @@ def _assets(
     version read from another index (PyPI, before a tool moved) is tried
     both ways. The tag a listing recorded wins when there is one.
     """
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     tried: list[str] = []
     for candidate in (tag, version, f"v{version}"):

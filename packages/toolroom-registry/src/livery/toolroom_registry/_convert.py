@@ -42,7 +42,7 @@ from livery.toolroom.env import (
     fetch_bytes,
     fetch_json,
 )
-from livery.toolroom.registry import _provision, _verify
+from livery.toolroom_registry import _provision, _verify
 
 ALLOWED_BACKENDS: tuple[str, ...] = (
     "aqua",

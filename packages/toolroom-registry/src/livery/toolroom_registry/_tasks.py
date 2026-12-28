@@ -39,15 +39,15 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, Protocol, cast
 
-from livery.toolroom.registry import _artifacts, _drivers, _index, _surfaces
+from livery.toolroom_registry import _artifacts, _drivers, _index, _surfaces
 
 if TYPE_CHECKING:
     from types import ModuleType
 
     from livery.toolroom.env import Ensured, Record, Store
-    from livery.toolroom.registry import _provision, _toolfetch
     from livery.toolroom.tools import Result
     from livery.toolroom.tools.stub import ToolSpec
+    from livery.toolroom_registry import _provision, _toolfetch
 
 import livery.toolroom.tools as _tools
 from livery.footman import (
@@ -168,7 +168,7 @@ def _on_path(prefix: str | Path) -> Generator[None]:
         overlay["FOOTMAN_MANPATH"] = str(root / "man")
     # A .NET tool's shim finds its runtime through DOTNET_ROOT and never
     # through PATH, so a provisioned SDK is named for the tools on it.
-    from livery.toolroom.registry._provision import provisioned_dotnet
+    from livery.toolroom_registry._provision import provisioned_dotnet
 
     dotnet = provisioned_dotnet(root)
     if dotnet is not None:
@@ -222,7 +222,7 @@ def _plugin_home(driver: _drivers.Driver) -> Path | None:
     answer and the only one available. A walk must not use it: see
     `_extract`.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     if not driver.plugins:
         return None
@@ -236,7 +236,7 @@ def _plugin_home(driver: _drivers.Driver) -> Path | None:
 
 def _fetched_home(driver: _drivers.Driver, placed: Path) -> Path | None:
     """The home this observation's own plugins were fetched into."""
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     if not driver.plugins:
         return None
@@ -649,7 +649,7 @@ def _ignore(driver: _drivers.Driver, root: Path | None) -> str:
       machine behind the one that took the snapshot. Reading it would
       rewrite the stub *backwards*, losing flags that exist upstream.
     """
-    from livery.toolroom.registry import _toolhelp
+    from livery.toolroom_registry import _toolhelp
 
     manual = _toolhelp._fetched_manpath() if driver.provision.kind == "man" else ""
     if driver.provision.kind == "man" and root is not None and not manual:
@@ -922,8 +922,8 @@ def color(
 def _color_probe_and_write(
     only: str, write: bool, on: bool, root: Path | None = None
 ) -> None:
-    from livery.toolroom.registry import _colorprobe
     from livery.toolroom.tools.stub import ToolSpec
+    from livery.toolroom_registry import _colorprobe
 
     installed: list[tuple[str, str, str, ToolSpec]] = []
     for driver in _drivers.DRIVERS:
@@ -1198,7 +1198,7 @@ def _run_entry(argv: list[str]) -> tuple[int, str]:
     """
     import subprocess
 
-    from livery.toolroom.registry import _toolhelp
+    from livery.toolroom_registry import _toolhelp
 
     done = subprocess.run(
         argv,
@@ -1341,7 +1341,7 @@ def prime(
     import shutil
     import tempfile
 
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     _bounce_bare_call("prime")
     scratch = Path(tempfile.mkdtemp(prefix="footman-prime-"))
@@ -1460,7 +1460,7 @@ def gather(
     import shutil
     import tempfile
 
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     _bounce_bare_call("gather")
     scratch = Path(tempfile.mkdtemp(prefix="footman-gather-"))
@@ -1653,7 +1653,7 @@ def owed(
     An index that would not answer is *not* nothing to do — `unreachable`
     is reported separately for exactly that reason.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     _bounce_bare_call("owed")
     with _github_token(), _on_path(prefix):
@@ -1836,7 +1836,7 @@ def _ingest_versions(
     version with zero hosts is a failing finding rather than a silent skip.
     """
     from livery.toolroom.env import DOWNLOAD_KINDS
-    from livery.toolroom.registry import _ingest
+    from livery.toolroom_registry import _ingest
 
     lines: dict[str, list[str]] = {}
     ok = True
@@ -2176,7 +2176,7 @@ class Refreshed:
     ingest: dict[str, list[str]] = field(default_factory=dict)
     """Per announced tool, the ingest verification's lines: the verdict,
     each finding and each host's structural diff, for every event version
-    that has a host (`livery.toolroom.registry._ingest`). Empty for a tool
+    that has a host (`livery.toolroom_registry._ingest`). Empty for a tool
     whose versions have no host, since there is nothing to stage."""
 
     ingest_ok: bool = True
@@ -2864,7 +2864,7 @@ def observe(
     describe itself — is a hole for the caller to report, never an error:
     the chain stays contiguous by construction, and a later run fills it.
     """
-    from livery.toolroom.registry import _toolfetch
+    from livery.toolroom_registry import _toolfetch
 
     driver = _drivers.find(tool)
     if driver is None or not scratch:  # pragma: no cover - engine-supplied
@@ -3132,7 +3132,7 @@ def tools_verify(
     at; the verdict, each finding and each host's structural diff
     against the version before it print, and a finding is red.
     """
-    from livery.toolroom.registry import _ingest
+    from livery.toolroom_registry import _ingest
 
     record = _surfaces.load(_record_path(tool))
     if record is None:
@@ -3172,7 +3172,7 @@ def tools_artifacts(
     when no forge tag is known for it.
     """
     from livery.toolroom.env import RecordError
-    from livery.toolroom.registry import _ingest, _toolfetch
+    from livery.toolroom_registry import _ingest, _toolfetch
 
     try:
         record = _surfaces.load(_record_path(tool))
@@ -3248,7 +3248,7 @@ def tools_convert(
     (marking tools lacking vendor verification explicitly as
     `pin-on-first-sight`).
     """
-    from livery.toolroom.registry import _convert
+    from livery.toolroom_registry import _convert
 
     mise_path = Path(mise).expanduser().resolve() if mise else None
     aqua_path = Path(aqua).expanduser().resolve() if aqua else None
@@ -4243,7 +4243,7 @@ def provision(
     for a person deciding what to do next and wrong for a job that will
     read the prefix and believe it.
     """
-    from livery.toolroom.registry import _provision
+    from livery.toolroom_registry import _provision
 
     # Absolute: bun errors `ReadOnlyFileSystem` on a relative BUN_INSTALL, and
     # an absolute prefix keeps every tier's launchers and env vars unambiguous.

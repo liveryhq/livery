@@ -13,14 +13,14 @@ import pytest
 from livery.footman import Failed
 from livery.strongroom import digest_of
 from livery.toolroom.env import Home, Layout, Store, _engine
-from livery.toolroom.registry import (
+from livery.toolroom_registry import (
     _artifacts,
     _drivers,
     _provision,
     _surfaces,
     _toolfetch,
 )
-from livery.toolroom.registry import _tasks as tools
+from livery.toolroom_registry import _tasks as tools
 from toolroom_registry_readings import history, isolate, save, with_flags
 
 LINUX, MAC, ARM, WIN = "linux-x64", "macos-arm", "linux-arm", "windows-x64"
@@ -236,7 +236,7 @@ def test_hosts_without_an_asset_are_absent_and_the_rest_are_hashed_and_landed(
     assert lines[0] == "  tool 1.0.0: 3 artifact(s) recorded"
     assert lines[-1] == "    no asset for linux-arm"
     # The bytes were landed: the ingest verification stages them with no origin.
-    from livery.toolroom.registry import _ingest
+    from livery.toolroom_registry import _ingest
 
     report = _ingest.verify(record, "1.0.0", store=store)
     assert report.passed, report.findings
@@ -263,7 +263,7 @@ def test_a_host_already_recorded_is_left_as_it_is(store: Store, monkeypatch) -> 
 def test_the_verb_records_saves_and_runs_the_nine_checks(
     tmp_path, monkeypatch, capsys
 ) -> None:
-    from livery.toolroom.registry._toolfetch import Release
+    from livery.toolroom_registry._toolfetch import Release
 
     records = isolate(tools, monkeypatch, tmp_path)
     save(_record("1.0.0"), records)
@@ -293,7 +293,7 @@ def test_the_verb_is_red_on_a_finding_with_the_artifacts_saved(
     A missing file is seen on every machine, where a stray executable's
     mode bit is not: a Windows filesystem carries none for a POSIX tree.
     """
-    from livery.toolroom.registry._toolfetch import Release
+    from livery.toolroom_registry._toolfetch import Release
 
     records = isolate(tools, monkeypatch, tmp_path)
     save(_record("1.0.0"), records)
@@ -403,8 +403,8 @@ def test_a_universal_asset_is_recorded_for_every_host_without_a_listing(
     driver's URL template, and no forge listing is asked for.
     """
     from livery.toolroom.env import HOSTS
-    from livery.toolroom.registry import _provision
-    from livery.toolroom.registry._drivers import Driver, Provision
+    from livery.toolroom_registry import _provision
+    from livery.toolroom_registry._drivers import Driver, Provision
 
     def no_listing(*_a, **_k):
         raise AssertionError("the forge was asked for a listing")

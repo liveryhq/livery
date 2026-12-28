@@ -45,18 +45,17 @@ test = [
 ]
 
 [project.entry-points."footman.tasks"]
-"livery.toolroom.registry" = "livery.toolroom.registry:tasks"
+"livery.toolroom_registry" = "livery.toolroom_registry:tasks"
 
 # Workshop extension entry point for declaring the generated tools-publish
 # CI trigger and its protected governance environment.
 [project.entry-points."workshop.extensions"]
-"toolroom-registry" = "livery.toolroom.registry"
+"toolroom-registry" = "livery.toolroom_registry"
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 
 [tool.uv.build-backend]
-# The importable package is livery.toolroom.registry, its entry module the
-# root's __init__.py; livery and livery.toolroom are PEP 420 namespaces
-# with no __init__.py.
-module-name = "livery.toolroom.registry"
+# The importable package is livery.toolroom_registry, its entry module the
+# root's __init__.py; livery is a PEP 420 namespace with no __init__.py.
+module-name = "livery.toolroom_registry"

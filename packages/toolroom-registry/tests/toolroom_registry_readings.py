@@ -14,8 +14,8 @@ from typing import Any
 import pytest
 
 from livery.toolroom.env import Record
-from livery.toolroom.registry import _surfaces, _tasks
 from livery.toolroom.tools.stub import Option, ToolSpec, Verb, spec_from
+from livery.toolroom_registry import _surfaces, _tasks
 
 RECORDS = pathlib.Path(__file__).resolve().parents[1] / "records"
 """The repository's records, found from this file: the suite's own position."""
@@ -85,7 +85,7 @@ def spec_of(**over: Any) -> ToolSpec:
 
 def platform() -> str:
     """The platform the suite runs on, as a reading names it."""
-    from livery.toolroom.registry import _tasks
+    from livery.toolroom_registry import _tasks
 
     return _tasks._platform()
 
@@ -242,7 +242,7 @@ def tools_run(line: str | list[str]) -> Any:
     platform it is about.
     """
     from livery.footman.testing import Runner
-    from livery.toolroom.registry._tasks import tasks as tools_group
+    from livery.toolroom_registry._tasks import tasks as tools_group
 
     return Runner().invoke(line, tasks=tools_group)
 
@@ -272,7 +272,7 @@ def serve(
     Called from worker threads, so mutation is `list.append`-shaped. An
     absent (tool, version) makes the install fail: a hole.
     """
-    from livery.toolroom.registry import _artifacts, _drivers, _toolfetch
+    from livery.toolroom_registry import _artifacts, _drivers, _toolfetch
 
     installed = installed if installed is not None else []
     monkeypatch.setattr(
@@ -313,7 +313,7 @@ def serve(
 
 def gathered(observed: int, missed: int, **over: Any) -> Any:
     """A gather's document with *observed* readings and *missed* holes."""
-    from livery.toolroom.registry._tasks import Gathered
+    from livery.toolroom_registry._tasks import Gathered
 
     return Gathered(
         platform="Linux",

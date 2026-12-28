@@ -19,8 +19,8 @@ from livery.toolroom.env import (
     StoreError,
     resolve,
 )
-from livery.toolroom.registry import _tasks
 from livery.toolroom.tools.stub import Option, ToolSpec, Verb
+from livery.toolroom_registry import _tasks
 from toolroom_registry_readings import repository_records  # noqa: F401
 
 SHA = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
@@ -221,7 +221,7 @@ def test_a_file_that_is_not_a_program_is_checked_for_presence_alone(
     Nothing runs and nothing is read; missing from the tree it fails,
     present it passes.
     """
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     root = tmp_path / "records"
     Record(
@@ -251,7 +251,7 @@ def test_probe_flag_overrides_help_flag_for_tools_whose_help_exits_nonzero(
     Ninja exits 1 on `--help`, so `verify-host` probes it with
     `--version` and still runs surface extraction afterwards.
     """
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     root = tmp_path / "records"
     Record(

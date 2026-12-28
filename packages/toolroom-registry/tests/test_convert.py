@@ -22,7 +22,7 @@ from livery.toolroom.env import (
     resolve,
     resolve_lock,
 )
-from livery.toolroom.registry import _convert, _index, _ingest, _tasks
+from livery.toolroom_registry import _convert, _index, _ingest, _tasks
 
 NOW = datetime(2026, 12, 6, 12, 0, 0, tzinfo=UTC)
 

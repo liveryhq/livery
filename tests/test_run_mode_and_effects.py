@@ -22,7 +22,7 @@ def test_rehearsal_verbs_have_no_task_dry_run_and_declare_rehearse_true() -> Non
     from livery.extensions.cloudflare import _tasks as cf_tasks
     from livery.extensions.ssh import _tasks as ssh_tasks
     from livery.extensions.workflow import _canary, _prune, _start
-    from livery.toolroom.registry import _tasks as tr_tasks
+    from livery.toolroom_registry import _tasks as tr_tasks
     from livery.workshop import _credentials, _deploy_tasks, _quality
 
     rehearsal_tasks = [
@@ -110,8 +110,8 @@ def test_global_dry_run_rehearses_all_eleven_rehearsal_verbs(
     from livery.extensions.ssh import _tasks as ssh_tasks
     from livery.extensions.workflow import _canary, _prune, _start, _sweep
     from livery.footman._tasks import janitor as janitor_mod
-    from livery.toolroom.registry import _convert
-    from livery.toolroom.registry import _tasks as tr_tasks
+    from livery.toolroom_registry import _convert
+    from livery.toolroom_registry import _tasks as tr_tasks
     from livery.workshop import _credentials, _deploy_tasks
 
     seen: dict[str, bool] = {}

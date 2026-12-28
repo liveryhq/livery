@@ -17,7 +17,7 @@ from livery.toolroom.env import (
     RecordError,
     resolve,
 )
-from livery.toolroom.registry import _index, _surfaces
+from livery.toolroom_registry import _index, _surfaces
 from toolroom_registry_readings import (  # noqa: F401
     history,
     reading,
@@ -292,7 +292,7 @@ def test_a_record_that_went_is_dropped_from_the_pointer_and_the_refs(tmp_path):
 def test_the_verb_builds_into_the_directory_named_and_says_what_it_did(
     tmp_path, monkeypatch
 ):
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
     from toolroom_registry_readings import tools_run
 
     monkeypatch.setattr(tools, "_RECORDS", _records(tmp_path, _installable()))
@@ -314,7 +314,7 @@ def test_the_verb_builds_into_the_directory_named_and_says_what_it_did(
 
 
 def test_the_verb_defaults_to_the_workspaces_generated_index(tmp_path, monkeypatch):
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
     from toolroom_registry_readings import tools_run
 
     root = _records(tmp_path, _installable())
@@ -333,7 +333,7 @@ def test_the_checked_in_records_build_and_keys_verify_against_the_default_root()
     import tempfile
 
     from livery.toolroom.env import _catalogue, _signing
-    from livery.toolroom.registry import _tasks as tools
+    from livery.toolroom_registry import _tasks as tools
 
     records = pathlib.Path(tools._records_dir())
     if not records.is_dir():
@@ -353,7 +353,7 @@ def test_the_checked_in_records_build_and_keys_verify_against_the_default_root()
 
 def _driven(tmp_path: pathlib.Path, monkeypatch: Any) -> pathlib.Path:
     """Records named like curated tools, so the build finds a driver for them."""
-    from livery.toolroom.registry import _drivers
+    from livery.toolroom_registry import _drivers
 
     ruff = history(
         "ruff",
