@@ -868,7 +868,7 @@ def test_manifest_queries_sibling_requirement_writers_and_run_step(
     monkeypatch.setattr(
         _manifest, "_resolve_rust_tool", lambda _r, _b: Path("/bin/cargo")
     )
-    monkeypatch.setattr(_manifest, "rust_env", lambda _r: {})
+    monkeypatch.setattr(_manifest, "rust_env", lambda _r, **_kw: {})
     recorded_cmds: list[list[str]] = []
 
     def fake_run(cmd: list[str], **_k: object) -> object:

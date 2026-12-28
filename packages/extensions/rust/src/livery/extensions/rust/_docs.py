@@ -427,7 +427,8 @@ def build_rustdoc_pages(root: Path, packages: Sequence[Package]) -> list[str]:
         )
     )
     cargo = resolve_rust_tool(root, "cargo")
-    env = rust_env(root)
+    documented_pkgs = tuple(pkg for pkg, _targets in documented)
+    env = rust_env(root, packages=documented_pkgs)
     rel_css = css_path.relative_to(root).as_posix()
     rel_header = header_path.relative_to(root).as_posix()
     extra_flags = f"--extend-css {rel_css} --html-in-header {rel_header}"

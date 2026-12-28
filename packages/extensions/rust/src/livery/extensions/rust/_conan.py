@@ -140,8 +140,6 @@ def _allowed_package_paths(
         seed = {pkg.path for pkg in packages}
     else:
         scope = leg_scope(root)
-        if scope.scope in ("nothing", "verified"):
-            return frozenset()
         if scope.scope != "affected":
             return None
         seed = set(scope.packages)
