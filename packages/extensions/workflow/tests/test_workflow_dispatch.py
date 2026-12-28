@@ -782,3 +782,27 @@ def test_wave_matching_and_failed_wave_at_match_both_push_and_workflow_dispatch(
     )
     runs_pool[:] = [dispatch_failed, push_failed, ci_push]
     assert _release_driver._failed_wave_at(root, repo, squash) == dispatch_failed
+
+
+def test_explicit_again_or_workshop_redispatches_when_receipt_tag_already_cut(
+    rig: tuple[FakeForge, Path],
+) -> None:
+    fake, root = rig
+    squash = _stamp(root, fake, ("thing", "1.2.0"))
+    fake.settle(OWNER, NAME, squash)
+    _git(root, "tag", "packages/thing/v1.2.0")
+    _git(root, "push", "-q", "origin", "packages/thing/v1.2.0")
+    repo = fake.repository(OWNER, NAME)
+    (line,) = dispatch_flow(root, repo)
+    assert line == "  every receipt is cut (packages/thing/v1.2.0): nothing to dispatch"
+    assert len(repo.checks.runs(event="workflow_dispatch")) == 0
+    (again_line,) = dispatch_flow(root, repo, again=True, timeout=5, interval=0.05)
+    assert again_line.startswith(f"  dispatched the wave at {squash[:12]}: run")
+    assert "uncut: none" in again_line
+    assert len(repo.checks.runs(event="workflow_dispatch")) == 1
+    fake.set_outcome(OWNER, NAME, squash, "failure")
+    fake.settle(OWNER, NAME, squash)
+    (ws_line,) = dispatch_flow(root, repo, workshop="0.23.2", timeout=5, interval=0.05)
+    assert "driven by 0.23.2" in ws_line
+    assert "uncut: none" in ws_line
+    assert len(repo.checks.runs(event="workflow_dispatch")) == 2

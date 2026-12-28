@@ -1855,3 +1855,154 @@ def test_manifest_paths_in_commit_reads_two_parent_merge_commit(
     assert manifest_paths_in_commit(repo, merge_sha) == (
         ".release-manifests/wave.json",
     )
+
+
+def test_tier1_isolated_publish_discovers_transitive_ecosystem_extension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-1 publish discovers installed ecosystem extensions via wrapper roots."""
+    import hashlib
+    import json
+
+    from livery.workshop import _extensions
+    from livery.workshop._contract import unjudged
+    from livery.workshop._packages import _root_declared_manifests
+    from livery.workshop._publish import dist_manifest_path, isolated_publish_wave
+
+    monkeypatch.setenv(
+        _extensions.HIDDEN_DISTS_VARIABLE,
+        "livery-extensions-clippy,livery-extensions-nextest,livery-extensions-rustfmt",
+    )
+    if not _extensions.ships_declaration("rust"):
+        pytest.skip("livery-extensions-rust not installed")
+    assert not _extensions.ships_declaration("clippy")
+
+    from livery.extensions.rust import _cargo_registry
+    from livery.extensions.rust import _publish as rust_publish
+
+    bare = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    git.run(tmp_path, "init", "--bare", "-q", str(bare))
+    git.run(tmp_path, "clone", "-q", str(bare), str(repo))
+    git.run(repo, "checkout", "-q", "-b", "main")
+    git.run(repo, "config", "user.name", "Test")
+    git.run(repo, "config", "user.email", "test@example.invalid")
+    git.run(repo, "config", "commit.gpgsign", "false")
+    git.run(repo, "config", "tag.gpgsign", "false")
+
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["clippy"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[[registries.cargo]]\nurl = "https://index.crates.example/"\n'
+        'publish = "https://crates.example"\ntoken-env = "TEST_CARGO_TOKEN"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TEST_CARGO_TOKEN", "cargo-tok")
+
+    crate_dir = repo / "packages" / "rust" / "cbor"
+    (crate_dir / "src").mkdir(parents=True)
+    (crate_dir / "Cargo.toml").write_text(
+        '[package]\nname = "acme-cbor"\nversion = "0.1.0"\n'
+        'edition = "2024"\ndescription = "test"\n',
+        encoding="utf-8",
+    )
+    (crate_dir / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+    (crate_dir / "workshop.toml").write_text("[tests]\nreads = []\n", encoding="utf-8")
+
+    git.run(repo, "add", "-A")
+    git.run(repo, "commit", "-q", "-m", "feat: add crate")
+    base_sha = git.head_sha(repo)
+
+    manifest_path = repo / ".release-manifests" / "wave.json"
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "members": [
+                    {
+                        "dir": "rust/cbor",
+                        "name": "acme-cbor",
+                        "version": "0.1.0",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    git.run(repo, "add", "-A")
+    git.run(
+        repo,
+        "commit",
+        "-q",
+        "-m",
+        f"chore(release): released acme-cbor v0.1.0\n\nChangelog-At: {base_sha}",
+    )
+    sha = git.head_sha(repo)
+    git.run(repo, "push", "-q", "-u", "origin", "main")
+    git.run(repo, "tag", "-a", "packages/rust/cbor/v0.1.0", sha, "-m", "v0.1.0")
+    git.run(repo, "push", "-q", "origin", "packages/rust/cbor/v0.1.0")
+
+    dist_dir = crate_dir / "dist"
+    dist_dir.mkdir()
+    crate_bytes = b"crate-tarball"
+    meta_bytes = b'{"name":"acme-cbor","vers":"0.1.0"}'
+    crate_file = dist_dir / "acme-cbor-0.1.0.crate"
+    meta_file = dist_dir / "acme-cbor-0.1.0.cargo-publish.json"
+    crate_file.write_bytes(crate_bytes)
+    meta_file.write_bytes(meta_bytes)
+    dists_manifest = repo / dist_manifest_path(repo)
+    dists_manifest.parent.mkdir(parents=True, exist_ok=True)
+    dists_manifest.write_text(
+        json.dumps(
+            {
+                "ref": sha,
+                "members": {
+                    "packages/rust/cbor": {
+                        "name": "acme-cbor",
+                        "version": "0.1.0",
+                        "files": {
+                            crate_file.name: hashlib.sha256(crate_bytes).hexdigest(),
+                            meta_file.name: hashlib.sha256(meta_bytes).hexdigest(),
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with unjudged(live=True):
+        assert "Cargo.toml" in _root_declared_manifests(repo)
+        discovered = discover_packages(repo)
+        assert len(discovered) == 1
+        assert discovered[0].path == "packages/rust/cbor"
+        assert discovered[0].extensions == ("rust",)
+        assert discovered[0].name == "acme-cbor"
+
+    uploads: list[tuple[str, str]] = []
+
+    def _fake_versions(
+        self: _cargo_registry.CargoSparseRegistry, name: str
+    ) -> tuple[str, ...]:
+        del self, name
+        return ("0.1.0",) if uploads else ()
+
+    def _fake_put(
+        publish_url: str,
+        *,
+        metadata_bytes: bytes,
+        crate_bytes: bytes,
+        token: str,
+        package_name: str,
+    ) -> bool:
+        del metadata_bytes, crate_bytes, token
+        uploads.append((package_name, publish_url))
+        return True
+
+    monkeypatch.setattr(_cargo_registry.CargoSparseRegistry, "versions", _fake_versions)
+    monkeypatch.setattr(rust_publish, "put_crate_new", _fake_put)
+
+    outcome = isolated_publish_wave(repo, ref=sha, probe_poll=0.01)
+    assert uploads == [("acme-cbor", "https://crates.example")]
+    assert len(outcome.receipts) == 1
+    assert outcome.receipts[0].published is True

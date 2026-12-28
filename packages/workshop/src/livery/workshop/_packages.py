@@ -1195,18 +1195,32 @@ _ACTIVE_SPARSE_INDEX: ContextVar[frozenset[str] | None] = ContextVar(
 )
 
 
+def _active_detector_extensions(root: Path) -> tuple[str, ...]:
+    """Active root extensions, plus installed Tier-1 extensions when unjudged."""
+    from livery.workshop._contract import _UNJUDGED  # pyright: ignore[reportPrivateUsage]
+    from livery.workshop._extensions import (
+        installed_extensions,
+        root_set,
+        ships_declaration,
+    )
+
+    listed = root_set(root)
+    if not _UNJUDGED[0] or all(ships_declaration(ext) for ext in listed):
+        return listed
+    return tuple(dict.fromkeys((*listed, *installed_extensions())))
+
+
 def _root_declared_manifests(root: Path) -> tuple[str, ...]:
     """Deduplicated ``[extension] manifests`` declared by *root*'s active set."""
     if not (root / CONTRACT).is_file():
         return ()
     from livery.workshop._extensions import (
         _installed_meta,  # pyright: ignore[reportPrivateUsage]
-        root_set,
     )
 
     found: list[str] = []
     seen: set[str] = set()
-    for ext in root_set(root):
+    for ext in _active_detector_extensions(root):
         meta = _installed_meta(ext)
         if meta is None:
             continue
@@ -1250,7 +1264,6 @@ def _root_detector_entries(root: Path) -> tuple[_DetectorEntry, ...]:
     from livery.workshop._extensions import (
         _installed_meta,  # pyright: ignore[reportPrivateUsage]
         _installed_query_answers,  # pyright: ignore[reportPrivateUsage]
-        root_set,
         ships_declaration,
     )
     from livery.workshop._queries import (
@@ -1264,7 +1277,7 @@ def _root_detector_entries(root: Path) -> tuple[_DetectorEntry, ...]:
     if spec is None:
         return ()
     entries: list[_DetectorEntry] = []
-    for ext in root_set(root):
+    for ext in _active_detector_extensions(root):
         declared = _installed_query_answers(ext, PACKAGE_DETECT.name, spec)
         if declared is None:
             continue
