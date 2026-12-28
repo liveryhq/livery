@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.3] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+- Add multi-target toolroom stubs and spec vectors by @willemkokke
+
+### Changed
+
+- Retire Toolenv for Env and migrate .toolenv to .toolroom by @willemkokke
+
 ## [0.7.2] - 2026-12-27
 
 ### Fixed
