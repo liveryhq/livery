@@ -528,9 +528,10 @@ def _rule_starter(
 ) -> Provenance | None:
     del emitted
     del root
+    from livery.workshop._license import DUAL_LICENSE_FILES
     from livery.workshop._scaffolding import PROJECT_STARTERS
 
-    if relative.as_posix() not in PROJECT_STARTERS:
+    if relative.as_posix() not in (*PROJECT_STARTERS, *DUAL_LICENSE_FILES):
         return None
     return Provenance(
         "starter",
@@ -751,6 +752,7 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
     )
     from livery.workshop._fragment_engine import PACKAGE_PREFIX, local_receipts
     from livery.workshop._fragments import package_files as rendered_package_files
+    from livery.workshop._license import DUAL_LICENSE_FILES
     from livery.workshop._packages import member_depth
     from livery.workshop._scaffolding import PROJECT_STARTERS
     from livery.workshop._shipped_files import delivery_order, shipped
@@ -826,7 +828,7 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
         if path in frag_targets or (inner and inner in frag_targets):
             result[path] = "composed"
             continue
-        if path in PROJECT_STARTERS:
+        if path in PROJECT_STARTERS or path in DUAL_LICENSE_FILES:
             result[path] = "starter"
             continue
         if path == ".workshop-rendered":

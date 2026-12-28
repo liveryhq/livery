@@ -8,8 +8,8 @@ name = "livery-extensions-issues"
 version = "0.2.2"
 description = "Optional work-tracking extension for the livery workshop: mounts `fm issue.*`, links `fm start` and `fm submit` to issues, and declares repository issues governance."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [

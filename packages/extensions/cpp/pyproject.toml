@@ -8,8 +8,8 @@ name = "livery-extensions-cpp"
 version = "0.2.2"
 description = "C and C++ as languages, as an extension of the livery workshop: which of a package's files are sources, tests and test support, and the compilers the host must provide."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [

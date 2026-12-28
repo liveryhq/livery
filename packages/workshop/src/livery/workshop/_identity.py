@@ -58,10 +58,18 @@ def identity(root: Path) -> dict[str, Any]:
     A package's render reads this while a member is still being born,
     before its contract exists for discovery to find.
     """
+    from livery.workshop._license import DEFAULT_LICENSE, license_files_for
+
     workspace = _workspace(root)
     name = str(workspace.get("name") or root.resolve().name)
     authors = cast("list[dict[str, str]]", workspace.get("authors") or [])
     first = authors[0] if authors else {}
+    raw_license = workspace.get("license")
+    lic = (
+        raw_license.strip()
+        if isinstance(raw_license, str) and raw_license.strip()
+        else DEFAULT_LICENSE
+    )
     return {
         "project_name": name,
         "project_description": str(
@@ -70,6 +78,8 @@ def identity(root: Path) -> dict[str, Any]:
         "author_name": first.get("name") or f"{name} authors",
         "author_email": first.get("email") or "",
         "copyright_year": str(workspace.get("copyright-year") or ""),
+        "license": lic,
+        "license_files": list(license_files_for(lic)),
         "namespace_package": str(
             workspace.get("namespace")
             or name.lower().replace("-", "_").replace(" ", "_")
@@ -218,12 +228,29 @@ def package_facts(
         or (resolved.name if resolved is not None else "")
         or directory.name
     )
+    from livery.workshop._contract import effective_package_contract
+    from livery.workshop._license import DEFAULT_LICENSE, license_files_for
+    from livery.workshop._packages import Package
+
     pkg_dir = (
         pkg_path.removeprefix(f"{PACKAGES_DIR}/")
         if pkg_path.startswith(f"{PACKAGES_DIR}/")
         else pkg_path
     )
-    return {
+    raw_lic = pkg_contract.get("license")
+    probe_pkg = resolved or Package(
+        directory=directory, path=pkg_path, name="", depends=()
+    )
+    eff: Mapping[str, Any] = {}
+    if (root / "workshop.toml").is_file():
+        eff = effective_package_contract(root, probe_pkg, package_contract=pkg_contract)
+    lic = (
+        raw_lic.strip()
+        if isinstance(raw_lic, str) and raw_lic.strip()
+        else str(eff.get("license") or proj.get("license") or DEFAULT_LICENSE).strip()
+        or DEFAULT_LICENSE
+    )
+    facts: dict[str, Any] = {
         "package_name": name,
         "package_description": str(
             pkg_contract.get("description")
@@ -236,4 +263,19 @@ def package_facts(
         "author_name": proj["author_name"],
         "author_email": proj["author_email"],
         "copyright_year": proj["copyright_year"],
+        "license": lic,
+        "license_files": list(license_files_for(lic)),
     }
+    for ext_key, ext_val in eff.items():
+        if not isinstance(ext_val, Mapping):
+            continue
+        for sub_key, sub_val in ext_val.items():
+            if not isinstance(sub_val, str) or not sub_val.strip():
+                continue
+            fact_name = (
+                sub_key.replace("-", "_")
+                if sub_key.startswith(f"{ext_key}-")
+                else f"{ext_key}_{sub_key.replace('-', '_')}"
+            )
+            facts.setdefault(fact_name, sub_val.strip())
+    return facts

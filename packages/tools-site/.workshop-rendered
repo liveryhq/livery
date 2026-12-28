@@ -1,6 +1,7 @@
 {
   "$once": [
     "CHANGELOG.md",
+    "LICENSE",
     "README.md",
     "astro.config.mjs",
     "docs/index.md",

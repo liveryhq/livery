@@ -102,6 +102,10 @@ create = "https://crates.io/settings/tokens"
 types = ["table"]
 doc = "pinned stable Rust toolchain settings for the workspace"
 
+[contract.root.toolchain.rust.rust-version]
+types = ["str"]
+doc = "Minimum Supported Rust Version (MSRV) inherited by workspace Rust crates unless overridden by a subtree or package [rust] rust-version"
+
 [contract.root.toolchain.rust.targets]
 types = ["strs"]
 doc = "additional compilation targets beyond the host triple (for example wasm32-wasip2)"
@@ -109,6 +113,16 @@ doc = "additional compilation targets beyond the host triple (for example wasm32
 [contract.root.toolchain.rust.unstable-cargo-flags]
 types = ["strs"]
 doc = "optional unstable Cargo -Z flags opted into for CI; when non-empty, RUSTC_BOOTSTRAP=1 and RUSTFLAGS=-Zallow-features= are paired automatically"
+
+[contract.package.rust]
+types = ["table"]
+inheritable = true
+doc = "per-package Rust crate settings"
+
+[contract.package.rust.rust-version]
+types = ["str"]
+inheritable = true
+doc = "Minimum Supported Rust Version (MSRV) override for this package's Cargo.toml"
 
 # Verify no rustup override files exist, check the host linker via cpp,
 # probe rustc -vV / cargo -V, and write .workshop/receipts/toolchain/rust.json.

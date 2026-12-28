@@ -366,8 +366,7 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
     ];
     for (err, expected) in cases {
         assert_eq!(format!("{err}"), expected);
-        #[cfg(feature = "std")]
-        let _: &dyn std::error::Error = &err;
+        let _: &dyn core::error::Error = &err;
     }
 
     // Verify map/array depth refusal and subnormal f64-to-f16 rejection.

@@ -9,8 +9,8 @@ name = "{{ project_name }}"
 version = "0.0.1"
 description = "{{ project_description }}"
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "{{ license | default('MIT') }}"
+license-files = [{% for lf in (license_files | default(['LICENSE'])) %}"{{ lf }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 requires-python = ">={{ python_floor }}"
 {% if author_email %}authors = [{ name = "{{ author_name }}", email = "{{ author_email }}" }]
 {% endif %}classifiers = [

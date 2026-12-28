@@ -495,6 +495,10 @@ doc = "the author's name; '<project> authors' when absent"
 types = ["str"]
 doc = "the year the licences' copyright lines name"
 
+[contract.root.workspace.license]
+types = ["str"]
+doc = "the default SPDX license expression inherited by workspace members unless overridden by a subtree or package contract; 'MIT' when absent"
+
 [contract.root.workspace.description]
 types = ["str"]
 doc = "the project's one-line description, for its project file and README; 'The <name> monorepo (virtual root).' when absent"
@@ -542,6 +546,11 @@ types = ["str"]
 doc = "where linked worktrees created by `fm start` live: a path relative to the main checkout root, or absolute; overridden by WORKSHOP_WORKTREE_HOME, and defaults to `<data_dir>/worktrees/<repo>` when absent"
 
 # workshop.toml in a package's directory.
+
+[contract.package.license]
+types = ["str"]
+inheritable = true
+doc = "SPDX license expression for this package (overrides root [workspace] license and enclosing [subtrees] license)"
 
 [contract.package.categories]
 types = ["table"]

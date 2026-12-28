@@ -662,6 +662,10 @@ def deliver(root: Path, *, local_only: bool = False) -> list[str]:
         lines = apply(root, outputs(root, packages=discovered), packages=homes)
         if lines:
             lines += apply(root, outputs(root), packages=homes)
+        if (root / "workshop.toml").is_file():
+            from livery.workshop._license import sync_licenses_and_metadata
+
+            lines += sync_licenses_and_metadata(root, discovered)
     return lines
 
 

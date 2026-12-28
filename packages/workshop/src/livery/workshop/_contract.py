@@ -699,6 +699,16 @@ def _merge_package_layer(base: dict[str, Any], incoming: Mapping[str, Any]) -> N
 def _root_package_defaults(root_data: Mapping[str, Any]) -> dict[str, Any]:
     """Extract package-inheritable defaults from a root contract mapping."""
     defaults: dict[str, Any] = {}
+    workspace = root_data.get("workspace")
+    if isinstance(workspace, Mapping):
+        raw_license = workspace.get("license")
+        if isinstance(raw_license, str) and raw_license.strip():
+            defaults["license"] = raw_license.strip()
+    toolchain = root_data.get("toolchain")
+    if isinstance(toolchain, Mapping):
+        for ext_name, ext_tbl in toolchain.items():
+            if isinstance(ext_tbl, Mapping) and ext_tbl:
+                defaults[str(ext_name)] = _clone_toml(dict(ext_tbl))
     cov = root_data.get("coverage")
     if isinstance(cov, Mapping):
         cov_defaults = {

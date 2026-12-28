@@ -344,3 +344,50 @@ def test_destination_build_task_and_extension_delta_narrow_to_platform_neutral(
         )
         is None
     )
+
+
+def test_workshop_toml_affected_attributes_toolchain_to_extension_members(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["python", "rust"]\n'
+        '\n[toolchain.rust]\nrust-version = "1.100"\n',
+        encoding="utf-8",
+    )
+    py_dir = root / "packages" / "pylib"
+    py_dir.mkdir(parents=True)
+    (py_dir / "workshop.toml").write_text("", encoding="utf-8")
+    (py_dir / "pyproject.toml").write_text(
+        '[project]\nname = "acme-pylib"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    rs_dir = root / "packages" / "rslib"
+    rs_dir.mkdir(parents=True)
+    (rs_dir / "workshop.toml").write_text("", encoding="utf-8")
+    (rs_dir / "Cargo.toml").write_text(
+        '[package]\nname = "acme-rslib"\nversion = "0.1.0"\nedition = "2024"\n',
+        encoding="utf-8",
+    )
+    pkgs = discover_packages(root)
+    before = (root / "workshop.toml").read_text("utf-8")
+    after = before.replace('rust-version = "1.100"', 'rust-version = "1.101"')
+    assert workshop_toml_affected(root, before, after, Delta((), ()), pkgs) == {
+        "packages/rslib"
+    }
+    # Unknown toolchain extension widens to None unless listed in delta tokens.
+    after_unknown = after + '\n[toolchain.unknown_lang]\nversion = "1.0"\n'
+    assert (
+        workshop_toml_affected(root, before, after_unknown, Delta((), ()), pkgs) is None
+    )
+    # Non-mapping toolchain table widens to None.
+    assert (
+        workshop_toml_affected(
+            root,
+            before,
+            '[workspace]\nname = "acme"\ntoolchain = 1\n',
+            Delta((), ()),
+            pkgs,
+        )
+        is None
+    )

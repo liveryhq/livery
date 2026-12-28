@@ -4,9 +4,12 @@
 name = "{{ package_name }}"
 version = "0.1.0"
 edition = "2024"
+{%- if rust_version is defined and rust_version %}
+rust-version = "{{ rust_version }}"
+{%- endif %}
 description = "{{ package_description }}"
 readme = "README.md"
-license = "MIT"
+license = "{{ license | default('MIT') }}"
 {%- if author_name and author_email %}
 authors = ["{{ author_name }} <{{ author_email }}>"]
 {%- endif %}

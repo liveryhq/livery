@@ -7,8 +7,8 @@ name = "livery-ci"
 version = "0.1.4"
 description = "Host-neutral CI workflow compiler for GitHub Actions, Gitea Actions, and GitLab CI."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [

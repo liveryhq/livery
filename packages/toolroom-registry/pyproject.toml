@@ -10,8 +10,8 @@ name = "livery-toolroom-registry"
 version = "0.8.0"
 description = "The bench where toolroom's typed tool handles are made and refreshed."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
 classifiers = [

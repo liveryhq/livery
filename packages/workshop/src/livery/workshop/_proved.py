@@ -5034,6 +5034,10 @@ class FingerprintContext:
     _root_step_options: dict[str, tuple[tuple[str, object], ...]] | None = field(
         default=None, repr=False
     )
+    _toolchain_digests: dict[str, str] | None = field(default=None, repr=False)
+    _ext_requires_closure: dict[str, frozenset[str]] = field(
+        default_factory=dict, repr=False
+    )
     _all_package_paths: frozenset[str] | None = field(default=None, repr=False)
     _all_member_names: frozenset[str] | None = field(default=None, repr=False)
     _member_names_by_path: dict[str, str] | None = field(default=None, repr=False)
@@ -5228,6 +5232,46 @@ class FingerprintContext:
 
             self._root_step_options = dict(root_step_options(self.root))
         return self._root_step_options
+
+    def toolchain_digest(self, extension: str) -> str:
+        """Canonical SHA-256 digest of root ``[toolchain.<extension>]``, or empty."""
+        if self._toolchain_digests is None:
+            from livery.footman import Failed
+            from livery.workshop._contract import load_contract
+
+            digests: dict[str, str] = {}
+            contract_file = self.root / "workshop.toml"
+            if contract_file.is_file():
+                try:
+                    raw_tc = load_contract(contract_file).get("toolchain")
+                except (OSError, ValueError, Failed):
+                    raw_tc = None
+                if isinstance(raw_tc, Mapping):
+                    for key, value in raw_tc.items():
+                        if isinstance(value, Mapping) and value:
+                            payload = json.dumps(
+                                value,
+                                sort_keys=True,
+                                separators=(",", ":"),
+                                default=str,
+                            )
+                            digests[str(key)] = hashlib.sha256(
+                                payload.encode("utf-8")
+                            ).hexdigest()
+            self._toolchain_digests = digests
+        return self._toolchain_digests.get(extension, "")
+
+    def extension_closure(self, extension: str) -> frozenset[str]:
+        """Transitive ``requires`` closure including *extension* itself."""
+        cached = self._ext_requires_closure.get(extension)
+        if cached is not None:
+            return cached
+        from livery.workshop._composition import closure
+        from livery.workshop._extensions import _requires_lookup
+
+        found = frozenset(closure((extension,), _requires_lookup()))
+        self._ext_requires_closure[extension] = found
+        return found
 
     def extension_distribution(self, extension: str) -> str:
         """Cached distribution name for *extension*, looked up once per context."""
@@ -5837,6 +5881,40 @@ def step_fingerprint(
     )
     for tool_name in tool_names:
         feed(f"tool:{tool_name}", fp_cache.tool_version(tool_name))
+
+    # Root ``[toolchain.<ext>]`` settings and per-package ``[<ext>]`` overrides
+    # across the transitive ``requires`` closure of governing extensions (so
+    # changing e.g. ``[toolchain.rust] rust-version`` invalidates every rust,
+    # clippy, rustfmt, nextest, and maturin unit while leaving Python green).
+    tc_exts: set[str] = set()
+    for ext in governing_extensions:
+        tc_exts.update(fp_cache.extension_closure(ext))
+    for ext in sorted(tc_exts):
+        tc_dig = fp_cache.toolchain_digest(ext)
+        if tc_dig:
+            feed(f"toolchain:{ext}", tc_dig)
+    if package is not None and tc_exts:
+        from livery.footman import Failed
+        from livery.workshop._contract import effective_package_contract
+
+        eff_pkg: Mapping[str, Any] = {}
+        try:
+            eff_pkg = effective_package_contract(fp_cache.root, package)
+        except (OSError, ValueError, Failed):
+            eff_pkg = {}
+        for ext in sorted(tc_exts):
+            override = eff_pkg.get(ext)
+            if isinstance(override, Mapping) and override:
+                payload = json.dumps(
+                    override,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=str,
+                )
+                feed(
+                    f"pkg-toolchain:{ext}",
+                    hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+                )
 
     # Item-tracked steps (answered by ``ci.test-items``) include
     # ``toolroom.lock``'s digest in their unit key so any tool pin bump wakes

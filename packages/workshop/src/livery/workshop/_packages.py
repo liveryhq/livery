@@ -2919,6 +2919,9 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                 " package lives under packages/<name>/, one directory per"
                 " package, and a project shipping one package has one"
             )
+        from livery.workshop._license import license_and_metadata_problems
+
+        problems.extend(license_and_metadata_problems(root, packages))
         return problems
 
 
