@@ -1637,7 +1637,7 @@ test = [
 
 [[package]]
 name = "livery-extensions-mypy"
-version = "0.5.2"
+version = "0.5.3"
 source = { editable = "packages/extensions/mypy" }
 dependencies = [
     { name = "livery-footman" },
