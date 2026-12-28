@@ -86,7 +86,7 @@ def build_rig(tmp_path: Path) -> None:
         materialise_test_env(
             tmp_path,
             REPO_ROOT,
-            ("uv", "cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
+            ("cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
             offline=True,
         )
     except Exception as error:
