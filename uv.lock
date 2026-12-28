@@ -1172,7 +1172,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-clang-format"
-version = "0.5.1"
+version = "0.5.2"
 source = { editable = "packages/extensions/clang-format" }
 dependencies = [
     { name = "livery-footman" },
