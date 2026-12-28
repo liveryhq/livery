@@ -113,6 +113,7 @@ class UpdateDriver:
         self._names = names
         self._refresh = refresh
         self._allow_red_pr = allow_red_pr or bool(os.environ.get(_ALLOW_RED_ENV))
+        self._allow_args: tuple[str, ...] = ()
         self.name = f"update/{flavor}"
         self.armed = armed
         self.rebased = False
@@ -193,6 +194,7 @@ class UpdateDriver:
         else:
             git.create_branch(root, self.branch)
         toolchain_before = _locked_workshop(self._root)
+        self._allow_args = ()
         notes = self._work()
         # The new wheels ship the files they compose: install them, then
         # write those files from a fresh interpreter running the synced
@@ -201,7 +203,7 @@ class UpdateDriver:
         pyproject_before = (
             pyproject_path.read_bytes() if pyproject_path.is_file() else None
         )
-        run_uv("sync", root=self._root)
+        run_uv("sync", *self._allow_args, root=self._root)
         composed = list(run_apply_project(self._root))
         pyproject_after = (
             pyproject_path.read_bytes() if pyproject_path.is_file() else None
@@ -256,7 +258,11 @@ class UpdateDriver:
         return Submission(title=title, body=body, gate_ok=verdict.ok)
 
     def _work(self) -> list[str]:
-        from livery.workshop import WORKSPACE_LOCKS, answer
+        from livery.workshop import (
+            WORKSPACE_LOCKS,
+            answer,
+            probe_upgrade_exclude_newer_args,
+        )
 
         notes: list[str] = []
         # A named workspace sibling resolves from source, so the lock
@@ -271,15 +277,24 @@ class UpdateDriver:
             if (self._root / "workshop.toml").is_file()
             else ()
         )
+        self._allow_args = (
+            probe_upgrade_exclude_newer_args(
+                self._root, packages=external if self._names else ()
+            )
+            if (not self._names or external)
+            else ()
+        )
         if not self._names:
-            run_uv("lock", "--upgrade", root=self._root)
+            run_uv("lock", "--upgrade", *self._allow_args, root=self._root)
             notes.append("lock: upgraded every dependency")
             for handler in ext_locks:
                 notes += list(handler.update(self._root, ()))
             notes += bump_floors(self._root)
             return notes
         for name in external:
-            run_uv("lock", "--upgrade-package", name, root=self._root)
+            run_uv(
+                "lock", "--upgrade-package", name, *self._allow_args, root=self._root
+            )
             notes.append(f"lock: upgraded {name}")
         if external:
             for handler in ext_locks:

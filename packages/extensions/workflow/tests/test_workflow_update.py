@@ -1117,3 +1117,52 @@ def test_prepare_relocks_resyncs_and_recomposes_when_pyproject_changes(
         "- composed: tasks.py",
         "- composed: uv.lock",
     ]
+
+
+def test_update_driver_forwards_probed_exclude_newer_args(
+    seeds: Seeds,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``UpdateDriver`` passes probed glob allow flags to lock and initial sync."""
+    from livery.extensions.workflow._update_driver import UpdateDriver
+
+    root = seeds("update", _build) / "ws"
+    events: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        "livery.workshop.probe_upgrade_exclude_newer_args",
+        lambda _root, *, packages=(): (
+            "--exclude-newer-package",
+            "livery-new=false",
+        ),
+    )
+    monkeypatch.setattr(
+        "livery.extensions.workflow._update_driver.run_uv",
+        lambda *args, root: events.append(args),
+    )
+    monkeypatch.setattr(
+        "livery.extensions.workflow._update_driver.run_apply_project",
+        lambda _root: [],
+    )
+    monkeypatch.setattr(
+        "livery.extensions.workflow._update_driver.run_gate",
+        lambda _root, *, allow_red=False: GateResult(ok=True, code=0),
+    )
+    driver = UpdateDriver(root, "dependencies", armed=False)
+    driver.prepare()
+    assert events == [
+        ("lock", "--upgrade", "--exclude-newer-package", "livery-new=false"),
+        ("sync", "--exclude-newer-package", "livery-new=false"),
+    ]
+    events.clear()
+    named = UpdateDriver(root, "foo", armed=False, names=("foo",))
+    named.prepare()
+    assert events == [
+        (
+            "lock",
+            "--upgrade-package",
+            "foo",
+            "--exclude-newer-package",
+            "livery-new=false",
+        ),
+        ("sync", "--exclude-newer-package", "livery-new=false"),
+    ]

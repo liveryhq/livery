@@ -1,3 +1,6 @@
 [toolroom]
 # Pre-warm the tools used by maturin's tests in the shared store.
 requires = ["rust", "abi3audit", "llvm_tools"]
+
+[tests]
+selection = "on"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -226,3 +227,202 @@ def test_verdict_waits_out_stale_running_jobs_and_fails_on_timeout_or_terminal_r
     )
     assert mixed == ["test (macos-latest, 3.14, 3of3): running", "docs: failure"]
     assert sleeps == []
+
+
+def test_verdict_waits_out_rate_limited_runs_and_jobs_and_handles_unreachable(
+    rig: tuple[FakeForge, Repository],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``verdict_flow`` waits out HTTP 429 on both ``runs`` and ``jobs`` reads."""
+    from livery.forge import RateLimited
+
+    fake, repo = rig
+    fake.push(OWNER, NAME, "feat/429", sha=A)
+    fake.settle(OWNER, NAME, A)
+    (run,) = repo.checks.runs(head_sha=A)
+    for name in ("GITHUB_EVENT_PATH", "GITEA_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", str(run.id))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/1/merge")
+    monkeypatch.setenv("GITHUB_SHA", A)
+
+    real_runs = repo.checks.runs
+    real_jobs = repo.checks.jobs
+    run_calls = 0
+    job_calls = 0
+    sleeps: list[float] = []
+
+    def _flaky_runs(**kw: object) -> tuple[Run, ...]:
+        nonlocal run_calls
+        run_calls += 1
+        if run_calls == 1:
+            raise RateLimited("slow down", reset_at=0.0)
+        return real_runs(**kw)  # type: ignore[arg-type]
+
+    def _flaky_jobs(run_id: int) -> tuple[object, ...]:
+        nonlocal job_calls
+        job_calls += 1
+        if job_calls == 1:
+            raise RateLimited("slow down", reset_at=0.0)
+        return real_jobs(run_id)
+
+    monkeypatch.setattr(repo.checks, "runs", _flaky_runs)
+    monkeypatch.setattr(repo.checks, "jobs", _flaky_jobs)
+    red = verdict_flow(
+        repo,
+        needs=("gate",),
+        job="verdict",
+        settle_interval=0.5,
+        settle_timeout=5.0,
+        clock=lambda: 0.0,
+        sleep=sleeps.append,
+    )
+    assert red == []
+    assert run_calls == 2
+    assert job_calls == 2
+    assert len(sleeps) == 2
+
+    # Persistent ForgeError exhausts transient budget cleanly as ForgeUnreachable.
+    def _always_down(**_kw: object) -> tuple[Run, ...]:
+        raise ForgeError("down", status=503)
+
+    monkeypatch.setattr(repo.checks, "runs", _always_down)
+    unreach = verdict_flow(
+        repo,
+        needs=("gate",),
+        job="verdict",
+        settle_interval=0.01,
+        settle_timeout=1.0,
+        clock=lambda: 0.0,
+        sleep=lambda _s: None,
+    )
+    assert len(unreach) == 1
+    assert "ci.verdict" in unreach[0]
+
+
+def test_gitlab_unnamed_push_runs_normalize_to_ci_yml_and_skip_child(
+    rig: tuple[FakeForge, Repository],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Unnamed GitLab push/MR runs map to ``ci.yml`` and ignore ``parent_pipeline``."""
+    from livery.forge import Job
+    from livery.workshop import _ci_tasks
+
+    fake, repo = rig
+    child = Run(
+        id=30,
+        workflow="",
+        head_sha=A,
+        event="parent_pipeline",
+        status="completed",
+        conclusion="failure",
+        url="https://gitlab.example/30",
+    )
+    newer_green = Run(
+        id=20,
+        workflow="ci.yml",
+        head_sha=A,
+        event="workflow_dispatch",
+        status="completed",
+        conclusion="success",
+        url="https://gitlab.example/20",
+    )
+    older_unnamed_red = Run(
+        id=10,
+        workflow="",
+        head_sha=A,
+        event="push",
+        status="completed",
+        conclusion="failure",
+        url="https://gitlab.example/10",
+    )
+    other_unnamed = Run(
+        id=5,
+        workflow="",
+        head_sha=A,
+        event="schedule",
+        status="completed",
+        conclusion="success",
+        url="https://gitlab.example/5",
+    )
+    assert _ci_tasks._effective_run_workflow(older_unnamed_red, "ci.yml") == "ci.yml"
+    assert _ci_tasks._effective_run_workflow(other_unnamed, "ci.yml") == ""
+    assert _ci_tasks._latest_runs_by_workflow(
+        (child, newer_green, older_unnamed_red, other_unnamed), "ci.yml"
+    ) == (newer_green, other_unnamed)
+    assert _ci_tasks._latest_runs_by_workflow((child,), "ci.yml") == (child,)
+    newer_skipped = Run(
+        id=25,
+        workflow="ci.yml",
+        head_sha=A,
+        event="push",
+        status="completed",
+        conclusion="skipped",
+        url="https://gitlab.example/25",
+    )
+    assert _ci_tasks._latest_runs_by_workflow(
+        (newer_skipped, older_unnamed_red), "ci.yml"
+    ) == (older_unnamed_red,)
+    assert _ci_tasks._latest_runs_by_workflow((newer_skipped,), "ci.yml") == (
+        newer_skipped,
+    )
+
+    monkeypatch.setattr(_ci_tasks, "_head_sha", lambda _r, _root: A)
+    monkeypatch.setattr("livery.git.current_branch", lambda _r: "main")
+    monkeypatch.setattr("livery.git.is_ancestor", lambda *_a: True)
+
+    # Status reports green when newer ci.yml supersedes older unnamed push failure.
+    monkeypatch.setattr(
+        repo.checks,
+        "runs",
+        lambda **_kw: (child, newer_green, older_unnamed_red),
+    )
+    monkeypatch.setattr(repo.checks, "jobs", lambda _rid: ())
+    assert _ci_tasks.runs_status_flow(repo, tmp_path) == 0
+
+    # Rerun finds older unnamed push failure when it is newest for ci.yml.
+    rerun_ids: list[int] = []
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: (child, older_unnamed_red))
+    monkeypatch.setattr(
+        repo.checks,
+        "jobs",
+        lambda _rid: (Job(1, "test", "completed", "failure"),),
+    )
+    monkeypatch.setattr(
+        repo.checks, "rerun", lambda rid, failed_only=True: rerun_ids.append(rid)
+    )
+    monkeypatch.setattr(_ci_tasks, "_confirm_rerun", lambda _r, run, **_kw: run)
+    _ci_tasks.rerun_flow(repo, tmp_path, settle_interval=0.0)
+    assert rerun_ids == [10]
+    assert "ci.yml" in capsys.readouterr().out
+
+    # PR rerun skips parent_pipeline and normalizes unnamed merge_request_event.
+    rerun_ids.clear()
+    fake.push(OWNER, NAME, "main", sha=B)
+    fake.push(OWNER, NAME, "feat/gl", sha=A)
+    pr_obj = repo.pr.open("feat/gl", "main", "mr")
+    mr_red = Run(
+        id=40,
+        workflow="",
+        head_sha=pr_obj.head_sha,
+        event="merge_request_event",
+        status="completed",
+        conclusion="failure",
+        url="https://gitlab.example/40",
+    )
+    child_pr = Run(
+        id=41,
+        workflow="",
+        head_sha=pr_obj.head_sha,
+        event="parent_pipeline",
+        status="completed",
+        conclusion="failure",
+        url="https://gitlab.example/41",
+    )
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: (child_pr, mr_red))
+    _ci_tasks.rerun_flow(repo, tmp_path, pr=pr_obj, settle_interval=0.0)
+    assert rerun_ids == [40]

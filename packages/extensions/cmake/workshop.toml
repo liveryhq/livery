@@ -2,3 +2,6 @@
 # The cmake extension's own tests build a native library and measure
 # MSVC coverage on the Windows leg.
 requires = ["cmake", "ninja", "dotnet_coverage@windows"]
+
+[tests]
+selection = "on"

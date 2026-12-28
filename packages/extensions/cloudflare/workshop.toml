@@ -1,2 +1,5 @@
 [ci]
 platform-neutral = true
+
+[tests]
+selection = "on"

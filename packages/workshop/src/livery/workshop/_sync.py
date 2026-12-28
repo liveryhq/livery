@@ -643,12 +643,28 @@ def lock(
             "sparse cone active: cannot lock a partial workspace;"
             f" run `{footman.prog()} sparse.reset` first"
         )
+    extra_allow: tuple[str, ...] = ()
+    if upgrade and not check:
+        from livery.workshop._dependencies import probe_upgrade_exclude_newer_args
+
+        extra_allow = probe_upgrade_exclude_newer_args(root)
     run_uv(
         "lock",
         *_uv_flags(upgrade=upgrade),
+        *extra_allow,
         *(("--check",) if check else ()),
         root=root,
     )
+    from livery.workshop._shipped_files import PROJECT_FILE
+
+    if upgrade and not check and extra_allow and (root / PROJECT_FILE).is_file():
+        from livery.workshop._templates import apply_project
+
+        pyproject = root / PROJECT_FILE
+        before = pyproject.read_bytes()
+        apply_project(root)
+        if pyproject.read_bytes() != before:
+            run_uv("lock", root=root)
     tools_lock(upgrade_tool=upgrade_tool)
     if (root / "workshop.toml").is_file():
         ext_locks: tuple[WorkspaceLock, ...] = answer(root, WORKSPACE_LOCKS)
