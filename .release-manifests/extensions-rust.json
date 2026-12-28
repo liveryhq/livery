@@ -1,11 +1,11 @@
 {
  "schema": 1,
- "mined-at": "c49772aa15b9cb8e7aa828619c35314428790514",
+ "mined-at": "8fe98a57d84b8cd97fbb5d9f9e24bb455bc2d708",
  "members": [
   {
    "dir": "extensions/rust",
    "name": "livery-extensions-rust",
-   "version": "0.1.10"
+   "version": "0.1.11"
   }
  ]
 }
