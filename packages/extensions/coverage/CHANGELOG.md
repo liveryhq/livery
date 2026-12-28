@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.4] - 2026-12-28
+
+### Added
+
+- Self-heal stuck update PRs, guard ci.rerun, and degrade main pushes by @willemkokke
+
+### Fixed
+
+- Keep whole-package tests atomic and re-exec sync on wheel upgrades by @willemkokke
+- Skip coverage union when test legs are skipped on static-only PRs by @willemkokke
+
 ## [0.7.3] - 2026-12-26
 
 ### Fixed
