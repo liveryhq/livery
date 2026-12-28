@@ -1,0 +1,26 @@
+{
+ "schema": 1,
+ "mined-at": "ad2f2a8aa2be9e831f80dc2f21ceae958218b06a",
+ "members": [
+  {
+   "dir": "ci",
+   "name": "livery-ci",
+   "version": "0.1.4"
+  },
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.23.1"
+  },
+  {
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.7.5"
+  },
+  {
+   "dir": "extensions/changelog",
+   "name": "livery-extensions-changelog",
+   "version": "0.5.4"
+  }
+ ]
+}
