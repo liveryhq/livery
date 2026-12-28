@@ -14,9 +14,12 @@ from livery.strongroom import Digest, digest_of
 from livery.toolroom import (
     HOSTS,
     STUBS_SCHEMA,
+    Catalogue,
+    Constraint,
     Env,
     EnvError,
     Graph,
+    Listed,
     Lock,
     Locked,
     LockError,
@@ -24,6 +27,7 @@ from livery.toolroom import (
     Option,
     Record,
     RecordError,
+    Requirement,
     SignatureError,
     Spec,
     SpecError,
@@ -43,6 +47,7 @@ from livery.toolroom import (
     render_python_handles,
     render_python_stub,
     resolve,
+    resolve_lock,
     spec_from,
     verify_pointer,
     version_key,
@@ -81,6 +86,8 @@ def test_spec_parse_vector(case: dict[str, Any]) -> None:
     assert list(parsed.options) == case["options"]
     assert parsed.optional is case["optional"]
     assert parsed.floor == case["floor"]
+    assert [str(c) for c in parsed.constraints] == case["constraints"]
+    assert str(parsed) == case["canonical"]
     assert (str(parsed.scope) if parsed.scope is not None else None) == case["scope"]
     resolved_hosts = (
         list(parsed.scope.hosts(HOSTS)) if parsed.scope is not None else list(HOSTS)
@@ -93,6 +100,12 @@ def test_spec_refusal_vector(case: dict[str, Any]) -> None:
     with pytest.raises(SpecError) as raised:
         Spec.parse(case["input"])
     assert case["reason"] in str(raised.value)
+
+
+@pytest.mark.parametrize("case", _params("scope.json", "constraint_eval_cases"))
+def test_constraint_eval_vector(case: dict[str, Any]) -> None:
+    constraint = Constraint.parse(case["clause"])
+    assert constraint.satisfied_by(case["version"]) is case["expected"]
 
 
 @pytest.mark.parametrize("case", _params("scope.json", "hosts_cases"))
@@ -172,6 +185,58 @@ def test_lock_refusal_vector(case: dict[str, Any]) -> None:
     with pytest.raises(LockError) as raised:
         Lock.loads(case["toml"])
     assert case["reason"] in str(raised.value)
+
+
+def _vector_catalogue(data: dict[str, Any]) -> Catalogue:
+    return Catalogue(
+        {
+            name: Listed(
+                name=name,
+                kind=entry["kind"],
+                description="",
+                versions=tuple(entry["versions"]),
+                hosts={},
+            )
+            for name, entry in data.items()
+        }
+    )
+
+
+@pytest.mark.parametrize("case", _params("lock.json", "resolution_cases"))
+def test_lock_resolution_vector(case: dict[str, Any]) -> None:
+    hosts = tuple(case["hosts"])
+    catalogue = _vector_catalogue(case["catalogue"])
+    requirements = [
+        Requirement.parse(item["spec"], site=item.get("site", ""))
+        for item in case["requirements"]
+    ]
+    keep = (
+        Lock(
+            hosts,
+            {name: Locked(ver) for name, ver in case["keep"].items()},
+        )
+        if "keep" in case
+        else None
+    )
+    resolved = resolve_lock(catalogue, requirements, hosts=hosts, keep=keep)
+    assert {name: entry.version for name, entry in resolved.tools.items()} == case[
+        "expected"
+    ]
+
+
+@pytest.mark.parametrize("case", _params("lock.json", "resolution_refusals"))
+def test_lock_resolution_refusal_vector(case: dict[str, Any]) -> None:
+    hosts = tuple(case["hosts"])
+    catalogue = _vector_catalogue(case["catalogue"])
+    requirements = [
+        Requirement.parse(item["spec"], site=item.get("site", ""))
+        for item in case["requirements"]
+    ]
+    with pytest.raises(LockError) as raised:
+        resolve_lock(catalogue, requirements, hosts=hosts)
+    message = str(raised.value)
+    for reason in case["reasons"]:
+        assert reason in message
 
 
 @pytest.mark.parametrize("case", _params("env.json", "mode_cases"))

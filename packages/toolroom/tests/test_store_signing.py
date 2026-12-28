@@ -181,7 +181,9 @@ def test_two_level_key_hierarchy_and_pq_dual_signing() -> None:
 
     # Pointer signed with delegated CI key + future post-quantum dual signature.
     pointer: dict[str, Any] = {
-        "schema": 1,
+        "schema": 2,
+        "version": 1,
+        "expires": "2099-01-01T00:00:00Z",
         "tools": {},
         "signatures": [{"alg": "ml-dsa-65", "keyid": "sha256:future", "sig": "AAAA"}],
     }
@@ -234,18 +236,19 @@ def test_two_level_key_hierarchy_and_pq_dual_signing() -> None:
     # Malformed keys.json cases.
     with pytest.raises(SignatureError, match="expected schema 1"):
         verify_keys_document({"schema": 99}, root_pub)
-    bad_keys = sign_document({"schema": 1, "keys": "nope"}, root_seed)
+    bad_keys = sign_document({"schema": 1, "version": 1, "keys": "nope"}, root_seed)
     with pytest.raises(SignatureError, match="keys must be a list"):
         verify_keys_document(bad_keys, root_pub)
-    bad_entry = sign_document({"schema": 1, "keys": ["nope"]}, root_seed)
+    bad_entry = sign_document({"schema": 1, "version": 1, "keys": ["nope"]}, root_seed)
     with pytest.raises(SignatureError, match="key entry must be an object"):
         verify_keys_document(bad_entry, root_pub)
-    missing_fields = sign_document({"schema": 1, "keys": [{}]}, root_seed)
+    missing_fields = sign_document({"schema": 1, "version": 1, "keys": [{}]}, root_seed)
     with pytest.raises(SignatureError, match="missing key, keyid, expires, or role"):
         verify_keys_document(missing_fields, root_pub)
     wrong_kid = sign_document(
         {
             "schema": 1,
+            "version": 1,
             "keys": [
                 {
                     "key": ci_pub,
@@ -295,6 +298,8 @@ def test_catalogue_of_index_enforces_signatures_and_index_key_table_setting(
     )
     base_pointer = {
         "schema": 2,
+        "version": 1,
+        "expires": "2099-01-01T00:00:00Z",
         "tools": {"ruff": {"core": str(core), "record": "x"}},
     }
     signed_pointer = sign_document(base_pointer, ci_seed)
@@ -663,6 +668,7 @@ def test_fido2_sk_sshsig_verification_multi_root_and_refusals(tmp_path: Path) ->
     # Full 2-level delegation with FIDO2 hardware root key + 1-of-2 backup root anchor!
     unsigned_keys = {
         "schema": 1,
+        "version": 1,
         "keys": [DelegatedKey(ci_pub, expires="2099-01-01T00:00:00Z").to_json()],
     }
     keys_sig = build_sk_sshsig_blob(
@@ -696,18 +702,32 @@ def test_fido2_sk_sshsig_verification_multi_root_and_refusals(tmp_path: Path) ->
     assert active == {key_id(ci_pub): ci_pub}
 
     # Pointer signed by delegated CI key verifies against (primary_sk, backup_sk).
-    pointer = sign_document({"schema": 2, "tools": {}}, ci_seed)
+    pointer = sign_document(
+        {
+            "schema": 2,
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "tools": {},
+        },
+        ci_seed,
+    )
     assert verify_pointer(
         pointer, (primary_sk, backup_sk), keys_doc=keys_doc, now=now
     ) == key_id(ci_pub)
     # Also test direct sk-ssh-ed25519 signature on pointer.json + algorithm/key mismatch refusal.
+    direct_body = {
+        "schema": 2,
+        "version": 1,
+        "expires": "2099-01-01T00:00:00Z",
+        "tools": {},
+    }
     direct_sig = build_sk_sshsig_blob(
         backup_seed,
-        canonical({"schema": 1, "tools": {}}),
+        canonical(direct_body),
         namespace=SSHSIG_POINTER_NAMESPACE,
     )
     direct_ptr = attach_sk_sshsig(
-        {"schema": 1, "tools": {}},
+        direct_body,
         backup_sk,
         direct_sig,
         expected_namespace=SSHSIG_POINTER_NAMESPACE,
@@ -875,6 +895,7 @@ def test_ssh_ed25519_sshsig_verification_and_refusals() -> None:
     # Two-level delegation: ssh-ed25519 SSHSIG root signs keys.json, CI key signs pointer.
     unsigned_keys = {
         "schema": 1,
+        "version": 1,
         "keys": [DelegatedKey(ci_pub, expires="2099-01-01T00:00:00Z").to_json()],
     }
     keys_sig = build_ssh_sshsig_blob(
@@ -887,19 +908,33 @@ def test_ssh_ed25519_sshsig_verification_and_refusals() -> None:
 
     now = datetime(2026, 6, 1, tzinfo=UTC)
     assert verify_keys_document(keys_doc, root_pub, now=now) == {key_id(ci_pub): ci_pub}
-    pointer = sign_document({"schema": 2, "tools": {}}, ci_seed)
+    pointer = sign_document(
+        {
+            "schema": 2,
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "tools": {},
+        },
+        ci_seed,
+    )
     assert verify_pointer(pointer, root_pub, keys_doc=keys_doc, now=now) == key_id(
         ci_pub
     )
 
     # Direct ssh-ed25519 SSHSIG on pointer.json + invalid signature refusal in _verify_envelope.
+    direct_body = {
+        "schema": 2,
+        "version": 1,
+        "expires": "2099-01-01T00:00:00Z",
+        "tools": {},
+    }
     direct_sig = build_ssh_sshsig_blob(
         root_seed,
-        canonical({"schema": 1, "tools": {}}),
+        canonical(direct_body),
         namespace=SSHSIG_POINTER_NAMESPACE,
     )
     direct_ptr = attach_sshsig(
-        {"schema": 1, "tools": {}},
+        direct_body,
         root_pub,
         direct_sig,
         expected_namespace=SSHSIG_POINTER_NAMESPACE,
@@ -943,7 +978,12 @@ def test_catalogue_from_table_and_at_enforce_index_key_with_custom_readers(
         )
     )
     signed_ptr = sign_document(
-        {"schema": 2, "tools": {"ruff": {"core": str(core), "record": "x"}}},
+        {
+            "schema": 2,
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "tools": {"ruff": {"core": str(core), "record": "x"}},
+        },
         root_seed,
     )
     (index / "pointer.json").write_text(json.dumps(signed_ptr), encoding="utf-8")
@@ -1064,7 +1104,9 @@ def test_signed_index_rollback_expiry_offline_cache_and_keys_fetch_errors(
         version=2,
     )
     keys_unversioned = sign_keys_document(
-        root_seed, [DelegatedKey(ci2_pub, expires="2099-01-01T00:00:00Z")]
+        root_seed,
+        [DelegatedKey(ci2_pub, expires="2099-01-01T00:00:00Z")],
+        version=None,
     )
     assert verify_keys_document(keys_v2, root_pub, now=now, min_version=2) == {
         key_id(ci2_pub): ci2_pub
@@ -1072,7 +1114,7 @@ def test_signed_index_rollback_expiry_offline_cache_and_keys_fetch_errors(
     with pytest.raises(SignatureError, match="version rollback refused"):
         verify_keys_document(keys_v1, root_pub, now=now, min_version=2)
     with pytest.raises(SignatureError, match="unversioned keys document refused"):
-        verify_keys_document(keys_unversioned, root_pub, now=now, min_version=1)
+        verify_keys_document(keys_unversioned, root_pub, now=now)
 
     # Distinct expired delegated key error.
     expired_keys = sign_keys_document(
@@ -1102,16 +1144,41 @@ def test_signed_index_rollback_expiry_offline_cache_and_keys_fetch_errors(
     with pytest.raises(SignatureError, match="RFC 3339 UTC timestamp string"):
         verify_pointer(non_str_exp, root_pub, now=now)
 
-    unversioned_ptr = sign_document({"schema": 1, "tools": {}}, root_seed)
+    unversioned_ptr = sign_document(
+        {"schema": 2, "expires": "2099-01-01T00:00:00Z", "tools": {}}, root_seed
+    )
     with pytest.raises(SignatureError, match="unversioned pointer refused"):
-        verify_pointer(unversioned_ptr, root_pub, now=now, min_version=1)
+        verify_pointer(unversioned_ptr, root_pub, now=now)
+
+    missing_exp_ptr = sign_document({"schema": 2, "version": 1, "tools": {}}, root_seed)
+    with pytest.raises(SignatureError, match="missing required expires timestamp"):
+        verify_pointer(missing_exp_ptr, root_pub, now=now)
 
     ptr_v1 = sign_document(
-        {"schema": 1, "version": 1, "expires": "2099-01-01T00:00:00Z", "tools": {}},
+        {"schema": 2, "version": 1, "expires": "2099-01-01T00:00:00Z", "tools": {}},
         root_seed,
     )
     with pytest.raises(SignatureError, match="version rollback refused"):
         verify_pointer(ptr_v1, root_pub, now=now, min_version=2)
+
+    # First-contact refusal through Catalogue.at on a fresh empty Home.
+    fc_dir = tmp_path / "first-contact"
+    ObjectStore.create(fc_dir)
+    fc_home = Home(tmp_path / "first-contact-home")
+    (fc_dir / "pointer.json").write_text(json.dumps(unversioned_ptr), encoding="utf-8")
+    with pytest.raises(CatalogueError, match="unversioned pointer refused"):
+        Catalogue.at(str(fc_dir), home=fc_home, index_key=root_pub)
+    (fc_dir / "pointer.json").write_text(json.dumps(missing_exp_ptr), encoding="utf-8")
+    with pytest.raises(CatalogueError, match="missing required expires timestamp"):
+        Catalogue.at(str(fc_dir), home=fc_home, index_key=root_pub)
+    delegated_fc_ptr = sign_document(
+        {"schema": 2, "version": 1, "expires": "2099-01-01T00:00:00Z", "tools": {}},
+        ci2_seed,
+    )
+    (fc_dir / "pointer.json").write_text(json.dumps(delegated_fc_ptr), encoding="utf-8")
+    (fc_dir / KEYS_FILE).write_text(json.dumps(keys_unversioned), encoding="utf-8")
+    with pytest.raises(CatalogueError, match="unversioned keys document refused"):
+        Catalogue.at(str(fc_dir), home=fc_home, index_key=root_pub)
 
     # _needs_keys_doc recognizes delegated ssh-ed25519 (SSH_SIGNATURE_ALG) signatures.
     delegated_ssh_sig = build_ssh_sshsig_blob(
@@ -1264,7 +1331,7 @@ def test_signed_index_rollback_expiry_offline_cache_and_keys_fetch_errors(
     with pytest.raises(CatalogueError, match="unsupported public key format"):
         Catalogue.at(url, home=home, index_key="rsa:invalid")
 
-    # Corrupt state.json resets gracefully to (0, 0) on fresh verification.
+    # Corrupt state.json resets gracefully to (1, 1) on fresh verification.
     (idx_dir / _INDEX_STATE_FILE).write_text("{broken", encoding="utf-8")
     served[f"{url}/pointer.json"] = json.dumps(ptr_http_v2).encode("utf-8")
     served[f"{url}/keys.json"] = json.dumps(keys_v2).encode("utf-8")

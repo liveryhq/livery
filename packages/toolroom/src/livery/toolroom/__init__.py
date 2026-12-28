@@ -140,6 +140,8 @@ if TYPE_CHECKING:
     from livery.toolroom._record import surface_at as surface_at
     from livery.toolroom._record import validate as validate
     from livery.toolroom._record import version_key as version_key
+    from livery.toolroom._requirement import CONSTRAINT_OPS as CONSTRAINT_OPS
+    from livery.toolroom._requirement import Constraint as Constraint
     from livery.toolroom._requirement import Scope as Scope
     from livery.toolroom._requirement import Spec as Spec
     from livery.toolroom._requirement import SpecError as SpecError
@@ -262,6 +264,7 @@ __all__ = [
     "BUILD_FILE",
     "CACHE_DIRS",
     "CONFIG_FILES",
+    "CONSTRAINT_OPS",
     "DEFAULT_ENV_DIR",
     "DEFAULT_INDEX",
     "DEFAULT_INDEX_KEY",
@@ -317,6 +320,7 @@ __all__ = [
     "Catalogue",
     "CatalogueError",
     "Component",
+    "Constraint",
     "DamagedView",
     "DelegatedKey",
     "Delta",
@@ -458,9 +462,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "BUILD_FILE": ("livery.toolroom._catalogue", "BUILD_FILE"),
     "CACHE_DIRS": ("livery.toolroom._home", "CACHE_DIRS"),
     "CONFIG_FILES": ("livery.toolroom._table", "CONFIG_FILES"),
+    "CONSTRAINT_OPS": ("livery.toolroom._requirement", "CONSTRAINT_OPS"),
     "Catalogue": ("livery.toolroom._catalogue", "Catalogue"),
     "CatalogueError": ("livery.toolroom._catalogue", "CatalogueError"),
     "Component": ("livery.toolroom._record", "Component"),
+    "Constraint": ("livery.toolroom._requirement", "Constraint"),
     "DEFAULT_ENV_DIR": ("livery.toolroom._env", "DEFAULT_ENV_DIR"),
     "DEFAULT_INDEX": ("livery.toolroom._catalogue", "DEFAULT_INDEX"),
     "DEFAULT_INDEX_KEY": ("livery.toolroom._catalogue", "DEFAULT_INDEX_KEY"),

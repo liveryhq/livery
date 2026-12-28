@@ -636,6 +636,8 @@ def test_fake_vendor_gather_verify_assemble_and_index_build_pipeline(
         json.dumps(keys_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     pointer = json.loads((index_dir / POINTER).read_text(encoding="utf-8"))
+    pointer.setdefault("version", 1)
+    pointer["expires"] = "2099-01-01T00:00:00Z"
     signed = sign_document(pointer, ci_seed)
     verify_pointer(signed, root_pub, keys_doc=keys_doc)
     (index_dir / POINTER).write_text(

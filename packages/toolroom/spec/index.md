@@ -34,15 +34,17 @@ An index is a strongroom v2 store (`strongroom.cbor`, `layout = 1`) with a root
 }
 ```
 
-Signed `pointer.json` documents carry a positive monotonic integer `version`
-and an RFC 3339 UTC `expires` timestamp inside the signed payload, and
-`keys.json` documents carry a positive monotonic integer `version`. Consumers
-persist verified `pointer.json`, `keys.json`, and per-index high-water marks
-`(keys_version, pointer_version)` under `<home>/indexes/<index-hash>/`: any
-lower `keys.json` or `pointer.json` version, expired `pointer.json`, or
-unversioned document after a version `>= 1` has been observed is refused, and
-`--offline` reads verify from the local cached documents without touching the
-network.
+Signed `pointer.json` (`schema = 2`) documents require a positive monotonic
+integer `version >= 1` and a valid future RFC 3339 UTC `expires` timestamp
+inside the signed payload, and `keys.json` (`schema = 1`) documents require a
+positive monotonic integer `version >= 1`, even on first contact with no prior
+`state.json`. Consumers persist verified `pointer.json`, `keys.json`, and
+per-index high-water marks `(keys_version, pointer_version)` under
+`<home>/indexes/<index-hash>/`: any unversioned document, lower `keys.json` or
+`pointer.json` version, or missing or expired `pointer.json` `expires`
+timestamp is refused, and `--offline` reads verify from the local cached
+documents without touching the network. Unsigned local directory indexes without `index-key` do
+not call `verify_pointer`.
 
 Core tool data and CLI surface/stub data are strictly separated:
 

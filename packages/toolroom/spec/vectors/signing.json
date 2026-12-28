@@ -38,16 +38,19 @@
             "role": "pointer"
           }
         ],
+        "version": 1,
         "signatures": [
           {
             "alg": "ed25519",
             "keyid": "sha256:dc2837f7ac39707cf417d351e6546b2be1dd3b92f5bea391601f00c93169ddbd",
-            "sig": "1+Nwng351obEOlU0coP/zu3N6HyzyE1J3djRNuS9od9djOpNzrp4c8Sgmr7UYgoTytJzQkLPWZimbq//83vcAw=="
+            "sig": "XuG/0Kba7vCBQLhZAPUb9BM8rAAJRfguEbhtmV62/G4ORxPc1Yqm8CtHAYQMmWdELI0tpZ/P9HdSm1DW0GQ3Bg=="
           }
         ]
       },
       "pointer": {
-        "schema": 1,
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
         "algorithm": "sha256",
         "tools": {
           "demo": {
@@ -59,7 +62,7 @@
           {
             "alg": "ed25519",
             "keyid": "sha256:2e39f8743d3759609957f5d1c75f63dc76800c2d8948034dcfdbdf4abac7afc8",
-            "sig": "cUY2oOt94rW+ByfJNsfNmDBbyEujdcpRAPjxa8Q13j+ZktwdzZNPWgXZPG793T8xVGVOhMWo5KhgeWj8hlolDA=="
+            "sig": "oWTsMa6ngePyofiQahRQXTwWKMVrOBO+uK5tJ0jePHjRy2K+35R6dG0kR6C7JfHjDrUyBIzhn/8JaEjd4c9pAw=="
           }
         ]
       }
@@ -74,6 +77,7 @@
       "expected_keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
       "keys_doc": {
         "schema": 1,
+        "version": 1,
         "keys": [
           {
             "key": "ed25519:/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
@@ -86,12 +90,14 @@
           {
             "alg": "sk-ssh-ed25519",
             "keyid": "sha256:2d99e74f16b803b74e2f9c5b82cdcc16b2678d700536dcc865d711ee764124e9",
-            "sig": "U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0ZgwAAAAEc3NoOgAAABRsaXZlcnktdG9vbHJvb20ta2V5cwAAAAAAAAAGc2hhNTEyAAAAZwAAABpzay1zc2gtZWQyNTUxOUBvcGVuc3NoLmNvbQAAAEB88pNJrgx5+CPMmlR2vaXJKN8pGDkzBPSndzt2X5SE9l+obMVWz6ILTjpvL/uIkwSZAQ+XRm1KZama8ABnOJkFAQAAAAc="
+            "sig": "U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0ZgwAAAAEc3NoOgAAABRsaXZlcnktdG9vbHJvb20ta2V5cwAAAAAAAAAGc2hhNTEyAAAAZwAAABpzay1zc2gtZWQyNTUxOUBvcGVuc3NoLmNvbQAAAEB9DTHUj6+z2ObK1ZbzHremwfaYHayX0XpcWhzoDqAd9+IpyuLVZH6mQqU8p17jFWZ63vieg90QPTsB3GlXAcMIAQAAAAc="
           }
         ]
       },
       "pointer": {
-        "schema": 1,
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
         "algorithm": "sha256",
         "tools": {
           "demo": {
@@ -103,7 +109,7 @@
           {
             "alg": "ed25519",
             "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
-            "sig": "NuA7YcFC9MdpXQeUAdZYaYbcpnSBiUTBeNcJYG2sAFkEgWLzewAH7VZ8elCYgeHkMvOrBSmaUk46fL6QVZTeBQ=="
+            "sig": "CZUA9RIOF3vFboI/CWF2To7uEokSNnnL+X0fiqoFhqpHEh4VUOJh7Ey70gB/Nn0UkrLnS3/vW7SIdKgO9ql4BQ=="
           }
         ]
       }
@@ -115,6 +121,7 @@
       "expected_keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
       "keys_doc": {
         "schema": 1,
+        "version": 1,
         "keys": [
           {
             "key": "ed25519:/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
@@ -127,12 +134,14 @@
           {
             "alg": "ssh-ed25519",
             "keyid": "sha256:dc2837f7ac39707cf417d351e6546b2be1dd3b92f5bea391601f00c93169ddbd",
-            "sig": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURoAAAAUbGl2ZXJ5LXRvb2xyb29tLWtleXMAAAAAAAAABnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAr87Tte6Ks4lO933fAHVAjpRXFYxF2MzdKCb0EYn0D7A4++J+BKilGa0XDoDApqVVSSt+ja0krWvNturfJ5MpCg=="
+            "sig": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURoAAAAUbGl2ZXJ5LXRvb2xyb29tLWtleXMAAAAAAAAABnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABA+unKb6fvVt4Be1LD5L+YsRmRJwLfEJwM6z1onYXHJV9M5r6OtkV9D2Hc3UwhqQ1Tcu6e8Xu5aKt5iylrR3+DBg=="
           }
         ]
       },
       "pointer": {
-        "schema": 1,
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
         "algorithm": "sha256",
         "tools": {
           "demo": {
@@ -144,7 +153,7 @@
           {
             "alg": "ed25519",
             "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
-            "sig": "NuA7YcFC9MdpXQeUAdZYaYbcpnSBiUTBeNcJYG2sAFkEgWLzewAH7VZ8elCYgeHkMvOrBSmaUk46fL6QVZTeBQ=="
+            "sig": "CZUA9RIOF3vFboI/CWF2To7uEokSNnnL+X0fiqoFhqpHEh4VUOJh7Ey70gB/Nn0UkrLnS3/vW7SIdKgO9ql4BQ=="
           }
         ]
       }
@@ -165,16 +174,19 @@
             "role": "pointer"
           }
         ],
+        "version": 1,
         "signatures": [
           {
             "alg": "ed25519",
             "keyid": "sha256:dc2837f7ac39707cf417d351e6546b2be1dd3b92f5bea391601f00c93169ddbd",
-            "sig": "1+Nwng351obEOlU0coP/zu3N6HyzyE1J3djRNuS9od9djOpNzrp4c8Sgmr7UYgoTytJzQkLPWZimbq//83vcAw=="
+            "sig": "XuG/0Kba7vCBQLhZAPUb9BM8rAAJRfguEbhtmV62/G4ORxPc1Yqm8CtHAYQMmWdELI0tpZ/P9HdSm1DW0GQ3Bg=="
           }
         ]
       },
       "pointer": {
-        "schema": 1,
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
         "algorithm": "sha256",
         "tools": {
           "demo": {
@@ -186,7 +198,7 @@
           {
             "alg": "ed25519",
             "keyid": "sha256:2e39f8743d3759609957f5d1c75f63dc76800c2d8948034dcfdbdf4abac7afc8",
-            "sig": "cUY2oOt94rW+ByfJNsfNmDBbyEujdcpRAPjxa8Q13j+ZktwdzZNPWgXZPG793T8xVGVOhMWo5KhgeWj8hlolDA=="
+            "sig": "oWTsMa6ngePyofiQahRQXTwWKMVrOBO+uK5tJ0jePHjRy2K+35R6dG0kR6C7JfHjDrUyBIzhn/8JaEjd4c9pAw=="
           }
         ]
       },
@@ -194,6 +206,245 @@
     },
     {
       "id": "tampered-pointer-payload",
+      "now": "2026-06-01T00:00:00Z",
+      "root_key": "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+      "keys_doc": {
+        "schema": 1,
+        "keys": [
+          {
+            "key": "ed25519:PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=",
+            "keyid": "sha256:2e39f8743d3759609957f5d1c75f63dc76800c2d8948034dcfdbdf4abac7afc8",
+            "expires": "2030-01-01T00:00:00Z",
+            "role": "pointer"
+          }
+        ],
+        "version": 1,
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyid": "sha256:dc2837f7ac39707cf417d351e6546b2be1dd3b92f5bea391601f00c93169ddbd",
+            "sig": "XuG/0Kba7vCBQLhZAPUb9BM8rAAJRfguEbhtmV62/G4ORxPc1Yqm8CtHAYQMmWdELI0tpZ/P9HdSm1DW0GQ3Bg=="
+          }
+        ]
+      },
+      "pointer": {
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "algorithm": "sha256",
+        "tools": {
+          "demo": {
+            "core": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "record": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyid": "sha256:2e39f8743d3759609957f5d1c75f63dc76800c2d8948034dcfdbdf4abac7afc8",
+            "sig": "oWTsMa6ngePyofiQahRQXTwWKMVrOBO+uK5tJ0jePHjRy2K+35R6dG0kR6C7JfHjDrUyBIzhn/8JaEjd4c9pAw=="
+          }
+        ]
+      },
+      "reason": "invalid ed25519 signature"
+    },
+    {
+      "id": "unsigned-pointer",
+      "now": "2026-06-01T00:00:00Z",
+      "root_key": "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+      "keys_doc": null,
+      "pointer": {
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "algorithm": "sha256",
+        "tools": {}
+      },
+      "reason": "unsigned document"
+    },
+    {
+      "id": "fido2-sk-ssh-ed25519-missing-user-presence",
+      "now": "2026-06-01T00:00:00Z",
+      "root_key": [
+        "sk-ssh-ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=:ssh:",
+        "sk-ssh-ed25519:PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=:ssh:"
+      ],
+      "keys_doc": {
+        "schema": 1,
+        "version": 1,
+        "keys": [
+          {
+            "key": "ed25519:/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
+            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
+            "expires": "2030-01-01T00:00:00Z",
+            "role": "pointer"
+          }
+        ],
+        "signatures": [
+          {
+            "alg": "sk-ssh-ed25519",
+            "keyid": "sha256:2d99e74f16b803b74e2f9c5b82cdcc16b2678d700536dcc865d711ee764124e9",
+            "sig": "U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0ZgwAAAAEc3NoOgAAABRsaXZlcnktdG9vbHJvb20ta2V5cwAAAAAAAAAGc2hhNTEyAAAAZwAAABpzay1zc2gtZWQyNTUxOUBvcGVuc3NoLmNvbQAAAEB/+VvnmhO0K5w64Qlyy6kx3hvjxF2FUocqoPlwoSMP/1GNHICiUX+IzWo/AjoNGiS9nEPHDj5U2XLFEdw/X8gNAAAAAAc="
+          }
+        ]
+      },
+      "pointer": {
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "algorithm": "sha256",
+        "tools": {
+          "demo": {
+            "core": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "record": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
+            "sig": "CZUA9RIOF3vFboI/CWF2To7uEokSNnnL+X0fiqoFhqpHEh4VUOJh7Ey70gB/Nn0UkrLnS3/vW7SIdKgO9ql4BQ=="
+          }
+        ]
+      },
+      "reason": "invalid sk-ssh-ed25519 signature"
+    },
+    {
+      "id": "fido2-sk-ssh-ed25519-wrong-namespace",
+      "now": "2026-06-01T00:00:00Z",
+      "root_key": [
+        "sk-ssh-ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=:ssh:",
+        "sk-ssh-ed25519:PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=:ssh:"
+      ],
+      "keys_doc": {
+        "schema": 1,
+        "version": 1,
+        "keys": [
+          {
+            "key": "ed25519:/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
+            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
+            "expires": "2030-01-01T00:00:00Z",
+            "role": "pointer"
+          }
+        ],
+        "signatures": [
+          {
+            "alg": "sk-ssh-ed25519",
+            "keyid": "sha256:2d99e74f16b803b74e2f9c5b82cdcc16b2678d700536dcc865d711ee764124e9",
+            "sig": "U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0ZgwAAAAEc3NoOgAAAA93cm9uZy1uYW1lc3BhY2UAAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABAZKRrHLx5e4OcilV4pxA99REcJDiuUyA5s9Kt1Kqfnb2xpCekAWgOPSV4hxtO3i9T2I91Ad0dV783kML6wXohCAEAAAAH"
+          }
+        ]
+      },
+      "pointer": {
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "algorithm": "sha256",
+        "tools": {
+          "demo": {
+            "core": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "record": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
+            "sig": "CZUA9RIOF3vFboI/CWF2To7uEokSNnnL+X0fiqoFhqpHEh4VUOJh7Ey70gB/Nn0UkrLnS3/vW7SIdKgO9ql4BQ=="
+          }
+        ]
+      },
+      "reason": "invalid sk-ssh-ed25519 signature"
+    },
+    {
+      "id": "ssh-ed25519-sshsig-wrong-namespace",
+      "now": "2026-06-01T00:00:00Z",
+      "root_key": "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+      "keys_doc": {
+        "schema": 1,
+        "version": 1,
+        "keys": [
+          {
+            "key": "ed25519:/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
+            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
+            "expires": "2030-01-01T00:00:00Z",
+            "role": "pointer"
+          }
+        ],
+        "signatures": [
+          {
+            "alg": "ssh-ed25519",
+            "keyid": "sha256:dc2837f7ac39707cf417d351e6546b2be1dd3b92f5bea391601f00c93169ddbd",
+            "sig": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURoAAAAPd3JvbmctbmFtZXNwYWNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5AAAAQIVf6NupVt1N6ap5qgbNcRjAHdQBopeadWZWxgdEAadi+NfBo52yb4FugqxPxBDGTcBEUIAB/XgmZnOZRU7aHQQ="
+          }
+        ]
+      },
+      "pointer": {
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "algorithm": "sha256",
+        "tools": {
+          "demo": {
+            "core": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "record": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
+            "sig": "CZUA9RIOF3vFboI/CWF2To7uEokSNnnL+X0fiqoFhqpHEh4VUOJh7Ey70gB/Nn0UkrLnS3/vW7SIdKgO9ql4BQ=="
+          }
+        ]
+      },
+      "reason": "invalid ssh-ed25519 signature"
+    },
+    {
+      "id": "unversioned-pointer-first-contact",
+      "now": "2026-06-01T00:00:00Z",
+      "root_key": "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+      "keys_doc": {
+        "schema": 1,
+        "keys": [
+          {
+            "key": "ed25519:PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=",
+            "keyid": "sha256:2e39f8743d3759609957f5d1c75f63dc76800c2d8948034dcfdbdf4abac7afc8",
+            "expires": "2030-01-01T00:00:00Z",
+            "role": "pointer"
+          }
+        ],
+        "version": 1,
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyid": "sha256:dc2837f7ac39707cf417d351e6546b2be1dd3b92f5bea391601f00c93169ddbd",
+            "sig": "XuG/0Kba7vCBQLhZAPUb9BM8rAAJRfguEbhtmV62/G4ORxPc1Yqm8CtHAYQMmWdELI0tpZ/P9HdSm1DW0GQ3Bg=="
+          }
+        ]
+      },
+      "pointer": {
+        "schema": 2,
+        "expires": "2030-01-01T00:00:00Z",
+        "algorithm": "sha256",
+        "tools": {
+          "demo": {
+            "core": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "record": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyid": "sha256:2e39f8743d3759609957f5d1c75f63dc76800c2d8948034dcfdbdf4abac7afc8",
+            "sig": "raGBJNq7+pvZn/OkDNfrWIVLq+jzyHkeM6/c3OBWW+u4DPkoFYJq2X9Nu5h7y+NCkiLnFt8hQse8IbTG+J2MCQ=="
+          }
+        ]
+      },
+      "reason": "unversioned pointer refused"
+    },
+    {
+      "id": "unversioned-keys-first-contact",
       "now": "2026-06-01T00:00:00Z",
       "root_key": "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
       "keys_doc": {
@@ -215,11 +466,13 @@
         ]
       },
       "pointer": {
-        "schema": 1,
+        "schema": 2,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
         "algorithm": "sha256",
         "tools": {
           "demo": {
-            "core": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "core": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "record": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
           }
         },
@@ -227,136 +480,38 @@
           {
             "alg": "ed25519",
             "keyid": "sha256:2e39f8743d3759609957f5d1c75f63dc76800c2d8948034dcfdbdf4abac7afc8",
-            "sig": "cUY2oOt94rW+ByfJNsfNmDBbyEujdcpRAPjxa8Q13j+ZktwdzZNPWgXZPG793T8xVGVOhMWo5KhgeWj8hlolDA=="
+            "sig": "oWTsMa6ngePyofiQahRQXTwWKMVrOBO+uK5tJ0jePHjRy2K+35R6dG0kR6C7JfHjDrUyBIzhn/8JaEjd4c9pAw=="
           }
         ]
       },
-      "reason": "invalid ed25519 signature"
+      "reason": "unversioned keys document refused"
     },
     {
-      "id": "unsigned-pointer",
-      "now": "2026-06-01T00:00:00Z",
-      "root_key": "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
-      "keys_doc": null,
-      "pointer": {
-        "schema": 1,
-        "algorithm": "sha256",
-        "tools": {}
-      },
-      "reason": "unsigned document"
-    },
-    {
-      "id": "fido2-sk-ssh-ed25519-missing-user-presence",
-      "now": "2026-06-01T00:00:00Z",
-      "root_key": [
-        "sk-ssh-ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=:ssh:",
-        "sk-ssh-ed25519:PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=:ssh:"
-      ],
-      "keys_doc": {
-        "schema": 1,
-        "keys": [
-          {
-            "key": "ed25519:/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
-            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
-            "expires": "2030-01-01T00:00:00Z",
-            "role": "pointer"
-          }
-        ],
-        "signatures": [
-          {
-            "alg": "sk-ssh-ed25519",
-            "keyid": "sha256:2d99e74f16b803b74e2f9c5b82cdcc16b2678d700536dcc865d711ee764124e9",
-            "sig": "U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0ZgwAAAAEc3NoOgAAABRsaXZlcnktdG9vbHJvb20ta2V5cwAAAAAAAAAGc2hhNTEyAAAAZwAAABpzay1zc2gtZWQyNTUxOUBvcGVuc3NoLmNvbQAAAEAnKMSCOKLYbetfI4FWlu7nMKX5V/gGLTDMeu60wOcklxBd2vVSav7olWNBDSz1G+182RvlXNItX0N2XToAtcMAAAAAAAc="
-          }
-        ]
-      },
-      "pointer": {
-        "schema": 1,
-        "algorithm": "sha256",
-        "tools": {
-          "demo": {
-            "core": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "record": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-          }
-        },
-        "signatures": [
-          {
-            "alg": "ed25519",
-            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
-            "sig": "NuA7YcFC9MdpXQeUAdZYaYbcpnSBiUTBeNcJYG2sAFkEgWLzewAH7VZ8elCYgeHkMvOrBSmaUk46fL6QVZTeBQ=="
-          }
-        ]
-      },
-      "reason": "invalid sk-ssh-ed25519 signature"
-    },
-    {
-      "id": "fido2-sk-ssh-ed25519-wrong-namespace",
-      "now": "2026-06-01T00:00:00Z",
-      "root_key": [
-        "sk-ssh-ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=:ssh:",
-        "sk-ssh-ed25519:PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=:ssh:"
-      ],
-      "keys_doc": {
-        "schema": 1,
-        "keys": [
-          {
-            "key": "ed25519:/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
-            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
-            "expires": "2030-01-01T00:00:00Z",
-            "role": "pointer"
-          }
-        ],
-        "signatures": [
-          {
-            "alg": "sk-ssh-ed25519",
-            "keyid": "sha256:2d99e74f16b803b74e2f9c5b82cdcc16b2678d700536dcc865d711ee764124e9",
-            "sig": "U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0ZgwAAAAEc3NoOgAAAA93cm9uZy1uYW1lc3BhY2UAAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABAxeesyFWRkaIN47847rLpbV1NO3S46nE7Yk1lmKcsVrd4ixBqoqi3ngsISbU7KODlEZOah1hfgeGgy8Lhly5uAwEAAAAH"
-          }
-        ]
-      },
-      "pointer": {
-        "schema": 1,
-        "algorithm": "sha256",
-        "tools": {
-          "demo": {
-            "core": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "record": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-          }
-        },
-        "signatures": [
-          {
-            "alg": "ed25519",
-            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
-            "sig": "NuA7YcFC9MdpXQeUAdZYaYbcpnSBiUTBeNcJYG2sAFkEgWLzewAH7VZ8elCYgeHkMvOrBSmaUk46fL6QVZTeBQ=="
-          }
-        ]
-      },
-      "reason": "invalid sk-ssh-ed25519 signature"
-    },
-    {
-      "id": "ssh-ed25519-sshsig-wrong-namespace",
+      "id": "missing-pointer-expires-first-contact",
       "now": "2026-06-01T00:00:00Z",
       "root_key": "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
       "keys_doc": {
         "schema": 1,
         "keys": [
           {
-            "key": "ed25519:/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
-            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
+            "key": "ed25519:PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=",
+            "keyid": "sha256:2e39f8743d3759609957f5d1c75f63dc76800c2d8948034dcfdbdf4abac7afc8",
             "expires": "2030-01-01T00:00:00Z",
             "role": "pointer"
           }
         ],
+        "version": 1,
         "signatures": [
           {
-            "alg": "ssh-ed25519",
+            "alg": "ed25519",
             "keyid": "sha256:dc2837f7ac39707cf417d351e6546b2be1dd3b92f5bea391601f00c93169ddbd",
-            "sig": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURoAAAAPd3JvbmctbmFtZXNwYWNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5AAAAQME3MDCm/jd/fa6u/KlQwLzpoRjQNb+FuXJD7EuYLnkdH58yubyccste5Z9HJnaG+BXIBBfJ5wMSAGKnrfelYgY="
+            "sig": "XuG/0Kba7vCBQLhZAPUb9BM8rAAJRfguEbhtmV62/G4ORxPc1Yqm8CtHAYQMmWdELI0tpZ/P9HdSm1DW0GQ3Bg=="
           }
         ]
       },
       "pointer": {
-        "schema": 1,
+        "schema": 2,
+        "version": 1,
         "algorithm": "sha256",
         "tools": {
           "demo": {
@@ -367,12 +522,12 @@
         "signatures": [
           {
             "alg": "ed25519",
-            "keyid": "sha256:a8898d5be3e99725aeb1252a5276a41f66d6f2e19b8d41b53b1225a35801b457",
-            "sig": "NuA7YcFC9MdpXQeUAdZYaYbcpnSBiUTBeNcJYG2sAFkEgWLzewAH7VZ8elCYgeHkMvOrBSmaUk46fL6QVZTeBQ=="
+            "keyid": "sha256:2e39f8743d3759609957f5d1c75f63dc76800c2d8948034dcfdbdf4abac7afc8",
+            "sig": "GEmOiXz1tbGHd8Y20lpOFzI5W1SpABw265wtFx5qIycRgN4BL6SoNitwR+H02KrmkPnqSe3Uilssf1//ZPeBCQ=="
           }
         ]
       },
-      "reason": "invalid ssh-ed25519 signature"
+      "reason": "missing required expires"
     }
   ]
 }

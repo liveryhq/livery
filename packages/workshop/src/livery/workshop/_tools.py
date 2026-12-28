@@ -886,7 +886,7 @@ def redundant_extension_tool_warnings(root: Path | None = None) -> tuple[str, ..
     requires`` ancestors. A declaration that raises a version floor or applies
     to a different host scope is not reported.
     """
-    from livery.toolroom import LockError, Requirement, version_key
+    from livery.toolroom import Constraint, LockError, Requirement
     from livery.workshop._composition import closure
     from livery.workshop._extensions import (
         _installed_meta,  # pyright: ignore[reportPrivateUsage]
@@ -931,10 +931,7 @@ def redundant_extension_tool_warnings(root: Path | None = None) -> tuple[str, ..
                 )
                 if not covers_hosts:
                     continue
-                if req.floor and (
-                    not anc_req.floor
-                    or version_key(anc_req.floor) < version_key(req.floor)
-                ):
+                if not _constraints_implied(anc_req, req, Constraint):
                     continue
                 warnings.append(
                     f"extension {ext}: [toolroom] requires {raw!r} is redundant"
@@ -942,6 +939,27 @@ def redundant_extension_tool_warnings(root: Path | None = None) -> tuple[str, ..
                 )
                 break
     return tuple(warnings)
+
+
+def _constraints_implied(
+    anc_req: Requirement, req: Requirement, constraint_cls: type[Any]
+) -> bool:
+    if not req.constraints:
+        return True
+    if not anc_req.constraints:
+        return False
+    anc_set = set(anc_req.constraints)
+    for constraint in req.constraints:
+        if constraint in anc_set:
+            continue
+        if (
+            constraint.op == ">="
+            and anc_req.floor
+            and constraint_cls(">=", constraint.target).satisfied_by(anc_req.floor)
+        ):
+            continue
+        return False
+    return True
 
 
 def unreached_scopes(root: Path, lock: Lock) -> list[str]:
@@ -1319,6 +1337,7 @@ def materialise(
             modes=modes,
             modes_where="workshop.toml: [toolroom] modes",
             floors=floors,
+            requirements=requirements(root),
             names=names,
             lock_path=lock_path(root),
             config_path=root / "workshop.toml",

@@ -448,7 +448,7 @@ Acceptance:
 
 ### Phase 5: Retire unversioned signed-index tolerance, add comma-joined `version_key` constraints, and freeze `spec/` golden vectors
 
-Status: pending
+Status: landed
 Depends on: Phase 4
 
 Deliverables:
@@ -513,8 +513,15 @@ Deliverables:
     wildcards.
 
 Acceptance:
-- [ ] `fm -C=<worktree> test packages/toolroom packages/toolroom-registry packages/workshop` exits `0`, with `test_spec_vectors.py` passing 100% of `version.json`, `scope.json`, `record.json`, `lock.json`, `env.json`, `signing.json` (`schema = 2`, mandatory `version >= 1` and `expires`), and `stubs.json` vectors, and `verify_pointer` / `verify_keys_document` refusing unversioned or non-expiring signed documents on first contact (`min_version = 1`).
-- [ ] `fm -C=<worktree> layering.graph`, `fm -C=<worktree> docs.build`, and `fm -C=<worktree> check` exit `0`.
+- [x] `fm -C=<worktree> test packages/toolroom packages/toolroom-registry packages/workshop` exits `0`, with `test_spec_vectors.py` passing 100% of `version.json`, `scope.json`, `record.json`, `lock.json`, `env.json`, `signing.json` (`schema = 2`, mandatory `version >= 1` and `expires`), and `stubs.json` vectors, and `verify_pointer` / `verify_keys_document` refusing unversioned or non-expiring signed documents on first contact (`min_version = 1`).
+- [x] `fm -C=<worktree> layering.graph`, `fm -C=<worktree> docs.build`, and `fm -C=<worktree> check` exit `0`.
+
+**Audit** (2026-12-28): Verified all Phase 5 deliverables and ground-truth contracts 2, 5, and 7 in `.claude/worktrees/toolroom-stage2-p5-spec` (branch `feat/toolroom-stage2-p5-spec`, based on merged Phase 4 `91947b3c`). Evidence:
+- Confirmed live `https://tools.livery.sh` endpoints serve `pointer.json` (`schema = 2`, `version = 26`, `expires = 2027-01-27T03:19:54Z`) and `keys.json` (`schema = 1`, `version = 1`) before raising the client floor.
+- Raised default `min_version = 1` and `min_keys_version = 1` on `verify_keys_document`, `_verify_keys_with_expired`, and `verify_pointer` (defaulting `sign_keys_document(..., version=1)`), required valid future RFC 3339 UTC `expires` on every verified `pointer.json`, raised `_read_index_state` default floor to `(1, 1)` on first contact, migrated `spec/vectors/signing.json` to `schema = 2` with `version = 1` and `expires` plus 3 new first-contact refusal vectors, updated `spec/index.md` and synthetic signed fixtures in `toolroom`, `toolroom-registry`, and `workshop`, and retired the Plan 1B `Temporary, replaced by` row in `notes/20261217-toolroom-supply-chain-and-crypto-plan.md`.
+- Added `CONSTRAINT_OPS` and `Constraint(op, target, prefix_wildcard)` evaluated over right-zero-padded `(nums, patchlevel)` from `version_key` across `_requirement.py`, `_lock.py`, `_engine.py`, `_env.py`, `_cli.py`, `__init__.py`, and `workshop/_tools.py` (with `redundant_extension_tool_warnings` constraint implication checks and `Env.create` / `Store.supply` probing active host constraints), updated `spec/table.md`, `spec/lock.md`, `spec/vectors/scope.json` (40 `constraint_eval_cases`, `==1.0` valid, SemVer/wildcard/empty/non-numeric refusals), and `spec/vectors/lock.json` (`resolution_cases`, `resolution_refusals`), and wired runners in `test_spec_vectors.py`.
+- `fm -C=.claude/worktrees/toolroom-stage2-p5-spec layering.graph` exited `0` (0.6s); `fm -C=.claude/worktrees/toolroom-stage2-p5-spec docs.build` exited `0` (2m36s, `886 page(s) under docs/`, `No issues found`).
+- `fm -C=.claude/worktrees/toolroom-stage2-p5-spec check` exited `0` (7m26s, `proved: wrote 446 unit(s) to proved-local`, `0` coverage hints; single-OS coverage: `packages/toolroom` `99.6%`, `packages/toolroom-registry` `89.6%`, `packages/workshop` `89.7%`, `packages/extensions/python` `99.9%`, `packages/extensions/workflow` `87.1%`, `packages/footman` `93.1%`, `packages/workshop-e2e` `78.5%`).
 
 ### Phase 6: `UpdateDriver` re-lock guard, release wave rehearsal, `livery-examples` wheel proof, and publication
 

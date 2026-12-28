@@ -755,7 +755,17 @@ def test_published_digests_from_url_sends_explicit_user_agent(
     from livery.toolroom_registry import _index
 
     seed, pub = generate_keypair()
-    signed_ptr = json.dumps(sign_document({"schema": 1, "tools": {}}, seed)).encode()
+    signed_ptr = json.dumps(
+        sign_document(
+            {
+                "schema": 2,
+                "version": 1,
+                "expires": "2099-01-01T00:00:00Z",
+                "tools": {},
+            },
+            seed,
+        )
+    ).encode()
     seen_headers: list[dict[str, str]] = []
 
     def _fake_urlopen(req: object, timeout: float = 0) -> io.BytesIO:

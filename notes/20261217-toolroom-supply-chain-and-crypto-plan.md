@@ -116,7 +116,7 @@ Each phase is small enough to land gate-green and merge alone.
 
 | Scaffold | Replaced by | Target |
 | --- | --- | --- |
-| Unversioned `schema = 1` tolerance for indexes with no high-water mark `>= 1` (Phase T3) | First post-T3 `tools-publish` run (`pointer.json` `version = 1` + `expires`) and one-time offline `fm toolroom.index.delegate --append` re-sign of `packages/toolroom-registry/keys.json` (`version = 1`, completed in `8a56d8760`) | Client floor tightened to `min_version = 1` in `notes/20261227-toolroom-stage2-architecture-and-spec-plan.md` Phase 5 |
+| Unversioned `schema = 1` tolerance for indexes with no high-water mark `>= 1` (Phase T3) | Retired in `notes/20261227-toolroom-stage2-architecture-and-spec-plan.md` Phase 5 (`min_version = 1`, `min_keys_version = 1`, mandatory `expires` on `pointer.json`) | Retired |
 
 ## Decision record
 
