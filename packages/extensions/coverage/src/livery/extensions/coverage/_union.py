@@ -389,7 +389,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                         )
                     return ()
             narrowed, narrowed_why = read_narrowed_plan(root, run.run_id)
-            if not narrowed_why and narrowed is not None and narrowed.skip_check:
+            if (
+                not narrowed_why
+                and narrowed is not None
+                and (narrowed.skip_check or not narrowed.run_test)
+            ):
                 current_tree = head_tree_id(root)
                 if current_tree and narrowed.tree == current_tree:
                     print(

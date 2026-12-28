@@ -242,6 +242,37 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
     with pytest.raises(Failed, match="no check leg left its parts"):
         _union.combine_union(root, ())
 
+    monkeypatch.setattr(
+        "livery.workshop.read_narrowed_plan",
+        lambda _r, _id: (
+            NarrowedPlan(
+                tree="t1",
+                tier="platform-neutral",
+                skip_check=False,
+                run_static=True,
+                run_test=False,
+            ),
+            "",
+        ),
+    )
+    assert _union.combine_union(root, ()) == ()
+
+    monkeypatch.setattr(
+        "livery.workshop.read_narrowed_plan",
+        lambda _r, _id: (
+            NarrowedPlan(
+                tree="t1",
+                tier="platform-neutral",
+                skip_check=False,
+                run_static=True,
+                run_test=True,
+            ),
+            "",
+        ),
+    )
+    with pytest.raises(Failed, match="no check leg left its parts"):
+        _union.combine_union(root, ())
+
     # combine_union() with non-empty legs and empty run_id (419->424).
     fake_leg = _record.Leg(
         "test-ubuntu-latest-3.14", "test-ubuntu-latest-3.14", "full", (), {}
