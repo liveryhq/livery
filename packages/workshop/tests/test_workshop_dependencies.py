@@ -15,6 +15,7 @@ from livery.workshop import (
 from livery.workshop._contract import forget_contracts
 from livery.workshop._dependencies import (
     dependency_injections,
+    probe_upgrade_exclude_newer_args,
     uv_exclude_newer_packages,
 )
 from livery.workshop._forge_config import CACHE_DIR_ENV, CONFIG_FILE
@@ -192,3 +193,120 @@ def test_dependencies_cooldown_inherits_from_workshop_config(tmp_path: Path) -> 
     assert dependencies_cooldown(repo) == "30d"
     assert dependencies_exclude_newer_allow(repo) == ("livery-*",)
     assert exclude_newer_setting(repo) == "30d"
+
+
+def test_uv_exclude_newer_allow_reads_uv_lock_and_probes_upgrades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``uv.lock`` and ``probe_upgrade_exclude_newer_args`` find new glob matches."""
+    import livery.tools as tools
+    from livery.workshop import _sync
+
+    # Without cooldown or allow list, probe returns empty.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n', encoding="utf-8"
+    )
+    assert probe_upgrade_exclude_newer_args(tmp_path) == ()
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[dependencies]\nexclude-newer = "30d"\n',
+        encoding="utf-8",
+    )
+    assert probe_upgrade_exclude_newer_args(tmp_path) == ()
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[dependencies]\nexclude-newer = "30d"\n'
+        'exclude-newer-allow = ["livery-*"]\n',
+        encoding="utf-8",
+    )
+    # Invalid uv.lock is ignored cleanly.
+    (tmp_path / "uv.lock").write_text("not toml = [", encoding="utf-8")
+    assert "livery-locked-extra" not in uv_exclude_newer_packages(tmp_path)
+
+    # Valid uv.lock surfaces locked matching dists.
+    fake_hash = "sha256:" + "0" * 64
+    ws_entry = (
+        '[[package]]\nname = "livery-workshop"\nversion = "0.1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        f'wheels = [{{ hash = "{fake_hash}" }}]\n'
+    )
+    (tmp_path / "uv.lock").write_text(
+        f"version = 1\n\n{ws_entry}"
+        '\n[[package]]\nname = "livery_locked_extra"\nversion = "0.1.0"\n'
+        '\n[[package]]\nname = "unrelated-pkg"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    allowed = uv_exclude_newer_packages(tmp_path)
+    assert "livery-locked-extra" in allowed
+    assert "unrelated-pkg" not in allowed
+
+    # Probe calls uv lock --dry-run when pyproject.toml exists and discovers new dists.
+    apply_project(tmp_path)
+    seen_calls: list[tuple[str, ...]] = []
+
+    class _FakeUvHandle:
+        def opts(self, **_kw: object) -> object:
+            def _call(*args: str) -> object:
+                seen_calls.append(args)
+                return type(
+                    "_Res",
+                    (),
+                    {
+                        "code": 0,
+                        "stdout": (
+                            "Added livery-brand-new v0.1.0\nAdded pytest v9.0.0\n"
+                        ),
+                        "stderr": "exclude-newer skipped livery-diag-hit\n",
+                    },
+                )()
+
+            return _call
+
+    monkeypatch.setattr(tools, "uv", _FakeUvHandle())
+    args = probe_upgrade_exclude_newer_args(tmp_path)
+    assert seen_calls == [
+        ("lock", "--dry-run", "--upgrade", "--exclude-newer", "2099-01-01T00:00:00Z")
+    ]
+    assert "--exclude-newer-package" in args
+    assert "livery-brand-new=false" in args
+    assert "livery-diag-hit=false" in args
+    assert "livery-locked-extra=false" in args
+    assert all("pytest" not in a for a in args)
+
+    scoped = probe_upgrade_exclude_newer_args(tmp_path, packages=("demo-pkg",))
+    assert seen_calls[-1] == (
+        "lock",
+        "--dry-run",
+        "--upgrade-package",
+        "demo-pkg",
+        "--exclude-newer",
+        "2099-01-01T00:00:00Z",
+    )
+    assert "livery-brand-new=false" in scoped
+
+    # lock(upgrade=True) forwards probed flags and re-locks when pyproject.toml grows.
+    uv_runs: list[tuple[str, ...]] = []
+    monkeypatch.setattr("livery.workshop._sync.workspace_root", lambda: tmp_path)
+    monkeypatch.setattr("livery.git.is_sparse_checkout", lambda _r: False)
+    monkeypatch.setattr("livery.workshop._tool_tasks.tools_lock", lambda **_kw: None)
+    monkeypatch.setattr("livery.workshop._queries.answer", lambda *_a, **_kw: ())
+
+    def _fake_run_uv(*uv_args: str, root: Path) -> None:
+        uv_runs.append(uv_args)
+        if uv_args and uv_args[0] == "lock" and "--upgrade" in uv_args:
+            (root / "uv.lock").write_text(
+                f"version = 1\n\n{ws_entry}"
+                '\n[[package]]\nname = "livery-brand-new"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+
+    monkeypatch.setattr("livery.workshop._uv.run_uv", _fake_run_uv)
+    _sync.lock(upgrade=True)
+    assert "--upgrade" in uv_runs[0]
+    assert "livery-brand-new=false" in uv_runs[0]
+    assert uv_runs[1] == ("lock",)
+    assert '"livery-brand-new" = false' in (tmp_path / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )

@@ -241,6 +241,41 @@ def _reprove_main_after_degrade(
         return ""
 
 
+def _effective_run_workflow(run: Run, check_workflow: str) -> str:
+    """Return *run*'s workflow, defaulting unnamed push/PR runs to *check_workflow*."""
+    if run.workflow:
+        return run.workflow
+    if run.event in ("push", "pull_request", "merge_request_event"):
+        return check_workflow
+    return ""
+
+
+def _latest_runs_by_workflow(
+    runs: tuple[Run, ...], check_workflow: str
+) -> tuple[Run, ...]:
+    """Keep the deciding run per effective workflow, dropping child pipelines."""
+    filtered = tuple(r for r in runs if r.event != "parent_pipeline")
+    effective_runs = filtered if filtered else runs
+    decided: set[str] = set()
+    skipped_by_wf: dict[str, Run] = {}
+    kept: list[Run] = []
+    for run in effective_runs:
+        wf = _effective_run_workflow(run, check_workflow)
+        if not wf:
+            kept.append(run)
+            continue
+        if wf in decided:
+            continue
+        if run.status == "completed" and run.conclusion == "skipped":
+            skipped_by_wf.setdefault(wf, run)
+            continue
+        decided.add(wf)
+        skipped_by_wf.pop(wf, None)
+        kept.append(run)
+    kept.extend(skipped_by_wf.values())
+    return tuple(kept)
+
+
 def rerun_flow(
     repo: Repository,
     root: Path,
@@ -276,8 +311,11 @@ def rerun_flow(
         on_main = False
         newest: dict[str, Run] = {}
         for run in repo.checks.runs(head_sha=sha):
-            if run.workflow not in newest:
-                newest[run.workflow] = run
+            if run.event == "parent_pipeline":
+                continue
+            wf = _effective_run_workflow(run, check_workflow)
+            if wf not in newest:
+                newest[wf] = run
         scope_label = f"PR #{pr.number}"
     else:
         sha = _head_sha(repo, root)
@@ -290,15 +328,18 @@ def rerun_flow(
         # matches HEAD alone while path-filtered and release workflows keep
         # their newest ancestor verdict.
         for run in repo.checks.runs(limit=100):
-            if run.workflow in newest:
+            if run.event == "parent_pipeline":
                 continue
-            if not _workflow_exists_at_head(root, run.workflow or ""):
+            wf = _effective_run_workflow(run, check_workflow)
+            if wf in newest:
                 continue
-            wf_name = (run.workflow or "").rsplit("/", 1)[-1]
+            if not _workflow_exists_at_head(root, wf):
+                continue
+            wf_name = wf.rsplit("/", 1)[-1]
             if on_main and wf_name == check_workflow and run.head_sha != sha:
                 continue
             if run.head_sha == sha or git.is_ancestor(root, run.head_sha, "HEAD"):
-                newest[run.workflow] = run
+                newest[wf] = run
         scope_label = "this branch"
     failed = [
         run
@@ -311,11 +352,13 @@ def rerun_flow(
         if not on_main
         and run.head_sha != sha
         and git.is_ancestor(root, run.head_sha, "origin/main")
-        and (run.workflow or "").rsplit("/", 1)[-1] != release_workflow
+        and _effective_run_workflow(run, check_workflow).rsplit("/", 1)[-1]
+        != release_workflow
     ]
     for run in mains:
+        label = _effective_run_workflow(run, check_workflow)
         print(
-            f"  {run.workflow} (run {run.id}) failed on {run.head_sha[:10]}, which"
+            f"  {label} (run {run.id}) failed on {run.head_sha[:10]}, which"
             " main already has: it is main's verdict, so re-run it from main"
         )
     failed = [run for run in failed if run not in mains]
@@ -330,8 +373,9 @@ def rerun_flow(
                 if job.status == "completed" and job.conclusion not in _GREEN
             ]
             so_far = f" ({', '.join(red)} red so far)" if red else ""
+            label = _effective_run_workflow(run, check_workflow)
             print(
-                f"  {run.workflow} (run {run.id}) is still in progress{so_far}: a"
+                f"  {label} (run {run.id}) is still in progress{so_far}: a"
                 f" re-run needs its verdict first, `{footman.prog()} ci.status --wait`"
             )
         if not running:
@@ -339,7 +383,7 @@ def rerun_flow(
         return
     verdict_jobs = {entry.job for entry in BUILTIN if entry.task == "ci.verdict"}
     for run in failed:
-        workflow = (run.workflow or "").rsplit("/", 1)[-1]
+        workflow = _effective_run_workflow(run, check_workflow).rsplit("/", 1)[-1]
         # A release wave is the train's: its recovery re-dispatches
         # at the squash with the right driver, which a rerun of the
         # same run cannot do. On main it is this branch's verdict.
@@ -867,10 +911,15 @@ def runs_status_flow(
     jobs = JobWatch()
 
     def read() -> tuple[str, int, int]:
+        from livery.workshop._triggers import workflow_of
+
+        check_workflow = workflow_of("pull-request")
         if trigger:
             runs = trigger_runs(repo, trigger, limit=1)
         else:
-            runs = repo.checks.runs(head_sha=sha)
+            raw_runs = repo.checks.runs(head_sha=sha)
+            non_child = tuple(r for r in raw_runs if r.event != "parent_pipeline")
+            runs = non_child if non_child else raw_runs
         # A line per run when it moves, and a line per job likewise;
         # a poll that changes nothing prints nothing.
         for run in runs:
@@ -879,7 +928,8 @@ def runs_status_flow(
                 print(jobs.stamp() + _run_line(run).lstrip())
         if not trigger:
             jobs.report(repo, sha)
-        word, code = runs_state(runs)
+        judged = runs if trigger else _latest_runs_by_workflow(runs, check_workflow)
+        word, code = runs_state(judged)
         if not runs:
             print(f"  {nothing}")
         return word, code, len(runs)
@@ -2131,15 +2181,6 @@ def _evaluate_verdict(
             False,
             None,
         )
-    runs = repo.checks.runs(head_sha=run.head_sha) if run.head_sha else ()
-    forge_run = next((r for r in runs if str(r.id) == run.run_id), None)
-    if forge_run is None:
-        return (
-            [f"the forge lists no run {run.run_id} for {run.head_sha[:12]}"],
-            (),
-            False,
-            None,
-        )
     if _os.environ.get("WORKSHOP_COLLAPSED_CHECK") == "1":
         needs = tuple(n for n in needs if n != "static")
     docs_folded = "docs" in needs and _is_docs_folded(root, run)
@@ -2190,11 +2231,30 @@ def _evaluate_verdict(
             or (verified_plan is not None and verified_plan.skip_docs)
         )
     )
+    from livery.forge import Run as _ForgeRun
+
+    active_run = run
+    forge_run: _ForgeRun | None = None
     last_red: list[str] = []
     last_jobs: tuple[Job, ...] = ()
 
     def _poll() -> tuple[list[str], tuple[Job, ...]] | Pending:
-        nonlocal last_red, last_jobs
+        nonlocal forge_run, last_red, last_jobs
+        if forge_run is None:
+            runs = (
+                repo.checks.runs(head_sha=active_run.head_sha)
+                if active_run.head_sha
+                else ()
+            )
+            forge_run = next((r for r in runs if str(r.id) == active_run.run_id), None)
+            if forge_run is None:
+                return (
+                    [
+                        f"the forge lists no run {active_run.run_id}"
+                        f" for {active_run.head_sha[:12]}"
+                    ],
+                    (),
+                )
         jobs = tuple(repo.checks.jobs(forge_run.id))
         has_standalone_docs = any(
             j.name == "docs" or j.name.startswith(("docs (", "docs: [")) for j in jobs
@@ -2234,12 +2294,16 @@ def _evaluate_verdict(
             interval=settle_interval,
             timeout=settle_timeout,
             quiet=None,
-            retried=(),
+            retried=(ForgeError,),
             clock=clock,
             sleep=sleep,
         )
     except FollowTimedOut:
         red, jobs = last_red, last_jobs
+    except ForgeUnreachable as exc:
+        red, jobs = [exc.line], last_jobs
+    if forge_run is None:
+        return red, jobs, False, None
     return red, jobs, verified_skip, narrowed
 
 

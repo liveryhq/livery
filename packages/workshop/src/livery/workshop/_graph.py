@@ -1658,12 +1658,15 @@ class Scope:
             ``dependency-surface = "interface"`` when changed source files
             kept their public ``interface`` piece digest intact; ``None``
             when identical to ``packages``.
+        test_dependents: Package paths included in ``packages`` solely
+            through 1-hop ``test`` or ``extra:*`` dependency edges.
     """
 
     packages: tuple[Package, ...]
     tests: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     examples: tuple[str, ...] = ()
     interface_packages: tuple[Package, ...] | None = None
+    test_dependents: frozenset[str] = frozenset()
 
 
 def docs_page(packages: tuple[Package, ...], path: str) -> Package | None:
@@ -1918,6 +1921,7 @@ def affected_from_paths(
                             if pkg.path in iface_reached or pkg.path in alone_iface
                         )
 
+    one_hop_test_dependents = frozenset(test_only_reached - source_reached - suites)
     alone = tuple(
         sorted(path for path in examples if path not in reached and path not in suites)
     )
@@ -1927,7 +1931,13 @@ def affected_from_paths(
         if package.path in reached or package.path in suites or package.path in alone
     )
     if not tests_changed:
-        return Scope(members, narrowed_tests, alone, interface_packages)
+        return Scope(
+            members,
+            narrowed_tests,
+            alone,
+            interface_packages,
+            one_hop_test_dependents,
+        )
     unit = workspace_suite(root)
     if unit is None:
         print(f"  {WORKSPACE_TESTS}/: changed and gone; everything runs")
@@ -1935,7 +1945,13 @@ def affected_from_paths(
     final_iface = (
         (*interface_packages, unit) if interface_packages is not None else None
     )
-    return Scope((*members, unit), narrowed_tests, alone, final_iface)
+    return Scope(
+        (*members, unit),
+        narrowed_tests,
+        alone,
+        final_iface,
+        one_hop_test_dependents,
+    )
 
 
 def _attribute(

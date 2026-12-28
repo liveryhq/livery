@@ -494,3 +494,81 @@ def test_proved_decision_calls_branch_narrowing_and_check_refreshes_mirror(
     got: Any = _quality.proved_decision(ws, run=None, trigger="", shard=ONE, base="dev")
     assert got is not None
     assert seen_bases == ["dev:True"]
+
+
+def test_narrow_branch_decision_skips_zero_hit_test_dependents(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Desk narrowing skips 1-hop ``test_dependents`` with 0 hit/AST tests."""
+    from livery.workshop import _graph, _packages
+
+    _bare, ws = _init_git_ws(tmp_path)
+    subprocess.run(
+        ["git", "checkout", "-b", "feat/dep-narrow"],
+        cwd=ws,
+        check=True,
+        capture_output=True,
+    )
+    (ws / "packages" / "alpha" / "src").mkdir(parents=True, exist_ok=True)
+    (ws / "packages" / "alpha" / "src" / "a.py").write_text("X = 2\n", encoding="utf-8")
+
+    seed_pkg = Package(
+        name="alpha",
+        path="packages/alpha",
+        directory=ws / "packages" / "alpha",
+        depends=(),
+    )
+    consumer_pkg = Package(
+        name="consumer",
+        path="packages/consumer",
+        directory=ws / "packages" / "consumer",
+        depends=(_packages.Edge(path="packages/alpha", floor="", kind="test"),),
+        test_selection="on",
+    )
+    ctx = PhaseContext(root=ws, packages=(seed_pkg, consumer_pkg), shard=ONE)
+    test_rec = _make_rec("test.unit", "test")
+    candidates = [(test_rec, "packages/alpha"), (test_rec, "packages/consumer")]
+    decision = _proved.UnitDecision(
+        proved=frozenset(),
+        running=(
+            (test_rec, "packages/alpha", "no row"),
+            (test_rec, "packages/consumer", "no row"),
+        ),
+    )
+
+    monkeypatch.setattr(_proved, "affected_recorded_items", lambda *_a, **_kw: ({}, ""))
+    # Case 1: test_selection="on" with 0 recorded hits skips consumer test.
+    monkeypatch.setattr(
+        _graph,
+        "affected_from_paths",
+        lambda *_a, **_kw: _graph.Scope(
+            packages=(seed_pkg, consumer_pkg),
+            tests={},
+            test_dependents=frozenset({"packages/consumer"}),
+        ),
+    )
+    narrowed_ctx, narrowed_dec = _quality._narrow_branch_decision(
+        ws, ctx, candidates, decision, base="main", has_primary=True
+    )
+    assert "packages/consumer" in narrowed_ctx.test_only_packages
+    assert {_proved.unit_id(r.name, t) for r, t, _ in narrowed_dec.running} == {
+        "test.unit@packages/alpha"
+    }
+
+    # Case 2: cold AST proved 0 test files -> skips consumer even without primary.
+    monkeypatch.setattr(
+        _graph,
+        "affected_from_paths",
+        lambda *_a, **_kw: _graph.Scope(
+            packages=(seed_pkg, consumer_pkg),
+            tests={"packages/consumer": ()},
+            test_dependents=frozenset({"packages/consumer"}),
+        ),
+    )
+    _, ast_dec = _quality._narrow_branch_decision(
+        ws, ctx, candidates, decision, base="main", has_primary=False
+    )
+    assert {_proved.unit_id(r.name, t) for r, t, _ in ast_dec.running} == {
+        "test.unit@packages/alpha"
+    }

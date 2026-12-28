@@ -34,3 +34,6 @@ requires = ["ruff"]
 
 [docs]
 name = "toolroom.registry"
+
+[tests]
+selection = "on"

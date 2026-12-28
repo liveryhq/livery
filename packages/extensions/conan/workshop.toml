@@ -2,3 +2,6 @@
 # The conan extension's own tests build a native library against conan
 # and the cmake-conan provider.
 requires = ["cmake", "ninja", "conan", "cmake_conan"]
+
+[tests]
+selection = "on"

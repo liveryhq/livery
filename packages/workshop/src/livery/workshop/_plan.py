@@ -678,8 +678,24 @@ def _classify_changes(
             reason="root or unexplained change",
         )
 
+    has_contract = (root / "workshop.toml").is_file()
+    legs = tuple(all_check_legs(root)) if has_contract else ()
+    can_query_store = (
+        store is not None
+        or fetch_reads
+        or (
+            (root / ".git").exists()
+            and git.call(root, "remote", "get-url", "origin").code == 0
+        )
+    )
     affected_units: list[tuple[str, bool, bool]] = []
     for package in scope.packages:
+        if (
+            package.path in scope.test_dependents
+            and package.test_selection == "on"
+            and (scope.tests.get(package.path) == () or can_query_store)
+        ):
+            continue
         affected_units.append((package.path, is_platform_neutral(package), True))
     for ex_path in scope.examples:
         ex_pkg = next((p for p in packages if p.path == ex_path), None)
@@ -762,53 +778,42 @@ def _classify_changes(
                 )
             )
 
-    if not affected_units or all(neutral for _, neutral, _ in affected_units):
-        has_contract = (root / "workshop.toml").is_file()
-        legs = tuple(all_check_legs(root)) if has_contract else ()
-        can_query_store = (
-            store is not None
-            or fetch_reads
-            or (
-                (root / ".git").exists()
-                and git.call(root, "remote", "get-url", "origin").code == 0
-            )
+    if (
+        not affected_units or all(neutral for _, neutral, _ in affected_units)
+    ) and can_query_store:
+        try:
+            before_ref = resolve_before()
+        except git.GitError:
+            before_ref = ""
+        item_hits, item_why = affected_recorded_items(
+            root,
+            changed,
+            before=before_ref,
+            store=store,
+            legs=legs,
+            fetch_on_miss=fetch_reads,
         )
-        if can_query_store:
-            try:
-                before_ref = resolve_before()
-            except git.GitError:
-                before_ref = ""
-            item_hits, item_why = affected_recorded_items(
-                root,
-                changed,
-                before=before_ref,
-                store=store,
-                legs=legs,
-                fetch_on_miss=fetch_reads,
+        if item_why:
+            return _ChangeClassification(
+                "full",
+                skip_check=False,
+                skip_docs=skip_docs,
+                single_runner=False,
+                reason=f"recorded item read-sets unavailable ({item_why})",
             )
-            if item_why:
-                return _ChangeClassification(
-                    "full",
-                    skip_check=False,
-                    skip_docs=skip_docs,
-                    single_runner=False,
-                    reason=f"recorded item read-sets unavailable ({item_why})",
+        for step_name, items in item_hits.items():
+            step_record = steps_by_name.get(step_name)
+            step_neutral = (
+                step_record.platform_independent if step_record is not None else False
+            )
+            for item in items:
+                owner = _item_owner_package(root, packages, item)
+                neutral = step_neutral or (
+                    owner is not None and is_platform_neutral(owner)
                 )
-            for step_name, items in item_hits.items():
-                step_record = steps_by_name.get(step_name)
-                step_neutral = (
-                    step_record.platform_independent
-                    if step_record is not None
-                    else False
+                affected_units.append(
+                    (f"{step_name}@{item}", neutral, not step_neutral)
                 )
-                for item in items:
-                    owner = _item_owner_package(root, packages, item)
-                    neutral = step_neutral or (
-                        owner is not None and is_platform_neutral(owner)
-                    )
-                    affected_units.append(
-                        (f"{step_name}@{item}", neutral, not step_neutral)
-                    )
 
     if not affected_units:
         return _ChangeClassification(
