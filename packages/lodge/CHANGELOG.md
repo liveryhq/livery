@@ -2,6 +2,16 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.2.3] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+
+### Changed
+
+- Retire Toolenv for Env and migrate .toolenv to .toolroom by @willemkokke
+
 ## [0.2.2] - 2026-12-26
 
 ### Added
