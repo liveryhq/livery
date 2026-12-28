@@ -747,7 +747,7 @@ def test_remaining_branch_coverage(
     _editable.rebuild_editable(ws, top_pkg, instrument_coverage=True)
 
     # _coverage: receipt without matching file -> PATH; empty item dir -> zeros.
-    receipt_dir = ws / ".toolenv" / "receipts"
+    receipt_dir = ws / ".toolroom" / "receipts"
     receipt_dir.mkdir(parents=True)
     (receipt_dir / "llvm_tools.json").write_text(
         json.dumps(

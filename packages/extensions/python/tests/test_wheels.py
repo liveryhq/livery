@@ -425,8 +425,8 @@ def test_audit_stable_wheels_and_abi3audit_resolution(
     )
     assert _wheels._resolve_abi3audit(root) == str(tool_dir / exe)
 
-    # Receipt with mode == "link" -> .toolenv/bin/abi3audit.
-    link_dir = root / ".toolenv" / "bin"
+    # Receipt with mode == "link" -> .toolroom/bin/abi3audit.
+    link_dir = root / ".toolroom" / "bin"
     link_dir.mkdir(parents=True)
     (link_dir / exe).write_text("", encoding="utf-8")
     monkeypatch.setattr(

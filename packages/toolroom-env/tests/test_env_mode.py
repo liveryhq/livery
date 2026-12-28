@@ -1,4 +1,4 @@
-"""Tests for generic ``env`` resolution mode across lock, graph, store, and toolenv."""
+"""Tests for generic ``env`` resolution mode across lock, graph, store, and Env."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import pytest
 from livery.strongroom import digest_of
 from livery.toolroom.env import (
     Catalogue,
+    Env,
+    EnvError,
     Graph,
     Home,
     Lock,
@@ -22,8 +24,6 @@ from livery.toolroom.env import (
     Store,
     StoreError,
     Surface,
-    Toolenv,
-    ToolenvError,
     ToolReceipt,
     _engine,
     host_key,
@@ -247,10 +247,10 @@ def test_store_supply_env_and_find_in_env_bin(
     assert not home.tools.exists()
 
 
-def test_toolenv_env_mode_lifecycle_caching_gaps_and_checks(
+def test_env_mode_lifecycle_caching_gaps_and_checks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``Toolenv`` creates, stat-caches, checks, and validates ``env``-mode receipts."""
+    """``Env`` creates, stat-caches, checks, and validates ``env``-mode receipts."""
     cat = _catalogue(
         tmp_path,
         Record(
@@ -262,7 +262,7 @@ def test_toolenv_env_mode_lifecycle_caching_gaps_and_checks(
     home = Home(tmp_path / "home")
     project = tmp_path / "project"
     project.mkdir()
-    toolenv = Toolenv.for_project(project)
+    env = Env.for_project(project)
     env_bin = project / ".venv" / ("Scripts" if sys.platform == "win32" else "bin")
     env_bin.mkdir(parents=True)
     pytest_exe = env_bin / _exe("pytest")
@@ -272,7 +272,7 @@ def test_toolenv_env_mode_lifecycle_caching_gaps_and_checks(
     lock = Lock((HERE,), {"pytest": Locked("9.1.1", source="records", env=True)})
 
     # First create probes env_bin, writes env receipt, touches zero toolroom/uv/ dirs.
-    done = toolenv.create(
+    done = env.create(
         lock,
         cat,
         home=home,
@@ -292,7 +292,7 @@ def test_toolenv_env_mode_lifecycle_caching_gaps_and_checks(
     assert receipt.stamp["path"] == str(pytest_exe)
     assert done[0].installed is False
     assert not home.uv.exists()
-    assert toolenv.check(lock, host=HERE) == {"pytest": ""}
+    assert env.check(lock, host=HERE) == {"pytest": ""}
 
     # Second create reuses fresh env receipt via stat cache without probing.
     monkeypatch.setattr(
@@ -300,7 +300,7 @@ def test_toolenv_env_mode_lifecycle_caching_gaps_and_checks(
         "read_version",
         lambda argv: (_ for _ in ()).throw(AssertionError("should not probe")),
     )
-    cached = toolenv.create(
+    cached = env.create(
         lock,
         cat,
         home=home,
@@ -310,54 +310,54 @@ def test_toolenv_env_mode_lifecycle_caching_gaps_and_checks(
     assert cached[0].receipt == receipt
 
     # Cache misses cleanly when floor rises, env_bin moves, version bumps, or receipt corrupts.
-    assert toolenv._fresh_env_receipt("pytest", "9.1.1", None, "") is None
-    assert toolenv._fresh_env_receipt("pytest", "9.1.1", tmp_path / "other", "") is None
-    assert toolenv._fresh_env_receipt("pytest", "9.2.0", env_bin, "") is None
-    assert toolenv._fresh_env_receipt("pytest", "9.1.1", env_bin, "9.5") is None
+    assert env._fresh_env_receipt("pytest", "9.1.1", None, "") is None
+    assert env._fresh_env_receipt("pytest", "9.1.1", tmp_path / "other", "") is None
+    assert env._fresh_env_receipt("pytest", "9.2.0", env_bin, "") is None
+    assert env._fresh_env_receipt("pytest", "9.1.1", env_bin, "9.5") is None
 
     # Modifying the env binary invalidates both check() and _fresh_env_receipt().
     pytest_exe.write_text("#!/bin/sh\necho pytest 9.2.0 updated\n", encoding="utf-8")
-    assert toolenv._fresh_env_receipt("pytest", "9.1.1", env_bin, "") is None
-    check_changed = toolenv.check(lock, host=HERE)
+    assert env._fresh_env_receipt("pytest", "9.1.1", env_bin, "") is None
+    check_changed = env.check(lock, host=HERE)
     assert check_changed == {"pytest": "env binary changed since receipt was written"}
 
     # Updating lock + re-running create re-probes and updates the receipt.
     monkeypatch.setattr(_engine, "read_version", lambda argv: "pytest 9.2.0")
     lock_v2 = Lock((HERE,), {"pytest": Locked("9.2.0", source="records", env=True)})
-    updated = toolenv.create(lock_v2, cat, home=home, env_bin=env_bin)
+    updated = env.create(lock_v2, cat, home=home, env_bin=env_bin)
     assert updated[0].receipt is not None
     assert updated[0].receipt.version == "9.2.0"
-    assert toolenv.check(lock_v2, host=HERE) == {"pytest": ""}
+    assert env.check(lock_v2, host=HERE) == {"pytest": ""}
 
     # Source mismatch checks (env receipt vs store lock, store receipt vs env lock).
     store_lock = Lock((HERE,), {"pytest": Locked("9.2.0", source="records", env=False)})
-    assert toolenv.check(store_lock, host=HERE) == {
+    assert env.check(store_lock, host=HERE) == {
         "pytest": "receipt is from env, lock requires store"
     }
     store_receipt = ToolReceipt(
         "pytest", "9.2.0", HERE, "pypi", "path", tool_dir=str(env_bin), source="store"
     )
-    store_receipt.save(toolenv.receipts_dir / "pytest.json")
-    assert toolenv._fresh_env_receipt("pytest", "9.2.0", env_bin, "") is None
-    assert toolenv.check(lock_v2, host=HERE) == {
+    store_receipt.save(env.receipts_dir / "pytest.json")
+    assert env._fresh_env_receipt("pytest", "9.2.0", env_bin, "") is None
+    assert env.check(lock_v2, host=HERE) == {
         "pytest": "receipt is from store, lock requires env"
     }
 
     # Corrupt receipt returns None from _fresh_env_receipt.
-    (toolenv.receipts_dir / "pytest.json").write_text("{bad", encoding="utf-8")
-    assert toolenv._fresh_env_receipt("pytest", "9.2.0", env_bin, "") is None
+    (env.receipts_dir / "pytest.json").write_text("{bad", encoding="utf-8")
+    assert env._fresh_env_receipt("pytest", "9.2.0", env_bin, "") is None
 
     # Floor failure under strict=True and strict=False names the site.
     monkeypatch.setattr(_engine, "read_version", lambda argv: "pytest 8.0.0")
-    with pytest.raises(ToolenvError, match=r"python\.dev-group requires pytest>=9\.0"):
-        toolenv.create(
+    with pytest.raises(EnvError, match=r"python\.dev-group requires pytest>=9\.0"):
+        env.create(
             lock_v2,
             cat,
             home=home,
             floors={"pytest": ("9.0", "python.dev-group")},
             env_bin=env_bin,
         )
-    soft = toolenv.create(
+    soft = env.create(
         lock_v2,
         cat,
         home=home,

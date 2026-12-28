@@ -302,7 +302,7 @@ def test_resolve_node_and_node_env(
         _node.resolve_node()
 
     # A corrupt receipt refuses (no ambient PATH fallback).
-    receipt = tmp_path / ".toolenv" / "receipts" / "node.json"
+    receipt = tmp_path / ".toolroom" / "receipts" / "node.json"
     receipt.parent.mkdir(parents=True)
     receipt.write_text("{not json\n", encoding="utf-8")
     with pytest.raises(Failed, match="node"):

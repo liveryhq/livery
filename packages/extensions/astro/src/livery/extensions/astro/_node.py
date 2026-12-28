@@ -44,7 +44,7 @@ def resolve_node(root: Path | None = None) -> Path:
     """Return the path to the pinned ``node`` executable strictly from receipts.
 
     Raises:
-        Failed: when ``node`` is absent from ``.toolenv``, naming ``fm sync``.
+        Failed: when ``node`` is absent from ``.toolroom``, naming ``fm sync``.
     """
     ws_root = root if root is not None else workspace_root()
     if ws_root is None:

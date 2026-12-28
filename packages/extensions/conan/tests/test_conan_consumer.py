@@ -208,8 +208,8 @@ def test_conan_tools_without_provider_and_install_consumer_flow(
     conan_home = tmp_path / "conan-home"
     out_dir = tmp_path / "out"
 
-    # Corrupt .toolenv/receipts makes _ninja_available return False (no PATH fallback).
-    bad_receipts = root / ".toolenv" / "receipts"
+    # Corrupt .toolroom/receipts makes _ninja_available return False (no PATH fallback).
+    bad_receipts = root / ".toolroom" / "receipts"
     bad_receipts.mkdir(parents=True)
     (bad_receipts / "ninja.json").write_text("{corrupt", encoding="utf-8")
     assert _consumer._ninja_available(root, {"PATH": str(conan_bin)}) is False
@@ -399,7 +399,7 @@ def test_cmake_conan_environment_and_container_helpers_cover_both_modes(
     )
     assert _consumer.conan_version(root, str(bin_dir)) == "2.35.0"
 
-    receipts_dir = root / ".toolenv" / "receipts"
+    receipts_dir = root / ".toolroom" / "receipts"
     receipts_dir.mkdir(parents=True)
     provider = tmp_path / "provider" / "conan_provider.cmake"
     provider.parent.mkdir(parents=True)
@@ -689,7 +689,7 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     _consumer.check_rust_staticlib_closure(app_dir, tmp_path / "no-ws")
 
     # rust_build_env merges pinned rust receipt PATH once and handles missing receipt.
-    receipts_dir = root / ".toolenv" / "receipts"
+    receipts_dir = root / ".toolroom" / "receipts"
     receipts_dir.mkdir(parents=True, exist_ok=True)
     no_receipt_env = _consumer.rust_build_env(root, {"PATH": "/usr/bin"})
     assert no_receipt_env["PATH"] == "/usr/bin"
@@ -885,7 +885,7 @@ def test_cmake_conan_environment_linux_sets_and_mounts_uv_cache(
     uv_exe = uv_bin_dir / ("uv.exe" if sys.platform == "win32" else "uv")
     uv_exe.write_text("#!/bin/sh\n", encoding="utf-8")
     uv_exe.chmod(0o755)
-    receipts_dir = root / ".toolenv" / "receipts"
+    receipts_dir = root / ".toolroom" / "receipts"
     receipts_dir.mkdir(parents=True)
     (receipts_dir / "uv.json").write_text(
         json.dumps(

@@ -36,7 +36,7 @@ from livery.workshop.testing import (
     CLAUSES,
     Clause,
     Subject,
-    materialise_test_toolenv,
+    materialise_test_env,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -71,7 +71,7 @@ def registered() -> Iterator[tuple[StepRecord, ...]]:
 def _provision_tool(root: Path, tool_name: str, _version: str) -> bool:
     root.mkdir(parents=True, exist_ok=True)
     try:
-        materialise_test_toolenv(root, REPO_ROOT, (tool_name,), offline=True)
+        materialise_test_env(root, REPO_ROOT, (tool_name,), offline=True)
     except Failed:
         return False
     return True

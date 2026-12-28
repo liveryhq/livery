@@ -184,7 +184,7 @@ def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
         ensured = store.supply("rust", record.kind, "1.100.1", deployment)
     except (StoreError, OSError):
         return False
-    receipt_dir = root / ".toolenv" / "receipts"
+    receipt_dir = root / ".toolroom" / "receipts"
     receipt_dir.mkdir(parents=True, exist_ok=True)
     receipt = {
         "schema": 1,

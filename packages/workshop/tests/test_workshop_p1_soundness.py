@@ -213,7 +213,7 @@ def test_toolroom_lock_moves_astro_and_wakes_only_matching_pytest_items(
         fp_pytest_0 = _proved.step_fingerprint(pytest_rec, ctx, "packages/app")
 
         # Provide a receipt mapping npm -> node (as toolroom writes on sync).
-        receipts = tmp_path / ".toolenv" / "receipts"
+        receipts = tmp_path / ".toolroom" / "receipts"
         receipts.mkdir(parents=True)
         (receipts / "node.json").write_text(
             '{"tool": "node", "entry_points": ["node", "npm"]}\n',
@@ -606,7 +606,7 @@ def test_p1_edge_paths_receipt_bin_dirs_nongit_narrowing_and_words_skip(
     tool_bin.mkdir(parents=True)
     (tool_bin / "npx.cmd").write_text("", encoding="utf-8")
     (tool_bin / "corepack.exe").write_text("", encoding="utf-8")
-    receipts = tmp_path / ".toolenv" / "receipts"
+    receipts = tmp_path / ".toolroom" / "receipts"
     receipts.mkdir(parents=True)
     (receipts / "bad.json").write_text("{not-json", encoding="utf-8")
     (receipts / "list.json").write_text("[]", encoding="utf-8")

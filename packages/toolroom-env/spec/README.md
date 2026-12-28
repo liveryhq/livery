@@ -16,7 +16,7 @@ business.
 | [record.md](record.md) | `.jsonl` tool records, 4-layer layout inheritance, deployment resolution, `version_key`, and refusals |
 | [index.md](index.md) | `pointer.json`, per-tool strongroom trees, HTTP layout, and local-record layering |
 | [lock.md](lock.md) | TOML `toolroom.lock` (`schema = 1`), embedded delegated graphs, canonical bytes, and resolution |
-| [toolenv.md](toolenv.md) | `.toolenv/` layout (`bin/`, `.links.json`, Windows trampolines, `receipts/`, `toolenv.json`), `host-allowed` stat stamps, and shell emission |
+| [env.md](env.md) | `.toolroom/` layout (`bin/`, `.links.json`, Windows trampolines, `receipts/`, `toolroom.json`, `stubs.json`), `host-allowed` stat stamps, and shell emission |
 
 ## Golden vectors and conformance
 
@@ -27,10 +27,10 @@ business.
   - [vectors/scope.json](vectors/scope.json)
   - [vectors/record.json](vectors/record.json)
   - [vectors/lock.json](vectors/lock.json)
-  - [vectors/toolenv.json](vectors/toolenv.json)
+  - [vectors/env.json](vectors/env.json)
 - [conformance/README.md](conformance/README.md) and
   [conformance/lifecycle.json](conformance/lifecycle.json) pin end-to-end
-  toolenv lifecycle behaviour (`create`, `refresh`, `check`, `remove`,
+  environment lifecycle behaviour (`create`, `refresh`, `check`, `remove`,
   `host-allowed`, and offline mirror rebuild).
 
 ## Running conformance

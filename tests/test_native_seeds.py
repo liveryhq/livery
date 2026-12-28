@@ -148,9 +148,9 @@ def test_a_tidy_finding_in_a_seeded_member_turns_the_gate_red(
     if not _tidy_supplied():
         pytest.skip("clang-tidy/cmake/ninja not supplied in toolroom on this leg")
 
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
-    materialise_test_toolenv(
+    materialise_test_env(
         tmp_path, Path(__file__).resolve().parents[1], ("cmake", "ninja"), offline=True
     )
 

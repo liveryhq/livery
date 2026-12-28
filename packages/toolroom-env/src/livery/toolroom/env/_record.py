@@ -270,7 +270,7 @@ class Layout:
             under a platform-suffixed name lands under its command name.
         executables: Install-relative paths of internal helper binaries
             that must retain executable mode bits without being linked
-            into `.toolenv/bin/`.
+            into `.toolroom/bin/`.
     """
 
     root: str | None = None

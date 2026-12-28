@@ -1,4 +1,4 @@
-"""Tests for `Toolenv`: create, idempotent refresh, emit, check, remove, and Home.envs."""
+"""Tests for `Env`: create, idempotent refresh, emit, check, remove, and Home.envs."""
 
 from __future__ import annotations
 
@@ -12,9 +12,15 @@ import pytest
 from livery.strongroom import Store as ObjectStore
 from livery.strongroom import digest_of
 from livery.toolroom.env import (
-    DEFAULT_TOOLENV,
+    DEFAULT_ENV_DIR,
+    ENV_META,
+    LEGACY_ENV_DIR,
+    LEGACY_ENV_META,
+    STUBS_META,
     Artifact,
     Catalogue,
+    Env,
+    EnvError,
     Graph,
     Home,
     Layout,
@@ -24,8 +30,6 @@ from livery.toolroom.env import (
     RecordDelta,
     StoreError,
     Surface,
-    Toolenv,
-    ToolenvError,
     ToolReceipt,
     _engine,
     host_key,
@@ -70,7 +74,7 @@ def _tea_record(payload: bytes, *, mode: str = "link") -> Record:
     )
 
 
-def test_toolenv_create_refresh_emit_check_and_remove_preserves_store(
+def test_env_create_refresh_emit_check_and_remove_preserves_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     payload = _zip({"tea": b"#!/bin/sh\necho tea\n", "share/cfg": b"ok\n"})
@@ -87,15 +91,15 @@ def test_toolenv_create_refresh_emit_check_and_remove_preserves_store(
     lock.save(lock_file)
 
     home = Home(tmp_path / "home")
-    env = Toolenv.for_project(tmp_path)
-    assert env.directory == tmp_path / DEFAULT_TOOLENV
+    env = Env.for_project(tmp_path)
+    assert env.directory == tmp_path / DEFAULT_ENV_DIR
     assert env.receipts() == {}
     assert env.metadata() == {}
     assert env.emit("posix") == ""
     assert env.emit("windows") == ""
     assert env.remove() is False
 
-    # Create provisions .toolenv/bin and .toolenv/receipts and caches under Home.tools.
+    # Create provisions .toolroom/bin and .toolroom/receipts and caches under Home.tools.
     sources = sources_from_table(
         {"sources": ["mirror", "https://mirror.invalid"]}, tmp_path
     )
@@ -130,8 +134,8 @@ def test_toolenv_create_refresh_emit_check_and_remove_preserves_store(
     assert second[0].installed is False
     assert (env.receipts_dir / "tea.json").stat().st_mtime_ns == mtime_before
 
-    # Shell emission (POSIX and Windows) names .toolenv/bin and env vars.
-    from livery.toolroom.env._toolenv import _posix_path_entry
+    # Shell emission (POSIX and Windows) names .toolroom/bin and env vars.
+    from livery.toolroom.env._env import _posix_path_entry
 
     posix = env.emit("posix")
     assert _posix_path_entry(str(env.bin_dir)) in posix and "export TEA_HOME=" in posix
@@ -144,7 +148,7 @@ def test_toolenv_create_refresh_emit_check_and_remove_preserves_store(
         "missing": "not locked in toolroom.lock"
     }
 
-    # Remove deletes .toolenv/ links, receipts, and metadata while leaving Home.tools intact.
+    # Remove deletes .toolroom/ links, receipts, and metadata while leaving Home.tools intact.
     cached_view = home.tool_dir("tea", "1.0.0", dep_digest)
     assert cached_view.is_dir()
     assert env.remove() is True
@@ -152,7 +156,7 @@ def test_toolenv_create_refresh_emit_check_and_remove_preserves_store(
     assert cached_view.is_dir()
 
 
-def test_toolenv_named_path_mode_pruning_and_refusals(
+def test_env_named_path_mode_pruning_and_refusals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     payload = _zip({"tea": b"#!/bin/sh\necho tea\n", "share/cfg": b"ok\n"})
@@ -176,7 +180,7 @@ def test_toolenv_named_path_mode_pruning_and_refusals(
     ).save(records_dir)
     cat = Catalogue.of_records(records_dir)
     home = Home(tmp_path / "home")
-    env = Toolenv.named(home, "alt")
+    env = Env.named(home, "alt")
     assert env.directory == home.envs / "alt"
 
     # Refusals: missing tool, tool locked for other host, invalid mode.
@@ -189,11 +193,11 @@ def test_toolenv_named_path_mode_pruning_and_refusals(
             "ruff": Locked("0.16.0", on=(other,)),
         },
     )
-    with pytest.raises(ToolenvError, match=r"not in toolroom\.lock"):
+    with pytest.raises(EnvError, match=r"not in toolroom\.lock"):
         env.create(scoped_lock, cat, home=home, names=("ghost",))
-    with pytest.raises(ToolenvError, match="not for this host"):
+    with pytest.raises(EnvError, match="not for this host"):
         env.create(scoped_lock, cat, home=home, names=("ruff",))
-    with pytest.raises(ToolenvError, match="the modes are"):
+    with pytest.raises(EnvError, match="the modes are"):
         mode_of({"tea": "bogus"}, "tea", "download")
 
     # Path mode + stale receipt pruning + receipt_gap + check drift/mismatch.
@@ -255,7 +259,7 @@ def test_toolenv_named_path_mode_pruning_and_refusals(
         ToolReceipt.load(bad_rec)
 
 
-def test_toolenv_allow_host_stat_caching_delegated_graph_and_home_sweep(
+def test_env_allow_host_stat_caching_delegated_graph_and_home_sweep(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     records_dir = tmp_path / "records"
@@ -288,7 +292,7 @@ def test_toolenv_allow_host_stat_caching_delegated_graph_and_home_sweep(
     ).save(records_dir)
     cat = Catalogue.of_records(records_dir)
     home = Home(tmp_path / "home")
-    env = Toolenv.for_project(tmp_path)
+    env = Env.for_project(tmp_path)
 
     # Create fake host binary for allow-host stat caching test.
     fake_bin = tmp_path / "hostbin"
@@ -325,7 +329,7 @@ def test_toolenv_allow_host_stat_caching_delegated_graph_and_home_sweep(
     # Floor failure on system-check includes site name under strict=True and reports under strict=False.
     monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 1.0.0")
     strict_lock = Lock((HERE,), {"git": Locked("2.40.0", allow_host=False)})
-    with pytest.raises(ToolenvError, match=r"workshop\.toml requires git>=2\.30"):
+    with pytest.raises(EnvError, match=r"workshop\.toml requires git>=2\.30"):
         env.create(
             strict_lock, cat, home=home, floors={"git": ("2.30", "workshop.toml")}
         )
@@ -378,11 +382,11 @@ def test_toolenv_allow_host_stat_caching_delegated_graph_and_home_sweep(
     assert source_mark(str(idx)).startswith("sha256:")
 
 
-def test_toolenv_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
+def test_env_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exercise runtime ordering, host-runtime caching, check gaps, and remove edges."""
-    from livery.toolroom.env._toolenv import _runtimes_first, _stamp
+    from livery.toolroom.env._env import _runtimes_first, _stamp
 
     assert _stamp(tmp_path / "missing") == {}
 
@@ -429,7 +433,7 @@ def test_toolenv_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
     monkeypatch.setattr(_engine, "read_version", lambda argv: "v22.5.0")
 
     home = Home(tmp_path / "home")
-    env = Toolenv.for_project(tmp_path)
+    env = Env.for_project(tmp_path)
     first = env.create(lock, cat, home=home, names=("node",))
     assert first[0].receipt is not None and first[0].receipt.source == "host"
     second = env.create(lock, cat, home=home, names=("node",))
@@ -467,7 +471,7 @@ def test_toolenv_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
     )
 
     missing_lock = Lock((HERE,), {"node": Locked("9.9.9")})
-    with pytest.raises(ToolenvError, match=r"not locked for"):
+    with pytest.raises(EnvError, match=r"not locked for"):
         env.create(missing_lock, cat, home=home)
     soft = env.create(missing_lock, cat, home=home, strict=False)
     assert soft[0].receipt is None and "not locked for" in soft[0].failure
@@ -484,8 +488,8 @@ def test_toolenv_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
     assert Catalogue.at(str(index), home=home).tools == {}
 
 
-def test_toolenv_emit_posix_converts_windows_drive_paths(tmp_path: Path) -> None:
-    env = Toolenv.for_project(tmp_path)
+def test_env_emit_posix_converts_windows_drive_paths(tmp_path: Path) -> None:
+    env = Env.for_project(tmp_path)
     env.receipts_dir.mkdir(parents=True)
     ToolReceipt(
         "ruff",
@@ -501,10 +505,10 @@ def test_toolenv_emit_posix_converts_windows_drive_paths(tmp_path: Path) -> None
     assert r"C:\Users\dev\.local\share\footman\toolroom\tools\ruff@0.17.6;E:" in win
 
 
-def test_toolenv_create_refuses_deployment_digest_mismatch_before_supplying(
+def test_env_create_refuses_deployment_digest_mismatch_before_supplying(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`Toolenv.create` refuses when the catalogue deployment disagrees with the lock."""
+    """`Env.create` refuses when the catalogue deployment disagrees with the lock."""
     payload = _zip({"tea": b"#!/bin/sh\necho tea\n"})
     records_dir = tmp_path / "records"
     _tea_record(payload).save(records_dir)
@@ -517,10 +521,10 @@ def test_toolenv_create_refuses_deployment_digest_mismatch_before_supplying(
 
     monkeypatch.setattr(_engine.Store, "supply", must_not_supply)
     home = Home(tmp_path / "home")
-    env = Toolenv.for_project(tmp_path)
+    env = Env.for_project(tmp_path)
 
     mismatched = Lock((HERE,), {"tea": Locked("1.0.0", {HERE: pinned_digest})})
-    with pytest.raises(ToolenvError) as exc_info:
+    with pytest.raises(EnvError) as exc_info:
         env.create(mismatched, cat, home=home, offline=True)
     message = str(exc_info.value)
     assert "tea 1.0.0" in message
@@ -533,7 +537,7 @@ def test_toolenv_create_refuses_deployment_digest_mismatch_before_supplying(
 
     # Missing host digest in lock is also refused before supplying.
     unpinned = Lock((HERE,), {"tea": Locked("1.0.0", {})})
-    with pytest.raises(ToolenvError, match=r"pins no deployment digest"):
+    with pytest.raises(EnvError, match=r"pins no deployment digest"):
         env.create(unpinned, cat, home=home, offline=True)
     soft_unpinned = env.create(unpinned, cat, home=home, offline=True, strict=False)
     assert (
@@ -567,8 +571,8 @@ def test_two_checkouts_with_different_deployments_of_same_version_coexist(
     lock_b = Lock((HERE,), {"tea": Locked("1.0.0", {HERE: dep_b})})
     assert dep_a != dep_b
 
-    env_a = Toolenv.for_project(tmp_path / "proj-a")
-    env_b = Toolenv.for_project(tmp_path / "proj-b")
+    env_a = Env.for_project(tmp_path / "proj-a")
+    env_b = Env.for_project(tmp_path / "proj-b")
     res_a = env_a.create(lock_a, cat_a, home=home, sources=src, offline=True)
     res_b = env_b.create(lock_b, cat_b, home=home, sources=src, offline=True)
     assert res_a[0].receipt is not None and res_b[0].receipt is not None
@@ -581,7 +585,7 @@ def test_two_checkouts_with_different_deployments_of_same_version_coexist(
     assert env_b.check(lock_b, host=HERE) == {"tea": ""}
 
 
-def test_toolenv_records_and_checks_delegated_graph_digest(
+def test_env_records_and_checks_delegated_graph_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Delegated tool receipts pin `locked.graph.digest`, detect drift, and re-supply."""
@@ -601,7 +605,7 @@ def test_toolenv_records_and_checks_delegated_graph_digest(
     ).save(records_dir)
     cat = Catalogue.of_records(records_dir)
     home = Home(tmp_path / "home")
-    env = Toolenv.for_project(tmp_path)
+    env = Env.for_project(tmp_path)
 
     import sys
 
@@ -642,3 +646,67 @@ def test_toolenv_records_and_checks_delegated_graph_digest(
     assert second[0].receipt.deployment == str(g2.digest)
     assert second[0].receipt.tool_dir != first[0].receipt.tool_dir
     assert env.check(lock2, host=HERE) == {"ruff": ""}
+
+
+def test_env_legacy_dir_and_metadata_migration_and_stubs_removal(
+    tmp_path: Path,
+) -> None:
+    """`Env` migrates legacy metadata/dirs, keeps user files, and deletes `stubs.json`."""
+    payload = _zip({"tea": b"#!/bin/sh\necho tea\n", "share/cfg": b"ok\n"})
+    mirror_dir = tmp_path / "mirror"
+    ObjectStore.create(mirror_dir).put(payload)
+    records_dir = tmp_path / "records"
+    _tea_record(payload, mode="link").save(records_dir)
+    cat = Catalogue.of_records(records_dir)
+    dep = cat.deployment("tea", "1.0.0", HERE).digest()
+    lock = Lock((HERE,), {"tea": Locked("1.0.0", {HERE: dep})})
+    sources = sources_from_table({"sources": ["mirror"]}, tmp_path)
+    home = Home(tmp_path / "home")
+
+    # 1. `Env.metadata()` falls back to legacy metadata when `toolroom.json` is absent.
+    proj_meta = tmp_path / "proj-meta"
+    env_meta = Env.for_project(proj_meta)
+    env_meta.directory.mkdir(parents=True)
+    legacy_meta_file = env_meta.directory / LEGACY_ENV_META
+    legacy_meta_file.write_text(
+        f'{{"schema": 1, "host": "{HERE}", "lock": "/old/toolroom.lock"}}\n',
+        encoding="utf-8",
+    )
+    assert env_meta.metadata()["lock"] == "/old/toolroom.lock"
+
+    # Writing metadata replaces the legacy file with `toolroom.json`.
+    env_meta.create(lock, cat, home=home, sources=sources, offline=True)
+    assert (env_meta.directory / ENV_META).is_file()
+    assert not legacy_meta_file.exists()
+
+    # 2. `Env.remove()` removes `stubs.json`, `toolroom.json`, and legacy metadata.
+    env_meta.stubs_meta_path.write_text('{"schema": 1, "targets": {}}\n', "utf-8")
+    legacy_meta_file.write_text('{"schema": 1}\n', encoding="utf-8")
+    assert env_meta.remove() is True
+    assert not env_meta.directory.exists()
+
+    # 3. `Env.create()` removes a managed legacy directory automatically.
+    proj_clean = tmp_path / "proj-clean"
+    legacy_clean = proj_clean / LEGACY_ENV_DIR
+    (legacy_clean / "bin").mkdir(parents=True)
+    (legacy_clean / "receipts").mkdir(parents=True)
+    (legacy_clean / LEGACY_ENV_META).write_text('{"schema": 1}\n', encoding="utf-8")
+    (legacy_clean / STUBS_META).write_text('{"schema": 1}\n', encoding="utf-8")
+    env_clean = Env.for_project(proj_clean)
+    env_clean.create(lock, cat, home=home, sources=sources, offline=True)
+    assert env_clean.directory.is_dir()
+    assert not legacy_clean.exists()
+
+    # 4. Unrelated user files inside the legacy directory are preserved untouched.
+    proj_keep = tmp_path / "proj-keep"
+    legacy_keep = proj_keep / LEGACY_ENV_DIR
+    (legacy_keep / "bin").mkdir(parents=True)
+    (legacy_keep / LEGACY_ENV_META).write_text('{"schema": 1}\n', encoding="utf-8")
+    note = legacy_keep / "notes.txt"
+    note.write_text("user note\n", encoding="utf-8")
+    Env.for_project(proj_keep).create(
+        lock, cat, home=home, sources=sources, offline=True
+    )
+    assert not (legacy_keep / "bin").exists()
+    assert not (legacy_keep / LEGACY_ENV_META).exists()
+    assert note.read_text(encoding="utf-8") == "user note\n"

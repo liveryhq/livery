@@ -1,7 +1,7 @@
 """Standalone `toolroom` command-line interface (zero footman/workshop dependency).
 
 Provides `lock`, `create`, `env`, `list`, `check`, `audit`, `remove`,
-`drop`, and `run` over [livery.toolroom.env.Toolenv][],
+`drop`, and `run` over [livery.toolroom.env.Env][],
 [livery.toolroom.env.Catalogue][], and [livery.toolroom.env.Home][].
 """
 
@@ -22,6 +22,8 @@ from livery.toolroom.env import (
     LOCK_FILE,
     Catalogue,
     CatalogueError,
+    Env,
+    EnvError,
     Home,
     Lock,
     LockError,
@@ -30,8 +32,6 @@ from livery.toolroom.env import (
     SpecError,
     StoreError,
     TableError,
-    Toolenv,
-    ToolenvError,
     __version__,
     parse_exclude_newer,
     parse_hosts,
@@ -75,18 +75,18 @@ def _config_path(directory: Path, explicit: str | None) -> Path | None:
     return present[0] if len(present) == 1 else None
 
 
-def _resolve_target(home: Home, target: str | None) -> Toolenv:
-    """Resolve a positional `[path|name]` argument to a `Toolenv`."""
+def _resolve_target(home: Home, target: str | None) -> Env:
+    """Resolve a positional `[path|name]` argument to an `Env`."""
     if not target:
-        return Toolenv.for_project(Path.cwd())
+        return Env.for_project(Path.cwd())
     candidate = Path(target)
     has_sep = "/" in target or "\\" in target or target.startswith(".")
     if has_sep or candidate.exists():
-        return Toolenv(candidate)
+        return Env(candidate)
     named = home.env_dir(target)
     if named.is_dir():
-        return Toolenv(named)
-    return Toolenv(candidate)
+        return Env(named)
+    return Env(candidate)
 
 
 def _table_requirements(
@@ -205,13 +205,13 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
 
 def _cmd_create(args: argparse.Namespace, home: Home) -> int:
     if args.path and args.name:
-        raise ToolenvError("pass either a path or --name, not both")
+        raise EnvError("pass either a path or --name, not both")
     if args.name:
-        toolenv = Toolenv.named(home, args.name)
+        env = Env.named(home, args.name)
     elif args.path:
-        toolenv = Toolenv(Path(args.path))
+        env = Env(Path(args.path))
     else:
-        toolenv = Toolenv.for_project(Path.cwd())
+        env = Env.for_project(Path.cwd())
 
     config = Path(args.config) if args.config else None
     project_dir = config.resolve().parent if config is not None else Path.cwd()
@@ -231,7 +231,7 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
     where = str(resolved_config or project_dir)
     floors = _table_floors(table, where=where)
 
-    done = toolenv.create(
+    done = env.create(
         lock,
         catalogue,
         home=home,
@@ -245,7 +245,7 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
     )
     installed = [m.receipt.tool for m in done if m.receipt is not None and m.installed]
     summary = f"installed {', '.join(installed)}" if installed else "up to date"
-    print(f"{toolenv.directory}: {len(done)} tool(s), {summary}")
+    print(f"{env.directory}: {len(done)} tool(s), {summary}")
     for item in done:
         if item.note:
             print(f"  {item.note}")
@@ -253,11 +253,11 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
 
 
 def _cmd_env(args: argparse.Namespace, home: Home) -> int:
-    toolenv = _resolve_target(home, args.target)
+    env = _resolve_target(home, args.target)
     shell: Literal["posix", "windows"] = args.shell or (
         "windows" if sys.platform == "win32" else "posix"
     )
-    output = toolenv.emit(shell)
+    output = env.emit(shell)
     if output:
         sys.stdout.write(output)
     return 0
@@ -266,16 +266,16 @@ def _cmd_env(args: argparse.Namespace, home: Home) -> int:
 def _cmd_list(args: argparse.Namespace, home: Home) -> int:
     _ = args
     if not home.envs.is_dir():
-        print("no named toolenvs")
+        print("no named environments")
         return 0
     entries = sorted(p for p in home.envs.iterdir() if p.is_dir())
     if not entries:
-        print("no named toolenvs")
+        print("no named environments")
         return 0
     for entry in entries:
-        toolenv = Toolenv(entry)
+        env = Env(entry)
         try:
-            receipts = toolenv.receipts()
+            receipts = env.receipts()
         except ValueError as error:
             print(f"{entry.name}  {entry}  (unreadable: {error})")
             continue
@@ -288,8 +288,8 @@ def _cmd_list(args: argparse.Namespace, home: Home) -> int:
 
 
 def _cmd_check(args: argparse.Namespace, home: Home) -> int:
-    toolenv = _resolve_target(home, args.target)
-    meta = toolenv.metadata()
+    env = _resolve_target(home, args.target)
+    meta = env.metadata()
     if args.lock:
         lock_file = Path(args.lock)
     elif meta.get("lock"):
@@ -299,7 +299,7 @@ def _cmd_check(args: argparse.Namespace, home: Home) -> int:
     if not lock_file.is_file():
         raise LockError(f"{lock_file}: not found")
     lock = Lock.load(lock_file)
-    results = toolenv.check(lock)
+    results = env.check(lock)
     problems = 0
     for name, problem in results.items():
         if problem:
@@ -311,11 +311,11 @@ def _cmd_check(args: argparse.Namespace, home: Home) -> int:
 
 
 def _cmd_remove(args: argparse.Namespace, home: Home) -> int:
-    toolenv = _resolve_target(home, args.target)
-    if toolenv.remove():
-        print(f"removed {toolenv.directory}")
+    env = _resolve_target(home, args.target)
+    if env.remove():
+        print(f"removed {env.directory}")
     else:
-        print(f"{toolenv.directory}: not present")
+        print(f"{env.directory}: not present")
     return 0
 
 
@@ -329,7 +329,7 @@ def _parse_run_args(rest: list[str]) -> tuple[str | None, list[str]]:
         before = []
         cmd = list(rest)
     if len(before) > 1:
-        raise ValueError("expected at most one toolenv path or name before `--`")
+        raise ValueError("expected at most one environment path or name before `--`")
     if not cmd:
         raise ValueError("missing command to run; pass `-- <command...>`")
     return (before[0] if before else None), cmd
@@ -341,8 +341,8 @@ def _cmd_run(args: argparse.Namespace, home: Home) -> int:
     except ValueError as error:
         print(f"toolroom run: {error}", file=sys.stderr)
         return 2
-    toolenv = _resolve_target(home, target)
-    paths, extra_env = toolenv.emission()
+    env_dir = _resolve_target(home, target)
+    paths, extra_env = env_dir.emission()
     env = dict(os.environ)
     env.update(extra_env)
     if paths:
@@ -464,18 +464,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_create = sub.add_parser(
         "create",
-        help="Materialise a toolenv from toolroom.lock (defaults to .toolenv).",
+        help="Materialise an environment from toolroom.lock (defaults to .toolroom).",
     )
     p_create.add_argument(
         "path",
         nargs="?",
         default=None,
-        help="Directory for the toolenv (default: .toolenv).",
+        help="Directory for the environment (default: .toolroom).",
     )
     p_create.add_argument(
         "--name",
         default=None,
-        help="Create a named toolenv under <home>/envs/<name>.",
+        help="Create a named environment under <home>/envs/<name>.",
     )
     p_create.add_argument("--lock", default=None, help="Path to toolroom.lock.")
     p_create.add_argument("--config", default=None, help="Explicit config TOML path.")
@@ -486,12 +486,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_create.set_defaults(handler=_cmd_create)
 
-    p_env = sub.add_parser("env", help="Emit shell statements activating a toolenv.")
+    p_env = sub.add_parser(
+        "env", help="Emit shell statements activating an environment."
+    )
     p_env.add_argument(
         "target",
         nargs="?",
         default=None,
-        help="Toolenv path or name (default: .toolenv).",
+        help="Environment path or name (default: .toolroom).",
     )
     p_env.add_argument(
         "--shell",
@@ -501,17 +503,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_env.set_defaults(handler=_cmd_env)
 
-    p_list = sub.add_parser("list", help="List named toolenvs under the machine home.")
+    p_list = sub.add_parser(
+        "list", help="List named environments under the machine home."
+    )
     p_list.set_defaults(handler=_cmd_list)
 
     p_check = sub.add_parser(
-        "check", help="Verify a toolenv's receipts against its lock and disk."
+        "check", help="Verify an environment's receipts against its lock and disk."
     )
     p_check.add_argument(
         "target",
         nargs="?",
         default=None,
-        help="Toolenv path or name (default: .toolenv).",
+        help="Environment path or name (default: .toolroom).",
     )
     p_check.add_argument("--lock", default=None, help="Path to toolroom.lock.")
     p_check.set_defaults(handler=_cmd_check)
@@ -539,13 +543,16 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_remove = sub.add_parser(
         "remove",
-        help="Delete a toolenv's links, receipts, and metadata (keeps cached tools).",
+        help=(
+            "Delete an environment's links, receipts, and metadata"
+            " (keeps cached tools)."
+        ),
     )
     p_remove.add_argument(
         "target",
         nargs="?",
         default=None,
-        help="Toolenv path or name (default: .toolenv).",
+        help="Environment path or name (default: .toolroom).",
     )
     p_remove.set_defaults(handler=_cmd_remove)
 
@@ -567,7 +574,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser(
         "run",
-        help="Run a command with a toolenv activated: run [target] -- <cmd...>",
+        help="Run a command with an environment activated: run [target] -- <cmd...>",
     )
     p_run.add_argument("rest", nargs=argparse.REMAINDER, help="[path|name] -- <cmd...>")
     p_run.set_defaults(handler=_cmd_run)
@@ -589,7 +596,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         RecordError,
         SpecError,
         StoreError,
-        ToolenvError,
+        EnvError,
         ValueError,
         OSError,
     ) as error:

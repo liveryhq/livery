@@ -41,6 +41,8 @@ PTH_CONTENT = (
 )
 
 #: Repository-internal directories and ephemeral files ignored by the observer.
+_DEFAULT_ENV_DIR = ".toolroom"
+LEGACY_ENV_DIR = ".toolenv"
 _IGNORED_DIRS: frozenset[str] = frozenset(
     {
         ".git",
@@ -438,7 +440,7 @@ def _is_allowed_write_relative(relative: str) -> bool:
     """Whether a write under *relative* targets a runner cache or virtualenv."""
     parts = relative.split("/")
     first = parts[0]
-    if first in (".workshop", ".venv", ".toolenv"):
+    if first in (".workshop", ".venv", _DEFAULT_ENV_DIR, LEGACY_ENV_DIR):
         return True
     if ".pytest_cache" in parts:
         return True
@@ -476,7 +478,7 @@ def _prune_sys_path(
                 else real[len(root_prefix_cmp) :].replace("\\", "/")
             )
             first = rel.split("/", 1)[0]
-            if first in (".venv", ".toolenv", ".workshop"):
+            if first in (".venv", _DEFAULT_ENV_DIR, LEGACY_ENV_DIR, ".workshop"):
                 kept.append(entry)
                 continue
             if not any(cmp == a or cmp.startswith(ap) for a, ap in norm_allowed):
@@ -563,7 +565,7 @@ class _ProcessObserver:
         """Repo-relative path for a write/mutation under ``self.root``, or ``None``.
 
         Excludes only the runner's own caches and virtualenvs (``.workshop``,
-        ``.pytest_cache``, ``.venv``, ``.toolenv``, and Python's own ``.pyc``
+        ``.pytest_cache``, ``.venv``, ``.toolroom``, and Python's own ``.pyc``
         writes under ``__pycache__``) plus ``self.out_dir``.
         """
         if not isinstance(raw_path, (str, bytes, os.PathLike)):

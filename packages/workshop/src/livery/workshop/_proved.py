@@ -549,8 +549,12 @@ def unrecorded_fallback_fingerprint(
 
 
 def _receipt_tool_aliases(root: Path) -> dict[str, str]:
-    """Map executable basenames from ``.toolenv/receipts/*.json`` to tool names."""
-    receipts_dir = root / ".toolenv" / "receipts"
+    """Map executable basenames from ``.toolroom/receipts/*.json`` to tool names."""
+    from livery.toolroom.env import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+
+    receipts_dir = root / DEFAULT_ENV_DIR / "receipts"
+    if not receipts_dir.is_dir():
+        receipts_dir = root / LEGACY_ENV_DIR / "receipts"
     if not receipts_dir.is_dir():
         return {}
     aliases: dict[str, str] = {}
@@ -5067,13 +5071,16 @@ class FingerprintContext:
                 for p in root.rglob("*")
                 if p.is_file() and ".git" not in p.parts
             ]
+        from livery.toolroom.env import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+
         listed = tuple(
             path
             for path in sorted(raw_files)
             if path != MARKER
             and not path.startswith("fm-profile")
             and not path.startswith(".workshop/")
-            and not path.startswith(".toolenv/")
+            and not path.startswith(f"{DEFAULT_ENV_DIR}/")
+            and not path.startswith(f"{LEGACY_ENV_DIR}/")
         )
         return cls(root=root, packages=packages, files=listed)
 

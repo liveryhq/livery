@@ -165,11 +165,13 @@ def strip_header(text: str, path: Path, *, size: int = 3) -> str:
 
 
 def _materialised(root: Path, relative: Path) -> Provenance | None:
-    """The answer for a path under ``.workshop/`` or ``.toolenv/``, or None."""
+    """The answer for a path under ``.workshop/`` or ``.toolroom/``, or None."""
     del root
+    from livery.toolroom.env import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+
     prog = footman.prog()
     parts = relative.parts
-    if parts[0] == ".toolenv":
+    if parts[0] in (DEFAULT_ENV_DIR, LEGACY_ENV_DIR):
         return Provenance(
             "checkout state",
             f"written by `{prog} sync` for this checkout alone",
@@ -778,10 +780,12 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
     receipts = local_receipts(root)
     pkg_rendered = rendered_package_files()
     result: dict[str, str] = {}
+    from livery.toolroom.env import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+
     for path in paths:
         relative = Path(path)
         parts = relative.parts
-        if parts and parts[0] == ".toolenv":
+        if parts and parts[0] in (DEFAULT_ENV_DIR, LEGACY_ENV_DIR):
             result[path] = "checkout state"
             continue
         if parts and parts[0] == ".workshop":

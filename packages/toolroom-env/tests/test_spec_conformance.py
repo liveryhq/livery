@@ -21,6 +21,7 @@ from livery.toolroom.env import (
     LOCK_FILE,
     Artifact,
     Catalogue,
+    Env,
     Home,
     Layout,
     Lock,
@@ -28,7 +29,6 @@ from livery.toolroom.env import (
     RecordDelta,
     Requirement,
     Store,
-    Toolenv,
     _engine,
     host_key,
     resolve_lock,
@@ -59,21 +59,21 @@ def _entry_name(name: str) -> str:
     return f"bin/{name}.cmd" if sys.platform == "win32" else f"bin/{name}"
 
 
-def _target_env(project: Path, home: Home, step: dict[str, Any]) -> Toolenv:
+def _target_env(project: Path, home: Home, step: dict[str, Any]) -> Env:
     if step.get("named"):
-        return Toolenv.named(home, step["named"])
+        return Env.named(home, step["named"])
     if step.get("env"):
-        return Toolenv(project / step["env"])
-    return Toolenv.for_project(project)
+        return Env(project / step["env"])
+    return Env.for_project(project)
 
 
 @pytest.mark.parametrize("scenario", _scenarios("lifecycle.json"))
-def test_toolenv_lifecycle_conformance(
+def test_env_lifecycle_conformance(
     scenario: dict[str, Any],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Interpret each lifecycle conformance scenario against `Toolenv`."""
+    """Interpret each lifecycle conformance scenario against `Env`."""
     records_dir = tmp_path / "records"
     mirror_dir = tmp_path / "mirror"
     home = Home(tmp_path / "home")

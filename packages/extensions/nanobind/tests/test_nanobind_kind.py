@@ -80,17 +80,17 @@ def build_rig(tmp_path: Path) -> None:
     """
     if gap := _toolchain_gap():
         pytest.skip(gap)
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
     try:
-        materialise_test_toolenv(
+        materialise_test_env(
             tmp_path,
             REPO_ROOT,
             ("uv", "cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
             offline=True,
         )
     except Exception as error:
-        pytest.skip(f"toolenv unavailable offline: {error}")
+        pytest.skip(f"toolroom env unavailable offline: {error}")
     if gap := _container.conan_tools(tmp_path)[2]:
         pytest.skip(gap)
     import sysconfig

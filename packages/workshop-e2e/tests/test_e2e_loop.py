@@ -383,7 +383,7 @@ def test_the_tree_reset_keeps_what_sync_materialises(
     monkeypatch.setattr(tools, "git", SimpleNamespace(opts=_opts))
     _e2e._align_main(tmp_path)
     cleans = [call for call in calls if call[0] == "clean"]
-    kept = ("-e", ".venv", "-e", "typings", "-e", ".workshop")
+    kept = ("-e", ".venv", "-e", ".toolroom", "-e", "typings", "-e", ".workshop")
     assert cleans == [("clean", "-ndx", *kept), ("clean", "-fdx", *kept)]
     assert "cleaned: dist/" in capsys.readouterr().out
 

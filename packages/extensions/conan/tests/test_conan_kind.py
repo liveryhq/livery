@@ -35,7 +35,7 @@ _FAILURES = (BaseException,)
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
 #: The armed leg needs the host compilers; cmake, ninja and ctest come from
-#: the workspace's toolenv via ``materialise_test_toolenv``. Windows builds
+#: the workspace's toolroom env via ``materialise_test_env``. Windows builds
 #: with MSVC, whose leg is the cmake extension's suite.
 _TOOLCHAIN = ("cc", "c++")
 _MISSING_TOOLS = tuple(tool for tool in _TOOLCHAIN if shutil.which(tool) is None)
@@ -451,9 +451,9 @@ def test_the_rendered_package_configures_from_its_preset(tmp_path: Path) -> None
     gets the same configuration the gate uses.
     """
     from livery.workshop import deployed_tool
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
-    materialise_test_toolenv(tmp_path, REPO_ROOT, ("cmake", "ninja"), offline=True)
+    materialise_test_env(tmp_path, REPO_ROOT, ("cmake", "ninja"), offline=True)
     cmake_bin = str(deployed_tool(tmp_path, "cmake"))
     ninja_bin = str(deployed_tool(tmp_path, "ninja"))
     ctest_bin = str(deployed_tool(tmp_path, "cmake", "ctest"))
@@ -528,13 +528,13 @@ def test_cpp_package_builds_and_tests_each_package_type(
 ) -> None:
     from livery.workshop import deployed_tool
     from livery.workshop._templates import render_member
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
     skip_unless_installed("cmake")
     root = tmp_path / "acme"
     root.mkdir()
     (root / "workshop.toml").write_text(CONTRACT, "utf-8")
-    materialise_test_toolenv(root, REPO_ROOT, ("cmake", "ninja"), offline=True)
+    materialise_test_env(root, REPO_ROOT, ("cmake", "ninja"), offline=True)
     cmake_bin = str(deployed_tool(root, "cmake"))
     ninja_bin = str(deployed_tool(root, "ninja"))
     ctest_bin = str(deployed_tool(root, "cmake", "ctest"))

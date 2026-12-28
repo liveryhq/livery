@@ -90,7 +90,7 @@ def conan_tools(
 ) -> tuple[str, str, str]:
     """Resolve the cmake-conan provider file, conan's directory, and any gap message.
 
-    Reads receipts strictly from *root*'s ``.toolenv`` (pinned by
+    Reads receipts strictly from *root*'s ``.toolroom`` (pinned by
     ``toolroom.lock``) without falling back to ambient ``PATH``. Honours
     ``CMAKE_CONAN_PROVIDER`` for container builds. When *require_provider* is
     False (as for ``PkgConfigDeps`` consumers such as ``rust``), only

@@ -488,13 +488,14 @@ def _conan(package_dir: Path, *args: str, env: dict[str, str] | None = None) -> 
     """
     child_env = {**os.environ, **(env or {})}
     if tools.Tool.is_live(tools.conan):
+        from livery.toolroom.env import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
         from livery.workshop import deployed_tool, undeployed, workspace_root
 
         ws_root = next(
             (
                 p
                 for p in (package_dir, *package_dir.parents)
-                if (p / ".toolenv").is_dir()
+                if (p / DEFAULT_ENV_DIR).is_dir() or (p / LEGACY_ENV_DIR).is_dir()
             ),
             None,
         ) or workspace_root(package_dir)

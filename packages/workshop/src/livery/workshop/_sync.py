@@ -930,7 +930,7 @@ def sync_checkout(
         tools=pre_uv_tools,
         skip=skip_pre_uv_tools,
     )()
-    # Enter the newly materialised toolenv into this task's environment before
+    # Enter the newly materialised environment into this task's environment before
     # prepare_installs (e.g. before-venv providers) and uv_sync (native builds)
     # spawn tools.
     from livery.workshop._env_tasks import apply_entry
@@ -1305,7 +1305,7 @@ def _refresh_env_tools(
     tools: tuple[str, ...] = (),
 ) -> None:
     """Sync ``env``-mode lock versions, receipts, and stubs after ``uv sync``."""
-    from livery.toolroom.env import LOCK_FILE, Toolenv
+    from livery.toolroom.env import LOCK_FILE, Env
     from livery.workshop._tool_tasks import _report
     from livery.workshop._tools import (
         current_lock,
@@ -1338,7 +1338,7 @@ def _refresh_env_tools(
             for line in post_sync_tools(root, strict=False, offline=offline):
                 print(line)
         return
-    results = Toolenv.for_project(root).check(lock, host=host, required=env_names)
+    results = Env.for_project(root).check(lock, host=host, required=env_names)
     stale = tuple(name for name, problem in results.items() if problem)
     if stale:
         done = materialise(root, stale, strict=False, offline=offline)
@@ -1359,6 +1359,11 @@ def _sync_locked_tools(
     tools: tuple[str, ...] = (),
     skip: bool = False,
 ) -> None:
+    from livery.toolroom.env import LEGACY_ENV_DIR, Env
+
+    legacy_dir = root / LEGACY_ENV_DIR
+    if legacy_dir.is_dir():
+        Env(legacy_dir).remove()
     if skip:
         from livery.toolroom.env import LOCK_FILE
         from livery.workshop._tools import post_sync_tools

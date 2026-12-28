@@ -36,7 +36,7 @@ _FAILURES = (BaseException,)
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
 #: The armed leg needs the host compilers; cmake and ninja come from the
-#: workspace's toolenv via ``materialise_test_toolenv``. Windows builds with
+#: workspace's toolroom env via ``materialise_test_env``. Windows builds with
 #: MSVC, whose leg is `needs_msvc`.
 _TOOLCHAIN = ("cc", "c++")
 _MISSING_TOOLS = tuple(tool for tool in _TOOLCHAIN if shutil.which(tool) is None)
@@ -196,14 +196,14 @@ def _render_cpp(tmp_path: Path) -> Package:
     # The native configs come from the step records, as they do at a
     # birth: the template ships none.
     settle_package(destination, closure(("cmake", "conan"), installed_declaration))
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
     wanted = (
         ("cmake", "ninja", "dotnet", "dotnet_coverage")
         if sys.platform == "win32"
         else ("cmake", "ninja")
     )
-    materialise_test_toolenv(tmp_path, REPO_ROOT, wanted, offline=True)
+    materialise_test_env(tmp_path, REPO_ROOT, wanted, offline=True)
     return _package(destination, "acme-native", "cmake", "conan")
 
 
@@ -1074,14 +1074,14 @@ def test_cmake_package_preset_builds_and_tests_without_conan(tmp_path: Path) -> 
     assert "CMAKE_CONAN_PROVIDER" not in (destination / "CMakePresets.json").read_text(
         encoding="utf-8"
     )
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
     wanted = (
         ("cmake", "ninja", "dotnet", "dotnet_coverage")
         if sys.platform == "win32"
         else ("cmake", "ninja")
     )
-    materialise_test_toolenv(tmp_path, REPO_ROOT, wanted, offline=True)
+    materialise_test_env(tmp_path, REPO_ROOT, wanted, offline=True)
     package = _package(destination, "acme-pure", "cmake", "cpp")
     from livery.workshop import deployed_tool
 
@@ -1154,7 +1154,7 @@ def test_run_ctest_oserror_and_live_dotnet_coverage_receipt(
     tool_dir.mkdir()
     exe_name = "dotnet-coverage.exe" if sys.platform == "win32" else "dotnet-coverage"
     (tool_dir / exe_name).write_text("", encoding="utf-8")
-    receipts = tmp_path / ".toolenv" / "receipts"
+    receipts = tmp_path / ".toolroom" / "receipts"
     receipts.mkdir(parents=True)
     ToolReceipt(
         tool="dotnet_coverage",

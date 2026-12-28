@@ -119,7 +119,7 @@ def test_missing_host_linker_or_missing_rust_binary_or_broken_probe_refuses(
     with pytest.raises(Failed, match=r"rust"):
         rust.ensure_toolchain_receipt(root)
 
-    # Fake rustc & cargo binaries in a receipted .toolenv; test probe failure modes.
+    # Fake rustc & cargo binaries in a receipted .toolroom; test probe failure modes.
     from livery.workshop import ToolReceipt
 
     bin_dir = tmp_path / "bin"
@@ -128,7 +128,7 @@ def test_missing_host_linker_or_missing_rust_binary_or_broken_probe_refuses(
     cargo_bin = bin_dir / ("cargo.exe" if sys.platform == "win32" else "cargo")
     rustc_bin.write_text("", encoding="utf-8")
     cargo_bin.write_text("", encoding="utf-8")
-    receipts_dir = root / ".toolenv" / "receipts"
+    receipts_dir = root / ".toolroom" / "receipts"
     receipts_dir.mkdir(parents=True, exist_ok=True)
     ToolReceipt(
         tool="rust",
@@ -232,7 +232,7 @@ def test_rust_conforms(clause: Clause, tmp_path: Path) -> None:
 def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`sync.rust` resolves `.toolenv/receipts/rust.json` and writes the receipt."""
+    """`sync.rust` resolves `.toolroom/receipts/rust.json` and writes the receipt."""
     from livery.workshop import _lifecycle
     from livery.workshop._categories import (
         CONFIGURATION,
@@ -253,7 +253,7 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     assert category_of(pkg, "tests/fixtures/data.json").name == TEST_SUPPORT
     assert category_of(pkg, "Cargo.toml").name == CONFIGURATION
 
-    # Receipt resolution from .toolenv/receipts/rust.json + [toolchain.rust] targets.
+    # Receipt resolution from .toolroom/receipts/rust.json + [toolchain.rust] targets.
     root = _workspace(
         tmp_path / "ws",
         {"core": 'name = "acme-core"\n'},
@@ -269,14 +269,14 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     receipt_file.write_text('{"only": 1}', encoding="utf-8")
     assert rust.read_toolchain_receipt(root) is None
 
-    # Invalid toolenv receipt JSON falls back cleanly in _receipt_bin_dir.
-    toolenv_receipts = root / ".toolenv" / "receipts"
-    toolenv_receipts.mkdir(parents=True)
-    (toolenv_receipts / "rust.json").write_text("{corrupt", encoding="utf-8")
+    # Invalid toolroom receipt JSON falls back cleanly in _receipt_bin_dir.
+    toolroom_receipts = root / ".toolroom" / "receipts"
+    toolroom_receipts.mkdir(parents=True)
+    (toolroom_receipts / "rust.json").write_text("{corrupt", encoding="utf-8")
     assert _toolchain._receipt_bin_dir(root) is None
 
-    # Valid toolenv receipt whose paths do not exist returns None in _receipt_bin_dir.
-    (toolenv_receipts / "rust.json").write_text(
+    # Valid toolroom receipt whose paths do not exist returns None in _receipt_bin_dir.
+    (toolroom_receipts / "rust.json").write_text(
         json.dumps(
             {
                 "host": "macos-arm",
@@ -292,10 +292,10 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     )
     assert _toolchain._receipt_bin_dir(root) is None
 
-    # Valid toolenv receipt with an empty directory falls back to shutil.which.
+    # Valid toolroom receipt with an empty directory falls back to shutil.which.
     empty_bin = tmp_path / "empty-bin"
     empty_bin.mkdir(parents=True)
-    (toolenv_receipts / "rust.json").write_text(
+    (toolroom_receipts / "rust.json").write_text(
         json.dumps(
             {
                 "host": "macos-arm",
@@ -316,12 +316,12 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
         _toolchain._resolve_rust_tool(root, "rustc")
     monkeypatch.undo()
 
-    # Valid toolenv receipt with deployed rustc & cargo binaries.
+    # Valid toolroom receipt with deployed rustc & cargo binaries.
     rust_bin = tmp_path / "tool-rust" / "bin"
     rust_bin.mkdir(parents=True)
     for binary in ("rustc", "cargo"):
         (rust_bin / binary).write_text("#!/bin/sh\n", encoding="utf-8")
-    (toolenv_receipts / "rust.json").write_text(
+    (toolroom_receipts / "rust.json").write_text(
         json.dumps(
             {
                 "host": "macos-arm",

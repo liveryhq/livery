@@ -102,7 +102,7 @@ def _write_receipt(
     deployment: str = "sha256:" + "0" * 64,
     entry_points: list[str] | None = None,
 ) -> None:
-    receipt_dir = root / ".toolenv" / "receipts"
+    receipt_dir = root / ".toolroom" / "receipts"
     receipt_dir.mkdir(parents=True, exist_ok=True)
     receipt = {
         "schema": 1,
@@ -231,14 +231,14 @@ def test_resolve_pkgconf_receipt_modes_and_undeployed_refusal(
         _conan.resolve_pkgconf(root)
 
     # Corrupt receipt JSON falls back to PATH / undeployed.
-    receipts = root / ".toolenv" / "receipts"
+    receipts = root / ".toolroom" / "receipts"
     receipts.mkdir(parents=True)
     (receipts / "pkgconf.json").write_text("{corrupt", encoding="utf-8")
     with pytest.raises(Failed, match="pkgconf is not on PATH"):
         _conan.resolve_pkgconf(root)
 
-    # Mode "link" resolves .toolenv/bin/pkgconf.
-    link_bin = root / ".toolenv" / "bin" / "pkgconf"
+    # Mode "link" resolves .toolroom/bin/pkgconf.
+    link_bin = root / ".toolroom" / "bin" / "pkgconf"
     link_bin.parent.mkdir(parents=True)
     link_bin.write_text("", encoding="utf-8")
     _write_receipt(
@@ -591,7 +591,7 @@ def test_live_rust_library_calls_cpp_package_stdlib_function_via_conan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
 ) -> None:
     """Live proof: ``rust-library`` links and calls ``cpp-package`` via Conan."""
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
     root = tmp_path / "demo"
     root.mkdir()
@@ -603,7 +603,7 @@ def test_live_rust_library_calls_cpp_package_stdlib_function_via_conan(
         encoding="utf-8",
     )
     try:
-        materialise_test_toolenv(
+        materialise_test_env(
             root,
             REPO_ROOT,
             ("cmake", "ninja", "conan", "rust", "pkgconf"),
@@ -1098,7 +1098,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
 ) -> None:
     """Live proof: ``cpp-package`` calls ``rust-c-library`` static, shared, pkg."""
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
     root = tmp_path / "demo"
     root.mkdir()
@@ -1110,7 +1110,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         encoding="utf-8",
     )
     try:
-        materialise_test_toolenv(
+        materialise_test_env(
             root, REPO_ROOT, ("cmake", "ninja", "conan", "rust"), offline=True
         )
     except Failed as exc:
@@ -1214,9 +1214,9 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
     assert saved_tgz.is_file()
 
     # Restore saved archive in fresh CONAN_HOME inside a C++-only dummy workspace
-    # with zero rust receipt in its .toolenv.
+    # with zero rust receipt in its .toolroom.
     from livery.workshop import deployed_tool, try_deployed_tool
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
     ext_root = tmp_path / "ext-ws"
     ext_root.mkdir()
@@ -1226,9 +1226,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         'extensions = ["cmake", "conan"]\n',
         encoding="utf-8",
     )
-    materialise_test_toolenv(
-        ext_root, REPO_ROOT, ("cmake", "ninja", "conan"), offline=True
-    )
+    materialise_test_env(ext_root, REPO_ROOT, ("cmake", "ninja", "conan"), offline=True)
     assert try_deployed_tool(ext_root, "rust") is None
     ext_cmake = deployed_tool(ext_root, "cmake")
     ext_ninja = deployed_tool(ext_root, "ninja")

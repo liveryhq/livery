@@ -153,7 +153,7 @@ def _ref_tree_stats(root: Path, ref: str) -> tuple[int, int]:
 
 def _resolve_tool_bin(tool: str) -> Path:
     """Resolve the pinned toolroom binary for *tool*."""
-    receipt = LIVE_ROOT / ".toolenv" / "receipts" / f"{tool}.json"
+    receipt = LIVE_ROOT / ".toolroom" / "receipts" / f"{tool}.json"
     if receipt.is_file():
         data = json.loads(receipt.read_text(encoding="utf-8"))
         tool_dir = data.get("tool_dir")
@@ -161,13 +161,13 @@ def _resolve_tool_bin(tool: str) -> Path:
             candidate = Path(tool_dir) / tool
             if candidate.is_file():
                 return candidate
-    direct = LIVE_ROOT / ".toolenv" / "bin" / tool
+    direct = LIVE_ROOT / ".toolroom" / "bin" / tool
     if direct.is_file():
         return direct
     found = shutil.which(tool)
     if found is not None:
         return Path(found)
-    pytest.skip(f"locked tool binary {tool!r} not found in .toolenv or PATH")
+    pytest.skip(f"locked tool binary {tool!r} not found in .toolroom or PATH")
 
 
 def _lock_entry(name: str, version: str, source: str, *deps: str) -> str:

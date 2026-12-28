@@ -135,12 +135,12 @@ def test_tools_sync_and_binary_materialization_and_errors(
     from livery.toolroom.env import (
         Artifact,
         Catalogue,
+        Env,
         Home,
         Layout,
         Record,
         RecordDelta,
         Store,
-        Toolenv,
     )
 
     data_root = tmp_path / "data"
@@ -205,7 +205,7 @@ def test_tools_sync_and_binary_materialization_and_errors(
         target.directory.mkdir(parents=True, exist_ok=True)
         target.toolroom_toml.write_text("[[corrupt\n", encoding="utf-8")
 
-        # Sync and materialize native tool (hits Store + Toolenv.create path).
+        # Sync and materialize native tool (hits Store + Env.create path).
         versions = tools_mod.sync_lodge_tools(
             target,
             tools=("gitea",),
@@ -255,13 +255,13 @@ def test_tools_sync_and_binary_materialization_and_errors(
             entry_points=("gitea",),
         )
         stale_receipt.save(
-            Toolenv.for_project(target.directory).receipts_dir / "gitea.json"
+            Env.for_project(target.directory).receipts_dir / "gitea.json"
         )
         rematerialized = tools_mod.binary(target, "gitea", offline=False)
         assert rematerialized.is_file()
 
-        # Native binary() cache miss -> materializes via toolenv.create.
-        receipt_file = Toolenv.for_project(target.directory).receipts_dir / "gitea.json"
+        # Native binary() cache miss -> materializes via env.create.
+        receipt_file = Env.for_project(target.directory).receipts_dir / "gitea.json"
         receipt_file.unlink(missing_ok=True)
         native_path = tools_mod.binary(target, "gitea", offline=False)
         assert native_path.is_file()
@@ -272,11 +272,11 @@ def test_tools_sync_and_binary_materialization_and_errors(
         )
         assert foreign_path.is_file()
 
-        # Native binary() fails when toolenv.create receipt has no entry points.
+        # Native binary() fails when env.create receipt has no entry points.
         receipt_file.unlink(missing_ok=True)
         with monkeypatch.context() as mp:
             mp.setattr(
-                Toolenv, "create", lambda *_a, **_kw: [SimpleNamespace(receipt=None)]
+                Env, "create", lambda *_a, **_kw: [SimpleNamespace(receipt=None)]
             )
             with pytest.raises(Failed, match="declares no entry point executable"):
                 tools_mod.binary(target, "gitea", offline=False)

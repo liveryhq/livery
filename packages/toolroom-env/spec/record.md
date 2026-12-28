@@ -69,7 +69,7 @@ Layout keys (`LAYOUT_KEYS`): `root`, `file`, `format` (`zip`, `tar`,
 `executables` lists install-relative paths of internal helper binaries
 (for example `<sysroot>/lib/rustlib/<target>/bin/rust-lld`) that retain
 the executable mode bit (`0o555`) inside the materialised tool view
-without being symlinked into `.toolenv/bin/`. When `executables` is
+without being symlinked into `.toolroom/bin/`. When `executables` is
 empty, the key is omitted from canonical `Deployment` JSON.
 
 Multi-archive overlays (`components`) unpack each `{url, sha256, root?}`
