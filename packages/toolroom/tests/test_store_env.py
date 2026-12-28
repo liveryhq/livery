@@ -710,3 +710,121 @@ def test_env_legacy_dir_and_metadata_migration_and_stubs_removal(
     assert not (legacy_keep / "bin").exists()
     assert not (legacy_keep / LEGACY_ENV_META).exists()
     assert note.read_text(encoding="utf-8") == "user note\n"
+
+
+def test_env_create_enforces_requirements_constraints_on_host_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Env.create` enforces full constraints on host, system-check, and env probes."""
+    from livery.toolroom import Requirement, _engine
+
+    records_dir = tmp_path / "records"
+    Record(
+        "git",
+        kind="system-check",
+        deltas=(
+            RecordDelta(
+                1,
+                "2.40.0",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Git.", {}),
+            ),
+        ),
+    ).save(records_dir)
+    Record(
+        "ruff",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1,
+                "0.16.0",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Ruff.", {}),
+            ),
+        ),
+    ).save(records_dir)
+    cat = Catalogue.of_records(records_dir)
+    home = Home(tmp_path / "home")
+    env = Env.for_project(tmp_path / "proj")
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    exe_name = "git.exe" if platform.system() == "Windows" else "git"
+    git_exe = fake_bin / exe_name
+    git_exe.write_text("#!/bin/sh\necho git version 2.40\n", encoding="utf-8")
+    ruff_name = "ruff.exe" if platform.system() == "Windows" else "ruff"
+    ruff_exe = fake_bin / ruff_name
+    ruff_exe.write_text("#!/bin/sh\necho ruff 0.16.0\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "shutil.which", lambda name: str(git_exe) if name == "git" else None
+    )
+    monkeypatch.setattr(
+        _engine,
+        "read_version",
+        lambda argv: "git version 2.40" if "git" in argv[0] else "ruff 0.16.0",
+    )
+
+    # 2-part reported "2.40" satisfies ">=2.40.0".
+    from livery.toolroom import Constraint
+
+    lock = Lock((HERE,), {"git": Locked("2.40.0", allow_host=True)})
+    made = env.create(
+        lock,
+        cat,
+        home=home,
+        floors={"git": ("2.40.0", "workshop.toml")},
+        requirements=(Requirement.parse("git>=2.40.0"),),
+    )
+    assert made[0].receipt is not None and made[0].receipt.source == "host"
+    assert (
+        env._fresh_host_receipt(
+            "git", min_version="2.40.0", constraints=(Constraint(">=", "2.40"),)
+        )
+        is not None
+    )
+    assert env._fresh_host_receipt("git", min_version="2.45.0") is None
+    assert (
+        env._fresh_host_receipt("git", constraints=(Constraint("<", "2.40.0"),)) is None
+    )
+
+    # Tightening an upper bound invalidates the cached host receipt and triggers re-probe.
+    strict_lock = Lock((HERE,), {"git": Locked("2.40.0", allow_host=False)})
+    with pytest.raises(
+        EnvError,
+        match=r"does not satisfy <2\.40\.0; required by git<2\.40\.0 \(workshop\.toml\)",
+    ):
+        env.create(
+            strict_lock,
+            cat,
+            home=home,
+            requirements=(Requirement.parse("git<2.40.0", site="workshop.toml"),),
+        )
+
+    # Env receipt is also invalidated when a tightened constraint excludes answered version.
+    env_lock = Lock((HERE,), {"ruff": Locked("0.16.0", env=True)})
+    ok_env = env.create(
+        env_lock,
+        cat,
+        home=home,
+        env_bin=fake_bin,
+        requirements=(Requirement.parse("ruff>=0.16,<0.17", site="workshop.toml"),),
+    )
+    assert ok_env[0].receipt is not None and ok_env[0].receipt.source == "env"
+    assert (
+        env._fresh_env_receipt(
+            "ruff", "0.16.0", fake_bin, "0.16", (Constraint("<", "0.17"),)
+        )
+        is not None
+    )
+    with pytest.raises(EnvError, match=r"does not satisfy !=0\.16\.0"):
+        env.create(
+            env_lock,
+            cat,
+            home=home,
+            env_bin=fake_bin,
+            requirements=(Requirement.parse("ruff!=0.16.0", site="workshop.toml"),),
+        )
+    assert env._fresh_env_receipt("ruff", "0.16.0", fake_bin, "0.17.0") is None

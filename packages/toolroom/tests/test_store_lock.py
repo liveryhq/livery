@@ -103,12 +103,12 @@ def test_a_requirement_is_a_name_or_a_name_with_a_floor():
         "ruff", "0.16", "here"
     )
     assert str(Requirement.parse("git-cliff>=2.0")) == "git-cliff>=2.0"
-    with pytest.raises(
-        LockError, match=r"here: 'ruff==1' is not a requirement; spell it"
-    ):
-        Requirement.parse("ruff==1", site="here")
-    with pytest.raises(LockError, match=r"a requirement: 'ruff<2'"):
-        Requirement.parse("ruff<2")
+    assert str(Requirement.parse("ruff==1")) == "ruff==1"
+    assert str(Requirement.parse("ruff<2")) == "ruff<2"
+    with pytest.raises(LockError, match=r"supported operators are >=, >, <=, <"):
+        Requirement.parse("ruff~=1", site="here")
+    with pytest.raises(LockError, match=r"supported operators are >=, >, <=, <"):
+        Requirement.parse("ruff^2")
 
 
 def test_a_scope_names_platforms_or_host_keys_and_refuses_anything_else():
@@ -828,7 +828,15 @@ def test_a_published_index_is_read_by_url_through_an_http_source(tmp_path, monke
     )
 
     seed, pub = generate_keypair()
-    signed = sign_document({"schema": 2, "tools": {}}, seed)
+    signed = sign_document(
+        {
+            "schema": 2,
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "tools": {},
+        },
+        seed,
+    )
     served = json.dumps(signed).encode("utf-8")
     asked: list[str] = []
 
@@ -2056,3 +2064,58 @@ def test_resolve_lock_keep_records_note_when_kept_deployment_digest_moves(
         "tea 1.0.0: deployment digest moved in the catalogue for linux-x64" in note
         for note in updated.notes
     )
+
+
+def test_resolve_lock_constraints_evict_kept_pin_and_refuse_env_mismatch(
+    tmp_path: Path,
+) -> None:
+    """Constraints select matching versions, evict stale kept pins, and refuse bad env versions."""
+    records_dir = tmp_path / "records"
+    Record(
+        "node",
+        kind="pypi",
+        deltas=tuple(
+            RecordDelta(
+                idx,
+                ver,
+                "2026-01-01",
+                {},
+                surface=_surface() if idx == 1 else Surface(("Linux",), 1, None, {}),
+            )
+            for idx, ver in enumerate(
+                ("20.18.0", "22.9.0", "22.14.0", "23.1.0"), start=1
+            )
+        ),
+    ).save(records_dir)
+    cat = Catalogue.of_records(records_dir)
+
+    first = resolve_lock(cat, [Requirement.parse("node>=22")], hosts=("linux-x64",))
+    assert first.tools["node"].version == "23.1.0"
+
+    tightened = resolve_lock(
+        cat,
+        [Requirement.parse("node>=22,<23", site="workshop.toml")],
+        hosts=("linux-x64",),
+        keep=first,
+    )
+    assert tightened.tools["node"].version == "22.14.0"
+
+    with pytest.raises(
+        LockError,
+        match=r"node: environment version 23\.1\.0 does not satisfy node<23 \(workshop\.toml\)",
+    ):
+        resolve_lock(
+            cat,
+            [Requirement.parse("node<23", site="workshop.toml")],
+            hosts=("linux-x64",),
+            env_tools={"node": "23.1.0"},
+        )
+
+    opt_env = resolve_lock(
+        cat,
+        [Requirement.parse("node?<23", site="workshop.toml")],
+        hosts=("linux-x64",),
+        env_tools={"node": "23.1.0"},
+    )
+    assert "node" not in opt_env.tools
+    assert any("does not satisfy node?<23" in note for note in opt_env.notes)

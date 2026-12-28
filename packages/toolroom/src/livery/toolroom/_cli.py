@@ -238,6 +238,7 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
     sources = sources_from_table(table, project_dir)
     modes = cast("dict[str, str]", table.get("modes", {}))
     where = str(resolved_config or project_dir)
+    reqs = _table_requirements(table, where=where)
     floors = _table_floors(table, where=where)
 
     done = env.create(
@@ -248,6 +249,7 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
         modes=modes,
         modes_where=f"{where}: [toolroom] modes",
         floors=floors,
+        requirements=reqs,
         offline=args.offline,
         lock_path=lock_file,
         config_path=resolved_config,

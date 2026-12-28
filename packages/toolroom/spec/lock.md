@@ -89,22 +89,28 @@ optional `exclude_newer` (UTC cooldown cutoff or duration string):
    - If the tool is absent from `catalogue`, refuse naming the
      requiring sites.
    - If `keep` locks a version (and tool is not in `upgrade`) that still
-     is not yanked, satisfies every floor, and resolves on every host in
-     `must`, keep that version.
+     is not yanked, satisfies every constraint across all requirements
+     for the tool, and resolves on every host in `must`, keep that
+     version. Otherwise evict the kept pin and re-resolve (for example
+     when a tightened upper bound or `!=` excludes the kept version).
    - Otherwise pick the newest non-yanked version (highest `version_key`)
-     that passes `exclude_newer`, satisfies every floor, and resolves on
-     every host in `must`. Refuse if none exists, naming the cutoff and
-     newest excluded version when `exclude_newer` eliminated every match.
+     that passes `exclude_newer`, satisfies every constraint across all
+     requirements, and resolves on every host in `must`. Refuse if none
+     exists, naming each constrained requirement and its site, or naming
+     the cutoff and newest excluded version when `exclude_newer`
+     eliminated every match.
 6. For optional-only tools:
-   - Never refuse. Pick the kept version if still eligible on at least
-     one host in `may`, else the newest non-yanked version passing
-     `exclude_newer` and all floors on at least one host in `may`. Record
-     a note for any omitted tool or host.
+   - Never refuse. Pick the kept version if still eligible (not yanked,
+     satisfies every constraint, resolves on at least one host in `may`),
+     else the newest non-yanked version passing `exclude_newer` and all
+     constraints on at least one host in `may`. Record a note for any
+     omitted tool or host.
 7. Record `on` only when the resolved host subset differs from `hosts`.
 8. Set `allow_host = name in host_allowed`, `optional = not required`,
    and `source = catalogue.source_of(name)`.
 
 ## Vectors
 
-Golden lock resolution, canonical TOML bytes, graph digest checks, and
-refusals live in [vectors/lock.json](vectors/lock.json).
+Golden lock resolution, canonical TOML bytes, graph digest checks,
+constraint evaluation, kept-pin eviction, and refusals live in
+[vectors/lock.json](vectors/lock.json).

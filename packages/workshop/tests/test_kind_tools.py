@@ -262,9 +262,11 @@ def test_a_contract_off_the_shape_refuses_naming_the_key(
     ):
         _tools.requirements(root)
     (root / "workshop.toml").write_text(
-        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff<1"]\n'
+        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff^1"]\n'
     )
-    with pytest.raises(Failed, match=r"workshop.toml: 'ruff<1' is not a requirement"):
+    with pytest.raises(
+        Failed, match=r"workshop\.toml: '\^1' in 'ruff\^1' uses an unsupported operator"
+    ):
         _tools.requirements(root)
     (root / "workshop.toml").write_text(
         '[workspace]\n\n[toolroom]\nindex = "records"\nhosts = "linux-x64"\n'
@@ -295,8 +297,8 @@ def test_a_contract_off_the_shape_refuses_naming_the_key(
     (root / "toolroom.lock").write_text("{not a lock")
     with pytest.raises(Failed, match=r"toolroom\.lock: not a lock"):
         _tools.current_lock(root)
-    with pytest.raises(Failed, match=r"is not a requirement"):
-        _tools.declare(root, "ruff<1")
+    with pytest.raises(Failed, match=r"uses an unsupported operator"):
+        _tools.declare(root, "ruff^1")
 
 
 # --- resolution ---------------------------------------------------------------------
@@ -539,8 +541,8 @@ def test_add_declares_at_the_project_site_and_locks_with_no_network(
     _tool_tasks.tools_add("black")
     contract = (root / "workshop.toml").read_text(encoding="utf-8")
     assert 'requires = ["git-cliff>=2.0", "black"]' in contract
-    with pytest.raises(Failed, match=r"is not a requirement"):
-        _tool_tasks.tools_add("black==1")
+    with pytest.raises(Failed, match=r"uses an unsupported operator"):
+        _tool_tasks.tools_add("black~=1")
 
 
 def test_declare_edits_every_shape_of_the_requires_list(tmp_path: Path) -> None:
@@ -1948,6 +1950,9 @@ def test_redundant_extension_tool_warnings_builtin_clean_and_synthetic(
         ),
         "child-raise": SimpleNamespace(
             requires=("base-ext",), tools=("cmake>=4.5",), target_tools={}
+        ),
+        "child-upper": SimpleNamespace(
+            requires=("base-ext",), tools=("cmake>=4.0,<5",), target_tools={}
         ),
     }
     monkeypatch.setattr(_extensions, "installed_extensions", lambda: tuple(fake_meta))

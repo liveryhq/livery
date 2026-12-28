@@ -35,8 +35,13 @@ from typing import Any
 from livery.strongroom import Digest, FormatError, digest_of
 from livery.toolroom._catalogue import Catalogue, CatalogueError, Listed
 from livery.toolroom._record import DOWNLOAD_KINDS, HOSTS, version_key
-from livery.toolroom._record import _version_tuple as version_tuple
-from livery.toolroom._requirement import Scope, Spec, SpecError
+from livery.toolroom._requirement import (
+    Constraint,
+    Scope,
+    Spec,
+    SpecError,
+    _highest_floor,
+)
 from livery.toolroom._table import TableError, parse_exclude_newer
 
 LOCK_FILE = "toolroom.lock"
@@ -66,7 +71,8 @@ class Requirement:
 
     Attributes:
         name: The tool's name.
-        floor: The lowest version that satisfies; empty for any.
+        floor: The highest ``>=`` floor target; empty when no ``>=``
+            comparator is declared.
         site: Where the requirement was declared, for a refusal.
         hosts: The hosts the requirement applies to, each a platform
             (``windows``, every locked host of that platform) or a
@@ -75,6 +81,7 @@ class Requirement:
             catalogue can serve it, never refused.
         exclude: The platforms and host keys ``!`` removes from its
             hosts.
+        constraints: Parsed version constraints in declaration order.
     """
 
     name: str
@@ -83,10 +90,19 @@ class Requirement:
     hosts: tuple[str, ...] = ()
     optional: bool = False
     exclude: tuple[str, ...] = ()
+    constraints: tuple[Constraint, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.floor and not self.constraints:
+            object.__setattr__(
+                self, "constraints", (Constraint.parse(f">={self.floor}"),)
+            )
+        elif self.constraints and not self.floor:
+            object.__setattr__(self, "floor", _highest_floor(self.constraints))
 
     @classmethod
     def parse(cls, text: str, *, site: str = "") -> Requirement:
-        """A requirement from its spelling, ``name?>=floor@scope``.
+        """A requirement from its spelling, ``name?<constraints>@scope``.
 
         Every part after the name is optional.
 
@@ -110,7 +126,7 @@ class Requirement:
         if spec.options:
             raise LockError(
                 f"{where}: {text!r} names options; a tool requirement takes"
-                " none, spell it `name?>=floor@scope`"
+                " none, spell it `name?<constraints>@scope`"
             )
         return cls(
             spec.name,
@@ -119,6 +135,7 @@ class Requirement:
             spec.scope.include,
             spec.optional,
             spec.scope.exclude,
+            spec.constraints,
         )
 
     def __str__(self) -> str:
@@ -128,12 +145,13 @@ class Requirement:
                 optional=self.optional,
                 floor=self.floor,
                 scope=Scope(self.hosts, self.exclude),
+                constraints=self.constraints,
             )
         )
 
     def satisfied_by(self, version: str) -> bool:
-        """Whether *version* is at or above the floor."""
-        return not self.floor or version_tuple(version) >= version_tuple(self.floor)
+        """Whether *version* satisfies every declared constraint."""
+        return all(c.satisfied_by(version) for c in self.constraints)
 
     def on(self, locked: Iterable[str]) -> tuple[str, ...]:
         """The hosts of *locked* this requirement applies to, in their order."""
@@ -570,7 +588,7 @@ def resolve_lock(
                 declared = "; ".join(
                     f"{want} ({want.site or 'a requirement'})"
                     for want in wants
-                    if want.floor
+                    if want.constraints
                 )
                 raise LockError(
                     f"{name}: environment version {env_version} does not satisfy"
@@ -751,7 +769,7 @@ def _newest(
     """The newest version satisfying every floor, *cutoff*, and host, or a refusal."""
     ordered = sorted(listed.versions, key=version_key)
     live = [v for v in ordered if not listed.yanked.get(v)]
-    floors = [want for want in wants if want.floor]
+    constrained = [want for want in wants if want.constraints]
     matching = [v for v in live if all(want.satisfied_by(v) for want in wants)]
     satisfying = [v for v in matching if _within_cutoff(listed, v, cutoff)]
     if not satisfying:
@@ -778,7 +796,7 @@ def _newest(
                 f" ({newest_yanked}: {reason})"
             )
         declared = "; ".join(
-            f"{want} ({want.site or 'a requirement'})" for want in floors
+            f"{want} ({want.site or 'a requirement'})" for want in constrained
         )
         raise LockError(
             f"{listed.name}: no version satisfies {declared}; the newest version"
@@ -797,8 +815,8 @@ def _newest(
                 )
             raise LockError(
                 f"{listed.name}: no version satisfying"
-                f" {', '.join(str(w) for w in floors) or 'the requirement'} has host"
-                f" {host}; the first version that has it is {first}"
+                f" {', '.join(str(w) for w in constrained) or 'the requirement'} has"
+                f" host {host}; the first version that has it is {first}"
             )
     raise LockError(  # pragma: no cover - every host is had by some version above
         f"{listed.name}: no version resolves on every locked host"

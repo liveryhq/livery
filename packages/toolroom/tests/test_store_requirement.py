@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 
 from livery.toolroom import (
+    CONSTRAINT_OPS,
     HOSTS,
+    Constraint,
     LockError,
     Requirement,
     Scope,
@@ -27,13 +29,71 @@ def test_an_unknown_scope_token_refuses_naming_the_tokens() -> None:
 
 
 def test_a_spelling_outside_the_grammar_refuses() -> None:
-    for text in ("ruff==1", "ruff>=", "[slim]", "ruff[slim"):
-        with pytest.raises(SpecError, match="is not a requirement"):
+    for text in ("ruff>=", "[slim]", "ruff[slim"):
+        with pytest.raises(SpecError):
             Spec.parse(text, where="here")
+    for text in ("ruff^1", "ruff~1", "ruff~=1", "ruff=1"):
+        with pytest.raises(SpecError, match=r"supported operators are >=, >, <=, <"):
+            Spec.parse(text, where="here")
+    for text in ("ruff>=0.5,", "ruff,>=0.5", "ruff>=0.5,,<0.6"):
+        with pytest.raises(SpecError, match="empty constraint clause"):
+            Spec.parse(text, where="here")
+    with pytest.raises(SpecError, match="no supported operator"):
+        Spec.parse("ruff 0.5", where="here")
+    with pytest.raises(SpecError, match="not a numeric version target"):
+        Spec.parse("ruff>=nightly", where="here")
+    with pytest.raises(SpecError, match=r"wildcard '\.\*' is only supported"):
+        Spec.parse("node>=22.*", where="here")
+    with pytest.raises(SpecError, match=r"wildcard '\*' is only supported"):
+        Spec.parse("node==22.*.1", where="here")
+    with pytest.raises(SpecError, match="dot-separated ASCII digits"):
+        Spec.parse("openssh==10.4p1.*", where="here")
     with pytest.raises(SpecError, match=r"names an option that is not a name: ''"):
         Spec.parse("llvm[]", where="here")
     with pytest.raises(SpecError, match=r"names an option that is not a name: 'a b'"):
         Spec.parse("llvm[a b]", where="here")
+
+
+def test_constraint_direct_construction_and_sync() -> None:
+    assert CONSTRAINT_OPS == (">=", ">", "<=", "<", "==", "!=")
+    with pytest.raises(SpecError, match="not a supported operator"):
+        Constraint("~=", "1.0")
+    with pytest.raises(SpecError, match=r"wildcard '\.\*' is only supported"):
+        Constraint(">=", "22", prefix_wildcard=True)
+    with pytest.raises(SpecError, match="dot-separated ASCII digits"):
+        Constraint("==", "22..1", prefix_wildcard=True)
+    with pytest.raises(SpecError, match=r"wildcard '\*' is only supported"):
+        Constraint("==", "22*")
+    with pytest.raises(SpecError, match="not a numeric version target"):
+        Constraint(">=", "nightly")
+    with pytest.raises(SpecError, match="empty constraint clause"):
+        Constraint.parse("")
+    # Floor and constraints stay synchronized on Spec and Requirement.
+    s_floor = Spec("node", floor="22")
+    assert s_floor.constraints == (Constraint(">=", "22"),)
+    s_multi = Spec(
+        "node",
+        constraints=(
+            Constraint(">=", "22.0"),
+            Constraint(">=", "22.10"),
+            Constraint(">=", "22.5"),
+            Constraint("<", "23"),
+        ),
+    )
+    assert s_multi.floor == "22.10"
+    assert str(s_multi) == "node>=22.0,>=22.10,>=22.5,<23"
+    s_upper = Spec("node", constraints=(Constraint("<", "23"),))
+    assert s_upper.floor == ""
+    assert str(s_upper) == "node<23"
+    assert Constraint(">=", "2.40.0").satisfied_by("2.40")
+    assert Constraint("==", "10.4p1").satisfied_by("10.4p1")
+    assert Constraint(">", "10.4p1").satisfied_by("10.4p2")
+    assert not Constraint(">=", "1.0").satisfied_by("nightly")
+    assert Constraint("!=", "1.0").satisfied_by("nightly")
+    assert Constraint("==", "22", prefix_wildcard=True).satisfied_by("22.14.0")
+    assert Constraint("!=", "22", prefix_wildcard=True).satisfied_by("23.0.0")
+    assert Constraint.parse("==22.*").satisfied_by("22.14.0")
+    assert Constraint.parse("!=22.*").satisfied_by("23.0.0")
 
 
 def test_a_tool_requirement_refuses_options_and_takes_the_rest() -> None:

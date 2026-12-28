@@ -63,7 +63,7 @@ from livery.toolroom._record import (
     host_key,
     resolve,
 )
-from livery.toolroom._record import _version_tuple as version_tuple
+from livery.toolroom._requirement import Constraint
 from livery.toolroom._trampoline import is_script_target, write_trampoline
 
 
@@ -196,6 +196,8 @@ class SupplyRequest:
         graph: The locked dependency graph for a delegated kind, or `None`.
         env_bin: The language environment's ``bin``/``Scripts`` directory
             for an `env`-mode tool, or `None`.
+        constraints: Additional version constraints enforced on
+            `system-check` and `env` binary probes.
     """
 
     name: str
@@ -208,6 +210,7 @@ class SupplyRequest:
     runtime_exe: Path | None = None
     graph: Path | None = None
     env_bin: Path | None = None
+    constraints: tuple[Constraint, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -746,6 +749,7 @@ class Store:
         runtime_exe: Path | None = None,
         graph: Path | None = None,
         env_bin: Path | None = None,
+        constraints: tuple[Constraint, ...] = (),
     ) -> Ensured:
         """Supply *name* at *version* from *deployment* or through its installer.
 
@@ -787,7 +791,12 @@ class Store:
         """
         if kind == "env":
             return self._supply_env(
-                name, version, min_version, env_bin, package=package
+                name,
+                version,
+                min_version,
+                env_bin,
+                package=package,
+                constraints=constraints,
             )
         waiting = partial(
             self._progress, Event(name, version, "wait", "another process supplies it")
@@ -813,6 +822,7 @@ class Store:
                 runtime=runtime,
                 runtime_exe=runtime_exe,
                 graph=graph,
+                constraints=constraints,
             )
 
     def supply_many(
@@ -871,6 +881,7 @@ class Store:
                     runtime_exe=resolved_exe,
                     graph=req.graph,
                     env_bin=req.env_bin,
+                    constraints=req.constraints,
                 )
             except StoreError as error:
                 return idx, SupplyResult(req.name, None, str(error))
@@ -917,6 +928,7 @@ class Store:
         runtime: str,
         runtime_exe: Path | None,
         graph: Path | None,
+        constraints: tuple[Constraint, ...] = (),
     ) -> Ensured:
         if kind in DOWNLOAD_KINDS:
             if deployment is None:
@@ -944,7 +956,7 @@ class Store:
                 )
             return self._supply_dotnet(name, version, package or name, runtime_exe)
         if kind == "system-check":
-            return self._supply_system(name, version, min_version)
+            return self._supply_system(name, version, min_version, constraints)
         raise StoreError(
             f"{name}: kind {kind!r} is delegated to its tool and not supplied"
             " through the store yet"
@@ -1509,15 +1521,21 @@ class Store:
         _write_delegated_marker(tool_dir, marker)
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
 
-    def _supply_system(self, name: str, version: str, min_version: str) -> Ensured:
-        """The machine's own *name*, found on PATH and at or above *min_version*.
+    def _supply_system(
+        self,
+        name: str,
+        version: str,
+        min_version: str,
+        constraints: tuple[Constraint, ...] = (),
+    ) -> Ensured:
+        """The machine's own *name*, on PATH and matching *min_version*/*constraints*.
 
         The floor is whatever the caller holds the tool to: the record's
         own `min_version`, or the highest of that and the sites' floors,
         which the workshop passes. The locked *version* is the newest
         reading the stubs render for, not a version anyone installs, so
-        no floor at all accepts whatever the machine has, a tool that
-        prints no version included.
+        no floor or constraints at all accepts whatever the machine has,
+        a tool that prints no version included.
         """
         self._progress(Event(name, version, "probe"))
         found = shutil.which(name)
@@ -1526,12 +1544,11 @@ class Store:
                 f"{name}: not on PATH; a system-check tool is the machine's own and"
                 " the store installs nothing for it"
             )
-        floor = min_version
         reported = _version_in(read_version([found, "--version"]))
-        if floor and version_tuple(reported) < version_tuple(floor):
+        mismatch = _probe_mismatch(reported, min_version, constraints)
+        if mismatch:
             raise StoreError(
-                f"{name}: {found} reports {reported or 'no version'}, below the"
-                f" floor {floor}"
+                f"{name}: {found} reports {reported or 'no version'}, {mismatch}"
             )
         return Ensured(
             name, version, False, Path(found).parent, _delegated(()), None, reported
@@ -1545,8 +1562,9 @@ class Store:
         env_bin: Path | None,
         *,
         package: str = "",
+        constraints: tuple[Constraint, ...] = (),
     ) -> Ensured:
-        """The environment's own *name*, probed in *env_bin* against *min_version*.
+        """The env's *name*, probed in *env_bin* against *min_version*/*constraints*.
 
         Probes *env_bin* without creating any directory under the tool
         store. Reports the environment binary's actual version in
@@ -1565,12 +1583,10 @@ class Store:
                 " environment and the store installs nothing for it"
             )
         reported = _version_in(read_version([str(found), "--version"]))
-        if min_version and (
-            not reported or version_tuple(reported) < version_tuple(min_version)
-        ):
+        mismatch = _probe_mismatch(reported, min_version, constraints)
+        if mismatch:
             raise StoreError(
-                f"{name}: {found} reports {reported or 'no version'}, below the"
-                f" floor {min_version}"
+                f"{name}: {found} reports {reported or 'no version'}, {mismatch}"
             )
         return Ensured(
             name,
@@ -1940,6 +1956,19 @@ class Store:
 
 
 # --- helpers -----------------------------------------------------------------
+
+
+def _probe_mismatch(
+    reported: str, min_version: str, constraints: tuple[Constraint, ...]
+) -> str:
+    if min_version and (
+        not reported or not Constraint(">=", min_version).satisfied_by(reported)
+    ):
+        return f"below the floor {min_version}"
+    unmet = [str(c) for c in constraints if not c.satisfied_by(reported)]
+    if unmet:
+        return f"does not satisfy {', '.join(unmet)}"
+    return ""
 
 
 def _merge_tree(source: Path, destination: Path) -> None:

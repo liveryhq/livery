@@ -1173,6 +1173,8 @@ def test_workshop_enforces_index_key_for_local_and_http_indexes(
     )
     unsigned_pointer = {
         "schema": 2,
+        "version": 1,
+        "expires": "2099-01-01T00:00:00Z",
         "tools": {"ruff": {"core": str(store.put(core_bytes)), "record": "x"}},
     }
     (index / POINTER).write_text(json.dumps(unsigned_pointer), encoding="utf-8")

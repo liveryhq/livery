@@ -986,15 +986,15 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
 def _read_index_state(index_dir: Path) -> tuple[int, int]:
     path = index_dir / _INDEX_STATE_FILE
     if not path.is_file():
-        return 0, 0
+        return 1, 1
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return 0, 0
+        return 1, 1
     if not isinstance(data, dict):
-        return 0, 0
-    raw_k = data.get("keys_version", 0)
-    raw_p = data.get("pointer_version", 0)
+        return 1, 1
+    raw_k = data.get("keys_version", 1)
+    raw_p = data.get("pointer_version", 1)
     keys_ver = (
         raw_k
         if isinstance(raw_k, int) and not isinstance(raw_k, bool) and raw_k > 0
@@ -1005,7 +1005,7 @@ def _read_index_state(index_dir: Path) -> tuple[int, int]:
         if isinstance(raw_p, int) and not isinstance(raw_p, bool) and raw_p > 0
         else 0
     )
-    return keys_ver, ptr_ver
+    return max(1, keys_ver), max(1, ptr_ver)
 
 
 def _read_cached_index(

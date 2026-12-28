@@ -41,7 +41,7 @@ from livery.toolroom._engine import (
 )
 from livery.toolroom._graph import runtime_of
 from livery.toolroom._home import Home
-from livery.toolroom._lock import LOCK_FILE, Lock
+from livery.toolroom._lock import LOCK_FILE, Lock, Requirement
 from livery.toolroom._record import (
     DOWNLOAD_KINDS,
     MODES,
@@ -50,7 +50,7 @@ from livery.toolroom._record import (
     default_mode,
     version_key,
 )
-from livery.toolroom._record import _version_tuple as version_tuple
+from livery.toolroom._requirement import Constraint
 
 DEFAULT_ENV_DIR = ".toolroom"
 """Default project environment directory name, beside ``.venv/``."""
@@ -404,7 +404,12 @@ class Env:
             str(k): v for k, v in raw.items() if k != "schema" and isinstance(v, str)
         }
 
-    def _fresh_host_receipt(self, name: str) -> ToolReceipt | None:
+    def _fresh_host_receipt(
+        self,
+        name: str,
+        min_version: str = "",
+        constraints: tuple[Constraint, ...] = (),
+    ) -> ToolReceipt | None:
         """*name*'s receipt when a host copy served and the same file still stands."""
         path = self.receipts_dir / f"{name}.json"
         if not path.is_file():
@@ -417,6 +422,15 @@ class Env:
             return None
         if _stamp(Path(receipt.stamp["path"])) != receipt.stamp:
             return None
+        if min_version and (
+            not receipt.answered
+            or not Constraint(">=", min_version).satisfied_by(receipt.answered)
+        ):
+            return None
+        if constraints and any(
+            not c.satisfied_by(receipt.answered) for c in constraints
+        ):
+            return None
         return receipt
 
     def _fresh_env_receipt(
@@ -425,6 +439,7 @@ class Env:
         expected_version: str,
         env_bin: Path | None,
         min_version: str,
+        constraints: tuple[Constraint, ...] = (),
     ) -> ToolReceipt | None:
         """*name*'s receipt when an env copy served and still matches on disk."""
         if env_bin is None:
@@ -445,7 +460,11 @@ class Env:
             return None
         if min_version and (
             not receipt.answered
-            or version_tuple(receipt.answered) < version_tuple(min_version)
+            or not Constraint(">=", min_version).satisfied_by(receipt.answered)
+        ):
+            return None
+        if constraints and any(
+            not c.satisfied_by(receipt.answered) for c in constraints
         ):
             return None
         return receipt
@@ -499,6 +518,7 @@ class Env:
         modes: Mapping[str, str] | None = None,
         modes_where: str = "[toolroom] modes",
         floors: Mapping[str, tuple[str, str]] | None = None,
+        requirements: Iterable[Requirement] = (),
         names: tuple[str, ...] = (),
         lock_path: Path | None = None,
         config_path: Path | None = None,
@@ -539,6 +559,15 @@ class Env:
                 )
 
         floor_map = floors or {}
+        req_constraints: dict[str, list[Constraint]] = {}
+        constraint_sites: dict[str, list[str]] = {}
+        for req in requirements:
+            if req.constraints and req.on((host,)):
+                req_constraints.setdefault(req.name, []).extend(req.constraints)
+                if req.site:
+                    constraint_sites.setdefault(req.name, []).append(
+                        f"{req} ({req.site})"
+                    )
         done_by_name: dict[str, Materialised] = {}
         linked: list[tuple[ToolReceipt, Ensured]] = []
         wanted = _runtimes_first(wanted, lock, catalogue)
@@ -549,6 +578,7 @@ class Env:
         for name in wanted:
             locked = lock.tools[name]
             listed = catalogue.listed(name)
+            tool_constraints = tuple(dict.fromkeys(req_constraints.get(name, ())))
             floor, site = listed.min_version, ""
             asked = (
                 floor_map.get(name)
@@ -562,7 +592,7 @@ class Env:
             note = ""
             if locked.env:
                 fresh_env = self._fresh_env_receipt(
-                    name, locked.version, env_bin, floor
+                    name, locked.version, env_bin, floor, tool_constraints
                 )
                 if fresh_env is not None:
                     done_by_name[name] = Materialised(fresh_env, False)
@@ -577,18 +607,21 @@ class Env:
                         package=listed.package,
                         min_version=floor,
                         env_bin=env_bin,
+                        constraints=tool_constraints,
                     )
                 )
                 continue
             if locked.allow_host:
-                fresh = self._fresh_host_receipt(name)
+                asked = floor_map.get(name)
+                host_floor = asked[0] if asked is not None else listed.min_version
+                fresh = self._fresh_host_receipt(
+                    name, min_version=host_floor, constraints=tool_constraints
+                )
                 if fresh is not None:
                     if name in RUNTIMES:
                         runtimes[name] = Path(fresh.stamp["path"])
                     done_by_name[name] = Materialised(fresh, False)
                     continue
-                asked = floor_map.get(name)
-                host_floor = asked[0] if asked is not None else listed.min_version
                 try:
                     served = store.supply(
                         name,
@@ -596,6 +629,7 @@ class Env:
                         locked.version,
                         None,
                         min_version=host_floor,
+                        constraints=tool_constraints,
                     )
                 except StoreError as error:
                     note = f"{error}; the store's {locked.version} serves"
@@ -666,6 +700,7 @@ class Env:
                     runtime=listed.runtime,
                     runtime_exe=runtimes.get(runtime_of(listed)),
                     graph=graph_file,
+                    constraints=tool_constraints,
                 )
             )
 
@@ -684,6 +719,10 @@ class Env:
                 reason = outcome.error
                 if site and f"floor {floor}" in reason:
                     reason = f"{reason}; {site} requires {name}>={floor}"
+                elif "does not satisfy" in reason and (
+                    csites := constraint_sites.get(name)
+                ):
+                    reason = f"{reason}; required by {', '.join(dict.fromkeys(csites))}"
                 if strict and not locked.optional:
                     raise EnvError(reason)
                 done.append(Materialised(None, False, reason))

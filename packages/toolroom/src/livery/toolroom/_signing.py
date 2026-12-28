@@ -679,9 +679,13 @@ def sign_keys_document(
     root_seed: bytes,
     delegated: Sequence[DelegatedKey],
     *,
-    version: int | None = None,
+    version: int | None = 1,
 ) -> dict[str, Any]:
-    """Build and sign a `keys.json` delegation document using *root_seed*."""
+    """Build and sign a `keys.json` delegation document using *root_seed*.
+
+    *version* defaults to ``1``; pass ``version=None`` only to construct a
+    legacy unversioned document for refusal testing.
+    """
     doc: dict[str, Any] = {
         "schema": KEYS_SCHEMA,
         "keys": [item.to_json() for item in delegated],
@@ -778,7 +782,7 @@ def _verify_keys_with_expired(
     roots: Sequence[str],
     *,
     now: datetime | None = None,
-    min_version: int = 0,
+    min_version: int = 1,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Verify `keys.json` and return ``(active_pointer_keys, expired_pointer_keys)``."""
     if document.get("schema") != KEYS_SCHEMA:
@@ -840,9 +844,12 @@ def verify_keys_document(
     root_key: str | Sequence[str],
     *,
     now: datetime | None = None,
-    min_version: int = 0,
+    min_version: int = 1,
 ) -> dict[str, str]:
-    """Verify `keys.json` against *root_key* (1-of-N) and return active pointer keys."""
+    """Verify `keys.json` against *root_key* (1-of-N) and return active pointer keys.
+
+    Requires a positive integer ``version >= min_version`` (defaulting to ``1``).
+    """
     roots = parse_root_keys(root_key)
     active, _expired = _verify_keys_with_expired(
         document, roots, now=now, min_version=min_version
@@ -856,14 +863,14 @@ def verify_pointer(
     *,
     keys_doc: Mapping[str, Any] | None = None,
     now: datetime | None = None,
-    min_version: int = 0,
-    min_keys_version: int = 0,
+    min_version: int = 1,
+    min_keys_version: int = 1,
 ) -> str:
     """Verify *pointer* against *root_key* (1-of-N) and optional *keys_doc* delegation.
 
-    Enforces monotonic ``version`` against *min_version* / *min_keys_version*
-    when positive, and refuses an expired ``expires`` timestamp on *pointer*.
-    Returns the verified signing ``keyid``.
+    Requires positive monotonic ``version`` (>= *min_version* / *min_keys_version*,
+    defaulting to ``1``) and a valid future RFC 3339 UTC ``expires`` timestamp on
+    *pointer*. Returns the verified signing ``keyid``.
     """
     instant = now or datetime.now(tz=UTC)
     roots = parse_root_keys(root_key)
@@ -893,13 +900,14 @@ def verify_pointer(
                 "pointer.json: version rollback refused"
                 f" (version {ptr_version} < high-water mark {min_version})"
             )
-    if "expires" in pointer:
-        raw_expires = pointer["expires"]
-        if not isinstance(raw_expires, str):
-            raise SignatureError(
-                "pointer.json: expires must be an RFC 3339 UTC timestamp string"
-            )
-        exp_dt = _parse_utc(raw_expires, where="pointer.json")
-        if exp_dt <= instant:
-            raise SignatureError(f"pointer.json: pointer expired at {raw_expires}")
+    if "expires" not in pointer:
+        raise SignatureError("pointer.json: missing required expires timestamp")
+    raw_expires = pointer["expires"]
+    if not isinstance(raw_expires, str):
+        raise SignatureError(
+            "pointer.json: expires must be an RFC 3339 UTC timestamp string"
+        )
+    exp_dt = _parse_utc(raw_expires, where="pointer.json")
+    if exp_dt <= instant:
+        raise SignatureError(f"pointer.json: pointer expired at {raw_expires}")
     return verified_kid
