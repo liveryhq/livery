@@ -288,7 +288,7 @@ def test_reconcile_tools_current_honours_skip_tools_and_subset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """tools_current honours WORKSHOP_SKIP_TOOLS=1 and WORKSHOP_SYNC_TOOLS."""
-    from livery.toolroom.env import Lock, Locked, Toolenv
+    from livery.toolroom.env import Env, Lock, Locked
     from livery.workshop import _reconcile
 
     root = tmp_path / "ws"
@@ -307,13 +307,13 @@ def test_reconcile_tools_current_honours_skip_tools_and_subset(
     monkeypatch.delenv("WORKSHOP_SYNC_TOOLS", raising=False)
     assert _reconcile.tools_current(root) == ""
 
-    # WORKSHOP_SYNC_TOOLS narrows the required tool names passed to Toolenv.check.
+    # WORKSHOP_SYNC_TOOLS narrows the required tool names passed to Env.check.
     monkeypatch.delenv("WORKSHOP_SKIP_TOOLS", raising=False)
     monkeypatch.setenv("WORKSHOP_SYNC_TOOLS", "alpha")
     seen_required: list[tuple[str, ...]] = []
 
     def fake_check(
-        self: Toolenv,
+        self: Env,
         _lock: Any,
         *,
         host: str = "",
@@ -323,7 +323,7 @@ def test_reconcile_tools_current_honours_skip_tools_and_subset(
         seen_required.append(tuple(required))
         return {"alpha": ""}
 
-    monkeypatch.setattr(Toolenv, "check", fake_check)
+    monkeypatch.setattr(Env, "check", fake_check)
     assert _reconcile.tools_current(root) == ""
     assert seen_required == [("alpha",)]
 

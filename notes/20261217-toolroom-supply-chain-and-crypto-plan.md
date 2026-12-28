@@ -116,7 +116,7 @@ Each phase is small enough to land gate-green and merge alone.
 
 | Scaffold | Replaced by | Target |
 | --- | --- | --- |
-| Unversioned `schema = 1` tolerance for indexes with no high-water mark `>= 1` (Phase T3) | First post-T3 `tools-publish` run (`pointer.json` `version = 1` + `expires`) and one-time offline `fm toolroom.index.delegate --append` re-sign of `packages/toolroom-registry/keys.json` (`version = 1`) | Immediately after Phase T3 merges and publishes live |
+| Unversioned `schema = 1` tolerance for indexes with no high-water mark `>= 1` (Phase T3) | First post-T3 `tools-publish` run (`pointer.json` `version = 1` + `expires`) and one-time offline `fm toolroom.index.delegate --append` re-sign of `packages/toolroom-registry/keys.json` (`version = 1`, completed in `8a56d8760`) | Client floor tightened to `min_version = 1` in `notes/20261227-toolroom-stage2-architecture-and-spec-plan.md` Phase 5 |
 
 ## Decision record
 
@@ -130,4 +130,4 @@ Each phase is small enough to land gate-green and merge alone.
 ## Open
 
 1. **Delegated dependency graphs for `bun` tools (`claude`, `cspell`, `markdownlint`)** (Owner: Willem): `bun` tools currently do not emit a lock graph in `toolroom.lock` (`_graph.py:135-136`). Tracked as a follow-up once `bun`'s lockfile format/install workflow is wired into `toolroom-env`.
-2. **One-time offline root re-sign of `packages/toolroom-registry/keys.json` after Phase T3 lands** (Owner: Willem): run `fm toolroom.index.delegate --append` with the offline root key to bump `keys.json` from unversioned to `version = 1`, activating hard `keys.json` rollback protection for all consumers on the next `tools-publish`.
+2. **One-time offline root re-sign of `packages/toolroom-registry/keys.json` after Phase T3 lands** (closed in `8a56d8760`): `packages/toolroom-registry/keys.json` is committed at `"version": 1`; client-side removal of `min_version = 0` tolerance is tracked in `notes/20261227-toolroom-stage2-architecture-and-spec-plan.md` Phase 5.

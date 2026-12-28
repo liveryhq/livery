@@ -221,7 +221,7 @@ def rust_toolchain_env(root: Path | None = None) -> dict[str, str]:
 
     Combines the ``cpp`` toolchain environment (entering MSVC on Windows)
     with the pinned ``rust`` tool directory prepended to ``PATH`` when
-    present in ``.toolenv/receipts/rust.json``, without running Conan
+    present in ``.toolroom/receipts/rust.json``, without running Conan
     consumer preparation.
     """
     env = _cpp_toolchain_env()

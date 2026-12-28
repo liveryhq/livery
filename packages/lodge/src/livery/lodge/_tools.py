@@ -1,10 +1,10 @@
-"""Per-lodge ``toolroom.toml`` + ``toolroom.lock`` + ``.toolenv`` via ``toolroom-env``.
+"""Per-lodge ``toolroom.toml`` + ``toolroom.lock`` + ``.toolroom`` via ``toolroom-env``.
 
 Each lodge writes its own standalone ``toolroom.toml`` under
 ``<footman.data_dir()>/lodge/envs/<name>/toolroom.toml`` declaring only
 minimum compatible floors for the tools that lodge needs, resolves
 ``toolroom.lock`` through ``livery.toolroom.env.resolve_lock``, and
-provisions binaries through ``Toolenv`` backed by the shared machine-wide
+provisions binaries through ``Env`` backed by the shared machine-wide
 ``<footman.data_dir()>/toolroom`` store.
 
 When invoked inside a workspace that configures ``[toolroom]`` (such as
@@ -148,7 +148,7 @@ def sync_lodge_tools(
     materialize: Sequence[str] | None = None,
     offline: bool = False,
 ) -> dict[str, str]:
-    """Write ``toolroom.toml``, resolve ``toolroom.lock``, and provision ``.toolenv``.
+    """Write ``toolroom.toml``, resolve ``toolroom.lock``, and provision ``.toolroom``.
 
     Returns a mapping ``{tool_name: locked_version}`` for every tool locked in
     ``target.toolroom_lock``. Re-runs keep existing locked versions pinned via
@@ -160,6 +160,8 @@ def sync_lodge_tools(
     from livery.toolroom.env import (
         Catalogue,
         CatalogueError,
+        Env,
+        EnvError,
         Home,
         Lock,
         LockError,
@@ -167,8 +169,6 @@ def sync_lodge_tools(
         Store,
         StoreError,
         TableError,
-        Toolenv,
-        ToolenvError,
         read_table,
         resolve_lock,
         sources_from_table,
@@ -224,7 +224,7 @@ def sync_lodge_tools(
                 and lock.tools[name].applies(probe.host)
             )
             if native_names:
-                Toolenv.for_project(target.directory).create(
+                Env.for_project(target.directory).create(
                     lock,
                     listing,
                     home=home,
@@ -239,7 +239,7 @@ def sync_lodge_tools(
         LockError,
         StoreError,
         TableError,
-        ToolenvError,
+        EnvError,
         ValueError,
     ) as error:
         fail(f"lodge {target.name}: toolroom sync failed: {error}")
@@ -258,14 +258,14 @@ def binary(
     from livery.toolroom.env import (
         Catalogue,
         CatalogueError,
+        Env,
+        EnvError,
         Home,
         Lock,
         LockError,
         Store,
         StoreError,
         TableError,
-        Toolenv,
-        ToolenvError,
         read_table,
         sources_from_table,
     )
@@ -286,10 +286,10 @@ def binary(
 
     native_host = this_host()
     target_host = host or native_host
-    toolenv = Toolenv.for_project(target.directory)
+    env = Env.for_project(target.directory)
 
     if target_host == native_host:
-        receipt = toolenv.receipts().get(name)
+        receipt = env.receipts().get(name)
         if (
             receipt is not None
             and receipt.version == locked.version
@@ -311,7 +311,7 @@ def binary(
         )
         store_sources = sources_from_table(table, target.directory) if table else ()
         if target_host == native_host:
-            materialised = toolenv.create(
+            materialised = env.create(
                 lock,
                 listing,
                 home=home,
@@ -336,7 +336,7 @@ def binary(
         KeyError,
         StoreError,
         TableError,
-        ToolenvError,
+        EnvError,
         ValueError,
     ) as error:
         fail(

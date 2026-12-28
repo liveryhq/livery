@@ -1,6 +1,6 @@
-"""Toolenv: lightweight per-project or named environments over the shared store.
+"""Env: lightweight per-project or named environments over the shared store.
 
-A toolenv is a small directory holding:
+An environment is a small directory holding:
 
 - ``bin/``: links or Windows trampolines to every `link`-mode tool's
   executables under the machine-wide [livery.toolroom.env.Home][], plus
@@ -8,13 +8,14 @@ A toolenv is a small directory holding:
 - ``receipts/``: one JSON receipt per provisioned tool recording its
   version, host, deployment digest, PATH entries, environment variables,
   entry points, and optional `allow-host` file stat stamp.
-- ``toolenv.json``: metadata linking the environment to its lockfile and
+- ``toolroom.json``: metadata linking the environment to its lockfile and
   configuration.
+- ``stubs.json``: freshness receipt for generated tool stubs when enabled.
 
-Removing a toolenv deletes its links, receipts, and metadata; cached
-versions under `Home.tools` stay intact for every other toolenv on the
+Removing an environment deletes its links, receipts, and metadata; cached
+versions under `Home.tools` stay intact for every other environment on the
 machine. Both the standalone ``toolroom`` CLI and workshop checkouts
-provision tools through [livery.toolroom.env.Toolenv][] at ``.toolenv/``.
+provision tools through [livery.toolroom.env.Env][] at ``.toolroom/``.
 """
 
 from __future__ import annotations
@@ -51,21 +52,30 @@ from livery.toolroom.env._record import (
 )
 from livery.toolroom.tools import version_tuple
 
-DEFAULT_TOOLENV = ".toolenv"
-"""Default project toolenv directory name, beside ``.venv/``."""
+DEFAULT_ENV_DIR = ".toolroom"
+"""Default project environment directory name, beside ``.venv/``."""
+
+LEGACY_ENV_DIR = ".toolenv"
+"""Legacy project environment directory name removed on migration."""
 
 RECEIPT_SCHEMA = 1
 """A receipt's shape. Bumped when a reader must know."""
 
-TOOLENV_META = "toolenv.json"
-"""Metadata file inside a toolenv linking it to its lock and config."""
+ENV_META = "toolroom.json"
+"""Metadata file inside an environment linking it to its lock and config."""
 
-TOOLENV_SCHEMA = 1
-"""The toolenv metadata file's shape."""
+LEGACY_ENV_META = "toolenv.json"
+"""Legacy metadata filename migrated to `ENV_META` on write and removed on cleanup."""
+
+ENV_SCHEMA = 1
+"""The environment metadata file's shape."""
+
+STUBS_META = "stubs.json"
+"""Stub freshness receipt filename stored inside an environment."""
 
 
-class ToolenvError(Exception):
-    """A toolenv operation that cannot proceed; the message names why."""
+class EnvError(Exception):
+    """An environment operation that cannot proceed; the message names why."""
 
 
 def _exe(name: str) -> str:
@@ -75,7 +85,7 @@ def _exe(name: str) -> str:
 
 @dataclass(frozen=True)
 class ToolReceipt:
-    """What a toolenv provisioned for one tool, as its receipt file records it.
+    """What an environment provisioned for one tool, as its receipt file records it.
 
     Attributes:
         tool: The tool's name.
@@ -90,7 +100,7 @@ class ToolReceipt:
             mode; empty otherwise.
         env: The variables the tool sets, resolved against its directory.
         entry_points: The executables' names the tool puts on PATH:
-            linked into the toolenv's bin directory in `link` mode,
+            linked into the environment's bin directory in `link` mode,
             found on `paths` in `path` mode; empty in `none` mode.
         source: ``store`` for a tool the store supplied, ``host`` for a
             copy already on the machine that served under the allowance,
@@ -209,11 +219,11 @@ def mode_of(
     """The mode *name* materialises in: explicit override, record's, or kind's.
 
     Raises:
-        ToolenvError: when the resolved mode is not one of `MODES`.
+        EnvError: when the resolved mode is not one of `MODES`.
     """
     chosen = (modes or {}).get(name, declared) or default_mode(kind, paths)
     if chosen not in MODES:
-        raise ToolenvError(
+        raise EnvError(
             f"{where} names {chosen!r} for {name}; the modes are {', '.join(MODES)}"
         )
     return str(chosen)
@@ -322,24 +332,24 @@ def _posix_path_entry(entry: str) -> str:
 
 
 @dataclass(frozen=True)
-class Toolenv:
+class Env:
     """A tool environment at *directory*, backed by the machine's shared store.
 
     Attributes:
-        directory: Root directory of the toolenv (for example
-            ``<project>/.toolenv`` or ``<home>/envs/<name>``).
+        directory: Root directory of the environment (for example
+            ``<project>/.toolroom`` or ``<home>/envs/<name>``).
     """
 
     directory: Path
 
     @classmethod
-    def for_project(cls, root: Path) -> Toolenv:
-        """The default project toolenv under *root*: ``<root>/.toolenv``."""
-        return cls(root / DEFAULT_TOOLENV)
+    def for_project(cls, root: Path) -> Env:
+        """The default project environment under *root*: ``<root>/.toolroom``."""
+        return cls(root / DEFAULT_ENV_DIR)
 
     @classmethod
-    def named(cls, home: Home, name: str) -> Toolenv:
-        """A named toolenv under *home*'s ``envs/`` directory."""
+    def named(cls, home: Home, name: str) -> Env:
+        """A named environment under *home*'s ``envs/`` directory."""
         return cls(home.env_dir(name))
 
     @property
@@ -354,11 +364,16 @@ class Toolenv:
 
     @property
     def meta_path(self) -> Path:
-        """Metadata file recording the lock and config paths for this toolenv."""
-        return self.directory / TOOLENV_META
+        """Metadata file recording the lock and config paths for this environment."""
+        return self.directory / ENV_META
+
+    @property
+    def stubs_meta_path(self) -> Path:
+        """Stub freshness receipt path inside this environment."""
+        return self.directory / STUBS_META
 
     def receipts(self) -> dict[str, ToolReceipt]:
-        """Every receipt currently recorded in this toolenv, keyed by tool name.
+        """Every receipt currently recorded in this environment, keyed by tool name.
 
         Raises:
             ValueError: when a receipt file is malformed, naming it.
@@ -372,14 +387,18 @@ class Toolenv:
         return found
 
     def metadata(self) -> dict[str, str]:
-        """Metadata recorded in ``toolenv.json``, or empty when absent/unreadable."""
-        if not self.meta_path.is_file():
-            return {}
+        """Metadata recorded in ``toolroom.json`` (or legacy ``toolenv.json``)."""
+        path = self.meta_path
+        if not path.is_file():
+            legacy = self.directory / LEGACY_ENV_META
+            if not legacy.is_file():
+                return {}
+            path = legacy
         try:
-            raw = json.loads(self.meta_path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
-        if not isinstance(raw, dict) or raw.get("schema") != TOOLENV_SCHEMA:
+        if not isinstance(raw, dict) or raw.get("schema") != ENV_SCHEMA:
             return {}
         return {
             str(k): v for k, v in raw.items() if k != "schema" and isinstance(v, str)
@@ -432,7 +451,7 @@ class Toolenv:
         return receipt
 
     def emission(self) -> tuple[tuple[str, ...], dict[str, str]]:
-        """PATH entries and environment variables this toolenv contributes.
+        """PATH entries and environment variables this environment contributes.
 
         ``bin_dir`` leads when any receipt is in `link` mode, followed
         by each `path` receipt's directories in tool order, and each
@@ -451,7 +470,7 @@ class Toolenv:
         return tuple(paths), env
 
     def emit(self, shell: Literal["posix", "windows"] = "posix") -> str:
-        """Render shell commands that activate this toolenv on *shell*."""
+        """Render shell commands that activate this environment on *shell*."""
         paths, env = self.emission()
         lines: list[str] = []
         if shell == "posix":
@@ -486,7 +505,7 @@ class Toolenv:
         env_bin: Path | None = None,
         progress: Progress = silent,
     ) -> tuple[Materialised, ...]:
-        """Provision *lock* into this toolenv, writing links, receipts, and metadata.
+        """Provision *lock* into this env, writing links, receipts, and metadata.
 
         Idempotent: repeated calls reuse already-cached store views,
         unchanged `allow-host` file stat stamps, and matching receipt
@@ -494,7 +513,7 @@ class Toolenv:
         bundle), receipts for tools no longer in *lock* are pruned.
 
         Raises:
-            ToolenvError: when a requested tool is absent from *lock* or
+            EnvError: when a requested tool is absent from *lock* or
                 not locked for this host, when a mode override is
                 invalid, or when a required tool cannot be supplied
                 under ``strict=True``.
@@ -509,12 +528,12 @@ class Toolenv:
         wanted = names or here
         for name in wanted:
             if name not in lock.tools:
-                raise ToolenvError(
+                raise EnvError(
                     f"{name} is not in {LOCK_FILE}; the lock holds"
                     f" {', '.join(sorted(lock.tools)) or 'nothing'}"
                 )
             if name not in here:
-                raise ToolenvError(
+                raise EnvError(
                     f"{name} is locked for {', '.join(lock.tools[name].on)} and not"
                     f" for this host ({host}); the sites require it there alone"
                 )
@@ -604,7 +623,7 @@ class Toolenv:
                 except CatalogueError as error:
                     reason = f"{name} {locked.version}: not locked for {host}: {error}"
                     if strict and not locked.optional:
-                        raise ToolenvError(reason) from None
+                        raise EnvError(reason) from None
                     done_by_name[name] = Materialised(None, False, reason)
                     continue
                 expected = locked.hosts.get(host)
@@ -616,7 +635,7 @@ class Toolenv:
                         " `toolroom lock`"
                     )
                     if strict and not locked.optional:
-                        raise ToolenvError(reason)
+                        raise EnvError(reason)
                     done_by_name[name] = Materialised(None, False, reason)
                     continue
                 if actual != expected:
@@ -627,7 +646,7 @@ class Toolenv:
                         " the pin)"
                     )
                     if strict:
-                        raise ToolenvError(reason)
+                        raise EnvError(reason)
                     done_by_name[name] = Materialised(None, False, reason)
                     continue
             pending_meta[name] = (floor, site, deployment, note)
@@ -666,7 +685,7 @@ class Toolenv:
                 if site and f"floor {floor}" in reason:
                     reason = f"{reason}; {site} requires {name}>={floor}"
                 if strict and not locked.optional:
-                    raise ToolenvError(reason)
+                    raise EnvError(reason)
                 done.append(Materialised(None, False, reason))
                 continue
             ensured = outcome.ensured
@@ -732,6 +751,10 @@ class Toolenv:
                 if stale.stem not in here:
                     stale.unlink()
         self._write_meta(host=host, lock_path=lock_path, config_path=config_path)
+        if self.directory.name == DEFAULT_ENV_DIR:
+            legacy_dir = self.directory.parent / LEGACY_ENV_DIR
+            if legacy_dir.is_dir():
+                Env(legacy_dir).remove()
         return tuple(done)
 
     refresh = create
@@ -743,19 +766,21 @@ class Toolenv:
         lock_path: Path | None,
         config_path: Path | None,
     ) -> None:
-        meta: dict[str, Any] = {"schema": TOOLENV_SCHEMA, "host": host}
+        meta: dict[str, Any] = {"schema": ENV_SCHEMA, "host": host}
         if lock_path is not None:
             meta["lock"] = str(lock_path.resolve())
         if config_path is not None:
             meta["config"] = str(config_path.resolve())
         text = json.dumps(meta, indent=2) + "\n"
         if (
-            self.meta_path.is_file()
-            and self.meta_path.read_text(encoding="utf-8") == text
+            not self.meta_path.is_file()
+            or self.meta_path.read_text(encoding="utf-8") != text
         ):
-            return
-        self.directory.mkdir(parents=True, exist_ok=True)
-        self.meta_path.write_text(text, encoding="utf-8")
+            self.directory.mkdir(parents=True, exist_ok=True)
+            self.meta_path.write_text(text, encoding="utf-8")
+        legacy_meta = self.directory / LEGACY_ENV_META
+        if legacy_meta.is_file():
+            legacy_meta.unlink()
 
     def check(
         self,
@@ -850,20 +875,25 @@ class Toolenv:
         return results
 
     def remove(self) -> bool:
-        """Delete this toolenv's links, receipts, and metadata; keep cached views.
+        """Delete this environment's links, receipts, and metadata; keep cached views.
 
         Returns:
-            True when any toolenv file or directory was removed, False
-            when the toolenv did not exist.
+            True when any environment file or directory was removed, False
+            when the environment did not exist.
         """
         existed = False
         for child in (self.bin_dir, self.receipts_dir):
             if child.exists():
                 shutil.rmtree(child)
                 existed = True
-        if self.meta_path.is_file():
-            self.meta_path.unlink()
-            existed = True
+        for meta in (
+            self.meta_path,
+            self.directory / LEGACY_ENV_META,
+            self.stubs_meta_path,
+        ):
+            if meta.is_file():
+                meta.unlink()
+                existed = True
         if self.directory.is_dir():
             try:
                 self.directory.rmdir()

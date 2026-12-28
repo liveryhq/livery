@@ -23,8 +23,8 @@ store = Store(
 )
 records = [Record.load(path) for path in records_in(Path("records"))]
 ensured = [store.ensure(record, record.versions[-1]) for record in records]
-store.link(ensured, Path(".toolenv/bin"))
-delta = store.delta(ensured, Path(".toolenv/bin"))
+store.link(ensured, Path(".toolroom/bin"))
+delta = store.delta(ensured, Path(".toolroom/bin"))
 ```
 
 ## The record

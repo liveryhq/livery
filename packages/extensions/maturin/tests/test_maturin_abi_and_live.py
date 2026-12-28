@@ -32,7 +32,7 @@ from livery.extensions.maturin import _build, _ci, _coverage, _editable
 from livery.footman import Failed
 from livery.workshop import Package, PhaseContext, discover_packages
 from livery.workshop._shipped_files import deliver
-from livery.workshop.testing import materialise_test_toolenv
+from livery.workshop.testing import materialise_test_env
 
 
 def _has_python(version: str) -> bool:
@@ -79,7 +79,7 @@ def _crates_io_reachable() -> bool:
 def _provision_live_tools(root: Path, *, need_llvm: bool = False) -> str:
     wanted = ("rust", "abi3audit", "llvm_tools") if need_llvm else ("rust", "abi3audit")
     try:
-        materialise_test_toolenv(root, REPO_ROOT, wanted, offline=True)
+        materialise_test_env(root, REPO_ROOT, wanted, offline=True)
     except Failed as exc:
         return f"toolroom store unavailable offline: {exc}"
     if not _has_cached_pyo3() and not _crates_io_reachable():
@@ -539,7 +539,7 @@ def test_live_publish_true_wave_and_floor_vs_publish_false_sdist(
     _require_pythons("3.14")
     root_pub = live_maturin_rig / "pub-ws"
     root_pub.mkdir()
-    materialise_test_toolenv(root_pub, REPO_ROOT, ("rust", "abi3audit"), offline=True)
+    materialise_test_env(root_pub, REPO_ROOT, ("rust", "abi3audit"), offline=True)
     core, ext = _write_two_crate_live_workspace(
         root_pub,
         core_publish=True,
@@ -592,7 +592,7 @@ def test_live_publish_true_wave_and_floor_vs_publish_false_sdist(
     # publish = false core bundles into .tar.gz sdist and builds from HEAD.
     root_priv = live_maturin_rig / "priv-ws"
     root_priv.mkdir()
-    materialise_test_toolenv(root_priv, REPO_ROOT, ("rust", "abi3audit"), offline=True)
+    materialise_test_env(root_priv, REPO_ROOT, ("rust", "abi3audit"), offline=True)
     _core_priv, ext_priv = _write_two_crate_live_workspace(
         root_priv,
         core_publish=False,
@@ -652,7 +652,7 @@ def test_live_local_release_builds_and_validates_all_abi_modes(
     _require_pythons(*python_versions)
     root = live_maturin_rig / f"rel-{abi or 'mixed'}"
     root.mkdir()
-    materialise_test_toolenv(
+    materialise_test_env(
         root,
         REPO_ROOT,
         ("rust", "abi3audit", "llvm_tools"),

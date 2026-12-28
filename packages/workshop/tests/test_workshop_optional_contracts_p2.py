@@ -310,13 +310,13 @@ def test_new_package_presets_update_root_and_omit_empty_contracts(
     assert package_identity_problems(root, packages) == []
 
 
-def test_materialise_test_toolenv_translates_toolenv_error_to_failed(
+def test_materialise_test_env_translates_env_error_to_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.footman import Failed
-    from livery.toolroom.env import Toolenv, ToolenvError
+    from livery.toolroom.env import Env, EnvError
     from livery.workshop import _tools
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
     src = tmp_path / "src"
     dst = tmp_path / "dst"
@@ -329,8 +329,8 @@ def test_materialise_test_toolenv_translates_toolenv_error_to_failed(
     monkeypatch.setattr(_tools, "catalogue", lambda _root, *, offline=False: object())
 
     def _boom(*_args: object, **_kwargs: object) -> object:
-        raise ToolenvError("store unavailable offline")
+        raise EnvError("store unavailable offline")
 
-    monkeypatch.setattr(Toolenv, "create", _boom)
+    monkeypatch.setattr(Env, "create", _boom)
     with pytest.raises(Failed, match="store unavailable offline"):
-        materialise_test_toolenv(dst, src, ("fake-tool",), offline=True)
+        materialise_test_env(dst, src, ("fake-tool",), offline=True)

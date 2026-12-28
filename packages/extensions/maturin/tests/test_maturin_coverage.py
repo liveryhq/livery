@@ -130,7 +130,7 @@ def test_maturin_llvm_reduces_profraw_and_renders_combined_python_and_rust_page(
     for name in ("llvm-profdata", "llvm-cov", "llvm-cxxfilt"):
         p = bin_dir / (f"{name}.exe" if sys.platform == "win32" else name)
         p.write_text("", encoding="utf-8")
-    receipt_dir = tmp_path / ".toolenv" / "receipts"
+    receipt_dir = tmp_path / ".toolroom" / "receipts"
     receipt_dir.mkdir(parents=True)
     (receipt_dir / "llvm_tools.json").write_text(
         json.dumps(

@@ -19,6 +19,7 @@ from livery.strongroom import digest_of
 from livery.toolroom.env import (
     LOCK_FILE,
     Artifact,
+    Env,
     Graph,
     Home,
     Layout,
@@ -26,7 +27,6 @@ from livery.toolroom.env import (
     Record,
     RecordDelta,
     Surface,
-    Toolenv,
     __version__,
     _cli,
     host_key,
@@ -85,7 +85,7 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Lock, create `.toolenv/`, emit, check, run, remove, and run a named alt env."""
+    """Lock, create `.toolroom/`, emit, check, run, remove, and run a named alt env."""
     records_dir = tmp_path / "records"
     mirror_dir = tmp_path / "mirror"
     home_dir = tmp_path / "home"
@@ -109,12 +109,12 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
     lock = Lock.load(proj / LOCK_FILE)
     assert lock.tools["tea"].version == "2.0.0"
 
-    # 2. `toolroom create` provisions `.toolenv/` offline from mirror.
+    # 2. `toolroom create` provisions `.toolroom/` offline from mirror.
     assert _cli.main(["--home", str(home_dir), "create", "--offline"]) == 0
     out = capsys.readouterr().out
     assert "installed tea" in out
-    assert (proj / ".toolenv" / "receipts" / "tea.json").is_file()
-    assert (proj / ".toolenv" / "bin").is_dir()
+    assert (proj / ".toolroom" / "receipts" / "tea.json").is_file()
+    assert (proj / ".toolroom" / "bin").is_dir()
 
     # Second create is idempotent ("up to date").
     assert _cli.main(["--home", str(home_dir), "create", "--offline"]) == 0
@@ -133,7 +133,7 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
     # 5. `toolroom run -- tea --version` executes the locked 2.0.0 binary.
     assert _cli.main(["--home", str(home_dir), "run", "--", "tea", "--version"]) == 0
     # Run via subprocess to capture child stdout cleanly as well.
-    paths, extra_env = Toolenv.for_project(proj).emission()
+    paths, extra_env = Env.for_project(proj).emission()
     assert paths and not extra_env
     run_env = dict(os.environ)
     run_env["PATH"] = os.pathsep.join([*paths, run_env.get("PATH", "")])
@@ -144,10 +144,10 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
     )
     assert "tea 2.0.0" in res.stdout
 
-    # 6. `toolroom remove` deletes `.toolenv/` while `Home.tools/tea@2.0.0-...` remains.
+    # 6. `toolroom remove` deletes `.toolroom/` while `Home.tools/tea@2.0.0-...` remains.
     assert _cli.main(["--home", str(home_dir), "remove"]) == 0
     assert "removed" in capsys.readouterr().out
-    assert not (proj / ".toolenv").exists()
+    assert not (proj / ".toolroom").exists()
     locked_dep = Lock.load(proj / LOCK_FILE).tools["tea"].hosts[HERE]
     assert Home(home_dir).tool_dir("tea", "2.0.0", locked_dep).is_dir()
     # Second remove reports not present.
@@ -196,7 +196,7 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
     assert Lock.load(alt_dir / LOCK_FILE).tools["tea"].version == "1.0.0"
 
     assert _cli.main(["--home", str(home_dir), "list"]) == 0
-    assert "no named toolenvs" in capsys.readouterr().out
+    assert "no named environments" in capsys.readouterr().out
 
     assert (
         _cli.main(
@@ -220,7 +220,7 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
     listed = capsys.readouterr().out
     assert "alt" in listed and "tea@1.0.0" in listed
 
-    # `toolroom check alt` resolves the lock recorded in `toolenv.json`.
+    # `toolroom check alt` resolves the lock recorded in `toolroom.json`.
     assert _cli.main(["--home", str(home_dir), "check", "alt"]) == 0
     assert "tea: ok" in capsys.readouterr().out
 
@@ -229,7 +229,7 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
         _cli.main(["--home", str(home_dir), "run", "alt", "--", "tea", "--version"])
         == 0
     )
-    alt_paths, _ = Toolenv.named(Home(home_dir), "alt").emission()
+    alt_paths, _ = Env.named(Home(home_dir), "alt").emission()
     alt_env = dict(os.environ)
     alt_env["PATH"] = os.pathsep.join([*alt_paths, alt_env.get("PATH", "")])
     alt_exe = shutil.which("tea", path=alt_env["PATH"])
@@ -263,7 +263,7 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
     assert _cli.main(["--home", str(home_dir), "remove", "alt"]) == 0
     capsys.readouterr()
     assert _cli.main(["--home", str(home_dir), "list"]) == 0
-    assert "no named toolenvs" in capsys.readouterr().out
+    assert "no named environments" in capsys.readouterr().out
     del alt_lock
 
 
@@ -486,7 +486,7 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
         == 0
     )
     capsys.readouterr()
-    (custom_env / "toolenv.json").unlink()
+    (custom_env / "toolroom.json").unlink()
     assert _cli.main(["--home", str(home_dir), "check", str(custom_env)]) == 0
     capsys.readouterr()
     (proj / LOCK_FILE).unlink()

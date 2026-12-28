@@ -83,7 +83,7 @@ DEV_MEMBER = "packages/workshop"
 
 #: What a reset of the loop's tree keeps: the directories `fm sync`
 #: materialises, gitignored and read by the gate on the desk.
-KEPT_BY_SYNC = (".venv", "typings", ".workshop")
+KEPT_BY_SYNC = (".venv", ".toolroom", "typings", ".workshop")
 
 #: How many shards the loop's workspace splits its one runner's test
 #: leg into: every test leg of a pass runs as this many jobs, which

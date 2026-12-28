@@ -44,7 +44,7 @@ def resolve_pkgconf(root: Path) -> str:
 
     Raises:
         Failed: via [livery.workshop.undeployed][] when ``pkgconf`` is
-            not deployed in *root*'s ``.toolenv``.
+            not deployed in *root*'s ``.toolroom``.
     """
     return str(deployed_tool(root, "pkgconf").resolve())
 

@@ -522,7 +522,7 @@ def test_add_declares_at_the_project_site_and_locks_with_no_network(
     # The base's uv, the step's pytest, and this one.
     assert "git-cliff 2.1.0" in out and "toolroom.lock: 3 tool(s)" in out
     assert "git-cliff 2.1.0: installed at" in out and "receipt written" in out
-    assert (root / ".toolenv" / "receipts" / "git-cliff.json").is_file()
+    assert (root / ".toolroom" / "receipts" / "git-cliff.json").is_file()
     contract = (root / "workshop.toml").read_text(encoding="utf-8")
     assert 'requires = ["git-cliff>=2.0"]' in contract
     lock = tomllib.loads((root / "toolroom.lock").read_text(encoding="utf-8"))
@@ -825,7 +825,7 @@ def test_a_dotnet_tool_locks_its_sdk_and_is_supplied_after_it(
     listing = _tools.catalogue(root)
     assert _tools.runtime_of(listing.listed("dotnet_coverage")) == "dotnet"
     assert _tools.runtime_of(listing.listed("dotnet")) == ""
-    from livery.toolroom.env._toolenv import _runtimes_first
+    from livery.toolroom.env._env import _runtimes_first
 
     assert _runtimes_first(("dotnet_coverage",), lock, listing) == (
         "dotnet",
@@ -1827,7 +1827,7 @@ def test_exclude_newer_config_and_override(
 def test_strict_deployed_tool_never_falls_back_to_ambient_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Store tools must come from .toolenv receipts; only system-check uses PATH."""
+    """Store tools must come from .toolroom receipts; only system-check uses PATH."""
     import os
     import stat
 
@@ -1849,7 +1849,7 @@ def test_strict_deployed_tool_never_falls_back_to_ambient_path(
         with pytest.raises(Failed, match="is not on PATH"):
             _tools.deployed_tool(ws, tool)
     # system-check receipt allows PATH lookup.
-    receipts = ws / ".toolenv" / "receipts"
+    receipts = ws / ".toolroom" / "receipts"
     receipts.mkdir(parents=True)
     ToolReceipt(
         tool="git",
@@ -1878,8 +1878,8 @@ def test_strict_deployed_tool_never_falls_back_to_ambient_path(
     # Mismatched binary name skips stamp["path"] cleanly.
     assert _tools.try_deployed_tool(ws, "node", "npm") is None
 
-    # mode="link" resolves from .toolenv/bin.
-    link_bin = ws / ".toolenv" / "bin" / ("cmake.exe" if os.name == "nt" else "cmake")
+    # mode="link" resolves from .toolroom/bin.
+    link_bin = ws / ".toolroom" / "bin" / ("cmake.exe" if os.name == "nt" else "cmake")
     link_bin.parent.mkdir(parents=True)
     link_bin.write_text("", encoding="utf-8")
     ToolReceipt(

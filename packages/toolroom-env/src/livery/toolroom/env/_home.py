@@ -170,11 +170,11 @@ class Home:
 
     @property
     def envs(self) -> Path:
-        """Named toolenvs under this machine's home, `envs/<name>`."""
+        """Named environments under this machine's home, `envs/<name>`."""
         return self.root / "envs"
 
     def env_dir(self, name: str) -> Path:
-        """The directory of the named toolenv *name*."""
+        """The directory of the named environment *name*."""
         return self.envs / name
 
     def sweep(self) -> tuple[int, str]:
@@ -232,7 +232,7 @@ class Home:
 
         Pass `all=True` to also remove delegated `graphs`, `uv`, `npm`, and
         `dotnet` caches. Pass `dry_run=True` to report which directories would
-        be removed without modifying disk. Named toolenvs under `self.envs` are
+        be removed without modifying disk. Named environments under `self.envs` are
         preserved.
 
         Returns:

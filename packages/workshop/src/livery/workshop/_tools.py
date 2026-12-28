@@ -21,10 +21,10 @@ from: the published index by URL, a directory holding one, or the
 records that build one.
 
 Entering the environment materialises the bundle the sites require, on
-`fm sync` and on `fm toolroom.add`, into `.toolenv/` beside `.venv/`:
+`fm sync` and on `fm toolroom.add`, into `.toolroom/` beside `.venv/`:
 each locked tool is supplied through the machine's store in one of three
-modes, its entry points linked into `.toolenv/bin/`, its own directories
-on PATH, or no PATH at all, and a receipt under `.toolenv/receipts/`
+modes, its entry points linked into `.toolroom/bin/`, its own directories
+on PATH, or no PATH at all, and a receipt under `.toolroom/receipts/`
 records the exact version, the host, the deployment's digest and what
 reached PATH. A receipt is a checkout's statement of what it installed,
 as the release train's receipt is a release's; `fm env.check` reads them
@@ -48,13 +48,13 @@ if TYPE_CHECKING:
 
     from livery.toolroom.env import (
         Catalogue,
+        Env,
         Graph,
         Home,
         Listed,
         Lock,
         Locked,
         Requirement,
-        Toolenv,
     )
     from livery.workshop._packages import Package
 
@@ -67,7 +67,7 @@ from typing import Any, NoReturn, cast
 
 from livery.footman import fail, prog
 from livery.toolroom.env import (
-    DEFAULT_TOOLENV,
+    DEFAULT_ENV_DIR,
 )
 from livery.toolroom.env import (
     RECEIPT_SCHEMA as RECEIPT_SCHEMA,
@@ -1182,34 +1182,34 @@ def declare(root: Path, text: str) -> bool:
 
 # --- receipts and materialisation -------------------------------------------------
 
-RECEIPTS = f"{DEFAULT_TOOLENV}/receipts"
+RECEIPTS = f"{DEFAULT_ENV_DIR}/receipts"
 """Where a checkout keeps its receipts, one file per tool, gitignored."""
 
-BIN = f"{DEFAULT_TOOLENV}/bin"
+BIN = f"{DEFAULT_ENV_DIR}/bin"
 """The checkout's bin directory: the entry points of every tool in `link` mode."""
 
 
-def toolenv(root: Path) -> Toolenv:
-    """The checkout's toolenv under *root*: ``<root>/.toolenv``."""
-    from livery.toolroom.env import Toolenv
+def tool_env(root: Path) -> Env:
+    """The checkout's environment under *root*: ``<root>/.toolroom``."""
+    from livery.toolroom.env import Env
 
-    return Toolenv.for_project(root)
+    return Env.for_project(root)
 
 
 def receipts_dir(root: Path) -> Path:
-    """The checkout's receipts directory (``.toolenv/receipts``)."""
-    return toolenv(root).receipts_dir
+    """The checkout's receipts directory (``.toolroom/receipts``)."""
+    return tool_env(root).receipts_dir
 
 
 def bin_dir(root: Path) -> Path:
-    """The checkout's bin directory (``.toolenv/bin``)."""
-    return toolenv(root).bin_dir
+    """The checkout's bin directory (``.toolroom/bin``)."""
+    return tool_env(root).bin_dir
 
 
 def tool_receipts(root: Path) -> dict[str, ToolReceipt]:
     """What the checkout at *root* installed of each tool, by the tool's name.
 
-    The receipts the last sync wrote under ``.toolenv/receipts/``, each a
+    The receipts the last sync wrote under ``.toolroom/receipts/``, each a
     [livery.workshop.ToolReceipt][]: a receipt names the version the
     lock pins and where the tool is on this machine. Empty for a
     checkout no sync has supplied.
@@ -1218,14 +1218,14 @@ def tool_receipts(root: Path) -> dict[str, ToolReceipt]:
         ValueError: for a file under the receipts directory that is not
             a receipt, naming it.
     """
-    return toolenv(root).receipts()
+    return tool_env(root).receipts()
 
 
 def mode_of(
     root: Path, name: str, kind: str, declared: str = "", *, paths: tuple[str, ...] = ()
 ) -> str:
     """The mode *name* materialises in: the project's say, the record's, the kind's."""
-    from livery.toolroom.env import ToolenvError
+    from livery.toolroom.env import EnvError
     from livery.toolroom.env import mode_of as env_mode_of
 
     overrides = cast(
@@ -1240,7 +1240,7 @@ def mode_of(
             paths=paths,
             where="workshop.toml: [toolroom] modes",
         )
-    except ToolenvError as error:
+    except EnvError as error:
         fail(str(error))
 
 
@@ -1272,7 +1272,7 @@ def materialise(
     offline: bool = False,
     strict: bool = True,
 ) -> tuple[Materialised, ...]:
-    """Supply every locked tool, or *names* alone, into ``.toolenv/`` via `Toolenv`."""
+    """Supply every locked tool, or *names* alone, into ``.toolroom/`` via `Env`."""
     import livery.toolroom.env as _env
 
     lock = current_lock(root)
@@ -1309,7 +1309,7 @@ def materialise(
         if held is None or version_key(floor) > version_key(held[0]):
             floors[name] = (floor, site)
     try:
-        return toolenv(root).create(
+        return tool_env(root).create(
             lock,
             listing,
             home=_home(),
@@ -1324,7 +1324,7 @@ def materialise(
             config_path=root / "workshop.toml",
             env_bin=venv_bin(root),
         )
-    except _env.ToolenvError as error:
+    except _env.EnvError as error:
         fail(str(error))
 
 
@@ -1366,7 +1366,7 @@ def tool_artifacts_current(root: Path) -> str:
 
 def emission(root: Path) -> tuple[tuple[str, ...], dict[str, str]]:
     """What the receipts add to an entered shell: PATH entries and variables."""
-    return toolenv(root).emission()
+    return tool_env(root).emission()
 
 
 def drift(root: Path) -> dict[str, str]:
@@ -1437,10 +1437,10 @@ def _exe_candidates(target: str) -> tuple[str, ...]:
 
 
 def try_deployed_tool(root: Path, tool: str, binary: str = "") -> Path | None:
-    """Resolve *tool* (or *binary* inside it) strictly from *root*'s ``.toolenv``.
+    """Resolve *tool* (or *binary* inside it) strictly from *root*'s ``.toolroom``.
 
     Checks, in order: the stamped path for ``host``/``env`` receipts (when its
-    filename matches *binary*/*tool*), ``receipt.paths``, ``.toolenv/bin`` for
+    filename matches *binary*/*tool*), ``receipt.paths``, ``.toolroom/bin`` for
     ``link`` mode, and ``receipt.tool_dir`` (``scripts_dir``, ``bin``, root).
     Only a ``system-check`` receipt may fall back to ``shutil.which``. Never
     falls back to ambient ``PATH`` for store tools.
@@ -1492,7 +1492,7 @@ def try_deployed_tool(root: Path, tool: str, binary: str = "") -> Path | None:
 def deployed_tool(
     root: Path, tool: str, binary: str = "", *, undeployed_name: str = ""
 ) -> Path:
-    """Resolve *tool* strictly from *root*'s ``.toolenv``, or fail via `undeployed`."""
+    """Resolve *tool* strictly from *root*'s ``.toolroom``, or fail via `undeployed`."""
     found = try_deployed_tool(root, tool, binary)
     if found is not None:
         return found

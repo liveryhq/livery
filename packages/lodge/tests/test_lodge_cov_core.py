@@ -243,13 +243,13 @@ def test_paths_edge_cases_and_git_origin_inference(
     assert not list(tmp_path.glob(".fail.txt.*.tmp"))
     monkeypatch.undo()
 
-    # Lodge properties: toolenv_dir, corrupt meta, secret comments, password.
+    # Lodge properties: toolroom_dir, corrupt meta, secret comments, password.
     data_root = tmp_path / "data"
     monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data_root)
     assert lodge_for_directory(tmp_path) is None
 
     target = lodge("paths-cov")
-    assert target.toolenv_dir == target.directory / ".toolenv"
+    assert target.toolroom_dir == target.directory / ".toolroom"
     target.directory.mkdir(parents=True)
     target.meta_file.write_text("[[corrupt\n", encoding="utf-8")
     assert target.meta() == {}

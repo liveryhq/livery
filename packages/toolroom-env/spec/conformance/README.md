@@ -20,10 +20,10 @@ Each scenario declares:
 | Operation | Arguments | Effect |
 | --- | --- | --- |
 | `lock` | `requires`, optional `hosts`, optional `host_allowed`, optional `as` | Resolve a lock against `records` and save it under `as` (default `toolroom.lock`). |
-| `create` | optional `env` (default `.toolenv`), optional `named`, optional `lock`, optional `offline`, optional `modes`, optional `expect_installed`, optional `expect_source` | Materialise the toolenv via `Toolenv.create`. |
-| `refresh` | same as `create` | Idempotently refresh an existing toolenv via `Toolenv.refresh`. |
-| `check` | optional `env`, optional `named`, optional `lock`, `expect` (tool -> substring, `""` for healthy) | Run `Toolenv.check` and assert each tool's status. |
-| `remove` | optional `env`, optional `named`, `expect_removed` (bool), optional `expect_store_view` (`name@version`) | Run `Toolenv.remove` and verify `Home.tools/<name>@<version>` remains intact. |
+| `create` | optional `env` (default `.toolroom`), optional `named`, optional `lock`, optional `offline`, optional `modes`, optional `expect_installed`, optional `expect_source` | Materialise the environment via `Env.create`. |
+| `refresh` | same as `create` | Idempotently refresh an existing environment via `Env.refresh`. |
+| `check` | optional `env`, optional `named`, optional `lock`, `expect` (tool -> substring, `""` for healthy) | Run `Env.check` and assert each tool's status. |
+| `remove` | optional `env`, optional `named`, `expect_removed` (bool), optional `expect_store_view` (`name@version`) | Run `Env.remove` and verify `Home.tools/<name>@<version>` remains intact. |
 | `set_host_binary` | `tool`, `version`, optional `present` (bool) | Configure a synthetic host binary on `PATH` for `host-allowed` scenarios. |
 | `wipe_home` | | Remove the entire `<home>` cache to test full offline rebuild from mirrors. |
 

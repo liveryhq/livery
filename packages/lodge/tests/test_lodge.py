@@ -1097,12 +1097,12 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
     with pytest.raises(Failed, match="is not locked"):
         tools_mod.binary(target, "gitlab_runner")
 
-    # Existing valid toolenv receipt serves binary() without touching network.
+    # Existing valid toolroom receipt serves binary() without touching network.
     fake_dir = tmp_path / "store" / "gitea"
     fake_dir.mkdir(parents=True)
     fake_exe = fake_dir / "gitea"
     fake_exe.write_text("#!/bin/sh\n", encoding="utf-8")
-    from livery.toolroom.env import Toolenv, ToolReceipt
+    from livery.toolroom.env import Env, ToolReceipt
 
     monkeypatch.setattr(tools_mod, "this_host", lambda: "macos-arm")
     receipt = ToolReceipt(
@@ -1114,7 +1114,7 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
         tool_dir=str(fake_dir),
         entry_points=("gitea",),
     )
-    receipt.save(Toolenv.for_project(target.directory).receipts_dir / "gitea.json")
+    receipt.save(Env.for_project(target.directory).receipts_dir / "gitea.json")
     assert tools_mod.binary(target, "gitea", offline=True) == fake_exe
 
 

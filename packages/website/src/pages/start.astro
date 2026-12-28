@@ -123,8 +123,8 @@ const extRequires = readExtensionRequires();
       owner: string;
       author: string;
       email: string;
-      toolenvTools: Set<string>;
-      toolenvHosts: Set<string>;
+      toolroomTools: Set<string>;
+      toolroomHosts: Set<string>;
       outTab: OutTab;
       withComments: boolean;
       repoMode: RepoMode;
@@ -341,8 +341,8 @@ const extRequires = readExtensionRequires();
       owner: "your-handle",
       author: "Your Name",
       email: "you@example.com",
-      toolenvTools: new Set(["ruff", "uv", "jq", "git"]),
-      toolenvHosts: new Set(["linux-x64", "macos-arm", "windows-x64"]),
+      toolroomTools: new Set(["ruff", "uv", "jq", "git"]),
+      toolroomHosts: new Set(["linux-x64", "macos-arm", "windows-x64"]),
       outTab: "config",
       withComments: true,
       repoMode: "new",
@@ -546,13 +546,13 @@ const extRequires = readExtensionRequires();
     }
 
     function generateToolroomToml(): string {
-      const tools = [...state.toolenvTools].sort();
-      const hosts = [...state.toolenvHosts].sort();
+      const tools = [...state.toolroomTools].sort();
+      const hosts = [...state.toolroomHosts].sort();
       const c = state.withComments;
       const lines: string[] = [];
       if (c) {
         lines.push("# Standalone toolroom configuration (no workshop or footman required).");
-        lines.push("# Run `toolroom lock` then `toolroom create` to populate .toolenv/.");
+        lines.push("# Run `toolroom lock` then `toolroom create` to populate .toolroom/.");
         lines.push("");
       }
       lines.push("[toolroom]");
@@ -676,7 +676,7 @@ const extRequires = readExtensionRequires();
               id: "layer:toolroom",
               title: "Reproducible CLI tools only (toolroom-env)",
               badge: "toolroom.toml",
-              summary: "Lock and install verified binaries into `.toolenv/` using the standalone `toolroom` CLI.",
+              summary: "Lock and install verified binaries into `.toolroom/` using the standalone `toolroom` CLI.",
               pro: "Zero commitment to a task runner or CI system; works in any repo.",
               con: "Does not generate CI workflows, package templates, or docs.",
               pressed: state.layer === "toolroom",
@@ -704,11 +704,11 @@ const extRequires = readExtensionRequires();
             <p class="step-desc">Tools resolve against <span class="mono">tools.livery.sh</span> and verify by SHA-256 on install.</p>
             <div class="sub-label">Tools</div>
             <div style="display:flex; flex-wrap:wrap; gap:0.4rem; margin-bottom:1rem;">
-              ${allTools.map((t) => `<button type="button" class="preset-btn mono" data-action="ttool:${t}" aria-pressed="${state.toolenvTools.has(t)}">${t}</button>`).join("")}
+              ${allTools.map((t) => `<button type="button" class="preset-btn mono" data-action="ttool:${t}" aria-pressed="${state.toolroomTools.has(t)}">${t}</button>`).join("")}
             </div>
             <div class="sub-label">Target platforms</div>
             <div style="display:flex; flex-wrap:wrap; gap:0.4rem;">
-              ${allHosts.map((h) => `<button type="button" class="preset-btn mono" data-action="thost:${h}" aria-pressed="${state.toolenvHosts.has(h)}">${h}</button>`).join("")}
+              ${allHosts.map((h) => `<button type="button" class="preset-btn mono" data-action="thost:${h}" aria-pressed="${state.toolroomHosts.has(h)}">${h}</button>`).join("")}
             </div>
           </section>
         `;
@@ -1266,11 +1266,11 @@ const extRequires = readExtensionRequires();
             state.layer = val;
             markCustom();
           } else if (group === "ttool" && val) {
-            if (state.toolenvTools.has(val)) state.toolenvTools.delete(val);
-            else state.toolenvTools.add(val);
+            if (state.toolroomTools.has(val)) state.toolroomTools.delete(val);
+            else state.toolroomTools.add(val);
           } else if (group === "thost" && val) {
-            if (state.toolenvHosts.has(val)) state.toolenvHosts.delete(val);
-            else state.toolenvHosts.add(val);
+            if (state.toolroomHosts.has(val)) state.toolroomHosts.delete(val);
+            else state.toolroomHosts.add(val);
           } else if (group === "lang" && val) {
             if (val === "native-py") {
               if (state.langs.has("nanobind") || state.langs.has("scikit-build-core")) {
@@ -1420,11 +1420,11 @@ const extRequires = readExtensionRequires();
             </label>
           </div>
           <div class="cmd-block">
-            <div class="cmd-head mono"><span>1. Lock and create .toolenv/</span><button type="button" class="btn-copy-dark" data-copy-text="${esc(cmd)}">Copy</button></div>
+            <div class="cmd-head mono"><span>1. Lock and create .toolroom/</span><button type="button" class="btn-copy-dark" data-copy-text="${esc(cmd)}">Copy</button></div>
             <pre class="cmd-pre">${esc(cmd)}</pre>
           </div>
           <p class="muted" style="font-size:0.82rem; margin:0;">
-            Commit <span class="mono">toolroom.toml</span> and <span class="mono">toolroom.lock</span>; add <span class="mono">.toolenv/</span> to <span class="mono">.gitignore</span>.
+            Commit <span class="mono">toolroom.toml</span> and <span class="mono">toolroom.lock</span>; add <span class="mono">.toolroom/</span> to <span class="mono">.gitignore</span>.
           </p>
         `;
       }
@@ -1544,7 +1544,7 @@ const extRequires = readExtensionRequires();
           <div class="file-group-title">Generated by toolroom</div>
           <div class="file-list">
             <div class="file-row"><span class="mono">toolroom.lock</span><span class="muted">Locked versions and SHA-256 digests (commit)</span></div>
-            <div class="file-row"><span class="mono">.toolenv/</span><span class="muted">Linked binaries for this machine (gitignored)</span></div>
+            <div class="file-row"><span class="mono">.toolroom/</span><span class="muted">Linked binaries for this machine (gitignored)</span></div>
           </div>
         `;
       }

@@ -306,7 +306,7 @@ def tools_drop(
     views under the runner's data directory, plus this workspace's tool
     receipts when invoked inside a checkout, so the next `sync` rebuilds
     cleanly. Pass `--all` to also remove delegated `graphs`, `uv`, `npm`,
-    and `dotnet` caches; named toolenvs under `envs/` stay intact. Pass
+    and `dotnet` caches; named environments under `envs/` stay intact. Pass
     global `--dry-run` to report what would be dropped without removing
     anything.
     """

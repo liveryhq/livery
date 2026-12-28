@@ -3,7 +3,7 @@
 `livery-toolroom-env` ships a standalone `toolroom` command that manages
 pinned tool environments without `livery-footman` or `livery-workshop`.
 Every environment shares one machine-wide cache under the toolroom home
-directory, so bringing up or tearing down a toolenv links cached views
+directory, so bringing up or tearing down an environment links cached views
 instead of re-downloading archives.
 
 ## Configuration (`toolroom.toml`)
@@ -78,7 +78,7 @@ Options:
 ### `toolroom create [path]`
 
 Materialise every tool locked for this host into `path` (default:
-`.toolenv`), or into `<home>/envs/<name>` with `--name <name>`.
+`.toolroom`), or into `<home>/envs/<name>` with `--name <name>`.
 
 ```bash
 toolroom create
@@ -87,16 +87,16 @@ toolroom create --name alt --lock other/toolroom.lock
 
 Options:
 
-- `--name <name>`: create or refresh a named toolenv under `<home>/envs/`.
+- `--name <name>`: create or refresh a named environment under `<home>/envs/`.
 - `--lock <path>`: read an explicit `toolroom.lock`.
 - `--config <path>`: read `[toolroom]` from an explicit file.
 - `--offline`: install only from cached store objects and local sources.
 
 ### `toolroom env [target]`
 
-Print shell statements that prepend the toolenv's directories to `PATH`
+Print shell statements that prepend the environment's directories to `PATH`
 and export tool environment variables. `target` is a directory path or a
-named toolenv (default: `.toolenv`).
+named environment (default: `.toolroom`).
 
 ```bash
 eval "$(toolroom env --shell posix)"
@@ -108,7 +108,7 @@ toolroom env --shell windows | Invoke-Expression
 
 ### `toolroom list`
 
-List every named toolenv under `<home>/envs/` with its path and locked
+List every named environment under `<home>/envs/` with its path and locked
 tools.
 
 ```bash
@@ -117,7 +117,7 @@ toolroom list
 
 ### `toolroom check [target]`
 
-Verify every receipt in `target` (default: `.toolenv`) against its lock
+Verify every receipt in `target` (default: `.toolroom`) against its lock
 file and on-disk files. Exits `0` when every tool matches, `1` on drift
 or missing artifacts. Pass `--lock <path>` to check against a specific
 lock file.
@@ -145,13 +145,14 @@ Options:
 
 ### `toolroom remove [target]`
 
-Delete a toolenv's `bin/` links, `receipts/`, and `toolenv.json` metadata.
+Delete an environment's `bin/` links, `receipts/`, `stubs.json`, and
+`toolroom.json` metadata.
 Cached tool versions under `<home>/tools/` stay intact so recreating the
 environment is instant.
 
 ### `toolroom run [target] -- <cmd...>`
 
-Run `<cmd...>` with `target` (default: `.toolenv`) activated on `PATH`
+Run `<cmd...>` with `target` (default: `.toolroom`) activated on `PATH`
 and its environment variables applied, exiting with the command's status
 code.
 

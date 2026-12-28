@@ -13,6 +13,8 @@ import pytest
 from livery.strongroom import Digest, digest_of
 from livery.toolroom.env import (
     HOSTS,
+    Env,
+    EnvError,
     Graph,
     Lock,
     Locked,
@@ -23,8 +25,6 @@ from livery.toolroom.env import (
     Spec,
     SpecError,
     TableError,
-    Toolenv,
-    ToolenvError,
     ToolReceipt,
     ed25519_public_key,
     ed25519_sign,
@@ -162,7 +162,7 @@ def test_lock_refusal_vector(case: dict[str, Any]) -> None:
     assert case["reason"] in str(raised.value)
 
 
-@pytest.mark.parametrize("case", _params("toolenv.json", "mode_cases"))
+@pytest.mark.parametrize("case", _params("env.json", "mode_cases"))
 def test_mode_resolution_vector(case: dict[str, Any]) -> None:
     assert (
         mode_of(
@@ -176,18 +176,18 @@ def test_mode_resolution_vector(case: dict[str, Any]) -> None:
     )
 
 
-@pytest.mark.parametrize("case", _params("toolenv.json", "mode_refusals"))
+@pytest.mark.parametrize("case", _params("env.json", "mode_refusals"))
 def test_mode_refusal_vector(case: dict[str, Any]) -> None:
-    with pytest.raises(ToolenvError) as raised:
+    with pytest.raises(EnvError) as raised:
         mode_of(case["modes"], case["tool"], case["kind"])
     assert case["reason"] in str(raised.value)
 
 
-@pytest.mark.parametrize("case", _params("toolenv.json", "emit_cases"))
-def test_toolenv_emission_vector(
+@pytest.mark.parametrize("case", _params("env.json", "emit_cases"))
+def test_env_emission_vector(
     case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env = Toolenv.for_project(tmp_path)
+    env = Env.for_project(tmp_path)
     if case["receipts"]:
         env.receipts_dir.mkdir(parents=True)
         for item in case["receipts"]:
@@ -201,7 +201,7 @@ def test_toolenv_emission_vector(
                 env=dict(item["env"]),
             ).save(env.receipts_dir / f"{item['tool']}.json")
     monkeypatch.setattr(
-        Toolenv, "bin_dir", property(lambda self: PurePosixPath(case["bin_dir"]))
+        Env, "bin_dir", property(lambda self: PurePosixPath(case["bin_dir"]))
     )
     assert env.emit("posix") == case["posix"]
     assert env.emit("windows") == case["windows"]

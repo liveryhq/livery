@@ -213,7 +213,7 @@ def current(root: Path) -> str:
 def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
     """Why the tool receipts do not match ``toolroom.lock``; empty when they do.
 
-    Delegates to [livery.toolroom.env.Toolenv.check][] so version
+    Delegates to [livery.toolroom.env.Env.check][] so version
     mismatches, deployment or graph digest drift, missing views, and
     broken entry points all trigger reconciliation. The stubs the
     checkers read stand beside the receipts: a checkout locked for this
@@ -225,7 +225,7 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
     """
     import platform
 
-    from livery.toolroom.env import LOCK_FILE, Lock, LockError, Toolenv, host_key
+    from livery.toolroom.env import LOCK_FILE, Env, Lock, LockError, host_key
     from livery.workshop._entry import skip_tools, sync_tools_subset
     from livery.workshop._tools import tool_artifacts_current
 
@@ -242,11 +242,11 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
             scoped = tuple(name for name in effective_required if name in on_host)
             if not scoped:
                 return tool_artifacts_current(root)
-            results = Toolenv.for_project(root).check(
+            results = Env.for_project(root).check(
                 lock, host=target_host, required=scoped
             )
         else:
-            results = Toolenv.for_project(root).check(lock, host=target_host)
+            results = Env.for_project(root).check(lock, host=target_host)
     except (LockError, ValueError, OSError):
         # An unreadable lock or receipt is the sync's to name, not
         # the hook's to judge: the sync reads both and refuses by name.

@@ -897,10 +897,10 @@ def test_materialise_supplies_independent_tools_concurrently(
     assert set(tool_receipts(root)) == {"tea", "coffee"}
 
 
-def test_materialise_writes_into_dot_toolenv_and_is_idempotent(
+def test_materialise_writes_into_dot_toolroom_and_is_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Materialising populates `.toolenv/bin` and `.toolenv/receipts` only."""
+    """Materialising populates `.toolroom/bin` and `.toolroom/receipts` only."""
     root = _workspace(tmp_path, monkeypatch)
     linked_zip = _zip({"bin/cli": b"#!/bin/sh\necho cli\n"})
     linked_digest = digest_of(linked_zip)
@@ -930,11 +930,11 @@ def test_materialise_writes_into_dot_toolenv_and_is_idempotent(
     _tools.write_lock(root)
     done = _tools.materialise(root)
     assert any(m.installed for m in done)
-    assert (root / ".toolenv" / "bin").is_dir()
-    assert (root / ".toolenv" / "receipts" / "tea.json").is_file()
-    assert (root / ".toolenv" / "receipts" / "cli.json").is_file()
-    assert (root / ".toolenv" / "receipts" / "ruff.json").is_file()
-    assert (root / ".toolenv" / "toolenv.json").is_file()
+    assert (root / ".toolroom" / "bin").is_dir()
+    assert (root / ".toolroom" / "receipts" / "tea.json").is_file()
+    assert (root / ".toolroom" / "receipts" / "cli.json").is_file()
+    assert (root / ".toolroom" / "receipts" / "ruff.json").is_file()
+    assert (root / ".toolroom" / "toolroom.json").is_file()
     assert not (root / ".workshop" / "bin").exists()
     assert not (root / ".workshop" / "receipts").exists()
     # A second materialise changes nothing.
@@ -942,7 +942,7 @@ def test_materialise_writes_into_dot_toolenv_and_is_idempotent(
     assert again and not any(m.installed for m in again)
 
 
-def test_workshop_sync_and_toolroom_create_produce_identical_toolenv(
+def test_workshop_sync_and_toolroom_create_produce_identical_toolroom(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`fm sync` (`_tools.materialise`) and `toolroom create` match byte for byte."""
@@ -980,16 +980,16 @@ def test_workshop_sync_and_toolroom_create_produce_identical_toolenv(
     )
     _tools.write_lock(root)
 
-    # 1. Materialise via workshop (`fm sync` path) into `<root>/.toolenv`.
+    # 1. Materialise via workshop (`fm sync` path) into `<root>/.toolroom`.
     _tools.materialise(root)
     ws_receipts = {
         p.name: p.read_text(encoding="utf-8")
-        for p in sorted((root / ".toolenv" / "receipts").glob("*.json"))
+        for p in sorted((root / ".toolroom" / "receipts").glob("*.json"))
     }
-    ws_links = sorted(p.name for p in (root / ".toolenv" / "bin").iterdir())
+    ws_links = sorted(p.name for p in (root / ".toolroom" / "bin").iterdir())
 
     # 2. Materialise the exact same lock via standalone `toolroom create`.
-    cli_env = tmp_path / "cli-toolenv"
+    cli_env = tmp_path / "cli-toolroom"
     exe = (
         Path(sys.executable).parent / "toolroom.exe"
         if sys.platform == "win32"

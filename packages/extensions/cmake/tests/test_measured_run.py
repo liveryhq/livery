@@ -582,7 +582,7 @@ def test_the_msvc_measurer_refuses_a_ctest_report_that_is_not_xml(
     from livery.workshop import ToolReceipt
 
     store = _programs(tmp_path / "store", "ctest")
-    receipts = tmp_path / ".toolenv" / "receipts"
+    receipts = tmp_path / ".toolroom" / "receipts"
     receipts.mkdir(parents=True, exist_ok=True)
     ToolReceipt(
         tool="cmake",

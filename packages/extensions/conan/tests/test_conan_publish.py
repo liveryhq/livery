@@ -623,11 +623,9 @@ def _render_library(
             "project_name": "acme",
         },
     )
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
-    materialise_test_toolenv(
-        tmp_path, REPO_ROOT, ("cmake", "ninja", "conan"), offline=True
-    )
+    materialise_test_env(tmp_path, REPO_ROOT, ("cmake", "ninja", "conan"), offline=True)
     package = _package(destination, "acme-geometry", "cmake", "conan")
 
     _conan.build(package, tmp_path)

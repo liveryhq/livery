@@ -1,4 +1,4 @@
-"""Provision a dummy test workspace's ``.toolenv`` from an existing checkout's lock."""
+"""Provision a dummy test workspace's ``.toolroom`` from an existing checkout's lock."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _real_store_home(src_receipts: dict[str, object]) -> object:
     return store_home()
 
 
-def materialise_test_toolenv(
+def materialise_test_env(
     dummy_root: Path,
     source_root: Path,
     names: tuple[str, ...] = (),
@@ -47,7 +47,7 @@ def materialise_test_toolenv(
 ) -> tuple[str, ...]:
     """Copy *source_root*'s lock to *dummy_root* and materialise *names* from the store.
 
-    Fast-paths tools already provisioned in *source_root*'s ``.toolenv`` so
+    Fast-paths tools already provisioned in *source_root*'s ``.toolroom`` so
     tests remain self-contained even when ``footman_pytest`` redirects
     ``FOOTMAN_DATA_DIR`` to an empty session scratch directory.
 
@@ -55,15 +55,15 @@ def materialise_test_toolenv(
         The names of tools whose receipts were written into *dummy_root*.
     """
     from livery.footman import fail
-    from livery.toolroom.env import LOCK_FILE, Home, ToolenvError
+    from livery.toolroom.env import LOCK_FILE, EnvError, Home
     from livery.workshop._tools import (
         bin_dir,
         catalogue,
         current_lock,
         sources,
         this_host,
+        tool_env,
         tool_receipts,
-        toolenv,
         tools_table,
         try_deployed_tool,
     )
@@ -71,7 +71,7 @@ def materialise_test_toolenv(
     src_lock_file = source_root / LOCK_FILE
     dst_lock_file = dummy_root / LOCK_FILE
     if not src_lock_file.is_file():
-        fail(f"{source_root}: missing {LOCK_FILE} for materialise_test_toolenv")
+        fail(f"{source_root}: missing {LOCK_FILE} for materialise_test_env")
     src_lock = current_lock(source_root)
     if src_lock is None:
         fail(f"{source_root}: could not load {LOCK_FILE}")
@@ -88,7 +88,7 @@ def materialise_test_toolenv(
     except ValueError:
         src_receipts = {}
 
-    dst_env = toolenv(dummy_root)
+    dst_env = tool_env(dummy_root)
     satisfied: list[str] = []
     remaining: list[str] = []
     for name in wanted:
@@ -136,7 +136,7 @@ def materialise_test_toolenv(
             lock_path=dst_lock_file,
             config_path=dummy_root / "workshop.toml",
         )
-    except ToolenvError as exc:
+    except EnvError as exc:
         fail(str(exc))
     satisfied.extend(item.receipt.tool for item in created if item.receipt is not None)
     return tuple(satisfied)

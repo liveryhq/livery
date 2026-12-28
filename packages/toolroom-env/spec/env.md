@@ -1,14 +1,15 @@
-# Toolenv layout, receipts, and shell emission
+# Environment layout, receipts, and shell emission
 
-A `Toolenv` is a self-contained directory (`.toolenv/` in a project root
+An `Env` is a self-contained directory (`.toolroom/` in a project root
 or `<home>/envs/<name>` for named environments) referencing immutable
 tool views under `<home>/tools/<name>@<version>-<short-deployment>/`.
 
 ## Directory layout
 
 ```text
-<toolenv>/
-  toolenv.json          # schema=1 metadata: host, lock path, config path
+<env>/
+  toolroom.json         # schema=1 metadata: host, lock path, config path
+  stubs.json            # optional stub freshness receipt
   bin/                  # present when any tool uses mode="link"
     .links.json         # manifest of managed links/trampolines
     <entry>             # symlink/hardlink (POSIX) or .exe trampoline (Windows)
@@ -32,7 +33,7 @@ Any mode outside `link`, `path`, `none` is refused.
 
 ## Links manifest and Windows trampolines
 
-- `<toolenv>/bin/.links.json` tracks every file owned by the linker so
+- `<env>/bin/.links.json` tracks every file owned by the linker so
   re-linking removes stale entries without deleting user files.
 - On POSIX, `link` mode links entry points into `bin/`.
 - On Windows, `link` mode writes a small PE `.exe` trampoline for
@@ -73,7 +74,7 @@ When `locked.allow_host` is true:
 3. If the host binary is absent or below the floor, record a note and
    fall back to supplying the locked version from the store.
 
-## Health check (`Toolenv.check`)
+## Health check (`Env.check`)
 
 For each required tool (or `lock.on_host(host)`):
 
@@ -87,13 +88,14 @@ For each required tool (or `lock.on_host(host)`):
    absolute path value in `receipt.env` exists, and a `claims_nothing`
    receipt's binary still resolves on `PATH`.
 
-## Removal (`Toolenv.remove`)
+## Removal (`Env.remove`)
 
-Deletes `bin/`, `receipts/`, `toolenv.json`, and removes the toolenv
-directory itself if empty. **Never** deletes cached versions under
-`<home>/tools/` or objects in `<home>/store/`.
+Deletes `bin/`, `receipts/`, `stubs.json`, `toolroom.json` (and legacy
+`toolenv.json`), and removes the environment directory itself if empty.
+**Never** deletes cached versions under `<home>/tools/` or objects in
+`<home>/store/`.
 
-## Shell emission (`Toolenv.emit`)
+## Shell emission (`Env.emit`)
 
 Collect `paths` (`bin_dir` first if any receipt uses `mode == "link"`,
 then each receipt's `paths` deduplicated in sorted tool order) and `env`
@@ -113,5 +115,5 @@ then each receipt's `paths` deduplicated in sorted tool order) and `env`
 ## Vectors and conformance
 
 Golden emission/mode vectors live in
-[vectors/toolenv.json](vectors/toolenv.json); end-to-end lifecycle
+[vectors/env.json](vectors/env.json); end-to-end lifecycle
 scenarios live in [conformance/lifecycle.json](conformance/lifecycle.json).

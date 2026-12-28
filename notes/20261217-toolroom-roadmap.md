@@ -12,9 +12,12 @@ roadmap:
   live refresh run ID open): `notes/20261206-toolroom-registry-plan.md`
 - Live `https://tools.livery.sh` R2 deployment and root key ceremony
   (complete): `notes/20261207-cloudflare-and-tools-index-plan.md`
-- Supply-chain and cryptography hardening, Plan 1B (in progress; Phase
-  T1 complete, T2 to T4 pending):
+- Supply-chain and cryptography hardening, Plan 1B (complete; Phases
+  T1 to T4 landed and `packages/toolroom-registry/keys.json` signed at
+  `version = 1` in `8a56d8760`):
   `notes/20261217-toolroom-supply-chain-and-crypto-plan.md`
+- Package architecture split and spec freeze, Stage 2 (active):
+  `notes/20261227-toolroom-stage2-architecture-and-spec-plan.md`
 
 ## Where toolroom stands (2026-12-17)
 
@@ -82,7 +85,7 @@ roadmap:
 Each stage maps to one or more small, gate-green execution plans in
 `notes/`.
 
-### Stage 1: Supply-chain and cryptography hardening (in progress)
+### Stage 1: Supply-chain and cryptography hardening (complete)
 
 Tracked and executed in
 `notes/20261217-toolroom-supply-chain-and-crypto-plan.md` (Plan 1B).
@@ -92,23 +95,26 @@ Tracked and executed in
   supply, deployment-keyed views, `[toolroom] index-key` parity across
   `toolroom` and `fm`, strict layout and `allowed-origins` containment,
   atomic delegated graph markers, and `exclude-newer` propagation.
-- Phase T2: delegate Ed25519 signing/verification in `toolroom-env` to
-  PyCA `pynacl` (zero hand-rolled crypto, reject small-order keys).
-- Phase T3: signed monotonic `version` and `expires` on `pointer.json`
-  and `keys.json`, persisted high-water rollback protection, offline
-  verified pointer cache, key-expiry gate check, and verified
-  `index.delegate --append`, followed by one-time offline root re-sign
-  of `keys.json` (`version = 1`).
-- Phase T4: remove unsigned offline attestation bypass, run
-  `_ingest.verify` on every fresh download version, execute observed
+- Phase T2 (done): delegated Ed25519 signing/verification in
+  `toolroom-env` to PyCA `pynacl` (zero hand-rolled crypto, small-order
+  keys rejected).
+- Phase T3 (done): signed monotonic `version` and `expires` on
+  `pointer.json` and `keys.json`, persisted high-water rollback
+  protection, offline verified pointer cache, key-expiry gate check,
+  verified `index.delegate --append`, and one-time offline root re-sign
+  of `packages/toolroom-registry/keys.json` (`"version": 1` in
+  `8a56d8760`).
+- Phase T4 (done): removed unsigned offline attestation bypass, ran
+  `_ingest.verify` on every fresh download version, executed observed
   binaries in a tokenless allowlisted environment with release-age
-  cooldown, gate artifact immutability against a committed append-only
-  ledger, and add `fm toolroom.yank`.
+  cooldown, gated artifact immutability against a committed append-only
+  ledger, and added `fm toolroom.yank`.
 
 **Acceptance:**
-- Plan 1B Phases T2, T3, and T4 acceptance items checked off and
-  audited.
-- `fm check` exits 0 with live `keys.json` signed at `version = 1`.
+- Plan 1B Phases T1 to T4 acceptance items checked off and audited
+  (`Status: done`).
+- `packages/toolroom-registry/keys.json` committed at `"version": 1`
+  (`8a56d8760`) and passing `fm check`.
 
 ### Stage 2: Package architecture split (`livery-tools`, `livery-toolroom`, `livery-toolroom-registry`)
 

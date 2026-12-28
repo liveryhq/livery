@@ -412,9 +412,9 @@ def test_an_entry_groups_the_package_s_commits_and_links_the_pull_request(
     from livery.workshop._shipped_files import deliver
 
     root = _workspace(tmp_path / "ws", '["changelog", "python"]')
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
-    materialise_test_toolenv(
+    materialise_test_env(
         root, Path(__file__).resolve().parents[4], ("git_cliff",), offline=True
     )
     package = _member(root, "thing")
@@ -447,9 +447,9 @@ def test_the_first_record_creates_the_history_and_a_stranded_entry_regenerates(
     from livery.extensions.changelog import _cliff
 
     root = _workspace(tmp_path / "ws", '["changelog", "python"]')
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
-    materialise_test_toolenv(
+    materialise_test_env(
         root, Path(__file__).resolve().parents[4], ("git_cliff",), offline=True
     )
     package = _member(root, "thing")
@@ -536,9 +536,9 @@ def test_git_cliff_bumps_as_the_workshop_derives(
     from livery.workshop._versions import derive_version
 
     root = _workspace(tmp_path / "ws", '["changelog", "python"]')
-    from livery.workshop.testing import materialise_test_toolenv
+    from livery.workshop.testing import materialise_test_env
 
-    materialise_test_toolenv(
+    materialise_test_env(
         root, Path(__file__).resolve().parents[4], ("git_cliff",), offline=True
     )
     package = _member(root, "thing")

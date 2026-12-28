@@ -161,9 +161,9 @@ class Lodge:
         return self.directory / "toolroom.lock"
 
     @property
-    def toolenv_dir(self) -> Path:
-        """Per-lodge toolenv directory (``.toolenv``) backed by the shared cache."""
-        return self.directory / ".toolenv"
+    def toolroom_dir(self) -> Path:
+        """Per-lodge environment dir (``.toolroom``) backed by the shared cache."""
+        return self.directory / ".toolroom"
 
     @property
     def deploys_dir(self) -> Path:

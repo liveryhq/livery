@@ -63,6 +63,19 @@ if TYPE_CHECKING:
     from livery.toolroom.env._engine import bun_global_project as bun_global_project
     from livery.toolroom.env._engine import npm_cli as npm_cli
     from livery.toolroom.env._engine import silent as silent
+    from livery.toolroom.env._env import DEFAULT_ENV_DIR as DEFAULT_ENV_DIR
+    from livery.toolroom.env._env import ENV_META as ENV_META
+    from livery.toolroom.env._env import ENV_SCHEMA as ENV_SCHEMA
+    from livery.toolroom.env._env import LEGACY_ENV_DIR as LEGACY_ENV_DIR
+    from livery.toolroom.env._env import LEGACY_ENV_META as LEGACY_ENV_META
+    from livery.toolroom.env._env import RECEIPT_SCHEMA as RECEIPT_SCHEMA
+    from livery.toolroom.env._env import STUBS_META as STUBS_META
+    from livery.toolroom.env._env import Env as Env
+    from livery.toolroom.env._env import EnvError as EnvError
+    from livery.toolroom.env._env import Materialised as Materialised
+    from livery.toolroom.env._env import ToolReceipt as ToolReceipt
+    from livery.toolroom.env._env import mode_of as mode_of
+    from livery.toolroom.env._env import receipt_gap as receipt_gap
     from livery.toolroom.env._fetch import FetchError as FetchError
     from livery.toolroom.env._fetch import UnpackError as UnpackError
     from livery.toolroom.env._fetch import api_headers as api_headers
@@ -197,15 +210,6 @@ if TYPE_CHECKING:
     from livery.toolroom.env._table import parse_hosts as parse_hosts
     from livery.toolroom.env._table import read_table as read_table
     from livery.toolroom.env._table import validate_table as validate_table
-    from livery.toolroom.env._toolenv import DEFAULT_TOOLENV as DEFAULT_TOOLENV
-    from livery.toolroom.env._toolenv import RECEIPT_SCHEMA as RECEIPT_SCHEMA
-    from livery.toolroom.env._toolenv import TOOLENV_META as TOOLENV_META
-    from livery.toolroom.env._toolenv import Materialised as Materialised
-    from livery.toolroom.env._toolenv import Toolenv as Toolenv
-    from livery.toolroom.env._toolenv import ToolenvError as ToolenvError
-    from livery.toolroom.env._toolenv import ToolReceipt as ToolReceipt
-    from livery.toolroom.env._toolenv import mode_of as mode_of
-    from livery.toolroom.env._toolenv import receipt_gap as receipt_gap
     from livery.toolroom.env._trampoline import is_script_target as is_script_target
     from livery.toolroom.env._trampoline import read_trampoline as read_trampoline
     from livery.toolroom.env._trampoline import write_trampoline as write_trampoline
@@ -216,12 +220,14 @@ __all__ = [
     "BUILD_FILE",
     "CACHE_DIRS",
     "CONFIG_FILES",
+    "DEFAULT_ENV_DIR",
     "DEFAULT_INDEX",
     "DEFAULT_INDEX_KEY",
     "DEFAULT_INDEX_KEYS",
-    "DEFAULT_TOOLENV",
     "DEFAULT_WORKERS",
     "DOWNLOAD_KINDS",
+    "ENV_META",
+    "ENV_SCHEMA",
     "FORMATS",
     "GRAPH_FORMATS",
     "HOSTS",
@@ -231,6 +237,8 @@ __all__ = [
     "KINDS",
     "LAYOUT_KEYS",
     "LAYOUT_VERSION",
+    "LEGACY_ENV_DIR",
+    "LEGACY_ENV_META",
     "LINKS",
     "LOCK_FILE",
     "MODES",
@@ -249,9 +257,9 @@ __all__ = [
     "SSHSIG_KEYS_NAMESPACE",
     "SSHSIG_POINTER_NAMESPACE",
     "SSH_SIGNATURE_ALG",
+    "STUBS_META",
     "SURFACE_PLATFORMS",
     "TABLE",
-    "TOOLENV_META",
     "TOOLS",
     "URLS",
     "VERB_KEYS",
@@ -266,6 +274,8 @@ __all__ = [
     "Delta",
     "Deployment",
     "Ensured",
+    "Env",
+    "EnvError",
     "Event",
     "FetchError",
     "Fetched",
@@ -294,8 +304,6 @@ __all__ = [
     "Surface",
     "TableError",
     "ToolReceipt",
-    "Toolenv",
-    "ToolenvError",
     "UnpackError",
     "__version__",
     "api_headers",
@@ -381,17 +389,21 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Catalogue": ("livery.toolroom.env._catalogue", "Catalogue"),
     "CatalogueError": ("livery.toolroom.env._catalogue", "CatalogueError"),
     "Component": ("livery.toolroom.env._record", "Component"),
+    "DEFAULT_ENV_DIR": ("livery.toolroom.env._env", "DEFAULT_ENV_DIR"),
     "DEFAULT_INDEX": ("livery.toolroom.env._catalogue", "DEFAULT_INDEX"),
     "DEFAULT_INDEX_KEY": ("livery.toolroom.env._catalogue", "DEFAULT_INDEX_KEY"),
     "DEFAULT_INDEX_KEYS": ("livery.toolroom.env._catalogue", "DEFAULT_INDEX_KEYS"),
-    "DEFAULT_TOOLENV": ("livery.toolroom.env._toolenv", "DEFAULT_TOOLENV"),
     "DEFAULT_WORKERS": ("livery.toolroom.env._engine", "DEFAULT_WORKERS"),
     "DOWNLOAD_KINDS": ("livery.toolroom.env._record", "DOWNLOAD_KINDS"),
     "Delta": ("livery.toolroom.env._engine", "Delta"),
     "Deployment": ("livery.toolroom.env._record", "Deployment"),
     "DamagedView": ("livery.toolroom.env._engine", "DamagedView"),
     "DelegatedKey": ("livery.toolroom.env._signing", "DelegatedKey"),
+    "ENV_META": ("livery.toolroom.env._env", "ENV_META"),
+    "ENV_SCHEMA": ("livery.toolroom.env._env", "ENV_SCHEMA"),
     "Ensured": ("livery.toolroom.env._engine", "Ensured"),
+    "Env": ("livery.toolroom.env._env", "Env"),
+    "EnvError": ("livery.toolroom.env._env", "EnvError"),
     "Event": ("livery.toolroom.env._engine", "Event"),
     "FORMATS": ("livery.toolroom.env._record", "FORMATS"),
     "FetchError": ("livery.toolroom.env._fetch", "FetchError"),
@@ -406,6 +418,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "KINDS": ("livery.toolroom.env._record", "KINDS"),
     "LAYOUT_KEYS": ("livery.toolroom.env._record", "LAYOUT_KEYS"),
     "LAYOUT_VERSION": ("livery.toolroom.env._home", "LAYOUT_VERSION"),
+    "LEGACY_ENV_DIR": ("livery.toolroom.env._env", "LEGACY_ENV_DIR"),
+    "LEGACY_ENV_META": ("livery.toolroom.env._env", "LEGACY_ENV_META"),
     "LINKS": ("livery.toolroom.env._engine", "LINKS"),
     "LOCK_FILE": ("livery.toolroom.env._lock", "LOCK_FILE"),
     "Layout": ("livery.toolroom.env._record", "Layout"),
@@ -414,14 +428,14 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "LockError": ("livery.toolroom.env._lock", "LockError"),
     "Locked": ("livery.toolroom.env._lock", "Locked"),
     "MODES": ("livery.toolroom.env._record", "MODES"),
-    "Materialised": ("livery.toolroom.env._toolenv", "Materialised"),
+    "Materialised": ("livery.toolroom.env._env", "Materialised"),
     "OPTION_KEYS": ("livery.toolroom.env._record", "OPTION_KEYS"),
     "Observation": ("livery.toolroom.env._record", "Observation"),
     "PACKAGE_VAR": ("livery.toolroom.env._record", "PACKAGE_VAR"),
     "PLATFORMS": ("livery.toolroom.env._record", "PLATFORMS"),
     "POINTER": ("livery.toolroom.env._catalogue", "POINTER"),
     "Progress": ("livery.toolroom.env._engine", "Progress"),
-    "RECEIPT_SCHEMA": ("livery.toolroom.env._toolenv", "RECEIPT_SCHEMA"),
+    "RECEIPT_SCHEMA": ("livery.toolroom.env._env", "RECEIPT_SCHEMA"),
     "RECORD_SUFFIX": ("livery.toolroom.env._record", "RECORD_SUFFIX"),
     "RUNTIMES": ("livery.toolroom.env._record", "RUNTIMES"),
     "Record": ("livery.toolroom.env._record", "Record"),
@@ -433,6 +447,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "SpecError": ("livery.toolroom.env._requirement", "SpecError"),
     "SCHEMA_FRAGMENT": ("livery.toolroom.env._table", "SCHEMA_FRAGMENT"),
     "SIGNATURE_ALG": ("livery.toolroom.env._signing", "SIGNATURE_ALG"),
+    "STUBS_META": ("livery.toolroom.env._env", "STUBS_META"),
     "SURFACE_PLATFORMS": ("livery.toolroom.env._record", "SURFACE_PLATFORMS"),
     "SignatureError": ("livery.toolroom.env._signing", "SignatureError"),
     "Store": ("livery.toolroom.env._engine", "Store"),
@@ -441,12 +456,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "SupplyResult": ("livery.toolroom.env._engine", "SupplyResult"),
     "Surface": ("livery.toolroom.env._record", "Surface"),
     "TABLE": ("livery.toolroom.env._table", "TABLE"),
-    "TOOLENV_META": ("livery.toolroom.env._toolenv", "TOOLENV_META"),
     "TableError": ("livery.toolroom.env._table", "TableError"),
     "TOOLS": ("livery.toolroom.env._home", "TOOLS"),
-    "ToolReceipt": ("livery.toolroom.env._toolenv", "ToolReceipt"),
-    "Toolenv": ("livery.toolroom.env._toolenv", "Toolenv"),
-    "ToolenvError": ("livery.toolroom.env._toolenv", "ToolenvError"),
+    "ToolReceipt": ("livery.toolroom.env._env", "ToolReceipt"),
     "URLS": ("livery.toolroom.env._home", "URLS"),
     "UnpackError": ("livery.toolroom.env._fetch", "UnpackError"),
     "VERB_KEYS": ("livery.toolroom.env._record", "VERB_KEYS"),
@@ -480,9 +492,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "index_source": ("livery.toolroom.env._catalogue", "index_source"),
     "is_records": ("livery.toolroom.env._catalogue", "is_records"),
     "is_script_target": ("livery.toolroom.env._trampoline", "is_script_target"),
-    "mode_of": ("livery.toolroom.env._toolenv", "mode_of"),
+    "mode_of": ("livery.toolroom.env._env", "mode_of"),
     "read_trampoline": ("livery.toolroom.env._trampoline", "read_trampoline"),
-    "receipt_gap": ("livery.toolroom.env._toolenv", "receipt_gap"),
+    "receipt_gap": ("livery.toolroom.env._env", "receipt_gap"),
     "records_in": ("livery.toolroom.env._record", "records_in"),
     "records_source": ("livery.toolroom.env._catalogue", "records_source"),
     "resolve": ("livery.toolroom.env._record", "resolve"),
