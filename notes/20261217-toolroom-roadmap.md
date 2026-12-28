@@ -16,7 +16,9 @@ roadmap:
   T1 to T4 landed and `packages/toolroom-registry/keys.json` signed at
   `version = 1` in `8a56d8760`):
   `notes/20261217-toolroom-supply-chain-and-crypto-plan.md`
-- Package architecture split and spec freeze, Stage 2 (active):
+- Package architecture split and spec freeze, Stage 2 (complete; shipped
+  in `livery-tools 0.1.0`, `livery-toolroom 0.17.0`,
+  `livery-toolroom-registry 0.8.0`, and `livery-workshop 0.23.0`):
   `notes/20261227-toolroom-stage2-architecture-and-spec-plan.md`
 
 ## Where toolroom stands (2026-12-17)
@@ -116,7 +118,7 @@ Tracked and executed in
 - `packages/toolroom-registry/keys.json` committed at `"version": 1`
   (`8a56d8760`) and passing `fm check`.
 
-### Stage 2: Package architecture split (`livery-tools`, `livery-toolroom`, `livery-toolroom-registry`)
+### Stage 2: Package architecture split (`livery-tools`, `livery-toolroom`, `livery-toolroom-registry`) (complete)
 
 Runs right after Stage 1 (Plan 1B), so subsequent registry docs,
 website copy, and external adoption land on the final names and layout.
@@ -236,7 +238,8 @@ Closes the usability gap with `mise` for everyday individual and team
 workflows.
 
 **Deliverables:**
-- **Version constraints over `version_key`:** extend `Spec.parse` and
+- **Version constraints over `version_key` (complete in Stage 2 Phase 5,
+  shipped in `livery-toolroom 0.17.0`):** extend `Spec.parse` and
   `resolve_lock` beyond `>=floor` to comma-joined comparison operators
   (`>=`, `>`, `<=`, `<`, `==`, `!=`) plus prefix wildcards (`==22.*`,
   `!=22.1.*`), evaluated against `version_key` so one method works
