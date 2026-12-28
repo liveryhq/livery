@@ -5,6 +5,12 @@ All notable changes to footman are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). While footman is pre-1.0, minor
 versions may include breaking changes.
 
+## [0.67.2] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+
 ## [0.67.1] - 2026-12-25
 
 ### Added

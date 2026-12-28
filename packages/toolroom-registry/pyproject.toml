@@ -26,8 +26,8 @@ classifiers = [
 # runtime in livery-tools: all three are runtime dependencies, and a
 # consumer of the handles never installs the bench.
 dependencies = [
-    "livery-footman>=0.67.1,<0.68.0a0",
-    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-footman>=0.67.2,<0.68.0a0",
+    "livery-toolroom>=0.17.0,<0.18.0a0",
     "livery-tools>=0.1.0,<0.2.0a0",
 ]
 
@@ -41,7 +41,7 @@ test = [
     # The suite drives the store's records, which strongroom names.
     "livery-strongroom>=0.6.4,<0.7.0a0",
     # test_publish_entry exercises the isolated Cloudflare R2 deploy entry.
-    "livery-extensions-cloudflare>=0.4.1,<0.5.0a0",
+    "livery-extensions-cloudflare>=0.4.2,<0.5.0a0",
 ]
 
 [project.entry-points."footman.tasks"]

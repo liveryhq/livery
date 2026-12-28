@@ -30,7 +30,7 @@ dependencies = [
 # legs install this extra; a consumer never sees it unasked.
 [project.optional-dependencies]
 test = [
-    "livery-footman>=0.67.1,<0.68.0a0",
+    "livery-footman>=0.67.2,<0.68.0a0",
 ]
 
 [project.scripts]

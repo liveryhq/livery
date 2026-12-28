@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-footman"
-version = "0.67.1"
+version = "0.67.2"
 description = "A task runner with typed commands, nested groups, and instant shell completion."
 readme = "README.md"
 license = "MIT"
@@ -59,7 +59,7 @@ test = [
     # The suite drives the toolroom bridge, and the playground renders
     # the tools' stubs through the store.
     "livery-tools>=0.1.0,<0.2.0a0",
-    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-toolroom>=0.17.0,<0.18.0a0",
 ]
 
 [project.urls]
