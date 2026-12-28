@@ -1260,18 +1260,50 @@ def declared_requirements(package: Package) -> dict[str, str]:
 TEST_EXTRA = "test"
 
 
+def _read_manifest_data(package: Package) -> dict[str, Any]:
+    """Parse *package*'s ``pyproject.toml`` from disk or a sparse ``HEAD`` cone."""
+    from livery.workshop import is_sparse_checkout, sparse_file_bytes
+
+    pyproject = package.directory / "pyproject.toml"
+    text: str | None = None
+    if pyproject.is_file():
+        try:
+            text = pyproject.read_text("utf-8")
+        except OSError:
+            return {}
+    else:
+        try:
+            ws_root = package.root
+        except ValueError:
+            ws_root = None
+        if (
+            ws_root is not None
+            and (ws_root / "workshop.toml").is_file()
+            and is_sparse_checkout(ws_root)
+        ):
+            raw = sparse_file_bytes(ws_root, f"{package.path}/pyproject.toml")
+            if raw is not None:
+                text = raw.decode("utf-8", errors="replace")
+    if not text:
+        return {}
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return {}
+
+
 def declared_test_requirements(package: Package) -> dict[str, str]:
     """The package's ``test`` extra and ``[dependency-groups]`` entries.
 
     Reads PEP 735 ``[dependency-groups]`` first and ``[project.optional-dependencies]
-    test`` second so the optional extra wins on duplicate names. The layering
-    lint compares these against the contract's test edges. Empty for a
+    test`` second so the optional extra wins on duplicate names. Reads an
+    unmaterialized ``pyproject.toml`` from ``HEAD`` inside a sparse cone. The
+    layering lint compares these against the contract's test edges. Empty for a
     package that declares neither.
     """
-    pyproject = package.directory / "pyproject.toml"
-    if not pyproject.is_file():
+    data = _read_manifest_data(package)
+    if not data:
         return {}
-    data = tomllib.loads(pyproject.read_text("utf-8"))
     entries: list[object] = []
     dep_groups = data.get("dependency-groups")
     if isinstance(dep_groups, dict):
@@ -1419,15 +1451,51 @@ def declare_test_requirement(
     return ["pyproject.toml"]
 
 
+def _table_names_dependency(body: str, key: str, name: str) -> bool:
+    """Whether TOML section *body*'s *key* list already names *name*."""
+    try:
+        parsed = tomllib.loads(body)
+    except tomllib.TOMLDecodeError:
+        return False
+    items = parsed.get(key)
+    return isinstance(items, list) and any(
+        isinstance(item, str) and _named(item) == name for item in items
+    )
+
+
 def _with_test_line(pyproject: Path, name: str, line: str) -> str:
-    """*pyproject*'s text with *line* in its test extra, in place of each naming *name*.
+    """*pyproject*'s text with *line* in its test extra or dependency group.
+
+    Updates ``[dependency-groups] test`` in place when it already names
+    *name* and ``[project.optional-dependencies] test`` does not, keeping
+    PEP 735 test requirements out of wheel metadata.
 
     Raises:
         Failed: when the manifest has no ``[project]`` table, and when
-            its test extra is spelled in a form the edit does not take.
+            its test extra or group is spelled in a form the edit does not take.
     """
     text = pyproject.read_text("utf-8")
     table = re.search(r"^\[project\.optional-dependencies\]\n", text, flags=re.M)
+    opt_body = ""
+    if table is not None:
+        following = _HEADER.search(text, table.end())
+        opt_end = following.start() if following else len(text)
+        opt_body = text[table.end() : opt_end]
+    if not _table_names_dependency(opt_body, TEST_EXTRA, name):
+        dg_table = re.search(r"^\[dependency-groups\]\n", text, flags=re.M)
+        if dg_table is not None:
+            dg_following = _HEADER.search(text, dg_table.end())
+            dg_end = dg_following.start() if dg_following else len(text)
+            dg_body = text[dg_table.end() : dg_end]
+            if _table_names_dependency(dg_body, TEST_EXTRA, name):
+                edited = _with_line_in(dg_body, name, line)
+                if edited is None:
+                    fail(
+                        f"{pyproject} spells its [dependency-groups] {TEST_EXTRA}"
+                        f' group in a form this edit does not take; write "{line}"'
+                        " into it by hand"
+                    )
+                return text[: dg_table.end()] + edited + text[dg_end:]
     if table is None:
         project = re.search(r"^\[project\]\n", text, flags=re.M)
         if project is None:
@@ -1950,29 +2018,11 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
     from livery.workshop import (
         ManifestEdge,
         holds_runtime_language,
-        is_sparse_checkout,
         raw_packages,
-        sparse_file_bytes,
     )
 
-    pyproject = package.directory / "pyproject.toml"
-    text: str | None = None
-    if pyproject.is_file():
-        try:
-            text = pyproject.read_text("utf-8")
-        except OSError:
-            return ()
-    elif (package.root / "workshop.toml").is_file() and is_sparse_checkout(
-        package.root
-    ):
-        raw = sparse_file_bytes(package.root, f"{package.path}/pyproject.toml")
-        if raw is not None:
-            text = raw.decode("utf-8", errors="replace")
-    if not text:
-        return ()
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    data = _read_manifest_data(package)
+    if not data:
         return ()
 
     try:

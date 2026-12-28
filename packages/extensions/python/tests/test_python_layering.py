@@ -497,3 +497,176 @@ def test_declared_test_requirements_reads_dependency_groups(tmp_path: Path) -> N
         "python",
     )
     assert _python.declared_test_requirements(both) == {"livery-low": ">=2.0.0"}
+
+
+def test_declare_test_requirement_updates_dependency_groups_in_place(
+    tmp_path: Path,
+) -> None:
+    """Updating a sibling floor in [dependency-groups] edits it in place."""
+    low = _python_member(tmp_path, "low", '[project]\nname = "livery-low"\n', "python")
+
+    # Last table in pyproject.toml: updated in place, no optional-dependencies added.
+    tail = _python_member(
+        tmp_path,
+        "tail",
+        (
+            '[project]\nname = "livery-tail"\n\n'
+            "[dependency-groups]\n"
+            'test = ["livery-low>=1.0.0", "pytest"]\n'
+        ),
+        "python",
+    )
+    assert _python.declare_test_requirement(tail, low, "1.2.0") == ["pyproject.toml"]
+    tail_text = (tail.directory / "pyproject.toml").read_text(encoding="utf-8")
+    assert "optional-dependencies" not in tail_text
+    assert 'test = ["livery-low>=1.2.0,<2.0.0a0", "pytest"]' in tail_text
+
+    # Followed by another table: preserves the following table verbatim.
+    mid = _python_member(
+        tmp_path,
+        "mid",
+        (
+            '[project]\nname = "livery-mid"\n\n'
+            "[dependency-groups]\n"
+            'test = [\n    "livery-low>=1.0.0",\n    "pytest",\n]\n\n'
+            "[tool.ruff]\nline-length = 88\n"
+        ),
+        "python",
+    )
+    assert _python.declare_test_requirement(mid, low, "2.0.0") == ["pyproject.toml"]
+    mid_text = (mid.directory / "pyproject.toml").read_text(encoding="utf-8")
+    assert "optional-dependencies" not in mid_text
+    assert '    "livery-low>=2.0.0,<3.0.0a0",\n' in mid_text
+    assert "[tool.ruff]\nline-length = 88\n" in mid_text
+
+    # Unsupported multiline spelling refuses cleanly without rewriting.
+    odd_text = (
+        '[project]\nname = "livery-odd-dg"\n\n'
+        "[dependency-groups]\n"
+        'test = ["pytest",\n    "livery-low>=1.0.0"]\n'
+    )
+    odd = _python_member(tmp_path, "odd-dg", odd_text, "python")
+    with pytest.raises(
+        _FAILURES,
+        match=re.escape(
+            "spells its [dependency-groups] test group in a form this edit does"
+            ' not take; write "livery-low>=1.2.0,<2.0.0a0" into it by hand'
+        ),
+    ):
+        _python.declare_test_requirement(odd, low, "1.2.0")
+    assert (odd.directory / "pyproject.toml").read_text(encoding="utf-8") == odd_text
+
+    # When [dependency-groups] does not name the sibling (or is unparseable),
+    # fall back to [project.optional-dependencies] test.
+    other = _python_member(
+        tmp_path,
+        "other-dg",
+        (
+            '[project]\nname = "livery-other-dg"\n\n'
+            "[dependency-groups]\n"
+            'test = ["pytest"]\n'
+        ),
+        "python",
+    )
+    assert _python.declare_test_requirement(other, low, "1.2.0") == ["pyproject.toml"]
+    assert "[project.optional-dependencies]\n" in (
+        other.directory / "pyproject.toml"
+    ).read_text(encoding="utf-8")
+
+    bad_dg = _python_member(
+        tmp_path,
+        "bad-dg",
+        '[project]\nname = "livery-bad-dg"\n\n[dependency-groups]\ntest = [\n',
+        "python",
+    )
+    assert _python._table_names_dependency("test = [\n", "test", "livery-low") is False
+    assert _python.declare_test_requirement(bad_dg, low, "1.2.0") == ["pyproject.toml"]
+    assert "[project.optional-dependencies]\n" in (
+        bad_dg.directory / "pyproject.toml"
+    ).read_text(encoding="utf-8")
+
+    # When both tables name the sibling, [project.optional-dependencies] test wins.
+    both = _python_member(
+        tmp_path,
+        "both-upd",
+        (
+            '[project]\nname = "livery-both-upd"\n\n'
+            '[project.optional-dependencies]\ntest = ["livery-low>=1.0.0"]\n\n'
+            '[dependency-groups]\ntest = ["livery-low>=1.0.0"]\n'
+        ),
+        "python",
+    )
+    assert _python.declare_test_requirement(both, low, "2.0.0") == ["pyproject.toml"]
+    both_text = (both.directory / "pyproject.toml").read_text(encoding="utf-8")
+    assert (
+        '[project.optional-dependencies]\ntest = ["livery-low>=2.0.0,<3.0.0a0"]\n'
+        in both_text
+    )
+    assert '[dependency-groups]\ntest = ["livery-low>=1.0.0"]\n' in both_text
+
+
+def test_read_manifest_data_reads_sparse_head_and_handles_missing_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_read_manifest_data reads sparse HEAD blobs and returns {} on failures."""
+    # Standalone package outside a workspace root.
+    standalone = Package(
+        directory=tmp_path / "orphan-dir",
+        path="packages/orphan-dir",
+        name="livery-orphan",
+        depends=(),
+    )
+    assert _python.declared_test_requirements(standalone) == {}
+
+    # Unreadable file (OSError) and malformed TOML both return {}.
+    unreadable = _python_member(
+        tmp_path, "unreadable", '[project]\nname = "livery-u"\n', "python"
+    )
+    orig_read = Path.read_text
+
+    def _boom(self: Path, *args: object, **kwargs: object) -> str:
+        if self == unreadable.directory / "pyproject.toml":
+            raise OSError("denied")
+        return orig_read(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", _boom)
+    assert _python._read_manifest_data(unreadable) == {}
+    monkeypatch.undo()
+
+    broken = _python_member(tmp_path, "broken", "[project\nname = ", "python")
+    assert _python._read_manifest_data(broken) == {}
+
+    # Active sparse checkout: unmaterialized pyproject.toml read from HEAD blob.
+    ws = tmp_path / "ws"
+    (ws / "packages" / "in-cone").mkdir(parents=True)
+    (ws / "workshop.toml").write_text('[workspace]\nname = "ws"\n', encoding="utf-8")
+    pkg_out = Package(
+        directory=ws / "packages" / "out-of-cone",
+        path="packages/out-of-cone",
+        name="livery-out",
+        depends=(),
+        extensions=("python",),
+    )
+    pkg_absent = Package(
+        directory=ws / "packages" / "absent",
+        path="packages/absent",
+        name="livery-absent",
+        depends=(),
+        extensions=("python",),
+    )
+    monkeypatch.setattr("livery.workshop.is_sparse_checkout", lambda _r: True)
+    monkeypatch.setattr(
+        "livery.workshop.sparse_file_bytes",
+        lambda _r, rel: (
+            b'[project]\nname = "livery-out"\n'
+            b'[project.optional-dependencies]\ntest = ["livery-low>=2.0.0"]\n'
+            b'[dependency-groups]\ntest = ["livery-low>=1.0.0", "livery-mid"]\n'
+            if rel == "packages/out-of-cone/pyproject.toml"
+            else None
+        ),
+    )
+    assert _python.declared_test_requirements(pkg_out) == {
+        "livery-low": ">=2.0.0",
+        "livery-mid": "",
+    }
+    assert _python.declared_test_requirements(pkg_absent) == {}
