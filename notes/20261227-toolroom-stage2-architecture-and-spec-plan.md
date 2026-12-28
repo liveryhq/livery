@@ -1,6 +1,6 @@
 # Toolroom Stage 2 architecture split and spec freeze
 
-Status: active
+Status: done
 
 Execute Stage 2 of `notes/20261217-toolroom-roadmap.md` together with Stage 4's
 `version_key` comparison constraint grammar so `packages/toolroom/spec/` is
@@ -525,7 +525,7 @@ Acceptance:
 
 ### Phase 6: `UpdateDriver` re-lock guard, release wave rehearsal, `livery-examples` wheel proof, and publication
 
-Status: pending
+Status: landed
 Depends on: Phase 5
 
 Deliverables:
@@ -572,10 +572,27 @@ Deliverables:
 
 Acceptance:
 - [x] `fm -C=<worktree> test packages/extensions/workflow` and `fm -C=<worktree> check` exit `0` for the `UpdateDriver` re-lock guard. (`2026-12-28`: `test packages/extensions/workflow` exit `0` in 1m50s, `packages/extensions/workflow` `86.2%`; full `check` exit `0` in 9m22s, `87.0%` vs `85.0%` floor, `0` coverage hints.)
-- [ ] `fm workflow.release ... --local` on clean `main` writes `<git-dir>/workshop/release-rehearsal.json` and candidate wheels under `packages/*/dist/`.
-- [ ] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.prove-wheels` exits `0` across all 5 example repositories against the local candidate wheels prior to PyPI publish.
-- [ ] `fm workflow.release ... --armed` merges and `release.yml`, `pages.yml`, `deploy-website.yml`, and `deploy-tools-site.yml` complete green, with `uv pip install --dry-run` resolving `livery-tools==0.1.0` and `livery-toolroom==0.17.0` from PyPI.
-- [ ] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web check` and `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.parity` exit `0` across `github`, `gitea`, and `gitlab`.
+- [x] `fm workflow.release ... --local` on clean `main` writes `<git-dir>/workshop/release-rehearsal.json` and candidate wheels under `packages/*/dist/`.
+- [x] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.prove-wheels` exits `0` across all 5 example repositories against the local candidate wheels prior to PyPI publish.
+- [x] `fm workflow.release ... --armed` merges and `release.yml`, `pages.yml`, `deploy-website.yml`, and `deploy-tools-site.yml` complete green, with `uv pip install --dry-run` resolving `livery-tools==0.1.0` and `livery-toolroom==0.17.0` from PyPI.
+- [x] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web check` and `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.parity` exit `0` across `github`, `gitea`, and `gitlab`.
+
+**Audit** (2026-12-28): All Phase 6 deliverables, release wave publication, site deployments, and 3-forge `livery-examples` parity verified green:
+- `nextest` wheel extra fix: PR `#2475` (`fix(extensions/nextest): declare livery-extensions-docs in wheel test extra`, `a33cbd6b`) merged onto `main` at `a1800f3e463592900091f6e7dec38a968e67bbd6` (21m56s, 22m19s total).
+- Local 44/44 release rehearsal: `fm -k workflow.release --all-unreleased --local` exited `0` (`validated 44/44 member(s); 0 failed` in 22m18s, receipt `.git/workshop/release-rehearsal.json` recorded at `a1800f3e463592900091f6e7dec38a968e67bbd6`).
+- Pre-PyPI wheel proof: `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.prove-wheels` exited `0` in 1m20s (5/5 `prove ok`: `example-python`, `example-native`, `example-rust`, `example-web`, `example-extension`).
+- Release PR & wave: `fm workflow.release --all-unreleased --armed` kept all 44 wheels/legs from the local rehearsal and merged PR `#2476` (`chore(release): released 44 packages`) onto `main` at `eafa0c53d3` in 11m42s.
+  - `release.yml` `#52255437797` published, served, and tagged 32/44 packages (including `livery-tools v0.1.0`, `livery-toolroom v0.17.0`, `livery-toolroom-registry v0.8.0`, `livery-workshop v0.23.0`, `livery-footman v0.67.2`, `livery-forge v0.16.3`, `livery-git v0.7.3`, `livery-lodge v0.2.3`, `livery-extensions-workflow v0.7.4`, `livery-extensions-docs v0.7.0`) before transient PyPI HTTP 502 Bad Gateway hit `.tar.gz` uploads for `cpp`, `launchers`, `python`, and `ruff`.
+  - Re-dispatched `release.yml` `#52257121742` (`fm workflow.release.dispatch --again`) succeeded in 2m11s, cutting the remaining 12 receipt tags; `fm workflow.release.dispatch` confirmed all 44/44 receipt tags cut (`nothing to dispatch`).
+- Site deployments: `tools-publish.yml` (`#52255437737`), `pages.yml` (`#52255437721`), `deploy-observatory.yml` (`#52255437589`), `deploy-extensions-site.yml` (`#52255437494`), and `deploy-website.yml` (`#52255437443`) all succeeded on `eafa0c53d3`. Latest path-filtered `deploy-tools-site.yml` run `#52215920128` succeeded on `169cb5e06b` (Phase 3).
+- PyPI verification: `uv pip install --dry-run --refresh --no-config --python 3.14 --target <tmp>` resolved 25 packages in 778ms including `livery-tools==0.1.0`, `livery-toolroom==0.17.0`, `livery-toolroom-registry==0.8.0`, `livery-workshop==0.23.0`, `livery-extensions-python==0.7.3`, `livery-extensions-nextest==0.1.1`, `livery-extensions-maturin==0.1.5`, and `livery-extensions-nanobind==0.5.3`.
+- `livery-examples` rollout across GitHub and Work Gitea (all 10 PRs merged, `gitlab/*` updated locally and staged without pushing while GitLab CI stays paused until `2027-01-01`; `ci.degrade` cleared on every repo where used):
+  - `example-python`: GitHub PR `#10` (`ef48b6f3464acb5e698fac31acfbdb3d16edc129`, 13m17s), Work Gitea PR `#9` (`997817ad70bec4108af9d65857ce64ff4ac0721b`, 3m05s).
+  - `example-native`: GitHub PR `#11` (`40f2048cff61916a412d4bc99539813ca0c40960`, 14m17s), Work Gitea PR `#7` (`83e1f283da7cf6d7ee2521f552c08cd38baf30dc`, 4m22s).
+  - `example-rust`: GitHub PR `#4` (`5e4700f`, rerun 3m49s after `ci.degrade --skip=macos`, cleared), Work Gitea PR `#8` (`692abd0`, 5m19s).
+  - `example-web` (including `scripts/examples_fleet.py` re-lock guard): GitHub PR `#19` (`907689c8ad721ff8a9bfc9961829f5905b2faef3`, 1m51s), Work Gitea PR `#12` (`97deedb5a7422c4479849a4cdeadf8822b73a395`, 2m26s).
+  - `example-extension`: GitHub PR `#10` (`6f08b7b84a3b24c5c048e6daa43d33b28e4fe30d`, rerun ~2m15s after `ci.degrade --skip=macos`, cleared), Work Gitea PR `#5` (`f9dfb2be6911e14aa491a581ed4bad3fe4a0bf41`, 2m20s).
+- Parity and gate: `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.parity` exited `0` (0.2s, 5/5 `parity ok` across `gitea, github, gitlab`); `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web check` exited `0` (0.4s).
 
 ## Temporary, replaced by
 
