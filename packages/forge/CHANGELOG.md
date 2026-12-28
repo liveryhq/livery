@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.3] - 2026-12-28
+
+### Added
+
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+
 ## [0.16.2] - 2026-12-27
 
 ### Fixed
