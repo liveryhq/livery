@@ -1723,6 +1723,7 @@ dependencies = [
 [package.optional-dependencies]
 test = [
     { name = "livery-extensions-clippy" },
+    { name = "livery-extensions-docs" },
     { name = "livery-extensions-pytest" },
     { name = "livery-extensions-python" },
     { name = "livery-extensions-rustfmt" },
@@ -1730,15 +1731,11 @@ test = [
     { name = "livery-toolroom-registry" },
 ]
 
-[package.dev-dependencies]
-test = [
-    { name = "livery-extensions-docs" },
-]
-
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-clippy", marker = "extra == 'test'", editable = "packages/extensions/clippy" },
     { name = "livery-extensions-coverage", editable = "packages/extensions/coverage" },
+    { name = "livery-extensions-docs", marker = "extra == 'test'", editable = "packages/extensions/docs" },
     { name = "livery-extensions-pytest", marker = "extra == 'test'", editable = "packages/extensions/pytest" },
     { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
     { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
@@ -1749,9 +1746,6 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
-
-[package.metadata.requires-dev]
-test = [{ name = "livery-extensions-docs", editable = "packages/extensions/docs" }]
 
 [[package]]
 name = "livery-extensions-observatory"
