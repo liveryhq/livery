@@ -197,8 +197,25 @@ class UpdateDriver:
         # The new wheels ship the files they compose: install them, then
         # write those files from a fresh interpreter running the synced
         # venv so new extensions' queries and templates resolve cleanly.
+        pyproject_path = self._root / "pyproject.toml"
+        pyproject_before = (
+            pyproject_path.read_bytes() if pyproject_path.is_file() else None
+        )
         run_uv("sync", root=self._root)
-        notes += [f"composed: {path}" for path in run_apply_project(self._root)]
+        composed = list(run_apply_project(self._root))
+        pyproject_after = (
+            pyproject_path.read_bytes() if pyproject_path.is_file() else None
+        )
+        if pyproject_after != pyproject_before:
+            # apply_project rewrote pyproject.toml (for example migrating
+            # [dependency-groups] dev or [tool.uv.exclude-newer-package]):
+            # re-lock, re-sync, and re-compose once so uv.lock matches.
+            run_uv("lock", root=self._root)
+            run_uv("sync", root=self._root)
+            for path in run_apply_project(self._root):
+                if path not in composed:
+                    composed.append(path)
+        notes += [f"composed: {path}" for path in composed]
 
         def _finish_clean() -> Submission | None:
             if resumed:
