@@ -34,6 +34,11 @@ test = [
     "livery-toolroom-registry>=0.7.1,<0.8.0a0",
 ]
 
+[dependency-groups]
+test = [
+    "livery-extensions-docs",
+]
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 
