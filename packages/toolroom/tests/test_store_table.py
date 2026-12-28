@@ -194,3 +194,33 @@ def test_parse_exclude_newer_durations_timestamps_and_refusals() -> None:
         parse_exclude_newer("last-month")
     with pytest.raises(TableError, match="must include a timezone"):
         parse_exclude_newer("2026-11-01T12:00:00")
+
+
+def test_parse_stub_targets_and_eager_validation(tmp_path: Path) -> None:
+    from livery.toolroom import normalize_stub_relpath, parse_stub_targets
+
+    assert normalize_stub_relpath("", where="w") == ""
+    assert normalize_stub_relpath(r".\gen\py\stubs/", where="w") == "gen/py/stubs"
+    assert parse_stub_targets({}) == {}
+    assert parse_stub_targets({"stubs": {"python": "typings"}}) == {"python": "typings"}
+
+    with pytest.raises(TableError, match="must be a table"):
+        parse_stub_targets({"stubs": "typings"})
+    with pytest.raises(TableError, match="unknown stub target 'rust'"):
+        parse_stub_targets({"stubs": {"rust": "out"}})
+    with pytest.raises(TableError, match="must be a string"):
+        parse_stub_targets({"stubs": {"python": 1}})
+
+    config = tmp_path / "toolroom.toml"
+    config.write_text('[toolroom.stubs]\nrust = "out"\n', encoding="utf-8")
+    with pytest.raises(TableError, match="unknown stub target 'rust'"):
+        read_table(tmp_path)
+    config.write_text('[toolroom.stubs]\npython = "../outside"\n', encoding="utf-8")
+    with pytest.raises(TableError, match="must not traverse outside"):
+        read_table(tmp_path)
+    config.write_text('[toolroom.stubs]\npython = "."\n', encoding="utf-8")
+    with pytest.raises(TableError, match="must name a subdirectory"):
+        read_table(tmp_path)
+    config.write_text('[toolroom.stubs]\npython = "/abs"\n', encoding="utf-8")
+    with pytest.raises(TableError, match="must be relative"):
+        read_table(tmp_path)

@@ -2,6 +2,7 @@
 {% set test_overrides = step_option_overrides.get("typecheck.basedpyright", {}).get("check-tests", {}) -%}
 {% set extra_tests = test_overrides.get("true", []) -%}
 {% set skipped_tests = test_overrides.get("false", []) -%}
+{% set python_stubs = stub_targets.get("python", "typings") if stub_targets is defined else "typings" -%}
 {
   // Written by `{{ prog }} sync` from the basedpyright extension; the
   // gate keeps it matching. Edit inside the region at the end, which is
@@ -20,10 +21,10 @@
   // looks there whatever interpreter the editor has selected.
   "venvPath": ".",
   "venv": ".venv",
-  // The tool stubs `{{ runner_prog }} toolroom.restub` writes; the default
+{% if python_stubs %}  // The tool stubs `{{ runner_prog }} toolroom.restub` writes; the default
   // stub path, named so every type checker visibly reads one directory.
-  "stubPath": "typings",
-  "pythonVersion": "{{ python_floor }}",
+  "stubPath": "{{ python_stubs }}",
+{% endif %}  "pythonVersion": "{{ python_floor }}",
   "pythonPlatform": "All",
   "typeCheckingMode": "standard",
   "reportMissingModuleSource": false,

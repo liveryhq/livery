@@ -159,3 +159,29 @@ def test_a_workspace_without_python_members_checks_its_tasks_file(
     deliver(bare)
     written = tomllib.loads((bare / "ty.toml").read_text())
     assert written["src"]["include"] == ["tasks.py"]
+
+
+def test_extra_paths_follows_toolroom_stubs_config(tmp_path: Path) -> None:
+    from livery.workshop._shipped_files import deliver
+
+    root = _workspace(tmp_path / "ws", '["ty"]')
+    deliver(root)
+    assert tomllib.loads((root / "ty.toml").read_text())["environment"][
+        "extra-paths"
+    ] == ["typings"]
+
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["ty"]\n\n[toolroom.stubs]\npython = "custom/stubs"\n'
+    )
+    deliver(root)
+    assert tomllib.loads((root / "ty.toml").read_text())["environment"][
+        "extra-paths"
+    ] == ["custom/stubs"]
+
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["ty"]\n\n[toolroom.stubs]\npython = ""\n'
+    )
+    deliver(root)
+    text = (root / "ty.toml").read_text()
+    assert "extra-paths" not in tomllib.loads(text)["environment"]
+    assert "toolroom.restub" not in text

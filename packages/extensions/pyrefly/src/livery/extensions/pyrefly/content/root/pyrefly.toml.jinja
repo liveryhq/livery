@@ -2,6 +2,7 @@
 {% set test_overrides = step_option_overrides.get("typecheck.pyrefly", {}).get("check-tests", {}) -%}
 {% set extra_tests = test_overrides.get("true", []) -%}
 {% set skipped_tests = test_overrides.get("false", []) -%}
+{% set python_stubs = stub_targets.get("python", "typings") if stub_targets is defined else "typings" -%}
 # Written by `{{ prog }} sync` from the pyrefly extension; the gate keeps
 # it matching. Edit inside the region at the end, which is the repository's
 # own; an edit anywhere else is drift.
@@ -22,9 +23,9 @@ project-includes = [{% if check_tests %}{% for path in root_tests %}"{{ path }}"
 # changes anything.
 use-ignore-files = false
 disable-project-excludes-heuristics = true
-# The tool stubs `{{ runner_prog }} toolroom.restub` writes.
-search-path = ["typings"]
-# Every platform at once, {{ python_floor }} floor.
+{% if python_stubs %}# The tool stubs `{{ runner_prog }} toolroom.restub` writes.
+search-path = ["{{ python_stubs }}"]
+{% endif %}# Every platform at once, {{ python_floor }} floor.
 python-platform = "all"
 python-version = "{{ python_floor }}"
 

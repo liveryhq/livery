@@ -10,7 +10,8 @@ fm-gate.json
 .claude/worktrees/
 .workshop/*
 typings/
-.repo.env.local
+{% if stub_targets is defined %}{% for dir in stub_targets.values() | sort | unique %}{% if dir and dir != "typings" %}{{ dir }}/
+{% endif %}{% endfor %}{% endif %}.repo.env.local
 # The python build copies a package's docs into its source for the
 # wheel, whole, on every build.
 packages/**/src/**/_docs/

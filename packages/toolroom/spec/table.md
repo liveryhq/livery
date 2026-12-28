@@ -36,6 +36,7 @@ and key.
 | `host-allowed` | `list[str]` | Tool names allowed to be satisfied by a qualifying binary already on `PATH`. |
 | `exclude-newer` | `str` | Supply-chain cooldown or UTC cutoff ignoring releases published newer than this threshold when locking (`30d`, `4w`, `72h`, `YYYY-MM-DD`, or RFC 3339 timestamp with timezone). |
 | `modes` | `table[str, str]` | Per-tool provisioning mode override. Every value must be one of `"link"`, `"path"`, or `"none"`. |
+| `stubs` | `table[str, str]` | Per-target CLI stub output directory relative to the project root (for example `python = "typings"`), or `""` to disable a target. See [stubs.md](stubs.md). |
 
 ## Host scope resolution (`hosts`)
 
@@ -62,4 +63,5 @@ Rules:
 - Unknown key in `[toolroom]`.
 - Wrong type (for example `requires = "ruff"`, `modes = "link"`).
 - Invalid mode value outside `link`, `path`, `none`.
+- Unknown target in `[toolroom.stubs]`, non-string stub directory, whitespace-only path, absolute path (POSIX, Windows drive, or backslash-rooted), `..` traversal, or path collapsing to the project root (`.` or `./`).
 - Invalid host token, empty `hosts`, or exclusions leaving no host.

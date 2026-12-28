@@ -1,8 +1,8 @@
-# The toolroom-env standard
+# The toolroom standard
 
-`toolroom-env` is a language-neutral standard for pinned tool
-environments backed by a shared strongroom store. The Python package
-beside this directory is its reference implementation, not its
+`toolroom` is a language-neutral standard for pinned tool environments
+and generated CLI stubs backed by a shared strongroom store. The Python
+package beside this directory is its reference implementation, not its
 definition. The line: this standard defines what must be byte-identical
 across implementations, the conformance suite defines what must be
 behaviour-identical, and everything else is an implementation's
@@ -17,6 +17,7 @@ business.
 | [index.md](index.md) | `pointer.json`, per-tool strongroom trees, HTTP layout, and local-record layering |
 | [lock.md](lock.md) | TOML `toolroom.lock` (`schema = 1`), embedded delegated graphs, canonical bytes, and resolution |
 | [env.md](env.md) | `.toolroom/` layout (`bin/`, `.links.json`, Windows trampolines, `receipts/`, `toolroom.json`, `stubs.json`), `host-allowed` stat stamps, and shell emission |
+| [stubs.md](stubs.md) | Closed Surface IR, `[toolroom.stubs]` config and TOML patching, target-keyed `.toolroom/stubs.json` receipt, and the `python` (`.pyi`) target |
 
 ## Golden vectors and conformance
 
@@ -28,6 +29,8 @@ business.
   - [vectors/record.json](vectors/record.json)
   - [vectors/lock.json](vectors/lock.json)
   - [vectors/env.json](vectors/env.json)
+  - [vectors/signing.json](vectors/signing.json)
+  - [vectors/stubs.json](vectors/stubs.json)
 - [conformance/README.md](conformance/README.md) and
   [conformance/lifecycle.json](conformance/lifecycle.json) pin end-to-end
   environment lifecycle behaviour (`create`, `refresh`, `check`, `remove`,
@@ -43,7 +46,6 @@ exact same JSON files against its own engine.
 
 ## Out of the standard
 
-CLI flag formatting, terminal progress output, Python `.pyi` stub
-generation (rendered by `livery-toolroom` for `livery-tools`), workshop policy rules (such as
-verdict-phase host-allowance restrictions), and registry authoring
-machinery (owned by `livery-toolroom-registry`).
+CLI flag formatting, terminal progress output, workshop policy rules
+(such as verdict-phase host-allowance restrictions), and registry
+authoring machinery (owned by `livery-toolroom-registry`).

@@ -1,0 +1,692 @@
+{
+  "ir_cases": [
+    {
+      "id": "bool-plain",
+      "type": "bool",
+      "optional_value": false,
+      "expected_type": "bool",
+      "expected_optional_value": false
+    },
+    {
+      "id": "str-plain",
+      "type": "str",
+      "optional_value": false,
+      "expected_type": "str",
+      "expected_optional_value": false
+    },
+    {
+      "id": "int-plain",
+      "type": "int",
+      "optional_value": false,
+      "expected_type": "int",
+      "expected_optional_value": false
+    },
+    {
+      "id": "float-plain",
+      "type": "float",
+      "optional_value": false,
+      "expected_type": "float",
+      "expected_optional_value": false
+    },
+    {
+      "id": "choice-to-str",
+      "type": "choice",
+      "optional_value": false,
+      "expected_type": "str",
+      "expected_optional_value": false
+    },
+    {
+      "id": "choice-list-to-list-str",
+      "type": "choice[]",
+      "optional_value": false,
+      "expected_type": "list[str]",
+      "expected_optional_value": false
+    },
+    {
+      "id": "str-list-to-list-str",
+      "type": "str[]",
+      "optional_value": false,
+      "expected_type": "list[str]",
+      "expected_optional_value": false
+    },
+    {
+      "id": "list-str-plain",
+      "type": "list[str]",
+      "optional_value": false,
+      "expected_type": "list[str]",
+      "expected_optional_value": false
+    },
+    {
+      "id": "list-int-to-list-str",
+      "type": "list[int]",
+      "optional_value": false,
+      "expected_type": "list[str]",
+      "expected_optional_value": false
+    },
+    {
+      "id": "optvalue-sets-flag",
+      "type": "optvalue",
+      "optional_value": false,
+      "expected_type": "str",
+      "expected_optional_value": true
+    },
+    {
+      "id": "explicit-optional-value",
+      "type": "str",
+      "optional_value": true,
+      "expected_type": "str",
+      "expected_optional_value": true
+    }
+  ],
+  "ir_refusals": [
+    {
+      "id": "unknown-type",
+      "kind": "type",
+      "type": "dict[str, str]",
+      "reason": "unsupported option type"
+    },
+    {
+      "id": "hyphen-option-name",
+      "kind": "name",
+      "name": "output-format",
+      "reason": "invalid option name"
+    },
+    {
+      "id": "digit-start-option-name",
+      "kind": "name",
+      "name": "2fa",
+      "reason": "invalid option name"
+    }
+  ],
+  "config_cases": [
+    {
+      "id": "absent-stubs",
+      "table": {},
+      "expected": {}
+    },
+    {
+      "id": "explicit-disable",
+      "table": {
+        "stubs": {
+          "python": ""
+        }
+      },
+      "expected": {
+        "python": ""
+      }
+    },
+    {
+      "id": "default-typings",
+      "table": {
+        "stubs": {
+          "python": "typings"
+        }
+      },
+      "expected": {
+        "python": "typings"
+      }
+    },
+    {
+      "id": "windows-backslashes",
+      "table": {
+        "stubs": {
+          "python": "gen\\py\\stubs"
+        }
+      },
+      "expected": {
+        "python": "gen/py/stubs"
+      }
+    },
+    {
+      "id": "redundant-dots-and-slashes",
+      "table": {
+        "stubs": {
+          "python": "./gen//py/./stubs/"
+        }
+      },
+      "expected": {
+        "python": "gen/py/stubs"
+      }
+    }
+  ],
+  "config_refusals": [
+    {
+      "id": "stubs-not-table",
+      "table": {
+        "stubs": "typings"
+      },
+      "reason": "must be a table"
+    },
+    {
+      "id": "unknown-target",
+      "table": {
+        "stubs": {
+          "rust": "stubs"
+        }
+      },
+      "reason": "unknown stub target 'rust'"
+    },
+    {
+      "id": "non-string-value",
+      "table": {
+        "stubs": {
+          "python": 123
+        }
+      },
+      "reason": "must be a string"
+    },
+    {
+      "id": "whitespace-only",
+      "table": {
+        "stubs": {
+          "python": "   "
+        }
+      },
+      "reason": "whitespace-only"
+    },
+    {
+      "id": "posix-absolute",
+      "table": {
+        "stubs": {
+          "python": "/tmp/typings"
+        }
+      },
+      "reason": "must be relative to the project root"
+    },
+    {
+      "id": "windows-drive-absolute",
+      "table": {
+        "stubs": {
+          "python": "C:\\typings"
+        }
+      },
+      "reason": "must be relative to the project root"
+    },
+    {
+      "id": "backslash-rooted",
+      "table": {
+        "stubs": {
+          "python": "\\typings"
+        }
+      },
+      "reason": "must be relative to the project root"
+    },
+    {
+      "id": "parent-traversal",
+      "table": {
+        "stubs": {
+          "python": "../outside"
+        }
+      },
+      "reason": "must not traverse outside the project root"
+    },
+    {
+      "id": "dot-root",
+      "table": {
+        "stubs": {
+          "python": "."
+        }
+      },
+      "reason": "must name a subdirectory under the project root"
+    },
+    {
+      "id": "dot-slash-root",
+      "table": {
+        "stubs": {
+          "python": "./"
+        }
+      },
+      "reason": "must name a subdirectory under the project root"
+    }
+  ],
+  "toml_patch_cases": [
+    {
+      "id": "empty-add-python",
+      "input": "",
+      "add": {
+        "python": "typings"
+      },
+      "remove": [],
+      "expected": "[toolroom.stubs]\npython = \"typings\"\n"
+    },
+    {
+      "id": "missing-toolroom-table",
+      "input": "[project]\nname = \"demo\"\n",
+      "add": {
+        "python": "typings"
+      },
+      "remove": [],
+      "expected": "[project]\nname = \"demo\"\n\n[toolroom.stubs]\npython = \"typings\"\n"
+    },
+    {
+      "id": "existing-toolroom-no-stubs",
+      "input": "[toolroom]\nrequires = [\"ruff\"]\n\n[other]\nk = 1\n",
+      "add": {
+        "python": "custom/stubs"
+      },
+      "remove": [],
+      "expected": "[toolroom]\nrequires = [\"ruff\"]\n\n[toolroom.stubs]\npython = \"custom/stubs\"\n\n[other]\nk = 1\n"
+    },
+    {
+      "id": "update-existing-keeps-comments",
+      "input": "# header\n[toolroom.stubs]\n# keep\npython = \"typings\" # inline\n\n[other]\nk = 1\n",
+      "add": {
+        "python": "gen/py"
+      },
+      "remove": [],
+      "expected": "# header\n[toolroom.stubs]\n# keep\npython = \"gen/py\" # inline\n\n[other]\nk = 1\n"
+    },
+    {
+      "id": "inline-table-update",
+      "input": "[toolroom]\nrequires = [\"ruff\"]\nstubs = { python = \"typings\" } # keep\n",
+      "add": {
+        "python": "gen/py"
+      },
+      "remove": [],
+      "expected": "[toolroom]\nrequires = [\"ruff\"]\nstubs = { python = \"gen/py\" } # keep\n"
+    },
+    {
+      "id": "inline-table-remove-emptied",
+      "input": "[toolroom]\nrequires = [\"ruff\"]\nstubs = { python = \"typings\" }\n",
+      "add": {},
+      "remove": [
+        "python"
+      ],
+      "expected": "[toolroom]\nrequires = [\"ruff\"]\n"
+    },
+    {
+      "id": "remove-drops-empty-header-cleanly",
+      "input": "[toolroom]\nrequires = [\"ruff\"]\n\n[toolroom.stubs]\npython = \"typings\"\n\n[other]\nk = 1\n",
+      "add": {},
+      "remove": [
+        "python"
+      ],
+      "expected": "[toolroom]\nrequires = [\"ruff\"]\n\n[other]\nk = 1\n"
+    }
+  ],
+  "receipt_cases": [
+    {
+      "id": "schema-1-python-with-sibling",
+      "schema": 1,
+      "document": {
+        "schema": 1,
+        "targets": {
+          "python": {
+            "out": "typings",
+            "source": "sha256:0000",
+            "lock": "sha256:1111",
+            "locked": [
+              "ruff"
+            ],
+            "tools": [
+              "ruff"
+            ],
+            "written": [
+              "typings/livery/tools_stubs/handles.pyi",
+              "typings/livery/tools_stubs/stubs/__init__.pyi",
+              "typings/livery/tools_stubs/stubs/ruff.pyi"
+            ]
+          },
+          "rust": {
+            "out": "generated/rs",
+            "source": "sha256:0000",
+            "lock": "sha256:1111",
+            "locked": [
+              "ruff"
+            ],
+            "tools": [
+              "ruff"
+            ],
+            "written": [
+              "generated/rs/ruff.rs"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "targets": {
+    "python": {
+      "platform_cases": [
+        {
+          "id": "empty",
+          "platforms": [],
+          "expected": "this machine"
+        },
+        {
+          "id": "one",
+          "platforms": [
+            "Linux"
+          ],
+          "expected": "Linux"
+        },
+        {
+          "id": "two",
+          "platforms": [
+            "Linux",
+            "macOS"
+          ],
+          "expected": "Linux and macOS"
+        },
+        {
+          "id": "three",
+          "platforms": [
+            "Linux",
+            "macOS",
+            "Windows"
+          ],
+          "expected": "Linux, macOS and Windows"
+        }
+      ],
+      "cases": [
+        {
+          "id": "nested-subcommands-and-globals",
+          "name": "docker",
+          "version": "27.0.0",
+          "platform": "Linux and macOS",
+          "in_process": false,
+          "surface": {
+            "help": "Container runtime.",
+            "verbs": {
+              "": {
+                "help": "Run docker.",
+                "positional": "any",
+                "options": {
+                  "host": {
+                    "flags": [
+                      "--host"
+                    ],
+                    "type": "str",
+                    "help": "Daemon socket to connect to."
+                  }
+                }
+              },
+              "compose.up": {
+                "help": "Create and start containers.",
+                "positional": "any",
+                "options": {
+                  "detach": {
+                    "flags": [
+                      "--detach"
+                    ],
+                    "type": "bool",
+                    "help": "Detached mode."
+                  }
+                }
+              }
+            }
+          },
+          "expected": "# Rendered from the tool's record. Do not edit by hand.\n# ruff: noqa: E501\n#\n# Read from docker 27.0.0 on Linux and macOS. In-process: no.\n# Every verb ends in `**flags: Any`: the stub suggests what this tool\n# accepts, and can never forbid what the bridge would happily pass. Each\n# verb is a class parameterised by what its call returns, which is how\n# `.argv` re-spells the same signature over `Argv`: same flags, same\n# checking, a built command line instead of a run.\nfrom os import PathLike\nfrom typing import Any, Self, TypeVar\n\nfrom livery.tools import Argv, Flag, Value\nfrom livery.tools import Tool as ToolBase\n\n_R = TypeVar(\"_R\")\n_R2 = TypeVar(\"_R2\")\n_R3 = TypeVar(\"_R3\")\n\nclass Docker(ToolBase[_R]):\n    class Compose(ToolBase[_R2]):\n        class Up(ToolBase[_R3]):\n            def __call__(  # type: ignore[override]\n                self,\n                *args: str | PathLike[str],\n                detach: Flag = ...,\n                **flags: Any,\n            ) -> _R3:\n                \"\"\"Create and start containers.\n\n                Args:\n                    detach: Detached mode.\n                \"\"\"\n                ...\n            @property\n            def argv(self) -> Docker.Compose.Up[Argv]: ...\n        up: Up[_R2]\n        def __call__(  # type: ignore[override]\n            self,\n            *args: Any,\n            **flags: Any,\n        ) -> _R2: ...\n        @property\n        def argv(self) -> Docker.Compose[Argv]: ...\n        def flags(\n            self,\n            **flags: Any,\n        ) -> Self:\n            \"\"\"Bind tool-level global options before the subcommand.\n\n            `tools.docker.flags(host=...)` puts a tool's own\n            options ahead of the verb, where they belong.\"\"\"\n            ...\n    compose: Compose[_R]\n    def __call__(  # type: ignore[override]\n        self,\n        *args: str | PathLike[str],\n        host: Value = ...,\n        **flags: Any,\n    ) -> _R:\n        \"\"\"Run docker.\n\n        Args:\n            host: Daemon socket to connect to.\n        \"\"\"\n        ...\n    @property\n    def argv(self) -> Docker[Argv]: ...\n    def flags(\n        self,\n        *,\n        host: Value = ...,\n        **flags: Any,\n    ) -> Self:\n        \"\"\"Bind tool-level global options before the subcommand.\n\n        `tools.docker.flags(host=...)` puts a tool's own\n        options ahead of the verb, where they belong.\"\"\"\n        ..."
+        },
+        {
+          "id": "positional-shapes-and-lead-collision",
+          "name": "demo",
+          "version": "1.2.3",
+          "platform": "Linux",
+          "in_process": true,
+          "surface": {
+            "help": "Demo CLI.",
+            "verbs": {
+              "empty": {
+                "help": "No options and no positionals.",
+                "positional": "none",
+                "options": {}
+              },
+              "strict": {
+                "help": "Only options.",
+                "positional": "none",
+                "options": {
+                  "quiet": {
+                    "flags": [
+                      "--quiet"
+                    ],
+                    "type": "bool",
+                    "help": "Silence output."
+                  }
+                }
+              },
+              "run": {
+                "help": "Required lead positional.",
+                "positional": "required",
+                "lead": "target",
+                "options": {
+                  "fix": {
+                    "flags": [
+                      "--fix"
+                    ],
+                    "type": "bool",
+                    "help": "Fix issues."
+                  }
+                }
+              },
+              "collide": {
+                "help": "Lead collides with option name.",
+                "positional": "required",
+                "lead": "format",
+                "options": {
+                  "format": {
+                    "flags": [
+                      "--format"
+                    ],
+                    "type": "str",
+                    "help": "Output format."
+                  }
+                }
+              }
+            }
+          },
+          "expected": "# Rendered from the tool's record. Do not edit by hand.\n# ruff: noqa: E501\n#\n# Read from demo 1.2.3 on Linux. In-process: available.\n# Every verb ends in `**flags: Any`: the stub suggests what this tool\n# accepts, and can never forbid what the bridge would happily pass. Each\n# verb is a class parameterised by what its call returns, which is how\n# `.argv` re-spells the same signature over `Argv`: same flags, same\n# checking, a built command line instead of a run.\nfrom os import PathLike\nfrom typing import Any, Self, TypeVar\n\nfrom livery.tools import Argv, Flag, Value\nfrom livery.tools import Tool as ToolBase\n\n_R = TypeVar(\"_R\")\n_R2 = TypeVar(\"_R2\")\n\nclass Demo(ToolBase[_R]):\n    class Collide(ToolBase[_R2]):\n        def __call__(  # type: ignore[override]\n            self,\n            *args: str | PathLike[str],\n            format: Value = ...,\n            **flags: Any,\n        ) -> _R2:\n            \"\"\"Lead collides with option name.\n\n            Args:\n                format: Output format.\n            \"\"\"\n            ...\n        @property\n        def argv(self) -> Demo.Collide[Argv]: ...\n    collide: Collide[_R]\n    class Empty(ToolBase[_R2]):\n        def __call__(  # type: ignore[override]\n            self,\n            **flags: Any,\n        ) -> _R2:\n            \"\"\"No options and no positionals.\n            \"\"\"\n            ...\n        @property\n        def argv(self) -> Demo.Empty[Argv]: ...\n    empty: Empty[_R]\n    class Run(ToolBase[_R2]):\n        def __call__(  # type: ignore[override]\n            self,\n            target: str | PathLike[str],\n            /,\n            *args: str | PathLike[str],\n            fix: Flag = ...,\n            **flags: Any,\n        ) -> _R2:\n            \"\"\"Required lead positional.\n\n            Args:\n                fix: Fix issues.\n            \"\"\"\n            ...\n        @property\n        def argv(self) -> Demo.Run[Argv]: ...\n    run: Run[_R]\n    class Strict(ToolBase[_R2]):\n        def __call__(  # type: ignore[override]\n            self,\n            *,\n            quiet: Flag = ...,\n            **flags: Any,\n        ) -> _R2:\n            \"\"\"Only options.\n\n            Args:\n                quiet: Silence output.\n            \"\"\"\n            ...\n        @property\n        def argv(self) -> Demo.Strict[Argv]: ...\n    strict: Strict[_R]\n    def __call__(  # type: ignore[override]\n        self,\n        *args: Any,\n        **flags: Any,\n    ) -> _R: ...\n    @property\n    def argv(self) -> Demo[Argv]: ...\n    def flags(\n        self,\n        **flags: Any,\n    ) -> Self:\n        \"\"\"Bind tool-level global options before the subcommand.\n\n        `tools.docker.flags(host=...)` puts a tool's own\n        options ahead of the verb, where they belong.\"\"\"\n        ..."
+        },
+        {
+          "id": "keywords-reserved-and-hoisted-alias-collision",
+          "name": "git-lfs",
+          "version": "3.5.0",
+          "platform": "Linux, macOS and Windows",
+          "in_process": false,
+          "surface": {
+            "help": "Git LFS.",
+            "verbs": {
+              "color": {
+                "help": "Verb named color forces alias Color2.",
+                "positional": "any",
+                "options": {
+                  "color": {
+                    "flags": [
+                      "--color"
+                    ],
+                    "type": "str",
+                    "choices": [
+                      "auto",
+                      "always",
+                      "never"
+                    ],
+                    "help": "Color mode."
+                  },
+                  "from": {
+                    "flags": [
+                      "--from"
+                    ],
+                    "type": "str",
+                    "help": "Source ref."
+                  },
+                  "self": {
+                    "flags": [
+                      "--self"
+                    ],
+                    "type": "bool",
+                    "help": "Dropped structural param."
+                  },
+                  "args": {
+                    "flags": [
+                      "--args"
+                    ],
+                    "type": "str",
+                    "help": "Dropped structural param."
+                  },
+                  "flags": {
+                    "flags": [
+                      "--flags"
+                    ],
+                    "type": "str",
+                    "help": "Dropped structural param."
+                  },
+                  "gpg_sign": {
+                    "flags": [
+                      "--gpg-sign"
+                    ],
+                    "type": "optvalue",
+                    "help": "Sign commit."
+                  }
+                }
+              },
+              "other": {
+                "help": "Second choice set collides with Color2.",
+                "positional": "any",
+                "options": {
+                  "color": {
+                    "flags": [
+                      "--color"
+                    ],
+                    "type": "str",
+                    "choices": [
+                      "always",
+                      "never"
+                    ],
+                    "help": "Narrow color mode."
+                  },
+                  "class": {
+                    "flags": [
+                      "--class"
+                    ],
+                    "type": "str",
+                    "help": "Keyword class."
+                  }
+                }
+              }
+            }
+          },
+          "expected": "# Rendered from the tool's record. Do not edit by hand.\n# ruff: noqa: E501\n#\n# Read from git-lfs 3.5.0 on Linux, macOS and Windows. In-process: no.\n# Every verb ends in `**flags: Any`: the stub suggests what this tool\n# accepts, and can never forbid what the bridge would happily pass. Each\n# verb is a class parameterised by what its call returns, which is how\n# `.argv` re-spells the same signature over `Argv`: same flags, same\n# checking, a built command line instead of a run.\nfrom collections.abc import Sequence\nfrom os import PathLike\nfrom typing import Any, Literal, Self, TypeAlias, TypeVar\n\nfrom livery.tools import Argv, Value, ValuedFlag\nfrom livery.tools import Tool as ToolBase\n\n_R = TypeVar(\"_R\")\n_R2 = TypeVar(\"_R2\")\n\nColor2: TypeAlias = Literal[\"auto\", \"always\", \"never\"]\nColor3: TypeAlias = Literal[\"always\", \"never\"]\n\nclass GitLfs(ToolBase[_R]):\n    class Color(ToolBase[_R2]):\n        def __call__(  # type: ignore[override]\n            self,\n            *args: str | PathLike[str],\n            color: Color2 | Sequence[Color2] | None = ...,\n            from_: Value = ...,\n            gpg_sign: ValuedFlag = ...,\n            **flags: Any,\n        ) -> _R2:\n            \"\"\"Verb named color forces alias Color2.\n\n            Args:\n                color: Color mode.\n                from_: Source ref.\n                gpg_sign: Sign commit. Value optional: `True` for the bare flag, or pass one.\n            \"\"\"\n            ...\n        @property\n        def argv(self) -> GitLfs.Color[Argv]: ...\n    color: Color[_R]\n    class Other(ToolBase[_R2]):\n        def __call__(  # type: ignore[override]\n            self,\n            *args: str | PathLike[str],\n            color: Color3 | Sequence[Color3] | None = ...,\n            class_: Value = ...,\n            **flags: Any,\n        ) -> _R2:\n            \"\"\"Second choice set collides with Color2.\n\n            Args:\n                color: Narrow color mode.\n                class_: Keyword class.\n            \"\"\"\n            ...\n        @property\n        def argv(self) -> GitLfs.Other[Argv]: ...\n    other: Other[_R]\n    def __call__(  # type: ignore[override]\n        self,\n        *args: Any,\n        **flags: Any,\n    ) -> _R: ...\n    @property\n    def argv(self) -> GitLfs[Argv]: ...\n    def flags(\n        self,\n        **flags: Any,\n    ) -> Self:\n        \"\"\"Bind tool-level global options before the subcommand.\n\n        `tools.docker.flags(host=...)` puts a tool's own\n        options ahead of the verb, where they belong.\"\"\"\n        ..."
+        },
+        {
+          "id": "negation-escaping-and-metadata",
+          "name": "linter",
+          "version": "2.0.0",
+          "platform": "",
+          "in_process": false,
+          "surface": {
+            "help": "Check files.",
+            "verbs": {
+              "check": {
+                "help": "#2 heading and git lfs fetch [options] [<remote> [<ref>...]]",
+                "positional": "any",
+                "options": {
+                  "cache": {
+                    "flags": [
+                      "--cache"
+                    ],
+                    "type": "bool",
+                    "negation": "--no-cache",
+                    "default": true,
+                    "help": "Enable cache."
+                  },
+                  "dirty": {
+                    "flags": [
+                      "--dirty"
+                    ],
+                    "type": "bool",
+                    "negation": "--clean",
+                    "default": false,
+                    "help": "Allow dirty tree."
+                  },
+                  "exclude": {
+                    "flags": [
+                      "--exclude"
+                    ],
+                    "type": "list[str]",
+                    "help": "Ignore paths matching \\.py$ or filename=path[,reset=true][,...]."
+                  },
+                  "jobs": {
+                    "flags": [
+                      "--jobs"
+                    ],
+                    "type": "int",
+                    "default": 4,
+                    "help": "Worker count."
+                  }
+                }
+              }
+            }
+          },
+          "expected": "# Rendered from the tool's record. Do not edit by hand.\n# ruff: noqa: E501\n#\n# Read from linter 2.0.0 on this machine. In-process: no.\n# Every verb ends in `**flags: Any`: the stub suggests what this tool\n# accepts, and can never forbid what the bridge would happily pass. Each\n# verb is a class parameterised by what its call returns, which is how\n# `.argv` re-spells the same signature over `Argv`: same flags, same\n# checking, a built command line instead of a run.\nfrom os import PathLike\nfrom typing import Any, Self, TypeVar\n\nfrom livery.tools import Argv, Flag, Value\nfrom livery.tools import Tool as ToolBase\n\n_R = TypeVar(\"_R\")\n_R2 = TypeVar(\"_R2\")\n\nclass Linter(ToolBase[_R]):\n    class Check(ToolBase[_R2]):\n        def __call__(  # type: ignore[override]\n            self,\n            *args: str | PathLike[str],\n            cache: Flag = ...,\n            dirty: Flag = ...,\n            exclude: Value = ...,\n            jobs: Value = ...,\n            **flags: Any,\n        ) -> _R2:\n            \"\"\"\\\\#2 heading and git lfs fetch `[options]` `[<remote>` `[<ref>...]]`\n\n            Args:\n                cache: Enable cache. Defaults on. `cache=off` emits `--no-cache`.\n                dirty: Allow dirty tree. `dirty=off` emits `--clean`.\n                exclude: Ignore paths matching \\\\.py$ or `filename=path[,reset=true][,...].`. May be repeated: a list emits the flag once per item.\n                jobs: Worker count. Defaults to `4`.\n            \"\"\"\n            ...\n        @property\n        def argv(self) -> Linter.Check[Argv]: ...\n    check: Check[_R]\n    def __call__(  # type: ignore[override]\n        self,\n        *args: Any,\n        **flags: Any,\n    ) -> _R: ...\n    @property\n    def argv(self) -> Linter[Argv]: ...\n    def flags(\n        self,\n        **flags: Any,\n    ) -> Self:\n        \"\"\"Bind tool-level global options before the subcommand.\n\n        `tools.docker.flags(host=...)` puts a tool's own\n        options ahead of the verb, where they belong.\"\"\"\n        ..."
+        },
+        {
+          "id": "history-and-not-on-fields",
+          "name": "hist",
+          "version": "3.0.0",
+          "platform": "Linux",
+          "in_process": false,
+          "direct_ir": {
+            "verbs": [
+              {
+                "name": "check",
+                "help": "> blockquote summary",
+                "options": [
+                  {
+                    "name": "added",
+                    "type": "bool",
+                    "help": "Added flag.",
+                    "since": "2.1.0"
+                  },
+                  {
+                    "name": "gone",
+                    "type": "bool",
+                    "help": "Removed flag.",
+                    "until": "3.0.0",
+                    "not_on": [
+                      "Windows",
+                      "macOS"
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "expected": "# Rendered from the tool's record. Do not edit by hand.\n# ruff: noqa: E501\n#\n# Read from hist 3.0.0 on Linux. In-process: no.\n# Every verb ends in `**flags: Any`: the stub suggests what this tool\n# accepts, and can never forbid what the bridge would happily pass. Each\n# verb is a class parameterised by what its call returns, which is how\n# `.argv` re-spells the same signature over `Argv`: same flags, same\n# checking, a built command line instead of a run.\nfrom os import PathLike\nfrom typing import Any, Self, TypeVar\n\nfrom livery.tools import Argv, Flag\nfrom livery.tools import Tool as ToolBase\n\n_R = TypeVar(\"_R\")\n_R2 = TypeVar(\"_R2\")\n\nclass Hist(ToolBase[_R]):\n    class Check(ToolBase[_R2]):\n        def __call__(  # type: ignore[override]\n            self,\n            *args: str | PathLike[str],\n            added: Flag = ...,\n            gone: Flag = ...,\n            **flags: Any,\n        ) -> _R2:\n            \"\"\"\\\\> blockquote summary\n\n            Args:\n                added: Added flag. Added in 2.1.0.\n                gone: Removed flag. Gone since 3.0.0. Not available on Windows and macOS.\n            \"\"\"\n            ...\n        @property\n        def argv(self) -> Hist.Check[Argv]: ...\n    check: Check[_R]\n    def __call__(  # type: ignore[override]\n        self,\n        *args: Any,\n        **flags: Any,\n    ) -> _R: ...\n    @property\n    def argv(self) -> Hist[Argv]: ...\n    def flags(\n        self,\n        **flags: Any,\n    ) -> Self:\n        \"\"\"Bind tool-level global options before the subcommand.\n\n        `tools.docker.flags(host=...)` puts a tool's own\n        options ahead of the verb, where they belong.\"\"\"\n        ..."
+        }
+      ],
+      "index_cases": [
+        {
+          "id": "multiple-tools-default-banner",
+          "names": [
+            "ruff",
+            "ruff_format"
+          ],
+          "banner": "Rendered by toolroom: the handles this workspace locks. Do not edit by hand.",
+          "expected": "# Rendered by toolroom: the handles this workspace locks. Do not edit by hand.\nfrom livery.tools import Result\nfrom livery.tools_stubs.stubs.ruff import Ruff as Ruff\nfrom livery.tools_stubs.stubs.ruff_format import RuffFormat as RuffFormat\n\nruff: Ruff[Result]\nruff_format: RuffFormat[Result]\n"
+        },
+        {
+          "id": "empty-tools",
+          "names": [],
+          "banner": "Custom header",
+          "expected": "# Custom header\nfrom livery.tools import Result\n\n"
+        }
+      ],
+      "refusals": [
+        {
+          "id": "verb-shadows-flag-import",
+          "name": "bad",
+          "version": "1.0.0",
+          "surface": {
+            "help": "Bad.",
+            "verbs": {
+              "flag": {
+                "help": "Shadows Flag."
+              }
+            }
+          },
+          "reason": "would shadow a stub import"
+        }
+      ]
+    }
+  }
+}

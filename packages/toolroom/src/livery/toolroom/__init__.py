@@ -200,6 +200,20 @@ if TYPE_CHECKING:
     from livery.toolroom._signing import verify_pointer as verify_pointer
     from livery.toolroom._signing import verify_sk_sshsig as verify_sk_sshsig
     from livery.toolroom._signing import verify_ssh_sshsig as verify_ssh_sshsig
+    from livery.toolroom._stubs import STUB_TARGETS as STUB_TARGETS
+    from livery.toolroom._stubs import STUBS_SCHEMA as STUBS_SCHEMA
+    from livery.toolroom._stubs import Stubbed as Stubbed
+    from livery.toolroom._stubs import StubTarget as StubTarget
+    from livery.toolroom._stubs import check_stubs as check_stubs
+    from livery.toolroom._stubs import check_target_stubs as check_target_stubs
+    from livery.toolroom._stubs import (
+        patch_stub_targets_toml as patch_stub_targets_toml,
+    )
+    from livery.toolroom._stubs import remove_target_stubs as remove_target_stubs
+    from livery.toolroom._stubs import stubs_current as stubs_current
+    from livery.toolroom._stubs import target_stubs_current as target_stubs_current
+    from livery.toolroom._stubs import write_stubs as write_stubs
+    from livery.toolroom._stubs import write_target_stubs as write_target_stubs
     from livery.toolroom._stubs_python import (
         PYTHON_STUBS_PACKAGE as PYTHON_STUBS_PACKAGE,
     )
@@ -224,13 +238,18 @@ if TYPE_CHECKING:
     from livery.toolroom._surface import platforms_phrase as platforms_phrase
     from livery.toolroom._surface import spec_from as spec_from
     from livery.toolroom._table import CONFIG_FILES as CONFIG_FILES
+    from livery.toolroom._table import KNOWN_STUB_TARGETS as KNOWN_STUB_TARGETS
     from livery.toolroom._table import SCHEMA_FRAGMENT as SCHEMA_FRAGMENT
     from livery.toolroom._table import TABLE as TABLE
     from livery.toolroom._table import TableError as TableError
     from livery.toolroom._table import (
+        normalize_stub_relpath as normalize_stub_relpath,
+    )
+    from livery.toolroom._table import (
         parse_exclude_newer as parse_exclude_newer,
     )
     from livery.toolroom._table import parse_hosts as parse_hosts
+    from livery.toolroom._table import parse_stub_targets as parse_stub_targets
     from livery.toolroom._table import read_table as read_table
     from livery.toolroom._table import validate_table as validate_table
     from livery.toolroom._trampoline import is_script_target as is_script_target
@@ -258,6 +277,7 @@ __all__ = [
     "KEYS_SCHEMA",
     "KEY_PREFIX",
     "KINDS",
+    "KNOWN_STUB_TARGETS",
     "LAYOUT_KEYS",
     "LAYOUT_VERSION",
     "LEGACY_ENV_DIR",
@@ -284,6 +304,8 @@ __all__ = [
     "SSHSIG_POINTER_NAMESPACE",
     "SSH_SIGNATURE_ALG",
     "STUBS_META",
+    "STUBS_SCHEMA",
+    "STUB_TARGETS",
     "SURFACE_PLATFORMS",
     "TABLE",
     "TOOLS",
@@ -327,6 +349,8 @@ __all__ = [
     "SpecError",
     "Store",
     "StoreError",
+    "StubTarget",
+    "Stubbed",
     "SupplyRequest",
     "SupplyResult",
     "Surface",
@@ -345,6 +369,8 @@ __all__ = [
     "build_sk_sshsig_blob",
     "build_ssh_sshsig_blob",
     "bun_global_project",
+    "check_stubs",
+    "check_target_stubs",
     "decode_public_key",
     "decode_sk_public_key",
     "default_mode",
@@ -367,6 +393,7 @@ __all__ = [
     "key_id",
     "mode_of",
     "normalize_option_type",
+    "normalize_stub_relpath",
     "npm_cli",
     "observations",
     "origin_matches",
@@ -374,6 +401,8 @@ __all__ = [
     "parse_hosts",
     "parse_openssh_public_key",
     "parse_root_keys",
+    "parse_stub_targets",
+    "patch_stub_targets_toml",
     "platforms_phrase",
     "python_class_name",
     "read_pointer",
@@ -382,6 +411,7 @@ __all__ = [
     "receipt_gap",
     "records_in",
     "records_source",
+    "remove_target_stubs",
     "render_python_handles",
     "render_python_observation",
     "render_python_stub",
@@ -398,7 +428,9 @@ __all__ = [
     "source_mark",
     "sources_from_table",
     "spec_from",
+    "stubs_current",
     "surface_at",
+    "target_stubs_current",
     "tree_fingerprint",
     "unpack",
     "validate",
@@ -410,6 +442,8 @@ __all__ = [
     "verify_ssh_sshsig",
     "version_key",
     "with_graphs",
+    "write_stubs",
+    "write_target_stubs",
     "write_trampoline",
 ]
 
@@ -454,6 +488,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "KEYS_SCHEMA": ("livery.toolroom._signing", "KEYS_SCHEMA"),
     "KEY_PREFIX": ("livery.toolroom._signing", "KEY_PREFIX"),
     "KINDS": ("livery.toolroom._record", "KINDS"),
+    "KNOWN_STUB_TARGETS": ("livery.toolroom._table", "KNOWN_STUB_TARGETS"),
     "LAYOUT_KEYS": ("livery.toolroom._record", "LAYOUT_KEYS"),
     "LAYOUT_VERSION": ("livery.toolroom._home", "LAYOUT_VERSION"),
     "LEGACY_ENV_DIR": ("livery.toolroom._env", "LEGACY_ENV_DIR"),
@@ -491,10 +526,14 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "SCHEMA_FRAGMENT": ("livery.toolroom._table", "SCHEMA_FRAGMENT"),
     "SIGNATURE_ALG": ("livery.toolroom._signing", "SIGNATURE_ALG"),
     "STUBS_META": ("livery.toolroom._env", "STUBS_META"),
+    "STUBS_SCHEMA": ("livery.toolroom._stubs", "STUBS_SCHEMA"),
+    "STUB_TARGETS": ("livery.toolroom._stubs", "STUB_TARGETS"),
     "SURFACE_PLATFORMS": ("livery.toolroom._record", "SURFACE_PLATFORMS"),
     "SignatureError": ("livery.toolroom._signing", "SignatureError"),
     "Store": ("livery.toolroom._engine", "Store"),
     "StoreError": ("livery.toolroom._engine", "StoreError"),
+    "StubTarget": ("livery.toolroom._stubs", "StubTarget"),
+    "Stubbed": ("livery.toolroom._stubs", "Stubbed"),
     "SupplyRequest": ("livery.toolroom._engine", "SupplyRequest"),
     "SupplyResult": ("livery.toolroom._engine", "SupplyResult"),
     "Surface": ("livery.toolroom._record", "Surface"),
@@ -514,6 +553,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "artifact_format": ("livery.toolroom._record", "artifact_format"),
     "build_current": ("livery.toolroom._catalogue", "build_current"),
     "bun_global_project": ("livery.toolroom._engine", "bun_global_project"),
+    "check_stubs": ("livery.toolroom._stubs", "check_stubs"),
+    "check_target_stubs": ("livery.toolroom._stubs", "check_target_stubs"),
     "decode_public_key": ("livery.toolroom._signing", "decode_public_key"),
     "default_mode": ("livery.toolroom._record", "default_mode"),
     "ed25519_public_key": ("livery.toolroom._signing", "ed25519_public_key"),
@@ -532,6 +573,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "origin_matches": ("livery.toolroom._record", "origin_matches"),
     "parse_exclude_newer": ("livery.toolroom._table", "parse_exclude_newer"),
     "parse_hosts": ("livery.toolroom._table", "parse_hosts"),
+    "parse_stub_targets": ("livery.toolroom._table", "parse_stub_targets"),
+    "patch_stub_targets_toml": ("livery.toolroom._stubs", "patch_stub_targets_toml"),
     "read_pointer": ("livery.toolroom._catalogue", "read_pointer"),
     "read_table": ("livery.toolroom._table", "read_table"),
     "index_label": ("livery.toolroom._catalogue", "index_label"),
@@ -540,12 +583,14 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "is_script_target": ("livery.toolroom._trampoline", "is_script_target"),
     "mode_of": ("livery.toolroom._env", "mode_of"),
     "normalize_option_type": ("livery.toolroom._surface", "normalize_option_type"),
+    "normalize_stub_relpath": ("livery.toolroom._table", "normalize_stub_relpath"),
     "platforms_phrase": ("livery.toolroom._surface", "platforms_phrase"),
     "python_class_name": ("livery.toolroom._stubs_python", "python_class_name"),
     "read_trampoline": ("livery.toolroom._trampoline", "read_trampoline"),
     "receipt_gap": ("livery.toolroom._env", "receipt_gap"),
     "records_in": ("livery.toolroom._record", "records_in"),
     "records_source": ("livery.toolroom._catalogue", "records_source"),
+    "remove_target_stubs": ("livery.toolroom._stubs", "remove_target_stubs"),
     "render_python_handles": (
         "livery.toolroom._stubs_python",
         "render_python_handles",
@@ -568,7 +613,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "source_mark": ("livery.toolroom._catalogue", "source_mark"),
     "sources_from_table": ("livery.toolroom._catalogue", "sources_from_table"),
     "spec_from": ("livery.toolroom._surface", "spec_from"),
+    "stubs_current": ("livery.toolroom._stubs", "stubs_current"),
     "surface_at": ("livery.toolroom._record", "surface_at"),
+    "target_stubs_current": ("livery.toolroom._stubs", "target_stubs_current"),
     "tree_fingerprint": ("livery.toolroom._fingerprint", "tree_fingerprint"),
     "unpack": ("livery.toolroom._fetch", "unpack"),
     "validate": ("livery.toolroom._record", "validate"),
@@ -604,6 +651,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "validate_public_key": ("livery.toolroom._signing", "validate_public_key"),
     "version_key": ("livery.toolroom._record", "version_key"),
     "with_graphs": ("livery.toolroom._graph", "with_graphs"),
+    "write_stubs": ("livery.toolroom._stubs", "write_stubs"),
+    "write_target_stubs": ("livery.toolroom._stubs", "write_target_stubs"),
     "write_trampoline": ("livery.toolroom._trampoline", "write_trampoline"),
 }
 

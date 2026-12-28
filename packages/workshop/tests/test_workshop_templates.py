@@ -1021,3 +1021,35 @@ def test_removing_a_member_needs_only_sync(tmp_path: Path) -> None:
     composed = (root / "pyproject.toml").read_text()
     assert "beta" not in composed
     assert '"packages/alpha"' in composed
+
+
+def test_gitignore_and_render_injections_follow_toolroom_stubs(tmp_path: Path) -> None:
+    from livery.footman import Failed
+    from livery.workshop._templates import render_injections
+
+    root = _template_instance(tmp_path)
+    default_ignored = _composed(tmp_path, ".gitignore").splitlines()
+    assert "typings/" in default_ignored
+    assert "custom/stubs/" not in default_ignored
+
+    contract = root / "workshop.toml"
+    contract.write_text(
+        contract.read_text() + '\n[toolroom.stubs]\npython = "custom/stubs"\n'
+    )
+    assert render_injections(root, _sample_project_facts())["stub_targets"] == {
+        "python": "custom/stubs"
+    }
+    from livery.workshop._shipped_files import outputs
+
+    (gitignore,) = [o for o in outputs(root) if o.path == ".gitignore"]
+    lines = gitignore.body.decode().splitlines()
+    assert "typings/" in lines
+    assert "custom/stubs/" in lines
+    assert lines.count("custom/stubs/") == 1
+
+    contract.write_text(
+        "[workspace]\n" + IDENTITY + "extensions = []\n"
+        '\n[toolroom.stubs]\nunknown = "out"\n'
+    )
+    with pytest.raises(Failed):
+        render_injections(root, _sample_project_facts())

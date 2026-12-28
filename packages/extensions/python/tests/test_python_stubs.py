@@ -170,7 +170,9 @@ def test_a_records_source_renders_and_a_version_never_read_is_named(
     assert "class Ruff(ToolBase[_R]):" in text
     Lock(THREE, {"ruff": Locked("9.9.9", {})}).save(_tools.lock_path(root))
     made = _stubs.write_stubs(root)
-    assert made.written == () and made.removed == ("ruff",)
+    assert made.written == () and made.removed == (
+        "typings/livery/tools_stubs/stubs/ruff.pyi",
+    )
     assert made.skipped == {
         "ruff": "ruff 9.9.9: never read; the versions read are 1.0.0"
     }
@@ -199,7 +201,7 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
     assert _tools.write_lock(root).tools["ruff"].version == "1.0.0"
     made = _stubs.write_stubs(root)
     assert made.written == ("ruff",) and made.kept == ()
-    assert made.removed == ("gone",)
+    assert made.removed == ("typings/livery/tools_stubs/stubs/gone.pyi",)
     assert made.skipped["bare"].endswith("bare 2.0.0: the version was never read")
     text = (stubs / "ruff.pyi").read_text()
     assert "# Read from ruff 1.0.0 on Linux." in text
@@ -230,7 +232,11 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
 
     # A locked tool with no stub is named on every write: the receipt never
     # answers for this lock, so the catalogue is read again.
-    assert (root / ".workshop" / "state" / "stubs.json").is_file()
+    receipt_path = root / ".toolroom" / "stubs.json"
+    assert receipt_path.is_file()
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["schema"] == 1
+    assert receipt["targets"]["python"]["out"] == "typings"
     reads: list[Path] = []
     real_from_table = Catalogue.from_table
 
@@ -244,7 +250,9 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
     # Without a lock nothing is written, and the stale stub goes.
     _tools.lock_path(root).unlink()
     none = _stubs.write_stubs(root)
-    assert none.written == () and none.removed == ("ruff",)
+    assert none.written == () and none.removed == (
+        "typings/livery/tools_stubs/stubs/ruff.pyi",
+    )
     assert _stubs.handles_path(root).read_text().endswith("import Result\n\n")
 
 
@@ -350,7 +358,7 @@ def test_write_stubs_refuses_when_an_index_object_cannot_be_read(
     with pytest.raises(Failed, match="the surface cannot be read"):
         _stubs.write_stubs(root)
     assert not (_stubs.stubs_dir(root) / "ruff.pyi").exists()
-    assert not (root / _stubs.STUBS_RECEIPT).exists()
+    assert not (root / ".toolroom" / "stubs.json").exists()
 
 
 def test_local_records_layer_over_index_for_lock_stubs_and_refuse_collisions(
@@ -413,22 +421,20 @@ def test_stubs_helper_edge_cases_and_error_branches(
     assert _stubs.stubs_current(root) == ""
     assert _stubs.check_stubs(root) == ([], [])
 
-    # Unreadable workshop.toml table -> write_stubs fails, check_stubs returns ([], []).
+    # Unreadable workshop.toml table -> write_stubs fails, check_stubs returns ([], []),
+    # typings_dir falls back to root / "typings".
     (root / "workshop.toml").write_text("[toolroom]\nunknown = 1\n")
     with pytest.raises(Failed):
         _stubs.write_stubs(root)
     assert _stubs.check_stubs(root) == ([], [])
+    assert _stubs.typings_dir(root) == root / "typings"
 
-    # Empty index -> check_stubs returns ([], []), write_stubs fails.
+    # Empty index -> check_stubs returns ([], []); with no lock write_stubs succeeds.
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = ""\n'
     )
     assert _stubs.check_stubs(root) == ([], [])
-    with pytest.raises(Failed):
-        _stubs.write_stubs(root)
-
-    # Default index (omitted key) -> _has_index is True.
-    assert _stubs._has_index({}) is True
+    assert _stubs.write_stubs(root).written == ()
 
     # Restore valid config with a data-only download tool (no entry_points) and ruff.
     (root / "workshop.toml").write_text(
@@ -460,49 +466,13 @@ def test_stubs_helper_edge_cases_and_error_branches(
     assert _stubs.check_stubs(root) == ([], [])
     assert _stubs.stubs_current(root) == ""
 
-    # Valid lock with data-only download tool skipped cleanly by _no_command.
+    # Valid lock with data-only download tool skipped cleanly.
     (root / LOCK_FILE).unlink()
     _tools.write_lock(root)
     made = _stubs.write_stubs(root)
     assert made.written == ("ruff",) and "data" not in made.skipped
-    # Exercises _no_command branches: empty hosts and deployment error.
-    cat = Catalogue.of_records(root / "records")
-    assert not _stubs._no_command(cat, "data", "9.9.9")
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            Catalogue,
-            "deployment",
-            lambda self, *a, **k: (_ for _ in ()).throw(CatalogueError("boom")),
-        )
-        assert not _stubs._no_command(cat, "data", "1.0.0")
 
-    # _stubs_standing guard branches.
-    receipt = root / _stubs.STUBS_RECEIPT
-    receipt.write_text("{bad json")
-    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
-    receipt.write_text(json.dumps({"schema": 2}))
-    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
-    receipt.write_text(json.dumps({"schema": 1, "source": "other", "lock": "x"}))
-    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
-    lock_digest = _stubs._lock_digest(root)
-    receipt.write_text(
-        json.dumps({"schema": 1, "source": "m", "lock": lock_digest, "locked": ["a"]})
-    )
-    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
-    receipt.write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "source": "m",
-                "lock": lock_digest,
-                "locked": ["ruff"],
-                "written": [123],
-            }
-        )
-    )
-    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
-
-    # Non-strict stub_lines catches Failed; strict stub_lines reports removals.
+    # Non-strict stub_lines catches Failed.
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "missing-index"\n'
         'requires = ["ruff"]\n'
@@ -511,34 +481,72 @@ def test_stubs_helper_edge_cases_and_error_branches(
     with pytest.raises(Failed):
         _stubs.write_stubs(root)
 
-    # source_mark failure and Catalogue.from_table failure branches.
+    # stub_lines formats removed tools when lock drops them.
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "records"\n'
         'requires = ["ruff"]\n'
     )
-    monkeypatch.setattr(
-        _stubs,
-        "source_mark",
-        lambda src: (_ for _ in ()).throw(CatalogueError("bad source")),
-    )
-    with pytest.raises(Failed, match="bad source"):
-        _stubs.write_stubs(root)
-    monkeypatch.setattr(_stubs, "source_mark", lambda src: "mark")
-    monkeypatch.setattr(
-        Catalogue,
-        "from_table",
-        classmethod(
-            lambda cls, *a, **k: (_ for _ in ()).throw(CatalogueError("bad cat"))
-        ),
-    )
-    with pytest.raises(Failed, match="bad cat"):
-        _stubs.write_stubs(root)
-
-    # stub_lines formats removed tools when lock drops them.
-    monkeypatch.undo()
     (root / LOCK_FILE).unlink()
     lines = _stubs.stub_lines(root)
-    assert lines == ["  stubs: 0 in typings/, removed ruff"]
+    assert lines == [
+        "  stubs: 0 in typings/, removed typings/livery/tools_stubs/stubs/ruff.pyi"
+    ]
+
+
+def test_python_stubs_custom_directory_and_disabled_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`[toolroom.stubs] python` supports custom paths and disabling via ``""``."""
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff"]\n'
+        '\n[toolroom.stubs]\npython = "custom/stubs"\n',
+    )
+    Record("ruff", kind="pypi", deltas=_read("1.0.0")).save(root / "records")
+    _tools.write_lock(root)
+
+    assert _stubs.typings_dir(root) == root / "custom" / "stubs"
+    assert _stubs.stub_lines(root) == ["  stubs: 1 in custom/stubs/, wrote 1"]
+    assert (_stubs.stubs_dir(root) / "ruff.pyi").is_file()
+    assert _stubs.handles_path(root).is_file()
+    assert not (root / "typings").exists()
+    assert _stubs.stubs_present(root) == 1
+    assert _stubs.check_stubs(root) == (["  stubs: 1 in custom/stubs/"], [])
+    assert _stubs.stubs_current(root) == ""
+
+    receipt = json.loads((root / ".toolroom" / "stubs.json").read_text("utf-8"))
+    assert receipt["schema"] == 1
+    assert receipt["targets"]["python"]["out"] == "custom/stubs"
+
+    import shutil
+
+    shutil.rmtree(root / "custom" / "stubs")
+    assert _stubs.stubs_current(root) == "no stubs in custom/stubs/"
+    ok_lines, problems = _stubs.check_stubs(root)
+    assert ok_lines == []
+    assert problems == [
+        "stubs: MISSING; run `fm toolroom.restub` to write them into custom/stubs/"
+    ]
+
+    # Re-write stubs, then disable Python stubs with python = "".
+    assert _stubs.write_stubs(root).written == ("ruff",)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "records"\n'
+        'requires = ["ruff"]\n\n[toolroom.stubs]\npython = ""\n'
+    )
+    assert _stubs.stubs_present(root) == 0
+    assert _stubs.typings_dir(root) == root / "typings"
+    # First stub_lines removes the stale managed stubs and reports removal.
+    removed_lines = _stubs.stub_lines(root)
+    assert len(removed_lines) == 1
+    assert removed_lines[0].startswith("  stubs: removed ")
+    assert "custom/stubs/livery/tools_stubs/stubs/ruff.pyi" in removed_lines[0]
+    assert not (root / "custom" / "stubs").exists()
+    # Subsequent stub_lines, check_stubs, and stubs_current are quiet.
+    assert _stubs.stub_lines(root) == []
+    assert _stubs.check_stubs(root) == ([], [])
+    assert _stubs.stubs_current(root) == ""
 
 
 def test_env_tool_stub_falls_back_to_nearest_recorded_version(

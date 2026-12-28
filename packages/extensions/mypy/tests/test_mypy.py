@@ -427,3 +427,40 @@ def test_in_venv_option_controls_dev_group_and_toolroom_env_mode(
     assert lock_env.tools["mypy"].env is True
     assert lock_env.tools["mypy"].version == "2.4.1"
     assert lock_env.tools["mypy"].graph is None
+
+
+def test_mypy_path_follows_toolroom_stubs_config(tmp_path: Path) -> None:
+    from livery.workshop._shipped_files import deliver
+
+    bare = _workspace(tmp_path / "bare", '["mypy"]')
+    deliver(bare)
+    assert _read(bare / "mypy.ini")["mypy"]["mypy_path"].split() == ["typings"]
+
+    (bare / "workshop.toml").write_text(
+        CONTRACT
+        + 'extensions = ["mypy"]\n\n[toolroom.stubs]\npython = "custom/stubs"\n'
+    )
+    deliver(bare)
+    assert _read(bare / "mypy.ini")["mypy"]["mypy_path"].split() == ["custom/stubs"]
+
+    (bare / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["mypy"]\n\n[toolroom.stubs]\npython = ""\n'
+    )
+    deliver(bare)
+    assert "mypy_path" not in _read(bare / "mypy.ini")["mypy"]
+
+    pkg = _workspace(tmp_path / "pkg", '["mypy", "python"]')
+    (pkg / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["mypy", "python"]\n\n[toolroom.stubs]\npython = ""\n'
+    )
+    member = pkg / "packages" / "thing"
+    (member / "src" / "acme" / "thing").mkdir(parents=True)
+    (member / "tests").mkdir()
+    (member / "pyproject.toml").write_text('[project]\nname = "acme-thing"\n')
+    (member / "src" / "acme" / "thing" / "__init__.py").write_text("")
+    (member / "tests" / "test_thing.py").write_text("")
+    deliver(pkg)
+    assert _read(pkg / "mypy.ini")["mypy"]["mypy_path"].split() == [
+        "packages/thing/src,",
+        "packages/thing/tests",
+    ]
