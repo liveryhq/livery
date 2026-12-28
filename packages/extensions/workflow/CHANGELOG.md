@@ -2,6 +2,18 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.7.4] - 2026-12-28
+
+### Added
+
+- Self-heal stuck update PRs, guard ci.rerun, and degrade main pushes by @willemkokke
+- Refresh stale desk store mirrors and narrow feature-branch checks by @willemkokke
+- Split livery-tools and consolidate livery-toolroom by @willemkokke
+
+### Fixed
+
+- Re-lock when apply_project rewrites pyproject.toml by @willemkokke
+
 ## [0.7.3] - 2026-12-27
 
 ### Fixed
