@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-rustfmt"
-version = "0.1.2"
+version = "0.1.3"
 description = "rustfmt as a check of the livery workshop: formatting Rust workspace crates and maintaining root rustfmt.toml."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
