@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0] - 2026-12-29
+
+### Added
+
+- Tighten test-dependent narrowing, glob cooldown discovery, and verdict 429 wait by @willemkokke
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Switch signed index envelopes to pointer.cbor and keys.cbor by @willemkokke
+
+### Fixed
+
+- Honour PEP 735 dependency-groups in sparse and fix-mode test requirements by @willemkokke
+
 ## [0.7.3] - 2026-12-28
 
 ### Added
