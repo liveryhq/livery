@@ -314,7 +314,7 @@ def test_materialise_test_env_translates_env_error_to_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.footman import Failed
-    from livery.toolroom import Env, EnvError
+    from livery.toolroom import Catalogue, Env, EnvError
     from livery.workshop import _tools
     from livery.workshop.testing import materialise_test_env
 
@@ -326,7 +326,9 @@ def test_materialise_test_env_translates_env_error_to_failed(
     (src / "toolroom.lock").write_text("schema = 1\n", encoding="utf-8")
     monkeypatch.setattr(_tools, "current_lock", lambda _root: object())
     monkeypatch.setattr(_tools, "tool_receipts", lambda _root: {})
-    monkeypatch.setattr(_tools, "catalogue", lambda _root, *, offline=False: object())
+    monkeypatch.setattr(
+        Catalogue, "from_table", classmethod(lambda *_a, **_kw: object())
+    )
 
     def _boom(*_args: object, **_kwargs: object) -> object:
         raise EnvError("store unavailable offline", code="supply_failed")
