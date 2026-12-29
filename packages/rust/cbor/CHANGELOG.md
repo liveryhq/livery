@@ -9,6 +9,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.2.0] - 2026-12-29
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Add hermetic Kani verifier extension and livery-cbor formal proofs by @willemkokke
+- Add zero-allocation Reader, Writer, and encoded_len by @willemkokke
+
+### Fixed
+
+- Isolate thread-local allocation counters in zero_alloc test by @willemkokke
+
 ## [0.1.0] - 2026-12-28
 
 ### Added
