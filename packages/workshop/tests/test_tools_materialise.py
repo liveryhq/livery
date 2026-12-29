@@ -596,7 +596,9 @@ def test_link_mode_fills_the_checkouts_bin_directory_and_the_emission_leads_with
     held = tool_receipts(root)
     assert held["tea"].mode == "link" and held["tea"].entry_points == ("tea",)
     assert held["tea"].paths == ()
-    assert (_tools.bin_dir(root) / "tea").exists()
+    assert (_tools.bin_dir(root) / "tea").exists() or (
+        _tools.bin_dir(root) / "tea.exe"
+    ).exists()
     assert held["ruff"].mode == "none" and held["ruff"].paths == ()
     paths, env = _tools.emission(root)
     assert (
