@@ -30,11 +30,11 @@ dependencies = [
 
 [project.optional-dependencies]
 test = [
-    "livery-extensions-clippy>=0.1.1,<0.2.0a0",
-    "livery-extensions-nextest>=0.1.1,<0.2.0a0",
+    "livery-extensions-clippy>=0.1.2,<0.2.0a0",
+    "livery-extensions-nextest>=0.1.2,<0.2.0a0",
     "livery-extensions-pytest>=0.8.2,<0.9.0a0",
     "livery-extensions-rustfmt>=0.1.1,<0.2.0a0",
-    "livery-extensions-workflow>=0.7.4,<0.8.0a0",
+    "livery-extensions-workflow>=0.7.7,<0.8.0a0",
     "livery-forge>=0.16.3,<0.17.0a0",
     "livery-toolroom>=0.17.0,<0.18.0a0",
     "livery-toolroom-registry>=0.8.0,<0.9.0a0",
