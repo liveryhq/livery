@@ -1,4 +1,4 @@
-"""SQLite-free v2 object engine: packs, `midx`, recipes, and erasure."""
+"""Object engine: packs, `midx`, recipes, and erasure."""
 
 from __future__ import annotations
 
@@ -266,7 +266,7 @@ class RecipeStream:
 
 
 class ObjectEngine:
-    """SQLite-free multithreaded content-addressed object engine."""
+    """Multithreaded content-addressed object engine."""
 
     def __init__(
         self,
@@ -334,7 +334,7 @@ class ObjectEngine:
         sources: Sequence[TierBackend] = (),
         durability: DurabilityMode | None = None,
     ) -> ObjectEngine:
-        """Create a new strongroom v2 object store at *root*."""
+        """Create a new strongroom object store at *root*."""
         root.mkdir(parents=True, exist_ok=True)
         manifest_path = root / MANIFEST_NAME
         if manifest_path.exists():
@@ -372,7 +372,7 @@ class ObjectEngine:
         sources: Sequence[TierBackend] = (),
         durability: DurabilityMode | None = None,
     ) -> ObjectEngine:
-        """Open an existing strongroom v2 object store at *root*."""
+        """Open an existing strongroom object store at *root*."""
         manifest_path = root / MANIFEST_NAME
         if not manifest_path.is_file():
             raise ManifestError(f"no {MANIFEST_NAME} in {root}")
@@ -1080,13 +1080,20 @@ class ObjectEngine:
         )
         length = end - row.offset
         if length < 20:
-            raise FormatError(f"truncated remote pack entry in {pack_key}")
+            raise FormatError(
+                f"truncated remote pack entry in {pack_key}"
+                f" (length {length} < 20 bytes)",
+                code="truncated",
+            )
         raw = source.get_range(pack_key, row.offset, length, grant=grant)
         _kind_hint, encoding, plain_size, ref_digest, cursor, payload_len = (
             decode_pack_entry_header(raw, 0)
         )
         if encoding != row.encoding or plain_size != row.plain_size:
-            raise FormatError(f"remote pack entry header mismatch in {pack_key}")
+            raise FormatError(
+                f"remote pack entry header mismatch in {pack_key}",
+                code="invalid_format",
+            )
         payload = raw[cursor : cursor + payload_len]
         if len(payload) != payload_len or crc32c(payload) != row.crc32c:
             raise IntegrityError(f"remote pack entry CRC mismatch in {pack_key}")
@@ -1096,7 +1103,10 @@ class ObjectEngine:
             plain = decompress_zstd(payload)
         else:
             if ref_digest is None:
-                raise FormatError(f"missing ref_digest for encoded entry in {pack_key}")
+                raise FormatError(
+                    f"missing ref_digest for encoded entry in {pack_key}",
+                    code="missing_ref_target",
+                )
             ref_bytes = self._read_remote_pack_entry(
                 source,
                 pack_key,
@@ -1106,13 +1116,14 @@ class ObjectEngine:
                 grant=grant,
             )
             if ref_bytes is None:
-                raise FormatError(f"missing ref_digest target in {pack_key}")
+                raise FormatError(
+                    f"missing ref_digest target in {pack_key}",
+                    code="missing_ref_target",
+                )
             if encoding == ENCODING_ZSTD_DICT:
                 plain = decompress_zstd_dict(payload, ref_bytes)
-            elif encoding == ENCODING_ZSTD_DELTA:
-                plain = decompress_zstd_delta(payload, ref_bytes)
             else:
-                raise FormatError(f"unknown pack entry encoding {encoding}")
+                plain = decompress_zstd_delta(payload, ref_bytes)
         if len(plain) != row.plain_size or self._digest_of(plain) != digest:
             raise IntegrityError(
                 f"remote packed object {digest.hex()} failed digest check"
@@ -1247,7 +1258,8 @@ class ObjectEngine:
                 if meta.size > max_unverified_remote_bytes:
                     raise FormatError(
                         f"remote object {digest.hex()} ({meta.size} bytes) exceeds"
-                        " unsliceable stream limit"
+                        " unsliceable stream limit",
+                        code="out_of_range",
                     )
                 if on_fallback is not None:
                     on_fallback(
@@ -1272,7 +1284,10 @@ class ObjectEngine:
         """Physically erase *digest* from loose storage, caches, and all local packs."""
         self.seal()
         if len(digest) != DIGEST_SIZE:
-            raise FormatError("erase digest must be 32 bytes")
+            raise FormatError(
+                f"erase digest must be {DIGEST_SIZE} bytes, got {len(digest)}",
+                code="invalid_digest",
+            )
         stone = Tombstone(
             digest=digest,
             at_ns=time.time_ns() if at_ns is None else at_ns,

@@ -107,7 +107,10 @@ def _check_symlink_contained(view_root: Path, link_path: Path, target: str) -> N
     candidate = link_path.parent.resolve() / target
     resolved = candidate.resolve()
     if resolved != root_real and root_real not in resolved.parents:
-        raise FormatError(f"symlink {link_path.name!r} -> {target!r} escapes view root")
+        raise FormatError(
+            f"symlink {link_path.name!r} -> {target!r} escapes view root",
+            code="symlink_escape",
+        )
 
 
 def path(engine: ObjectEngine, digest: bytes, *, executable: bool = False) -> Path:
@@ -202,7 +205,10 @@ def view(
     """Materialise *root_digest* into a sibling staging dir and rename into *at*."""
     norm_paths = normalize_sparse_paths(paths)
     if at.exists() or at.is_symlink():
-        raise FormatError(f"view destination {at} already exists")
+        raise FormatError(
+            f"view destination {at} already exists",
+            code="view_exists",
+        )
     vid = view_id if view_id is not None else uuid.uuid4().hex
     stage = at.with_name(f".{at.name}.{vid}.part")
     stage.mkdir(parents=True, exist_ok=False)
@@ -336,12 +342,16 @@ def drop_view(at: Path, expected_view_id: str) -> None:
     """Remove *at* only if its `.strongroom-view` marker matches *expected_view_id*."""
     marker_path = at / VIEW_MARKER_NAME
     if not marker_path.is_file():
-        raise FormatError(f"view {at} is missing {VIEW_MARKER_NAME}")
+        raise FormatError(
+            f"view {at} is missing {VIEW_MARKER_NAME}",
+            code="view_missing",
+        )
     marker = ViewMarker.decode(marker_path.read_bytes())
     if marker.view_id != expected_view_id:
         raise FormatError(
             f"view {at} identity mismatch: found {marker.view_id!r},"
-            f" expected {expected_view_id!r}"
+            f" expected {expected_view_id!r}",
+            code="view_mismatch",
         )
     _rungs.remove_tree(at)
 
@@ -410,7 +420,10 @@ def collect(
     `ViewMarker.root` so unmaterialised sibling entries stay intact.
     """
     if not at.is_dir():
-        raise FormatError(f"collect path {at} is not a directory")
+        raise FormatError(
+            f"collect path {at} is not a directory",
+            code="invalid_path",
+        )
     marker_path = at / VIEW_MARKER_NAME
     marker_exists = marker_path.is_file()
     should_unescape = marker_exists if unescape == "auto" else unescape
@@ -632,7 +645,10 @@ def check_required_annotations(
 ) -> None:
     """Verify every file entry under *root_digest* carries all *required_keys*."""
     if annotation.target != root_digest:
-        raise FormatError("annotation target digest does not match tree root")
+        raise FormatError(
+            "annotation target digest does not match tree root",
+            code="invalid_digest",
+        )
     if not required_keys:
         return
     adapter = EngineBlockStore(engine)
@@ -649,7 +665,8 @@ def check_required_annotations(
                 if missing:
                     raise FormatError(
                         f"entry {rel!r} missing required annotation keys:"
-                        f" {', '.join(missing)}"
+                        f" {', '.join(missing)}",
+                        code="missing_annotation",
                     )
 
     _walk(root_digest, "")

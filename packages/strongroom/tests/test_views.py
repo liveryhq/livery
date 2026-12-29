@@ -26,7 +26,7 @@ from livery.strongroom._objects import (
     detect_kind_hint,
 )
 from livery.strongroom._prolly_map import EngineBlockStore, write_directory
-from livery.strongroom._v2_views import (
+from livery.strongroom._views import (
     VIEW_MARKER_NAME,
     _stat_cache_path,
     check_required_annotations,
@@ -51,8 +51,10 @@ def test_view_and_annotation_refusals(tmp_path: Path) -> None:
     # Existing destination refused.
     existing = tmp_path / "exists"
     existing.mkdir()
-    with pytest.raises(FormatError, match="already exists"):
+    with pytest.raises(FormatError) as exc_info:
         view(eng, tree_d, existing)
+    assert exc_info.value.code == "view_exists"
+    assert str(exc_info.value)
 
     # Chained symlink escape refused before renaming into place.
     _, escape_tree = write_directory(
@@ -63,32 +65,44 @@ def test_view_and_annotation_refusals(tmp_path: Path) -> None:
         ],
     )
     escaped_dest = tmp_path / "esc"
-    with pytest.raises(FormatError, match="escapes view root"):
+    with pytest.raises(FormatError) as exc_info:
         view(eng, escape_tree, escaped_dest)
+    assert exc_info.value.code == "symlink_escape"
+    assert str(exc_info.value)
     assert not escaped_dest.exists()
 
     # drop_view refuses missing marker or mismatched view_id.
-    with pytest.raises(FormatError, match="missing"):
+    with pytest.raises(FormatError) as exc_info:
         drop_view(existing, "v1")
+    assert exc_info.value.code == "view_missing"
+    assert str(exc_info.value)
     report = view(eng, tree_d, tmp_path / "v_ok", writable=True)
-    with pytest.raises(FormatError, match="identity mismatch"):
+    with pytest.raises(FormatError) as exc_info:
         drop_view(tmp_path / "v_ok", "wrong-id")
+    assert exc_info.value.code == "view_mismatch"
+    assert str(exc_info.value)
     assert (tmp_path / "v_ok").is_dir()
     drop_view(tmp_path / "v_ok", report.view_id)
     assert not (tmp_path / "v_ok").exists()
 
     # collect refuses non-directory.
-    with pytest.raises(FormatError, match="not a directory"):
+    with pytest.raises(FormatError) as exc_info:
         collect(eng, tmp_path / "missing-dir")
+    assert exc_info.value.code == "invalid_path"
+    assert str(exc_info.value)
 
     # Annotation refusals: wrong target or missing required key.
     bad_ann = Annotation(bytes(32), (AnnotationRule("", {"license": "MIT"}),))
-    with pytest.raises(FormatError, match="target digest"):
+    with pytest.raises(FormatError) as exc_info:
         check_required_annotations(eng, tree_d, bad_ann, ("license",))
+    assert exc_info.value.code == "invalid_digest"
+    assert str(exc_info.value)
     partial_ann = Annotation(tree_d, (AnnotationRule("", {"license": "MIT"}),))
     check_required_annotations(eng, tree_d, partial_ann, ("license",))
-    with pytest.raises(FormatError, match="missing required annotation keys: origin"):
+    with pytest.raises(FormatError) as exc_info:
         check_required_annotations(eng, tree_d, partial_ann, ("license", "origin"))
+    assert exc_info.value.code == "missing_annotation"
+    assert str(exc_info.value)
     check_required_annotations(eng, tree_d, partial_ann, ())
     eng.close()
 

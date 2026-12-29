@@ -43,10 +43,29 @@ from livery.strongroom._refs import RefEngine
 from livery.strongroom._sweep import sweep
 
 
-def test_dead_exceptions_removed_and_error_codes_present() -> None:
-    for removed in ("RefTampered", "NoSuchPending", "NotAGroup", "GroupHalfApplied"):
-        assert not hasattr(strongroom, removed)
-        assert removed not in strongroom.__all__
+def test_store_error_exports_and_error_codes_present() -> None:
+    exported_store_errors = {
+        name
+        for name in strongroom.__all__
+        if isinstance(getattr(strongroom, name), type)
+        and issubclass(getattr(strongroom, name), strongroom.StoreError)
+    }
+    assert exported_store_errors == {
+        "StoreError",
+        "ManifestError",
+        "IntegrityError",
+        "MissingObject",
+        "ErasedObject",
+        "UnknownNamespace",
+        "RefConflict",
+        "WriteOnceRefused",
+        "NotFastForward",
+        "LockTimeout",
+        "RefProtected",
+        "FormatError",
+        "Unreachable",
+        "PolicyDenied",
+    }
 
     assert MissingObject("gone").code == "object_missing"
     assert RefConflict("race").code == "ref_conflict"
@@ -56,7 +75,7 @@ def test_dead_exceptions_removed_and_error_codes_present() -> None:
 
     with pytest.raises(cbor.CodecError) as exc_info:
         cbor.decode(b"\x18\x01")
-    assert exc_info.value.code == "non_canonical_int"
+    assert exc_info.value.code == "not_shortest_form"
     assert str(exc_info.value)
 
     with pytest.raises(FormatError) as fmt_exc:
@@ -237,8 +256,10 @@ def test_erase_preserves_structured_kind_hint_and_compact_rolls_and_skips(
     bad_src.put(f"objects/pack/{p_d.hex()}.pack", p_b[:17] + b"\x01" + p_b[18:])
     bad_src.put(f"objects/pack/{p_d.hex()}.idx", i_b)
     bad_eng = ObjectEngine.create(tmp_path / "bad_enc", sources=[bad_src])
-    with pytest.raises(FormatError, match="header mismatch"):
+    with pytest.raises(FormatError) as hdr_exc:
         bad_eng.get(d_b1)
+    assert hdr_exc.value.code == "invalid_format"
+    assert str(hdr_exc.value)
     bad_eng.close()
 
     # Direct coverage for truncated pack header and HTTPS connection factory.

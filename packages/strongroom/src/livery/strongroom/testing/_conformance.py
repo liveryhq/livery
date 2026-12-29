@@ -11,6 +11,7 @@ from livery.strongroom._errors import (
     NotFastForward,
     RefConflict,
     RefProtected,
+    StoreError,
     WriteOnceRefused,
 )
 from livery.strongroom._formats._policy import NamespaceConfig, StoragePolicy
@@ -21,7 +22,7 @@ from livery.strongroom._sweep import sweep
 
 CONFORMANCE_DIR = Path(__file__).resolve().parent / "conformance"
 
-_ERRORS: dict[str, type[Exception]] = {
+_ERRORS: dict[str, type[StoreError]] = {
     "WriteOnceRefused": WriteOnceRefused,
     "NotFastForward": NotFastForward,
     "RefProtected": RefProtected,
@@ -55,7 +56,7 @@ def load_scenarios(directory: Path = CONFORMANCE_DIR) -> list[Scenario]:
 
 
 def run_scenario(scenario: Scenario, tmp_path: Path) -> None:
-    """Execute one v2 conformance *scenario* inside *tmp_path*."""
+    """Execute one conformance *scenario* inside *tmp_path*."""
     data = scenario.data
     cfg = NamespaceConfig(**data["policy"])
     policy = StoragePolicy(pack_threshold=data.get("pack_threshold", 65536))
@@ -79,7 +80,9 @@ def run_scenario(scenario: Scenario, tmp_path: Path) -> None:
                     exc_type = _ERRORS[err_name]
                     try:
                         refs.set_ref("ns", step["key"], target)
-                    except exc_type:
+                    except exc_type as exc:
+                        assert str(exc)
+                        assert exc.code == step["expect_code"]
                         continue
                     raise AssertionError(
                         f"{scenario.suite}:{scenario.name}: expected {err_name}"
@@ -103,7 +106,9 @@ def run_scenario(scenario: Scenario, tmp_path: Path) -> None:
                     exc_type = _ERRORS[err_name]
                     try:
                         refs.set_ref("ns", step["key"], ver_d)
-                    except exc_type:
+                    except exc_type as exc:
+                        assert str(exc)
+                        assert exc.code == step["expect_code"]
                         continue
                     raise AssertionError(
                         f"{scenario.suite}:{scenario.name}: expected {err_name}"
@@ -116,7 +121,9 @@ def run_scenario(scenario: Scenario, tmp_path: Path) -> None:
                     exc_type = _ERRORS[err_name]
                     try:
                         refs.set_ref("ns", step["key"], None)
-                    except exc_type:
+                    except exc_type as exc:
+                        assert str(exc)
+                        assert exc.code == step["expect_code"]
                         continue
                     raise AssertionError(
                         f"{scenario.suite}:{scenario.name}: expected {err_name}"
@@ -129,7 +136,9 @@ def run_scenario(scenario: Scenario, tmp_path: Path) -> None:
                     exc_type = _ERRORS[err_name]
                     try:
                         refs.get_ref("ns", step["key"])
-                    except exc_type:
+                    except exc_type as exc:
+                        assert str(exc)
+                        assert exc.code == step["expect_code"]
                         continue
                     raise AssertionError(
                         f"{scenario.suite}:{scenario.name}: expected {err_name}"

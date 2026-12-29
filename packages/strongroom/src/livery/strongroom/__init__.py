@@ -1,7 +1,7 @@
 """Content-addressed storage: one address space, every tenant.
 
-Strongroom v2 stores objects in deterministic CBOR and aligned binary
-pack files (`.pack` / `.idx`) with a SQLite-free `index/midx`,
+Strongroom stores objects in deterministic CBOR and aligned binary
+pack files (`.pack` / `.idx`) with a disposable `index/midx`,
 wait-free MVCC `ProllyMap` ref namespaces (`SRV1` / `SRP1` / `SRT1`),
 unified `Recipe` streams (`SRR1`), path-scoped `Annotation`s (`SRA1`),
 and orthogonal namespace policies (`mutation`, `merge`, `history`,

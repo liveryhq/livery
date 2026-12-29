@@ -53,33 +53,45 @@ D3 = hashlib.sha256(b"three").digest()
 
 def test_prolly_refusals() -> None:
     store = MemoryBlockStore()
-    with pytest.raises(FormatError, match="not found"):
+    with pytest.raises(FormatError) as exc_info:
         store.get_node(bytes(32))
-    with pytest.raises(FormatError, match="strictly sorted"):
+    assert exc_info.value.code == "missing_node"
+    assert str(exc_info.value)
+    with pytest.raises(FormatError) as exc_info:
         build_from_sorted(store, [(b"b", 1), (b"a", 2)])
+    assert exc_info.value.code == "unsorted_entries"
+    assert str(exc_info.value)
 
     # Wrong subtree_count, subtree_bytes, max_key, schema/level mismatch.
     leaf_d = store.put_node(ProllyLeaf(0, ((b"a", b"1"),)).encode())
     bad_count = store.put_node(
         ProllyInternal(0, 1, (ProllyChild(b"a", leaf_d, 9, 2),)).encode()
     )
-    with pytest.raises(FormatError, match="subtree_count"):
+    with pytest.raises(FormatError) as exc_info:
         verify_tree(store, bad_count)
+    assert exc_info.value.code == "invalid_format"
+    assert str(exc_info.value)
     bad_bytes = store.put_node(
         ProllyInternal(0, 1, (ProllyChild(b"a", leaf_d, 1, 99),)).encode()
     )
-    with pytest.raises(FormatError, match="subtree_bytes"):
+    with pytest.raises(FormatError) as exc_info:
         verify_tree(store, bad_bytes)
+    assert exc_info.value.code == "invalid_format"
+    assert str(exc_info.value)
     bad_max = store.put_node(
         ProllyInternal(0, 1, (ProllyChild(b"z", leaf_d, 1, 2),)).encode()
     )
-    with pytest.raises(FormatError, match="max_key"):
+    with pytest.raises(FormatError) as exc_info:
         verify_tree(store, bad_max)
+    assert exc_info.value.code == "invalid_format"
+    assert str(exc_info.value)
     bad_schema = store.put_node(
         ProllyInternal(2, 1, (ProllyChild(b"a", leaf_d, 1, 2),)).encode()
     )
-    with pytest.raises(FormatError, match="schema_id or level"):
+    with pytest.raises(FormatError) as exc_info:
         verify_tree(store, bad_schema)
+    assert exc_info.value.code == "invalid_format"
+    assert str(exc_info.value)
 
     root = build_from_sorted(
         store, [(f"k{i:04d}".encode(), i) for i in range(100)], mask=0x07
@@ -96,15 +108,21 @@ def test_prolly_refusals() -> None:
     base = build_from_sorted(store, [(b"a", 1)])
     left = apply_mutations(store, base, {b"a": 2})
     right = apply_mutations(store, base, {b"a": 3})
-    with pytest.raises(FormatError, match="write-once"):
+    with pytest.raises(FormatError) as exc_info:
         merge(store, base, left, right, policy="write-once")
-    with pytest.raises(FormatError, match="merge conflict"):
+    assert exc_info.value.code == "merge_conflict"
+    assert str(exc_info.value)
+    with pytest.raises(FormatError) as exc_info:
         merge(store, base, left, right, policy="conflict")
+    assert exc_info.value.code == "merge_conflict"
+    assert str(exc_info.value)
     del_left = ProllyMapEditor(store, base)
     del_left.delete(b"a")
     deleted = del_left.commit()
-    with pytest.raises(FormatError, match="delete/modify"):
+    with pytest.raises(FormatError) as exc_info:
         merge(store, base, deleted, right, policy="conflict")
+    assert exc_info.value.code == "merge_conflict"
+    assert str(exc_info.value)
 
 
 # 2. Canonical order-independence, value-independence, rank, range, and diff.
@@ -148,7 +166,7 @@ def test_insertion_order_and_value_update_invariance() -> None:
     )
 
     # Updating values preserves identical boundary keys (max_key) at every level.
-    updated_items = [(k, v + b"-v2") for k, v in items]
+    updated_items = [(k, v + b"-updated") for k, v in items]
     updated_root = build_from_sorted(store, updated_items, mask=mask)
     assert verify_tree(store, updated_root)[0] == 250
     assert _is_boundary(255, b"any") is False

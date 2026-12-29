@@ -5,8 +5,8 @@
       "policy": {"mutation": "write-once", "merge": "conflict", "history": "full", "durability": "os"},
       "steps": [
         {"op": "set", "key": "v1", "blob": "first"},
-        {"op": "set", "key": "v1", "blob": "second", "expect_error": "WriteOnceRefused"},
-        {"op": "delete", "key": "v1", "expect_error": "WriteOnceRefused"},
+        {"op": "set", "key": "v1", "blob": "second", "expect_error": "WriteOnceRefused", "expect_code": "write_once_refused"},
+        {"op": "delete", "key": "v1", "expect_error": "WriteOnceRefused", "expect_code": "write_once_refused"},
         {"op": "get", "key": "v1", "expect_blob": "first"}
       ]
     },
@@ -16,8 +16,8 @@
       "steps": [
         {"op": "set_version", "key": "main", "tree_blob": "r1"},
         {"op": "set_version", "key": "main", "tree_blob": "r2", "parent_of": "main"},
-        {"op": "set_version", "key": "main", "tree_blob": "diverged", "expect_error": "NotFastForward"},
-        {"op": "delete", "key": "main", "expect_error": "RefProtected"}
+        {"op": "set_version", "key": "main", "tree_blob": "diverged", "expect_error": "NotFastForward", "expect_code": "not_fast_forward"},
+        {"op": "delete", "key": "main", "expect_error": "RefProtected", "expect_code": "ref_protected"}
       ]
     },
     {

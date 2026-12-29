@@ -144,7 +144,8 @@ class RefEngine:
         if len(raw) != DIGEST_SIZE:
             raise FormatError(
                 f"refs/{namespace} holds {len(raw)} bytes,"
-                f" expected {DIGEST_SIZE}-byte raw version digest"
+                f" expected {DIGEST_SIZE}-byte raw version digest",
+                code="invalid_digest",
             )
         return raw
 
@@ -168,7 +169,10 @@ class RefEngine:
             return raw
         if type(raw) is list:
             return [item for item in raw if type(item) is bytes]
-        raise FormatError(f"unexpected ref value for {key!r}")
+        raise FormatError(
+            f"unexpected ref value for {key!r}: got {type(raw).__name__}",
+            code="invalid_format",
+        )
 
     def get_ref_meta(self, namespace: str, key: str) -> cbor.Value | None:
         """Read the `ref_meta` entry for *key* in O(log N) from the head attachment."""
@@ -552,7 +556,10 @@ class RefEngine:
         if not isinstance(raw, list):
             raise RefConflict(f"ref {namespace}/{key} is not in conflict")
         if chosen not in raw:
-            raise FormatError(f"chosen digest is not a candidate for {namespace}/{key}")
+            raise FormatError(
+                f"chosen digest is not a candidate for {namespace}/{key}",
+                code="invalid_digest",
+            )
         return self._apply_under_lock(
             namespace,
             {key: chosen},

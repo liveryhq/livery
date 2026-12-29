@@ -56,21 +56,24 @@
     {
       "name": "fixed-too-small",
       "chunker": "fixed",
-      "chunk_size": 1024
+      "chunk_size": 1024,
+      "code": "invalid_chunk_size"
     },
     {
       "name": "fastcdc-non-pow2",
       "chunker": "fastcdc",
       "min_size": 4096,
       "avg_size": 12000,
-      "max_size": 32768
+      "max_size": 32768,
+      "code": "invalid_chunk_size"
     },
     {
       "name": "fastcdc-bad-order",
       "chunker": "fastcdc",
       "min_size": 16384,
       "avg_size": 16384,
-      "max_size": 32768
+      "max_size": 32768,
+      "code": "invalid_chunk_size"
     }
   ]
 }

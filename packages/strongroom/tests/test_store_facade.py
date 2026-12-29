@@ -1,4 +1,4 @@
-"""Tests for the v2 `Store` facade and remote packed-source `Range` fetches."""
+"""Tests for the `Store` facade and remote packed-source `Range` fetches."""
 
 from __future__ import annotations
 
@@ -143,7 +143,7 @@ def test_store_facade_lifecycle_refs_views_and_errors(tmp_path: Path) -> None:
     with pytest.raises(ErasedObject):
         store.fetch(landed.digest)
 
-    # Re-open existing store and run v2 conformance kit.
+    # Re-open existing store and run conformance kit.
     store.close()
     reopened = Store.open(tmp_path / "store", namespaces=[ns])
     assert reopened.ref("tools", "tree") == tree_d
@@ -314,14 +314,14 @@ def test_store_drop_unseals_views_and_store_and_handles_edges(tmp_path: Path) ->
     # views=False leaves tracked view intact; dropping the view directly unseals it.
     st2 = Store.create(tmp_path / "st2")
     tree2 = st2.collect(src_dir)
-    v2 = tmp_path / "v2"
-    st2.view(tree2.digest(), v2, writable=False)
+    view_two = tmp_path / "view-two"
+    st2.view(tree2.digest(), view_two, writable=False)
     st2.close()
     assert Store.drop(tmp_path / "st2", views=False) is True
     assert not (tmp_path / "st2").exists()
-    assert v2.is_dir()
-    assert Store.drop(v2) is True
-    assert not v2.exists()
+    assert view_two.is_dir()
+    assert Store.drop(view_two) is True
+    assert not view_two.exists()
 
     # Dropping a plain file removes it cleanly.
     plain = tmp_path / "plain.bin"
@@ -430,7 +430,7 @@ def test_store_open_upgrades_pre_freeze_midx_refs_and_views(tmp_path: Path) -> N
     (views_dir / "v-new.cbor").write_bytes(
         ViewRecord(
             id="v-new",
-            at=str(tmp_path / "v2"),
+            at=str(tmp_path / "view-two"),
             tree=d2,
             writable=False,
             entries=(),

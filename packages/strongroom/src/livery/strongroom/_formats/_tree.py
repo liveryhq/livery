@@ -1,4 +1,4 @@
-"""Flat directory tree codec (`SRT1`) for strongroom v2."""
+"""Flat directory tree codec (`SRT1`) for strongroom (`layout = 1`)."""
 
 from __future__ import annotations
 
@@ -41,13 +41,15 @@ def check_symlink_target(target: str) -> str:
     import unicodedata
 
     if not target:
-        raise FormatError("symlink target is empty")
+        raise FormatError("symlink target is empty", code="invalid_path")
     if "\x00" in target:
-        raise FormatError("symlink target contains NUL")
+        raise FormatError("symlink target contains NUL", code="forbidden_char")
     if target.startswith("/"):
-        raise FormatError(f"symlink target {target!r} is absolute")
+        raise FormatError(f"symlink target {target!r} is absolute", code="invalid_path")
     if unicodedata.normalize("NFC", target) != target:
-        raise FormatError(f"symlink target {target!r} is not in Unicode NFC")
+        raise FormatError(
+            f"symlink target {target!r} is not in Unicode NFC", code="not_nfc"
+        )
     return target
 
 
@@ -67,38 +69,54 @@ class TreeEntry:
 
     def __post_init__(self) -> None:
         if type(self.kind) is not int:
-            raise FormatError("entry.kind must be an integer")
+            raise FormatError("entry.kind must be an integer", code="invalid_format")
         validate_name(self.name, profile="permissive")
         if self.kind in SIZED_KINDS:
             _check_uint(self.size, "entry.size")
             _check_digest(self.digest, "entry.digest")
             if self.target is not None or self.candidates:
-                raise FormatError("sized entry cannot carry target or candidates")
+                raise FormatError(
+                    "sized entry cannot carry target or candidates",
+                    code="invalid_format",
+                )
             for key, val in self.aliases.items():
                 if type(key) is not str or not key:
-                    raise FormatError("entry.aliases keys must be non-empty strings")
+                    raise FormatError(
+                        "entry.aliases keys must be non-empty strings",
+                        code="invalid_key",
+                    )
                 if type(val) is not bytes:
-                    raise FormatError("entry.aliases values must be bytes")
+                    raise FormatError(
+                        "entry.aliases values must be bytes", code="invalid_format"
+                    )
         elif self.kind == KIND_SYMLINK:
             if self.target is None or type(self.target) is not str:
-                raise FormatError("symlink entry requires a string target")
+                raise FormatError(
+                    "symlink entry requires a string target", code="invalid_format"
+                )
             check_symlink_target(self.target)
             if self.digest is not None or self.candidates or self.aliases:
                 raise FormatError(
-                    "symlink entry cannot carry digest, candidates, or aliases"
+                    "symlink entry cannot carry digest, candidates, or aliases",
+                    code="invalid_format",
                 )
         elif self.kind == KIND_CONFLICT:
             if len(self.candidates) < 2:
-                raise FormatError("conflict entry requires at least two candidates")
+                raise FormatError(
+                    "conflict entry requires at least two candidates",
+                    code="wrong_arity",
+                )
             for cand in self.candidates:
                 _check_digest(cand, "entry.candidates[]")
             if list(self.candidates) != sorted(set(self.candidates)):
                 raise FormatError(
-                    "conflict candidates must be strictly sorted and unique"
+                    "conflict candidates must be strictly sorted and unique",
+                    code="unsorted_entries",
                 )
             if self.digest is not None or self.target is not None or self.aliases:
                 raise FormatError(
-                    "conflict entry cannot carry digest, target, or aliases"
+                    "conflict entry cannot carry digest, target, or aliases",
+                    code="invalid_format",
                 )
         elif self.kind in DEVICE_KINDS:
             _check_uint(self.major, "entry.major")
@@ -110,7 +128,8 @@ class TreeEntry:
                 or self.aliases
             ):
                 raise FormatError(
-                    "device entry cannot carry digest, target, candidates, or aliases"
+                    "device entry cannot carry digest, target, candidates, or aliases",
+                    code="invalid_format",
                 )
         elif self.kind in MARKER_KINDS:
             if (
@@ -120,10 +139,13 @@ class TreeEntry:
                 or self.aliases
             ):
                 raise FormatError(
-                    "marker entry cannot carry digest, target, candidates, or aliases"
+                    "marker entry cannot carry digest, target, candidates, or aliases",
+                    code="invalid_format",
                 )
         else:
-            raise FormatError(f"unknown tree entry kind {self.kind!r}")
+            raise FormatError(
+                f"unknown tree entry kind {self.kind!r}", code="unknown_kind"
+            )
 
     def to_cbor_list(self) -> list[cbor.Value]:
         """Encode the entry as a CBOR array."""
@@ -153,43 +175,62 @@ class TreeEntry:
     ) -> TreeEntry:
         """Decode and validate an entry array."""
         if type(raw) is not list or len(raw) < 2:
-            raise FormatError("tree entry must be an array of at least 2 elements")
+            raise FormatError(
+                "tree entry must be an array of at least 2 elements", code="wrong_arity"
+            )
         kind = raw[0]
         name = raw[1]
         if type(kind) is not int or type(name) is not str:
-            raise FormatError("tree entry kind must be int and name must be str")
+            raise FormatError(
+                "tree entry kind must be int and name must be str",
+                code="invalid_format",
+            )
         validate_name(name, profile=profile)
         if kind in SIZED_KINDS:
             if len(raw) not in (4, 5):
-                raise FormatError("sized tree entry must have 4 or 5 elements")
+                raise FormatError(
+                    "sized tree entry must have 4 or 5 elements", code="wrong_arity"
+                )
             size = _check_uint(raw[2], "entry.size")
             digest = _check_digest(raw[3], "entry.digest")
             aliases: dict[str, bytes] = {}
             if len(raw) == 5:
                 raw_aliases = raw[4]
                 if type(raw_aliases) is not dict or not raw_aliases:
-                    raise FormatError("entry.aliases must be a non-empty CBOR map")
+                    raise FormatError(
+                        "entry.aliases must be a non-empty CBOR map",
+                        code="empty_collection",
+                    )
                 for key, val in raw_aliases.items():
                     if type(key) is not str or not key or type(val) is not bytes:
                         raise FormatError(
-                            "entry.aliases entries must be (non-empty str -> bytes)"
+                            "entry.aliases entries must be (non-empty str -> bytes)",
+                            code="invalid_format",
                         )
                     aliases[key] = val
             return cls(kind=kind, name=name, size=size, digest=digest, aliases=aliases)
         if kind == KIND_SYMLINK:
             if len(raw) != 3 or type(raw[2]) is not str:
-                raise FormatError("symlink entry must be [3, name, target]")
+                raise FormatError(
+                    "symlink entry must be [3, name, target]", code="wrong_arity"
+                )
             return cls(kind=kind, name=name, target=raw[2])
         if kind == KIND_CONFLICT:
             if len(raw) != 3 or type(raw[2]) is not list:
-                raise FormatError("conflict entry must be [6, name, [digests...]]")
+                raise FormatError(
+                    "conflict entry must be [6, name, [digests...]]",
+                    code="wrong_arity",
+                )
             candidates: list[bytes] = []
             for item in raw[2]:
                 candidates.append(_check_digest(item, "entry.candidates[]"))
             return cls(kind=kind, name=name, candidates=tuple(candidates))
         if kind in DEVICE_KINDS:
             if len(raw) != 4:
-                raise FormatError("device entry must be [kind, name, major, minor]")
+                raise FormatError(
+                    "device entry must be [kind, name, major, minor]",
+                    code="wrong_arity",
+                )
             return cls(
                 kind=kind,
                 name=name,
@@ -198,9 +239,11 @@ class TreeEntry:
             )
         if kind in MARKER_KINDS:
             if len(raw) != 2:
-                raise FormatError("marker entry must be [kind, name]")
+                raise FormatError(
+                    "marker entry must be [kind, name]", code="wrong_arity"
+                )
             return cls(kind=kind, name=name)
-        raise FormatError(f"unknown tree entry kind {kind!r}")
+        raise FormatError(f"unknown tree entry kind {kind!r}", code="unknown_kind")
 
     @classmethod
     def from_prolly_entry(
@@ -210,9 +253,14 @@ class TreeEntry:
         try:
             name = key.decode("utf-8")
         except UnicodeDecodeError as error:
-            raise FormatError(f"directory prolly key is not UTF-8: {error}") from None
+            raise FormatError(
+                f"directory prolly key is not UTF-8: {error}", code="invalid_utf8"
+            ) from None
         if type(value) is not list or not value:
-            raise FormatError("directory prolly value must be a non-empty array")
+            raise FormatError(
+                "directory prolly value must be a non-empty array",
+                code="invalid_format",
+            )
         return cls.from_cbor_list([value[0], name, *value[1:]], profile=profile)
 
 
@@ -226,14 +274,16 @@ class Tree:
         if len(self.entries) > MAX_FLAT_TREE_ENTRIES:
             raise FormatError(
                 f"flat tree has {len(self.entries)} entries"
-                f" (max {MAX_FLAT_TREE_ENTRIES})"
+                f" (max {MAX_FLAT_TREE_ENTRIES})",
+                code="size_mismatch",
             )
         prev_key: bytes | None = None
         for entry in self.entries:
             key = entry.name.encode("utf-8")
             if prev_key is not None and key <= prev_key:
                 raise FormatError(
-                    "tree entries must be strictly sorted by UTF-8 name bytes"
+                    "tree entries must be strictly sorted by UTF-8 name bytes",
+                    code="unsorted_entries",
                 )
             prev_key = key
 
@@ -263,7 +313,8 @@ class Tree:
         )
         if len(data) > MAX_FLAT_TREE_BYTES:
             raise FormatError(
-                f"flat tree encodes to {len(data)} bytes (max {MAX_FLAT_TREE_BYTES})"
+                f"flat tree encodes to {len(data)} bytes (max {MAX_FLAT_TREE_BYTES})",
+                code="size_mismatch",
             )
         return data
 
@@ -272,24 +323,28 @@ class Tree:
         """Decode and validate an `SRT1` flat tree."""
         if len(data) > MAX_FLAT_TREE_BYTES:
             raise FormatError(
-                f"flat tree exceeds {MAX_FLAT_TREE_BYTES} bytes ({len(data)})"
+                f"flat tree exceeds {MAX_FLAT_TREE_BYTES} bytes ({len(data)})",
+                code="size_mismatch",
             )
         try:
             raw = cbor.decode(data)
         except cbor.CodecError as error:
-            raise FormatError(f"tree CBOR is invalid: {error}") from None
+            raise FormatError(
+                f"tree CBOR is invalid: {error}", code="invalid_cbor"
+            ) from None
         if type(raw) is not list or len(raw) != 4:
-            raise FormatError("tree must be a 4-element CBOR array")
+            raise FormatError("tree must be a 4-element CBOR array", code="wrong_arity")
         if raw[0] != MAGIC_TREE:
-            raise FormatError("tree magic tag must be b'SRT1'")
+            raise FormatError("tree magic tag must be b'SRT1'", code="bad_magic")
         entry_count = _check_uint(raw[1], "tree.entry_count")
         byte_total = _check_uint(raw[2], "tree.byte_total")
         entries_raw = raw[3]
         if type(entries_raw) is not list:
-            raise FormatError("tree.entries must be an array")
+            raise FormatError("tree.entries must be an array", code="invalid_format")
         if entry_count != len(entries_raw):
             raise FormatError(
-                f"tree.entry_count {entry_count} != entries length {len(entries_raw)}"
+                f"tree.entry_count {entry_count} != entries length {len(entries_raw)}",
+                code="size_mismatch",
             )
         entries = tuple(
             TreeEntry.from_cbor_list(item, profile=profile) for item in entries_raw
@@ -297,6 +352,7 @@ class Tree:
         tree = cls(entries=entries)
         if byte_total != tree.byte_total:
             raise FormatError(
-                f"tree.byte_total {byte_total} != size sum {tree.byte_total}"
+                f"tree.byte_total {byte_total} != size sum {tree.byte_total}",
+                code="size_mismatch",
             )
         return tree

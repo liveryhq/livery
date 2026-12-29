@@ -42,6 +42,8 @@ _FICLONE = 0x40049409
 class RungUnavailable(OSError):
     """The rung cannot produce this path here; try the next one."""
 
+    code: str = "rung_unavailable"
+
 
 _DARWIN_LIBC: ctypes.CDLL | None = None
 

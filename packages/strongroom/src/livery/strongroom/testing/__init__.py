@@ -1,4 +1,4 @@
-"""Conformance harness for the strongroom v2 specification under `spec/conformance`."""
+"""Conformance harness for the strongroom specification under `spec/conformance`."""
 
 from __future__ import annotations
 

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from pathlib import Path
 from typing import Any
 
@@ -40,11 +39,13 @@ def _hex(text: str) -> bytes:
 
 @pytest.mark.parametrize("case", _params("refusals"))
 def test_refuses(case: dict[str, Any]) -> None:
-    with pytest.raises(CodecError, match=re.escape(case["reason"])):
+    with pytest.raises(CodecError) as exc_info:
         if "hex" in case:
             decode(_hex(case["hex"]))
         else:
             encode(case["value"])
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _params("cases"))
@@ -101,4 +102,6 @@ def test_every_vector_has_an_id_and_a_rule_or_bytes() -> None:
     for case in loaded["cases"]:
         assert "hex" in case and "diagnostic" in case
     for case in loaded["refusals"]:
-        assert "reason" in case and ("hex" in case) != ("value" in case)
+        assert (
+            "code" in case and "reason" in case and ("hex" in case) != ("value" in case)
+        )

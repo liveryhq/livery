@@ -61,7 +61,9 @@ class LiteralSeg:
 
     def __post_init__(self) -> None:
         if type(self.data) is not bytes or not self.data:
-            raise FormatError("literal.data must be non-empty bytes")
+            raise FormatError(
+                "literal.data must be non-empty bytes", code="empty_collection"
+            )
 
     @property
     def span_len(self) -> int:
@@ -108,13 +110,18 @@ RecipeSeg = ChunkSeg | SliceSeg | LiteralSeg | HoleSeg | SpanSeg
 
 def _decode_segment(raw: cbor.Value) -> RecipeSeg:
     if type(raw) is not list or len(raw) < 2:
-        raise FormatError("recipe segment must be an array of at least 2 elements")
+        raise FormatError(
+            "recipe segment must be an array of at least 2 elements",
+            code="wrong_arity",
+        )
     tag = raw[0]
     if tag == SEG_CHUNK and len(raw) == 3:
         digest = raw[1]
         size = raw[2]
         if type(digest) is not bytes or type(size) is not int:
-            raise FormatError("chunk segment must be [0, digest, size]")
+            raise FormatError(
+                "chunk segment must be [0, digest, size]", code="invalid_format"
+            )
         return ChunkSeg(digest=digest, size=size)
     if tag == SEG_SLICE and len(raw) == 4:
         digest = raw[1]
@@ -125,25 +132,34 @@ def _decode_segment(raw: cbor.Value) -> RecipeSeg:
             or type(offset) is not int
             or type(size) is not int
         ):
-            raise FormatError("slice segment must be [1, digest, offset, size]")
+            raise FormatError(
+                "slice segment must be [1, digest, offset, size]",
+                code="invalid_format",
+            )
         return SliceSeg(digest=digest, offset=offset, size=size)
     if tag == SEG_LITERAL and len(raw) == 2:
         data = raw[1]
         if type(data) is not bytes:
-            raise FormatError("literal segment must be [2, bytes]")
+            raise FormatError(
+                "literal segment must be [2, bytes]", code="invalid_format"
+            )
         return LiteralSeg(data=data)
     if tag == SEG_HOLE and len(raw) == 2:
         size = raw[1]
         if type(size) is not int:
-            raise FormatError("hole segment must be [3, size]")
+            raise FormatError("hole segment must be [3, size]", code="invalid_format")
         return HoleSeg(size=size)
     if tag == SEG_SPAN and len(raw) == 3:
         digest = raw[1]
         span_size = raw[2]
         if type(digest) is not bytes or type(span_size) is not int:
-            raise FormatError("span segment must be [4, digest, span_size]")
+            raise FormatError(
+                "span segment must be [4, digest, span_size]", code="invalid_format"
+            )
         return SpanSeg(digest=digest, span_size=span_size)
-    raise FormatError(f"invalid recipe segment tag or arity: {tag!r}")
+    raise FormatError(
+        f"invalid recipe segment tag or arity: {tag!r}", code="unknown_kind"
+    )
 
 
 @dataclass(frozen=True)
@@ -159,13 +175,19 @@ class Recipe:
         if self.chunker is not None and (
             type(self.chunker) is not str or not self.chunker
         ):
-            raise FormatError("recipe.chunker must be None or a non-empty string")
+            raise FormatError(
+                "recipe.chunker must be None or a non-empty string",
+                code="invalid_format",
+            )
         if not self.segments:
-            raise FormatError("recipe must contain at least one segment")
+            raise FormatError(
+                "recipe must contain at least one segment", code="empty_recipe"
+            )
         computed = sum(seg.span_len for seg in self.segments)
         if computed != self.total_size:
             raise FormatError(
-                f"recipe.total_size {self.total_size} != segment sum {computed}"
+                f"recipe.total_size {self.total_size} != segment sum {computed}",
+                code="size_mismatch",
             )
 
     def encode(self) -> bytes:
@@ -185,17 +207,24 @@ class Recipe:
         try:
             raw = cbor.decode(data)
         except cbor.CodecError as error:
-            raise FormatError(f"recipe CBOR is invalid: {error}") from None
+            raise FormatError(
+                f"recipe CBOR is invalid: {error}", code="invalid_cbor"
+            ) from None
         if type(raw) is not list or len(raw) != 4:
-            raise FormatError("recipe must be a 4-element CBOR array")
+            raise FormatError(
+                "recipe must be a 4-element CBOR array", code="wrong_arity"
+            )
         if raw[0] != MAGIC_RECIPE:
-            raise FormatError("recipe magic tag must be b'SRR1'")
+            raise FormatError("recipe magic tag must be b'SRR1'", code="bad_magic")
         total_size = _check_uint(raw[1], "recipe.total_size")
         chunker = raw[2]
         if chunker is not None and (type(chunker) is not str or not chunker):
-            raise FormatError("recipe.chunker must be null or a non-empty string")
+            raise FormatError(
+                "recipe.chunker must be null or a non-empty string",
+                code="invalid_format",
+            )
         segs_raw = raw[3]
         if type(segs_raw) is not list:
-            raise FormatError("recipe.segments must be an array")
+            raise FormatError("recipe.segments must be an array", code="invalid_format")
         segments = tuple(_decode_segment(item) for item in segs_raw)
         return cls(total_size=total_size, segments=segments, chunker=chunker)

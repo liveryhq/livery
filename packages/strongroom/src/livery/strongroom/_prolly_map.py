@@ -97,7 +97,10 @@ class MemoryBlockStore:
         self.get_count += 1
         data = self.nodes.get(digest)
         if data is None:
-            raise FormatError(f"prolly node {digest.hex()} not found")
+            raise FormatError(
+                f"prolly node {digest.hex()} not found",
+                code="missing_node",
+            )
         return data
 
 
@@ -267,7 +270,10 @@ def build_from_sorted(
     prev: bytes | None = None
     for key, _val in entries:
         if prev is not None and key <= prev:
-            raise FormatError("entries must be strictly sorted with unique keys")
+            raise FormatError(
+                "entries must be strictly sorted with unique keys",
+                code="unsorted_entries",
+            )
         prev = key
     level_children = _chunk_leaves(store, schema_id, entries, mask=mask)
     return _collapse_children(store, schema_id, 0, level_children, mask=mask)
@@ -284,22 +290,30 @@ def verify_tree(store: BlockStore, root: bytes) -> tuple[int, int]:
     for child in node.children:
         c_node = _load_node(store, child.child)
         if c_node.schema_id != node.schema_id or c_node.level != node.level - 1:
-            raise FormatError("prolly child schema_id or level mismatch")
+            raise FormatError(
+                "prolly child schema_id or level mismatch",
+                code="invalid_format",
+            )
         c_max = (
             c_node.entries[-1][0]
             if isinstance(c_node, ProllyLeaf)
             else c_node.children[-1].max_key
         )
         if c_max != child.max_key:
-            raise FormatError("prolly child max_key does not match child node")
+            raise FormatError(
+                "prolly child max_key does not match child node",
+                code="invalid_format",
+            )
         c_count, c_bytes = verify_tree(store, child.child)
         if c_count != child.subtree_count:
             raise FormatError(
-                f"prolly subtree_count mismatch: {child.subtree_count} != {c_count}"
+                f"prolly subtree_count mismatch: {child.subtree_count} != {c_count}",
+                code="invalid_format",
             )
         if c_bytes != child.subtree_bytes:
             raise FormatError(
-                f"prolly subtree_bytes mismatch: {child.subtree_bytes} != {c_bytes}"
+                f"prolly subtree_bytes mismatch: {child.subtree_bytes} != {c_bytes}",
+                code="invalid_format",
             )
         total_count += c_count
         total_bytes += c_bytes
@@ -774,12 +788,18 @@ def merge(
             if policy == "lww":
                 muts[key] = _MISSING if rd.kind == "removed" else rd.new_value
                 continue
-            raise FormatError(f"3-way merge delete/modify conflict on key {key!r}")
+            raise FormatError(
+                f"3-way merge delete/modify conflict on key {key!r}",
+                code="merge_conflict",
+            )
         assert ld.new_value is not None and rd.new_value is not None
         if policy == "lww":
             muts[key] = rd.new_value
         elif policy == "write-once":
-            raise FormatError(f"write-once merge conflict on key {key!r}")
+            raise FormatError(
+                f"write-once merge conflict on key {key!r}",
+                code="merge_conflict",
+            )
         elif policy == "map-union":
             if (
                 type(ld.new_value) is bytes
@@ -814,7 +834,10 @@ def merge(
             ):
                 muts[key] = sorted((ld.new_value, rd.new_value))
             else:
-                raise FormatError(f"merge conflict on key {key!r}")
+                raise FormatError(
+                    f"merge conflict on key {key!r}",
+                    code="merge_conflict",
+                )
 
     return apply_mutations(store, base_root, muts, mask=mask)
 

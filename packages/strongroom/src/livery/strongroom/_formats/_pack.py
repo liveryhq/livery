@@ -75,19 +75,33 @@ class PackInputEntry:
 
     def __post_init__(self) -> None:
         if type(self.digest) is not bytes or len(self.digest) != DIGEST_SIZE:
-            raise FormatError("pack entry digest must be 32 bytes")
+            raise FormatError(
+                "pack entry digest must be 32 bytes", code="invalid_digest"
+            )
         if self.encoding not in VALID_ENCODINGS:
-            raise FormatError(f"unknown pack entry encoding {self.encoding!r}")
+            raise FormatError(
+                f"unknown pack entry encoding {self.encoding!r}",
+                code="unknown_encoding",
+            )
         if self.encoding in (ENCODING_ZSTD_DICT, ENCODING_ZSTD_DELTA):
             if (
                 type(self.ref_digest) is not bytes
                 or len(self.ref_digest) != DIGEST_SIZE
             ):
-                raise FormatError("dict/delta pack entry requires a 32-byte ref_digest")
+                raise FormatError(
+                    "dict/delta pack entry requires a 32-byte ref_digest",
+                    code="missing_ref_target",
+                )
         elif self.ref_digest is not None:
-            raise FormatError("plain/zstd pack entry must not carry ref_digest")
+            raise FormatError(
+                "plain/zstd pack entry must not carry ref_digest",
+                code="invalid_format",
+            )
         if self.plain_size < 0 or self.flags != 0:
-            raise FormatError("pack entry plain_size must be >= 0 and flags must be 0")
+            raise FormatError(
+                "pack entry plain_size must be >= 0 and flags must be 0",
+                code="unsupported_flags" if self.flags != 0 else "out_of_range",
+            )
 
 
 @dataclass(frozen=True)
@@ -114,7 +128,7 @@ class PackIndex:
     def lookup(self, digest: bytes) -> IdxEntry | None:
         """Look up *digest* in O(log(N / 256)) using the 256-entry fanout."""
         if len(digest) != DIGEST_SIZE:
-            raise FormatError("lookup digest must be 32 bytes")
+            raise FormatError("lookup digest must be 32 bytes", code="invalid_digest")
         bucket = digest[0]
         lo = 0 if bucket == 0 else self.fanout[bucket - 1]
         hi = self.fanout[bucket]
@@ -139,12 +153,14 @@ def _pad_len(length: int) -> int:
 
 def _verify_trailer(data: bytes, algorithm: str, where: str) -> bytes:
     if len(data) < DIGEST_SIZE:
-        raise FormatError(f"{where} is truncated before trailer digest")
+        raise FormatError(
+            f"{where} is truncated before trailer digest", code="truncated"
+        )
     body = data[:-DIGEST_SIZE]
     trailer = data[-DIGEST_SIZE:]
     expected = compute_digest_bytes(body, algorithm)
     if trailer != expected:
-        raise FormatError(f"{where} trailer digest mismatch")
+        raise FormatError(f"{where} trailer digest mismatch", code="trailer_mismatch")
     return body
 
 
@@ -161,12 +177,15 @@ def build_pack_and_idx(
     present: set[bytes] = set()
     for entry in entries:
         if entry.digest in present:
-            raise FormatError("duplicate digest in pack entries")
+            raise FormatError(
+                "duplicate digest in pack entries", code="duplicate_entry"
+            )
         present.add(entry.digest)
     for entry in entries:
         if entry.ref_digest is not None and entry.ref_digest not in present:
             raise FormatError(
-                "pack dict/delta ref_digest is missing from the same pack"
+                "pack dict/delta ref_digest is missing from the same pack",
+                code="missing_ref_target",
             )
 
     pack_buf = bytearray()
@@ -254,13 +273,14 @@ def decode_idx(data: bytes, *, algorithm: str = "sha256") -> PackIndex:
     body = _verify_trailer(data, algorithm, "idx")
     header_end = IDX_HEADER_STRUCT.size
     if len(body) < header_end + DIGEST_SIZE + FANOUT_BYTES:
-        raise FormatError("idx header is truncated")
+        raise FormatError("idx header is truncated", code="truncated")
     magic, flags, reserved, count = IDX_HEADER_STRUCT.unpack_from(body, 0)
     if magic != MAGIC_IDX:
-        raise FormatError("idx magic must be b'SRPIDX\\x00\\x01'")
+        raise FormatError("idx magic must be b'SRPIDX\\x00\\x01'", code="bad_magic")
     if flags != 0 or reserved != 0:
         raise FormatError(
-            f"idx has unsupported flags {flags:#x} or reserved {reserved:#x}"
+            f"idx has unsupported flags {flags:#x} or reserved {reserved:#x}",
+            code="unsupported_flags",
         )
     pack_digest = body[header_end : header_end + DIGEST_SIZE]
     fanout_off = header_end + DIGEST_SIZE
@@ -268,21 +288,30 @@ def decode_idx(data: bytes, *, algorithm: str = "sha256") -> PackIndex:
     prev_f = 0
     for value in fanout:
         if value < prev_f:
-            raise FormatError("idx fanout table is not monotonic")
+            raise FormatError(
+                "idx fanout table is not monotonic", code="unsorted_entries"
+            )
         prev_f = value
     if fanout[-1] != count:
-        raise FormatError("idx fanout final entry does not match entry count")
+        raise FormatError(
+            "idx fanout final entry does not match entry count", code="size_mismatch"
+        )
     digests_off = fanout_off + FANOUT_BYTES
     rows_off = digests_off + count * DIGEST_SIZE
     expected_len = rows_off + count * IDX_ENTRY_STRUCT.size
     if len(body) != expected_len:
-        raise FormatError("idx body length does not match entry count")
+        raise FormatError(
+            "idx body length does not match entry count", code="size_mismatch"
+        )
     digests: list[bytes] = []
     prev_d: bytes | None = None
     for i in range(count):
         d = body[digests_off + i * DIGEST_SIZE : digests_off + (i + 1) * DIGEST_SIZE]
         if prev_d is not None and d <= prev_d:
-            raise FormatError("idx digests must be strictly sorted and unique")
+            raise FormatError(
+                "idx digests must be strictly sorted and unique",
+                code="unsorted_entries",
+            )
         digests.append(d)
         prev_d = d
     rows: list[tuple[int, int, int, int, int]] = []
@@ -291,7 +320,12 @@ def decode_idx(data: bytes, *, algorithm: str = "sha256") -> PackIndex:
             IDX_ENTRY_STRUCT.unpack_from(body, rows_off + i * IDX_ENTRY_STRUCT.size)
         )
         if encoding not in VALID_ENCODINGS or row_flags != 0 or row_reserved != 0:
-            raise FormatError("idx row contains invalid encoding or reserved flags")
+            raise FormatError(
+                "idx row contains invalid encoding or reserved flags",
+                code="unsupported_flags"
+                if encoding in VALID_ENCODINGS
+                else "unknown_encoding",
+            )
         rows.append((offset, plain_size, checksum, encoding, row_flags))
     return PackIndex(
         pack_digest=pack_digest,
@@ -315,16 +349,19 @@ def decode_pack_entry_header(
     )
     if encoding not in VALID_ENCODINGS:
         raise FormatError(
-            f"pack entry header at offset {offset} has invalid encoding {encoding}"
+            f"pack entry header at offset {offset} has invalid encoding {encoding}",
+            code="unknown_kind",
         )
     if flags != 0:
         raise FormatError(
-            f"pack entry header at offset {offset} has unsupported flags {flags:#x}"
+            f"pack entry header at offset {offset} has unsupported flags {flags:#x}",
+            code="unsupported_flags",
         )
     if has_ref not in (0, 1):
         raise FormatError(
             f"pack entry header at offset {offset} has invalid has_ref {has_ref}"
-            " (expected 0 or 1)"
+            " (expected 0 or 1)",
+            code="invalid_format",
         )
     cursor = offset + 20
     ref_digest: bytes | None = None
@@ -345,21 +382,21 @@ def _read_pack_record_at(
     offset: int,
 ) -> tuple[int, int, int, bytes | None, bytes, int]:
     if offset < PACK_HEADER_STRUCT.size or offset + 20 > body_len:
-        raise FormatError("pack entry offset is out of bounds")
+        raise FormatError("pack entry offset is out of bounds", code="out_of_range")
     kind_hint, encoding, plain_size, ref_digest, cursor, payload_len = (
         decode_pack_entry_header(pack_data, offset, end=body_len)
     )
     payload_end = cursor + payload_len
     if payload_end > body_len:
-        raise FormatError("pack entry payload is truncated")
+        raise FormatError("pack entry payload is truncated", code="truncated")
     payload = pack_data[cursor:payload_end]
     raw_len = payload_end - offset
     pad = _pad_len(raw_len)
     next_offset = payload_end + pad
     if next_offset > body_len:
-        raise FormatError("pack entry padding is truncated")
+        raise FormatError("pack entry padding is truncated", code="truncated")
     if pad and pack_data[payload_end:next_offset] != b"\x00" * pad:
-        raise FormatError("pack entry padding is non-zero")
+        raise FormatError("pack entry padding is non-zero", code="invalid_format")
     return (kind_hint, encoding, plain_size, ref_digest, payload, next_offset)
 
 
@@ -374,12 +411,17 @@ def pack_read_entry(
 ) -> bytes:
     """Read and decompress one entry at *offset* inside *pack_data*."""
     if _depth > 16:
-        raise FormatError("pack delta reference chain exceeds maximum depth")
+        raise FormatError(
+            "pack delta reference chain exceeds maximum depth", code="max_depth"
+        )
     if len(pack_data) < PACK_HEADER_STRUCT.size + DIGEST_SIZE:
-        raise FormatError("pack file is truncated")
+        raise FormatError("pack file is truncated", code="truncated")
     magic, flags, reserved, _count = PACK_HEADER_STRUCT.unpack_from(pack_data, 0)
     if magic != MAGIC_PACK or flags != KNOWN_PACK_FLAGS or reserved != 0:
-        raise FormatError("pack header magic or flags are invalid")
+        raise FormatError(
+            "pack header magic or flags are invalid",
+            code="bad_magic" if magic != MAGIC_PACK else "unsupported_flags",
+        )
     body_len = len(pack_data) - DIGEST_SIZE
     _kind, encoding, plain_size, ref_digest, payload, _next = _read_pack_record_at(
         pack_data, body_len, offset
@@ -391,11 +433,15 @@ def pack_read_entry(
     else:
         if ref_digest is None or idx is None:
             raise FormatError(
-                "dict/delta pack entry requires ref_digest and pack index"
+                "dict/delta pack entry requires ref_digest and pack index",
+                code="missing_ref_target",
             )
         ref_row = idx.lookup(ref_digest)
         if ref_row is None:
-            raise FormatError("pack dict/delta ref_digest not found in pack index")
+            raise FormatError(
+                "pack dict/delta ref_digest not found in pack index",
+                code="missing_ref_target",
+            )
         ref_bytes = pack_read_entry(
             pack_data,
             ref_row.offset,
@@ -409,11 +455,15 @@ def pack_read_entry(
         else:
             plain = decompress_zstd_delta(payload, ref_bytes)
     if len(plain) != plain_size:
-        raise FormatError("pack entry decompressed length mismatch")
+        raise FormatError(
+            "pack entry decompressed length mismatch", code="size_mismatch"
+        )
     if expected_digest is not None:
         actual = compute_digest_bytes(plain, algorithm)
         if actual != expected_digest:
-            raise FormatError("pack entry content digest mismatch")
+            raise FormatError(
+                "pack entry content digest mismatch", code="invalid_digest"
+            )
     return plain
 
 
@@ -425,13 +475,14 @@ def rebuild_idx_from_pack(
     """Verify a `.pack` file end-to-end and reconstruct its `.idx` bytes."""
     body = _verify_trailer(pack_data, algorithm, "pack")
     if len(body) < PACK_HEADER_STRUCT.size:
-        raise FormatError("pack header is truncated")
+        raise FormatError("pack header is truncated", code="truncated")
     magic, flags, reserved, count = PACK_HEADER_STRUCT.unpack_from(body, 0)
     if magic != MAGIC_PACK:
-        raise FormatError("pack magic must be b'SRPACK\\x00\\x01'")
+        raise FormatError("pack magic must be b'SRPACK\\x00\\x01'", code="bad_magic")
     if flags != KNOWN_PACK_FLAGS or reserved != 0:
         raise FormatError(
-            f"pack has unsupported flags {flags:#x} or reserved {reserved:#x}"
+            f"pack has unsupported flags {flags:#x} or reserved {reserved:#x}",
+            code="unsupported_flags",
         )
     pack_digest = pack_data[-DIGEST_SIZE:]
     # First pass: collect raw records and verify offsets/padding/checksums.
@@ -444,7 +495,9 @@ def rebuild_idx_from_pack(
         raw_records.append((offset, encoding, plain_size, ref_digest, payload))
         offset = next_offset
     if offset != len(body):
-        raise FormatError("pack contains trailing bytes after entry count")
+        raise FormatError(
+            "pack contains trailing bytes after entry count", code="trailing_bytes"
+        )
 
     # Resolve plain/zstd first, then dict/delta referencing already-resolved digests.
     resolved: dict[bytes, bytes] = {}
@@ -471,10 +524,14 @@ def rebuild_idx_from_pack(
                 else:
                     plain = decompress_zstd_delta(payload, ref_bytes)
             if len(plain) != plain_size:
-                raise FormatError("pack entry decompressed length mismatch")
+                raise FormatError(
+                    "pack entry decompressed length mismatch", code="size_mismatch"
+                )
             digest = compute_digest_bytes(plain, algorithm)
             if digest in resolved:
-                raise FormatError("pack contains duplicate entry digest")
+                raise FormatError(
+                    "pack contains duplicate entry digest", code="duplicate_entry"
+                )
             resolved[digest] = plain
             rows_by_idx[idx_pos] = IdxEntry(
                 digest=digest,
@@ -486,7 +543,10 @@ def rebuild_idx_from_pack(
             )
             progressed = True
         if not progressed:
-            raise FormatError("pack has unresolvable or cyclic dict/delta references")
+            raise FormatError(
+                "pack has unresolvable or cyclic dict/delta references",
+                code="missing_ref_target",
+            )
         pending = next_pending
 
     return _build_idx_from_rows(

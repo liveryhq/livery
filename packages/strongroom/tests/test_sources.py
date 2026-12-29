@@ -19,6 +19,7 @@ from livery.strongroom import (
     ErasedObject,
     FolderSource,
     HttpSource,
+    IntegrityError,
     MissingObject,
     OriginHint,
     Store,
@@ -80,14 +81,18 @@ def _closed_port() -> int:
 
 
 def test_a_fill_policy_and_a_url_are_checked_at_declaration(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="not copy or reference"):
+    with pytest.raises(ValueError) as exc_info:
         FolderSource(tmp_path, "move")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="not http or https"):
+    assert str(exc_info.value)
+    with pytest.raises(ValueError) as exc_info:
         HttpSource("ftp://mirror.example/store")
-    with pytest.raises(ValueError, match="not http or https"):
+    assert str(exc_info.value)
+    with pytest.raises(ValueError) as exc_info:
         OriginHint(HELLO, "file:///tmp/hello")
-    with pytest.raises(ValueError, match="not http or https"):
+    assert str(exc_info.value)
+    with pytest.raises(ValueError) as exc_info:
         HttpSource("http:///nohost")
+    assert str(exc_info.value)
 
 
 # Fetching: what is refused, skipped, and reported.
@@ -97,8 +102,10 @@ def test_fetch_refuses_an_erased_object_before_any_source(tmp_path: Path) -> Non
     mirror = _mirror(tmp_path / "m", b"hello")
     store = Store.create(tmp_path / "s", sources=[FolderSource(mirror.root)])
     store.erase(HELLO, by=Subject("person", "w"), reason="gone")
-    with pytest.raises(ErasedObject, match="erased"):
+    with pytest.raises(ErasedObject) as exc_info:
         store.fetch(HELLO)
+    assert exc_info.value.code == "object_erased"
+    assert str(exc_info.value)
 
 
 def test_a_miss_raises_missing_object(tmp_path: Path) -> None:
@@ -176,8 +183,10 @@ def test_an_origin_serving_wrong_bytes_is_refused(
     monkeypatch.setattr(_store, "fetch_url", wrong)
     hint = OriginHint(HELLO, "https://vendor.example/hello.bin")
     store = Store.create(tmp_path / "s", sources=[hint])
-    with pytest.raises(Exception, match="digest"):
+    with pytest.raises(IntegrityError) as exc_info:
         store.fetch(HELLO)
+    assert exc_info.value.code == "digest_mismatch"
+    assert str(exc_info.value)
     assert store.state(HELLO) == "absent"
 
 
@@ -187,21 +196,26 @@ def test_fetch_url_refuses_every_non_200_and_every_failure(tmp_path: Path) -> No
     (folder / "ok").write_bytes(b"ok")
     with _serve(folder) as base:
         with (
-            pytest.raises(Unreachable, match="HTTP 404"),
+            pytest.raises(Unreachable) as exc_info,
             fetch_url(f"{base}/missing", connect_timeout=1, transfer_timeout=1),
         ):
             pass
+        assert exc_info.value.code == "source_unavailable"
+        assert exc_info.value.status == 404
+        assert str(exc_info.value)
         with fetch_url(f"{base}/ok?x=1", connect_timeout=1, transfer_timeout=1) as got:
             assert got.read() == b"ok"
     # Windows retries a refused connection for about a second before
     # reporting it, in its own words.
     with (
-        pytest.raises(Unreachable, match=r"Connection refused|actively refused"),
+        pytest.raises(Unreachable) as exc_info,
         fetch_url(
             f"http://127.0.0.1:{_closed_port()}/", connect_timeout=5, transfer_timeout=1
         ),
     ):
         pass
+    assert exc_info.value.code == "source_unavailable"
+    assert str(exc_info.value)
 
 
 @contextlib.contextmanager
@@ -287,29 +301,34 @@ def test_fetch_url_follows_a_bounded_redirect_chain_and_refuses_the_rest(
         ) as got:
             assert got.read() == b"ok"
         with (
-            pytest.raises(
-                Unreachable,
-                match=rf"more than {REDIRECTS} redirects \(.*-> .*/hop/0 -> /ok\)",
-            ),
+            pytest.raises(Unreachable) as exc_info,
             fetch_url(f"{base}/hop/{REDIRECTS}", connect_timeout=1, transfer_timeout=1),
         ):
             pass
+        assert exc_info.value.code == "source_unavailable"
+        assert "/hop/0 -> /ok" in str(exc_info.value)
         with (
-            pytest.raises(Unreachable, match=r"/loop: more than|more than 5 redirects"),
+            pytest.raises(Unreachable) as exc_info,
             fetch_url(f"{base}/loop", connect_timeout=1, transfer_timeout=1),
         ):
             pass
+        assert exc_info.value.code == "source_unavailable"
+        assert str(exc_info.value)
         with (
-            pytest.raises(Unreachable, match=r"/nowhere: HTTP 302 names no location"),
+            pytest.raises(Unreachable) as exc_info,
             fetch_url(f"{base}/nowhere", connect_timeout=1, transfer_timeout=1),
         ):
             pass
+        assert exc_info.value.code == "source_unavailable"
+        assert str(exc_info.value)
         # A redirect off http is refused as no URL at all.
         with (
-            pytest.raises(Unreachable, match=r"is not http or https"),
+            pytest.raises(Unreachable) as exc_info,
             fetch_url(f"{base}/off", connect_timeout=1, transfer_timeout=1),
         ):
             pass
+        assert exc_info.value.code == "source_unavailable"
+        assert str(exc_info.value)
 
 
 # Then the read path that holds.

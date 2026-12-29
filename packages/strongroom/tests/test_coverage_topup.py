@@ -1,4 +1,4 @@
-"""Targeted coverage tests for strongroom v2 modules and multi-namespace sweep."""
+"""Targeted coverage tests for strongroom modules and multi-namespace sweep."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from livery.strongroom import (
     Store,
     Subject,
     _rungs,
-    _v2_views,
+    _views,
     cbor,
     digest_stream,
 )
@@ -76,10 +76,14 @@ from livery.strongroom._tier import TierCapabilities
 
 
 def test_digest_and_subject_and_rungs_edges(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(FormatError, match="not in the registry"):
+    with pytest.raises(FormatError) as exc_info:
         Digest("md5", "0" * 32)
-    with pytest.raises(FormatError, match="not a full lowercase"):
+    assert exc_info.value.code == "unknown_algorithm"
+    assert str(exc_info.value)
+    with pytest.raises(FormatError) as exc_info:
         Digest("sha256", "ABCD")
+    assert exc_info.value.code == "invalid_digest"
+    assert str(exc_info.value)
     assert digest_stream(io.BytesIO(b"hello")) == Digest(
         "sha256", hashlib.sha256(b"hello").hexdigest()
     )
@@ -93,8 +97,10 @@ def test_digest_and_subject_and_rungs_edges(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(_rungs, "_DARWIN_LIBC", None)
     monkeypatch.setattr(ctypes.util, "find_library", lambda _name: None)
-    with pytest.raises(_rungs.RungUnavailable, match="libc not found"):
+    with pytest.raises(_rungs.RungUnavailable) as rung_exc:
         _rungs._darwin_libc()
+    assert rung_exc.value.code == "rung_unavailable"
+    assert str(rung_exc.value)
 
 
 def test_http_backend_query_string() -> None:
@@ -459,8 +465,10 @@ def test_refs_lock_timeout_and_resolve_refusals(tmp_path: Path) -> None:
     refs.set_ref("ns", "k", d1)
     assert refs.get_ref("ns", "k") == d1
 
-    with pytest.raises(RefConflict, match="not in conflict"):
+    with pytest.raises(RefConflict) as exc_info:
         refs.resolve_ref("ns", "k", d2)
+    assert exc_info.value.code == "ref_conflict"
+    assert str(exc_info.value)
     eng.close()
 
 
@@ -487,10 +495,10 @@ def test_views_copy_fallback_and_prefetch_dedup(
 
     monkeypatch.setattr(_rungs, "CLONE", _fail_clone)
     monkeypatch.setattr(_rungs, "hardlink", _fail_hardlink)
-    report = _v2_views.view(eng, root, tmp_path / "v", writable=True)
+    report = _views.view(eng, root, tmp_path / "v", writable=True)
     assert (tmp_path / "v" / "one" / "a.txt").read_bytes() == b"hello view"
-    assert _v2_views.prefetch(eng, root) == 2
-    _v2_views.drop_view(tmp_path / "v", report.view_id)
+    assert _views.prefetch(eng, root) == 2
+    _views.drop_view(tmp_path / "v", report.view_id)
     eng.close()
 
 
@@ -540,8 +548,10 @@ def test_store_facade_extra_methods(tmp_path: Path) -> None:
     assert store.scrub().corrupt == ()
     assert store.sweep().reachable_objects >= 0
     assert store.shed(d1).removed is False
-    with pytest.raises(FormatError, match="no view recorded"):
+    with pytest.raises(FormatError) as exc_info:
         store.drop_view("missing-view-id")
+    assert exc_info.value.code == "view_missing"
+    assert str(exc_info.value)
 
     store.erase(d2, by=Subject("person", "tester"), reason="cleanup")
     assert store.state(d2) == "erased"

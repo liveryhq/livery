@@ -1,6 +1,6 @@
 """Local `.workshop/strongroom/` backing for desk proofs and coverage parts.
 
-Linked worktrees share one deduplicated strongroom v2 object pool under the
+Linked worktrees share one deduplicated strongroom object pool under the
 common checkout's `.workshop/strongroom/` while writing isolated per-worktree
 ref namespaces (`proofs-<slug>` and `coverage-<slug>`) using `ProllyMap`
 (`SRP1`) roots with `mutation="volatile"`, `merge="map-union"`,
@@ -259,7 +259,7 @@ def _sweep_and_compact(store: Store) -> None:
 
 
 class ProofStore:
-    """Local strongroom v2 `ProllyMap` store for desk proof rows and read-sets."""
+    """Local strongroom `ProllyMap` store for desk proof rows and read-sets."""
 
     def __init__(self, root: Path, pool_dir: Path, slug: str) -> None:
         self.root: Path = root.resolve()
@@ -544,7 +544,7 @@ class ProofStore:
 
 
 class CoverageStore:
-    """Local strongroom v2 `ProllyMap` store for desk coverage parts and facts."""
+    """Local strongroom `ProllyMap` store for desk coverage parts and facts."""
 
     def __init__(self, root: Path, pool_dir: Path, slug: str) -> None:
         self.root: Path = root.resolve()

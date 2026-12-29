@@ -13,19 +13,23 @@
   "refusals": [
     {
       "name": "bad-magic",
-      "hex": "8344585858585820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb80"
+      "hex": "8344585858585820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb80",
+      "code": "bad_magic"
     },
     {
       "name": "unsorted-rules",
-      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb82826162a1616b01826161a1616b02"
+      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb82826162a1616b01826161a1616b02",
+      "code": "unsorted_entries"
     },
     {
       "name": "empty-claims",
-      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb818260a0"
+      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb818260a0",
+      "code": "empty_collection"
     },
     {
       "name": "leading-slash",
-      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb8182622f61a1616b01"
+      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb8182622f61a1616b01",
+      "code": "invalid_path"
     }
   ]
 }
