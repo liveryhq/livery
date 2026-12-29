@@ -284,13 +284,13 @@ def test_pick_asset_for_a_named_host_reads_the_host_not_the_machine(mac_arm):
     """The assembler picks every host's asset from one machine."""
     assets = [
         ("tool_Linux_x86_64.tar.gz", "linux-x64"),
-        ("tool_Linux_arm64.tar.gz", "linux-arm"),
-        ("tool_Windows_arm64.zip", "windows-arm"),
-        ("tool_macOS_arm64.tar.gz", "macos-arm"),
+        ("tool_Linux_arm64.tar.gz", "linux-arm64"),
+        ("tool_Windows_arm64.zip", "windows-arm64"),
+        ("tool_macOS_arm64.tar.gz", "macos-arm64"),
     ]
-    for host, url in (("windows-arm", "windows-arm"), ("linux-x64", "linux-x64")):
+    for host, url in (("windows-arm64", "windows-arm64"), ("linux-x64", "linux-x64")):
         assert _provision._pick_asset(assets, host=host)[1] == url
-    assert _provision._pick_asset(assets)[1] == "macos-arm"  # the machine
+    assert _provision._pick_asset(assets)[1] == "macos-arm64"  # the machine
     with pytest.raises(
         _provision.ProvisionError, match="no release asset for macos-x64"
     ):
@@ -303,46 +303,61 @@ def test_pick_asset_universal_serves_both_macos_hosts_and_no_other(mac_arm):
         ("cmake-4.4.3-macos-universal.dmg", "dmg"),  # an installer, ranked below
         ("cmake-4.4.3-linux-x86_64.tar.gz", "linux"),
     ]
-    for host in ("macos-arm", "macos-x64"):
+    for host in ("macos-arm64", "macos-x64"):
         assert _provision._pick_asset(assets, host=host)[1] == "mac"
     with pytest.raises(
-        _provision.ProvisionError, match="no release asset for linux-arm"
+        _provision.ProvisionError, match="no release asset for linux-arm64"
     ):
-        _provision._pick_asset(assets, host="linux-arm")
+        _provision._pick_asset(assets, host="linux-arm64")
 
 
 def test_pick_asset_arch_less_is_the_x64_build_or_the_universal_one(mac_arm):
     """Ninja names no architecture on the builds that predate its arm ones."""
     assets = [
         ("ninja-linux.zip", "linux"),
-        ("ninja-linux-aarch64.zip", "linux-arm"),
+        ("ninja-linux-aarch64.zip", "linux-arm64"),
         ("ninja-mac.zip", "mac"),
         ("ninja-win.zip", "win"),
         ("ninja-winarm64.zip", "win-arm"),
     ]
     picks = {
         host: _provision._pick_asset(assets, host=host)[1]
-        for host in _provision.HOST_TOKENS
+        for host in (
+            "linux-x64",
+            "linux-arm64",
+            "macos-x64",
+            "macos-arm64",
+            "windows-x64",
+            "windows-arm64",
+        )
     }
     assert picks == {
         "linux-x64": "linux",
-        "linux-arm": "linux-arm",
+        "linux-arm64": "linux-arm64",
         "macos-x64": "mac",
-        "macos-arm": "mac",
+        "macos-arm64": "mac",
         "windows-x64": "win",
-        "windows-arm": "win-arm",
+        "windows-arm64": "win-arm",
     }
+    with pytest.raises(_provision.ProvisionError, match="no musl or static"):
+        _provision._pick_asset(assets, host="linux-x64-musl")
+    musl_assets = [
+        ("tool-linux-x86_64-gnu.tar.gz", "gnu"),
+        ("tool-linux-x86_64-musl.tar.gz", "musl"),
+    ]
+    assert _provision._pick_asset(musl_assets, host="linux-x64")[1] == "gnu"
+    assert _provision._pick_asset(musl_assets, host="linux-x64-musl")[1] == "musl"
     # An asset naming another architecture never matches through the
     # arch-less rule: an arm host with no arm build stays without one.
     only_x64 = [("tool-linux-x86_64.tar.gz", "x"), ("tool-win.zip", "w")]
     with pytest.raises(
-        _provision.ProvisionError, match="no release asset for linux-arm"
+        _provision.ProvisionError, match="no release asset for linux-arm64"
     ):
-        _provision._pick_asset(only_x64, host="linux-arm")
+        _provision._pick_asset(only_x64, host="linux-arm64")
     with pytest.raises(
-        _provision.ProvisionError, match="no release asset for windows-arm"
+        _provision.ProvisionError, match="no release asset for windows-arm64"
     ):
-        _provision._pick_asset(only_x64, host="windows-arm")
+        _provision._pick_asset(only_x64, host="windows-arm64")
 
 
 def test_pick_asset_prefers_the_msvc_build_over_the_mingw_one(win_amd64):

@@ -12,7 +12,7 @@ api-version = 1
 [phases.format.rumdl]
 main = ["rumdl", "fmt", "--check", "--cache-dir={cache}", "{arguments}", "{paths}"]
 fix = ["rumdl", "fmt", "--cache-dir={cache}", "{arguments}", "{paths}"]
-tools = ["rumdl@!windows-arm"]
+tools = ["rumdl@!windows-arm64"]
 platform-independent = true
 
 [phases.format.rumdl.inputs]
@@ -36,7 +36,7 @@ value = ["rvben.rumdl"]
 [phases.lint.rumdl]
 main = ["rumdl", "check", "--cache-dir={cache}", "{arguments}", "{paths}"]
 fix = ["rumdl", "check", "--fix", "--cache-dir={cache}", "{arguments}", "{paths}"]
-tools = ["rumdl@!windows-arm"]
+tools = ["rumdl@!windows-arm64"]
 platform-independent = true
 
 [phases.lint.rumdl.inputs]

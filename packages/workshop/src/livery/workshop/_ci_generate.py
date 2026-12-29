@@ -591,11 +591,11 @@ def _isolated_commands(
 
 def _req_tool_name(text: str) -> str:
     """Extract the bare tool or distribution name from a requirement string."""
-    from livery.toolroom import LockError, Requirement
+    from livery.toolroom import LockError, Requirement, RequirementError
 
     try:
         return Requirement.parse(text).name
-    except LockError:
+    except (RequirementError, LockError):
         head = text.split(";", 1)[0].strip()
         for sep in ("==", ">=", "<=", "~=", "!=", ">", "<", "[", "@", " "):
             if sep in head:

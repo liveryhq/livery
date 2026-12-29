@@ -270,8 +270,10 @@ def test_write_stubs_never_defaults_implicitly_and_cleans_disabled_targets(
     assert disabled == Stubbed("python", "", (), (), {}, ())
 
     # Unknown target raises TableError.
-    with pytest.raises(TableError, match="unknown stub target 'rust'"):
+    with pytest.raises(TableError) as caught:
         write_target_stubs(proj, "rust", home=home)
+    assert caught.value.code == "unknown_stub_target"
+    assert "rust" in str(caught.value)
 
 
 def test_relocation_stale_cleanup_commandless_collision_and_env_fallback(
@@ -582,7 +584,7 @@ def test_check_stubs_check_target_stubs_and_current_helpers(
     write_stubs(proj, home=home)
 
     # Check lock with no tools on this host returns "".
-    Lock(("windows-arm",), {"ruff": Locked("0.16.0", on=("windows-arm",))}).save(
+    Lock(("windows-arm64",), {"ruff": Locked("0.16.0", on=("windows-arm64",))}).save(
         proj / "other.lock"
     )
     assert stubs_current(proj, lock_path=proj / "other.lock") == ""
@@ -788,14 +790,18 @@ def test_patch_toml_and_safe_path_edge_cases(
     assert patch_stub_targets_toml(base) == base
 
     # Invalid TOML, unknown targets, overlap.
-    with pytest.raises(TableError, match="not TOML"):
+    with pytest.raises(TableError) as c_toml:
         patch_stub_targets_toml("[broken")
-    with pytest.raises(TableError, match="unknown stub target"):
+    assert c_toml.value.code == "invalid_toml"
+    with pytest.raises(TableError) as c_add:
         patch_stub_targets_toml("", add={"rust": "out"})
-    with pytest.raises(TableError, match="unknown stub target"):
+    assert c_add.value.code == "unknown_stub_target"
+    with pytest.raises(TableError) as c_rm:
         patch_stub_targets_toml("", remove=["rust"])
-    with pytest.raises(TableError, match="cannot both add and remove"):
+    assert c_rm.value.code == "unknown_stub_target"
+    with pytest.raises(TableError) as c_both:
         patch_stub_targets_toml("", add={"python": "typings"}, remove=["python"])
+    assert c_both.value.code == "conflicting_stub_patch"
 
     # Remove on file without [toolroom] or [toolroom.stubs].
     assert (
@@ -815,18 +821,20 @@ def test_patch_toml_and_safe_path_edge_cases(
     assert "\n\n\n" not in patched
 
     # Preserve unrelated key in [toolroom.stubs] (simulate via monkeypatch or quoted key).
-    with pytest.raises(TableError, match="single-line table"):
+    with pytest.raises(TableError) as c_inline:
         patch_stub_targets_toml(
             '[toolroom]\nstubs = "typings"\n', add={"python": "typings"}
         )
+    assert c_inline.value.code == "invalid_toml"
 
     # Inline table with quoted string and single quotes + escaped quote.
     inline = """[toolroom]\nstubs = { 'python' = "a\\"b,c" } # tail\n"""
     assert """'python' = "typings" """.strip() in patch_stub_targets_toml(
         inline, add={"python": "typings"}
     )
-    with pytest.raises(TableError, match="cannot be parsed"):
+    with pytest.raises(TableError) as c_bad_inline:
         _stubs._patch_inline_stubs("stubs = { broken }", {"python": "typings"}, set())
+    assert c_bad_inline.value.code == "invalid_toml"
 
     # Inline comment inside double/single quotes with backslash escape.
     assert _stubs._split_inline_comment('"a\\"#b" # c') == ('"a\\"#b"', " # c")
@@ -978,10 +986,12 @@ def test_patch_toml_and_safe_path_edge_cases(
     )
 
     # _validate_patched_toml catches invalid TOML and non-table [toolroom].
-    with pytest.raises(TableError, match="patched TOML is invalid"):
+    with pytest.raises(TableError) as c_pat:
         _stubs._validate_patched_toml("[bad")
-    with pytest.raises(TableError, match="must be a table"):
+    assert c_pat.value.code == "invalid_toml"
+    with pytest.raises(TableError) as c_tbl:
         _stubs._validate_patched_toml('toolroom = "nope"\n')
+    assert c_tbl.value.code == "invalid_type"
 
     # Additional branch coverage for helper edge cases:
     # 1. _remove_managed_files with legacy dir left under out_rel.

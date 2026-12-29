@@ -26,14 +26,14 @@ from livery.toolroom import (
 SHA = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
 
 
-def _artifact(host: str = "macos-arm", version: str = "1") -> Artifact:
+def _artifact(host: str = "macos-arm64", version: str = "1") -> Artifact:
     return Artifact(f"https://x/{version}/{host}.zip", SHA)
 
 
 def _delta(
     sequence: int = 1,
     version: str = "1",
-    hosts: tuple[str, ...] = ("macos-arm", "linux-x64"),
+    hosts: tuple[str, ...] = ("macos-arm64", "linux-x64"),
     layout: Layout | None = None,
     host_layouts: dict[str, Layout] | None = None,
 ) -> RecordDelta:
@@ -55,7 +55,7 @@ def _record(**overrides: object) -> Record:
     fields: dict[str, object] = {
         "name": "tool",
         "kind": "download",
-        "hosts": ("macos-arm", "linux-x64"),
+        "hosts": ("macos-arm64", "linux-x64"),
         "layout": Layout(entry_points=("bin/tool",), paths=("bin",)),
         "deltas": (_delta(),),
     }
@@ -79,7 +79,7 @@ def test_a_host_outside_the_six_and_a_kind_outside_the_list_are_refused() -> Non
     with pytest.raises(RecordError, match=r"kind 'brew' is not one of"):
         _record(kind="brew")
     with pytest.raises(RecordError, match=r"listed twice"):
-        _record(hosts=("macos-arm", "macos-arm"))
+        _record(hosts=("macos-arm64", "macos-arm64"))
 
 
 def test_an_override_naming_a_host_or_version_the_record_lacks_is_refused() -> None:
@@ -92,7 +92,7 @@ def test_an_override_naming_a_host_or_version_the_record_lacks_is_refused() -> N
     with pytest.raises(
         RecordError, match=r"artifact for windows-x64, a host the record lacks"
     ):
-        _record(deltas=(_delta(hosts=("macos-arm", "windows-x64")),))
+        _record(deltas=(_delta(hosts=("macos-arm64", "windows-x64")),))
     # A version's layer for a host that version does not have.
     with pytest.raises(
         RecordError, match=r"linux-x64 layout for a host the version lacks"
@@ -100,7 +100,7 @@ def test_an_override_naming_a_host_or_version_the_record_lacks_is_refused() -> N
         _record(
             deltas=(
                 _delta(
-                    hosts=("macos-arm",), host_layouts={"linux-x64": Layout(root="l")}
+                    hosts=("macos-arm64",), host_layouts={"linux-x64": Layout(root="l")}
                 ),
             )
         )
@@ -118,13 +118,13 @@ def test_an_override_restating_what_it_inherits_is_refused() -> None:
         _record(deltas=(_delta(layout=Layout(paths=("bin",))),))
     # A version's host restating what the version set.
     with pytest.raises(
-        RecordError, match=r"version 1's macos-arm layout restates root"
+        RecordError, match=r"version 1's macos-arm64 layout restates root"
     ):
         _record(
             deltas=(
                 _delta(
                     layout=Layout(root="r"),
-                    host_layouts={"macos-arm": Layout(root="r")},
+                    host_layouts={"macos-arm64": Layout(root="r")},
                 ),
             )
         )
@@ -239,11 +239,11 @@ def test_json_that_is_not_a_record_is_refused_naming_where(tmp_path: Path) -> No
         Record.from_json({"name": "t", "hosts": [], "pinned": "1"})
     with pytest.raises(RecordError, match=r"line 1: no name"):
         Record.from_json({"hosts": []})
-    axis = {"name": "t", "hosts": ["macos-arm"]}
+    axis = {"name": "t", "hosts": ["macos-arm64"]}
     with pytest.raises(
-        RecordError, match=r"d line 2 artifacts\[macos-arm\]: no sha256"
+        RecordError, match=r"d line 2 artifacts\[macos-arm64\]: no sha256"
     ):
-        _parsed(axis, {"version": "1", "artifacts": {"macos-arm": {"url": "u"}}})
+        _parsed(axis, {"version": "1", "artifacts": {"macos-arm64": {"url": "u"}}})
     with pytest.raises(
         RecordError, match=r"d line 2 layout paths: not a list of strings"
     ):
@@ -272,7 +272,7 @@ def test_every_json_shape_outside_the_model_is_refused_naming_where() -> None:
         RecordError, match=r"line 1 layout env: not an object of strings"
     ):
         Record.from_json({"name": "t", "hosts": [], "layout": {"env": {"A": 1}}})
-    axis = {"name": "t", "hosts": ["macos-arm"]}
+    axis = {"name": "t", "hosts": ["macos-arm64"]}
     with pytest.raises(RecordError, match=r"d line 2: not a JSON object"):
         _parsed(axis, [])
     with pytest.raises(RecordError, match=r"d line 2: neither a version line nor"):
@@ -282,11 +282,14 @@ def test_every_json_shape_outside_the_model_is_refused_naming_where() -> None:
     with pytest.raises(RecordError, match=r"d line 2: host_layouts is not an object"):
         _parsed(axis, {"version": "1", "artifacts": {}, "host_layouts": 3})
     with pytest.raises(
-        RecordError, match=r"artifacts\[macos-arm\]: artifact sha256 'xyz'"
+        RecordError, match=r"artifacts\[macos-arm64\]: artifact sha256 'xyz'"
     ):
         _parsed(
             axis,
-            {"version": "1", "artifacts": {"macos-arm": {"url": "u", "sha256": "xyz"}}},
+            {
+                "version": "1",
+                "artifacts": {"macos-arm64": {"url": "u", "sha256": "xyz"}},
+            },
         )
     with pytest.raises(RecordError, match=r"a record needs a name"):
         Record("", hosts=())
@@ -400,8 +403,8 @@ def test_a_record_with_no_version_yet_is_validated_on_its_own(tmp_path: Path) ->
     # Nothing reads its layout yet, so only a restatement of the
     # built-in default is a refusal; a clean one saves and loads whole.
     with pytest.raises(RecordError, match=r"the tool's layout restates file"):
-        Record("young", hosts=("macos-arm",), layout=Layout(file=""))
-    young = Record("young", hosts=("macos-arm",))
+        Record("young", hosts=("macos-arm64",), layout=Layout(file=""))
+    young = Record("young", hosts=("macos-arm64",))
     young.save(tmp_path)
     assert Record.load(tmp_path / "young.jsonl") == young
     lines = _lines(tmp_path / "young.jsonl")
@@ -432,15 +435,18 @@ def test_resolution_refuses_a_version_or_host_the_record_lacks_naming_what_it_ha
 ):
     record = _record()
     with pytest.raises(RecordError, match=r"no version '2'; the record tracks 1"):
-        resolve(record, "2", "macos-arm")
+        resolve(record, "2", "macos-arm64")
     with pytest.raises(
-        RecordError, match=r"no host windows-x64; the version has macos-arm, linux-x64"
+        RecordError,
+        match=r"no host windows-x64; the version has macos-arm64, linux-x64",
     ):
         resolve(record, "1", "windows-x64")
 
 
 def test_a_host_no_record_can_name_is_refused() -> None:
-    with pytest.raises(RecordError, match=r"no record names the host Plan9/mips"):
+    with pytest.raises(
+        RecordError, match=r"unsupported host platform/architecture Plan9/mips"
+    ):
         host_key("Plan9", "mips")
 
 
@@ -453,7 +459,7 @@ def test_a_root_carrying_the_version_token_resolves_to_the_version() -> None:
         layout=Layout(root="tool-{version}", entry_points=("tool",), paths=(".",)),
         deltas=(_delta(1, "1.0.0"), _delta(2, "1.1.0")),
     )
-    assert resolve(record, "1.0.0", "macos-arm").root == "tool-1.0.0"
+    assert resolve(record, "1.0.0", "macos-arm64").root == "tool-1.0.0"
     assert resolve(record, "1.1.0", "linux-x64").root == "tool-1.1.0"
     # The record keeps the token; only the deployment is concrete.
     assert record.layout.root == "tool-{version}"
@@ -461,24 +467,24 @@ def test_a_root_carrying_the_version_token_resolves_to_the_version() -> None:
 
 def test_the_four_layers_resolve_most_specific_winning() -> None:
     record = _record(
-        hosts=("macos-arm", "linux-x64", "windows-x64"),
+        hosts=("macos-arm64", "linux-x64", "windows-x64"),
         layout=Layout(entry_points=("bin/tool",), paths=("bin",), env={"A": "tool"}),
         host_layouts={
             "windows-x64": Layout(entry_points=("cmd/tool.exe",), paths=("cmd",))
         },
         deltas=(
-            _delta(1, "1", hosts=("macos-arm", "linux-x64", "windows-x64")),
+            _delta(1, "1", hosts=("macos-arm64", "linux-x64", "windows-x64")),
             _delta(
                 2,
                 "2",
-                hosts=("macos-arm", "linux-x64", "windows-x64"),
+                hosts=("macos-arm64", "linux-x64", "windows-x64"),
                 layout=Layout(root="v2"),
                 host_layouts={"linux-x64": Layout(root="v2-linux", env={"A": "linux"})},
             ),
         ),
     )
-    assert resolve(record, "1", "macos-arm") == Deployment(
-        "https://x/1/macos-arm.zip",
+    assert resolve(record, "1", "macos-arm64") == Deployment(
+        "https://x/1/macos-arm64.zip",
         SHA,
         "",
         "",
@@ -491,14 +497,14 @@ def test_the_four_layers_resolve_most_specific_winning() -> None:
     )
     assert resolve(record, "1", "windows-x64").paths == ("cmd",)
     assert resolve(record, "1", "windows-x64").entry_points == ("cmd/tool.exe",)
-    two_mac = resolve(record, "2", "macos-arm")
+    two_mac = resolve(record, "2", "macos-arm64")
     assert (two_mac.root, two_mac.paths, two_mac.env) == ("v2", ("bin",), {"A": "tool"})
     two_win = resolve(record, "2", "windows-x64")
     assert (two_win.root, two_win.paths) == ("v2", ("cmd",))
     two_linux = resolve(record, "2", "linux-x64")
     assert (two_linux.root, two_linux.env) == ("v2-linux", {"A": "linux"})
     assert record.versions == ("1", "2")
-    assert record.hosts_of("2") == ("macos-arm", "linux-x64", "windows-x64")
+    assert record.hosts_of("2") == ("macos-arm64", "linux-x64", "windows-x64")
 
 
 def test_a_record_round_trips_through_save_and_load(tmp_path: Path) -> None:
@@ -507,7 +513,9 @@ def test_a_record_round_trips_through_save_and_load(tmp_path: Path) -> None:
         deltas=(
             _delta(1, "1"),
             _delta(
-                2, "2", host_layouts={"macos-arm": Layout(root="m", exclude=("*.txt",))}
+                2,
+                "2",
+                host_layouts={"macos-arm64": Layout(root="m", exclude=("*.txt",))},
             ),
         ),
     )
@@ -527,18 +535,41 @@ def test_a_record_round_trips_through_save_and_load(tmp_path: Path) -> None:
     ]
     assert lines[0]["host_layouts"] == {"linux-x64": {"root": "l"}}
     assert list(lines[2]) == ["version", "date", "artifacts", "host_layouts"]
-    assert lines[2]["host_layouts"]["macos-arm"] == {"root": "m", "exclude": ["*.txt"]}
+    assert lines[2]["host_layouts"]["macos-arm64"] == {
+        "root": "m",
+        "exclude": ["*.txt"],
+    }
     # prime rides the axis when set.
     assert _record(prime="1").to_json()["prime"] == "1"
 
 
 def test_every_host_key_has_a_platform_and_arch_pair() -> None:
-    assert host_key("Darwin", "arm64") == "macos-arm"
+    assert host_key("Darwin", "arm64") == "macos-arm64"
     assert host_key("Windows", "AMD64") == "windows-x64"
-    assert host_key("Linux", "aarch64") == "linux-arm"
+    assert host_key("Linux", "aarch64") == "linux-arm64"
+    assert host_key("Linux", "aarch64", libc="musl") == "linux-arm64-musl"
+    assert host_key("Linux", "x86_64", libc="glibc") == "linux-x64"
+    assert (
+        host_key("Linux", "x86_64", loader_exists=lambda _p: False) == "linux-x64-musl"
+    )
+    assert host_key("Linux", "x86_64", loader_exists=lambda _p: True) == "linux-x64"
+    assert host_key(host="linux-arm64-musl") == "linux-arm64-musl"
+    assert host_key(environ={"TOOLROOM_HOST": "windows-arm64"}) == "windows-arm64"
+    retired = "macos-" + "arm"
+    with pytest.raises(RecordError, match="TOOLROOM_HOST"):
+        host_key(environ={"TOOLROOM_HOST": retired})
+    with pytest.raises(RecordError, match="unknown host"):
+        host_key(host=retired)
+    with pytest.raises(RecordError, match="requires both system and machine"):
+        host_key(system="Linux")
+    with pytest.raises(RecordError, match="unsupported Linux host libc"):
+        host_key("Linux", "x86_64", libc="bionic")
     for key in HOSTS:
-        platform, arch = key.split("-")
-        assert platform in ("windows", "macos", "linux") and arch in ("x64", "arm")
+        parts = key.split("-")
+        assert parts[0] in ("windows", "macos", "linux")
+        assert parts[1] in ("x64", "arm64")
+        if len(parts) == 3:
+            assert parts[0] == "linux" and parts[2] == "musl"
 
 
 def test_the_schema_names_the_three_lines_and_exports(tmp_path: Path) -> None:

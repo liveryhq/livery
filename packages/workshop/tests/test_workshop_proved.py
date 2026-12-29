@@ -1364,7 +1364,7 @@ def test_relpath_normalisation_preserves_dotfiles_and_strips_dot_slash(
 
 def test_lodge_runner_os_family_and_static_promotion_to_main(tmp_path: Path) -> None:
     """Self-hosted runner labels resolve os_family and promote static rows to main."""
-    assert _proved.Platform("gitea28-macos-arm-01", "", "3.14").os_family == "macos"
+    assert _proved.Platform("gitea28-macos-arm64-01", "", "3.14").os_family == "macos"
     assert _proved.Platform("gitlab18-linux-x64-01", "", "3.14").os_family == "linux"
 
 

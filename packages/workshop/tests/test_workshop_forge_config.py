@@ -201,7 +201,7 @@ def test_workshop_config_defaults_yield_to_repo_and_enforced_wins(
             'owner = "livery"\n'
             'url = "http://localhost:50002"\n'
             "[enforced.ci]\n"
-            'runners = ["smoke-macos-arm-01"]\n'
+            'runners = ["smoke-macos-arm64-01"]\n'
             "shards = {}\n"
             "deploy = false\n"
         ),
@@ -216,7 +216,7 @@ def test_workshop_config_defaults_yield_to_repo_and_enforced_wins(
         "owner": "livery",
         "url": "http://localhost:50002",
     }
-    assert loaded["ci"]["runners"] == ["smoke-macos-arm-01"]
+    assert loaded["ci"]["runners"] == ["smoke-macos-arm64-01"]
     assert loaded["ci"]["shards"] == {}
     assert loaded["ci"]["deploy"] is False
 

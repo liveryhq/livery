@@ -651,7 +651,7 @@ _VARIANTS = ("profile", "baseline", "debug", "musl", "-static", "windows-gnu")
 
 
 _SYSTEMS = {"macos": "darwin", "linux": "linux", "windows": "windows"}
-_MACHINES = {"x64": "x86_64", "arm": "arm64"}
+_MACHINES = {"x64": "x86_64", "arm64": "arm64"}
 HOST_TOKENS = {
     host: (_SYSTEMS[host.split("-")[0]], _MACHINES[host.split("-")[1]])
     for host in HOSTS
@@ -718,12 +718,27 @@ def _pick_asset(assets: list[tuple[str, str]], *, host: str = "") -> tuple[str, 
     if not candidates:
         raise ProvisionError(f"no release asset for {host or 'this platform'}")
 
+    if host.endswith("-musl"):
+        candidates = [
+            (name, url)
+            for name, url in candidates
+            if "musl" in name.lower()
+            or "-static" in name.lower()
+            or "_static" in name.lower()
+        ]
+        if not candidates:
+            raise ProvisionError(f"no musl or static release asset for {host}")
+
     def rank(asset: tuple[str, str]) -> tuple[bool, bool, int, str]:
         # Prefer an archive over a bare binary, the canonical build over a
         # variant (bun ships `-profile`/`-baseline` beside the plain one), and
-        # then the shortest name — a qualifier only ever lengthens it.
+        # then the shortest name (a qualifier only ever lengthens it).
         low = asset[0].lower()
-        variant = any(marker in low for marker in _VARIANTS)
+        variant = (
+            any(m in low for m in ("profile", "baseline", "debug", "windows-gnu"))
+            if host.endswith("-musl")
+            else any(marker in low for marker in _VARIANTS)
+        )
         return (not low.endswith(ARCHIVE_SUFFIXES), variant, len(asset[0]), asset[0])
 
     candidates.sort(key=rank)

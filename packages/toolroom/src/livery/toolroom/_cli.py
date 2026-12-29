@@ -31,12 +31,13 @@ from livery.toolroom import (
     LockError,
     RecordError,
     Requirement,
-    SpecError,
+    RequirementError,
     StoreError,
     Stubbed,
     TableError,
     __version__,
     check_stubs,
+    host_key,
     normalize_stub_relpath,
     parse_exclude_newer,
     parse_hosts,
@@ -162,6 +163,7 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
 
     hosts = parse_hosts(table, where=f"{cfg_label}: [toolroom] hosts")
     host_allowed = cast("list[str]", table.get("host-allowed", []))
+    raw_glibc = str(table.get("glibc", "") or "").strip()
     raw_exclude_newer = str(table.get("exclude-newer", "") or "").strip()
     cutoff = (
         parse_exclude_newer(
@@ -185,6 +187,7 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
         keep=keep,
         host_allowed=host_allowed,
         exclude_newer=cutoff,
+        glibc=raw_glibc,
     )
 
     if not args.no_graphs and not args.offline:
@@ -253,6 +256,7 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
         offline=args.offline,
         lock_path=lock_file,
         config_path=resolved_config,
+        host=args.host,
     )
     installed = [m.receipt.tool for m in done if m.receipt is not None and m.installed]
     summary = f"installed {', '.join(installed)}" if installed else "up to date"
@@ -458,7 +462,8 @@ def _parse_add_targets(values: Sequence[str]) -> dict[str, str]:
             target, raw_rel = item.strip(), ""
         if target not in STUB_TARGETS:
             raise TableError(
-                f"unknown stub target {target!r}; supported targets are {known}"
+                f"unknown stub target {target!r}; supported targets are {known}",
+                code="unknown_stub_target",
             )
         if ":" in item:
             out[target] = normalize_stub_relpath(raw_rel, where=f"--add {target}")
@@ -474,7 +479,8 @@ def _parse_remove_targets(values: Sequence[str]) -> list[str]:
         target = item.strip()
         if target not in STUB_TARGETS:
             raise TableError(
-                f"unknown stub target {target!r}; supported targets are {known}"
+                f"unknown stub target {target!r}; supported targets are {known}",
+                code="unknown_stub_target",
             )
         if target not in out:
             out.append(target)
@@ -483,7 +489,10 @@ def _parse_remove_targets(values: Sequence[str]) -> list[str]:
 
 def _cmd_stubs(args: argparse.Namespace, home: Home) -> int:
     if args.check and (args.add or args.remove or args.restub):
-        raise TableError("--check cannot be combined with --add, --remove, or --restub")
+        raise TableError(
+            "--check cannot be combined with --add, --remove, or --restub",
+            code="conflicting_stub_patch",
+        )
 
     directory = Path(args.dir).resolve()
     config = Path(args.config) if args.config else None
@@ -586,6 +595,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--home",
         default="",
         help="Override the machine-wide toolroom home directory (or TOOLROOM_HOME).",
+    )
+    parser.add_argument(
+        "--host",
+        default="",
+        help="Override runtime host key (or TOOLROOM_HOST).",
     )
     parser.add_argument(
         "--version",
@@ -795,13 +809,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     home = default_home(args.home)
     try:
+        if args.host:
+            host_key(host=args.host)
         return cast("int", args.handler(args, home))
     except (
         TableError,
         CatalogueError,
         LockError,
         RecordError,
-        SpecError,
+        RequirementError,
         StoreError,
         EnvError,
         ValueError,

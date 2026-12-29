@@ -569,12 +569,12 @@ def test_the_labels_are_the_union_in_declaration_order(tmp_path: Path) -> None:
     _native(tmp_path, "alpha", '["ubuntu-latest", "macos-latest"]')
     _native(tmp_path, "beta", '["windows-latest", "ubuntu-latest"]')
     _member(tmp_path, "lib", "")
-    _native(tmp_path, "listed", '["linux-arm"]')
+    _native(tmp_path, "listed", '["linux-arm64"]')
     assert _ci.wheel_runners(tmp_path) == [
         "ubuntu-latest",
         "macos-latest",
         "windows-latest",
-        "linux-arm",
+        "linux-arm64",
     ]
 
 

@@ -80,7 +80,7 @@ Depends on: `feat-kani-cbor-verification` (`kani.jsonl`) landed on `main` (done 
 
 ### Phase 2: Host & ABI taxonomy (`*-arm64`, `musl`, `@linux-glibc`/`@linux-musl`, ELF `libc`/`min_glibc`, `.tar.zst`, unified `Requirement`)
 
-Status: pending
+Status: landed
 Depends on: Phase 1
 
 #### Deliverables
@@ -100,10 +100,17 @@ Depends on: Phase 1
 - Repo-wide host-key updates: `workshop.toml`, `packages/extensions/clang-format/workshop.toml`, `packages/extensions/kani` (if it references host keys), any remaining `packages/extensions/*` contracts/tests, `packages/tools-site/src/lib/app.ts` (adding `libc`/`min_glibc` and 8-host badges), `packages/website/src/components/HeroWorkbench.astro`, `packages/website/src/pages/start.astro`, and regenerate root `toolroom.lock`.
 
 #### Acceptance
-- [ ] `fm check` passes green across all affected packages, including `security.toolroom-immutability` and ELF ABI tests covering static-PIE `ET_DYN` (zero `DT_NEEDED`, no `PT_INTERP`), dynamic glibc with `.gnu.version_r`, dynamic musl, symlinks, and `#!` script wrappers.
-- [ ] `fm layering.graph` passes green.
-- [ ] `fm docs.build` passes green.
-- [ ] `git grep -n -E '"(macos|linux|windows)-arm"' -- ':!notes/' ':!**/CHANGELOG.md' ':!**/package-lock.json' ':!packages/toolroom-registry/src/livery/toolroom_registry/_tasks.py'` returns no matches.
+- [x] `fm check` passes green across all affected packages, including `security.toolroom-immutability` and ELF ABI tests covering static-PIE `ET_DYN` (zero `DT_NEEDED`, no `PT_INTERP`), dynamic glibc with `.gnu.version_r`, dynamic musl, symlinks, and `#!` script wrappers.
+- [x] `fm layering.graph` passes green.
+- [x] `fm docs.build` passes green.
+- [x] `git grep -n -E '"(macos|linux|windows)-arm"' -- ':!notes/' ':!**/CHANGELOG.md' ':!**/package-lock.json' ':!packages/toolroom-registry/src/livery/toolroom_registry/_tasks.py'` returns no matches.
+
+#### Audit
+- Implemented 8 closed ASCII-sorted `HOSTS` (`DEFAULT_HOSTS` = 6 standard hosts, `"all"` = 8), `ARCHES = ("x64", "arm64")`, scope families `@linux`, `@linux-glibc`, `@linux-musl`, `@macos`, `@windows`, unified frozen `Requirement` (deleting `[options]` grammar and `Spec`), runtime `host_key()` with `--host` and `TOOLROOM_HOST` and Linux glibc loader probing, `glibc_version()`, `.tar.zst`/`.tzst` unpacking, pure-stdlib `_elf.py` (`ElfAbi`, `inspect_elf`), and `libc`/`min_glibc` fields with `libc == "static"` peer cross-satisfaction and `[toolroom] glibc` filtering.
+- Migrated `RequirementError` and `TableError` onto `ToolroomError` with closed `CODES` and updated `spec/vectors/scope.json`, `elf.json`, `lock.json`, and `stubs.json`.
+- Migrated 37 `records/*.jsonl` and `immutability.jsonl` from `*-arm` to `*-arm64` with byte-identical `sha256` and `published-at` entries; added temporary `origin/main` baseline normalizer in `_tasks.py:_git_baseline_ledger`; updated `toolroom-registry`, `workshop`, `lodge`, `extensions/conan`, `tools-site`, `website`, 64 renamed files, and root `toolroom.lock`.
+- Added `test_elf_and_abi.py` (including `test_elf_and_abi_branch_edges`, reaching 0 uncovered items on changed lines in `packages/toolroom`) and `test_abi_ingest.py`; updated `_convert.py` aqua host filtering and `_extensions.py` bracket stripping.
+- Verified quoted legacy `*-arm` grep gate returns 0 matches, `fm format`, `fm layering.graph`, `fm docs.build`, and `fm check` pass green.
 
 ---
 

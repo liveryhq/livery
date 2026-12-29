@@ -8,7 +8,7 @@ optional delegated dependency graph for a project.
 
 ```toml
 schema = 1
-hosts = ["linux-x64", "macos-arm", "windows-x64"]
+hosts = ["linux-x64", "macos-arm64", "windows-x64"]
 
 [tools.ruff]
 version = "0.16.0"
@@ -27,11 +27,11 @@ version = "1.0.0"
 source = "records"
 allow-host = true
 optional = true
-on = ["linux-x64", "macos-arm"]
+on = ["linux-x64", "macos-arm64"]
 
 [tools.tea.hosts]
 linux-x64 = "sha256:..."
-macos-arm = "sha256:..."
+macos-arm64 = "sha256:..."
 ```
 
 ## Canonical serialisation rules

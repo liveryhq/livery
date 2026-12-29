@@ -105,7 +105,7 @@ def machine_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Machine:
     monkeypatch.setattr(host_mod, "HEALTHY", lambda url: True)
     monkeypatch.setattr(host_mod, "port_in_use", lambda port: False)
     monkeypatch.setattr(host_mod, "FORGE_FACTORY", lambda url, token: fake.forge)
-    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm64")
     monkeypatch.setattr(lifecycle_mod, "ALIVE", fake.alive)
     monkeypatch.setattr(preview_mod, "SPAWN", fake.spawn)
     monkeypatch.setattr(preview_mod, "ALIVE", fake.alive)

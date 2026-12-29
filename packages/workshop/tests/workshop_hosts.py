@@ -17,7 +17,7 @@ import pytest
 from livery.toolroom import host_key
 from livery.workshop import _tools
 
-GATED = ("linux-x64", "macos-arm", "windows-x64")
+GATED = ("linux-x64", "macos-arm64", "windows-x64")
 """The hosts the gate runs on, the lock's default."""
 
 HERE = host_key(platform.system(), platform.machine())

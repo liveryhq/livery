@@ -145,6 +145,43 @@ class Listed:
     provenance: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     verify: Mapping[str, Any] = field(default_factory=dict)
     allowed_origins: tuple[str, ...] = ()
+    abi: Mapping[str, Mapping[str, tuple[str, str]]] = field(default_factory=dict)
+
+    def deployment_digest(self, version: str, host: str) -> Digest | None:
+        """Deployment digest for *host*, falling back to a ``static`` Linux peer."""
+        per_version = self.hosts.get(version, {})
+        direct = per_version.get(host)
+        if direct is not None:
+            return direct
+        peer = linux_peer_host(host)
+        if peer and peer in per_version:
+            peer_libc = self.abi.get(version, {}).get(peer, ("", ""))[0]
+            if peer_libc == "static":
+                return per_version[peer]
+        return None
+
+    def abi_for(self, version: str, host: str) -> tuple[str, str]:
+        """Return ``(libc, min_glibc)`` for *host* (falling back to static peer)."""
+        per_version = self.abi.get(version, {})
+        if host in self.hosts.get(version, {}):
+            return per_version.get(host, ("", ""))
+        peer = linux_peer_host(host)
+        if peer and peer in self.hosts.get(version, {}):
+            peer_abi = per_version.get(peer, ("", ""))
+            if peer_abi[0] == "static":
+                return ("static", "")
+        return ("", "")
+
+
+def linux_peer_host(host: str) -> str:
+    """Return the glibc/musl peer host key for a Linux host, or empty string."""
+    peers = {
+        "linux-x64": "linux-x64-musl",
+        "linux-x64-musl": "linux-x64",
+        "linux-arm64": "linux-arm64-musl",
+        "linux-arm64-musl": "linux-arm64",
+    }
+    return peers.get(host, "")
 
 
 @dataclass(frozen=True)
@@ -326,16 +363,26 @@ class Catalogue:
         if owner is not None:
             return owner.deployment(name, version, host)
         listed = self.listed(name)
-        if host not in listed.hosts.get(version, {}):
-            has = ", ".join(listed.hosts.get(version, {})) or "none"
-            raise CatalogueError(
-                f"{name} {version}: no host {host}; the version has {has}",
-                code="missing_deployment",
-            )
-        held = self._deployments.get((name, version, host))
+        per_version = listed.hosts.get(version, {})
+        resolved_host = host
+        if host not in per_version:
+            peer = linux_peer_host(host)
+            if (
+                peer
+                and peer in per_version
+                and listed.abi.get(version, {}).get(peer, ("", ""))[0] == "static"
+            ):
+                resolved_host = peer
+            else:
+                has = ", ".join(per_version) or "none"
+                raise CatalogueError(
+                    f"{name} {version}: no host {host}; the version has {has}",
+                    code="missing_deployment",
+                )
+        held = self._deployments.get((name, version, resolved_host))
         if held is None:  # pragma: no cover - listing fills every deployment
             raise CatalogueError(
-                f"{name} {version} {host}: no deployment was read",
+                f"{name} {version} {resolved_host}: no deployment was read",
                 code="missing_deployment",
             )
         return held
@@ -412,12 +459,14 @@ class Catalogue:
             record = Record.load(path)
             records[record.name] = record
             hosts: dict[str, dict[str, Digest]] = {}
+            abi: dict[str, dict[str, tuple[str, str]]] = {}
             yanked: dict[str, str] = {}
             published_at: dict[str, str] = {}
             dates: dict[str, str] = {}
             provenance: dict[str, dict[str, Any]] = {}
             for delta in record.deltas:
                 hosts[delta.version] = {}
+                abi[delta.version] = {}
                 if delta.yanked:
                     yanked[delta.version] = delta.yanked
                 if delta.published_at:
@@ -430,6 +479,11 @@ class Catalogue:
                     deployment = resolve(record, delta.version, host)
                     deployments[(record.name, delta.version, host)] = deployment
                     hosts[delta.version][host] = deployment.digest()
+                    if deployment.libc or deployment.min_glibc:
+                        abi[delta.version][host] = (
+                            deployment.libc,
+                            deployment.min_glibc,
+                        )
             tools[record.name] = Listed(
                 record.name,
                 record.kind,
@@ -446,6 +500,7 @@ class Catalogue:
                 provenance=provenance,
                 verify=dict(record.verify),
                 allowed_origins=record.allowed_origins,
+                abi=abi,
             )
         return cls(tools, deployments, None, records, _source=source)
 
@@ -1229,6 +1284,7 @@ def _parse_core(
         )
     versions: list[str] = []
     hosts: dict[str, dict[str, Digest]] = {}
+    abi: dict[str, dict[str, tuple[str, str]]] = {}
     yanked: dict[str, str] = {}
     published_at: dict[str, str] = {}
     dates: dict[str, str] = {}
@@ -1258,6 +1314,7 @@ def _parse_core(
                 code="invalid_core",
             )
         version_hosts: dict[str, Digest] = {}
+        version_abi: dict[str, tuple[str, str]] = {}
         for host, raw_dep in raw_hosts.items():
             try:
                 dep = Deployment.from_json(raw_dep, where=f"{where} {version} {host}")
@@ -1268,7 +1325,10 @@ def _parse_core(
                 ) from error
             deployments[(name, version, str(host))] = dep
             version_hosts[str(host)] = dep.digest()
+            if dep.libc or dep.min_glibc:
+                version_abi[str(host)] = (dep.libc, dep.min_glibc)
         hosts[version] = version_hosts
+        abi[version] = version_abi
     return Listed(
         name,
         record.kind,
@@ -1285,6 +1345,7 @@ def _parse_core(
         provenance=provenance,
         verify=dict(record.verify),
         allowed_origins=record.allowed_origins,
+        abi=abi,
     )
 
 

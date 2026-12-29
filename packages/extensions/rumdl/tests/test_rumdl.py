@@ -64,7 +64,7 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
             assert mount_extensions(root) == ()
         assert "format.rumdl" not in steps_by_name()
         assert "lint.rumdl" not in steps_by_name()
-        assert "rumdl@!windows-arm" not in {tool for tool, _ in tools_for(())}
+        assert "rumdl@!windows-arm64" not in {tool for tool, _ in tools_for(())}
         deliver(root)
         assert not (root / ".rumdl.toml").exists()
         # Listed, the mount registers both steps under the listed name,
@@ -77,7 +77,7 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
         assert {steps[name].extension for name in ("format.rumdl", "lint.rumdl")} == {
             "rumdl"
         }
-        assert "rumdl@!windows-arm" in {tool for tool, _ in tools_for(())}
+        assert "rumdl@!windows-arm64" in {tool for tool, _ in tools_for(())}
         deliver(root)
         written = tomllib.loads((root / ".rumdl.toml").read_text())
         assert written["global"]["cache-dir"] == ".workshop/.cache/rumdl"

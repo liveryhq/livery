@@ -64,8 +64,9 @@ CHECKS = (
     "hosts-kept",
     "exclusions",
     "stray-executables",
+    "abi",
 )
-"""The nine structural checks, by name, in the order they run."""
+"""The structural checks, by name, in the order they run."""
 
 _WINDOWS_EXECUTABLE = (".exe", ".cmd", ".bat", ".com")
 
@@ -344,7 +345,131 @@ def _check_tree(
                         " and no annotation names it",
                     )
                 )
+    if host.startswith("linux-"):
+        found.extend(inspect_linux_tree_abi(host, deployment, into)[2])
     return found
+
+
+def _safe_resolve_in_tree(candidate: Path, root: Path) -> Path | None:
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root) or not resolved.is_file():
+        return None
+    return resolved
+
+
+def inspect_linux_tree_abi(
+    host: str, deployment: Deployment, into: Path
+) -> tuple[str, str, list[Finding]]:
+    """Inspect ELF ABI across a Linux unpacked tree and report any mismatches.
+
+    Follows symlinks that stay inside *into*, skips non-ELF ``#!`` script
+    wrappers (falling back to scanning inner ELF binaries when a declared
+    executable is a script wrapper), classifies static-PIE ELFs with no
+    ``PT_INTERP`` and zero ``DT_NEEDED`` as ``"static"``, and refuses
+    ``glibc`` on ``linux-*-musl`` or ``musl`` on ``linux-x64``/``linux-arm64``.
+    """
+    from livery.toolroom import inspect_elf
+
+    if not host.startswith("linux-"):
+        return "", "", []
+    root = into.resolve()
+    inspected: dict[Path, Any] = {}
+    saw_wrapper = False
+
+    def probe(path: Path) -> None:
+        resolved = _safe_resolve_in_tree(path, root)
+        if resolved is None or resolved in inspected:
+            return
+        abi = inspect_elf(resolved)
+        if abi is None:
+            return
+        inspected[resolved] = abi
+
+    declared_paths = [
+        into / rel for rel in (*deployment.entry_points, *deployment.executables)
+    ]
+    for path in declared_paths:
+        resolved = _safe_resolve_in_tree(path, root)
+        if resolved is None:
+            continue
+        abi = inspect_elf(resolved)
+        if abi is None:
+            saw_wrapper = True
+            continue
+        inspected[resolved] = abi
+
+    if saw_wrapper or not inspected:
+        for candidate in sorted(into.rglob("*"), key=lambda p: p.as_posix()):
+            if candidate.is_dir() and not candidate.is_symlink():
+                continue
+            probe(candidate)
+
+    if not inspected:
+        return "", "", []
+
+    findings: list[Finding] = []
+    libcs = {abi.libc for abi in inspected.values()}
+    if "glibc" in libcs:
+        detected_libc = "glibc"
+        glibc_vers = [str(abi.min_glibc) for abi in inspected.values() if abi.min_glibc]
+        detected_min = ""
+        best_key: tuple[int, ...] = ()
+        for ver in glibc_vers:
+            key = tuple(int(part) for part in ver.split(".") if part.isdigit())
+            width = max(len(key), len(best_key))
+            if not detected_min or (*key, *(0,) * (width - len(key))) > (
+                *best_key,
+                *(0,) * (width - len(best_key)),
+            ):
+                detected_min = ver
+                best_key = key
+    elif "musl" in libcs:
+        detected_libc = "musl"
+        detected_min = ""
+    else:
+        detected_libc = "static"
+        detected_min = ""
+
+    if host.endswith("-musl") and detected_libc == "glibc":
+        findings.append(
+            Finding(
+                "abi",
+                host,
+                "musl host contains glibc ELF binary"
+                f" (min_glibc={detected_min or 'unknown'})",
+            )
+        )
+    elif not host.endswith("-musl") and detected_libc == "musl":
+        findings.append(
+            Finding(
+                "abi",
+                host,
+                "glibc host contains dynamically linked musl ELF binary",
+            )
+        )
+
+    if deployment.libc and deployment.libc != detected_libc:
+        findings.append(
+            Finding(
+                "abi",
+                host,
+                f"record declares libc={deployment.libc!r}, but ELF inspection"
+                f" found {detected_libc!r}",
+            )
+        )
+    elif deployment.min_glibc and deployment.min_glibc != detected_min:
+        findings.append(
+            Finding(
+                "abi",
+                host,
+                f"record declares min_glibc={deployment.min_glibc!r}, but ELF"
+                f" inspection found {detected_min!r}",
+            )
+        )
+    return detected_libc, detected_min, findings
 
 
 def _looks_executable(path: Path, *, windows: bool) -> bool:

@@ -1,11 +1,11 @@
 schema = 1
 hosts = [
-  "macos-arm",
-  "macos-x64",
+  "linux-arm64",
   "linux-x64",
-  "linux-arm",
+  "macos-arm64",
+  "macos-x64",
+  "windows-arm64",
   "windows-x64",
-  "windows-arm",
 ]
 
 [tools.abi3audit]
@@ -351,16 +351,16 @@ version = "0.9.154"
 source = "packages/toolroom-registry/records"
 
 [tools.cargo_nextest.hosts]
-linux-arm = "sha256:ba5c9d0508625feb94c6ad8dce65ffe291fff1bd5b3c46feee47d39750dc7452"
+linux-arm64 = "sha256:ba5c9d0508625feb94c6ad8dce65ffe291fff1bd5b3c46feee47d39750dc7452"
 linux-x64 = "sha256:21899e7a457bb8382f99723ab0a52ec14f8a1f25004dbf6835f3cb552d6b4609"
-macos-arm = "sha256:a35aa2b76fb112626e390b0312e7fb7f62ccd02731f8d4782ed1d3f618894c42"
+macos-arm64 = "sha256:a35aa2b76fb112626e390b0312e7fb7f62ccd02731f8d4782ed1d3f618894c42"
 macos-x64 = "sha256:a35aa2b76fb112626e390b0312e7fb7f62ccd02731f8d4782ed1d3f618894c42"
-windows-arm = "sha256:446738445c63901de8245e5c92fe9830de41f88079035940c01818386dd81bda"
+windows-arm64 = "sha256:446738445c63901de8245e5c92fe9830de41f88079035940c01818386dd81bda"
 windows-x64 = "sha256:8359e87fae21dec0fd1cefa40bead31f14f2951d088ea2c9131f535e62fa843e"
 
 [tools.clang_format]
 version = "23.1.5"
-on = ["macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64"]
+on = ["linux-arm64", "linux-x64", "macos-arm64", "macos-x64", "windows-x64"]
 source = "packages/toolroom-registry/records"
 
 [tools.clang_format.graph]
@@ -399,7 +399,7 @@ wheels = [
 
 [tools.clang_tidy]
 version = "23.1.6"
-on = ["macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64"]
+on = ["linux-arm64", "linux-x64", "macos-arm64", "macos-x64", "windows-x64"]
 source = "packages/toolroom-registry/records"
 
 [tools.clang_tidy.graph]
@@ -435,11 +435,11 @@ version = "4.5.1"
 source = "packages/toolroom-registry/records"
 
 [tools.cmake.hosts]
-linux-arm = "sha256:277f722fb7935528ff8d87e1fd3196401b92819b2d606b42839c098a260e66a2"
+linux-arm64 = "sha256:277f722fb7935528ff8d87e1fd3196401b92819b2d606b42839c098a260e66a2"
 linux-x64 = "sha256:78fc38d9e81ca346daaf352188ed725d89e66131cab8bc5a294bbd9ea437fb12"
-macos-arm = "sha256:257edab18003d04a74e71c9f61ab842e9bd02d4a59f3f1b8b2006ae8ab0261f1"
+macos-arm64 = "sha256:257edab18003d04a74e71c9f61ab842e9bd02d4a59f3f1b8b2006ae8ab0261f1"
 macos-x64 = "sha256:257edab18003d04a74e71c9f61ab842e9bd02d4a59f3f1b8b2006ae8ab0261f1"
-windows-arm = "sha256:eb93b879beae33769b2e66be65b3d8c96e8fdfdc083b33e0a295c12c396977f9"
+windows-arm64 = "sha256:eb93b879beae33769b2e66be65b3d8c96e8fdfdc083b33e0a295c12c396977f9"
 windows-x64 = "sha256:e8e6c83900ebb2f95b56d0f266c783caa231c90d791aea77a0c8516c6d8f9c09"
 
 [tools.cmake_conan]
@@ -447,11 +447,11 @@ version = "0.19.0"
 source = "packages/toolroom-registry/records"
 
 [tools.cmake_conan.hosts]
-linux-arm = "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
+linux-arm64 = "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
 linux-x64 = "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
-macos-arm = "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
+macos-arm64 = "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
 macos-x64 = "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
-windows-arm = "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
+windows-arm64 = "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
 windows-x64 = "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
 
 [tools.conan]
@@ -459,11 +459,11 @@ version = "2.35.0"
 source = "packages/toolroom-registry/records"
 
 [tools.conan.hosts]
-linux-arm = "sha256:d5d738c68e354cfc7addf0397a3c84d8c9a0acf0778f821f8f8c0578cc156b01"
+linux-arm64 = "sha256:d5d738c68e354cfc7addf0397a3c84d8c9a0acf0778f821f8f8c0578cc156b01"
 linux-x64 = "sha256:2fc3e520b7e76beebc905ecc81f9ad9f3025d6591b3ee7ed741de56021305253"
-macos-arm = "sha256:1b08aa83be1276a34ec48f457b027cd53951345658c40bef542c81f31639361c"
+macos-arm64 = "sha256:1b08aa83be1276a34ec48f457b027cd53951345658c40bef542c81f31639361c"
 macos-x64 = "sha256:f60baf6d90121f28e985d6a8f66ddca01d0cd4fb3039576160ae00548cbc775b"
-windows-arm = "sha256:9b36df96fe2d984e79488094fcf7eb7f89313d180d0fa1a5899e9e68a8937a69"
+windows-arm64 = "sha256:9b36df96fe2d984e79488094fcf7eb7f89313d180d0fa1a5899e9e68a8937a69"
 windows-x64 = "sha256:a53b4bf9460138e53ad2f11b0de5c4daa9d5c28e0ecc5f33c3755bf87ea17cc6"
 
 [tools.coverage]
@@ -478,16 +478,16 @@ source = "packages/toolroom-registry/records"
 
 [tools.dotnet]
 version = "10.0.401"
-on = ["windows-x64", "windows-arm"]
+on = ["windows-arm64", "windows-x64"]
 source = "packages/toolroom-registry/records"
 
 [tools.dotnet.hosts]
-windows-arm = "sha256:3a89e9c3bac297fa19b748ad2e577307d4b62fb0186e8f3f233d4550b9f30a19"
+windows-arm64 = "sha256:3a89e9c3bac297fa19b748ad2e577307d4b62fb0186e8f3f233d4550b9f30a19"
 windows-x64 = "sha256:27e84422ee546c1c928f2e786f533ebcb0c2cb22d11c848c275ca995e252790a"
 
 [tools.dotnet_coverage]
 version = "18.11.2"
-on = ["windows-x64", "windows-arm"]
+on = ["windows-arm64", "windows-x64"]
 source = "packages/toolroom-registry/records"
 
 [tools.git]
@@ -499,22 +499,22 @@ version = "2.14.2"
 source = "packages/toolroom-registry/records"
 
 [tools.git_cliff.hosts]
-linux-arm = "sha256:ceac8acdb4f0dc7820f67d34afe0735ff2a1cfcc90e065a1a1ce1ff908978074"
+linux-arm64 = "sha256:ceac8acdb4f0dc7820f67d34afe0735ff2a1cfcc90e065a1a1ce1ff908978074"
 linux-x64 = "sha256:5e1df2b17aa3ef9b09e2c4fa08244a3b196a32fa60b318d7aca6cd268fe5a9e7"
-macos-arm = "sha256:68b8b71884385edafd2cf1fb6d6baa895e982be1daa2d8cef5fba4b3ac45717d"
+macos-arm64 = "sha256:68b8b71884385edafd2cf1fb6d6baa895e982be1daa2d8cef5fba4b3ac45717d"
 macos-x64 = "sha256:31106252d32a9735c297acbaa27b656c41251333f12c6796adf0a594aafef64c"
-windows-arm = "sha256:6831133023789d465225a807df9790d0a0d79d2b2d943f01d9cdfa50f75d0e1a"
+windows-arm64 = "sha256:6831133023789d465225a807df9790d0a0d79d2b2d943f01d9cdfa50f75d0e1a"
 windows-x64 = "sha256:37946bff76aaa19803b6470f8c4b59c394534c2ba51e1421079cf1a470e19361"
 
 [tools.kani]
 version = "0.69.0"
-on = ["macos-arm", "macos-x64", "linux-x64", "linux-arm"]
+on = ["linux-arm64", "linux-x64", "macos-arm64", "macos-x64"]
 source = "packages/toolroom-registry/records"
 
 [tools.kani.hosts]
-linux-arm = "sha256:c6e20b17cd5f1eda27022727c669d915783e8736396b4e02453249d1bbca08b2"
+linux-arm64 = "sha256:c6e20b17cd5f1eda27022727c669d915783e8736396b4e02453249d1bbca08b2"
 linux-x64 = "sha256:d3230af7ea6c05b8dacb31e49ec6c81a704031f07f5f54917eaaf932c277e51f"
-macos-arm = "sha256:33a5d7a743104e6c6354420b9b8c48a04e14f23475e94cf4fd6b1c0ef7b85cdc"
+macos-arm64 = "sha256:33a5d7a743104e6c6354420b9b8c48a04e14f23475e94cf4fd6b1c0ef7b85cdc"
 macos-x64 = "sha256:984c5b339a8d27f13c2069d9770572188f5176d2dbf7df69d025c75cb5e84512"
 
 [tools.llvm_tools]
@@ -522,11 +522,11 @@ version = "1.100.1"
 source = "packages/toolroom-registry/records"
 
 [tools.llvm_tools.hosts]
-linux-arm = "sha256:b5c927233fecb1b817f8344438c6a45b94a39c97558b8b2c8145140743ceca89"
+linux-arm64 = "sha256:b5c927233fecb1b817f8344438c6a45b94a39c97558b8b2c8145140743ceca89"
 linux-x64 = "sha256:ed8c9d61cb737be467acefed02c46f1f7bc77238c9c268d81d7d48fe5e6efdad"
-macos-arm = "sha256:e787b4c5416f864fbc41aadab971c0a1817488999ba95985e0df9110fb31dc20"
+macos-arm64 = "sha256:e787b4c5416f864fbc41aadab971c0a1817488999ba95985e0df9110fb31dc20"
 macos-x64 = "sha256:c10d6e9c6260beb0d0c3cd0d8256b20f5011a21b1afd6b1392295d3a06e682d9"
-windows-arm = "sha256:ca4042e56aaa641f9d7457871be044118cac4a18efc88f6bc9b4ca76a98ce8e2"
+windows-arm64 = "sha256:ca4042e56aaa641f9d7457871be044118cac4a18efc88f6bc9b4ca76a98ce8e2"
 windows-x64 = "sha256:7134f3e74a2b90374aadb2d491210bc5a75d4a82dcf2c12e5d730beee96f45ee"
 
 [tools.mypy]
@@ -797,11 +797,11 @@ version = "1.13.2"
 source = "packages/toolroom-registry/records"
 
 [tools.ninja.hosts]
-linux-arm = "sha256:6f41bf4fb72c55230486b1b9da739c25ac43ae3e2f5da206c7c6442049e83e96"
+linux-arm64 = "sha256:6f41bf4fb72c55230486b1b9da739c25ac43ae3e2f5da206c7c6442049e83e96"
 linux-x64 = "sha256:6ece40e1ec588d971eb9889fbd39303fc1d06a6fb60d0dc2609ba27541e9efc3"
-macos-arm = "sha256:efff2e166422acc7fc157e7621bb06e07aedd960e54034910640dcaa9a5ea063"
+macos-arm64 = "sha256:efff2e166422acc7fc157e7621bb06e07aedd960e54034910640dcaa9a5ea063"
 macos-x64 = "sha256:efff2e166422acc7fc157e7621bb06e07aedd960e54034910640dcaa9a5ea063"
-windows-arm = "sha256:5613de4ecf1e97c0389b3ef846d362e736a05ae3d4ebe4070b3e356e0fda693a"
+windows-arm64 = "sha256:5613de4ecf1e97c0389b3ef846d362e736a05ae3d4ebe4070b3e356e0fda693a"
 windows-x64 = "sha256:eff9f6afb4bf455a09ce6ba2cada794995b69d1ac8df713e7d8a191bdd1886eb"
 
 [tools.node]
@@ -809,11 +809,11 @@ version = "24.21.0"
 source = "packages/toolroom-registry/records"
 
 [tools.node.hosts]
-linux-arm = "sha256:c1f39023e1ea05b7b355b48dad2eff21f59f789153755327429ccfce050f36b2"
+linux-arm64 = "sha256:c1f39023e1ea05b7b355b48dad2eff21f59f789153755327429ccfce050f36b2"
 linux-x64 = "sha256:2e5093c160d5de499ccf0937e91dfb53a7777338f5735af0700551e80e21bf55"
-macos-arm = "sha256:245f5db80d1f8db9363ebdd390b2511bd1125edd3a13d4bdd5f5f0bf3aa184d9"
+macos-arm64 = "sha256:245f5db80d1f8db9363ebdd390b2511bd1125edd3a13d4bdd5f5f0bf3aa184d9"
 macos-x64 = "sha256:598b3611d024c5e3f84621d340536d25f9d0f0eb7fa1b8138c00b627b9b5d9cf"
-windows-arm = "sha256:c59a5bd6850cc6a3bb3b66242ad6959729304a149bb8794bfaf4b7273acb95aa"
+windows-arm64 = "sha256:c59a5bd6850cc6a3bb3b66242ad6959729304a149bb8794bfaf4b7273acb95aa"
 windows-x64 = "sha256:80a206543522eefbaa2829ce66c622e3ee4bed9087578480040e3edfc14457e2"
 
 [tools.pkgconf]
@@ -866,11 +866,11 @@ version = "1.5.2"
 source = "packages/toolroom-registry/records"
 
 [tools.pyrefly.hosts]
-linux-arm = "sha256:e0278ef0de7d6f32354eac960e8e58d055ba3e3f19ab4479e8be5f892d844f09"
+linux-arm64 = "sha256:e0278ef0de7d6f32354eac960e8e58d055ba3e3f19ab4479e8be5f892d844f09"
 linux-x64 = "sha256:31062812700a2f9ba3a2fed98776151c36a3b80e3aa8baebd1269778ad613225"
-macos-arm = "sha256:670e5a892531a98f4dba5fda829ee4a7447c983d5305eaf2fa821436cb4a9e0e"
+macos-arm64 = "sha256:670e5a892531a98f4dba5fda829ee4a7447c983d5305eaf2fa821436cb4a9e0e"
 macos-x64 = "sha256:fb81b066d22866bec386e72a82b7c4e93332050e968f8ddba054f767d5794f04"
-windows-arm = "sha256:477a9ea33fb2c11d8a4810daf381296c66c9b4b3cfafe67e69398e25597a525a"
+windows-arm64 = "sha256:477a9ea33fb2c11d8a4810daf381296c66c9b4b3cfafe67e69398e25597a525a"
 windows-x64 = "sha256:ba49a10951cb13ac9b485c5a9f8a372b8613bc4a46a3bf349650eca1cf0c5e73"
 
 [tools.pytest]
@@ -883,22 +883,22 @@ version = "0.17.6"
 source = "packages/toolroom-registry/records"
 
 [tools.ruff.hosts]
-linux-arm = "sha256:b9d069587bd22fa7f7a12db0ff9df44c1a9cb23108837f2ee811024cb9a127cf"
+linux-arm64 = "sha256:b9d069587bd22fa7f7a12db0ff9df44c1a9cb23108837f2ee811024cb9a127cf"
 linux-x64 = "sha256:342ede8cff6ee81d2d2c7051a30cebfa943c0a8122f0c525a0fdcd871c96531a"
-macos-arm = "sha256:b57ea42bdea82b98a71860dd7474239a6b7e2e8ebd870f6e6d841bcd7eda9dc8"
+macos-arm64 = "sha256:b57ea42bdea82b98a71860dd7474239a6b7e2e8ebd870f6e6d841bcd7eda9dc8"
 macos-x64 = "sha256:b97a2729ff7b56bb3845269c80c94769e2e28a8dd062b121044e6e32d3dc4b87"
-windows-arm = "sha256:bf58444c7943675b6f472551793fad45b968c56e7b7704f95ecf1e68fe856ed4"
+windows-arm64 = "sha256:bf58444c7943675b6f472551793fad45b968c56e7b7704f95ecf1e68fe856ed4"
 windows-x64 = "sha256:ccd07c602634ab47e842d1fbcba079667404f246850ddb8a253d5606cd8dc483"
 
 [tools.rumdl]
 version = "0.4.1"
-on = ["macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64"]
+on = ["linux-arm64", "linux-x64", "macos-arm64", "macos-x64", "windows-x64"]
 source = "packages/toolroom-registry/records"
 
 [tools.rumdl.hosts]
-linux-arm = "sha256:9549353d7f7f6ff914188fdb1c28e3be80b140d64d2f2db98b54baa65b541caa"
+linux-arm64 = "sha256:9549353d7f7f6ff914188fdb1c28e3be80b140d64d2f2db98b54baa65b541caa"
 linux-x64 = "sha256:f8ae51ec3ab2bd97a4cdb6634d2a79e60622847660e13551336d0cf22f91438d"
-macos-arm = "sha256:5baa6f1c7a86c40ee1bf94976b74e5e10376345006560c0446c0c65b06db013f"
+macos-arm64 = "sha256:5baa6f1c7a86c40ee1bf94976b74e5e10376345006560c0446c0c65b06db013f"
 macos-x64 = "sha256:d21a4dfb8806be89b3ff1b63b7c60afd395dda09a40c1477de3f2f5f3733af9d"
 windows-x64 = "sha256:2dce8a350fcd979678f7fcbb33007bf82312e86696d3a5944d51d2fc5e044959"
 
@@ -907,11 +907,11 @@ version = "1.100.1"
 source = "packages/toolroom-registry/records"
 
 [tools.rust.hosts]
-linux-arm = "sha256:5c14c5663917145b0151d6ea01d10fd2ebfb47aef3eac1ea7060d6362f4f1c79"
+linux-arm64 = "sha256:5c14c5663917145b0151d6ea01d10fd2ebfb47aef3eac1ea7060d6362f4f1c79"
 linux-x64 = "sha256:6bb76acb5b9b579cd28e38e4778f6e5791d5f211849e6b3b5d41acc067327601"
-macos-arm = "sha256:0739c175a9cf50fba39d517fa5c5ce090c130fefae06e8c7e89c082d2bb46317"
+macos-arm64 = "sha256:0739c175a9cf50fba39d517fa5c5ce090c130fefae06e8c7e89c082d2bb46317"
 macos-x64 = "sha256:6962f3e4ccef9f190211d3acc77c3353bcf4c377dfbd190b847453f19b2228d1"
-windows-arm = "sha256:1dbb52d2302a28e565f0c591b4c586e4338b4843829ff445d4366ac9f25a399e"
+windows-arm64 = "sha256:1dbb52d2302a28e565f0c591b4c586e4338b4843829ff445d4366ac9f25a399e"
 windows-x64 = "sha256:81c71739bbfa58ef3845aa0b4cfee9d7cc6438635c5fe172d8cf98a7c6f4b14c"
 
 [tools.ty]
@@ -919,11 +919,11 @@ version = "1.0.0"
 source = "packages/toolroom-registry/records"
 
 [tools.ty.hosts]
-linux-arm = "sha256:1cc3371d6c79d8756a42826998c9e69c9020276bdd09855e14352f8b63a8d31e"
+linux-arm64 = "sha256:1cc3371d6c79d8756a42826998c9e69c9020276bdd09855e14352f8b63a8d31e"
 linux-x64 = "sha256:c93d4339de7a90aaa6ed777c11117f31b9165a9459997c43e732f08814d58987"
-macos-arm = "sha256:ef8aeec29500434aaa51a1f7742b12cdecd7a23b8f6a733daaee77643074f133"
+macos-arm64 = "sha256:ef8aeec29500434aaa51a1f7742b12cdecd7a23b8f6a733daaee77643074f133"
 macos-x64 = "sha256:bc273d45c6db87c063f99acfaeb49705fc17d35f756ec7a0200ee850ba2a60aa"
-windows-arm = "sha256:75f750e8a2ab74cd18db2b3549b7375fe3a091ee4ac984c4446aa8968a68784a"
+windows-arm64 = "sha256:75f750e8a2ab74cd18db2b3549b7375fe3a091ee4ac984c4446aa8968a68784a"
 windows-x64 = "sha256:00ee17cb3ab926f0b6e8d078206b6413b0112f0ed262e70696e8e4ae43238bc5"
 
 [tools.typos]
@@ -931,11 +931,11 @@ version = "1.53.0"
 source = "packages/toolroom-registry/records"
 
 [tools.typos.hosts]
-linux-arm = "sha256:3f8256096e6aaa448a54f4683f972240b823ff787dd27cbbb208ed646114e4b9"
+linux-arm64 = "sha256:3f8256096e6aaa448a54f4683f972240b823ff787dd27cbbb208ed646114e4b9"
 linux-x64 = "sha256:6596f1412c39d567b7b254c1e6315b43fde1df11a096d1f95950a305b26cf02b"
-macos-arm = "sha256:0677af9a1a0be6f3fe1db0b8b67dcd22384e0e6c7dfadacf4ab9090cc007f1f5"
+macos-arm64 = "sha256:0677af9a1a0be6f3fe1db0b8b67dcd22384e0e6c7dfadacf4ab9090cc007f1f5"
 macos-x64 = "sha256:7cce1252ddd1a98d1345a1f7056c8dd19b1e0c34e72864ec2cf88bc68791658d"
-windows-arm = "sha256:0e494812da0d020317aa9f02c85ea70a2a8577d58462e47deb9188e88b3a54f4"
+windows-arm64 = "sha256:0e494812da0d020317aa9f02c85ea70a2a8577d58462e47deb9188e88b3a54f4"
 windows-x64 = "sha256:4e8e46246af76a29c30b604e448048a6ed1bb4fb03489f743ed0cbe575c9b1e0"
 
 [tools.uv]
@@ -943,11 +943,11 @@ version = "0.13.12"
 source = "packages/toolroom-registry/records"
 
 [tools.uv.hosts]
-linux-arm = "sha256:c9436c64b8412fd0e1a1e2ab75809e885be7d344b2d9eafce1fe806f2f48859b"
+linux-arm64 = "sha256:c9436c64b8412fd0e1a1e2ab75809e885be7d344b2d9eafce1fe806f2f48859b"
 linux-x64 = "sha256:24f8932d717646c4a932bf3d58865abd4df585f3f7a9a0f6a9ac5aebbdb287a6"
-macos-arm = "sha256:97bd439a4164a08e313a5a81a1f28ba69409f02f8e2746fb7a5345f584403784"
+macos-arm64 = "sha256:97bd439a4164a08e313a5a81a1f28ba69409f02f8e2746fb7a5345f584403784"
 macos-x64 = "sha256:29b331a9b63a94ba54a5ecc735e02551e92c95040641e192030ba7abe7405822"
-windows-arm = "sha256:b1f722aa9f1b66aeedc4e8a78e0a1ad6839687c33adcc32fc3df151210e0e138"
+windows-arm64 = "sha256:b1f722aa9f1b66aeedc4e8a78e0a1ad6839687c33adcc32fc3df151210e0e138"
 windows-x64 = "sha256:c1cbed5bac4850922f051b49d76bf4eb85f6584d18d9931755e998b2cd77f0f6"
 
 [tools.zensical]

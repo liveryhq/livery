@@ -294,7 +294,7 @@ def test_reconcile_tools_current_honours_skip_tools_and_subset(
     root = tmp_path / "ws"
     root.mkdir()
     lock = Lock(
-        hosts=("linux-x64", "macos-arm", "macos-x64", "windows-x64"),
+        hosts=("linux-x64", "macos-arm64", "macos-x64", "windows-x64"),
         tools={
             "alpha": Locked("1.0.0"),
             "beta": Locked("2.0.0"),

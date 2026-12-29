@@ -34,7 +34,7 @@ from livery.toolroom import (
 from toolroom_archives import make_tar, make_zip, sha
 
 HOST = "linux-x64"
-OTHER = "macos-arm"
+OTHER = "macos-arm64"
 # The fixtures are Linux-shaped; on Windows the engine judges an
 # executable by its suffix, so the fixtures carry one there.
 EXE = ".exe" if sys.platform == "win32" else ""
@@ -140,8 +140,8 @@ def test_a_host_no_spec_names_and_a_delegated_kind_are_refused(home: Home) -> No
     assert store.probe(delegated, delegated.versions[-1]) is None
     with pytest.raises(StoreError, match=r"tool: a download needs its deployment"):
         store.supply("tool", "download", "1.0.0")
-    with pytest.raises(RecordError, match="no host windows-arm"):
-        Store(home, host="windows-arm").ensure(_record("tool", artifacts), "1.0.0")
+    with pytest.raises(RecordError, match="no host windows-arm64"):
+        Store(home, host="windows-arm64").ensure(_record("tool", artifacts), "1.0.0")
 
 
 def test_an_origin_serving_the_wrong_bytes_is_refused_naming_it(

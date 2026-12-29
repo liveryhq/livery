@@ -2,4 +2,4 @@
 platform-neutral = true
 
 [toolroom]
-requires = ["rumdl@!windows-arm"]
+requires = ["rumdl@!windows-arm64"]

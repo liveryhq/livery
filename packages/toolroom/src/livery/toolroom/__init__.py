@@ -48,6 +48,9 @@ if TYPE_CHECKING:
     from livery.toolroom._catalogue import (
         sources_from_table as sources_from_table,
     )
+    from livery.toolroom._elf import LIBCS as LIBCS
+    from livery.toolroom._elf import ElfAbi as ElfAbi
+    from livery.toolroom._elf import inspect_elf as inspect_elf
     from livery.toolroom._engine import DEFAULT_WORKERS as DEFAULT_WORKERS
     from livery.toolroom._engine import LINKS as LINKS
     from livery.toolroom._engine import DamagedView as DamagedView
@@ -101,12 +104,13 @@ if TYPE_CHECKING:
     from livery.toolroom._lock import Lock as Lock
     from livery.toolroom._lock import Locked as Locked
     from livery.toolroom._lock import LockError as LockError
-    from livery.toolroom._lock import Requirement as Requirement
     from livery.toolroom._lock import resolve_lock as resolve_lock
     from livery.toolroom._record import ARCHES as ARCHES
     from livery.toolroom._record import ARCHIVE_SUFFIXES as ARCHIVE_SUFFIXES
+    from livery.toolroom._record import DEFAULT_HOSTS as DEFAULT_HOSTS
     from livery.toolroom._record import DOWNLOAD_KINDS as DOWNLOAD_KINDS
     from livery.toolroom._record import FORMATS as FORMATS
+    from livery.toolroom._record import GLIBC_LOADERS as GLIBC_LOADERS
     from livery.toolroom._record import HOSTS as HOSTS
     from livery.toolroom._record import KINDS as KINDS
     from livery.toolroom._record import LAYOUT_KEYS as LAYOUT_KEYS
@@ -132,6 +136,7 @@ if TYPE_CHECKING:
     from livery.toolroom._record import artifact_format as artifact_format
     from livery.toolroom._record import default_mode as default_mode
     from livery.toolroom._record import export_schema as export_schema
+    from livery.toolroom._record import glibc_version as glibc_version
     from livery.toolroom._record import host_key as host_key
     from livery.toolroom._record import observations as observations
     from livery.toolroom._record import origin_matches as origin_matches
@@ -142,10 +147,11 @@ if TYPE_CHECKING:
     from livery.toolroom._record import validate as validate
     from livery.toolroom._record import version_key as version_key
     from livery.toolroom._requirement import CONSTRAINT_OPS as CONSTRAINT_OPS
+    from livery.toolroom._requirement import SCOPE_FAMILIES as SCOPE_FAMILIES
     from livery.toolroom._requirement import Constraint as Constraint
+    from livery.toolroom._requirement import Requirement as Requirement
+    from livery.toolroom._requirement import RequirementError as RequirementError
     from livery.toolroom._requirement import Scope as Scope
-    from livery.toolroom._requirement import Spec as Spec
-    from livery.toolroom._requirement import SpecError as SpecError
     from livery.toolroom._signing import KEY_PREFIX as KEY_PREFIX
     from livery.toolroom._signing import KEYS_FILE as KEYS_FILE
     from livery.toolroom._signing import KEYS_SCHEMA as KEYS_SCHEMA
@@ -266,6 +272,7 @@ if TYPE_CHECKING:
     from livery.toolroom._table import (
         parse_exclude_newer as parse_exclude_newer,
     )
+    from livery.toolroom._table import parse_glibc as parse_glibc
     from livery.toolroom._table import parse_hosts as parse_hosts
     from livery.toolroom._table import parse_stub_targets as parse_stub_targets
     from livery.toolroom._table import read_table as read_table
@@ -282,6 +289,7 @@ __all__ = [
     "CONFIG_FILES",
     "CONSTRAINT_OPS",
     "DEFAULT_ENV_DIR",
+    "DEFAULT_HOSTS",
     "DEFAULT_INDEX",
     "DEFAULT_INDEX_KEY",
     "DEFAULT_INDEX_KEYS",
@@ -290,6 +298,7 @@ __all__ = [
     "ENV_META",
     "ENV_SCHEMA",
     "FORMATS",
+    "GLIBC_LOADERS",
     "GRAPH_FORMATS",
     "HOSTS",
     "KEYS_FILE",
@@ -301,6 +310,7 @@ __all__ = [
     "LAYOUT_VERSION",
     "LEGACY_ENV_DIR",
     "LEGACY_ENV_META",
+    "LIBCS",
     "LINKS",
     "LOCK_FILE",
     "MODES",
@@ -319,6 +329,7 @@ __all__ = [
     "ROLE_POINTER",
     "RUNTIMES",
     "SCHEMA_FRAGMENT",
+    "SCOPE_FAMILIES",
     "SIGNATURE_ALG",
     "SK_DEFAULT_APPLICATION",
     "SK_KEY_PREFIX",
@@ -345,6 +356,7 @@ __all__ = [
     "DelegatedKey",
     "Delta",
     "Deployment",
+    "ElfAbi",
     "Ensured",
     "Env",
     "EnvError",
@@ -367,10 +379,9 @@ __all__ = [
     "RecordDelta",
     "RecordError",
     "Requirement",
+    "RequirementError",
     "Scope",
     "SignatureError",
-    "Spec",
-    "SpecError",
     "Store",
     "StoreError",
     "StubTarget",
@@ -415,9 +426,11 @@ __all__ = [
     "fetch_file",
     "fetch_json",
     "generate_keypair",
+    "glibc_version",
     "host_key",
     "index_label",
     "index_source",
+    "inspect_elf",
     "is_records",
     "is_script_target",
     "key_id",
@@ -428,6 +441,7 @@ __all__ = [
     "observations",
     "origin_matches",
     "parse_exclude_newer",
+    "parse_glibc",
     "parse_hosts",
     "parse_openssh_public_key",
     "parse_root_keys",
@@ -494,6 +508,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Component": ("livery.toolroom._record", "Component"),
     "Constraint": ("livery.toolroom._requirement", "Constraint"),
     "DEFAULT_ENV_DIR": ("livery.toolroom._env", "DEFAULT_ENV_DIR"),
+    "DEFAULT_HOSTS": ("livery.toolroom._record", "DEFAULT_HOSTS"),
     "DEFAULT_INDEX": ("livery.toolroom._catalogue", "DEFAULT_INDEX"),
     "DEFAULT_INDEX_KEY": ("livery.toolroom._catalogue", "DEFAULT_INDEX_KEY"),
     "DEFAULT_INDEX_KEYS": ("livery.toolroom._catalogue", "DEFAULT_INDEX_KEYS"),
@@ -505,6 +520,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "DelegatedKey": ("livery.toolroom._signing", "DelegatedKey"),
     "ENV_META": ("livery.toolroom._env", "ENV_META"),
     "ENV_SCHEMA": ("livery.toolroom._env", "ENV_SCHEMA"),
+    "ElfAbi": ("livery.toolroom._elf", "ElfAbi"),
     "Ensured": ("livery.toolroom._engine", "Ensured"),
     "Env": ("livery.toolroom._env", "Env"),
     "EnvError": ("livery.toolroom._env", "EnvError"),
@@ -512,6 +528,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "FORMATS": ("livery.toolroom._record", "FORMATS"),
     "FetchError": ("livery.toolroom._fetch", "FetchError"),
     "Fetched": ("livery.toolroom._engine", "Fetched"),
+    "GLIBC_LOADERS": ("livery.toolroom._record", "GLIBC_LOADERS"),
     "GRAPH_FORMATS": ("livery.toolroom._lock", "GRAPH_FORMATS"),
     "Graph": ("livery.toolroom._lock", "Graph"),
     "HOSTS": ("livery.toolroom._record", "HOSTS"),
@@ -525,6 +542,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "LAYOUT_VERSION": ("livery.toolroom._home", "LAYOUT_VERSION"),
     "LEGACY_ENV_DIR": ("livery.toolroom._env", "LEGACY_ENV_DIR"),
     "LEGACY_ENV_META": ("livery.toolroom._env", "LEGACY_ENV_META"),
+    "LIBCS": ("livery.toolroom._elf", "LIBCS"),
     "LINKS": ("livery.toolroom._engine", "LINKS"),
     "LOCK_FILE": ("livery.toolroom._lock", "LOCK_FILE"),
     "Layout": ("livery.toolroom._record", "Layout"),
@@ -555,10 +573,10 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Record": ("livery.toolroom._record", "Record"),
     "RecordDelta": ("livery.toolroom._record", "Delta"),
     "RecordError": ("livery.toolroom._record", "RecordError"),
-    "Requirement": ("livery.toolroom._lock", "Requirement"),
+    "Requirement": ("livery.toolroom._requirement", "Requirement"),
+    "RequirementError": ("livery.toolroom._requirement", "RequirementError"),
     "Scope": ("livery.toolroom._requirement", "Scope"),
-    "Spec": ("livery.toolroom._requirement", "Spec"),
-    "SpecError": ("livery.toolroom._requirement", "SpecError"),
+    "SCOPE_FAMILIES": ("livery.toolroom._requirement", "SCOPE_FAMILIES"),
     "SCHEMA_FRAGMENT": ("livery.toolroom._table", "SCHEMA_FRAGMENT"),
     "SIGNATURE_ALG": ("livery.toolroom._signing", "SIGNATURE_ALG"),
     "STUBS_META": ("livery.toolroom._env", "STUBS_META"),
@@ -608,12 +626,15 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "fetch_file": ("livery.toolroom._fetch", "fetch_file"),
     "fetch_json": ("livery.toolroom._fetch", "fetch_json"),
     "generate_keypair": ("livery.toolroom._signing", "generate_keypair"),
+    "glibc_version": ("livery.toolroom._record", "glibc_version"),
     "host_key": ("livery.toolroom._record", "host_key"),
+    "inspect_elf": ("livery.toolroom._elf", "inspect_elf"),
     "key_id": ("livery.toolroom._signing", "key_id"),
     "npm_cli": ("livery.toolroom._engine", "npm_cli"),
     "observations": ("livery.toolroom._record", "observations"),
     "origin_matches": ("livery.toolroom._record", "origin_matches"),
     "parse_exclude_newer": ("livery.toolroom._table", "parse_exclude_newer"),
+    "parse_glibc": ("livery.toolroom._table", "parse_glibc"),
     "parse_hosts": ("livery.toolroom._table", "parse_hosts"),
     "parse_stub_targets": ("livery.toolroom._table", "parse_stub_targets"),
     "patch_stub_targets_toml": ("livery.toolroom._stubs", "patch_stub_targets_toml"),

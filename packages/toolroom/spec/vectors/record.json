@@ -7,7 +7,7 @@
           "name": "tea",
           "description": "Example CLI",
           "kind": "download",
-          "hosts": ["linux-x64", "macos-arm"],
+          "hosts": ["linux-x64", "macos-arm64"],
           "layout": {
             "root": "tea-$version",
             "entry_points": ["bin/tea"],
@@ -15,7 +15,7 @@
             "env": { "TEA_HOME": "$package" }
           },
           "host_layouts": {
-            "macos-arm": { "format": "zip" }
+            "macos-arm64": { "format": "zip" }
           }
         },
         {
@@ -26,7 +26,7 @@
               "url": "https://example.test/tea-1.0.0-linux.tar.gz",
               "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
-            "macos-arm": {
+            "macos-arm64": {
               "url": "https://example.test/tea-1.0.0-macos.bin",
               "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
             }
@@ -38,7 +38,7 @@
           "canonical": "{\"entry_points\":[\"bin/tea\"],\"env\":{\"TEA_HOME\":\"$package\"},\"exclude\":[],\"file\":\"\",\"format\":\"\",\"paths\":[\"bin\"],\"root\":\"tea-$version\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"shims\":{},\"url\":\"https://example.test/tea-1.0.0-linux.tar.gz\"}",
           "digest": "sha256:68df671a3a7a06936a0fb2bd4445e100445195675048d45077fb2e88bad7953e"
         },
-        "macos-arm": {
+        "macos-arm64": {
           "canonical": "{\"entry_points\":[\"bin/tea\"],\"env\":{\"TEA_HOME\":\"$package\"},\"exclude\":[],\"file\":\"\",\"format\":\"zip\",\"paths\":[\"bin\"],\"root\":\"tea-$version\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"shims\":{},\"url\":\"https://example.test/tea-1.0.0-macos.bin\"}",
           "digest": "sha256:f30102a4759cbbfd9ac17eebbee0dc9a0b9c5f291c825e1ad80276852236281b"
         }

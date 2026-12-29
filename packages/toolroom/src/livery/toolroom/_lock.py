@@ -34,15 +34,9 @@ from typing import Any
 
 from livery.strongroom import Digest, FormatError, digest_of
 from livery.toolroom._catalogue import Catalogue, CatalogueError, Listed
-from livery.toolroom._record import DOWNLOAD_KINDS, HOSTS, version_key
-from livery.toolroom._requirement import (
-    Constraint,
-    Scope,
-    Spec,
-    SpecError,
-    _highest_floor,
-)
-from livery.toolroom._table import TableError, parse_exclude_newer
+from livery.toolroom._record import DOWNLOAD_KINDS, HOSTS, version_key, version_tuple
+from livery.toolroom._requirement import Requirement
+from livery.toolroom._table import TableError, parse_exclude_newer, parse_glibc
 
 LOCK_FILE = "toolroom.lock"
 """The lock's name at the repository root."""
@@ -63,99 +57,6 @@ _GRAPH_KEYS = frozenset({"format", "digest", "by", "content"})
 
 class LockError(ValueError):
     """A requirement the catalogue cannot satisfy, or a malformed lockfile."""
-
-
-@dataclass(frozen=True)
-class Requirement:
-    """One site's requirement of a tool: a floor, or any version, on some hosts or all.
-
-    Attributes:
-        name: The tool's name.
-        floor: The highest ``>=`` floor target; empty when no ``>=``
-            comparator is declared.
-        site: Where the requirement was declared, for a refusal.
-        hosts: The hosts the requirement applies to, each a platform
-            (``windows``, every locked host of that platform) or a
-            host key (``windows-x64``); empty for every locked host.
-        optional: Whether ``?`` marks it optional: locked where the
-            catalogue can serve it, never refused.
-        exclude: The platforms and host keys ``!`` removes from its
-            hosts.
-        constraints: Parsed version constraints in declaration order.
-    """
-
-    name: str
-    floor: str = ""
-    site: str = ""
-    hosts: tuple[str, ...] = ()
-    optional: bool = False
-    exclude: tuple[str, ...] = ()
-    constraints: tuple[Constraint, ...] = ()
-
-    def __post_init__(self) -> None:
-        if self.floor and not self.constraints:
-            object.__setattr__(
-                self, "constraints", (Constraint.parse(f">={self.floor}"),)
-            )
-        elif self.constraints and not self.floor:
-            object.__setattr__(self, "floor", _highest_floor(self.constraints))
-
-    @classmethod
-    def parse(cls, text: str, *, site: str = "") -> Requirement:
-        """A requirement from its spelling, ``name?<constraints>@scope``.
-
-        Every part after the name is optional.
-
-        ``?`` marks it optional. The scope after ``@`` is comma-separated
-        platforms or host keys, each excluded with a leading ``!``:
-        ``dotnet_coverage@windows``, ``tea>=1.1@linux,macos-arm``,
-        ``docker?@!windows-arm``. The grammar is
-        [livery.toolroom.Spec][]'s; a tool requirement takes
-        no options.
-
-        Raises:
-            LockError: for a spelling that is none of these, or a
-                scope naming no host or a token that is neither a
-                platform nor a host key.
-        """
-        where = site or "a requirement"
-        try:
-            spec = Spec.parse(text, where=where)
-        except SpecError as error:
-            raise LockError(str(error)) from None
-        if spec.options:
-            raise LockError(
-                f"{where}: {text!r} names options; a tool requirement takes"
-                " none, spell it `name?<constraints>@scope`"
-            )
-        return cls(
-            spec.name,
-            spec.floor,
-            site,
-            spec.scope.include,
-            spec.optional,
-            spec.scope.exclude,
-            spec.constraints,
-        )
-
-    def __str__(self) -> str:
-        return str(
-            Spec(
-                self.name,
-                optional=self.optional,
-                floor=self.floor,
-                scope=Scope(self.hosts, self.exclude),
-                constraints=self.constraints,
-            )
-        )
-
-    def satisfied_by(self, version: str) -> bool:
-        """Whether *version* satisfies every declared constraint."""
-        return all(c.satisfied_by(version) for c in self.constraints)
-
-    def on(self, locked: Iterable[str]) -> tuple[str, ...]:
-        """The hosts of *locked* this requirement applies to, in their order."""
-        return Scope(self.hosts, self.exclude).hosts(locked)
 
 
 @dataclass(frozen=True)
@@ -363,7 +264,7 @@ class Lock:
             or not isinstance(tools, dict)
         ):
             raise LockError(
-                f"{where}: the lock names hosts outside the six, or no tools"
+                f"{where}: the lock names hosts outside {', '.join(HOSTS)}, or no tools"
             )
         locked: dict[str, Locked] = {}
         for name, entry in tools.items():
@@ -487,6 +388,7 @@ def resolve_lock(
     env_tools: Mapping[str, str] | Iterable[str] = (),
     exclude_newer: datetime | str | None = None,
     now: datetime | None = None,
+    glibc: str = "",
 ) -> Lock:
     """The lock for *requirements* against *catalogue*, on *hosts*.
 
@@ -525,6 +427,12 @@ def resolve_lock(
     for host in locked_hosts:
         if host not in HOSTS:
             raise LockError(f"host {host!r} is not one of {', '.join(HOSTS)}")
+    max_glibc = ""
+    if glibc.strip():
+        try:
+            max_glibc = parse_glibc(glibc)
+        except TableError as error:
+            raise LockError(str(error)) from None
     cutoff: datetime | None = None
     if isinstance(exclude_newer, str):
         if exclude_newer.strip():
@@ -600,11 +508,18 @@ def resolve_lock(
             if required:
                 version = (
                     held.version
-                    if held is not None and _eligible(listed, held.version, wants, must)
-                    else _newest(listed, wants, must, cutoff=cutoff)
+                    if held is not None
+                    and _eligible(
+                        listed, held.version, wants, must, max_glibc=max_glibc
+                    )
+                    else _newest(
+                        listed, wants, must, cutoff=cutoff, max_glibc=max_glibc
+                    )
                 )
             else:
-                found = _newest_anywhere(listed, wants, may, held, cutoff=cutoff)
+                found = _newest_anywhere(
+                    listed, wants, may, held, cutoff=cutoff, max_glibc=max_glibc
+                )
                 if found is None:
                     notes.append(
                         f"{name}: optional, and no version satisfying"
@@ -618,7 +533,11 @@ def resolve_lock(
                 if is_env
                 else (
                     *must,
-                    *(host for host in may if _resolves(listed, version, (host,))),
+                    *(
+                        host
+                        for host in may
+                        if _resolves(listed, version, (host,), max_glibc=max_glibc)
+                    ),
                 )
             )
         on = tuple(host for host in locked_hosts if host in reach)
@@ -711,6 +630,7 @@ def _newest_anywhere(
     held: Locked | None,
     *,
     cutoff: datetime | None = None,
+    max_glibc: str = "",
 ) -> str | None:
     """For an optional tool: the version to lock, or None when none resolves anywhere.
 
@@ -720,7 +640,9 @@ def _newest_anywhere(
     """
 
     def reaches(version: str) -> bool:
-        return any(_resolves(listed, version, (host,)) for host in hosts)
+        return any(
+            _resolves(listed, version, (host,), max_glibc=max_glibc) for host in hosts
+        )
 
     if (
         held is not None
@@ -742,21 +664,50 @@ def _newest_anywhere(
     return None
 
 
+def _padded_glibc_ok(required: str, limit: str) -> bool:
+    req = version_tuple(required)
+    cap = version_tuple(limit)
+    width = max(len(req), len(cap))
+    return (*req, *(0,) * (width - len(req))) <= (*cap, *(0,) * (width - len(cap)))
+
+
 def _eligible(
-    listed: Listed, version: str, wants: list[Requirement], hosts: tuple[str, ...]
+    listed: Listed,
+    version: str,
+    wants: list[Requirement],
+    hosts: tuple[str, ...],
+    *,
+    max_glibc: str = "",
 ) -> bool:
     return (
         version in listed.versions
         and not listed.yanked.get(version)
         and all(want.satisfied_by(version) for want in wants)
-        and _resolves(listed, version, hosts)
+        and _resolves(listed, version, hosts, max_glibc=max_glibc)
     )
 
 
-def _resolves(listed: Listed, version: str, hosts: tuple[str, ...]) -> bool:
+def _resolves(
+    listed: Listed,
+    version: str,
+    hosts: tuple[str, ...],
+    *,
+    max_glibc: str = "",
+) -> bool:
     if listed.kind not in DOWNLOAD_KINDS:
         return True
-    return all(host in listed.hosts.get(version, {}) for host in hosts)
+    for host in hosts:
+        if listed.deployment_digest(version, host) is None:
+            return False
+        if max_glibc and host in ("linux-x64", "linux-arm64"):
+            libc, min_glibc = listed.abi_for(version, host)
+            if (
+                libc == "glibc"
+                and min_glibc
+                and not _padded_glibc_ok(min_glibc, max_glibc)
+            ):
+                return False
+    return True
 
 
 def _newest(
@@ -765,6 +716,7 @@ def _newest(
     hosts: tuple[str, ...],
     *,
     cutoff: datetime | None = None,
+    max_glibc: str = "",
 ) -> str:
     """The newest version satisfying every floor, *cutoff*, and host, or a refusal."""
     ordered = sorted(listed.versions, key=version_key)
@@ -802,12 +754,17 @@ def _newest(
             f"{listed.name}: no version satisfies {declared}; the newest version"
             f" listed is {live[-1] if live else 'none'}"
         )
-    resolving = [v for v in satisfying if _resolves(listed, v, hosts)]
+    resolving = [
+        v for v in satisfying if _resolves(listed, v, hosts, max_glibc=max_glibc)
+    ]
     if resolving:
         return resolving[-1]
     for host in hosts:
-        if not any(host in listed.hosts.get(v, {}) for v in satisfying):
-            first = next((v for v in live if host in listed.hosts.get(v, {})), None)
+        if not any(listed.deployment_digest(v, host) is not None for v in satisfying):
+            first = next(
+                (v for v in live if listed.deployment_digest(v, host) is not None),
+                None,
+            )
             if first is None:
                 raise LockError(
                     f"{listed.name}: no version has host {host}; the lock covers"
@@ -818,6 +775,23 @@ def _newest(
                 f" {', '.join(str(w) for w in constrained) or 'the requirement'} has"
                 f" host {host}; the first version that has it is {first}"
             )
+        if max_glibc and host in ("linux-x64", "linux-arm64"):
+            glibc_reqs = [
+                listed.abi_for(v, host)[1]
+                for v in satisfying
+                if listed.deployment_digest(v, host) is not None
+                and listed.abi_for(v, host)[0] == "glibc"
+                and listed.abi_for(v, host)[1]
+            ]
+            if glibc_reqs and not any(
+                _padded_glibc_ok(req, max_glibc) for req in glibc_reqs
+            ):
+                lowest = min(glibc_reqs, key=version_tuple)
+                raise LockError(
+                    f"{listed.name}: no matching version for {host} fits"
+                    f" [toolroom] glibc = {max_glibc!r}; lowest required min_glibc"
+                    f" is {lowest}"
+                )
     raise LockError(  # pragma: no cover - every host is had by some version above
         f"{listed.name}: no version resolves on every locked host"
     )
@@ -828,6 +802,9 @@ def _locked(
 ) -> Locked:
     if listed.kind not in DOWNLOAD_KINDS:
         return Locked(version, on=scope)
-    return Locked(
-        version, {host: listed.hosts[version][host] for host in hosts}, on=scope
-    )
+    digests: dict[str, Digest] = {}
+    for host in hosts:
+        digest = listed.deployment_digest(version, host)
+        assert digest is not None
+        digests[host] = digest
+    return Locked(version, digests, on=scope)

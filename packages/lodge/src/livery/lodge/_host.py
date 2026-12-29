@@ -43,7 +43,7 @@ HEALTH_TIMEOUT = 60.0
 
 
 def runner_label(lodge_name: str, host: str, number: int) -> str:
-    """Return runner label ``<lodge>-<host>-<nn>`` (e.g. ``smoke-macos-arm-01``)."""
+    """Return runner label ``<lodge>-<host>-<nn>`` (e.g. ``smoke-macos-arm64-01``)."""
     return f"{lodge_name}-{host}-{number:02d}"
 
 

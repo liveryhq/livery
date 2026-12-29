@@ -13,7 +13,7 @@ import pytest
 
 from livery.footman import Failed
 from livery.toolroom import (
-    HOSTS,
+    DEFAULT_HOSTS,
     Catalogue,
     Home,
     Record,
@@ -220,7 +220,7 @@ packages:
         "ruff-aarch64-apple-darwin.tar.gz": (
             "tar",
             "ruff-aarch64-apple-darwin/ruff",
-            b"#!/bin/sh\necho ruff macos-arm\n",
+            b"#!/bin/sh\necho ruff macos-arm64\n",
         ),
         "ruff-x86_64-apple-darwin.tar.gz": (
             "tar",
@@ -235,7 +235,7 @@ packages:
         "ruff-aarch64-unknown-linux-gnu.tar.gz": (
             "tar",
             "ruff-aarch64-unknown-linux-gnu/ruff",
-            b"#!/bin/sh\necho ruff linux-arm\n",
+            b"#!/bin/sh\necho ruff linux-arm64\n",
         ),
         "ruff-x86_64-pc-windows-msvc.zip": (
             "zip",
@@ -300,7 +300,7 @@ def test_convert_only_ruff_produces_verifiable_and_lockable_record(
 
     record = Record.load(out_dir / "ruff.jsonl")
     assert record.kind == "download"
-    assert record.hosts == HOSTS
+    assert record.hosts == DEFAULT_HOSTS
     assert record.verify == {"method": "checksum", "file": "{asset}.sha256"}
     assert record.allowed_origins == ("https://github.com/astral-sh/ruff/releases/",)
     assert "fast Python linter" in record.description
@@ -315,7 +315,7 @@ def test_convert_only_ruff_produces_verifiable_and_lockable_record(
     # Accepted by fm toolroom.verify across all 6 hosts.
     report = _ingest.verify(record, "0.15.14", store=store)
     assert report.passed, [str(f) for f in report.findings]
-    assert report.hosts == HOSTS
+    assert report.hosts == DEFAULT_HOSTS
 
     # Lockable across hosts via built index and Catalogue.
     index_dir = tmp_path / "index"
@@ -327,11 +327,11 @@ def test_convert_only_ruff_produces_verifiable_and_lockable_record(
     lock = resolve_lock(
         catalogue,
         [Requirement.parse("ruff>=0.15.0")],
-        hosts=("linux-x64", "macos-arm", "windows-x64"),
+        hosts=("linux-x64", "macos-arm64", "windows-x64"),
     )
     locked = lock.tools["ruff"]
     assert locked.version == "0.15.14"
-    assert set(locked.hosts) == {"linux-x64", "macos-arm", "windows-x64"}
+    assert set(locked.hosts) == {"linux-x64", "macos-arm64", "windows-x64"}
 
 
 # --- Rename mapping, all 5 download backends, and verify rules ----------------

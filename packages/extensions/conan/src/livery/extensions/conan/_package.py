@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import re
 import tempfile
 import threading
@@ -547,7 +546,7 @@ def cache_name(name: str, version: str, host: str = "") -> str:
     return CACHE_NAME.format(
         name=name,
         version=version,
-        host=host or host_key(platform.system(), platform.machine()),
+        host=host or host_key(),
     )
 
 

@@ -116,6 +116,18 @@
             "sha256": {
               "type": "string",
               "pattern": "^[a-f0-9]{64}$"
+            },
+            "libc": {
+              "type": "string",
+              "enum": [
+                "static",
+                "glibc",
+                "musl"
+              ]
+            },
+            "min_glibc": {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)+$"
             }
           }
         },
@@ -132,6 +144,18 @@
               "items": {
                 "$ref": "#/$defs/Component"
               }
+            },
+            "libc": {
+              "type": "string",
+              "enum": [
+                "static",
+                "glibc",
+                "musl"
+              ]
+            },
+            "min_glibc": {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)+$"
             }
           }
         }
@@ -198,12 +222,14 @@
           "items": {
             "type": "string",
             "enum": [
-              "macos-arm",
-              "macos-x64",
+              "linux-arm64",
+              "linux-arm64-musl",
               "linux-x64",
-              "linux-arm",
-              "windows-x64",
-              "windows-arm"
+              "linux-x64-musl",
+              "macos-arm64",
+              "macos-x64",
+              "windows-arm64",
+              "windows-x64"
             ]
           },
           "uniqueItems": true
@@ -241,12 +267,14 @@
           "type": "object",
           "propertyNames": {
             "enum": [
-              "macos-arm",
-              "macos-x64",
+              "linux-arm64",
+              "linux-arm64-musl",
               "linux-x64",
-              "linux-arm",
-              "windows-x64",
-              "windows-arm"
+              "linux-x64-musl",
+              "macos-arm64",
+              "macos-x64",
+              "windows-arm64",
+              "windows-x64"
             ]
           },
           "additionalProperties": {
@@ -297,12 +325,14 @@
           "type": "object",
           "propertyNames": {
             "enum": [
-              "macos-arm",
-              "macos-x64",
+              "linux-arm64",
+              "linux-arm64-musl",
               "linux-x64",
-              "linux-arm",
-              "windows-x64",
-              "windows-arm"
+              "linux-x64-musl",
+              "macos-arm64",
+              "macos-x64",
+              "windows-arm64",
+              "windows-x64"
             ]
           },
           "additionalProperties": {
@@ -316,12 +346,14 @@
           "type": "object",
           "propertyNames": {
             "enum": [
-              "macos-arm",
-              "macos-x64",
+              "linux-arm64",
+              "linux-arm64-musl",
               "linux-x64",
-              "linux-arm",
-              "windows-x64",
-              "windows-arm"
+              "linux-x64-musl",
+              "macos-arm64",
+              "macos-x64",
+              "windows-arm64",
+              "windows-x64"
             ]
           },
           "additionalProperties": {

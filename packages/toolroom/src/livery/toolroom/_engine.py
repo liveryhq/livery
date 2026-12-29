@@ -261,9 +261,7 @@ class Fetched:
 
 
 def _default_host() -> str:
-    import platform
-
-    return host_key(platform.system(), platform.machine())
+    return host_key()
 
 
 def _download(url: str) -> bytes:

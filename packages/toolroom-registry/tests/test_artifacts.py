@@ -23,7 +23,7 @@ from livery.toolroom_registry import (
 from livery.toolroom_registry import _tasks as tools
 from toolroom_registry_readings import history, isolate, save, with_flags
 
-LINUX, MAC, ARM, WIN = "linux-x64", "macos-arm", "linux-arm", "windows-x64"
+LINUX, MAC, ARM, WIN = "linux-x64", "macos-arm64", "linux-arm64", "windows-x64"
 _ASSET_NAMES = {
     LINUX: "tool_{v}_Linux_x86_64.zip",
     MAC: "tool_{v}_macOS_arm64.zip",
@@ -225,16 +225,16 @@ def test_hosts_without_an_asset_are_absent_and_the_rest_are_hashed_and_landed(
     assert done.absent == (ARM,)
     assert set(done.found) == {LINUX, MAC, WIN}
     # The record's hosts grow in the canonical order; the version's artifacts too.
-    assert record.hosts == (MAC, LINUX, WIN)
+    assert record.hosts == (LINUX, MAC, WIN)
     delta = record.delta_for("1.0.0")
-    assert delta.hosts == (MAC, LINUX, WIN)
+    assert delta.hosts == (LINUX, MAC, WIN)
     for host, (asset, size) in done.found.items():
         assert delta.artifacts[host].sha256 == digest_of(payloads[asset]).encoded
         assert size == len(payloads[asset])
         assert delta.artifacts[host].url.endswith(asset)
     lines = done.lines("tool")
     assert lines[0] == "  tool 1.0.0: 3 artifact(s) recorded"
-    assert lines[-1] == "    no asset for linux-arm"
+    assert lines[-1] == "    no asset for linux-arm64"
     # The bytes were landed: the ingest verification stages them with no origin.
     from livery.toolroom_registry import _ingest
 
@@ -282,7 +282,7 @@ def test_the_verb_records_saves_and_runs_the_nine_checks(
     assert "  tool 1.0.0: 3 artifact(s) recorded" in out
     assert "every check passed on 3 host(s)" in out
     saved = _surfaces.load(records / "tool.jsonl")
-    assert saved is not None and saved.hosts_of("1.0.0") == (MAC, LINUX, WIN)
+    assert saved is not None and saved.hosts_of("1.0.0") == (LINUX, MAC, WIN)
 
 
 def test_the_verb_is_red_on_a_finding_with_the_artifacts_saved(
@@ -350,7 +350,7 @@ def test_the_assembler_records_artifacts_for_a_fresh_forge_version_only(
     assert list(found.artifacts) == ["tool"]
     assert found.artifacts["tool"][0] == "  tool 1.1.0: 3 artifact(s) recorded"
     moved = _surfaces.load(records / "tool.jsonl")
-    assert moved is not None and moved.hosts_of("1.1.0") == (MAC, LINUX, WIN)
+    assert moved is not None and moved.hosts_of("1.1.0") == (LINUX, MAC, WIN)
     assert moved.hosts_of("1.0.0") == ()  # history is not backfilled here
     still = _surfaces.load(records / "pytool.jsonl")
     assert still is not None and still.hosts == () and still.hosts_of("1.1.0") == ()
@@ -495,7 +495,7 @@ def test_fetch_error_converts_to_artifact_error_without_aborting_siblings(
     assert any("HTTP 502 Bad Gateway" in line for line in found.artifacts["tool"])
     saved_other = _surfaces.load(records / "other.jsonl")
     assert saved_other is not None and saved_other.hosts_of("1.1.0") == (
-        MAC,
         LINUX,
+        MAC,
         WIN,
     )

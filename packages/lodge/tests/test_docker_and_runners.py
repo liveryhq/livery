@@ -44,10 +44,10 @@ def docker_lodge_env(
     monkeypatch.setenv("WORKSHOP_CONFIG_CACHE_DIR", str(wc_cache))
     monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data_root)
     monkeypatch.setattr("livery.lodge._tools.data_dir", lambda: data_root)
-    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm64")
     monkeypatch.setattr(runners_mod, "DOCKER_BRIDGE_IP", lambda: "")
-    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
-    monkeypatch.setattr(docker_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm64")
+    monkeypatch.setattr(docker_mod, "this_host", lambda: "macos-arm64")
 
     fake_forge = FakeForge()
     docker_calls: list[list[str]] = []
@@ -187,26 +187,26 @@ def test_refuses_host_mode_gitlab_and_docker_port_collision(
 def test_runner_specs_emulation_and_networking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # On Apple Silicon (macos-arm):
-    native = parse_runners("host*2", native_host="macos-arm")
+    # On Apple Silicon (macos-arm64):
+    native = parse_runners("host*2", native_host="macos-arm64")
     assert len(native) == 2
     assert all(
-        s.kind == "host" and s.arch == "macos-arm" and not s.emulated for s in native
+        s.kind == "host" and s.arch == "macos-arm64" and not s.emulated for s in native
     )
     assert native[0].cache_suffix == ""
 
-    rosetta = parse_runners("host:macos-x64", native_host="macos-arm")
+    rosetta = parse_runners("host:macos-x64", native_host="macos-arm64")
     assert rosetta == (
         RunnerSpec(kind="host", arch="macos-x64", emulated=True, raw="host:macos-x64"),
     )
     assert rosetta[0].cache_suffix == "-macos-x64"
 
     # Container default matches machine arch (no forced amd64 emulation!).
-    c_default = parse_runners("container", native_host="macos-arm")
-    assert c_default[0].arch == "linux-arm"
+    c_default = parse_runners("container", native_host="macos-arm64")
+    assert c_default[0].arch == "linux-arm64"
     assert c_default[0].emulated is False
 
-    c_x64 = parse_runners("container:linux-x64", native_host="macos-arm")
+    c_x64 = parse_runners("container:linux-x64", native_host="macos-arm64")
     assert c_x64[0].emulated is True
     assert c_x64[0].docker_platform == "linux/amd64"
     assert c_x64[0].cache_suffix == "-linux-x64"
@@ -255,8 +255,8 @@ def test_compose_yaml_omits_platform_for_native_and_sets_for_emulated(
 ) -> None:
     del docker_lodge_env
     target = lodge("compose-check")
-    native_spec = parse_runners("container:linux-arm", native_host="macos-arm")[0]
-    emu_spec = parse_runners("container:linux-x64", native_host="macos-arm")[0]
+    native_spec = parse_runners("container:linux-arm64", native_host="macos-arm64")[0]
+    emu_spec = parse_runners("container:linux-x64", native_host="macos-arm64")[0]
 
     yaml_native = render_compose_yaml(
         target,
@@ -264,7 +264,7 @@ def test_compose_yaml_omits_platform_for_native_and_sets_for_emulated(
         include_forge=True,
         port=54321,
         public_host="localhost",
-        container_runners=[(1, native_spec, "compose-check-linux-arm-01")],
+        container_runners=[(1, native_spec, "compose-check-linux-arm64-01")],
         with_docker=False,
     )
     assert f"name: {compose_project('compose-check')}" in yaml_native
@@ -308,7 +308,7 @@ def test_docker_gitea_and_gitlab_host_runner_lifecycle(
     )
     assert gt.mode == "docker"
     assert gt.forge_kind == "gitea"
-    assert gt.runner_labels == ("gt-dk-linux-arm-01",)
+    assert gt.runner_labels == ("gt-dk-linux-arm64-01",)
     assert (gt.directory / "compose.yaml").is_file()
     assert fake_forge.get_repo("livery", "workshop-config") is not None
     assert "gt-dk: docker/gitea" in describe(gt)
@@ -328,7 +328,7 @@ def test_docker_gitea_and_gitlab_host_runner_lifecycle(
     )
     assert gl.mode == "docker"
     assert gl.forge_kind == "gitlab"
-    assert gl.runner_labels == ("gl-smoke-macos-arm-01",)
+    assert gl.runner_labels == ("gl-smoke-macos-arm64-01",)
     # gt-dk preview + gl-smoke host runner + gl-smoke preview.
     assert len(spawned) == 3
     assert 'host = "gitlab-ci"' in config_text("gl-smoke")
@@ -340,7 +340,7 @@ def test_docker_gitea_and_gitlab_host_runner_lifecycle(
 
     # Restart host gitlab-runner without touching GitLab container.
     restarted = restart("gl-smoke", runner=1)
-    assert any("gl-smoke-macos-arm-01 restarted" in line for line in restarted)
+    assert any("gl-smoke-macos-arm64-01 restarted" in line for line in restarted)
 
     # Concurrent isolation: distinct ports, projects, and workshop-config caches.
     assert gt.port != gl.port

@@ -7,71 +7,79 @@ import pytest
 from livery.toolroom import (
     CONSTRAINT_OPS,
     HOSTS,
+    SCOPE_FAMILIES,
     Constraint,
-    LockError,
     Requirement,
+    RequirementError,
     Scope,
-    Spec,
-    SpecError,
 )
 
 # The refusals first.
 
 
 def test_an_unknown_scope_token_refuses_naming_the_tokens() -> None:
-    with pytest.raises(SpecError) as caught:
-        Spec.parse("tea@!windwos", where="here")
+    with pytest.raises(RequirementError) as caught:
+        Requirement.parse("tea@!windwos", where="here")
+    assert caught.value.code == "unknown_scope_token"
     text = str(caught.value)
-    assert text.startswith("here: 'windwos' in 'tea@!windwos' is neither a platform")
-    assert "(windows, macos, linux)" in text and "windows-arm" in text
-    with pytest.raises(SpecError, match=r"here: 'tea@' names no host after @"):
-        Spec.parse("tea@", where="here")
+    assert "windwos" in text
+    assert "linux-glibc" in text and "linux-musl" in text and "windows-arm64" in text
+    with pytest.raises(RequirementError) as empty_caught:
+        Requirement.parse("tea@", where="here")
+    assert empty_caught.value.code == "empty_scope"
+    assert "tea@" in str(empty_caught.value)
 
 
 def test_a_spelling_outside_the_grammar_refuses() -> None:
-    for text in ("ruff>=", "[slim]", "ruff[slim"):
-        with pytest.raises(SpecError):
-            Spec.parse(text, where="here")
-    for text in ("ruff^1", "ruff~1", "ruff~=1", "ruff=1"):
-        with pytest.raises(SpecError, match=r"supported operators are >=, >, <=, <"):
-            Spec.parse(text, where="here")
-    for text in ("ruff>=0.5,", "ruff,>=0.5", "ruff>=0.5,,<0.6"):
-        with pytest.raises(SpecError, match="empty constraint clause"):
-            Spec.parse(text, where="here")
-    with pytest.raises(SpecError, match="no supported operator"):
-        Spec.parse("ruff 0.5", where="here")
-    with pytest.raises(SpecError, match="not a numeric version target"):
-        Spec.parse("ruff>=nightly", where="here")
-    with pytest.raises(SpecError, match=r"wildcard '\.\*' is only supported"):
-        Spec.parse("node>=22.*", where="here")
-    with pytest.raises(SpecError, match=r"wildcard '\*' is only supported"):
-        Spec.parse("node==22.*.1", where="here")
-    with pytest.raises(SpecError, match="dot-separated ASCII digits"):
-        Spec.parse("openssh==10.4p1.*", where="here")
-    with pytest.raises(SpecError, match=r"names an option that is not a name: ''"):
-        Spec.parse("llvm[]", where="here")
-    with pytest.raises(SpecError, match=r"names an option that is not a name: 'a b'"):
-        Spec.parse("llvm[a b]", where="here")
+    for text, expected_code in (
+        ("ruff>=", "missing_target"),
+        ("[slim]", "invalid_requirement"),
+        ("ruff[slim", "invalid_requirement"),
+        ("python[typed,strict]>=0.5@!windows", "invalid_requirement"),
+        ("llvm[]", "invalid_requirement"),
+        ("llvm[a b]", "invalid_requirement"),
+        ("ruff^1", "unsupported_operator"),
+        ("ruff~1", "unsupported_operator"),
+        ("ruff~=1", "unsupported_operator"),
+        ("ruff=1", "unsupported_operator"),
+        ("ruff>=0.5,", "empty_constraint"),
+        ("ruff,>=0.5", "empty_constraint"),
+        ("ruff>=0.5,,<0.6", "empty_constraint"),
+        ("ruff 0.5", "missing_operator"),
+        ("ruff>=nightly", "invalid_target"),
+        ("node>=22.*", "invalid_wildcard"),
+        ("node==22.*.1", "invalid_wildcard"),
+        ("openssh==10.4p1.*", "invalid_wildcard"),
+    ):
+        with pytest.raises(RequirementError) as caught:
+            Requirement.parse(text, where="here")
+        assert caught.value.code == expected_code, (text, caught.value.code)
 
 
 def test_constraint_direct_construction_and_sync() -> None:
     assert CONSTRAINT_OPS == (">=", ">", "<=", "<", "==", "!=")
-    with pytest.raises(SpecError, match="not a supported operator"):
-        Constraint("~=", "1.0")
-    with pytest.raises(SpecError, match=r"wildcard '\.\*' is only supported"):
+    for bad_op in ("~=",):
+        with pytest.raises(RequirementError) as caught:
+            Constraint(bad_op, "1.0")
+        assert caught.value.code == "unsupported_operator"
+    with pytest.raises(RequirementError) as caught_pw:
         Constraint(">=", "22", prefix_wildcard=True)
-    with pytest.raises(SpecError, match="dot-separated ASCII digits"):
+    assert caught_pw.value.code == "invalid_wildcard"
+    with pytest.raises(RequirementError) as caught_dd:
         Constraint("==", "22..1", prefix_wildcard=True)
-    with pytest.raises(SpecError, match=r"wildcard '\*' is only supported"):
+    assert caught_dd.value.code == "invalid_wildcard"
+    with pytest.raises(RequirementError) as caught_sw:
         Constraint("==", "22*")
-    with pytest.raises(SpecError, match="not a numeric version target"):
+    assert caught_sw.value.code == "invalid_wildcard"
+    with pytest.raises(RequirementError) as caught_nt:
         Constraint(">=", "nightly")
-    with pytest.raises(SpecError, match="empty constraint clause"):
+    assert caught_nt.value.code == "invalid_target"
+    with pytest.raises(RequirementError) as empty_caught:
         Constraint.parse("")
-    # Floor and constraints stay synchronized on Spec and Requirement.
-    s_floor = Spec("node", floor="22")
-    assert s_floor.constraints == (Constraint(">=", "22"),)
-    s_multi = Spec(
+    assert empty_caught.value.code == "empty_constraint"
+    r_floor = Requirement("node", constraints=(Constraint(">=", "22"),))
+    assert r_floor.floor == "22"
+    r_multi = Requirement(
         "node",
         constraints=(
             Constraint(">=", "22.0"),
@@ -80,11 +88,11 @@ def test_constraint_direct_construction_and_sync() -> None:
             Constraint("<", "23"),
         ),
     )
-    assert s_multi.floor == "22.10"
-    assert str(s_multi) == "node>=22.0,>=22.10,>=22.5,<23"
-    s_upper = Spec("node", constraints=(Constraint("<", "23"),))
-    assert s_upper.floor == ""
-    assert str(s_upper) == "node<23"
+    assert r_multi.floor == "22.10"
+    assert str(r_multi) == "node>=22.0,>=22.10,>=22.5,<23"
+    r_upper = Requirement("node", constraints=(Constraint("<", "23"),))
+    assert r_upper.floor == ""
+    assert str(r_upper) == "node<23"
     assert Constraint(">=", "2.40.0").satisfied_by("2.40")
     assert Constraint("==", "10.4p1").satisfied_by("10.4p1")
     assert Constraint(">", "10.4p1").satisfied_by("10.4p2")
@@ -96,52 +104,60 @@ def test_constraint_direct_construction_and_sync() -> None:
     assert Constraint.parse("!=22.*").satisfied_by("23.0.0")
 
 
-def test_a_tool_requirement_refuses_options_and_takes_the_rest() -> None:
-    with pytest.raises(LockError, match="names options; a tool requirement takes none"):
-        Requirement.parse("llvm[slim]", site="here")
-    requirement = Requirement.parse("docker?>=27@!windows-arm", site="here")
-    assert requirement == Requirement(
-        "docker", "27", "here", (), True, ("windows-arm",)
-    )
-    assert str(requirement) == "docker?>=27@!windows-arm"
-
-
 # Then the parse.
 
 
 def test_every_part_of_the_grammar_parses_and_spells_back() -> None:
-    spec = Spec.parse(" llvm[slim, debug]?>=20.1 @ linux, !linux-arm ")
-    assert spec == Spec(
-        "llvm", ("slim", "debug"), True, "20.1", Scope(("linux",), ("linux-arm",))
+    req = Requirement.parse(" llvm ?>=20.1 @ linux, !linux-arm64 ", site="here")
+    assert req == Requirement(
+        "llvm",
+        optional=True,
+        constraints=(Constraint(">=", "20.1"),),
+        scope=Scope(("linux",), ("linux-arm64",)),
+        site="here",
     )
-    assert str(spec) == "llvm[slim,debug]?>=20.1@linux,!linux-arm"
-    assert Spec.parse("ruff") == Spec("ruff")
-    assert str(Spec.parse("ruff")) == "ruff"
+    assert str(req) == "llvm?>=20.1@linux,!linux-arm64"
+    assert Requirement.parse("ruff") == Requirement("ruff")
+    assert str(Requirement.parse("ruff")) == "ruff"
+    docker = Requirement.parse("docker?>=27@!windows-arm64", site="here")
+    assert docker == Requirement(
+        "docker",
+        optional=True,
+        constraints=(Constraint(">=", "27"),),
+        scope=Scope((), ("windows-arm64",)),
+        site="here",
+    )
+    assert str(docker) == "docker?>=27@!windows-arm64"
 
 
 def test_a_scope_of_exclusions_starts_from_every_supported_host() -> None:
-    supported = ("linux-x64", "linux-arm", "macos-arm", "windows-x64")
+    supported = ("linux-x64", "linux-arm64", "macos-arm64", "windows-x64")
     assert Scope().hosts(supported) == supported
     assert not Scope()
     assert Scope.parse("!windows").hosts(supported) == (
         "linux-x64",
-        "linux-arm",
-        "macos-arm",
+        "linux-arm64",
+        "macos-arm64",
     )
-    # A platform and a host key, included then excluded.
-    assert Scope.parse("linux,!linux-arm").hosts(supported) == ("linux-x64",)
-    # A scope reaching no supported host is empty, never an error here:
-    # whether that refuses is the site's rule.
+    assert Scope.parse("linux,!linux-arm64").hosts(supported) == ("linux-x64",)
     assert Scope.parse("macos-x64").hosts(supported) == ()
     assert set(Scope.parse("!linux").hosts(HOSTS)) == {
         host for host in HOSTS if not host.startswith("linux")
     }
+    assert Scope.parse("linux").hosts(HOSTS) == SCOPE_FAMILIES["linux"]
+    assert Scope.parse("linux-glibc").hosts(HOSTS) == SCOPE_FAMILIES["linux-glibc"]
+    assert Scope.parse("linux-musl").hosts(HOSTS) == SCOPE_FAMILIES["linux-musl"]
 
 
 def test_a_requirement_resolves_its_hosts_through_the_scope() -> None:
-    requirement = Requirement.parse("tea>=1.1@linux,macos-arm", site="here")
-    assert requirement == Requirement("tea", "1.1", "here", ("linux", "macos-arm"))
-    assert requirement.on(("linux-x64", "macos-arm", "windows-x64")) == (
+    requirement = Requirement.parse("tea>=1.1@linux,macos-arm64", site="here")
+    assert requirement == Requirement(
+        "tea",
+        constraints=(Constraint(">=", "1.1"),),
+        scope=Scope(("linux", "macos-arm64")),
+        site="here",
+    )
+    assert requirement.on(("linux-x64", "macos-arm64", "windows-x64")) == (
         "linux-x64",
-        "macos-arm",
+        "macos-arm64",
     )

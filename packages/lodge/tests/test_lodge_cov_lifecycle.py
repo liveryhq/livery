@@ -56,8 +56,8 @@ def test_host_probes_start_bootstrap_runner_and_restart_edges(
 ) -> None:
     """Cover _host probes, start, bootstrap, runner, up_host, and restart edges."""
     _setup_data_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
-    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm64")
+    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm64")
 
     # _healthy True and _token_works 200 / 401.
     monkeypatch.setattr(
@@ -97,8 +97,8 @@ def test_host_probes_start_bootstrap_runner_and_restart_edges(
     monkeypatch.undo()
 
     _setup_data_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
-    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm64")
+    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm64")
     target = lodge("host-boot")
 
     # _bootstrap_admin_token: admin user creation failure.
@@ -175,7 +175,7 @@ def test_host_probes_start_bootstrap_runner_and_restart_edges(
     with pytest.raises(Failed, match="admin seeding failed"):
         host_mod.up_host(
             lodge("host-adm-fail"),
-            parse_runners("host", native_host="macos-arm"),
+            parse_runners("host", native_host="macos-arm64"),
             push_config=False,
         )
 
@@ -188,7 +188,7 @@ def test_host_probes_start_bootstrap_runner_and_restart_edges(
     no_seed = lodge("host-noseed")
     host_mod.up_host(
         no_seed,
-        parse_runners("host", native_host="macos-arm"),
+        parse_runners("host", native_host="macos-arm64"),
         seed_config=False,
         push_config=False,
     )
@@ -223,7 +223,7 @@ def test_lifecycle_edges_and_log_follow(
 ) -> None:
     """Cover _lifecycle edges: forge conflict, docker create, down/rm, logs, cred."""
     _setup_data_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm64")
 
     # Forge conflict on existing docker lodge.
     existing = lodge("forge-conflict")
@@ -434,7 +434,10 @@ def test_docker_helpers_images_run_factory_http_and_compose(
     # render_compose_yaml: gitlab container runner, version arg, empty volumes.
     target = lodge("compose-edges")
     gl_spec = RunnerSpec(
-        kind="container", arch="linux-arm", emulated=False, raw="container:linux-arm"
+        kind="container",
+        arch="linux-arm64",
+        emulated=False,
+        raw="container:linux-arm64",
     )
     gl_yaml = docker_mod.render_compose_yaml(
         target,
@@ -442,7 +445,7 @@ def test_docker_helpers_images_run_factory_http_and_compose(
         include_forge=True,
         port=52400,
         public_host="localhost",
-        container_runners=[(1, gl_spec, "compose-edges-linux-arm-01")],
+        container_runners=[(1, gl_spec, "compose-edges-linux-arm64-01")],
         gitlab_runner_version="19.2.0",
     )
     assert "GITLAB_RUNNER_VERSION: 19.2.0" in gl_yaml
@@ -464,7 +467,7 @@ def test_docker_helpers_images_run_factory_http_and_compose(
     assert docker_mod.any_container_runner([gl_spec]) is True
     assert (
         docker_mod.any_container_runner(
-            [RunnerSpec(kind="host", arch="macos-arm", emulated=False, raw="host")]
+            [RunnerSpec(kind="host", arch="macos-arm64", emulated=False, raw="host")]
         )
         is False
     )
@@ -547,14 +550,14 @@ def test_docker_wait_bootstrap_runners_and_container_helpers(
     # _start_host_gitlab_runner: alive, register fail, no concurrent=1, docker.
     exe = tmp_path / "gitlab-runner"
     exe.write_text("#!/bin/sh\n", encoding="utf-8")
-    spec = RunnerSpec(kind="host", arch="macos-arm", emulated=False, raw="host")
+    spec = RunnerSpec(kind="host", arch="macos-arm64", emulated=False, raw="host")
     r1 = target.runner_dir(1)
     r1.mkdir(parents=True)
     (r1 / "runner.pid").write_text("51001\n", encoding="utf-8")
     monkeypatch.setattr(docker_mod, "ALIVE", lambda pid: pid == 51001)
     assert docker_mod._start_host_gitlab_runner(
         target, exe, 1, "http://localhost:52501", "reg", spec
-    ) == ("dk-helpers-macos-arm-01", 51001)
+    ) == ("dk-helpers-macos-arm64-01", 51001)
 
     monkeypatch.setattr(docker_mod, "ALIVE", lambda _p: False)
     monkeypatch.setattr(
@@ -562,7 +565,7 @@ def test_docker_wait_bootstrap_runners_and_container_helpers(
         lambda *_a, **_kw: Result(code=1, stdout="", stderr="reg fail"),
     )
     with pytest.raises(
-        Failed, match="gitlab-runner dk-helpers-macos-arm-01 registration failed"
+        Failed, match="gitlab-runner dk-helpers-macos-arm64-01 registration failed"
     ):
         docker_mod._start_host_gitlab_runner(
             target, exe, 1, "http://localhost:52501", "reg", spec
@@ -637,7 +640,10 @@ def test_docker_wait_bootstrap_runners_and_container_helpers(
         container_runners=[],
     )
     c_spec = RunnerSpec(
-        kind="container", arch="linux-arm", emulated=False, raw="container:linux-arm"
+        kind="container",
+        arch="linux-arm64",
+        emulated=False,
+        raw="container:linux-arm64",
     )
     monkeypatch.setattr(
         docker_mod,
@@ -653,7 +659,7 @@ def test_docker_wait_bootstrap_runners_and_container_helpers(
             port=52501,
             public_host="localhost",
             registration="tok",
-            container_runners=[(1, c_spec, "dk-linux-arm-01")],
+            container_runners=[(1, c_spec, "dk-linux-arm64-01")],
         )
 
 
@@ -663,9 +669,9 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
 ) -> None:
     """Cover up_docker, down_docker, remove_docker_resources, restart, and logs."""
     _setup_data_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(docker_mod, "this_host", lambda: "macos-arm")
-    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
-    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(docker_mod, "this_host", lambda: "macos-arm64")
+    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm64")
+    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm64")
     monkeypatch.setattr(runners_mod, "HOST_DOCKER_INTERNAL_RESOLVES", lambda: False)
 
     fake_exe = tmp_path / "runner-bin"
@@ -715,7 +721,7 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
         docker_mod.up_docker(
             leftover,
             forge_kind="gitea",
-            specs=parse_runners("host", native_host="macos-arm"),
+            specs=parse_runners("host", native_host="macos-arm64"),
             push_config=False,
         )
 
@@ -724,7 +730,7 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
     docker_mod.up_docker(
         gt_host,
         forge_kind="gitea",
-        specs=parse_runners("host", native_host="macos-arm"),
+        specs=parse_runners("host", native_host="macos-arm64"),
         port=52601,
         seed_config=False,
         push_config=False,
@@ -736,7 +742,7 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
     docker_mod.up_docker(
         gl_c,
         forge_kind="gitlab",
-        specs=parse_runners("container:linux-arm", native_host="macos-arm"),
+        specs=parse_runners("container:linux-arm64", native_host="macos-arm64"),
         push_config=False,
     )
     assert gl_c.exists
@@ -754,7 +760,7 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
         docker_mod.up_docker(
             lodge("dk-e1"),
             forge_kind="gitea",
-            specs=parse_runners("host", native_host="macos-arm"),
+            specs=parse_runners("host", native_host="macos-arm64"),
             push_config=False,
         )
 
@@ -771,7 +777,7 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
         docker_mod.up_docker(
             lodge("dk-e2"),
             forge_kind="gitea",
-            specs=parse_runners("host", native_host="macos-arm"),
+            specs=parse_runners("host", native_host="macos-arm64"),
             push_config=False,
         )
 
@@ -793,21 +799,21 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
         docker_mod.up_docker(
             lodge("dk-e3"),
             forge_kind="gitea",
-            specs=parse_runners("container:linux-arm", native_host="macos-arm"),
+            specs=parse_runners("container:linux-arm64", native_host="macos-arm64"),
             push_config=False,
         )
     with pytest.raises(Failed, match="gitlab runner token failed"):
         docker_mod.up_docker(
             lodge("dk-e4"),
             forge_kind="gitlab",
-            specs=parse_runners("container:linux-arm", native_host="macos-arm"),
+            specs=parse_runners("container:linux-arm64", native_host="macos-arm64"),
             push_config=False,
         )
     with pytest.raises(Failed, match="runner token mint failed"):
         docker_mod.up_docker(
             lodge("dk-e5"),
             forge_kind="gitea",
-            specs=parse_runners("host", native_host="macos-arm"),
+            specs=parse_runners("host", native_host="macos-arm64"),
             push_config=False,
         )
 
@@ -826,7 +832,7 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
         docker_mod.up_docker(
             lodge("dk-e6"),
             forge_kind="gitea",
-            specs=parse_runners("container:linux-arm", native_host="macos-arm"),
+            specs=parse_runners("container:linux-arm64", native_host="macos-arm64"),
             push_config=False,
         )
 
@@ -886,8 +892,8 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
             "name": "dk-ghost-r",
             "mode": "docker",
             "forge": "gitea",
-            "runners": ["container:linux-arm"],
-            "labels": ["dk-ghost-r-linux-arm-01"],
+            "runners": ["container:linux-arm64"],
+            "labels": ["dk-ghost-r-linux-arm64-01"],
         }
     )
     with pytest.raises(Failed, match="no runners registered"):

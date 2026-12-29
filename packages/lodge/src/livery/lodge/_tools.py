@@ -16,7 +16,6 @@ works identically from any directory.
 from __future__ import annotations
 
 import json
-import platform
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -38,10 +37,10 @@ _URL_PREFIXES = ("http://", "https://", "file://")
 
 
 def this_host() -> str:
-    """Return this machine's toolroom host key (for example ``macos-arm``)."""
+    """Return this machine's toolroom host key (for example ``macos-arm64``)."""
     from livery.toolroom import host_key
 
-    return host_key(platform.system(), platform.machine())
+    return host_key()
 
 
 def _nearest_toolroom_root(start: Path | None = None) -> Path | None:

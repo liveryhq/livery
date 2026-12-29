@@ -11,6 +11,10 @@ doc = "the tools the project pins: the catalogue, local records and overrides, t
 types = ["str"]
 doc = "ignore releases published newer than this cooldown or timestamp when locking (for example '30d', '4w', '72h', '2026-11-01', or an RFC 3339 UTC timestamp)"
 
+[contract.root.toolroom.glibc]
+types = ["str"]
+doc = "minimum target Linux glibc version floor (for example '2.28') enforced when locking Linux glibc deployments; none when absent"
+
 [contract.root.toolroom.host-allowed]
 types = ["strs"]
 doc = "the tools whose copy already installed on a machine is used instead of the store's; none when absent"

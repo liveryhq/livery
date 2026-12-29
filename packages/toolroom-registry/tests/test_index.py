@@ -548,7 +548,7 @@ def test_gitlab_runner_record_covers_all_lodge_hosts() -> None:
     cat = Catalogue.of_records(records_dir)
     listed = cat.listed("gitlab_runner")
     assert "19.1.1" in listed.versions
-    for host in ("macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64"):
+    for host in ("macos-arm64", "macos-x64", "linux-x64", "linux-arm64", "windows-x64"):
         dep = cat.deployment("gitlab_runner", "19.1.1", host)
         assert dep.url.startswith("https://gitlab-runner-downloads.s3.amazonaws.com/")
         assert len(dep.sha256) == 64

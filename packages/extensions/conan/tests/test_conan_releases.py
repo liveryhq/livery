@@ -122,7 +122,7 @@ def _saved(root: Path, version: str, host: str = "") -> Path:
 def _another_host() -> str:
     """A host key that is not this machine's."""
     mine = _conan.cache_name("acme-geometry", "0.0.0")
-    for host in ("linux-arm", "windows-x64", "macos-x64"):
+    for host in ("linux-arm64", "windows-x64", "macos-x64"):
         if _conan.cache_name("acme-geometry", "0.0.0", host) != mine:
             return host
     raise AssertionError("every host key matched this machine's")

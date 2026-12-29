@@ -64,9 +64,9 @@ def test_filter_enforced_job_runners_narrows_to_lodge_platforms(
         monkeypatch,
         enforced_toml=(
             "[enforced.ci]\n"
-            'runners = ["lodge-macos-arm-01"]\n'
+            'runners = ["lodge-macos-arm64-01"]\n'
             "[enforced.ci.platform-runners]\n"
-            'macos = "lodge-macos-arm-01"\n'
+            'macos = "lodge-macos-arm64-01"\n'
         ),
     )
     assert filter_enforced_job_runners(ws, ("linux", "macos", "windows")) == ("macos",)
@@ -83,10 +83,10 @@ def test_filter_enforced_job_runners_keeps_multi_os_and_exact_runners(
         monkeypatch,
         enforced_toml=(
             "[enforced.ci]\n"
-            'runners = ["lodge-linux-arm64-01", "lodge-macos-arm-01"]\n'
+            'runners = ["lodge-linux-arm64-01", "lodge-macos-arm64-01"]\n'
             "[enforced.ci.platform-runners]\n"
             'linux = "lodge-linux-arm64-01"\n'
-            'macos = "lodge-macos-arm-01"\n'
+            'macos = "lodge-macos-arm64-01"\n'
         ),
     )
     assert filter_enforced_job_runners(ws, ("linux", "macos", "windows")) == (
@@ -103,15 +103,15 @@ def test_enforced_lodge_runners_accept_and_match_portable_packages_and_routes(
         monkeypatch,
         enforced_toml=(
             "[enforced.ci]\n"
-            'runners = ["lodge-macos-arm-01"]\n'
+            'runners = ["lodge-macos-arm64-01"]\n'
             "[enforced.ci.platform-runners]\n"
-            'macos = "lodge-macos-arm-01"\n'
+            'macos = "lodge-macos-arm64-01"\n'
         ),
     )
     enforced_contract = {
         "ci": {
-            "runners": ["lodge-macos-arm-01"],
-            "platform-runners": {"macos": "lodge-macos-arm-01"},
+            "runners": ["lodge-macos-arm64-01"],
+            "platform-runners": {"macos": "lodge-macos-arm64-01"},
         }
     }
     enforced_ci = enforced_contract["ci"]
@@ -134,7 +134,7 @@ def test_enforced_lodge_runners_accept_and_match_portable_packages_and_routes(
     assert effective_package_runners(pkg, enforced_ci) == ("linux", "macos")
     validate_package_test_routes(pkg, enforced_ci)
 
-    leg = "check-lodge-macos-arm-01-3.14"
+    leg = "check-lodge-macos-arm64-01-3.14"
     assert (
         package_runs_on_leg(pkg, enforced_ci, run=None, leg=leg, runner_mapping=mapping)
         is True
@@ -211,9 +211,9 @@ def test_release_workflow_filters_wheel_matrix_under_enforced_ci(
         monkeypatch,
         enforced_toml=(
             "[enforced.ci]\n"
-            'runners = ["lodge-macos-arm-01"]\n'
+            'runners = ["lodge-macos-arm64-01"]\n'
             "[enforced.ci.platform-runners]\n"
-            'macos = "lodge-macos-arm-01"\n'
+            'macos = "lodge-macos-arm64-01"\n'
         ),
     )
     wheel_job = Job(
@@ -232,8 +232,8 @@ def test_release_workflow_filters_wheel_matrix_under_enforced_ci(
     facts = {
         "root": ws,
         "default_branch": "main",
-        "runners": ["lodge-macos-arm-01"],
-        "runner_labels": {"macos": ("lodge-macos-arm-01",)},
+        "runners": ["lodge-macos-arm64-01"],
+        "runner_labels": {"macos": ("lodge-macos-arm64-01",)},
         "gate_pythons": ["3.14"],
         "job_runners": {("release", "maturin-wheels"): ("linux", "macos", "windows")},
     }
@@ -244,6 +244,6 @@ def test_release_workflow_filters_wheel_matrix_under_enforced_ci(
     matrix = wf.jobs[0].matrix
     assert matrix is not None
     rendered_labels = [dict(row)["runs_on"] for row in matrix.include]
-    assert rendered_labels == ["lodge-macos-arm-01"]
+    assert rendered_labels == ["lodge-macos-arm64-01"]
     assert "ubuntu-latest" not in rendered_labels
     assert "windows-latest" not in rendered_labels

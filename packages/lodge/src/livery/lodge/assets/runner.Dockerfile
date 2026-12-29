@@ -1,7 +1,7 @@
 # Multi-arch lodge container runner image serving both Gitea Actions
 # (gitea-runner) and GitLab CI (gitlab-runner). Native host architecture by
 # default; emulation is opt-in per runner via `--runners=container:linux-x64`
-# or `--runners=container:linux-arm`.
+# or `--runners=container:linux-arm64`.
 FROM node:24-trixie@sha256:be40f6a87b9b22215ddb20da0a2320a5c6d583fe3ee3b0024d9fa4f05b40c8fd
 ARG TARGETARCH
 ARG GITEA_RUNNER_VERSION=4.0.0

@@ -31,7 +31,7 @@ from livery.toolroom import (
 )
 
 SHA = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
-THREE = ("linux-x64", "macos-arm", "windows-x64")
+THREE = ("linux-x64", "macos-arm64", "windows-x64")
 
 
 def _surface() -> Surface:
@@ -98,39 +98,51 @@ def _records(tmp_path: Path, *records: Record) -> Path:
 
 
 def test_a_requirement_is_a_name_or_a_name_with_a_floor():
-    assert Requirement.parse("ruff") == Requirement("ruff", "", "")
+    from livery.toolroom import Constraint, RequirementError
+
+    assert Requirement.parse("ruff") == Requirement("ruff")
     assert Requirement.parse("ruff >= 0.16", site="here") == Requirement(
-        "ruff", "0.16", "here"
+        "ruff", constraints=(Constraint(">=", "0.16"),), site="here"
     )
     assert str(Requirement.parse("git-cliff>=2.0")) == "git-cliff>=2.0"
     assert str(Requirement.parse("ruff==1")) == "ruff==1"
     assert str(Requirement.parse("ruff<2")) == "ruff<2"
-    with pytest.raises(LockError, match=r"supported operators are >=, >, <=, <"):
+    with pytest.raises(RequirementError) as caught_compat:
         Requirement.parse("ruff~=1", site="here")
-    with pytest.raises(LockError, match=r"supported operators are >=, >, <=, <"):
+    assert caught_compat.value.code == "unsupported_operator"
+    with pytest.raises(RequirementError) as caught_caret:
         Requirement.parse("ruff^2")
+    assert caught_caret.value.code == "unsupported_operator"
 
 
 def test_a_scope_names_platforms_or_host_keys_and_refuses_anything_else():
+    from livery.toolroom import Constraint, RequirementError, Scope
+
     # The refusals first: an empty scope, and a token that is neither.
-    with pytest.raises(LockError, match=r"here: 'tea@' names no host after @"):
+    with pytest.raises(RequirementError) as caught_empty:
         Requirement.parse("tea@", site="here")
-    with pytest.raises(
-        LockError,
-        match=r"'windwos' in 'tea@windwos' is neither a platform \(windows, macos,"
-        r" linux\) nor a host key",
-    ):
+    assert caught_empty.value.code == "empty_scope"
+    with pytest.raises(RequirementError) as caught_typo:
         Requirement.parse("tea@windwos")
-    with pytest.raises(LockError, match=r"'plan9' in 'tea>=1@linux,plan9'"):
+    assert caught_typo.value.code == "unknown_scope_token"
+    assert "windwos" in str(caught_typo.value)
+    with pytest.raises(RequirementError) as caught_plan9:
         Requirement.parse("tea>=1@linux,plan9")
-    scoped = Requirement.parse("tea >= 1.1 @ windows, macos-arm", site="s")
-    assert scoped == Requirement("tea", "1.1", "s", ("windows", "macos-arm"))
-    assert str(scoped) == "tea>=1.1@windows,macos-arm"
+    assert caught_plan9.value.code == "unknown_scope_token"
+    assert "plan9" in str(caught_plan9.value)
+    scoped = Requirement.parse("tea >= 1.1 @ windows, macos-arm64", site="s")
+    assert scoped == Requirement(
+        "tea",
+        constraints=(Constraint(">=", "1.1"),),
+        scope=Scope(("windows", "macos-arm64")),
+        site="s",
+    )
+    assert str(scoped) == "tea>=1.1@windows,macos-arm64"
     assert str(Requirement.parse("tea@linux")) == "tea@linux"
     # A platform means every locked host of it; a key means itself;
     # no scope means every locked host, in the lock's order.
-    assert scoped.on(THREE) == ("macos-arm", "windows-x64")
-    assert Requirement.parse("tea@windows").on(("linux-x64", "macos-arm")) == ()
+    assert scoped.on(THREE) == ("macos-arm64", "windows-x64")
+    assert Requirement.parse("tea@windows").on(("linux-x64", "macos-arm64")) == ()
     assert Requirement.parse("tea").on(THREE) == THREE
 
 
@@ -138,7 +150,7 @@ def test_an_optional_tool_absent_is_named_and_never_refused(tmp_path):
     # Not catalogued at all, an artifact missing on a host, a floor above
     # every version: an optional tool is left out where it cannot be
     # served, and the lock says so, never refuses.
-    tea = _archive("tea", ("1.0.0", ("linux-x64", "macos-arm")))
+    tea = _archive("tea", ("1.0.0", ("linux-x64", "macos-arm64")))
     catalogue = Catalogue.of_records(_records(tmp_path, tea))
     lock = resolve_lock(
         catalogue,
@@ -158,7 +170,7 @@ def test_an_optional_tool_absent_is_named_and_never_refused(tmp_path):
         catalogue, [Requirement.parse("tea?", site="plugin acme")], hosts=THREE
     )
     entry = lock.tools["tea"]
-    assert entry.optional and entry.on == ("linux-x64", "macos-arm")
+    assert entry.optional and entry.on == ("linux-x64", "macos-arm64")
     assert lock.notes == (
         "tea: optional, 1.0.0 has no artifact for windows-x64; left out there",
     )
@@ -178,7 +190,7 @@ def test_an_optional_tool_absent_is_named_and_never_refused(tmp_path):
         hosts=THREE,
     )
     assert not lock.tools["tea"].optional
-    assert lock.tools["tea"].on == ("linux-x64", "macos-arm")
+    assert lock.tools["tea"].on == ("linux-x64", "macos-arm64")
     with pytest.raises(LockError, match="no version has host windows-x64"):
         resolve_lock(catalogue, [Requirement("tea")], hosts=THREE)
 
@@ -189,17 +201,17 @@ def test_an_exclusion_scope_removes_its_hosts(tmp_path):
     lock = resolve_lock(
         catalogue, [Requirement.parse("tea@!windows", site="s")], hosts=THREE
     )
-    assert lock.tools["tea"].on == ("linux-x64", "macos-arm")
+    assert lock.tools["tea"].on == ("linux-x64", "macos-arm64")
     lock = resolve_lock(
         catalogue,
-        [Requirement.parse("tea@linux,macos,!macos-arm", site="s")],
+        [Requirement.parse("tea@linux,macos,!macos-arm64", site="s")],
         hosts=THREE,
     )
     assert lock.tools["tea"].on == ("linux-x64",)
 
 
 def test_a_scoped_tool_is_locked_on_its_hosts_alone(tmp_path):
-    tea = _archive("tea", ("1.0.0", THREE), ("1.1.0", ("linux-x64", "macos-arm")))
+    tea = _archive("tea", ("1.0.0", THREE), ("1.1.0", ("linux-x64", "macos-arm64")))
     catalogue = Catalogue.of_records(
         _records(tmp_path, tea, _delegated("ruff", "0.16.4"))
     )
@@ -211,8 +223,8 @@ def test_a_scoped_tool_is_locked_on_its_hosts_alone(tmp_path):
     # Windows is not asked for, so 1.1.0 resolves and the entry names
     # the hosts it is locked on, digests for those alone.
     assert lock.tools["tea"].version == "1.1.0"
-    assert lock.tools["tea"].on == ("linux-x64", "macos-arm")
-    assert set(lock.tools["tea"].hosts) == {"linux-x64", "macos-arm"}
+    assert lock.tools["tea"].on == ("linux-x64", "macos-arm64")
+    assert set(lock.tools["tea"].hosts) == {"linux-x64", "macos-arm64"}
     assert lock.tools["tea"].applies("linux-x64")
     assert not lock.tools["tea"].applies("windows-x64")
     assert lock.tools["ruff"].on == ()
@@ -234,7 +246,7 @@ def test_a_scoped_tool_is_locked_on_its_hosts_alone(tmp_path):
     absent = resolve_lock(
         catalogue,
         [Requirement.parse("tea@windows"), Requirement("ruff")],
-        hosts=("linux-x64", "macos-arm"),
+        hosts=("linux-x64", "macos-arm64"),
     )
     assert "tea" not in absent.tools
     # A kept entry stands on the scoped hosts alone.
@@ -268,7 +280,7 @@ def test_a_scoped_entry_round_trips_and_a_scope_outside_the_lock_is_refused(
     assert written["tools"]["tea"]["on"] == ["linux-x64"]
     assert "on" not in written["tools"]["ruff"]
     path.write_text(
-        path.read_text().replace('on = ["linux-x64"]', 'on = ["linux-arm"]')
+        path.read_text().replace('on = ["linux-x64"]', 'on = ["linux-arm64"]')
     )
     with pytest.raises(LockError, match=r"tea: `on` names a host outside the lock's"):
         Lock.load(path)
@@ -299,8 +311,8 @@ def test_floors_no_version_reaches_refuse_naming_each_floor_and_its_site(tmp_pat
         resolve_lock(
             catalogue,
             [
-                Requirement("ruff", "0.16", "packages/a"),
-                Requirement("ruff", "9.0", "workshop.toml"),
+                Requirement.parse("ruff>=0.16", site="packages/a"),
+                Requirement.parse("ruff>=9.0", site="workshop.toml"),
             ],
             hosts=THREE,
         )
@@ -312,8 +324,8 @@ def test_a_host_no_eligible_version_has_refuses_naming_the_first_that_has_it(
     lost = _archive(
         "tea",
         ("1.0.0", THREE),
-        ("1.1.0", ("linux-x64", "macos-arm")),  # Windows lost from 1.1.0 on
-        ("1.2.0", ("linux-x64", "macos-arm")),
+        ("1.1.0", ("linux-x64", "macos-arm64")),  # Windows lost from 1.1.0 on
+        ("1.2.0", ("linux-x64", "macos-arm64")),
     )
     catalogue = Catalogue.of_records(_records(tmp_path, lost))
     with pytest.raises(
@@ -321,10 +333,10 @@ def test_a_host_no_eligible_version_has_refuses_naming_the_first_that_has_it(
         match=r"tea: no version satisfying tea>=1.1 has host windows-x64; the first"
         r" version that has it is 1.0.0",
     ):
-        resolve_lock(catalogue, [Requirement("tea", "1.1", "s")], hosts=THREE)
+        resolve_lock(catalogue, [Requirement.parse("tea>=1.1", site="s")], hosts=THREE)
     # A host no version has at all is named as such...
-    with pytest.raises(LockError, match=r"tea: no version has host linux-arm"):
-        resolve_lock(catalogue, [Requirement("tea")], hosts=("linux-arm",))
+    with pytest.raises(LockError, match=r"tea: no version has host linux-arm64"):
+        resolve_lock(catalogue, [Requirement("tea")], hosts=("linux-arm64",))
     # ...and a host outside the six is refused before anything resolves.
     with pytest.raises(LockError, match=r"host 'plan9' is not one of"):
         resolve_lock(catalogue, [Requirement("tea")], hosts=("plan9",))
@@ -344,7 +356,7 @@ def test_a_lock_file_off_the_shape_is_refused_naming_the_file(tmp_path):
     with pytest.raises(LockError, match=r"not a lock of schema 1"):
         Lock.load(path)
     path.write_text('schema = 1\nhosts = ["plan9"]\n[tools]\n')
-    with pytest.raises(LockError, match=r"hosts outside the six"):
+    with pytest.raises(LockError, match=r"hosts outside linux-arm64"):
         Lock.load(path)
     path.write_text("schema = 1\nhosts = []\n[tools.ruff]\nversion = 1\n")
     with pytest.raises(LockError, match=r"the entry for ruff is not one"):
@@ -398,7 +410,7 @@ def test_the_lock_takes_the_newest_version_that_satisfies_and_resolves_everywher
         "tea",
         ("0.9.0", THREE),
         ("1.0.0", THREE),
-        ("1.1.0", ("linux-x64", "macos-arm")),  # Windows lost at 1.1.0
+        ("1.1.0", ("linux-x64", "macos-arm64")),  # Windows lost at 1.1.0
     )
     catalogue = Catalogue.of_records(
         _records(tmp_path, tea, _delegated("ruff", "0.15.0", "0.16.4"))
@@ -406,7 +418,7 @@ def test_the_lock_takes_the_newest_version_that_satisfies_and_resolves_everywher
     lock = resolve_lock(
         catalogue,
         [
-            Requirement("ruff", "0.15", "kind python"),
+            Requirement.parse("ruff>=0.15", site="kind python"),
             Requirement("tea", site="workshop.toml"),
         ],
         hosts=THREE,
@@ -421,7 +433,7 @@ def test_the_lock_takes_the_newest_version_that_satisfies_and_resolves_everywher
     )
     # Locking for two hosts lets 1.1.0 through.
     two = resolve_lock(
-        catalogue, [Requirement("tea")], hosts=("linux-x64", "macos-arm")
+        catalogue, [Requirement("tea")], hosts=("linux-x64", "macos-arm64")
     )
     assert two.tools["tea"].version == "1.1.0"
 
@@ -438,13 +450,13 @@ def test_a_kept_entry_stands_until_upgraded_and_leaves_when_nothing_requires_it(
     )
     held = Lock(THREE, {"ruff": Locked("0.16.0"), "ty": Locked("0.0.7")})
     kept = resolve_lock(
-        catalogue, [Requirement("ruff", "0.15")], hosts=THREE, keep=held
+        catalogue, [Requirement.parse("ruff>=0.15")], hosts=THREE, keep=held
     )
     assert kept.tools["ruff"].version == "0.16.0"  # stands
     assert "ty" not in kept.tools  # nothing requires it any more
     moved = resolve_lock(
         catalogue,
-        [Requirement("ruff", "0.15")],
+        [Requirement.parse("ruff>=0.15")],
         hosts=THREE,
         keep=held,
         upgrade=("ruff",),
@@ -452,7 +464,7 @@ def test_a_kept_entry_stands_until_upgraded_and_leaves_when_nothing_requires_it(
     assert moved.tools["ruff"].version == "0.16.4"
     # A kept version below a new floor moves without being asked.
     raised = resolve_lock(
-        catalogue, [Requirement("ruff", "0.16.4")], hosts=THREE, keep=held
+        catalogue, [Requirement.parse("ruff>=0.16.4")], hosts=THREE, keep=held
     )
     assert raised.tools["ruff"].version == "0.16.4"
 
@@ -612,9 +624,9 @@ def test_the_catalogue_reads_the_same_deployments_from_the_records_and_the_index
     assert fetched == from_index.deployment("tea", "1.0.0", "windows-x64")  # held
     with pytest.raises(
         CatalogueError,
-        match=r"tea 1\.1\.0: no host macos-arm; the version has linux-x64",
+        match=r"tea 1\.1\.0: no host macos-arm64; the version has linux-x64",
     ):
-        from_index.deployment("tea", "1.1.0", "macos-arm")
+        from_index.deployment("tea", "1.1.0", "macos-arm64")
     # ...and the lock resolves the same from either.
     wants = [Requirement("tea"), Requirement("ruff")]
     assert resolve_lock(from_index, wants, hosts=THREE) == resolve_lock(
@@ -1801,7 +1813,7 @@ def test_yanked_versions_are_skipped_by_lock_resolution_and_named_when_none_left
     with pytest.raises(
         LockError, match=r"every matching version is yanked.*compromised"
     ):
-        resolve_lock(cat, [Requirement("tea", floor="1.1.0")], hosts=THREE)
+        resolve_lock(cat, [Requirement.parse("tea>=1.1.0")], hosts=THREE)
 
 
 def test_layered_catalogue_resolves_disjoint_tools_records_sources_and_refuses_collisions(

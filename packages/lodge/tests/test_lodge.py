@@ -130,8 +130,8 @@ def isolated_lodge_env(
     monkeypatch.setattr(host_mod, "HEALTHY", lambda _url: True)
     monkeypatch.setattr(host_mod, "TOKEN_WORKS", lambda _url, tok: bool(tok))
     monkeypatch.setattr(host_mod, "FORGE_FACTORY", lambda _url, _tok: fake_forge)
-    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
-    monkeypatch.setattr("livery.lodge._runners.this_host", lambda: "macos-arm")
+    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm64")
+    monkeypatch.setattr("livery.lodge._runners.this_host", lambda: "macos-arm64")
     monkeypatch.setattr(lifecycle_mod, "ALIVE", _fake_alive)
     monkeypatch.setattr(proc_mod, "ALIVE", _fake_alive)
     monkeypatch.setattr(preview_mod, "SPAWN", _fake_spawn)
@@ -441,8 +441,8 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
         forge_kind="gitea",
         url="http://localhost:51234",
         owner="livery",
-        runners=("smoke-macos-arm-01", "smoke-macos-arm-02"),
-        hosts=("macos-arm",),
+        runners=("smoke-macos-arm64-01", "smoke-macos-arm64-02"),
+        hosts=("macos-arm64",),
     )
     parsed = tomllib.loads(gitea_toml)
     enforced = parsed["enforced"]
@@ -457,9 +457,9 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
     assert enforced["deploy"] == {"mode": "local"}
     assert enforced["ci"]["environments"] == {}
     assert enforced["ci"]["shards"] == {}
-    assert enforced["ci"]["runners"] == ["smoke-macos-arm-01", "smoke-macos-arm-02"]
-    assert enforced["ci"]["platform-runners"] == {"macos": "smoke-macos-arm-01"}
-    assert enforced["toolroom"]["hosts"] == ["macos-arm"]
+    assert enforced["ci"]["runners"] == ["smoke-macos-arm64-01", "smoke-macos-arm64-02"]
+    assert enforced["ci"]["platform-runners"] == {"macos": "smoke-macos-arm64-01"}
+    assert enforced["toolroom"]["hosts"] == ["macos-arm64"]
     assert enforced["registries"] == {
         "source": "forge",
         "oidc": False,
@@ -470,13 +470,13 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
         forge_kind="gitlab",
         url="http://localhost:58929",
         owner="livery",
-        runners=("gl-macos-arm-01",),
-        hosts=("macos-arm",),
+        runners=("gl-macos-arm64-01",),
+        hosts=("macos-arm64",),
     )
     gl_parsed = tomllib.loads(gitlab_toml)
     assert gl_parsed["enforced"]["ci"]["host"] == "gitlab-ci"
     assert gl_parsed["enforced"]["ci"]["platform-runners"] == {
-        "macos": "gl-macos-arm-01"
+        "macos": "gl-macos-arm64-01"
     }
     assert gl_parsed["enforced"]["registries"]["oidc"] is False
     assert (
@@ -489,13 +489,13 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
         forge_kind="gitea",
         url="http://localhost:59999",
         owner="livery",
-        runners=("mix-linux-arm64-01", "mix-macos-arm-01"),
-        hosts=("linux-arm64", "macos-arm", "windows-x86_64"),
+        runners=("mix-linux-arm64-01", "mix-macos-arm64-01"),
+        hosts=("linux-arm64", "macos-arm64", "windows-x86_64"),
     )
     multi_parsed = tomllib.loads(multi_toml)
     assert multi_parsed["enforced"]["ci"]["platform-runners"] == {
         "linux": "mix-linux-arm64-01",
-        "macos": "mix-macos-arm-01",
+        "macos": "mix-macos-arm64-01",
         "windows": "mix-linux-arm64-01",
     }
 
@@ -512,7 +512,7 @@ def test_up_ls_config_restart_down_rm_and_cache_survival(
     assert target.exists
     assert target.mode == "host"
     assert target.forge_kind == "gitea"
-    assert target.runner_labels == ("smoke-macos-arm-01", "smoke-macos-arm-02")
+    assert target.runner_labels == ("smoke-macos-arm64-01", "smoke-macos-arm64-02")
     assert fake_forge.get_repo("livery", "workshop-config") is not None
     if sys.platform != "win32":
         assert stat.S_IMODE(target.env_file.stat().st_mode) == 0o600
@@ -542,7 +542,7 @@ def test_up_ls_config_restart_down_rm_and_cache_survival(
 
     # Restart single runner and refuse invalid runner index.
     restarted = restart("smoke", runner=2)
-    assert any("smoke-macos-arm-02 restarted" in entry for entry in restarted)
+    assert any("smoke-macos-arm64-02 restarted" in entry for entry in restarted)
     with pytest.raises(Failed, match="runner 99 is not registered"):
         restart("smoke", runner=99)
 
@@ -950,7 +950,7 @@ def test_tools_binary_refuses_unknown_tool(
         tools_mod.sync_lodge_tools(
             target,
             tools=("no-such-tool-ever",),
-            hosts=("macos-arm",),
+            hosts=("macos-arm64",),
             materialize=(),
             offline=True,
         )
@@ -1029,7 +1029,7 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
             tool_name,
             description=f"Synthetic {tool_name}.",
             kind="download",
-            hosts=("macos-arm",),
+            hosts=("macos-arm64",),
             layout=Layout(file=tool_name, entry_points=(tool_name,), paths=(".",)),
             deltas=(
                 RecordDelta(
@@ -1037,7 +1037,7 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
                     version,
                     "2026-01-01",
                     {
-                        "macos-arm": Artifact(
+                        "macos-arm64": Artifact(
                             f"https://example.invalid/{tool_name}-{version}",
                             fake_sha,
                         )
@@ -1058,14 +1058,14 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
     versions = tools_mod.sync_lodge_tools(
         target,
         tools=("gitea", "gitea_runner", "gitlab_runner"),
-        hosts=("macos-arm",),
+        hosts=("macos-arm64",),
         materialize=(),
         offline=True,
     )
     assert target.toolroom_toml.is_file()
     assert target.toolroom_lock.is_file()
     table = read_table(target.directory, path=target.toolroom_toml)
-    assert table["hosts"] == ["macos-arm"]
+    assert table["hosts"] == ["macos-arm64"]
     assert table["requires"] == [
         "gitea>=28.0.0",
         "gitea_runner>=4.0.0",
@@ -1086,7 +1086,7 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
     versions_again = tools_mod.sync_lodge_tools(
         target,
         tools=("gitea", "gitea_runner"),
-        hosts=("macos-arm",),
+        hosts=("macos-arm64",),
         materialize=(),
         offline=True,
     )
@@ -1104,11 +1104,11 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
     fake_exe.write_text("#!/bin/sh\n", encoding="utf-8")
     from livery.toolroom import Env, ToolReceipt
 
-    monkeypatch.setattr(tools_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(tools_mod, "this_host", lambda: "macos-arm64")
     receipt = ToolReceipt(
         tool="gitea",
         version=versions["gitea"],
-        host="macos-arm",
+        host="macos-arm64",
         kind="download",
         mode="link",
         tool_dir=str(fake_dir),
@@ -1494,7 +1494,7 @@ def test_seed_workshop_config_and_populate_pass_zero_tokens_in_git_argv(
         url=target.url,
         owner=target.org,
         runners=target.runner_labels,
-        hosts=("macos-arm",),
+        hosts=("macos-arm64",),
     )
     seed_workshop_config(target, fake_forge, cfg, push_remote=True)
 

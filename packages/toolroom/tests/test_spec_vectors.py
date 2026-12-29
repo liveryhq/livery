@@ -28,9 +28,8 @@ from livery.toolroom import (
     Record,
     RecordError,
     Requirement,
+    RequirementError,
     SignatureError,
-    Spec,
-    SpecError,
     TableError,
     ToolReceipt,
     ToolSpec,
@@ -38,6 +37,7 @@ from livery.toolroom import (
     ed25519_public_key,
     ed25519_sign,
     ed25519_verify,
+    inspect_elf,
     mode_of,
     normalize_option_type,
     parse_hosts,
@@ -81,25 +81,21 @@ def test_version_ordering_vector(case: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("case", _params("scope.json", "spec_cases"))
 def test_spec_parse_vector(case: dict[str, Any]) -> None:
-    parsed = Spec.parse(case["input"])
+    parsed = Requirement.parse(case["input"])
     assert parsed.name == case["name"]
-    assert list(parsed.options) == case["options"]
     assert parsed.optional is case["optional"]
     assert parsed.floor == case["floor"]
     assert [str(c) for c in parsed.constraints] == case["constraints"]
     assert str(parsed) == case["canonical"]
-    assert (str(parsed.scope) if parsed.scope is not None else None) == case["scope"]
-    resolved_hosts = (
-        list(parsed.scope.hosts(HOSTS)) if parsed.scope is not None else list(HOSTS)
-    )
-    assert resolved_hosts == case["hosts"]
+    assert str(parsed.scope) == case["scope"]
+    assert list(parsed.on(HOSTS)) == case["hosts"]
 
 
 @pytest.mark.parametrize("case", _params("scope.json", "spec_refusals"))
 def test_spec_refusal_vector(case: dict[str, Any]) -> None:
-    with pytest.raises(SpecError) as raised:
-        Spec.parse(case["input"])
-    assert case["reason"] in str(raised.value)
+    with pytest.raises(RequirementError) as raised:
+        Requirement.parse(case["input"])
+    assert raised.value.code == case["code"]
 
 
 @pytest.mark.parametrize("case", _params("scope.json", "constraint_eval_cases"))
@@ -117,7 +113,20 @@ def test_hosts_parse_vector(case: dict[str, Any]) -> None:
 def test_hosts_refusal_vector(case: dict[str, Any]) -> None:
     with pytest.raises(TableError) as raised:
         parse_hosts(case["table"])
-    assert case["reason"] in str(raised.value)
+    assert raised.value.code == case["code"]
+
+
+@pytest.mark.parametrize("case", _params("elf.json", "cases"))
+def test_elf_abi_vector(case: dict[str, Any]) -> None:
+    result = inspect_elf(bytes.fromhex(case["hex"]))
+    expected = case["expected"]
+    if expected is None:
+        assert result is None
+        return
+    assert result is not None
+    assert result.libc == expected["libc"]
+    assert result.interpreter == expected["interpreter"]
+    assert result.min_glibc == expected["min_glibc"]
 
 
 @pytest.mark.parametrize("case", _params("record.json", "cases"))

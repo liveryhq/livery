@@ -27,7 +27,7 @@ and key.
 | Key | Type | Semantics |
 | --- | --- | --- |
 | `requires` | `list[str]` | Tool requirement specs (`name[opts]?<constraints>@scope`). |
-| `hosts` | `list[str]` | Target hosts or platforms locked in `toolroom.lock`; default is all supported hosts (`macos-arm`, `macos-x64`, `linux-x64`, `linux-arm`, `windows-x64`, `windows-arm`). |
+| `hosts` | `list[str]` | Target hosts or platforms locked in `toolroom.lock`; default is all supported hosts (`macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`). |
 | `index` | `str` | Primary catalogue source: HTTP(S) base URL or local directory (index or records). Defaults to `https://tools.livery.sh` when omitted. |
 | `index-key` | `str` | Pinned Ed25519 root public key (`ed25519:<base64>`) verifying the index's `pointer.json` or `keys.json`. Defaults to the official registry key for remote HTTP(S) indexes; bypassed for unsigned local directories when omitted. |
 | `records` | `str` | Optional local directory of `.jsonl` tool records layered over `index`, resolved relative to the project root. |
@@ -77,11 +77,11 @@ Comparison rules:
 
 `hosts` accepts comma-joined scope tokens from:
 
-- Host keys: `linux-x64`, `linux-arm`, `macos-x64`, `macos-arm`,
-  `windows-x64`, `windows-arm`.
-- Platforms: `linux` (`linux-x64`, `linux-arm`), `macos` (`macos-x64`,
-  `macos-arm`), `windows` (`windows-x64`, `windows-arm`).
-- Exclusions prefixed with `!`: `!windows-arm`, `!windows`.
+- Host keys: `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`,
+  `windows-x64`, `windows-arm64`.
+- Platforms: `linux` (`linux-x64`, `linux-arm64`), `macos` (`macos-x64`,
+  `macos-arm64`), `windows` (`windows-x64`, `windows-arm64`).
+- Exclusions prefixed with `!`: `!windows-arm64`, `!windows`.
 
 Rules:
 

@@ -228,12 +228,12 @@ def tools_table(path: Path) -> dict[str, object]:
 
 
 def _requires(table: dict[str, object], *, site: str) -> list[Requirement]:
-    from livery.toolroom import LockError, Requirement
+    from livery.toolroom import LockError, Requirement, RequirementError
 
     declared = cast("list[str]", table.get("requires", []))
     try:
         return [Requirement.parse(text, site=site) for text in declared]
-    except LockError as error:
+    except (RequirementError, LockError) as error:
         fail(str(error))
 
 
@@ -277,7 +277,7 @@ def requirements(root: Path) -> tuple[Requirement, ...]:
     dependencies is `plugin <name>`, read from its entry module
     ([livery.workshop._tools.plugin_tools][]).
     """
-    from livery.toolroom import LockError, Requirement
+    from livery.toolroom import LockError, Requirement, RequirementError
     from livery.workshop._extensions import extension_tools
     from livery.workshop._packages import is_sparse_checkout, package_roots
 
@@ -302,14 +302,14 @@ def requirements(root: Path) -> tuple[Requirement, ...]:
                 Requirement.parse(text, site=f"extension {extension}")
                 for text in declared
             ]
-        except LockError as error:
+        except (RequirementError, LockError) as error:
             fail(str(error))
     for plugin, declared in plugin_tools(root).items():
         try:
             found += [
                 Requirement.parse(text, site=f"plugin {plugin}") for text in declared
             ]
-        except LockError as error:
+        except (RequirementError, LockError) as error:
             fail(str(error))
     for package in packages:
         contract = package.directory / "workshop.toml"
@@ -383,7 +383,7 @@ def host_allowed(root: Path) -> tuple[str, ...]:
     not named like the tool, or that has none, refuses too: the
     allowance finds the tool on PATH by its name.
     """
-    from livery.toolroom import LockError, Requirement
+    from livery.toolroom import LockError, Requirement, RequirementError
     from livery.workshop._extensions import notes_tools
     from livery.workshop._steps import step_for, tools_for
 
@@ -408,7 +408,7 @@ def host_allowed(root: Path) -> tuple[str, ...]:
         for line in requires:
             try:
                 parsed = Requirement.parse(line, site=f"extension {extension}")
-            except LockError as error:
+            except (RequirementError, LockError) as error:
                 fail(str(error))
             writers[parsed.name] = extension
     for name in names:
@@ -475,31 +475,31 @@ def tool_names(root: Path, host: str = "") -> tuple[str, ...]:
 
 
 def this_host() -> str:
-    """This machine's host key as the store names it: ``macos-arm``."""
-    import platform
-
+    """This machine's host key as the store names it: ``macos-arm64``."""
     from livery.toolroom import host_key
 
-    return host_key(platform.system(), platform.machine())
+    return host_key()
 
 
 def supported_hosts(root: Path) -> tuple[str, ...]:
     """The hosts the workspace supports and locks for, in host-key order.
 
     `[toolroom] hosts` names them in the requirement scope tokens:
-    a platform (`macos`), a host key (`linux-arm`), and either with `!`
-    to remove it, a list of removals alone starting from every host.
-    Absent, every host key is supported.
+    a family (`macos`, `linux-glibc`, `linux-musl`), a host key (`linux-arm64`),
+    and either with `!` to remove it, a list of removals alone starting from
+    `DEFAULT_HOSTS`. Absent, `DEFAULT_HOSTS` is supported; `"all"` expands to
+    all eight `HOSTS`.
 
-    Raises a refusal for a token that is neither a platform nor a host
+    Raises a refusal for a token that is neither a scope family nor a host
     key, and for a list that is empty or leaves no host.
     """
-    from livery.toolroom import HOSTS, TableError, parse_hosts
+    from livery.toolroom import TableError, parse_hosts
 
-    every = DEFAULT_HOSTS or HOSTS
     table = tools_table(root / "workshop.toml")
     try:
-        return parse_hosts(table, where="workshop.toml: [toolroom] hosts", every=every)
+        return parse_hosts(
+            table, where="workshop.toml: [toolroom] hosts", every=DEFAULT_HOSTS
+        )
     except TableError as error:
         fail(str(error))
 
@@ -793,6 +793,7 @@ def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:
         return False, f"there is no {LOCK_FILE}"
     listing = catalogue(root, offline=offline)
     try:
+        glibc = str(tools_table(root / "workshop.toml").get("glibc", "") or "").strip()
         fresh = resolve_lock(
             listing,
             with_runtimes(tuple(requirements(root)), listing),
@@ -801,6 +802,7 @@ def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:
             host_allowed=host_allowed(root),
             env_tools=env_tools(root, listing),
             exclude_newer=exclude_newer_setting(root) or None,
+            glibc=glibc,
         )
     except LockError as error:
         return False, str(error)
@@ -841,6 +843,7 @@ def write_lock(
     kept = current_lock(root)
     allowed = host_allowed(root)
     cutoff = exclude_newer.strip() or exclude_newer_setting(root) or None
+    glibc = str(tools_table(root / "workshop.toml").get("glibc", "") or "").strip()
     try:
         lock = resolve_lock(
             listing,
@@ -851,6 +854,7 @@ def write_lock(
             host_allowed=allowed,
             env_tools=env_tools(root, listing),
             exclude_newer=cutoff,
+            glibc=glibc,
         )
     except LockError as error:
         fail(str(error))
@@ -886,7 +890,7 @@ def redundant_extension_tool_warnings(root: Path | None = None) -> tuple[str, ..
     requires`` ancestors. A declaration that raises a version floor or applies
     to a different host scope is not reported.
     """
-    from livery.toolroom import Constraint, LockError, Requirement
+    from livery.toolroom import Constraint, LockError, Requirement, RequirementError
     from livery.workshop._composition import closure
     from livery.workshop._extensions import (
         _installed_meta,  # pyright: ignore[reportPrivateUsage]
@@ -914,21 +918,19 @@ def redundant_extension_tool_warnings(root: Path | None = None) -> tuple[str, ..
             for raw in anc_decl.tools:
                 try:
                     parsed = Requirement.parse(raw, site=f"extension {anc}")
-                except LockError:
+                except (RequirementError, LockError):
                     continue
                 if not parsed.optional:
                     anc_reqs.append(parsed)
         for raw in decl.tools:
             try:
                 req = Requirement.parse(raw, site=f"extension {ext}")
-            except LockError:
+            except (RequirementError, LockError):
                 continue
             for anc_req in anc_reqs:
                 if anc_req.name != req.name:
                     continue
-                covers_hosts = (not anc_req.hosts and not anc_req.exclude) or (
-                    anc_req.hosts == req.hosts and anc_req.exclude == req.exclude
-                )
+                covers_hosts = not anc_req.scope or anc_req.scope == req.scope
                 if not covers_hosts:
                     continue
                 if not _constraints_implied(anc_req, req, Constraint):
@@ -967,15 +969,19 @@ def unreached_scopes(root: Path, lock: Lock) -> list[str]:
     lines: list[str] = []
     seen: set[str] = set()
     for requirement in requirements(root):
-        if not requirement.hosts or requirement.name in lock.tools:
+        if not requirement.scope or requirement.name in lock.tools:
             continue
         spelled = str(requirement)
         if spelled in seen or requirement.on(lock.hosts):
             continue
         seen.add(spelled)
+        described = (
+            ", ".join(requirement.scope.include)
+            if requirement.scope.include and not requirement.scope.exclude
+            else str(requirement.scope)
+        )
         lines.append(
-            f"{spelled} ({requirement.site}): no locked host is"
-            f" {', '.join(requirement.hosts)}; not locked"
+            f"{spelled} ({requirement.site}): no locked host is {described}; not locked"
         )
     return lines
 
@@ -1122,8 +1128,8 @@ def with_runtimes(
     """
     from livery.toolroom import CatalogueError, Requirement
 
-    everywhere = {requirement.name for requirement in found if not requirement.hosts}
-    present = {(requirement.name, requirement.hosts) for requirement in found}
+    everywhere = {requirement.name for requirement in found if not requirement.scope}
+    present = {(requirement.name, requirement.scope) for requirement in found}
     added: list[Requirement] = []
     for requirement in found:
         try:
@@ -1134,15 +1140,15 @@ def with_runtimes(
         if (
             not runtime
             or runtime in everywhere
-            or (runtime, requirement.hosts) in present
+            or (runtime, requirement.scope) in present
         ):
             continue
-        present.add((runtime, requirement.hosts))
+        present.add((runtime, requirement.scope))
         added.append(
             Requirement(
                 runtime,
+                scope=requirement.scope,
                 site=f"{requirement.name} ({listed.kind})",
-                hosts=requirement.hosts,
             )
         )
     return (*found, *added)
@@ -1155,11 +1161,11 @@ def declare(root: Path, text: str) -> bool:
     spelling, is left as it is. The contract is edited in place: the
     `[toolroom]` table gains the entry, or is added at the end with it.
     """
-    from livery.toolroom import TABLE, LockError, Requirement
+    from livery.toolroom import TABLE, LockError, Requirement, RequirementError
 
     try:
         Requirement.parse(text, site="workshop.toml")
-    except LockError as error:
+    except (RequirementError, LockError) as error:
         fail(str(error))
     path = root / "workshop.toml"
     declared = tools_table(path).get("requires", [])
