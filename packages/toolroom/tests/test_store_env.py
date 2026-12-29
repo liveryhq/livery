@@ -1343,3 +1343,89 @@ def test_env_cbor_validation_display_atomic_write_and_edge_branches(
     )
     second_sys = sys_env.refresh(sys_lock, sys_cat, home=sys_home)
     assert second_sys[0].receipt == first_sys[0].receipt
+
+
+def test_make_link_and_launcher_never_follow_existing_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replacing an existing symlink never writes through it into the target."""
+    if platform.system() == "Windows":
+        pytest.skip("POSIX symlink replacement test")
+    target = tmp_path / "real-tool"
+    original = b"#!/bin/sh\necho ORIGINAL\n"
+    target.write_bytes(original)
+    target.chmod(0o755)
+    link = tmp_path / "bin" / "tool"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+
+    placed = _engine._make_link(target, link)
+    assert placed == link
+    assert link.is_symlink()
+    assert target.read_bytes() == original
+
+    # When symlink() raises OSError, _launcher replaces the symlink cleanly
+    # instead of overwriting target through it.
+    def _refuse(_target: Path, _link: Path) -> None:
+        raise OSError("symlinks refused")
+
+    monkeypatch.setattr(_engine, "symlink", _refuse)
+    placed_wrapper = _engine._make_link(target, link)
+    assert placed_wrapper == link
+    assert not link.is_symlink()
+    assert link.is_file()
+    assert f'exec "{target}" "$@"' in link.read_text(encoding="utf-8")
+    assert target.read_bytes() == original
+
+    # Calling _launcher directly on an existing symlink also unlinks first.
+    direct_link = tmp_path / "bin" / "direct-tool"
+    direct_link.symlink_to(target)
+    placed_direct = _engine._launcher(target, direct_link)
+    assert placed_direct == direct_link
+    assert not direct_link.is_symlink()
+    assert target.read_bytes() == original
+
+
+def test_env_upgrade_prunes_legacy_links_json_without_mutating_target(
+    tmp_path: Path,
+) -> None:
+    """Upgrading a pre-state.cbor env prunes stale legacy links and refreshes active ones."""
+    if platform.system() == "Windows":
+        pytest.skip("POSIX symlink upgrade test")
+    payload = _zip({"tea": b"#!/bin/sh\necho tea\n"})
+    mirror_dir = tmp_path / "mirror"
+    ObjectStore.create(mirror_dir).put(payload)
+    records_dir = tmp_path / "records"
+    _tea_record(payload, mode="link").save(records_dir)
+    cat = Catalogue.of_records(records_dir)
+    dep = cat.deployment("tea", "1.0.0", HERE).digest()
+    lock = Lock((HERE,), {"tea": Locked("1.0.0", {HERE: dep})})
+    sources = sources_from_table({"sources": ["mirror"]}, tmp_path)
+    home = Home(tmp_path / "home")
+
+    proj = tmp_path / "proj"
+    env = Env.for_project(proj)
+    env.bin_dir.mkdir(parents=True)
+    existing_target = tmp_path / "existing-tea"
+    existing_bytes = b"#!/bin/sh\necho KEEP\n"
+    existing_target.write_bytes(existing_bytes)
+    existing_target.chmod(0o755)
+    (env.bin_dir / "tea").symlink_to(existing_target)
+    (env.bin_dir / "stale-bin").symlink_to(existing_target)
+    (env.bin_dir / ".links.json").write_text('["tea", "stale-bin"]', encoding="utf-8")
+
+    env.create(lock, cat, home=home, sources=sources, offline=True)
+    assert not (env.bin_dir / "stale-bin").exists()
+    assert (env.bin_dir / "tea").is_symlink()
+    assert existing_target.read_bytes() == existing_bytes
+    assert not (env.bin_dir / ".links.json").exists()
+
+    # Corrupt legacy .links.json falls back cleanly to ().
+    corrupt_dir = tmp_path / "corrupt-bin"
+    corrupt_dir.mkdir()
+    (corrupt_dir / ".links.json").write_text("{bad", encoding="utf-8")
+    from livery.toolroom._env import _legacy_previous_links
+
+    assert _legacy_previous_links(corrupt_dir) == ()
+    (corrupt_dir / ".links.json").write_text('{"a": 1}', encoding="utf-8")
+    assert _legacy_previous_links(corrupt_dir) == ()

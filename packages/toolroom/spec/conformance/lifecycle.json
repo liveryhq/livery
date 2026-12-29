@@ -76,6 +76,81 @@
         { "op": "refresh", "offline": true, "expect_installed": ["tea"] },
         { "op": "check", "expect": { "tea": "" } }
       ]
+    },
+    {
+      "id": "gc-retains-active-lease-and-prunes-orphan",
+      "records": [
+        {
+          "name": "tea",
+          "kind": "download",
+          "mode": "link",
+          "versions": ["1.0.0", "2.0.0"]
+        }
+      ],
+      "steps": [
+        { "op": "lock", "requires": ["tea>=2.0"] },
+        { "op": "create", "named": "keep", "offline": true, "expect_installed": ["tea"] },
+        { "op": "lock", "requires": ["tea==1.0.0"], "as": "v1.lock" },
+        { "op": "create", "named": "drop", "lock": "v1.lock", "offline": true, "expect_installed": ["tea"] },
+        { "op": "check_state", "named": "keep", "expect_tools": ["tea"], "expect_tree": true },
+        { "op": "gc", "expect_kept_leases": 2, "expect_pruned_leases": 0, "expect_removed_views": 0 },
+        { "op": "wipe_env", "named": "drop" },
+        { "op": "gc", "expect_kept_leases": 1, "expect_pruned_leases": 1, "expect_removed_views": 1 },
+        { "op": "check", "named": "keep", "expect": { "tea": "" } }
+      ]
+    },
+    {
+      "id": "strict-sources-fail-closed-refuses-origin",
+      "records": [
+        {
+          "name": "tea",
+          "kind": "download",
+          "mode": "link",
+          "versions": ["1.0.0"]
+        }
+      ],
+      "steps": [
+        { "op": "lock", "requires": ["tea"] },
+        {
+          "op": "create",
+          "named": "strict-empty",
+          "sources": "none",
+          "strict_sources": true,
+          "forbid_origin": true,
+          "expect_error_code": "strict_sources_empty"
+        },
+        {
+          "op": "create",
+          "named": "strict-miss",
+          "sources": "empty_folder",
+          "strict_sources": true,
+          "forbid_origin": true,
+          "expect_error_code": "supply_failed",
+          "expect_error_contains": "strict-sources"
+        }
+      ]
+    },
+    {
+      "id": "policy-denied-mirror-refuses-origin-fallback",
+      "records": [
+        {
+          "name": "tea",
+          "kind": "download",
+          "mode": "link",
+          "versions": ["1.0.0"]
+        }
+      ],
+      "steps": [
+        { "op": "lock", "requires": ["tea"] },
+        {
+          "op": "create",
+          "named": "denied",
+          "sources": "policy_denied",
+          "forbid_origin": true,
+          "expect_error_code": "supply_failed",
+          "expect_error_contains": "mirror denied access"
+        }
+      ]
     }
   ]
 }

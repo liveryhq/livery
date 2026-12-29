@@ -139,12 +139,23 @@ def test_engine_launcher_dispatches_trampoline_for_binaries_and_cmd_for_batch(
     assert not stale_cmd.exists()
     assert read_trampoline(placed_exe) == (str(native_target), f'"{native_target}"')
 
-    # Batch targets (.cmd / .bat) stay behind a .cmd wrapper.
+    # Batch targets (.cmd / .bat) stay behind a .cmd wrapper, clean stale .exe,
+    # and never overwrite an existing symlink's target.
+    stale_exe = bin_dir / "basedpyright.exe"
+    stale_exe.write_bytes(b"MZstale")
     batch_target = tmp_path / "store" / "basedpyright.cmd"
-    placed_cmd = _engine._launcher(batch_target, bin_dir / "basedpyright.cmd")
-    assert placed_cmd == bin_dir / "basedpyright.cmd"
+    batch_target.parent.mkdir(parents=True, exist_ok=True)
+    batch_original = "@echo ORIGINAL\r\n"
+    batch_target.write_text(batch_original, encoding="utf-8", newline="")
+    existing_cmd = bin_dir / "basedpyright.cmd"
+    existing_cmd.symlink_to(batch_target)
+    placed_cmd = _engine._launcher(batch_target, existing_cmd)
+    assert placed_cmd == existing_cmd
+    assert not stale_exe.exists()
+    assert not placed_cmd.is_symlink()
     assert placed_cmd.read_text(encoding="utf-8").startswith("@echo off")
     assert str(batch_target) in placed_cmd.read_text(encoding="utf-8")
+    assert batch_target.read_bytes() == batch_original.encode("utf-8")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="executes PE32+ binary on Windows")

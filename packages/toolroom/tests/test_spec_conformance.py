@@ -10,18 +10,21 @@ import shutil
 import stat
 import sys
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from livery.strongroom import FolderSource
+from livery.strongroom import FolderSource, Grant, ObjectMeta, TierCapabilities, cbor
+from livery.strongroom import PolicyDenied as StrongroomPolicyDenied
 from livery.strongroom import Store as ObjectStore
 from livery.toolroom import (
     LOCK_FILE,
     Artifact,
     Catalogue,
     Env,
+    EnvError,
     Home,
     Layout,
     Lock,
@@ -29,6 +32,8 @@ from livery.toolroom import (
     RecordDelta,
     Requirement,
     Store,
+    StoreError,
+    ToolroomError,
     _engine,
     host_key,
     resolve_lock,
@@ -59,12 +64,96 @@ def _entry_name(name: str) -> str:
     return f"bin/{name}.cmd" if sys.platform == "win32" else f"bin/{name}"
 
 
+class _PolicyDeniedSource:
+    """Minimal strongroom TierBackend double that fails closed with PolicyDenied."""
+
+    capabilities = TierCapabilities(
+        random_read=False,
+        conditional_put=False,
+        list_prefix=False,
+    )
+
+    def describe(self) -> str:
+        return "policy-denied://mirror.test"
+
+    def get(self, key: str, *, grant: Grant | None = None) -> bytes:
+        _ = (key, grant)
+        raise StrongroomPolicyDenied("HTTP 403 Forbidden", status=403)
+
+    def get_range(
+        self,
+        key: str,
+        offset: int,
+        length: int,
+        *,
+        grant: Grant | None = None,
+    ) -> bytes:
+        _ = (key, offset, length, grant)
+        raise StrongroomPolicyDenied("HTTP 403 Forbidden", status=403)
+
+    def get_ranges(
+        self,
+        key: str,
+        ranges: Sequence[tuple[int, int]],
+        *,
+        grant: Grant | None = None,
+    ) -> list[bytes]:
+        _ = (key, ranges, grant)
+        raise StrongroomPolicyDenied("HTTP 403 Forbidden", status=403)
+
+    def head(self, key: str, *, grant: Grant | None = None) -> ObjectMeta:
+        _ = (key, grant)
+        raise StrongroomPolicyDenied("HTTP 403 Forbidden", status=403)
+
+    def list(self, prefix: str = "", *, grant: Grant | None = None) -> list[ObjectMeta]:
+        _ = (prefix, grant)
+        raise StrongroomPolicyDenied("HTTP 403 Forbidden", status=403)
+
+    def put(
+        self,
+        key: str,
+        data: bytes,
+        *,
+        if_none_match: bool = False,
+        grant: Grant | None = None,
+    ) -> bool:
+        _ = (key, data, if_none_match, grant)
+        raise StrongroomPolicyDenied("HTTP 403 Forbidden", status=403)
+
+    def delete(self, key: str, *, grant: Grant | None = None) -> None:
+        _ = (key, grant)
+        raise StrongroomPolicyDenied("HTTP 403 Forbidden", status=403)
+
+    def path(self, key: str) -> Path | None:
+        _ = key
+        return None
+
+
 def _target_env(project: Path, home: Home, step: dict[str, Any]) -> Env:
     if step.get("named"):
         return Env.named(home, step["named"])
     if step.get("env"):
         return Env(project / step["env"])
     return Env.for_project(project)
+
+
+def _step_sources(
+    step: dict[str, Any], default_sources: tuple[Any, ...], tmp_path: Path
+) -> tuple[Any, ...]:
+    kind = step.get("sources", "mirror")
+    if kind == "mirror":
+        return default_sources
+    if kind == "none":
+        return ()
+    if kind == "empty_folder":
+        empty_dir = tmp_path / "empty-mirror"
+        empty_dir.mkdir(exist_ok=True)
+        if not (empty_dir / "strongroom.cbor").is_file():
+            ObjectStore.create(empty_dir)
+        return (FolderSource(empty_dir),)
+    if kind == "policy_denied":
+        return (_PolicyDeniedSource(),)
+    raise AssertionError(f"unknown conformance sources mode: {kind!r}")
 
 
 @pytest.mark.parametrize("scenario", _scenarios("lifecycle.json"))
@@ -139,13 +228,38 @@ def test_env_lifecycle_conformance(
         elif op in ("create", "refresh"):
             env = _target_env(project, home, step)
             lock = Lock.load(project / step.get("lock", LOCK_FILE))
-            done = (env.create if op == "create" else env.refresh)(
+            step_sources = _step_sources(step, sources, tmp_path)
+            if step.get("forbid_origin"):
+
+                def _forbid_download(url: str) -> bytes:
+                    raise AssertionError(f"origin must not be contacted: {url}")
+
+                monkeypatch.setattr(_engine, "download", _forbid_download)
+            action = env.create if op == "create" else env.refresh
+            if "expect_error_code" in step:
+                with pytest.raises((EnvError, StoreError)) as raised:
+                    action(
+                        lock,
+                        catalogue,
+                        home=home,
+                        sources=step_sources,
+                        modes=step.get("modes", {}),
+                        offline=bool(step.get("offline", False)),
+                        strict_sources=bool(step.get("strict_sources", False)),
+                    )
+                assert isinstance(raised.value, ToolroomError)
+                assert raised.value.code == step["expect_error_code"]
+                if "expect_error_contains" in step:
+                    assert step["expect_error_contains"] in str(raised.value)
+                continue
+            done = action(
                 lock,
                 catalogue,
                 home=home,
-                sources=sources,
+                sources=step_sources,
                 modes=step.get("modes", {}),
                 offline=bool(step.get("offline", False)),
+                strict_sources=bool(step.get("strict_sources", False)),
             )
             if "expect_installed" in step:
                 installed = sorted(
@@ -162,6 +276,51 @@ def test_env_lifecycle_conformance(
                 }
                 for tool_name, expected_src in step["expect_source"].items():
                     assert sources_by_tool[tool_name] == expected_src
+        elif op == "check_state":
+            env = _target_env(project, home, step)
+            assert env.state_path.is_file()
+            raw_state = env.state_path.read_bytes()
+            decoded = cbor.decode(raw_state)
+            assert isinstance(decoded, dict)
+            assert decoded["schema"] == 1
+            assert isinstance(decoded["fp"], bytes) and len(decoded["fp"]) == 32
+            assert (
+                isinstance(decoded["lock_sha"], bytes)
+                and len(decoded["lock_sha"]) == 32
+            )
+            if "expect_tools" in step:
+                assert sorted(decoded["receipts"]) == sorted(step["expect_tools"])
+            if step.get("expect_tree"):
+                for rec_map in decoded["receipts"].values():
+                    assert (
+                        isinstance(rec_map["tree"], bytes)
+                        and len(rec_map["tree"]) == 32
+                    )
+            if step.get("expect_no_legacy", True):
+                for legacy in ("toolroom.json", "stubs.json", "receipts"):
+                    assert not (env.directory / legacy).exists()
+                assert not (env.bin_dir / ".links.json").exists()
+        elif op == "gc":
+            report = home.gc(
+                dry_run=bool(step.get("dry_run", False)),
+                max_age_days=step.get("max_age_days"),
+            )
+            for field_name in (
+                "pruned_leases",
+                "kept_leases",
+                "removed_views",
+                "removed_delegated",
+            ):
+                key = f"expect_{field_name}"
+                if key in step:
+                    assert getattr(report, field_name) == step[key]
+        elif op == "wipe_env":
+            env = _target_env(project, home, step)
+            if env.directory.exists():
+                for entry in (env.directory, *env.directory.rglob("*")):
+                    if not entry.is_symlink():
+                        os.chmod(entry, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+                shutil.rmtree(env.directory)
         elif op == "check":
             env = _target_env(project, home, step)
             lock = Lock.load(project / step.get("lock", LOCK_FILE))

@@ -257,7 +257,7 @@ Depends on: Phase 4
 
 ### Phase 6: Complete `spec/` & golden-vector freeze for Rust
 
-Status: pending
+Status: landed
 Depends on: Phase 4, Phase 5
 
 #### Deliverables
@@ -276,9 +276,16 @@ Depends on: Phase 4, Phase 5
 - Expand `test_spec_vectors.py` and `test_spec_conformance.py` so every byte vector and lifecycle case is verified against the Python implementation at 100% coverage.
 
 #### Acceptance
-- [ ] `fm check` passes green (including `test_spec_vectors.py` and `test_spec_conformance.py` verifying all CBOR hex vectors and `elf.json` cases).
-- [ ] `fm docs.build` passes green.
-- [ ] `git grep -n '"reason"' -- packages/toolroom/spec/vectors/` returns no matches.
+- [x] `fm check` passes green (including `test_spec_vectors.py` and `test_spec_conformance.py` verifying all CBOR hex vectors and `elf.json` cases).
+- [x] `fm docs.build` passes green.
+- [x] `git grep -n '"reason"' -- packages/toolroom/spec/vectors/` returns no matches.
+
+#### Audit
+- Authored `packages/toolroom/spec/errors.md` (all 12 `ToolroomError` subclasses and all 111 closed `CODES` verbatim, verified by `test_errors_md_documents_all_codes()`) and `packages/toolroom/spec/home.md` (`LAYOUT_VERSION = 1`, `toolroom-v1-...`, `<home>/roots/*.cbor`, `toolroom gc`, config-isolated delegated installs, fail-closed `PolicyDenied`, and `[toolroom] strict-sources`).
+- Updated `README.md`, `conformance/README.md`, `table.md`, `record.md`, `index.md`, `lock.md`, `env.md`, and `stubs.md` onto `schema = 1` and `LAYOUT_VERSION = 1` with zero em-dashes and zero `\bv2\b` mentions.
+- Migrated all 16 `"reason"` refusal fields in `packages/toolroom/spec/vectors/stubs.json` to `"code"` (`REASON_CLEAN`), added `state.cbor` and `--isolated` `Env.emit()` vectors to `env.json`, verified `elf.json`, `record.json`, and `signing.json`, expanded `conformance/lifecycle.json` (`check_state`, `gc`, `wipe_env`, `strict-sources`, `PolicyDenied`), and verified `test_spec_vectors.py` + `test_spec_conformance.py` (194 passed).
+- Verified `fm check` (473/473 units green after `fm format.ruff --fix` on `test_spec_conformance.py` and `test_spec_vectors.py`), `fm docs.build` (`3m44s`, 906 pages, `No issues found`), `fm lint.doclinks` (`0.5s`), `PHASE6_HITS=0`, and `REASON_CLEAN`.
+- Fixed symlink-overwrite bug in `_engine._make_link` and `_engine._launcher` (unlink any pre-existing symlink or file before creating the symlink or wrapper so fallback never writes through into a symlink target) and added `_env._legacy_previous_links` so upgrading pre-`state.cbor` `.toolroom/` environments prunes stale `bin/.links.json` entries before cleanup. Verified with targeted regression tests in `test_store_env.py` and `test_store_trampoline.py`, plus `fm typecheck` (`27s`), `fm format.ruff` (`1.4s`), `fm lint` (`1m24s`), and `fm test.pytest packages/toolroom/tests` (`0` uncovered items on changed lines).
 
 ---
 
