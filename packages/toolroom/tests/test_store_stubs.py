@@ -1074,6 +1074,17 @@ def test_patch_toml_and_safe_path_edge_cases(
     (bad_lock_dir / LOCK_FILE).write_text("[bad\n", encoding="utf-8")
     assert stubs_current(bad_lock_dir) == ""
 
+    # _read_receipt_doc without digest and defensive non-dict targets fallback.
+    no_digest_dir = tmp_path / "no_digest_proj"
+    Env.for_project(no_digest_dir).write_stubs_state(
+        {"targets": {"python": {"dir": "typings"}}}
+    )
+    assert _stubs._read_receipt_doc(no_digest_dir) == {
+        "targets": {"python": {"dir": "typings"}}
+    }
+    monkeypatch.setattr(Env, "stubs_state", lambda self: {"targets": "bad"})
+    assert _stubs._read_receipt_doc(no_digest_dir) == {"targets": {}}
+
 
 def _find_typechecker(name: str) -> str | None:
     found = shutil.which(name)

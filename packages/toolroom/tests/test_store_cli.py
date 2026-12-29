@@ -980,3 +980,39 @@ def test_cli_drop_dry_run_default_all_and_empty(
     assert _cli.main(["--home", str(home_dir), "drop", "--all"]) == 0
     assert "dropped uv" in capsys.readouterr().out
     assert not home.uv.exists()
+
+
+def test_cli_status_minimal_state_with_stubs_and_empty_fields(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Cover `toolroom status` when optional fields are absent and stubs are present."""
+    from livery.strongroom import cbor
+
+    home_dir = tmp_path / "home"
+    minimal_dir = tmp_path / "minimal-env"
+    minimal_dir.mkdir()
+    (minimal_dir / "state.cbor").write_bytes(
+        cbor.encode(
+            {
+                "schema": 1,
+                "stubs": {
+                    "targets": {
+                        "python": {"dir": "typings"},
+                        "rust": {"dir": "gen/rs"},
+                    }
+                },
+            }
+        )
+    )
+    assert _cli.main(["--home", str(home_dir), "status", str(minimal_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "schema: 1" in out
+    assert "stubs: python, rust" in out
+    assert "host:" not in out
+    assert "fp:" not in out
+    assert "lock_sha:" not in out
+    assert "lock_path:" not in out
+    assert "config_path:" not in out
+    assert "paths:" not in out
+    assert "links:" not in out
+    assert "tools (" not in out

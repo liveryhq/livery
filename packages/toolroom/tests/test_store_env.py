@@ -1083,3 +1083,263 @@ def test_env_create_enforces_requirements_constraints_on_host_and_env(
             requirements=(Requirement.parse("ruff!=0.16.0", site="workshop.toml"),),
         )
     assert env._fresh_env_receipt("ruff", "0.16.0", fake_bin, "0.17.0") is None
+
+
+def test_env_cbor_validation_display_atomic_write_and_edge_branches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover digest/stamp/receipt/state CBOR validation, display, and edge branches."""
+    import os
+
+    from livery.toolroom._env import (
+        _atomic_write_bytes,
+        _bytes_to_digest,
+        _digest_to_bytes,
+        _validate_stubs_map,
+    )
+
+    # _digest_to_bytes and _bytes_to_digest edge and error paths.
+    assert _digest_to_bytes("") == b""
+    for bad_digest in (
+        "md5:" + "aa" * 16,
+        "sha256:" + "zz" * 32,
+        "sha256:  " + "aa" * 31,
+    ):
+        with pytest.raises(EnvError) as err_dig:
+            _digest_to_bytes(bad_digest)
+        assert err_dig.value.code == "invalid_state"
+    for bad_bytes in (b"short", "not-bytes"):
+        with pytest.raises(EnvError) as err_b:
+            _bytes_to_digest(bad_bytes)
+        assert err_b.value.code == "invalid_state"
+
+    # Stamp.to_display and Stamp.from_cbor error paths.
+    stamp = Stamp("/bin/git", 42, 999)
+    assert stamp.to_display() == {"path": "/bin/git", "size": 42, "mtime_ns": 999}
+    for bad_stamp in (
+        "not-a-dict",
+        {"path": "/bin/git"},
+        {"path": "", "size": 1, "mtime_ns": 1},
+        {"path": "/bin/git", "size": True, "mtime_ns": 1},
+        {"path": "/bin/git", "size": 1, "mtime_ns": -1},
+    ):
+        with pytest.raises(EnvError) as err_st:
+            Stamp.from_cbor(bad_stamp)
+        assert err_st.value.code == "invalid_state"
+
+    # ToolReceipt.to_display (full and minimal).
+    full_rec = ToolReceipt(
+        "tea",
+        "1.0.0",
+        HERE,
+        "download",
+        "path",
+        digest="sha256:" + "aa" * 32,
+        tool_dir="/store/tea",
+        paths=("/store/tea/bin",),
+        env={"B": "2", "A": "1"},
+        entry_points=("b", "a"),
+        source="host",
+        answered="1.0.0",
+        stamp=stamp,
+        tree="sha256:" + "bb" * 32,
+    )
+    assert full_rec.to_display() == {
+        "tool": "tea",
+        "version": "1.0.0",
+        "host": HERE,
+        "kind": "download",
+        "mode": "path",
+        "source": "host",
+        "digest": "sha256:" + "aa" * 32,
+        "tree": "sha256:" + "bb" * 32,
+        "tool_dir": "/store/tea",
+        "paths": ["/store/tea/bin"],
+        "env": {"A": "1", "B": "2"},
+        "entry_points": ["a", "b"],
+        "answered": "1.0.0",
+        "stamp": {"path": "/bin/git", "size": 42, "mtime_ns": 999},
+    }
+    min_rec = ToolReceipt("tea", "1.0.0", HERE, "download", "link")
+    assert min_rec.to_display() == {
+        "tool": "tea",
+        "version": "1.0.0",
+        "host": HERE,
+        "kind": "download",
+        "mode": "link",
+        "source": "store",
+    }
+
+    # ToolReceipt.from_cbor validation errors.
+    base_map: dict[str, object] = {
+        "tool": "tea",
+        "version": "1.0.0",
+        "host": HERE,
+        "kind": "download",
+        "mode": "link",
+    }
+    bad_receipts: list[object] = [
+        "not-a-dict",
+        {k: v for k, v in base_map.items() if k != "tool"},
+        {**base_map, "tool_dir": 123},
+        {**base_map, "paths": "nope"},
+        {**base_map, "env": {"K": 1}},
+        {**base_map, "entry_points": [1]},
+        {**base_map, "source": ""},
+        {**base_map, "answered": 123},
+    ]
+    for bad_rec in bad_receipts:
+        with pytest.raises(EnvError) as err_rec:
+            ToolReceipt.from_cbor(bad_rec)
+        assert err_rec.value.code == "invalid_state"
+
+    # receipt_gap reports changed stamped binary for both env and host sources.
+    exe = tmp_path / "prog"
+    exe.write_bytes(b"1234")
+    stale_stamp = Stamp(str(exe), 9999, 0)
+    assert "env binary" in receipt_gap(
+        "prog",
+        ToolReceipt(
+            "prog", "1.0", HERE, "pypi", "none", source="env", stamp=stale_stamp
+        ),
+    )
+    assert "stamped binary" in receipt_gap(
+        "prog",
+        ToolReceipt(
+            "prog", "1.0", HERE, "system", "none", source="host", stamp=stale_stamp
+        ),
+    )
+
+    # _atomic_write_bytes cleans up temp file when os.replace fails.
+    target = tmp_path / "atomic.cbor"
+
+    def boom_replace(src: object, dst: object) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", boom_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        _atomic_write_bytes(target, b"payload")
+    monkeypatch.undo()
+    assert not list(tmp_path.glob(".atomic.cbor.*.tmp"))
+
+    # _validate_stubs_map validation errors.
+    bad_stubs_cases: tuple[object, ...] = (
+        "not-a-dict",
+        {"digest": b"short"},
+        {"targets": []},
+    )
+    for bad_stubs in bad_stubs_cases:
+        with pytest.raises(EnvError) as err_stubs:
+            _validate_stubs_map(bad_stubs, where="stubs")
+        assert err_stubs.value.code == "invalid_state"
+
+    # Env.state validation errors for every field.
+    env = Env.for_project(tmp_path / "state-proj")
+    env.directory.mkdir(parents=True)
+    bad_state_cases: tuple[cbor.Value, ...] = (
+        [],
+        {"schema": 1, "fp": b"short"},
+        {"schema": 1, "lock_sha": b"short"},
+        {"schema": 1, "receipts": []},
+        {"schema": 1, "links": [1]},
+        {"schema": 1, "paths": [1]},
+        {"schema": 1, "env": {"K": 1}},
+    )
+    for bad_state in bad_state_cases:
+        env.state_path.write_bytes(cbor.encode(bad_state))
+        with pytest.raises(EnvError) as err_state:
+            env.state()
+        assert err_state.value.code == "invalid_state"
+
+    # Env.fingerprint returns None when fp is absent; Env.metadata skips empty host.
+    env.state_path.write_bytes(cbor.encode({"schema": 1}))
+    assert env.fingerprint() is None
+    assert env.metadata() == {}
+
+    # Env.write_stubs_state clears stubs key when receipts exist and targets are empty.
+    env.write_receipts({"tea": min_rec}, host=HERE)
+    env.write_stubs_state({"targets": {"python": {"dir": "typings"}}})
+    assert "stubs" in env.state()
+    env.write_stubs_state({"targets": {}})
+    assert "stubs" not in env.state()
+    assert "tea" in env.receipts()
+
+    # Env.write_receipts refuses bad lock_sha length.
+    with pytest.raises(EnvError) as err_lock_sha:
+        env.write_receipts({}, host=HERE, lock_sha=b"short")
+    assert err_lock_sha.value.code == "invalid_state"
+
+    # _fresh_cached_receipt rejects mode mismatch.
+    stamped_rec = ToolReceipt(
+        "tea",
+        "1.0.0",
+        HERE,
+        "system",
+        "path",
+        source="host",
+        stamp=Stamp(str(exe), exe.stat().st_size, exe.stat().st_mtime_ns),
+    )
+    env.write_receipts({"tea": stamped_rec}, host=HERE)
+    assert (
+        env._fresh_cached_receipt("tea", expected_source="host", expected_mode="link")
+        is None
+    )
+
+    # Env.check reports changed stamped binary for non-env source.
+    changed_rec = ToolReceipt(
+        "git",
+        "2.45.0",
+        HERE,
+        "system",
+        "none",
+        source="host",
+        stamp=Stamp(str(exe), exe.stat().st_size + 1, exe.stat().st_mtime_ns),
+    )
+    env.write_receipts({"git": changed_rec}, host=HERE)
+    check_lock = Lock((HERE,), {"git": Locked("2.45.0", allow_host=True)})
+    assert "stamped binary" in env.check(check_lock, host=HERE)["git"]
+
+    # Env.remove tolerates missing link entry inside bin_dir.
+    env.bin_dir.mkdir(parents=True)
+    env.write_receipts({"git": changed_rec}, host=HERE, links=("already-gone",))
+    assert env.remove() is True
+
+    # Warm kind=="system" receipt with mode=="none" skips relinking branch.
+    sys_records = tmp_path / "sys-none-records"
+    Record(
+        "git",
+        kind="system",
+        mode="none",
+        min_version="2.0",
+        deltas=(
+            RecordDelta(
+                1,
+                "2.45.0",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Git.", {}),
+            ),
+        ),
+    ).save(sys_records)
+    sys_cat = Catalogue.of_records(sys_records)
+    git_name = "git.exe" if platform.system() == "Windows" else "git"
+    git_bin = tmp_path / "sys-none-bin"
+    git_bin.mkdir()
+    git_exe = git_bin / git_name
+    git_exe.write_text("#!/bin/sh\necho git 2.45.0\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "shutil.which", lambda name, path=None: str(git_exe) if name == "git" else None
+    )
+    monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.45.0")
+    sys_home = Home(tmp_path / "sys-none-home")
+    sys_env = Env.for_project(tmp_path / "sys-none-proj")
+    sys_lock = Lock((HERE,), {"git": Locked("2.45.0")})
+    first_sys = sys_env.create(sys_lock, sys_cat, home=sys_home)
+    assert first_sys[0].receipt is not None and first_sys[0].receipt.mode == "none"
+    monkeypatch.setattr(
+        _engine,
+        "read_version",
+        lambda argv: (_ for _ in ()).throw(AssertionError("should reuse stamp")),
+    )
+    second_sys = sys_env.refresh(sys_lock, sys_cat, home=sys_home)
+    assert second_sys[0].receipt == first_sys[0].receipt
