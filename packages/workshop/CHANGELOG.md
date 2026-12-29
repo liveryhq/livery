@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.24.0] - 2026-12-29
+
+### Added
+
+- Switch signed index envelopes to pointer.cbor and keys.cbor by @willemkokke
+- Switch strongroom layout 1 to compact binary indexes and raw bstr digests by @willemkokke
+
+### Fixed
+
+- Gate mixed-repo release wheel matrices and resync after base integration by @willemkokke
+
 ## [0.23.3] - 2026-12-29
 
 ### Added
