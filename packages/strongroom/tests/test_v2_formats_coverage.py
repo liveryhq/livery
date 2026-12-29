@@ -489,9 +489,56 @@ def test_records_refusals() -> None:
             cbor.encode({"store_id": SID, "packs": {}, "loose": []})
         )
     with pytest.raises(FormatError):
+        _records.TierListing(SID, ("a.pack",), (), pack_sizes=cast(Any, []))
+    with pytest.raises(FormatError):
+        _records.TierListing(SID, ("a.pack",), (), pack_sizes={"other.pack": 10})
+    with pytest.raises(FormatError):
+        _records.TierListing.decode(
+            cbor.encode(
+                {"store_id": SID, "packs": ["a.pack"], "loose": [], "pack_sizes": []}
+            )
+        )
+    ls_sized = _records.TierListing(SID, ("a.pack",), (), pack_sizes={"a.pack": 64})
+    assert _records.TierListing.decode(ls_sized.encode()) == ls_sized
+    assert _records.TierListing.decode(_records.TierListing(SID, (), ()).encode()) == (
+        _records.TierListing(SID, (), ())
+    )
+    wl_ps = _records.WriterLease("w1", 1, 2, "tok", proc_start=12345)
+    assert _records.WriterLease.decode(wl_ps.encode()) == wl_ps
+    with pytest.raises(FormatError):
+        _records.WriterLease.decode(b"\xff")
+    with pytest.raises(FormatError):
+        _records.WriterLease.decode(cbor.encode([]))
+    with pytest.raises(FormatError):
+        _records.WriterLease.decode(cbor.encode({"pid": 1}))
+    with pytest.raises(FormatError):
         _records.ViewMarker("v", D1, b"short", False)
     with pytest.raises(FormatError):
         _records.ViewMarker("v", D1, SID, cast(Any, 1))
+    with pytest.raises(FormatError):
+        _records.ViewMarker("v", D1, SID, False, paths=("",))
+    with pytest.raises(FormatError):
+        _records.ViewMarker("v", D1, SID, False, paths=("b", "a"))
+    with pytest.raises(FormatError):
+        _records.ViewMarker.decode(b"\xff")
+    with pytest.raises(FormatError):
+        _records.ViewMarker.decode(cbor.encode([]))
+    with pytest.raises(FormatError):
+        _records.ViewMarker.decode(cbor.encode({"view_id": "v"}))
+    with pytest.raises(FormatError):
+        _records.ViewMarker.decode(
+            cbor.encode(
+                {
+                    "view_id": "v",
+                    "root": D1,
+                    "store_id": SID,
+                    "writable": False,
+                    "paths": "a",
+                }
+            )
+        )
+    vm_paths = _records.ViewMarker("v", D1, SID, False, paths=("a/b", "c"))
+    assert _records.ViewMarker.decode(vm_paths.encode()) == vm_paths
     with pytest.raises(FormatError):
         _records.ViewMarker.decode(
             cbor.encode(

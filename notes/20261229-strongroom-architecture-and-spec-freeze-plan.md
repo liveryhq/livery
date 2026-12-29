@@ -90,7 +90,7 @@ duplication, crash-safe pack replacement, and clean docs/specs ahead of the
 
 ### Phase 1: Compact `layout = 1` binary and CBOR formats
 
-Status: pending
+Status: landed
 Depends on: none
 
 #### Deliverables
@@ -128,21 +128,29 @@ Depends on: none
     in `packs` with non-negative `uint` values), and add
     `include_pack_sizes: bool = False` on `build_listing()` / `write_listing()`
     (default `False` during live R2 transition).
+- `packages/strongroom/src/livery/strongroom/_objects.py` and `_store.py`:
+  - In `ObjectEngine.open()`, rebuild `index/midx` automatically when `index/midx` or `index/verified.log` exists on disk but fails to decode (self-healing pre-freeze 65,536-entry `midx` files from CI caches and developer stores without dropping packs).
+  - Add `_upgrade_pre_freeze_store()` in `Store.open()` to losslessly upgrade 64/65-byte ASCII hex `refs/*` heads (migrating `Version.headers["ref_meta"]` to `Version.attachments["ref_meta"]` with raw `bstr(32)` digests) and string-typed `index/views/*.cbor` `tree` fields in place.
 - `packages/workshop/src/livery/workshop/_local_strongroom.py`:
   - In `_open_pool()`, detect any legacy 65-byte hex `refs/*` file inside
     disposable `.workshop/strongroom/` and reset the pool cleanly so existing
     developer desks upgrade automatically without errors.
 
 #### Acceptance
-- [ ] `fm check` passes green across `packages/strongroom` and
+- [x] `fm check` passes green across `packages/strongroom` and
   `packages/workshop`.
-- [ ] `fm layering.graph` passes green.
-- [ ] Unit tests verify `len(build_midx([], [])) == 1072`, 45-byte CRC32C
+- [x] `fm layering.graph` passes green.
+- [x] Unit tests verify `len(build_midx([], [])) == 1072`, 45-byte CRC32C
   `verified.log` torn-tail and flipped-bit recovery, 32-byte `refs/<namespace>`,
   `O(log N)` `Version.attachments["ref_meta"]` updates with `bstr(32)` digests,
   20-byte timestamp rejection of fractional seconds and offsets, optional
   `WriterLease.proc_start`, optional `ViewMarker.paths`, and optional
   `TierListing.pack_sizes`.
+
+#### Audit
+- `vectors/midx.json` shrunk from ~1.05 MB to 5,482 bytes (`len(build_midx([], [])) == 1072`, 45-byte CRC32C `verified.log` records).
+- `test_v2_vectors.py`, `test_v2_formats_coverage.py`, `test_v2_full_coverage.py`, `test_v2_store_facade.py`, and `packages/workshop/tests/test_local_strongroom.py` pass with zero uncovered changed lines.
+- `fm layering.graph`, `fm lint.ruff`, `fm typecheck packages/strongroom` (after `getattr`/`setattr` cleanup), and `fm commit` pre-commit check green.
 
 ---
 
@@ -345,6 +353,7 @@ Depends on: Phase 1, Phase 2, Phase 3
 | Scaffold | Replaced by | Target |
 | --- | --- | --- |
 | `include_pack_sizes: bool = False` default in `build_listing()` / `write_listing()` | Default flipped to `True` once `livery-strongroom 0.6.4` readers on `https://tools.livery.sh` retire | Toolroom Phase 7 |
+| `ObjectEngine.open()` `midx` self-healing and `_upgrade_pre_freeze_store()` in `Store.open()` | Preserves live CI `tools-v3-...` caches and developer `~/.local/share/footman/toolroom/store` data across the `layout = 1` freeze without re-downloading tools; retired with the Python reference engine | Stage 5 |
 | Disposable `.workshop/strongroom/` 32-byte `refs/*` sanity reset in `livery.workshop._local_strongroom:_open_pool` | Native Rust `livery-strongroom` backing `ProofStore` and `CoverageStore` | Stage 5 |
 | `"reason"` retained alongside `"code"` in `packages/strongroom/spec/vectors/cbor.json` | Removed once `packages/rust/cbor/tests/vectors.rs` asserts `CodecError::code()` | Next `livery-cbor` update |
 | Python `livery-strongroom` reference engine | Native Rust `livery-strongroom` (`packages/rust/strongroom`, built on `livery-cbor` and `livery-os`) wrapped via `maturin` | Stage 5 |

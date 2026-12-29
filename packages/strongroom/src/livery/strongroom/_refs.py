@@ -30,7 +30,11 @@ from livery.strongroom._errors import (
 from livery.strongroom._formats._blake3 import DIGEST_SIZE
 from livery.strongroom._formats._escape import validate_name
 from livery.strongroom._formats._policy import DurabilityMode, NamespaceConfig
-from livery.strongroom._formats._prolly import SCHEMA_REFS, validate_ref_key
+from livery.strongroom._formats._prolly import (
+    SCHEMA_GENERIC,
+    SCHEMA_REFS,
+    validate_ref_key,
+)
 from livery.strongroom._formats._records import PrunedCut
 from livery.strongroom._formats._version import Version
 from livery.strongroom._objects import ObjectEngine
@@ -48,6 +52,9 @@ from livery.strongroom._prolly_map import (
 )
 from livery.strongroom._prolly_map import (
     range_iter as prolly_range_iter,
+)
+from livery.strongroom._prolly_map import (
+    stats as prolly_stats,
 )
 from livery.strongroom._store import _PID_ALIVE
 
@@ -72,7 +79,7 @@ class _EngineBlockStore:
         return self._engine.get(digest)
 
 
-_REF_META_HEADER: Final[str] = "ref_meta"
+_REF_META_ATTACHMENT: Final[str] = "ref_meta"
 _O_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
 
 
@@ -149,10 +156,12 @@ class RefEngine:
                 raw = read_bytes_retry(path)
         except FileNotFoundError:
             return None
-        text = raw.decode("utf-8").strip()
-        if len(text) != DIGEST_SIZE * 2:
-            raise FormatError(f"refs/{namespace} does not hold a 32-byte hex digest")
-        return bytes.fromhex(text)
+        if len(raw) != DIGEST_SIZE:
+            raise FormatError(
+                f"refs/{namespace} holds {len(raw)} bytes,"
+                f" expected {DIGEST_SIZE}-byte raw version digest"
+            )
+        return raw
 
     def head_version(self, namespace: str) -> Version | None:
         """Load the current head `SRV1` `Version` object wait-free."""
@@ -175,6 +184,18 @@ class RefEngine:
         if type(raw) is list:
             return [item for item in raw if type(item) is bytes]
         raise FormatError(f"unexpected ref value for {key!r}")
+
+    def get_ref_meta(self, namespace: str, key: str) -> cbor.Value | None:
+        """Read the `ref_meta` entry for *key* in O(log N) from the head attachment."""
+        validate_ref_key(key.encode("utf-8"))
+        version = self.head_version(namespace)
+        if version is None:
+            return None
+        meta_root = version.attachments.get(_REF_META_ATTACHMENT)
+        if meta_root is None:
+            return None
+        found, raw = prolly_get(self._blocks, meta_root, key.encode("utf-8"))
+        return raw if found else None
 
     def get_ref_raw(self, namespace: str, key: str) -> bytes | list[bytes] | None:
         """Read a ref target digest, conflict candidate list, or `None` wait-free."""
@@ -276,10 +297,9 @@ class RefEngine:
         self._refs_dir.mkdir(parents=True, exist_ok=True)
         head = self._head_path(namespace)
         tmp = self._refs_dir / f".{namespace}.{secrets.token_hex(8)}.tmp"
-        data = (version_digest.hex() + "\n").encode("ascii")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644)
         try:
-            os.write(fd, data)
+            os.write(fd, version_digest)
             durable_sync_fd(fd, durability)
         finally:
             os.close(fd)
@@ -435,33 +455,41 @@ class RefEngine:
             parents: tuple[bytes, ...] = ()
             if cfg.history != "none" and cur_head_d is not None:
                 parents = (cur_head_d,)
-            merged_headers = [(hk, hv) for hk, hv in headers if hk != _REF_META_HEADER]
-            existing_meta: dict[str, cbor.Value] = {}
-            has_existing_meta = False
-            if cur_ver is not None:
-                for hk, hv in cur_ver.headers:
-                    if hk == _REF_META_HEADER and type(hv) is dict:
-                        existing_meta.update(hv)
-                        has_existing_meta = True
-            has_incoming_meta = bool(meta_updates)
-            if has_existing_meta or has_incoming_meta:
+            attachments: dict[str, bytes] = (
+                dict(cur_ver.attachments) if cur_ver is not None else {}
+            )
+            cur_meta_root = attachments.get(_REF_META_ATTACHMENT)
+            meta_muts: dict[bytes, cbor.Value | _MissingType] = {}
+            if cur_meta_root is not None:
                 for key, target in updates.items():
                     if target is None and (
                         meta_updates is None or key not in meta_updates
                     ):
-                        existing_meta.pop(key, None)
-                if meta_updates:
-                    for mk, mv in meta_updates.items():
-                        if mv is None:
-                            existing_meta.pop(mk, None)
-                        else:
-                            existing_meta[mk] = mv
-                if existing_meta:
-                    merged_headers.append(
-                        (_REF_META_HEADER, dict(sorted(existing_meta.items())))
-                    )
+                        meta_muts[key.encode("utf-8")] = _MISSING
+            if meta_updates:
+                for mk, mv in meta_updates.items():
+                    validate_ref_key(mk.encode("utf-8"))
+                    if mv is None:
+                        if cur_meta_root is not None:
+                            meta_muts[mk.encode("utf-8")] = _MISSING
+                    else:
+                        meta_muts[mk.encode("utf-8")] = mv
+            if meta_muts:
+                base_meta = (
+                    cur_meta_root
+                    if cur_meta_root is not None
+                    else build_from_sorted(self._blocks, [], schema_id=SCHEMA_GENERIC)
+                )
+                new_meta_root = apply_mutations(self._blocks, base_meta, meta_muts)
+                if prolly_stats(self._blocks, new_meta_root)[0] == 0:
+                    attachments.pop(_REF_META_ATTACHMENT, None)
+                else:
+                    attachments[_REF_META_ATTACHMENT] = new_meta_root
             new_ver = Version(
-                tree=new_tree, parents=parents, headers=tuple(merged_headers)
+                tree=new_tree,
+                parents=parents,
+                attachments=attachments,
+                headers=tuple(headers),
             )
             ver_digest = self.engine.put(new_ver.encode())
             # Seal-before-ref invariant.

@@ -63,6 +63,12 @@ def test_store_facade_lifecycle_refs_views_and_errors(tmp_path: Path) -> None:
         check_timestamp("not-a-timestamp")
     with pytest.raises(FormatError):
         check_timestamp("2026-13-45T99:99:99Z")
+    with pytest.raises(FormatError):
+        check_timestamp("2026-12-24T10:00:00.123Z")
+    with pytest.raises(FormatError):
+        check_timestamp("2026-12-24T10:00:00+00:00")
+    with pytest.raises(FormatError):
+        check_timestamp("2026-12-24t10:00:00z")
 
     store = Store.create(tmp_path / "store", namespaces=[ns])
     d1 = store.put(b"alpha")
@@ -86,6 +92,15 @@ def test_store_facade_lifecycle_refs_views_and_errors(tmp_path: Path) -> None:
     assert store.refs("tools") == ["a"]
     loaded = store.record("tools", "a")
     assert loaded is not None and loaded.meta == {"note": "first"}
+    d2 = store.put(b"second-val")
+    store.set_ref("tools", "a", d2, by=by)
+    loaded2 = store.record("tools", "a")
+    assert loaded2 is not None and loaded2.previous == d1 and loaded2.meta == {}
+    head_file = store.root / "refs" / "tools"
+    assert len(head_file.read_bytes()) == 32
+    head_ver = store.ref_engine.head_version("tools")
+    assert head_ver is not None and "ref_meta" in head_ver.attachments
+    assert all(k != "ref_meta" for k, _ in head_ver.headers)
     store.drop_ref("tools", "a")
     assert store.ref("tools", "a") is None
     assert store.record("tools", "a") is None
@@ -313,3 +328,161 @@ def test_store_drop_unseals_views_and_store_and_handles_edges(tmp_path: Path) ->
     plain.write_bytes(b"x")
     assert Store.drop(plain) is True
     assert not plain.exists()
+
+
+def test_store_open_upgrades_pre_freeze_midx_refs_and_views(tmp_path: Path) -> None:
+    from livery.strongroom import ViewRecord, cbor
+    from livery.strongroom._formats._prolly import SCHEMA_REFS
+    from livery.strongroom._formats._version import Version
+    from livery.strongroom._prolly_map import build_from_sorted
+
+    root = tmp_path / "legacy"
+    namespaces = [
+        Namespace("tools"),
+        Namespace("plain"),
+        Namespace("attached"),
+        Namespace("already32"),
+        Namespace("corrupt"),
+    ]
+    st = Store.create(root, namespaces=namespaces)
+    d1 = st.put(b"packed-one")
+    d2 = st.put(b"packed-two")
+    empty_tree = build_from_sorted(st.ref_engine._blocks, [], schema_id=SCHEMA_REFS)
+    dep = "sha256:" + "a" * 64
+    legacy_ver_d = st.engine.put(
+        Version(
+            tree=empty_tree,
+            parents=(),
+            headers=(
+                ("other", "kept"),
+                (
+                    "ref_meta",
+                    {
+                        "k1": [
+                            str(d1),
+                            "code",
+                            "sha256:" + "b" * 64,
+                            "2026-12-29T00:00:00Z",
+                            {"deployment": dep},
+                            None,
+                        ],
+                        "k2": [
+                            str(d2),
+                            "person",
+                            "dev",
+                            "2026-12-29T00:00:00Z",
+                            {},
+                            str(d1),
+                        ],
+                        "k3": [
+                            str(d1),
+                            "person",
+                            "dev",
+                            "2026-12-29T00:00:00Z",
+                            {},
+                            None,
+                        ],
+                        "skip": "bad",
+                    },
+                ),
+            ),
+        ).encode()
+    )
+    plain_ver_d = st.engine.put(Version(tree=empty_tree, parents=()).encode())
+    attached_ver_d = st.engine.put(
+        Version(
+            tree=empty_tree,
+            parents=(),
+            attachments={"ref_meta": empty_tree},
+        ).encode()
+    )
+    st.engine.seal()
+    st.close()
+
+    # Overwrite index/midx with invalid bytes to simulate pre-freeze 65536-entry fanout.
+    (root / "index" / "midx").write_bytes(b"legacy-midx")
+
+    # Populate refs/: 65-byte hex+newline, 64-byte hex, 32-byte raw, dot, lock, corrupt.
+    refs_dir = root / "refs"
+    refs_dir.mkdir(parents=True, exist_ok=True)
+    (refs_dir / "tools").write_bytes((legacy_ver_d.hex() + "\n").encode("ascii"))
+    (refs_dir / "plain").write_bytes(plain_ver_d.hex().encode("ascii"))
+    (refs_dir / "attached").write_bytes((attached_ver_d.hex() + "\n").encode("ascii"))
+    (refs_dir / "already32").write_bytes(plain_ver_d)
+    (refs_dir / ".ignore").write_bytes(b"ignored")
+    (refs_dir / "tools.lock").write_bytes(b"locked")
+    (refs_dir / "corrupt").write_bytes(b"not-a-ref!")
+
+    # Populate index/views/: one legacy string tree and one bstr(32) tree.
+    views_dir = root / "index" / "views"
+    views_dir.mkdir(parents=True, exist_ok=True)
+    (views_dir / "v-legacy.cbor").write_bytes(
+        cbor.encode(
+            {
+                "id": "v-legacy",
+                "at": str(tmp_path / "v1"),
+                "tree": str(d1),
+                "writable": False,
+                "entries": [],
+            }
+        )
+    )
+    (views_dir / "v-new.cbor").write_bytes(
+        ViewRecord(
+            id="v-new",
+            at=str(tmp_path / "v2"),
+            tree=d2,
+            writable=False,
+            entries=(),
+        ).encode()
+    )
+
+    reopened = Store.open(root, namespaces=namespaces)
+    assert reopened.get(d1) == b"packed-one"
+    assert len((refs_dir / "tools").read_bytes()) == 32
+    assert len((refs_dir / "plain").read_bytes()) == 32
+    assert reopened.ref("tools", "k1") is None
+    head_ver = reopened.ref_engine.head_version("tools")
+    assert head_ver is not None
+    assert "ref_meta" in head_ver.attachments
+    assert head_ver.headers == (("other", "kept"),)
+    # Write matching ref tree entries so Store.record() returns upgraded metadata.
+    ref_tree = build_from_sorted(
+        reopened.ref_engine._blocks,
+        [
+            (b"k1", bytes.fromhex(d1.encoded)),
+            (b"k2", bytes.fromhex(d2.encoded)),
+            (b"k3", bytes.fromhex(d1.encoded)),
+        ],
+        schema_id=SCHEMA_REFS,
+    )
+    new_ver_d = reopened.engine.put(
+        Version(
+            tree=ref_tree,
+            parents=(),
+            attachments=head_ver.attachments,
+        ).encode()
+    )
+    reopened.engine.seal()
+    (refs_dir / "tools").write_bytes(new_ver_d)
+    assert reopened.ref("tools", "k1") == d1
+    r1 = reopened.record("tools", "k1")
+    assert r1 is not None and r1.meta == {"deployment": dep} and r1.previous is None
+    r2 = reopened.record("tools", "k2")
+    assert r2 is not None and r2.meta == {} and r2.previous == d1
+    r3 = reopened.record("tools", "k3")
+    assert r3 is not None and r3.meta == {} and r3.previous is None
+    with pytest.raises(FormatError):
+        reopened.ref("corrupt", "x")
+    views = reopened.views()
+    assert len(views) == 2
+    assert {v.id: v.tree for v in views} == {"v-legacy": d1, "v-new": d2}
+    reopened.close()
+
+    # Opening a store whose refs/ directory is absent skips ref migration cleanly.
+    import shutil
+
+    shutil.rmtree(refs_dir)
+    no_refs = Store.open(root, namespaces=namespaces)
+    assert no_refs.ref("tools", "k1") is None
+    no_refs.close()

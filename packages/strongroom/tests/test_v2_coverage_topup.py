@@ -295,9 +295,9 @@ def test_sweep_structured_nodes_leases_cuts_and_unlisted_heads(tmp_path: Path) -
         Tree(entries=(TreeEntry(KIND_BLOB, "o", 24, other_live),)).encode()
     )
     other_ver = eng.put(Version(tree=other_tree).encode())
-    (eng.root / "refs" / "proofs-wt2").write_text(f"{other_ver.hex()}\n", "ascii")
-    (eng.root / "refs" / ".hidden").write_text("ignore", "ascii")
-    (eng.root / "refs" / "bad-hex").write_text("not-hex\n", "ascii")
+    (eng.root / "refs" / "proofs-wt2").write_bytes(other_ver)
+    (eng.root / "refs" / ".hidden").write_bytes(b"ignore")
+    (eng.root / "refs" / "bad-ref").write_bytes(b"not-32-bytes")
 
     eng.seal()
     past = time.time() - 60

@@ -57,7 +57,13 @@ from livery.strongroom._formats._policy import (
     NamespaceConfig,
     StoragePolicy,
 )
-from livery.strongroom._formats._records import Subject, Tombstone
+from livery.strongroom._formats._records import (
+    Subject,
+    Tombstone,
+    ViewEntry,
+    ViewRecord,
+    check_timestamp,
+)
 from livery.strongroom._formats._tree import (
     KIND_BLOB,
     KIND_EXECUTABLE,
@@ -94,7 +100,6 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _ERROR_ACCESS_DENIED = 5
 _STILL_ACTIVE = 259
 _VIEWS_INDEX_DIR = "views"
-_REF_META_HEADER = "ref_meta"
 _DEFAULT_POLICY: Final = StoragePolicy()
 
 _KIND_TO_RAW: Final[dict[str, int]] = {
@@ -250,72 +255,6 @@ class SweepReport:
     deleted_loose: int
     deleted_packs: int
     bytes_reclaimed: int
-
-
-@dataclass(frozen=True)
-class ViewEntry:
-    """One materialised or parked entry recorded for a view."""
-
-    path: str
-    rung: str
-
-
-@dataclass(frozen=True)
-class ViewRecord:
-    """Record of one materialised view stored under `index/views/`."""
-
-    id: str
-    at: str
-    tree: Digest
-    writable: bool
-    entries: tuple[ViewEntry, ...] = ()
-
-    def encode(self) -> bytes:
-        return cbor.encode(
-            {
-                "id": self.id,
-                "at": self.at,
-                "tree": str(self.tree),
-                "writable": self.writable,
-                "entries": [[e.path, e.rung] for e in self.entries],
-            }
-        )
-
-    @classmethod
-    def decode(cls, data: bytes) -> ViewRecord:
-        raw = cbor.decode(data)
-        if type(raw) is not dict:
-            raise FormatError("view record must be a CBOR map")
-        vid = raw.get("id")
-        at = raw.get("at")
-        tree = raw.get("tree")
-        writable = raw.get("writable")
-        entries_raw = raw.get("entries")
-        if (
-            type(vid) is not str
-            or type(at) is not str
-            or type(tree) is not str
-            or type(writable) is not bool
-            or type(entries_raw) is not list
-        ):
-            raise FormatError("view record has invalid field types")
-        entries: list[ViewEntry] = []
-        for item in entries_raw:
-            if (
-                type(item) is not list
-                or len(item) != 2
-                or type(item[0]) is not str
-                or type(item[1]) is not str
-            ):
-                raise FormatError("view record entry must be [path, rung]")
-            entries.append(ViewEntry(path=item[0], rung=item[1]))
-        return cls(
-            id=vid,
-            at=at,
-            tree=Digest.parse(tree),
-            writable=writable,
-            entries=tuple(entries),
-        )
 
 
 @dataclass(frozen=True)
@@ -531,6 +470,90 @@ class _ProgressingSourceWrapper:
         return self._backend.path(key)
 
 
+def _upgrade_pre_freeze_store(engine: Any, ref_engine: Any) -> None:
+    """Losslessly upgrade pre-freeze 64/65-byte hex refs and string view trees."""
+    from livery.strongroom._formats._prolly import SCHEMA_GENERIC
+    from livery.strongroom._formats._version import Version
+    from livery.strongroom._prolly_map import build_from_sorted
+
+    needs_seal = False
+    refs_dir: Path = engine.root / "refs"
+    if refs_dir.is_dir():
+        for entry in sorted(refs_dir.iterdir(), key=lambda p: p.name):
+            if (
+                not entry.is_file()
+                or entry.name.startswith(".")
+                or entry.name.endswith(".lock")
+            ):
+                continue
+            raw = read_bytes_retry(entry)
+            stripped = raw[:-1] if len(raw) == 65 and raw.endswith(b"\n") else raw
+            if len(stripped) != 64 or not all(
+                48 <= b <= 57 or 97 <= b <= 102 for b in stripped
+            ):
+                continue
+            ver_digest = bytes.fromhex(stripped.decode("ascii"))
+            old_ver = Version.decode(engine.get(ver_digest))
+            legacy_meta: dict[str, cbor.Value] | None = None
+            if "ref_meta" not in old_ver.attachments:
+                for hk, hv in old_ver.headers:
+                    if hk == "ref_meta" and type(hv) is dict:
+                        legacy_meta = hv
+                        break
+            if legacy_meta is not None:
+                items: list[tuple[bytes, cbor.Value]] = []
+                for ref_name, row in sorted(legacy_meta.items()):
+                    if (
+                        type(row) is list
+                        and len(row) == 6
+                        and type(row[0]) is str
+                        and type(row[4]) is dict
+                    ):
+                        new_row: list[cbor.Value] = [
+                            bytes.fromhex(Digest.parse(row[0]).encoded),
+                            row[1],
+                            row[2],
+                            row[3],
+                        ]
+                        if type(row[5]) is str:
+                            new_row.append(dict(row[4]))
+                            new_row.append(bytes.fromhex(Digest.parse(row[5]).encoded))
+                        elif row[4]:
+                            new_row.append(dict(row[4]))
+                        items.append((ref_name.encode("utf-8"), new_row))
+                meta_root = build_from_sorted(
+                    ref_engine._blocks, items, schema_id=SCHEMA_GENERIC
+                )
+                new_ver = Version(
+                    tree=old_ver.tree,
+                    parents=old_ver.parents,
+                    attachments={**old_ver.attachments, "ref_meta": meta_root},
+                    receipt=old_ver.receipt,
+                    headers=tuple(
+                        (hk, hv) for hk, hv in old_ver.headers if hk != "ref_meta"
+                    ),
+                )
+                ver_digest = engine.put(new_ver.encode())
+                needs_seal = True
+            tmp = refs_dir / f".{entry.name}.{uuid.uuid4().hex}.tmp"
+            tmp.write_bytes(ver_digest)
+            replace_atomic(tmp, entry)
+        if needs_seal:
+            engine.seal()
+
+    views_dir: Path = engine.root / "index" / _VIEWS_INDEX_DIR
+    if views_dir.is_dir():
+        for view_path in sorted(views_dir.glob("*.cbor")):
+            raw_view = cbor.decode(read_bytes_retry(view_path))
+            if type(raw_view) is dict and type(raw_view.get("tree")) is str:
+                parsed = Digest.parse(raw_view["tree"])
+                updated = dict(raw_view)
+                updated["tree"] = bytes.fromhex(parsed.encoded)
+                tmp = views_dir / f".{view_path.name}.{uuid.uuid4().hex}.tmp"
+                tmp.write_bytes(cbor.encode(updated))
+                replace_atomic(tmp, view_path)
+
+
 class Store:
     """Unified high-level strongroom v2 store backed by CBOR packs and prolly refs."""
 
@@ -649,6 +672,7 @@ class Store:
         )
         engine = ObjectEngine.open(root, policy=policy, sources=wrapped)
         ref_engine = RefEngine(engine, {ns.name: ns.to_config() for ns in ns_list})
+        _upgrade_pre_freeze_store(engine, ref_engine)
         return cls(
             engine,
             ref_engine,
@@ -677,9 +701,18 @@ class Store:
         if views and root.is_dir() and not root.is_symlink():
             views_dir = root / "index" / _VIEWS_INDEX_DIR
             if views_dir.is_dir():
+                algorithm = "sha256"
+                manifest_path = root / MANIFEST_NAME
+                if manifest_path.is_file():
+                    with contextlib.suppress(OSError, FormatError):
+                        algorithm = Manifest.decode(
+                            manifest_path.read_bytes()
+                        ).algorithm
                 for record_path in sorted(views_dir.glob("*.cbor")):
                     try:
-                        rec = ViewRecord.decode(read_bytes_retry(record_path))
+                        rec = ViewRecord.decode(
+                            read_bytes_retry(record_path), algorithm=algorithm
+                        )
                     except (OSError, FormatError, cbor.CodecError):
                         continue
                     at_path = Path(rec.at)
@@ -890,8 +923,10 @@ class Store:
     def seal(self) -> None:
         self.engine.seal()
 
-    def write_listing(self, key: str = "listing.cbor") -> Path:
-        return self.engine.write_listing(key)
+    def write_listing(
+        self, key: str = "listing.cbor", *, include_pack_sizes: bool = False
+    ) -> Path:
+        return self.engine.write_listing(key, include_pack_sizes=include_pack_sizes)
 
     def erase(
         self,
@@ -946,36 +981,6 @@ class Store:
 
     # ---- Ref operations ----
 
-    def _read_ref_meta_map(self, namespace: str) -> dict[str, RefRecord]:
-        version = self.ref_engine.head_version(namespace)
-        if version is None:
-            return {}
-        out: dict[str, RefRecord] = {}
-        for key, value in version.headers:
-            if key == _REF_META_HEADER and type(value) is dict:
-                for ref_name, row in value.items():
-                    if (
-                        type(row) is list
-                        and len(row) in (5, 6)
-                        and type(row[0]) is str
-                        and type(row[1]) is str
-                        and type(row[2]) is str
-                        and type(row[3]) is str
-                        and type(row[4]) is dict
-                    ):
-                        prev_raw = row[5] if len(row) == 6 else None
-                        prev_d = (
-                            Digest.parse(prev_raw) if type(prev_raw) is str else None
-                        )
-                        out[ref_name] = RefRecord(
-                            digest=Digest.parse(row[0]),
-                            by=Subject(cast(Any, row[1]), row[2]),
-                            at=row[3],
-                            meta=dict(row[4]),
-                            previous=prev_d,
-                        )
-        return out
-
     def ref(self, namespace: str, name: str) -> Digest | None:
         raw = self.ref_engine.get_ref(namespace, name)
         if raw is None:
@@ -989,9 +994,34 @@ class Store:
         target = self.ref(namespace, name)
         if target is None:
             return None
-        rec = self._read_ref_meta_map(namespace).get(name)
-        if rec is not None and rec.digest == target:
-            return rec
+        target_raw = _raw_digest(target, self.algorithm.name)
+        row = self.ref_engine.get_ref_meta(namespace, name)
+        if (
+            type(row) is list
+            and len(row) in (4, 5, 6)
+            and type(row[0]) is bytes
+            and row[0] == target_raw
+            and type(row[1]) is str
+            and type(row[2]) is str
+            and type(row[3]) is str
+        ):
+            meta_raw = row[4] if len(row) >= 5 else {}
+            prev_raw = row[5] if len(row) == 6 else None
+            if type(meta_raw) is dict and (
+                prev_raw is None or (type(prev_raw) is bytes and len(prev_raw) == 32)
+            ):
+                prev_d = (
+                    _to_digest(self.algorithm.name, prev_raw)
+                    if type(prev_raw) is bytes
+                    else None
+                )
+                return RefRecord(
+                    digest=target,
+                    by=Subject(cast(Any, row[1]), row[2]),
+                    at=row[3],
+                    meta=dict(meta_raw),
+                    previous=prev_d,
+                )
         return RefRecord(digest=target, by=Subject("person", "unknown"), at="")
 
     def set_ref(
@@ -1010,6 +1040,8 @@ class Store:
         target_raw = _raw_digest(target, self.algorithm.name)
         prior = self.ref(namespace, name) if previous is None else previous
         stamp = at or self.clock()
+        if stamp != "":
+            check_timestamp(stamp, where="ref_record.at")
         meta_copy: dict[str, cbor.Value] = dict(meta) if meta is not None else {}
         record = RefRecord(
             digest=target,
@@ -1018,14 +1050,17 @@ class Store:
             meta=meta_copy,
             previous=prior,
         )
-        encoded_row: cbor.Value = [
-            str(record.digest),
+        encoded_row: list[cbor.Value] = [
+            target_raw,
             record.by.kind,
             record.by.value,
             record.at,
-            dict(record.meta),
-            str(record.previous) if record.previous is not None else None,
         ]
+        if record.previous is not None:
+            encoded_row.append(dict(record.meta))
+            encoded_row.append(_raw_digest(record.previous, self.algorithm.name))
+        elif record.meta:
+            encoded_row.append(dict(record.meta))
         self.ref_engine.set_ref(
             namespace,
             name,
@@ -1122,7 +1157,11 @@ class Store:
         out: list[ViewRecord] = []
         for p in sorted(self._views_dir.glob("*.cbor")):
             try:
-                out.append(ViewRecord.decode(read_bytes_retry(p)))
+                out.append(
+                    ViewRecord.decode(
+                        read_bytes_retry(p), algorithm=self.algorithm.name
+                    )
+                )
             except (OSError, FormatError):
                 continue
         return tuple(out)
