@@ -1,3 +1,5 @@
+#![cfg(feature = "alloc")]
+
 use livery_cbor::{INT_MAX, INT_MIN, MAX_DEPTH, Map, Value, decode, encode};
 
 struct SplitMix64(u64);

@@ -1,30 +1,183 @@
+#[cfg(feature = "alloc")]
 use alloc::collections::BTreeMap;
+#[cfg(feature = "alloc")]
 use alloc::format;
+#[cfg(feature = "alloc")]
 use alloc::string::{String, ToString};
+#[cfg(feature = "alloc")]
 use alloc::vec;
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-use crate::encode::{encoded_len_at_depth, head_len};
+#[cfg(feature = "alloc")]
+use crate::encode::{finalize_encoded_len, head_len, measure_at_depth};
+#[cfg(feature = "alloc")]
 use crate::float::{
     CANONICAL_NAN_F64_BITS, f16_bits_to_f64, f32_bits_to_f64, f64_to_f16_exact, f64_to_f32_exact,
 };
+#[cfg(feature = "alloc")]
 use crate::value::deep_nested_array;
+#[cfg(feature = "alloc")]
 use crate::{
-    CodecError, INT_MAX, INT_MIN, ItemKind, MAX_DEPTH, Map, Reader, Value, Writer,
-    canonical_key_cmp, decode, encode, encode_into, encoded_len,
+    CborInt, CodecError, INT_MAX, INT_MIN, ItemKind, MAX_DEPTH, Map, Reader, Token, Value,
+    WalkReader, Writer, canonical_key_cmp, decode, encode, encode_into, encode_into_slice,
+    encoded_len, is_canonical_key_order,
+};
+#[cfg(not(feature = "alloc"))]
+use crate::{
+    CborInt, CodecError, Reader, Token, WalkReader, Writer, canonical_key_cmp,
+    is_canonical_key_order,
 };
 
 #[test]
 fn canonical_key_order_is_length_then_utf8_bytes() {
     assert_eq!(canonical_key_cmp("z", "aa"), core::cmp::Ordering::Less);
+    assert_eq!(canonical_key_cmp("aa", "z"), core::cmp::Ordering::Greater);
     assert_eq!(canonical_key_cmp("b", "z"), core::cmp::Ordering::Less);
+    assert_eq!(canonical_key_cmp("z", "b"), core::cmp::Ordering::Greater);
     assert_eq!(canonical_key_cmp("z", "é"), core::cmp::Ordering::Less);
     assert_eq!(
         canonical_key_cmp("same", "same"),
         core::cmp::Ordering::Equal
     );
+    assert!(is_canonical_key_order(&[]));
+    assert!(is_canonical_key_order(&["only"]));
+    assert!(is_canonical_key_order(&["b", "z", "aa"]));
+    assert!(!is_canonical_key_order(&["aa", "z"]));
+    assert!(!is_canonical_key_order(&["a", "a"]));
 }
 
+#[test]
+fn cbor_int_and_slice_writer_and_walk_reader_pure_core() {
+    assert_eq!(CborInt::Uint(0).as_i128(), 0);
+    assert_eq!(CborInt::Uint(u64::MAX).as_u64(), Some(u64::MAX));
+    assert_eq!(CborInt::Uint(u64::MAX).as_i64(), None);
+    assert_eq!(CborInt::Uint(42).as_i64(), Some(42));
+    assert_eq!(CborInt::Nint(0).as_i128(), -1);
+    assert_eq!(CborInt::Nint(0).as_u64(), None);
+    assert_eq!(CborInt::Nint(i64::MAX as u64).as_i64(), Some(i64::MIN));
+    assert_eq!(CborInt::Nint(u64::MAX).as_i64(), None);
+
+    let mut empty = [];
+    let mut w = Writer::new_slice(&mut empty);
+    assert!(matches!(
+        w.write_null(),
+        Err(CodecError::BufferTooSmall {
+            needed: 1,
+            capacity: 0
+        })
+    ));
+    let mut one = [0xaa_u8; 1];
+    let mut w = Writer::new_slice(&mut one);
+    assert!(matches!(
+        w.write_bytes(&[1, 2]),
+        Err(CodecError::BufferTooSmall { .. })
+    ));
+    assert_eq!(w.bytes_written(), 0);
+    let mut w = Writer::new_slice(&mut one);
+    assert!(matches!(
+        w.write_str("ab"),
+        Err(CodecError::BufferTooSmall { .. })
+    ));
+    assert_eq!(w.bytes_written(), 0);
+    let mut two = [0xaa_u8; 2];
+    let mut w = Writer::new_slice(&mut two);
+    assert!(matches!(
+        w.write_bytes(&[1, 2]),
+        Err(CodecError::BufferTooSmall { .. })
+    ));
+    assert_eq!(w.bytes_written(), 0);
+    let mut w = Writer::new_slice(&mut two);
+    assert!(matches!(
+        w.write_str("ab"),
+        Err(CodecError::BufferTooSmall { .. })
+    ));
+    assert_eq!(w.bytes_written(), 0);
+    let mut w = Writer::new_slice(&mut two);
+    assert!(matches!(
+        w.write_map(1, |m| m.write_str("a", "bc")),
+        Err(CodecError::BufferTooSmall { .. })
+    ));
+    assert_eq!(w.bytes_written(), 0);
+    let mut three = [0xaa_u8; 3];
+    let mut w = Writer::new_slice(&mut three);
+    assert!(matches!(
+        w.write_map(1, |m| m.write_str("ab", "c")),
+        Err(CodecError::BufferTooSmall { .. })
+    ));
+    assert_eq!(w.bytes_written(), 0);
+
+    let mut r = Reader::new(&[0x42, 0x01, 0x02]);
+    assert!(matches!(
+        r.read_byte_array::<4>(),
+        Err(CodecError::UnexpectedByteLength {
+            expected: 4,
+            actual: 2,
+            offset: 0
+        })
+    ));
+    assert_eq!(r.offset(), 0);
+    assert_eq!(r.read_byte_array::<2>(), Ok(&[0x01, 0x02]));
+    r.finish().unwrap();
+
+    let mut walker = WalkReader::<2>::with_capacity_depth(&[0x81, 0x81, 0x80]);
+    assert!(matches!(
+        walker.next_token(),
+        Ok(Some(Token::Array { len: 1, .. }))
+    ));
+    assert!(matches!(
+        walker.next_token(),
+        Ok(Some(Token::Array { len: 1, .. }))
+    ));
+    assert_eq!(
+        walker.next_token(),
+        Err(CodecError::MaxDepthExceeded { limit: 2 })
+    );
+
+    let mut walker_map = WalkReader::<1>::with_capacity_depth(&[0x81, 0xa0]);
+    assert!(matches!(
+        walker_map.next_token(),
+        Ok(Some(Token::Array { len: 1, .. }))
+    ));
+    assert_eq!(
+        walker_map.next_token(),
+        Err(CodecError::MaxDepthExceeded { limit: 1 })
+    );
+
+    let mut walker_all = WalkReader::new(&[
+        0x86, 0xf6, 0xf5, 0x01, 0xf9, 0x3c, 0x00, 0x41, 0x09, 0x61, 0x78,
+    ]);
+    assert!(matches!(
+        walker_all.next_token(),
+        Ok(Some(Token::Array { len: 6, .. }))
+    ));
+    assert_eq!(walker_all.next_token(), Ok(Some(Token::Null)));
+    assert_eq!(walker_all.next_token(), Ok(Some(Token::Bool(true))));
+    assert_eq!(
+        walker_all.next_token(),
+        Ok(Some(Token::Int(CborInt::Uint(1))))
+    );
+    assert_eq!(walker_all.next_token(), Ok(Some(Token::Float(1.0))));
+    assert_eq!(walker_all.next_token(), Ok(Some(Token::Bytes(&[0x09]))));
+    assert_eq!(walker_all.next_token(), Ok(Some(Token::Text("x"))));
+    assert_eq!(walker_all.next_token(), Ok(None));
+    assert_eq!(walker_all.next_token(), Ok(None));
+
+    let mut walker_empty_map = WalkReader::new(&[0xa0, 0x00]);
+    assert_eq!(
+        walker_empty_map.next_token(),
+        Err(CodecError::TrailingBytes { offset: 1 })
+    );
+
+    let mut walker_empty_arr = WalkReader::new(&[0x80]);
+    assert!(matches!(
+        walker_empty_arr.next_token(),
+        Ok(Some(Token::Array { len: 0, .. }))
+    ));
+    assert_eq!(walker_empty_arr.next_token(), Ok(None));
+}
+
+#[cfg(feature = "alloc")]
 #[test]
 fn map_operations_maintain_canonical_order() {
     let mut map = Map::new();
@@ -54,7 +207,9 @@ fn map_operations_maintain_canonical_order() {
     assert_eq!(map.remove("z"), Some(Value::from(9)));
     assert_eq!(map.len(), 2);
 
-    let collected: Map = [("aa", 2_i64), ("b", 3_i64)].into_iter().collect();
+    let collected: Map = [("aa", 2_i64), ("b", 1_i64), ("b", 3_i64)]
+        .into_iter()
+        .collect();
     assert_eq!(collected, map);
 
     let mut tree = BTreeMap::new();
@@ -68,6 +223,7 @@ fn map_operations_maintain_canonical_order() {
     assert_eq!(owned_pairs.len(), 2);
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn value_constructors_conversions_and_accessors() {
     assert!(Value::Null.is_null());
@@ -119,6 +275,7 @@ fn value_constructors_conversions_and_accessors() {
     assert_eq!(Value::Null.as_map(), None);
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn value_equality_handles_boundaries_and_nested_containers() {
     assert_eq!(Value::Null, Value::Null);
@@ -172,6 +329,51 @@ fn value_equality_handles_boundaries_and_nested_containers() {
     assert_eq!(deep_a, deep_b);
     assert_ne!(deep_a, deep_c);
 
+    // Inline equality stack covers empty, length-mismatched, and deep nested maps.
+    assert_eq!(Map::new(), Map::new());
+    let empty_map_a = Value::Map(Map::new());
+    let empty_map_b = Value::Map(Map::new());
+    assert_eq!(empty_map_a, empty_map_b);
+    let arr_with_empty_a = Value::Array(vec![Value::Array(Vec::new()), Value::Map(Map::new())]);
+    let arr_with_empty_b = Value::Array(vec![Value::Array(Vec::new()), Value::Map(Map::new())]);
+    let arr_with_len_diff = Value::Array(vec![Value::Array(vec![Value::Null])]);
+    let arr_with_map_len_diff = Value::Array(vec![Value::Array(Vec::new()), {
+        let mut m = Map::new();
+        m.insert("x", Value::Null);
+        Value::Map(m)
+    }]);
+    let arr_with_nested_empty_diff = Value::Array(vec![
+        Value::Array(vec![Value::Null]),
+        Value::Map(Map::new()),
+    ]);
+    assert_eq!(arr_with_empty_a, arr_with_empty_b);
+    assert_ne!(arr_with_empty_a, arr_with_len_diff);
+    assert_ne!(arr_with_empty_a, arr_with_map_len_diff);
+    assert_ne!(arr_with_empty_a, arr_with_nested_empty_diff);
+
+    let mut deep_map = Map::new();
+    deep_map.insert("a", Value::from(1));
+    for _ in 0..32 {
+        let mut outer = Map::new();
+        outer.insert("a", Value::Map(deep_map));
+        deep_map = outer;
+    }
+    let mut deep_map_len_diff = deep_map.clone();
+    deep_map_len_diff.insert("b", Value::Null);
+    assert_ne!(deep_map, deep_map_len_diff);
+    let mut deep_nested_empty_a = Value::Array(Vec::new());
+    let mut deep_nested_empty_b = Value::Array(Vec::new());
+    for _ in 0..24 {
+        deep_nested_empty_a = Value::Array(vec![deep_nested_empty_a]);
+        deep_nested_empty_b = Value::Array(vec![deep_nested_empty_b]);
+    }
+    assert_eq!(deep_nested_empty_a, deep_nested_empty_b);
+    let mut deep_nested_len_diff = Value::Array(vec![Value::Null]);
+    for _ in 0..24 {
+        deep_nested_len_diff = Value::Array(vec![deep_nested_len_diff]);
+    }
+    assert_ne!(deep_nested_empty_a, deep_nested_len_diff);
+
     let mut deep_map = Map::new();
     deep_map.insert("a", Value::from(1));
     for _ in 0..1_200 {
@@ -188,6 +390,7 @@ fn value_equality_handles_boundaries_and_nested_containers() {
     drop(deep_c);
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn f16_exhaustive_round_trip_and_non_canonical_nan_refusal() {
     for bits16 in 0..=u16::MAX {
@@ -214,6 +417,7 @@ fn f16_exhaustive_round_trip_and_non_canonical_nan_refusal() {
     }
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn encode_into_rolls_back_on_error() {
     let mut out = vec![0xaa, 0xbb];
@@ -240,6 +444,7 @@ fn encode_into_rolls_back_on_error() {
     assert_eq!(out, [0xaa, 0xbb]);
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn encode_and_decode_cover_all_head_widths_and_errors() {
     let mut map = Map::new();
@@ -424,6 +629,31 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
             None,
             "2",
         ),
+        (
+            CodecError::LengthOverflow { total: u64::MAX },
+            "length_overflow",
+            None,
+            "18446744073709551615",
+        ),
+        (
+            CodecError::BufferTooSmall {
+                needed: 12,
+                capacity: 4,
+            },
+            "buffer_too_small",
+            None,
+            "12",
+        ),
+        (
+            CodecError::UnexpectedByteLength {
+                expected: 32,
+                actual: 16,
+                offset: 1,
+            },
+            "unexpected_byte_length",
+            Some(1),
+            "32",
+        ),
     ];
     for (kind, expected) in [
         (ItemKind::Null, "null"),
@@ -531,6 +761,7 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
     );
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn encoded_len_covers_all_variants_and_depth_limits() {
     assert_eq!(encoded_len(&Value::Null), Ok(1));
@@ -599,13 +830,62 @@ fn encoded_len_covers_all_variants_and_depth_limits() {
     );
 
     assert_eq!(
-        encoded_len_at_depth(&Value::Array(Vec::new()), MAX_DEPTH),
+        finalize_encoded_len(u64::MAX),
+        Err(CodecError::LengthOverflow { total: u64::MAX })
+    );
+    assert_eq!(finalize_encoded_len(42), Ok(42));
+
+    assert_eq!(
+        measure_at_depth(&Value::Array(Vec::new()), MAX_DEPTH),
         Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH })
     );
     assert_eq!(
-        encoded_len_at_depth(&Value::Map(Map::new()), MAX_DEPTH),
+        measure_at_depth(&Value::Map(Map::new()), MAX_DEPTH),
         Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH })
     );
+
+    let mut deep_map = Value::Null;
+    for _ in 0..24 {
+        let mut outer = Map::new();
+        outer.insert("k", deep_map);
+        deep_map = Value::Map(outer);
+    }
+    let mut deep_buf = vec![0_u8; encoded_len(&deep_map).unwrap()];
+    let written = encode_into_slice(&deep_map, &mut deep_buf).unwrap();
+    assert_eq!(written, deep_buf.len());
+    assert_eq!(decode(&deep_buf).unwrap(), deep_map);
+    let mut short_buf = vec![0_u8; written - 1];
+    assert_eq!(
+        encode_into_slice(&deep_map, &mut short_buf),
+        Err(CodecError::BufferTooSmall {
+            needed: written,
+            capacity: written - 1
+        })
+    );
+
+    let mut deep_map_spill = Value::Null;
+    for _ in 0..17 {
+        let mut outer = Map::new();
+        outer.insert("a", deep_map_spill);
+        deep_map_spill = Value::Map(outer);
+    }
+    assert_eq!(
+        encoded_len(&deep_map_spill),
+        encode(&deep_map_spill).map(|b| b.len())
+    );
+
+    let mut deep_arr_map_spill = Value::Array(vec![Value::Int(1), Value::Int(2)]);
+    for _ in 0..20 {
+        let mut m = Map::new();
+        m.insert("a", deep_arr_map_spill);
+        m.insert("b", Value::from(1));
+        deep_arr_map_spill = Value::Map(m);
+    }
+    let spilled_bytes = encode(&deep_arr_map_spill).unwrap();
+    assert_eq!(decode(&spilled_bytes).unwrap(), deep_arr_map_spill);
+    let mut r_spill = Reader::new(&spilled_bytes);
+    r_spill.skip_item().unwrap();
+    r_spill.finish().unwrap();
 
     let mixed = Value::Array(vec![
         Value::Null,
@@ -632,6 +912,7 @@ fn encoded_len_covers_all_variants_and_depth_limits() {
     assert_eq!(encode(&Value::Map(Map::new())).unwrap(), [0xa0]);
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn reader_covers_getters_errors_rewinding_and_depth_limits() {
     let r = Reader::new(&[]);
@@ -818,6 +1099,9 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         Value::Bytes(vec![7]),
         Value::Text(String::from("ok")),
         Value::Bytes(vec![8]),
+        Value::Bytes(vec![1, 2, 3, 4]),
+        Value::Int(123),
+        Value::Map(Map::new()),
         Value::Bool(false),
         Value::Array(Vec::new()),
         Value::Map(Map::new()),
@@ -825,9 +1109,10 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
     .unwrap();
     let mut r = Reader::new(&arr_bytes);
     let mut arr = r.read_array().unwrap();
-    assert_eq!(arr.len(), 12);
+    assert_eq!(arr.len(), 15);
     assert!(!arr.is_empty());
-    assert_eq!(arr.remaining(), 12);
+    assert_eq!(arr.remaining(), 15);
+    assert!(arr.bounded_capacity() <= 15);
     arr.read_null().unwrap();
     assert_eq!(arr.read_bool(), Ok(true));
     assert_eq!(arr.read_u64(), Ok(1));
@@ -837,6 +1122,9 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
     assert_eq!(arr.read_bytes(), Ok(&[7][..]));
     assert_eq!(arr.read_str(), Ok("ok"));
     assert_eq!(arr.read_raw_item(), Ok(&[0x41, 0x08][..]));
+    assert_eq!(arr.read_byte_array::<4>(), Ok(&[1, 2, 3, 4]));
+    assert_eq!(arr.read_cbor_int(), Ok(CborInt::Uint(123)));
+    assert_eq!(arr.read_value(), Ok(Value::Map(Map::new())));
     arr.skip_item().unwrap();
     let nested_arr = arr.read_array().unwrap();
     assert!(nested_arr.is_empty());
@@ -949,6 +1237,13 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         nested_at_limit.read_array(),
         Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH })
     ));
+    let mut r_bad_val = Reader::new(&[0xf9, 0x7e, 0x01]);
+    assert_eq!(
+        r_bad_val.read_value(),
+        Err(CodecError::NonCanonicalNan { offset: 0 })
+    );
+    assert_eq!(r_bad_val.offset(), 0);
+
     let mut nested_map_at_limit = Reader::with_depth(&[0xa0], MAX_DEPTH);
     assert!(matches!(
         nested_map_at_limit.read_map(),
@@ -956,6 +1251,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
     ));
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn writer_covers_all_methods_rollbacks_and_depth_limits() {
     let mut buf = Vec::new();
@@ -1164,12 +1460,48 @@ fn writer_covers_all_methods_rollbacks_and_depth_limits() {
     );
     assert!(out.is_empty());
 
-    // ArrayWriter::write_map direct convenience call.
+    // ArrayWriter::write_map direct convenience call and MapWriter typed helpers.
     let mut w = Writer::new(&mut out);
     w.write_array(1, |a| {
-        a.write_map(1, |m| m.write_entry("k", |vw| vw.write_bool(false)))
+        a.write_map(12, |m| {
+            m.write_null("a")?;
+            m.write_bool("b", true)?;
+            m.write_u64("c", 3)?;
+            m.write_i64("d", -4)?;
+            m.write_i128("e", INT_MIN)?;
+            m.write_f64("f", 1.5)?;
+            m.write_bytes("g", &[7, 8])?;
+            m.write_str("h", "hi")?;
+            m.write_value("i", &Value::from(9))?;
+            m.write_raw_entry("j", &[0xf5])?;
+            m.write_array("k", 1, |inner| inner.write_u64(1))?;
+            m.write_map("l", 0, |_| Ok(()))
+        })
     })
     .unwrap();
     w.finish().unwrap();
-    assert_eq!(out, [0x81, 0xa1, 0x61, 0x6b, 0xf4]);
+    assert_eq!(
+        decode(&out).unwrap().as_array().unwrap()[0]
+            .as_map()
+            .unwrap()
+            .len(),
+        12
+    );
+
+    // Writer::new_slice with write_value (both ok and BufferTooSmall).
+    let mut val_buf = [0_u8; 4];
+    let mut ws = Writer::new_slice(&mut val_buf);
+    ws.write_value(&Value::from(42)).unwrap();
+    assert_eq!(ws.finish_len(), Ok(2));
+    assert_eq!(&val_buf[..2], &[0x18, 0x2a]);
+    let mut small_val_buf = [0_u8; 1];
+    let mut ws = Writer::new_slice(&mut small_val_buf);
+    assert_eq!(
+        ws.write_value(&Value::from(42)),
+        Err(CodecError::BufferTooSmall {
+            needed: 2,
+            capacity: 1
+        })
+    );
+    assert_eq!(ws.bytes_written(), 0);
 }

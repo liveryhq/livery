@@ -1,24 +1,11 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cmp::Ordering;
 use core::ops::Index;
 
 use crate::error::CodecError;
 use crate::float::canonical_f64_bits;
-use crate::{INT_MAX, INT_MIN};
-
-/// Compare two text map keys in RFC 8949 section 4.2.1 canonical order.
-///
-/// For definite-length CBOR text strings (`major 3 head || utf8`), bytewise comparison
-/// orders by UTF-8 byte length first and then by lexicographic UTF-8 bytes, so `"z"`
-/// sorts before `"aa"`.
-#[inline]
-pub fn canonical_key_cmp(lhs: &str, rhs: &str) -> Ordering {
-    lhs.len()
-        .cmp(&rhs.len())
-        .then_with(|| lhs.as_bytes().cmp(rhs.as_bytes()))
-}
+use crate::{INT_MAX, INT_MIN, SMALL_DEPTH, canonical_key_cmp};
 
 /// A CBOR map whose unique text keys stay sorted in canonical encoded byte order.
 #[derive(Clone, Debug, Default)]
@@ -120,7 +107,7 @@ impl Map {
 
 impl PartialEq for Map {
     fn eq(&self, other: &Self) -> bool {
-        eq_maps_iterative(self, other)
+        eq_maps_iterative(self.as_slice(), other.as_slice())
     }
 }
 
@@ -140,11 +127,22 @@ where
     V: Into<Value>,
 {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
-        let mut map = Self::new();
-        for (key, value) in iter {
-            map.insert(key, value.into());
-        }
-        map
+        let mut entries: Vec<(String, Value)> = iter
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
+        entries.sort_by(|(lhs, _), (rhs, _)| canonical_key_cmp(lhs, rhs));
+        // Stable sort preserves insertion order among duplicate keys; keeping `second`
+        // (and overwriting `first`) implements last-wins semantics in O(n log n).
+        entries.dedup_by(|later, earlier| {
+            if later.0 == earlier.0 {
+                earlier.1 = core::mem::take(&mut later.1);
+                true
+            } else {
+                false
+            }
+        });
+        Self { entries }
     }
 }
 
@@ -194,9 +192,10 @@ impl Drop for Map {
 }
 
 /// A value in Livery's deterministic CBOR subset.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub enum Value {
     /// CBOR `null` (`0xf6`).
+    #[default]
     Null,
     /// CBOR `false` (`0xf4`) or `true` (`0xf5`).
     Bool(bool),
@@ -320,7 +319,7 @@ impl Drop for Value {
             Self::Array(items) if !items.is_empty() => core::mem::take(items),
             Self::Map(map) if !map.entries.is_empty() => {
                 let entries = core::mem::take(&mut map.entries);
-                let mut next = Vec::with_capacity(entries.len());
+                let mut next = Vec::new();
                 for (_, value) in entries {
                     push_nested_children(value, &mut next);
                 }
@@ -355,65 +354,135 @@ fn drain_drop_worklist(mut work: Vec<Value>) {
     }
 }
 
-fn push_map_eq_pairs<'a, 'b>(
-    lhs: &'a Map,
-    rhs: &'b Map,
-    work: &mut Vec<(&'a Value, &'b Value)>,
-) -> bool {
-    if lhs.entries.len() != rhs.entries.len() {
+#[derive(Copy, Clone)]
+enum EqFrame<'a, 'b> {
+    Array(&'a [Value], &'b [Value]),
+    Map(&'a [(String, Value)], &'b [(String, Value)]),
+}
+
+enum EqStep<'a, 'b> {
+    Done(bool),
+    Push(EqFrame<'a, 'b>),
+}
+
+#[inline]
+fn classify_eq<'a, 'b>(lhs: &'a Value, rhs: &'b Value) -> EqStep<'a, 'b> {
+    match (lhs, rhs) {
+        (Value::Null, Value::Null) => EqStep::Done(true),
+        (Value::Bool(a), Value::Bool(b)) => EqStep::Done(a == b),
+        (Value::Int(a), Value::Int(b)) => EqStep::Done(a == b),
+        (Value::Float(a), Value::Float(b)) => {
+            EqStep::Done(canonical_f64_bits(*a) == canonical_f64_bits(*b))
+        }
+        (Value::Bytes(a), Value::Bytes(b)) => EqStep::Done(a == b),
+        (Value::Text(a), Value::Text(b)) => EqStep::Done(a == b),
+        (Value::Array(a), Value::Array(b)) => {
+            if a.len() != b.len() {
+                EqStep::Done(false)
+            } else if a.is_empty() {
+                EqStep::Done(true)
+            } else {
+                EqStep::Push(EqFrame::Array(a.as_slice(), b.as_slice()))
+            }
+        }
+        (Value::Map(a), Value::Map(b)) => {
+            let la = a.as_slice();
+            let lb = b.as_slice();
+            if la.len() != lb.len() {
+                EqStep::Done(false)
+            } else if la.is_empty() {
+                EqStep::Done(true)
+            } else {
+                EqStep::Push(EqFrame::Map(la, lb))
+            }
+        }
+        _ => EqStep::Done(false),
+    }
+}
+
+fn eq_maps_iterative(lhs: &[(String, Value)], rhs: &[(String, Value)]) -> bool {
+    if lhs.len() != rhs.len() {
         return false;
     }
-    for ((lk, lv), (rk, rv)) in lhs.entries.iter().zip(rhs.entries.iter()) {
-        if lk != rk {
-            return false;
+    if lhs.is_empty() {
+        return true;
+    }
+    let mut inline = [EqFrame::Array(&[], &[]); SMALL_DEPTH];
+    inline[0] = EqFrame::Map(lhs, rhs);
+    eq_frames_inline(inline, 1)
+}
+
+fn eq_values_iterative(lhs: &Value, rhs: &Value) -> bool {
+    match classify_eq(lhs, rhs) {
+        EqStep::Done(equal) => equal,
+        EqStep::Push(frame) => {
+            let mut inline = [EqFrame::Array(&[], &[]); SMALL_DEPTH];
+            inline[0] = frame;
+            eq_frames_inline(inline, 1)
         }
-        work.push((lv, rv));
+    }
+}
+
+fn next_eq_pair<'a, 'b>(frame: &mut EqFrame<'a, 'b>) -> Option<(&'a Value, &'b Value)> {
+    match frame {
+        EqFrame::Array(lhs, rhs) => {
+            let (l, lrest) = lhs.split_first()?;
+            let (r, rrest) = rhs.split_first()?;
+            *lhs = lrest;
+            *rhs = rrest;
+            Some((l, r))
+        }
+        EqFrame::Map(lhs, rhs) => {
+            let ((lk, lv), lrest) = lhs.split_first()?;
+            let ((rk, rv), rrest) = rhs.split_first()?;
+            *lhs = lrest;
+            *rhs = rrest;
+            if lk != rk {
+                static MISMATCH_LHS: Value = Value::Null;
+                static MISMATCH_RHS: Value = Value::Bool(false);
+                return Some((&MISMATCH_LHS, &MISMATCH_RHS));
+            }
+            Some((lv, rv))
+        }
+    }
+}
+
+fn eq_frames_inline<'a, 'b>(mut stack: [EqFrame<'a, 'b>; SMALL_DEPTH], mut sp: usize) -> bool {
+    while sp > 0 {
+        let Some((lhs, rhs)) = next_eq_pair(&mut stack[sp - 1]) else {
+            sp -= 1;
+            continue;
+        };
+        match classify_eq(lhs, rhs) {
+            EqStep::Done(true) => {}
+            EqStep::Done(false) => return false,
+            EqStep::Push(frame) => {
+                if sp == SMALL_DEPTH {
+                    let mut heap = Vec::with_capacity(SMALL_DEPTH * 2);
+                    heap.extend_from_slice(&stack[..sp]);
+                    heap.push(frame);
+                    return eq_frames_heap(heap);
+                }
+                stack[sp] = frame;
+                sp += 1;
+            }
+        }
     }
     true
 }
 
-fn eq_maps_iterative(lhs: &Map, rhs: &Map) -> bool {
-    let mut work = Vec::new();
-    push_map_eq_pairs(lhs, rhs, &mut work) && drain_eq_worklist(work)
-}
-
-fn eq_values_iterative(lhs: &Value, rhs: &Value) -> bool {
-    match (lhs, rhs) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Int(a), Value::Int(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => canonical_f64_bits(*a) == canonical_f64_bits(*b),
-        (Value::Bytes(a), Value::Bytes(b)) => a == b,
-        (Value::Text(a), Value::Text(b)) => a == b,
-        (Value::Array(a), Value::Array(b)) => {
-            if a.len() != b.len() {
-                return false;
-            }
-            if a.is_empty() {
-                return true;
-            }
-            drain_eq_worklist(a.iter().zip(b.iter()).collect())
-        }
-        (Value::Map(a), Value::Map(b)) => eq_maps_iterative(a, b),
-        _ => false,
-    }
-}
-
-fn drain_eq_worklist(mut work: Vec<(&Value, &Value)>) -> bool {
-    while let Some((lhs, rhs)) = work.pop() {
-        match (lhs, rhs) {
-            (Value::Null, Value::Null) => {}
-            (Value::Bool(a), Value::Bool(b)) if a == b => {}
-            (Value::Int(a), Value::Int(b)) if a == b => {}
-            (Value::Float(a), Value::Float(b))
-                if canonical_f64_bits(*a) == canonical_f64_bits(*b) => {}
-            (Value::Bytes(a), Value::Bytes(b)) if a == b => {}
-            (Value::Text(a), Value::Text(b)) if a == b => {}
-            (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
-                work.extend(a.iter().zip(b.iter()));
-            }
-            (Value::Map(a), Value::Map(b)) if push_map_eq_pairs(a, b, &mut work) => {}
-            _ => return false,
+#[cold]
+#[inline(never)]
+fn eq_frames_heap(mut stack: Vec<EqFrame<'_, '_>>) -> bool {
+    while let Some(top) = stack.last_mut() {
+        let Some((lhs, rhs)) = next_eq_pair(top) else {
+            stack.pop();
+            continue;
+        };
+        match classify_eq(lhs, rhs) {
+            EqStep::Done(true) => {}
+            EqStep::Done(false) => return false,
+            EqStep::Push(frame) => stack.push(frame),
         }
     }
     true

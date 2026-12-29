@@ -1,5 +1,3 @@
-use alloc::vec::Vec;
-
 pub(crate) const CANONICAL_NAN_F64_BITS: u64 = 0x7ff8_0000_0000_0000;
 
 /// Return `true` when `bits64` encodes an IEEE 754 binary64 `NaN`.
@@ -174,11 +172,4 @@ pub(crate) fn encode_float_bytes(value: f64) -> ([u8; 9], usize) {
         let [b0, b1, b2, b3, b4, b5, b6, b7] = value.to_bits().to_be_bytes();
         ([0xfb, b0, b1, b2, b3, b4, b5, b6, b7], 9)
     }
-}
-
-/// Encode `value` in the shortest exact IEEE 754 width, canonicalizing any `NaN`.
-#[inline]
-pub(crate) fn encode_float_into(value: f64, out: &mut Vec<u8>) {
-    let (buf, len) = encode_float_bytes(value);
-    out.extend_from_slice(&buf[..len]);
 }

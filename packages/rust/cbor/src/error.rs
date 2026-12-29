@@ -1,5 +1,58 @@
 use core::fmt;
 
+/// Canonical 65-bit CBOR integer preserving its major-type representation.
+///
+/// Storing major type 0 and major type 1 separately lets callers and FFI bindings
+/// convert values directly to `u64` or `i64` without 128-bit arithmetic on the hot path.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CborInt {
+    /// Major type 0 unsigned integer (`0 ..= 2^64 - 1`).
+    Uint(u64),
+    /// Major type 1 negative integer (`-1 - i128::from(n)`, spanning `-2^64 ..= -1`).
+    Nint(u64),
+}
+
+impl CborInt {
+    /// Return the exact integer value as `i128`.
+    #[inline]
+    pub const fn as_i128(self) -> i128 {
+        match self {
+            Self::Uint(u) => u as i128,
+            Self::Nint(n) => -1_i128 - (n as i128),
+        }
+    }
+
+    /// Return the value as `u64` when it is non-negative (major type 0).
+    #[inline]
+    pub const fn as_u64(self) -> Option<u64> {
+        match self {
+            Self::Uint(u) => Some(u),
+            Self::Nint(_) => None,
+        }
+    }
+
+    /// Return the value as `i64` when it fits in `i64::MIN..=i64::MAX`.
+    #[inline]
+    pub const fn as_i64(self) -> Option<i64> {
+        match self {
+            Self::Uint(u) => {
+                if u <= i64::MAX as u64 {
+                    Some(u as i64)
+                } else {
+                    None
+                }
+            }
+            Self::Nint(n) => {
+                if n <= i64::MAX as u64 {
+                    Some(-1_i64 - (n as i64))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
 /// Logical kind of a CBOR data item in the deterministic subset.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ItemKind {
@@ -43,6 +96,7 @@ impl fmt::Display for ItemKind {
 /// to each variant, [`CodecError::offset`] reports the byte offset when applicable, and
 /// [`Display`](fmt::Display) renders a descriptive English diagnostic tailored to the
 /// offending input data.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodecError {
     /// An argument used more bytes than the shortest encoding requires.
@@ -161,6 +215,27 @@ pub enum CodecError {
         /// Actual item count observed.
         actual: u64,
     },
+    /// The canonical encoded byte length exceeded the platform allocation limit (`isize::MAX`).
+    LengthOverflow {
+        /// Computed (or saturated) canonical encoded length in bytes.
+        total: u64,
+    },
+    /// A caller-supplied destination slice did not have enough remaining capacity.
+    BufferTooSmall {
+        /// Total bytes required in the destination buffer.
+        needed: usize,
+        /// Total capacity of the destination buffer.
+        capacity: usize,
+    },
+    /// A byte string had a different byte length than required by `read_byte_array`.
+    UnexpectedByteLength {
+        /// Required byte length.
+        expected: usize,
+        /// Actual byte length found.
+        actual: usize,
+        /// Byte offset of the item head.
+        offset: usize,
+    },
 }
 
 impl CodecError {
@@ -185,6 +260,9 @@ impl CodecError {
             Self::UnexpectedKind { .. } => "unexpected_kind",
             Self::IntegerNarrowing { .. } => "integer_narrowing",
             Self::ContainerLengthMismatch { .. } => "container_length_mismatch",
+            Self::LengthOverflow { .. } => "length_overflow",
+            Self::BufferTooSmall { .. } => "buffer_too_small",
+            Self::UnexpectedByteLength { .. } => "unexpected_byte_length",
         }
     }
 
@@ -205,10 +283,13 @@ impl CodecError {
             | Self::Truncated { offset, .. }
             | Self::TrailingBytes { offset }
             | Self::UnexpectedKind { offset, .. }
-            | Self::IntegerNarrowing { offset, .. } => Some(*offset),
+            | Self::IntegerNarrowing { offset, .. }
+            | Self::UnexpectedByteLength { offset, .. } => Some(*offset),
             Self::IntegerOutOfRange { .. }
             | Self::MaxDepthExceeded { .. }
-            | Self::ContainerLengthMismatch { .. } => None,
+            | Self::ContainerLengthMismatch { .. }
+            | Self::LengthOverflow { .. }
+            | Self::BufferTooSmall { .. } => None,
         }
     }
 }
@@ -301,6 +382,23 @@ impl fmt::Display for CodecError {
             Self::ContainerLengthMismatch { expected, actual } => write!(
                 f,
                 "CBOR container item count mismatch: declared {expected}, observed {actual}"
+            ),
+            Self::LengthOverflow { total } => write!(
+                f,
+                "canonical CBOR encoded length {total} exceeds platform allocation limit ({})",
+                isize::MAX
+            ),
+            Self::BufferTooSmall { needed, capacity } => write!(
+                f,
+                "destination buffer of {capacity} byte(s) is too small (need at least {needed} byte(s))"
+            ),
+            Self::UnexpectedByteLength {
+                expected,
+                actual,
+                offset,
+            } => write!(
+                f,
+                "expected {expected}-byte CBOR byte string at offset {offset}, found {actual} byte(s)"
             ),
         }
     }
