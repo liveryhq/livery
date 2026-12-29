@@ -460,29 +460,77 @@ def test_rendered_cargo_files_preserve_regions_and_cargo_lock_auto_heals_on_reba
     assert '"crates/b-rs"' in cargo_toml
     assert '"packages/a-rs"' in cargo_toml
     assert 'exclude = [".workshop"]' in cargo_toml
+    assert "[workspace.lints." not in cargo_toml
+    assert '[profile.dev]\ndebug = "line-tables-only"' in cargo_toml
+    assert '[profile.dev.package."*"]\ndebug = false' in cargo_toml
+    assert (
+        '[profile.release]\ncodegen-units = 1\nlto = "thin"\nstrip = "symbols"'
+        in cargo_toml
+    )
     assert (root / ".cargo" / "config.toml").is_file()
+    initial_cfg_toml = (root / ".cargo" / "config.toml").read_text("utf-8")
+    assert "[target.x86_64-unknown-linux-gnu]" in initial_cfg_toml
+    assert "[target.aarch64-unknown-linux-gnu]" in initial_cfg_toml
+    assert 'rustflags = ["-C", "linker-features=+lld"]' in initial_cfg_toml
     assert "/target/" in (root / ".gitignore").read_text("utf-8")
 
-    # Edit inside both regions -> second deliver preserves them & drift is empty!
+    # Once any member sets [lints] workspace = true, defaults render automatically.
+    a_rs_manifest = root / "packages" / "a-rs" / "Cargo.toml"
+    a_rs_manifest.write_text(
+        a_rs_manifest.read_text("utf-8") + "\n[lints]\nworkspace = true\n",
+        encoding="utf-8",
+    )
+    deliver(root)
+    cargo_toml = (root / "Cargo.toml").read_text("utf-8")
+    assert "[workspace.lints.rust]" in cargo_toml
+    assert "[workspace.lints.clippy]" in cargo_toml
+
+    # Edit inside both regions -> second deliver preserves them & drops defaults!
     (root / "Cargo.toml").write_text(
         cargo_toml.replace(
             "# -- workshop: end tables --",
+            '[workspace.lints.rust]\nunsafe_code = "forbid"\n'
+            '[workspace.lints.clippy]\npedantic = "warn"\n'
+            "[profile.dev]\nopt-level = 1\n"
+            '[profile.dev.package."*"]\nopt-level = 2\n'
             "[profile.release]\nlto = true\n# -- workshop: end tables --",
         ),
         encoding="utf-8",
     )
-    cfg_toml = (root / ".cargo" / "config.toml").read_text("utf-8")
+    cfg_toml = initial_cfg_toml
     (root / ".cargo" / "config.toml").write_text(
         cfg_toml.replace(
             "# -- workshop: end config --",
-            "[net]\nretry = 3\n# -- workshop: end config --",
+            "[net]\nretry = 3\n"
+            '[target.x86_64-unknown-linux-gnu]\nlinker = "clang"\n'
+            "# -- workshop: end config --",
         ),
         encoding="utf-8",
     )
     deliver(root)
-    assert "lto = true" in (root / "Cargo.toml").read_text("utf-8")
-    assert "retry = 3" in (root / ".cargo" / "config.toml").read_text("utf-8")
+    overridden_cargo = (root / "Cargo.toml").read_text("utf-8")
+    assert overridden_cargo.count("[workspace.lints.rust]") == 1
+    assert overridden_cargo.count("[workspace.lints.clippy]") == 1
+    assert overridden_cargo.count("[profile.dev]") == 1
+    assert overridden_cargo.count('[profile.dev.package."*"]') == 1
+    assert overridden_cargo.count("[profile.release]") == 1
+    assert "lto = true" in overridden_cargo
+    overridden_cfg = (root / ".cargo" / "config.toml").read_text("utf-8")
+    assert overridden_cfg.count("[target.x86_64-unknown-linux-gnu]") == 1
+    assert "[target.aarch64-unknown-linux-gnu]" in overridden_cfg
+    assert "retry = 3" in overridden_cfg
     assert shipped_drift(root) == []
+
+    # Invalid TOML inside a region falls back to empty overrides without crashing.
+    bad_cargo = tmp_path / "bad-region"
+    bad_cargo.mkdir()
+    (bad_cargo / "Cargo.toml").write_text(
+        "# -- workshop: region tables, yours to edit; the render keeps it --\n"
+        "[broken =\n"
+        "# -- workshop: end tables --\n",
+        encoding="utf-8",
+    )
+    assert _workspace._region_toml(bad_cargo / "Cargo.toml", "tables") == {}
 
     # Set up origin remote and conflicting Cargo.lock edits on main vs feature branch.
     bare_origin = tmp_path / "origin.git"
@@ -1306,6 +1354,11 @@ def test_presets_scaffold_0_1_0_crates_and_compile_with_pinned_rust_when_availab
     assert _manifest.current_version(pkgs["packages/cli-rs"]) == "0.1.0"
     assert _manifest.executables(pkgs["packages/cli-rs"]) == ("demo-cli-rs",)
     assert rust.discover_cargo_members(root) == ("packages/cli-rs", "packages/core-rs")
+    for rel in ("packages/core-rs/Cargo.toml", "packages/cli-rs/Cargo.toml"):
+        assert (
+            'exclude = ["workshop.toml", ".workshop-rendered", "cliff.toml", "docs/"]'
+            in (root / rel).read_text("utf-8")
+        )
 
     # Wire sibling dependency using RequirementWriter and verify layering.graph passes!
     rust.declare_requirement(pkgs["packages/cli-rs"], pkgs["packages/core-rs"], "0.1.0")

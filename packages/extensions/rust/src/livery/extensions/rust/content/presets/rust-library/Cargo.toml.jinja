@@ -18,5 +18,6 @@ authors = ["{{ author_name }} <{{ author_email }}>"]
 {%- set web_root = forge_url.rstrip('/') if forge_url else public_host[forge_kind] %}
 repository = "{{ web_root }}/{{ forge_owner }}/{{ project_name }}"
 {%- endif %}
+exclude = ["workshop.toml", ".workshop-rendered", "cliff.toml", "docs/"]
 
 [dependencies]

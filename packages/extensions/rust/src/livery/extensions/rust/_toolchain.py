@@ -15,6 +15,7 @@ import livery.footman as footman
 from livery.footman import fail
 from livery.workshop import (
     PhaseContext,
+    ci_run,
     deployed_tool,
     discover_packages,
     load_contract,
@@ -28,6 +29,12 @@ if TYPE_CHECKING:
 
 #: Rustup override filenames refused anywhere at the workspace root or in members.
 FORBIDDEN_TOOLCHAIN_FILES: tuple[str, ...] = ("rust-toolchain.toml", "rust-toolchain")
+
+#: Linux GNU target triples whose bundled ``rust-lld`` linker is enabled by default.
+LINUX_GNU_LLD_TARGETS: tuple[str, str] = (
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+)
 
 #: Relative path of the Rust toolchain receipt written during `fm sync`.
 RECEIPT_REL = Path(".workshop") / "receipts" / "toolchain" / "rust.json"
@@ -216,15 +223,50 @@ def apply_allow_features_guard(
     return env
 
 
+def _has_target_arg(arguments: Sequence[str]) -> bool:
+    return any(arg == "--target" or arg.startswith("--target=") for arg in arguments)
+
+
+def apply_coverage_env(
+    root: Path,
+    env: dict[str, str],
+    arguments: Sequence[str] = (),
+) -> dict[str, str]:
+    """Configure *env* for LLVM coverage without instrumenting host proc-macros.
+
+    Appends ``-C instrument-coverage`` to ``RUSTFLAGS``, sets
+    ``CARGO_BUILD_TARGET`` to the toolchain receipt's ``host`` triple (when
+    present and no explicit ``--target`` argument was passed) so host
+    ``build.rs`` scripts and ``proc-macro`` crates remain uninstrumented and
+    shared with ``clippy``, and preserves ``-C linker-features=+lld`` on Linux
+    GNU targets when ``RUSTFLAGS`` overrides ``.cargo/config.toml``.
+    """
+    tc = read_toolchain_receipt(root)
+    host = tc.host if tc is not None else ""
+    existing = env.get("RUSTFLAGS", "").strip()
+    parts = [existing] if existing else []
+    if "-C instrument-coverage" not in existing:
+        parts.append("-C instrument-coverage")
+    if host in LINUX_GNU_LLD_TARGETS and "linker-features" not in existing:
+        parts.append("-C linker-features=+lld")
+    env["RUSTFLAGS"] = " ".join(parts)
+    if host and not _has_target_arg(arguments):
+        env.setdefault("CARGO_BUILD_TARGET", host)
+    return env
+
+
 def rust_toolchain_env(root: Path | None = None) -> dict[str, str]:
     """Return the toolchain environment for ``rustc`` and ``cargo`` in *root*.
 
     Combines the ``cpp`` toolchain environment (entering MSVC on Windows)
     with the pinned ``rust`` tool directory prepended to ``PATH`` when
     present in ``.toolroom/receipts/rust.json``, without running Conan
-    consumer preparation.
+    consumer preparation. Disables incremental compilation in CI runs where
+    ephemeral ``target/`` directories discard dep-graphs.
     """
     env = _cpp_toolchain_env()
+    if ci_run() is not None:
+        env.setdefault("CARGO_INCREMENTAL", "0")
     if root is not None:
         receipt_bin = _receipt_bin_dir(root)
         if receipt_bin is not None:

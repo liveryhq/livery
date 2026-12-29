@@ -566,7 +566,7 @@ def run_nextest(ctx: PhaseContext) -> None:
             remove_parts(ctx.root, pkg.path)
         shutil.rmtree(profraw_dir, ignore_errors=True)
         profraw_dir.mkdir(parents=True, exist_ok=True)
-        _append_flag(env, "RUSTFLAGS", "-C instrument-coverage")
+        rust.apply_coverage_env(ctx.root, env, ctx.arguments)
         env["LLVM_PROFILE_FILE"] = str(profraw_dir / "%p-%m.profraw")
 
     pkg_flags = [arg for crate in crates for arg in ("-p", crate)]

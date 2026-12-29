@@ -174,7 +174,47 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
         cfg.write_text(edited, encoding="utf-8")
         deliver(root)
         assert "cognitive-complexity-threshold = 15" in cfg.read_text("utf-8")
+        assert "msrv =" not in cfg.read_text("utf-8")
         assert shipped_drift(root) == []
+
+        # Configured [toolchain.rust] rust-version syncs to clippy.toml unless set.
+        (root / "workshop.toml").write_text(
+            CONTRACT + 'extensions = ["rust", "clippy"]\n\n'
+            '[toolchain.rust]\nrust-version = "1.100"\n',
+            encoding="utf-8",
+        )
+        deliver(root)
+        assert 'msrv = "1.100"\n' in cfg.read_text("utf-8")
+
+        cfg.write_text(
+            cfg.read_text("utf-8").replace(
+                "# -- workshop: end rules --\n",
+                'msrv = "1.85"\n# -- workshop: end rules --\n',
+            ),
+            encoding="utf-8",
+        )
+        deliver(root)
+        overridden = cfg.read_text("utf-8")
+        assert overridden.count("msrv =") == 1
+        assert 'msrv = "1.85"' in overridden
+
+        # Absent contract, non-dict tables, and bad region TOML fall back cleanly.
+        assert _steps._configured_msrv(tmp_path / "missing-ws") == ""
+        non_dict_ws = tmp_path / "non-dict-ws"
+        non_dict_ws.mkdir()
+        (non_dict_ws / "workshop.toml").write_text(CONTRACT, encoding="utf-8")
+        monkeypatch.setattr(_steps, "load_contract", lambda _p: {"toolchain": "bad"})
+        assert _steps._configured_msrv(non_dict_ws) == ""
+        monkeypatch.setattr(
+            _steps, "load_contract", lambda _p: {"toolchain": {"rust": "bad"}}
+        )
+        assert _steps._configured_msrv(non_dict_ws) == ""
+        (non_dict_ws / "clippy.toml").write_text(
+            "# -- workshop: region rules, yours to edit; the render keeps it --\n"
+            "bad = [\n# -- workshop: end rules --\n",
+            encoding="utf-8",
+        )
+        assert _steps._region_toml(non_dict_ws / "clippy.toml", "rules") == {}
     finally:
         registry.restore(state)
 

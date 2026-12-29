@@ -6,5 +6,16 @@ members = [
 ]
 exclude = [".workshop"]
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"
+
 # -- workshop: region tables, yours to edit; the render keeps it --
 # -- workshop: end tables --
