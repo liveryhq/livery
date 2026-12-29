@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-clippy"
-version = "0.1.2"
+version = "0.1.3"
 description = "clippy as a check of the livery workshop: linting Rust workspace crates with warnings denied and maintaining root clippy.toml."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
