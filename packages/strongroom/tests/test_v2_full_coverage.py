@@ -574,8 +574,8 @@ def test_refs_policies_conflicts_window_and_grouped_error(
 
     # Corrupt refs/<ns> file.
     refs._refs_dir.mkdir(parents=True, exist_ok=True)
-    refs._head_path("wo").write_text("badhex", "utf-8")
-    with pytest.raises(FormatError, match="32-byte hex digest"):
+    refs._head_path("wo").write_bytes(b"badhex")
+    with pytest.raises(FormatError, match="32-byte raw version digest"):
         refs.head_version_digest("wo")
     refs._head_path("wo").unlink()
 
@@ -742,13 +742,35 @@ def test_store_facade_pid_probes_and_views_edges(
             cbor.encode(
                 {
                     "id": "v",
-                    "at": "t",
-                    "tree": "sha256:" + "0" * 64,
+                    "at": "2026-12-24T10:00:00Z",
+                    "tree": bytes(32),
                     "writable": False,
                     "entries": [[1, 2]],
                 }
             )
         )
+    with pytest.raises(FormatError):
+        ViewRecord.decode(
+            cbor.encode(
+                {
+                    "id": 1,
+                    "at": "2026-12-24T10:00:00Z",
+                    "tree": bytes(32),
+                    "writable": False,
+                    "entries": [],
+                }
+            )
+        )
+    with pytest.raises(FormatError):
+        ViewRecord.decode(b"\xff")
+    vr_with_paths = ViewRecord(
+        id="v1",
+        at="2026-12-24T10:00:00Z",
+        tree=Digest("sha256", "1" * 64),
+        writable=False,
+        paths=("a/b", "c"),
+    )
+    assert ViewRecord.decode(vr_with_paths.encode()) == vr_with_paths
     with pytest.raises(FormatError):
         Entry.from_tree_entry(TreeEntry(KIND_BLOB, "x", 0, None))
     with pytest.raises(FormatError):
@@ -955,7 +977,7 @@ def test_sweep_and_v2_views_path_edges(
     )
     root_t_d = eng.put(root_t.encode())
     refs.set_ref("ns", "root", root_t_d)
-    (refs._refs_dir / "extra").write_text(f"{nested_v_d.hex()}\n", "ascii")
+    (refs._refs_dir / "extra").write_bytes(nested_v_d)
 
     eng._midx = None
     res = sweep(eng, refs, grace_ns=-(10**12))
@@ -1145,7 +1167,7 @@ def test_remaining_branches_to_full_coverage(
     )
     # Extra undeclared ref pointing to child_v_d.
     refs_sw._refs_dir.mkdir(parents=True, exist_ok=True)
-    (refs_sw._refs_dir / "ext").write_text(f"{child_v_d.hex()}\n", "ascii")
+    (refs_sw._refs_dir / "ext").write_bytes(child_v_d)
     # Put a loose dead blob and remove it on disk so stat() raises FileNotFoundError.
     ghost_d = eng_sw.put(b"ghost-loose-payload-" * 3)
     eng_sw.seal()
@@ -1223,16 +1245,48 @@ def test_final_branch_polish(tmp_path: Path) -> None:
     st.engine._midx = None
     assert st.scrub().checked == 0
 
-    # Record with custom header + malformed ref_meta row.
+    # Record with custom header + malformed ref_meta attachment row.
+    bad_meta_root = build_from_sorted(
+        st.ref_engine._blocks,
+        [(b"bad", [1, 2])],
+        schema_id=SCHEMA_GENERIC,
+    )
     v_hdr = st.engine.put(
         Version(
             tree=st.ref_engine._empty_tree(),
             parents=(),
-            headers=(("other", 1), ("ref_meta", {"bad": [1, 2]})),
+            attachments={"ref_meta": bad_meta_root},
+            headers=(("other", 1),),
         ).encode()
     )
     st.ref_engine._write_head("docs", v_hdr, "os")
-    assert st._read_ref_meta_map("docs") == {}
+    assert st.ref_engine.get_ref_meta("docs", "absent") is None
+    assert st.ref_engine.get_ref_meta("docs", "bad") == [1, 2]
+    assert st.record("docs", "bad") is None
+    st.ref_engine.set_ref("docs", "bad", None, meta_updates={"bad": None})
+    head_after_drop = st.ref_engine.head_version("docs")
+    assert head_after_drop is not None and "ref_meta" not in head_after_drop.attachments
+    assert st.ref_engine.get_ref_meta("docs", "bad") is None
+    # Empty namespace get_ref_meta, empty clock stamp, and malformed meta_raw fallback.
+    from livery.strongroom import Subject
+
+    empty_st = Store.create(
+        tmp_path / "st_empty_meta", namespaces=[ns], clock=lambda: ""
+    )
+    assert empty_st.ref_engine.get_ref_meta("docs", "x") is None
+    ed = empty_st.put(b"empty-clock")
+    empty_st.set_ref("docs", "k", ed, by=Subject("person", "w"))
+    ed_raw = bytes.fromhex(ed.encoded)
+    empty_st.ref_engine.set_ref(
+        "docs", "k", ed_raw, meta_updates={"k": [ed_raw, "person", "w", "", "bad"]}
+    )
+    fallback_rec = empty_st.record("docs", "k")
+    assert fallback_rec is not None and fallback_rec.by.value == "unknown"
+    empty_st.close()
+    # Store.drop with index/views/ present but strongroom.cbor absent.
+    no_manifest_views = tmp_path / "no_manifest_views"
+    (no_manifest_views / "index" / "views").mkdir(parents=True)
+    assert Store.drop(no_manifest_views) is True
 
     # reachable() on SCHEMA_DIRECTORY with short list & SCHEMA_GENERIC leaf.
     short_dir = build_from_sorted(
@@ -1294,7 +1348,18 @@ def test_final_branch_polish(tmp_path: Path) -> None:
     (pruned_dir / f"{pruned_head.hex()}.cbor").write_bytes(
         PrunedCut(pruned_head, "ns", time.time_ns()).encode()
     )
-    (sw_refs._refs_dir / "pruned_ns").write_text(f"{pruned_head.hex()}\n", "ascii")
+    (sw_refs._refs_dir / "pruned_ns").write_bytes(pruned_head)
+    from unittest.mock import patch
+
+    from livery.strongroom._backends._local import read_bytes_retry as _orig_read
+
+    def _flaky_read(path: Path) -> bytes:
+        if path.name == "pruned_ns":
+            raise OSError("transient")
+        return _orig_read(path)
+
+    with patch("livery.strongroom._sweep.read_bytes_retry", side_effect=_flaky_read):
+        res = sweep(sw_eng, sw_refs, grace_ns=-(10**12))
     res = sweep(sw_eng, sw_refs, grace_ns=-(10**12))
     assert res.reachable_objects >= 1
     sw_eng.close()
@@ -1436,7 +1501,30 @@ def test_ultra_branch_closure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     re_r.set_ref("ns", "k", et, expected=et, meta_updates=None)
     re_r.set_refs("ns", {"k": None}, meta_updates={"k": "keep"})
     re_r.set_refs("ns", {"k": et}, meta_updates=None)
+    re_r.set_ref("ns", "k", et, meta_updates={"missing": None})
+    re_r.set_ref("ns", "empty_rm", None, meta_updates={"empty_rm": None})
     re_e.close()
+    # Remote pack listing with optional pack_sizes populates _source_pack_sizes cache.
+    ps_src = ObjectEngine.create(tmp_path / "ps_src")
+    ps_d = ps_src.put(b"pack-size-cache-payload")
+    ps_src.seal()
+    ps_listing = ps_src.build_listing(include_pack_sizes=True)
+    assert ps_listing.pack_sizes
+    ps_src.write_listing(include_pack_sizes=True)
+    ps_backend = FakeTierBackend(
+        capabilities=TierCapabilities(random_read=True, list_prefix=False)
+    )
+    for rel_key in [
+        "listing.cbor",
+        *[f"objects/pack/{pn}" for pn in ps_listing.packs],
+        *[f"objects/pack/{pn.removesuffix('.pack')}.idx" for pn in ps_listing.packs],
+    ]:
+        ps_backend.put(rel_key, (ps_src.root / rel_key).read_bytes())
+    ps_client = ObjectEngine.create(tmp_path / "ps_client", sources=[ps_backend])
+    assert ps_client.get(ps_d) == b"pack-size-cache-payload"
+    assert ps_client._source_pack_sizes
+    ps_client.close()
+    ps_src.close()
 
     # _compact: candidate_dict_d already in store's plains when dict_total < std_total.
     ce = ObjectEngine.create(tmp_path / "ce_u")

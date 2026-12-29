@@ -138,15 +138,37 @@ def resolve_local_strongroom(root: Path) -> tuple[Path, str]:
     return resolved / POOL_SUBPATH, slug
 
 
+def _has_legacy_hex_refs(pool_dir: Path) -> bool:
+    refs_dir = pool_dir / "refs"
+    if not refs_dir.is_dir():
+        return False
+    for entry in refs_dir.iterdir():
+        if (
+            not entry.is_file()
+            or entry.name.startswith(".")
+            or entry.name.endswith(".lock")
+        ):
+            continue
+        try:
+            if entry.stat().st_size != 32:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _open_pool(pool_dir: Path, namespaces: Sequence[Namespace]) -> Store:
     with _POOL_CREATE_LOCK:
         if (pool_dir / MANIFEST_NAME).is_file():
-            return Store.open(
-                pool_dir,
-                namespaces=namespaces,
-                policy=_POOL_POLICY,
-                auto_seal=True,
-            )
+            if _has_legacy_hex_refs(pool_dir):
+                Store.drop(pool_dir, views=False)
+            else:
+                return Store.open(
+                    pool_dir,
+                    namespaces=namespaces,
+                    policy=_POOL_POLICY,
+                    auto_seal=True,
+                )
         pool_dir.parent.mkdir(parents=True, exist_ok=True)
         try:
             store = Store.create(

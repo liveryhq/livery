@@ -697,3 +697,28 @@ def test_large_coverage_parts_pack_with_zstd_delta_and_legacy_generic_migrates(
     )
     assert lcs.get_part("old", row_key="ok") == {"lines": [1, 2]}
     assert lcs.get_part("new", row_key="nk") == {"lines": [3]}
+
+
+def test_open_pool_resets_legacy_hex_refs(tmp_path: Path) -> None:
+    from livery.strongroom import Namespace
+    from livery.workshop._local_strongroom import _has_legacy_hex_refs, _open_pool
+
+    pool = tmp_path / "legacy-pool"
+    ns = [
+        Namespace("proofs-wt", mutation="volatile", merge="map-union", history="none")
+    ]
+    st = _open_pool(pool, ns)
+    st.close()
+    assert _has_legacy_hex_refs(pool) is False
+
+    refs_dir = pool / "refs"
+    refs_dir.mkdir(parents=True, exist_ok=True)
+    (refs_dir / ".hidden").write_bytes(b"ignore")
+    (refs_dir / "proofs-wt.lock").write_bytes(b"ignore")
+    (refs_dir / "proofs-wt").write_bytes(b"0" * 64 + b"\n")
+    assert _has_legacy_hex_refs(pool) is True
+
+    reopened = _open_pool(pool, ns)
+    assert reopened.ref_engine.head_version_digest("proofs-wt") is None
+    reopened.close()
+    assert _has_legacy_hex_refs(pool) is False

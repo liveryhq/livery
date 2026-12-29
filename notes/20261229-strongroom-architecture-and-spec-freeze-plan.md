@@ -73,7 +73,7 @@ duplication, crash-safe pack replacement, and clean docs/specs ahead of the
 
 ### Phase 1: Compact `layout = 1` binary and CBOR formats
 
-Status: pending
+Status: landed
 Depends on: none
 
 #### Deliverables
@@ -117,15 +117,20 @@ Depends on: none
     developer desks upgrade automatically without errors.
 
 #### Acceptance
-- [ ] `fm check` passes green across `packages/strongroom` and
+- [x] `fm check` passes green across `packages/strongroom` and
   `packages/workshop`.
-- [ ] `fm layering.graph` passes green.
-- [ ] Unit tests verify `len(build_midx([], [])) == 1072`, 45-byte CRC32C
+- [x] `fm layering.graph` passes green.
+- [x] Unit tests verify `len(build_midx([], [])) == 1072`, 45-byte CRC32C
   `verified.log` torn-tail and flipped-bit recovery, 32-byte `refs/<namespace>`,
   `O(log N)` `Version.attachments["ref_meta"]` updates with `bstr(32)` digests,
   20-byte timestamp rejection of fractional seconds and offsets, optional
   `WriterLease.proc_start`, optional `ViewMarker.paths`, and optional
   `TierListing.pack_sizes`.
+
+#### Audit
+- `vectors/midx.json` shrunk from ~1.05 MB to 5,482 bytes (`len(build_midx([], [])) == 1072`, 45-byte CRC32C `verified.log` records).
+- `test_v2_vectors.py`, `test_v2_formats_coverage.py`, `test_v2_full_coverage.py`, `test_v2_store_facade.py`, and `packages/workshop/tests/test_local_strongroom.py` pass with zero uncovered changed lines.
+- `fm layering.graph`, `fm lint.ruff`, `fm typecheck packages/strongroom` (after `getattr`/`setattr` cleanup), and `fm commit` pre-commit check green.
 
 ---
 

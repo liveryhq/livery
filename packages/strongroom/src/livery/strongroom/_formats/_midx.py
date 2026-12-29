@@ -8,16 +8,19 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from livery.strongroom import cbor
 from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._blake3 import DIGEST_SIZE, compute_digest_bytes
+from livery.strongroom._formats._pack import crc32c
 
 MAGIC_MIDX: Final = b"SRMIDX\x00\x01"
 MIDX_HEADER_STRUCT: Final = struct.Struct(">8sHHI")
 MIDX_ENTRY_STRUCT: Final = struct.Struct(">IQQBBH")
-MIDX_FANOUT_SIZE: Final = 65536
+MIDX_FANOUT_SIZE: Final = 256
 MIDX_FANOUT_BYTES: Final = MIDX_FANOUT_SIZE * 4
 LOOSE_PACK_ID: Final = 0
+VLOG_PREFIX_STRUCT: Final = struct.Struct(">32sQB")
+VLOG_CRC_STRUCT: Final = struct.Struct(">I")
+VLOG_RECORD_SIZE: Final = VLOG_PREFIX_STRUCT.size + VLOG_CRC_STRUCT.size
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,7 @@ class MidxRecord:
 
 @dataclass(frozen=True)
 class MultiPackIndex:
-    """Decoded `midx` table supporting O(1) 16-bit bucket narrowing and ordinals."""
+    """Decoded `midx` table supporting O(1) 8-bit bucket narrowing and ordinals."""
 
     pack_names: tuple[str, ...]
     fanout: tuple[int, ...]
@@ -59,7 +62,7 @@ class MultiPackIndex:
         """Return the dense ordinal index of *digest*, or `None` if absent."""
         if len(digest) != DIGEST_SIZE:
             raise FormatError("lookup digest must be 32 bytes")
-        bucket = (digest[0] << 8) | digest[1]
+        bucket = digest[0]
         lo = 0 if bucket == 0 else self.fanout[bucket - 1]
         hi = self.fanout[bucket]
         pos = bisect.bisect_left(self.digests, digest, lo, hi)
@@ -118,7 +121,7 @@ def build_midx(
         if prev is not None and rec.digest == prev:
             raise FormatError("midx records contain duplicate digest")
         prev = rec.digest
-        fanout[(rec.digest[0] << 8) | rec.digest[1]] += 1
+        fanout[rec.digest[0]] += 1
     running = 0
     for i in range(MIDX_FANOUT_SIZE):
         running += fanout[i]
@@ -217,37 +220,33 @@ def decode_midx(data: bytes, *, algorithm: str = "sha256") -> MultiPackIndex:
 
 
 def encode_verified_log_entry(digest: bytes, size: int, kind_hint: int = 0) -> bytes:
-    """Encode one length-prefixed CBOR record for `index/verified.log`."""
-    if type(digest) is not bytes or len(digest) != DIGEST_SIZE or size < 0:
-        raise FormatError("invalid verified.log entry")
-    payload = cbor.encode([digest, size, kind_hint & 0xFF])
-    return struct.pack(">I", len(payload)) + payload
+    """Encode one fixed 45-byte CRC32C record for `index/verified.log`."""
+    if (
+        type(digest) is not bytes
+        or len(digest) != DIGEST_SIZE
+        or type(size) is not int
+        or size < 0
+    ):
+        raise FormatError(
+            "invalid verified.log entry: expected 32-byte digest and non-negative size"
+        )
+    prefix = VLOG_PREFIX_STRUCT.pack(digest, size, kind_hint & 0xFF)
+    return prefix + VLOG_CRC_STRUCT.pack(crc32c(prefix))
 
 
 def decode_verified_log(data: bytes) -> list[tuple[bytes, int, int]]:
-    """Decode all complete records from `index/verified.log`, ignoring torn tail."""
+    """Decode all valid 45-byte records from `index/verified.log`, ignoring bad tail."""
     records: list[tuple[bytes, int, int]] = []
     offset = 0
     total = len(data)
-    while offset + 4 <= total:
-        (length,) = struct.unpack_from(">I", data, offset)
-        offset += 4
-        if offset + length > total:
+    while offset + VLOG_RECORD_SIZE <= total:
+        prefix = data[offset : offset + VLOG_PREFIX_STRUCT.size]
+        (expected_crc,) = VLOG_CRC_STRUCT.unpack_from(
+            data, offset + VLOG_PREFIX_STRUCT.size
+        )
+        if crc32c(prefix) != expected_crc:
             break
-        try:
-            raw = cbor.decode(data[offset : offset + length])
-        except cbor.CodecError:
-            break
-        offset += length
-        if (
-            type(raw) is not list
-            or len(raw) != 3
-            or type(raw[0]) is not bytes
-            or len(raw[0]) != DIGEST_SIZE
-            or type(raw[1]) is not int
-            or raw[1] < 0
-            or type(raw[2]) is not int
-        ):
-            break
-        records.append((raw[0], raw[1], raw[2]))
+        digest, size, kind_hint = VLOG_PREFIX_STRUCT.unpack(prefix)
+        records.append((digest, size, kind_hint))
+        offset += VLOG_RECORD_SIZE
     return records

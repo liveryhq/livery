@@ -856,12 +856,16 @@ class ObjectEngine:
     def stat_many(self, digests: Sequence[bytes]) -> list[ObjectStat]:
         return [self.stat(d) for d in digests]
 
-    def build_listing(self) -> TierListing:
+    def build_listing(self, *, include_pack_sizes: bool = False) -> TierListing:
         """Build a deterministic `TierListing` of sealed packs and loose objects."""
         self.seal()
         packs: list[str] = []
+        pack_sizes: dict[str, int] = {}
         if self._pack_dir.exists():
-            packs = sorted(p.name for p in self._pack_dir.glob("*.pack"))
+            pack_files = sorted(self._pack_dir.glob("*.pack"))
+            packs = [p.name for p in pack_files]
+            if include_pack_sizes:
+                pack_sizes = {p.name: p.stat().st_size for p in pack_files}
         loose: list[bytes] = []
         alg_dir = self.root / "objects" / self.manifest.algorithm
         if alg_dir.exists():
@@ -875,11 +879,14 @@ class ObjectEngine:
             store_id=self.manifest.store_id,
             packs=tuple(packs),
             loose=tuple(sorted(set(loose))),
+            pack_sizes=pack_sizes,
         )
 
-    def write_listing(self, key: str = "listing.cbor") -> Path:
+    def write_listing(
+        self, key: str = "listing.cbor", *, include_pack_sizes: bool = False
+    ) -> Path:
         """Write `listing.cbor` atomically at the store root."""
-        data = self.build_listing().encode()
+        data = self.build_listing(include_pack_sizes=include_pack_sizes).encode()
         self._local.put(key, data)
         return self.root / key
 
@@ -930,7 +937,14 @@ class ObjectEngine:
             except (MissingObject, Unreachable):
                 raw_listing = b""
             if raw_listing:
-                pack_names = list(TierListing.decode(raw_listing).packs)
+                listing = TierListing.decode(raw_listing)
+                pack_names = list(listing.packs)
+                if listing.pack_sizes:
+                    with self._source_idx_lock:
+                        for name, size in listing.pack_sizes.items():
+                            self._source_pack_sizes[(sid, f"objects/pack/{name}")] = (
+                                size
+                            )
         with self._source_idx_lock:
             missing_names = [
                 name for name in pack_names if (sid, name) not in self._source_pack_map

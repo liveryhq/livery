@@ -63,6 +63,12 @@ def test_store_facade_lifecycle_refs_views_and_errors(tmp_path: Path) -> None:
         check_timestamp("not-a-timestamp")
     with pytest.raises(FormatError):
         check_timestamp("2026-13-45T99:99:99Z")
+    with pytest.raises(FormatError):
+        check_timestamp("2026-12-24T10:00:00.123Z")
+    with pytest.raises(FormatError):
+        check_timestamp("2026-12-24T10:00:00+00:00")
+    with pytest.raises(FormatError):
+        check_timestamp("2026-12-24t10:00:00z")
 
     store = Store.create(tmp_path / "store", namespaces=[ns])
     d1 = store.put(b"alpha")
@@ -86,6 +92,15 @@ def test_store_facade_lifecycle_refs_views_and_errors(tmp_path: Path) -> None:
     assert store.refs("tools") == ["a"]
     loaded = store.record("tools", "a")
     assert loaded is not None and loaded.meta == {"note": "first"}
+    d2 = store.put(b"second-val")
+    store.set_ref("tools", "a", d2, by=by)
+    loaded2 = store.record("tools", "a")
+    assert loaded2 is not None and loaded2.previous == d1 and loaded2.meta == {}
+    head_file = store.root / "refs" / "tools"
+    assert len(head_file.read_bytes()) == 32
+    head_ver = store.ref_engine.head_version("tools")
+    assert head_ver is not None and "ref_meta" in head_ver.attachments
+    assert all(k != "ref_meta" for k, _ in head_ver.headers)
     store.drop_ref("tools", "a")
     assert store.ref("tools", "a") is None
     assert store.record("tools", "a") is None

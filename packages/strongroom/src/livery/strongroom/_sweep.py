@@ -147,9 +147,8 @@ def sweep(
             ):
                 continue
             try:
-                text = read_bytes_retry(head_file).decode("ascii").strip()
-                head = bytes.fromhex(text)
-            except (OSError, UnicodeDecodeError, ValueError):
+                head = read_bytes_retry(head_file)
+            except OSError:
                 continue
             if len(head) == 32 and head not in seen_heads:
                 seen_heads.add(head)

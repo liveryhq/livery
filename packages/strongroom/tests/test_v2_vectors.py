@@ -12,7 +12,7 @@ from typing import Any, Protocol, cast
 
 import pytest
 
-from livery.strongroom import FormatError, cbor
+from livery.strongroom import FormatError
 from livery.strongroom._formats import (
     _annotation,
     _blake3,
@@ -530,15 +530,15 @@ def test_pack_dict_delta_and_midx_edge_cases() -> None:
     with pytest.raises(FormatError, match="padding"):
         _pack.rebuild_idx_from_pack(bad_pack)
 
-    # Verified log torn tails and edge cases.
+    # Verified log 45-byte CRC32C records: torn tails and bit-flip recovery.
+    assert len(_midx.build_midx([], [])) == 1072
     valid = _midx.encode_verified_log_entry(D1, 10, 0)
+    assert len(valid) == 45
     assert _midx.decode_verified_log(valid + b"\x00\x00") == [(D1, 10, 0)]
-    assert _midx.decode_verified_log(valid + b"\x00\x00\x00\x10abc") == [(D1, 10, 0)]
-    assert _midx.decode_verified_log(valid + b"\x00\x00\x00\x01\xff") == [(D1, 10, 0)]
-    bad_rec = cbor.encode([1, 2, 3])
-    assert _midx.decode_verified_log(
-        valid + len(bad_rec).to_bytes(4, "big") + bad_rec
-    ) == [(D1, 10, 0)]
+    assert _midx.decode_verified_log(valid + b"\x00" * 44) == [(D1, 10, 0)]
+    flipped = bytearray(valid)
+    flipped[10] ^= 0x01
+    assert _midx.decode_verified_log(valid + bytes(flipped)) == [(D1, 10, 0)]
     with pytest.raises(FormatError):
         _midx.encode_verified_log_entry(b"x", 1)
     with pytest.raises(FormatError):
