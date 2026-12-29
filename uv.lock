@@ -2328,7 +2328,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-strongroom"
-version = "0.6.4"
+version = "0.6.5"
 source = { editable = "packages/strongroom" }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },

@@ -27,15 +27,15 @@ dependencies = [
     # versions are the ones the checkout's lock pins.
     "livery-tools>=0.1.0,<0.2.0a0",
     # Tool catalogue and lock reading for Python typing stub generation.
-    "livery-toolroom>=0.17.0,<0.18.0a0",
+    "livery-toolroom>=0.18.0,<0.19.0a0",
     # The base.
-    "livery-workshop>=0.23.0,<0.24.0a0",
+    "livery-workshop>=0.24.0,<0.25.0a0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
-test = ["livery-strongroom>=0.6.2,<0.7.0a0", "livery-extensions-workflow>=0.7.4,<0.8.0a0"]
+test = ["livery-strongroom>=0.6.5,<0.7.0a0", "livery-extensions-workflow>=0.7.8,<0.8.0a0"]
 
 [dependency-groups]
 test = [

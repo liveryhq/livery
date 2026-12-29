@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "livery-strongroom>=0.6.4,<0.7.0a0",
+    "livery-strongroom>=0.6.5,<0.7.0a0",
     "pynacl>=1.5",
 ]
 
