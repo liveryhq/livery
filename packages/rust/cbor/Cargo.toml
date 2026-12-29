@@ -2,7 +2,7 @@
 # workspace's own. Edit it directly: nothing rewrites it.
 [package]
 name = "livery-cbor"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Deterministic RFC 8949 CBOR codec for the Livery ecosystem."
