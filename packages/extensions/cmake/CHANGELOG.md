@@ -9,6 +9,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.4.3] - 2026-12-29
+
+### Added
+
+- Tighten test-dependent narrowing, glob cooldown discovery, and verdict 429 wait by @willemkokke
+- Add inheritable workspace license and rust-version settings by @willemkokke
+
 ## [0.4.2] - 2026-12-28
 
 ### Added
