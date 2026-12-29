@@ -9,17 +9,30 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from livery.strongroom import LockTimeout, StoreError
 from livery.toolroom import Home
 
 
 def sweep(**facts: Any) -> list[str]:
-    """Sweep unreached objects from the tool store under ``facts['data_dir']``."""
+    """Run garbage collection on the tool store under ``facts['data_dir']``."""
     home = Home.under(Path(facts["data_dir"]))
-    if not (home.store / "strongroom.cbor").is_file():
+    has_store = (home.store / "strongroom.cbor").is_file()
+    has_roots = home.roots.is_dir()
+    if not has_store and not has_roots:
         return ["store: no tool store here; nothing swept"]
-    if facts.get("dry_run"):
-        return [f"store: {home.store} sweep skipped under --dry-run"]
-    removed, error = home.sweep()
-    if error:
+    dry_run = bool(facts.get("dry_run"))
+    raw_max_age = facts.get("max_age_days")
+    max_age_days = int(raw_max_age) if raw_max_age is not None else None
+    try:
+        report = home.gc(dry_run=dry_run, max_age_days=max_age_days)
+    except (LockTimeout, StoreError, OSError, ValueError) as error:
         return [f"store: sweep skipped ({error})"]
-    return [f"store: {removed} unreached object(s) swept from {home.store}"]
+    verb = "would reclaim" if dry_run else "reclaimed"
+    return [
+        f"store: gc {home.root}: leases pruned={report.pruned_leases}"
+        f" kept={report.kept_leases}, views removed={report.removed_views},"
+        f" delegated removed={report.removed_delegated},"
+        f" objects swept={report.swept_objects},"
+        f" packs compacted={report.compacted_packs},"
+        f" {verb} {report.bytes_reclaimed} byte(s)"
+    ]

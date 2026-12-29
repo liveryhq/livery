@@ -49,6 +49,9 @@ from livery.strongroom import (
     cbor,
     digest_of,
 )
+from livery.strongroom import (
+    PolicyDenied as _StrongroomPolicyDenied,
+)
 from livery.strongroom import Store as ObjectStore
 from livery.toolroom._errors import ToolroomError
 from livery.toolroom._exclusive import exclusive
@@ -117,8 +120,11 @@ class StoreError(ToolroomError):
         "offline_miss",
         "origin_unreachable",
         "path_escape",
+        "policy_denied",
         "probe_failed",
         "rename_source_missing",
+        "strict_sources_empty",
+        "strict_sources_miss",
         "tool_not_found",
         "unsupported_kind",
         "view_conflict",
@@ -721,6 +727,8 @@ class Store:
         sources: The tiers consulted before the origin, in order: a
             folder or an HTTP base in strongroom's layout.
         offline: Never reach an origin; a miss fails closed.
+        strict_sources: Disable upstream origin fallback; require *sources*
+            to be non-empty and serve every artifact.
         progress: Receives every event.
     """
 
@@ -731,6 +739,7 @@ class Store:
         host: str = "",
         sources: Iterable[Source] = (),
         offline: bool = False,
+        strict_sources: bool = False,
         progress: Progress = silent,
     ) -> None:
         self.home: Home = home
@@ -740,7 +749,15 @@ class Store:
                 f"host {self.host!r} is not one of {', '.join(HOSTS)}",
                 code="invalid_host",
             )
+        self.sources: tuple[Source, ...] = tuple(sources)
         self.offline: bool = offline
+        self.strict_sources: bool = strict_sources
+        if self.strict_sources and not self.sources:
+            raise StoreError(
+                "strict-sources is enabled but [toolroom] sources is empty;"
+                " configure at least one mirror",
+                code="strict_sources_empty",
+            )
         if progress is silent:
             self._progress: Progress = silent
         else:
@@ -751,7 +768,9 @@ class Store:
                     progress(event)
 
             self._progress = _locked_progress
-        self._objects: ObjectStore = home.open_store(sources=sources, offline=offline)
+        self._objects: ObjectStore = home.open_store(
+            sources=self.sources, offline=offline
+        )
 
     @property
     def objects(self) -> ObjectStore:
@@ -1857,12 +1876,25 @@ class Store:
         """The artifact's path here: the tiers first, then the origin unless offline."""
         try:
             return self._objects.fetch(digest)
+        except _StrongroomPolicyDenied as denied:
+            raise StoreError(
+                f"{name}@{version}: mirror denied access ({denied});"
+                " refusing upstream origin fallback",
+                code="policy_denied",
+            ) from None
         except (MissingObject, IntegrityError) as miss:
             if self.offline:
                 raise StoreError(
                     f"{name}@{version}: {digest} is in no source and the store is"
                     f" offline; {url} would have satisfied it ({miss})",
                     code="offline_miss",
+                ) from None
+            if self.strict_sources:
+                raise StoreError(
+                    f"{name}@{version}: {digest} is in no configured source and"
+                    f" strict-sources is enabled; refusing upstream origin {url}"
+                    f" ({miss})",
+                    code="strict_sources_miss",
                 ) from None
         self._progress(Event(name, version, "fetch", url))
         try:

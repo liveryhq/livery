@@ -21,9 +21,11 @@ import time
 import zipfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
+from livery.strongroom import PolicyDenied as _StrongroomPolicyDenied
 from livery.strongroom import Unreachable, fetch_url
+from livery.toolroom._errors import ToolroomError
 from livery.toolroom._record import ARCHIVE_SUFFIXES
 
 USER_AGENT = "livery-toolroom"
@@ -41,12 +43,54 @@ ARCHIVES = ARCHIVE_SUFFIXES
 _TRANSIENT_STATUSES = frozenset({408, 429})
 
 
-class FetchError(Unreachable):
+class FetchError(ToolroomError, Unreachable):
     """A URL not read after the tries; the message names it and the last cause."""
 
+    CODES: ClassVar[tuple[str, ...]] = (
+        "http_error",
+        "invalid_json",
+        "transport_error",
+    )
 
-class UnpackError(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        code: str | None = None,
+    ) -> None:
+        resolved_code = (
+            code
+            if code is not None
+            else ("http_error" if status is not None else "transport_error")
+        )
+        ToolroomError.__init__(self, message, code=resolved_code)
+        self.status = status
+
+
+class PolicyDenied(ToolroomError, _StrongroomPolicyDenied):
+    """A remote host denied access (HTTP 401, 403, or 451); fail closed, no retry."""
+
+    CODES: ClassVar[tuple[str, ...]] = ("policy_denied",)
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        code: str = "policy_denied",
+    ) -> None:
+        ToolroomError.__init__(self, message, code=code)
+        self.status = status
+
+
+class UnpackError(ToolroomError):
     """An archive that will not unpack; the message names the archive and why."""
+
+    CODES: ClassVar[tuple[str, ...]] = ("extract_failed", "unsupported_archive")
+
+    def __init__(self, message: str, *, code: str = "extract_failed") -> None:
+        super().__init__(message, code=code)
 
 
 def api_headers(url: str) -> dict[str, str]:
@@ -111,12 +155,22 @@ def fetch_bytes(
                 headers=sent,
             ) as response:
                 return response.read()
+        except _StrongroomPolicyDenied as error:
+            raise PolicyDenied(
+                f"{url}: {error}",
+                status=error.status,
+                code="policy_denied",
+            ) from None
         except Unreachable as error:
             last = error
             if not transient(error) or attempt + 1 == tries:
                 break
             sleep(BACKOFF * (attempt + 1))
-    raise FetchError(f"{url}: {last}", status=last.status if last else None)
+    raise FetchError(
+        f"{url}: {last}",
+        status=last.status if last else None,
+        code="http_error" if (last and last.status is not None) else "transport_error",
+    )
 
 
 def fetch_json(url: str, *, tries: int = TRIES) -> Any:
@@ -130,7 +184,10 @@ def fetch_json(url: str, *, tries: int = TRIES) -> Any:
     try:
         return json.loads(data.decode("utf-8"))
     except ValueError as error:
-        raise FetchError(f"{url}: answered, but not with JSON ({error})") from error
+        raise FetchError(
+            f"{url}: answered, but not with JSON ({error})",
+            code="invalid_json",
+        ) from error
 
 
 def fetch_file(url: str, into: Path, *, tries: int = TRIES) -> Path:
@@ -161,13 +218,24 @@ def fetch_file(url: str, into: Path, *, tries: int = TRIES) -> Path:
             ):
                 shutil.copyfileobj(response, out)
             return dest
+        except _StrongroomPolicyDenied as error:
+            dest.unlink(missing_ok=True)
+            raise PolicyDenied(
+                f"{url}: {error}",
+                status=error.status,
+                code="policy_denied",
+            ) from None
         except (Unreachable, OSError) as error:
             dest.unlink(missing_ok=True)
             last = error if isinstance(error, Unreachable) else Unreachable(str(error))
             if not transient(last) or attempt + 1 == tries:
                 break
             sleep(BACKOFF * (attempt + 1))
-    raise FetchError(f"{url}: {last}", status=last.status if last else None)
+    raise FetchError(
+        f"{url}: {last}",
+        status=last.status if last else None,
+        code="http_error" if (last and last.status is not None) else "transport_error",
+    )
 
 
 def unpack(archive: Path, into: Path, *, name: str = "", format: str = "") -> None:
@@ -201,9 +269,13 @@ def unpack(archive: Path, into: Path, *, name: str = "", format: str = "") -> No
             return
         if format != "tar" and not label.endswith(ARCHIVES):
             raise UnpackError(
-                f"{name or archive.name} is not an archive the store unpacks"
+                f"{name or archive.name} is not an archive the store unpacks",
+                code="unsupported_archive",
             )
         with tarfile.open(archive) as opened:
             opened.extractall(into, filter="data")
     except (tarfile.TarError, zipfile.BadZipFile, OSError) as error:
-        raise UnpackError(f"{name or archive.name} will not extract: {error}") from None
+        raise UnpackError(
+            f"{name or archive.name} will not extract: {error}",
+            code="extract_failed",
+        ) from None

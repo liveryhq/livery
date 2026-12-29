@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from livery.toolroom._env import system_base_paths as system_base_paths
     from livery.toolroom._errors import ToolroomError as ToolroomError
     from livery.toolroom._fetch import FetchError as FetchError
+    from livery.toolroom._fetch import PolicyDenied as PolicyDenied
     from livery.toolroom._fetch import UnpackError as UnpackError
     from livery.toolroom._fetch import api_headers as api_headers
     from livery.toolroom._fetch import fetch_bytes as fetch_bytes
@@ -93,8 +94,10 @@ if TYPE_CHECKING:
     from livery.toolroom._graph import with_graphs as with_graphs
     from livery.toolroom._home import CACHE_DIRS as CACHE_DIRS
     from livery.toolroom._home import LAYOUT_VERSION as LAYOUT_VERSION
+    from livery.toolroom._home import ROOT_LEASE_SCHEMA as ROOT_LEASE_SCHEMA
     from livery.toolroom._home import TOOLS as TOOLS
     from livery.toolroom._home import URLS as URLS
+    from livery.toolroom._home import GcReport as GcReport
     from livery.toolroom._home import Home as Home
     from livery.toolroom._lock import GRAPH_FORMATS as GRAPH_FORMATS
     from livery.toolroom._lock import LOCK_FILE as LOCK_FILE
@@ -318,6 +321,7 @@ __all__ = [
     "RECORD_SUFFIX",
     "ROLE_KEYS",
     "ROLE_POINTER",
+    "ROOT_LEASE_SCHEMA",
     "RUNTIMES",
     "SCHEMA_FRAGMENT",
     "SCOPE_FAMILIES",
@@ -353,6 +357,7 @@ __all__ = [
     "Event",
     "FetchError",
     "Fetched",
+    "GcReport",
     "Graph",
     "Home",
     "Layout",
@@ -364,6 +369,7 @@ __all__ = [
     "NameCollision",
     "Observation",
     "Option",
+    "PolicyDenied",
     "Progress",
     "Record",
     "RecordDelta",
@@ -523,6 +529,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Fetched": ("livery.toolroom._engine", "Fetched"),
     "GLIBC_LOADERS": ("livery.toolroom._record", "GLIBC_LOADERS"),
     "GRAPH_FORMATS": ("livery.toolroom._lock", "GRAPH_FORMATS"),
+    "GcReport": ("livery.toolroom._home", "GcReport"),
     "Graph": ("livery.toolroom._lock", "Graph"),
     "HOSTS": ("livery.toolroom._record", "HOSTS"),
     "Home": ("livery.toolroom._home", "Home"),
@@ -553,8 +560,10 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "POINTER": ("livery.toolroom._catalogue", "POINTER"),
     "POINTER_FILE": ("livery.toolroom._signing", "POINTER_FILE"),
     "POINTER_SCHEMA": ("livery.toolroom._signing", "POINTER_SCHEMA"),
+    "PolicyDenied": ("livery.toolroom._fetch", "PolicyDenied"),
     "ROLE_KEYS": ("livery.toolroom._signing", "ROLE_KEYS"),
     "ROLE_POINTER": ("livery.toolroom._signing", "ROLE_POINTER"),
+    "ROOT_LEASE_SCHEMA": ("livery.toolroom._home", "ROOT_LEASE_SCHEMA"),
     "PYTHON_STUBS_PACKAGE": ("livery.toolroom._stubs_python", "PYTHON_STUBS_PACKAGE"),
     "Progress": ("livery.toolroom._engine", "Progress"),
     "RECORD_SUFFIX": ("livery.toolroom._record", "RECORD_SUFFIX"),

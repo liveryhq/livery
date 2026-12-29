@@ -56,6 +56,10 @@ doc = "the tools the repository needs beyond those the workshop, its extensions 
 types = ["strs"]
 doc = "the mirrors the store tries before a tool's origin: folders relative to the root, or URLs"
 
+[contract.root.toolroom.strict-sources]
+types = ["bool"]
+doc = "when true, disable upstream origin fallback and require [toolroom] sources to be non-empty and serve every artifact"
+
 [contract.root.toolroom.stubs]
 types = ["table"]
 doc = "per-language CLI stub output directories relative to the project root; empty string disables a target"
