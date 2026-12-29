@@ -22,31 +22,6 @@ OPTION_NAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 """Valid canonical option identifier pattern."""
 
 
-def normalize_option_type(
-    raw: str, *, optional_value: bool = False
-) -> tuple[str, bool]:
-    """Normalise a record or legacy option type into `(canonical_type, optional_value)`.
-
-    Mappings:
-
-    * `"choice"` -> `("str", optional_value)`
-    * `"choice[]"`, `"str[]"`, `"list[str]"`, or any `"list[..."` ->
-      `("list[str]", optional_value)`
-    * `"optvalue"` -> `("str", True)`
-    * `"bool"`, `"str"`, `"int"`, `"float"` -> `(raw, optional_value)`
-    """
-    if raw == "choice":
-        return ("str", optional_value)
-    if raw in ("choice[]", "str[]", "list[str]") or raw.startswith("list["):
-        return ("list[str]", optional_value)
-    if raw == "optvalue":
-        return ("str", True)
-    if raw in ("bool", "str", "int", "float"):
-        return (raw, optional_value)
-    expected = ", ".join(OPTION_TYPES)
-    raise ValueError(f"unsupported option type {raw!r}; expected one of {expected}")
-
-
 class SurfaceObservation(Protocol):
     """Structural contract for one observed CLI surface version."""
 
@@ -106,11 +81,12 @@ class Option:
                 f"invalid option name {self.name!r};"
                 f" expected pattern {OPTION_NAME_RE.pattern!r}"
             )
-        type_name, optional_value = normalize_option_type(
-            self.type_name, optional_value=self.optional_value
-        )
-        object.__setattr__(self, "type_name", type_name)
-        object.__setattr__(self, "optional_value", optional_value)
+        if self.type_name not in OPTION_TYPES:
+            expected = ", ".join(OPTION_TYPES)
+            raise ValueError(
+                f"unsupported option type {self.type_name!r};"
+                f" expected one of {expected}"
+            )
 
 
 @dataclass(frozen=True)

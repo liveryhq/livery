@@ -1157,10 +1157,10 @@ def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
     problems_readd = _index.validate_immutability_ledger(records_dir, ledger_path)
     assert len(problems_readd) == 1 and "immutable" in problems_readd[0]
 
-    # 4. published-at tampering is caught by gate.
+    # 4. published_at tampering is caught by gate.
     make_rec(sha=sha_a, published_at="2020-01-01T00:00:00Z").save(records_dir)
     problems_ts = _index.validate_immutability_ledger(records_dir, ledger_path)
-    assert len(problems_ts) == 1 and "published-at is immutable" in problems_ts[0]
+    assert len(problems_ts) == 1 and "published_at is immutable" in problems_ts[0]
 
     # 5. Baseline append-only check catches deletion of an existing ledger line.
     make_rec(sha=sha_a).save(records_dir)
@@ -1217,7 +1217,7 @@ def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
         '{"tool": "t", "version": "1", "host": "h", "sha256": "short"}\n',
         '{"tool": "t", "version": "1", "host": "h", "sha256": "'
         + sha_a
-        + '", "published-at": 123}\n',
+        + '", "published_at": 123}\n',
     ):
         with pytest.raises(_index.ImmutabilityError):
             _index.parse_immutability_ledger("\n" + bad_line)
@@ -1229,7 +1229,7 @@ def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
                 "version": "1",
                 "host": "linux-x64",
                 "sha256": sha_a,
-                "published-at": "",
+                "published_at": "",
             }
         )
         + "\n"
@@ -1239,7 +1239,7 @@ def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
                 "version": "1",
                 "host": "linux-x64",
                 "sha256": sha_b,
-                "published-at": "",
+                "published_at": "",
             }
         )
         + "\n"
@@ -1254,7 +1254,7 @@ def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
     bad_ledger.write_text("{bad\n", encoding="utf-8")
     assert _index.validate_immutability_ledger(records_dir, bad_ledger)
 
-    # Baseline digest & published-at mutation checks.
+    # Baseline digest & published_at mutation checks.
     mutated_base_sha = {
         ("demo", "1.0.0", "linux-x64"): _index.LedgerEntry(
             "demo", "1.0.0", "linux-x64", sha_b, "2026-06-01T00:00:00Z"
@@ -1272,7 +1272,7 @@ def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
         )
     }
     assert any(
-        "ledger published-at" in p
+        "ledger published_at" in p
         for p in _index.validate_immutability_ledger(
             records_dir, ledger_path, baseline_entries=mutated_base_ts
         )
@@ -1287,9 +1287,9 @@ def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
     with pytest.raises(Failed, match="toolroom immutability check failed"):
         _tasks.index_ledger(check=True)
     make_rec(sha=sha_a, published_at="2025-01-01T00:00:00Z").save(records_dir)
-    with pytest.raises(_index.ImmutabilityError, match="published-at is immutable"):
+    with pytest.raises(_index.ImmutabilityError, match="published_at is immutable"):
         _index.sync_immutability_ledger(records_dir, ledger_path)
-    with pytest.raises(_index.ImmutabilityError, match="published-at is immutable"):
+    with pytest.raises(_index.ImmutabilityError, match="published_at is immutable"):
         _index.build(records_dir, ws / "dist" / "ts-fail")
 
     # Restored + new version v2 appends cleanly and gate passes via [toolroom-publish].

@@ -72,7 +72,7 @@ def spec_of(**over: Any) -> ToolSpec:
                     Option(
                         "mode",
                         ("--mode",),
-                        type_name="choice",
+                        type_name="str",
                         choices=("fast", "safe"),
                     ),
                 ),
@@ -251,12 +251,19 @@ def isolate(tools: Any, monkeypatch: Any, tmp_path: pathlib.Path) -> pathlib.Pat
 
     Returns the records directory.
     """
+    from livery.toolroom_registry import _provision
+
     monkeypatch.setattr(tools, "_RECORDS", tmp_path / "records")
     monkeypatch.setattr(tools, "_CHANGELOG", tmp_path / "CHANGELOG.md")
     (tmp_path / "records").mkdir()
     (tmp_path / "CHANGELOG.md").write_text(
         "# Changelog\n\n## [Unreleased]\n", encoding="utf-8"
     )
+
+    def _no_live_forge(*_args: Any, **_kwargs: Any) -> Any:
+        raise _provision.ProvisionError("no live forge in isolated test")
+
+    monkeypatch.setattr(_provision, "assets_for", _no_live_forge)
     return tmp_path / "records"
 
 

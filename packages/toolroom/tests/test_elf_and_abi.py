@@ -129,7 +129,7 @@ def _build_glibc_elf(
     aux_bytes = bytearray()
     for idx, name_off in enumerate(offsets):
         nxt = 0 if idx == len(offsets) - 1 else 16
-        aux_bytes.extend(struct.pack("<IIHHI", 0, 0, idx + 2, name_off, nxt))
+        aux_bytes.extend(struct.pack("<IHHII", 0, 0, idx + 2, name_off, nxt))
     vn = struct.pack("<HHIII", 1, len(offsets), 1, 16, 0)
     verneed = vn + bytes(aux_bytes)
 
@@ -583,8 +583,8 @@ def test_elf_and_abi_branch_edges(
     # Two verneed entries chained via vn_next=32; first has non-GLIBC aux + GLIBC_2.17
     vn_first = (
         struct.pack("<HHIII", 1, 2, 1, 16, 48)
-        + struct.pack("<IIHHI", 0, 0, 2, 17, 16)
-        + struct.pack("<IIHHI", 0, 0, 2, 6, 0)
+        + struct.pack("<IHHII", 0, 0, 2, 17, 16)
+        + struct.pack("<IHHII", 0, 0, 2, 6, 0)
     )
     vn_second = struct.pack("<HHIII", 1, 0, 1, 16, 0)
     blob = vn_first + vn_second + strtab

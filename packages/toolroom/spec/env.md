@@ -27,7 +27,7 @@ Precedence (highest first):
    - `download` / `archive` / `binary`: `"path"` when deployment has
      `paths`, `"none"` otherwise
    - `pypi` / `npm` / `dotnet`: `"path"`
-   - `system-check`: `"none"`
+   - `system`: `"link"`
 
 Any mode outside `link`, `path`, `none` is refused.
 
@@ -56,8 +56,7 @@ Each receipt is UTF-8 JSON with `schema = 1` and fields:
 - `source`: `"store"` (default), `"host"` (when served via
   `allow-host`), or `"env"` (when probed from the workspace's language
   environment)
-- `answered`: version string reported by a host, `env`, or
-  `system-check` probe
+- `answered`: version string reported by a host, `env`, or `system` probe
 - `stamp`: `{path, size, mtime}` file-stat identity for `host` and
   `env` receipts
 

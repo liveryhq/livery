@@ -43,10 +43,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
 from livery.strongroom import Digest, digest_of
+from livery.toolroom._errors import ToolroomError
 
 
 def _version_tuple(version: str) -> tuple[int, ...]:
@@ -73,16 +74,6 @@ def _version_tuple(version: str) -> tuple[int, ...]:
 
 
 version_tuple = _version_tuple
-
-
-def _canonical_json(value: Any) -> bytes:
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
 
 
 PLATFORMS = ("windows", "macos", "linux")
@@ -128,25 +119,26 @@ GLIBC_LOADERS: dict[str, tuple[str, ...]] = {
 }
 """Architectural Linux glibc dynamic loaders probed at runtime by `host_key()`."""
 
-KINDS = ("download", "pypi", "python", "npm", "dotnet", "system-check")
+KINDS = ("download", "pypi", "npm", "dotnet", "system")
 """The installer kinds. A `download` is fetched by URL and lands in the
 store: an archive is unpacked and its root hoisted, a bare file is
 saved under its `file` name, and the layout says what reaches the
 outside, entry points and `paths` for a program, `env` alone for a
 file that is never run (a CMake module, a plugin bundle). `pypi`
-installs a package from the index and `python` an interpreter, both
-through uv today; `npm` installs a package from npm through the
+installs a package from the index through the locked `uv` installer
+and `python` runtime; `npm` installs a package from npm through the
 runtime the record names; `dotnet` installs a .NET tool package from
-nuget.org through the dotnet SDK, its runtime; `system-check`
-verifies a system tool against `min_version`, and may carry an
-artifact for a host that has no system tool. A kind names where a
-tool comes from; how it is installed or run is a field of its own."""
+nuget.org through the dotnet SDK, its runtime; `system` verifies a
+system tool against `min_version` (using `version_args` when set), and
+may carry an artifact for a host that has no system tool. A kind names
+where a tool comes from; how it is installed or run is a field of its
+own."""
 
-RUNTIMES = ("node", "bun", "dotnet")
-"""What an `npm` record runs on, and installs through: node, unless the
-record names bun; and what a `dotnet` record runs on, the dotnet SDK.
-The runtime is a tool of its own, locked beside the package and
-supplied first."""
+RUNTIMES = ("python", "node", "bun", "dotnet")
+"""What delegated records run on and install through: `python` for
+`pypi` (installed via `uv`), `node` (default) or `bun` for `npm`, and
+`dotnet` for `dotnet`. The runtime is a tool of its own, locked beside
+the package and supplied first."""
 
 DOWNLOAD_KINDS = frozenset({"download"})
 """The kinds whose every host needs an artifact."""
@@ -176,13 +168,14 @@ def default_mode(kind: str, paths: tuple[str, ...] = ()) -> str:
 
     A download with *paths* puts them on PATH, since a tool finds its
     own data by its real path; one with none is reached through its
-    env alone and takes `none`; a system tool is on PATH already; an
-    installer's tool puts its directories on PATH.
+    env alone and takes `none`; a system tool links its probed
+    executable into the environment's bin directory; an installer's
+    tool puts its directories on PATH.
     """
     if kind == "download":
         return "path" if paths else "none"
-    if kind == "system-check":
-        return "none"
+    if kind == "system":
+        return "link"
     return "path"
 
 
@@ -207,6 +200,7 @@ _VERB_FIELDS = ("help", "wraps", "positional", "lead")
 
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_UTC_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _ALLOWED_ORIGIN_PATTERN = r"^https://[^\s/@?#]+(?:/[^\s?#]*)?$"
 
 LAYOUT_KEYS = (
@@ -229,8 +223,20 @@ SURFACE_PLATFORMS = ("Linux", "macOS", "Windows")
 VERB_KEYS = ("help", "wraps", "positional", "lead", "options")
 """A verb's fields in a surface, in the record's key order; every one is present."""
 
-OPTION_KEYS = ("flags", "negation", "help", "type", "default", "choices")
-"""An option's fields in a surface, in the record's key order; every one is present."""
+OPTION_KEYS = (
+    "flags",
+    "negation",
+    "help",
+    "type",
+    "default",
+    "choices",
+    "optional_value",
+)
+"""An option's fields in a surface, in the record's key order. Empty defaults
+(`negation`, `help`, `default`, `choices`, `optional_value`) are omitted when
+written."""
+
+_OPTION_TYPES: tuple[str, ...] = ("bool", "str", "int", "float", "list[str]")
 
 _TOOL_KEYS = (
     "name",
@@ -240,17 +246,18 @@ _TOOL_KEYS = (
     "runtime",
     "mode",
     "min_version",
+    "version_args",
     "prime",
     "hosts",
     "verify",
-    "allowed-origins",
+    "allowed_origins",
     "layout",
     "host_layouts",
 )
 _VERSION_KEYS = (
     "version",
     "date",
-    "published-at",
+    "published_at",
     "yanked",
     "provenance",
     "artifacts",
@@ -269,28 +276,60 @@ def _is_glibc_version(value: str) -> bool:
     return len(parts) >= 2 and all(part.isascii() and part.isdigit() for part in parts)
 
 
-class RecordError(ValueError):
-    """A record that breaks a rule; the message names the field."""
+class RecordError(ToolroomError, ValueError):
+    """A record that breaks a rule; the message names the field and remediation."""
+
+    CODES: ClassVar[tuple[str, ...]] = (
+        "duplicate_entry",
+        "invalid_abi",
+        "invalid_artifact",
+        "invalid_deployment",
+        "invalid_host",
+        "invalid_kind",
+        "invalid_mode",
+        "invalid_name",
+        "invalid_origin",
+        "invalid_record",
+        "invalid_runtime",
+        "invalid_surface",
+        "invalid_timestamp",
+        "invalid_verify",
+        "invalid_version_args",
+        "unknown_version",
+    )
 
 
 def _object(value: Any, allowed: tuple[str, ...], *, where: str) -> dict[str, Any]:
     if not isinstance(value, dict):
-        raise RecordError(f"{where}: not a JSON object")
+        raise RecordError(
+            f"{where}: expected a JSON object, got {type(value).__name__}",
+            code="invalid_record",
+        )
     extra = sorted(set(value) - set(allowed))
     if extra:
-        raise RecordError(f"{where}: unknown keys {', '.join(extra)}")
+        raise RecordError(
+            f"{where}: unknown key(s) {', '.join(extra)};"
+            f" allowed keys are {', '.join(allowed)}",
+            code="invalid_record",
+        )
     return value
 
 
 def _text(value: Any, *, where: str) -> str:
     if not isinstance(value, str):
-        raise RecordError(f"{where}: not a string")
+        raise RecordError(
+            f"{where}: expected a string, got {type(value).__name__}",
+            code="invalid_record",
+        )
     return value
 
 
 def _texts(value: Any, *, where: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise RecordError(f"{where}: not a list of strings")
+        raise RecordError(
+            f"{where}: expected a list of strings, got {value!r}",
+            code="invalid_record",
+        )
     return tuple(value)
 
 
@@ -298,7 +337,10 @@ def _mapping(value: Any, *, where: str) -> dict[str, str]:
     if not isinstance(value, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in value.items()
     ):
-        raise RecordError(f"{where}: not an object of strings")
+        raise RecordError(
+            f"{where}: expected an object mapping strings to strings, got {value!r}",
+            code="invalid_record",
+        )
     return dict(value)
 
 
@@ -415,10 +457,11 @@ class Component:
     def __post_init__(self) -> None:
         if not _SHA256.match(self.sha256):
             raise RecordError(
-                f"component sha256 {self.sha256!r} is not 64 lowercase hex digits"
+                f"component sha256 {self.sha256!r} is not 64 lowercase hex digits",
+                code="invalid_artifact",
             )
         if not self.url:
-            raise RecordError("component without a url")
+            raise RecordError("component without a url", code="invalid_artifact")
 
     def to_json(self) -> dict[str, str]:
         """The component as a JSON object."""
@@ -433,7 +476,10 @@ class Component:
         data = _object(value, _COMPONENT_KEYS, where=where)
         for required in ("url", "sha256"):
             if required not in data:
-                raise RecordError(f"{where}: no {required}")
+                raise RecordError(
+                    f"{where}: missing required key {required!r}",
+                    code="invalid_artifact",
+                )
         try:
             return cls(
                 _text(data["url"], where=f"{where} url"),
@@ -441,12 +487,20 @@ class Component:
                 _text(data["root"], where=f"{where} root") if "root" in data else "",
             )
         except RecordError as error:
-            raise RecordError(f"{where}: {error}") from None
+            raise RecordError(f"{where}: {error}", code=error.code) from None
 
 
-def _components_digest(components: tuple[Component, ...]) -> str:
-    """Composite lowercase SHA-256 over canonical JSON of *components*."""
-    return digest_of(_canonical_json([comp.to_json() for comp in components])).encoded
+def components_digest(components: tuple[Component, ...]) -> str:
+    """Composite lowercase SHA-256 over deterministic CBOR of *components*.
+
+    When a component's ``root`` contains ``{version}``, callers building
+    an index or lock entry must pass the resolved components returned by
+    [livery.toolroom.resolve][] so ``sha256`` matches the canonical resolved
+    composite digest.
+    """
+    from livery.strongroom import cbor
+
+    return digest_of(cbor.encode([comp.to_json() for comp in components])).encoded
 
 
 @dataclass(frozen=True)
@@ -456,7 +510,10 @@ class Artifact:
     Attributes:
         url: Primary download URL (first component's URL when *components* is set).
         sha256: Primary lowercase hex sha256 (composite digest over *components*
-            when *components* is non-empty; mandatory 64 hex digits).
+            when *components* is non-empty; mandatory 64 hex digits). For
+            multi-component artifacts carrying ``{version}`` templates in
+            ``Component.root``, ``resolve(record, delta.version, host).sha256``
+            is the canonical resolved composite digest.
         components: Ordered multi-archive overlay components, or empty for a
             single-artifact deployment.
         libc: Optional Linux ABI classification (``"static"``, ``"glibc"``, or
@@ -474,24 +531,28 @@ class Artifact:
     def __post_init__(self) -> None:
         if not _SHA256.match(self.sha256):
             raise RecordError(
-                f"artifact sha256 {self.sha256!r} is not 64 lowercase hex digits"
+                f"artifact sha256 {self.sha256!r} is not 64 lowercase hex digits",
+                code="invalid_artifact",
             )
         if not self.url:
-            raise RecordError("artifact without a url")
+            raise RecordError("artifact without a url", code="invalid_artifact")
         if self.libc and self.libc not in LIBCS:
             raise RecordError(
-                f"artifact libc {self.libc!r} is not one of {', '.join(LIBCS)}"
+                f"artifact libc {self.libc!r} is not one of {', '.join(LIBCS)}",
+                code="invalid_abi",
             )
         if self.min_glibc:
             if self.libc != "glibc":
                 raise RecordError(
                     f"artifact min_glibc {self.min_glibc!r} requires libc='glibc',"
-                    f" got {self.libc!r}"
+                    f" got {self.libc!r}",
+                    code="invalid_abi",
                 )
             if not _is_glibc_version(self.min_glibc):
                 raise RecordError(
                     f"artifact min_glibc {self.min_glibc!r} must be dot-separated"
-                    " ASCII digits (MAJOR.MINOR[.PATCH])"
+                    " ASCII digits (MAJOR.MINOR[.PATCH])",
+                    code="invalid_abi",
                 )
 
     @property
@@ -533,11 +594,15 @@ class Artifact:
         if "components" in data:
             if "url" in data or "sha256" in data:
                 raise RecordError(
-                    f"{where}: components cannot be combined with top-level url/sha256"
+                    f"{where}: components cannot be combined with top-level url/sha256",
+                    code="invalid_artifact",
                 )
             raw_list = data["components"]
             if not isinstance(raw_list, list) or not raw_list:
-                raise RecordError(f"{where}: components must be a non-empty list")
+                raise RecordError(
+                    f"{where}: components must be a non-empty list",
+                    code="invalid_artifact",
+                )
             comps = tuple(
                 Component.from_json(item, where=f"{where} components[{idx}]")
                 for idx, item in enumerate(raw_list)
@@ -545,16 +610,19 @@ class Artifact:
             try:
                 return cls(
                     comps[0].url,
-                    _components_digest(comps),
+                    components_digest(comps),
                     comps,
                     libc=libc,
                     min_glibc=min_glibc,
                 )
             except RecordError as error:
-                raise RecordError(f"{where}: {error}") from None
+                raise RecordError(f"{where}: {error}", code=error.code) from None
         for required in ("url", "sha256"):
             if required not in data:
-                raise RecordError(f"{where}: no {required}")
+                raise RecordError(
+                    f"{where}: missing required key {required!r}",
+                    code="invalid_artifact",
+                )
         try:
             return cls(
                 _text(data["url"], where=f"{where} url"),
@@ -563,7 +631,7 @@ class Artifact:
                 min_glibc=min_glibc,
             )
         except RecordError as error:
-            raise RecordError(f"{where}: {error}") from None
+            raise RecordError(f"{where}: {error}", code=error.code) from None
 
 
 @dataclass(frozen=True)
@@ -642,6 +710,14 @@ class Deployment:
             out["min_glibc"] = self.min_glibc
         return out
 
+    def to_cbor(self) -> dict[str, Any]:
+        """The deployment as a deterministic CBOR payload map.
+
+        Matches `to_json()` with empty optional fields omitted so every
+        host deployment hashes identically across Python and Rust.
+        """
+        return self.to_json()
+
     @classmethod
     def from_json(cls, value: Any, *, where: str) -> Deployment:
         """A deployment from its JSON object, as the index carries it.
@@ -652,12 +728,18 @@ class Deployment:
         data = _object(value, _DEPLOYMENT_KEYS, where=where)
         for required in _REQUIRED_DEPLOYMENT_KEYS:
             if required not in data:
-                raise RecordError(f"{where}: no {required}")
+                raise RecordError(
+                    f"{where}: missing required key {required!r}",
+                    code="invalid_deployment",
+                )
         raw_comps = data.get("components")
         comps: tuple[Component, ...] = ()
         if raw_comps is not None:
             if not isinstance(raw_comps, list) or not raw_comps:
-                raise RecordError(f"{where}: components must be a non-empty list")
+                raise RecordError(
+                    f"{where}: components must be a non-empty list",
+                    code="invalid_deployment",
+                )
             comps = tuple(
                 Component.from_json(item, where=f"{where} components[{idx}]")
                 for idx, item in enumerate(raw_comps)
@@ -665,7 +747,8 @@ class Deployment:
         libc = _text(data["libc"], where=f"{where} libc") if "libc" in data else ""
         if libc and libc not in LIBCS:
             raise RecordError(
-                f"{where}: libc {libc!r} is not one of {', '.join(LIBCS)}"
+                f"{where}: libc {libc!r} is not one of {', '.join(LIBCS)}",
+                code="invalid_abi",
             )
         min_glibc = (
             _text(data["min_glibc"], where=f"{where} min_glibc")
@@ -676,12 +759,14 @@ class Deployment:
             if libc != "glibc":
                 raise RecordError(
                     f"{where}: min_glibc {min_glibc!r} requires libc='glibc',"
-                    f" got {libc!r}"
+                    f" got {libc!r}",
+                    code="invalid_abi",
                 )
             if not _is_glibc_version(min_glibc):
                 raise RecordError(
                     f"{where}: min_glibc {min_glibc!r} must be dot-separated"
-                    " ASCII digits (MAJOR.MINOR[.PATCH])"
+                    " ASCII digits (MAJOR.MINOR[.PATCH])",
+                    code="invalid_abi",
                 )
         dep = cls(
             _text(data["url"], where=f"{where} url"),
@@ -716,12 +801,14 @@ class Deployment:
             rename=dep.rename,
         )
         if fault:
-            raise RecordError(f"{where}: {fault}")
+            raise RecordError(f"{where}: {fault}", code="invalid_deployment")
         return dep
 
     def digest(self) -> Digest:
-        """The deployment's name: the digest of its canonical JSON."""
-        return digest_of(_canonical_json(self.to_json()))
+        """The deployment's name: the digest of its deterministic CBOR."""
+        from livery.strongroom import cbor
+
+        return digest_of(cbor.encode(self.to_cbor()))
 
 
 _REQUIRED_DEPLOYMENT_KEYS = (
@@ -825,17 +912,30 @@ def _patch_fault(patch: Mapping[str, Any]) -> str:
 
 
 def _option_fault(option: Any) -> str:
-    """What is wrong with an option's shape; empty when it has `OPTION_KEYS` whole."""
-    if not isinstance(option, Mapping) or set(option) != set(OPTION_KEYS):
-        return f"carries exactly {', '.join(OPTION_KEYS)}"
+    """What is wrong with an option's shape; empty when valid under `OPTION_KEYS`."""
+    if not isinstance(option, Mapping):
+        return "is not an object"
+    extra = sorted(set(option) - set(OPTION_KEYS))
+    if extra:
+        return (
+            f"carries unknown keys {', '.join(extra)};"
+            f" expected a subset of {', '.join(OPTION_KEYS)}"
+        )
+    if "flags" not in option:
+        return "carries no flags"
     for key in ("negation", "help", "type"):
-        if not isinstance(option[key], str):
+        if key in option and not isinstance(option[key], str):
             return f"{key} is not a string"
+    if "type" in option and option["type"] not in _OPTION_TYPES:
+        return f"type {option['type']!r} is not one of {', '.join(_OPTION_TYPES)}"
     for key in ("flags", "choices"):
-        if not isinstance(option[key], list | tuple) or not all(
-            isinstance(item, str) for item in option[key]
+        if key in option and (
+            not isinstance(option[key], list | tuple)
+            or not all(isinstance(item, str) for item in option[key])
         ):
             return f"{key} is not a list of strings"
+    if "optional_value" in option and not isinstance(option["optional_value"], bool):
+        return "optional_value is not a boolean"
     return ""
 
 
@@ -873,14 +973,7 @@ def _canonical_verb(verb: Mapping[str, Any]) -> dict[str, Any]:
         "positional": verb["positional"],
         "lead": verb["lead"],
         "options": {
-            name: {
-                "flags": list(option["flags"]),
-                "negation": option["negation"],
-                "help": option["help"],
-                "type": option["type"],
-                "default": option["default"],
-                "choices": list(option["choices"]),
-            }
+            name: _option_json(option)
             for name, option in sorted(verb["options"].items())
         },
     }
@@ -971,7 +1064,7 @@ class Record:
             dotnet, and may say so.
         mode: How the tool reaches PATH once materialised, one of
             `MODES`; empty takes the kind's default.
-        min_version: The floor a `system-check` tool must reach.
+        min_version: The floor a `system` tool must reach.
         hosts: The host keys the tool has, from `HOSTS`.
         layout: The tool's layout, the layer every host and version
             inherits.
@@ -987,6 +1080,9 @@ class Record:
         allowed_origins: URL prefixes (`https://...`) that every
             artifact URL for this tool must start with; empty when
             unrestricted.
+        version_args: Custom arguments passed to probe a `system` tool's
+            version (for example ``("-V",)``); empty defaults to
+            ``("--version",)``. Allowed on `kind == "system"` only.
     """
 
     name: str
@@ -1003,6 +1099,7 @@ class Record:
     runtime: str = ""
     verify: Mapping[str, Any] = field(default_factory=dict)
     allowed_origins: tuple[str, ...] = ()
+    version_args: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate(self)
@@ -1024,7 +1121,8 @@ class Record:
                 return delta
         raise RecordError(
             f"{self.name}: no version {version!r}; the record tracks"
-            f" {', '.join(self.versions) or 'none'}"
+            f" {', '.join(self.versions) or 'none'}",
+            code="unknown_version",
         )
 
     def hosts_of(self, version: str) -> tuple[str, ...]:
@@ -1045,13 +1143,15 @@ class Record:
         if self.mode:
             out["mode"] = self.mode
         out["min_version"] = self.min_version
+        if self.version_args:
+            out["version_args"] = list(self.version_args)
         if self.prime:
             out["prime"] = self.prime
         out["hosts"] = list(self.hosts)
         if self.verify:
             out["verify"] = dict(self.verify)
         if self.allowed_origins:
-            out["allowed-origins"] = list(self.allowed_origins)
+            out["allowed_origins"] = list(self.allowed_origins)
         if self.layout.set_fields():
             out["layout"] = self.layout.to_json()
         if self.host_layouts:
@@ -1070,13 +1170,19 @@ class Record:
         """
         data = _object(value, _TOOL_KEYS, where=where)
         if "name" not in data:
-            raise RecordError(f"{where}: no name")
+            raise RecordError(
+                f"{where}: missing required key 'name'", code="invalid_name"
+            )
         raw_hosts = data.get("host_layouts", {})
         if not isinstance(raw_hosts, dict):
-            raise RecordError(f"{where}: host_layouts is not an object")
+            raise RecordError(
+                f"{where}: host_layouts is not an object", code="invalid_record"
+            )
         raw_verify = data.get("verify", {})
         if not isinstance(raw_verify, dict):
-            raise RecordError(f"{where}: verify is not an object")
+            raise RecordError(
+                f"{where}: verify is not an object", code="invalid_record"
+            )
         return cls(
             _text(data["name"], where=f"{where} name"),
             _text(data.get("description", ""), where=f"{where} description"),
@@ -1095,7 +1201,10 @@ class Record:
             runtime=_text(data.get("runtime", ""), where=f"{where} runtime"),
             verify=dict(raw_verify),
             allowed_origins=_texts(
-                data.get("allowed-origins", []), where=f"{where} allowed-origins"
+                data.get("allowed_origins", []), where=f"{where} allowed_origins"
+            ),
+            version_args=_texts(
+                data.get("version_args", []), where=f"{where} version_args"
             ),
         )
 
@@ -1120,30 +1229,40 @@ class Record:
         """
         lines = [line for line in text.splitlines() if line.strip()]
         if not lines:
-            raise RecordError(f"{where}: empty")
+            raise RecordError(f"{where}: empty record file", code="invalid_record")
         objects: list[Any] = []
         for number, line in enumerate(lines, start=1):
             try:
                 objects.append(json.loads(line))
             except json.JSONDecodeError as error:
                 raise RecordError(
-                    f"{where} line {number}: not JSON ({error})"
+                    f"{where} line {number}: not JSON ({error})",
+                    code="invalid_record",
                 ) from None
         deltas: list[Delta] = []
         pending: _Pending | None = None
         for number, obj in enumerate(objects[1:], start=2):
             at = f"{where} line {number}"
             if not isinstance(obj, dict):
-                raise RecordError(f"{at}: not a JSON object")
+                raise RecordError(
+                    f"{at}: expected a JSON object, got {type(obj).__name__}",
+                    code="invalid_record",
+                )
             if "version" in obj:
                 if pending is not None:
                     deltas.append(pending.delta(len(deltas) + 1))
                 pending = _Pending.from_json(obj, where=at)
                 continue
             if "verb" not in obj:
-                raise RecordError(f"{at}: neither a version line nor a statement")
+                raise RecordError(
+                    f"{at}: neither a version line nor a statement",
+                    code="invalid_record",
+                )
             if pending is None:
-                raise RecordError(f"{at}: a statement before any version line")
+                raise RecordError(
+                    f"{at}: a statement before any version line",
+                    code="invalid_record",
+                )
             pending.statement(obj, where=at)
         if pending is not None:
             deltas.append(pending.delta(len(deltas) + 1))
@@ -1161,15 +1280,17 @@ class Record:
         if path.is_dir():
             raise RecordError(
                 f"{path}: a directory, not a record file; a record is"
-                f" `<tool>{RECORD_SUFFIX}`"
+                f" `<tool>{RECORD_SUFFIX}`",
+                code="invalid_record",
             )
         if not path.is_file():
-            raise RecordError(f"{path}: no such record")
+            raise RecordError(f"{path}: no such record", code="invalid_record")
         record = cls.parse(path.read_text("utf-8"), where=path.name)
         stem = path.name.removesuffix(RECORD_SUFFIX)
         if record.name != stem:
             raise RecordError(
-                f"{path.name}: the record is named {record.name!r}, its file {stem!r}"
+                f"{path.name}: the record is named {record.name!r}, its file {stem!r}",
+                code="invalid_name",
             )
         return record
 
@@ -1202,7 +1323,7 @@ def _version_line(delta: Delta) -> dict[str, Any]:
         "date": delta.date,
     }
     if delta.published_at:
-        out["published-at"] = delta.published_at
+        out["published_at"] = delta.published_at
     if delta.yanked:
         out["yanked"] = delta.yanked
     if delta.provenance:
@@ -1249,14 +1370,22 @@ def _statements(surface: Surface) -> list[dict[str, Any]]:
 
 
 def _option_json(option: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+    """Canonical option object in `OPTION_KEYS` order with empty defaults omitted."""
+    out: dict[str, Any] = {
         "flags": list(option["flags"]),
-        "negation": option["negation"],
-        "help": option["help"],
-        "type": option["type"],
-        "default": option["default"],
-        "choices": list(option["choices"]),
     }
+    if negation := option.get("negation", ""):
+        out["negation"] = negation
+    if help_text := option.get("help", ""):
+        out["help"] = help_text
+    out["type"] = option.get("type", "str")
+    if option.get("default") is not None:
+        out["default"] = option["default"]
+    if choices := option.get("choices", ()):
+        out["choices"] = list(choices)
+    if option.get("optional_value", False):
+        out["optional_value"] = True
+    return out
 
 
 class _Pending:
@@ -1291,26 +1420,39 @@ class _Pending:
         data = _object(data, _VERSION_KEYS, where=where)
         raw_artifacts = data.get("artifacts", {})
         if not isinstance(raw_artifacts, dict):
-            raise RecordError(f"{where}: artifacts is not an object")
+            raise RecordError(
+                f"{where}: artifacts is not an object", code="invalid_record"
+            )
         raw_hosts = data.get("host_layouts", {})
         if not isinstance(raw_hosts, dict):
-            raise RecordError(f"{where}: host_layouts is not an object")
+            raise RecordError(
+                f"{where}: host_layouts is not an object", code="invalid_record"
+            )
         raw_prov = data.get("provenance", {})
         if not isinstance(raw_prov, dict):
-            raise RecordError(f"{where}: provenance is not an object")
+            raise RecordError(
+                f"{where}: provenance is not an object", code="invalid_record"
+            )
         read: tuple[tuple[str, ...], int, str | None] | None = None
         if "read" in data:
             raw = _object(data["read"], _READ_KEYS, where=f"{where} read")
             for required in ("platforms", "extractor"):
                 if required not in raw:
-                    raise RecordError(f"{where} read: no {required}")
+                    raise RecordError(
+                        f"{where} read: missing required key {required!r}",
+                        code="invalid_record",
+                    )
             extractor = raw["extractor"]
             if (
                 not isinstance(extractor, int)
                 or isinstance(extractor, bool)
                 or extractor < 1
             ):
-                raise RecordError(f"{where} read: extractor is not a positive integer")
+                raise RecordError(
+                    f"{where} read: extractor must be a positive integer,"
+                    f" got {extractor!r}",
+                    code="invalid_surface",
+                )
             read = (
                 _texts(raw["platforms"], where=f"{where} read platforms"),
                 extractor,
@@ -1332,7 +1474,7 @@ class _Pending:
             },
             read,
             published_at=_text(
-                data.get("published-at", ""), where=f"{where} published-at"
+                data.get("published_at", ""), where=f"{where} published_at"
             ),
             yanked=_text(data.get("yanked", ""), where=f"{where} yanked"),
             provenance=dict(raw_prov),
@@ -1347,7 +1489,9 @@ class _Pending:
         """
         if self.read is None:
             raise RecordError(
-                f"{where}: a statement under version {self.version}, which was not read"
+                f"{where}: a statement under version {self.version},"
+                " which was not read",
+                code="invalid_record",
             )
         data = _object(data, _STATEMENT_KEYS, where=where)
         verb = _text(data["verb"], where=f"{where} verb")
@@ -1357,59 +1501,89 @@ class _Pending:
         if "absent" in data:
             extra = sorted(set(data) - {"verb", "option", "absent"})
             if extra:
-                raise RecordError(f"{where}: an absence carries no {', '.join(extra)}")
+                raise RecordError(
+                    f"{where}: an absence carries no {', '.join(extra)}",
+                    code="invalid_surface",
+                )
             who = _texts(data["absent"], where=f"{where} absent")
             slot = self.absent.setdefault(verb, {})
             if (option or "") in slot:
-                raise RecordError(f"{where}: an absence stated twice")
+                raise RecordError(
+                    f"{where}: an absence stated twice", code="duplicate_entry"
+                )
             slot[option or ""] = who
             return
         if data.get("gone") is True:
             extra = sorted(set(data) - {"verb", "option", "gone"})
             if extra:
                 raise RecordError(
-                    f"{where}: a withdrawal carries no {', '.join(extra)}"
+                    f"{where}: a withdrawal carries no {', '.join(extra)}",
+                    code="invalid_surface",
                 )
             if option is None:
                 if verb in self.verbs:
-                    raise RecordError(f"{where}: verb {verb!r} stated twice")
+                    raise RecordError(
+                        f"{where}: verb {verb!r} stated twice",
+                        code="duplicate_entry",
+                    )
                 self.verbs[verb] = None
                 return
             self._option(verb, option, None, where=where)
             return
         if "gone" in data:
-            raise RecordError(f"{where}: gone is not true")
+            raise RecordError(
+                f"{where}: gone must be true, got {data['gone']!r}",
+                code="invalid_surface",
+            )
         if option is None:
             fields = {key: data[key] for key in _VERB_FIELDS if key in data}
             extra = sorted(set(data) - {"verb", *_VERB_FIELDS})
             if extra:
-                raise RecordError(f"{where}: a verb line carries no {', '.join(extra)}")
+                raise RecordError(
+                    f"{where}: a verb line carries no {', '.join(extra)}",
+                    code="invalid_surface",
+                )
             if not fields:
-                raise RecordError(f"{where}: a verb line sets nothing")
+                raise RecordError(
+                    f"{where}: a verb line sets nothing", code="invalid_surface"
+                )
             patch = self._patch(verb, where=where)
             for key in fields:
                 if key in patch:
-                    raise RecordError(f"{where}: {key} of verb {verb!r} stated twice")
+                    raise RecordError(
+                        f"{where}: {key} of verb {verb!r} stated twice",
+                        code="duplicate_entry",
+                    )
             patch.update(fields)
             return
         extra = sorted(set(data) - {"verb", "option", *OPTION_KEYS})
         if extra:
-            raise RecordError(f"{where}: an option line carries no {', '.join(extra)}")
-        if any(key not in data for key in OPTION_KEYS):
             raise RecordError(
-                f"{where}: option {option!r} carries exactly {', '.join(OPTION_KEYS)}"
+                f"{where}: an option line carries no {', '.join(extra)}",
+                code="invalid_surface",
             )
-        value = {key: data[key] for key in OPTION_KEYS}
+        if "flags" not in data:
+            raise RecordError(
+                f"{where}: option {option!r} carries no flags",
+                code="invalid_surface",
+            )
+        value = {key: data[key] for key in OPTION_KEYS if key in data}
         fault = _option_fault(value)
         if fault:
             joint = " " if fault.startswith("carries") else ": "
-            raise RecordError(f"{where}: option {option!r}{joint}{fault}")
-        self._option(verb, option, value, where=where)
+            raise RecordError(
+                f"{where}: option {option!r}{joint}{fault}",
+                code="invalid_surface",
+            )
+        self._option(verb, option, _option_json(value), where=where)
 
     def _patch(self, verb: str, *, where: str) -> dict[str, Any]:
         patch = self.verbs.get(verb)
         if verb in self.verbs and patch is None:
-            raise RecordError(f"{where}: verb {verb!r} was withdrawn above")
+            raise RecordError(
+                f"{where}: verb {verb!r} was withdrawn above",
+                code="invalid_surface",
+            )
         if patch is None:
             patch = {"options": {}}
             self.verbs[verb] = patch
@@ -1421,7 +1595,8 @@ class _Pending:
         patch = self._patch(verb, where=where)
         if option in patch["options"]:
             raise RecordError(
-                f"{where}: option {option!r} of verb {verb!r} stated twice"
+                f"{where}: option {option!r} of verb {verb!r} stated twice",
+                code="duplicate_entry",
             )
         patch["options"][option] = value
 
@@ -1497,7 +1672,8 @@ def resolve(record: Record, version: str, host: str) -> Deployment:
     if host not in delta.artifacts:
         raise RecordError(
             f"{record.name} {version}: no host {host}; the version has"
-            f" {', '.join(delta.hosts) or 'none'}"
+            f" {', '.join(delta.hosts) or 'none'}",
+            code="invalid_host",
         )
     values, _ = _resolve_fields(record, delta, host)
     artifact = delta.artifacts[host]
@@ -1506,7 +1682,7 @@ def resolve(record: Record, version: str, host: str) -> Deployment:
         for c in artifact.components
     )
     resolved_sha = (
-        _components_digest(resolved_comps) if resolved_comps else artifact.sha256
+        components_digest(resolved_comps) if resolved_comps else artifact.sha256
     )
     return Deployment(
         artifact.url,
@@ -1586,56 +1762,83 @@ def validate(record: Record) -> None:
     """
     where = record.name
     if not record.name:
-        raise RecordError("a record needs a name")
+        raise RecordError("a record needs a name", code="invalid_name")
     if record.kind not in KINDS:
         raise RecordError(
-            f"{where}: kind {record.kind!r} is not one of {', '.join(KINDS)}"
+            f"{where}: kind {record.kind!r} is not one of {', '.join(KINDS)}",
+            code="invalid_kind",
         )
     if record.mode and record.mode not in MODES:
         raise RecordError(
-            f"{where}: mode {record.mode!r} is not one of {', '.join(MODES)}"
+            f"{where}: mode {record.mode!r} is not one of {', '.join(MODES)}",
+            code="invalid_mode",
         )
+    if record.version_args:
+        if record.kind != "system":
+            raise RecordError(
+                f"{where}: version_args is allowed only on kind 'system',"
+                f" got {record.kind!r}",
+                code="invalid_version_args",
+            )
+        if any(not arg for arg in record.version_args):
+            raise RecordError(
+                f"{where}: version_args entries must be non-empty strings,"
+                f" got {list(record.version_args)!r}",
+                code="invalid_version_args",
+            )
     if record.runtime and record.runtime not in RUNTIMES:
         raise RecordError(
-            f"{where}: runtime {record.runtime!r} is not one of {', '.join(RUNTIMES)}"
+            f"{where}: runtime {record.runtime!r} is not one of {', '.join(RUNTIMES)}",
+            code="invalid_runtime",
         )
     if record.runtime and record.kind not in ("npm", "dotnet"):
         raise RecordError(
             f"{where}: a runtime is named by an npm or a dotnet record; this one is"
-            f" {record.kind!r}"
+            f" {record.kind!r}",
+            code="invalid_runtime",
         )
-    if record.kind == "npm" and record.runtime == "dotnet":
-        raise RecordError(f"{where}: an npm record runs on node or bun, not dotnet")
+    if record.kind == "npm" and record.runtime not in ("", "node", "bun"):
+        raise RecordError(
+            f"{where}: an npm record runs on node or bun, not {record.runtime!r}",
+            code="invalid_runtime",
+        )
     if record.kind == "dotnet" and record.runtime not in ("", "dotnet"):
         raise RecordError(
-            f"{where}: a dotnet record runs on dotnet, not {record.runtime!r}"
+            f"{where}: a dotnet record runs on dotnet, not {record.runtime!r}",
+            code="invalid_runtime",
         )
     for host in record.hosts:
         if host not in HOSTS:
             raise RecordError(
-                f"{where}: host {host!r} is not one of {', '.join(HOSTS)}"
+                f"{where}: host {host!r} is not one of {', '.join(HOSTS)}",
+                code="invalid_host",
             )
     if len(set(record.hosts)) != len(record.hosts):
-        raise RecordError(f"{where}: a host is listed twice")
+        raise RecordError(f"{where}: a host is listed twice", code="duplicate_entry")
     for host in record.host_layouts:
         if host not in record.hosts:
             raise RecordError(
                 f"{where}: the tool's {host} layout names a host the record"
                 f" lacks; it has {', '.join(record.hosts) or 'none'}. List {host}"
                 " in the record's `hosts` first, and `toolroom.artifacts` records"
-                " its artifact"
+                " its artifact",
+                code="invalid_host",
             )
     if record.verify:
         method = record.verify.get("method")
         if not isinstance(method, str) or method not in VERIFY_METHODS:
             raise RecordError(
                 f"{where}: verify method {method!r} is not one of"
-                f" {', '.join(VERIFY_METHODS)}"
+                f" {', '.join(VERIFY_METHODS)}",
+                code="invalid_verify",
             )
     for origin in record.allowed_origins:
         fault = _origin_fault(origin)
         if fault:
-            raise RecordError(f"{where}: allowed-origins entry {origin!r} {fault}")
+            raise RecordError(
+                f"{where}: allowed_origins entry {origin!r} {fault}",
+                code="invalid_origin",
+            )
     seen: set[str] = set()
     help_: str | None = None
     verbs: dict[str, dict[str, Any]] = {}
@@ -1644,13 +1847,17 @@ def validate(record: Record) -> None:
         if delta.sequence != index:
             raise RecordError(
                 f"{at}: out of sequence; expected {index}, the versions run"
-                " consecutively from 1"
+                " consecutively from 1",
+                code="invalid_record",
             )
         if delta.version in seen:
-            raise RecordError(f"{at}: version {delta.version} was added before")
+            raise RecordError(
+                f"{at}: version {delta.version} was added before",
+                code="duplicate_entry",
+            )
         seen.add(delta.version)
         if delta.published_at:
-            _validate_timestamp(delta.published_at, where=f"{at} published-at")
+            _validate_timestamp(delta.published_at, where=f"{at} published_at")
         if delta.provenance:
             prov_method = delta.provenance.get("method")
             if prov_method is not None and (
@@ -1658,27 +1865,33 @@ def validate(record: Record) -> None:
             ):
                 raise RecordError(
                     f"{at}: provenance method {prov_method!r} is not one of"
-                    f" {', '.join(VERIFY_METHODS)}"
+                    f" {', '.join(VERIFY_METHODS)}",
+                    code="invalid_verify",
                 )
         for host, artifact in delta.artifacts.items():
             if host not in record.hosts:
                 raise RecordError(
                     f"{at}: an artifact for {host}, a host the record lacks; it"
-                    f" has {', '.join(record.hosts) or 'none'}"
+                    f" has {', '.join(record.hosts) or 'none'}",
+                    code="invalid_host",
                 )
             if artifact.libc or artifact.min_glibc:
                 if not host.startswith("linux-"):
                     raise RecordError(
                         f"{at} {host}: libc/min_glibc is only valid on Linux hosts,"
-                        f" got libc={artifact.libc!r}, min_glibc={artifact.min_glibc!r}"
+                        f" got libc={artifact.libc!r},"
+                        f" min_glibc={artifact.min_glibc!r}",
+                        code="invalid_abi",
                     )
                 if host.endswith("-musl") and artifact.libc == "glibc":
                     raise RecordError(
-                        f"{at} {host}: musl host cannot carry libc='glibc' artifact"
+                        f"{at} {host}: musl host cannot carry libc='glibc' artifact",
+                        code="invalid_abi",
                     )
                 if not host.endswith("-musl") and artifact.libc == "musl":
                     raise RecordError(
-                        f"{at} {host}: glibc host cannot carry libc='musl' artifact"
+                        f"{at} {host}: glibc host cannot carry libc='musl' artifact",
+                        code="invalid_abi",
                     )
             if record.allowed_origins:
                 for candidate_url in artifact.urls:
@@ -1688,23 +1901,32 @@ def validate(record: Record) -> None:
                     ):
                         raise RecordError(
                             f"{at} {host}: url {candidate_url!r} is outside"
-                            " allowed-origins"
-                            f" ({', '.join(record.allowed_origins)})"
+                            " allowed_origins"
+                            f" ({', '.join(record.allowed_origins)})",
+                            code="invalid_origin",
                         )
         for host in delta.host_layouts:
             if host not in delta.artifacts:
                 raise RecordError(
                     f"{at}: a {host} layout for a host the version lacks; it has"
-                    f" {', '.join(delta.hosts) or 'none'}"
+                    f" {', '.join(delta.hosts) or 'none'}",
+                    code="invalid_host",
                 )
         if delta.layout.set_fields() and not delta.artifacts:
-            raise RecordError(f"{at}: a layout for a version with no host")
+            raise RecordError(
+                f"{at}: a layout for a version with no host", code="invalid_record"
+            )
         if not delta.artifacts and delta.surface is None:
-            raise RecordError(f"{at}: a version with neither an artifact nor a surface")
+            raise RecordError(
+                f"{at}: a version with neither an artifact nor a surface",
+                code="invalid_record",
+            )
         for host in delta.hosts:
             values, restated = _resolve_fields(record, delta, host)
             if restated:
-                raise RecordError(f"{at} {host}: {restated[0]}")
+                raise RecordError(
+                    f"{at} {host}: {restated[0]}", code="invalid_deployment"
+                )
             missing = _incomplete(
                 record,
                 values,
@@ -1715,13 +1937,15 @@ def validate(record: Record) -> None:
             if missing:
                 raise RecordError(
                     f"{at} {host}: resolves incomplete, {missing}; every host of"
-                    " every version must resolve to a whole deployment"
+                    " every version must resolve to a whole deployment",
+                    code="invalid_deployment",
                 )
         if delta.surface is not None:
             if record.prime and version_key(delta.version) < version_key(record.prime):
                 raise RecordError(
                     f"{at}: read below prime {record.prime}; the history reaches"
-                    " no further back"
+                    " no further back",
+                    code="invalid_surface",
                 )
             help_ = _validate_surface(delta.surface, help_, verbs, at=f"{at} read")
     # A tool-level layout that no version and host ever reads is not a
@@ -1731,7 +1955,7 @@ def validate(record: Record) -> None:
             record, Delta(1, "-"), record.hosts[0] if record.hosts else "-"
         )
         if restated:
-            raise RecordError(f"{where}: {restated[0]}")
+            raise RecordError(f"{where}: {restated[0]}", code="invalid_deployment")
 
 
 def _validate_surface(
@@ -1744,76 +1968,96 @@ def _validate_surface(
     Returns the description after this surface.
     """
     if not surface.platforms:
-        raise RecordError(f"{at}: no platform read it")
+        raise RecordError(f"{at}: no platform read it", code="invalid_surface")
     for surf_plat in surface.platforms:
         if surf_plat not in SURFACE_PLATFORMS:
             raise RecordError(
                 f"{at}: platform {surf_plat!r} is not one of"
-                f" {', '.join(SURFACE_PLATFORMS)}"
+                f" {', '.join(SURFACE_PLATFORMS)}",
+                code="invalid_surface",
             )
     if len(set(surface.platforms)) != len(surface.platforms):
-        raise RecordError(f"{at}: a platform is listed twice")
+        raise RecordError(f"{at}: a platform is listed twice", code="duplicate_entry")
     if surface.extractor < 1:
-        raise RecordError(f"{at}: extractor is not a positive integer")
+        raise RecordError(
+            f"{at}: extractor is not a positive integer", code="invalid_surface"
+        )
     if surface.help is None and help_ is None:
-        raise RecordError(f"{at}: the record's first surface names no help")
+        raise RecordError(
+            f"{at}: the record's first surface names no help",
+            code="invalid_surface",
+        )
     if surface.help is not None and surface.help == help_:
-        raise RecordError(f"{at}: restates help as it inherits it")
+        raise RecordError(
+            f"{at}: restates help as it inherits it", code="invalid_surface"
+        )
     for name, patch in surface.verbs.items():
         current = verbs.get(name)
         if patch is None:
             if current is None:
                 raise RecordError(
-                    f"{at}: withdraws verb {name!r}, which no earlier version has"
+                    f"{at}: withdraws verb {name!r}, which no earlier version has",
+                    code="invalid_surface",
                 )
             del verbs[name]
             continue
         fault = _patch_fault(patch)
         if fault:
-            raise RecordError(f"{at} verb {name!r}: {fault}")
+            raise RecordError(f"{at} verb {name!r}: {fault}", code="invalid_surface")
         if current is not None:
             for key in _VERB_FIELDS:
                 if key in patch and patch[key] == current[key]:
                     raise RecordError(
-                        f"{at}: restates {key} of verb {name!r} as it inherits it"
+                        f"{at}: restates {key} of verb {name!r} as it inherits it",
+                        code="invalid_surface",
                     )
         for option, value in patch.get("options", {}).items():
             held = None if current is None else current["options"].get(option)
             if value is None and held is None:
                 raise RecordError(
                     f"{at}: withdraws option {option!r} of verb {name!r}, which the"
-                    " version lacks"
+                    " version lacks",
+                    code="invalid_surface",
                 )
-            if value is not None and held is not None and _option_json(value) == held:
+            if (
+                value is not None
+                and held is not None
+                and _option_json(value) == _option_json(held)
+            ):
                 raise RecordError(
                     f"{at}: restates option {option!r} of verb {name!r} as it"
-                    " inherits it"
+                    " inherits it",
+                    code="invalid_surface",
                 )
         folded = _applied(current, patch)
         fault = _verb_fault(folded)
         if fault:
-            raise RecordError(f"{at} verb {name!r}: {fault}")
+            raise RecordError(f"{at} verb {name!r}: {fault}", code="invalid_surface")
         verbs[name] = _canonical_verb(folded)
     for verb_name, options in surface.absent.items():
         if verb_name not in verbs:
             raise RecordError(
-                f"{at}: absent names verb {verb_name!r}, which the version lacks"
+                f"{at}: absent names verb {verb_name!r}, which the version lacks",
+                code="invalid_surface",
             )
         for option, who in options.items():
             if option and option not in verbs[verb_name]["options"]:
                 raise RecordError(
                     f"{at}: absent names option {option!r} of verb {verb_name!r},"
-                    " which the version lacks"
+                    " which the version lacks",
+                    code="invalid_surface",
                 )
             if not who:
                 raise RecordError(
-                    f"{at}: absent names no platform for {verb_name!r} {option!r}"
+                    f"{at}: absent names no platform for {verb_name!r} {option!r}",
+                    code="invalid_surface",
                 )
             for surf_plat in who:
                 if surf_plat not in surface.platforms:
                     raise RecordError(
                         f"{at}: absent names {surf_plat}, which did not read the"
-                        f" version; it was read on {', '.join(surface.platforms)}"
+                        f" version; it was read on {', '.join(surface.platforms)}",
+                        code="invalid_surface",
                     )
     return surface.help if surface.help is not None else str(help_)
 
@@ -1836,13 +2080,24 @@ ARCHIVE_SUFFIXES = (*TAR_SUFFIXES, ".zip")
 
 
 def _validate_timestamp(value: str, *, where: str) -> None:
-    """Validate an RFC 3339 UTC timestamp string (ending in `Z`)."""
-    if not value.endswith("Z"):
-        raise RecordError(f"{where}: {value!r} must be an RFC 3339 UTC timestamp (Z)")
+    """Validate an exact 20-byte ASCII RFC 3339 UTC ``Z`` timestamp."""
+    if (
+        not isinstance(value, str)
+        or len(value) != 20
+        or _UTC_Z_RE.fullmatch(value) is None
+    ):
+        raise RecordError(
+            f"{where}: timestamp {value!r} must be exact 20-byte ASCII"
+            " YYYY-MM-DDTHH:MM:SSZ",
+            code="invalid_timestamp",
+        )
     try:
         datetime.fromisoformat(value[:-1] + "+00:00")
     except ValueError as error:
-        raise RecordError(f"{where}: invalid timestamp {value!r}: {error}") from None
+        raise RecordError(
+            f"{where}: invalid timestamp {value!r}: {error}",
+            code="invalid_timestamp",
+        ) from None
 
 
 def _origin_fault(origin: str) -> str:
@@ -2142,7 +2397,8 @@ def host_key(
     if host:
         if host not in HOSTS:
             raise RecordError(
-                f"unknown host {host!r}; supported hosts are {', '.join(HOSTS)}"
+                f"unknown host {host!r}; supported hosts are {', '.join(HOSTS)}",
+                code="invalid_host",
             )
         return host
     live_probe = False
@@ -2152,7 +2408,8 @@ def host_key(
         if override:
             if override not in HOSTS:
                 raise RecordError(
-                    f"TOOLROOM_HOST={override!r} is not one of {', '.join(HOSTS)}"
+                    f"TOOLROOM_HOST={override!r} is not one of {', '.join(HOSTS)}",
+                    code="invalid_host",
                 )
             return override
         system = platform.system()
@@ -2160,7 +2417,8 @@ def host_key(
         live_probe = sys.platform.startswith("linux")
     elif system is None or machine is None:
         raise RecordError(
-            "host_key requires both system and machine, or neither to probe this host"
+            "host_key requires both system and machine, or neither to probe this host",
+            code="invalid_host",
         )
     systems = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}
     machines = {
@@ -2176,7 +2434,8 @@ def host_key(
         raise RecordError(
             f"unsupported host platform/architecture {system}/{machine};"
             f" supported platforms are {', '.join(PLATFORMS)}"
-            f" and architectures are {', '.join(ARCHES)}"
+            f" and architectures are {', '.join(ARCHES)}",
+            code="invalid_host",
         )
     if plat == "linux":
         if libc:
@@ -2185,7 +2444,8 @@ def host_key(
             if libc == "musl":
                 return f"linux-{arch}-musl"
             raise RecordError(
-                f"unsupported Linux host libc {libc!r}; expected 'glibc' or 'musl'"
+                f"unsupported Linux host libc {libc!r}; expected 'glibc' or 'musl'",
+                code="invalid_host",
             )
         if loader_exists is not None:
             has_glibc = any(loader_exists(p) for p in GLIBC_LOADERS[arch])
@@ -2285,6 +2545,10 @@ def schema() -> dict[str, Any]:
             "runtime": {"type": "string", "enum": list(RUNTIMES)},
             "mode": {"type": "string", "enum": list(MODES)},
             "min_version": {"type": "string", "default": ""},
+            "version_args": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+            },
             "prime": {"type": "string", "default": ""},
             "hosts": {
                 "type": "array",
@@ -2299,7 +2563,7 @@ def schema() -> dict[str, Any]:
                 },
                 "additionalProperties": True,
             },
-            "allowed-origins": {
+            "allowed_origins": {
                 "type": "array",
                 "items": {"type": "string", "pattern": _ALLOWED_ORIGIN_PATTERN},
             },
@@ -2311,9 +2575,10 @@ def schema() -> dict[str, Any]:
         "flags": {"type": "array", "items": {"type": "string"}},
         "negation": {"type": "string"},
         "help": {"type": "string"},
-        "type": {"type": "string"},
+        "type": {"type": "string", "enum": list(_OPTION_TYPES)},
         "default": {},
         "choices": {"type": "array", "items": {"type": "string"}},
+        "optional_value": {"type": "boolean"},
     }
     platforms = {
         "type": "array",
@@ -2328,7 +2593,11 @@ def schema() -> dict[str, Any]:
         "properties": {
             "version": {"type": "string", "minLength": 1},
             "date": {"type": "string", "default": ""},
-            "published-at": {"type": "string", "format": "date-time"},
+            "published_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": _UTC_Z_RE.pattern,
+            },
             "yanked": {"type": "string"},
             "provenance": {
                 "type": "object",

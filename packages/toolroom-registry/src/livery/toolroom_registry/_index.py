@@ -4,7 +4,7 @@ A client never replays a record. The build resolves every version of
 every tool and lands two separate content-addressed objects per tool:
 
 * **Core blob** (`index/<tool>`): one canonical JSON blob holding the
-  tool axis and every version's metadata (`date`, `published-at`,
+  tool axis and every version's metadata (`date`, `published_at`,
   `yanked`, `provenance`) and per-host resolved `Deployment` JSON.
 * **Surface tree** (`surfaces/<tool>`, optional): one strongroom tree
   holding `<version>/observation` and `<version>/surface` blobs for each
@@ -64,6 +64,12 @@ IMMUTABILITY_LEDGER = "immutability.jsonl"
 """Committed append-only JSON Lines ledger of published artifact digests."""
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+_LEGACY_HOST_ALIASES: dict[str, str] = {
+    "macos-arm": "macos-arm64",
+    "linux-arm": "linux-arm64",
+    "windows-arm": "windows-arm64",
+}
 
 SCHEMA = 1
 """The pointer document's shape. Bumped when a reader must know."""
@@ -156,7 +162,7 @@ class LedgerEntry:
     def to_json(self) -> dict[str, str]:
         return {
             "host": self.host,
-            "published-at": self.published_at,
+            "published_at": self.published_at,
             "sha256": self.sha256,
             "tool": self.tool,
             "version": self.version,
@@ -191,7 +197,7 @@ def parse_immutability_ledger(
         version = row.get("version")
         host = row.get("host")
         sha256 = row.get("sha256")
-        published_at = row.get("published-at", "")
+        published_at = row.get("published_at", "")
         if (
             not isinstance(tool, str)
             or not tool
@@ -209,7 +215,7 @@ def parse_immutability_ledger(
             )
         if not isinstance(published_at, str):
             raise ImmutabilityError(
-                f"{label} line {lineno}: published-at must be a string"
+                f"{label} line {lineno}: published_at must be a string"
             )
         entry = LedgerEntry(tool, version, host, sha256, published_at)
         prior = entries.get(entry.key)
@@ -233,6 +239,20 @@ def read_immutability_ledger(path: Path) -> dict[tuple[str, str, str], LedgerEnt
     return parse_immutability_ledger(text, label=str(path))
 
 
+def _artifact_digest(record: Record, version: str, host: str, artifact: Any) -> str:
+    """Canonical digest for ledger and immutability checks.
+
+    Multi-component overlays resolve ``{version}`` inside each component's
+    ``root`` before computing the composite digest so ledger entries match
+    materialised core blobs.
+    """
+    if artifact.components:
+        from livery.toolroom import resolve
+
+        return resolve(record, version, host).sha256
+    return str(artifact.sha256)
+
+
 def record_ledger_entries(records: Path) -> dict[tuple[str, str, str], LedgerEntry]:
     """Extract all `(tool, version, host)` artifact tuples from *records*."""
     entries: dict[tuple[str, str, str], LedgerEntry] = {}
@@ -243,7 +263,7 @@ def record_ledger_entries(records: Path) -> dict[tuple[str, str, str], LedgerEnt
                     record.name,
                     delta.version,
                     host,
-                    artifact.sha256,
+                    _artifact_digest(record, delta.version, host, artifact),
                     delta.published_at,
                 )
                 entries[entry.key] = entry
@@ -262,7 +282,7 @@ def validate_immutability_ledger(
     - missing or malformed ledger files,
     - removal or mutation of rows present in *baseline_entries*,
     - in-place or delete-then-readd artifact `sha256` mutation,
-    - `published-at` tampering on previously recorded tuples, and
+    - `published_at` tampering on previously recorded tuples, and
     - newly added record artifacts not yet appended to the ledger.
     """
     if not ledger_path.is_file():
@@ -292,7 +312,7 @@ def validate_immutability_ledger(
                 )
             elif current.published_at != base.published_at:
                 problems.append(
-                    f"{ledger_path}: ledger published-at for {base.tool}"
+                    f"{ledger_path}: ledger published_at for {base.tool}"
                     f" {base.version} ({base.host}) mutated from"
                     f" {base.published_at!r} to {current.published_at!r}"
                 )
@@ -313,7 +333,7 @@ def validate_immutability_ledger(
             )
         if rec.published_at != recorded.published_at:
             problems.append(
-                f"{rec.tool} {rec.version} ({rec.host}): published-at is"
+                f"{rec.tool} {rec.version} ({rec.host}): published_at is"
                 f" immutable; ledger holds {recorded.published_at!r}, record has"
                 f" {rec.published_at!r}"
             )
@@ -359,7 +379,7 @@ def sync_immutability_ledger(records: Path, ledger_path: Path) -> tuple[int, int
             )
         if prior.published_at != entry.published_at:
             raise ImmutabilityError(
-                f"{entry.tool} {entry.version} ({entry.host}): published-at is"
+                f"{entry.tool} {entry.version} ({entry.host}): published_at is"
                 f" immutable; ledger holds {prior.published_at!r}, attempted"
                 f" {entry.published_at!r}"
             )
@@ -384,16 +404,17 @@ def _check_ledger_immutability(loaded: list[Record], ledger_path: Path) -> None:
                 prior = ledger.get((record.name, delta.version, host))
                 if prior is None:
                     continue
-                if prior.sha256 != artifact.sha256:
+                digest = _artifact_digest(record, delta.version, host, artifact)
+                if prior.sha256 != digest:
                     raise ImmutabilityError(
                         f"{record.name} {delta.version} ({host}): published artifact"
                         f" digest is immutable; ledger holds sha256:{prior.sha256},"
-                        f" attempted sha256:{artifact.sha256} (yank the version"
+                        f" attempted sha256:{digest} (yank the version"
                         " instead of mutating it)"
                     )
                 if prior.published_at != delta.published_at:
                     raise ImmutabilityError(
-                        f"{record.name} {delta.version} ({host}): published-at is"
+                        f"{record.name} {delta.version} ({host}): published_at is"
                         f" immutable; ledger holds {prior.published_at!r}, attempted"
                         f" {delta.published_at!r}"
                     )
@@ -541,19 +562,44 @@ def load_records(records: Path) -> list[Record]:
 
 
 def _extract_tool_digests(data: object) -> dict[tuple[str, str], str]:
-    """Extract ``{(version, host): sha256}`` from one parsed core tool blob."""
+    """Extract ``{(version, host): sha256}`` from one parsed core tool blob.
+
+    Normalizes legacy ``*-arm`` host keys to ``*-arm64`` and recomputes
+    composite digests for multi-component deployments so historical live
+    core blobs compare apples-to-apples against the current encoder.
+    """
+    from livery.toolroom import Component, components_digest
+
     if not isinstance(data, dict) or not isinstance(data.get("versions"), list):
         return {}
     per_tool: dict[tuple[str, str], str] = {}
     for ver in data["versions"]:
         if not isinstance(ver, dict) or not isinstance(ver.get("version"), str):
             continue
+        version = ver["version"]
         hosts = ver.get("hosts")
         if not isinstance(hosts, dict):
             continue
-        for host, dep in hosts.items():
-            if isinstance(dep, dict) and isinstance(dep.get("sha256"), str):
-                per_tool[(ver["version"], str(host))] = dep["sha256"]
+        for raw_host, dep in hosts.items():
+            if not isinstance(dep, dict):
+                continue
+            host = _LEGACY_HOST_ALIASES.get(str(raw_host), str(raw_host))
+            raw_comps = dep.get("components")
+            if isinstance(raw_comps, list) and raw_comps:
+                try:
+                    comps = tuple(
+                        Component.from_json(
+                            item,
+                            where=f"{version} ({host}) components[{idx}]",
+                        )
+                        for idx, item in enumerate(raw_comps)
+                    )
+                    per_tool[(version, host)] = components_digest(comps)
+                    continue
+                except ValueError:
+                    pass
+            if isinstance(dep.get("sha256"), str):
+                per_tool[(version, host)] = dep["sha256"]
     return per_tool
 
 
@@ -732,11 +778,14 @@ def _check_immutability(
         for delta in record.deltas:
             for host, artifact in delta.artifacts.items():
                 old_sha = prior.get((delta.version, host))
-                if old_sha is not None and old_sha != artifact.sha256:
+                if old_sha is None:
+                    continue
+                digest = _artifact_digest(record, delta.version, host, artifact)
+                if old_sha != digest:
                     raise ImmutabilityError(
                         f"{record.name} {delta.version} ({host}): published artifact"
                         f" digest is immutable; was sha256:{old_sha}, attempted"
-                        f" sha256:{artifact.sha256} (yank the version instead of"
+                        f" sha256:{digest} (yank the version instead of"
                         " mutating it)"
                     )
 
@@ -1017,7 +1066,7 @@ def materialise_core(store: Store, record: Record) -> Digest:
             "date": delta.date,
         }
         if delta.published_at:
-            item["published-at"] = delta.published_at
+            item["published_at"] = delta.published_at
         if delta.yanked:
             item["yanked"] = delta.yanked
         if delta.provenance:
@@ -1032,6 +1081,40 @@ def materialise_core(store: Store, record: Record) -> Digest:
         "versions": versions,
     }
     return store.put(cbor.encode(payload))
+
+
+def _compact_option(opt: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "flags": list(opt["flags"]),
+        "type": opt["type"],
+    }
+    if opt.get("negation"):
+        out["negation"] = opt["negation"]
+    if opt.get("help"):
+        out["help"] = opt["help"]
+    if opt.get("default") is not None:
+        out["default"] = opt["default"]
+    if opt.get("choices"):
+        out["choices"] = list(opt["choices"])
+    if opt.get("optional_value"):
+        out["optional_value"] = True
+    return out
+
+
+def _compact_verbs(verbs: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for verb_name, verb in verbs.items():
+        options = verb.get("options", {})
+        out[verb_name] = {
+            "help": verb.get("help", ""),
+            "wraps": bool(verb.get("wraps", False)),
+            "positional": verb.get("positional", "any"),
+            "lead": verb.get("lead", ""),
+            "options": {
+                opt_name: _compact_option(opt) for opt_name, opt in options.items()
+            },
+        }
+    return out
 
 
 def materialise_surface(store: Store, record: Record) -> Digest | None:
@@ -1058,7 +1141,7 @@ def materialise_surface(store: Store, record: Record) -> Digest | None:
                     },
                 },
             ),
-            _blob(store, "surface", found.verbs),
+            _blob(store, "surface", _compact_verbs(found.verbs)),
         ]
         entries.append(_tree(store, found.version, version_entries))
     return _tree(store, f"{record.name}.surface", entries).digest

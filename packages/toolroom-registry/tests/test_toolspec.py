@@ -633,7 +633,7 @@ def test_rendered_stub_is_valid_python():
             "color",
             ("--color",),
             help="When",
-            type_name="choice",
+            type_name="str",
             choices=("auto", "never"),
         ),
     )
@@ -683,7 +683,7 @@ def test_rendered_stub_imports_only_what_it_uses():
     ) in plain
 
     choosy = render(
-        _spec(Option("color", ("--color",), type_name="choice", choices=("a", "b")))
+        _spec(Option("color", ("--color",), type_name="str", choices=("a", "b")))
     )
     assert "from typing import Any, Literal" in choosy
     assert "Sequence" in choosy
@@ -810,7 +810,7 @@ def test_choice_literals_hoist_into_named_aliases():
                     Option(
                         "color",
                         ("--color",),
-                        type_name="choice",
+                        type_name="str",
                         choices=("auto", "never"),
                     ),
                 ),
@@ -821,7 +821,7 @@ def test_choice_literals_hoist_into_named_aliases():
                     Option(
                         "color",
                         ("--color",),
-                        type_name="choice",
+                        type_name="str",
                         choices=("auto", "never"),
                     ),
                 ),
@@ -842,14 +842,12 @@ def test_choice_sets_sharing_a_name_get_distinct_aliases():
             Verb(
                 name="build",
                 options=(
-                    Option("mode", ("--mode",), type_name="choice", choices=("a", "b")),
+                    Option("mode", ("--mode",), type_name="str", choices=("a", "b")),
                 ),
             ),
             Verb(
                 name="serve",
-                options=(
-                    Option("mode", ("--mode",), type_name="choice", choices=("c",)),
-                ),
+                options=(Option("mode", ("--mode",), type_name="str", choices=("c",)),),
             ),
         ),
     )
@@ -867,7 +865,7 @@ def test_an_alias_never_collides_with_a_verb_class():
             Verb(
                 name="build",
                 options=(
-                    Option("color", ("--color",), type_name="choice", choices=("a",)),
+                    Option("color", ("--color",), type_name="str", choices=("a",)),
                 ),
             ),
         ),

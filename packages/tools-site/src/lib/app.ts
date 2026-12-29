@@ -474,7 +474,7 @@ export function mountToolsApp(): void {
           <strong style="color:var(--fg);">Kind: <span class="mono">${esc(meta.kind)}</span></strong>
           <p style="margin:0.35rem 0 0;">
             ${
-              meta.kind === "system-check"
+              meta.kind === "system"
                 ? `Uses the copy installed on your machine${core.tool?.min_version ? ` (minimum ${esc(core.tool.min_version)})` : ""}.`
                 : `Installed via <span class="mono">${esc(meta.kind)}</span> at the locked version.`
             }
@@ -483,7 +483,7 @@ export function mountToolsApp(): void {
       `;
     }
 
-    const verDate = verObj["published-at"] ?? verObj.date ?? "";
+    const verDate = verObj.published_at ?? verObj.date ?? "";
     body.innerHTML = `
       <div class="version-bar">
         <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
@@ -492,7 +492,7 @@ export function mountToolsApp(): void {
             ${versions
               .map(
                 (v) =>
-                  `<option value="${esc(v.version)}" ${v.version === verObj.version ? "selected" : ""}>${esc(v.version)} (${esc((v["published-at"] ?? v.date ?? "").slice(0, 10))})</option>`,
+                  `<option value="${esc(v.version)}" ${v.version === verObj.version ? "selected" : ""}>${esc(v.version)} (${esc((v.published_at ?? v.date ?? "").slice(0, 10))})</option>`,
               )
               .join("")}
           </select>
@@ -597,7 +597,7 @@ export function mountToolsApp(): void {
                       ([k, o]) => `
                         <tr>
                           <td class="mono" style="white-space:nowrap;">${esc((o.flags ?? [k]).join(", "))}</td>
-                          <td class="mono muted">${esc(o.type || "flag")}${o.choices?.length ? `<div style="font-size:0.68rem;">${esc(o.choices.join(" | "))}</div>` : ""}</td>
+                          <td class="mono muted">${esc(o.type || "flag")}${o.optional_value ? " (optional)" : ""}${o.choices?.length ? `<div style="font-size:0.68rem;">${esc(o.choices.join(" | "))}</div>` : ""}</td>
                           <td>${esc(o.help ?? "")}</td>
                         </tr>
                       `,

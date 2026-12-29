@@ -237,7 +237,7 @@ def test_env_named_path_mode_pruning_and_refusals(
     )
     assert "not on PATH now" in receipt_gap(
         "no_such_host_tool_xyz",
-        ToolReceipt("no_such_host_tool_xyz", "1", HERE, "system-check", "none"),
+        ToolReceipt("no_such_host_tool_xyz", "1", HERE, "system", "none"),
     )
 
     # Corrupt metadata file returns empty metadata dict cleanly.
@@ -265,7 +265,7 @@ def test_env_allow_host_stat_caching_delegated_graph_and_home_sweep(
     records_dir = tmp_path / "records"
     Record(
         "git",
-        kind="system-check",
+        kind="system",
         min_version="2.0",
         deltas=(
             RecordDelta(
@@ -302,7 +302,8 @@ def test_env_allow_host_stat_caching_delegated_graph_and_home_sweep(
     git_exe.write_text("#!/bin/sh\necho git version 2.45.0\n", encoding="utf-8")
 
     monkeypatch.setattr(
-        "shutil.which", lambda name: str(git_exe) if name == "git" else None
+        "shutil.which",
+        lambda name, path=None: str(git_exe) if name == "git" else None,
     )
     monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.45.0")
 
@@ -346,7 +347,7 @@ def test_env_allow_host_stat_caching_delegated_graph_and_home_sweep(
     )
 
     # allow-host fallback when host probe fails falls back to store with a note.
-    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr("shutil.which", lambda name, path=None: None)
     pylock = 'lock-version = "1.0"\n'
     ruff_graph = Graph("pylock", digest_of(pylock.encode()), pylock, by="uv 0.13")
     fallback_lock = Lock(
@@ -432,18 +433,19 @@ def test_env_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
     node_exe = fake_bin / exe_name
     node_exe.write_text("#!/bin/sh\necho v22.5.0\n", encoding="utf-8")
     monkeypatch.setattr(
-        "shutil.which", lambda n: str(node_exe) if n == "node" else None
+        "shutil.which",
+        lambda n, path=None: str(node_exe) if n == "node" else None,
     )
     monkeypatch.setattr(_engine, "read_version", lambda argv: "v22.5.0")
 
     home = Home(tmp_path / "home")
     env = Env.for_project(tmp_path)
-    first = env.create(lock, cat, home=home, names=("node",))
+    first = env.create(lock, cat, home=home, names=("node",), modes={"node": "none"})
     assert first[0].receipt is not None and first[0].receipt.source == "host"
-    second = env.create(lock, cat, home=home, names=("node",))
+    second = env.create(lock, cat, home=home, names=("node",), modes={"node": "none"})
     assert second[0].receipt == first[0].receipt
     assert env.check(lock, required=("node",)) == {"node": ""}
-    monkeypatch.setattr("shutil.which", lambda n: None)
+    monkeypatch.setattr("shutil.which", lambda n, path=None: None)
     assert "MISSING" in env.check(lock, required=("node",))["node"]
 
     node_exe.write_text("#!/bin/sh\necho v22.6.0-longer\n", encoding="utf-8")
@@ -595,7 +597,46 @@ def test_env_records_and_checks_delegated_graph_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Delegated tool receipts pin `locked.graph.digest`, detect drift, and re-supply."""
+    import sys
+
+    exe = ".exe" if sys.platform == "win32" else ""
+    py_payload = _zip({f"bin/python{exe}": b"#!/bin/sh\necho Python 3.14.0\n"})
+    uv_payload = _zip({f"bin/uv{exe}": b"#!/bin/sh\necho uv 0.6.0\n"})
+    mirror_dir = tmp_path / "mirror"
+    mirror = ObjectStore.create(mirror_dir)
+    py_sha = mirror.put(py_payload).encoded
+    uv_sha = mirror.put(uv_payload).encoded
+    src = sources_from_table({"sources": ["mirror"]}, tmp_path)
+
     records_dir = tmp_path / "records"
+    Record(
+        "python",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(entry_points=(f"bin/python{exe}",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "3.14.0",
+                "2026-01-01",
+                {HERE: Artifact("https://origin.test/python.zip", py_sha)},
+            ),
+        ),
+    ).save(records_dir)
+    Record(
+        "uv",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(entry_points=(f"bin/uv{exe}",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "0.6.0",
+                "2026-01-01",
+                {HERE: Artifact("https://origin.test/uv.zip", uv_sha)},
+            ),
+        ),
+    ).save(records_dir)
     Record(
         "ruff",
         kind="pypi",
@@ -613,10 +654,6 @@ def test_env_records_and_checks_delegated_graph_digest(
     home = Home(tmp_path / "home")
     env = Env.for_project(tmp_path)
 
-    import sys
-
-    exe = ".exe" if sys.platform == "win32" else ""
-
     def fake_install(argv: list[str], env_: dict[str, str]) -> int:
         _ = env_
         if argv[1] == "venv":
@@ -628,17 +665,27 @@ def test_env_records_and_checks_delegated_graph_digest(
     monkeypatch.setattr(_engine, "run_installer", fake_install)
     monkeypatch.setattr(_engine, "read_version", lambda argv: f'["ruff{exe}"]')
 
+    py_dep = cat.deployment("python", "3.14.0", HERE).digest()
+    uv_dep = cat.deployment("uv", "0.6.0", HERE).digest()
     g1_text = 'lock-version = "1.0"\n# graph 1\n'
     g2_text = 'lock-version = "1.0"\n# graph 2\n'
     g1 = Graph("pylock", digest_of(g1_text.encode()), g1_text, by="uv 0.13")
     g2 = Graph("pylock", digest_of(g2_text.encode()), g2_text, by="uv 0.13")
-    lock1 = Lock((HERE,), {"ruff": Locked("0.16.0", graph=g1)})
-    lock2 = Lock((HERE,), {"ruff": Locked("0.16.0", graph=g2)})
+    base_tools = {
+        "python": Locked("3.14.0", {HERE: py_dep}),
+        "uv": Locked("0.6.0", {HERE: uv_dep}),
+    }
+    lock1 = Lock((HERE,), {**base_tools, "ruff": Locked("0.16.0", graph=g1)})
+    lock2 = Lock((HERE,), {**base_tools, "ruff": Locked("0.16.0", graph=g2)})
 
-    first = env.create(lock1, cat, home=home)
-    assert first[0].installed and first[0].receipt is not None
-    assert first[0].receipt.deployment == str(g1.digest)
-    assert env.check(lock1, host=HERE) == {"ruff": ""}
+    first = {
+        item.receipt.tool: item
+        for item in env.create(lock1, cat, home=home, sources=src, offline=True)
+        if item.receipt is not None
+    }
+    assert first["ruff"].installed and first["ruff"].receipt is not None
+    assert first["ruff"].receipt.deployment == str(g1.digest)
+    assert env.check(lock1, host=HERE)["ruff"] == ""
 
     # When the lock's graph moves, check reports DRIFT naming receipt vs lock digests.
     drifted = env.check(lock2, host=HERE)["ruff"]
@@ -647,11 +694,15 @@ def test_env_records_and_checks_delegated_graph_digest(
     assert f"lock {str(g2.digest)[:19]}..." in drifted
 
     # Refresh re-supplies under the new graph and updates the receipt.
-    second = env.refresh(lock2, cat, home=home)
-    assert second[0].installed and second[0].receipt is not None
-    assert second[0].receipt.deployment == str(g2.digest)
-    assert second[0].receipt.tool_dir != first[0].receipt.tool_dir
-    assert env.check(lock2, host=HERE) == {"ruff": ""}
+    second = {
+        item.receipt.tool: item
+        for item in env.refresh(lock2, cat, home=home, sources=src, offline=True)
+        if item.receipt is not None
+    }
+    assert second["ruff"].installed and second["ruff"].receipt is not None
+    assert second["ruff"].receipt.deployment == str(g2.digest)
+    assert second["ruff"].receipt.tool_dir != first["ruff"].receipt.tool_dir
+    assert env.check(lock2, host=HERE)["ruff"] == ""
 
 
 def test_env_legacy_dir_and_metadata_migration_and_stubs_removal(
@@ -727,7 +778,7 @@ def test_env_create_enforces_requirements_constraints_on_host_and_env(
     records_dir = tmp_path / "records"
     Record(
         "git",
-        kind="system-check",
+        kind="system",
         deltas=(
             RecordDelta(
                 1,
@@ -765,7 +816,8 @@ def test_env_create_enforces_requirements_constraints_on_host_and_env(
     ruff_exe.write_text("#!/bin/sh\necho ruff 0.16.0\n", encoding="utf-8")
 
     monkeypatch.setattr(
-        "shutil.which", lambda name: str(git_exe) if name == "git" else None
+        "shutil.which",
+        lambda name, path=None: str(git_exe) if name == "git" else None,
     )
     monkeypatch.setattr(
         _engine,

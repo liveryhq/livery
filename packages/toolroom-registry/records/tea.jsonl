@@ -2,261 +2,261 @@
 {"version": "0.14.2", "date": "", "artifacts": {"macos-arm64": {"url": "https://dl.gitea.com/tea/0.14.2/tea-0.14.2-darwin-arm64", "sha256": "d7622137aa36e44bf0632fed506b80b2c88e6ef6f25f314fb7688279c8731109"}, "macos-x64": {"url": "https://dl.gitea.com/tea/0.14.2/tea-0.14.2-darwin-amd64", "sha256": "fba8e4288c6067b6338e07bd6c23c1f020441ef3c2f647dd44a74418225af855"}, "linux-x64": {"url": "https://dl.gitea.com/tea/0.14.2/tea-0.14.2-linux-amd64", "sha256": "be4ab135752825ab223cfa87d30e7f328312a24120b70176b67c1bd4aba19cc3"}, "linux-arm64": {"url": "https://dl.gitea.com/tea/0.14.2/tea-0.14.2-linux-arm64", "sha256": "f201f6ba4136f1129e99e6318af07900c0c16a92030648bd186ff27067b34568"}, "windows-x64": {"url": "https://dl.gitea.com/tea/0.14.2/tea-0.14.2-windows-amd64.exe", "sha256": "51f6e03fb6b7a542c51d3b307075bc5fdc9874c1cc2ced3b2ee5add2da235d88"}}}
 {"version": "0.15.0", "date": "2026-07-29", "artifacts": {"macos-arm64": {"url": "https://dl.gitea.com/tea/0.15.0/tea-0.15.0-darwin-arm64", "sha256": "dc3470b75028a7e63e1166e9468ecd2a87a8d311456f1729fd04b52b335162c2"}, "macos-x64": {"url": "https://dl.gitea.com/tea/0.15.0/tea-0.15.0-darwin-amd64", "sha256": "72e62636a9d86e26bebc9fb35df436a89395bafce308253d01598cc0a24bb315"}, "linux-x64": {"url": "https://dl.gitea.com/tea/0.15.0/tea-0.15.0-linux-amd64", "sha256": "d7e47fbe7809e4db6a6d830989b0e1776ed5943bb08dccbe0ed166e2594126e2"}, "linux-arm64": {"url": "https://dl.gitea.com/tea/0.15.0/tea-0.15.0-linux-arm64", "sha256": "6bdb9a44e0263f104fd396b690e0376d2a27a183abae557452b31e39d6f35ba3"}, "windows-x64": {"url": "https://dl.gitea.com/tea/0.15.0/tea-0.15.0-windows-amd64.exe", "sha256": "77f781de26085b5c1c70f4d27896fcab14c7439cf8fe59da0fcabfdbe26dceb7"}}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3, "help": ""}}
 {"verb": "", "help": "", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
 {"verb": "api", "help": "", "wraps": false, "positional": "required", "lead": "endpoint"}
-{"verb": "api", "option": "Field", "flags": ["--Field", "--Field", "-F", "-F"], "negation": "", "help": "Add a typed field to the request body (key=value, @file, or @- for stdin)", "type": "str", "default": null, "choices": []}
-{"verb": "api", "option": "data", "flags": ["--data", "-d"], "negation": "", "help": "Raw JSON request body (use @file to read from file, @- for stdin)", "type": "str", "default": null, "choices": []}
-{"verb": "api", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "api", "option": "field", "flags": ["--field", "--field", "-f", "-f"], "negation": "", "help": "Add a string field to the request body (key=value)", "type": "str", "default": null, "choices": []}
-{"verb": "api", "option": "header", "flags": ["--header", "--header", "-H", "-H"], "negation": "", "help": "Add a custom header (key:value)", "type": "str", "default": null, "choices": []}
-{"verb": "api", "option": "include", "flags": ["--include", "-i"], "negation": "", "help": "Include HTTP status and response headers in output (written to stderr)", "type": "bool", "default": null, "choices": []}
-{"verb": "api", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "api", "option": "method", "flags": ["--method", "-X"], "negation": "", "help": "HTTP method (GET, POST, PUT, PATCH, DELETE)", "type": "str", "default": "GET", "choices": []}
-{"verb": "api", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Write response body to file instead of stdout (use '-' for stdout)", "type": "str", "default": null, "choices": []}
-{"verb": "api", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "api", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "api", "option": "Field", "flags": ["--Field", "--Field", "-F", "-F"], "help": "Add a typed field to the request body (key=value, @file, or @- for stdin)", "type": "str"}
+{"verb": "api", "option": "data", "flags": ["--data", "-d"], "help": "Raw JSON request body (use @file to read from file, @- for stdin)", "type": "str"}
+{"verb": "api", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "api", "option": "field", "flags": ["--field", "--field", "-f", "-f"], "help": "Add a string field to the request body (key=value)", "type": "str"}
+{"verb": "api", "option": "header", "flags": ["--header", "--header", "-H", "-H"], "help": "Add a custom header (key:value)", "type": "str"}
+{"verb": "api", "option": "include", "flags": ["--include", "-i"], "help": "Include HTTP status and response headers in output (written to stderr)", "type": "bool"}
+{"verb": "api", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "api", "option": "method", "flags": ["--method", "-X"], "help": "HTTP method (GET, POST, PUT, PATCH, DELETE)", "type": "str", "default": "GET"}
+{"verb": "api", "option": "output", "flags": ["--output", "-o"], "help": "Write response body to file instead of stdout (use '-' for stdout)", "type": "str"}
+{"verb": "api", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "api", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "branches.list", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "branches.list", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "branches.list", "option": "fields", "flags": ["--fields", "-f"], "negation": "", "help": "Comma-separated list of fields to print", "type": "str", "default": "name,protected,user-can-merge,user-can-push", "choices": []}
-{"verb": "branches.list", "option": "limit", "flags": ["--limit", "--lm"], "negation": "", "help": "specify limit of items per page", "type": "str", "default": "30", "choices": []}
-{"verb": "branches.list", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "branches.list", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "branches.list", "option": "page", "flags": ["--page", "-p"], "negation": "", "help": "specify page", "type": "str", "default": "1", "choices": []}
-{"verb": "branches.list", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "branches.list", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "branches.list", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "branches.list", "option": "fields", "flags": ["--fields", "-f"], "help": "Comma-separated list of fields to print", "type": "str", "default": "name,protected,user-can-merge,user-can-push"}
+{"verb": "branches.list", "option": "limit", "flags": ["--limit", "--lm"], "help": "specify limit of items per page", "type": "str", "default": "30"}
+{"verb": "branches.list", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "branches.list", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "branches.list", "option": "page", "flags": ["--page", "-p"], "help": "specify page", "type": "str", "default": "1"}
+{"verb": "branches.list", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "branches.list", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "clone", "help": "", "wraps": false, "positional": "required", "lead": "repo_slug"}
-{"verb": "clone", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "clone", "option": "depth", "flags": ["--depth", "-d"], "negation": "", "help": "num commits to fetch, defaults to all", "type": "str", "default": "0", "choices": []}
-{"verb": "clone", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
+{"verb": "clone", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "clone", "option": "depth", "flags": ["--depth", "-d"], "help": "num commits to fetch, defaults to all", "type": "str", "default": "0"}
+{"verb": "clone", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
 {"verb": "comments.add", "help": "", "wraps": false, "positional": "required", "lead": "issue"}
-{"verb": "comments.add", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "comments.add", "option": "description", "flags": ["--description", "-d"], "negation": "", "help": "comment body (alternative to the positional argument)", "type": "str", "default": null, "choices": []}
-{"verb": "comments.add", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "comments.add", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "comments.add", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "comments.add", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "comments.add", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "comments.add", "option": "description", "flags": ["--description", "-d"], "help": "comment body (alternative to the positional argument)", "type": "str"}
+{"verb": "comments.add", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "comments.add", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "comments.add", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "comments.add", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "comments.list", "help": "", "wraps": false, "positional": "required", "lead": "issue"}
-{"verb": "comments.list", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "comments.list", "option": "limit", "flags": ["--limit", "--lm"], "negation": "", "help": "specify limit of items per page", "type": "str", "default": "30", "choices": []}
-{"verb": "comments.list", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "comments.list", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "comments.list", "option": "page", "flags": ["--page", "-p"], "negation": "", "help": "specify page", "type": "str", "default": "1", "choices": []}
-{"verb": "comments.list", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "comments.list", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "comments.list", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "comments.list", "option": "limit", "flags": ["--limit", "--lm"], "help": "specify limit of items per page", "type": "str", "default": "30"}
+{"verb": "comments.list", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "comments.list", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "comments.list", "option": "page", "flags": ["--page", "-p"], "help": "specify page", "type": "str", "default": "1"}
+{"verb": "comments.list", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "comments.list", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "issues.close", "help": "", "wraps": false, "positional": "required", "lead": "issue"}
-{"verb": "issues.close", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "issues.close", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "issues.close", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "issues.close", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "issues.close", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "issues.close", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "issues.close", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "issues.close", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "issues.close", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "issues.close", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "issues.create", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "issues.create", "option": "assignees", "flags": ["--assignees", "-a"], "negation": "", "help": "Comma-separated list of usernames to assign", "type": "str", "default": null, "choices": []}
-{"verb": "issues.create", "option": "deadline", "flags": ["--deadline", "-D"], "negation": "", "help": "Deadline timestamp to assign", "type": "str", "default": null, "choices": []}
-{"verb": "issues.create", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "issues.create", "option": "description", "flags": ["--description", "-d"], "negation": "", "help": "", "type": "str", "default": null, "choices": []}
-{"verb": "issues.create", "option": "labels", "flags": ["--labels", "-L"], "negation": "", "help": "Comma-separated list of labels to assign", "type": "str", "default": null, "choices": []}
-{"verb": "issues.create", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "issues.create", "option": "milestone", "flags": ["--milestone", "-m"], "negation": "", "help": "Milestone to assign", "type": "str", "default": null, "choices": []}
-{"verb": "issues.create", "option": "referenced_version", "flags": ["--referenced-version", "-v"], "negation": "", "help": "commit-hash or tag name to assign", "type": "str", "default": null, "choices": []}
-{"verb": "issues.create", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "issues.create", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
-{"verb": "issues.create", "option": "title", "flags": ["--title", "-t"], "negation": "", "help": "", "type": "str", "default": null, "choices": []}
+{"verb": "issues.create", "option": "assignees", "flags": ["--assignees", "-a"], "help": "Comma-separated list of usernames to assign", "type": "str"}
+{"verb": "issues.create", "option": "deadline", "flags": ["--deadline", "-D"], "help": "Deadline timestamp to assign", "type": "str"}
+{"verb": "issues.create", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "issues.create", "option": "description", "flags": ["--description", "-d"], "type": "str"}
+{"verb": "issues.create", "option": "labels", "flags": ["--labels", "-L"], "help": "Comma-separated list of labels to assign", "type": "str"}
+{"verb": "issues.create", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "issues.create", "option": "milestone", "flags": ["--milestone", "-m"], "help": "Milestone to assign", "type": "str"}
+{"verb": "issues.create", "option": "referenced_version", "flags": ["--referenced-version", "-v"], "help": "commit-hash or tag name to assign", "type": "str"}
+{"verb": "issues.create", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "issues.create", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
+{"verb": "issues.create", "option": "title", "flags": ["--title", "-t"], "type": "str"}
 {"verb": "issues.list", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "issues.list", "option": "assignee", "flags": ["--assignee", "-a"], "negation": "", "help": "", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "author", "flags": ["--author", "-A"], "negation": "", "help": "", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "issues.list", "option": "fields", "flags": ["--fields", "-f"], "negation": "", "help": "Comma-separated list of fields to print", "type": "str", "default": "index,title,state,author,milestone,labels,owner,repo", "choices": []}
-{"verb": "issues.list", "option": "from", "flags": ["--from", "-F"], "negation": "", "help": "Filter by activity after this date", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "keyword", "flags": ["--keyword", "-k"], "negation": "", "help": "Filter by search string", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "kind", "flags": ["--kind", "-K"], "negation": "", "help": "Whether to return issues, `pulls`, or `all` (you can use this to apply advanced search filters to PRs)", "type": "str", "default": "issues", "choices": []}
-{"verb": "issues.list", "option": "labels", "flags": ["--labels", "-L"], "negation": "", "help": "Comma-separated list of labels to match issues against", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "limit", "flags": ["--limit", "--lm"], "negation": "", "help": "specify limit of items per page", "type": "str", "default": "30", "choices": []}
-{"verb": "issues.list", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "mentions", "flags": ["--mentions", "-M"], "negation": "", "help": "", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "milestones", "flags": ["--milestones", "-m"], "negation": "", "help": "Comma-separated list of milestones to match issues against", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "owner", "flags": ["--owner", "--org"], "negation": "", "help": "", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "page", "flags": ["--page", "-p"], "negation": "", "help": "specify page", "type": "str", "default": "1", "choices": []}
-{"verb": "issues.list", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
-{"verb": "issues.list", "option": "state", "flags": ["--state"], "negation": "", "help": "Filter by state (all|open|closed)", "type": "str", "default": "open", "choices": []}
-{"verb": "issues.list", "option": "until", "flags": ["--until", "-u"], "negation": "", "help": "Filter by activity before this date", "type": "str", "default": null, "choices": []}
+{"verb": "issues.list", "option": "assignee", "flags": ["--assignee", "-a"], "type": "str"}
+{"verb": "issues.list", "option": "author", "flags": ["--author", "-A"], "type": "str"}
+{"verb": "issues.list", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "issues.list", "option": "fields", "flags": ["--fields", "-f"], "help": "Comma-separated list of fields to print", "type": "str", "default": "index,title,state,author,milestone,labels,owner,repo"}
+{"verb": "issues.list", "option": "from", "flags": ["--from", "-F"], "help": "Filter by activity after this date", "type": "str"}
+{"verb": "issues.list", "option": "keyword", "flags": ["--keyword", "-k"], "help": "Filter by search string", "type": "str"}
+{"verb": "issues.list", "option": "kind", "flags": ["--kind", "-K"], "help": "Whether to return issues, `pulls`, or `all` (you can use this to apply advanced search filters to PRs)", "type": "str", "default": "issues"}
+{"verb": "issues.list", "option": "labels", "flags": ["--labels", "-L"], "help": "Comma-separated list of labels to match issues against", "type": "str"}
+{"verb": "issues.list", "option": "limit", "flags": ["--limit", "--lm"], "help": "specify limit of items per page", "type": "str", "default": "30"}
+{"verb": "issues.list", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "issues.list", "option": "mentions", "flags": ["--mentions", "-M"], "type": "str"}
+{"verb": "issues.list", "option": "milestones", "flags": ["--milestones", "-m"], "help": "Comma-separated list of milestones to match issues against", "type": "str"}
+{"verb": "issues.list", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "issues.list", "option": "owner", "flags": ["--owner", "--org"], "type": "str"}
+{"verb": "issues.list", "option": "page", "flags": ["--page", "-p"], "help": "specify page", "type": "str", "default": "1"}
+{"verb": "issues.list", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "issues.list", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
+{"verb": "issues.list", "option": "state", "flags": ["--state"], "help": "Filter by state (all|open|closed)", "type": "str", "default": "open"}
+{"verb": "issues.list", "option": "until", "flags": ["--until", "-u"], "help": "Filter by activity before this date", "type": "str"}
 {"verb": "labels.create", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "labels.create", "option": "color", "flags": ["--color"], "negation": "", "help": "label color value", "type": "str", "default": null, "choices": []}
-{"verb": "labels.create", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "labels.create", "option": "description", "flags": ["--description"], "negation": "", "help": "label description", "type": "str", "default": null, "choices": []}
-{"verb": "labels.create", "option": "file", "flags": ["--file"], "negation": "", "help": "indicate a label file", "type": "str", "default": null, "choices": []}
-{"verb": "labels.create", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "labels.create", "option": "name", "flags": ["--name"], "negation": "", "help": "label name", "type": "str", "default": null, "choices": []}
-{"verb": "labels.create", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "labels.create", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "labels.create", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "labels.create", "option": "color", "flags": ["--color"], "help": "label color value", "type": "str"}
+{"verb": "labels.create", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "labels.create", "option": "description", "flags": ["--description"], "help": "label description", "type": "str"}
+{"verb": "labels.create", "option": "file", "flags": ["--file"], "help": "indicate a label file", "type": "str"}
+{"verb": "labels.create", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "labels.create", "option": "name", "flags": ["--name"], "help": "label name", "type": "str"}
+{"verb": "labels.create", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "labels.create", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "labels.create", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "labels.list", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "labels.list", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "labels.list", "option": "exclude_org", "flags": ["--exclude-org"], "negation": "", "help": "Exclude organization labels from the list", "type": "bool", "default": null, "choices": []}
-{"verb": "labels.list", "option": "limit", "flags": ["--limit", "--lm"], "negation": "", "help": "specify limit of items per page", "type": "str", "default": "30", "choices": []}
-{"verb": "labels.list", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "labels.list", "option": "org", "flags": ["--org"], "negation": "", "help": "List organization labels", "type": "str", "default": null, "choices": []}
-{"verb": "labels.list", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "labels.list", "option": "page", "flags": ["--page", "-p"], "negation": "", "help": "specify page", "type": "str", "default": "1", "choices": []}
-{"verb": "labels.list", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "labels.list", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
-{"verb": "labels.list", "option": "save", "flags": ["--save", "-s"], "negation": "", "help": "Save all the labels as a file", "type": "bool", "default": null, "choices": []}
+{"verb": "labels.list", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "labels.list", "option": "exclude_org", "flags": ["--exclude-org"], "help": "Exclude organization labels from the list", "type": "bool"}
+{"verb": "labels.list", "option": "limit", "flags": ["--limit", "--lm"], "help": "specify limit of items per page", "type": "str", "default": "30"}
+{"verb": "labels.list", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "labels.list", "option": "org", "flags": ["--org"], "help": "List organization labels", "type": "str"}
+{"verb": "labels.list", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "labels.list", "option": "page", "flags": ["--page", "-p"], "help": "specify page", "type": "str", "default": "1"}
+{"verb": "labels.list", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "labels.list", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
+{"verb": "labels.list", "option": "save", "flags": ["--save", "-s"], "help": "Save all the labels as a file", "type": "bool"}
 {"verb": "logins.add", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "logins.add", "option": "client_id", "flags": ["--client-id"], "negation": "", "help": "OAuth client ID (for use with --oauth)", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "logins.add", "option": "git_credentials", "flags": ["--git-credentials", "--helper", "-j"], "negation": "", "help": "Register tea as a git credential helper for this login's URL, so 'git push' and 'git clone' over HTTPS authenticate silently using the stored token", "type": "bool", "default": null, "choices": []}
-{"verb": "logins.add", "option": "insecure", "flags": ["--insecure", "-i"], "negation": "", "help": "Disable TLS verification", "type": "bool", "default": null, "choices": []}
-{"verb": "logins.add", "option": "name", "flags": ["--name", "-n"], "negation": "", "help": "Login name", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "no_version_check", "flags": ["--no-version-check", "--nv"], "negation": "", "help": "Do not check version of Gitea instance", "type": "bool", "default": null, "choices": []}
-{"verb": "logins.add", "option": "oauth", "flags": ["--oauth", "-o"], "negation": "", "help": "Use interactive OAuth2 flow for authentication", "type": "bool", "default": null, "choices": []}
-{"verb": "logins.add", "option": "otp", "flags": ["--otp"], "negation": "", "help": "OTP token for auth, if necessary [%GITEA_SERVER_OTP%]", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "password", "flags": ["--password", "--pwd"], "negation": "", "help": "Password for basic auth (will create token) [%GITEA_SERVER_PASSWORD%]", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "redirect_url", "flags": ["--redirect-url"], "negation": "", "help": "OAuth redirect URL (for use with --oauth)", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "scopes", "flags": ["--scopes"], "negation": "", "help": "Token scopes to add when creating a new token, separated by a comma [%GITEA_SCOPES%]", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "ssh_agent_key", "flags": ["--ssh-agent-key", "-a"], "negation": "", "help": "Use SSH public key or SSH fingerprint to login (needs a running ssh-agent with ssh key loaded)", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "ssh_agent_principal", "flags": ["--ssh-agent-principal", "-c"], "negation": "", "help": "Use SSH certificate with specified principal to login (needs a running ssh-agent with certificate loaded)", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "ssh_key", "flags": ["--ssh-key", "-s"], "negation": "", "help": "Path to a SSH key/certificate to use, overrides auto-discovery", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "token", "flags": ["--token", "-t"], "negation": "", "help": "Access token", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "url", "flags": ["--url", "-u"], "negation": "", "help": "Server URL [%GITEA_SERVER_URL%]", "type": "str", "default": "https://gitea.com", "choices": []}
-{"verb": "logins.add", "option": "user", "flags": ["--user"], "negation": "", "help": "User for basic auth (will create token) [%GITEA_SERVER_USER%]", "type": "str", "default": null, "choices": []}
+{"verb": "logins.add", "option": "client_id", "flags": ["--client-id"], "help": "OAuth client ID (for use with --oauth)", "type": "str"}
+{"verb": "logins.add", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "logins.add", "option": "git_credentials", "flags": ["--git-credentials", "--helper", "-j"], "help": "Register tea as a git credential helper for this login's URL, so 'git push' and 'git clone' over HTTPS authenticate silently using the stored token", "type": "bool"}
+{"verb": "logins.add", "option": "insecure", "flags": ["--insecure", "-i"], "help": "Disable TLS verification", "type": "bool"}
+{"verb": "logins.add", "option": "name", "flags": ["--name", "-n"], "help": "Login name", "type": "str"}
+{"verb": "logins.add", "option": "no_version_check", "flags": ["--no-version-check", "--nv"], "help": "Do not check version of Gitea instance", "type": "bool"}
+{"verb": "logins.add", "option": "oauth", "flags": ["--oauth", "-o"], "help": "Use interactive OAuth2 flow for authentication", "type": "bool"}
+{"verb": "logins.add", "option": "otp", "flags": ["--otp"], "help": "OTP token for auth, if necessary [%GITEA_SERVER_OTP%]", "type": "str"}
+{"verb": "logins.add", "option": "password", "flags": ["--password", "--pwd"], "help": "Password for basic auth (will create token) [%GITEA_SERVER_PASSWORD%]", "type": "str"}
+{"verb": "logins.add", "option": "redirect_url", "flags": ["--redirect-url"], "help": "OAuth redirect URL (for use with --oauth)", "type": "str"}
+{"verb": "logins.add", "option": "scopes", "flags": ["--scopes"], "help": "Token scopes to add when creating a new token, separated by a comma [%GITEA_SCOPES%]", "type": "str"}
+{"verb": "logins.add", "option": "ssh_agent_key", "flags": ["--ssh-agent-key", "-a"], "help": "Use SSH public key or SSH fingerprint to login (needs a running ssh-agent with ssh key loaded)", "type": "str"}
+{"verb": "logins.add", "option": "ssh_agent_principal", "flags": ["--ssh-agent-principal", "-c"], "help": "Use SSH certificate with specified principal to login (needs a running ssh-agent with certificate loaded)", "type": "str"}
+{"verb": "logins.add", "option": "ssh_key", "flags": ["--ssh-key", "-s"], "help": "Path to a SSH key/certificate to use, overrides auto-discovery", "type": "str"}
+{"verb": "logins.add", "option": "token", "flags": ["--token", "-t"], "help": "Access token", "type": "str"}
+{"verb": "logins.add", "option": "url", "flags": ["--url", "-u"], "help": "Server URL [%GITEA_SERVER_URL%]", "type": "str", "default": "https://gitea.com"}
+{"verb": "logins.add", "option": "user", "flags": ["--user"], "help": "User for basic auth (will create token) [%GITEA_SERVER_USER%]", "type": "str"}
 {"verb": "logins.list", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "logins.list", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "logins.list", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
+{"verb": "logins.list", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "logins.list", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
 {"verb": "milestones.create", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "milestones.create", "option": "deadline", "flags": ["--deadline", "--expires", "-x"], "negation": "", "help": "set milestone deadline", "type": "str", "default": "is no due date", "choices": []}
-{"verb": "milestones.create", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "milestones.create", "option": "description", "flags": ["--description", "-d"], "negation": "", "help": "milestone description to create", "type": "str", "default": null, "choices": []}
-{"verb": "milestones.create", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "milestones.create", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "milestones.create", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "milestones.create", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
-{"verb": "milestones.create", "option": "state", "flags": ["--state"], "negation": "", "help": "set milestone state", "type": "str", "default": "is open", "choices": []}
-{"verb": "milestones.create", "option": "title", "flags": ["--title", "-t"], "negation": "", "help": "milestone title to create", "type": "str", "default": null, "choices": []}
+{"verb": "milestones.create", "option": "deadline", "flags": ["--deadline", "--expires", "-x"], "help": "set milestone deadline", "type": "str", "default": "is no due date"}
+{"verb": "milestones.create", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "milestones.create", "option": "description", "flags": ["--description", "-d"], "help": "milestone description to create", "type": "str"}
+{"verb": "milestones.create", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "milestones.create", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "milestones.create", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "milestones.create", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
+{"verb": "milestones.create", "option": "state", "flags": ["--state"], "help": "set milestone state", "type": "str", "default": "is open"}
+{"verb": "milestones.create", "option": "title", "flags": ["--title", "-t"], "help": "milestone title to create", "type": "str"}
 {"verb": "milestones.list", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "milestones.list", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "milestones.list", "option": "fields", "flags": ["--fields", "-f"], "negation": "", "help": "Comma-separated list of fields to print", "type": "str", "default": "title,items,duedate", "choices": []}
-{"verb": "milestones.list", "option": "limit", "flags": ["--limit", "--lm"], "negation": "", "help": "specify limit of items per page", "type": "str", "default": "30", "choices": []}
-{"verb": "milestones.list", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "milestones.list", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "milestones.list", "option": "page", "flags": ["--page", "-p"], "negation": "", "help": "specify page", "type": "str", "default": "1", "choices": []}
-{"verb": "milestones.list", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "milestones.list", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
-{"verb": "milestones.list", "option": "state", "flags": ["--state"], "negation": "", "help": "Filter by milestone state (all|open|closed)", "type": "str", "default": "open", "choices": []}
+{"verb": "milestones.list", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "milestones.list", "option": "fields", "flags": ["--fields", "-f"], "help": "Comma-separated list of fields to print", "type": "str", "default": "title,items,duedate"}
+{"verb": "milestones.list", "option": "limit", "flags": ["--limit", "--lm"], "help": "specify limit of items per page", "type": "str", "default": "30"}
+{"verb": "milestones.list", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "milestones.list", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "milestones.list", "option": "page", "flags": ["--page", "-p"], "help": "specify page", "type": "str", "default": "1"}
+{"verb": "milestones.list", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "milestones.list", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
+{"verb": "milestones.list", "option": "state", "flags": ["--state"], "help": "Filter by milestone state (all|open|closed)", "type": "str", "default": "open"}
 {"verb": "pulls.checkout", "help": "", "wraps": false, "positional": "required", "lead": "pull"}
-{"verb": "pulls.checkout", "option": "branch", "flags": ["--branch", "-b"], "negation": "", "help": "Create a local branch if it doesn't exist yet", "type": "bool", "default": null, "choices": []}
-{"verb": "pulls.checkout", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "pulls.checkout", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.checkout", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.checkout", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.checkout", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "pulls.checkout", "option": "branch", "flags": ["--branch", "-b"], "help": "Create a local branch if it doesn't exist yet", "type": "bool"}
+{"verb": "pulls.checkout", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "pulls.checkout", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "pulls.checkout", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "pulls.checkout", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "pulls.checkout", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "pulls.create", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "pulls.create", "option": "agit", "flags": ["--agit"], "negation": "", "help": "Create an agit flow pull request", "type": "bool", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "allow_maintainer_edits", "flags": ["--allow-maintainer-edits", "--edits"], "negation": "", "help": "Enable maintainers to push to the base branch of created pull", "type": "bool", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "assignees", "flags": ["--assignees", "-a"], "negation": "", "help": "Comma-separated list of usernames to assign", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "base", "flags": ["--base", "-b"], "negation": "", "help": "Branch name of the PR target", "type": "str", "default": "is repos default branch", "choices": []}
-{"verb": "pulls.create", "option": "deadline", "flags": ["--deadline", "-D"], "negation": "", "help": "Deadline timestamp to assign", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "description", "flags": ["--description", "-d"], "negation": "", "help": "", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "draft", "flags": ["--draft"], "negation": "", "help": "Create as a draft (prepends \"WIP: \" to the title; Gitea treats WIP-prefixed PRs as drafts)", "type": "bool", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "head", "flags": ["--head"], "negation": "", "help": "Branch name of the PR source ", "type": "str", "default": "is current one", "choices": []}
-{"verb": "pulls.create", "option": "labels", "flags": ["--labels", "-L"], "negation": "", "help": "Comma-separated list of labels to assign", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "milestone", "flags": ["--milestone", "-m"], "negation": "", "help": "Milestone to assign", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "referenced_version", "flags": ["--referenced-version", "-v"], "negation": "", "help": "commit-hash or tag name to assign", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "title", "flags": ["--title", "-t"], "negation": "", "help": "", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "topic", "flags": ["--topic"], "negation": "", "help": "Topic name for agit flow pull request", "type": "str", "default": null, "choices": []}
+{"verb": "pulls.create", "option": "agit", "flags": ["--agit"], "help": "Create an agit flow pull request", "type": "bool"}
+{"verb": "pulls.create", "option": "allow_maintainer_edits", "flags": ["--allow-maintainer-edits", "--edits"], "help": "Enable maintainers to push to the base branch of created pull", "type": "bool"}
+{"verb": "pulls.create", "option": "assignees", "flags": ["--assignees", "-a"], "help": "Comma-separated list of usernames to assign", "type": "str"}
+{"verb": "pulls.create", "option": "base", "flags": ["--base", "-b"], "help": "Branch name of the PR target", "type": "str", "default": "is repos default branch"}
+{"verb": "pulls.create", "option": "deadline", "flags": ["--deadline", "-D"], "help": "Deadline timestamp to assign", "type": "str"}
+{"verb": "pulls.create", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "pulls.create", "option": "description", "flags": ["--description", "-d"], "type": "str"}
+{"verb": "pulls.create", "option": "draft", "flags": ["--draft"], "help": "Create as a draft (prepends \"WIP: \" to the title; Gitea treats WIP-prefixed PRs as drafts)", "type": "bool"}
+{"verb": "pulls.create", "option": "head", "flags": ["--head"], "help": "Branch name of the PR source ", "type": "str", "default": "is current one"}
+{"verb": "pulls.create", "option": "labels", "flags": ["--labels", "-L"], "help": "Comma-separated list of labels to assign", "type": "str"}
+{"verb": "pulls.create", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "pulls.create", "option": "milestone", "flags": ["--milestone", "-m"], "help": "Milestone to assign", "type": "str"}
+{"verb": "pulls.create", "option": "referenced_version", "flags": ["--referenced-version", "-v"], "help": "commit-hash or tag name to assign", "type": "str"}
+{"verb": "pulls.create", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "pulls.create", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
+{"verb": "pulls.create", "option": "title", "flags": ["--title", "-t"], "type": "str"}
+{"verb": "pulls.create", "option": "topic", "flags": ["--topic"], "help": "Topic name for agit flow pull request", "type": "str"}
 {"verb": "pulls.list", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "pulls.list", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "pulls.list", "option": "fields", "flags": ["--fields", "-f"], "negation": "", "help": "Comma-separated list of fields to print", "type": "str", "default": "index,title,state,author,milestone,updated,labels", "choices": []}
-{"verb": "pulls.list", "option": "limit", "flags": ["--limit", "--lm"], "negation": "", "help": "specify limit of items per page", "type": "str", "default": "30", "choices": []}
-{"verb": "pulls.list", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.list", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.list", "option": "page", "flags": ["--page", "-p"], "negation": "", "help": "specify page", "type": "str", "default": "1", "choices": []}
-{"verb": "pulls.list", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.list", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.list", "option": "state", "flags": ["--state"], "negation": "", "help": "Filter by state (all|open|closed)", "type": "str", "default": "open", "choices": []}
+{"verb": "pulls.list", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "pulls.list", "option": "fields", "flags": ["--fields", "-f"], "help": "Comma-separated list of fields to print", "type": "str", "default": "index,title,state,author,milestone,updated,labels"}
+{"verb": "pulls.list", "option": "limit", "flags": ["--limit", "--lm"], "help": "specify limit of items per page", "type": "str", "default": "30"}
+{"verb": "pulls.list", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "pulls.list", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "pulls.list", "option": "page", "flags": ["--page", "-p"], "help": "specify page", "type": "str", "default": "1"}
+{"verb": "pulls.list", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "pulls.list", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
+{"verb": "pulls.list", "option": "state", "flags": ["--state"], "help": "Filter by state (all|open|closed)", "type": "str", "default": "open"}
 {"verb": "pulls.merge", "help": "", "wraps": false, "positional": "required", "lead": "pull"}
-{"verb": "pulls.merge", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "pulls.merge", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.merge", "option": "message", "flags": ["--message", "-m"], "negation": "", "help": "Merge commit message", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.merge", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.merge", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.merge", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.merge", "option": "style", "flags": ["--style", "-s"], "negation": "", "help": "Kind of merge to perform: merge, rebase, squash, rebase-merge", "type": "str", "default": "merge", "choices": []}
-{"verb": "pulls.merge", "option": "title", "flags": ["--title", "-t"], "negation": "", "help": "Merge commit title", "type": "str", "default": null, "choices": []}
+{"verb": "pulls.merge", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "pulls.merge", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "pulls.merge", "option": "message", "flags": ["--message", "-m"], "help": "Merge commit message", "type": "str"}
+{"verb": "pulls.merge", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "pulls.merge", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "pulls.merge", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
+{"verb": "pulls.merge", "option": "style", "flags": ["--style", "-s"], "help": "Kind of merge to perform: merge, rebase, squash, rebase-merge", "type": "str", "default": "merge"}
+{"verb": "pulls.merge", "option": "title", "flags": ["--title", "-t"], "help": "Merge commit title", "type": "str"}
 {"verb": "releases.assets", "help": "", "wraps": true, "positional": "any", "lead": ""}
-{"verb": "releases.assets", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "releases.assets", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "releases.assets", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "releases.assets", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "releases.assets", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "releases.assets", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "releases.assets", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "releases.assets", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "releases.assets", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "releases.assets", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "releases.create", "help": "", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "releases.create", "option": "asset", "flags": ["--asset", "--asset", "-a", "-a"], "negation": "", "help": "Path to file attachment", "type": "list[str]", "default": null, "choices": []}
-{"verb": "releases.create", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "releases.create", "option": "draft", "flags": ["--draft", "-d"], "negation": "", "help": "Is a draft", "type": "bool", "default": null, "choices": []}
-{"verb": "releases.create", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "releases.create", "option": "note", "flags": ["--note", "-n"], "negation": "", "help": "Release notes", "type": "str", "default": null, "choices": []}
-{"verb": "releases.create", "option": "note_file", "flags": ["--note-file", "-f"], "negation": "", "help": "Release notes file name", "type": "str", "default": null, "choices": []}
-{"verb": "releases.create", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "releases.create", "option": "prerelease", "flags": ["--prerelease", "-p"], "negation": "", "help": "Is a pre-release", "type": "bool", "default": null, "choices": []}
-{"verb": "releases.create", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "releases.create", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
-{"verb": "releases.create", "option": "tag", "flags": ["--tag"], "negation": "", "help": "Tag name", "type": "str", "default": null, "choices": []}
-{"verb": "releases.create", "option": "target", "flags": ["--target"], "negation": "", "help": "Target branch name or commit hash", "type": "str", "default": null, "choices": []}
-{"verb": "releases.create", "option": "title", "flags": ["--title", "-t"], "negation": "", "help": "Release title", "type": "str", "default": null, "choices": []}
+{"verb": "releases.create", "option": "asset", "flags": ["--asset", "--asset", "-a", "-a"], "help": "Path to file attachment", "type": "list[str]"}
+{"verb": "releases.create", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "releases.create", "option": "draft", "flags": ["--draft", "-d"], "help": "Is a draft", "type": "bool"}
+{"verb": "releases.create", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "releases.create", "option": "note", "flags": ["--note", "-n"], "help": "Release notes", "type": "str"}
+{"verb": "releases.create", "option": "note_file", "flags": ["--note-file", "-f"], "help": "Release notes file name", "type": "str"}
+{"verb": "releases.create", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "releases.create", "option": "prerelease", "flags": ["--prerelease", "-p"], "help": "Is a pre-release", "type": "bool"}
+{"verb": "releases.create", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "releases.create", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
+{"verb": "releases.create", "option": "tag", "flags": ["--tag"], "help": "Tag name", "type": "str"}
+{"verb": "releases.create", "option": "target", "flags": ["--target"], "help": "Target branch name or commit hash", "type": "str"}
+{"verb": "releases.create", "option": "title", "flags": ["--title", "-t"], "help": "Release title", "type": "str"}
 {"verb": "releases.list", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "releases.list", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "releases.list", "option": "limit", "flags": ["--limit", "--lm"], "negation": "", "help": "specify limit of items per page", "type": "str", "default": "30", "choices": []}
-{"verb": "releases.list", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "releases.list", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "releases.list", "option": "page", "flags": ["--page", "-p"], "negation": "", "help": "specify page", "type": "str", "default": "1", "choices": []}
-{"verb": "releases.list", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "releases.list", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "releases.list", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "releases.list", "option": "limit", "flags": ["--limit", "--lm"], "help": "specify limit of items per page", "type": "str", "default": "30"}
+{"verb": "releases.list", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "releases.list", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "releases.list", "option": "page", "flags": ["--page", "-p"], "help": "specify page", "type": "str", "default": "1"}
+{"verb": "releases.list", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "releases.list", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "repos.create", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "repos.create", "option": "branch", "flags": ["--branch"], "negation": "", "help": "use custom default branch (need --init)", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "repos.create", "option": "description", "flags": ["--description", "--desc"], "negation": "", "help": "add description to repo", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "gitignores", "flags": ["--gitignores", "--git"], "negation": "", "help": "list of gitignore templates (need --init)", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "init", "flags": ["--init"], "negation": "", "help": "initialize repo", "type": "bool", "default": null, "choices": []}
-{"verb": "repos.create", "option": "labels", "flags": ["--labels"], "negation": "", "help": "name of label set to add", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "license", "flags": ["--license"], "negation": "", "help": "add license (need --init)", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "name", "flags": ["--name"], "negation": "", "help": "name of new repo", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "object_format", "flags": ["--object-format"], "negation": "", "help": "select git object format (sha1,sha256)", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "owner", "flags": ["--owner", "-O"], "negation": "", "help": "name of repo owner", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "private", "flags": ["--private"], "negation": "", "help": "make repo private", "type": "bool", "default": null, "choices": []}
-{"verb": "repos.create", "option": "readme", "flags": ["--readme"], "negation": "", "help": "use readme template (need --init)", "type": "str", "default": null, "choices": []}
-{"verb": "repos.create", "option": "template", "flags": ["--template"], "negation": "", "help": "make repo a template repo", "type": "bool", "default": null, "choices": []}
-{"verb": "repos.create", "option": "trustmodel", "flags": ["--trustmodel"], "negation": "", "help": "select trust model (committer,collaborator,collaborator+committer)", "type": "str", "default": null, "choices": []}
+{"verb": "repos.create", "option": "branch", "flags": ["--branch"], "help": "use custom default branch (need --init)", "type": "str"}
+{"verb": "repos.create", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "repos.create", "option": "description", "flags": ["--description", "--desc"], "help": "add description to repo", "type": "str"}
+{"verb": "repos.create", "option": "gitignores", "flags": ["--gitignores", "--git"], "help": "list of gitignore templates (need --init)", "type": "str"}
+{"verb": "repos.create", "option": "init", "flags": ["--init"], "help": "initialize repo", "type": "bool"}
+{"verb": "repos.create", "option": "labels", "flags": ["--labels"], "help": "name of label set to add", "type": "str"}
+{"verb": "repos.create", "option": "license", "flags": ["--license"], "help": "add license (need --init)", "type": "str"}
+{"verb": "repos.create", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "repos.create", "option": "name", "flags": ["--name"], "help": "name of new repo", "type": "str"}
+{"verb": "repos.create", "option": "object_format", "flags": ["--object-format"], "help": "select git object format (sha1,sha256)", "type": "str"}
+{"verb": "repos.create", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "repos.create", "option": "owner", "flags": ["--owner", "-O"], "help": "name of repo owner", "type": "str"}
+{"verb": "repos.create", "option": "private", "flags": ["--private"], "help": "make repo private", "type": "bool"}
+{"verb": "repos.create", "option": "readme", "flags": ["--readme"], "help": "use readme template (need --init)", "type": "str"}
+{"verb": "repos.create", "option": "template", "flags": ["--template"], "help": "make repo a template repo", "type": "bool"}
+{"verb": "repos.create", "option": "trustmodel", "flags": ["--trustmodel"], "help": "select trust model (committer,collaborator,collaborator+committer)", "type": "str"}
 {"verb": "repos.fork", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "repos.fork", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "repos.fork", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "repos.fork", "option": "owner", "flags": ["--owner", "-O"], "negation": "", "help": "name of fork's owner, defaults to current user", "type": "str", "default": null, "choices": []}
-{"verb": "repos.fork", "option": "remote", "flags": ["--remote", "-R"], "negation": "", "help": "Discover Gitea login from remote", "type": "str", "default": null, "choices": []}
-{"verb": "repos.fork", "option": "repo", "flags": ["--repo", "-r"], "negation": "", "help": "Override local repository path or gitea repository slug to interact with", "type": "str", "default": null, "choices": []}
+{"verb": "repos.fork", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "repos.fork", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "repos.fork", "option": "owner", "flags": ["--owner", "-O"], "help": "name of fork's owner, defaults to current user", "type": "str"}
+{"verb": "repos.fork", "option": "remote", "flags": ["--remote", "-R"], "help": "Discover Gitea login from remote", "type": "str"}
+{"verb": "repos.fork", "option": "repo", "flags": ["--repo", "-r"], "help": "Override local repository path or gitea repository slug to interact with", "type": "str"}
 {"verb": "repos.list", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "repos.list", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
-{"verb": "repos.list", "option": "fields", "flags": ["--fields", "-f"], "negation": "", "help": "Comma-separated list of fields to print", "type": "str", "default": "owner,name,type,ssh", "choices": []}
-{"verb": "repos.list", "option": "limit", "flags": ["--limit", "--lm"], "negation": "", "help": "specify limit of items per page", "type": "str", "default": "30", "choices": []}
-{"verb": "repos.list", "option": "login", "flags": ["--login", "-l"], "negation": "", "help": "Use a different Gitea Login", "type": "str", "default": null, "choices": []}
-{"verb": "repos.list", "option": "output", "flags": ["--output", "-o"], "negation": "", "help": "Output format", "type": "str", "default": null, "choices": []}
-{"verb": "repos.list", "option": "owner", "flags": ["--owner", "-O"], "negation": "", "help": "List repos of a specific owner (org or user)", "type": "str", "default": null, "choices": []}
-{"verb": "repos.list", "option": "page", "flags": ["--page", "-p"], "negation": "", "help": "specify page", "type": "str", "default": "1", "choices": []}
-{"verb": "repos.list", "option": "starred", "flags": ["--starred", "-s"], "negation": "", "help": "List your starred repos instead", "type": "bool", "default": null, "choices": []}
-{"verb": "repos.list", "option": "type", "flags": ["--type", "-T"], "negation": "", "help": "Filter by type: fork, mirror, source", "type": "str", "default": null, "choices": []}
-{"verb": "repos.list", "option": "watched", "flags": ["--watched", "-w"], "negation": "", "help": "List your watched repos instead", "type": "bool", "default": null, "choices": []}
+{"verb": "repos.list", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
+{"verb": "repos.list", "option": "fields", "flags": ["--fields", "-f"], "help": "Comma-separated list of fields to print", "type": "str", "default": "owner,name,type,ssh"}
+{"verb": "repos.list", "option": "limit", "flags": ["--limit", "--lm"], "help": "specify limit of items per page", "type": "str", "default": "30"}
+{"verb": "repos.list", "option": "login", "flags": ["--login", "-l"], "help": "Use a different Gitea Login", "type": "str"}
+{"verb": "repos.list", "option": "output", "flags": ["--output", "-o"], "help": "Output format", "type": "str"}
+{"verb": "repos.list", "option": "owner", "flags": ["--owner", "-O"], "help": "List repos of a specific owner (org or user)", "type": "str"}
+{"verb": "repos.list", "option": "page", "flags": ["--page", "-p"], "help": "specify page", "type": "str", "default": "1"}
+{"verb": "repos.list", "option": "starred", "flags": ["--starred", "-s"], "help": "List your starred repos instead", "type": "bool"}
+{"verb": "repos.list", "option": "type", "flags": ["--type", "-T"], "help": "Filter by type: fork, mirror, source", "type": "str"}
+{"verb": "repos.list", "option": "watched", "flags": ["--watched", "-w"], "help": "List your watched repos instead", "type": "bool"}
 {"verb": "whoami", "help": "", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "whoami", "option": "debug", "flags": ["--debug", "--vvv"], "negation": "", "help": "Enable debug mode", "type": "bool", "default": null, "choices": []}
+{"verb": "whoami", "option": "debug", "flags": ["--debug", "--vvv"], "help": "Enable debug mode", "type": "bool"}
 {"version": "0.15.1", "date": "2026-08-02", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3}}
 {"version": "0.16.0", "date": "2026-09-10", "artifacts": {"macos-arm64": {"url": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-darwin-arm64", "sha256": "f7f70f57dac1616d17edc0d010469648222642bf3462e09c05bca26b38f3dfdb"}, "macos-x64": {"url": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-darwin-amd64", "sha256": "792fd7866a79ebb74d6cdbc01af0d8263e1814a0354911cf1e210fbec16f5bfb"}, "linux-x64": {"url": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-linux-amd64", "sha256": "9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636"}, "linux-arm64": {"url": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-linux-arm64", "sha256": "0e14a036322eeb1fc55e266acafeb8490e523ed99f9232034ae74861e2339879"}, "windows-x64": {"url": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-windows-amd64.exe", "sha256": "3f42442c77ed8fee218186376cb2bfdfc52a4d2d5ecbf08c5552a290d3d08fdd"}, "windows-arm64": {"url": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-windows-arm64.exe", "sha256": "6bf0f849c876ad772fcc7d228a0daac31fff4a6bc36b5d22e45982ef7ea02624"}}, "read": {"platforms": ["macOS"], "extractor": 3}}
-{"verb": "issues.create", "option": "description_file", "flags": ["--description-file"], "negation": "", "help": "Read description from file ('-' for stdin)", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "otp", "flags": ["--otp"], "negation": "", "help": "OTP token for auth, if necessary [$GITEA_SERVER_OTP]", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "password", "flags": ["--password", "--pwd"], "negation": "", "help": "Password for basic auth (will create token) [$GITEA_SERVER_PASSWORD]", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "scopes", "flags": ["--scopes"], "negation": "", "help": "Token scopes to add when creating a new token, separated by a comma [$GITEA_SCOPES]", "type": "str", "default": null, "choices": []}
-{"verb": "logins.add", "option": "url", "flags": ["--url", "-u"], "negation": "", "help": "Server URL [$GITEA_SERVER_URL]", "type": "str", "default": "https://gitea.com", "choices": []}
-{"verb": "logins.add", "option": "user", "flags": ["--user"], "negation": "", "help": "User for basic auth (will create token) [$GITEA_SERVER_USER]", "type": "str", "default": null, "choices": []}
-{"verb": "pulls.create", "option": "description_file", "flags": ["--description-file"], "negation": "", "help": "Read description from file ('-' for stdin)", "type": "str", "default": null, "choices": []}
+{"verb": "issues.create", "option": "description_file", "flags": ["--description-file"], "help": "Read description from file ('-' for stdin)", "type": "str"}
+{"verb": "logins.add", "option": "otp", "flags": ["--otp"], "help": "OTP token for auth, if necessary [$GITEA_SERVER_OTP]", "type": "str"}
+{"verb": "logins.add", "option": "password", "flags": ["--password", "--pwd"], "help": "Password for basic auth (will create token) [$GITEA_SERVER_PASSWORD]", "type": "str"}
+{"verb": "logins.add", "option": "scopes", "flags": ["--scopes"], "help": "Token scopes to add when creating a new token, separated by a comma [$GITEA_SCOPES]", "type": "str"}
+{"verb": "logins.add", "option": "url", "flags": ["--url", "-u"], "help": "Server URL [$GITEA_SERVER_URL]", "type": "str", "default": "https://gitea.com"}
+{"verb": "logins.add", "option": "user", "flags": ["--user"], "help": "User for basic auth (will create token) [$GITEA_SERVER_USER]", "type": "str"}
+{"verb": "pulls.create", "option": "description_file", "flags": ["--description-file"], "help": "Read description from file ('-' for stdin)", "type": "str"}

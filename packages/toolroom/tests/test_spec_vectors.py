@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from livery.strongroom import Digest, digest_of
+from livery.strongroom import Digest, cbor, digest_of
 from livery.toolroom import (
     HOSTS,
     STUBS_SCHEMA,
@@ -39,7 +39,6 @@ from livery.toolroom import (
     ed25519_verify,
     inspect_elf,
     mode_of,
-    normalize_option_type,
     parse_hosts,
     parse_stub_targets,
     patch_stub_targets_toml,
@@ -52,7 +51,6 @@ from livery.toolroom import (
     verify_pointer,
     version_key,
 )
-from livery.toolroom._record import _canonical_json as canonical
 
 VECTORS = Path(__file__).resolve().parents[1] / "spec" / "vectors"
 
@@ -140,8 +138,8 @@ def test_record_deployment_vector(case: dict[str, Any], tmp_path: Path) -> None:
     version = case["lines"][1]["version"]
     for host, expected in case["deployments"].items():
         deployment = resolve(record, version, host)
-        raw = canonical(deployment.to_json())
-        assert raw.decode("utf-8") == expected["canonical"]
+        raw = cbor.encode(deployment.to_cbor())
+        assert raw.hex() == expected["cbor_hex"]
         assert str(deployment.digest()) == expected["digest"]
 
 
@@ -154,7 +152,7 @@ def test_record_refusal_vector(case: dict[str, Any], tmp_path: Path) -> None:
     )
     with pytest.raises(RecordError) as raised:
         Record.load(path)
-    assert case["reason"] in str(raised.value)
+    assert raised.value.code == case["code"]
 
 
 @pytest.mark.parametrize("case", _params("lock.json", "canonical_cases"))
@@ -193,7 +191,7 @@ def test_lock_canonical_vector(case: dict[str, Any]) -> None:
 def test_lock_refusal_vector(case: dict[str, Any]) -> None:
     with pytest.raises(LockError) as raised:
         Lock.loads(case["toml"])
-    assert case["reason"] in str(raised.value)
+    assert raised.value.code == case["code"]
 
 
 def _vector_catalogue(data: dict[str, Any]) -> Catalogue:
@@ -243,6 +241,7 @@ def test_lock_resolution_refusal_vector(case: dict[str, Any]) -> None:
     ]
     with pytest.raises(LockError) as raised:
         resolve_lock(catalogue, requirements, hosts=hosts)
+    assert raised.value.code == case["code"]
     message = str(raised.value)
     for reason in case["reasons"]:
         assert reason in message
@@ -341,18 +340,20 @@ def test_pointer_signing_refusal_vector(case: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("case", _params("stubs.json", "ir_cases"))
 def test_stub_ir_vector(case: dict[str, Any]) -> None:
-    canon, opt_val = normalize_option_type(
-        case["type"], optional_value=bool(case["optional_value"])
+    opt = Option(
+        "flag",
+        type_name=case["type"],
+        optional_value=bool(case["optional_value"]),
     )
-    assert canon == case["expected_type"]
-    assert opt_val is case["expected_optional_value"]
+    assert opt.type_name == case["expected_type"]
+    assert opt.optional_value is case["expected_optional_value"]
 
 
 @pytest.mark.parametrize("case", _params("stubs.json", "ir_refusals"))
 def test_stub_ir_refusal_vector(case: dict[str, Any]) -> None:
     with pytest.raises(ValueError) as raised:
         if case["kind"] == "type":
-            normalize_option_type(case["type"])
+            Option("flag", type_name=case["type"])
         else:
             Option(case["name"])
     assert case["reason"] in str(raised.value)
@@ -466,4 +467,4 @@ def test_stub_python_refusal_vector(case: dict[str, Any]) -> None:
     spec = spec_from(case["surface"], name=case["name"], version=case["version"])
     with pytest.raises(NameCollision) as raised:
         render_python_stub(spec)
-    assert case["reason"] in str(raised.value)
+    assert raised.value.code == case["code"]

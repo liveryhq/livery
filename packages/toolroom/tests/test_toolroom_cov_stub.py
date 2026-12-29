@@ -128,7 +128,8 @@ def test_render_full_tree_hoisted_aliases_positionals_and_docstrings() -> None:
                     Option(
                         "sign",
                         ("--sign",),
-                        type_name="optvalue",
+                        type_name="str",
+                        optional_value=True,
                         help="Optional signing key.",
                     ),
                     Option(
@@ -300,11 +301,11 @@ def test_esc_summary_listed_tree_and_arg_lines_edge_cases() -> None:
     )
     assert "May be repeated" in list_line
 
-    (arr_line,) = _arg_lines(Option("tag", type_name="str[]", help="Tags."))
+    (arr_line,) = _arg_lines(Option("tag", type_name="list[str]", help="Tags."))
     assert "May be repeated" in arr_line
 
     (opt_line,) = _arg_lines(
-        Option("gpg_sign", type_name="optvalue", help="Sign commit.")
+        Option("gpg_sign", type_name="str", optional_value=True, help="Sign commit.")
     )
     assert "Value optional" in opt_line
 

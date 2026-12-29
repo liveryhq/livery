@@ -73,7 +73,7 @@ jobs:
             ${{ runner.temp }}/footman/toolroom/dotnet
             ${{ runner.temp }}/footman/toolroom/graphs
             ${{ runner.temp }}/footman/toolroom/indexes
-          key: tools-v3-sub-node-${{ runner.os }}-${{ runner.arch }}-e34e2dc4ccb5a291
+          key: tools-v3-sub-node-${{ runner.os }}-${{ runner.arch }}-3169492f54378571
           restore-keys: tools-v3-sub-node-${{ runner.os }}-${{ runner.arch }}-
       - name: "Enter the workspace"
         shell: bash

@@ -17,30 +17,41 @@ through standard library `subprocess`.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from livery.strongroom import digest_of
-from livery.toolroom._catalogue import Catalogue, CatalogueError, Listed
-from livery.toolroom._engine import npm_cli
+from livery.toolroom._catalogue import (
+    Catalogue,
+    CatalogueError,
+    runtime_of,
+)
+from livery.toolroom._engine import npm_cli, npm_isolation_env
 from livery.toolroom._lock import Graph, Lock, Locked
 from livery.toolroom._table import parse_exclude_newer
 
 
-def _run_resolver(argv: list[str], cwd: Path) -> int:
+def _run_resolver(
+    argv: list[str], cwd: Path, env: Mapping[str, str] | None = None
+) -> int:
     """Run a graph resolver subprocess in *cwd* and return its exit code."""
+    merged = dict(os.environ)
+    if env:
+        merged.update(env)
     try:
         completed = subprocess.run(
             argv,
             cwd=cwd,
-            env=dict(os.environ),
+            env=merged,
             capture_output=True,
             text=True,
             check=False,
@@ -50,8 +61,24 @@ def _run_resolver(argv: list[str], cwd: Path) -> int:
     return completed.returncode
 
 
-run_resolver: Callable[[list[str], Path], int] = _run_resolver
+run_resolver: Callable[..., int] = _run_resolver
 """Runs a delegated graph resolver subprocess; tests may replace this seam."""
+
+
+def _call_resolver(argv: list[str], cwd: Path, env: Mapping[str, str]) -> int:
+    """Invoke `run_resolver`, supporting legacy 2-arg test seams."""
+    fn: Any = run_resolver
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return int(fn(argv, cwd, env))
+    params = list(sig.parameters.values())
+    accepts_three = len(params) >= 3 or any(
+        p.kind == inspect.Parameter.VAR_POSITIONAL for p in params
+    )
+    if accepts_three:
+        return int(fn(argv, cwd, env))
+    return int(fn(argv, cwd))
 
 
 def _probe_version(argv: list[str]) -> str:
@@ -61,23 +88,16 @@ def _probe_version(argv: list[str]) -> str:
             argv,
             cwd=Path.cwd(),
             env=dict(os.environ),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            timeout=5.0,
             check=False,
         )
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return ""
     match = re.search(r"\d+(?:\.\d+)+", completed.stdout + completed.stderr)
     return match[0] if match else ""
-
-
-def runtime_of(listed: Listed) -> str:
-    """Runtime a tool uses (`node`/`bun` for npm, `dotnet` for dotnet, else empty)."""
-    if listed.kind == "npm":
-        return listed.runtime or "node"
-    if listed.kind == "dotnet":
-        return "dotnet"
-    return ""
 
 
 def _exclude_newer_iso(value: datetime | str | None) -> str:
@@ -102,17 +122,19 @@ def resolve_pypi_graph(
     version: str,
     *,
     python_version: str = "",
-    uv: str = "uv",
+    uv: str | Path = "uv",
     uv_version: str = "",
+    runtime_exe: Path | None = None,
     exclude_newer: datetime | str | None = None,
 ) -> tuple[Graph | None, str]:
     """Resolve *package* at *version* to a PEP 751 `pylock.toml` `Graph`.
 
-    Uses `uv pip compile --format pylock.toml --universal --quiet --no-header`
-    `--no-annotate`, which is byte-deterministic and embeds SHA-256 hashes for
-    every wheel and source distribution. Line endings are normalised to LF
-    before hashing so POSIX and Windows produce identical locks.
+    Uses `uv pip compile --no-config --format pylock.toml --universal --quiet`
+    `--no-header --no-annotate`, which is byte-deterministic and embeds SHA-256
+    hashes for every wheel and source distribution. Line endings are normalised
+    to LF before hashing so POSIX and Windows produce identical locks.
     """
+    uv_cmd = str(uv)
     cutoff = _exclude_newer_iso(exclude_newer)
     with tempfile.TemporaryDirectory() as scratch:
         where = Path(scratch)
@@ -120,28 +142,32 @@ def resolve_pypi_graph(
         wanted.write_text(f"{package}=={version}\n", encoding="utf-8")
         target = where / "pylock.toml"
         argv = [
-            uv,
+            uv_cmd,
             "pip",
             "compile",
+            "--no-config",
             "--format",
             "pylock.toml",
             "--universal",
             "--quiet",
             "--no-header",
             "--no-annotate",
+            "--no-python-downloads",
         ]
+        if runtime_exe is not None:
+            argv.append(f"--python={runtime_exe}")
         if python_version:
             argv.append(f"--python-version={python_version}")
         if cutoff:
             argv.append(f"--exclude-newer={cutoff}")
         argv.extend([f"--output-file={target}", str(wanted)])
-        code = run_resolver(argv, where)
+        code = _call_resolver(argv, where, {})
         if code != 0 or not target.is_file():
             if code == -1:
-                return None, f"{uv} is not available"
+                return None, f"{uv_cmd} is not available"
             return None, f"uv could not resolve it (exit {code})"
         content = target.read_bytes().decode("utf-8").replace("\r\n", "\n")
-    resolved_ver = uv_version or _probe_version([uv, "--version"])
+    resolved_ver = uv_version or _probe_version([uv_cmd, "--version"])
     by = f"uv {resolved_ver}".strip()
     return Graph("pylock", digest_of(content.encode("utf-8")), content, by=by), ""
 
@@ -153,9 +179,19 @@ def resolve_npm_graph(
     runtime: str = "node",
     node: Path | None = None,
     node_version: str = "",
+    bun: Path | None = None,
+    bun_version: str = "",
     exclude_newer: datetime | str | None = None,
 ) -> tuple[Graph | None, str]:
-    """Resolve *package* at *version* to an npm `package-lock.json` `Graph`."""
+    """Resolve *package* at *version* to `package-lock.json` or `bun.lock`."""
+    if runtime == "bun":
+        return _resolve_bun_graph(
+            package,
+            version,
+            bun=bun,
+            bun_version=bun_version,
+            exclude_newer=exclude_newer,
+        )
     if runtime and runtime != "node":
         return None, f"a graph of a {runtime} tool is not written yet"
     if node is None:
@@ -184,7 +220,8 @@ def resolve_npm_graph(
         ]
         if cutoff:
             argv.append(f"--before={cutoff}")
-        code = run_resolver(argv, where)
+        iso_env = npm_isolation_env(where)
+        code = _call_resolver(argv, where, iso_env)
         written = where / "package-lock.json"
         if code != 0 or not written.is_file():
             return None, f"npm could not resolve it (exit {code})"
@@ -194,6 +231,42 @@ def resolve_npm_graph(
     return Graph("npm-lock", digest_of(content.encode("utf-8")), content, by=by), ""
 
 
+def _resolve_bun_graph(
+    package: str,
+    version: str,
+    *,
+    bun: Path | None = None,
+    bun_version: str = "",
+    exclude_newer: datetime | str | None = None,
+) -> tuple[Graph | None, str]:
+    """Resolve *package* at *version* to a Bun text `bun.lock` `Graph`."""
+    _ = exclude_newer
+    if bun is None:
+        return None, "bun is not materialised here; the next lock writes it"
+    with tempfile.TemporaryDirectory() as scratch:
+        where = Path(scratch)
+        (where / "package.json").write_text(
+            json.dumps(
+                {
+                    "name": "graph",
+                    "version": "0.0.0",
+                    "dependencies": {package: version},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        argv = [str(bun), "install", "--lockfile-only"]
+        code = _call_resolver(argv, where, npm_isolation_env(where))
+        written = where / "bun.lock"
+        if code != 0 or not written.is_file():
+            return None, f"bun could not resolve it (exit {code})"
+        content = written.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    resolved_ver = bun_version or _probe_version([str(bun), "--version"])
+    by = f"bun {resolved_ver}".strip()
+    return Graph("bun-lock", digest_of(content.encode("utf-8")), content, by=by), ""
+
+
 def resolve_graph(
     package: str,
     version: str,
@@ -201,10 +274,13 @@ def resolve_graph(
     kind: str,
     runtime: str = "",
     python_version: str = "",
-    uv: str = "uv",
+    uv: str | Path = "uv",
     uv_version: str = "",
+    runtime_exe: Path | None = None,
     node: Path | None = None,
     node_version: str = "",
+    bun: Path | None = None,
+    bun_version: str = "",
     exclude_newer: datetime | str | None = None,
 ) -> tuple[Graph | None, str]:
     """Resolve *package* at *version* for delegated installer *kind*."""
@@ -215,6 +291,7 @@ def resolve_graph(
             python_version=python_version,
             uv=uv,
             uv_version=uv_version,
+            runtime_exe=runtime_exe,
             exclude_newer=exclude_newer,
         )
     if kind == "npm":
@@ -224,6 +301,8 @@ def resolve_graph(
             runtime=runtime or "node",
             node=node,
             node_version=node_version,
+            bun=bun,
+            bun_version=bun_version,
             exclude_newer=exclude_newer,
         )
     return None, f"unsupported delegated graph kind {kind!r}"
@@ -246,10 +325,13 @@ def with_graphs(
     kept: Lock | None = None,
     relock: Iterable[str] = (),
     python_version: str = "",
-    uv: str = "uv",
+    uv: str | Path = "uv",
     uv_version: str = "",
+    runtime_exe: Path | None = None,
     node: Path | None = None,
     node_version: str = "",
+    bun: Path | None = None,
+    bun_version: str = "",
     exclude_newer: datetime | str | None = None,
     resolver: Callable[..., tuple[Graph | None, str]] | None = None,
 ) -> tuple[Lock, list[str]]:
@@ -279,6 +361,13 @@ def with_graphs(
         if standing is not None:
             tools[name] = replace(locked, graph=standing)
             continue
+        extra: dict[str, Any] = {}
+        if runtime_exe is not None:
+            extra["runtime_exe"] = runtime_exe
+        if bun is not None:
+            extra["bun"] = bun
+        if bun_version:
+            extra["bun_version"] = bun_version
         graph, why = resolve_fn(
             listed.package or name,
             locked.version,
@@ -290,6 +379,7 @@ def with_graphs(
             node=node,
             node_version=node_version,
             exclude_newer=exclude_newer,
+            **extra,
         )
         if graph is None:
             notes.append(f"graphs: {name} {locked.version}: {why}")

@@ -26,11 +26,8 @@ SHA = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
 def _option(help_text: str = "The option.", **over: Any) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "flags": ["--opt"],
-        "negation": "",
         "help": help_text,
         "type": "bool",
-        "default": None,
-        "choices": [],
     }
     fields.update(over)
     return fields
@@ -165,7 +162,7 @@ def test_a_verb_off_the_shape_is_refused_naming_the_field() -> None:
         _record(_delta(1, "1", _surface(verbs={"build": _verb(lead=1)})))
     with pytest.raises(RecordError, match=r"verb 'build': options is not an object"):
         _record(_delta(1, "1", _surface(verbs={"build": _verb(options=[])})))
-    with pytest.raises(RecordError, match=r"option 'x' carries exactly flags"):
+    with pytest.raises(RecordError, match=r"option 'x' carries no flags"):
         _record(_delta(1, "1", _surface(verbs={"build": _verb(options={"x": {}})})))
     with pytest.raises(RecordError, match=r"option 'x': help is not a string"):
         _record(
@@ -344,11 +341,8 @@ def test_an_observation_orders_verbs_and_options_by_name() -> None:
     assert list(one.verbs["run"]) == ["help", "wraps", "positional", "lead", "options"]
     assert list(one.verbs["run"]["options"]["a"]) == [
         "flags",
-        "negation",
         "help",
         "type",
-        "default",
-        "choices",
     ]
 
 

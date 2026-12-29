@@ -41,22 +41,22 @@
     {
       "id": "wrong-schema",
       "toml": "schema = 99\nhosts = [\"linux-x64\"]\n",
-      "reason": "not a lock of schema 1"
+      "code": "invalid_lock"
     },
     {
       "id": "graph-digest-mismatch",
       "toml": "schema = 1\nhosts = [\"linux-x64\"]\n\n[tools.ruff]\nversion = \"0.16.0\"\n\n[tools.ruff.graph]\nformat = \"pylock\"\ndigest = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\ncontent = \"lock-version = \\\"1.0\\\"\\n\"\n",
-      "reason": "graph content digest is"
+      "code": "invalid_graph"
     },
     {
       "id": "unknown-graph-format",
       "toml": "schema = 1\nhosts = [\"linux-x64\"]\n\n[tools.ruff]\nversion = \"0.16.0\"\n\n[tools.ruff.graph]\nformat = \"cargo-lock\"\ndigest = \"sha256:ef1115179d1063a7a92b3354338537a809fd6cee61d93f2e92069e213c3d2db6\"\ncontent = \"lock-version = \\\"1.0\\\"\\n\"\n",
-      "reason": "format 'cargo-lock'"
+      "code": "invalid_graph"
     },
     {
       "id": "invalid-toml",
       "toml": "schema = [unterminated\n",
-      "reason": "not a lock"
+      "code": "invalid_lock"
     }
   ],
   "resolution_cases": [
@@ -117,6 +117,7 @@
         { "spec": "node>=23", "site": "packages/a/workshop.toml" },
         { "spec": "node<23", "site": "packages/b/workshop.toml" }
       ],
+      "code": "constraint_unsatisfied",
       "reasons": ["node>=23 (packages/a/workshop.toml)", "node<23 (packages/b/workshop.toml)"]
     }
   ]

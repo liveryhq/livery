@@ -26,8 +26,12 @@ def test_importing_the_root_loads_no_module_of_the_package() -> None:
 
 
 def test_one_name_loads_only_the_module_that_defines_it() -> None:
+    assert _loaded_after("from livery.toolroom import OPTION_TYPES") == [
+        "livery.toolroom._surface"
+    ]
     assert _loaded_after("from livery.toolroom import HOSTS") == [
-        "livery.toolroom._record"
+        "livery.toolroom._errors",
+        "livery.toolroom._record",
     ]
 
 

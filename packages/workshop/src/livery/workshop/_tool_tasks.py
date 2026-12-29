@@ -162,7 +162,8 @@ def tools_add(
     lock = write_lock(root)
     _report(lock)
     name = Requirement.parse(requirement).name
-    (made,) = materialise(root, (name,))
+    results = materialise(root, (name,))
+    made = next(m for m in results if m.receipt is not None and m.receipt.tool == name)
     assert made.receipt is not None  # strict: a refusal never reaches here
     where = made.receipt.tool_dir
     state = "installed" if made.installed else "present"

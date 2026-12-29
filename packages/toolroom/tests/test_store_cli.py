@@ -302,6 +302,34 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
         ),
     ).save(extra_dir)
     Record(
+        "python",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(entry_points=(_entry_name("python"),), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "3.14.0",
+                "2026-01-01",
+                {HERE: Artifact("https://origin.test/python.zip", "0" * 64)},
+            ),
+        ),
+    ).save(extra_dir)
+    Record(
+        "uv",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(entry_points=(_entry_name("uv"),), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "0.6.0",
+                "2026-01-01",
+                {HERE: Artifact("https://origin.test/uv.zip", "0" * 64)},
+            ),
+        ),
+    ).save(extra_dir)
+    Record(
         "node",
         kind="download",
         hosts=(HERE,),
@@ -391,11 +419,11 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
         == 0
     )
     captured = capsys.readouterr()
-    assert "toolroom.lock: 5 tool(s)" in captured.out
+    assert "toolroom.lock: 7 tool(s)" in captured.out
     assert "note:" in captured.out
     assert "graphs: biome 1.0.0: no npm resolver" in captured.err
     lock = Lock.load(proj / LOCK_FILE)
-    assert {"tea", "ruff", "ty", "biome", "node"} == set(lock.tools)
+    assert {"tea", "ruff", "ty", "biome", "node", "python", "uv"} == set(lock.tools)
     assert lock.tools["ruff"].graph is not None
     # Keeping existing lock on re-lock without --relock.
     assert (
@@ -781,6 +809,36 @@ def test_cli_lock_honours_exclude_newer_flag_and_config(
 ) -> None:
     """`toolroom lock` applies `[toolroom] exclude-newer` and `--exclude-newer`."""
     records_dir = tmp_path / "records"
+    Record(
+        "python",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(entry_points=(_entry_name("python"),), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "3.14.0",
+                "2026-01-01",
+                {HERE: Artifact("https://origin.test/python.zip", "0" * 64)},
+                published_at="2026-01-01T00:00:00Z",
+            ),
+        ),
+    ).save(records_dir)
+    Record(
+        "uv",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(entry_points=(_entry_name("uv"),), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "0.6.0",
+                "2026-01-01",
+                {HERE: Artifact("https://origin.test/uv.zip", "0" * 64)},
+                published_at="2026-01-01T00:00:00Z",
+            ),
+        ),
+    ).save(records_dir)
     Record(
         "demo",
         kind="pypi",

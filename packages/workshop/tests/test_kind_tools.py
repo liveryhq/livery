@@ -136,19 +136,66 @@ def _records(root: Path, *records: Record) -> None:
         record.save(root / "records")
 
 
+def _python(*versions: str) -> Record:
+    """python, the archive a pypi tool runs on, on the three hosts."""
+    return Record(
+        "python",
+        kind="download",
+        hosts=THREE,
+        layout=Layout(entry_points=("bin/python3",), paths=("bin",)),
+        deltas=tuple(
+            RecordDelta(
+                n,
+                v,
+                "",
+                {
+                    host: Artifact(f"https://x/python/{v}/{host}.tar.gz", SHA)
+                    for host in THREE
+                },
+            )
+            for n, v in enumerate(versions, start=1)
+        ),
+    )
+
+
+def _uv(*versions: str) -> Record:
+    """uv, the archive a pypi tool installs through, on the three hosts."""
+    return Record(
+        "uv",
+        kind="download",
+        hosts=THREE,
+        layout=Layout(entry_points=("uv",), paths=(".",)),
+        deltas=tuple(
+            RecordDelta(
+                n,
+                v,
+                "",
+                {
+                    host: Artifact(f"https://x/uv/{v}/{host}.tar.gz", SHA)
+                    for host in THREE
+                },
+            )
+            for n, v in enumerate(versions, start=1)
+        ),
+    )
+
+
 def _python_tools(*versions: str) -> list[Record]:
     """A record per tool a python workspace requires, at *versions*."""
     return [
-        Record(name, kind="pypi", deltas=_read(*versions))
-        for name in (
-            "uv",
-            "ruff",
-            "pytest",
-            "basedpyright",
-            "mypy",
-            "ty",
-            "pyrefly",
-        )
+        _python(*versions),
+        _uv(*versions),
+        *(
+            Record(name, kind="pypi", deltas=_read(*versions))
+            for name in (
+                "ruff",
+                "pytest",
+                "basedpyright",
+                "mypy",
+                "ty",
+                "pyrefly",
+            )
+        ),
     ]
 
 
@@ -421,14 +468,14 @@ def test_a_python_package_with_no_tool_of_its_own_resolves_uv_and_its_steps_tool
     assert {r.name for r in declared if r.site == "the base"} == {"uv"}
     lock = _tools.write_lock(root)
     assert {name: entry.version for name, entry in lock.tools.items()} == dict.fromkeys(
-        {r.name for r in declared}, "1.1.0"
+        {r.name for r in declared} | {"python"}, "1.1.0"
     )
     assert lock.hosts == _tools.DEFAULT_HOSTS
     assert Lock.load(root / "toolroom.lock") == lock
     # The profile is the sites' names, and nothing in code lists them.
     from livery.workshop._env_tasks import tool_profile
 
-    assert set(tool_profile(root)) == set(lock.tools)
+    assert set(tool_profile(root)) == {r.name for r in declared}
     source = (Path(_tools.__file__).parent / "_env_tasks.py").read_text(
         encoding="utf-8"
     )
@@ -499,8 +546,75 @@ def test_the_root_keeps_its_python_tools_beside_a_native_member_while_it_lists_p
 def test_add_declares_at_the_project_site_and_locks_with_no_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    import io
+    import zipfile
+
+    from livery.strongroom import Store as ObjectStore
+    from livery.strongroom import digest_of
+
+    def _zip(members: dict[str, bytes]) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            for member, data in members.items():
+                archive.writestr(member, data)
+        return buf.getvalue()
+
     root = _workspace(tmp_path, monkeypatch)
-    _records(root, Record("git-cliff", kind="pypi", deltas=_read("2.0.0", "2.1.0")))
+    py_payload = _zip({"bin/python3": b"#!/bin/sh\necho python\n"})
+    uv_payload = _zip({"uv": b"#!/bin/sh\necho uv\n"})
+    mirror = ObjectStore.create(root / "mirror")
+    mirror.put(py_payload)
+    mirror.put(uv_payload)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n\n'
+        '[toolroom]\nindex = "records"\nsources = ["mirror"]\n'
+    )
+    _records(
+        root,
+        Record(
+            "python",
+            kind="download",
+            hosts=THREE,
+            layout=Layout(entry_points=("bin/python3",), paths=("bin",)),
+            deltas=tuple(
+                RecordDelta(
+                    n,
+                    v,
+                    "",
+                    {
+                        host: Artifact(
+                            f"https://x/python/{v}/{host}.zip",
+                            digest_of(py_payload).encoded,
+                        )
+                        for host in THREE
+                    },
+                )
+                for n, v in enumerate(("1.0.0", "1.1.0"), start=1)
+            ),
+        ),
+        Record(
+            "uv",
+            kind="download",
+            hosts=THREE,
+            layout=Layout(entry_points=("uv",), paths=(".",)),
+            deltas=tuple(
+                RecordDelta(
+                    n,
+                    v,
+                    "",
+                    {
+                        host: Artifact(
+                            f"https://x/uv/{v}/{host}.zip",
+                            digest_of(uv_payload).encoded,
+                        )
+                        for host in THREE
+                    },
+                )
+                for n, v in enumerate(("1.0.0", "1.1.0"), start=1)
+            ),
+        ),
+        Record("git-cliff", kind="pypi", deltas=_read("2.0.0", "2.1.0")),
+    )
     import socket
 
     def no_network(*args: object, **kwargs: object) -> None:
@@ -520,8 +634,8 @@ def test_add_declares_at_the_project_site_and_locks_with_no_network(
     _tool_tasks.tools_add("git-cliff>=2.0")
     out = capsys.readouterr().out
     assert "workshop.toml: [toolroom] requires git-cliff>=2.0" in out
-    # The base's uv, the step's pytest, and this one.
-    assert "git-cliff 2.1.0" in out and "toolroom.lock: 3 tool(s)" in out
+    # The base's uv, the step's pytest, python (runtime), and this one.
+    assert "git-cliff 2.1.0" in out and "toolroom.lock: 4 tool(s)" in out
     assert "git-cliff 2.1.0: installed at" in out and "receipt written" in out
     assert (root / ".toolroom" / "receipts" / "git-cliff.json").is_file()
     contract = (root / "workshop.toml").read_text(encoding="utf-8")
@@ -691,7 +805,10 @@ def test_a_pypi_graph_names_no_path_of_the_run_that_wrote_it(
     graph, why = resolve_pypi_graph("pytest", "9.1.1", python_version="3.12")
     assert why == "" and graph is not None and graph.format == "pylock"
     argv = seen[0]
-    assert argv[1:5] == ["pip", "compile", "--format", "pylock.toml"]
+    assert argv[1:3] == ["pip", "compile"]
+    assert "--no-config" in argv and "--no-python-downloads" in argv
+    fmt = argv.index("--format")
+    assert argv[fmt + 1] == "pylock.toml"
     assert "--no-header" in argv and "--no-annotate" in argv
 
 
@@ -958,7 +1075,7 @@ def test_a_runtime_inherits_the_scope_of_the_tool_that_runs_on_it(
     from livery.toolroom import Scope
 
     assert added[-1] == Requirement(
-        "dotnet", site="dotnet_coverage (dotnet)", scope=Scope(("windows",))
+        "dotnet", site="runtime of dotnet_coverage", scope=Scope(("windows",))
     )
     # A site requiring the SDK everywhere needs no scoped copy.
     everywhere = _tools.with_runtimes(
@@ -1182,13 +1299,26 @@ def test_the_catalogue_reads_an_index_directory_through_the_machines_store(
     index = root / "index"
     store = Store.create(index)
     pointer: dict[str, dict[str, Any]] = {}
-    from livery.toolroom import encode_envelope, encode_pointer_payload
+    from livery.toolroom import encode_envelope, encode_pointer_payload, resolve
 
     for record in _python_tools("1.0.0", "1.1.0"):
         core_doc = {
             "tool": record.to_json(),
             "versions": [
-                {"version": delta.version, "date": delta.date}
+                {
+                    "version": delta.version,
+                    "date": delta.date,
+                    **(
+                        {
+                            "hosts": {
+                                host: resolve(record, delta.version, host).to_json()
+                                for host in delta.hosts
+                            }
+                        }
+                        if delta.hosts
+                        else {}
+                    ),
+                }
                 for delta in record.deltas
             ],
         }
@@ -1576,7 +1706,7 @@ class _Probing:
         from livery.toolroom import Ensured, _engine
 
         self.calls.append((name, kind, min_version))
-        if kind == "system-check":
+        if kind == "system":
             answer = self.answers[name]
             if isinstance(answer, Exception):
                 raise answer
@@ -1633,19 +1763,19 @@ def test_a_host_copy_absent_or_below_the_floor_is_passed_over_for_the_stores(
     root = _allowing_tea(tmp_path, monkeypatch, floor="1.0")
     _Probing.answers = {
         "tea": StoreError(
-            "tea: not on PATH; a system-check tool is the machine's own and the"
+            "tea: not on PATH; a system tool is the machine's own and the"
             " store installs nothing for it"
         )
     }
     (made,) = _tools.materialise(root, ("tea",))
     assert made.receipt is not None and made.receipt.source == "store"
     assert made.installed and made.note == (
-        "tea: not on PATH; a system-check tool is the machine's own and the store"
+        "tea: not on PATH; a system tool is the machine's own and the store"
         " installs nothing for it; the store's 1.0.0 serves"
     )
     # The host was asked first, held to the requirement's floor, then the store.
     assert _Probing.calls == [
-        ("tea", "system-check", "1.0"),
+        ("tea", "system", "1.0"),
         ("tea", "download", ""),
     ]
     _Probing.calls = []
@@ -1687,10 +1817,10 @@ def test_a_satisfying_host_copy_serves_and_a_fresh_receipt_is_reused_without_a_p
     receipt = made.receipt
     assert receipt is not None and receipt.source == "host" and not made.installed
     assert receipt.version == "1.0.0" and receipt.answered == "1.2.0"
-    assert receipt.mode == "none" and receipt.tool_dir == str(host_bin)
+    assert receipt.mode == "link" and receipt.tool_dir == str(host_bin)
     assert receipt.stamp["path"] == str(found) and receipt.stamp["size"] == "10"
     # The store was never asked to install anything.
-    assert _Probing.calls == [("tea", "system-check", "")]
+    assert _Probing.calls == [("tea", "system", "")]
     written = _tools.tool_receipts(root)["tea"]
     assert written == receipt
     assert _tools.drift(root).get("tea", "") == ""
@@ -1702,7 +1832,7 @@ def test_a_satisfying_host_copy_serves_and_a_fresh_receipt_is_reused_without_a_p
     # The file changed under the receipt: the next sync probes again.
     found.write_bytes(b"#!/bin/sh\necho tea\n")
     (probed,) = _tools.materialise(root, ("tea",))
-    assert _Probing.calls == [("tea", "system-check", "")]
+    assert _Probing.calls == [("tea", "system", "")]
     assert probed.receipt is not None and probed.receipt.stamp["size"] == "19"
 
 
@@ -1713,10 +1843,10 @@ def test_a_missing_system_tool_refuses_unless_it_is_optional(
     from livery.toolroom import StoreError
 
     missing = (
-        "dock: not on PATH; a system-check tool is the machine's own and the"
+        "dock: not on PATH; a system tool is the machine's own and the"
         " store installs nothing for it"
     )
-    dock = Record("dock", kind="system-check", deltas=_read("1.0.0"))
+    dock = Record("dock", kind="system", deltas=_read("1.0.0"))
     # The refusal first: a required tool absent from the host stops a
     # strict materialisation, and a lenient one reports it.
     root = _workspace(tmp_path, monkeypatch, tools='requires = ["dock"]\n')
@@ -1744,7 +1874,7 @@ def test_the_sync_names_the_host_served_tools_and_the_copies_passed_over(
     from livery.workshop import _env_tasks, _sync
 
     hosted = _tools.ToolReceipt(
-        "cmake", "4.4.2", HERE, "download", "none", source="host", answered="4.5.0"
+        "cmake", "4.4.2", HERE, "download", "link", source="host", answered="4.5.0"
     )
     stored = _tools.ToolReceipt("ninja", "1.13.0", HERE, "download", "path")
     assert _env_tasks.served_by(stored) == "store 1.13.0"
@@ -1769,26 +1899,93 @@ def test_exclude_newer_config_and_override(
     """[toolroom] exclude-newer filters recent releases; CLI overrides config."""
     dated_python = [
         Record(
-            name,
-            kind="pypi",
+            "python",
+            kind="download",
+            hosts=THREE,
+            layout=Layout(entry_points=("bin/python3",), paths=("bin",)),
             deltas=(
                 RecordDelta(
-                    1, "1.0.0", "2026-01-01", {}, surface=Surface(("Linux",), 1, "A.")
+                    1,
+                    "1.0.0",
+                    "2026-01-01",
+                    {
+                        host: Artifact(f"https://x/python/1.0.0/{host}.tar.gz", SHA)
+                        for host in THREE
+                    },
+                    published_at="2026-01-01T00:00:00Z",
                 ),
                 RecordDelta(
-                    2, "1.1.0", "2026-02-01", {}, surface=Surface(("Linux",), 1)
+                    2,
+                    "1.1.0",
+                    "2026-02-01",
+                    {
+                        host: Artifact(f"https://x/python/1.1.0/{host}.tar.gz", SHA)
+                        for host in THREE
+                    },
+                    published_at="2026-02-01T00:00:00Z",
                 ),
             ),
-        )
-        for name in (
+        ),
+        Record(
             "uv",
-            "ruff",
-            "pytest",
-            "basedpyright",
-            "mypy",
-            "ty",
-            "pyrefly",
-        )
+            kind="download",
+            hosts=THREE,
+            layout=Layout(entry_points=("uv",), paths=(".",)),
+            deltas=(
+                RecordDelta(
+                    1,
+                    "1.0.0",
+                    "2026-01-01",
+                    {
+                        host: Artifact(f"https://x/uv/1.0.0/{host}.tar.gz", SHA)
+                        for host in THREE
+                    },
+                    published_at="2026-01-01T00:00:00Z",
+                ),
+                RecordDelta(
+                    2,
+                    "1.1.0",
+                    "2026-02-01",
+                    {
+                        host: Artifact(f"https://x/uv/1.1.0/{host}.tar.gz", SHA)
+                        for host in THREE
+                    },
+                    published_at="2026-02-01T00:00:00Z",
+                ),
+            ),
+        ),
+        *(
+            Record(
+                name,
+                kind="pypi",
+                deltas=(
+                    RecordDelta(
+                        1,
+                        "1.0.0",
+                        "2026-01-01",
+                        {},
+                        surface=Surface(("Linux",), 1, "A."),
+                        published_at="2026-01-01T00:00:00Z",
+                    ),
+                    RecordDelta(
+                        2,
+                        "1.1.0",
+                        "2026-02-01",
+                        {},
+                        surface=Surface(("Linux",), 1),
+                        published_at="2026-02-01T00:00:00Z",
+                    ),
+                ),
+            )
+            for name in (
+                "ruff",
+                "pytest",
+                "basedpyright",
+                "mypy",
+                "ty",
+                "pyrefly",
+            )
+        ),
     ]
     tea = Record(
         "tea",
@@ -1840,7 +2037,7 @@ def test_exclude_newer_config_and_override(
 def test_strict_deployed_tool_never_falls_back_to_ambient_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Store tools must come from .toolroom receipts; only system-check uses PATH."""
+    """Store tools must come from .toolroom receipts; only system uses PATH."""
     import os
     import stat
 
@@ -1861,14 +2058,14 @@ def test_strict_deployed_tool_never_falls_back_to_ambient_path(
         assert _tools.try_deployed_tool(ws, tool) is None
         with pytest.raises(Failed, match="is not on PATH"):
             _tools.deployed_tool(ws, tool)
-    # system-check receipt allows PATH lookup.
+    # system receipt allows PATH lookup.
     receipts = ws / ".toolroom" / "receipts"
     receipts.mkdir(parents=True)
     ToolReceipt(
         tool="git",
         version="2.56.1",
         host=HERE,
-        kind="system-check",
+        kind="system",
         mode="none",
     ).save(receipts / "git.json")
     found_git = _tools.try_deployed_tool(ws, "git")

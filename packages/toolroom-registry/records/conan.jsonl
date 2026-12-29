@@ -2,77 +2,77 @@
 {"version": "2.32.0", "date": "2026-09-26", "artifacts": {"macos-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.32.0/conan-2.32.0-macos-arm64.tgz", "sha256": "01899c543f81411b4c190e41998049ff203b8a06a09fa3d9039ecc9da7b6f5a4"}, "macos-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.32.0/conan-2.32.0-macos-x86_64.tgz", "sha256": "ecc0502c0dc844cef899afb0fb1a40e26841e215bd5e80e8152d03e8b6445a94"}, "linux-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.32.0/conan-2.32.0-linux-x86_64.tgz", "sha256": "b99431cb9bea48b5a1b5b5415f003ef509e92f4d0dd62f4ca21f2209f4e85eb6"}, "linux-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.32.0/conan-2.32.0-linux-aarch64.tgz", "sha256": "a5f829b5aef4e750edba6b25871d0a7eac3c0f446797e915227fbe145b3d4eed"}, "windows-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.32.0/conan-2.32.0-windows-x86_64.zip", "sha256": "cd579d5a1af72905efde23ec93b6b6c73f013477ca5fde618eb213fe971a7690"}, "windows-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.32.0/conan-2.32.0-windows-arm64.zip", "sha256": "a02a4ac8e5a8c743980ba5066a6b9398c79ae52eab998bf53375ae96c7a96b91"}}, "read": {"platforms": ["macOS"], "extractor": 4, "help": "Consumer commands"}}
 {"verb": "", "help": "Consumer commands", "wraps": false, "positional": "any", "lead": ""}
 {"verb": "cache", "help": "Perform file operations in the local cache (of recipes and/or packages).", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "cache", "option": "core_conf", "flags": ["--core-conf", "-cc"], "negation": "", "help": "Define core configuration, overwriting global.conf values", "type": "str", "default": null, "choices": []}
-{"verb": "cache", "option": "out_file", "flags": ["--out-file"], "negation": "", "help": "Write the output of the command to the specified file instead of stdout", "type": "str", "default": null, "choices": []}
-{"verb": "cache", "option": "v", "flags": ["-v"], "negation": "", "help": "Level of detail of the output", "type": "str", "default": null, "choices": []}
+{"verb": "cache", "option": "core_conf", "flags": ["--core-conf", "-cc"], "help": "Define core configuration, overwriting global.conf values", "type": "str"}
+{"verb": "cache", "option": "out_file", "flags": ["--out-file"], "help": "Write the output of the command to the specified file instead of stdout", "type": "str"}
+{"verb": "cache", "option": "v", "flags": ["-v"], "help": "Level of detail of the output", "type": "str"}
 {"verb": "create", "help": "Create a package.", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "create", "option": "build", "flags": ["--build", "-b"], "negation": "", "help": "Optional, specify which packages to build from source", "type": "str", "default": null, "choices": []}
-{"verb": "create", "option": "build_require", "flags": ["--build-require"], "negation": "", "help": "Whether the package being created is a build-require (to be used as tool_requires() by other packages)", "type": "bool", "default": null, "choices": []}
-{"verb": "create", "option": "build_test", "flags": ["--build-test", "-bt"], "negation": "", "help": "Same as '--build' but only for the test_package requires", "type": "str", "default": null, "choices": []}
-{"verb": "create", "option": "core_conf", "flags": ["--core-conf", "-cc"], "negation": "", "help": "Define core configuration, overwriting global.conf values", "type": "str", "default": null, "choices": []}
-{"verb": "create", "option": "format", "flags": ["--format", "-f"], "negation": "", "help": "Select the output format: json", "type": "str", "default": null, "choices": []}
-{"verb": "create", "option": "out_file", "flags": ["--out-file"], "negation": "", "help": "Write the output of the command to the specified file instead of stdout", "type": "str", "default": null, "choices": []}
-{"verb": "create", "option": "test_folder", "flags": ["--test-folder", "-tf"], "negation": "", "help": "Alternative test folder name", "type": "str", "default": null, "choices": []}
-{"verb": "create", "option": "test_missing", "flags": ["--test-missing", "-tm"], "negation": "", "help": "Run the test_package checks only if the package is built from source but not if it already existed (using --build=missing)", "type": "bool", "default": null, "choices": []}
-{"verb": "create", "option": "v", "flags": ["-v"], "negation": "", "help": "Level of detail of the output", "type": "str", "default": null, "choices": []}
+{"verb": "create", "option": "build", "flags": ["--build", "-b"], "help": "Optional, specify which packages to build from source", "type": "str"}
+{"verb": "create", "option": "build_require", "flags": ["--build-require"], "help": "Whether the package being created is a build-require (to be used as tool_requires() by other packages)", "type": "bool"}
+{"verb": "create", "option": "build_test", "flags": ["--build-test", "-bt"], "help": "Same as '--build' but only for the test_package requires", "type": "str"}
+{"verb": "create", "option": "core_conf", "flags": ["--core-conf", "-cc"], "help": "Define core configuration, overwriting global.conf values", "type": "str"}
+{"verb": "create", "option": "format", "flags": ["--format", "-f"], "help": "Select the output format: json", "type": "str"}
+{"verb": "create", "option": "out_file", "flags": ["--out-file"], "help": "Write the output of the command to the specified file instead of stdout", "type": "str"}
+{"verb": "create", "option": "test_folder", "flags": ["--test-folder", "-tf"], "help": "Alternative test folder name", "type": "str"}
+{"verb": "create", "option": "test_missing", "flags": ["--test-missing", "-tm"], "help": "Run the test_package checks only if the package is built from source but not if it already existed (using --build=missing)", "type": "bool"}
+{"verb": "create", "option": "v", "flags": ["-v"], "help": "Level of detail of the output", "type": "str"}
 {"verb": "editable", "help": "Allow working with a package that resides in user folder.", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "editable", "option": "core_conf", "flags": ["--core-conf", "-cc"], "negation": "", "help": "Define core configuration, overwriting global.conf values", "type": "str", "default": null, "choices": []}
-{"verb": "editable", "option": "out_file", "flags": ["--out-file"], "negation": "", "help": "Write the output of the command to the specified file instead of stdout", "type": "str", "default": null, "choices": []}
-{"verb": "editable", "option": "v", "flags": ["-v"], "negation": "", "help": "Level of detail of the output", "type": "str", "default": null, "choices": []}
+{"verb": "editable", "option": "core_conf", "flags": ["--core-conf", "-cc"], "help": "Define core configuration, overwriting global.conf values", "type": "str"}
+{"verb": "editable", "option": "out_file", "flags": ["--out-file"], "help": "Write the output of the command to the specified file instead of stdout", "type": "str"}
+{"verb": "editable", "option": "v", "flags": ["-v"], "help": "Level of detail of the output", "type": "str"}
 {"verb": "install", "help": "Install the requirements specified in a recipe (conanfile.py or conanfile.txt).", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "install", "option": "build", "flags": ["--build", "-b"], "negation": "", "help": "Optional, specify which packages to build from source", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "build_require", "flags": ["--build-require"], "negation": "", "help": "Whether the provided path is a build-require", "type": "bool", "default": null, "choices": []}
-{"verb": "install", "option": "core_conf", "flags": ["--core-conf", "-cc"], "negation": "", "help": "Define core configuration, overwriting global.conf values", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "deployer", "flags": ["--deployer", "-d"], "negation": "", "help": "Deploy using the provided deployer to the output folder", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "deployer_folder", "flags": ["--deployer-folder"], "negation": "", "help": "Deployer output folder, base build folder by default if not set", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "deployer_package", "flags": ["--deployer-package"], "negation": "", "help": "Execute the deploy() method of the packages matching the provided patterns", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "envs_generation", "flags": ["--envs-generation"], "negation": "", "help": "Generation strategy for virtual environment files for the root", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "format", "flags": ["--format", "-f"], "negation": "", "help": "Select the output format: json", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "generator", "flags": ["--generator", "-g"], "negation": "", "help": "Generators to use", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "out_file", "flags": ["--out-file"], "negation": "", "help": "Write the output of the command to the specified file instead of stdout", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "output_folder", "flags": ["--output-folder", "-of"], "negation": "", "help": "The root output folder for generated and build files", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "requires", "flags": ["--tool-requires", "--requires"], "negation": "", "help": "and --tool-requires arguments", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "tool_requires", "flags": ["--tool-requires"], "negation": "", "help": "Directly provide tool-requires instead of a conanfile", "type": "str", "default": null, "choices": []}
-{"verb": "install", "option": "v", "flags": ["-v"], "negation": "", "help": "Level of detail of the output", "type": "str", "default": null, "choices": []}
+{"verb": "install", "option": "build", "flags": ["--build", "-b"], "help": "Optional, specify which packages to build from source", "type": "str"}
+{"verb": "install", "option": "build_require", "flags": ["--build-require"], "help": "Whether the provided path is a build-require", "type": "bool"}
+{"verb": "install", "option": "core_conf", "flags": ["--core-conf", "-cc"], "help": "Define core configuration, overwriting global.conf values", "type": "str"}
+{"verb": "install", "option": "deployer", "flags": ["--deployer", "-d"], "help": "Deploy using the provided deployer to the output folder", "type": "str"}
+{"verb": "install", "option": "deployer_folder", "flags": ["--deployer-folder"], "help": "Deployer output folder, base build folder by default if not set", "type": "str"}
+{"verb": "install", "option": "deployer_package", "flags": ["--deployer-package"], "help": "Execute the deploy() method of the packages matching the provided patterns", "type": "str"}
+{"verb": "install", "option": "envs_generation", "flags": ["--envs-generation"], "help": "Generation strategy for virtual environment files for the root", "type": "str"}
+{"verb": "install", "option": "format", "flags": ["--format", "-f"], "help": "Select the output format: json", "type": "str"}
+{"verb": "install", "option": "generator", "flags": ["--generator", "-g"], "help": "Generators to use", "type": "str"}
+{"verb": "install", "option": "out_file", "flags": ["--out-file"], "help": "Write the output of the command to the specified file instead of stdout", "type": "str"}
+{"verb": "install", "option": "output_folder", "flags": ["--output-folder", "-of"], "help": "The root output folder for generated and build files", "type": "str"}
+{"verb": "install", "option": "requires", "flags": ["--tool-requires", "--requires"], "help": "and --tool-requires arguments", "type": "str"}
+{"verb": "install", "option": "tool_requires", "flags": ["--tool-requires"], "help": "Directly provide tool-requires instead of a conanfile", "type": "str"}
+{"verb": "install", "option": "v", "flags": ["-v"], "help": "Level of detail of the output", "type": "str"}
 {"verb": "list", "help": "List existing recipes, revisions, or packages in the cache (by default) or the remotes.", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "list", "option": "cache", "flags": ["--cache", "-c"], "negation": "", "help": "Search in the local cache", "type": "bool", "default": null, "choices": []}
-{"verb": "list", "option": "core_conf", "flags": ["--core-conf", "-cc"], "negation": "", "help": "Define core configuration, overwriting global.conf values", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "filter_options", "flags": ["--filter-options", "-fo"], "negation": "", "help": "Options to filter the binaries", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "filter_profile", "flags": ["--filter-profile", "-fp"], "negation": "", "help": "Profiles to filter the binaries", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "filter_settings", "flags": ["--filter-settings", "-fs"], "negation": "", "help": "Settings to filter the binaries", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "format", "flags": ["--format", "-f"], "negation": "", "help": "Select the output format: json, html, compact", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "graph", "flags": ["--graph", "-g"], "negation": "", "help": "Graph json file", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "graph_binaries", "flags": ["--graph-binaries", "-gb"], "negation": "", "help": "Which binaries are listed", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "graph_context", "flags": ["--graph-context", "-gc"], "negation": "", "help": "Filter the results by the given context", "type": "bool", "default": null, "choices": []}
-{"verb": "list", "option": "graph_recipes", "flags": ["--graph-recipes", "-gr"], "negation": "", "help": "Which recipes are listed", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "lru", "flags": ["--lru"], "negation": "", "help": "List recipes and binaries that have not been recently used", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "out_file", "flags": ["--out-file"], "negation": "", "help": "Write the output of the command to the specified file instead of stdout", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "package_query", "flags": ["--package-query", "-p"], "negation": "", "help": "List only the packages matching a specific query, e.g, os=Windows AND (arch=x86 OR compiler=gcc)", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "remote", "flags": ["--remote", "-r"], "negation": "", "help": "Remote names", "type": "str", "default": null, "choices": []}
-{"verb": "list", "option": "v", "flags": ["-v"], "negation": "", "help": "Level of detail of the output", "type": "str", "default": null, "choices": []}
+{"verb": "list", "option": "cache", "flags": ["--cache", "-c"], "help": "Search in the local cache", "type": "bool"}
+{"verb": "list", "option": "core_conf", "flags": ["--core-conf", "-cc"], "help": "Define core configuration, overwriting global.conf values", "type": "str"}
+{"verb": "list", "option": "filter_options", "flags": ["--filter-options", "-fo"], "help": "Options to filter the binaries", "type": "str"}
+{"verb": "list", "option": "filter_profile", "flags": ["--filter-profile", "-fp"], "help": "Profiles to filter the binaries", "type": "str"}
+{"verb": "list", "option": "filter_settings", "flags": ["--filter-settings", "-fs"], "help": "Settings to filter the binaries", "type": "str"}
+{"verb": "list", "option": "format", "flags": ["--format", "-f"], "help": "Select the output format: json, html, compact", "type": "str"}
+{"verb": "list", "option": "graph", "flags": ["--graph", "-g"], "help": "Graph json file", "type": "str"}
+{"verb": "list", "option": "graph_binaries", "flags": ["--graph-binaries", "-gb"], "help": "Which binaries are listed", "type": "str"}
+{"verb": "list", "option": "graph_context", "flags": ["--graph-context", "-gc"], "help": "Filter the results by the given context", "type": "bool"}
+{"verb": "list", "option": "graph_recipes", "flags": ["--graph-recipes", "-gr"], "help": "Which recipes are listed", "type": "str"}
+{"verb": "list", "option": "lru", "flags": ["--lru"], "help": "List recipes and binaries that have not been recently used", "type": "str"}
+{"verb": "list", "option": "out_file", "flags": ["--out-file"], "help": "Write the output of the command to the specified file instead of stdout", "type": "str"}
+{"verb": "list", "option": "package_query", "flags": ["--package-query", "-p"], "help": "List only the packages matching a specific query, e.g, os=Windows AND (arch=x86 OR compiler=gcc)", "type": "str"}
+{"verb": "list", "option": "remote", "flags": ["--remote", "-r"], "help": "Remote names", "type": "str"}
+{"verb": "list", "option": "v", "flags": ["-v"], "help": "Level of detail of the output", "type": "str"}
 {"verb": "profile", "help": "Manage profiles.", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "profile", "option": "core_conf", "flags": ["--core-conf", "-cc"], "negation": "", "help": "Define core configuration, overwriting global.conf values", "type": "str", "default": null, "choices": []}
-{"verb": "profile", "option": "out_file", "flags": ["--out-file"], "negation": "", "help": "Write the output of the command to the specified file instead of stdout", "type": "str", "default": null, "choices": []}
-{"verb": "profile", "option": "v", "flags": ["-v"], "negation": "", "help": "Level of detail of the output", "type": "str", "default": null, "choices": []}
+{"verb": "profile", "option": "core_conf", "flags": ["--core-conf", "-cc"], "help": "Define core configuration, overwriting global.conf values", "type": "str"}
+{"verb": "profile", "option": "out_file", "flags": ["--out-file"], "help": "Write the output of the command to the specified file instead of stdout", "type": "str"}
+{"verb": "profile", "option": "v", "flags": ["-v"], "help": "Level of detail of the output", "type": "str"}
 {"verb": "remote", "help": "Manage the remote list and the users authenticated on them.", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "remote", "option": "core_conf", "flags": ["--core-conf", "-cc"], "negation": "", "help": "Define core configuration, overwriting global.conf values", "type": "str", "default": null, "choices": []}
-{"verb": "remote", "option": "out_file", "flags": ["--out-file"], "negation": "", "help": "Write the output of the command to the specified file instead of stdout", "type": "str", "default": null, "choices": []}
-{"verb": "remote", "option": "v", "flags": ["-v"], "negation": "", "help": "Level of detail of the output", "type": "str", "default": null, "choices": []}
+{"verb": "remote", "option": "core_conf", "flags": ["--core-conf", "-cc"], "help": "Define core configuration, overwriting global.conf values", "type": "str"}
+{"verb": "remote", "option": "out_file", "flags": ["--out-file"], "help": "Write the output of the command to the specified file instead of stdout", "type": "str"}
+{"verb": "remote", "option": "v", "flags": ["-v"], "help": "Level of detail of the output", "type": "str"}
 {"verb": "upload", "help": "Upload packages to a remote.", "wraps": false, "positional": "required", "lead": "remote"}
-{"verb": "upload", "option": "allow_disabled", "flags": ["--allow-disabled"], "negation": "", "help": "Allow uploading to disabled remote", "type": "bool", "default": null, "choices": []}
-{"verb": "upload", "option": "check", "flags": ["--check"], "negation": "", "help": "Perform an integrity check, using the manifests, before upload", "type": "bool", "default": null, "choices": []}
-{"verb": "upload", "option": "confirm", "flags": ["--confirm", "-c"], "negation": "", "help": "Upload all matching recipes without confirmation", "type": "bool", "default": null, "choices": []}
-{"verb": "upload", "option": "core_conf", "flags": ["--core-conf", "-cc"], "negation": "", "help": "Define core configuration, overwriting global.conf values", "type": "str", "default": null, "choices": []}
-{"verb": "upload", "option": "dry_run", "flags": ["--dry-run"], "negation": "", "help": "Do not execute the real upload (experimental)", "type": "bool", "default": null, "choices": []}
-{"verb": "upload", "option": "force", "flags": ["--force"], "negation": "", "help": "Force the upload of the artifacts even if the revision already exists in the server", "type": "bool", "default": null, "choices": []}
-{"verb": "upload", "option": "format", "flags": ["--format", "-f"], "negation": "", "help": "Select the output format: json", "type": "str", "default": null, "choices": []}
-{"verb": "upload", "option": "list", "flags": ["--list", "-l"], "negation": "", "help": "Package list file", "type": "str", "default": null, "choices": []}
-{"verb": "upload", "option": "metadata", "flags": ["--metadata", "-m"], "negation": "", "help": "Upload the metadata, even if the package is already in the server and not uploaded", "type": "str", "default": null, "choices": []}
-{"verb": "upload", "option": "only_recipe", "flags": ["--only-recipe"], "negation": "", "help": "Upload only the recipe/s, not the binary packages", "type": "bool", "default": null, "choices": []}
-{"verb": "upload", "option": "out_file", "flags": ["--out-file"], "negation": "", "help": "Write the output of the command to the specified file instead of stdout", "type": "str", "default": null, "choices": []}
-{"verb": "upload", "option": "package_query", "flags": ["--package-query", "-p"], "negation": "", "help": "Only upload packages matching a specific query", "type": "str", "default": null, "choices": []}
-{"verb": "upload", "option": "remote", "flags": ["--remote", "-r"], "negation": "", "help": "Upload to this specific remote", "type": "str", "default": null, "choices": []}
-{"verb": "upload", "option": "v", "flags": ["-v"], "negation": "", "help": "Level of detail of the output", "type": "str", "default": null, "choices": []}
+{"verb": "upload", "option": "allow_disabled", "flags": ["--allow-disabled"], "help": "Allow uploading to disabled remote", "type": "bool"}
+{"verb": "upload", "option": "check", "flags": ["--check"], "help": "Perform an integrity check, using the manifests, before upload", "type": "bool"}
+{"verb": "upload", "option": "confirm", "flags": ["--confirm", "-c"], "help": "Upload all matching recipes without confirmation", "type": "bool"}
+{"verb": "upload", "option": "core_conf", "flags": ["--core-conf", "-cc"], "help": "Define core configuration, overwriting global.conf values", "type": "str"}
+{"verb": "upload", "option": "dry_run", "flags": ["--dry-run"], "help": "Do not execute the real upload (experimental)", "type": "bool"}
+{"verb": "upload", "option": "force", "flags": ["--force"], "help": "Force the upload of the artifacts even if the revision already exists in the server", "type": "bool"}
+{"verb": "upload", "option": "format", "flags": ["--format", "-f"], "help": "Select the output format: json", "type": "str"}
+{"verb": "upload", "option": "list", "flags": ["--list", "-l"], "help": "Package list file", "type": "str"}
+{"verb": "upload", "option": "metadata", "flags": ["--metadata", "-m"], "help": "Upload the metadata, even if the package is already in the server and not uploaded", "type": "str"}
+{"verb": "upload", "option": "only_recipe", "flags": ["--only-recipe"], "help": "Upload only the recipe/s, not the binary packages", "type": "bool"}
+{"verb": "upload", "option": "out_file", "flags": ["--out-file"], "help": "Write the output of the command to the specified file instead of stdout", "type": "str"}
+{"verb": "upload", "option": "package_query", "flags": ["--package-query", "-p"], "help": "Only upload packages matching a specific query", "type": "str"}
+{"verb": "upload", "option": "remote", "flags": ["--remote", "-r"], "help": "Upload to this specific remote", "type": "str"}
+{"verb": "upload", "option": "v", "flags": ["-v"], "help": "Level of detail of the output", "type": "str"}
 {"version": "2.33.0", "date": "2026-09-29", "artifacts": {"macos-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.33.0/conan-2.33.0-macos-arm64.tgz", "sha256": "f93092efecd504108b5b9571387663c9149367eb0f52f324206d4f7105cc919a"}, "macos-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.33.0/conan-2.33.0-macos-x86_64.tgz", "sha256": "1af3cb5843da2c2fdbc5a3bbd1323d1722c9c3a6125a65ca5510d4598935c7d9"}, "linux-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.33.0/conan-2.33.0-linux-x86_64.tgz", "sha256": "0a78cd312af4b6ef6ea6e5ed7178ee4cfd827f124f2c5fb5b7d56eb4fcd4c132"}, "linux-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.33.0/conan-2.33.0-linux-aarch64.tgz", "sha256": "a12a54c451a72dcf21904794c0090a4f133c9b5dd09ea964a53b51d7c84da94a"}, "windows-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.33.0/conan-2.33.0-windows-x86_64.zip", "sha256": "39aa6b6d1bf8d92cb40e0f9afcaa7ad7a7467e729c6f8e76cf621f140516d2c5"}, "windows-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.33.0/conan-2.33.0-windows-arm64.zip", "sha256": "6ed82b39c317ca043f45f9a0967f3ebdec669532930c5f12b201c4c3211e6640"}}, "read": {"platforms": ["macOS"], "extractor": 3}}
 {"version": "2.34.0", "date": "2026-10-28", "artifacts": {"macos-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.34.0/conan-2.34.0-macos-arm64.tgz", "sha256": "09f06ed0d4a0debb37020698741fdcd6917fe295fe1c6a14878809b23c00fe6c"}, "macos-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.34.0/conan-2.34.0-macos-x86_64.tgz", "sha256": "9884e36f3aff37d69932a8e5b1dfc19737c684862049604eb419ec71203f2abb"}, "linux-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.34.0/conan-2.34.0-linux-x86_64.tgz", "sha256": "655177bf39c901ea6b532e02f55813eb03abaced931b5627307f1c8edc3627b6"}, "linux-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.34.0/conan-2.34.0-linux-aarch64.tgz", "sha256": "1779d4b5fc62697a03bfb24b9ea502faf28cfb1a2801e243c192934446caf255"}, "windows-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.34.0/conan-2.34.0-windows-x86_64.zip", "sha256": "4e8c75dfb5f9913fe3eec6c0c982986f13041eae6e8c3b116268489b21951232"}, "windows-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.34.0/conan-2.34.0-windows-arm64.zip", "sha256": "4d55a8aec484eba2d1f005cd23347c28353b620cd601ed15fa3f39a1b3a2d9d7"}}, "read": {"platforms": ["macOS"], "extractor": 3}}
 {"version": "2.35.0", "date": "2026-11-30", "artifacts": {"macos-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.35.0/conan-2.35.0-macos-arm64.tgz", "sha256": "659ba5be052b8b94ba18d46d841d0965e3de324511b6f27f4c1afae77df7381f"}, "macos-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.35.0/conan-2.35.0-macos-x86_64.tgz", "sha256": "d792ffb48f2f0a4352fd5c2e1bc8366473e3743d173c219977d22ac1e7dbdda3"}, "linux-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.35.0/conan-2.35.0-linux-x86_64.tgz", "sha256": "686271a6d00cf0f37673c93682d4ef87bbb0c5107997124c24dca912494ef520"}, "linux-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.35.0/conan-2.35.0-linux-aarch64.tgz", "sha256": "d32c3e4d69fa7f300c1a2e45ee0def12b4fac4b4d8e1d7aa8ad6a4e767230305"}, "windows-x64": {"url": "https://github.com/conan-io/conan/releases/download/2.35.0/conan-2.35.0-windows-x86_64.zip", "sha256": "f2d5b4a5d8c4b38422f8c312fe2776b32adcbb4a8f65c6e571ce741760fd7d4d"}, "windows-arm64": {"url": "https://github.com/conan-io/conan/releases/download/2.35.0/conan-2.35.0-windows-arm64.zip", "sha256": "b4688d86a9f149414fb800ab7bd24e98cd0b7ae7e0577c1acc28cf2635976a53"}}, "read": {"platforms": ["macOS"], "extractor": 3}}

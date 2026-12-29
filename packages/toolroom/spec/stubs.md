@@ -22,16 +22,12 @@ Every option carries a canonical `type_name` from the closed set:
 ("bool", "str", "int", "float", "list[str]")
 ```
 
-`normalize_option_type(raw, optional_value=False)` maps record and legacy
-spellings into `(canonical_type, optional_value)`:
-
-| Input `raw` | Output `(type_name, optional_value)` |
-| --- | --- |
-| `"choice"` | `("str", optional_value)` |
-| `"choice[]"`, `"str[]"`, `"list[str]"`, or any `"list[..."` | `("list[str]", optional_value)` |
-| `"optvalue"` | `("str", True)` |
-| `"bool"`, `"str"`, `"int"`, `"float"` | `(raw, optional_value)` |
-| anything else | refused (`ValueError` naming unsupported option type) |
+Any other type string (including legacy spellings such as `"choice"`,
+`"choice[]"`, `"str[]"`, or `"optvalue"`) is refused directly. Options
+accepting either a bare flag or an explicit value set
+`optional_value = true`. Empty defaults (`negation: ""`, `help: ""`,
+`default: null`, `choices: []`, `optional_value: false`) are omitted
+when written to records and CBOR surface blobs.
 
 ### Option identifier pattern (`OPTION_NAME_RE`)
 
@@ -246,7 +242,7 @@ cleanup.
 | non-empty `choices` | `<Alias> | Sequence[<Alias>] | None` (hoisted) |
 | otherwise | `Value` |
 
-Choice sets for non-bool, non-optvalue options are hoisted to sorted
+Choice sets for non-bool, non-`optional_value` options are hoisted to sorted
 module-level `TypeAlias` definitions keyed by `(option.name, tuple(option.choices))`.
 Alias names start from `python_class_name(_safe(option.name))`. If that
 name collides with a generated class name, reserved import, or earlier

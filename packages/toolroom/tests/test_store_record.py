@@ -183,13 +183,13 @@ def test_a_mode_outside_the_three_is_refused_and_the_kinds_default_by_shape(
     # takes none; a system tool is on PATH already.
     assert default_mode("download", ("bin",)) == "path"
     assert default_mode("download") == "none"
-    assert default_mode("system-check") == "none"
+    assert default_mode("system") == "link"
     assert {default_mode(k) for k in ("pypi", "npm", "dotnet")} == {"path"}
     # A runtime is an npm or a dotnet record's, written after the package:
     # node or bun for npm, dotnet alone for dotnet.
     npm: dict[str, object] = {"kind": "npm", "hosts": (), "deltas": ()}
     with pytest.raises(
-        RecordError, match=r"runtime 'deno' is not one of node, bun, dotnet"
+        RecordError, match=r"runtime 'deno' is not one of python, node, bun, dotnet"
     ):
         _record(**npm, runtime="deno")
     with pytest.raises(RecordError, match=r"a runtime is named by an npm or a dotnet"):
@@ -235,17 +235,18 @@ def _parsed(*lines: object, where: str = "d") -> Record:
 
 
 def test_json_that_is_not_a_record_is_refused_naming_where(tmp_path: Path) -> None:
-    with pytest.raises(RecordError, match=r"line 1: unknown keys pinned"):
+    with pytest.raises(RecordError, match=r"line 1: unknown key\(s\) pinned"):
         Record.from_json({"name": "t", "hosts": [], "pinned": "1"})
-    with pytest.raises(RecordError, match=r"line 1: no name"):
+    with pytest.raises(RecordError, match=r"line 1: missing required key 'name'"):
         Record.from_json({"hosts": []})
     axis = {"name": "t", "hosts": ["macos-arm64"]}
     with pytest.raises(
-        RecordError, match=r"d line 2 artifacts\[macos-arm64\]: no sha256"
+        RecordError,
+        match=r"d line 2 artifacts\[macos-arm64\]: missing required key 'sha256'",
     ):
         _parsed(axis, {"version": "1", "artifacts": {"macos-arm64": {"url": "u"}}})
     with pytest.raises(
-        RecordError, match=r"d line 2 layout paths: not a list of strings"
+        RecordError, match=r"d line 2 layout paths: expected a list of strings"
     ):
         _parsed(axis, {"version": "1", "artifacts": {}, "layout": {"paths": "bin"}})
     with pytest.raises(RecordError, match=r"missing: no such record"):
@@ -262,18 +263,18 @@ def test_json_that_is_not_a_record_is_refused_naming_where(tmp_path: Path) -> No
 
 
 def test_every_json_shape_outside_the_model_is_refused_naming_where() -> None:
-    with pytest.raises(RecordError, match=r"line 1: not a JSON object"):
+    with pytest.raises(RecordError, match=r"line 1: expected a JSON object"):
         Record.from_json(["not", "an", "object"])
-    with pytest.raises(RecordError, match=r"line 1 name: not a string"):
+    with pytest.raises(RecordError, match=r"line 1 name: expected a string"):
         Record.from_json({"name": 7, "hosts": []})
     with pytest.raises(RecordError, match=r"line 1: host_layouts is not an object"):
         Record.from_json({"name": "t", "hosts": [], "host_layouts": []})
     with pytest.raises(
-        RecordError, match=r"line 1 layout env: not an object of strings"
+        RecordError, match=r"line 1 layout env: expected an object mapping strings"
     ):
         Record.from_json({"name": "t", "hosts": [], "layout": {"env": {"A": 1}}})
     axis = {"name": "t", "hosts": ["macos-arm64"]}
-    with pytest.raises(RecordError, match=r"d line 2: not a JSON object"):
+    with pytest.raises(RecordError, match=r"d line 2: expected a JSON object"):
         _parsed(axis, [])
     with pytest.raises(RecordError, match=r"d line 2: neither a version line nor"):
         _parsed(axis, {"artifacts": {}})
@@ -320,11 +321,11 @@ def test_a_statement_line_off_its_place_or_shape_is_refused_naming_the_line() ->
         RecordError, match=r"d line 3: a statement under version 0, which"
     ):
         _parsed(axis, unread, verb)
-    with pytest.raises(RecordError, match=r"d line 3: unknown keys since"):
+    with pytest.raises(RecordError, match=r"d line 3: unknown key\(s\) since"):
         _parsed(axis, read, {**verb, "since": "1"})
     with pytest.raises(RecordError, match=r"d line 3: a verb line sets nothing"):
         _parsed(axis, read, {"verb": ""})
-    with pytest.raises(RecordError, match=r"d line 3: gone is not true"):
+    with pytest.raises(RecordError, match=r"d line 3: gone must be true"):
         _parsed(axis, read, {"verb": "", "gone": False})
     with pytest.raises(RecordError, match=r"d line 4: help of verb '' stated twice"):
         _parsed(axis, read, verb, {"verb": "", "help": "again"})
@@ -350,29 +351,29 @@ def test_a_statement_line_off_its_place_or_shape_is_refused_naming_the_line() ->
             {"verb": "", "absent": ["Linux"]},
             {"verb": "", "absent": ["Linux"]},
         )
-    with pytest.raises(RecordError, match=r"d line 4: gone is not true"):
+    with pytest.raises(RecordError, match=r"d line 4: gone must be true"):
         _parsed(axis, read, verb, {**option, "gone": None})
     with pytest.raises(RecordError, match=r"d line 4: an option line carries no lead"):
         _parsed(axis, read, verb, {**option, "lead": "x"})
-    with pytest.raises(
-        RecordError, match=r"d line 4: option 'q' carries exactly flags"
-    ):
-        _parsed(axis, read, verb, {"verb": "", "option": "q", "flags": ["-q"]})
+    with pytest.raises(RecordError, match=r"d line 4: option 'q' carries no flags"):
+        _parsed(axis, read, verb, {"verb": "", "option": "q"})
     with pytest.raises(
         RecordError, match=r"d line 4: option 'q': help is not a string"
     ):
         _parsed(axis, read, verb, {**option, "help": 1})
     with pytest.raises(RecordError, match=r"d line 3: a verb line carries no flags"):
         _parsed(axis, read, {**verb, "flags": []})
-    with pytest.raises(RecordError, match=r"d line 2 read: no platforms"):
+    with pytest.raises(
+        RecordError, match=r"d line 2 read: missing required key 'platforms'"
+    ):
         _parsed(axis, {"version": "1", "read": {"extractor": 1}})
     with pytest.raises(
-        RecordError, match=r"d line 2 read: extractor is not a positive"
+        RecordError, match=r"d line 2 read: extractor must be a positive"
     ):
         _parsed(
             axis, {"version": "1", "read": {"platforms": ["Linux"], "extractor": True}}
         )
-    with pytest.raises(RecordError, match=r"d line 2 read help: not a string"):
+    with pytest.raises(RecordError, match=r"d line 2 read help: expected a string"):
         _parsed(
             axis,
             {
@@ -380,9 +381,11 @@ def test_a_statement_line_off_its_place_or_shape_is_refused_naming_the_line() ->
                 "read": {"platforms": ["Linux"], "extractor": 1, "help": 1},
             },
         )
-    with pytest.raises(RecordError, match=r"d line 3 absent: not a list of strings"):
+    with pytest.raises(
+        RecordError, match=r"d line 3 absent: expected a list of strings"
+    ):
         _parsed(axis, read, {"verb": "", "absent": "Linux"})
-    # A clean file parses, and the statements land as patches.
+    # A clean file parses, and the statements land as patches with empty defaults omitted.
     record = _parsed(
         axis, read, verb, option, {"verb": "", "option": "q", "absent": ["Linux"]}
     )
@@ -394,7 +397,7 @@ def test_a_statement_line_off_its_place_or_shape_is_refused_naming_the_line() ->
         "wraps": False,
         "positional": "any",
         "lead": "",
-        "options": {"q": {k: option[k] for k in OPTION_KEYS}},
+        "options": {"q": {"flags": ["-q"], "type": "bool"}},
     }
     assert delta.surface.absent == {"": {"q": ("Linux",)}}
 
@@ -606,8 +609,9 @@ def test_the_schema_names_the_three_lines_and_exports(tmp_path: Path) -> None:
         "exclude",
     }
     assert "verify" in shape["$defs"]["Tool"]["properties"]
-    assert "allowed-origins" in shape["$defs"]["Tool"]["properties"]
-    assert "published-at" in shape["$defs"]["Version"]["properties"]
+    assert "allowed_origins" in shape["$defs"]["Tool"]["properties"]
+    assert "version_args" in shape["$defs"]["Tool"]["properties"]
+    assert "published_at" in shape["$defs"]["Version"]["properties"]
     assert "yanked" in shape["$defs"]["Version"]["properties"]
     assert "provenance" in shape["$defs"]["Version"]["properties"]
     export_schema(tmp_path / "record.schema.json")
@@ -659,9 +663,9 @@ def test_rename_verify_origins_and_release_metadata_round_trip_and_validate(
     # bad published-at timestamp, bad provenance method, bad rename paths.
     with pytest.raises(RecordError, match=r"verify method 'pgp'"):
         Record("bad", verify={"method": "pgp"})
-    with pytest.raises(RecordError, match=r"allowed-origins entry 'ftp://x'"):
+    with pytest.raises(RecordError, match=r"allowed_origins entry 'ftp://x'"):
         Record("bad", allowed_origins=("ftp://x",))
-    with pytest.raises(RecordError, match=r"outside allowed-origins"):
+    with pytest.raises(RecordError, match=r"outside allowed_origins"):
         Record(
             "bad",
             hosts=("linux-x64",),
@@ -677,7 +681,7 @@ def test_rename_verify_origins_and_release_metadata_round_trip_and_validate(
                 ),
             ),
         )
-    with pytest.raises(RecordError, match=r"must be an RFC 3339 UTC timestamp"):
+    with pytest.raises(RecordError, match=r"must be exact 20-byte ASCII"):
         Record(
             "bad",
             hosts=("linux-x64",),
@@ -691,7 +695,7 @@ def test_rename_verify_origins_and_release_metadata_round_trip_and_validate(
                 ),
             ),
         )
-    with pytest.raises(RecordError, match=r"invalid timestamp"):
+    with pytest.raises(RecordError, match=r"must be exact 20-byte ASCII"):
         Record(
             "bad",
             hosts=("linux-x64",),
@@ -888,7 +892,7 @@ def test_layout_containment_env_keys_and_allowed_origins_boundaries() -> None:
         ("http://example.test/tool.zip", "https://example.test/"),
     ):
         assert not origin_matches(bad_url, origin), (bad_url, origin)
-        with pytest.raises(RecordError, match=r"outside allowed-origins"):
+        with pytest.raises(RecordError, match=r"outside allowed_origins"):
             Record(
                 "bad",
                 hosts=("linux-x64",),
@@ -912,7 +916,7 @@ def test_multi_component_artifacts_and_internal_executables_round_trip() -> None
         Component("https://example.test/a.tar.xz", "BAD")
     with pytest.raises(RecordError, match=r"component without a url"):
         Component("", SHA)
-    with pytest.raises(RecordError, match=r"comp: no sha256"):
+    with pytest.raises(RecordError, match=r"comp: missing required key 'sha256'"):
         Component.from_json({"url": "https://example.test/a.tar.xz"}, where="comp")
     with pytest.raises(RecordError, match=r"comp: component sha256"):
         Component.from_json(
@@ -957,7 +961,7 @@ def test_multi_component_artifacts_and_internal_executables_round_trip() -> None
 
     raw_record = (
         '{"name":"rust","kind":"download","hosts":["linux-x64"],'
-        '"allowed-origins":["https://example.test/dist/"],'
+        '"allowed_origins":["https://example.test/dist/"],'
         '"layout":{"entry_points":["bin/rustc","bin/cargo"],'
         '"executables":["lib/rustlib/bin/rust-lld"],"paths":["bin"]}}\n'
         '{"version":"1.0.0","date":"2026-01-01","artifacts":{"linux-x64":'
@@ -996,7 +1000,7 @@ def test_multi_component_artifacts_and_internal_executables_round_trip() -> None
     evil_art = Artifact.from_json(
         {"components": [c1.to_json(), evil_comp.to_json()]}, where="art"
     )
-    with pytest.raises(RecordError, match=r"outside allowed-origins"):
+    with pytest.raises(RecordError, match=r"outside allowed_origins"):
         Record(
             "bad",
             hosts=("linux-x64",),

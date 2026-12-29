@@ -327,8 +327,7 @@ button.stat-pill:hover {
   border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
-.badge.system-check,
-.badge.python {
+.badge.system {
   color: var(--warn);
   background: var(--warn-soft);
   border-color: color-mix(in srgb, var(--warn) 30%, transparent);

@@ -1260,9 +1260,10 @@ before the origin) and the delegated kinds through their installer, in
 one of three modes per tool: `link` puts its entry points in the
 checkout's `.toolroom/bin`, `path` its own directories on PATH, `none`
 neither, for a tool reached only through a typed handle or its env.
-A download with paths takes `path`, one with none and a system tool
-take `none`, unless the record or the root contract's `[toolroom] modes`
-says otherwise; every installer's kind takes `path`. A system tool is the machine's own: the store installs
+A download with paths takes `path`, one with none takes `none`, and a
+system tool (or a host-served copy) takes `link`, unless the record or
+the root contract's `[toolroom] modes` says otherwise; every installer's
+kind takes `path`. A system tool is the machine's own: the store installs
 nothing for it and holds the copy on PATH to the highest of the
 record's floor and the sites' floors, naming the site whose floor it
 is under. A tool named in the root contract's `[toolroom] host-allowed`

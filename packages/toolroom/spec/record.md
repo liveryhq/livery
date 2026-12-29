@@ -6,28 +6,29 @@ optional CLI surface deltas.
 
 ## Line kinds
 
-1. **Line 1 — Tool axis**: one JSON object with `name`, `kind`, and
-   optional `description`, `package`, `mode`, `min_version`, `prime`,
-   `runtime`, `hosts`, `verify`, `allowed-origins`, `layout`, and
+1. **Line 1: Tool axis**: one JSON object with `name`, `kind`, and
+   optional `description`, `package`, `mode`, `min_version`, `version_args`,
+   `prime`, `runtime`, `hosts`, `verify`, `allowed_origins`, `layout`, and
    `host_layouts`.
 2. **Version lines**: one JSON object per version in ascending
    `version_key` order, carrying `version`, `date`, optional
-   `published-at` (RFC 3339 UTC timestamp), optional `yanked` (non-empty
-   reason string), optional `provenance` (ingestion verification record),
-   optional `artifacts` (mapping host key to either `{url, sha256}` for a
-   single archive/file or `{components: [{url, sha256, root?}, ...]}` for
-   an ordered multi-archive overlay), optional `layout`, optional
-   `host_layouts`, and optional `read` (`platforms`, `extractor`, `help`).
+   `published_at` (exact 20-byte ASCII RFC 3339 UTC `Z` timestamp), optional
+   `yanked` (non-empty reason string), optional `provenance` (ingestion
+   verification record), optional `artifacts` (mapping host key to either
+   `{url, sha256}` for a single archive/file or
+   `{components: [{url, sha256, root?}, ...]}` for an ordered multi-archive
+   overlay), optional `layout`, optional `host_layouts`, and optional `read`
+   (`platforms`, `extractor`, `help`).
 3. **Statement lines** (optional, under a version line with `read`):
    incremental CLI surface changes (option additions/updates, verb
    updates, `gone` withdrawals, and platform `absent` records).
 
 ## Supported kinds, modes, runtimes, hosts, and verification methods
 
-- `KINDS`: `download`, `pypi`, `python`, `npm`, `dotnet`, `system-check`.
+- `KINDS`: `download`, `pypi`, `npm`, `dotnet`, `system`.
 - `DOWNLOAD_KINDS`: `download`.
 - `MODES`: `link`, `path`, `none`.
-- `RUNTIMES`: `node`, `bun`, `dotnet`.
+- `RUNTIMES`: `python`, `node`, `bun`, `dotnet`.
 - `HOSTS`: `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`,
   `windows-x64`, `windows-arm64`.
 - `VERIFY_METHODS`: `attestation`, `cosign`, `minisign`, `checksum`,
@@ -38,12 +39,15 @@ optional CLI surface deltas.
 - `verify`: optional tool-level object declaring the upstream
   verification rule enforced by the registry at ingestion time. Must
   carry `method` in `VERIFY_METHODS`.
-- `allowed-origins`: optional list of `https://` URL prefixes (no
+- `allowed_origins`: optional list of `https://` URL prefixes (no
   credentials, query, or fragment). When present, every artifact URL on
   every version must use `https://` and match one of these prefixes on
   an exact host and path-segment boundary.
-- `published-at`: optional RFC 3339 UTC timestamp (`...Z`) recording
-  when the version was published or admitted.
+- `published_at`: optional exact 20-byte ASCII RFC 3339 UTC timestamp
+  (`YYYY-MM-DDTHH:MM:SSZ`) recording when the version was published or
+  admitted.
+- `version_args`: optional list of non-empty strings on `kind == "system"`
+  tools overriding the default `("--version",)` probe arguments.
 - `yanked`: optional non-empty reason string. Lock resolution skips
   yanked versions and upgrades off kept yanked versions automatically;
   if every matching version is yanked, resolution refuses naming the
@@ -107,9 +111,11 @@ Rules:
 
 ## Deployment digest
 
-A resolved `Deployment` serialises to canonical JSON (sorted keys,
-compact separators, UTF-8, matching strongroom's `canonical()`), and its
-identity is `sha256:<hex>` of those exact canonical bytes.
+A resolved `Deployment` serialises to deterministic CBOR (`cbor.encode(dep.to_cbor())`),
+with empty optional fields omitted, and its identity is `sha256:<hex>` of those
+exact canonical bytes. For multi-component artifacts, the composite `sha256`
+is likewise `sha256` of `cbor.encode([comp.to_json() for comp in components])`
+over the resolved components returned by `resolve()`.
 
 ## Version ordering (`version_key`)
 

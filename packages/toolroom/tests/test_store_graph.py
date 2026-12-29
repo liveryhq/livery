@@ -52,7 +52,15 @@ def test_resolve_pypi_graph_uses_deterministic_pylock_flags(
     assert graph.content == 'lock-version = "1.0"\n'
     assert graph.digest == digest_of(b'lock-version = "1.0"\n')
     argv = seen[0]
-    assert argv[:5] == ["uv", "pip", "compile", "--format", "pylock.toml"]
+    assert argv[:6] == [
+        "uv",
+        "pip",
+        "compile",
+        "--no-config",
+        "--format",
+        "pylock.toml",
+    ]
+    assert "--no-python-downloads" in argv
     assert "--universal" in argv
     assert "--no-header" in argv
     assert "--no-annotate" in argv
@@ -190,7 +198,7 @@ def test_graph_helpers_and_edge_branches(
             deltas=(RecordDelta(1, "2.0.0", "2026-01-01", {}, surface=surface),),
         ),
     )
-    assert runtime_of(cat.listed("ruff")) == ""
+    assert runtime_of(cat.listed("ruff")) == "python"
 
     # _run_resolver and _probe_version real subprocess + missing binary.
     assert _graph._run_resolver([sys.executable, "-c", "pass"], tmp_path) == 0
@@ -241,6 +249,8 @@ def test_probe_version_passes_explicit_cwd_and_env(
     assert _graph._probe_version(["uv", "--version"]) == "0.13.12"
     assert isinstance(seen.get("cwd"), Path)
     assert isinstance(seen.get("env"), dict)
+    assert seen.get("stdin") is subprocess.DEVNULL
+    assert seen.get("timeout") == 5.0
 
 
 def test_graph_resolution_propagates_exclude_newer_to_uv_and_npm(

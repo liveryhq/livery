@@ -23,8 +23,9 @@ from __future__ import annotations
 import re
 import textwrap
 from collections.abc import Iterable, Sequence
-from typing import cast
+from typing import ClassVar, cast
 
+from livery.toolroom._errors import ToolroomError
 from livery.toolroom._surface import (
     Option,
     SurfaceObservation,
@@ -61,7 +62,7 @@ _HEADER = """\
 """
 
 
-class NameCollision(ValueError):
+class NameCollision(ToolroomError, ValueError):
     """A verb would generate a class named like one of the stub's imports.
 
     The generated names are title-cased verbs, so a verb literally called
@@ -71,6 +72,8 @@ class NameCollision(ValueError):
     stub (sync and restub skip, and say why) until the renderer is taught
     an escape hatch it has never yet needed.
     """
+
+    CODES: ClassVar[tuple[str, ...]] = ("reserved_import_collision",)
 
 
 # Every name a generated stub imports at module level. A generated class
@@ -107,7 +110,8 @@ def render_python_stub(
     if clash := sorted(taken & _RESERVED_IMPORTS):
         raise NameCollision(
             f"verb class{'es' if len(clash) > 1 else ''} "
-            f"{', '.join(clash)} would shadow a stub import"
+            f"{', '.join(clash)} would shadow a stub import",
+            code="reserved_import_collision",
         )
     hoisted = _hoisted(tree, taken)
     body = _classes(tree, root, hoisted=hoisted)

@@ -9,7 +9,7 @@ Non-download backends — plugins (`asdf`, `vfox`), scripts, and language
 package installers (`cargo`, `pipx`, `npm`, `go`, `gem`, `ubi`, `dotnet`,
 and similar) — are refused with `UnsupportedBackendError` naming the
 backend. Every converted record preserves upstream attribution,
-`allowed-origins`, and verification rules, marking tools lacking vendor
+`allowed_origins`, and verification rules, marking tools lacking vendor
 verification explicitly as `pin-on-first-sight`.
 """
 
@@ -750,7 +750,7 @@ def _aqua_verify_rule(pkg: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _url_origin_prefix(url: str) -> str:
-    """Derive an ``allowed-origins`` prefix from a concrete or template URL."""
+    """Derive an ``allowed_origins`` prefix from a concrete or template URL."""
     cut = url.split("{{", 1)[0].split("{", 1)[0]
     parsed = urllib.parse.urlparse(cut)
     if not parsed.scheme or not parsed.netloc:
@@ -1247,7 +1247,7 @@ def _admit_hosts(
 
         if allowed_origins and not any(origin_matches(url, o) for o in allowed_origins):
             raise ConversionError(
-                f"{name} {version} ({host}): url {url!r} outside allowed-origins"
+                f"{name} {version} ({host}): url {url!r} outside allowed_origins"
             )
         data = do_fetch(url)
         verdict = _verify.verify_artifact(

@@ -29,46 +29,11 @@
       "expected_optional_value": false
     },
     {
-      "id": "choice-to-str",
-      "type": "choice",
-      "optional_value": false,
-      "expected_type": "str",
-      "expected_optional_value": false
-    },
-    {
-      "id": "choice-list-to-list-str",
-      "type": "choice[]",
-      "optional_value": false,
-      "expected_type": "list[str]",
-      "expected_optional_value": false
-    },
-    {
-      "id": "str-list-to-list-str",
-      "type": "str[]",
-      "optional_value": false,
-      "expected_type": "list[str]",
-      "expected_optional_value": false
-    },
-    {
       "id": "list-str-plain",
       "type": "list[str]",
       "optional_value": false,
       "expected_type": "list[str]",
       "expected_optional_value": false
-    },
-    {
-      "id": "list-int-to-list-str",
-      "type": "list[int]",
-      "optional_value": false,
-      "expected_type": "list[str]",
-      "expected_optional_value": false
-    },
-    {
-      "id": "optvalue-sets-flag",
-      "type": "optvalue",
-      "optional_value": false,
-      "expected_type": "str",
-      "expected_optional_value": true
     },
     {
       "id": "explicit-optional-value",
@@ -83,6 +48,24 @@
       "id": "unknown-type",
       "kind": "type",
       "type": "dict[str, str]",
+      "reason": "unsupported option type"
+    },
+    {
+      "id": "legacy-choice-type",
+      "kind": "type",
+      "type": "choice",
+      "reason": "unsupported option type"
+    },
+    {
+      "id": "legacy-choice-list-type",
+      "kind": "type",
+      "type": "choice[]",
+      "reason": "unsupported option type"
+    },
+    {
+      "id": "legacy-optvalue-type",
+      "kind": "type",
+      "type": "optvalue",
       "reason": "unsupported option type"
     },
     {
@@ -534,7 +517,8 @@
                     "flags": [
                       "--gpg-sign"
                     ],
-                    "type": "optvalue",
+                    "type": "str",
+                    "optional_value": true,
                     "help": "Sign commit."
                   }
                 }
@@ -684,7 +668,7 @@
               }
             }
           },
-          "reason": "would shadow a stub import"
+          "code": "reserved_import_collision"
         }
       ]
     }

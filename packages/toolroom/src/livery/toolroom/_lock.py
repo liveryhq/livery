@@ -30,10 +30,17 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from livery.strongroom import Digest, FormatError, digest_of
-from livery.toolroom._catalogue import Catalogue, CatalogueError, Listed
+from livery.toolroom._catalogue import (
+    Catalogue,
+    CatalogueError,
+    Listed,
+    installer_of,
+    runtime_of,
+)
+from livery.toolroom._errors import ToolroomError
 from livery.toolroom._record import DOWNLOAD_KINDS, HOSTS, version_key, version_tuple
 from livery.toolroom._requirement import Requirement
 from livery.toolroom._table import TableError, parse_exclude_newer, parse_glibc
@@ -44,7 +51,7 @@ LOCK_FILE = "toolroom.lock"
 LOCK_SCHEMA = 1
 """The lock's shape. Bumped when a reader must know."""
 
-GRAPH_FORMATS = ("pylock", "npm-lock")
+GRAPH_FORMATS = ("pylock", "npm-lock", "bun-lock")
 """The embedded delegated graph formats a lock may carry."""
 
 _BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -55,8 +62,18 @@ _TOOL_KEYS = frozenset(
 _GRAPH_KEYS = frozenset({"format", "digest", "by", "content"})
 
 
-class LockError(ValueError):
+class LockError(ToolroomError, ValueError):
     """A requirement the catalogue cannot satisfy, or a malformed lockfile."""
+
+    CODES: ClassVar[tuple[str, ...]] = (
+        "constraint_unsatisfied",
+        "invalid_config",
+        "invalid_graph",
+        "invalid_lock",
+        "missing_host",
+        "missing_runtime",
+        "unknown_tool",
+    )
 
 
 @dataclass(frozen=True)
@@ -70,8 +87,9 @@ class Graph:
     reproduces the exact transitive graph on every machine.
 
     Attributes:
-        format: The embedded payload format: ``pylock`` (PEP 751) or
-            ``npm-lock`` (``package-lock.json``).
+        format: The embedded payload format: ``pylock`` (PEP 751),
+            ``npm-lock`` (``package-lock.json``), or ``bun-lock``
+            (``bun.lock``).
         digest: SHA-256 digest of ``content`` encoded as UTF-8, catching
             any hand-edit or corruption on load.
         content: The raw graph document text.
@@ -93,15 +111,19 @@ class Graph:
                 content digest does not match ``digest``, naming *where*.
         """
         if not isinstance(value, dict):
-            raise LockError(f"{where}: the graph is not a table")
+            raise LockError(f"{where}: the graph is not a table", code="invalid_graph")
         unknown = sorted(set(value) - _GRAPH_KEYS)
         if unknown:
-            raise LockError(f"{where}: unknown graph key(s): {', '.join(unknown)}")
+            raise LockError(
+                f"{where}: unknown graph key(s): {', '.join(unknown)}",
+                code="invalid_graph",
+            )
         fmt = value.get("format")
         if not isinstance(fmt, str) or fmt not in GRAPH_FORMATS:
             raise LockError(
                 f"{where}: graph format {fmt!r} must be one of"
-                f" {', '.join(GRAPH_FORMATS)}"
+                f" {', '.join(GRAPH_FORMATS)}",
+                code="invalid_graph",
             )
         raw_digest = value.get("digest")
         content = value.get("content")
@@ -111,15 +133,16 @@ class Graph:
             or not isinstance(content, str)
             or not isinstance(by, str)
         ):
-            raise LockError(f"{where}: the graph is not one")
+            raise LockError(f"{where}: the graph is not one", code="invalid_graph")
         try:
             digest = Digest.parse(raw_digest)
         except (ValueError, FormatError) as error:
-            raise LockError(f"{where}: {error}") from None
+            raise LockError(f"{where}: {error}", code="invalid_graph") from None
         actual = digest_of(content.encode("utf-8"))
         if actual != digest:
             raise LockError(
-                f"{where}: graph content digest is {actual}, expected {digest}"
+                f"{where}: graph content digest is {actual}, expected {digest}",
+                code="invalid_graph",
             )
         return cls(fmt, digest, content, by)
 
@@ -194,7 +217,7 @@ class Lock:
         lines: list[str] = [f"schema = {LOCK_SCHEMA}"]
         if self.hosts:
             lines.append("hosts = [")
-            for host in self.hosts:
+            for host in sorted(self.hosts):
                 lines.append(f"  {_toml_string(host)},")
             lines.append("]")
         else:
@@ -210,7 +233,7 @@ class Lock:
             lines.append(f"[tools.{key}]")
             lines.append(f"version = {_toml_string(entry.version)}")
             if entry.on:
-                scoped = ", ".join(_toml_string(h) for h in entry.on)
+                scoped = ", ".join(_toml_string(h) for h in sorted(entry.on))
                 lines.append(f"on = [{scoped}]")
             if entry.allow_host:
                 lines.append("allow-host = true")
@@ -250,12 +273,19 @@ class Lock:
         try:
             data = tomllib.loads(text)
         except tomllib.TOMLDecodeError as error:
-            raise LockError(f"{where}: not a lock ({error})") from None
+            raise LockError(
+                f"{where}: not a lock ({error})", code="invalid_lock"
+            ) from None
         if not isinstance(data, dict) or data.get("schema") != LOCK_SCHEMA:
-            raise LockError(f"{where}: not a lock of schema {LOCK_SCHEMA}")
+            raise LockError(
+                f"{where}: not a lock of schema {LOCK_SCHEMA}", code="invalid_lock"
+            )
         unknown_root = sorted(set(data) - _ROOT_KEYS)
         if unknown_root:
-            raise LockError(f"{where}: unknown key(s): {', '.join(unknown_root)}")
+            raise LockError(
+                f"{where}: unknown key(s): {', '.join(unknown_root)}",
+                code="invalid_lock",
+            )
         hosts = data.get("hosts")
         tools = data.get("tools", {})
         if (
@@ -264,28 +294,37 @@ class Lock:
             or not isinstance(tools, dict)
         ):
             raise LockError(
-                f"{where}: the lock names hosts outside {', '.join(HOSTS)}, or no tools"
+                f"{where}: the lock names hosts outside {', '.join(HOSTS)},"
+                " or no tools",
+                code="invalid_lock",
             )
         locked: dict[str, Locked] = {}
         for name, entry in tools.items():
             if not isinstance(entry, dict) or not isinstance(entry.get("version"), str):
-                raise LockError(f"{where}: the entry for {name} is not one")
+                raise LockError(
+                    f"{where}: the entry for {name} is not one", code="invalid_lock"
+                )
             unknown_entry = sorted(set(entry) - _TOOL_KEYS)
             if unknown_entry:
                 raise LockError(
-                    f"{where}: {name}: unknown key(s): {', '.join(unknown_entry)}"
+                    f"{where}: {name}: unknown key(s): {', '.join(unknown_entry)}",
+                    code="invalid_lock",
                 )
             raw_hosts = entry.get("hosts", {})
             if not isinstance(raw_hosts, dict) or not all(
                 isinstance(k, str) and isinstance(v, str) for k, v in raw_hosts.items()
             ):
-                raise LockError(f"{where}: the entry for {name} is not one")
+                raise LockError(
+                    f"{where}: the entry for {name} is not one", code="invalid_lock"
+                )
             try:
                 digests = {
                     host: Digest.parse(digest) for host, digest in raw_hosts.items()
                 }
             except (ValueError, FormatError) as error:
-                raise LockError(f"{where}: {name}: {error}") from None
+                raise LockError(
+                    f"{where}: {name}: {error}", code="invalid_lock"
+                ) from None
             raw_graph = entry.get("graph")
             graph = (
                 None
@@ -298,31 +337,37 @@ class Lock:
             ):
                 raise LockError(
                     f"{where}: {name}: `on` names a host outside the lock's"
-                    f" ({', '.join(hosts)})"
+                    f" ({', '.join(hosts)})",
+                    code="invalid_lock",
                 )
             allowed = entry.get("allow-host", False)
             if not isinstance(allowed, bool):
                 raise LockError(
-                    f"{where}: {name}: `allow-host` is {allowed!r}, not true or false"
+                    f"{where}: {name}: `allow-host` is {allowed!r}, not true or false",
+                    code="invalid_lock",
                 )
             from_env = entry.get("env", False)
             if not isinstance(from_env, bool):
                 raise LockError(
-                    f"{where}: {name}: `env` is {from_env!r}, not true or false"
+                    f"{where}: {name}: `env` is {from_env!r}, not true or false",
+                    code="invalid_lock",
                 )
             if from_env and graph is not None:
                 raise LockError(
-                    f"{where}: {name}: `env = true` cannot carry a `graph` table"
+                    f"{where}: {name}: `env = true` cannot carry a `graph` table",
+                    code="invalid_lock",
                 )
             optional = entry.get("optional", False)
             if not isinstance(optional, bool):
                 raise LockError(
-                    f"{where}: {name}: `optional` is {optional!r}, not true or false"
+                    f"{where}: {name}: `optional` is {optional!r}, not true or false",
+                    code="invalid_lock",
                 )
             source = entry.get("source", "")
             if not isinstance(source, str):
                 raise LockError(
-                    f"{where}: {name}: `source` is {source!r}, not a string"
+                    f"{where}: {name}: `source` is {source!r}, not a string",
+                    code="invalid_lock",
                 )
             locked[str(name)] = Locked(
                 entry["version"],
@@ -347,7 +392,9 @@ class Lock:
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
-            raise LockError(f"{path}: not a lock ({error})") from None
+            raise LockError(
+                f"{path}: not a lock ({error})", code="invalid_lock"
+            ) from None
         return cls.loads(text, where=str(path))
 
 
@@ -375,6 +422,56 @@ def _toml_multiline(value: str) -> str:
     if _can_literal_multiline(value):
         return f"'''\n{value}'''"
     return _toml_string(value)
+
+
+def with_runtimes(
+    requirements: Iterable[Requirement],
+    catalogue: Catalogue,
+    *,
+    env_tools: Mapping[str, str] | Iterable[str] = (),
+) -> list[Requirement]:
+    """Return *requirements* augmented with transitive runtimes and installers.
+
+    For every required tool not supplied by *env_tools*, appends both
+    `runtime_of(listed)` (for example ``python``, ``node``, ``bun``,
+    ``dotnet``) and `installer_of(listed)` (for example ``uv`` for
+    ``pypi`` tools), propagating the requiring tool's host `Scope` and
+    optionality.
+    """
+    reqs = list(requirements)
+    env_set = set(env_tools)
+    out = list(reqs)
+    unscoped_required = {req.name for req in reqs if not req.scope and not req.optional}
+    seen_auto: set[tuple[str, Any, bool]] = {
+        (req.name, req.scope, req.optional) for req in reqs
+    }
+    for req in reqs:
+        if req.name in env_set:
+            continue
+        if req.name not in catalogue.tools:
+            continue
+        listed = catalogue.listed(req.name)
+        for label, dep in (
+            ("runtime", runtime_of(listed)),
+            ("installer", installer_of(listed)),
+        ):
+            if not dep or dep in unscoped_required:
+                continue
+            key = (dep, req.scope, req.optional)
+            if key in seen_auto:
+                continue
+            seen_auto.add(key)
+            if not req.scope and not req.optional:
+                unscoped_required.add(dep)
+            out.append(
+                Requirement(
+                    dep,
+                    scope=req.scope,
+                    optional=req.optional,
+                    site=f"{label} of {req.name}",
+                )
+            )
+    return out
 
 
 def resolve_lock(
@@ -426,20 +523,23 @@ def resolve_lock(
     locked_hosts = tuple(hosts)
     for host in locked_hosts:
         if host not in HOSTS:
-            raise LockError(f"host {host!r} is not one of {', '.join(HOSTS)}")
+            raise LockError(
+                f"host {host!r} is not one of {', '.join(HOSTS)}",
+                code="invalid_config",
+            )
     max_glibc = ""
     if glibc.strip():
         try:
             max_glibc = parse_glibc(glibc)
         except TableError as error:
-            raise LockError(str(error)) from None
+            raise LockError(str(error), code="invalid_config") from None
     cutoff: datetime | None = None
     if isinstance(exclude_newer, str):
         if exclude_newer.strip():
             try:
                 cutoff = parse_exclude_newer(exclude_newer, now=now)
             except TableError as error:
-                raise LockError(str(error)) from None
+                raise LockError(str(error), code="invalid_config") from None
     elif exclude_newer is not None:
         cutoff = (
             exclude_newer.astimezone(UTC)
@@ -481,7 +581,9 @@ def resolve_lock(
             if not required:
                 notes.append(f"{name}: optional and not catalogued ({error}); left out")
                 continue
-            raise LockError(f"{error}; required by {sites}") from None
+            raise LockError(
+                f"{error}; required by {sites}", code="unknown_tool"
+            ) from None
         is_env = name in env_map
         env_version = env_map.get(name, "")
         held = keep.tools.get(name) if keep and name not in moving else None
@@ -500,7 +602,8 @@ def resolve_lock(
                 )
                 raise LockError(
                     f"{name}: environment version {env_version} does not satisfy"
-                    f" {declared}"
+                    f" {declared}",
+                    code="constraint_unsatisfied",
                 )
             version = env_version
             reach = (*must, *may)
@@ -587,9 +690,9 @@ def resolve_lock(
 def _version_timestamp(listed: Listed, version: str) -> datetime | None:
     """Publication UTC timestamp for *version*, or None when undated.
 
-    Prefers the registry's observed ``published-at`` RFC 3339 timestamp;
+    Prefers the registry's observed ``published_at`` RFC 3339 timestamp;
     falls back to the release ``date`` (conservatively end-of-day UTC
-    ``23:59:59Z``) for records without ``published-at``.
+    ``23:59:59Z``) for records without ``published_at``.
     """
     raw = listed.published_at.get(version, "")
     if raw:
@@ -733,7 +836,8 @@ def _newest(
             raise LockError(
                 f"{listed.name}: every matching version is excluded by"
                 f" exclude-newer ({cutoff_str}); newest excluded is"
-                f" {newest_excluded} ({when})"
+                f" {newest_excluded} ({when})",
+                code="constraint_unsatisfied",
             )
         yanked_match = [
             v
@@ -745,14 +849,16 @@ def _newest(
             reason = listed.yanked[newest_yanked]
             raise LockError(
                 f"{listed.name}: every matching version is yanked"
-                f" ({newest_yanked}: {reason})"
+                f" ({newest_yanked}: {reason})",
+                code="constraint_unsatisfied",
             )
         declared = "; ".join(
             f"{want} ({want.site or 'a requirement'})" for want in constrained
         )
         raise LockError(
             f"{listed.name}: no version satisfies {declared}; the newest version"
-            f" listed is {live[-1] if live else 'none'}"
+            f" listed is {live[-1] if live else 'none'}",
+            code="constraint_unsatisfied",
         )
     resolving = [
         v for v in satisfying if _resolves(listed, v, hosts, max_glibc=max_glibc)
@@ -768,12 +874,14 @@ def _newest(
             if first is None:
                 raise LockError(
                     f"{listed.name}: no version has host {host}; the lock covers"
-                    f" {', '.join(hosts)}"
+                    f" {', '.join(hosts)}",
+                    code="missing_host",
                 )
             raise LockError(
                 f"{listed.name}: no version satisfying"
                 f" {', '.join(str(w) for w in constrained) or 'the requirement'} has"
-                f" host {host}; the first version that has it is {first}"
+                f" host {host}; the first version that has it is {first}",
+                code="missing_host",
             )
         if max_glibc and host in ("linux-x64", "linux-arm64"):
             glibc_reqs = [
@@ -790,10 +898,12 @@ def _newest(
                 raise LockError(
                     f"{listed.name}: no matching version for {host} fits"
                     f" [toolroom] glibc = {max_glibc!r}; lowest required min_glibc"
-                    f" is {lowest}"
+                    f" is {lowest}",
+                    code="missing_host",
                 )
     raise LockError(  # pragma: no cover - every host is had by some version above
-        f"{listed.name}: no version resolves on every locked host"
+        f"{listed.name}: no version resolves on every locked host",
+        code="missing_host",
     )
 
 

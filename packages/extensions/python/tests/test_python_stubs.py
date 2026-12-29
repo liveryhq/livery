@@ -63,6 +63,32 @@ def _read(*versions: str) -> tuple[RecordDelta, ...]:
     )
 
 
+def _runtime_record(name: str, version: str = "1.0.0") -> Record:
+    return Record(
+        name,
+        kind="download",
+        hosts=THREE,
+        layout=Layout(entry_points=(name,), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                version,
+                "",
+                {
+                    h: Artifact(f"https://x.test/{name}/{h}.tgz", "0" * 64)
+                    for h in THREE
+                },
+                surface=_read(version)[0].surface,
+            ),
+        ),
+    )
+
+
+def _save_runtimes(records_dir: Path) -> None:
+    for name in ("python", "uv"):
+        _runtime_record(name).save(records_dir)
+
+
 def _index(
     root: Path, tools: dict[str, tuple[str, ...]], read: dict[str, tuple[str, ...]]
 ) -> Path:
@@ -74,6 +100,55 @@ def _index(
     def blob(name: str, value: cbor.Value) -> Entry:
         data = cbor.encode(value)
         return Entry(name, "blob", store.put(data), len(data))
+
+    for name in ("python", "uv"):
+        if name not in tools:
+            from livery.toolroom import resolve
+
+            rt = _runtime_record(name)
+            core_doc = {
+                "tool": rt.to_json(),
+                "versions": [
+                    {
+                        "version": "1.0.0",
+                        "date": "",
+                        "hosts": {h: resolve(rt, "1.0.0", h).to_json() for h in THREE},
+                    }
+                ],
+            }
+            parts = [
+                blob(
+                    "observation",
+                    {
+                        "date": "",
+                        "help": "A tool.",
+                        "platforms": ["Linux"],
+                        "extractor": 1,
+                        "absent": {},
+                    },
+                ),
+                blob(
+                    "surface",
+                    {
+                        "": {
+                            "help": "",
+                            "wraps": False,
+                            "positional": "any",
+                            "lead": "",
+                            "options": {},
+                        }
+                    },
+                ),
+            ]
+            data = Tree.of(parts).encode()
+            sdata = Tree.of(
+                [Entry("1.0.0", "tree", store.put(data), len(data))]
+            ).encode()
+            pointer[name] = {
+                "core": str(store.put(cbor.encode(core_doc))),
+                "record": "x",
+                "surface": str(store.put(sdata)),
+            }
 
     for name, versions in tools.items():
         record = Record(name, kind="pypi", deltas=_read(*versions))
@@ -173,17 +248,20 @@ def test_a_records_source_renders_and_a_version_never_read_is_named(
         monkeypatch,
         '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff"]\n',
     )
+    _save_runtimes(root / "records")
     Record("ruff", kind="pypi", deltas=_read("1.0.0")).save(root / "records")
     _tools.write_lock(root)
     made = _stubs.write_stubs(root)
-    assert made.written == ("ruff",) and made.skipped == {}
+    assert made.written == ("python", "ruff", "uv") and made.skipped == {}
     text = (_stubs.stubs_dir(root) / "ruff.pyi").read_text()
     assert "# Read from ruff 1.0.0 on Linux." in text
     assert "class Ruff(ToolBase[_R]):" in text
     Lock(THREE, {"ruff": Locked("9.9.9", {})}).save(_tools.lock_path(root))
     made = _stubs.write_stubs(root)
     assert made.written == () and made.removed == (
+        "typings/livery/tools_stubs/stubs/python.pyi",
         "typings/livery/tools_stubs/stubs/ruff.pyi",
+        "typings/livery/tools_stubs/stubs/uv.pyi",
     )
     assert made.skipped == {
         "ruff": "ruff 9.9.9: never read; the versions read are 1.0.0"
@@ -212,7 +290,7 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
     Lock(THREE, {"ruff": Locked("1.0.0", {})}).save(_tools.lock_path(root))
     assert _tools.write_lock(root).tools["ruff"].version == "1.0.0"
     made = _stubs.write_stubs(root)
-    assert made.written == ("ruff",) and made.kept == ()
+    assert made.written == ("python", "ruff", "uv") and made.kept == ()
     assert made.removed == ("typings/livery/tools_stubs/stubs/gone.pyi",)
     assert made.skipped["bare"].endswith("bare 2.0.0: the version was never read")
     text = (stubs / "ruff.pyi").read_text()
@@ -224,21 +302,27 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
         "# Rendered by `fm toolroom.restub`: the handles this workspace\n"
         "# locks. Do not edit by hand.\n"
         "from livery.tools import Result\n"
+        "from livery.tools_stubs.stubs.python import Python as Python\n"
         "from livery.tools_stubs.stubs.ruff import Ruff as Ruff\n"
+        "from livery.tools_stubs.stubs.uv import Uv as Uv\n"
         "\n"
+        "python: Python[Result]\n"
         "ruff: Ruff[Result]\n"
+        "uv: Uv[Result]\n"
     )
     assert sorted(p.name for p in _stubs.typings_dir(root).rglob("*.pyi")) == [
         "__init__.pyi",
         "handles.pyi",
+        "python.pyi",
         "ruff.pyi",
+        "uv.pyi",
     ]
     assert not _stubs.typings_dir(root).joinpath("livery", "toolroom").exists()
-    assert _stubs.stubs_present(root) == 1
+    assert _stubs.stubs_present(root) == 3
     again = _stubs.write_stubs(root)
-    assert again.written == () and again.kept == ("ruff",)
+    assert again.written == () and again.kept == ("python", "ruff", "uv")
     assert _stubs.stub_lines(root) == [
-        "  stubs: 1 in typings/",
+        "  stubs: 3 in typings/",
         "  stubs: bare: " + made.skipped["bare"],
     ]
 
@@ -258,12 +342,14 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
         return real_from_table(r, *args, **kwargs)
 
     monkeypatch.setattr(Catalogue, "from_table", counted)
-    assert _stubs.write_stubs(root).kept == ("ruff",) and reads
+    assert _stubs.write_stubs(root).kept == ("python", "ruff", "uv") and reads
     # Without a lock nothing is written, and the stale stub goes.
     _tools.lock_path(root).unlink()
     none = _stubs.write_stubs(root)
     assert none.written == () and none.removed == (
+        "typings/livery/tools_stubs/stubs/python.pyi",
         "typings/livery/tools_stubs/stubs/ruff.pyi",
+        "typings/livery/tools_stubs/stubs/uv.pyi",
     )
     assert _stubs.handles_path(root).read_text().endswith("import Result\n\n")
 
@@ -288,9 +374,9 @@ def test_the_lock_verbs_and_sync_write_the_stubs_and_env_check_counts_them(
     assert "not locked; run `fm toolroom.lock`" in out
     assert "stubs:" not in out
     _tool_tasks.tools_lock()
-    assert "  stubs: 1 in typings/, wrote 1" in capsys.readouterr().out
+    assert "  stubs: 3 in typings/, wrote 3" in capsys.readouterr().out
     _tool_tasks.tools_restub()
-    assert capsys.readouterr().out.strip() == "stubs: 1 in typings/"
+    assert capsys.readouterr().out.strip() == "stubs: 3 in typings/"
 
     # Receipt gate: when lock, mark, and files stand, no catalogue read runs.
     real_from_table = Catalogue.from_table
@@ -301,18 +387,19 @@ def test_the_lock_verbs_and_sync_write_the_stubs_and_env_check_counts_them(
 
     monkeypatch.setattr(Catalogue, "from_table", unread)
     again = _stubs.write_stubs(root)
-    assert again.written == () and again.kept == ("ruff",)
+    assert again.written == () and again.kept == ("python", "ruff", "uv")
     # A stub gone from disk is written again through the catalogue.
     monkeypatch.setattr(Catalogue, "from_table", real_from_table)
     (_stubs.stubs_dir(root) / "ruff.pyi").unlink()
     assert _stubs.write_stubs(root).written == ("ruff",)
     _tool_tasks.tools_lock(upgrade_tool=["ruff"])
-    assert "  stubs: 1 in typings/" in capsys.readouterr().out
-    assert _sync.materialise_tools(root)[-1] == "  stubs: 1 in typings/"
+    assert "  stubs: 3 in typings/" in capsys.readouterr().out
+    assert _sync.materialise_tools(root)[-1] == "  stubs: 3 in typings/"
     assert _env_tasks.env_check() == 1
-    assert "  stubs: 1 in typings/" in capsys.readouterr().out
+    assert "  stubs: 3 in typings/" in capsys.readouterr().out
     # Removing stubs triggers the env_check missing-stubs message and reconcile check.
-    (_stubs.stubs_dir(root) / "ruff.pyi").unlink()
+    for stub_name in ("python.pyi", "ruff.pyi", "uv.pyi"):
+        (_stubs.stubs_dir(root) / stub_name).unlink()
     assert _env_tasks.env_check() == 1
     assert "stubs: MISSING; run `fm toolroom.restub`" in capsys.readouterr().out
     assert _stubs.stubs_current(root) == ""
@@ -454,6 +541,7 @@ def test_stubs_helper_edge_cases_and_error_branches(
         '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "records"\n'
         'requires = ["ruff", "data"]\n'
     )
+    _save_runtimes(root / "records")
     Record("ruff", kind="pypi", deltas=_read("1.0.0")).save(root / "records")
     Record(
         "data",
@@ -483,7 +571,7 @@ def test_stubs_helper_edge_cases_and_error_branches(
     (root / LOCK_FILE).unlink()
     _tools.write_lock(root)
     made = _stubs.write_stubs(root)
-    assert made.written == ("ruff",) and "data" not in made.skipped
+    assert made.written == ("python", "ruff", "uv") and "data" not in made.skipped
 
     # Non-strict stub_lines catches Failed.
     (root / "workshop.toml").write_text(
@@ -502,7 +590,9 @@ def test_stubs_helper_edge_cases_and_error_branches(
     (root / LOCK_FILE).unlink()
     lines = _stubs.stub_lines(root)
     assert lines == [
-        "  stubs: 0 in typings/, removed typings/livery/tools_stubs/stubs/ruff.pyi"
+        "  stubs: 0 in typings/, removed typings/livery/tools_stubs/stubs/python.pyi, "
+        "typings/livery/tools_stubs/stubs/ruff.pyi, "
+        "typings/livery/tools_stubs/stubs/uv.pyi"
     ]
 
 
@@ -516,16 +606,17 @@ def test_python_stubs_custom_directory_and_disabled_target(
         '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff"]\n'
         '\n[toolroom.stubs]\npython = "custom/stubs"\n',
     )
+    _save_runtimes(root / "records")
     Record("ruff", kind="pypi", deltas=_read("1.0.0")).save(root / "records")
     _tools.write_lock(root)
 
     assert _stubs.typings_dir(root) == root / "custom" / "stubs"
-    assert _stubs.stub_lines(root) == ["  stubs: 1 in custom/stubs/, wrote 1"]
+    assert _stubs.stub_lines(root) == ["  stubs: 3 in custom/stubs/, wrote 3"]
     assert (_stubs.stubs_dir(root) / "ruff.pyi").is_file()
     assert _stubs.handles_path(root).is_file()
     assert not (root / "typings").exists()
-    assert _stubs.stubs_present(root) == 1
-    assert _stubs.check_stubs(root) == (["  stubs: 1 in custom/stubs/"], [])
+    assert _stubs.stubs_present(root) == 3
+    assert _stubs.check_stubs(root) == (["  stubs: 3 in custom/stubs/"], [])
     assert _stubs.stubs_current(root) == ""
 
     receipt = json.loads((root / ".toolroom" / "stubs.json").read_text("utf-8"))
@@ -543,7 +634,7 @@ def test_python_stubs_custom_directory_and_disabled_target(
     ]
 
     # Re-write stubs, then disable Python stubs with python = "".
-    assert _stubs.write_stubs(root).written == ("ruff",)
+    assert _stubs.write_stubs(root).written == ("python", "ruff", "uv")
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "records"\n'
         'requires = ["ruff"]\n\n[toolroom.stubs]\npython = ""\n'

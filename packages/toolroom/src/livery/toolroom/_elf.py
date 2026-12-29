@@ -119,7 +119,7 @@ def _parse_verneed(
                 break
             seen_aux.add(aux_offset)
             _hash, _flags, _other, vna_name, vna_next = struct.unpack_from(
-                "<IIHHI", data, aux_offset
+                "<IHHII", data, aux_offset
             )
             name = _read_cstr(data, strtab_offset + vna_name, strtab_end)
             if name.startswith("GLIBC_"):

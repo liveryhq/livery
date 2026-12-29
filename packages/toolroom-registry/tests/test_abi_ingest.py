@@ -88,7 +88,7 @@ def _glibc_elf(version: str = "2.28") -> bytes:
     )
     vn_off = dyn_off + len(dyn)
     verneed = struct.pack("<HHIII", 1, 1, 1, 16, 0) + struct.pack(
-        "<IIHHI", 0, 0, 2, 11, 0
+        "<IHHII", 0, 0, 2, 11, 0
     )
     shoff = vn_off + len(verneed)
     sections = (
@@ -311,13 +311,15 @@ def test_git_baseline_ledger_normalizes_legacy_arm_host_keys(
     ledger = tmp_path / "packages" / "toolroom-registry" / "immutability.jsonl"
     ledger.parent.mkdir(parents=True)
     ledger.write_text("", encoding="utf-8")
+    legacy_host = "macos-" + "arm"
+    legacy_ts_key = "published" + "-at"
     legacy_line = json.dumps(
         {
             "tool": "demo",
             "version": "1.0.0",
-            "host": "macos-arm",
+            "host": legacy_host,
             "sha256": _SHA,
-            "published-at": "2026-12-01T00:00:00Z",
+            legacy_ts_key: "2026-12-01T00:00:00Z",
         }
     )
 

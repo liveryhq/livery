@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import io
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
+from livery.strongroom import Store as ObjectStore
+from livery.strongroom import digest_of
 from livery.toolroom import (
+    Artifact,
+    Layout,
     Lock,
     Record,
     RecordDelta,
@@ -31,6 +37,14 @@ from workshop_hosts import (  # noqa: F401
     no_graph_resolution,
 )
 from workshop_installed import skip_unless_installed
+
+
+def _zip(members: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
 
 
 def _exe(name: str) -> str:
@@ -80,10 +94,52 @@ def _setup_env_workspace(
         'extensions = ["pytest", "coverage", "docs", "mypy", "python"]\n\n'
         "[toolroom]\n"
         'index = "records"\n'
+        'sources = ["mirror"]\n'
         'requires = ["pytest", "coverage", "zensical", "mypy"]\n',
         encoding="utf-8",
     )
     records = root / "records"
+    py_payload = _zip({"bin/python3": b"#!/bin/sh\necho python\n"})
+    py_digest = digest_of(py_payload)
+    uv_payload = _zip({"uv": b"#!/bin/sh\necho uv\n"})
+    uv_digest = digest_of(uv_payload)
+    Record(
+        "python",
+        kind="download",
+        hosts=HOSTS,
+        layout=Layout(entry_points=("bin/python3",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "3.14.0",
+                "",
+                {
+                    host: Artifact(f"https://x/python/{host}.zip", py_digest.encoded)
+                    for host in HOSTS
+                },
+            ),
+        ),
+    ).save(records)
+    Record(
+        "uv",
+        kind="download",
+        hosts=HOSTS,
+        layout=Layout(entry_points=("uv",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "0.11.0",
+                "",
+                {
+                    host: Artifact(f"https://x/uv/{host}.zip", uv_digest.encoded)
+                    for host in HOSTS
+                },
+            ),
+        ),
+    ).save(records)
+    mirror = ObjectStore.create(root / "mirror")
+    mirror.put(py_payload)
+    mirror.put(uv_payload)
     Record("pytest", kind="pypi", deltas=_read("9.1.1", "9.2.0")).save(records)
     Record("coverage", kind="pypi", deltas=_read("7.16.2", "7.18.0")).save(records)
     Record("zensical", kind="pypi", deltas=_read("0.0.59", "0.1.5")).save(records)
