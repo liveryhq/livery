@@ -1,16 +1,23 @@
 #[cfg(kani)]
 use crate::decode::SimpleOrInt;
-use crate::decode::{Decoder, SimpleScalar, StepItem, valid_utf8_as_str, validate_utf8};
-use crate::error::{CodecError, ItemKind};
+#[cfg(feature = "alloc")]
+use crate::decode::decode_item_at_depth;
+use crate::decode::{
+    Decoder, SimpleScalar, StepItem, bounded_container_capacity, valid_utf8_as_bytes,
+    valid_utf8_as_str, validate_utf8,
+};
+use crate::error::{CborInt, CodecError, ItemKind};
+#[cfg(feature = "alloc")]
+use crate::value::Value;
 use crate::{
     MAJOR_ARRAY, MAJOR_BYTES, MAJOR_MAP, MAJOR_NINT, MAJOR_SIMPLE, MAJOR_TAG, MAJOR_TEXT,
-    MAJOR_UINT, MAX_DEPTH,
+    MAJOR_UINT, MAX_DEPTH, SMALL_DEPTH,
 };
 
 #[derive(Copy, Clone)]
 enum SkipFrame<'a> {
     Array { remaining: u64 },
-    Map { remaining: u64, prev_key: &'a [u8] },
+    Map { remaining: u64, prev_utf8: &'a [u8] },
 }
 
 fn kind_of_simple(scalar: SimpleScalar) -> ItemKind {
@@ -78,22 +85,40 @@ fn scan_raw_item(dec: &mut Decoder<'_>, base_depth: usize) -> Result<(), CodecEr
         StepItem::ArrayStart { count, .. } => SkipFrame::Array { remaining: count },
         StepItem::MapStart {
             count,
-            first_key_encoded,
+            first_key_text,
             ..
         } => SkipFrame::Map {
             remaining: count,
-            prev_key: first_key_encoded,
+            prev_utf8: valid_utf8_as_bytes(first_key_text),
         },
     };
-    scan_raw_container(dec, base_depth, first_frame)
+    let saved = *dec;
+    let mut small = [SkipFrame::Array { remaining: 0 }; SMALL_DEPTH];
+    if scan_raw_container_with(dec, base_depth, first_frame, &mut small)? {
+        return Ok(());
+    }
+    *dec = saved;
+    scan_raw_container_deep(dec, base_depth, first_frame)
 }
 
-fn scan_raw_container<'a>(
+#[cold]
+#[inline(never)]
+fn scan_raw_container_deep<'a>(
     dec: &mut Decoder<'a>,
     base_depth: usize,
     first_frame: SkipFrame<'a>,
 ) -> Result<(), CodecError> {
-    let mut stack = [SkipFrame::Array { remaining: 0 }; MAX_DEPTH];
+    let mut big = [SkipFrame::Array { remaining: 0 }; MAX_DEPTH];
+    let _ = scan_raw_container_with(dec, base_depth, first_frame, &mut big)?;
+    Ok(())
+}
+
+fn scan_raw_container_with<'a>(
+    dec: &mut Decoder<'a>,
+    base_depth: usize,
+    first_frame: SkipFrame<'a>,
+    stack: &mut [SkipFrame<'a>],
+) -> Result<bool, CodecError> {
     stack[0] = first_frame;
     let mut sp: usize = 1;
 
@@ -103,18 +128,24 @@ fn scan_raw_container<'a>(
             StepItem::ArrayStart { count: 0, .. } => false,
             StepItem::MapStart { count: 0, .. } => false,
             StepItem::ArrayStart { count, .. } => {
+                if sp == stack.len() {
+                    return Ok(false);
+                }
                 stack[sp] = SkipFrame::Array { remaining: count };
                 sp += 1;
                 true
             }
             StepItem::MapStart {
                 count,
-                first_key_encoded,
+                first_key_text,
                 ..
             } => {
+                if sp == stack.len() {
+                    return Ok(false);
+                }
                 stack[sp] = SkipFrame::Map {
                     remaining: count,
-                    prev_key: first_key_encoded,
+                    prev_utf8: valid_utf8_as_bytes(first_key_text),
                 };
                 sp += 1;
                 true
@@ -135,19 +166,19 @@ fn scan_raw_container<'a>(
                 }
                 SkipFrame::Map {
                     remaining,
-                    prev_key,
+                    prev_utf8,
                 } => {
                     *remaining -= 1;
                     if *remaining > 0 {
-                        let (encoded_key, _) = dec.read_next_map_key_slices(prev_key)?;
-                        *prev_key = encoded_key;
+                        let (_, text) = dec.read_next_map_key_slices(prev_utf8)?;
+                        *prev_utf8 = valid_utf8_as_bytes(text);
                         break;
                     }
                     sp -= 1;
                 }
             }
             if sp == 0 {
-                return Ok(());
+                return Ok(true);
             }
         }
     }
@@ -179,6 +210,12 @@ impl<'a> Reader<'a> {
             ready: true,
             incomplete: false,
         }
+    }
+
+    /// Return the current byte offset from the start of the backing slice.
+    #[inline]
+    pub fn offset(&self) -> usize {
+        self.dec.pos()
     }
 
     /// Return the unconsumed byte slice remaining in the input buffer.
@@ -296,12 +333,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Read a CBOR integer in `-2^64 ..= 2^64 - 1`.
+    /// Read a CBOR integer preserving its major type (`Uint(u64)` or `Nint(u64)`).
     ///
     /// # Errors
     ///
     /// Returns [`CodecError`] if the next item is not an integer or is invalid.
-    pub fn read_i128(&mut self) -> Result<i128, CodecError> {
+    pub fn read_cbor_int(&mut self) -> Result<CborInt, CodecError> {
         self.ensure_ready()?;
         let start = self.dec.pos();
         let head = self.dec.take_byte()?;
@@ -312,9 +349,9 @@ impl<'a> Reader<'a> {
                 Ok(argument) => {
                     self.ready = false;
                     let value = if major == MAJOR_UINT {
-                        i128::from(argument)
+                        CborInt::Uint(argument)
                     } else {
-                        -1_i128 - i128::from(argument)
+                        CborInt::Nint(argument)
                     };
                     Ok(value)
                 }
@@ -328,6 +365,15 @@ impl<'a> Reader<'a> {
             self.dec.set_pos(start);
             Err(err)
         }
+    }
+
+    /// Read a CBOR integer in `-2^64 ..= 2^64 - 1`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError`] if the next item is not an integer or is invalid.
+    pub fn read_i128(&mut self) -> Result<i128, CodecError> {
+        self.read_cbor_int().map(CborInt::as_i128)
     }
 
     fn read_narrow_int<T: TryFrom<i128>>(&mut self, target: &'static str) -> Result<T, CodecError> {
@@ -431,6 +477,33 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Read a definite-length byte string of exact length `N`, borrowing `&'a [u8; N]`.
+    ///
+    /// Useful for fixed-size digests (`read_byte_array::<32>()`) and signatures
+    /// (`read_byte_array::<64>()`) without extra length checks or copies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError::UnexpectedByteLength`] when the byte string length differs
+    /// from `N`, rewinding the cursor to the item head, or another [`CodecError`] when
+    /// the item is not a valid canonical byte string.
+    pub fn read_byte_array<const N: usize>(&mut self) -> Result<&'a [u8; N], CodecError> {
+        let start = self.dec.pos();
+        let bytes = self.read_bytes()?;
+        match <&[u8; N]>::try_from(bytes) {
+            Ok(array) => Ok(array),
+            Err(_) => {
+                self.dec.set_pos(start);
+                self.ready = true;
+                Err(CodecError::UnexpectedByteLength {
+                    expected: N,
+                    actual: bytes.len(),
+                    offset: start,
+                })
+            }
+        }
+    }
+
     /// Read a definite-length UTF-8 text string borrowing directly from the input slice.
     ///
     /// # Errors
@@ -463,6 +536,30 @@ impl<'a> Reader<'a> {
             let err = unexpected_after_head(&mut self.dec, major, info, start, ItemKind::Text);
             self.dec.set_pos(start);
             Err(err)
+        }
+    }
+
+    /// Decode one complete canonical CBOR item into an owned [`Value`] in a single pass.
+    ///
+    /// Rewinds the cursor to the item head if decoding fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError`] if the item is invalid, truncated, or exceeds the
+    /// remaining [`MAX_DEPTH`] budget.
+    #[cfg(feature = "alloc")]
+    pub fn read_value(&mut self) -> Result<Value, CodecError> {
+        self.ensure_ready()?;
+        let start = self.dec.pos();
+        match decode_item_at_depth(&mut self.dec, self.depth) {
+            Ok(value) => {
+                self.ready = false;
+                Ok(value)
+            }
+            Err(err) => {
+                self.dec.set_pos(start);
+                Err(err)
+            }
         }
     }
 
@@ -548,7 +645,7 @@ impl<'a> Reader<'a> {
             reader: self,
             len: count,
             remaining: count,
-            prev_key: None,
+            prev_utf8: None,
             finished: false,
         })
     }
@@ -640,6 +737,12 @@ impl<'r, 'a> ArrayReader<'r, 'a> {
         self.remaining
     }
 
+    /// Return a safe preallocation hint for remaining elements capped by unconsumed bytes.
+    #[inline]
+    pub fn bounded_capacity(&self) -> usize {
+        bounded_container_capacity(self.remaining, self.reader.remaining().len(), 1)
+    }
+
     /// Advance to the next array element and return a mutable handle to read it.
     ///
     /// Returns `Ok(None)` after every declared element has been consumed.
@@ -682,6 +785,11 @@ impl<'r, 'a> ArrayReader<'r, 'a> {
         self.expect_item()?.read_bool()
     }
 
+    /// Read the next element as a [`CborInt`].
+    pub fn read_cbor_int(&mut self) -> Result<CborInt, CodecError> {
+        self.expect_item()?.read_cbor_int()
+    }
+
     /// Read the next element as a `u64`.
     pub fn read_u64(&mut self) -> Result<u64, CodecError> {
         self.expect_item()?.read_u64()
@@ -707,9 +815,20 @@ impl<'r, 'a> ArrayReader<'r, 'a> {
         self.expect_item()?.read_bytes()
     }
 
+    /// Read the next element as a fixed-length borrowed byte array.
+    pub fn read_byte_array<const N: usize>(&mut self) -> Result<&'a [u8; N], CodecError> {
+        self.expect_item()?.read_byte_array::<N>()
+    }
+
     /// Read the next element as a borrowed UTF-8 text string.
     pub fn read_str(&mut self) -> Result<&'a str, CodecError> {
         self.expect_item()?.read_str()
+    }
+
+    /// Decode the next element into an owned [`Value`] in a single pass.
+    #[cfg(feature = "alloc")]
+    pub fn read_value(&mut self) -> Result<Value, CodecError> {
+        self.expect_item()?.read_value()
     }
 
     /// Validate and return the next element as a raw canonical byte slice.
@@ -757,12 +876,12 @@ impl Drop for ArrayReader<'_, '_> {
 /// Streaming cursor over the entries of a definite-length CBOR map.
 ///
 /// Enforces unique text keys sorted strictly by their canonical encoded CBOR bytes
-/// directly on borrowed `&'a [u8]` key frames without heap allocation.
+/// directly on borrowed `&'a [u8]` UTF-8 slices without heap allocation.
 pub struct MapReader<'r, 'a> {
     reader: &'r mut Reader<'a>,
     len: u64,
     remaining: u64,
-    prev_key: Option<&'a [u8]>,
+    prev_utf8: Option<&'a [u8]>,
     finished: bool,
 }
 
@@ -783,6 +902,12 @@ impl<'r, 'a> MapReader<'r, 'a> {
     #[inline]
     pub fn remaining(&self) -> u64 {
         self.remaining
+    }
+
+    /// Return a safe preallocation hint for remaining entries capped by unconsumed bytes.
+    #[inline]
+    pub fn bounded_capacity(&self) -> usize {
+        bounded_container_capacity(self.remaining, self.reader.remaining().len(), 2)
     }
 
     /// Read and canonically validate the next map key as a borrowed `&'a str`.
@@ -807,13 +932,13 @@ impl<'r, 'a> MapReader<'r, 'a> {
             return Ok(None);
         }
         let start = self.reader.dec.pos();
-        let res = match self.prev_key {
+        let res = match self.prev_utf8 {
             None => self.reader.dec.read_first_map_key_slices(),
             Some(prev) => self.reader.dec.read_next_map_key_slices(prev),
         };
         match res {
-            Ok((encoded, text)) => {
-                self.prev_key = Some(encoded);
+            Ok((_encoded, text)) => {
+                self.prev_utf8 = Some(valid_utf8_as_bytes(text));
                 self.remaining -= 1;
                 self.reader.ready = true;
                 Ok(Some(valid_utf8_as_str(text)))
@@ -872,5 +997,240 @@ impl Drop for MapReader<'_, '_> {
         if !self.finished {
             self.reader.incomplete = true;
         }
+    }
+}
+
+/// Single-pass streaming token yielded by [`WalkReader`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Token<'a> {
+    /// CBOR `null` (`0xf6`).
+    Null,
+    /// CBOR boolean (`0xf4` or `0xf5`).
+    Bool(bool),
+    /// CBOR 65-bit integer split by major type.
+    Int(CborInt),
+    /// CBOR IEEE 754 float in shortest canonical form.
+    Float(f64),
+    /// Borrowed CBOR byte string (major type 2).
+    Bytes(&'a [u8]),
+    /// Borrowed CBOR UTF-8 text string (major type 3).
+    Text(&'a str),
+    /// Start of a definite-length array (`len` elements follow).
+    Array {
+        /// Declared element count.
+        len: u64,
+        /// Safe preallocation hint capped by remaining input bytes.
+        bounded_cap: usize,
+    },
+    /// Start of a definite-length map (`len` entries follow, each preceded by [`Token::MapKey`]).
+    Map {
+        /// Declared entry count.
+        len: u64,
+        /// Safe preallocation hint capped by remaining input bytes.
+        bounded_cap: usize,
+    },
+    /// Canonically validated and ordered UTF-8 map key preceding its value token.
+    MapKey(&'a str),
+}
+
+#[derive(Copy, Clone)]
+enum WalkFrame<'a> {
+    Array {
+        remaining: u64,
+    },
+    Map {
+        remaining: u64,
+        prev_utf8: &'a [u8],
+        next_key: Option<&'a str>,
+    },
+}
+
+/// Flat, zero-allocation, non-recursive single-pass token walker over deterministic CBOR.
+///
+/// Designed for FFI/Python decoders (such as PyO3 `cbor.decode`) that want to materialize
+/// target language objects directly in a single pass with zero intermediate DOM
+/// allocation and zero double-peeking.
+pub struct WalkReader<'a, const CAP: usize = MAX_DEPTH> {
+    dec: Decoder<'a>,
+    stack: [WalkFrame<'a>; CAP],
+    sp: usize,
+    depth_limit: usize,
+    finished: bool,
+}
+
+impl<'a> WalkReader<'a, MAX_DEPTH> {
+    /// Create a token walker supporting the full [`MAX_DEPTH`] nesting limit.
+    #[inline]
+    pub fn new(buf: &'a [u8]) -> Self {
+        Self::with_capacity_depth(buf)
+    }
+}
+
+impl<'a, const CAP: usize> WalkReader<'a, CAP> {
+    /// Create a token walker with a compile-time stack capacity `CAP`.
+    ///
+    /// Enforces a nesting depth limit of `CAP.min(MAX_DEPTH)`.
+    #[inline]
+    pub fn with_capacity_depth(buf: &'a [u8]) -> Self {
+        let depth_limit = if CAP < MAX_DEPTH { CAP } else { MAX_DEPTH };
+        Self {
+            dec: Decoder::new(buf),
+            stack: [WalkFrame::Array { remaining: 0 }; CAP],
+            sp: 0,
+            depth_limit,
+            finished: false,
+        }
+    }
+
+    /// Return the current byte offset from the start of the backing slice.
+    #[inline]
+    pub fn offset(&self) -> usize {
+        self.dec.pos()
+    }
+
+    /// Return the current container nesting depth.
+    #[inline]
+    pub fn depth(&self) -> usize {
+        self.sp
+    }
+
+    /// Return the unconsumed byte slice remaining in the input buffer.
+    #[inline]
+    pub fn remaining(&self) -> &'a [u8] {
+        self.dec.remaining_slice()
+    }
+
+    fn advance_after_leaf(&mut self) -> Result<(), CodecError> {
+        while self.sp > 0 {
+            match &mut self.stack[self.sp - 1] {
+                WalkFrame::Array { remaining } => {
+                    *remaining -= 1;
+                    if *remaining > 0 {
+                        return Ok(());
+                    }
+                    self.sp -= 1;
+                }
+                WalkFrame::Map {
+                    remaining,
+                    prev_utf8,
+                    next_key,
+                } => {
+                    *remaining -= 1;
+                    if *remaining > 0 {
+                        let (_, text) = self.dec.read_next_map_key_slices(prev_utf8)?;
+                        *prev_utf8 = valid_utf8_as_bytes(text);
+                        *next_key = Some(valid_utf8_as_str(text));
+                        return Ok(());
+                    }
+                    self.sp -= 1;
+                }
+            }
+        }
+        if self.dec.remaining() != 0 {
+            return Err(CodecError::TrailingBytes {
+                offset: self.dec.pos(),
+            });
+        }
+        self.finished = true;
+        Ok(())
+    }
+
+    /// Validate and return the next streaming [`Token`], or `Ok(None)` after the single
+    /// top-level item has been completely walked with no trailing bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError`] on empty/truncated input, trailing bytes after the
+    /// top-level item, nesting deeper than `CAP.min(MAX_DEPTH)`, or any RFC 8949
+    /// section 4.2.1 canonical violation.
+    pub fn next_token(&mut self) -> Result<Option<Token<'a>>, CodecError> {
+        if self.finished {
+            return Ok(None);
+        }
+        if self.sp > 0
+            && let WalkFrame::Map { next_key, .. } = &mut self.stack[self.sp - 1]
+            && let Some(key) = next_key.take()
+        {
+            return Ok(Some(Token::MapKey(key)));
+        }
+        let item = self.dec.next_item(self.sp)?;
+        self.step_item(item)
+    }
+
+    #[cfg(kani)]
+    pub(crate) fn next_token_non_float(&mut self) -> Result<Option<Token<'a>>, CodecError> {
+        if self.finished {
+            return Ok(None);
+        }
+        if self.sp > 0
+            && let WalkFrame::Map { next_key, .. } = &mut self.stack[self.sp - 1]
+            && let Some(key) = next_key.take()
+        {
+            return Ok(Some(Token::MapKey(key)));
+        }
+        let item = self.dec.next_item_non_float(self.sp)?;
+        self.step_item(item)
+    }
+
+    fn step_item(&mut self, item: StepItem<'a>) -> Result<Option<Token<'a>>, CodecError> {
+        let token = match item {
+            StepItem::Scalar(scalar) => match scalar {
+                crate::decode::SimpleOrInt::Int(n) => Token::Int(n),
+                crate::decode::SimpleOrInt::Simple(SimpleScalar::Null) => Token::Null,
+                crate::decode::SimpleOrInt::Simple(SimpleScalar::Bool(flag)) => Token::Bool(flag),
+                crate::decode::SimpleOrInt::Simple(SimpleScalar::Float(val)) => Token::Float(val),
+            },
+            StepItem::Bytes(bytes) => Token::Bytes(bytes),
+            StepItem::Text(text) => Token::Text(valid_utf8_as_str(text)),
+            StepItem::ArrayStart { count, cap } => {
+                if self.sp >= self.depth_limit {
+                    return Err(CodecError::MaxDepthExceeded {
+                        limit: self.depth_limit,
+                    });
+                }
+                if count > 0 {
+                    self.stack[self.sp] = WalkFrame::Array { remaining: count };
+                    self.sp += 1;
+                    return Ok(Some(Token::Array {
+                        len: count,
+                        bounded_cap: cap,
+                    }));
+                }
+                Token::Array {
+                    len: 0,
+                    bounded_cap: 0,
+                }
+            }
+            StepItem::MapStart {
+                count,
+                cap,
+                first_key_text,
+                ..
+            } => {
+                if self.sp >= self.depth_limit {
+                    return Err(CodecError::MaxDepthExceeded {
+                        limit: self.depth_limit,
+                    });
+                }
+                if count > 0 {
+                    self.stack[self.sp] = WalkFrame::Map {
+                        remaining: count,
+                        prev_utf8: valid_utf8_as_bytes(first_key_text),
+                        next_key: Some(valid_utf8_as_str(first_key_text)),
+                    };
+                    self.sp += 1;
+                    return Ok(Some(Token::Map {
+                        len: count,
+                        bounded_cap: cap,
+                    }));
+                }
+                Token::Map {
+                    len: 0,
+                    bounded_cap: 0,
+                }
+            }
+        };
+        self.advance_after_leaf()?;
+        Ok(Some(token))
     }
 }

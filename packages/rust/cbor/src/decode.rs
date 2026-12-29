@@ -1,15 +1,20 @@
+use core::cmp::Ordering;
+
+#[cfg(feature = "alloc")]
 use alloc::string::String;
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-use crate::error::CodecError;
+use crate::error::{CborInt, CodecError};
 use crate::float::{
     f16_bits_to_f64, f32_bits_to_f64, f64_to_f16_exact, f64_to_f32_exact, is_nan_f32_bits,
     is_nan_f64_bits,
 };
+#[cfg(feature = "alloc")]
 use crate::value::{Map, Value};
 use crate::{
     MAJOR_ARRAY, MAJOR_BYTES, MAJOR_MAP, MAJOR_NINT, MAJOR_SIMPLE, MAJOR_TAG, MAJOR_TEXT,
-    MAJOR_UINT, MAX_DEPTH,
+    MAJOR_UINT, MAX_DEPTH, canonical_key_cmp_bytes,
 };
 
 #[cfg(not(kani))]
@@ -49,6 +54,18 @@ pub(crate) fn valid_utf8_as_str(text: ValidUtf8<'_>) -> &str {
 
 #[cfg(not(kani))]
 #[inline]
+pub(crate) fn valid_utf8_as_bytes(text: ValidUtf8<'_>) -> &[u8] {
+    text.as_bytes()
+}
+
+#[cfg(kani)]
+#[inline]
+pub(crate) fn valid_utf8_as_bytes(text: ValidUtf8<'_>) -> &[u8] {
+    text
+}
+
+#[cfg(not(kani))]
+#[inline]
 fn empty_valid_utf8<'a>() -> ValidUtf8<'a> {
     ""
 }
@@ -59,13 +76,13 @@ fn empty_valid_utf8<'a>() -> ValidUtf8<'a> {
     &[]
 }
 
-#[cfg(not(kani))]
+#[cfg(all(feature = "alloc", not(kani)))]
 #[inline]
 fn valid_utf8_to_string(text: ValidUtf8<'_>) -> String {
     String::from(text)
 }
 
-#[cfg(kani)]
+#[cfg(all(feature = "alloc", kani))]
 #[inline]
 fn valid_utf8_to_string(text: ValidUtf8<'_>) -> String {
     String::from_utf8(text.to_vec()).expect("already validated UTF-8")
@@ -78,6 +95,7 @@ pub(crate) enum SimpleScalar {
     Float(f64),
 }
 
+#[cfg(feature = "alloc")]
 impl SimpleScalar {
     #[inline]
     pub(crate) fn into_value(self) -> Value {
@@ -91,15 +109,16 @@ impl SimpleScalar {
 
 #[derive(Copy, Clone)]
 pub(crate) enum SimpleOrInt {
-    Int(i128),
+    Int(CborInt),
     Simple(SimpleScalar),
 }
 
+#[cfg(feature = "alloc")]
 impl SimpleOrInt {
     #[inline]
     pub(crate) fn into_value(self) -> Value {
         match self {
-            Self::Int(value) => Value::Int(value),
+            Self::Int(value) => Value::Int(value.as_i128()),
             Self::Simple(scalar) => scalar.into_value(),
         }
     }
@@ -116,11 +135,13 @@ pub(crate) enum StepItem<'a> {
     MapStart {
         count: u64,
         cap: usize,
+        #[cfg(kani)]
         first_key_encoded: &'a [u8],
         first_key_text: ValidUtf8<'a>,
     },
 }
 
+#[cfg(feature = "alloc")]
 enum DecodeFrame<'a> {
     Array {
         items: Vec<Value>,
@@ -129,7 +150,7 @@ enum DecodeFrame<'a> {
     Map {
         map: Map,
         remaining: u64,
-        previous_key: &'a [u8],
+        prev_utf8: &'a [u8],
         pending_key: String,
     },
 }
@@ -445,17 +466,15 @@ impl<'a> Decoder<'a> {
 
     pub(crate) fn read_next_map_key_slices(
         &mut self,
-        prev: &'a [u8],
+        prev_utf8: &'a [u8],
     ) -> Result<(&'a [u8], ValidUtf8<'a>), CodecError> {
         let key_start = self.pos;
         let (encoded, text) = self.read_first_map_key_slices()?;
-        if encoded == prev {
-            return Err(CodecError::DuplicateMapKey { offset: key_start });
+        match canonical_key_cmp_bytes(valid_utf8_as_bytes(text), prev_utf8) {
+            Ordering::Equal => Err(CodecError::DuplicateMapKey { offset: key_start }),
+            Ordering::Less => Err(CodecError::MapKeysNotSorted { offset: key_start }),
+            Ordering::Greater => Ok((encoded, text)),
         }
-        if encoded < prev {
-            return Err(CodecError::MapKeysNotSorted { offset: key_start });
-        }
-        Ok((encoded, text))
     }
 
     pub(crate) fn next_item(&mut self, current_depth: usize) -> Result<StepItem<'a>, CodecError> {
@@ -501,10 +520,8 @@ impl<'a> Decoder<'a> {
     ) -> Result<StepItem<'a>, CodecError> {
         let argument = self.take_argument(major, info, item_offset)?;
         match major {
-            MAJOR_UINT => Ok(StepItem::Scalar(SimpleOrInt::Int(i128::from(argument)))),
-            MAJOR_NINT => Ok(StepItem::Scalar(SimpleOrInt::Int(
-                -1_i128 - i128::from(argument),
-            ))),
+            MAJOR_UINT => Ok(StepItem::Scalar(SimpleOrInt::Int(CborInt::Uint(argument)))),
+            MAJOR_NINT => Ok(StepItem::Scalar(SimpleOrInt::Int(CborInt::Nint(argument)))),
             MAJOR_BYTES => Ok(StepItem::Bytes(self.take_u64(argument)?)),
             MAJOR_TEXT => {
                 let text_offset = self.pos;
@@ -535,17 +552,19 @@ impl<'a> Decoder<'a> {
                 }
                 if argument > 0 {
                     let cap = bounded_container_capacity(argument, self.remaining(), 2);
-                    let (first_key_encoded, first_key_text) = self.read_first_map_key_slices()?;
+                    let (_first_key_encoded, first_key_text) = self.read_first_map_key_slices()?;
                     Ok(StepItem::MapStart {
                         count: argument,
                         cap,
-                        first_key_encoded,
+                        #[cfg(kani)]
+                        first_key_encoded: _first_key_encoded,
                         first_key_text,
                     })
                 } else {
                     Ok(StepItem::MapStart {
                         count: 0,
                         cap: 0,
+                        #[cfg(kani)]
                         first_key_encoded: &[],
                         first_key_text: empty_valid_utf8(),
                     })
@@ -596,9 +615,9 @@ pub(crate) fn decode_scalar_item(data: &[u8]) -> Option<Result<SimpleOrInt, Code
                 }));
             }
             let integer = if major == MAJOR_UINT {
-                i128::from(argument)
+                CborInt::Uint(argument)
             } else {
-                -1_i128 - i128::from(argument)
+                CborInt::Nint(argument)
             };
             Some(Ok(SimpleOrInt::Int(integer)))
         }
@@ -607,28 +626,31 @@ pub(crate) fn decode_scalar_item(data: &[u8]) -> Option<Result<SimpleOrInt, Code
 }
 
 /// Decode exactly one deterministically encoded CBOR item from `data`.
-///
-/// Decoding uses an explicit heap stack so containers up to [`MAX_DEPTH`] deep use
-/// constant call-stack space, and caps upfront container allocations by the remaining
-/// input length so truncated 64-bit length prefixes fail in constant memory.
-///
-/// # Errors
-///
-/// Returns [`CodecError`] when `data` is truncated, has trailing bytes, nests deeper
-/// than [`MAX_DEPTH`], or violates any RFC 8949 section 4.2.1 canonical rule.
+#[cfg(feature = "alloc")]
 pub(crate) fn decode(data: &[u8]) -> Result<Value, CodecError> {
     if let Some(result) = decode_scalar_item(data) {
         return result.map(SimpleOrInt::into_value);
     }
-    decode_general(data)
+    let mut decoder = Decoder::new(data);
+    let value = decode_item_at_depth(&mut decoder, 0)?;
+    if decoder.pos != data.len() {
+        return Err(CodecError::TrailingBytes {
+            offset: decoder.pos,
+        });
+    }
+    Ok(value)
 }
 
-fn decode_general(data: &[u8]) -> Result<Value, CodecError> {
-    let mut decoder = Decoder::new(data);
-    let mut stack: Vec<DecodeFrame<'_>> = Vec::new();
+/// Decode one complete deterministic CBOR item from `decoder` starting at `base_depth`.
+#[cfg(feature = "alloc")]
+pub(crate) fn decode_item_at_depth<'a>(
+    decoder: &mut Decoder<'a>,
+    base_depth: usize,
+) -> Result<Value, CodecError> {
+    let mut stack: Vec<DecodeFrame<'a>> = Vec::new();
 
     loop {
-        let mut value = match decoder.next_item(stack.len())? {
+        let mut value = match decoder.next_item(base_depth + stack.len())? {
             StepItem::Scalar(scalar) => scalar.into_value(),
             StepItem::Bytes(bytes) => Value::Bytes(bytes.to_vec()),
             StepItem::Text(text) => Value::Text(valid_utf8_to_string(text)),
@@ -645,14 +667,14 @@ fn decode_general(data: &[u8]) -> Result<Value, CodecError> {
             StepItem::MapStart {
                 count,
                 cap,
-                first_key_encoded,
                 first_key_text,
+                ..
             } => {
                 if count > 0 {
                     stack.push(DecodeFrame::Map {
                         map: Map::with_capacity(cap),
                         remaining: count,
-                        previous_key: first_key_encoded,
+                        prev_utf8: valid_utf8_as_bytes(first_key_text),
                         pending_key: valid_utf8_to_string(first_key_text),
                     });
                     continue;
@@ -663,11 +685,6 @@ fn decode_general(data: &[u8]) -> Result<Value, CodecError> {
 
         loop {
             let Some(frame) = stack.last_mut() else {
-                if decoder.pos != data.len() {
-                    return Err(CodecError::TrailingBytes {
-                        offset: decoder.pos,
-                    });
-                }
                 return Ok(value);
             };
             match frame {
@@ -681,15 +698,15 @@ fn decode_general(data: &[u8]) -> Result<Value, CodecError> {
                 DecodeFrame::Map {
                     map,
                     remaining,
-                    previous_key,
+                    prev_utf8,
                     pending_key,
                 } => {
                     let key = core::mem::take(pending_key);
                     map.push_sorted_unchecked(key, value);
                     *remaining -= 1;
                     if *remaining > 0 {
-                        let (encoded_key, text) = decoder.read_next_map_key_slices(previous_key)?;
-                        *previous_key = encoded_key;
+                        let (_encoded_key, text) = decoder.read_next_map_key_slices(prev_utf8)?;
+                        *prev_utf8 = valid_utf8_as_bytes(text);
                         *pending_key = valid_utf8_to_string(text);
                         break;
                     }

@@ -1,8 +1,13 @@
+#![cfg(feature = "std")]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use livery_cbor::{ItemKind, Map, Reader, Value, Writer, decode, encode, encoded_len};
+use livery_cbor::{
+    ItemKind, Map, Reader, Token, Value, WalkReader, Writer, decode, encode, encode_into_slice,
+    encoded_len,
+};
 
 #[derive(Clone, Debug)]
 enum Json {
@@ -318,6 +323,46 @@ fn write_value_via_writer(writer: &mut Writer<'_>, value: &Value) {
     }
 }
 
+fn read_value_via_walker(walker: &mut WalkReader<'_>) -> Value {
+    let token = walker
+        .next_token()
+        .expect("walker next_token failed")
+        .expect("unexpected end of walker stream");
+    value_from_token(token, walker)
+}
+
+fn value_from_token(token: Token<'_>, walker: &mut WalkReader<'_>) -> Value {
+    match token {
+        Token::Null => Value::Null,
+        Token::Bool(b) => Value::Bool(b),
+        Token::Int(n) => Value::Int(n.as_i128()),
+        Token::Float(f) => Value::Float(f),
+        Token::Bytes(b) => Value::Bytes(b.to_vec()),
+        Token::Text(s) => Value::Text(s.to_owned()),
+        Token::Array { len, bounded_cap } => {
+            assert!(bounded_cap <= len as usize);
+            let mut items = Vec::with_capacity(bounded_cap);
+            for _ in 0..len {
+                items.push(read_value_via_walker(walker));
+            }
+            Value::Array(items)
+        }
+        Token::Map { len, bounded_cap } => {
+            assert!(bounded_cap <= len as usize);
+            let mut map = Map::with_capacity(bounded_cap);
+            for _ in 0..len {
+                let key = match walker.next_token().expect("walker map key failed") {
+                    Some(Token::MapKey(k)) => k.to_owned(),
+                    other => panic!("expected MapKey token, got {other:?}"),
+                };
+                map.insert(key, read_value_via_walker(walker));
+            }
+            Value::Map(map)
+        }
+        Token::MapKey(k) => panic!("unexpected standalone MapKey token: {k:?}"),
+    }
+}
+
 fn expected_refusal_code(obj: &BTreeMap<String, Json>) -> &str {
     if let Some(code) = obj.get("code") {
         return code.as_str();
@@ -428,6 +473,31 @@ fn golden_vectors_match_spec_exactly() {
             .unwrap_or_else(|e| panic!("{id}: raw writer finish failed: {e}"));
         assert_eq!(raw_out, data, "{id}: raw round-trip mismatch");
 
+        let mut walker = WalkReader::new(&data);
+        let walked_val = read_value_via_walker(&mut walker);
+        assert_eq!(
+            walker.next_token(),
+            Ok(None),
+            "{id}: walker expected EOF after top-level item"
+        );
+        assert_eq!(walked_val, decoded, "{id}: WalkReader mismatch");
+
+        let mut slice_out = vec![0_u8; data.len()];
+        let slice_len = encode_into_slice(&decoded, &mut slice_out)
+            .unwrap_or_else(|e| panic!("{id}: encode_into_slice failed: {e}"));
+        assert_eq!(&slice_out[..slice_len], data.as_slice(), "{id}: slice enc");
+
+        let mut ws_out = vec![0_u8; data.len()];
+        let mut ws = Writer::new_slice(&mut ws_out);
+        ws.write_raw_item(raw_item)
+            .unwrap_or_else(|e| panic!("{id}: slice writer failed: {e}"));
+        assert_eq!(
+            ws.finish_len(),
+            Ok(data.len()),
+            "{id}: slice writer len mismatch"
+        );
+        assert_eq!(ws_out, data, "{id}: slice writer mismatch");
+
         if let Some(json_val) = obj.get("value") {
             let expected_val = json_val.to_cbor();
             assert_eq!(
@@ -483,6 +553,19 @@ fn golden_vectors_match_spec_exactly() {
             assert_eq!(w_err.code(), expected_code, "{id}: Writer error {w_err:?}");
             assert!(!w_err.to_string().is_empty());
             assert_eq!(out, [0xaa], "{id}: Writer modified out on error");
+            let mut walker = WalkReader::new(&bad);
+            let walk_err = loop {
+                match walker.next_token() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => panic!("{id}: WalkReader unexpectedly succeeded"),
+                    Err(e) => break e,
+                }
+            };
+            assert_eq!(
+                walk_err.code(),
+                expected_code,
+                "{id}: WalkReader error {walk_err:?}"
+            );
             decode(&bad).expect_err(&format!("{id}: decode unexpectedly succeeded"))
         } else {
             let bad_val = obj["value"].to_cbor();

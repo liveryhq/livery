@@ -11,22 +11,30 @@
 //! - `false`, `true`, and `null` (heads `0xf4`, `0xf5`, and `0xf6`).
 //! - IEEE 754 floats in the shortest exact width of 16, 32, or 64 bits.
 //!
-//! Three boundary distinctions remain distinct values in [`Value`]:
+//! Three boundary distinctions remain distinct values in `Value` (when the `alloc`
+//! feature is enabled):
 //!
 //! - Integers and floats stay distinct (`Value::Int(1) != Value::Float(1.0)`).
 //! - Signed zeros stay distinct (`Value::Float(-0.0) != Value::Float(0.0)`).
 //! - Every `NaN` encodes as canonical `f97e00`, and every other `NaN` bit pattern
 //!   is refused on decode.
 //!
-//! Encoding, decoding, equality, and drop run iteratively with explicit stacks so
-//! inputs near [`MAX_DEPTH`] use constant call-stack space. [`encoded_len`] measures
-//! values with zero heap allocations, [`encode`] allocates the output buffer once with
-//! exact capacity, and [`Reader`] and [`Writer`] stream without heap allocations.
+//! Feature flags:
+//!
+//! - `default = ["std"]`
+//! - `std = ["alloc"]`
+//! - `alloc = []` (enables `Value`, `Map`, `Vec`-backed `Writer::new`, `encoded_len`,
+//!   `encode`, `encode_into`, `encode_into_slice`, `decode`, and `Reader::read_value`)
+//! - `default-features = false` compiles on pure `core` with no allocator (`Reader`,
+//!   `WalkReader`, `Writer::new_slice`, `CborInt`, `CodecError`, `canonical_key_cmp`,
+//!   and `is_canonical_key_order`).
 //!
 //! # Examples
 //!
 //! ```
-//! use livery_cbor::{Map, Value, decode, encode};
+//! use livery_cbor::{Map, Value, decode, encode, is_canonical_key_order};
+//!
+//! const { assert!(is_canonical_key_order(&["z", "aa"])); }
 //!
 //! let mut map = Map::new();
 //! map.insert("z", Value::from(1));
@@ -40,13 +48,17 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(feature = "alloc")]
 extern crate alloc;
+
+use core::cmp::Ordering;
 
 mod decode;
 mod encode;
 mod error;
 mod float;
 mod reader;
+#[cfg(feature = "alloc")]
 mod value;
 mod writer;
 
@@ -59,7 +71,11 @@ pub(crate) const MAJOR_MAP: u8 = 5;
 pub(crate) const MAJOR_TAG: u8 = 6;
 pub(crate) const MAJOR_SIMPLE: u8 = 7;
 
-/// Maximum permitted container nesting depth for both [`encode`] and [`decode`].
+/// Inline stack capacity used for shallow container traversals before spilling to
+/// a `#[cold]` [`MAX_DEPTH`] stack.
+pub(crate) const SMALL_DEPTH: usize = 16;
+
+/// Maximum permitted container nesting depth for both encoding and decoding.
 pub const MAX_DEPTH: usize = 512;
 
 /// Minimum integer encodable in CBOR major type 1 (`-2^64`).
@@ -68,21 +84,78 @@ pub const INT_MIN: i128 = -(1_i128 << 64);
 /// Maximum integer encodable in CBOR major type 0 (`2^64 - 1`).
 pub const INT_MAX: i128 = (1_i128 << 64) - 1;
 
-pub use error::{CodecError, ItemKind};
-pub use reader::{ArrayReader, MapReader, Reader};
-pub use value::{Map, Value, canonical_key_cmp};
+pub use error::{CborInt, CodecError, ItemKind};
+pub use reader::{ArrayReader, MapReader, Reader, Token, WalkReader};
+#[cfg(feature = "alloc")]
+pub use value::{Map, Value};
 pub use writer::{ArrayWriter, MapWriter, Writer};
+
+/// Compare two UTF-8 key byte slices in RFC 8949 section 4.2.1 canonical order.
+///
+/// Orders by byte length first, then lexicographically by raw byte value.
+#[inline]
+pub const fn canonical_key_cmp_bytes(lhs: &[u8], rhs: &[u8]) -> Ordering {
+    if lhs.len() < rhs.len() {
+        return Ordering::Less;
+    }
+    if lhs.len() > rhs.len() {
+        return Ordering::Greater;
+    }
+    let mut idx = 0;
+    while idx < lhs.len() {
+        if lhs[idx] < rhs[idx] {
+            return Ordering::Less;
+        }
+        if lhs[idx] > rhs[idx] {
+            return Ordering::Greater;
+        }
+        idx += 1;
+    }
+    Ordering::Equal
+}
+
+/// Compare two text map keys in RFC 8949 section 4.2.1 canonical order.
+///
+/// For definite-length CBOR text strings (`major 3 head || utf8`), bytewise comparison
+/// orders by UTF-8 byte length first and then by lexicographic UTF-8 bytes, so `"z"`
+/// sorts before `"aa"`.
+#[inline]
+pub const fn canonical_key_cmp(lhs: &str, rhs: &str) -> Ordering {
+    canonical_key_cmp_bytes(lhs.as_bytes(), rhs.as_bytes())
+}
+
+/// Return `true` when `keys` are strictly sorted and duplicate-free in canonical CBOR
+/// map-key order.
+///
+/// Usable inside `const { assert!(is_canonical_key_order(&[...])); }` to verify wire
+/// schema field orders at compile time.
+#[inline]
+pub const fn is_canonical_key_order(keys: &[&str]) -> bool {
+    if keys.len() <= 1 {
+        return true;
+    }
+    let mut idx = 1;
+    while idx < keys.len() {
+        if !matches!(canonical_key_cmp(keys[idx - 1], keys[idx]), Ordering::Less) {
+            return false;
+        }
+        idx += 1;
+    }
+    true
+}
 
 /// Compute the exact canonical encoded byte length of `value`.
 ///
-/// Validation matches [`encode`], enforcing integer range limits and [`MAX_DEPTH`]
-/// iteratively with zero heap allocations.
+/// Validation matches [`encode`], enforcing integer range limits, platform allocation
+/// limits (`isize::MAX`), and [`MAX_DEPTH`] iteratively with zero heap allocations.
 ///
 /// # Errors
 ///
 /// Returns [`CodecError::IntegerOutOfRange`] when an integer falls outside
-/// `-2^64 ..= 2^64 - 1`, or [`CodecError::MaxDepthExceeded`] when containers nest
-/// deeper than [`MAX_DEPTH`].
+/// `-2^64 ..= 2^64 - 1`, [`CodecError::MaxDepthExceeded`] when containers nest deeper
+/// than [`MAX_DEPTH`], or [`CodecError::LengthOverflow`] when the total length exceeds
+/// `isize::MAX`.
+#[cfg(feature = "alloc")]
 pub fn encoded_len(value: &Value) -> Result<usize, CodecError> {
     encode::encoded_len(value)
 }
@@ -95,8 +168,10 @@ pub fn encoded_len(value: &Value) -> Result<usize, CodecError> {
 /// # Errors
 ///
 /// Returns [`CodecError::IntegerOutOfRange`] when an integer falls outside
-/// `-2^64 ..= 2^64 - 1`, or [`CodecError::MaxDepthExceeded`] when containers nest
-/// deeper than [`MAX_DEPTH`].
+/// `-2^64 ..= 2^64 - 1`, [`CodecError::MaxDepthExceeded`] when containers nest deeper
+/// than [`MAX_DEPTH`], or [`CodecError::LengthOverflow`] when the total length exceeds
+/// `isize::MAX`.
+#[cfg(feature = "alloc")]
 pub fn encode(value: &Value) -> Result<alloc::vec::Vec<u8>, CodecError> {
     encode::encode(value)
 }
@@ -109,10 +184,27 @@ pub fn encode(value: &Value) -> Result<alloc::vec::Vec<u8>, CodecError> {
 /// # Errors
 ///
 /// Returns [`CodecError::IntegerOutOfRange`] when an integer falls outside
-/// `-2^64 ..= 2^64 - 1`, or [`CodecError::MaxDepthExceeded`] when containers nest
-/// deeper than [`MAX_DEPTH`].
+/// `-2^64 ..= 2^64 - 1`, [`CodecError::MaxDepthExceeded`] when containers nest deeper
+/// than [`MAX_DEPTH`], or [`CodecError::LengthOverflow`] when the total length exceeds
+/// `isize::MAX`.
+#[cfg(feature = "alloc")]
 pub fn encode_into(value: &Value, out: &mut alloc::vec::Vec<u8>) -> Result<(), CodecError> {
     encode::encode_into(value, out)
+}
+
+/// Encode `value` deterministically into the prefix of caller-owned slice `out`.
+///
+/// Validates `value` upfront and writes directly into `&mut out[..len]` with zero heap
+/// allocations, returning the number of bytes written and leaving `out` untouched on
+/// error.
+///
+/// # Errors
+///
+/// Returns [`CodecError::BufferTooSmall`] when `out` cannot hold the encoded bytes, or
+/// any validation error from [`encoded_len`].
+#[cfg(feature = "alloc")]
+pub fn encode_into_slice(value: &Value, out: &mut [u8]) -> Result<usize, CodecError> {
+    encode::encode_into_slice(value, out)
 }
 
 /// Decode exactly one deterministically encoded CBOR item from `data`.
@@ -125,9 +217,28 @@ pub fn encode_into(value: &Value, out: &mut alloc::vec::Vec<u8>) -> Result<(), C
 ///
 /// Returns [`CodecError`] when `data` is truncated, has trailing bytes, nests deeper
 /// than [`MAX_DEPTH`], or violates any RFC 8949 section 4.2.1 canonical rule.
+#[cfg(feature = "alloc")]
 pub fn decode(data: &[u8]) -> Result<Value, CodecError> {
     decode::decode(data)
 }
+
+const _: () = {
+    struct AssertSendSync<T: Send + Sync>(core::marker::PhantomData<T>);
+    let _ = (
+        AssertSendSync::<CodecError>(core::marker::PhantomData),
+        AssertSendSync::<ItemKind>(core::marker::PhantomData),
+        AssertSendSync::<CborInt>(core::marker::PhantomData),
+        AssertSendSync::<Token<'static>>(core::marker::PhantomData),
+        AssertSendSync::<Reader<'static>>(core::marker::PhantomData),
+        AssertSendSync::<WalkReader<'static>>(core::marker::PhantomData),
+        AssertSendSync::<Writer<'static>>(core::marker::PhantomData),
+    );
+    #[cfg(feature = "alloc")]
+    let _ = (
+        AssertSendSync::<Value>(core::marker::PhantomData),
+        AssertSendSync::<Map>(core::marker::PhantomData),
+    );
+};
 
 #[cfg(test)]
 mod tests;
@@ -137,6 +248,21 @@ mod kani_proofs {
     use core::cmp::Ordering;
 
     use super::*;
+
+    fn lex_bytes_cmp(lhs: &[u8], rhs: &[u8]) -> Ordering {
+        let min_len = lhs.len().min(rhs.len());
+        let mut idx = 0;
+        while idx < min_len {
+            if lhs[idx] < rhs[idx] {
+                return Ordering::Less;
+            }
+            if lhs[idx] > rhs[idx] {
+                return Ordering::Greater;
+            }
+            idx += 1;
+        }
+        lhs.len().cmp(&rhs.len())
+    }
 
     fn slice_eq(lhs: &[u8], rhs: &[u8]) -> bool {
         if lhs.len() != rhs.len() {
@@ -188,10 +314,7 @@ mod kani_proofs {
     }
 
     fn canonical_bytes_lt(lhs: &[u8], rhs: &[u8]) -> bool {
-        lhs.len()
-            .cmp(&rhs.len())
-            .then_with(|| writer::cmp_key_bytes(lhs, rhs))
-            == Ordering::Less
+        canonical_key_cmp_bytes(lhs, rhs) == Ordering::Less
     }
 
     fn assert_text_frame_eq(encoded: &[u8], utf8: &[u8]) {
@@ -210,7 +333,7 @@ mod kani_proofs {
     ) -> bool {
         match *item {
             decode::StepItem::Scalar(decode::SimpleOrInt::Int(n)) => {
-                let Ok((buf, elen)) = encode::encode_int_bytes(n) else {
+                let Ok((buf, elen)) = encode::encode_int_bytes(n.as_i128()) else {
                     panic!("decoded int must re-encode");
                 };
                 assert!(slice_eq(&buf[..elen], consumed));
@@ -320,7 +443,7 @@ mod kani_proofs {
         assert_text_frame_eq(k1_encoded, k1_utf8);
 
         let start2 = decoder.pos();
-        let Ok((k2_encoded, k2_utf8)) = decoder.read_next_map_key_slices(k1_encoded) else {
+        let Ok((k2_encoded, k2_utf8)) = decoder.read_next_map_key_slices(k1_utf8) else {
             return;
         };
         assert!(slice_eq(k2_encoded, &slice[start2..decoder.pos()]));
@@ -369,10 +492,6 @@ mod kani_proofs {
         let raw: [u8; 3] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= 3);
-        // Float heads (0xf9..=0xfb) are proved exhaustively in the dedicated float
-        // harnesses, and single-step byte bijection is proved in the single-step and
-        // map-key harnesses. Three linear sequential decoder calls cover every
-        // 0..=3-byte non-float nesting path without duplicating CBMC loops.
         kani::assume(
             !matches!(raw[0], 0xf9..=0xfb)
                 && !matches!(raw[1], 0xf9..=0xfb)
@@ -403,7 +522,6 @@ mod kani_proofs {
             return;
         }
         if is_map1 {
-            // Non-empty map head + first key consumed >= 2 bytes and step2 >= 1 byte.
             assert!(end2 == len && decoder.remaining() == 0);
             return;
         }
@@ -416,7 +534,6 @@ mod kani_proofs {
         let end3 = decoder.pos();
         assert!(end3 > end2);
         let _ = step_frame_info(prev3, decoder.remaining(), depth3, &step3);
-        // Three steps each consumed >= 1 byte from len <= 3, leaving 0 bytes.
         assert!(end3 == len && decoder.remaining() == 0);
     }
 
@@ -428,7 +545,7 @@ mod kani_proofs {
             Ok((buf, len)) => {
                 assert!(x >= INT_MIN && x <= INT_MAX);
                 match decode::decode_scalar_item(&buf[..len]) {
-                    Some(Ok(decode::SimpleOrInt::Int(y))) => assert!(y == x),
+                    Some(Ok(decode::SimpleOrInt::Int(y))) => assert!(y.as_i128() == x),
                     _ => panic!("expected decoded Int"),
                 }
             }
@@ -445,7 +562,7 @@ mod kani_proofs {
         kani::assume((raw[0] >> 5) <= 1);
         let slice = &raw[..len];
         if let Some(Ok(decode::SimpleOrInt::Int(x))) = decode::decode_scalar_item(slice) {
-            let Ok((buf, elen)) = encode::encode_int_bytes(x) else {
+            let Ok((buf, elen)) = encode::encode_int_bytes(x.as_i128()) else {
                 panic!("decoded int must re-encode");
             };
             assert!(slice_eq(&buf[..elen], slice));
@@ -508,7 +625,7 @@ mod kani_proofs {
         let (head_b, hb_len) = encode::write_head_bytes(MAJOR_TEXT, len_b);
         let ha = &head_a[..ha_len];
         let hb = &head_b[..hb_len];
-        assert!(writer::cmp_key_bytes(ha, hb) == len_a.cmp(&len_b));
+        assert!(lex_bytes_cmp(ha, hb) == len_a.cmp(&len_b));
         if len_a != len_b {
             assert!(!is_prefix(ha, hb) && !is_prefix(hb, ha));
         }
@@ -539,7 +656,7 @@ mod kani_proofs {
 
         let (fa, fa_len) = encode_text_frame_small(a.as_bytes());
         let (fb, fb_len) = encode_text_frame_small(b.as_bytes());
-        assert!(ab == writer::cmp_key_bytes(&fa[..fa_len], &fb[..fb_len]));
+        assert!(ab == lex_bytes_cmp(&fa[..fa_len], &fb[..fb_len]));
     }
 
     #[kani::proof]
@@ -606,6 +723,7 @@ mod kani_proofs {
         }
     }
 
+    #[cfg(feature = "alloc")]
     #[kani::proof]
     #[kani::unwind(10)]
     fn proof_encoded_len_matches_primitives_and_headers() {
@@ -655,88 +773,74 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(10)]
     fn proof_writer_scalars_match_encoders() {
-        // Exhaustive Writer::write_null and Writer::write_bool emission.
         let mut nraw = [0_u8; 16];
-        let mut nlen: usize = 0;
-        {
-            let mut w = Writer::new_stack(&mut nraw, &mut nlen);
+        let nlen = {
+            let mut w = Writer::new_slice(&mut nraw);
             assert!(w.write_null().is_ok());
-            assert!(w.finish().is_ok());
-        }
+            w.finish_len().unwrap()
+        };
         assert!(nlen == 1 && nraw[0] == 0xf6);
 
         let flag: bool = kani::any();
         let mut braw = [0_u8; 16];
-        let mut blen: usize = 0;
-        {
-            let mut w = Writer::new_stack(&mut braw, &mut blen);
+        let blen = {
+            let mut w = Writer::new_slice(&mut braw);
             assert!(w.write_bool(flag).is_ok());
-            assert!(w.finish().is_ok());
-        }
+            w.finish_len().unwrap()
+        };
         assert!(blen == 1 && braw[0] == if flag { 0xf5 } else { 0xf4 });
 
-        // Exhaustive Writer::write_u64 equivalence to write_head_bytes(MAJOR_UINT, u).
         let u: u64 = kani::any();
         let mut uraw = [0_u8; 16];
-        let mut ulen: usize = 0;
-        {
-            let mut w = Writer::new_stack(&mut uraw, &mut ulen);
+        let ulen = {
+            let mut w = Writer::new_slice(&mut uraw);
             assert!(w.write_u64(u).is_ok());
-            assert!(w.finish().is_ok());
-        }
+            w.finish_len().unwrap()
+        };
         let (uexp, uelen) = encode::write_head_bytes(MAJOR_UINT, u);
         assert!(slice_eq(&uraw[..ulen], &uexp[..uelen]));
 
-        // Exhaustive Writer::write_i64 equivalence to encode_int_bytes(i128::from(y)).
         let y: i64 = kani::any();
         let mut yraw = [0_u8; 16];
-        let mut ylen: usize = 0;
-        {
-            let mut w = Writer::new_stack(&mut yraw, &mut ylen);
+        let ylen = {
+            let mut w = Writer::new_slice(&mut yraw);
             assert!(w.write_i64(y).is_ok());
-            assert!(w.finish().is_ok());
-        }
+            w.finish_len().unwrap()
+        };
         let Ok((yexp, yelen)) = encode::encode_int_bytes(i128::from(y)) else {
             panic!("i64 must encode");
         };
         assert!(slice_eq(&yraw[..ylen], &yexp[..yelen]));
 
-        // Exhaustive Writer::write_i128 equivalence to encode_int_bytes.
         let x: i128 = kani::any();
         let mut iraw = [0_u8; 16];
-        let mut ilen: usize = 0;
-        let wrote = {
-            let mut w = Writer::new_stack(&mut iraw, &mut ilen);
-            let res = w.write_i128(x);
-            if res.is_ok() {
-                assert!(w.finish().is_ok());
-            }
-            res
-        };
+        let mut w = Writer::new_slice(&mut iraw);
+        let wrote = w.write_i128(x);
         if (INT_MIN..=INT_MAX).contains(&x) {
             assert!(wrote.is_ok());
+            let ilen = w.finish_len().unwrap();
             let Ok((expected, elen)) = encode::encode_int_bytes(x) else {
                 panic!("in-range int must encode");
             };
             assert!(slice_eq(&iraw[..ilen], &expected[..elen]));
-            assert!(Value::Int(x).as_u64() == u64::try_from(x).ok());
-            assert!(Value::Int(x).as_i64() == i64::try_from(x).ok());
+            #[cfg(feature = "alloc")]
+            {
+                assert!(Value::Int(x).as_u64() == u64::try_from(x).ok());
+                assert!(Value::Int(x).as_i64() == i64::try_from(x).ok());
+            }
         } else {
             assert!(matches!(wrote, Err(CodecError::IntegerOutOfRange { .. })));
-            assert!(ilen == 0);
+            assert!(w.bytes_written() == 0);
         }
 
-        // Exhaustive Writer::write_f64 equivalence to encode_float_bytes (transitive with
-        // proof_float_encode_decode_bijection for full 2^64 decode fidelity).
         let bits: u64 = kani::any();
         let f = f64::from_bits(bits);
         let mut fraw = [0_u8; 16];
-        let mut flen: usize = 0;
-        {
-            let mut w = Writer::new_stack(&mut fraw, &mut flen);
+        let flen = {
+            let mut w = Writer::new_slice(&mut fraw);
             assert!(w.write_f64(f).is_ok());
-            assert!(w.finish().is_ok());
-        }
+            w.finish_len().unwrap()
+        };
         let (fexp, felen) = float::encode_float_bytes(f);
         assert!(slice_eq(&fraw[..flen], &fexp[..felen]));
     }
@@ -744,18 +848,16 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(10)]
     fn proof_writer_reader_bytes_roundtrip() {
-        // Symbolic 0..=3-byte Writer::write_bytes <-> Reader::read_bytes round-trip.
         let payload: [u8; 3] = kani::any();
         let plen: usize = kani::any();
         kani::assume(plen <= 3);
         let input = &payload[..plen];
         let mut raw = [0_u8; 16];
-        let mut len: usize = 0;
-        {
-            let mut w = Writer::new_stack(&mut raw, &mut len);
+        let len = {
+            let mut w = Writer::new_slice(&mut raw);
             assert!(w.write_bytes(input).is_ok());
-            assert!(w.finish().is_ok());
-        }
+            w.finish_len().unwrap()
+        };
         let mut r = Reader::new(&raw[..len]);
         let Ok(decoded_bytes) = r.read_bytes() else {
             panic!("written bytes must decode");
@@ -795,25 +897,25 @@ mod kani_proofs {
 
         let mut buf = [0_u8; 16];
         buf[0] = 0xaa;
-        let mut blen: usize = 1;
-        let res = {
-            let mut w = Writer::new_stack(&mut buf, &mut blen);
+        let (res, blen) = {
+            let mut w = Writer::new_slice(&mut buf[1..]);
             let r = w.write_map(2, |m| {
-                m.write_entry(k1, |vw| vw.write_u64(u64::from(v1)))?;
-                m.write_entry(k2, |vw| vw.write_u64(u64::from(v2)))
+                m.write_u64(k1, u64::from(v1))?;
+                m.write_u64(k2, u64::from(v2))
             });
+            let written = w.bytes_written();
             if r.is_ok() {
                 assert!(w.finish().is_ok());
             }
-            r
+            (r, 1 + written)
         };
         match canonical_key_cmp(k1, k2) {
             Ordering::Less => {
                 assert!(res.is_ok());
                 let (f1, f1_len) = encode_text_frame_small(k1.as_bytes());
-                let (vb1, vb1_len) = encode::write_head_bytes(0, u64::from(v1));
+                let (vb1, vb1_len) = encode::write_head_bytes(MAJOR_UINT, u64::from(v1));
                 let (f2, f2_len) = encode_text_frame_small(k2.as_bytes());
-                let (vb2, vb2_len) = encode::write_head_bytes(0, u64::from(v2));
+                let (vb2, vb2_len) = encode::write_head_bytes(MAJOR_UINT, u64::from(v2));
                 assert!(blen == 2 + f1_len + vb1_len + f2_len + vb2_len);
                 assert!(buf[0] == 0xaa && buf[1] == 0xa2);
                 let p1 = 2;
@@ -834,5 +936,107 @@ mod kani_proofs {
                 assert!(blen == 1 && buf[0] == 0xaa);
             }
         }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_canonical_key_helpers_and_cbor_int() {
+        let a: [u8; 2] = kani::any();
+        let b: [u8; 2] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 2);
+        assert!(canonical_key_cmp_bytes(&a[..len], &b[..len]) == a[..len].cmp(&b[..len]));
+
+        // Full Unicode char total order is proved in `proof_canonical_key_cmp_order_and_cbor_equiv`.
+        let s1: [u8; 2] = kani::any();
+        let s2: [u8; 2] = kani::any();
+        let s3: [u8; 2] = kani::any();
+        let l1: usize = kani::any();
+        let l2: usize = kani::any();
+        let l3: usize = kani::any();
+        kani::assume(l1 <= 2 && l2 <= 2 && l3 <= 2);
+        kani::assume(s1[0] < 0x80 && s1[1] < 0x80);
+        kani::assume(s2[0] < 0x80 && s2[1] < 0x80);
+        kani::assume(s3[0] < 0x80 && s3[1] < 0x80);
+        let k1 = core::str::from_utf8(&s1[..l1]).expect("ASCII");
+        let k2 = core::str::from_utf8(&s2[..l2]).expect("ASCII");
+        let k3 = core::str::from_utf8(&s3[..l3]).expect("ASCII");
+        let expected_sorted = canonical_key_cmp(k1, k2) == Ordering::Less
+            && canonical_key_cmp(k2, k3) == Ordering::Less;
+        assert!(is_canonical_key_order(&[k1, k2, k3]) == expected_sorted);
+
+        let u: u64 = kani::any();
+        let cu = CborInt::Uint(u);
+        assert!(cu.as_i128() == i128::from(u));
+        assert!(cu.as_u64() == Some(u));
+        assert!(cu.as_i64() == i64::try_from(u).ok());
+
+        let n: u64 = kani::any();
+        let cn = CborInt::Nint(n);
+        assert!(cn.as_i128() == -1_i128 - i128::from(n));
+        assert!(cn.as_u64().is_none());
+        assert!(cn.as_i64() == i64::try_from(-1_i128 - i128::from(n)).ok());
+
+        #[cfg(feature = "alloc")]
+        {
+            let total: u64 = kani::any();
+            match encode::finalize_encoded_len(total) {
+                Ok(val) => {
+                    assert!(total <= isize::MAX as u64);
+                    assert!(val == total as usize);
+                }
+                Err(CodecError::LengthOverflow { total: err_total }) => {
+                    assert!(total > isize::MAX as u64 && err_total == total);
+                }
+                Err(_) => panic!("unexpected error variant from finalize_encoded_len"),
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn proof_slice_writer_bounds_and_byte_array() {
+        let cap: usize = kani::any();
+        kani::assume(cap <= 6);
+        let u: u64 = kani::any();
+        let mut backing = [0_u8; 6];
+        let (exp, elen) = encode::write_head_bytes(MAJOR_UINT, u);
+        let mut w = Writer::new_slice(&mut backing[..cap]);
+        match w.write_u64(u) {
+            Ok(()) => {
+                assert!(elen <= cap);
+                assert!(w.finish_len() == Ok(elen));
+                assert!(slice_eq(&backing[..elen], &exp[..elen]));
+            }
+            Err(CodecError::BufferTooSmall { needed, capacity }) => {
+                assert!(elen > cap && capacity == cap && needed == elen);
+                assert!(w.bytes_written() == 0);
+            }
+            Err(_) => panic!("unexpected error variant from slice writer"),
+        }
+
+        let raw: [u8; 4] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 4);
+        kani::assume(len == 0 || !matches!(raw[0], 0xf9..=0xfb));
+        let mut r = Reader::new(&raw[..len]);
+        if let Ok(arr) = r.read_byte_array::<2>() {
+            assert!(arr.len() == 2 && r.offset() == 3);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn proof_walk_reader_non_float_small() {
+        let raw: [u8; 3] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 3);
+        kani::assume(
+            len == 0
+                || (!matches!(raw[0], 0xf9..=0xfb)
+                    && !matches!(raw[0] >> 5, MAJOR_TEXT | MAJOR_MAP)),
+        );
+        let mut walker = WalkReader::<3>::with_capacity_depth(&raw[..len]);
+        let _ = walker.next_token_non_float();
     }
 }

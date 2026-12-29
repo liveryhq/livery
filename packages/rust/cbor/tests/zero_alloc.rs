@@ -1,7 +1,11 @@
+#![cfg(feature = "std")]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use livery_cbor::{Map, Reader, Value, Writer, decode, encode, encoded_len};
+use livery_cbor::{
+    Map, Reader, Token, Value, WalkReader, Writer, decode, encode, encode_into_slice, encoded_len,
+};
 
 struct CountingAlloc;
 
@@ -274,4 +278,81 @@ fn assert_writer_and_reader_zero_alloc_on_srt1_srp1_and_state() {
 fn zero_alloc_streaming_and_exact_preallocation() {
     assert_encoded_len_zero_alloc_and_encode_single_alloc();
     assert_writer_and_reader_zero_alloc_on_srt1_srp1_and_state();
+    assert_new_fast_paths_zero_alloc();
+}
+
+fn assert_new_fast_paths_zero_alloc() {
+    let srt1 = build_srt1_tree_value();
+    let srt1_expected = encode(&srt1).unwrap();
+    let srp1_expected = encode(&build_srp1_prolly_value()).unwrap();
+    let state_expected = encode(&build_state_cbor_value()).unwrap();
+
+    // WalkReader across SRT1, SRP1, and state.cbor performs 0 heap allocations.
+    for buf in [
+        srt1_expected.as_slice(),
+        srp1_expected.as_slice(),
+        state_expected.as_slice(),
+    ] {
+        let (count, allocs, reallocs) = measure(|| {
+            let mut w = WalkReader::new(buf);
+            let mut n = 0_usize;
+            while let Some(tok) = w.next_token().unwrap() {
+                if matches!(tok, Token::MapKey(_)) {
+                    n += 1;
+                }
+            }
+            n
+        });
+        assert!(count > 0);
+        assert_eq!((allocs, reallocs), (0, 0));
+    }
+
+    // Writer::new_slice + MapWriter typed helpers perform 0 heap allocations.
+    let mut stack_buf = [0_u8; 256];
+    let (written, allocs, reallocs) = measure(|| {
+        let mut w = Writer::new_slice(&mut stack_buf);
+        w.write_map(2, |m| {
+            m.write_str("kind", "SRT1")?;
+            m.write_array("entries", 2, |a| {
+                a.write_map(3, |em| {
+                    em.write_u64("mode", 0o100_644)?;
+                    em.write_str("name", "lib.rs")?;
+                    em.write_bytes("digest", &[0x11; 32])
+                })?;
+                a.write_map(3, |em| {
+                    em.write_u64("mode", 0o100_755)?;
+                    em.write_str("name", "build.rs")?;
+                    em.write_bytes("digest", &[0x22; 32])
+                })
+            })
+        })
+        .unwrap();
+        w.finish_len().unwrap()
+    });
+    assert_eq!((allocs, reallocs), (0, 0));
+    assert_eq!(&stack_buf[..written], srt1_expected.as_slice());
+
+    // encode_into_slice performs 0 heap allocations.
+    let mut enc_buf = [0_u8; 256];
+    let (enc_len, allocs, reallocs) = measure(|| encode_into_slice(&srt1, &mut enc_buf).unwrap());
+    assert_eq!((allocs, reallocs), (0, 0));
+    assert_eq!(&enc_buf[..enc_len], srt1_expected.as_slice());
+
+    // Value::eq on depth <= 16 trees and arrays performs 0 heap allocations.
+    let srt1_clone = srt1.clone();
+    let arr_a = Value::Array(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+    let arr_b = Value::Array(vec![Value::Int(1), Value::Int(9), Value::Int(3)]);
+    let ((eq_same, eq_diff), allocs, reallocs) = measure(|| (srt1 == srt1_clone, arr_a == arr_b));
+    assert!(eq_same);
+    assert!(!eq_diff);
+    assert_eq!((allocs, reallocs), (0, 0));
+
+    // Dropping a flat Value::Map performs 0 heap allocations.
+    let mut flat = Map::new();
+    flat.insert("a", Value::Int(1));
+    flat.insert("b", Value::Int(2));
+    flat.insert("c", Value::Bool(true));
+    let flat_val = Value::Map(flat);
+    let ((), allocs, reallocs) = measure(|| drop(flat_val));
+    assert_eq!((allocs, reallocs), (0, 0));
 }

@@ -17,7 +17,8 @@ exclude = ["workshop.toml", ".workshop-rendered", "cliff.toml", "docs/"]
 
 [features]
 default = ["std"]
-std = []
+std = ["alloc"]
+alloc = []
 
 [lints]
 workspace = true
