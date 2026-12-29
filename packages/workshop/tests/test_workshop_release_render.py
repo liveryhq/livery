@@ -163,6 +163,7 @@ def test_a_workspace_listing_ruff_alone_renders_no_coverage_entry(
 def test_mixed_workspace_gates_auxiliary_wheel_jobs(tmp_path: Path, forge: str) -> None:
     import re
     import subprocess
+    import sys
     import textwrap
 
     from livery.workshop._ci_generate import release_plan_job_outputs
@@ -237,16 +238,13 @@ def test_mixed_workspace_gates_auxiliary_wheel_jobs(tmp_path: Path, forge: str) 
         ) in yml
 
     match_script = re.search(
-        r"(python3 - <<'PY' >> \"\$GITHUB_OUTPUT\"\n.*?PY)", yml, re.S
+        r"python3 - <<'PY' >> \"\$GITHUB_OUTPUT\"\n(.*?)\n\s*PY", yml, re.S
     )
     assert match_script is not None
-    raw_lines = match_script.group(1).splitlines()
-    body = textwrap.dedent("\n".join(raw_lines[1:])).splitlines()
-    script = "\n".join([raw_lines[0], *body])
+    script = textwrap.dedent(match_script.group(1))
 
     repo = tmp_path / "git-repo"
     repo.mkdir()
-    out_file = tmp_path / "gh_output"
 
     def _run_git(*args: str) -> None:
         subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
@@ -258,18 +256,14 @@ def test_mixed_workspace_gates_auxiliary_wheel_jobs(tmp_path: Path, forge: str) 
     manifests.mkdir()
 
     def _eval_plan() -> str:
-        out_file.write_text("", encoding="utf-8")
-        subprocess.run(
-            ["bash", "-c", script],
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
             cwd=repo,
             check=True,
             capture_output=True,
-            env={
-                "GITHUB_OUTPUT": str(out_file),
-                "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
-            },
+            text=True,
         )
-        return out_file.read_text(encoding="utf-8").strip()
+        return proc.stdout.strip()
 
     # (d) No manifest on commit.
     (repo / "README.md").write_text("seed\n")
