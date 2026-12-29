@@ -17,6 +17,7 @@ from livery.workshop._graph import (
 )
 from livery.workshop._packages import discover_packages
 from livery.workshop._plan import _classify_changes
+from workshop_installed import skip_unless_installed
 
 
 def _delta(*added: tuple[str, str]) -> Delta:
@@ -349,6 +350,7 @@ def test_destination_build_task_and_extension_delta_narrow_to_platform_neutral(
 def test_workshop_toml_affected_attributes_toolchain_to_extension_members(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("python", "rust")
     root = tmp_path / "ws"
     root.mkdir()
     (root / "workshop.toml").write_text(
