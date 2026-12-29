@@ -47,7 +47,7 @@ from livery.strongroom._formats._escape import (
     validate_name,
 )
 from livery.strongroom._formats._records import ViewMarker, WriterLease
-from livery.strongroom._v2_views import (
+from livery.strongroom._views import (
     VIEW_MARKER_NAME,
     collect,
     normalize_sparse_paths,
@@ -444,7 +444,7 @@ def test_sparse_view_prefetch_and_collect_splice(tmp_path: Path) -> None:
     assert unchanged.digest() == root_d
 
     # Edit inside sparse prefix, add new file outside prefix, delete c/x.txt.
-    (view_dir / "a" / "nested" / "deep.txt").write_bytes(b"deep-v2")
+    (view_dir / "a" / "nested" / "deep.txt").write_bytes(b"deep-updated")
     (view_dir / "c" / "x.txt").unlink()
     (view_dir / "added.txt").write_bytes(b"new-top-file")
     spliced = local.collect(view_dir)
@@ -452,7 +452,7 @@ def test_sparse_view_prefetch_and_collect_splice(tmp_path: Path) -> None:
     # Full checkout of the spliced tree verifies edits + untouched siblings.
     full_dir = tmp_path / "full_after"
     local.view(spliced.digest(), full_dir, writable=False)
-    assert (full_dir / "a" / "nested" / "deep.txt").read_bytes() == b"deep-v2"
+    assert (full_dir / "a" / "nested" / "deep.txt").read_bytes() == b"deep-updated"
     assert (full_dir / "a" / "keep.txt").read_bytes() == b"keep-a"
     assert (full_dir / "a" / "skip.txt").read_bytes() == b"skip-a"
     assert (full_dir / "b" / "untouched.txt").read_bytes() == b"untouched-b"

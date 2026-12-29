@@ -1,4 +1,4 @@
-"""Golden vectors and format codec tests for strongroom v2 (refusals first)."""
+"""Golden vectors and format codec tests for strongroom (refusals first)."""
 
 from __future__ import annotations
 
@@ -48,73 +48,103 @@ def _load(name: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize("case", _load("manifest")["refusals"], ids=lambda c: c["name"])
 def test_manifest_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _manifest.Manifest.decode(bytes.fromhex(case["hex"]))
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _load("tree")["refusals"], ids=lambda c: c["name"])
 def test_tree_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _tree.Tree.decode(bytes.fromhex(case["hex"]))
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _load("prolly")["refusals"], ids=lambda c: c["name"])
 def test_prolly_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _prolly.decode_prolly_node(bytes.fromhex(case["hex"]))
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _load("version")["refusals"], ids=lambda c: c["name"])
 def test_version_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _version.Version.decode(bytes.fromhex(case["hex"]))
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _load("recipe")["refusals"], ids=lambda c: c["name"])
 def test_recipe_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _recipe.Recipe.decode(bytes.fromhex(case["hex"]))
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _load("pack")["refusals"], ids=lambda c: c["name"])
 def test_pack_refusal_vectors(case: dict[str, Any]) -> None:
     raw = bytes.fromhex(case["hex"])
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         if case["kind"] == "idx":
             _pack.decode_idx(raw)
         else:
             _pack.rebuild_idx_from_pack(raw)
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _load("midx")["refusals"], ids=lambda c: c["name"])
 def test_midx_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _midx.decode_midx(bytes.fromhex(case["hex"]))
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize(
     "case", _load("annotation")["refusals"], ids=lambda c: c["name"]
 )
 def test_annotation_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _annotation.Annotation.decode(bytes.fromhex(case["hex"]))
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _load("escape")["refusals"], ids=lambda c: c["name"])
 def test_escape_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _escape.unescape_name(case["escaped"])
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "case", _load("escape")["escape_refusals"], ids=lambda c: c["name"]
+)
+def test_escape_encode_refusal_vectors(case: dict[str, Any]) -> None:
+    with pytest.raises(FormatError) as exc_info:
+        _escape.escape_name(case["raw"])
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _load("policy")["refusals"], ids=lambda c: c["name"])
 def test_policy_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _policy.NamespaceConfig.decode(bytes.fromhex(case["hex"]))
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 @pytest.mark.parametrize("case", _load("chunkers")["refusals"], ids=lambda c: c["name"])
 def test_chunker_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         if case["chunker"] == "fixed":
             _chunkers.fixed_chunks(b"x", chunk_size=case["chunk_size"])
         else:
@@ -124,6 +154,8 @@ def test_chunker_refusal_vectors(case: dict[str, Any]) -> None:
                 avg_size=case["avg_size"],
                 max_size=case["max_size"],
             )
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
 
 
 class _Encodable(Protocol):
@@ -139,13 +171,51 @@ def _decode_record(kind: str, raw: bytes) -> _Encodable:
         return _records.WriterLease.decode(raw)
     if kind == "pruned":
         return _records.PrunedCut.decode(raw)
+    if kind == "view_record":
+        return _records.ViewRecord.decode(raw)
     return _records.ViewMarker.decode(raw)
 
 
 @pytest.mark.parametrize("case", _load("records")["refusals"], ids=lambda c: c["name"])
 def test_record_refusal_vectors(case: dict[str, Any]) -> None:
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError) as exc_info:
         _decode_record(case["kind"], bytes.fromhex(case["hex"]))
+    assert exc_info.value.code == case["code"]
+    assert str(exc_info.value)
+
+
+def test_timestamp_vectors() -> None:
+    ts = _load("records")["timestamps"]
+    for valid in ts["valid"]:
+        assert _records.check_timestamp(valid, where="timestamp") == valid
+    for case in ts["refusals"]:
+        with pytest.raises(FormatError) as exc_info:
+            _records.check_timestamp(case["value"], where="timestamp")
+        assert exc_info.value.code == case["code"]
+        assert str(exc_info.value)
+
+
+def test_refs_vectors() -> None:
+    doc = _load("refs")
+    for case in doc["cases"]:
+        ver_b = bytes.fromhex(case["version_hex"])
+        head_b = bytes.fromhex(case["head_hex"])
+        assert len(head_b) == 32
+        assert hashlib.sha256(ver_b).digest() == head_b
+        ver = _version.Version.decode(ver_b)
+        assert ver.encode() == ver_b
+        leaf_b = bytes.fromhex(case["ref_meta_leaf_hex"])
+        leaf_d = bytes.fromhex(case["ref_meta_digest_hex"])
+        assert hashlib.sha256(leaf_b).digest() == leaf_d
+        assert ver.attachments["ref_meta"] == leaf_d
+        leaf = _prolly.decode_prolly_node(leaf_b)
+        assert leaf.encode() == leaf_b
+        assert isinstance(leaf, _prolly.ProllyLeaf)
+        assert leaf.schema_id == _prolly.SCHEMA_GENERIC
+    for refusal in doc["refusals"]:
+        raw = bytes.fromhex(refusal["head_hex"])
+        assert len(raw) != 32
+        assert refusal["code"] == "invalid_digest"
 
 
 # 2. Golden vector round-trips.
@@ -224,7 +294,7 @@ def test_midx_cases(case: dict[str, Any]) -> None:
         assert rec is not None
         assert midx.ordinal(rec.digest) is not None
     vlog = _midx.decode_verified_log(bytes.fromhex(case["verified_log_hex"]))
-    assert len(vlog) == 2
+    assert [[d.hex(), sz, kh] for d, sz, kh in vlog] == case["verified_log"]
 
 
 @pytest.mark.parametrize("case", _load("annotation")["cases"], ids=lambda c: c["name"])
@@ -303,8 +373,10 @@ def test_compression_bypass_dict_delta_and_refusals(
     assert enc2 == _compression.ENCODING_ZSTD
     assert _compression.decompress_zstd(out2) == comp_in
     assert _compression.decompress_zstd(out2) == comp_in  # cached thread decompressor
-    with pytest.raises(FormatError, match="zstd decompression failed"):
+    with pytest.raises(FormatError) as exc_info:
         _compression.decompress_zstd(b"not-a-zstd-frame")
+    assert exc_info.value.code == "compression_error"
+    assert str(exc_info.value)
 
     # Dictionary training & round-trip.
     samples = [
@@ -316,14 +388,22 @@ def test_compression_bypass_dict_delta_and_refusals(
     assert (
         _compression.decompress_zstd_dict(dcomp, dict_bytes) == samples[0]
     )  # cache hit
-    with pytest.raises(FormatError, match="zstd dictionary decompression failed"):
+    with pytest.raises(FormatError) as exc_info:
         _compression.decompress_zstd_dict(b"bad", dict_bytes)
-    with pytest.raises(FormatError, match="at least one sample"):
+    assert exc_info.value.code == "compression_error"
+    assert str(exc_info.value)
+    with pytest.raises(FormatError) as exc_info:
         _compression.train_dictionary([])
-    with pytest.raises(FormatError, match="must be positive"):
+    assert exc_info.value.code == "empty_collection"
+    assert str(exc_info.value)
+    with pytest.raises(FormatError) as exc_info:
         _compression.train_dictionary(samples, dict_size=0)
-    with pytest.raises(FormatError, match="zstd dictionary training failed"):
+    assert exc_info.value.code == "out_of_range"
+    assert str(exc_info.value)
+    with pytest.raises(FormatError) as exc_info:
         _compression.train_dictionary([b"x"], dict_size=1)
+    assert exc_info.value.code == "compression_error"
+    assert str(exc_info.value)
 
     # Raw prefix delta round-trip.
     prefix = b"shared header " * 40
@@ -331,8 +411,10 @@ def test_compression_bypass_dict_delta_and_refusals(
     delta = _compression.compress_zstd_delta(target, prefix)
     assert _compression.decompress_zstd_delta(delta, prefix) == target
     assert _compression.decompress_zstd_delta(delta, prefix) == target  # cache hit
-    with pytest.raises(FormatError, match="zstd delta decompression failed"):
+    with pytest.raises(FormatError) as exc_info:
         _compression.decompress_zstd_delta(b"bad", prefix)
+    assert exc_info.value.code == "compression_error"
+    assert str(exc_info.value)
 
     _compression.clear_caches()
     _compression.clear_caches()
@@ -368,8 +450,10 @@ def test_blake3_pure_native_seam_and_bao_outboards(
     assert _blake3.compute_digest_bytes(b"abc", "blake3") == _blake3.blake3_digest(
         b"abc"
     )
-    with pytest.raises(FormatError, match="unsupported digest algorithm"):
+    with pytest.raises(FormatError) as exc_info:
         _blake3.compute_digest_bytes(b"a", "md5")
+    assert exc_info.value.code == "unknown_algorithm"
+    assert str(exc_info.value)
 
     # Exercise native blake3 delegation seam and missing-module fallback.
     fake_blake3 = types.ModuleType("blake3")
@@ -527,8 +611,10 @@ def test_pack_dict_delta_and_midx_edge_cases() -> None:
     bad_pad[-33] = 0xAA
     body_new = bytes(bad_pad[:-32])
     bad_pack = body_new + hashlib.sha256(body_new).digest()
-    with pytest.raises(FormatError, match="padding"):
+    with pytest.raises(FormatError) as exc_info:
         _pack.rebuild_idx_from_pack(bad_pack)
+    assert exc_info.value.code == "invalid_format"
+    assert str(exc_info.value)
 
     # Verified log 45-byte CRC32C records: torn tails and bit-flip recovery.
     assert len(_midx.build_midx([], [])) == 1072
@@ -592,10 +678,14 @@ def test_remaining_format_validations() -> None:
         _tree.TreeEntry(_tree.KIND_BLOB, f"entry-{i:03d}-" + "x" * 60, 1, D1)
         for i in range(180)
     )
-    with pytest.raises(FormatError, match="max 16384"):
+    with pytest.raises(FormatError) as exc_info:
         _tree.Tree(big_entries).encode()
-    with pytest.raises(FormatError, match="exceeds 16384"):
+    assert exc_info.value.code == "size_mismatch"
+    assert str(exc_info.value)
+    with pytest.raises(FormatError) as exc_info:
         _tree.Tree.decode(b"x" * 16385)
+    assert exc_info.value.code == "size_mismatch"
+    assert str(exc_info.value)
     with pytest.raises(FormatError):
         _tree.check_symlink_target("")
     with pytest.raises(FormatError):

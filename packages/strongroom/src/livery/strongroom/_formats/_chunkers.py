@@ -31,7 +31,10 @@ def fixed_chunks(
 ) -> list[tuple[int, int]]:
     """Split *data* into contiguous `(offset, size)` ranges of *chunk_size* bytes."""
     if type(chunk_size) is not int or chunk_size < MIN_FIXED_CHUNK:
-        raise FormatError(f"fixed chunk size must be an integer >= {MIN_FIXED_CHUNK}")
+        raise FormatError(
+            f"fixed chunk size must be an integer >= {MIN_FIXED_CHUNK}",
+            code="invalid_chunk_size",
+        )
     total = len(data)
     if total == 0:
         return []

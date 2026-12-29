@@ -1,4 +1,4 @@
-"""Reproducible corpus measurement harness for strongroom v2 policy tuning.
+"""Reproducible corpus measurement harness for strongroom policy tuning.
 
 Not shipped in the wheel (`pyproject.toml` packages only `livery.strongroom`).
 Measures packing thresholds, zstd dictionary sizes, incompressible bypass,

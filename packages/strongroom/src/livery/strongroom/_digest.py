@@ -195,6 +195,7 @@ def registered(algorithm: str) -> Algorithm:
         known = ", ".join(sorted(ALGORITHMS))
         raise FormatError(
             f"digest algorithm {algorithm!r} is not in the registry"
-            f" (registered: {known})"
+            f" (registered: {known})",
+            code="unknown_algorithm",
         )
     return entry

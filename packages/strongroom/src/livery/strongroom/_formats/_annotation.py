@@ -16,19 +16,25 @@ MAGIC_ANNOTATION: Final = b"SRA1"
 def validate_prefix(prefix: str) -> str:
     """Validate a canonical relative path prefix (`""` or `"a/b"`)."""
     if type(prefix) is not str:
-        raise FormatError("annotation prefix must be a string")
+        raise FormatError("annotation prefix must be a string", code="invalid_path")
     if prefix == "":
         return prefix
     if "\x00" in prefix:
-        raise FormatError("annotation prefix contains NUL")
+        raise FormatError("annotation prefix contains NUL", code="forbidden_char")
     if unicodedata.normalize("NFC", prefix) != prefix:
-        raise FormatError(f"annotation prefix {prefix!r} is not in Unicode NFC")
+        raise FormatError(
+            f"annotation prefix {prefix!r} is not in Unicode NFC", code="not_nfc"
+        )
     if prefix.startswith("/") or prefix.endswith("/"):
-        raise FormatError(f"annotation prefix {prefix!r} starts or ends with '/'")
+        raise FormatError(
+            f"annotation prefix {prefix!r} starts or ends with '/'",
+            code="invalid_path",
+        )
     for part in prefix.split("/"):
         if not part or part in (".", ".."):
             raise FormatError(
-                f"annotation prefix {prefix!r} has invalid segment {part!r}"
+                f"annotation prefix {prefix!r} has invalid segment {part!r}",
+                code="invalid_path",
             )
     return prefix
 
@@ -43,10 +49,15 @@ class AnnotationRule:
     def __post_init__(self) -> None:
         validate_prefix(self.prefix)
         if not self.claims:
-            raise FormatError("annotation rule claims must be non-empty")
+            raise FormatError(
+                "annotation rule claims must be non-empty", code="empty_collection"
+            )
         for key in self.claims:
             if type(key) is not str or not key:
-                raise FormatError("annotation claim keys must be non-empty strings")
+                raise FormatError(
+                    "annotation claim keys must be non-empty strings",
+                    code="invalid_key",
+                )
 
 
 @dataclass(frozen=True)
@@ -63,7 +74,8 @@ class Annotation:
             key = rule.prefix.encode("utf-8")
             if prev is not None and key <= prev:
                 raise FormatError(
-                    "annotation rules must be strictly sorted by UTF-8 prefix"
+                    "annotation rules must be strictly sorted by UTF-8 prefix",
+                    code="unsorted_entries",
                 )
             prev = key
 
@@ -83,23 +95,33 @@ class Annotation:
         try:
             raw = cbor.decode(data)
         except cbor.CodecError as error:
-            raise FormatError(f"annotation CBOR is invalid: {error}") from None
+            raise FormatError(
+                f"annotation CBOR is invalid: {error}", code="invalid_cbor"
+            ) from None
         if type(raw) is not list or len(raw) != 3:
-            raise FormatError("annotation must be a 3-element CBOR array")
+            raise FormatError(
+                "annotation must be a 3-element CBOR array", code="wrong_arity"
+            )
         if raw[0] != MAGIC_ANNOTATION:
-            raise FormatError("annotation magic tag must be b'SRA1'")
+            raise FormatError("annotation magic tag must be b'SRA1'", code="bad_magic")
         target = _check_digest(raw[1], "annotation.target")
         rules_raw = raw[2]
         if type(rules_raw) is not list:
-            raise FormatError("annotation.rules must be an array")
+            raise FormatError(
+                "annotation.rules must be an array", code="invalid_format"
+            )
         rules: list[AnnotationRule] = []
         for item in rules_raw:
             if type(item) is not list or len(item) != 2:
-                raise FormatError("annotation rule must be [prefix, claims]")
+                raise FormatError(
+                    "annotation rule must be [prefix, claims]", code="wrong_arity"
+                )
             prefix = item[0]
             claims_raw = item[1]
             if type(prefix) is not str or type(claims_raw) is not dict:
-                raise FormatError("annotation rule must be [str, map]")
+                raise FormatError(
+                    "annotation rule must be [str, map]", code="invalid_format"
+                )
             claims: dict[str, cbor.Value] = {}
             for key, val in claims_raw.items():
                 claims[key] = val

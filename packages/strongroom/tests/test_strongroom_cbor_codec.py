@@ -39,10 +39,14 @@ class _ListSub(list[object]):
 
 
 def test_refuses_a_type_outside_the_subset() -> None:
-    with pytest.raises(CodecError, match="no canonical form for tuple"):
+    with pytest.raises(CodecError) as exc_info:
         encode((1, 2))  # type: ignore[arg-type]
-    with pytest.raises(CodecError, match="no canonical form for set"):
+    assert exc_info.value.code == "unsupported_type"
+    assert "tuple" in str(exc_info.value)
+    with pytest.raises(CodecError) as exc_info:
         encode({1})  # type: ignore[arg-type]
+    assert exc_info.value.code == "unsupported_type"
+    assert "set" in str(exc_info.value)
 
 
 def test_refuses_subclasses_and_mutable_buffers_on_encode() -> None:
@@ -56,60 +60,86 @@ def test_refuses_subclasses_and_mutable_buffers_on_encode() -> None:
         (bytearray(b"x"), "bytearray"),
         (memoryview(b"x"), "memoryview"),
     ):
-        with pytest.raises(CodecError, match=f"no canonical form for {name}"):
+        with pytest.raises(CodecError) as exc_info:
             encode(bad)  # type: ignore[arg-type]
+        assert exc_info.value.code == "unsupported_type"
+        assert name in str(exc_info.value)
 
 
 def test_refuses_a_map_key_that_is_not_text() -> None:
-    with pytest.raises(CodecError, match="map key is not a text string"):
+    with pytest.raises(CodecError) as exc_info:
         encode({1: "a"})  # type: ignore[dict-item]
-    with pytest.raises(CodecError, match="map key is not a text string"):
+    assert exc_info.value.code == "map_key_not_text"
+    assert str(exc_info.value)
+    with pytest.raises(CodecError) as exc_info:
         encode({_StrSub.A: 1})
+    assert exc_info.value.code == "map_key_not_text"
+    assert str(exc_info.value)
 
 
 def test_refuses_non_bytes_input_on_decode() -> None:
-    with pytest.raises(CodecError, match="cannot decode str: expected bytes"):
+    with pytest.raises(CodecError) as exc_info:
         decode("80")  # type: ignore[arg-type]
-    with pytest.raises(CodecError, match="cannot decode _BytesSub: expected bytes"):
+    assert exc_info.value.code == "unsupported_type"
+    assert "str" in str(exc_info.value)
+    with pytest.raises(CodecError) as exc_info:
         decode(_BytesSub(b"\x01"))
+    assert exc_info.value.code == "unsupported_type"
+    assert "_BytesSub" in str(exc_info.value)
 
 
 def test_refuses_cyclic_containers_without_recursion_error() -> None:
     cycle_list: list[object] = []
     cycle_list.append(cycle_list)
-    with pytest.raises(CodecError, match=f"nesting deeper than {MAX_DEPTH}"):
+    with pytest.raises(CodecError) as exc_info:
         encode(cycle_list)
+    assert exc_info.value.code == "max_depth_exceeded"
+    assert str(exc_info.value)
     cycle_dict: dict[str, object] = {}
     cycle_dict["a"] = cycle_dict
-    with pytest.raises(CodecError, match=f"nesting deeper than {MAX_DEPTH}"):
+    with pytest.raises(CodecError) as exc_info:
         encode(cycle_dict)
+    assert exc_info.value.code == "max_depth_exceeded"
+    assert str(exc_info.value)
 
 
 def test_refuses_a_lone_surrogate_in_text() -> None:
-    with pytest.raises(CodecError, match="not valid UTF-8"):
+    with pytest.raises(CodecError) as exc_info:
         encode("\ud800")
-    with pytest.raises(CodecError, match="not valid UTF-8"):
+    assert exc_info.value.code == "invalid_utf8"
+    assert str(exc_info.value)
+    with pytest.raises(CodecError) as exc_info:
         encode({"\udfff": 1})
+    assert exc_info.value.code == "invalid_utf8"
+    assert str(exc_info.value)
 
 
 def test_refuses_nesting_past_the_bound_on_encode() -> None:
     nested: list[object] = []
     for _ in range(MAX_DEPTH):
         nested = [nested]
-    with pytest.raises(CodecError, match=f"nesting deeper than {MAX_DEPTH}"):
+    with pytest.raises(CodecError) as exc_info:
         encode(nested)
+    assert exc_info.value.code == "max_depth_exceeded"
+    assert str(exc_info.value)
     mapped: dict[str, object] = {}
     for _ in range(MAX_DEPTH):
         mapped = {"a": mapped}
-    with pytest.raises(CodecError, match=f"nesting deeper than {MAX_DEPTH}"):
+    with pytest.raises(CodecError) as exc_info:
         encode(mapped)
+    assert exc_info.value.code == "max_depth_exceeded"
+    assert str(exc_info.value)
 
 
 def test_refuses_nesting_past_the_bound_on_decode() -> None:
-    with pytest.raises(CodecError, match=f"nesting deeper than {MAX_DEPTH}"):
+    with pytest.raises(CodecError) as exc_info:
         decode(b"\x81" * (MAX_DEPTH + 1) + b"\x80")
-    with pytest.raises(CodecError, match=f"nesting deeper than {MAX_DEPTH}"):
+    assert exc_info.value.code == "max_depth_exceeded"
+    assert str(exc_info.value)
+    with pytest.raises(CodecError) as exc_info:
         decode(b"\xa1\x61\x61" * (MAX_DEPTH + 1) + b"\xa0")
+    assert exc_info.value.code == "max_depth_exceeded"
+    assert str(exc_info.value)
 
 
 def test_accepts_nesting_at_the_bound() -> None:
@@ -152,10 +182,14 @@ def test_decodes_bytearray_and_sliced_memoryview() -> None:
 
 
 def test_the_error_names_the_offset_of_a_bad_argument() -> None:
-    with pytest.raises(CodecError, match="offset 1"):
+    with pytest.raises(CodecError) as exc_info:
         decode(b"\x81\x18\x01")
-    with pytest.raises(CodecError, match="offset 2"):
+    assert exc_info.value.code == "not_shortest_form"
+    assert "offset 1" in str(exc_info.value)
+    with pytest.raises(CodecError) as exc_info:
         decode(b"\x82\x01\x1f")
+    assert exc_info.value.code == "reserved_additional_info"
+    assert "offset 2" in str(exc_info.value)
 
 
 def test_a_bool_is_never_an_integer() -> None:
@@ -168,11 +202,15 @@ def test_a_bool_is_never_an_integer() -> None:
 
 def test_the_negative_boundary_is_exact() -> None:
     assert encode(-(2**64)) == b"\x3b" + b"\xff" * 8
-    with pytest.raises(CodecError, match="integer past 64 bits"):
+    with pytest.raises(CodecError) as exc_info:
         encode(-(2**64) - 1)
+    assert exc_info.value.code == "integer_out_of_range"
+    assert str(exc_info.value)
     assert encode(2**64 - 1) == b"\x1b" + b"\xff" * 8
-    with pytest.raises(CodecError, match="integer past 64 bits"):
+    with pytest.raises(CodecError) as exc_info:
         encode(2**64)
+    assert exc_info.value.code == "integer_out_of_range"
+    assert str(exc_info.value)
 
 
 def test_floats_take_the_shortest_exact_width() -> None:
@@ -210,5 +248,7 @@ def test_a_second_encoding_of_one_value_is_refused_where_it_matters() -> None:
     # The hazard the strict decoder exists for: `1` in two bytes is the
     # same integer and would be a second name for the same tree.
     assert decode(b"\x01") == 1
-    with pytest.raises(CodecError, match="not the shortest form"):
+    with pytest.raises(CodecError) as exc_info:
         decode(b"\x18\x01")
+    assert exc_info.value.code == "not_shortest_form"
+    assert str(exc_info.value)

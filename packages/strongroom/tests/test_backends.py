@@ -1,4 +1,4 @@
-"""Tests for v2 tier backends: local, pooled HTTP, redirects, and fake faults."""
+"""Tests for tier backends: local, pooled HTTP, redirects, and fake faults."""
 
 from __future__ import annotations
 
@@ -290,8 +290,10 @@ def test_http_backend_policy_redirect_strip_and_caller_error_isolation(
             return _BrokenConn()
 
         monkeypatch.setattr(client, "_get_conn", fake_get_conn)
-        with pytest.raises(Unreachable, match="connection reset"):
+        with pytest.raises(Unreachable) as unr_exc:
             client.get("obj")
+        assert unr_exc.value.code == "source_unavailable"
+        assert str(unr_exc.value)
     finally:
         main_srv.shutdown()
         target_srv.shutdown()
@@ -347,8 +349,10 @@ def test_http_backend_get_range_slices_200_full_body() -> None:
     try:
         client = HttpTierBackend(f"http://127.0.0.1:{port}")
         assert client.get_range("pack", 4, 6) == b"456789"
-        with pytest.raises(IntegrityError, match="short range response"):
+        with pytest.raises(IntegrityError) as exc_info:
             client.get_range("pack", 12, 8)
+        assert exc_info.value.code == "digest_mismatch"
+        assert str(exc_info.value)
     finally:
         srv.shutdown()
 
@@ -419,17 +423,20 @@ def test_windows_permission_error_retries_and_exhaustion(
     src2.write_bytes(b"tmp")
     monkeypatch.setattr(os, "replace", always_denied)
     monkeypatch.setattr(Path, "unlink", real_unlink)
-    with pytest.raises(PermissionError, match="permanent"):
+    with pytest.raises(PermissionError) as exc_info:
         replace_atomic(src2, dst)
+    assert str(exc_info.value)
     assert not src2.exists()
 
     monkeypatch.setattr(Path, "read_bytes", always_denied)
-    with pytest.raises(PermissionError, match="permanent"):
+    with pytest.raises(PermissionError) as exc_info:
         read_bytes_retry(tmp_path / "any.bin")
+    assert str(exc_info.value)
 
     monkeypatch.setattr(Path, "unlink", always_denied)
-    with pytest.raises(PermissionError, match="permanent"):
+    with pytest.raises(PermissionError) as exc_info:
         unlink_atomic(tmp_path / "any.bin")
+    assert str(exc_info.value)
 
     # Missing file propagates immediately without retrying.
     sleeps.clear()

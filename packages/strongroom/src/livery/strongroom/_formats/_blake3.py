@@ -1,4 +1,4 @@
-"""BLAKE3 hashing, Bao outboard trees, and v2 raw-byte digest helpers.
+"""BLAKE3 hashing, Bao outboard trees, and raw-byte digest helpers.
 
 When the optional `blake3` package is installed it handles whole-buffer
 hashing via lazy `importlib.import_module`. The pure-Python BLAKE3 core
@@ -297,27 +297,44 @@ def verify_bao_slice(
     content length recorded in *outboard*.
     """
     if len(root_digest) != DIGEST_SIZE or len(outboard) < 8:
-        raise FormatError("invalid Bao root digest or truncated outboard header")
+        raise FormatError(
+            "invalid Bao root digest or truncated outboard header",
+            code="invalid_digest" if len(root_digest) != DIGEST_SIZE else "truncated",
+        )
     total_len = struct.unpack_from("<Q", outboard, 0)[0]
     node_bytes = outboard[8:]
     if len(node_bytes) % 64 != 0:
-        raise FormatError("Bao outboard body is not a multiple of 64 bytes")
+        raise FormatError(
+            "Bao outboard body is not a multiple of 64 bytes", code="size_mismatch"
+        )
     chunk_count = max(1, (total_len + CHUNK_LEN - 1) // CHUNK_LEN)
     expected_nodes = chunk_count - 1
     if len(node_bytes) != expected_nodes * 64:
-        raise FormatError("Bao outboard length does not match content size")
+        raise FormatError(
+            "Bao outboard length does not match content size", code="size_mismatch"
+        )
     if slice_offset < 0 or slice_offset > total_len or slice_offset % CHUNK_LEN != 0:
-        raise FormatError("Bao slice offset must be non-negative and chunk-aligned")
+        raise FormatError(
+            "Bao slice offset must be non-negative and chunk-aligned",
+            code="out_of_range",
+        )
     slice_end = slice_offset + len(slice_bytes)
     if slice_end > total_len:
-        raise FormatError("Bao slice extends beyond content length")
+        raise FormatError(
+            "Bao slice extends beyond content length", code="out_of_range"
+        )
     if slice_end != total_len and slice_end % CHUNK_LEN != 0:
-        raise FormatError("Bao interior slice must end on a chunk boundary")
+        raise FormatError(
+            "Bao interior slice must end on a chunk boundary", code="out_of_range"
+        )
     if total_len == 0:
         return _chunk_cv(slice_bytes, 0, is_root=True) == root_digest
     if chunk_count == 1:
         if slice_offset != 0 or slice_end != total_len:
-            raise FormatError("Bao single-chunk slice must cover the full content")
+            raise FormatError(
+                "Bao single-chunk slice must cover the full content",
+                code="size_mismatch",
+            )
         return _chunk_cv(slice_bytes, 0, is_root=True) == root_digest
 
     first_chunk = slice_offset // CHUNK_LEN

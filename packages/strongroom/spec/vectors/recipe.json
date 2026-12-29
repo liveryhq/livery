@@ -9,27 +9,33 @@
   "refusals": [
     {
       "name": "bad-magic",
-      "hex": "84445858585801f681820301"
+      "hex": "84445858585801f681820301",
+      "code": "bad_magic"
     },
     {
       "name": "empty-segments",
-      "hex": "84445352523100f680"
+      "hex": "84445352523100f680",
+      "code": "empty_recipe"
     },
     {
       "name": "total-size-mismatch",
-      "hex": "84445352523109f681820301"
+      "hex": "84445352523109f681820301",
+      "code": "size_mismatch"
     },
     {
       "name": "empty-literal",
-      "hex": "84445352523100f681820240"
+      "hex": "84445352523100f681820240",
+      "code": "empty_collection"
     },
     {
       "name": "zero-hole",
-      "hex": "84445352523100f681820300"
+      "hex": "84445352523100f681820300",
+      "code": "invalid_format"
     },
     {
       "name": "unknown-segment-tag",
-      "hex": "84445352523101f681820901"
+      "hex": "84445352523101f681820901",
+      "code": "unknown_kind"
     }
   ]
 }

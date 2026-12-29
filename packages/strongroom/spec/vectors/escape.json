@@ -41,32 +41,60 @@
         "README.md": "%52%45%41%44%4D%45.md",
         "readme.md": "readme.md"
       }
+    },
+    {
+      "names": [
+        "\u03c2.txt",
+        "\u03c3.txt"
+      ],
+      "mapping": {
+        "\u03c2.txt": "%CF%82.txt",
+        "\u03c3.txt": "\u03c3.txt"
+      }
     }
   ],
   "refusals": [
     {
       "name": "empty",
-      "escaped": ""
+      "escaped": "",
+      "code": "invalid_escape"
     },
     {
       "name": "truncated-percent",
-      "escaped": "abc%2"
+      "escaped": "abc%2",
+      "code": "invalid_escape"
     },
     {
       "name": "lowercase-hex",
-      "escaped": "abc%2f"
+      "escaped": "abc%2f",
+      "code": "invalid_escape"
     },
     {
       "name": "escaped-nul",
-      "escaped": "a%00b"
+      "escaped": "a%00b",
+      "code": "invalid_escape"
     },
     {
       "name": "escaped-slash",
-      "escaped": "a%2Fb"
+      "escaped": "a%2Fb",
+      "code": "invalid_escape"
     },
     {
       "name": "invalid-utf8",
-      "escaped": "%FF"
+      "escaped": "%FF",
+      "code": "invalid_utf8"
+    }
+  ],
+  "escape_refusals": [
+    {
+      "name": "percent-expanded-over-255",
+      "raw": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+      "code": "name_too_long"
+    },
+    {
+      "name": "lone-surrogate",
+      "raw": "\ud800",
+      "code": "invalid_utf8"
     }
   ]
 }

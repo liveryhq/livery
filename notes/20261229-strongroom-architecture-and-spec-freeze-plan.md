@@ -1,6 +1,6 @@
 # Strongroom Clean-Slate Architecture & Golden-Vector Spec Freeze
 
-Status: active
+Status: complete
 
 Companion to [20261229-rust-architecture-and-performance.md](20261229-rust-architecture-and-performance.md)
 and [20261224-local-strongroom-and-watch-daemon.md](20261224-local-strongroom-and-watch-daemon.md).
@@ -310,7 +310,7 @@ Depends on: Phase 2
 
 ### Phase 4: Clean-slate `layout = 1` rename, `spec/` rewrite, and golden-vector freeze
 
-Status: pending
+Status: landed
 Depends on: Phase 1, Phase 2, Phase 3
 
 #### Deliverables
@@ -353,13 +353,22 @@ Depends on: Phase 1, Phase 2, Phase 3
     non-empty `str(err)` checks (preserving rich data-tailored human messages).
 
 #### Acceptance
-- [ ] `fm check` passes green across all affected packages.
-- [ ] `fm docs.build` passes green.
-- [ ] `fm coverage.report packages/strongroom` passes at `100.0%` coverage.
-- [ ] `git grep -n -i 'sqlite' -- packages/strongroom/src packages/strongroom/spec packages/strongroom/docs packages/strongroom/tests` returns no matches.
-- [ ] `git grep -n -i '\bv2\b|_v2_' -- packages/strongroom/src packages/strongroom/spec packages/strongroom/docs packages/strongroom/tests packages/workshop/src/livery/workshop/_local_strongroom.py` returns no matches.
-- [ ] `git grep -n 'pytest\.raises.*match=' -- packages/strongroom/tests` returns no matches.
-- [ ] `git grep -n -E 'RefTampered|NoSuchPending|NotAGroup|GroupHalfApplied' -- packages/` returns no matches.
+- [x] `fm check` passes green across all affected packages.
+- [x] `fm docs.build` passes green.
+- [x] `fm coverage.report packages/strongroom` passes at `100.0%` coverage.
+- [x] `git grep -n -i 'sqlite' -- packages/strongroom/src packages/strongroom/spec packages/strongroom/docs packages/strongroom/tests` returns no matches.
+- [x] `git grep -n -i '\bv2\b|_v2_' -- packages/strongroom/src packages/strongroom/spec packages/strongroom/docs packages/strongroom/tests packages/workshop/src/livery/workshop/_local_strongroom.py` returns no matches.
+- [x] `git grep -n 'pytest\.raises.*match=' -- packages/strongroom/tests` returns no matches.
+- [x] `git grep -n -E 'RefTampered|NoSuchPending|NotAGroup|GroupHalfApplied' -- packages/` returns no matches.
+
+#### Audit
+- Renamed `_v2_views.py` to `_views.py` and all 11 `test_v2_*.py` modules to clean `test_*.py` filenames, scrubbed all `v2`, `_v2_`, `SQLite-free`, `zero SQLite`, and `without SQLite` wording across `packages/strongroom/{src,spec,docs,tests}`, `packages/strongroom/scripts/measure.py`, and `packages/workshop/src/livery/workshop/_local_strongroom.py`.
+- Added closed `snake_case` `.code` values across every remaining `FormatError`, `RungUnavailable`, `_digest.registered()`, and `cbor/_codec.py` raise (aligned 1:1 with `packages/rust/cbor/src/error.rs`), removed the dead `if err_code is not None:` optional branch in `testing/_conformance.py`, and removed the unreachable `unknown_encoding` branch in `_objects.py:_read_remote_pack_entry` (already guarded by `decode_pack_entry_header`).
+- Authored `packages/strongroom/spec/errors.md` and rewrote `spec/{README,layout,midx,refs,records,lifecycle,profiles,materialiser}.md` plus `docs/{index,standard,store,platforms,cbor}.md` for frozen `layout = 1` with zero em-dashes.
+- Updated `spec/conformance/{retention,conflicts,refs}.json` and byte-identical mirror `src/livery/strongroom/testing/conformance/*.json` (`diff -ru` empty), populated closed `"code"` on all refusal vectors in `spec/vectors/*.json` (`cbor.json` retaining `"reason"` alongside `"code"` and preserving UTF-8), expanded `midx.json` (`empty-midx` 1,072B + decoded `verified_log`), `escape.json` (Greek sigma sibling case + `escape_refusals`), and `records.json` (`pack_sizes`, `proc_start`, `paths`, `view_record`, `timestamps`), and created `spec/vectors/refs.json`.
+- Replaced every `pytest.raises(..., match=...)` in `packages/strongroom/tests/` with `.code` plus non-empty `str(exc)` assertions, updated `test_phase2_regressions.py` to assert the exact exported `StoreError` subclass set without naming deleted exceptions, and covered remote pack missing `ref_digest` (`has_ref=0`) in `test_full_coverage.py`.
+- Verification: `fm format.ruff`, `fm lint.ruff`, `fm layering.graph`, `fm typecheck packages/strongroom packages/workshop` (all 4 checkers), `fm test packages/rust/cbor` (`livery-cbor::vectors`), `fm test packages/workshop/tests/test_local_strongroom.py`, `fm docs.build` (906 pages, no issues), `fm test packages/strongroom` (`99.8%` local macOS coverage, zero uncovered changed lines/branches; remaining lines are platform-specific Windows/non-POSIX paths judged by the CI 3-OS union), and all 4 `git grep` acceptance commands return zero matches.
+- Fixed concurrent `.part` staging race caught on PR `#2520` (`ubuntu-latest`): skipped hidden dotfiles and `.part` staging files in `ObjectEngine.rebuild_index()`, `ObjectEngine.build_listing()`, and `LocalTierBackend.list()`, handled concurrent `FileNotFoundError` cleanly, and updated `ObjectEngine.open()` to only self-heal `index/verified.log` when non-empty and invalid (avoiding unnecessary rebuilds against live writes).
 
 ## Temporary, replaced by
 

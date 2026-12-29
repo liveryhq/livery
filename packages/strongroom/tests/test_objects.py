@@ -1,4 +1,4 @@
-"""Tests for v2 `ObjectEngine`: packing, `midx`, erasure, recipes, concurrency."""
+"""Tests for `ObjectEngine`: packing, `midx`, erasure, recipes, concurrency."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import pytest
 from livery.strongroom._backends._fake import FakeTierBackend
 from livery.strongroom._errors import (
     ErasedObject,
+    FormatError,
     IntegrityError,
     ManifestError,
     MissingObject,
@@ -45,8 +46,10 @@ def test_object_engine_refusals(tmp_path: Path) -> None:
     # Self-source refusal by matching manifest store_id.
     self_src = FakeTierBackend()
     self_src.put(MANIFEST_NAME, eng.manifest.encode())
-    with pytest.raises(ManifestError, match="own source"):
+    with pytest.raises(ManifestError) as exc_info:
         ObjectEngine.open(tmp_path / "store", sources=[self_src])
+    assert exc_info.value.code == "manifest_error"
+    assert str(exc_info.value)
 
     # Mismatched expected digest refused on put and put_many.
     with pytest.raises(IntegrityError):
@@ -82,8 +85,10 @@ def test_object_engine_refusals(tmp_path: Path) -> None:
     big_key = f"objects/sha256/{big_d.hex()[:2]}/{big_d.hex()[2:]}"
     big_src.put(big_key, b"x" * 1024)
     big_eng = ObjectEngine.open(tmp_path / "store", sources=[big_src])
-    with pytest.raises(Exception, match="unsliceable stream limit"):
+    with pytest.raises(FormatError) as fmt_exc:
         big_eng.open_stream(big_d, max_unverified_remote_bytes=100)
+    assert fmt_exc.value.code == "out_of_range"
+    assert str(fmt_exc.value)
 
     # Absent object raises MissingObject; source fallback skips Unreachable.
     down_src = FakeTierBackend()
@@ -94,10 +99,10 @@ def test_object_engine_refusals(tmp_path: Path) -> None:
     eng.close()
 
 
-# 2. 10,000 small objects packed with zero SQLite, index deletion + full rebuild.
+# 2. 10,000 small objects packed, index deletion + full rebuild.
 
 
-def test_10k_packed_objects_no_sqlite_and_index_rebuild(tmp_path: Path) -> None:
+def test_10k_packed_objects_and_index_rebuild(tmp_path: Path) -> None:
     root = tmp_path / "store"
     eng = ObjectEngine.create(root)
     items = [(f"obj-{i:05d}-".encode() + b"x" * 190, None) for i in range(10_000)]
@@ -107,11 +112,12 @@ def test_10k_packed_objects_no_sqlite_and_index_rebuild(tmp_path: Path) -> None:
     assert len(packs) == 1
     assert eng.stat(digests[0]).location == "packed"
 
-    # Zero SQLite files anywhere in the store.
-    sqlite_files = [
-        p for p in root.rglob("*") if p.suffix in (".sqlite", ".sqlite3", ".db")
-    ]
-    assert sqlite_files == []
+    assert {p.name for p in root.iterdir()} <= {
+        "strongroom.cbor",
+        "objects",
+        "refs",
+        "index",
+    }
 
     # Delete entire disposable index/ and rebuild cleanly from objects/.
     shutil.rmtree(root / "index")
@@ -341,3 +347,93 @@ def test_concurrent_loose_and_packed_puts_with_seals_and_reads(
             assert verifier.get(d) == data
     finally:
         verifier.close()
+
+
+def test_rebuild_index_and_listing_ignore_staged_part_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.strongroom import _objects
+    from livery.strongroom._backends._local import read_bytes_retry
+
+    root = tmp_path / "staged_store"
+    policy = StoragePolicy(pack_threshold=64)
+    eng = ObjectEngine.create(root, policy=policy)
+    loose_data = b"loose-object-payload-" * 8
+    loose_d = eng.put(loose_data)
+    assert eng.stat(loose_d).location == "loose"
+    eng.close()
+
+    # Valid verified.log without midx should not trigger a rebuild on open().
+    assert (root / "index" / "verified.log").is_file()
+    assert not (root / "index" / "midx").is_file()
+
+    # Drop in-flight .part staging files and a hidden dotfile.
+    shard = root / "objects" / "sha256" / loose_d.hex()[:2]
+    part_obj = shard / f".{loose_d.hex()[2:]}.deadbeef.part"
+    part_obj.write_bytes(b"partial-bytes")
+    (shard / ".hidden-tmp").write_bytes(b"ignored")
+    root_part = root / ".strongroom.cbor.deadbeef.part"
+    root_part.write_bytes(b"partial-manifest")
+
+    reopened = ObjectEngine.open(root, policy=policy)
+    assert not (root / "index" / "midx").is_file()
+    assert reopened.get(loose_d) == loose_data
+
+    midx = reopened.rebuild_index()
+    assert midx.lookup(loose_d) is not None
+    listing = reopened.build_listing(include_pack_sizes=True)
+    assert listing.loose == (loose_d,)
+    listed_keys = [m.key for m in reopened._local.list()]
+    assert not any(k.endswith(".part") for k in listed_keys)
+    reopened.close()
+
+    # Concurrent FileNotFoundError during open(), rebuild_index(), and list().
+    real_read = read_bytes_retry
+    midx_path = root / "index" / "midx"
+    vlog_path = root / "index" / "verified.log"
+    midx_path.unlink()
+    vlog_path.write_bytes(b"not-a-45-byte-verified-log")
+
+    def _vanish_vlog(p: Path) -> bytes:
+        if p == vlog_path:
+            raise FileNotFoundError(p)
+        return real_read(p)
+
+    monkeypatch.setattr(_objects, "read_bytes_retry", _vanish_vlog)
+    vanished_open = ObjectEngine.open(root, policy=policy)
+    assert not midx_path.is_file()
+    vanished_open.close()
+
+    def _vanish_loose(p: Path) -> bytes:
+        if p == root / "objects" / "sha256" / loose_d.hex()[:2] / loose_d.hex()[2:]:
+            raise FileNotFoundError(p)
+        return real_read(p)
+
+    monkeypatch.setattr(_objects, "read_bytes_retry", _vanish_loose)
+    vanish_eng = ObjectEngine.open(root, policy=policy)
+    vanish_eng.rebuild_index()
+    vanish_eng.close()
+
+    monkeypatch.setattr(_objects, "read_bytes_retry", real_read)
+    real_stat = Path.stat
+
+    def _vanish_stat(self: Path, *, follow_symlinks: bool = True) -> object:
+        if self == part_obj or self.name == loose_d.hex()[2:]:
+            raise FileNotFoundError(self)
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", _vanish_stat)
+    vanish_list_eng = ObjectEngine.open(root, policy=policy)
+    assert all(
+        not m.key.endswith(loose_d.hex()[2:]) for m in vanish_list_eng._local.list()
+    )
+    vanish_list_eng.close()
+    monkeypatch.setattr(Path, "stat", real_stat)
+
+    # Pre-freeze corrupt verified.log without midx self-heals on open().
+    midx_path.unlink(missing_ok=True)
+    vlog_path.write_bytes(b"legacy-non-45-byte-cbor-log")
+    healed = ObjectEngine.open(root, policy=policy)
+    assert midx_path.is_file()
+    assert healed.get(loose_d) == loose_data
+    healed.close()

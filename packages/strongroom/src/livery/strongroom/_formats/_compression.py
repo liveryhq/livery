@@ -127,7 +127,9 @@ def decompress_zstd(data: bytes) -> bytes:
     try:
         return mod.decompress(data)
     except mod.ZstdError as error:
-        raise FormatError(f"zstd decompression failed: {error}") from None
+        raise FormatError(
+            f"zstd decompression failed: {error}", code="compression_error"
+        ) from None
 
 
 def compress_with_bypass(
@@ -152,13 +154,18 @@ def compress_with_bypass(
 def train_dictionary(samples: Sequence[bytes], *, dict_size: int = 32768) -> bytes:
     """Train a zstd dictionary from *samples* and return its raw bytes."""
     if not samples:
-        raise FormatError("dictionary training requires at least one sample")
+        raise FormatError(
+            "dictionary training requires at least one sample",
+            code="empty_collection",
+        )
     if dict_size <= 0:
-        raise FormatError("dictionary size must be positive")
+        raise FormatError("dictionary size must be positive", code="out_of_range")
     try:
         trained = _zstd().train_dict(samples, dict_size)
     except (_zstd().ZstdError, ValueError) as error:
-        raise FormatError(f"zstd dictionary training failed: {error}") from None
+        raise FormatError(
+            f"zstd dictionary training failed: {error}", code="compression_error"
+        ) from None
     return trained.dict_content
 
 
@@ -177,7 +184,10 @@ def decompress_zstd_dict(data: bytes, dict_bytes: bytes) -> bytes:
     try:
         return mod.decompress(data, zstd_dict=zdict)
     except mod.ZstdError as error:
-        raise FormatError(f"zstd dictionary decompression failed: {error}") from None
+        raise FormatError(
+            f"zstd dictionary decompression failed: {error}",
+            code="compression_error",
+        ) from None
 
 
 def compress_zstd_delta(
@@ -195,4 +205,6 @@ def decompress_zstd_delta(data: bytes, prefix_bytes: bytes) -> bytes:
     try:
         return mod.decompress(data, zstd_dict=prefix.as_prefix)
     except mod.ZstdError as error:
-        raise FormatError(f"zstd delta decompression failed: {error}") from None
+        raise FormatError(
+            f"zstd delta decompression failed: {error}", code="compression_error"
+        ) from None

@@ -1,4 +1,4 @@
-"""Refusal and edge-branch coverage for strongroom v2 format codecs."""
+"""Refusal and edge-branch coverage for strongroom format codecs."""
 
 from __future__ import annotations
 
@@ -157,16 +157,22 @@ def test_midx_refusals() -> None:
     # Non-monotonic fanout
     nm = bytearray(base_body)
     struct.pack_into(">II", nm, hdr_end, 1, 0)
-    with pytest.raises(FormatError, match="monotonic"):
+    with pytest.raises(FormatError) as exc_info:
         _midx.decode_midx(_with_trailer(bytes(nm)))
+    assert exc_info.value.code == "unsorted_entries"
+    assert str(exc_info.value)
     # Final fanout != entry_count
     fc = bytearray(base_body)
     struct.pack_into(">I", fc, hdr_end + _midx.MIDX_FANOUT_BYTES - 4, 2)
-    with pytest.raises(FormatError, match="final entry"):
+    with pytest.raises(FormatError) as exc_info:
         _midx.decode_midx(_with_trailer(bytes(fc)))
+    assert exc_info.value.code == "size_mismatch"
+    assert str(exc_info.value)
     # Body length mismatch
-    with pytest.raises(FormatError, match="body length"):
+    with pytest.raises(FormatError) as exc_info:
         _midx.decode_midx(_with_trailer(bytes(base_body) + b"\x00"))
+    assert exc_info.value.code == "size_mismatch"
+    assert str(exc_info.value)
     # Unsorted / duplicate digests
     two = bytearray(
         _midx.build_midx(
@@ -175,19 +181,25 @@ def test_midx_refusals() -> None:
     )
     dig_off = hdr_end + _midx.MIDX_FANOUT_BYTES
     two[dig_off + 32 : dig_off + 64] = two[dig_off : dig_off + 32]
-    with pytest.raises(FormatError, match="sorted and unique"):
+    with pytest.raises(FormatError) as exc_info:
         _midx.decode_midx(_with_trailer(bytes(two)))
+    assert exc_info.value.code == "unsorted_entries"
+    assert str(exc_info.value)
     # Bad row flags
     br = bytearray(base_body)
     row_off = hdr_end + _midx.MIDX_FANOUT_BYTES + 32
     struct.pack_into(">IQQBBH", br, row_off, 1, 16, 5, 0, 1, 0)
-    with pytest.raises(FormatError, match="invalid pack_id or reserved flags"):
+    with pytest.raises(FormatError) as exc_info:
         _midx.decode_midx(_with_trailer(bytes(br)))
+    assert exc_info.value.code == "unsupported_flags"
+    assert str(exc_info.value)
     # Loose row offset_or_size != plain_size
     bl = bytearray(base_body)
     struct.pack_into(">IQQBBH", bl, row_off, 0, 1, 2, 0, 0, 0)
-    with pytest.raises(FormatError, match="offset_or_size"):
+    with pytest.raises(FormatError) as exc_info:
         _midx.decode_midx(_with_trailer(bytes(bl)))
+    assert exc_info.value.code == "size_mismatch"
+    assert str(exc_info.value)
 
 
 def test_pack_and_idx_refusals() -> None:
@@ -280,8 +292,10 @@ def test_pack_and_idx_refusals() -> None:
     idx2 = _pack.decode_idx(ib2)
     row2 = idx2.lookup(D2)
     assert row2 is not None
-    with pytest.raises(FormatError, match="ref_digest not found"):
+    with pytest.raises(FormatError) as exc_info:
         _pack.pack_read_entry(pb2, row2.offset, idx=empty_idx)
+    assert exc_info.value.code == "missing_ref_target"
+    assert str(exc_info.value)
     # Plain size mismatch
     mism_body = (
         struct.pack(">8sHHI", _pack.MAGIC_PACK, 0, 0, 1)
@@ -289,15 +303,21 @@ def test_pack_and_idx_refusals() -> None:
         + b"x\x00\x00\x00"
     )
     mism_pack = _with_trailer(mism_body)
-    with pytest.raises(FormatError, match="length mismatch"):
+    with pytest.raises(FormatError) as exc_info:
         _pack.pack_read_entry(mism_pack, 16)
-    with pytest.raises(FormatError, match="length mismatch"):
+    assert exc_info.value.code == "size_mismatch"
+    assert str(exc_info.value)
+    with pytest.raises(FormatError) as exc_info:
         _pack.rebuild_idx_from_pack(mism_pack)
+    assert exc_info.value.code == "size_mismatch"
+    assert str(exc_info.value)
     # Truncated pack header & trailing bytes
     with pytest.raises(FormatError):
         _pack.rebuild_idx_from_pack(_with_trailer(b"short"))
-    with pytest.raises(FormatError, match="trailing bytes"):
+    with pytest.raises(FormatError) as exc_info:
         _pack.rebuild_idx_from_pack(_with_trailer(pb[:-32] + b"\x00"))
+    assert exc_info.value.code == "trailing_bytes"
+    assert str(exc_info.value)
     # Duplicate entry digest inside pack
     dup_body = (
         struct.pack(">8sHHI", _pack.MAGIC_PACK, 0, 0, 2)
@@ -306,8 +326,10 @@ def test_pack_and_idx_refusals() -> None:
         + struct.pack(">BBBBQQ", 0, 0, 0, 0, 1, 1)
         + b"x\x00\x00\x00"
     )
-    with pytest.raises(FormatError, match="duplicate entry digest"):
+    with pytest.raises(FormatError) as exc_info:
         _pack.rebuild_idx_from_pack(_with_trailer(dup_body))
+    assert exc_info.value.code == "duplicate_entry"
+    assert str(exc_info.value)
 
 
 def test_policy_refusals() -> None:
@@ -624,10 +646,12 @@ def test_tree_and_version_refusals() -> None:
 
 def test_final_format_edge_branches() -> None:
     # _pack.py: bad magic with valid trailer, and cyclic/unresolvable dict reference
-    with pytest.raises(FormatError, match="magic"):
+    with pytest.raises(FormatError) as exc_info:
         _pack.rebuild_idx_from_pack(
             _with_trailer(struct.pack(">8sHHI", b"BADMAGIC", 0, 0, 0))
         )
+    assert exc_info.value.code == "bad_magic"
+    assert str(exc_info.value)
     cyc_body = (
         struct.pack(">8sHHI", _pack.MAGIC_PACK, 0, 0, 1)
         + struct.pack(">BBBBQQ", 0, _compression.ENCODING_ZSTD_DICT, 0, 1, 1, 1)
@@ -635,8 +659,10 @@ def test_final_format_edge_branches() -> None:
         + b"x"
         + b"\x00" * 3
     )
-    with pytest.raises(FormatError, match="unresolvable or cyclic"):
+    with pytest.raises(FormatError) as exc_info:
         _pack.rebuild_idx_from_pack(_with_trailer(cyc_body))
+    assert exc_info.value.code == "missing_ref_target"
+    assert str(exc_info.value)
     # _policy.py: NamespaceConfig.encode
     ns = _policy.NamespaceConfig()
     assert _policy.NamespaceConfig.decode(ns.encode()) == ns

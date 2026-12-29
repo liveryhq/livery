@@ -1,7 +1,7 @@
 # strongroom
 
 Content-addressed storage built on deterministic CBOR, aligned binary pack
-files (`.pack` / `.idx`), a SQLite-free `index/midx`, wait-free MVCC
+files (`.pack` / `.idx`), a compact `index/midx`, wait-free MVCC
 `ProllyMap` ref namespaces (`SRV1` / `SRP1` / `SRT1`), unified `Recipe`
 streams (`SRR1`), and path-scoped `Annotation`s (`SRA1`).
 

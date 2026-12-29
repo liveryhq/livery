@@ -103,13 +103,13 @@ def encode(value: Value) -> bytes:
             if current >= 0:
                 if current > _UNSIGNED_MAX:
                     raise CodecError(
-                        f"integer past 64 bits: {current}", code="integer_overflow"
+                        f"integer past 64 bits: {current}", code="integer_out_of_range"
                     )
                 out += _head(_MAJOR_UNSIGNED, current)
             else:
                 if current < _NEGATIVE_MIN:
                     raise CodecError(
-                        f"integer past 64 bits: {current}", code="integer_overflow"
+                        f"integer past 64 bits: {current}", code="integer_out_of_range"
                     )
                 out += _head(_MAJOR_NEGATIVE, -1 - current)
         elif isinstance(current, float) and type(current) is float:
@@ -124,7 +124,7 @@ def encode(value: Value) -> bytes:
         elif isinstance(current, list) and type(current) is list:
             if len(stack) >= MAX_DEPTH:
                 raise CodecError(
-                    f"nesting deeper than {MAX_DEPTH}", code="depth_exceeded"
+                    f"nesting deeper than {MAX_DEPTH}", code="max_depth_exceeded"
                 )
             out += _head(_MAJOR_ARRAY, len(current))
             if current:
@@ -136,14 +136,14 @@ def encode(value: Value) -> bytes:
         elif isinstance(current, dict) and type(current) is dict:
             if len(stack) >= MAX_DEPTH:
                 raise CodecError(
-                    f"nesting deeper than {MAX_DEPTH}", code="depth_exceeded"
+                    f"nesting deeper than {MAX_DEPTH}", code="max_depth_exceeded"
                 )
             entries: list[tuple[bytes, Any]] = []
             for key, item in current.items():
                 if type(key) is not str:
                     raise CodecError(
                         f"map key is not a text string: {key!r}",
-                        code="invalid_map_key",
+                        code="map_key_not_text",
                     )
                 encoded_key = _utf8(key)
                 entries.append(
@@ -200,7 +200,7 @@ def _head(major: int, argument: int) -> bytes:
         if argument < 1 << (8 * width):
             return bytes(((major << 5) | info,)) + argument.to_bytes(width, "big")
     raise CodecError(
-        f"integer past 64 bits: {argument}", code="integer_overflow"
+        f"integer past 64 bits: {argument}", code="integer_out_of_range"
     )  # pragma: no cover
 
 
@@ -315,7 +315,7 @@ class _Decoder:
                 raise CodecError(
                     f"not the shortest form: {argument} in {width} bytes at"
                     f" offset {self.position - width - 1}",
-                    code="non_canonical_int",
+                    code="not_shortest_form",
                 )
             return argument
         if info == 31 and major in (
@@ -331,7 +331,7 @@ class _Decoder:
             )
         raise CodecError(
             f"reserved additional information {info} at offset {self.position - 1}",
-            code="reserved_info",
+            code="reserved_additional_info",
         )
 
     def item(self) -> Value:
@@ -354,12 +354,13 @@ class _Decoder:
                     value = self.text(argument)
                 elif major == _MAJOR_TAG:
                     raise CodecError(
-                        f"tag {argument}: tags are refused", code="tag_forbidden"
+                        f"tag {argument}: tags are refused", code="tag_refused"
                     )
                 else:
                     if len(stack) >= MAX_DEPTH:
                         raise CodecError(
-                            f"nesting deeper than {MAX_DEPTH}", code="depth_exceeded"
+                            f"nesting deeper than {MAX_DEPTH}",
+                            code="max_depth_exceeded",
                         )
                     if argument:
                         frame = _Frame([] if major == _MAJOR_ARRAY else {}, argument)
@@ -392,17 +393,19 @@ class _Decoder:
         if major != _MAJOR_TEXT:
             raise CodecError(
                 f"map key is not a text string at offset {start}",
-                code="invalid_map_key",
+                code="map_key_not_text",
             )
         text = self.text(self.argument(major, info))
         encoded = self.data[start : self.position]
         if frame.previous is not None:
             if encoded == frame.previous:
-                raise CodecError(f"duplicate map key {text!r}", code="duplicate_key")
+                raise CodecError(
+                    f"duplicate map key {text!r}", code="duplicate_map_key"
+                )
             if encoded < frame.previous:
                 raise CodecError(
                     f"map keys are not sorted: {text!r} follows a later key",
-                    code="unsorted_keys",
+                    code="map_keys_not_sorted",
                 )
         frame.previous = encoded
         frame.pending = text
@@ -433,14 +436,14 @@ class _Decoder:
         if info in (28, 29, 30):
             raise CodecError(
                 f"reserved additional information {info} at offset {self.position - 1}",
-                code="reserved_info",
+                code="reserved_additional_info",
             )
         if info == 24:
             number = self.take(1)[0]
             raise CodecError(
-                f"simple value {number} is refused", code="simple_forbidden"
+                f"simple value {number} is refused", code="simple_value_refused"
             )
-        raise CodecError(f"simple value {info} is refused", code="simple_forbidden")
+        raise CodecError(f"simple value {info} is refused", code="simple_value_refused")
 
     def floating(self, info: int) -> float:
         width = _WIDTHS[info]
@@ -449,12 +452,12 @@ class _Decoder:
         if math.isnan(value):
             if bytes((0xE0 | info,)) + raw != _CANONICAL_NAN:
                 raise CodecError(
-                    "NaN is not the canonical NaN f97e00", code="non_canonical_float"
+                    "NaN is not the canonical NaN f97e00", code="non_canonical_nan"
                 )
             return value
         if _encode_float(value)[0] != (0xE0 | info):
             raise CodecError(
                 f"float is not in its shortest form: {value!r} in {width} bytes",
-                code="non_canonical_float",
+                code="float_not_shortest",
             )
         return value

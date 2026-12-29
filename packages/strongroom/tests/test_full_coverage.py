@@ -1,4 +1,4 @@
-"""Targeted edge-case tests lifting strongroom v2 coverage to 100%."""
+"""Targeted edge-case tests lifting strongroom coverage to 100%."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ from livery.strongroom import (
     WriteOnceRefused,
     _rungs,
     _store,
-    _v2_views,
+    _views,
     cbor,
 )
 from livery.strongroom._backends import _local
@@ -126,8 +126,9 @@ def test_package_dir_and_local_backend_edges(
         raise PermissionError("denied")
 
     monkeypatch.setattr(os, "link", link_denied_missing)
-    with pytest.raises(PermissionError, match="denied"):
+    with pytest.raises(PermissionError) as exc_info:
         backend.put("m.bin", b"new", if_none_match=True)
+    assert str(exc_info.value)
     monkeypatch.setattr(os, "link", real_link)
 
 
@@ -272,8 +273,9 @@ def test_objects_seal_lock_recipe_midx_vlog_and_erase(
         return real_open(path, flags, mode)
 
     monkeypatch.setattr(os, "open", always_denied_open)
-    with pytest.raises(PermissionError, match="locked"):
+    with pytest.raises(PermissionError) as exc_info:
         eng._append_verified_log(bytes(32), 10)
+    assert str(exc_info.value)
     monkeypatch.setattr(os, "open", real_open)
     eng._vlog_path.unlink(missing_ok=True)
 
@@ -294,13 +296,17 @@ def test_objects_seal_lock_recipe_midx_vlog_and_erase(
     bad_p = eng._loose_path(bad_d)
     bad_p.parent.mkdir(parents=True, exist_ok=True)
     bad_p.write_bytes(b"corrupt")
-    with pytest.raises(IntegrityError, match="digest mismatch"):
+    with pytest.raises(IntegrityError) as int_exc:
         eng.rebuild_index()
+    assert int_exc.value.code == "digest_mismatch"
+    assert str(int_exc.value)
     bad_p.unlink()
 
     # erase invalid digest length and all surviving encodings in one pack.
-    with pytest.raises(FormatError, match="32 bytes"):
+    with pytest.raises(FormatError) as fmt_exc:
         eng.erase(b"short", by_kind="person", by_value="t", reason="bad")
+    assert fmt_exc.value.code == "invalid_digest"
+    assert str(fmt_exc.value)
 
     p_eng = ObjectEngine.create(tmp_path / "erase_enc")
     samples = [f"s-{i:02d}:".encode() + b"erase-dict-body-" * 12 for i in range(10)]
@@ -467,8 +473,10 @@ def test_objects_remote_pack_errors_and_encodings(tmp_path: Path) -> None:
         idx_b,
         lambda raw: raw[:19] + b"\x02" + raw[20:],
     )
-    with pytest.raises(FormatError, match="has_ref"):
+    with pytest.raises(FormatError) as exc_info:
         e_href.get(dict_d)
+    assert exc_info.value.code == "invalid_format"
+    assert str(exc_info.value)
     e_href.close()
 
     # Truncated entry (< 20 bytes) via single-entry pack shorter than 20 bytes.
@@ -483,8 +491,10 @@ def test_objects_remote_pack_errors_and_encodings(tmp_path: Path) -> None:
     )
     short_pack_src.put(f"objects/pack/{tiny_pack_d.hex()}.idx", tiny_idx_b)
     e_trunc = ObjectEngine.create(tmp_path / "r_trunc", sources=[short_pack_src])
-    with pytest.raises(FormatError, match="truncated remote pack entry"):
+    with pytest.raises(FormatError) as exc_info:
         e_trunc.get(dict_d)
+    assert exc_info.value.code == "truncated"
+    assert str(exc_info.value)
     e_trunc.close()
 
     # Truncated ref_digest (has_ref=1, len < 52).
@@ -533,10 +543,36 @@ def test_objects_remote_pack_errors_and_encodings(tmp_path: Path) -> None:
         )
 
     e_orphan._read_remote_pack_entry = _no_base  # type: ignore[method-assign]
-    with pytest.raises(FormatError, match="missing ref_digest target"):
+    with pytest.raises(FormatError) as orphan_exc:
         e_orphan.get(delt_d)
+    assert orphan_exc.value.code == "missing_ref_target"
+    assert str(orphan_exc.value)
     e_orphan.close()
     orphan_d = delt_d
+
+    # Encoded remote pack entry missing ref_digest (has_ref=0) raises FormatError.
+    from livery.strongroom._formats._pack import decode_idx
+
+    s0_row = decode_idx(idx_b).lookup(s0_d)
+    assert s0_row is not None
+    noref_off = s0_row.offset
+    e_noref = _bad_remote_engine(
+        "r_noref",
+        pack_b,
+        idx_b,
+        lambda raw: (
+            raw[: noref_off + 3]
+            + b"\x00"
+            + raw[noref_off + 4 : noref_off + 20]
+            + raw[noref_off + 52 :]
+            + b"\x00" * 32
+        ),
+    )
+    with pytest.raises(FormatError) as noref_exc:
+        e_noref.get(s0_d)
+    assert noref_exc.value.code == "missing_ref_target"
+    assert str(noref_exc.value)
+    e_noref.close()
 
     # Unreachable during remote pack fetch is skipped cleanly.
     unr_src = FakeTierBackend(
@@ -574,14 +610,16 @@ def test_refs_policies_conflicts_window_and_grouped_error(
         lock_timeout=0.5,
         stale_lock_ns=50_000_000,
     )
-    d1 = eng.put(b"v1")
-    d2 = eng.put(b"v2")
+    d1 = eng.put(b"val-1")
+    d2 = eng.put(b"val-2")
 
     # Corrupt refs/<ns> file.
     refs._refs_dir.mkdir(parents=True, exist_ok=True)
     refs._head_path("wo").write_bytes(b"badhex")
-    with pytest.raises(FormatError, match="32-byte raw version digest"):
+    with pytest.raises(FormatError) as exc_info:
         refs.head_version_digest("wo")
+    assert exc_info.value.code == "invalid_digest"
+    assert str(exc_info.value)
     refs._head_path("wo").unlink()
 
     # write-once policies.
@@ -604,15 +642,15 @@ def test_refs_policies_conflicts_window_and_grouped_error(
     bad_parent_d = eng.put(b"not-a-version")
     v1b = Version(tree=refs._empty_tree(), parents=(v1_d,))
     v1b_d = eng.put(v1b.encode())
-    v2 = Version(
+    ver2 = Version(
         tree=refs._empty_tree(),
         parents=tuple(sorted([v1_d, v1b_d, bad_parent_d])),
     )
-    v2_d = eng.put(v2.encode())
+    ver2_d = eng.put(ver2.encode())
     refs.set_ref("mono", "chain", v1_d)
     assert refs._is_ancestor(v1_d, v1_d) is True
-    assert refs._is_ancestor(v1_d, v2_d) is True
-    refs.set_ref("mono", "chain", v2_d)
+    assert refs._is_ancestor(v1_d, ver2_d) is True
+    refs.set_ref("mono", "chain", ver2_d)
     with pytest.raises(NotFastForward):
         refs.set_ref("mono", "chain", v1_d)
 
@@ -639,8 +677,10 @@ def test_refs_policies_conflicts_window_and_grouped_error(
     assert isinstance(refs.list_refs("win", prefix="c")["c"], list)
     with pytest.raises(RefConflict):
         refs.get_ref("win", "c")
-    with pytest.raises(FormatError, match="not a candidate"):
+    with pytest.raises(FormatError) as exc_info:
         refs.resolve_ref("win", "c", bytes(32))
+    assert exc_info.value.code == "invalid_digest"
+    assert str(exc_info.value)
     refs.resolve_ref("win", "c", d2)
     assert refs.get_ref("win", "c") == d2
 
@@ -648,8 +688,10 @@ def test_refs_policies_conflicts_window_and_grouped_error(
     monkeypatch.setattr(
         "livery.strongroom._refs.prolly_get", lambda *_a, **_kw: (True, 42)
     )
-    with pytest.raises(FormatError, match="unexpected ref value"):
+    with pytest.raises(FormatError) as exc_info:
         refs._read_value_from_tree(bytes(32), "bad")
+    assert exc_info.value.code == "invalid_format"
+    assert str(exc_info.value)
     monkeypatch.undo()
 
     # _submit_grouped propagates exception to concurrent queued caller.
@@ -790,10 +832,14 @@ def test_store_facade_pid_probes_and_views_edges(
     )
     assert len(decoded_tree.entries) == 2
 
-    with pytest.raises(ManifestError, match="unknown algorithm"):
+    with pytest.raises(ManifestError) as exc_info:
         Store.create(tmp_path / "bad_alg", algorithm="md5")
-    with pytest.raises(ManifestError, match=r"no strongroom\.cbor"):
+    assert exc_info.value.code == "manifest_error"
+    assert str(exc_info.value)
+    with pytest.raises(ManifestError) as exc_info:
         Store.open(tmp_path / "missing_store")
+    assert exc_info.value.code == "manifest_error"
+    assert str(exc_info.value)
     corrupt_dir = tmp_path / "corrupt_store"
     corrupt_dir.mkdir()
     (corrupt_dir / "strongroom.cbor").write_bytes(b"bad")
@@ -899,13 +945,15 @@ def test_store_facade_pid_probes_and_views_edges(
     _rungs.remove_tree(v_dest)
     assert store.drop_view(v_rec.id).view_id == v_rec.id
 
-    with pytest.raises(FormatError, match="algorithm"):
+    with pytest.raises(FormatError) as alg_exc:
         store.get(Digest("blake3", "0" * 64))
+    assert alg_exc.value.code == "unknown_algorithm"
+    assert str(alg_exc.value)
     assert d3 != d1
     store.close()
 
 
-def test_sweep_and_v2_views_path_edges(
+def test_sweep_and_views_path_edges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     eng = ObjectEngine.create(tmp_path / "sw", policy=StoragePolicy(pack_threshold=16))
@@ -989,7 +1037,7 @@ def test_sweep_and_v2_views_path_edges(
     assert not dead_lease.exists()
     assert res.deleted_packs >= 1
 
-    # _v2_views.path() handles os.link FileExistsError and OSError fallbacks.
+    # _views.path() handles os.link FileExistsError and OSError fallbacks.
     blob_d = eng.put(b"extract-me")
     p3_d = eng.put(b"extract-race")
     eng.seal()
@@ -998,14 +1046,14 @@ def test_sweep_and_v2_views_path_edges(
         raise FileExistsError()
 
     monkeypatch.setattr(os, "link", _link_exists)
-    p1 = _v2_views.path(eng, blob_d)
+    p1 = _views.path(eng, blob_d)
     assert not p1.exists()  # simulated race skipped link without creating file
 
     def _link_oserror(_s: Any, _d: Any) -> None:
         raise OSError("EXDEV")
 
     monkeypatch.setattr(os, "link", _link_oserror)
-    p2 = _v2_views.path(eng, blob_d)
+    p2 = _views.path(eng, blob_d)
     assert p2.read_bytes() == b"extract-me"
 
     def _link_oserror_with_file(_s: Any, dst: Any) -> None:
@@ -1013,7 +1061,7 @@ def test_sweep_and_v2_views_path_edges(
         raise OSError("EXDEV")
 
     monkeypatch.setattr(os, "link", _link_oserror_with_file)
-    p3 = _v2_views.path(eng, p3_d)
+    p3 = _views.path(eng, p3_d)
     assert p3.read_bytes() == b"extract-race"
 
     eng.close()
@@ -1226,8 +1274,8 @@ def test_final_branch_polish(tmp_path: Path) -> None:
     v1b = rf_eng.put(
         Version(tree=empty_t, parents=(v0,), headers=(("b", "2"),)).encode()
     )
-    v2 = rf_eng.put(Version(tree=empty_t, parents=tuple(sorted([v1a, v1b]))).encode())
-    assert rf._is_ancestor(bytes(32), v2) is False
+    ver2 = rf_eng.put(Version(tree=empty_t, parents=tuple(sorted([v1a, v1b]))).encode())
+    assert rf._is_ancestor(bytes(32), ver2) is False
     rf.set_ref("ns", "h", empty_t, headers=[("custom", "val")], meta_updates={"h": "1"})
     rf.set_ref("ns", "h", None, meta_updates={"h": "kept"})
     # _head_lock __exit__ with deleted lock and wrong token.
@@ -1370,12 +1418,12 @@ def test_final_branch_polish(tmp_path: Path) -> None:
     assert res.reachable_objects >= 1
     sw_eng.close()
 
-    # _v2_views: path() returns cached file when already extracted.
+    # _views: path() returns cached file when already extracted.
     v_eng = ObjectEngine.create(tmp_path / "v_pol")
     vb_d = v_eng.put(b"cached-blob")
     v_eng.seal()
-    first_p = _v2_views.path(v_eng, vb_d)
-    assert _v2_views.path(v_eng, vb_d) == first_p
+    first_p = _views.path(v_eng, vb_d)
+    assert _views.path(v_eng, vb_d) == first_p
     v_eng.close()
 
 
@@ -1385,14 +1433,20 @@ def test_ultra_branch_closure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     # objects() with midx=None; reachable() SCHEMA_DIRECTORY/GENERIC variations;
     # capture() skipping FIFO.
     assert _store._raw_digest(b"\x01" * 32, "sha256") == b"\x01" * 32
-    with pytest.raises(FormatError, match="expected 'blake3'"):
+    with pytest.raises(FormatError) as exc_info:
         _store._raw_digest(Digest("sha256", "0" * 64), "blake3")
-    with pytest.raises(FormatError, match="has no digest"):
+    assert exc_info.value.code == "unknown_algorithm"
+    assert str(exc_info.value)
+    with pytest.raises(FormatError) as exc_info:
         Entry.from_tree_entry(TreeEntry(KIND_FIFO, "p"))
+    assert exc_info.value.code == "invalid_digest"
+    assert str(exc_info.value)
     fake_te = TreeEntry(KIND_FIFO, "p")
     object.__setattr__(fake_te, "digest", bytes(32))
-    with pytest.raises(FormatError, match="unsupported tree entry kind"):
+    with pytest.raises(FormatError) as exc_info:
         Entry.from_tree_entry(fake_te)
+    assert exc_info.value.code == "unknown_kind"
+    assert str(exc_info.value)
 
     mixed_raw = RawTree.of(
         [
@@ -1443,20 +1497,20 @@ def test_ultra_branch_closure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         (cap_dir / "ok.txt").write_bytes(b"ok")
         os.mkfifo(cap_dir / "pipe")
         st.collect(cap_dir)
-        # _v2_views.collect() skipping FIFO and with stat_cache=False.
-        _v2_views.collect(st.engine, cap_dir, stat_cache=False)
+        # _views.collect() skipping FIFO and with stat_cache=False.
+        _views.collect(st.engine, cap_dir, stat_cache=False)
 
     st.close()
 
-    # _v2_views: malformed stat cache row + _materialize_blob fallback.
+    # _views: malformed stat cache row + _materialize_blob fallback.
     ve = ObjectEngine.create(tmp_path / "ve_u")
     sc_dir = tmp_path / "sc_target"
     sc_dir.mkdir()
     (sc_dir / "f.txt").write_bytes(b"hello")
-    sc_p = _v2_views._stat_cache_path(ve, sc_dir)
+    sc_p = _views._stat_cache_path(ve, sc_dir)
     sc_p.parent.mkdir(parents=True, exist_ok=True)
     sc_p.write_bytes(cbor.encode({"bad": [1, 2]}))
-    assert _v2_views._load_stat_cache(ve, sc_dir) == {}
+    assert _views._load_stat_cache(ve, sc_dir) == {}
     ve.close()
 
     # _sweep: empty writers dir, empty refs dir, midx=None, duplicate absent
@@ -1592,7 +1646,7 @@ def test_final_100_percent_push(
     assert res.deleted_packs == 0
     sw_e.close()
 
-    # _v2_views: _materialize_blob fallback when all rungs fail once;
+    # _views: _materialize_blob fallback when all rungs fail once;
     # view() cleanup when stage already removed; verify_annotations skipping FIFO.
     ve = ObjectEngine.create(tmp_path / "ve_p")
     vb = ve.put(b"mat-blob")
@@ -1614,7 +1668,7 @@ def test_final_100_percent_push(
     monkeypatch.setattr(_rungs, "CLONE", _no_clone)
     monkeypatch.setattr(_rungs, "copy", _flaky_copy)
     dest_p = tmp_path / "mat_dest"
-    _v2_views._materialize_blob(ve, vb, dest_p, executable=False, writable=True)
+    _views._materialize_blob(ve, vb, dest_p, executable=False, writable=True)
     assert dest_p.read_bytes() == b"mat-blob"
     monkeypatch.setattr(_rungs, "CLONE", orig_clone)
     monkeypatch.setattr(_rungs, "copy", orig_copy)
@@ -1624,7 +1678,7 @@ def test_final_100_percent_push(
         target=fifo_d,
         rules=(AnnotationRule(prefix="", claims={"k": "v"}),),
     )
-    _v2_views.check_required_annotations(ve, fifo_d, ann, required_keys=("k",))
+    _views.check_required_annotations(ve, fifo_d, ann, required_keys=("k",))
 
     def _fail_and_drop_stage(*args: object, **kwargs: object) -> None:
         dest = args[2]
@@ -1632,10 +1686,11 @@ def test_final_100_percent_push(
         shutil.rmtree(dest.parent, ignore_errors=True)
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(_v2_views, "_materialize_blob", _fail_and_drop_stage)
+    monkeypatch.setattr(_views, "_materialize_blob", _fail_and_drop_stage)
     blob_tree = ve.put(RawTree.of([TreeEntry(KIND_BLOB, "a", 8, vb)]).encode())
-    with pytest.raises(RuntimeError, match="boom"):
-        _v2_views.view(ve, blob_tree, tmp_path / "fail_view", writable=True)
+    with pytest.raises(RuntimeError) as exc_info:
+        _views.view(ve, blob_tree, tmp_path / "fail_view", writable=True)
+    assert str(exc_info.value)
     ve.close()
 
     # _backends/_http: get_ranges when server returns shorter bytes than requested.
@@ -1658,13 +1713,19 @@ def test_final_100_percent_push(
 
     from livery.strongroom._digest import digest_of
 
-    with pytest.raises(FormatError, match="not in the registry"):
+    with pytest.raises(FormatError) as fmt_exc:
         Digest.parse("md5:" + "0" * 32)
-    with pytest.raises(FormatError, match="not a full lowercase"):
+    assert fmt_exc.value.code == "unknown_algorithm"
+    assert str(fmt_exc.value)
+    with pytest.raises(FormatError) as fmt_exc:
         Digest.parse("sha256:0123")
+    assert fmt_exc.value.code == "invalid_digest"
+    assert str(fmt_exc.value)
     assert Digest("sha256", "ab" + "0" * 62).path_parts == ("sha256", "ab", "0" * 62)
-    with pytest.raises(FormatError, match="not in the registry"):
+    with pytest.raises(FormatError) as fmt_exc:
         digest_of(b"x", algorithm="md5")
+    assert fmt_exc.value.code == "unknown_algorithm"
+    assert str(fmt_exc.value)
 
     lb_dup = LocalTierBackend(tmp_path / "lb_dup")
     assert lb_dup.put("k", b"1", if_none_match=True) is True
@@ -1692,8 +1753,10 @@ def test_rungs_cross_platform_seams(
     # _rungs._darwin_libc() missing libc and clone_darwin success/error paths.
     monkeypatch.setattr(_rungs, "_DARWIN_LIBC", None)
     monkeypatch.setattr(ctypes.util, "find_library", lambda _n: None)
-    with pytest.raises(_rungs.RungUnavailable, match="libc not found"):
+    with pytest.raises(_rungs.RungUnavailable) as exc_info:
         _rungs._darwin_libc()
+    assert exc_info.value.code == "rung_unavailable"
+    assert str(exc_info.value)
 
     monkeypatch.setattr(
         _rungs,
@@ -1708,8 +1771,10 @@ def test_rungs_cross_platform_seams(
         types.SimpleNamespace(clonefile=lambda _s, _d, _f: -1),
     )
     monkeypatch.setattr(ctypes, "get_errno", lambda: 22)
-    with pytest.raises(_rungs.RungUnavailable, match="clonefile"):
+    with pytest.raises(_rungs.RungUnavailable) as exc_info:
         _rungs.clone_darwin(src, dst)
+    assert exc_info.value.code == "rung_unavailable"
+    assert str(exc_info.value)
 
     # _rungs.clone_linux success and FICLONE OSError fallback (works on all OSes).
     real_fcntl = sys.modules.get("fcntl")
@@ -1726,15 +1791,21 @@ def test_rungs_cross_platform_seams(
         raise OSError(95, "not supported")
 
     monkeypatch.setattr(target_fcntl, "ioctl", _fail_ioctl, raising=False)
-    with pytest.raises(_rungs.RungUnavailable, match="FICLONE"):
+    with pytest.raises(_rungs.RungUnavailable) as exc_info:
         _rungs.clone_linux(src, dst)
+    assert exc_info.value.code == "rung_unavailable"
+    assert str(exc_info.value)
     assert not dst.exists()
 
     # _rungs.clone_unavailable, hardlink, _symlink, remove, remove_tree seams.
-    with pytest.raises(_rungs.RungUnavailable, match="no clone rung"):
+    with pytest.raises(_rungs.RungUnavailable) as exc_info:
         _rungs.clone_unavailable(src, dst)
-    with pytest.raises(_rungs.RungUnavailable, match="link:"):
+    assert exc_info.value.code == "rung_unavailable"
+    assert str(exc_info.value)
+    with pytest.raises(_rungs.RungUnavailable) as exc_info:
         _rungs.hardlink(tmp_path / "missing_src", dst)
+    assert exc_info.value.code == "rung_unavailable"
+    assert str(exc_info.value)
 
     orig_symlink = os.symlink
 
@@ -1742,8 +1813,10 @@ def test_rungs_cross_platform_seams(
         raise OSError(1, "denied")
 
     monkeypatch.setattr(os, "symlink", _deny_symlink)
-    with pytest.raises(_rungs.RungUnavailable, match="symlink:"):
+    with pytest.raises(_rungs.RungUnavailable) as exc_info:
         _rungs._symlink("t", tmp_path / "bad_sym")
+    assert exc_info.value.code == "rung_unavailable"
+    assert str(exc_info.value)
     monkeypatch.setattr(os, "symlink", orig_symlink)
 
     _rungs.remove(tmp_path / "nonexistent_file")
@@ -1947,7 +2020,7 @@ def test_ci_linux_windows_union_polish(
     rf._lock_path("ns").unlink()
     r_eng.close()
 
-    # 7a. _v2_views.path loose-stat missing-file fallthrough (_v2_views.py:86->88).
+    # 7a. _views.path loose-stat missing-file fallthrough (_views.py:86->88).
     v_eng = ObjectEngine.create(tmp_path / "v_eng")
     bd = v_eng.put(b"abc")
     v_eng.seal()
@@ -1959,20 +2032,20 @@ def test_ci_linux_windows_union_polish(
                 digest=bd, size=3, location="loose", pack_name=None
             ),
         )
-        extracted = _v2_views.path(v_eng, bd)
+        extracted = _views.path(v_eng, bd)
         assert extracted.read_bytes() == b"abc"
     v_eng.close()
 
-    # 7b. Store.view records actual rungs returned by _v2_views.view.
+    # 7b. Store.view records actual rungs returned by _views.view.
     st = Store.create(tmp_path / "st_park")
     td = st.put(Tree.of([]).encode())
     view_at = tmp_path / "park_at"
 
-    def _fake_view(*_a: Any, **_kw: Any) -> _v2_views.ViewReport:
+    def _fake_view(*_a: Any, **_kw: Any) -> _views.ViewReport:
         view_at.mkdir(parents=True, exist_ok=True)
-        (view_at / _v2_views.VIEW_MARKER_NAME).write_bytes(b"m")
+        (view_at / _views.VIEW_MARKER_NAME).write_bytes(b"m")
         (view_at / "p.txt").write_bytes(b"x")
-        return _v2_views.ViewReport(
+        return _views.ViewReport(
             view_id="vp1",
             at=view_at,
             entries=1,
@@ -1983,7 +2056,7 @@ def test_ci_linux_windows_union_polish(
         )
 
     with monkeypatch.context() as m:
-        m.setattr(_v2_views, "view", _fake_view)
+        m.setattr(_views, "view", _fake_view)
         rec = st.view(td, view_at, writable=True)
         assert [e.rung for e in rec.entries] == ["parked"]
     st.close()

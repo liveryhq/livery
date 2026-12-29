@@ -1,7 +1,7 @@
 # Platforms
 
-Strongroom runs without SQLite or required C extensions across macOS, Linux,
-and Windows (Python 3.11+):
+Strongroom runs with zero required C extensions across macOS, Linux,
+and Windows (Python 3.14+):
 
 - **Durability**: `F_FULLFSYNC` on macOS, `os.fsync` elsewhere under
   `durability = "full"`.

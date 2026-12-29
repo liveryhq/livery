@@ -32,9 +32,12 @@ class Subject:
     def __post_init__(self) -> None:
         if self.kind not in SUBJECT_KINDS:
             known = ", ".join(SUBJECT_KINDS)
-            raise FormatError(f"subject.kind {self.kind!r} is not one of {known}")
+            raise FormatError(
+                f"subject.kind {self.kind!r} is not one of {known}",
+                code="unknown_kind",
+            )
         if not isinstance(self.value, str) or not self.value:
-            raise FormatError("subject.value is empty")
+            raise FormatError("subject.value is empty", code="empty_collection")
         if self.kind in ("receipt", "code"):
             Digest.parse(self.value)
 
@@ -43,19 +46,22 @@ def check_timestamp(value: str, *, where: str = "timestamp") -> str:
     """Validate an exact 20-byte ASCII RFC 3339 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ)."""
     if not isinstance(value, str) or _TIMESTAMP.match(value) is None:
         raise FormatError(
-            f"{where} {value!r} must be exact 20-byte UTC YYYY-MM-DDTHH:MM:SSZ"
+            f"{where} {value!r} must be exact 20-byte UTC YYYY-MM-DDTHH:MM:SSZ",
+            code="invalid_timestamp",
         )
     try:
         datetime.strptime(value[:-1], "%Y-%m-%dT%H:%M:%S")
     except ValueError as error:
-        raise FormatError(f"{where} {value!r} is invalid: {error}") from None
+        raise FormatError(
+            f"{where} {value!r} is invalid: {error}", code="invalid_timestamp"
+        ) from None
     return value
 
 
 def _check_subject(kind: object, value: object, where: str) -> tuple[str, str]:
     k = _check_str(kind, f"{where}.kind")
     if k not in SUBJECT_KINDS:
-        raise FormatError(f"{where}.kind {k!r} is invalid")
+        raise FormatError(f"{where}.kind {k!r} is invalid", code="unknown_kind")
     v = _check_str(value, f"{where}.value")
     return (k, v)
 
@@ -96,14 +102,16 @@ class Tombstone:
         try:
             raw = cbor.decode(data)
         except cbor.CodecError as error:
-            raise FormatError(f"tombstone CBOR is invalid: {error}") from None
+            raise FormatError(
+                f"tombstone CBOR is invalid: {error}", code="invalid_cbor"
+            ) from None
         if type(raw) is not dict:
-            raise FormatError("tombstone must be a CBOR map")
+            raise FormatError("tombstone must be a CBOR map", code="invalid_format")
         required = {"digest", "at_ns", "by_kind", "by_value", "reason"}
         allowed = required | {"superseded_by"}
         keys = set(raw)
         if not required.issubset(keys) or not keys.issubset(allowed):
-            raise FormatError("tombstone has invalid keys")
+            raise FormatError("tombstone has invalid keys", code="invalid_key")
         sup = raw.get("superseded_by")
         return cls(
             digest=_check_digest(raw["digest"], "tombstone.digest"),
@@ -121,17 +129,25 @@ def _check_sparse_paths(paths: tuple[str, ...], where: str) -> None:
     prev: bytes | None = None
     for entry in paths:
         if type(entry) is not str or not entry:
-            raise FormatError(f"{where} entries must be non-empty relative paths")
+            raise FormatError(
+                f"{where} entries must be non-empty relative paths",
+                code="invalid_path",
+            )
         validate_prefix(entry)
         encoded = entry.encode("utf-8")
         if prev is not None and encoded <= prev:
-            raise FormatError(f"{where} must be strictly sorted by UTF-8 bytes")
+            raise FormatError(
+                f"{where} must be strictly sorted by UTF-8 bytes",
+                code="unsorted_entries",
+            )
         prev = encoded
 
 
 def _decode_sparse_paths(raw: cbor.Value, where: str) -> tuple[str, ...]:
     if type(raw) is not list:
-        raise FormatError(f"{where} must be a list of relative paths")
+        raise FormatError(
+            f"{where} must be a list of relative paths", code="invalid_format"
+        )
     return tuple(_check_str(item, f"{where}[]") for item in raw)
 
 
@@ -146,22 +162,33 @@ class TierListing:
 
     def __post_init__(self) -> None:
         if type(self.store_id) is not bytes or len(self.store_id) != 16:
-            raise FormatError("listing.store_id must be 16 bytes")
+            raise FormatError(
+                "listing.store_id must be 16 bytes", code="invalid_digest"
+            )
         if any(type(name) is not str or not name for name in self.packs):
-            raise FormatError("listing.packs entries must be non-empty strings")
+            raise FormatError(
+                "listing.packs entries must be non-empty strings", code="invalid_format"
+            )
         if list(self.packs) != sorted(set(self.packs)):
-            raise FormatError("listing.packs must be strictly sorted and unique")
+            raise FormatError(
+                "listing.packs must be strictly sorted and unique",
+                code="unsorted_entries",
+            )
         for digest in self.loose:
             _check_digest(digest, "listing.loose[]")
         if list(self.loose) != sorted(set(self.loose)):
-            raise FormatError("listing.loose must be strictly sorted and unique")
+            raise FormatError(
+                "listing.loose must be strictly sorted and unique",
+                code="unsorted_entries",
+            )
         if type(self.pack_sizes) is not dict:
-            raise FormatError("listing.pack_sizes must be a map")
+            raise FormatError("listing.pack_sizes must be a map", code="invalid_format")
         pack_set = set(self.packs)
         for name, size in self.pack_sizes.items():
             if type(name) is not str or name not in pack_set:
                 raise FormatError(
-                    f"listing.pack_sizes key {name!r} is not listed in listing.packs"
+                    f"listing.pack_sizes key {name!r} is not listed in listing.packs",
+                    code="invalid_key",
                 )
             _check_uint(size, f"listing.pack_sizes[{name!r}]")
 
@@ -180,28 +207,34 @@ class TierListing:
         try:
             raw = cbor.decode(data)
         except cbor.CodecError as error:
-            raise FormatError(f"listing CBOR is invalid: {error}") from None
+            raise FormatError(
+                f"listing CBOR is invalid: {error}", code="invalid_cbor"
+            ) from None
         if type(raw) is not dict:
-            raise FormatError("listing must be a CBOR map")
+            raise FormatError("listing must be a CBOR map", code="invalid_format")
         required = {"store_id", "packs", "loose"}
         allowed = required | {"pack_sizes"}
         keys = set(raw)
         if not required.issubset(keys) or not keys.issubset(allowed):
-            raise FormatError("listing has invalid keys")
+            raise FormatError("listing has invalid keys", code="invalid_key")
         store_id = raw["store_id"]
         packs_raw = raw["packs"]
         loose_raw = raw["loose"]
         if type(store_id) is not bytes:
-            raise FormatError("listing.store_id must be bytes")
+            raise FormatError("listing.store_id must be bytes", code="invalid_format")
         if type(packs_raw) is not list or type(loose_raw) is not list:
-            raise FormatError("listing.packs and listing.loose must be lists")
+            raise FormatError(
+                "listing.packs and listing.loose must be lists", code="invalid_format"
+            )
         packs = tuple(_check_str(item, "listing.packs[]") for item in packs_raw)
         loose = tuple(_check_digest(item, "listing.loose[]") for item in loose_raw)
         pack_sizes: dict[str, int] = {}
         if "pack_sizes" in raw:
             sizes_raw = raw["pack_sizes"]
             if type(sizes_raw) is not dict:
-                raise FormatError("listing.pack_sizes must be a CBOR map")
+                raise FormatError(
+                    "listing.pack_sizes must be a CBOR map", code="invalid_format"
+                )
             for name, size in sizes_raw.items():
                 key = _check_str(name, "listing.pack_sizes key")
                 pack_sizes[key] = _check_uint(size, f"listing.pack_sizes[{key!r}]")
@@ -247,14 +280,16 @@ class WriterLease:
         try:
             raw = cbor.decode(data)
         except cbor.CodecError as error:
-            raise FormatError(f"lease CBOR is invalid: {error}") from None
+            raise FormatError(
+                f"lease CBOR is invalid: {error}", code="invalid_cbor"
+            ) from None
         if type(raw) is not dict:
-            raise FormatError("lease must be a CBOR map")
+            raise FormatError("lease must be a CBOR map", code="invalid_format")
         required = {"writer_id", "pid", "epoch_ns", "token"}
         allowed = required | {"proc_start"}
         keys = set(raw)
         if not required.issubset(keys) or not keys.issubset(allowed):
-            raise FormatError("lease has invalid keys")
+            raise FormatError("lease has invalid keys", code="invalid_key")
         proc_start = (
             _check_uint(raw["proc_start"], "lease.proc_start")
             if "proc_start" in raw
@@ -319,9 +354,13 @@ class ViewMarker:
         _check_str(self.view_id, "view_marker.view_id")
         _check_digest(self.root, "view_marker.root")
         if type(self.store_id) is not bytes or len(self.store_id) != 16:
-            raise FormatError("view_marker.store_id must be 16 bytes")
+            raise FormatError(
+                "view_marker.store_id must be 16 bytes", code="invalid_digest"
+            )
         if type(self.writable) is not bool:
-            raise FormatError("view_marker.writable must be a bool")
+            raise FormatError(
+                "view_marker.writable must be a bool", code="invalid_format"
+            )
         _check_sparse_paths(self.paths, "view_marker.paths")
 
     def encode(self) -> bytes:
@@ -340,20 +379,26 @@ class ViewMarker:
         try:
             raw = cbor.decode(data)
         except cbor.CodecError as error:
-            raise FormatError(f"view_marker CBOR is invalid: {error}") from None
+            raise FormatError(
+                f"view_marker CBOR is invalid: {error}", code="invalid_cbor"
+            ) from None
         if type(raw) is not dict:
-            raise FormatError("view_marker must be a CBOR map")
+            raise FormatError("view_marker must be a CBOR map", code="invalid_format")
         required = {"view_id", "root", "store_id", "writable"}
         allowed = required | {"paths"}
         keys = set(raw)
         if not required.issubset(keys) or not keys.issubset(allowed):
-            raise FormatError("view_marker has invalid keys")
+            raise FormatError("view_marker has invalid keys", code="invalid_key")
         writable = raw["writable"]
         if type(writable) is not bool:
-            raise FormatError("view_marker.writable must be a bool")
+            raise FormatError(
+                "view_marker.writable must be a bool", code="invalid_format"
+            )
         store_id = raw["store_id"]
         if type(store_id) is not bytes:
-            raise FormatError("view_marker.store_id must be bytes")
+            raise FormatError(
+                "view_marker.store_id must be bytes", code="invalid_format"
+            )
         paths = (
             _decode_sparse_paths(raw["paths"], "view_marker.paths")
             if "paths" in raw
@@ -407,14 +452,16 @@ class ViewRecord:
         try:
             raw = cbor.decode(data)
         except cbor.CodecError as error:
-            raise FormatError(f"view record CBOR is invalid: {error}") from None
+            raise FormatError(
+                f"view record CBOR is invalid: {error}", code="invalid_cbor"
+            ) from None
         if type(raw) is not dict:
-            raise FormatError("view record must be a CBOR map")
+            raise FormatError("view record must be a CBOR map", code="invalid_format")
         required = {"id", "at", "tree", "writable", "entries"}
         allowed = required | {"paths"}
         keys = set(raw)
         if not required.issubset(keys) or not keys.issubset(allowed):
-            raise FormatError("view record has invalid keys")
+            raise FormatError("view record has invalid keys", code="invalid_key")
         vid = raw["id"]
         at = raw["at"]
         tree_raw = raw["tree"]
@@ -426,7 +473,9 @@ class ViewRecord:
             or type(writable) is not bool
             or type(entries_raw) is not list
         ):
-            raise FormatError("view record has invalid field types")
+            raise FormatError(
+                "view record has invalid field types", code="invalid_format"
+            )
         tree_bytes = _check_digest(tree_raw, "view_record.tree")
         entries: list[ViewEntry] = []
         for item in entries_raw:
@@ -436,7 +485,9 @@ class ViewRecord:
                 or type(item[0]) is not str
                 or type(item[1]) is not str
             ):
-                raise FormatError("view record entry must be [path, rung]")
+                raise FormatError(
+                    "view record entry must be [path, rung]", code="wrong_arity"
+                )
             entries.append(ViewEntry(path=item[0], rung=item[1]))
         paths = (
             _decode_sparse_paths(raw["paths"], "view_record.paths")

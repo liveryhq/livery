@@ -1,6 +1,6 @@
-"""High-level strongroom v2 `Store` facade over the CBOR object and ref engines.
+"""High-level strongroom `Store` facade over the CBOR object and ref engines.
 
-Composes `ObjectEngine`, `RefEngine`, `sweep`, `compact`, and `_v2_views`
+Composes `ObjectEngine`, `RefEngine`, `sweep`, `compact`, and `_views`
 behind one `Store` API (`strongroom.cbor`, `layout = 1`), and hosts the
 single `_PID_ALIVE` probe permitted by `lint.no-kill-zero`.
 """
@@ -182,14 +182,15 @@ def _raw_digest(value: Digest | bytes, expected_algorithm: str) -> bytes:
     if value.algorithm != expected_algorithm:
         raise FormatError(
             f"digest {value} uses algorithm {value.algorithm!r},"
-            f" expected {expected_algorithm!r}"
+            f" expected {expected_algorithm!r}",
+            code="unknown_algorithm",
         )
     return bytes.fromhex(value.encoded)
 
 
 @dataclass(frozen=True)
 class Namespace:
-    """Declared namespace name and orthogonal v2 policy."""
+    """Declared namespace name and orthogonal policy."""
 
     name: str
     mutation: MutationMode = "monotone"
@@ -202,18 +203,33 @@ class Namespace:
 
     def __post_init__(self) -> None:
         if not self.name or "/" in self.name or "\x00" in self.name:
-            raise FormatError(f"invalid namespace name {self.name!r}")
+            raise FormatError(
+                f"invalid namespace name {self.name!r}",
+                code="invalid_key",
+            )
         if self.mutation not in MUTATION_MODES:
-            raise FormatError(f"invalid namespace mutation {self.mutation!r}")
+            raise FormatError(
+                f"invalid namespace mutation {self.mutation!r}",
+                code="invalid_policy",
+            )
         if self.merge not in MERGE_MODES:
-            raise FormatError(f"invalid namespace merge {self.merge!r}")
+            raise FormatError(
+                f"invalid namespace merge {self.merge!r}",
+                code="invalid_policy",
+            )
         if self.history not in HISTORY_MODES:
-            raise FormatError(f"invalid namespace history {self.history!r}")
+            raise FormatError(
+                f"invalid namespace history {self.history!r}",
+                code="invalid_policy",
+            )
         if self.durability not in DURABILITY_MODES:
-            raise FormatError(f"invalid namespace durability {self.durability!r}")
+            raise FormatError(
+                f"invalid namespace durability {self.durability!r}",
+                code="invalid_policy",
+            )
 
     def to_config(self) -> NamespaceConfig:
-        """Convert to a v2 `NamespaceConfig`."""
+        """Convert to a `NamespaceConfig`."""
         return NamespaceConfig(
             mutation=self.mutation,
             merge=self.merge,
@@ -282,7 +298,7 @@ class ScrubReport:
 
 @dataclass(frozen=True)
 class Entry:
-    """High-level directory entry backed by v2 `SRT1` `TreeEntry`."""
+    """High-level directory entry backed by `SRT1` `TreeEntry`."""
 
     name: str
     kind: EntryKind
@@ -306,10 +322,16 @@ class Entry:
     @classmethod
     def from_tree_entry(cls, item: TreeEntry, *, algorithm: str = "sha256") -> Entry:
         if item.digest is None:
-            raise FormatError(f"tree entry {item.name!r} has no digest")
+            raise FormatError(
+                f"tree entry {item.name!r} has no digest",
+                code="invalid_digest",
+            )
         kind = _RAW_TO_KIND.get(item.kind)
         if kind is None:
-            raise FormatError(f"unsupported tree entry kind {item.kind}")
+            raise FormatError(
+                f"unsupported tree entry kind {item.kind}",
+                code="unknown_kind",
+            )
         return cls(
             name=item.name,
             kind=kind,
@@ -321,7 +343,7 @@ class Entry:
 
 @dataclass(frozen=True)
 class Link:
-    """High-level symlink entry backed by v2 `SRT1` `TreeEntry`."""
+    """High-level symlink entry backed by `SRT1` `TreeEntry`."""
 
     name: str
     target: str
@@ -545,7 +567,7 @@ def _upgrade_pre_freeze_store(engine: Any, ref_engine: Any) -> None:
 
 
 class Store:
-    """Unified high-level strongroom v2 store backed by CBOR packs and prolly refs."""
+    """Unified high-level strongroom store backed by CBOR packs and prolly refs."""
 
     def __init__(
         self,
@@ -684,7 +706,7 @@ class Store:
         recorded view id are unsealed and removed first. Read-only `0o444` files and
         `0o555` directories are made writable on demand.
         """
-        from livery.strongroom import _rungs, _v2_views
+        from livery.strongroom import _rungs, _views
 
         if not root.exists() and not root.is_symlink():
             return False
@@ -708,7 +730,7 @@ class Store:
                     at_path = Path(rec.at)
                     if at_path.exists() or at_path.is_symlink():
                         with contextlib.suppress(OSError, FormatError):
-                            _v2_views.drop_view(at_path, rec.id)
+                            _views.drop_view(at_path, rec.id)
         if root.is_symlink() or root.is_file():
             _rungs.remove(root)
         else:
@@ -792,10 +814,10 @@ class Store:
         return "present"
 
     def path(self, digest: Digest, *, executable: bool = False) -> Path:
-        from livery.strongroom import _v2_views
+        from livery.strongroom import _views
 
         raw = _raw_digest(digest, self.algorithm.name)
-        return _v2_views.path(self.engine, raw, executable=executable)
+        return _views.path(self.engine, raw, executable=executable)
 
     def object_path(self, digest: Digest) -> Path:
         raw = _raw_digest(digest, self.algorithm.name)
@@ -1099,10 +1121,10 @@ class Store:
         max_workers: int = 4,
         paths: Sequence[str] | None = None,
     ) -> ViewRecord:
-        from livery.strongroom import _v2_views
+        from livery.strongroom import _views
 
         raw_root = _raw_digest(tree_digest, self.algorithm.name)
-        report = _v2_views.view(
+        report = _views.view(
             self.engine,
             raw_root,
             at,
@@ -1149,14 +1171,17 @@ class Store:
         return None
 
     def drop_view(self, at_or_id: Path | str) -> DropReport:
-        from livery.strongroom import _v2_views
+        from livery.strongroom import _views
 
         rec = self.view_record(at_or_id)
         if rec is None:
-            raise FormatError(f"no view recorded at {at_or_id}")
+            raise FormatError(
+                f"no view recorded at {at_or_id}",
+                code="view_missing",
+            )
         at_path = Path(rec.at)
         if at_path.exists() or at_path.is_symlink():
-            _v2_views.drop_view(at_path, rec.id)
+            _views.drop_view(at_path, rec.id)
         unlink_atomic(self._view_record_path(rec.id), missing_ok=True)
         return DropReport(removed=len(rec.entries), view_id=rec.id)
 
@@ -1168,10 +1193,10 @@ class Store:
         executable: Iterable[str] = (),
         profile: ProfileName = "portable",
     ) -> Tree:
-        from livery.strongroom import _v2_views
+        from livery.strongroom import _views
         from livery.strongroom._prolly_map import EngineBlockStore, iter_directory
 
-        _kind, root_d = _v2_views.collect(
+        _kind, root_d = _views.collect(
             self.engine,
             root,
             names=names,
@@ -1201,18 +1226,18 @@ class Store:
         )
 
     def shed(self, digest: Digest) -> ShedReport:
-        from livery.strongroom import _v2_views
+        from livery.strongroom import _views
 
         raw = _raw_digest(digest, self.algorithm.name)
-        return ShedReport(removed=_v2_views.shed(self.engine, raw))
+        return ShedReport(removed=_views.shed(self.engine, raw))
 
     def prefetch(
         self, tree_digest: Digest, *, paths: Sequence[str] | None = None
     ) -> int:
-        from livery.strongroom import _v2_views
+        from livery.strongroom import _views
 
         raw = _raw_digest(tree_digest, self.algorithm.name)
-        return _v2_views.prefetch(self.engine, raw, paths=paths)
+        return _views.prefetch(self.engine, raw, paths=paths)
 
 
 __all__ = [

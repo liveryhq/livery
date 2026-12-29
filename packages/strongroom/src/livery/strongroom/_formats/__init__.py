@@ -1,4 +1,4 @@
-"""Binary and deterministic CBOR format codecs for strongroom v2.
+"""Binary and deterministic CBOR format codecs for strongroom (`layout = 1`).
 
 Every persisted object, pack, index, policy, and record codec lives in
 this package. External runtime helpers (`compression.zstd` /

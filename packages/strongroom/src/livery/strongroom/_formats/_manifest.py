@@ -1,4 +1,4 @@
-"""Root manifest codec (`strongroom.cbor`) for strongroom v2."""
+"""Root manifest codec (`strongroom.cbor`) for strongroom (`layout = 1`)."""
 
 from __future__ import annotations
 
@@ -33,20 +33,25 @@ class Manifest:
         if self.algorithm not in ALGORITHMS:
             allowed = ", ".join(ALGORITHMS)
             raise FormatError(
-                f"manifest.algorithm {self.algorithm!r} is not one of {allowed}"
+                f"manifest.algorithm {self.algorithm!r} is not one of {allowed}",
+                code="unknown_algorithm",
             )
         if type(self.layout) is not int or self.layout != LAYOUT_VERSION:
             raise FormatError(
                 f"manifest.layout {self.layout!r} is unsupported"
-                f" (expected {LAYOUT_VERSION})"
+                f" (expected {LAYOUT_VERSION})",
+                code="unsupported_layout",
             )
         if type(self.store_id) is not bytes or len(self.store_id) != STORE_ID_SIZE:
             raise FormatError(
-                f"manifest.store_id must be exactly {STORE_ID_SIZE} bytes"
+                f"manifest.store_id must be exactly {STORE_ID_SIZE} bytes",
+                code="invalid_digest",
             )
         if self.profile is not None and self.profile not in PROFILES:
             raise FormatError(
-                f"manifest.profile {self.profile!r} is not one of {', '.join(PROFILES)}"
+                f"manifest.profile {self.profile!r} is not one of"
+                f" {', '.join(PROFILES)}",
+                code="unknown_profile",
             )
 
     @property
@@ -76,15 +81,24 @@ class Manifest:
         store_id = raw["store_id"]
         profile = raw.get("profile")
         if type(algorithm) is not str or algorithm not in ALGORITHMS:
-            raise FormatError(f"manifest.algorithm {algorithm!r} is invalid")
+            raise FormatError(
+                f"manifest.algorithm {algorithm!r} is invalid",
+                code="unknown_algorithm",
+            )
         if type(layout) is not int:
-            raise FormatError("manifest.layout must be an integer")
+            raise FormatError(
+                "manifest.layout must be an integer", code="unsupported_layout"
+            )
         if type(store_id) is not bytes:
-            raise FormatError("manifest.store_id must be a byte string")
+            raise FormatError(
+                "manifest.store_id must be a byte string", code="invalid_digest"
+            )
         if profile is not None and (
             type(profile) is not str or profile not in PROFILES
         ):
-            raise FormatError(f"manifest.profile {profile!r} is invalid")
+            raise FormatError(
+                f"manifest.profile {profile!r} is invalid", code="unknown_profile"
+            )
         return cls(
             algorithm=algorithm, layout=layout, store_id=store_id, profile=profile
         )

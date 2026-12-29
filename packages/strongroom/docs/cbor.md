@@ -63,7 +63,7 @@ value = decode(data)
 try:
     decode(b"\x18\x01")  # the integer 1 in two bytes
 except CodecError as error:
-    print(error)  # not the shortest form: 1 in 1 bytes at offset 0
+    print(error.code, error)  # not_shortest_form not the shortest form: 1 in 1 bytes at offset 0
 ```
 
 `encode` takes an exact `int` within 64 bits, `float`, `bytes`, `str`,
@@ -71,8 +71,9 @@ except CodecError as error:
 `MAX_DEPTH` deep. It uses an explicit stack and raises `CodecError` for
 anything else, including subclasses and mutable buffers (`bytearray`,
 `memoryview`). `decode` accepts `bytes`, `bytearray`, or `memoryview`,
-returns plain immutable Python values, and raises `CodecError` for any
-input that is not a deterministic encoding, naming the rule and, where
+returns plain immutable Python values, and raises `CodecError` (carrying a
+closed `snake_case` `.code` attribute matching `livery_cbor::CodecError::code()`)
+for any input that is not a deterministic encoding, naming the rule and, where
 it helps, the offset.
 
 ## The subset
@@ -92,10 +93,10 @@ and the refusals are in `spec/cbor.md` beside the package in the
 repository, and its vectors in `spec/vectors/cbor.json`. A vector
 case pins the one encoding of a value, with a `diagnostic` string in
 RFC 8949's notation and, where JSON can carry it, the `value`; a
-refusal pins an input or a value that must be refused, by a phrase the
-error must contain. A second implementation needs about two hundred
-lines and that file; a general CBOR library's canonical mode is not a
-substitute until the vectors check it.
+refusal pins an input or a value that must be refused, by its closed `.code`
+(and temporarily `"reason"` for compatibility). A second implementation needs
+about two hundred lines and that file; a general CBOR library's canonical mode
+is not a substitute until the vectors check it.
 
 ## Three hazards at the boundary
 
