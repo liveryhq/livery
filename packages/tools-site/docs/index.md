@@ -10,10 +10,10 @@ strongroom index.
 The site ships zero embedded tool data. At runtime in the browser, it reads
 directly from the same origin:
 
-- `pointer.json`: tool list, content-addressed digests, and Ed25519 signature
-  metadata.
+- `pointer.cbor`: tool list, raw 32-byte content-addressed digests, and
+  domain-separated Ed25519 signature metadata inside a CBOR envelope.
 - `catalog.json` (optional): fast single-request summary when published beside
-  `pointer.json`; when absent, the UI falls back to `pointer.json` and
+  `pointer.cbor`; when absent, the UI falls back to `pointer.cbor` and
   progressively hydrates core blobs on demand.
 - `objects/<algorithm>/<prefix>/<rest>`: immutable per-tool core blobs and
   optional CLI definition trees fetched only when inspected.

@@ -499,7 +499,7 @@ def test_relocation_stale_cleanup_commandless_collision_and_env_fallback(
 
     # _no_command handles CatalogueError from deployment and empty hosts gracefully.
     def boom_deployment(self: Catalogue, name: str, ver: str, host: str) -> object:
-        raise CatalogueError("boom")
+        raise CatalogueError("boom", code="missing_deployment")
 
     monkeypatch.setattr(Catalogue, "deployment", boom_deployment)
     assert _stubs._no_command(cat, "tzdata", "1.0.0") is False
@@ -513,15 +513,16 @@ def test_fail_closed_when_observation_has_cause(
         tmp_path, stubs_toml='[toolroom.stubs]\npython = "typings"\n'
     )
     home = Home(home_dir)
-    err = CatalogueError("corrupt blob")
+    err = CatalogueError("corrupt blob", code="invalid_surface")
     err.__cause__ = RuntimeError("io failure")
 
     def bad_obs(self: Catalogue, name: str, version: str) -> object:
         raise err
 
     monkeypatch.setattr(Catalogue, "observation", bad_obs)
-    with pytest.raises(CatalogueError, match="corrupt blob"):
+    with pytest.raises(CatalogueError) as raised:
         write_stubs(proj, home=home)
+    assert raised.value.code == "invalid_surface"
     assert not (proj / "typings").exists()
     assert not Env.for_project(proj).stubs_meta_path.exists()
 

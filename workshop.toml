@@ -216,7 +216,7 @@ rust-version = "1.100"
 # publishing https://tools.livery.sh to Cloudflare R2.
 bucket = "tools-livery-sh"
 account-id = "f358c854f4f7b3fb4c55b9ef3a399560"
-keys = "packages/toolroom-registry/keys.json"
+keys = "packages/toolroom-registry/keys.cbor"
 index-url = "https://tools.livery.sh"
 environment = "tools-publish"
 
@@ -262,8 +262,8 @@ assets-only = false
 not-found-handling = "single-page-application"
 
 # Verified tool index frontend (https://tools.livery.sh/).
-# delete-stale stays false so signed pointer.json, keys.json, and objects/sha256/*
-# published by tools-publish.yml remain untouched.
+# delete-stale stays false so signed pointer.cbor, keys.cbor, legacy JSON index
+# files, and objects/sha256/* published by tools-publish.yml remain untouched.
 [[destinations.bucket]]
 name = "tools-site"
 provider = "cloudflare-r2"

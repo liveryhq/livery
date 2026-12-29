@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     from livery.toolroom._env import ToolReceipt as ToolReceipt
     from livery.toolroom._env import mode_of as mode_of
     from livery.toolroom._env import receipt_gap as receipt_gap
+    from livery.toolroom._errors import ToolroomError as ToolroomError
     from livery.toolroom._fetch import FetchError as FetchError
     from livery.toolroom._fetch import UnpackError as UnpackError
     from livery.toolroom._fetch import api_headers as api_headers
@@ -148,6 +149,10 @@ if TYPE_CHECKING:
     from livery.toolroom._signing import KEY_PREFIX as KEY_PREFIX
     from livery.toolroom._signing import KEYS_FILE as KEYS_FILE
     from livery.toolroom._signing import KEYS_SCHEMA as KEYS_SCHEMA
+    from livery.toolroom._signing import POINTER_FILE as POINTER_FILE
+    from livery.toolroom._signing import POINTER_SCHEMA as POINTER_SCHEMA
+    from livery.toolroom._signing import ROLE_KEYS as ROLE_KEYS
+    from livery.toolroom._signing import ROLE_POINTER as ROLE_POINTER
     from livery.toolroom._signing import SIGNATURE_ALG as SIGNATURE_ALG
     from livery.toolroom._signing import (
         SK_DEFAULT_APPLICATION as SK_DEFAULT_APPLICATION,
@@ -171,6 +176,13 @@ if TYPE_CHECKING:
     from livery.toolroom._signing import (
         build_ssh_sshsig_blob as build_ssh_sshsig_blob,
     )
+    from livery.toolroom._signing import decode_envelope as decode_envelope
+    from livery.toolroom._signing import (
+        decode_keys_payload as decode_keys_payload,
+    )
+    from livery.toolroom._signing import (
+        decode_pointer_payload as decode_pointer_payload,
+    )
     from livery.toolroom._signing import decode_public_key as decode_public_key
     from livery.toolroom._signing import (
         decode_sk_public_key as decode_sk_public_key,
@@ -178,6 +190,10 @@ if TYPE_CHECKING:
     from livery.toolroom._signing import ed25519_public_key as ed25519_public_key
     from livery.toolroom._signing import ed25519_sign as ed25519_sign
     from livery.toolroom._signing import ed25519_verify as ed25519_verify
+    from livery.toolroom._signing import encode_envelope as encode_envelope
+    from livery.toolroom._signing import (
+        encode_pointer_payload as encode_pointer_payload,
+    )
     from livery.toolroom._signing import encode_public_key as encode_public_key
     from livery.toolroom._signing import (
         encode_sk_public_key as encode_sk_public_key,
@@ -294,9 +310,13 @@ __all__ = [
     "PACKAGE_VAR",
     "PLATFORMS",
     "POINTER",
+    "POINTER_FILE",
+    "POINTER_SCHEMA",
     "PYTHON_STUBS_PACKAGE",
     "RECEIPT_SCHEMA",
     "RECORD_SUFFIX",
+    "ROLE_KEYS",
+    "ROLE_POINTER",
     "RUNTIMES",
     "SCHEMA_FRAGMENT",
     "SIGNATURE_ALG",
@@ -362,6 +382,7 @@ __all__ = [
     "TableError",
     "ToolReceipt",
     "ToolSpec",
+    "ToolroomError",
     "UnpackError",
     "Verb",
     "__version__",
@@ -375,12 +396,17 @@ __all__ = [
     "bun_global_project",
     "check_stubs",
     "check_target_stubs",
+    "decode_envelope",
+    "decode_keys_payload",
+    "decode_pointer_payload",
     "decode_public_key",
     "decode_sk_public_key",
     "default_mode",
     "ed25519_public_key",
     "ed25519_sign",
     "ed25519_verify",
+    "encode_envelope",
+    "encode_pointer_payload",
     "encode_public_key",
     "encode_sk_public_key",
     "export_schema",
@@ -517,6 +543,10 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "PACKAGE_VAR": ("livery.toolroom._record", "PACKAGE_VAR"),
     "PLATFORMS": ("livery.toolroom._record", "PLATFORMS"),
     "POINTER": ("livery.toolroom._catalogue", "POINTER"),
+    "POINTER_FILE": ("livery.toolroom._signing", "POINTER_FILE"),
+    "POINTER_SCHEMA": ("livery.toolroom._signing", "POINTER_SCHEMA"),
+    "ROLE_KEYS": ("livery.toolroom._signing", "ROLE_KEYS"),
+    "ROLE_POINTER": ("livery.toolroom._signing", "ROLE_POINTER"),
     "PYTHON_STUBS_PACKAGE": ("livery.toolroom._stubs_python", "PYTHON_STUBS_PACKAGE"),
     "Progress": ("livery.toolroom._engine", "Progress"),
     "RECEIPT_SCHEMA": ("livery.toolroom._env", "RECEIPT_SCHEMA"),
@@ -549,6 +579,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "TOOLS": ("livery.toolroom._home", "TOOLS"),
     "ToolReceipt": ("livery.toolroom._env", "ToolReceipt"),
     "ToolSpec": ("livery.toolroom._surface", "ToolSpec"),
+    "ToolroomError": ("livery.toolroom._errors", "ToolroomError"),
     "URLS": ("livery.toolroom._home", "URLS"),
     "UnpackError": ("livery.toolroom._fetch", "UnpackError"),
     "Verb": ("livery.toolroom._surface", "Verb"),
@@ -561,11 +592,16 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "bun_global_project": ("livery.toolroom._engine", "bun_global_project"),
     "check_stubs": ("livery.toolroom._stubs", "check_stubs"),
     "check_target_stubs": ("livery.toolroom._stubs", "check_target_stubs"),
+    "decode_envelope": ("livery.toolroom._signing", "decode_envelope"),
+    "decode_keys_payload": ("livery.toolroom._signing", "decode_keys_payload"),
+    "decode_pointer_payload": ("livery.toolroom._signing", "decode_pointer_payload"),
     "decode_public_key": ("livery.toolroom._signing", "decode_public_key"),
     "default_mode": ("livery.toolroom._record", "default_mode"),
     "ed25519_public_key": ("livery.toolroom._signing", "ed25519_public_key"),
     "ed25519_sign": ("livery.toolroom._signing", "ed25519_sign"),
     "ed25519_verify": ("livery.toolroom._signing", "ed25519_verify"),
+    "encode_envelope": ("livery.toolroom._signing", "encode_envelope"),
+    "encode_pointer_payload": ("livery.toolroom._signing", "encode_pointer_payload"),
     "encode_public_key": ("livery.toolroom._signing", "encode_public_key"),
     "export_schema": ("livery.toolroom._record", "export_schema"),
     "fetch_bytes": ("livery.toolroom._fetch", "fetch_bytes"),

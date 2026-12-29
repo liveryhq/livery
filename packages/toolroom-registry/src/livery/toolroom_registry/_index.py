@@ -13,10 +13,11 @@ every tool and lands two separate content-addressed objects per tool:
 
 Beside the store, the build writes:
 
-* `pointer.json` naming each tool's `core` blob digest, optional
-  `surface` tree digest, and authored `record` digest, optionally signed
-  with an algorithm-tagged Ed25519 signature envelope.
-* `keys.json` (when provided) delegating rotating pointer signing keys
+* `pointer.cbor` naming each tool's `core` blob digest, optional
+  `surface` tree digest, and authored `record` digest as raw 32-byte
+  CBOR byte strings inside a signed `[payload_bytes, signatures]`
+  envelope.
+* `keys.cbor` (when provided) delegating rotating pointer signing keys
   under the offline root key.
 * `THIRD-PARTY-LICENSES` recording third-party registry attributions.
 * `build.json` caching the records directory stat fingerprint for fast
@@ -53,8 +54,8 @@ INDEX = "index"
 SURFACES = "surfaces"
 """The namespace of optional CLI surface trees: `surfaces/<tool>`; volatile."""
 
-POINTER = "pointer.json"
-"""The pointer document, beside the store's layout at the index root."""
+POINTER = "pointer.cbor"
+"""The signed CBOR pointer envelope, beside the store's layout at the index root."""
 
 LICENSES_FILE = "THIRD-PARTY-LICENSES"
 """Third-party license attribution file emitted at the index root."""
@@ -64,11 +65,11 @@ IMMUTABILITY_LEDGER = "immutability.jsonl"
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
-SCHEMA = 2
+SCHEMA = 1
 """The pointer document's shape. Bumped when a reader must know."""
 
 DEFAULT_POINTER_TTL_DAYS = 30
-"""Default validity window in days stamped onto signed `pointer.json` documents."""
+"""Default validity window in days stamped onto signed `pointer.cbor` envelopes."""
 
 BY = Subject("call", "toolroom.index.build")
 """Who moves the index refs: the build, named by its verb."""
@@ -504,25 +505,27 @@ def open_index(into: Path) -> Store:
 
 
 def read_pointer(into: Path) -> dict[str, Any] | None:
-    """The pointer document at *into*, or `None` when there is none.
+    """The decoded pointer payload at *into*, or `None` when there is none.
 
     Raises:
         ValueError: when the file is there and is not a pointer this
             build understands, naming the file.
     """
+    from livery.toolroom import (
+        SignatureError,
+        decode_envelope,
+        decode_pointer_payload,
+    )
+
     path = into / POINTER
     if not path.is_file():
         return None
     try:
-        found = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError as error:
-        raise ValueError(f"{path}: not JSON ({error})") from None
-    if not isinstance(found, dict) or found.get("schema") != SCHEMA:
-        raise ValueError(f"{path}: not a pointer document of schema {SCHEMA}")
-    tools = found.get("tools")
-    if not isinstance(tools, dict):
-        raise ValueError(f"{path}: the pointer names no tools object")
-    return found
+        raw = path.read_bytes()
+        payload_bytes, _sigs = decode_envelope(raw, where=str(path))
+        return decode_pointer_payload(payload_bytes, where=str(path))
+    except (OSError, SignatureError) as error:
+        raise ValueError(f"{path}: {error}") from None
 
 
 def load_records(records: Path) -> list[Record]:
@@ -611,6 +614,9 @@ def _published_state_from_url(
     from livery.toolroom import (
         DEFAULT_INDEX_KEYS,
         KEYS_FILE,
+        SignatureError,
+        decode_envelope,
+        decode_pointer_payload,
         key_id,
         parse_root_keys,
         verify_pointer,
@@ -622,7 +628,7 @@ def _published_state_from_url(
     try:
         req = urllib.request.Request(pointer_url, headers=headers)
         with urllib.request.urlopen(req, timeout=30) as response:
-            pointer = json.loads(response.read().decode("utf-8"))
+            pointer_bytes = response.read()
     except urllib.error.HTTPError as error:
         if error.code == 404:
             if bootstrap:
@@ -633,36 +639,33 @@ def _published_state_from_url(
                 " --bootstrap only for first-time index bootstrap)"
             ) from error
         raise ValueError(f"{pointer_url}: HTTP {error.code}") from error
-    if not isinstance(pointer, dict) or not isinstance(pointer.get("tools"), dict):
-        raise ValueError(f"{pointer_url}: pointer carries no tools object")
+    try:
+        payload_bytes, sigs = decode_envelope(pointer_bytes, where=pointer_url)
+    except SignatureError as error:
+        raise ValueError(f"{pointer_url}: {error}") from error
 
     pinned = parse_root_keys(DEFAULT_INDEX_KEYS if root_keys is None else root_keys)
     pinned_ids = {key_id(k) for k in pinned}
-    keys_doc: dict[str, Any] | None = None
-    sigs = pointer.get("signatures")
-    needs_keys = isinstance(sigs, list) and any(
-        isinstance(sig, dict) and str(sig.get("keyid", "")) not in pinned_ids
-        for sig in sigs
-    )
+    keys_bytes: bytes | None = None
+    needs_keys = any(entry["keyid"] not in pinned_ids for entry in sigs)
     if needs_keys:
         keys_url = f"{base}/{KEYS_FILE}"
         try:
             keys_req = urllib.request.Request(keys_url, headers=headers)
             with urllib.request.urlopen(keys_req, timeout=30) as response:
-                parsed_keys = json.loads(response.read().decode("utf-8"))
+                keys_bytes = response.read()
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise ValueError(
                     f"{keys_url}: could not fetch {KEYS_FILE} (HTTP {error.code})"
                 ) from error
-            parsed_keys = None
-        except (urllib.error.URLError, OSError, ValueError) as error:
+            keys_bytes = None
+        except (urllib.error.URLError, OSError) as error:
             raise ValueError(
                 f"{keys_url}: could not fetch {KEYS_FILE} ({error})"
             ) from error
-        if isinstance(parsed_keys, dict):
-            keys_doc = parsed_keys
-    verify_pointer(pointer, pinned, keys_doc=keys_doc)
+    verify_pointer(pointer_bytes, pinned, keys_doc=keys_bytes)
+    pointer = decode_pointer_payload(payload_bytes, where=pointer_url)
 
     prior_version = _pointer_version_of(pointer)
     out: dict[str, dict[tuple[str, str], str]] = {}
@@ -745,7 +748,7 @@ def build(
     from_genesis: bool = False,
     previous_index: Path | str | None = None,
     sign_seed: bytes | None = None,
-    keys_doc: Mapping[str, Any] | None = None,
+    keys_doc: bytes | None = None,
     extra_licenses: Iterable[str] = (),
     pointer_version: int | None = None,
     pointer_ttl_days: int = DEFAULT_POINTER_TTL_DAYS,
@@ -768,9 +771,9 @@ def build(
     adjacent `immutability.jsonl`) refuses any change to an existing
     `(tool, version, host)` artifact digest.
 
-    When *sign_seed* is provided, `pointer.json` is signed with Ed25519
-    using an algorithm-tagged multi-signature envelope. When *keys_doc*
-    is provided, `keys.json` is written beside `pointer.json`.
+    When *sign_seed* is provided, `pointer.cbor` is signed with Ed25519
+    using a domain-separated CBOR envelope. When *keys_doc* is provided,
+    `keys.cbor` is written beside `pointer.cbor`.
 
     Returns:
         What the build did.
@@ -785,7 +788,10 @@ def build(
         BUILD_FILE,
         KEYS_FILE,
         RECORD_SUFFIX,
+        SSHSIG_POINTER_NAMESPACE,
         build_current,
+        encode_envelope,
+        encode_pointer_payload,
         sign_document,
         tree_fingerprint,
     )
@@ -918,26 +924,24 @@ def build(
     next_version = pointer_version if pointer_version is not None else prior_version + 1
     if isinstance(next_version, bool) or next_version < 1:
         raise ValueError("pointer_version must be a positive integer")
-    document: dict[str, Any] = {
-        "schema": SCHEMA,
-        "version": next_version,
-        "algorithm": store.algorithm.name,
-        "tools": pointer_tools,
-    }
-    if expires:
-        document["expires"] = expires
-    elif sign_seed is not None or now is not None:
-        document["expires"] = _pointer_expires_iso(ttl_days=pointer_ttl_days, now=now)
-    if sign_seed is not None:
-        document = sign_document(document, sign_seed)
-    (into / POINTER).write_text(
-        json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    chosen_expires = expires
+    if not chosen_expires and (sign_seed is not None or now is not None):
+        chosen_expires = _pointer_expires_iso(ttl_days=pointer_ttl_days, now=now)
+    payload = encode_pointer_payload(
+        tools=pointer_tools,
+        version=next_version,
+        expires=chosen_expires,
+        algorithm=store.algorithm.name,
+        schema=SCHEMA,
     )
+    envelope = (
+        sign_document(payload, sign_seed, namespace=SSHSIG_POINTER_NAMESPACE)
+        if sign_seed is not None
+        else encode_envelope(payload, ())
+    )
+    (into / POINTER).write_bytes(envelope)
     if keys_doc is not None:
-        (into / KEYS_FILE).write_text(
-            json.dumps(dict(keys_doc), indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        (into / KEYS_FILE).write_bytes(keys_doc)
     (into / LICENSES_FILE).write_text(
         third_party_licenses(extra_licenses), encoding="utf-8"
     )

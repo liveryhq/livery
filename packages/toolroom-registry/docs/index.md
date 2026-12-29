@@ -79,7 +79,7 @@ and its verbs mount under `fm toolroom.*`:
   `workshop.toml` — builds it unprivileged and publishes it signed in
   Tier 1 isolation to `https://tools.livery.sh` on Cloudflare R2.
 - `fm toolroom.index.keygen` and `fm toolroom.index.delegate` manage the
-  rotating online CI signing key and root-signed `keys.json` delegation.
+  rotating online CI signing key and root-signed `keys.cbor` delegation.
 - `fm toolroom.docs` writes the per-tool pages into toolroom's docs
   tree, with the stubs they point at rendered beside them; toolroom
   declares it as its docs generator.
@@ -96,7 +96,7 @@ The bench depends on `livery-tools`, `livery-toolroom` and
 
 The index is one strongroom store, `objects/<algorithm>/<fanout>/<rest>`
 beside `refs/` and the manifest, which any static host serves, plus
-`pointer.json`, optional `keys.json`, and `THIRD-PARTY-LICENSES`. Per
+`pointer.cbor`, optional `keys.cbor`, and `THIRD-PARTY-LICENSES`. Per
 tool the build lands two separate content-addressed objects:
 
 - **Core blob (`index/<tool>`):** one canonical JSON blob holding the
@@ -136,6 +136,6 @@ Publishing separates build from signing (Tier 1 isolation):
    environment downloads the artifact and runs
    `python3 -I -m livery.toolroom_registry._publish_entry` using the
    rotating online Ed25519 pointer key (`TOOLROOM_SIGNING_SEED`),
-   verifying against `DEFAULT_INDEX_KEYS` + `keys.json` before syncing
-   incrementally to Cloudflare R2 (`objects/*` first, `keys.json` and
-   `pointer.json` strictly last).
+   verifying against `DEFAULT_INDEX_KEYS` + `keys.cbor` before syncing
+   incrementally to Cloudflare R2 (`objects/*` first, `listing.cbor`,
+   `keys.cbor`, and `pointer.cbor` strictly last).

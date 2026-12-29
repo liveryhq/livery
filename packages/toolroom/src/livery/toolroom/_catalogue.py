@@ -22,7 +22,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from urllib.parse import urlparse
 
 from livery.strongroom import (
@@ -41,6 +41,7 @@ from livery.strongroom import (
     digest_of,
 )
 from livery.strongroom import Store as ObjectStore
+from livery.toolroom._errors import ToolroomError
 from livery.toolroom._exclusive import exclusive
 from livery.toolroom._fingerprint import tree_fingerprint
 from livery.toolroom._home import Home
@@ -56,20 +57,22 @@ from livery.toolroom._record import (
 )
 from livery.toolroom._signing import (
     KEYS_FILE,
+    POINTER_FILE,
+    POINTER_SCHEMA,
     SIGNATURE_ALG,
     SK_SIGNATURE_ALG,
     SSH_SIGNATURE_ALG,
     SignatureError,
+    decode_envelope,
+    decode_keys_payload,
+    decode_pointer_payload,
     key_id,
     parse_root_keys,
     verify_pointer,
 )
 
-POINTER = "pointer.json"
-"""The pointer document at an index's root, naming each tool's core and surface."""
-
-POINTER_SCHEMA = 2
-"""The pointer document's shape this reader understands."""
+POINTER = POINTER_FILE
+"""The signed CBOR pointer envelope at an index's root."""
 
 BUILD_FILE = "build.json"
 """The build's record beside the pointer: what it fingerprinted, so a gate can ask."""
@@ -84,8 +87,22 @@ DEFAULT_INDEX_KEYS: tuple[str, ...] = (DEFAULT_INDEX_KEY,)
 """Pinned root trust anchors (1-of-N, primary + optional backup) for `DEFAULT_INDEX`."""
 
 
-class CatalogueError(ValueError):
+class CatalogueError(ToolroomError, ValueError):
     """An index or a records directory that cannot be read as a catalogue."""
+
+    CODES: ClassVar[tuple[str, ...]] = (
+        "invalid_config",
+        "invalid_core",
+        "invalid_pointer",
+        "invalid_record",
+        "invalid_surface",
+        "missing_deployment",
+        "missing_object",
+        "missing_surface",
+        "pointer_unreachable",
+        "pointer_verification_failed",
+        "unknown_tool",
+    )
 
 
 @dataclass(frozen=True)
@@ -184,7 +201,8 @@ class Catalogue:
         if unused:
             names = ", ".join(unused)
             raise CatalogueError(
-                f"[toolroom] overrides names {names}, which is not in {right}"
+                f"[toolroom] overrides names {names}, which is not in {right}",
+                code="invalid_config",
             )
         overlap = sorted((set(base.tools) & set(overlay.tools)) - override_set)
         if overlap:
@@ -192,7 +210,8 @@ class Catalogue:
             raise CatalogueError(
                 f"tool catalogue collision for {names}: present in both"
                 f" {left} and {right}; add to [toolroom] overrides to take"
-                " the local record"
+                " the local record",
+                code="invalid_config",
             )
         base_cat = replace(base, _source=base_source) if base_source else base
         overlay_cat = (
@@ -249,7 +268,8 @@ class Catalogue:
         )
         if overrides and not raw_records:
             raise CatalogueError(
-                "[toolroom] overrides requires [toolroom] records to be configured"
+                "[toolroom] overrides requires [toolroom] records to be configured",
+                code="invalid_config",
             )
         if read_catalogue is None:
             raw_base = cls.at(primary, home=home, offline=offline, index_key=key)
@@ -260,7 +280,10 @@ class Catalogue:
         if local_dir is None:
             return base
         if not local_dir.is_dir():
-            raise CatalogueError(f"[toolroom] records: {local_dir} is not a directory")
+            raise CatalogueError(
+                f"[toolroom] records: {local_dir} is not a directory",
+                code="invalid_config",
+            )
         open_records = read_records or (
             lambda directory: cls.of_records(directory, source=raw_records)
         )
@@ -283,7 +306,10 @@ class Catalogue:
         found = self.tools.get(name)
         if found is None:
             known = ", ".join(sorted(self.tools)) or "nothing"
-            raise CatalogueError(f"no record of {name}; the catalogue lists {known}")
+            raise CatalogueError(
+                f"no record of {name}; the catalogue lists {known}",
+                code="unknown_tool",
+            )
         return found
 
     def deployment(self, name: str, version: str, host: str) -> Deployment:
@@ -303,11 +329,15 @@ class Catalogue:
         if host not in listed.hosts.get(version, {}):
             has = ", ".join(listed.hosts.get(version, {})) or "none"
             raise CatalogueError(
-                f"{name} {version}: no host {host}; the version has {has}"
+                f"{name} {version}: no host {host}; the version has {has}",
+                code="missing_deployment",
             )
         held = self._deployments.get((name, version, host))
         if held is None:  # pragma: no cover - listing fills every deployment
-            raise CatalogueError(f"{name} {version} {host}: no deployment was read")
+            raise CatalogueError(
+                f"{name} {version} {host}: no deployment was read",
+                code="missing_deployment",
+            )
         return held
 
     def observation(self, name: str, version: str) -> Observation:
@@ -331,12 +361,15 @@ class Catalogue:
             if found is None:
                 read = ", ".join(o.version for o in observations(record)) or "none"
                 raise CatalogueError(
-                    f"{name} {version}: never read; the versions read are {read}"
+                    f"{name} {version}: never read; the versions read are {read}",
+                    code="missing_surface",
                 )
             return found
         tools = self.tools
         if not isinstance(tools, _LazyTools):  # pragma: no cover - records fill it
-            raise CatalogueError(f"{name} {version}: no surface was read")
+            raise CatalogueError(
+                f"{name} {version}: no surface was read", code="missing_surface"
+            )
         return tools.observation(name, version)
 
     @classmethod
@@ -359,7 +392,8 @@ class Catalogue:
             if _effective_index_keys(source, index_key):
                 raise CatalogueError(
                     f"{source}: [toolroom] index-key requires a signed index"
-                    " (pointer.json), not an unsigned records directory"
+                    f" ({POINTER}), not an unsigned records directory",
+                    code="invalid_config",
                 )
             return cls.of_records(Path(source))
         return cls.of_index(source, home=home, offline=offline, index_key=index_key)
@@ -569,10 +603,7 @@ class _LazyTools(Mapping[str, Listed]):
     def _load(self, name: str) -> Listed:
         entry = self._entries[name]
         where = f"{self._source} {name}"
-        try:
-            digest = Digest.parse(entry["core"])
-        except (ValueError, FormatError) as error:
-            raise CatalogueError(f"{where}: invalid core digest ({error})") from None
+        digest = Digest.parse(entry["core"])
         try:
             raw = _read_object(
                 self._store, digest, retry_http=self.retry_http, skips=self.skips
@@ -582,7 +613,9 @@ class _LazyTools(Mapping[str, Listed]):
             if isinstance(error, MissingObject) and self.refresh(name):
                 return self._load(name)
             raise CatalogueError(
-                f"{where}: the core blob {digest} cannot be read{_hint(error)}: {error}"
+                f"{where}: the core blob {digest} cannot be read"
+                f"{_hint(error)}: {error}",
+                code="missing_object",
             ) from error
         held = _parse_core(name, data, self._deployments, where=where)
         _root(self._store, name, digest, self._source)
@@ -604,10 +637,7 @@ class _LazyTools(Mapping[str, Listed]):
         where = f"{self._source} {name}"
         if not isinstance(surface_raw, str):
             return {}
-        try:
-            digest = Digest.parse(surface_raw)
-        except (ValueError, FormatError) as error:
-            raise CatalogueError(f"{where}: invalid surface digest ({error})") from None
+        digest = Digest.parse(surface_raw)
         tree = _tree(
             self._store,
             digest,
@@ -633,7 +663,8 @@ class _LazyTools(Mapping[str, Listed]):
         if version not in listed.versions:
             read = ", ".join(listed.versions) or "none"
             raise CatalogueError(
-                f"{name} {version}: never read; the versions read are {read}"
+                f"{name} {version}: never read; the versions read are {read}",
+                code="missing_surface",
             )
         where = f"{self._source} {name} {version}"
         try:
@@ -644,7 +675,9 @@ class _LazyTools(Mapping[str, Listed]):
             raise
         member = members.get(version)
         if member is None:
-            raise CatalogueError(f"{where}: the version was never read")
+            raise CatalogueError(
+                f"{where}: the version was never read", code="missing_surface"
+            )
         try:
             parts = {
                 p.name: p
@@ -663,7 +696,12 @@ class _LazyTools(Mapping[str, Listed]):
         seen = parts.get("observation")
         surface = parts.get("surface")
         if not isinstance(seen, Entry) or not isinstance(surface, Entry):
-            raise CatalogueError(f"{where}: the version was never read")
+            present = sorted(parts)
+            raise CatalogueError(
+                f"{where}: version tree missing 'observation' or 'surface' blob"
+                f" (found {present})",
+                code="missing_surface",
+            )
         try:
             about = cbor.decode(
                 _read_object(
@@ -685,10 +723,16 @@ class _LazyTools(Mapping[str, Listed]):
             if isinstance(error, MissingObject) and self.refresh(name):
                 return self.observation(name, version)
             raise CatalogueError(
-                f"{where}: the surface cannot be read{_hint(error)}: {error}"
+                f"{where}: the surface cannot be read{_hint(error)}: {error}",
+                code="invalid_surface",
             ) from error
         if not isinstance(about, dict) or not isinstance(verbs, dict):
-            raise CatalogueError(f"{where}: the surface is not one")
+            raise CatalogueError(
+                f"{where}: expected observation and surface CBOR maps,"
+                f" got observation={type(about).__name__},"
+                f" surface={type(verbs).__name__}",
+                code="invalid_surface",
+            )
         return Observation(
             version,
             str(about.get("date", "")),
@@ -755,19 +799,10 @@ def sources_from_table(table: Mapping[str, object], root: Path) -> tuple[Source,
 
 
 def source_mark(source: str) -> str:
-    """One-digest fingerprint of *source* (records tree or index pointer)."""
+    """One-digest fingerprint of *source* (records tree or index pointer bytes)."""
     if is_records(source):
         return tree_fingerprint([source])
-    return str(
-        digest_of(
-            json.dumps(
-                read_pointer(source),
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-            ).encode("utf-8")
-        )
-    )
+    return str(digest_of(_read_pointer_bytes(source)))
 
 
 def index_source(table: Mapping[str, object], root: Path) -> str:
@@ -788,7 +823,8 @@ def index_source(table: Mapping[str, object], root: Path) -> str:
         raise CatalogueError(
             "[toolroom] index names no source; set it to the"
             " published index's URL, a directory holding an index or records,"
-            " or omit it to use the published index"
+            " or omit it to use the published index",
+            code="invalid_config",
         )
     if "://" in declared:
         return declared
@@ -865,7 +901,8 @@ def _invoke_catalogue_reader(
     if has_key:
         raise CatalogueError(
             "[toolroom] index-key is configured, but the catalogue reader does not"
-            " accept index_key"
+            " accept index_key",
+            code="invalid_config",
         )
     return reader(source)
 
@@ -886,30 +923,35 @@ def _effective_index_keys(
     return ()
 
 
-def _read_pointer(source: str) -> dict[str, Any]:
+def _read_pointer_bytes(source: str) -> bytes:
     parsed = urlparse(source)
     try:
         if parsed.scheme in ("http", "https"):
             from livery.toolroom._engine import download
 
-            text = download(source.rstrip("/") + "/" + POINTER).decode("utf-8")
-        else:
-            text = (Path(source) / POINTER).read_text(encoding="utf-8")
-        found = json.loads(text)
-    except (OSError, ValueError, Unreachable) as error:
-        raise CatalogueError(f"{source}: no pointer can be read ({error})") from None
-    if (
-        not isinstance(found, dict)
-        or found.get("schema") != POINTER_SCHEMA
-        or not isinstance(found.get("tools"), dict)
-    ):
+            return download(source.rstrip("/") + "/" + POINTER)
+        return (Path(source) / POINTER).read_bytes()
+    except (OSError, Unreachable) as error:
         raise CatalogueError(
-            f"{source}: {POINTER} is not a pointer document of schema {POINTER_SCHEMA}"
-        )
-    return found
+            f"{source}: no pointer can be read ({error})",
+            code="pointer_unreachable",
+        ) from None
 
 
-_INDEX_STATE_FILE = "state.json"
+def _read_pointer(source: str) -> dict[str, Any]:
+    raw = _read_pointer_bytes(source)
+    try:
+        payload_bytes, _sigs = decode_envelope(raw, where=POINTER)
+        return decode_pointer_payload(payload_bytes, where=POINTER)
+    except SignatureError as error:
+        raise CatalogueError(
+            f"{source}: {POINTER} is not a pointer document of schema"
+            f" {POINTER_SCHEMA} ({error})",
+            code="invalid_pointer",
+        ) from None
+
+
+_INDEX_STATE_FILE = "state.cbor"
 
 
 def _is_not_found(error: BaseException) -> bool:
@@ -919,67 +961,73 @@ def _is_not_found(error: BaseException) -> bool:
     return "404" in str(error)
 
 
-def _read_keys(source: str) -> dict[str, Any] | None:
-    """Read optional `keys.json` beside `pointer.json`, or `None` when absent."""
+def _read_keys_bytes(source: str) -> bytes | None:
+    """Read optional `keys.cbor` beside `pointer.cbor`, or `None` when absent."""
     parsed = urlparse(source)
     try:
         if parsed.scheme in ("http", "https"):
             from livery.toolroom._engine import download
 
             try:
-                text = download(source.rstrip("/") + "/" + KEYS_FILE).decode("utf-8")
+                return download(source.rstrip("/") + "/" + KEYS_FILE)
             except (OSError, Unreachable) as error:
                 if _is_not_found(error):
                     return None
                 raise CatalogueError(
-                    f"{source}: {KEYS_FILE} fetch failed ({error})"
+                    f"{source}: {KEYS_FILE} fetch failed ({error})",
+                    code="pointer_unreachable",
                 ) from None
-        else:
-            path = Path(source) / KEYS_FILE
-            if not path.is_file():
-                return None
-            text = path.read_text(encoding="utf-8")
-        found = json.loads(text)
+        path = Path(source) / KEYS_FILE
+        if not path.is_file():
+            return None
+        return path.read_bytes()
     except CatalogueError:
         raise
-    except (OSError, ValueError) as error:
+    except OSError as error:
         raise CatalogueError(
-            f"{source}: {KEYS_FILE} cannot be read ({error})"
+            f"{source}: {KEYS_FILE} cannot be read ({error})",
+            code="pointer_unreachable",
         ) from None
-    if not isinstance(found, dict):
-        raise CatalogueError(f"{source}: {KEYS_FILE} is not a JSON object")
-    return found
 
 
-def _needs_keys_doc(pointer: Mapping[str, Any], root_keys: Sequence[str]) -> bool:
-    """Whether *pointer* carries a signature from a key outside *root_keys*."""
-    sigs = pointer.get("signatures")
-    if not isinstance(sigs, list):
+def _needs_keys_doc(pointer_bytes: bytes, root_keys: Sequence[str]) -> bool:
+    """Whether *pointer_bytes* carries a signature from a key outside *root_keys*."""
+    try:
+        _payload, sigs = decode_envelope(pointer_bytes, where=POINTER)
+    except SignatureError:
         return False
     root_kids = {key_id(k) for k in parse_root_keys(root_keys)}
-    for entry in sigs:
-        if (
-            isinstance(entry, dict)
-            and entry.get("alg") in (SIGNATURE_ALG, SSH_SIGNATURE_ALG, SK_SIGNATURE_ALG)
-            and entry.get("keyid") not in root_kids
-        ):
-            return True
-    return False
+    return any(
+        entry["alg"] in (SIGNATURE_ALG, SSH_SIGNATURE_ALG, SK_SIGNATURE_ALG)
+        and entry["keyid"] not in root_kids
+        for entry in sigs
+    )
 
 
-def _doc_version(document: Mapping[str, Any] | None) -> int:
-    if document is None:
+def _doc_version(envelope: bytes | None, *, is_keys: bool = False) -> int:
+    if envelope is None:
         return 0
-    raw = document.get("version")
+    try:
+        payload_bytes, _sigs = decode_envelope(
+            envelope, where=KEYS_FILE if is_keys else POINTER
+        )
+        doc = (
+            decode_keys_payload(payload_bytes, where=KEYS_FILE)
+            if is_keys
+            else decode_pointer_payload(payload_bytes, where=POINTER)
+        )
+    except SignatureError:
+        return 0
+    raw = doc.get("version")
     if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
         return raw
     return 0
 
 
-def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+def _atomic_write_bytes(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.name}.{uuid.uuid4().hex[:8]}"
-    tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    tmp.write_bytes(payload)
     os.replace(tmp, path)
 
 
@@ -988,8 +1036,8 @@ def _read_index_state(index_dir: Path) -> tuple[int, int]:
     if not path.is_file():
         return 1, 1
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = cbor.decode(path.read_bytes())
+    except (OSError, ValueError, FormatError):
         return 1, 1
     if not isinstance(data, dict):
         return 1, 1
@@ -1008,64 +1056,68 @@ def _read_index_state(index_dir: Path) -> tuple[int, int]:
     return max(1, keys_ver), max(1, ptr_ver)
 
 
-def _read_cached_index(
-    source: str, index_dir: Path
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def _read_cached_index(source: str, index_dir: Path) -> tuple[bytes, bytes | None]:
     ptr_path = index_dir / POINTER
     if not ptr_path.is_file():
         raise CatalogueError(
             f"{source}: offline mode has no cached verified {POINTER} in {index_dir};"
-            " run online once to populate the local cache"
+            " run online once to populate the local cache",
+            code="pointer_unreachable",
         )
     try:
-        pointer = json.loads(ptr_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+        pointer_bytes = ptr_path.read_bytes()
+    except OSError as error:
         raise CatalogueError(
-            f"{source}: cached {POINTER} cannot be read ({error})"
+            f"{source}: cached {POINTER} cannot be read ({error})",
+            code="pointer_unreachable",
         ) from None
-    if (
-        not isinstance(pointer, dict)
-        or pointer.get("schema") != POINTER_SCHEMA
-        or not isinstance(pointer.get("tools"), dict)
-    ):
+    try:
+        payload_bytes, _sigs = decode_envelope(pointer_bytes, where=POINTER)
+        decode_pointer_payload(payload_bytes, where=POINTER)
+    except SignatureError as error:
         raise CatalogueError(
             f"{source}: cached {POINTER} is not a pointer document of schema"
-            f" {POINTER_SCHEMA}"
-        )
+            f" {POINTER_SCHEMA} ({error})",
+            code="invalid_pointer",
+        ) from None
     keys_path = index_dir / KEYS_FILE
-    keys_doc: dict[str, Any] | None = None
+    keys_bytes: bytes | None = None
     if keys_path.is_file():
         try:
-            loaded_keys = json.loads(keys_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
+            keys_bytes = keys_path.read_bytes()
+        except OSError as error:
             raise CatalogueError(
-                f"{source}: cached {KEYS_FILE} cannot be read ({error})"
+                f"{source}: cached {KEYS_FILE} cannot be read ({error})",
+                code="pointer_unreachable",
             ) from None
-        if not isinstance(loaded_keys, dict):
-            raise CatalogueError(f"{source}: cached {KEYS_FILE} is not a JSON object")
-        keys_doc = loaded_keys
-    return pointer, keys_doc
+    return pointer_bytes, keys_bytes
 
 
 def _write_cached_index(
     source: str,
     index_dir: Path,
-    pointer: Mapping[str, Any],
-    keys_doc: Mapping[str, Any] | None,
+    pointer_bytes: bytes,
+    keys_bytes: bytes | None,
     *,
     prev_keys_version: int,
     prev_pointer_version: int,
 ) -> None:
-    _atomic_write_json(index_dir / POINTER, pointer)
-    if keys_doc is not None:
-        _atomic_write_json(index_dir / KEYS_FILE, keys_doc)
-    _atomic_write_json(
+    _atomic_write_bytes(index_dir / POINTER, pointer_bytes)
+    if keys_bytes is not None:
+        _atomic_write_bytes(index_dir / KEYS_FILE, keys_bytes)
+    _atomic_write_bytes(
         index_dir / _INDEX_STATE_FILE,
-        {
-            "source": source.rstrip("/") if "://" in source else source,
-            "keys_version": max(prev_keys_version, _doc_version(keys_doc)),
-            "pointer_version": max(prev_pointer_version, _doc_version(pointer)),
-        },
+        cbor.encode(
+            {
+                "source": source.rstrip("/") if "://" in source else source,
+                "keys_version": max(
+                    prev_keys_version, _doc_version(keys_bytes, is_keys=True)
+                ),
+                "pointer_version": max(
+                    prev_pointer_version, _doc_version(pointer_bytes)
+                ),
+            }
+        ),
     )
 
 
@@ -1076,53 +1128,73 @@ def _read_verified_pointer(
     home: Home,
     offline: bool = False,
 ) -> dict[str, Any]:
-    """Read `pointer.json` from *source* or *home*'s cache when offline and verify."""
+    """Read `pointer.cbor` from *source* or *home*'s cache when offline and verify."""
     is_http = urlparse(source).scheme in ("http", "https")
     if offline and is_http:
         idx_dir = home.index_dir(source)
-        pointer, keys_doc = _read_cached_index(source, idx_dir)
+        pointer_bytes, keys_bytes = _read_cached_index(source, idx_dir)
         min_keys_ver, min_ptr_ver = _read_index_state(idx_dir)
         try:
             verify_pointer(
-                pointer,
+                pointer_bytes,
                 verify_keys,
-                keys_doc=keys_doc if _needs_keys_doc(pointer, verify_keys) else None,
+                keys_doc=keys_bytes
+                if _needs_keys_doc(pointer_bytes, verify_keys)
+                else None,
                 min_version=min_ptr_ver,
                 min_keys_version=min_keys_ver,
             )
+            payload_bytes, _sigs = decode_envelope(pointer_bytes, where=POINTER)
+            return decode_pointer_payload(payload_bytes, where=POINTER)
         except SignatureError as error:
-            raise CatalogueError(f"{source}: {error}") from error
-        return pointer
+            raise CatalogueError(
+                f"{source}: {error}", code="pointer_verification_failed"
+            ) from error
 
-    pointer = _read_pointer(source)
+    pointer_bytes = _read_pointer_bytes(source)
     if not verify_keys:
-        return pointer
+        try:
+            payload_bytes, _sigs = decode_envelope(pointer_bytes, where=POINTER)
+            return decode_pointer_payload(payload_bytes, where=POINTER)
+        except SignatureError as error:
+            raise CatalogueError(
+                f"{source}: {POINTER} is not a pointer document of schema"
+                f" {POINTER_SCHEMA} ({error})",
+                code="invalid_pointer",
+            ) from None
     try:
-        keys_doc = _read_keys(source) if _needs_keys_doc(pointer, verify_keys) else None
+        needs_keys = _needs_keys_doc(pointer_bytes, verify_keys)
     except SignatureError as error:
-        raise CatalogueError(f"{source}: {error}") from error
+        raise CatalogueError(
+            f"{source}: {error}", code="pointer_verification_failed"
+        ) from error
+    keys_bytes = _read_keys_bytes(source) if needs_keys else None
     idx_dir = home.index_dir(source)
     with exclusive(home.locks / f"index-{idx_dir.name}.lock"):
         min_keys_ver, min_ptr_ver = _read_index_state(idx_dir)
         try:
             verify_pointer(
-                pointer,
+                pointer_bytes,
                 verify_keys,
-                keys_doc=keys_doc,
+                keys_doc=keys_bytes,
                 min_version=min_ptr_ver,
                 min_keys_version=min_keys_ver,
             )
+            payload_bytes, _sigs = decode_envelope(pointer_bytes, where=POINTER)
+            decoded = decode_pointer_payload(payload_bytes, where=POINTER)
         except SignatureError as error:
-            raise CatalogueError(f"{source}: {error}") from error
+            raise CatalogueError(
+                f"{source}: {error}", code="pointer_verification_failed"
+            ) from error
         _write_cached_index(
             source,
             idx_dir,
-            pointer,
-            keys_doc,
+            pointer_bytes,
+            keys_bytes,
             prev_keys_version=min_keys_ver,
             prev_pointer_version=min_ptr_ver,
         )
-    return pointer
+    return decoded
 
 
 def _parse_core(
@@ -1134,25 +1206,40 @@ def _parse_core(
 ) -> Listed:
     """Decode one tool's core blob into `Listed` and populate *deployments*."""
     if not isinstance(data, dict) or "tool" not in data or "versions" not in data:
-        raise CatalogueError(f"{where}: the core blob names no tool or versions")
+        actual = (
+            f"keys {sorted(data)}" if isinstance(data, dict) else type(data).__name__
+        )
+        raise CatalogueError(
+            f"{where}: core blob must be a CBOR map with 'tool' and 'versions',"
+            f" got {actual}",
+            code="invalid_core",
+        )
     try:
         record = Record.from_json(data["tool"], where=f"{where} tool")
     except RecordError as error:
         raise CatalogueError(
-            f"{where}: the tool's axis cannot be read: {error}"
+            f"{where}: the tool's axis cannot be read: {error}",
+            code="invalid_record",
         ) from error
     raw_versions = data["versions"]
     if not isinstance(raw_versions, list):
-        raise CatalogueError(f"{where}: versions is not a list")
+        raise CatalogueError(
+            f"{where}: versions must be a list, got {type(raw_versions).__name__}",
+            code="invalid_core",
+        )
     versions: list[str] = []
     hosts: dict[str, dict[str, Digest]] = {}
     yanked: dict[str, str] = {}
     published_at: dict[str, str] = {}
     dates: dict[str, str] = {}
     provenance: dict[str, dict[str, Any]] = {}
-    for entry in raw_versions:
+    for idx, entry in enumerate(raw_versions):
         if not isinstance(entry, dict) or not isinstance(entry.get("version"), str):
-            raise CatalogueError(f"{where}: a version entry is not one")
+            raise CatalogueError(
+                f"{where}: versions[{idx}] must be a map with string 'version',"
+                f" got {type(entry).__name__} ({entry!r})",
+                code="invalid_core",
+            )
         version = entry["version"]
         versions.append(version)
         if isinstance(entry.get("yanked"), str) and entry["yanked"]:
@@ -1165,14 +1252,19 @@ def _parse_core(
             provenance[version] = dict(entry["provenance"])
         raw_hosts = entry.get("hosts", {})
         if not isinstance(raw_hosts, dict):
-            raise CatalogueError(f"{where} {version}: hosts is not an object")
+            raise CatalogueError(
+                f"{where} {version}: hosts must be a map,"
+                f" got {type(raw_hosts).__name__}",
+                code="invalid_core",
+            )
         version_hosts: dict[str, Digest] = {}
         for host, raw_dep in raw_hosts.items():
             try:
                 dep = Deployment.from_json(raw_dep, where=f"{where} {version} {host}")
             except RecordError as error:
                 raise CatalogueError(
-                    f"{where} {version} {host}: invalid deployment: {error}"
+                    f"{where} {version} {host}: invalid deployment: {error}",
+                    code="invalid_core",
                 ) from error
             deployments[(name, version, str(host))] = dep
             version_hosts[str(host)] = dep.digest()
@@ -1225,14 +1317,8 @@ _HTTP_STATUS = re.compile(r": HTTP (\d{3})$")
 def _parse_pointer_entries(
     source: str, pointer: dict[str, Any]
 ) -> dict[str, dict[str, Any]]:
-    entries: dict[str, dict[str, Any]] = {}
-    for name, entry in sorted(pointer["tools"].items()):
-        if not isinstance(entry, dict) or not isinstance(entry.get("core"), str):
-            raise CatalogueError(f"{source}: the pointer's entry for {name} is not one")
-        if "surface" in entry and not isinstance(entry["surface"], str):
-            raise CatalogueError(f"{source}: the pointer's entry for {name} is not one")
-        entries[str(name)] = entry
-    return entries
+    del source
+    return {str(name): dict(entry) for name, entry in sorted(pointer["tools"].items())}
 
 
 def _transient_skip(skips: list[str]) -> bool:
@@ -1299,5 +1385,6 @@ def _tree(
         )
     except Exception as error:
         raise CatalogueError(
-            f"{where}: the tree {digest} cannot be read{_hint(error)}: {error}"
+            f"{where}: the tree {digest} cannot be read{_hint(error)}: {error}",
+            code="missing_object",
         ) from error

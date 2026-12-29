@@ -69,7 +69,7 @@ def _index(
     """An index directory listing *tools* with their versions."""
     index = root / "index"
     store = Store.create(index)
-    pointer: dict[str, object] = {}
+    pointer: dict[str, dict[str, Any]] = {}
 
     def blob(name: str, value: cbor.Value) -> Entry:
         data = cbor.encode(value)
@@ -120,7 +120,19 @@ def _index(
             sdata = Tree.of(surface_entries).encode()
             entry["surface"] = str(store.put(sdata))
         pointer[name] = entry
-    (index / "pointer.json").write_text(json.dumps({"schema": 2, "tools": pointer}))
+    from livery.toolroom import encode_envelope, encode_pointer_payload
+
+    (index / "pointer.cbor").write_bytes(
+        encode_envelope(
+            encode_pointer_payload(
+                tools={
+                    name: {**entry, "record": b"\x00" * 32}
+                    for name, entry in pointer.items()
+                },
+                version=1,
+            )
+        )
+    )
     return index
 
 
@@ -351,7 +363,8 @@ def test_write_stubs_refuses_when_an_index_object_cannot_be_read(
 
     def broken_obs(self: object, name: str, version: str) -> object:
         raise CatalogueError(
-            f"{name} {version}: the surface cannot be read"
+            f"{name} {version}: the surface cannot be read",
+            code="missing_surface",
         ) from MissingObject("sha256:00")
 
     monkeypatch.setattr(Catalogue, "observation", broken_obs)

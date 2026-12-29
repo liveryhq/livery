@@ -790,7 +790,7 @@ export function mountToolsApp(): void {
 
   async function boot(): Promise<void> {
     const [pointer, catalog] = await Promise.all([
-      client.fetchJsonOptional<PointerDocument>("pointer.json"),
+      client.fetchPointerOptional("pointer.cbor"),
       client.fetchJsonOptional<CatalogDocument>("catalog.json"),
     ]);
 

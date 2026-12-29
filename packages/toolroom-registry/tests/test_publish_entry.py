@@ -19,9 +19,13 @@ from typing import Any
 import pytest
 
 from livery.footman import Failed
+from livery.strongroom import TierListing, cbor
 from livery.toolroom import (
     KEYS_FILE,
+    KEYS_SCHEMA,
     POINTER,
+    ROLE_KEYS,
+    ROLE_POINTER,
     SSHSIG_KEYS_NAMESPACE,
     Catalogue,
     Home,
@@ -31,13 +35,17 @@ from livery.toolroom import (
     Surface,
     build_sk_sshsig_blob,
     build_ssh_sshsig_blob,
+    decode_envelope,
+    decode_keys_payload,
+    decode_pointer_payload,
     ed25519_public_key,
+    encode_envelope,
+    encode_pointer_payload,
     encode_sk_public_key,
     generate_keypair,
     key_id,
     verify_keys_document,
 )
-from livery.toolroom._signing import _canonical_json as canonical
 from livery.toolroom_registry import _index, _publish_entry, _tasks
 
 
@@ -221,7 +229,7 @@ def test_index_keygen_and_delegate_refusals_and_modes(
     # 3. delegate via --root-seed-env + --append rotation + expired refusal.
     root_seed, root_pub = generate_keypair()
     monkeypatch.setenv("ROOT_SEED_HEX", root_seed.hex())
-    keys_out = tmp_path / "keys.json"
+    keys_out = tmp_path / "keys.cbor"
     with pytest.raises(Failed, match="already expired"):
         _tasks.index_delegate(
             public_key=ci_pub,
@@ -235,8 +243,8 @@ def test_index_keygen_and_delegate_refusals_and_modes(
         out=str(keys_out),
         root_seed_env="ROOT_SEED_HEX",
     )
-    doc1 = json.loads(keys_out.read_text(encoding="utf-8"))
-    assert list(verify_keys_document(doc1, root_pub)) == [key_id(ci_pub)]
+    raw1 = keys_out.read_bytes()
+    assert list(verify_keys_document(raw1, root_pub)) == [key_id(ci_pub)]
 
     # Append a second delegated key keeping the first active key.
     _tasks.index_delegate(
@@ -246,8 +254,8 @@ def test_index_keygen_and_delegate_refusals_and_modes(
         root_seed_env="ROOT_SEED_HEX",
         append=True,
     )
-    doc2 = json.loads(keys_out.read_text(encoding="utf-8"))
-    assert set(verify_keys_document(doc2, root_pub)) == {
+    raw2 = keys_out.read_bytes()
+    assert set(verify_keys_document(raw2, root_pub)) == {
         key_id(ci_pub),
         key_id(ci_pub2),
     }
@@ -277,15 +285,15 @@ def test_index_keygen_and_delegate_refusals_and_modes(
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", _fake_ssh_keygen)
-    sk_keys_out = tmp_path / "sk-keys.json"
+    sk_keys_out = tmp_path / "sk-keys.cbor"
     _tasks.index_delegate(
         public_key=ci_pub,
         expires="2099-01-01T00:00:00Z",
         out=str(sk_keys_out),
         root_ssh_key=str(fake_key),
     )
-    sk_doc = json.loads(sk_keys_out.read_text(encoding="utf-8"))
-    assert list(verify_keys_document(sk_doc, sk_pub_str)) == [key_id(ci_pub)]
+    sk_raw = sk_keys_out.read_bytes()
+    assert list(verify_keys_document(sk_raw, sk_pub_str)) == [key_id(ci_pub)]
 
     # 5. delegate via inline ssh-ed25519 public key + --ssh-program (1Password)
     #    and via a .pub file directly.
@@ -317,7 +325,7 @@ def test_index_keygen_and_delegate_refusals_and_modes(
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", _fake_op_sign)
-    op_keys_out = tmp_path / "op-keys.json"
+    op_keys_out = tmp_path / "op-keys.cbor"
     _tasks.index_delegate(
         public_key=ci_pub,
         expires="2099-01-01T00:00:00Z",
@@ -326,13 +334,14 @@ def test_index_keygen_and_delegate_refusals_and_modes(
         ssh_program="/Applications/1Password.app/Contents/MacOS/op-ssh-sign",
     )
     assert seen_programs == ["/Applications/1Password.app/Contents/MacOS/op-ssh-sign"]
-    op_doc = json.loads(op_keys_out.read_text(encoding="utf-8"))
-    assert op_doc["signatures"][0]["alg"] == "ssh-ed25519"
-    assert list(verify_keys_document(op_doc, op_pub)) == [key_id(ci_pub)]
+    op_raw = op_keys_out.read_bytes()
+    _op_payload, op_sigs = decode_envelope(op_raw)
+    assert op_sigs[0]["alg"] == "ssh-ed25519"
+    assert list(verify_keys_document(op_raw, op_pub)) == [key_id(ci_pub)]
 
     op_pub_file = tmp_path / "op-root.pub"
     op_pub_file.write_text(op_pub_line + "\n", encoding="utf-8")
-    op_keys_out2 = tmp_path / "op-keys-2.json"
+    op_keys_out2 = tmp_path / "op-keys-2.cbor"
     _tasks.index_delegate(
         public_key=ci_pub,
         expires="2099-01-01T00:00:00Z",
@@ -340,8 +349,8 @@ def test_index_keygen_and_delegate_refusals_and_modes(
         root_ssh_key=str(op_pub_file),
     )
     assert seen_programs[-1] == "ssh-keygen"
-    op_doc2 = json.loads(op_keys_out2.read_text(encoding="utf-8"))
-    assert list(verify_keys_document(op_doc2, op_pub)) == [key_id(ci_pub)]
+    op_raw2 = op_keys_out2.read_bytes()
+    assert list(verify_keys_document(op_raw2, op_pub)) == [key_id(ci_pub)]
 
     # 6. --ssh-agent override, missing socket refusal, and 1Password agent
     #    auto-discovery (when SSH_AUTH_SOCK is unset or active agent lacks key).
@@ -370,7 +379,7 @@ def test_index_keygen_and_delegate_refusals_and_modes(
             _tasks.index_delegate(
                 public_key=ci_pub,
                 expires="2099-01-01T00:00:00Z",
-                out=str(tmp_path / "bad-agent.json"),
+                out=str(tmp_path / "bad-agent.cbor"),
                 root_ssh_key=op_pub_line,
                 ssh_agent=str(tmp_path / "missing.sock"),
             )
@@ -378,7 +387,7 @@ def test_index_keygen_and_delegate_refusals_and_modes(
     _tasks.index_delegate(
         public_key=ci_pub,
         expires="2099-01-01T00:00:00Z",
-        out=str(tmp_path / "explicit-agent.json"),
+        out=str(tmp_path / "explicit-agent.cbor"),
         root_ssh_key=op_pub_line,
         ssh_agent=str(fake_op_sock),
     )
@@ -390,7 +399,7 @@ def test_index_keygen_and_delegate_refusals_and_modes(
     _tasks.index_delegate(
         public_key=ci_pub,
         expires="2099-01-01T00:00:00Z",
-        out=str(tmp_path / "auto-unset.json"),
+        out=str(tmp_path / "auto-unset.cbor"),
         root_ssh_key=op_pub_line,
     )
     assert seen_socks == [str(fake_op_sock)]
@@ -401,7 +410,7 @@ def test_index_keygen_and_delegate_refusals_and_modes(
     _tasks.index_delegate(
         public_key=ci_pub,
         expires="2099-01-01T00:00:00Z",
-        out=str(tmp_path / "auto-fallback.json"),
+        out=str(tmp_path / "auto-fallback.cbor"),
         root_ssh_key=op_pub_line,
     )
     assert seen_socks == ["/tmp/launchd-default.sock", str(fake_op_sock)]
@@ -418,7 +427,7 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
     ci_pub = _tasks.index_keygen(out=str(ci_seed_file))
     ci_seed_hex = ci_seed_file.read_text(encoding="ascii").strip()
 
-    # 2. Primary + backup FIDO2 root keys; backup signs keys.json via --root-sig.
+    # 2. Primary + backup FIDO2 root keys; backup signs keys.cbor via --root-sig.
     primary_seed, _ = generate_keypair()
     backup_seed, _ = generate_keypair()
     primary_root = encode_sk_public_key(
@@ -429,20 +438,21 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
     )
 
     unsigned_keys = {
-        "schema": 1,
+        "schema": KEYS_SCHEMA,
+        "role": ROLE_KEYS,
         "version": 1,
         "keys": [
             {
                 "key": ci_pub,
                 "keyid": key_id(ci_pub),
                 "expires": "2099-01-01T00:00:00Z",
-                "role": "pointer",
+                "role": ROLE_POINTER,
             }
         ],
     }
     sig_blob = build_sk_sshsig_blob(
         backup_seed,
-        canonical(unsigned_keys),
+        cbor.encode(unsigned_keys),
         namespace=SSHSIG_KEYS_NAMESPACE,
         application="ssh:backup",
     )
@@ -453,7 +463,7 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         + "\n-----END SSH SIGNATURE-----\n",
         encoding="utf-8",
     )
-    keys_file = tmp_path / "keys.json"
+    keys_file = tmp_path / "keys.cbor"
     _tasks.index_delegate(
         public_key=ci_pub,
         expires="2099-01-01T00:00:00Z",
@@ -486,14 +496,14 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
     # 4. Refusals in _publish_entry before touching R2.
     with pytest.raises(Failed, match="not found"):
         _publish_entry.sign_and_publish_index(tmp_path / "no-index", environ={})
-    bad_json = tmp_path / "bad-json"
-    bad_json.mkdir()
-    (bad_json / POINTER).write_text("{bad", encoding="utf-8")
+    bad_cbor = tmp_path / "bad-cbor"
+    bad_cbor.mkdir()
+    (bad_cbor / POINTER).write_bytes(b"\xff\x01")
     with pytest.raises(Failed, match="cannot read"):
-        _publish_entry.sign_and_publish_index(bad_json, environ={})
-    (bad_json / POINTER).write_text("[]", encoding="utf-8")
-    with pytest.raises(Failed, match="must be a JSON object"):
-        _publish_entry.sign_and_publish_index(bad_json, environ={})
+        _publish_entry.sign_and_publish_index(bad_cbor, environ={})
+    (bad_cbor / POINTER).write_bytes(encode_envelope(cbor.encode([])))
+    with pytest.raises(Failed, match="payload must be a CBOR map"):
+        _publish_entry.sign_and_publish_index(bad_cbor, environ={})
     with pytest.raises(Failed, match="unset or empty"):
         _publish_entry.sign_and_publish_index(index_dir, environ={})
     with pytest.raises(Failed, match="malformed Ed25519 seed"):
@@ -566,7 +576,7 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         assert "publish dry-run" in capsys.readouterr().out
         assert not state.objects
 
-        # Real publish: objects/* uploaded BEFORE keys.json BEFORE pointer.json!
+        # Real publish: objects/* uploaded BEFORE keys.cbor BEFORE pointer.cbor!
         assert (
             _publish_entry.main(
                 [
@@ -603,7 +613,7 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         assert list(cat.tools) == ["demo"]
         assert cat.tools["demo"].versions == ("1.2.3",)
 
-        # Second publish with keys.json in index_dir skips immutable objects.
+        # Second publish with keys.cbor in index_dir skips immutable objects.
         state.put_order.clear()
         outcome = _publish_entry.sign_and_publish_index(
             index_dir,
@@ -646,7 +656,7 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         assert "publish dry-run (tools-livery-sh)" in capsys.readouterr().out
 
         # HTTP previous_index: 404 refuses unless bootstrap=True is explicit;
-        # live URL verifies pointer.json signature and enforces immutability.
+        # live URL verifies pointer.cbor signature and enforces immutability.
         with pytest.raises(ValueError, match=r"HTTP 404.*--bootstrap"):
             _index.build(
                 records_dir,
@@ -755,17 +765,16 @@ def test_published_digests_from_url_sends_explicit_user_agent(
     from livery.toolroom_registry import _index
 
     seed, pub = generate_keypair()
-    signed_ptr = json.dumps(
-        sign_document(
-            {
-                "schema": 2,
-                "version": 1,
-                "expires": "2099-01-01T00:00:00Z",
-                "tools": {},
-            },
-            seed,
-        )
-    ).encode()
+    signed_ptr = sign_document(
+        {
+            "schema": 1,
+            "role": ROLE_POINTER,
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "tools": {},
+        },
+        seed,
+    )
     seen_headers: list[dict[str, str]] = []
 
     def _fake_urlopen(req: object, timeout: float = 0) -> io.BytesIO:
@@ -826,8 +835,8 @@ def test_cloudflare_child_env_allowlists_and_excludes_signing_seed(
     seed, pub = generate_keypair()
     index_dir = tmp_path / "idx"
     index_dir.mkdir()
-    (index_dir / POINTER).write_text(
-        json.dumps({"schema": 1, "tools": {}}) + "\n", encoding="utf-8"
+    (index_dir / POINTER).write_bytes(
+        encode_envelope(encode_pointer_payload(tools={}, version=1))
     )
     spawn_env = {**parent_env, "TOOLROOM_SIGNING_SEED": seed.hex()}
     captured_envs: list[dict[str, str]] = []
@@ -870,7 +879,7 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
         _tasks.index_keygen(out=str(git_repo / "sub" / "seed.hex"))
 
     # 2. index_delegate validates --expires BEFORE invoking ssh-keygen,
-    #    refuses tampered keys.json on --append, bumps version, and prints keys.
+    #    refuses tampered keys.cbor on --append, bumps version, and prints keys.
     root_seed, root_pub = generate_keypair()
     ci1_seed, ci1_pub = generate_keypair()
     _ci2_seed, ci2_pub = generate_keypair()
@@ -888,7 +897,7 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
         _tasks.index_delegate(
             public_key=ci1_pub,
             expires="2099-01-01",
-            out=str(tmp_path / "k.json"),
+            out=str(tmp_path / "k.cbor"),
             root_ssh_key="ssh-ed25519 AAAA",
         )
     assert ssh_calls == []
@@ -896,12 +905,12 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
         _tasks.index_delegate(
             public_key=ci1_pub,
             expires="2020-01-01T00:00:00Z",
-            out=str(tmp_path / "k.json"),
+            out=str(tmp_path / "k.cbor"),
             root_ssh_key="ssh-ed25519 AAAA",
         )
     assert ssh_calls == []
 
-    keys_path = tmp_path / "keys.json"
+    keys_path = tmp_path / "keys.cbor"
     _tasks.index_delegate(
         public_key=ci1_pub,
         expires="2099-01-01T00:00:00Z",
@@ -911,10 +920,11 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
     out1 = capsys.readouterr().out
     assert key_id(ci1_pub) in out1
     assert "2099-01-01T00:00:00Z" in out1
-    doc1 = json.loads(keys_path.read_text(encoding="utf-8"))
+    payload1, sigs1 = decode_envelope(keys_path.read_bytes())
+    doc1 = decode_keys_payload(payload1)
     assert doc1["version"] == 1
 
-    # Tampering with keys.json causes --append to refuse before copying or signing!
+    # Tampering with keys.cbor causes --append to refuse before copying or signing!
     tampered = dict(doc1)
     tampered["keys"] = [
         *doc1["keys"],
@@ -922,11 +932,11 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
             "key": rogue_pub,
             "keyid": key_id(rogue_pub),
             "expires": "2099-01-01T00:00:00Z",
-            "role": "pointer",
+            "role": ROLE_POINTER,
         },
     ]
-    tampered_path = tmp_path / "tampered-keys.json"
-    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    tampered_path = tmp_path / "tampered-keys.cbor"
+    tampered_path.write_bytes(encode_envelope(cbor.encode(tampered), sigs1))
     with pytest.raises(Failed, match="refusing --append on untrusted or tampered"):
         _tasks.index_delegate(
             public_key=ci2_pub,
@@ -936,7 +946,7 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
             append=True,
         )
 
-    # Valid --append verifies existing keys.json, keeps ci1, adds ci2, bumps version.
+    # Valid --append verifies existing keys.cbor, keeps ci1, adds ci2, bumps version.
     _tasks.index_delegate(
         public_key=ci2_pub,
         expires="2099-06-01T00:00:00Z",
@@ -947,9 +957,11 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
     )
     out2 = capsys.readouterr().out
     assert key_id(ci1_pub) in out2 and key_id(ci2_pub) in out2
-    doc2 = json.loads(keys_path.read_text(encoding="utf-8"))
+    raw2 = keys_path.read_bytes()
+    payload2, _sigs2 = decode_envelope(raw2)
+    doc2 = decode_keys_payload(payload2)
     assert doc2["version"] == 2
-    assert set(verify_keys_document(doc2, root_pub, min_version=2)) == {
+    assert set(verify_keys_document(raw2, root_pub, min_version=2)) == {
         key_id(ci1_pub),
         key_id(ci2_pub),
     }
@@ -975,7 +987,8 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
     idx1 = tmp_path / "idx1"
     fixed_now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
     _index.build(records_dir, idx1, sign_seed=ci1_seed, now=fixed_now)
-    ptr1 = json.loads((idx1 / POINTER).read_text(encoding="utf-8"))
+    ptr1_payload, _ = decode_envelope((idx1 / POINTER).read_bytes())
+    ptr1 = decode_pointer_payload(ptr1_payload)
     assert ptr1["version"] == 1
     assert ptr1["expires"] == "2026-07-01T12:00:00Z"
 
@@ -987,7 +1000,8 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
         sign_seed=ci1_seed,
         now=fixed_now,
     )
-    ptr2 = json.loads((idx2 / POINTER).read_text(encoding="utf-8"))
+    ptr2_payload, _ = decode_envelope((idx2 / POINTER).read_bytes())
+    ptr2 = decode_pointer_payload(ptr2_payload)
     assert ptr2["version"] == 2
     assert ptr2["expires"] == "2026-07-01T12:00:00Z"
 
@@ -1009,7 +1023,8 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
         environ={"TOOLROOM_SIGNING_SEED": ci1_seed.hex()},
         now=fixed_now,
     )
-    ptr3 = json.loads((idx3 / POINTER).read_text(encoding="utf-8"))
+    ptr3_payload, _ = decode_envelope((idx3 / POINTER).read_bytes())
+    ptr3 = decode_pointer_payload(ptr3_payload)
     assert ptr3["version"] == 3
     assert ptr3["expires"] == "2026-07-01T12:00:00Z"
 
@@ -1017,23 +1032,17 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
     #    fails on tampered signatures or missing file.
     near_exp = (fixed_now + timedelta(days=29)).strftime("%Y-%m-%dT%H:%M:%SZ")
     safe_exp = (fixed_now + timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    near_keys = tmp_path / "near-keys.json"
-    safe_keys = tmp_path / "safe-keys.json"
-    near_keys.write_text(
-        json.dumps(
-            sign_keys_document(
-                root_seed, [DelegatedKey(ci1_pub, expires=near_exp)], version=1
-            )
-        ),
-        encoding="utf-8",
+    near_keys = tmp_path / "near-keys.cbor"
+    safe_keys = tmp_path / "safe-keys.cbor"
+    near_keys.write_bytes(
+        sign_keys_document(
+            root_seed, [DelegatedKey(ci1_pub, expires=near_exp)], version=1
+        )
     )
-    safe_keys.write_text(
-        json.dumps(
-            sign_keys_document(
-                root_seed, [DelegatedKey(ci1_pub, expires=safe_exp)], version=1
-            )
-        ),
-        encoding="utf-8",
+    safe_keys.write_bytes(
+        sign_keys_document(
+            root_seed, [DelegatedKey(ci1_pub, expires=safe_exp)], version=1
+        )
     )
     assert (
         _tasks.validate_index_keys_file(safe_keys, root_keys=root_pub, now=fixed_now)
@@ -1054,21 +1063,15 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
     # Gate step check_index_keys reads [toolroom-publish] keys + root-key.
     gate_ws = tmp_path / "gate-ws"
     gate_ws.mkdir()
-    (gate_ws / "keys.json").write_text(
-        safe_keys.read_text(encoding="utf-8"), encoding="utf-8"
-    )
+    (gate_ws / "keys.cbor").write_bytes(safe_keys.read_bytes())
     (gate_ws / "workshop.toml").write_text(
-        f'[toolroom-publish]\nkeys = "keys.json"\nroot-key = "{root_pub}"\n',
+        f'[toolroom-publish]\nkeys = "keys.cbor"\nroot-key = "{root_pub}"\n',
         encoding="utf-8",
     )
     # Using a real future key passes check_index_keys; near-expiry key fails it.
-    (gate_ws / "keys.json").write_text(
-        keys_path.read_text(encoding="utf-8"), encoding="utf-8"
-    )
+    (gate_ws / "keys.cbor").write_bytes(keys_path.read_bytes())
     _tasks.check_index_keys(SimpleNamespace(root=gate_ws))
-    (gate_ws / "keys.json").write_text(
-        near_keys.read_text(encoding="utf-8"), encoding="utf-8"
-    )
+    (gate_ws / "keys.cbor").write_bytes(near_keys.read_bytes())
     with pytest.raises(Failed, match="toolroom index keys check failed"):
         _tasks.check_index_keys(SimpleNamespace(root=gate_ws))
 
@@ -1308,3 +1311,155 @@ def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
     empty_ws = tmp_path / "consumer-ws"
     empty_ws.mkdir()
     _tasks.check_index_immutability(SimpleNamespace(root=empty_ws))
+
+
+def test_sign_and_publish_unions_remote_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sign_and_publish_index unions live listing.cbor unless delete_stale=True."""
+    seed, pub = generate_keypair()
+    local_listing = TierListing(
+        store_id=b"\x01" * 16,
+        packs=("pack-b.idx", "pack-c.idx"),
+        loose=(b"\x02" * 32, b"\x04" * 32),
+    )
+    remote_listing = TierListing(
+        store_id=b"\x99" * 16,
+        packs=("pack-a.idx", "pack-b.idx"),
+        loose=(b"\x01" * 32, b"\x02" * 32),
+    )
+    response_mode: dict[str, Any] = {"status": 200, "body": remote_listing.encode()}
+    seen_paths: list[str] = []
+
+    class _ListingHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+        def do_GET(self) -> None:
+            seen_paths.append(self.path)
+            status = response_mode["status"]
+            assert isinstance(status, int)
+            if status != 200:
+                self.send_response(status)
+                self.end_headers()
+                return
+            body = response_mode["body"]
+            assert isinstance(body, bytes)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/cbor")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ListingHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    index_url = f"http://127.0.0.1:{server.server_port}/idx"
+
+    def _make_index(name: str) -> Path:
+        target = tmp_path / name
+        target.mkdir()
+        (target / POINTER).write_bytes(
+            encode_envelope(
+                encode_pointer_payload(
+                    tools={}, version=1, expires="2099-01-01T00:00:00Z"
+                )
+            )
+        )
+        (target / "listing.cbor").write_bytes(local_listing.encode())
+        return target
+
+    uploaded_listings: list[bytes] = []
+
+    def _fake_upload(
+        cmd: list[str], *, env: dict[str, str], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        del env
+        target = current_target["path"]
+        uploaded_listings.append((target / "listing.cbor").read_bytes())
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+    current_target: dict[str, Path] = {}
+    monkeypatch.setattr(subprocess, "run", _fake_upload)
+    env = {"TOOLROOM_SIGNING_SEED": seed.hex()}
+
+    try:
+        # 1. delete_stale=False + HTTP 200 -> unions sorted unique packs and loose.
+        idx_200 = _make_index("idx-200")
+        current_target["path"] = idx_200
+        seen_paths.clear()
+        uploaded_listings.clear()
+        _publish_entry.sign_and_publish_index(
+            idx_200,
+            bucket="tools-bucket",
+            root_keys=pub,
+            index_url=index_url,
+            delete_stale=False,
+            environ=env,
+        )
+        assert seen_paths == ["/idx/listing.cbor"]
+        assert len(uploaded_listings) == 1
+        merged = TierListing.decode(uploaded_listings[0])
+        assert merged.store_id == local_listing.store_id
+        assert merged.packs == ("pack-a.idx", "pack-b.idx", "pack-c.idx")
+        assert merged.loose == (b"\x01" * 32, b"\x02" * 32, b"\x04" * 32)
+        assert (idx_200 / "listing.cbor").read_bytes() == uploaded_listings[0]
+
+        # 2. delete_stale=False + HTTP 404 leaves local listing.cbor intact.
+        response_mode["status"] = 404
+        idx_404 = _make_index("idx-404")
+        current_target["path"] = idx_404
+        seen_paths.clear()
+        uploaded_listings.clear()
+        _publish_entry.sign_and_publish_index(
+            idx_404,
+            bucket="tools-bucket",
+            root_keys=pub,
+            index_url=index_url,
+            delete_stale=False,
+            environ=env,
+        )
+        assert seen_paths == ["/idx/listing.cbor"]
+        assert uploaded_listings == [local_listing.encode()]
+        assert (idx_404 / "listing.cbor").read_bytes() == local_listing.encode()
+
+        # 3. delete_stale=False + HTTP 500 -> fails cleanly naming HTTP 500.
+        response_mode["status"] = 500
+        idx_500 = _make_index("idx-500")
+        current_target["path"] = idx_500
+        seen_paths.clear()
+        uploaded_listings.clear()
+        with pytest.raises(Failed, match="HTTP 500"):
+            _publish_entry.sign_and_publish_index(
+                idx_500,
+                bucket="tools-bucket",
+                root_keys=pub,
+                index_url=index_url,
+                delete_stale=False,
+                environ=env,
+            )
+        assert seen_paths == ["/idx/listing.cbor"]
+        assert uploaded_listings == []
+        assert (idx_500 / "listing.cbor").read_bytes() == local_listing.encode()
+
+        # 4. delete_stale=True -> skips fetching remote listing.cbor.
+        response_mode["status"] = 500
+        idx_stale = _make_index("idx-stale")
+        current_target["path"] = idx_stale
+        seen_paths.clear()
+        uploaded_listings.clear()
+        _publish_entry.sign_and_publish_index(
+            idx_stale,
+            bucket="tools-bucket",
+            root_keys=pub,
+            index_url=index_url,
+            delete_stale=True,
+            environ=env,
+        )
+        assert seen_paths == []
+        assert uploaded_listings == [local_listing.encode()]
+        assert (idx_stale / "listing.cbor").read_bytes() == local_listing.encode()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

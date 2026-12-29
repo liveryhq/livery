@@ -281,8 +281,10 @@ def test_a_tool_the_catalogue_does_not_list_refuses_naming_the_site(tmp_path):
         match=r"no record of black; the catalogue lists ruff; required by a/b",
     ):
         resolve_lock(catalogue, [Requirement("black", site="a/b")], hosts=THREE)
-    with pytest.raises(CatalogueError, match=r"no record of black"):
+    with pytest.raises(CatalogueError) as raised:
         catalogue.listed("black")
+    assert raised.value.code == "unknown_tool"
+    assert "black" in str(raised.value)
 
 
 def test_floors_no_version_reaches_refuse_naming_each_floor_and_its_site(tmp_path):
@@ -356,21 +358,34 @@ def test_a_lock_file_off_the_shape_is_refused_naming_the_file(tmp_path):
 
 
 def test_an_index_that_is_not_one_is_refused_naming_the_source(tmp_path):
-    from livery.toolroom import Home
+    from livery.strongroom import cbor as _cbor
+    from livery.toolroom import Home, encode_envelope
 
     home = Home(tmp_path / "home")
-    with pytest.raises(CatalogueError, match=r"no pointer can be read"):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(tmp_path / "nowhere"), home=home)
+    assert raised.value.code == "pointer_unreachable"
     index = tmp_path / "index"
     index.mkdir()
-    (index / "pointer.json").write_text('{"schema": 2, "tools": {"ruff": "x"}}')
-    with pytest.raises(
-        CatalogueError, match=r"the pointer's entry for ruff is not one"
-    ):
+    (index / "pointer.cbor").write_bytes(
+        encode_envelope(
+            {
+                "schema": 1,
+                "role": "pointer",
+                "algorithm": "sha256",
+                "tools": {"ruff": "x"},
+            }
+        )
+    )
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=home)
-    (index / "pointer.json").write_text('{"schema": 1, "tools": {}}')
-    with pytest.raises(CatalogueError, match=r"not a pointer document of schema 2"):
+    assert raised.value.code == "invalid_pointer"
+    (index / "pointer.cbor").write_bytes(
+        _cbor.encode([_cbor.encode({"schema": 99, "role": "pointer", "tools": {}}), []])
+    )
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=home)
+    assert raised.value.code == "invalid_pointer"
 
 
 # --- resolution -------------------------------------------------------------------
@@ -571,12 +586,19 @@ def test_the_catalogue_reads_the_same_deployments_from_the_records_and_the_index
     from_records = Catalogue.of_records(root)
 
     # An index laid out as the build lays it out: one core blob per tool.
+    from livery.toolroom import encode_envelope, encode_pointer_payload
+
     index = tmp_path / "index"
     store = Store.create(index)
-    pointer: dict[str, object] = {}
+    pointer: dict[str, dict[str, object]] = {}
     for record in (tea, _delegated("ruff", "0.16.4")):
-        pointer[record.name] = {"core": str(_core_blob(store, record)), "record": "x"}
-    (index / "pointer.json").write_text(json.dumps({"schema": 2, "tools": pointer}))
+        pointer[record.name] = {
+            "core": str(_core_blob(store, record)),
+            "record": b"\x01" * 32,
+        }
+    (index / "pointer.cbor").write_bytes(
+        encode_envelope(encode_pointer_payload(tools=pointer, version=1))
+    )
 
     from_index = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
     assert set(from_index.tools) == {"ruff", "tea"}
@@ -654,7 +676,21 @@ def _tree_entry(store: Any, name: str, entries: list[Any]) -> Any:
 
 
 def _pointer(index: Path, tools: dict[str, Any]) -> None:
-    (index / "pointer.json").write_text(json.dumps({"schema": 2, "tools": tools}))
+    from livery.toolroom import encode_envelope, encode_pointer_payload
+
+    normalized: dict[str, dict[str, Any]] = {}
+    for name, entry in tools.items():
+        if isinstance(entry, dict):
+            row = dict(entry)
+            rec = row.get("record")
+            if isinstance(rec, str) and not rec.startswith("sha256:"):
+                row["record"] = b"\x02" * 32
+            normalized[name] = row
+        else:
+            normalized[name] = entry
+    (index / "pointer.cbor").write_bytes(
+        encode_envelope(encode_pointer_payload(tools=normalized, version=1))
+    )
 
 
 def test_an_index_version_whose_reading_is_off_its_shape_is_refused(tmp_path):
@@ -712,14 +748,22 @@ def test_an_index_version_whose_reading_is_off_its_shape_is_refused(tmp_path):
         },
     )
     catalogue = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
-    with pytest.raises(CatalogueError, match=r"ruff 1.0.0: the surface cannot be read"):
+    with pytest.raises(CatalogueError) as raised:
         catalogue.observation("ruff", "1.0.0")
-    with pytest.raises(CatalogueError, match=r"ruff 1.1.0: the surface is not one"):
+    assert raised.value.code == "invalid_surface"
+    assert "ruff" in str(raised.value) and "1.0.0" in str(raised.value)
+    with pytest.raises(CatalogueError) as raised:
         catalogue.observation("ruff", "1.1.0")
-    with pytest.raises(CatalogueError, match=r"ruff 1.2.0: the version was never read"):
+    assert raised.value.code == "invalid_surface"
+    assert "ruff" in str(raised.value) and "1.1.0" in str(raised.value)
+    with pytest.raises(CatalogueError) as raised:
         catalogue.observation("ruff", "1.2.0")
-    with pytest.raises(CatalogueError, match=r"ruff 1.3.0: the version was never read"):
+    assert raised.value.code == "missing_surface"
+    assert "ruff" in str(raised.value) and "1.2.0" in str(raised.value)
+    with pytest.raises(CatalogueError) as raised:
         catalogue.observation("ruff", "1.3.0")
+    assert raised.value.code == "missing_surface"
+    assert "ruff" in str(raised.value) and "1.3.0" in str(raised.value)
 
 
 def test_an_index_whose_core_blobs_are_off_their_shape_refuses_naming_the_tool(
@@ -737,54 +781,105 @@ def test_an_index_whose_core_blobs_are_off_their_shape_refuses_naming_the_tool(
     missing = "sha256:" + "0" * 64
 
     # Invalid pointer surface field type.
-    _pointer(index, {"ruff": {"core": missing, "surface": 123}})
-    with pytest.raises(
-        CatalogueError, match=r"the pointer's entry for ruff is not one"
-    ):
+    (index / "pointer.cbor").write_bytes(
+        _cbor.encode(
+            [
+                _cbor.encode(
+                    {
+                        "schema": 1,
+                        "role": "pointer",
+                        "algorithm": "sha256",
+                        "tools": {
+                            "ruff": {
+                                "core": b"\x00" * 32,
+                                "record": b"\x00" * 32,
+                                "surface": 123,
+                            }
+                        },
+                    }
+                ),
+                [],
+            ]
+        )
+    )
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=home)
+    assert raised.value.code == "invalid_pointer"
+    assert "ruff" in str(raised.value) and "surface" in str(raised.value)
 
     # Invalid core digest string.
-    _pointer(index, {"ruff": {"core": "not-a-digest"}})
-    with pytest.raises(CatalogueError, match=r"invalid core digest"):
+    (index / "pointer.cbor").write_bytes(
+        _cbor.encode(
+            [
+                _cbor.encode(
+                    {
+                        "schema": 1,
+                        "role": "pointer",
+                        "algorithm": "sha256",
+                        "tools": {
+                            "ruff": {
+                                "core": "not-a-digest",
+                                "record": b"\x00" * 32,
+                            }
+                        },
+                    }
+                ),
+                [],
+            ]
+        )
+    )
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=home).listed("ruff")
+    assert raised.value.code == "invalid_pointer"
+    assert "ruff" in str(raised.value) and "core" in str(raised.value)
 
     # A core blob the pointer names and no source holds.
     _pointer(index, {"ruff": {"core": missing, "record": "x"}})
-    with pytest.raises(
-        CatalogueError, match=r"index ruff: the core blob sha256:0+ cannot be read"
-    ):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=home).listed("ruff")
+    assert raised.value.code == "missing_object"
+    assert "ruff" in str(raised.value)
 
     # A core blob with no tool or versions key.
     bare = store.put(canonical({}))
     _pointer(index, {"ruff": {"core": str(bare), "record": "x"}})
-    with pytest.raises(CatalogueError, match=r"names no tool or versions"):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=Home(tmp_path / "home2")).listed("ruff")
+    assert raised.value.code == "invalid_core"
+    assert "ruff" in str(raised.value)
 
     # A tool axis that is not a record's axis.
     odd = store.put(canonical({"tool": {"nope": 1}, "versions": []}))
     _pointer(index, {"ruff": {"core": str(odd), "record": "x"}})
-    with pytest.raises(CatalogueError, match=r"the tool's axis cannot be read"):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=Home(tmp_path / "home3")).listed("ruff")
+    assert raised.value.code == "invalid_record"
+    assert "ruff" in str(raised.value)
 
     # A versions field that is not a list, or contains a malformed version entry.
     axis = _delegated("ruff", "1.0.0").to_json()
     bad_list = store.put(canonical({"tool": axis, "versions": "nope"}))
     _pointer(index, {"ruff": {"core": str(bad_list), "record": "x"}})
-    with pytest.raises(CatalogueError, match=r"versions is not a list"):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=Home(tmp_path / "home4")).listed("ruff")
+    assert raised.value.code == "invalid_core"
+    assert "ruff" in str(raised.value)
 
     bad_entry = store.put(canonical({"tool": axis, "versions": [1]}))
     _pointer(index, {"ruff": {"core": str(bad_entry), "record": "x"}})
-    with pytest.raises(CatalogueError, match=r"a version entry is not one"):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=Home(tmp_path / "home5")).listed("ruff")
+    assert raised.value.code == "invalid_core"
+    assert "ruff" in str(raised.value)
 
     bad_hosts = store.put(
         canonical({"tool": axis, "versions": [{"version": "1.0.0", "hosts": []}]})
     )
     _pointer(index, {"ruff": {"core": str(bad_hosts), "record": "x"}})
-    with pytest.raises(CatalogueError, match=r"hosts is not an object"):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=Home(tmp_path / "home6")).listed("ruff")
+    assert raised.value.code == "invalid_core"
+    assert "ruff" in str(raised.value)
 
     bad_dep = store.put(
         canonical(
@@ -795,18 +890,42 @@ def test_an_index_whose_core_blobs_are_off_their_shape_refuses_naming_the_tool(
         )
     )
     _pointer(index, {"ruff": {"core": str(bad_dep), "record": "x"}})
-    with pytest.raises(CatalogueError, match=r"invalid deployment"):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=Home(tmp_path / "home7")).listed("ruff")
+    assert raised.value.code == "invalid_core"
+    assert "ruff" in str(raised.value)
 
-    # Invalid surface digest string refuses on observation().
+    # Invalid surface digest string refuses on pointer decode.
     good_core = store.put(
         canonical({"tool": axis, "versions": [{"version": "1.0.0", "date": ""}]})
     )
-    _pointer(index, {"ruff": {"core": str(good_core), "surface": "bad-digest"}})
-    with pytest.raises(CatalogueError, match=r"invalid surface digest"):
+    (index / "pointer.cbor").write_bytes(
+        _cbor.encode(
+            [
+                _cbor.encode(
+                    {
+                        "schema": 1,
+                        "role": "pointer",
+                        "algorithm": "sha256",
+                        "tools": {
+                            "ruff": {
+                                "core": bytes.fromhex(good_core.encoded),
+                                "record": b"\x02" * 32,
+                                "surface": "bad-digest",
+                            }
+                        },
+                    }
+                ),
+                [],
+            ]
+        )
+    )
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index(str(index), home=Home(tmp_path / "home8")).observation(
             "ruff", "1.0.0"
         )
+    assert raised.value.code == "invalid_pointer"
+    assert "ruff" in str(raised.value) and "surface" in str(raised.value)
 
 
 def test_a_records_directory_skips_what_is_not_a_record(tmp_path):
@@ -823,21 +942,21 @@ def test_a_published_index_is_read_by_url_through_an_http_source(tmp_path, monke
         Home,
         _catalogue,
         _engine,
+        encode_envelope,
+        encode_pointer_payload,
         generate_keypair,
         sign_document,
     )
 
     seed, pub = generate_keypair()
-    signed = sign_document(
-        {
-            "schema": 2,
-            "version": 1,
-            "expires": "2099-01-01T00:00:00Z",
-            "tools": {},
-        },
+    served = sign_document(
+        encode_pointer_payload(
+            tools={},
+            version=1,
+            expires="2099-01-01T00:00:00Z",
+        ),
         seed,
     )
-    served = json.dumps(signed).encode("utf-8")
     asked: list[str] = []
 
     def download(url: str) -> bytes:
@@ -848,14 +967,15 @@ def test_a_published_index_is_read_by_url_through_an_http_source(tmp_path, monke
     catalogue = Catalogue.of_index(
         "https://x.test/index/", home=Home(tmp_path / "home"), index_key=pub
     )
-    assert catalogue.tools == {} and asked == ["https://x.test/index/pointer.json"]
+    assert catalogue.tools == {} and asked == ["https://x.test/index/pointer.cbor"]
     assert isinstance(_catalogue._source_of("https://x.test/index"), HttpSource)
 
     # An unsigned HTTP pointer is refused cleanly.
-    unsigned = json.dumps({"schema": 2, "tools": {}}).encode("utf-8")
+    unsigned = encode_envelope(encode_pointer_payload(tools={}, version=1))
     monkeypatch.setattr(_engine, "download", lambda url: unsigned)
-    with pytest.raises(CatalogueError, match=r"unsigned document"):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_index("https://x.test/index/", home=Home(tmp_path / "home2"))
+    assert raised.value.code == "pointer_verification_failed"
 
 
 def test_an_observation_is_read_from_the_index_and_refused_for_a_version_never_read(
@@ -926,14 +1046,18 @@ def test_an_observation_is_read_from_the_index_and_refused_for_a_version_never_r
     assert observed.platforms == ("Linux", "macOS")
     assert observed.help == "Ruff."
     assert "fix" in observed.verbs[""]["options"]
-    with pytest.raises(CatalogueError, match=r"ruff 1.1.0: the version was never read"):
+    with pytest.raises(CatalogueError) as raised:
         catalogue.observation("ruff", "1.1.0")
-    with pytest.raises(
-        CatalogueError, match=r"ruff 9.9.9: never read; the versions read"
-    ):
+    assert raised.value.code == "missing_surface"
+    assert "ruff" in str(raised.value) and "1.1.0" in str(raised.value)
+    with pytest.raises(CatalogueError) as raised:
         catalogue.observation("ruff", "9.9.9")
-    with pytest.raises(CatalogueError, match=r"no record of black"):
+    assert raised.value.code == "missing_surface"
+    assert "ruff" in str(raised.value) and "9.9.9" in str(raised.value)
+    with pytest.raises(CatalogueError) as raised:
         catalogue.observation("black", "1.0.0")
+    assert raised.value.code == "unknown_tool"
+    assert "black" in str(raised.value)
 
     # The records return the same observation for the same reading.
     records = tmp_path / "records"
@@ -951,10 +1075,10 @@ def test_an_observation_is_read_from_the_index_and_refused_for_a_version_never_r
     )
     record.save(records)
     assert Catalogue.of_records(records).observation("ruff", "1.0.0") == observed
-    with pytest.raises(
-        CatalogueError, match=r"ruff 2.0.0: never read; the versions read"
-    ):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.of_records(records).observation("ruff", "2.0.0")
+    assert raised.value.code == "missing_surface"
+    assert "ruff" in str(raised.value) and "2.0.0" in str(raised.value)
 
 
 def test_the_index_is_read_on_demand_a_tool_at_a_time_and_surface_only_when_asked(
@@ -982,9 +1106,10 @@ def test_the_index_is_read_on_demand_a_tool_at_a_time_and_surface_only_when_aske
             "gone": {"core": missing, "record": "x"},
         },
     )
-    assert read_pointer(str(index))["schema"] == 2
-    with pytest.raises(CatalogueError, match=r"no pointer can be read"):
+    assert read_pointer(str(index))["schema"] == 1
+    with pytest.raises(CatalogueError) as raised:
         read_pointer(str(tmp_path / "nowhere"))
+    assert raised.value.code == "pointer_unreachable"
     catalogue = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
     assert sorted(catalogue.tools) == ["gone", "tea"]  # the pointer's names
     listed = catalogue.listed("tea")
@@ -995,14 +1120,14 @@ def test_the_index_is_read_on_demand_a_tool_at_a_time_and_surface_only_when_aske
     )
     assert catalogue.listed("tea") is listed  # read once
     # Surface tree is only fetched on observation().
-    with pytest.raises(
-        CatalogueError, match=r"tea surface: the tree sha256:2+ cannot be read"
-    ):
+    with pytest.raises(CatalogueError) as raised:
         catalogue.observation("tea", "1.0.0")
-    with pytest.raises(
-        CatalogueError, match=r"gone: the core blob sha256:2+ cannot be read"
-    ):
+    assert raised.value.code == "missing_object"
+    assert "tea" in str(raised.value)
+    with pytest.raises(CatalogueError) as raised:
         catalogue.listed("gone")
+    assert raised.value.code == "missing_object"
+    assert "gone" in str(raised.value)
     _ = canonical
 
 
@@ -1041,7 +1166,11 @@ def test_the_fingerprint_moves_with_a_file_and_the_build_record_gates_on_it(tmp_
     assert build_current(index) is False  # no record, no pointer
     (index / BUILD_FILE).write_text('{"schema": 1}')
     assert build_current(index) is False  # a record, no pointer
-    (index / "pointer.json").write_text('{"schema": 2, "tools": {}}')
+    from livery.toolroom import encode_envelope, encode_pointer_payload
+
+    (index / "pointer.cbor").write_bytes(
+        encode_envelope(encode_pointer_payload(tools={}, version=1))
+    )
     for off_shape in (
         "not json",
         "[]",
@@ -1387,11 +1516,15 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     missing_digest = Digest("sha256", "0" * 64)
     _pointer(index, {"ruff": {"core": str(missing_digest), "record": "bad"}})
     cat5 = Catalogue.of_index(str(index), home=Home(tmp_path / "h5"))
-    with pytest.raises(CatalogueError, match="the tool index may have moved"):
+    with pytest.raises(CatalogueError) as raised:
         cat5.listed("ruff")
+    assert raised.value.code == "missing_object"
+    assert "ruff" in str(raised.value)
     # Second call does not loop or re-refresh the same tool.
-    with pytest.raises(CatalogueError, match="the tool index may have moved"):
+    with pytest.raises(CatalogueError) as raised:
         cat5.listed("ruff")
+    assert raised.value.code == "missing_object"
+    assert "ruff" in str(raised.value)
 
     # Missing version tree before observation() with unchanged pointer refuses cleanly.
     old_core6, old_st6, old_v6, _old_sb6 = _build_entry(about_old, dep_old, surf_old)
@@ -1408,8 +1541,10 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     cat6 = Catalogue.of_index(str(index), home=Home(tmp_path / "h6"))
     cat6.listed("ruff")
     _evict(old_v6.digest)
-    with pytest.raises(CatalogueError, match="the tool index may have moved"):
+    with pytest.raises(CatalogueError) as raised:
         cat6.observation("ruff", "1.0.0")
+    assert raised.value.code == "missing_object"
+    assert "ruff" in str(raised.value)
 
     # Missing surface blob with unreadable pointer on refresh refuses cleanly.
     old_core7, old_st7, _old_v7, old_sb7 = _build_entry(about_old, dep_old, surf_old)
@@ -1426,9 +1561,11 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     )
     cat7 = Catalogue.of_index(str(index), home=Home(tmp_path / "h7"))
     cat7.listed("ruff")
-    (index / "pointer.json").write_text("{broken", encoding="utf-8")
-    with pytest.raises(CatalogueError, match="the tool index may have moved"):
+    (index / "pointer.cbor").write_bytes(b"\xff\x00broken")
+    with pytest.raises(CatalogueError) as raised:
         cat7.observation("ruff", "1.0.0")
+    assert raised.value.code == "invalid_surface"
+    assert "ruff" in str(raised.value)
 
 
 def test_catalogue_retries_transient_http_fetches_and_stops_on_404(
@@ -1584,8 +1721,10 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
         skips=skips_always,
     )
     cat2 = Catalogue(lazy2, deployments2, local_store2)
-    with pytest.raises(CatalogueError, match="cannot be read"):
+    with pytest.raises(CatalogueError) as raised:
         cat2.listed("ruff")
+    assert raised.value.code == "missing_object"
+    assert "ruff" in str(raised.value)
     assert pauses == [_fetch.BACKOFF * i for i in range(1, _fetch.TRIES)]
 
 
@@ -1634,8 +1773,9 @@ def test_yanked_versions_are_skipped_by_lock_resolution_and_named_when_none_left
     assert idx_cat.listed("tea").yanked == {"1.1.0": "compromised release"}
     assert idx_cat.listed("tea").published_at["1.0.0"] == "2026-01-01T00:00:00Z"
     assert idx_cat.listed("tea").provenance["1.0.0"] == {"method": "checksum"}
-    with pytest.raises(CatalogueError, match=r"the version was never read"):
+    with pytest.raises(CatalogueError) as raised:
         idx_cat.observation("tea", "1.0.0")
+    assert raised.value.code == "missing_surface"
 
     locked = resolve_lock(cat, [Requirement("tea")], hosts=THREE)
     assert locked.tools["tea"].version == "1.0.0"
@@ -1819,10 +1959,11 @@ def test_layered_catalogue_resolves_disjoint_tools_records_sources_and_refuses_c
     assert records_source({}, tmp_path) is None
     explicit_idx = Catalogue.from_table(tmp_path, {}, home=home, index=str(base_dir))
     assert explicit_idx.source_of("ruff") == str(base_dir)
-    with pytest.raises(CatalogueError, match="is not a directory"):
+    with pytest.raises(CatalogueError) as raised:
         Catalogue.from_table(
             tmp_path, {"index": str(base_dir), "records": "no-such-dir"}, home=home
         )
+    assert raised.value.code == "invalid_config"
 
 
 def test_lock_and_home_edge_cases_for_full_coverage(tmp_path: Path) -> None:

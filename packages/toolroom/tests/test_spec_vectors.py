@@ -298,10 +298,15 @@ def test_ed25519_vector(case: dict[str, Any]) -> None:
 @pytest.mark.parametrize("case", _params("signing.json", "pointer_cases"))
 def test_pointer_signing_vector(case: dict[str, Any]) -> None:
     now = datetime.fromisoformat(case["now"].replace("Z", "+00:00"))
+    keys_doc = (
+        bytes.fromhex(case["keys_cbor_hex"])
+        if case["keys_cbor_hex"] is not None
+        else None
+    )
     kid = verify_pointer(
-        case["pointer"],
+        bytes.fromhex(case["pointer_cbor_hex"]),
         case["root_key"],
-        keys_doc=case["keys_doc"],
+        keys_doc=keys_doc,
         now=now,
     )
     assert kid == case["expected_keyid"]
@@ -310,14 +315,19 @@ def test_pointer_signing_vector(case: dict[str, Any]) -> None:
 @pytest.mark.parametrize("case", _params("signing.json", "pointer_refusals"))
 def test_pointer_signing_refusal_vector(case: dict[str, Any]) -> None:
     now = datetime.fromisoformat(case["now"].replace("Z", "+00:00"))
+    keys_doc = (
+        bytes.fromhex(case["keys_cbor_hex"])
+        if case["keys_cbor_hex"] is not None
+        else None
+    )
     with pytest.raises(SignatureError) as raised:
         verify_pointer(
-            case["pointer"],
+            bytes.fromhex(case["pointer_cbor_hex"]),
             case["root_key"],
-            keys_doc=case["keys_doc"],
+            keys_doc=keys_doc,
             now=now,
         )
-    assert case["reason"] in str(raised.value)
+    assert raised.value.code == case["code"]
 
 
 @pytest.mark.parametrize("case", _params("stubs.json", "ir_cases"))

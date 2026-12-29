@@ -375,10 +375,14 @@ def test_env_allow_host_stat_caching_delegated_graph_and_home_sweep(
     assert removed2 == 0 and "boom" in err2
 
     # source_mark works on both records directories and index pointers.
+    from livery.toolroom import encode_envelope, encode_pointer_payload
+
     assert source_mark(str(records_dir))
     idx = tmp_path / "idx"
     idx.mkdir()
-    (idx / "pointer.json").write_text('{"schema": 2, "tools": {}}', encoding="utf-8")
+    (idx / "pointer.cbor").write_bytes(
+        encode_envelope(encode_pointer_payload(tools={}, version=1))
+    )
     assert source_mark(str(idx)).startswith("sha256:")
 
 
@@ -480,10 +484,12 @@ def test_env_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
     assert env.remove() is True
     assert (env.directory / "user-note.txt").is_file()
 
+    from livery.toolroom import encode_envelope, encode_pointer_payload
+
     index = tmp_path / "idx"
     ObjectStore.create(index)
-    (index / "pointer.json").write_text(
-        '{"schema": 2, "tools": {}}\n', encoding="utf-8"
+    (index / "pointer.cbor").write_bytes(
+        encode_envelope(encode_pointer_payload(tools={}, version=1))
     )
     assert Catalogue.at(str(index), home=home).tools == {}
 

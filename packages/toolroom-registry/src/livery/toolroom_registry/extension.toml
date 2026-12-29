@@ -7,7 +7,7 @@ description = "Toolroom registry publisher: generates the Tier-1 isolated tools-
 api-version = 1
 plugin = "livery.toolroom_registry"
 
-# Gate step verifying keys.json against pinned root keys and failing if the
+# Gate step verifying keys.cbor against pinned root keys and failing if the
 # active delegated pointer signing key is expired or within 30 days of expiry.
 [phases.security.toolroom-keys]
 main = "livery.toolroom_registry._tasks:check_index_keys"
@@ -17,7 +17,7 @@ platform-independent = true
 per-file = false
 reads = [
     { glob = "workshop.toml" },
-    { glob = "**/keys.json" },
+    { glob = "**/keys.cbor" },
 ]
 
 # Gate step verifying record artifact digests and published-at timestamps
@@ -48,7 +48,7 @@ doc = "target Cloudflare R2 bucket name holding the published toolroom index"
 
 [contract.root.toolroom-publish.delete-stale]
 types = ["bool"]
-doc = "whether remote keys absent from the built index are deleted after pointer.json updates; false when absent"
+doc = "whether remote keys absent from the built index are deleted after pointer.cbor updates; false when absent"
 
 [contract.root.toolroom-publish.environment]
 types = ["str"]
@@ -68,7 +68,7 @@ doc = "live HTTP(S) base URL of the published index used to enforce artifact dig
 
 [contract.root.toolroom-publish.keys]
 types = ["str"]
-doc = "workspace-relative path to root-signed keys.json delegation document copied beside pointer.json"
+doc = "workspace-relative path to root-signed keys.cbor delegation envelope copied beside pointer.cbor"
 
 [contract.root.toolroom-publish.prefix]
 types = ["str"]
@@ -83,7 +83,7 @@ name = "tools-publish"
 name-from = "toolroom-publish.environment"
 
 [credentials.toolroom-signing-seed]
-doc = "rotating online Ed25519 signing seed for toolroom pointer.json"
+doc = "rotating online Ed25519 signing seed for toolroom pointer.cbor"
 access = "write"
 reads-as = "TOOLROOM_SIGNING_SEED"
 secret = "TOOLROOM_SIGNING_SEED"
@@ -124,7 +124,7 @@ publishes = "tools-index"
 paths = ["dist/tools-index"]
 retention-days = 1
 entries = [
-    "toolroom.index.build --into=dist/tools-index --from-contract",
+    "toolroom.index.build --into=dist/tools-index --from-contract --bootstrap",
 ]
 note = "Build the unsigned strongroom index and verify digest immutability against the live pointer."
 
@@ -137,4 +137,4 @@ collects = "tools-index"
 isolated = "livery.toolroom_registry._publish_entry"
 isolated-package = "livery-toolroom-registry"
 isolated-with = ["livery-extensions-cloudflare"]
-note = "Sign pointer.json with the rotating online key, verify against pinned root keys, and sync atomically to Cloudflare R2 in Tier 1 isolation."
+note = "Sign pointer.cbor with the rotating online key, verify against pinned root keys, and sync atomically to Cloudflare R2 in Tier 1 isolation."

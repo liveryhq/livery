@@ -667,7 +667,7 @@ def test_notes_addition_skips_check_with_toolroom_registry_and_stale_root_dir_re
         assert res.skip_check is True
         assert res.skip_docs is True
 
-    # Editing keys.json, immutability.jsonl, or records/** wakes the matching
+    # Editing keys.cbor, immutability.jsonl, or records/** wakes the matching
     # toolroom-registry security steps (while notes/foo.md wakes neither).
     from livery.workshop import _influence
 
@@ -683,7 +683,7 @@ def test_notes_addition_skips_check_with_toolroom_registry_and_stale_root_dir_re
     ).runs
     assert _influence.select(
         keys_step.inputs,
-        _influence.Changes(work, ("packages/toolroom-registry/keys.json",)),
+        _influence.Changes(work, ("packages/toolroom-registry/keys.cbor",)),
     ).whole
     assert _influence.select(
         immut_step.inputs,
@@ -696,18 +696,16 @@ def test_notes_addition_skips_check_with_toolroom_registry_and_stale_root_dir_re
         ),
     ).whole
 
-    # Adding keys.json inside a platform-neutral package's src/ wakes
+    # Adding keys.cbor inside a platform-neutral package's src/ wakes
     # security.toolroom-keys without escalating to full.
-    (work / "packages" / "site" / "src" / "keys.json").write_text(
-        "{}\n", encoding="utf-8"
-    )
+    (work / "packages" / "site" / "src" / "keys.cbor").write_bytes(b"\xa0")
     keys_res = _plan._classify_changes(
-        work, packages, ["packages/site/src/keys.json"], before=base_sha, store=store
+        work, packages, ["packages/site/src/keys.cbor"], before=base_sha, store=store
     )
     assert keys_res.tier == "platform-neutral"
     assert keys_res.skip_check is False
     assert "security.toolroom-keys" in keys_res.reason
-    (work / "packages" / "site" / "src" / "keys.json").unlink()
+    (work / "packages" / "site" / "src" / "keys.cbor").unlink()
 
     # Adding a brand-new top-level directory wakes the item watching "."!
     (work / "records").mkdir()
