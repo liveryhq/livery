@@ -2604,6 +2604,8 @@ def _make_link(target: Path, link: Path, *, arch: str = "x64") -> Path:
     """
     if sys.platform == "win32":
         return _launcher(target, link, arch=arch)
+    if link.is_symlink() or link.is_file():
+        link.unlink()
     try:
         symlink(target, link)
         return link
@@ -2622,13 +2624,18 @@ def _launcher(target: Path, link: Path, *, arch: str = "x64") -> Path:
     """
     if sys.platform == "win32":
         if is_script_target(target):
+            link.with_suffix(".exe").unlink(missing_ok=True)
             script = link.with_suffix(".cmd")
+            if script.is_symlink() or script.is_file():
+                script.unlink()
             script.write_text(
                 f'@echo off\n"{target}" %*\n', encoding="utf-8", newline="\r\n"
             )
             return script
         link.with_suffix(".cmd").unlink(missing_ok=True)
         return write_trampoline(link.with_suffix(".exe"), target, arch=arch)
+    if link.is_symlink() or link.is_file():
+        link.unlink()
     link.write_text(f'#!/bin/sh\nexec "{target}" "$@"\n', encoding="utf-8")
     link.chmod(link.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return link

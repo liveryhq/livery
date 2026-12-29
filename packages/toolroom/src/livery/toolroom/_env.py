@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import shlex
 import shutil
@@ -646,6 +647,18 @@ def _read_state_bytes(path: Path) -> bytes | None:
         return None
 
 
+def _legacy_previous_links(bin_dir: Path) -> tuple[str, ...]:
+    """Read managed link names from a legacy ``.links.json`` file, if present."""
+    manifest = bin_dir / ".links.json"
+    if manifest.is_symlink() or not manifest.is_file():
+        return ()
+    with contextlib.suppress(OSError, ValueError):
+        raw = json.loads(manifest.read_text(encoding="utf-8"))
+        if isinstance(raw, list) and all(isinstance(item, str) for item in raw):
+            return tuple(raw)
+    return ()
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write *data* atomically via a sibling temp file, skipping identical bytes."""
     existing = _read_state_bytes(path)
@@ -1157,7 +1170,11 @@ class Env:
         except EnvError:
             prior_state = {}
             prior_receipts = {}
-        previous_links = tuple(str(x) for x in prior_state.get("links", ()))
+        previous_links = (
+            tuple(str(x) for x in prior_state["links"])
+            if "links" in prior_state
+            else _legacy_previous_links(self.bin_dir)
+        )
 
         floor_map = floors or {}
         req_constraints: dict[str, list[Constraint]] = {}
