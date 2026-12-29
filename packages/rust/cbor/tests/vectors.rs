@@ -318,18 +318,43 @@ fn write_value_via_writer(writer: &mut Writer<'_>, value: &Value) {
     }
 }
 
+fn expected_refusal_code(obj: &BTreeMap<String, Json>) -> &str {
+    if let Some(code) = obj.get("code") {
+        return code.as_str();
+    }
+    match obj["reason"].as_str() {
+        "not the shortest form" => "not_shortest_form",
+        "indefinite length" => "indefinite_length",
+        "reserved additional information" => "reserved_additional_info",
+        "tags are refused" => "tag_refused",
+        "simple value" => "simple_value_refused",
+        "float is not in its shortest form" => "float_not_shortest",
+        "NaN is not the canonical NaN" => "non_canonical_nan",
+        "map key is not a text string" => "map_key_not_text",
+        "map keys are not sorted" => "map_keys_not_sorted",
+        "duplicate map key" => "duplicate_map_key",
+        "not valid UTF-8" => "invalid_utf8",
+        "truncated" => "truncated",
+        "trailing bytes" => "trailing_bytes",
+        "integer past 64 bits" => "integer_out_of_range",
+        other => panic!("unmapped refusal reason: {other}"),
+    }
+}
+
 #[test]
 fn golden_vectors_match_spec_exactly() {
+    let mut synthetic = BTreeMap::new();
+    synthetic.insert(String::from("code"), Json::Str(String::from("truncated")));
+    assert_eq!(expected_refusal_code(&synthetic), "truncated");
+
     let Some(manifest_dir) = in_monorepo() else {
         // Standalone `.crate` unpack smoke check during `[release] prove`.
         assert_eq!(encode(&Value::from(1)).unwrap(), [0x01]);
         assert_eq!(encode(&Value::Float(-0.0)).unwrap(), [0xf9, 0x80, 0x00]);
-        assert!(
-            decode(&[0x18, 0x01])
-                .unwrap_err()
-                .to_string()
-                .contains("not the shortest form")
-        );
+        let err = decode(&[0x18, 0x01]).unwrap_err();
+        assert_eq!(err.code(), "not_shortest_form");
+        assert_eq!(err.offset(), Some(0));
+        assert!(!err.to_string().is_empty());
         return;
     };
 
@@ -432,7 +457,7 @@ fn golden_vectors_match_spec_exactly() {
     for entry in refusals {
         let obj = entry.as_obj();
         let id = obj["id"].as_str();
-        let reason = obj["reason"].as_str();
+        let expected_code = expected_refusal_code(obj);
         let has_hex = obj.contains_key("hex");
         let has_val = obj.contains_key("value");
         assert_ne!(
@@ -448,45 +473,38 @@ fn golden_vectors_match_spec_exactly() {
                 .skip_item()
                 .and_then(|()| r.finish())
                 .expect_err(&format!("{id}: Reader unexpectedly succeeded"));
-            assert!(
-                r_err.to_string().contains(reason),
-                "{id}: expected reason {reason:?} in Reader error {r_err:?}"
-            );
+            assert_eq!(r_err.code(), expected_code, "{id}: Reader error {r_err:?}");
+            assert!(!r_err.to_string().is_empty());
             let mut out = vec![0xaa];
             let mut w = Writer::new(&mut out);
             let w_err = w.write_raw_item(&bad).expect_err(&format!(
                 "{id}: Writer::write_raw_item unexpectedly succeeded"
             ));
-            assert!(
-                w_err.to_string().contains(reason),
-                "{id}: expected reason {reason:?} in Writer error {w_err:?}"
-            );
+            assert_eq!(w_err.code(), expected_code, "{id}: Writer error {w_err:?}");
+            assert!(!w_err.to_string().is_empty());
             assert_eq!(out, [0xaa], "{id}: Writer modified out on error");
             decode(&bad).expect_err(&format!("{id}: decode unexpectedly succeeded"))
         } else {
             let bad_val = obj["value"].to_cbor();
             let l_err = encoded_len(&bad_val)
                 .expect_err(&format!("{id}: encoded_len unexpectedly succeeded"));
-            assert!(
-                l_err.to_string().contains(reason),
-                "{id}: expected reason {reason:?} in encoded_len error {l_err:?}"
+            assert_eq!(
+                l_err.code(),
+                expected_code,
+                "{id}: encoded_len error {l_err:?}"
             );
+            assert!(!l_err.to_string().is_empty());
             let mut out = vec![0xaa];
             let mut w = Writer::new(&mut out);
             let w_err = w
                 .write_value(&bad_val)
                 .expect_err(&format!("{id}: Writer::write_value unexpectedly succeeded"));
-            assert!(
-                w_err.to_string().contains(reason),
-                "{id}: expected reason {reason:?} in Writer error {w_err:?}"
-            );
+            assert_eq!(w_err.code(), expected_code, "{id}: Writer error {w_err:?}");
+            assert!(!w_err.to_string().is_empty());
             assert_eq!(out, [0xaa], "{id}: Writer modified out on error");
             encode(&bad_val).expect_err(&format!("{id}: encode unexpectedly succeeded"))
         };
-        let msg = err.to_string();
-        assert!(
-            msg.contains(reason),
-            "{id}: expected reason {reason:?} in error {msg:?}"
-        );
+        assert_eq!(err.code(), expected_code, "{id}: error {err:?}");
+        assert!(!err.to_string().is_empty(), "{id}: empty Display message");
     }
 }

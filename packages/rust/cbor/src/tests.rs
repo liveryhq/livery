@@ -202,7 +202,9 @@ fn f16_exhaustive_round_trip_and_non_canonical_nan_refusal() {
                 assert_eq!(encode(&decoded).unwrap(), bytes);
             } else {
                 let err = decode(&bytes).unwrap_err();
-                assert!(err.to_string().contains("NaN is not the canonical NaN"));
+                assert_eq!(err.code(), "non_canonical_nan");
+                assert_eq!(err.offset(), Some(0));
+                assert!(!err.to_string().is_empty());
             }
         } else {
             assert_eq!(f64_to_f16_exact(val), Some(bits16));
@@ -263,38 +265,28 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
     assert_eq!(decode(&encoded).unwrap(), wide);
 
     // Non-canonical float32 / float64 encodings of NaN and narrowable values.
-    assert!(
-        decode(&[0xfa, 0x3f, 0x80, 0x00, 0x00])
-            .unwrap_err()
-            .to_string()
-            .contains("float is not in its shortest form")
-    );
-    assert!(
-        decode(&[0xfb, 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
-            .unwrap_err()
-            .to_string()
-            .contains("float is not in its shortest form")
-    );
-    assert!(
-        decode(&[0xfa, 0x7f, 0xc0, 0x00, 0x00])
-            .unwrap_err()
-            .to_string()
-            .contains("NaN is not the canonical NaN")
-    );
-    assert!(
-        decode(&[0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
-            .unwrap_err()
-            .to_string()
-            .contains("NaN is not the canonical NaN")
-    );
+    let err = decode(&[0xfa, 0x3f, 0x80, 0x00, 0x00]).unwrap_err();
+    assert_eq!(err.code(), "float_not_shortest");
+    assert_eq!(err.offset(), Some(0));
+    let err = decode(&[0xfb, 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]).unwrap_err();
+    assert_eq!(err.code(), "float_not_shortest");
+    assert_eq!(err.offset(), Some(0));
+    let err = decode(&[0xfa, 0x7f, 0xc0, 0x00, 0x00]).unwrap_err();
+    assert_eq!(err.code(), "non_canonical_nan");
+    assert_eq!(err.offset(), Some(0));
+    let err = decode(&[0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]).unwrap_err();
+    assert_eq!(err.code(), "non_canonical_nan");
+    assert_eq!(err.offset(), Some(0));
 
     // 32-bit overflow-safe length truncation on 64-bit count.
     let err = decode(&[0x5b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]).unwrap_err();
-    assert!(err.to_string().contains("truncated"));
+    assert_eq!(err.code(), "truncated");
+    assert!(!err.to_string().is_empty());
     let err = decode(&[0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]).unwrap_err();
-    assert!(err.to_string().contains("truncated"));
+    assert_eq!(err.code(), "truncated");
+    assert!(!err.to_string().is_empty());
 
-    // All CodecError variants render the expected rule phrases.
+    // All CodecError variants expose distinct codes, offsets, and data-tailored diagnostics.
     let cases = [
         (
             CodecError::NotShortestForm {
@@ -302,84 +294,116 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
                 width: 1,
                 offset: 0,
             },
-            "not the shortest form: 1 in 1 bytes at offset 0",
+            "not_shortest_form",
+            Some(0),
+            "1",
         ),
         (
             CodecError::IndefiniteLength { offset: 2 },
-            "indefinite length at offset 2",
+            "indefinite_length",
+            Some(2),
+            "0xff",
         ),
         (
             CodecError::ReservedAdditionalInfo {
                 info: 28,
                 offset: 1,
             },
-            "reserved additional information 28 at offset 1",
+            "reserved_additional_info",
+            Some(1),
+            "0x1c",
         ),
         (
-            CodecError::TagRefused { tag: 0, offset: 0 },
-            "tag 0 at offset 0: tags are refused",
+            CodecError::TagRefused { tag: 42, offset: 0 },
+            "tag_refused",
+            Some(0),
+            "42",
         ),
         (
             CodecError::SimpleValueRefused {
-                value: 23,
+                value: 32,
                 offset: 0,
             },
-            "simple value 23 is refused at offset 0",
+            "simple_value_refused",
+            Some(0),
+            "0x20",
         ),
         (
             CodecError::FloatNotShortest {
                 width: 4,
                 offset: 0,
             },
-            "float is not in its shortest form: 4 bytes at offset 0",
+            "float_not_shortest",
+            Some(0),
+            "4",
         ),
         (
             CodecError::NonCanonicalNan { offset: 0 },
-            "NaN is not the canonical NaN f97e00 at offset 0",
+            "non_canonical_nan",
+            Some(0),
+            "0xf97e00",
         ),
         (
-            CodecError::MapKeyNotText { offset: 1 },
-            "map key is not a text string at offset 1",
+            CodecError::MapKeyNotText { offset: 5 },
+            "map_key_not_text",
+            Some(5),
+            "5",
         ),
         (
-            CodecError::MapKeysNotSorted { offset: 4 },
-            "map keys are not sorted at offset 4",
+            CodecError::MapKeysNotSorted { offset: 6 },
+            "map_keys_not_sorted",
+            Some(6),
+            "6",
         ),
         (
-            CodecError::DuplicateMapKey { offset: 4 },
-            "duplicate map key at offset 4",
+            CodecError::DuplicateMapKey { offset: 7 },
+            "duplicate_map_key",
+            Some(7),
+            "7",
         ),
         (
-            CodecError::InvalidUtf8 { offset: 1 },
-            "not valid UTF-8 at offset 1",
+            CodecError::InvalidUtf8 { offset: 8 },
+            "invalid_utf8",
+            Some(8),
+            "8",
         ),
         (
             CodecError::Truncated {
-                wanted: 2,
+                wanted: 10,
                 left: 1,
                 offset: 0,
             },
-            "truncated: 2 bytes wanted at offset 0, 1 left",
+            "truncated",
+            Some(0),
+            "10",
         ),
         (
-            CodecError::TrailingBytes { offset: 1 },
-            "trailing bytes after the item at offset 1",
+            CodecError::TrailingBytes { offset: 9 },
+            "trailing_bytes",
+            Some(9),
+            "9",
         ),
         (
             CodecError::IntegerOutOfRange { value: INT_MAX + 1 },
-            "integer past 64 bits: 18446744073709551616",
+            "integer_out_of_range",
+            None,
+            "18446744073709551616",
         ),
         (
             CodecError::MaxDepthExceeded { limit: MAX_DEPTH },
-            "nesting deeper than 512",
+            "max_depth_exceeded",
+            None,
+            "512",
         ),
         (
             CodecError::UnexpectedKind {
-                expected: ItemKind::Int,
+                expected: ItemKind::Bool,
                 found: ItemKind::Text,
                 offset: 3,
             },
-            "expected int, found text at offset 3",
+            "unexpected_kind",
+            Some(3),
+            "bool",
         ),
         (
             CodecError::IntegerNarrowing {
@@ -387,14 +411,18 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
                 value: -1,
                 offset: 2,
             },
-            "integer -1 out of range for u64 at offset 2",
+            "integer_narrowing",
+            Some(2),
+            "u64",
         ),
         (
             CodecError::ContainerLengthMismatch {
                 expected: 2,
                 actual: 1,
             },
-            "container length mismatch: expected 2 items, got 1",
+            "container_length_mismatch",
+            None,
+            "2",
         ),
     ];
     for (kind, expected) in [
@@ -409,8 +437,19 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
     ] {
         assert_eq!(format!("{kind}"), expected);
     }
-    for (err, expected) in cases {
-        assert_eq!(format!("{err}"), expected);
+    let mut seen_codes = alloc::collections::BTreeSet::new();
+    for (err, expected_code, expected_offset, expected_data_token) in cases {
+        assert_eq!(err.code(), expected_code);
+        assert!(
+            seen_codes.insert(expected_code),
+            "duplicate error code {expected_code}"
+        );
+        assert_eq!(err.offset(), expected_offset);
+        let rendered = format!("{err}");
+        assert!(
+            rendered.contains(expected_data_token),
+            "expected {expected_data_token:?} in {rendered:?}"
+        );
         let _: &dyn core::error::Error = &err;
     }
 
@@ -457,12 +496,10 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
     );
 
     // Nested tag refusal reaches `next_non_simple_item` directly.
-    assert!(
-        decode(&[0x81, 0xc0, 0x00])
-            .unwrap_err()
-            .to_string()
-            .contains("tags are refused")
-    );
+    let err = decode(&[0x81, 0xc0, 0x00]).unwrap_err();
+    assert_eq!(err.code(), "tag_refused");
+    assert_eq!(err.offset(), Some(1));
+    assert!(!err.to_string().is_empty());
 
     // Direct coverage for pure bitwise f32 <-> f64 helper edge cases.
     assert_eq!(f32_bits_to_f64(0x0000_0000).to_bits(), 0);

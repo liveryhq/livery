@@ -123,17 +123,16 @@ fn random_corpus_bijection_and_prefix_truncation() {
         // Every strict prefix must fail as truncated.
         for prefix_len in 0..bytes.len() {
             let err = decode(&bytes[..prefix_len]).expect_err("prefix must fail");
-            assert!(
-                err.to_string().contains("truncated"),
-                "unexpected error for prefix {prefix_len}: {err}"
-            );
+            assert_eq!(err.code(), "truncated", "prefix {prefix_len}: {err}");
+            assert!(!err.to_string().is_empty());
         }
 
         // Appending any trailing byte must fail as trailing bytes.
         let mut with_tail = bytes.clone();
         with_tail.push(0x00);
         let err = decode(&with_tail).expect_err("trailing byte must fail");
-        assert!(err.to_string().contains("trailing bytes"));
+        assert_eq!(err.code(), "trailing_bytes");
+        assert!(!err.to_string().is_empty());
     }
 }
 
@@ -153,7 +152,8 @@ fn widened_heads_and_floats_are_refused() {
     ];
     for bytes in bad_heads {
         let err = decode(&bytes).expect_err("widened head must fail");
-        assert!(err.to_string().contains("not the shortest form"));
+        assert_eq!(err.code(), "not_shortest_form");
+        assert!(!err.to_string().is_empty());
     }
 
     let bad_floats = [
@@ -168,10 +168,8 @@ fn widened_heads_and_floats_are_refused() {
     ];
     for bytes in bad_floats {
         let err = decode(&bytes).expect_err("non-shortest float must fail");
-        assert!(
-            err.to_string()
-                .contains("float is not in its shortest form")
-        );
+        assert_eq!(err.code(), "float_not_shortest");
+        assert!(!err.to_string().is_empty());
     }
 
     let bad_nans = [
@@ -186,32 +184,24 @@ fn widened_heads_and_floats_are_refused() {
     ];
     for bytes in bad_nans {
         let err = decode(&bytes).expect_err("non-canonical NaN must fail");
-        assert!(err.to_string().contains("NaN is not the canonical NaN"));
+        assert_eq!(err.code(), "non_canonical_nan");
+        assert!(!err.to_string().is_empty());
     }
 }
 
 #[test]
 fn map_key_mutations_and_dos_bounds() {
     // Unsorted by length ("aa" before "z") and by bytes ("b" before "a").
-    assert!(
-        decode(&[0xa2, 0x62, 0x61, 0x61, 0x01, 0x61, 0x7a, 0x02])
-            .unwrap_err()
-            .to_string()
-            .contains("map keys are not sorted")
-    );
-    assert!(
-        decode(&[0xa2, 0x61, 0x62, 0x01, 0x61, 0x61, 0x02])
-            .unwrap_err()
-            .to_string()
-            .contains("map keys are not sorted")
-    );
+    let err = decode(&[0xa2, 0x62, 0x61, 0x61, 0x01, 0x61, 0x7a, 0x02]).unwrap_err();
+    assert_eq!(err.code(), "map_keys_not_sorted");
+    assert!(!err.to_string().is_empty());
+    let err = decode(&[0xa2, 0x61, 0x62, 0x01, 0x61, 0x61, 0x02]).unwrap_err();
+    assert_eq!(err.code(), "map_keys_not_sorted");
+    assert!(!err.to_string().is_empty());
     // Duplicate key.
-    assert!(
-        decode(&[0xa2, 0x61, 0x61, 0x01, 0x61, 0x61, 0x02])
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate map key")
-    );
+    let err = decode(&[0xa2, 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]).unwrap_err();
+    assert_eq!(err.code(), "duplicate_map_key");
+    assert!(!err.to_string().is_empty());
 
     // Depth 512 passes, 513 fails for both arrays and maps on encode and decode.
     let mut arr_ok = Value::from(1);
@@ -228,26 +218,21 @@ fn map_key_mutations_and_dos_bounds() {
     assert_eq!(decode(&map_bytes).expect("depth 512 map decodes"), map_ok);
 
     let arr_too_deep = Value::Array(vec![arr_ok]);
-    assert!(
-        encode(&arr_too_deep)
-            .unwrap_err()
-            .to_string()
-            .contains("nesting deeper than 512")
-    );
+    let err = encode(&arr_too_deep).unwrap_err();
+    assert_eq!(err.code(), "max_depth_exceeded");
+    assert!(!err.to_string().is_empty());
     let mut map_too_deep = Map::new();
     map_too_deep.insert("a", map_ok);
-    assert!(
-        encode(&Value::Map(map_too_deep))
-            .unwrap_err()
-            .to_string()
-            .contains("nesting deeper than 512")
-    );
+    let err = encode(&Value::Map(map_too_deep)).unwrap_err();
+    assert_eq!(err.code(), "max_depth_exceeded");
+    assert!(!err.to_string().is_empty());
 
     // Truncated 64-bit length prefixes fail immediately in O(1) memory.
     for prefix in [0x5b_u8, 0x7b, 0x9b, 0xbb] {
         let mut input = vec![prefix];
         input.extend_from_slice(&u64::MAX.to_be_bytes());
         let err = decode(&input).expect_err("truncated uint64::MAX must fail");
-        assert!(err.to_string().contains("truncated"));
+        assert_eq!(err.code(), "truncated");
+        assert!(!err.to_string().is_empty());
     }
 }

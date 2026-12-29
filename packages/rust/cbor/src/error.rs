@@ -39,8 +39,10 @@ impl fmt::Display for ItemKind {
 
 /// Error returned when a value has no deterministic encoding or input bytes are invalid.
 ///
-/// The [`Display`](fmt::Display) message includes the rule phrase that identifies why
-/// encoding or decoding refused the input.
+/// [`CodecError::code`] returns a closed `snake_case` machine-readable code mapping 1:1
+/// to each variant, [`CodecError::offset`] reports the byte offset when applicable, and
+/// [`Display`](fmt::Display) renders a descriptive English diagnostic tailored to the
+/// offending input data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodecError {
     /// An argument used more bytes than the shortest encoding requires.
@@ -161,6 +163,56 @@ pub enum CodecError {
     },
 }
 
+impl CodecError {
+    /// Return the closed `snake_case` machine-readable error code for this variant.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::NotShortestForm { .. } => "not_shortest_form",
+            Self::IndefiniteLength { .. } => "indefinite_length",
+            Self::ReservedAdditionalInfo { .. } => "reserved_additional_info",
+            Self::TagRefused { .. } => "tag_refused",
+            Self::SimpleValueRefused { .. } => "simple_value_refused",
+            Self::FloatNotShortest { .. } => "float_not_shortest",
+            Self::NonCanonicalNan { .. } => "non_canonical_nan",
+            Self::MapKeyNotText { .. } => "map_key_not_text",
+            Self::MapKeysNotSorted { .. } => "map_keys_not_sorted",
+            Self::DuplicateMapKey { .. } => "duplicate_map_key",
+            Self::InvalidUtf8 { .. } => "invalid_utf8",
+            Self::Truncated { .. } => "truncated",
+            Self::TrailingBytes { .. } => "trailing_bytes",
+            Self::IntegerOutOfRange { .. } => "integer_out_of_range",
+            Self::MaxDepthExceeded { .. } => "max_depth_exceeded",
+            Self::UnexpectedKind { .. } => "unexpected_kind",
+            Self::IntegerNarrowing { .. } => "integer_narrowing",
+            Self::ContainerLengthMismatch { .. } => "container_length_mismatch",
+        }
+    }
+
+    /// Return the offending byte offset within the input slice, if applicable.
+    pub const fn offset(&self) -> Option<usize> {
+        match self {
+            Self::NotShortestForm { offset, .. }
+            | Self::IndefiniteLength { offset }
+            | Self::ReservedAdditionalInfo { offset, .. }
+            | Self::TagRefused { offset, .. }
+            | Self::SimpleValueRefused { offset, .. }
+            | Self::FloatNotShortest { offset, .. }
+            | Self::NonCanonicalNan { offset }
+            | Self::MapKeyNotText { offset }
+            | Self::MapKeysNotSorted { offset }
+            | Self::DuplicateMapKey { offset }
+            | Self::InvalidUtf8 { offset }
+            | Self::Truncated { offset, .. }
+            | Self::TrailingBytes { offset }
+            | Self::UnexpectedKind { offset, .. }
+            | Self::IntegerNarrowing { offset, .. } => Some(*offset),
+            Self::IntegerOutOfRange { .. }
+            | Self::MaxDepthExceeded { .. }
+            | Self::ContainerLengthMismatch { .. } => None,
+        }
+    }
+}
+
 impl fmt::Display for CodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -170,77 +222,85 @@ impl fmt::Display for CodecError {
                 offset,
             } => write!(
                 f,
-                "not the shortest form: {argument} in {width} bytes at offset {offset}"
+                "CBOR argument {argument} uses non-shortest {width}-byte encoding at offset {offset}"
             ),
-            Self::IndefiniteLength { offset } => {
-                write!(f, "indefinite length at offset {offset}")
-            }
-            Self::ReservedAdditionalInfo { info, offset } => {
-                write!(
-                    f,
-                    "reserved additional information {info} at offset {offset}"
-                )
-            }
-            Self::TagRefused { tag, offset } => {
-                write!(f, "tag {tag} at offset {offset}: tags are refused")
-            }
-            Self::SimpleValueRefused { value, offset } => {
-                write!(f, "simple value {value} is refused at offset {offset}")
-            }
-            Self::FloatNotShortest { width, offset } => {
-                write!(
-                    f,
-                    "float is not in its shortest form: {width} bytes at offset {offset}"
-                )
-            }
-            Self::NonCanonicalNan { offset } => {
-                write!(f, "NaN is not the canonical NaN f97e00 at offset {offset}")
-            }
-            Self::MapKeyNotText { offset } => {
-                write!(f, "map key is not a text string at offset {offset}")
-            }
-            Self::MapKeysNotSorted { offset } => {
-                write!(f, "map keys are not sorted at offset {offset}")
-            }
+            Self::IndefiniteLength { offset } => write!(
+                f,
+                "indefinite-length CBOR header or break byte (0xff) at offset {offset} (definite length required)"
+            ),
+            Self::ReservedAdditionalInfo { info, offset } => write!(
+                f,
+                "reserved CBOR additional information {info} (0x{info:02x}) at offset {offset}"
+            ),
+            Self::TagRefused { tag, offset } => write!(
+                f,
+                "CBOR tag {tag} refused at offset {offset} (tags are outside the deterministic subset)"
+            ),
+            Self::SimpleValueRefused { value, offset } => write!(
+                f,
+                "CBOR simple value {value} (0x{value:02x}) refused at offset {offset} (only false, true, and null are allowed)"
+            ),
+            Self::FloatNotShortest { width, offset } => write!(
+                f,
+                "{width}-byte IEEE 754 float at offset {offset} has a shorter exact representation"
+            ),
+            Self::NonCanonicalNan { offset } => write!(
+                f,
+                "non-canonical IEEE 754 NaN bit pattern at offset {offset} (canonical NaN is 0xf97e00)"
+            ),
+            Self::MapKeyNotText { offset } => write!(
+                f,
+                "CBOR map key at offset {offset} is not a UTF-8 text string (major type 3)"
+            ),
+            Self::MapKeysNotSorted { offset } => write!(
+                f,
+                "CBOR map key at offset {offset} sorts before previous key in canonical encoded byte order"
+            ),
             Self::DuplicateMapKey { offset } => {
-                write!(f, "duplicate map key at offset {offset}")
+                write!(f, "duplicate CBOR map key at offset {offset}")
             }
-            Self::InvalidUtf8 { offset } => {
-                write!(f, "not valid UTF-8 at offset {offset}")
-            }
+            Self::InvalidUtf8 { offset } => write!(
+                f,
+                "invalid UTF-8 in CBOR text payload starting at offset {offset}"
+            ),
             Self::Truncated {
                 wanted,
                 left,
                 offset,
             } => write!(
                 f,
-                "truncated: {wanted} bytes wanted at offset {offset}, {left} left"
+                "truncated CBOR input at offset {offset}: needed {wanted} byte(s), only {left} remaining"
             ),
-            Self::TrailingBytes { offset } => {
-                write!(f, "trailing bytes after the item at offset {offset}")
-            }
-            Self::IntegerOutOfRange { value } => {
-                write!(f, "integer past 64 bits: {value}")
-            }
+            Self::TrailingBytes { offset } => write!(
+                f,
+                "trailing unconsumed byte(s) starting at offset {offset} after top-level CBOR item"
+            ),
+            Self::IntegerOutOfRange { value } => write!(
+                f,
+                "integer {value} exceeds CBOR 65-bit range (-2^64..=2^64 - 1)"
+            ),
             Self::MaxDepthExceeded { limit } => {
-                write!(f, "nesting deeper than {limit}")
+                write!(f, "CBOR container nesting exceeds maximum depth of {limit}")
             }
             Self::UnexpectedKind {
                 expected,
                 found,
                 offset,
-            } => write!(f, "expected {expected}, found {found} at offset {offset}"),
+            } => write!(
+                f,
+                "expected CBOR {expected}, found {found} at offset {offset}"
+            ),
             Self::IntegerNarrowing {
                 target,
                 value,
                 offset,
             } => write!(
                 f,
-                "integer {value} out of range for {target} at offset {offset}"
+                "CBOR integer {value} at offset {offset} overflows target type {target}"
             ),
             Self::ContainerLengthMismatch { expected, actual } => write!(
                 f,
-                "container length mismatch: expected {expected} items, got {actual}"
+                "CBOR container item count mismatch: declared {expected}, observed {actual}"
             ),
         }
     }

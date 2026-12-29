@@ -66,6 +66,10 @@ once with exact capacity. Decoding caps upfront byte, text, array, and map alloc
 by remaining unconsumed input bytes so truncated 64-bit length prefixes fail immediately
 in constant memory.
 
+`CodecError::code()` returns a closed `snake_case` machine-readable code mapping 1:1 to
+each variant, `CodecError::offset()` reports the offending byte offset when applicable,
+and `Display` formats a descriptive diagnostic tailored to the offending input data.
+
 ## Formal verification
 
 The crate embeds 16 `#[cfg(kani)]` bounded model-checking proofs in `src/lib.rs`, run

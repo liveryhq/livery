@@ -41,13 +41,17 @@ livery-cbor = { version = "0.2", default-features = false }
 
 `tests/zero_alloc.rs` asserts these counts using a `#[global_allocator]` wrapper.
 
-## Iteration and bounds
+## Iteration, bounds, and errors
 
 `encode`, `encode_into`, `encoded_len`, `decode`, `read_raw_item`, `skip_item`, `Value`
 equality, and `Value` drop run iteratively with explicit stacks. Encoding and decoding
 enforce `MAX_DEPTH` (`512`). Decoding bounds upfront buffer and container allocations by
 remaining input length so truncated 64-bit length headers fail immediately in constant
 memory.
+
+`CodecError::code()` returns a closed `snake_case` machine-readable code mapping 1:1 to
+each variant, `CodecError::offset()` reports the offending byte offset when applicable,
+and `Display` renders a descriptive diagnostic tailored to the offending input data.
 
 ## Formal verification
 
