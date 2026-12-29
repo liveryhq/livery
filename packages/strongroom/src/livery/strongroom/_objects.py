@@ -7,17 +7,15 @@ import concurrent.futures
 import io
 import os
 import secrets
-import struct
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Collection, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
-from livery.strongroom import cbor
 from livery.strongroom._backends._local import (
     _WIN_RETRY_ATTEMPTS,
     LocalTierBackend,
@@ -31,7 +29,6 @@ from livery.strongroom._errors import (
     ErasedObject,
     FormatError,
     IntegrityError,
-    LockTimeout,
     ManifestError,
     MissingObject,
     Unreachable,
@@ -74,6 +71,7 @@ from livery.strongroom._formats._pack import (
     build_pack_and_idx,
     crc32c,
     decode_idx,
+    decode_pack_entry_header,
     pack_read_entry,
     rebuild_idx_from_pack,
 )
@@ -88,87 +86,8 @@ from livery.strongroom._formats._recipe import (
     SpanSeg,
 )
 from livery.strongroom._formats._records import TierListing, Tombstone, WriterLease
-from livery.strongroom._store import _PID_ALIVE
+from livery.strongroom._locks import TokenLock
 from livery.strongroom._tier import Grant, PolicyDenied, TierBackend
-
-
-class _SealLock:
-    """In-process and cross-process token-verified lock for sealing `index/midx`."""
-
-    def __init__(
-        self,
-        index_dir: Path,
-        *,
-        timeout: float = 10.0,
-        stale_ns: int = 300_000_000_000,
-    ) -> None:
-        self._index_dir = index_dir
-        self._lock_path = index_dir / "seal.lock"
-        self._thread_lock = threading.Lock()
-        self._token: str | None = None
-        self._timeout = timeout
-        self._stale_ns = stale_ns
-
-    def __enter__(self) -> None:
-        self._thread_lock.acquire()
-        try:
-            self._index_dir.mkdir(parents=True, exist_ok=True)
-            token = secrets.token_hex(16)
-            payload = cbor.encode(
-                {"pid": os.getpid(), "token": token, "at_ns": time.time_ns()}
-            )
-            deadline = time.monotonic() + self._timeout
-            while True:
-                tmp = self._index_dir / f".seal.{token}.lock.tmp"
-                fd = os.open(
-                    tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644
-                )
-                try:
-                    os.write(fd, payload)
-                finally:
-                    os.close(fd)
-                try:
-                    os.link(tmp, self._lock_path)
-                    unlink_atomic(tmp, missing_ok=True)
-                    self._token = token
-                    return
-                except FileExistsError:
-                    unlink_atomic(tmp, missing_ok=True)
-                try:
-                    raw = read_bytes_retry(self._lock_path)
-                    info = cbor.decode(raw)
-                    holder_pid = info.get("pid") if type(info) is dict else None
-                    at_ns = info.get("at_ns") if type(info) is dict else None
-                    dead = type(holder_pid) is int and not _PID_ALIVE(holder_pid)
-                    stale = (
-                        type(at_ns) is int and (time.time_ns() - at_ns) > self._stale_ns
-                    )
-                    if (dead or stale) and read_bytes_retry(self._lock_path) == raw:
-                        unlink_atomic(self._lock_path, missing_ok=True)
-                        continue
-                except (FileNotFoundError, cbor.CodecError):
-                    continue
-                if time.monotonic() >= deadline:
-                    raise LockTimeout("timed out acquiring seal lock")
-                time.sleep(0.005)
-        except BaseException:
-            self._thread_lock.release()
-            raise
-
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        try:
-            if self._token is not None:
-                try:
-                    raw = read_bytes_retry(self._lock_path)
-                    info = cbor.decode(raw)
-                    if type(info) is dict and info.get("token") == self._token:
-                        unlink_atomic(self._lock_path, missing_ok=True)
-                except (FileNotFoundError, cbor.CodecError):
-                    pass
-        finally:
-            self._token = None
-            self._thread_lock.release()
-
 
 ObjectLocation = Literal["unsealed", "packed", "loose", "erased", "absent"]
 KIND_HINT_BLOB: Final = 0
@@ -371,7 +290,13 @@ class ObjectEngine:
         self._arenas: list[_ThreadArena] = []
         self._tls = threading.local()
         self._vlog_lock = threading.Lock()
-        self._seal_lock = _SealLock(self._index_dir)
+        self._seal_lock = TokenLock(
+            self._index_dir / "seal.lock",
+            timeout=10.0,
+            stale_ns=300_000_000_000,
+            thread_lock=threading.Lock(),
+            label="seal lock",
+        )
         self._midx_lock = threading.Lock()
         self._midx: MultiPackIndex | None = None
         self._midx_stamp: tuple[int, int, int] | None = None
@@ -678,8 +603,24 @@ class ObjectEngine:
                 arena.payload_bytes = 0
         return list(merged.values())
 
+    def _has_dirty_entries(self) -> bool:
+        with self._arenas_lock:
+            arenas = list(self._arenas)
+        for arena in arenas:
+            with arena.lock:
+                if arena.entries:
+                    return True
+        return False
+
     def seal(self) -> list[str]:
         """Seal all dirty thread-local arenas into immutable pack/idx pairs."""
+        if (
+            not self._has_dirty_entries()
+            and not self._vlog_path.is_file()
+            and self._midx_path.is_file()
+        ):
+            self._load_midx_if_present()
+            return []
         with self._seal_lock:
             entries = self._collect_dirty_entries()
             written_packs: list[str] = []
@@ -706,12 +647,19 @@ class ObjectEngine:
                 self._load_midx_if_present()
             return written_packs
 
-    def _rebuild_midx_locked(self) -> MultiPackIndex:
+    def _rebuild_midx_locked(
+        self, *, exclude_packs: Collection[str] = ()
+    ) -> MultiPackIndex:
         self._load_midx_if_present()
+        excluded = set(exclude_packs)
         pack_names: list[str] = []
         records_by_digest: dict[bytes, MidxRecord] = {}
         if self._pack_dir.exists():
-            pack_files = sorted(self._pack_dir.glob("*.pack"))
+            pack_files = [
+                p
+                for p in sorted(self._pack_dir.glob("*.pack"))
+                if p.name not in excluded
+            ]
             for pack_id, pack_path in enumerate(pack_files, start=1):
                 idx_path = pack_path.with_suffix(".idx")
                 pack_raw = pack_path.read_bytes()
@@ -1014,20 +962,11 @@ class ObjectEngine:
         if length < 20:
             raise FormatError(f"truncated remote pack entry in {pack_key}")
         raw = source.get_range(pack_key, row.offset, length, grant=grant)
-        _kind_hint, encoding, flags, has_ref, plain_size, payload_len = (
-            struct.unpack_from(">BBBBQQ", raw, 0)
+        _kind_hint, encoding, plain_size, ref_digest, cursor, payload_len = (
+            decode_pack_entry_header(raw, 0)
         )
-        if flags != 0 or encoding != row.encoding or plain_size != row.plain_size:
+        if encoding != row.encoding or plain_size != row.plain_size:
             raise FormatError(f"remote pack entry header mismatch in {pack_key}")
-        cursor = 20
-        ref_digest: bytes | None = None
-        if has_ref == 1:
-            if len(raw) < cursor + DIGEST_SIZE:
-                raise FormatError(f"remote pack entry ref truncated in {pack_key}")
-            ref_digest = raw[cursor : cursor + DIGEST_SIZE]
-            cursor += DIGEST_SIZE
-        elif has_ref != 0:
-            raise FormatError(f"invalid remote pack has_ref {has_ref}")
         payload = raw[cursor : cursor + payload_len]
         if len(payload) != payload_len or crc32c(payload) != row.crc32c:
             raise IntegrityError(f"remote pack entry CRC mismatch in {pack_key}")
@@ -1227,6 +1166,8 @@ class ObjectEngine:
         unlink_atomic(self._extracted_dir / digest.hex(), missing_ok=True)
 
         with self._seal_lock:
+            superseded: set[str] = set()
+            written: set[str] = set()
             if self._pack_dir.exists():
                 for pack_path in sorted(self._pack_dir.glob("*.pack")):
                     idx_path = pack_path.with_suffix(".idx")
@@ -1267,18 +1208,18 @@ class ObjectEngine:
                                 digest=row_digest,
                                 payload=new_payload,
                                 plain_size=plain_size,
+                                kind_hint=pack_data[offset],
                                 encoding=new_enc,
                             )
                         )
-                    self._close_pack_cache(pack_path.name)
-                    unlink_atomic(pack_path, missing_ok=True)
-                    unlink_atomic(idx_path, missing_ok=True)
+                    superseded.add(pack_path.name)
                     if survivors:
                         new_pack, new_idx, new_digest = build_pack_and_idx(
                             survivors, algorithm=self.manifest.algorithm
                         )
+                        new_pack_name = f"{new_digest.hex()}.pack"
                         self._local.put(
-                            f"objects/pack/{new_digest.hex()}.pack",
+                            f"objects/pack/{new_pack_name}",
                             new_pack,
                             if_none_match=True,
                         )
@@ -1287,7 +1228,14 @@ class ObjectEngine:
                             new_idx,
                             if_none_match=True,
                         )
-            self._rebuild_midx_locked()
+                        written.add(new_pack_name)
+            to_delete = superseded - written
+            self._rebuild_midx_locked(exclude_packs=to_delete)
+            for old_name in sorted(to_delete):
+                self._close_pack_cache(old_name)
+                old_pack = self._pack_dir / old_name
+                unlink_atomic(old_pack, missing_ok=True)
+                unlink_atomic(old_pack.with_suffix(".idx"), missing_ok=True)
         return stone
 
     def close(self) -> None:

@@ -24,8 +24,15 @@ from pathlib import Path
 from typing import Literal, cast
 from urllib.parse import urljoin, urlsplit
 
+from livery.strongroom._backends._http import (
+    POLICY_STATUSES,
+    REDIRECT_STATUSES,
+    http_origin,
+    open_http_connection,
+)
 from livery.strongroom._digest import Digest
 from livery.strongroom._errors import Unreachable
+from livery.strongroom._tier import PolicyDenied
 
 FillPolicy = Literal["copy", "reference"]
 """What a folder hit does: land a local copy, or answer into the folder."""
@@ -134,8 +141,6 @@ Source = FolderSource | HttpSource | OriginHint
 REDIRECTS = 5
 """How many redirects a fetch follows before it refuses the chain."""
 
-_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-
 
 @contextlib.contextmanager
 def fetch_url(
@@ -175,13 +180,11 @@ def fetch_url(
             for the fetch is the same thing.
     """
     chain = [url]
-    first = urlsplit(url)
-    first_host = (first.hostname, first.port)
+    first_origin = http_origin(urlsplit(url))
     while True:
         parts = urlsplit(chain[-1])
-        connection = _CONNECTIONS[parts.scheme](
-            cast(str, parts.hostname), parts.port, timeout=connect_timeout
-        )
+        cur_origin = http_origin(parts)
+        connection = open_http_connection(cur_origin, timeout=connect_timeout)
         try:
             target = parts.path or "/"
             if parts.query:
@@ -190,11 +193,11 @@ def fetch_url(
             # exists, every later wait is bounded by the transfer timeout.
             connection.connect()
             cast(socket.socket, connection.sock).settimeout(transfer_timeout)
-            same = (parts.hostname, parts.port) == first_host
+            same = cur_origin == first_origin
             sent = dict(headers or {}) if same else {}
             connection.request(method, target, headers=sent)
             response = connection.getresponse()
-            if response.status in _REDIRECT_STATUSES:
+            if response.status in REDIRECT_STATUSES:
                 location = response.getheader("Location")
                 if not location:
                     raise Unreachable(
@@ -209,6 +212,11 @@ def fetch_url(
                 chain.append(urljoin(chain[-1], location))
                 _check_url(chain[-1])
                 continue
+            if response.status in POLICY_STATUSES:
+                raise PolicyDenied(
+                    f"{chain[-1]}: HTTP {response.status} denied access",
+                    status=response.status,
+                )
             if response.status != 200:
                 raise Unreachable(
                     f"{chain[-1]}: HTTP {response.status}", status=response.status

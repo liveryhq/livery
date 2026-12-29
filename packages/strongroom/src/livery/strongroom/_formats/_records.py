@@ -11,7 +11,10 @@ from livery.strongroom import cbor
 from livery.strongroom._digest import Digest
 from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._annotation import validate_prefix
-from livery.strongroom._formats._blake3 import DIGEST_SIZE
+from livery.strongroom._formats._check import check_digest as _check_digest
+from livery.strongroom._formats._check import check_str as _check_str
+from livery.strongroom._formats._check import check_uint as _check_uint
+from livery.strongroom._formats._check import decode_map as _decode_map
 
 SubjectKind = Literal["person", "call", "receipt", "code"]
 """Identity slot kind carried by a `Subject` record."""
@@ -49,44 +52,12 @@ def check_timestamp(value: str, *, where: str = "timestamp") -> str:
     return value
 
 
-def _check_digest(value: object, where: str) -> bytes:
-    if type(value) is not bytes or len(value) != DIGEST_SIZE:
-        raise FormatError(f"{where} must be a {DIGEST_SIZE}-byte digest")
-    return value
-
-
-def _check_uint(value: object, where: str) -> int:
-    if type(value) is not int or value < 0:
-        raise FormatError(f"{where} must be a non-negative integer")
-    return value
-
-
-def _check_str(value: object, where: str, *, allow_empty: bool = False) -> str:
-    if type(value) is not str:
-        raise FormatError(f"{where} must be a string")
-    if not allow_empty and not value:
-        raise FormatError(f"{where} is empty")
-    return value
-
-
 def _check_subject(kind: object, value: object, where: str) -> tuple[str, str]:
     k = _check_str(kind, f"{where}.kind")
     if k not in SUBJECT_KINDS:
         raise FormatError(f"{where}.kind {k!r} is invalid")
     v = _check_str(value, f"{where}.value")
     return (k, v)
-
-
-def _decode_map(data: bytes, keys: set[str], where: str) -> dict[str, cbor.Value]:
-    try:
-        raw = cbor.decode(data)
-    except cbor.CodecError as error:
-        raise FormatError(f"{where} CBOR is invalid: {error}") from None
-    if type(raw) is not dict:
-        raise FormatError(f"{where} must be a CBOR map")
-    if set(raw) != keys:
-        raise FormatError(f"{where} has invalid keys")
-    return raw
 
 
 @dataclass(frozen=True)

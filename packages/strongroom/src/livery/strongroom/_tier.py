@@ -6,13 +6,25 @@ import builtins
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 from livery.strongroom._errors import StoreError
 
 
 class PolicyDenied(StoreError):
     """A remote tier denied access (HTTP 401, 403, or 451); abort without fallback."""
+
+    _default_code: ClassVar[str] = "policy_denied"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        code: str | None = None,
+    ) -> None:
+        super().__init__(message, code=code)
+        self.status = status
 
 
 @dataclass(frozen=True)

@@ -7,10 +7,10 @@ import hashlib
 import os
 import stat
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from livery.strongroom import _rungs, cbor
 from livery.strongroom._backends._local import (
@@ -39,21 +39,14 @@ from livery.strongroom._formats._tree import (
     TreeEntry,
 )
 from livery.strongroom._objects import ObjectEngine
-from livery.strongroom._prolly_map import iter_directory, write_directory
+from livery.strongroom._prolly_map import (
+    EngineBlockStore,
+    iter_directory,
+    write_directory,
+)
 
 VIEW_MARKER_NAME: Final = ".strongroom-view"
 WINDOWS_MAX_PATH: Final = 260
-
-
-class _EngineBlockAdapter:
-    def __init__(self, engine: ObjectEngine) -> None:
-        self._engine = engine
-
-    def put_node(self, data: bytes) -> bytes:
-        return self._engine.put(data)
-
-    def get_node(self, digest: bytes) -> bytes:
-        return self._engine.get(digest)
 
 
 @dataclass(frozen=True)
@@ -66,6 +59,7 @@ class ViewReport:
     escaped: dict[str, str]
     parked: tuple[str, ...]
     over_limit: tuple[str, ...]
+    rungs: tuple[tuple[str, str], ...] = ()
 
 
 def _check_symlink_contained(view_root: Path, link_path: Path, target: str) -> None:
@@ -115,28 +109,35 @@ def _materialize_blob(
     *,
     executable: bool,
     writable: bool,
-) -> None:
+) -> _rungs.MadeRung:
     info = engine.stat(digest)
     src_path = path(engine, digest, executable=executable)
     is_loose = info.location == "loose"
 
-    placed = False
-    for rung_fn in (_rungs.CLONE, _rungs.hardlink, _rungs.copy):
+    rung: _rungs.MadeRung | None = None
+    rung_table: tuple[tuple[_rungs.MadeRung, Callable[[Path, Path], None]], ...] = (
+        ("clone", _rungs.CLONE),
+        ("hardlink", _rungs.hardlink),
+        ("copy", _rungs.copy),
+    )
+    for rung_name, rung_fn in rung_table:
         if rung_fn is _rungs.hardlink and (writable or (is_loose and executable)):
             continue
         try:
             rung_fn(src_path, dest)
-            placed = True
+            rung = rung_name
             break
         except _rungs.RungUnavailable:
             continue
-    if not placed:
+    if rung is None:
         _rungs.copy(src_path, dest)
+        rung = "copy"
     if os.name == "posix":
         if executable:
             os.chmod(dest, 0o755 if writable else 0o555)
         else:
             os.chmod(dest, 0o644 if writable else 0o444)
+    return rung
 
 
 def _seal_dirs_readonly(root: Path) -> None:
@@ -165,12 +166,13 @@ def view(
     vid = view_id if view_id is not None else uuid.uuid4().hex
     stage = at.with_name(f".{at.name}.{vid}.part")
     stage.mkdir(parents=True, exist_ok=False)
-    adapter = _EngineBlockAdapter(engine)
+    adapter = EngineBlockStore(engine)
     escaped_map: dict[str, str] = {}
     parked: list[str] = []
     over_limit: list[str] = []
-    blob_tasks: list[tuple[bytes, Path, bool]] = []
-    link_tasks: list[tuple[Path, str]] = []
+    blob_tasks: list[tuple[str, bytes, Path, bool]] = []
+    link_tasks: list[tuple[str, Path, str]] = []
+    placed_rungs: list[tuple[str, str]] = []
 
     def _walk(dir_digest: bytes, dest_dir: Path, rel_prefix: str) -> int:
         entries = list(iter_directory(adapter, dir_digest))
@@ -191,7 +193,9 @@ def view(
                 over_limit.append(rel_disk)
             if entry.kind in (KIND_BLOB, KIND_EXECUTABLE):
                 assert entry.digest is not None
-                blob_tasks.append((entry.digest, dest, entry.kind == KIND_EXECUTABLE))
+                blob_tasks.append(
+                    (rel_disk, entry.digest, dest, entry.kind == KIND_EXECUTABLE)
+                )
                 count += 1
             elif entry.kind in (KIND_TREE, KIND_LARGE_DIR):
                 assert entry.digest is not None
@@ -199,38 +203,43 @@ def view(
                 count += _walk(entry.digest, dest, rel_disk)
             elif entry.kind == KIND_SYMLINK:
                 assert entry.target is not None
-                link_tasks.append((dest, entry.target))
+                link_tasks.append((rel_disk, dest, entry.target))
                 count += 1
             else:
                 parked.append(rel_raw)
+                placed_rungs.append((rel_raw, "parked"))
         return count
 
     try:
         total_entries = _walk(root_digest, stage, "")
         # Validate symlink containment before creating links (blocking chained escapes).
-        for link_dest, target in link_tasks:
+        for rel_disk, link_dest, target in link_tasks:
             _check_symlink_contained(stage, link_dest, target)
             _rungs.symlink(target, link_dest)
+            placed_rungs.append((rel_disk, "symlink"))
         # Re-verify every created symlink against resolved real paths.
-        for link_dest, target in link_tasks:
+        for _rel_disk, link_dest, target in link_tasks:
             _check_symlink_contained(stage, link_dest, target)
         # Hydrate and place blobs in parallel.
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=max(1, max_workers)
         ) as pool:
             futs = [
-                pool.submit(
-                    _materialize_blob,
-                    engine,
-                    d,
-                    dest,
-                    executable=is_exec,
-                    writable=writable,
+                (
+                    rel_disk,
+                    pool.submit(
+                        _materialize_blob,
+                        engine,
+                        d,
+                        dest,
+                        executable=is_exec,
+                        writable=writable,
+                    ),
                 )
-                for d, dest, is_exec in blob_tasks
+                for rel_disk, d, dest, is_exec in blob_tasks
             ]
-            for fut in futs:
-                fut.result()
+            for rel_disk, fut in futs:
+                placed_rungs.append((rel_disk, fut.result()))
         marker = ViewMarker(
             view_id=vid,
             root=root_digest,
@@ -253,6 +262,7 @@ def view(
         escaped=escaped_map,
         parked=tuple(parked),
         over_limit=tuple(over_limit),
+        rungs=tuple(sorted(placed_rungs)),
     )
 
 
@@ -321,22 +331,32 @@ def collect(
     engine: ObjectEngine,
     at: Path,
     *,
+    names: Sequence[str] | None = None,
+    executable: Iterable[str] = (),
     profile: Profile = "portable",
     stat_cache: bool = True,
+    unescape: bool | Literal["auto"] = "auto",
 ) -> tuple[int, bytes]:
     """Snapshot directory *at* into the store, restoring `%XX` escaped names."""
     if not at.is_dir():
         raise FormatError(f"collect path {at} is not a directory")
-    adapter = _EngineBlockAdapter(engine)
+    should_unescape = (
+        (at / VIEW_MARKER_NAME).is_file() if unescape == "auto" else unescape
+    )
+    allow_names = set(names) if names is not None else None
+    exec_set = {p.replace("\\", "/").lstrip("./") for p in executable}
+    adapter = EngineBlockStore(engine)
     cached = _load_stat_cache(engine, at) if stat_cache else {}
     next_cache: dict[str, tuple[int, int, bytes, bool]] = {}
 
     def _walk_dir(cur: Path, rel_prefix: str) -> tuple[int, bytes]:
         entries: list[TreeEntry] = []
         for child in sorted(cur.iterdir(), key=lambda p: p.name):
+            if cur == at and allow_names is not None and child.name not in allow_names:
+                continue
             if child.name == VIEW_MARKER_NAME and cur == at:
                 continue
-            if profile == "portable":
+            if should_unescape and profile == "portable":
                 validate_name(child.name, profile="portable")
                 logical_name = unescape_name(child.name)
             else:
@@ -350,7 +370,7 @@ def collect(
                 kind, sub_d = _walk_dir(child, rel)
                 entries.append(TreeEntry(kind, logical_name, 0, sub_d))
             elif stat.S_ISREG(info.st_mode):
-                is_exec = bool(info.st_mode & stat.S_IXUSR)
+                is_exec = bool(info.st_mode & stat.S_IXUSR) or (rel in exec_set)
                 prev = cached.get(rel)
                 if (
                     stat_cache
@@ -387,7 +407,7 @@ def shed(engine: ObjectEngine, digest: bytes) -> bool:
 
 def prefetch(engine: ObjectEngine, root_digest: bytes) -> int:
     """Fetch only structured directory nodes under *root_digest*, never leaf blobs."""
-    adapter = _EngineBlockAdapter(engine)
+    adapter = EngineBlockStore(engine)
     visited = 0
     stack = [root_digest]
     seen: set[bytes] = set()
@@ -414,7 +434,7 @@ def check_required_annotations(
         raise FormatError("annotation target digest does not match tree root")
     if not required_keys:
         return
-    adapter = _EngineBlockAdapter(engine)
+    adapter = EngineBlockStore(engine)
 
     def _walk(dir_digest: bytes, rel_prefix: str) -> None:
         for entry in iter_directory(adapter, dir_digest):

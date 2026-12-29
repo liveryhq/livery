@@ -7,6 +7,7 @@ from typing import Final, Literal
 
 from livery.strongroom import cbor
 from livery.strongroom._errors import FormatError
+from livery.strongroom._formats._check import decode_map
 
 MANIFEST_NAME: Final = "strongroom.cbor"
 LAYOUT_VERSION: Final = 1
@@ -67,17 +68,9 @@ class Manifest:
     @classmethod
     def decode(cls, data: bytes) -> Manifest:
         """Decode and validate a `strongroom.cbor` manifest."""
-        try:
-            raw = cbor.decode(data)
-        except cbor.CodecError as error:
-            raise FormatError(f"manifest CBOR is invalid: {error}") from None
-        if type(raw) is not dict:
-            raise FormatError("manifest must be a CBOR map")
-        keys = set(raw)
         required = {"algorithm", "layout", "store_id"}
         allowed = required | {"profile"}
-        if not required.issubset(keys) or not keys.issubset(allowed):
-            raise FormatError("manifest has invalid keys")
+        raw = decode_map(data, required, "manifest", allowed=allowed)
         algorithm = raw["algorithm"]
         layout = raw["layout"]
         store_id = raw["store_id"]

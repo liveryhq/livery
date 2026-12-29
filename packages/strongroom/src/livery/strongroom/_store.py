@@ -12,7 +12,6 @@ import contextlib
 import ctypes
 import io
 import os
-import stat
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -76,6 +75,7 @@ from livery.strongroom._formats._tree import (
 from livery.strongroom._formats._tree import (
     Tree as RawTree,
 )
+from livery.strongroom._refs import _UNSET, _UnsetType
 from livery.strongroom._sources import (
     FolderSource,
     HttpSource,
@@ -818,67 +818,16 @@ class Store:
         return removed
 
     def reachable(self, root: Digest) -> set[Digest]:
-        from livery.strongroom._formats._prolly import (
-            SCHEMA_DIRECTORY,
-            ProllyInternal,
-            ProllyLeaf,
-            decode_prolly_node,
-        )
-        from livery.strongroom._formats._tree import (
-            KIND_BLOB,
-            KIND_EXECUTABLE,
-            KIND_LARGE_DIR,
-            KIND_TREE,
-            KIND_VERSION,
-        )
-        from livery.strongroom._formats._tree import (
-            Tree as RawTree,
-        )
-        from livery.strongroom._formats._version import Version
+        from livery.strongroom._sweep import walk_reachable
 
         raw_root = _raw_digest(root, self.algorithm.name)
-        found: set[bytes] = set()
-        stack = [raw_root]
-        while stack:
-            cur = stack.pop()
-            if cur in found:
-                continue
-            found.add(cur)
-            try:
-                data = self.engine.get(cur)
-            except MissingObject:
-                continue
-            if data.startswith(b"\x84\x44SRT1"):
-                for entry in RawTree.decode(data).entries:
-                    if (
-                        entry.kind
-                        in (
-                            KIND_BLOB,
-                            KIND_EXECUTABLE,
-                            KIND_TREE,
-                            KIND_LARGE_DIR,
-                            KIND_VERSION,
-                        )
-                        and entry.digest is not None
-                    ):
-                        stack.append(entry.digest)
-            elif data.startswith(b"\x84\x44SRP1"):
-                node = decode_prolly_node(data)
-                if isinstance(node, ProllyInternal):
-                    for child in node.children:
-                        stack.append(child.child)
-                elif isinstance(node, ProllyLeaf):
-                    for _k, v in node.entries:
-                        if node.schema_id == SCHEMA_DIRECTORY and type(v) is list:
-                            if len(v) >= 3 and type(v[2]) is bytes and len(v[2]) == 32:
-                                stack.append(v[2])
-                        elif type(v) is bytes and len(v) == 32:
-                            stack.append(v)
-            elif data.startswith(b"\x86\x44SRV1"):
-                ver = Version.decode(data)
-                stack.append(ver.tree)
-                stack.extend(ver.parents)
-        return {_to_digest(self.algorithm.name, d) for d in found}
+        live, _bitset = walk_reachable(
+            self.engine,
+            [(raw_root, "any_node")],
+            midx=None,
+            allow_missing=True,
+        )
+        return {_to_digest(self.algorithm.name, d) for d in live}
 
     def fetch(self, digest: Digest, *, origin: OriginHint | None = None) -> Path:
         raw = _raw_digest(digest, self.algorithm.name)
@@ -1030,7 +979,7 @@ class Store:
         name: str,
         target: Digest,
         *,
-        previous: Digest | None = None,
+        previous: Digest | _UnsetType | None = _UNSET,
         by: Subject,
         meta: Mapping[str, cbor.Value] | None = None,
         message: str = "",
@@ -1038,7 +987,16 @@ class Store:
     ) -> RefRecord:
         del message
         target_raw = _raw_digest(target, self.algorithm.name)
-        prior = self.ref(namespace, name) if previous is None else previous
+        expected: bytes | _UnsetType | None
+        if isinstance(previous, _UnsetType):
+            expected = _UNSET
+            prior = self.ref(namespace, name)
+        elif previous is None:
+            expected = None
+            prior = None
+        else:
+            expected = _raw_digest(previous, self.algorithm.name)
+            prior = previous
         stamp = at or self.clock()
         if stamp != "":
             check_timestamp(stamp, where="ref_record.at")
@@ -1065,6 +1023,7 @@ class Store:
             namespace,
             name,
             target_raw,
+            expected=expected,
             meta_updates={name: encoded_row},
         )
         return record
@@ -1074,13 +1033,20 @@ class Store:
         namespace: str,
         name: str,
         *,
-        previous: Digest | None = None,
+        previous: Digest | _UnsetType | None = _UNSET,
     ) -> None:
-        del previous
+        expected: bytes | _UnsetType | None
+        if isinstance(previous, _UnsetType):
+            expected = _UNSET
+        elif previous is None:
+            expected = None
+        else:
+            expected = _raw_digest(previous, self.algorithm.name)
         self.ref_engine.set_ref(
             namespace,
             name,
             None,
+            expected=expected,
             meta_updates={name: None},
         )
 
@@ -1126,24 +1092,13 @@ class Store:
             profile=profile,
             max_workers=max_workers,
         )
-        parked_set = set(report.parked)
-        entries: list[ViewEntry] = []
-        for parked_rel in report.parked:
-            entries.append(ViewEntry(path=parked_rel, rung="parked"))
-        for parent, _dirs, files in os.walk(at):
-            for fname in sorted(files):
-                if fname == _v2_views.VIEW_MARKER_NAME and Path(parent) == at:
-                    continue
-                full = Path(parent) / fname
-                rel = full.relative_to(at).as_posix()
-                if rel not in parked_set:
-                    entries.append(ViewEntry(path=rel, rung="clone"))
+        entries = tuple(ViewEntry(path=p, rung=r) for p, r in report.rungs)
         rec = ViewRecord(
             id=report.view_id,
             at=str(at),
             tree=tree_digest,
             writable=writable,
-            entries=tuple(entries),
+            entries=entries,
         )
         self._views_dir.mkdir(parents=True, exist_ok=True)
         tmp = self._views_dir / f".{rec.id}.{uuid.uuid4().hex}.tmp"
@@ -1193,66 +1148,33 @@ class Store:
         executable: Iterable[str] = (),
         profile: ProfileName = "portable",
     ) -> Tree:
-        from livery.strongroom._prolly_map import write_directory
-        from livery.strongroom._v2_views import _EngineBlockAdapter
+        from livery.strongroom import _v2_views
+        from livery.strongroom._prolly_map import EngineBlockStore, iter_directory
 
-        if not root.is_dir():
-            raise FormatError(f"collect path {root} is not a directory")
-        exec_set = {p.replace("\\", "/").lstrip("./") for p in executable}
-        allow_names = set(names) if names is not None else None
-        adapter = _EngineBlockAdapter(self.engine)
-
-        def _walk(cur: Path, prefix: str) -> tuple[int, bytes, list[Entry | Link]]:
-            raw_entries: list[TreeEntry] = []
-            hi_entries: list[Entry | Link] = []
-            for child in sorted(cur.iterdir(), key=lambda p: p.name):
-                if (
-                    cur == root
-                    and allow_names is not None
-                    and child.name not in allow_names
-                ):
-                    continue
-                if cur == root and child.name == ".strongroom-view":
-                    continue
-                rel = f"{prefix}/{child.name}" if prefix else child.name
-                info = child.lstat()
-                if stat.S_ISLNK(info.st_mode):
-                    target = os.readlink(child)
-                    raw_entries.append(
-                        TreeEntry(KIND_SYMLINK, child.name, target=target)
+        _kind, root_d = _v2_views.collect(
+            self.engine,
+            root,
+            names=names,
+            executable=executable,
+            profile=profile,
+            unescape="auto",
+        )
+        adapter = EngineBlockStore(self.engine)
+        hi: list[Entry | Link] = []
+        for entry in iter_directory(adapter, root_d):
+            if entry.kind == KIND_SYMLINK:
+                hi.append(Link(name=entry.name, target=entry.target or ""))
+            else:
+                assert entry.digest is not None
+                hi.append(
+                    Entry(
+                        name=entry.name,
+                        kind=_RAW_TO_KIND[entry.kind],
+                        digest=_to_digest(self.algorithm.name, entry.digest),
+                        size=entry.size,
+                        executable=(entry.kind == KIND_EXECUTABLE),
                     )
-                    hi_entries.append(Link(name=child.name, target=target))
-                elif stat.S_ISDIR(info.st_mode):
-                    kind, sub_d, _sub_hi = _walk(child, rel)
-                    raw_entries.append(TreeEntry(kind, child.name, 0, sub_d))
-                    hi_entries.append(
-                        Entry(
-                            name=child.name,
-                            kind=_RAW_TO_KIND[kind],
-                            digest=_to_digest(self.algorithm.name, sub_d),
-                            size=0,
-                        )
-                    )
-                elif stat.S_ISREG(info.st_mode):
-                    is_exec = bool(info.st_mode & stat.S_IXUSR) or (rel in exec_set)
-                    data = child.read_bytes()
-                    d_raw = self.engine.put(data)
-                    kind = KIND_EXECUTABLE if is_exec else KIND_BLOB
-                    raw_entries.append(TreeEntry(kind, child.name, len(data), d_raw))
-                    hi_entries.append(
-                        Entry(
-                            name=child.name,
-                            kind="blob",
-                            digest=_to_digest(self.algorithm.name, d_raw),
-                            size=len(data),
-                            executable=is_exec,
-                        )
-                    )
-            dir_kind, dir_d = write_directory(adapter, raw_entries)
-            return (dir_kind, dir_d, hi_entries)
-
-        _kind, root_d, hi = _walk(root, "")
-        self.engine.seal()
+                )
         return Tree(
             entries=tuple(hi),
             _digest_override=_to_digest(self.algorithm.name, root_d),

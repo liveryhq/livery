@@ -7,6 +7,7 @@ from typing import Final, Literal
 
 from livery.strongroom import cbor
 from livery.strongroom._errors import FormatError
+from livery.strongroom._formats._check import decode_map
 from livery.strongroom._formats._manifest import PROFILES, ProfileName
 
 MutationMode = Literal["write-once", "monotone", "volatile"]
@@ -189,12 +190,6 @@ class StoragePolicy:
     @classmethod
     def decode(cls, data: bytes) -> StoragePolicy:
         """Decode and validate a CBOR-encoded storage policy."""
-        try:
-            raw = cbor.decode(data)
-        except cbor.CodecError as error:
-            raise FormatError(f"storage policy CBOR is invalid: {error}") from None
-        if type(raw) is not dict:
-            raise FormatError("storage policy must be a CBOR map")
         expected = {
             "pack_threshold",
             "pack_target",
@@ -202,8 +197,7 @@ class StoragePolicy:
             "zstd_level",
             "default_namespace",
         }
-        if set(raw) != expected:
-            raise FormatError("storage policy has invalid keys")
+        raw = decode_map(data, expected, "storage policy")
         pack_threshold = raw["pack_threshold"]
         pack_target = raw["pack_target"]
         min_savings_pct = raw["min_savings_pct"]

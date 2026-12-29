@@ -83,8 +83,9 @@ from livery.strongroom._formats._tree import (
 )
 from livery.strongroom._formats._tree import Tree as RawTree
 from livery.strongroom._formats._version import Version
-from livery.strongroom._objects import ObjectEngine, _SealLock
-from livery.strongroom._prolly_map import build_from_sorted
+from livery.strongroom._locks import TokenLock
+from livery.strongroom._objects import ObjectEngine
+from livery.strongroom._prolly_map import EngineBlockStore, build_from_sorted
 from livery.strongroom._refs import RefEngine
 from livery.strongroom._sweep import sweep
 from livery.strongroom._tier import PolicyDenied, TierCapabilities
@@ -202,19 +203,22 @@ def test_objects_seal_lock_recipe_midx_vlog_and_erase(
     lock_path.write_bytes(
         cbor.encode({"pid": 999999, "token": "dead", "at_ns": time.time_ns()})
     )
-    with _SealLock(idx_dir, timeout=0.5):
+    with TokenLock(idx_dir / "seal.lock", timeout=0.5, label="seal lock"):
         assert lock_path.is_file()
 
     # Live PID lock times out.
     lock_path.write_bytes(
         cbor.encode({"pid": os.getpid(), "token": "live", "at_ns": time.time_ns()})
     )
-    with pytest.raises(LockTimeout), _SealLock(idx_dir, timeout=0.02):
+    with (
+        pytest.raises(LockTimeout),
+        TokenLock(idx_dir / "seal.lock", timeout=0.02, label="seal lock"),
+    ):
         pass
     lock_path.unlink()
 
     # __exit__ tolerates deleted lock file and non-matching token.
-    sl = _SealLock(idx_dir)
+    sl = TokenLock(idx_dir / "seal.lock", label="seal lock")
     sl.__enter__()
     lock_path.write_bytes(
         cbor.encode({"pid": os.getpid(), "token": "other", "at_ns": time.time_ns()})
@@ -499,8 +503,9 @@ def test_objects_remote_pack_errors_and_encodings(tmp_path: Path) -> None:
 
     tref_src.get_range = _tref_range  # type: ignore[method-assign,assignment]
     e_tref = ObjectEngine.create(tmp_path / "r_tref", sources=[tref_src])
-    with pytest.raises(FormatError, match="ref truncated"):
+    with pytest.raises(FormatError) as tref_exc:
         e_tref.get(dict_d)
+    assert tref_exc.value.code == "truncated"
     e_tref.close()
 
     # Missing ref_digest target inside remote pack.
@@ -1184,9 +1189,10 @@ def test_final_branch_polish(tmp_path: Path) -> None:
     )
     d_auto = auto_eng.put(os.urandom(5000))
     assert auto_eng.stat(d_auto).location == "packed"
-    # _SealLock.__exit__ when _token is already None.
-    sl = _SealLock(auto_eng._index_dir)
-    sl._thread_lock.acquire()
+    # TokenLock.__exit__ when _token is already None.
+    tl = threading.Lock()
+    sl = TokenLock(auto_eng._index_dir / "seal.lock", thread_lock=tl, label="seal lock")
+    tl.acquire()
     sl.__exit__(None, None, None)
     # _source_packs cache hit on second miss.
     cached_src = FakeTierBackend(
@@ -1639,7 +1645,7 @@ def test_final_100_percent_push(
 
     # _prolly_map: diff two multi-level trees with mismatched child spans.
     pe = ObjectEngine.create(tmp_path / "pe_p")
-    p_blocks = _v2_views._EngineBlockAdapter(pe)
+    p_blocks = EngineBlockStore(pe)
     keys_a = [(f"k{i:04d}".encode(), i) for i in range(600)]
     keys_b = [(f"k{i:04d}".encode(), i) for i in range(250)]
     root_a = build_from_sorted(p_blocks, keys_a)
@@ -1799,7 +1805,7 @@ def test_rungs_cross_platform_seams(
 
     # _prolly_map.py (658->675, 679->683, 683->687): asymmetric internal nodes.
     pe = ObjectEngine.create(tmp_path / "pe_asym")
-    pb = _v2_views._EngineBlockAdapter(pe)
+    pb = EngineBlockStore(pe)
     leaf1 = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"a", 1),)).encode())
     leaf2 = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"c", 2),)).encode())
     leaf_all = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"a", 1), (b"c", 3))).encode())
@@ -1896,7 +1902,7 @@ def test_ci_linux_windows_union_polish(
 
     # 5. Asymmetric trailing-child ProllyInternal diff (_prolly_map.py:658-687).
     pe = ObjectEngine.create(tmp_path / "pe_trail")
-    pb = _v2_views._EngineBlockAdapter(pe)
+    pb = EngineBlockStore(pe)
     leaf1 = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"a", 1),)).encode())
     leaf2 = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"c", 2),)).encode())
     int_short = pe.put(
@@ -1957,7 +1963,7 @@ def test_ci_linux_windows_union_polish(
         assert extracted.read_bytes() == b"abc"
     v_eng.close()
 
-    # 7b. Store.view parked-file skip (_store.py:1067->1062).
+    # 7b. Store.view records actual rungs returned by _v2_views.view.
     st = Store.create(tmp_path / "st_park")
     td = st.put(Tree.of([]).encode())
     view_at = tmp_path / "park_at"
@@ -1973,6 +1979,7 @@ def test_ci_linux_windows_union_polish(
             escaped={},
             parked=("p.txt",),
             over_limit=(),
+            rungs=(("p.txt", "parked"),),
         )
 
     with monkeypatch.context() as m:

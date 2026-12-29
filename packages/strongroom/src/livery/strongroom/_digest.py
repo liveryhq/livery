@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import IO, Final, Protocol
 
 from livery.strongroom._errors import FormatError
+from livery.strongroom._formats._blake3 import blake3_hasher
 
 # The OCI grammar: algorithm ":" encoded. The registry narrows the
 # encoded form per algorithm; the grammar alone admits nothing.
@@ -58,9 +59,15 @@ class Algorithm:
 
 
 SHA256: Final = Algorithm("sha256", re.compile(r"^[a-f0-9]{64}$"), hashlib.sha256)
-"""The required algorithm, and the only one in the registry."""
+"""The required algorithm."""
 
-ALGORITHMS: Final[dict[str, Algorithm]] = {SHA256.name: SHA256}
+BLAKE3: Final = Algorithm("blake3", re.compile(r"^[a-f0-9]{64}$"), blake3_hasher)
+"""Optional BLAKE3 algorithm backed by `blake3` when installed or pure Python."""
+
+ALGORITHMS: Final[dict[str, Algorithm]] = {
+    SHA256.name: SHA256,
+    BLAKE3.name: BLAKE3,
+}
 """The registry. Only cryptographic, full-length digests may name bytes."""
 
 
@@ -82,13 +89,15 @@ class Digest:
             known = ", ".join(sorted(ALGORITHMS))
             raise FormatError(
                 f"digest algorithm {self.algorithm!r} is not in the registry"
-                f" (registered: {known})"
+                f" (registered: {known})",
+                code="unknown_algorithm",
             )
         if entry.encoded.match(self.encoded) is None:
             raise FormatError(
                 f"digest {self.algorithm}:{self.encoded} is not a full lowercase"
                 f" {self.algorithm} digest; a truncated or re-cased digest is a"
-                " second name for the same bytes"
+                " second name for the same bytes",
+                code="invalid_digest",
             )
 
     def __str__(self) -> str:
@@ -114,7 +123,8 @@ class Digest:
         match = _GRAMMAR.match(text)
         if match is None:
             raise FormatError(
-                f"digest {text!r} is not '<algorithm>:<encoded>' in the OCI grammar"
+                f"digest {text!r} is not '<algorithm>:<encoded>' in the OCI grammar",
+                code="invalid_digest",
             )
         algorithm = match["algorithm"]
         entry = ALGORITHMS.get(algorithm)
@@ -122,14 +132,16 @@ class Digest:
             known = ", ".join(sorted(ALGORITHMS))
             raise FormatError(
                 f"digest algorithm {algorithm!r} is not in the registry"
-                f" (registered: {known})"
+                f" (registered: {known})",
+                code="unknown_algorithm",
             )
         encoded = match["encoded"]
         if entry.encoded.match(encoded) is None:
             raise FormatError(
                 f"digest {text!r} is not a full lowercase {algorithm}"
                 " digest; a truncated or re-cased digest is a second"
-                " name for the same bytes"
+                " name for the same bytes",
+                code="invalid_digest",
             )
         return cls(algorithm, encoded)
 

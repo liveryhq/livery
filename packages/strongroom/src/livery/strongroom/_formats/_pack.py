@@ -301,6 +301,44 @@ def decode_idx(data: bytes, *, algorithm: str = "sha256") -> PackIndex:
     )
 
 
+def decode_pack_entry_header(
+    data: bytes, offset: int = 0, *, end: int | None = None
+) -> tuple[int, int, int, bytes | None, int, int]:
+    """Decode pack header into `(kind, enc, plain_size, ref, pay_off, pay_len)`."""
+    limit = len(data) if end is None else end
+    if offset < 0 or offset + 20 > limit:
+        raise FormatError(
+            f"pack entry header at offset {offset} is truncated", code="truncated"
+        )
+    kind_hint, encoding, flags, has_ref, plain_size, payload_len = struct.unpack_from(
+        ">BBBBQQ", data, offset
+    )
+    if encoding not in VALID_ENCODINGS:
+        raise FormatError(
+            f"pack entry header at offset {offset} has invalid encoding {encoding}"
+        )
+    if flags != 0:
+        raise FormatError(
+            f"pack entry header at offset {offset} has unsupported flags {flags:#x}"
+        )
+    if has_ref not in (0, 1):
+        raise FormatError(
+            f"pack entry header at offset {offset} has invalid has_ref {has_ref}"
+            " (expected 0 or 1)"
+        )
+    cursor = offset + 20
+    ref_digest: bytes | None = None
+    if has_ref == 1:
+        if cursor + DIGEST_SIZE > limit:
+            raise FormatError(
+                f"pack entry ref_digest at offset {offset} is truncated",
+                code="truncated",
+            )
+        ref_digest = data[cursor : cursor + DIGEST_SIZE]
+        cursor += DIGEST_SIZE
+    return (kind_hint, encoding, plain_size, ref_digest, cursor, payload_len)
+
+
 def _read_pack_record_at(
     pack_data: bytes,
     body_len: int,
@@ -308,18 +346,9 @@ def _read_pack_record_at(
 ) -> tuple[int, int, int, bytes | None, bytes, int]:
     if offset < PACK_HEADER_STRUCT.size or offset + 20 > body_len:
         raise FormatError("pack entry offset is out of bounds")
-    kind_hint, encoding, flags, has_ref, plain_size, payload_len = struct.unpack_from(
-        ">BBBBQQ", pack_data, offset
+    kind_hint, encoding, plain_size, ref_digest, cursor, payload_len = (
+        decode_pack_entry_header(pack_data, offset, end=body_len)
     )
-    if encoding not in VALID_ENCODINGS or flags != 0 or has_ref not in (0, 1):
-        raise FormatError("pack entry header is invalid")
-    cursor = offset + 20
-    ref_digest: bytes | None = None
-    if has_ref == 1:
-        if cursor + DIGEST_SIZE > body_len:
-            raise FormatError("pack entry ref_digest is truncated")
-        ref_digest = pack_data[cursor : cursor + DIGEST_SIZE]
-        cursor += DIGEST_SIZE
     payload_end = cursor + payload_len
     if payload_end > body_len:
         raise FormatError("pack entry payload is truncated")

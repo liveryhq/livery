@@ -37,17 +37,13 @@ if TYPE_CHECKING:
     from livery.strongroom._digest import digest_stream as digest_stream
     from livery.strongroom._errors import ErasedObject as ErasedObject
     from livery.strongroom._errors import FormatError as FormatError
-    from livery.strongroom._errors import GroupHalfApplied as GroupHalfApplied
     from livery.strongroom._errors import IntegrityError as IntegrityError
     from livery.strongroom._errors import LockTimeout as LockTimeout
     from livery.strongroom._errors import ManifestError as ManifestError
     from livery.strongroom._errors import MissingObject as MissingObject
-    from livery.strongroom._errors import NoSuchPending as NoSuchPending
-    from livery.strongroom._errors import NotAGroup as NotAGroup
     from livery.strongroom._errors import NotFastForward as NotFastForward
     from livery.strongroom._errors import RefConflict as RefConflict
     from livery.strongroom._errors import RefProtected as RefProtected
-    from livery.strongroom._errors import RefTampered as RefTampered
     from livery.strongroom._errors import StoreError as StoreError
     from livery.strongroom._errors import UnknownNamespace as UnknownNamespace
     from livery.strongroom._errors import Unreachable as Unreachable
@@ -175,7 +171,6 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "FolderSource": ("livery.strongroom._sources", "FolderSource"),
     "FormatError": ("livery.strongroom._errors", "FormatError"),
     "Grant": ("livery.strongroom._tier", "Grant"),
-    "GroupHalfApplied": ("livery.strongroom._errors", "GroupHalfApplied"),
     "HashConstructor": ("livery.strongroom._digest", "HashConstructor"),
     "Hasher": ("livery.strongroom._digest", "Hasher"),
     "HistoryMode": ("livery.strongroom._formats._policy", "HistoryMode"),
@@ -197,8 +192,6 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "MutationMode": ("livery.strongroom._formats._policy", "MutationMode"),
     "Namespace": ("livery.strongroom._store", "Namespace"),
     "NamespaceConfig": ("livery.strongroom._formats._policy", "NamespaceConfig"),
-    "NoSuchPending": ("livery.strongroom._errors", "NoSuchPending"),
-    "NotAGroup": ("livery.strongroom._errors", "NotAGroup"),
     "NotFastForward": ("livery.strongroom._errors", "NotFastForward"),
     "ObjectEngine": ("livery.strongroom._objects", "ObjectEngine"),
     "ObjectMeta": ("livery.strongroom._tier", "ObjectMeta"),
@@ -219,7 +212,6 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "RefEngine": ("livery.strongroom._refs", "RefEngine"),
     "RefProtected": ("livery.strongroom._errors", "RefProtected"),
     "RefRecord": ("livery.strongroom._store", "RefRecord"),
-    "RefTampered": ("livery.strongroom._errors", "RefTampered"),
     "Rung": ("livery.strongroom._rungs", "Rung"),
     "RungUnavailable": ("livery.strongroom._rungs", "RungUnavailable"),
     "SCHEMA_BLOB_MAP": ("livery.strongroom._formats._prolly", "SCHEMA_BLOB_MAP"),
@@ -297,7 +289,6 @@ __all__ = [
     "FolderSource",
     "FormatError",
     "Grant",
-    "GroupHalfApplied",
     "HashConstructor",
     "Hasher",
     "HistoryMode",
@@ -319,8 +310,6 @@ __all__ = [
     "MutationMode",
     "Namespace",
     "NamespaceConfig",
-    "NoSuchPending",
-    "NotAGroup",
     "NotFastForward",
     "ObjectEngine",
     "ObjectMeta",
@@ -340,7 +329,6 @@ __all__ = [
     "RefEngine",
     "RefProtected",
     "RefRecord",
-    "RefTampered",
     "Rung",
     "RungUnavailable",
     "ScrubReport",

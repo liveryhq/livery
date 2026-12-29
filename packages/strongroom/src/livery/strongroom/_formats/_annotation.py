@@ -8,7 +8,7 @@ from typing import Final
 
 from livery.strongroom import cbor
 from livery.strongroom._errors import FormatError
-from livery.strongroom._formats._blake3 import DIGEST_SIZE
+from livery.strongroom._formats._check import check_digest as _check_digest
 
 MAGIC_ANNOTATION: Final = b"SRA1"
 
@@ -57,8 +57,7 @@ class Annotation:
     rules: tuple[AnnotationRule, ...]
 
     def __post_init__(self) -> None:
-        if type(self.target) is not bytes or len(self.target) != DIGEST_SIZE:
-            raise FormatError(f"annotation.target must be a {DIGEST_SIZE}-byte digest")
+        _check_digest(self.target, "annotation.target")
         prev: bytes | None = None
         for rule in self.rules:
             key = rule.prefix.encode("utf-8")
@@ -89,9 +88,7 @@ class Annotation:
             raise FormatError("annotation must be a 3-element CBOR array")
         if raw[0] != MAGIC_ANNOTATION:
             raise FormatError("annotation magic tag must be b'SRA1'")
-        target = raw[1]
-        if type(target) is not bytes or len(target) != DIGEST_SIZE:
-            raise FormatError(f"annotation.target must be a {DIGEST_SIZE}-byte digest")
+        target = _check_digest(raw[1], "annotation.target")
         rules_raw = raw[2]
         if type(rules_raw) is not list:
             raise FormatError("annotation.rules must be an array")

@@ -7,16 +7,10 @@ from typing import Final
 
 from livery.strongroom import cbor
 from livery.strongroom._errors import FormatError
-from livery.strongroom._formats._blake3 import DIGEST_SIZE
+from livery.strongroom._formats._check import check_digest as _check_digest
 from livery.strongroom._formats._escape import validate_name
 
 MAGIC_VERSION: Final = b"SRV1"
-
-
-def _check_digest(value: object, where: str) -> bytes:
-    if type(value) is not bytes or len(value) != DIGEST_SIZE:
-        raise FormatError(f"{where} must be a {DIGEST_SIZE}-byte digest")
-    return value
 
 
 @dataclass(frozen=True)

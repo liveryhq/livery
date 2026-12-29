@@ -9,69 +9,83 @@ catches [livery.strongroom.RefConflict][].
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 
 class StoreError(Exception):
-    """The store refused an operation; the message says why."""
+    """The store refused an operation; `.code` classifies it and message says why."""
+
+    _default_code: ClassVar[str] = "store_error"
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code: str = self._default_code if code is None else code
 
 
 class ManifestError(StoreError):
     """The root manifest is missing, malformed, or of another store."""
 
+    _default_code: ClassVar[str] = "manifest_error"
+
 
 class IntegrityError(StoreError):
     """Bytes do not match their name: a landing mismatch or a corrupt object."""
+
+    _default_code: ClassVar[str] = "digest_mismatch"
 
 
 class MissingObject(StoreError):
     """The named object is not in the store."""
 
+    _default_code: ClassVar[str] = "object_missing"
+
 
 class ErasedObject(StoreError):
     """The named object was erased; its tombstone says why."""
+
+    _default_code: ClassVar[str] = "object_erased"
 
 
 class UnknownNamespace(StoreError):
     """A ref names a namespace the store was not opened with."""
 
+    _default_code: ClassVar[str] = "unknown_namespace"
+
 
 class RefConflict(StoreError):
     """A compare-and-swap lost: the ref does not name the expected previous digest."""
+
+    _default_code: ClassVar[str] = "ref_conflict"
 
 
 class WriteOnceRefused(RefConflict):
     """A write-once ref already names a different digest."""
 
+    _default_code: ClassVar[str] = "write_once_refused"
+
 
 class NotFastForward(RefConflict):
     """A monotone ref's new target does not descend from its current one."""
 
-
-class RefTampered(StoreError):
-    """A ref and its record disagree: an out-of-band edit or a torn update."""
+    _default_code: ClassVar[str] = "not_fast_forward"
 
 
 class LockTimeout(StoreError):
     """A live lock on the ref was not released within the timeout."""
 
-
-class NoSuchPending(StoreError):
-    """The named pending publish does not exist: retired, committed, or never begun."""
-
-
-class NotAGroup(StoreError):
-    """The pending ref is a single publish's, not a group's."""
-
-
-class GroupHalfApplied(StoreError):
-    """A commit already applied part of the group; only a commit finishes it."""
+    _default_code: ClassVar[str] = "store_busy"
 
 
 class RefProtected(StoreError):
     """The ref's mutation class does not allow dropping it."""
 
+    _default_code: ClassVar[str] = "ref_protected"
+
 
 class FormatError(StoreError):
     """Encoded bytes violate a strongroom format specification."""
+
+    _default_code: ClassVar[str] = "invalid_format"
 
 
 class Unreachable(StoreError):
@@ -82,6 +96,14 @@ class Unreachable(StoreError):
             transport errors and broken redirect chains.
     """
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
-        super().__init__(message)
+    _default_code: ClassVar[str] = "source_unavailable"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        code: str | None = None,
+    ) -> None:
+        super().__init__(message, code=code)
         self.status = status
