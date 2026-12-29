@@ -469,9 +469,6 @@ def test_rendered_cargo_files_preserve_regions_and_cargo_lock_auto_heals_on_reba
     )
     assert (root / ".cargo" / "config.toml").is_file()
     initial_cfg_toml = (root / ".cargo" / "config.toml").read_text("utf-8")
-    assert "[target.x86_64-unknown-linux-gnu]" in initial_cfg_toml
-    assert "[target.aarch64-unknown-linux-gnu]" in initial_cfg_toml
-    assert 'rustflags = ["-C", "linker-features=+lld"]' in initial_cfg_toml
     assert "/target/" in (root / ".gitignore").read_text("utf-8")
 
     # Once any member sets [lints] workspace = true, defaults render automatically.
@@ -517,7 +514,6 @@ def test_rendered_cargo_files_preserve_regions_and_cargo_lock_auto_heals_on_reba
     assert "lto = true" in overridden_cargo
     overridden_cfg = (root / ".cargo" / "config.toml").read_text("utf-8")
     assert overridden_cfg.count("[target.x86_64-unknown-linux-gnu]") == 1
-    assert "[target.aarch64-unknown-linux-gnu]" in overridden_cfg
     assert "retry = 3" in overridden_cfg
     assert shipped_drift(root) == []
 

@@ -30,12 +30,6 @@ if TYPE_CHECKING:
 #: Rustup override filenames refused anywhere at the workspace root or in members.
 FORBIDDEN_TOOLCHAIN_FILES: tuple[str, ...] = ("rust-toolchain.toml", "rust-toolchain")
 
-#: Linux GNU target triples whose bundled ``rust-lld`` linker is enabled by default.
-LINUX_GNU_LLD_TARGETS: tuple[str, str] = (
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-)
-
 #: Relative path of the Rust toolchain receipt written during `fm sync`.
 RECEIPT_REL = Path(".workshop") / "receipts" / "toolchain" / "rust.json"
 
@@ -234,22 +228,17 @@ def apply_coverage_env(
 ) -> dict[str, str]:
     """Configure *env* for LLVM coverage without instrumenting host proc-macros.
 
-    Appends ``-C instrument-coverage`` to ``RUSTFLAGS``, sets
+    Appends ``-C instrument-coverage`` to ``RUSTFLAGS`` and sets
     ``CARGO_BUILD_TARGET`` to the toolchain receipt's ``host`` triple (when
     present and no explicit ``--target`` argument was passed) so host
     ``build.rs`` scripts and ``proc-macro`` crates remain uninstrumented and
-    shared with ``clippy``, and preserves ``-C linker-features=+lld`` on Linux
-    GNU targets when ``RUSTFLAGS`` overrides ``.cargo/config.toml``.
+    shared with ``clippy``.
     """
     tc = read_toolchain_receipt(root)
     host = tc.host if tc is not None else ""
     existing = env.get("RUSTFLAGS", "").strip()
-    parts = [existing] if existing else []
     if "-C instrument-coverage" not in existing:
-        parts.append("-C instrument-coverage")
-    if host in LINUX_GNU_LLD_TARGETS and "linker-features" not in existing:
-        parts.append("-C linker-features=+lld")
-    env["RUSTFLAGS"] = " ".join(parts)
+        env["RUSTFLAGS"] = f"{existing} -C instrument-coverage".strip()
     if host and not _has_target_arg(arguments):
         env.setdefault("CARGO_BUILD_TARGET", host)
     return env

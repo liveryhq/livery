@@ -338,33 +338,16 @@ def test_ci_incremental_disabled_and_apply_coverage_env_targets(
     )
     assert "CARGO_BUILD_TARGET" not in env_explicit
 
-    # Linux GNU receipt adds -C linker-features=+lld unless already configured.
-    receipt_path.write_text(
-        json.dumps(
-            {
-                "cargo": "/bin/cargo",
-                "host": "x86_64-unknown-linux-gnu",
-                "linker": "cc",
-                "rustc": "/bin/rustc",
-                "version": "1.100.1",
-            }
-        ),
-        encoding="utf-8",
-    )
-    env_linux: dict[str, str] = {}
-    rust.apply_coverage_env(tmp_path, env_linux)
-    assert env_linux == {
-        "CARGO_BUILD_TARGET": "x86_64-unknown-linux-gnu",
-        "RUSTFLAGS": "-C instrument-coverage -C linker-features=+lld",
+    # Existing RUSTFLAGS are preserved without duplicating -C instrument-coverage.
+    env_custom: dict[str, str] = {"RUSTFLAGS": "-D warnings"}
+    rust.apply_coverage_env(tmp_path, env_custom)
+    assert env_custom == {
+        "CARGO_BUILD_TARGET": "aarch64-apple-darwin",
+        "RUSTFLAGS": "-D warnings -C instrument-coverage",
     }
-    env_linux_custom: dict[str, str] = {
-        "RUSTFLAGS": "-C instrument-coverage -C linker-features=-lld"
-    }
-    rust.apply_coverage_env(tmp_path, env_linux_custom)
-    assert (
-        env_linux_custom["RUSTFLAGS"]
-        == "-C instrument-coverage -C linker-features=-lld"
-    )
+    env_dup: dict[str, str] = {"RUSTFLAGS": "-C instrument-coverage -D warnings"}
+    rust.apply_coverage_env(tmp_path, env_dup)
+    assert env_dup["RUSTFLAGS"] == "-C instrument-coverage -D warnings"
 
 
 def test_has_lib_target_and_crate_names_of_variants(

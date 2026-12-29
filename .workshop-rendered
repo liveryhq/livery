@@ -5,7 +5,7 @@
     "README.md",
     "docs/index.md"
   ],
-  ".cargo/config.toml": "2f9ab3fe9ea4218a3567a266835062a35817c1531834f3fb92d02f8b787d132c",
+  ".cargo/config.toml": "c8657f2ced4a269195d621a51cb565a64dd4964c9f4672791d4116c1d60e2a10",
   ".config/nextest.toml": "35864ebb80f7023a3ac0e75aebc3d5251c95b6efc1c126a0b36f878d24788e14",
   ".coveragerc": "04b506b0c36013519334351ec1563aa123e81891978d9280c8c1e15d10144b6e",
   ".gitattributes": "62aac81af75e87a5b4010c992a841f824fda7895885629d65952687a22555f10",

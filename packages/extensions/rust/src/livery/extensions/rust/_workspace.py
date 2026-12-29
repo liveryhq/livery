@@ -32,12 +32,6 @@ CONFIG_REGION = (
     "# -- workshop: end config --\n"
 )
 
-#: Linux GNU target triples configured to use bundled ``rust-lld``.
-_LINUX_GNU_TARGETS: tuple[str, str] = (
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-)
-
 
 def _region_toml(path: Path, region_name: str) -> dict[str, Any]:
     """Parse TOML inside *region_name* of *path*, returning ``{}`` when absent/bad."""
@@ -238,18 +232,13 @@ def render_cargo_config(root: Path) -> str:
     from livery.workshop import generated_header
 
     header = generated_header("#")
-    user = _region_toml(root / ".cargo" / "config.toml", "config")
-    blocks: list[str] = []
-    for triple in _LINUX_GNU_TARGETS:
-        if not _has_path(user, "target", triple):
-            blocks.append(
-                f'[target.{triple}]\nrustflags = ["-C", "linker-features=+lld"]\n\n'
-            )
     entries = _committed_cargo_registries(root)
-    blocks.extend(
+    if not entries:
+        return f"{header}\n{CONFIG_REGION}"
+    blocks = "".join(
         f'[registries.{name}]\nindex = "sparse+{url}"\n\n' for name, url in entries
     )
-    return f"{header}{''.join(blocks)}{CONFIG_REGION}"
+    return f"{header}{blocks}{CONFIG_REGION}"
 
 
 def project_sparse_cargo(root: Path, materialized: tuple[Package, ...]) -> None:
