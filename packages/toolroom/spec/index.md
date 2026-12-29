@@ -3,150 +3,255 @@
 Clients resolve tools through a `Catalogue`, opened from an index
 (local directory or HTTP(S) base URL, defaulting to
 `https://tools.livery.sh`), a directory of `.jsonl` records, or a
-layered combination of an index and local records.
+layered combination of an index and local records. All index CBOR
+documents use `schema = 1`, `snake_case` keys, and raw 32-byte CBOR
+byte strings (`bstr(32)`) for SHA-256 digests.
 
-## Index layout (`schema = 2`)
+## Index layout (`schema = 1`)
 
-An index is a strongroom v2 store (`strongroom.cbor`, `layout = 1`) with a root
-`pointer.json` document, a `listing.cbor` pack directory listing, an optional
-`keys.json` delegation document, and a `THIRD-PARTY-LICENSES` file:
+An index is a strongroom store (`strongroom.cbor`, `layout = 1`, opened
+with `min_savings_pct = 100` so packed CBOR objects remain plain for
+zero-dependency HTTP `Range` reads) containing:
 
-```json
-{
-  "algorithm": "sha256",
-  "expires": "2027-01-16T00:00:00Z",
-  "schema": 2,
-  "tools": {
-    "<name>": {
-      "core": "sha256:<core-blob-digest>",
-      "record": "sha256:<record-digest>",
-      "surface": "sha256:<surface-tree-digest>"
-    }
-  },
-  "version": 1,
-  "signatures": [
-    {
-      "alg": "ed25519",
-      "keyid": "sha256:<key-id>",
-      "sig": "<base64-ed25519-signature>"
-    }
+- `pointer.cbor`: signed CBOR pointer envelope (`POINTER_SCHEMA = 1`).
+- `keys.cbor` (optional): signed CBOR key-delegation envelope
+  (`KEYS_SCHEMA = 1`).
+- `listing.cbor`: deterministic CBOR `TierListing` of sealed packs and
+  loose objects.
+- `THIRD-PARTY-LICENSES`: third-party registry attributions.
+- `build.json`: build cache metadata (`{"schema": 1, "records": {"fingerprint": ..., "path"?: ...}}`).
+
+### Signed envelope format (`pointer.cbor` and `keys.cbor`)
+
+Both `pointer.cbor` and `keys.cbor` share one deterministic CBOR
+2-element array envelope:
+
+```text
+[
+  payload_bytes: bstr,
+  signatures: [
+    {"alg": tstr, "keyid": tstr, "sig": bstr},
+    ...
   ]
-}
+]
 ```
 
-Signed `pointer.json` (`schema = 2`) documents require a positive monotonic
-integer `version >= 1` and a valid future RFC 3339 UTC `expires` timestamp
-inside the signed payload, and `keys.json` (`schema = 1`) documents require a
-positive monotonic integer `version >= 1`, even on first contact with no prior
-`state.json`. Consumers persist verified `pointer.json`, `keys.json`, and
-per-index high-water marks `(keys_version, pointer_version)` under
-`<home>/indexes/<index-hash>/`: any unversioned document, lower `keys.json` or
-`pointer.json` version, or missing or expired `pointer.json` `expires`
-timestamp is refused, and `--offline` reads verify from the local cached
-documents without touching the network. Unsigned local directory indexes without `index-key` do
-not call `verify_pointer`.
+`payload_bytes` is the deterministic CBOR encoding of the inner payload
+map. Verifiers validate signatures directly over `payload_bytes` **before**
+decoding the inner CBOR payload.
+
+### Inner payload schemas (`schema = 1`)
+
+1. **`pointer.cbor` inner payload (`role = "pointer"`, `schema = 1`):**
+
+   ```text
+   {
+     "algorithm": "sha256",
+     "expires":   tstr,     # exact 20-byte ASCII YYYY-MM-DDTHH:MM:SSZ
+     "role":      "pointer",
+     "schema":    1,
+     "tools": {
+       "<name>": {
+         "core":    bstr(32),          # required
+         "record":  bstr(32),          # required
+         "surface": bstr(32),          # optional; omitted if unread
+       }
+     },
+     "version":   uint,     # positive monotonic integer >= 1
+   }
+   ```
+
+   `decode_pointer_payload` requires `bstr(32)` digests on the wire and
+   formats them as `"sha256:<hex>"` strings in memory for callers.
+
+2. **`keys.cbor` inner payload (`role = "keys"`, `schema = 1`):**
+
+   ```text
+   {
+     "keys": [
+       {
+         "expires": tstr,        # exact 20-byte ASCII YYYY-MM-DDTHH:MM:SSZ
+         "key":     tstr,        # ed25519:<b64> or sk-ssh-ed25519:<b64>:<app>
+         "keyid":   tstr,        # sha256:<hex(sha256(ascii(key)))>
+         "role":    "pointer",
+       }
+     ],
+     "role":    "keys",
+     "schema":  1,
+     "version": uint,            # positive monotonic integer >= 1
+   }
+   ```
+
+### Content-addressed object schemas
 
 Core tool data and CLI surface/stub data are strictly separated:
 
 1. **Core blob (`tools[name]["core"]`, required):** one strongroom blob
-   per tool containing deterministic CBOR matching this shape:
+   per tool containing deterministic CBOR matching:
 
-   ```json
+   ```text
    {
-     "tool": { "...": "Record.to_json() tool axis" },
+     "tool": { ... },            # Record.to_json() tool axis
      "versions": [
        {
-         "version": "1.0.0",
-         "date": "2026-01-01",
-         "published_at": "2026-01-01T12:00:00Z",
-         "yanked": "",
-         "provenance": {},
-         "hosts": {
-           "linux-x64": { "...": "Deployment.to_json()" }
+         "version":      tstr,
+         "date":         tstr,
+         "published_at": tstr,   # optional; omitted when empty
+         "yanked":       tstr,   # optional; omitted when empty
+         "provenance":   map,    # optional; omitted when empty
+         "hosts": {              # optional; omitted when empty
+           "<host>": { ... }     # Deployment.to_json()
          }
        }
      ]
    }
    ```
 
-   Optional per-version fields (`published_at`, `yanked`, `provenance`,
-   `hosts`) are omitted when empty. One HTTP GET (or HTTP `Range` request
-   against a `.pack`) per tool supplies `Listed` and every host `Deployment`.
+   One HTTP GET (or HTTP `Range` request against a `.pack`) per tool
+   supplies `Listed` and every host `Deployment`.
 
 2. **Surface tree (`tools[name]["surface"]`, optional):** one strongroom
-   `SRT1` tree mapping `<version>` to a subtree containing:
-   - `observation` (blob, deterministic CBOR): reading metadata (`date`,
-     `help`, `platforms`, `extractor`, `absent`).
-   - `surface` (blob, deterministic CBOR): resolved verb/option tree for that
-     version.
+   `SRT1` tree mapping `<version>` to a subtree containing two
+   deterministic CBOR blobs:
+   - `observation`:
+     ```text
+     {
+       "date":      tstr,
+       "help":      tstr,
+       "platforms": [tstr],
+       "extractor": uint,
+       "absent":    { "<verb>": { "<option>": [tstr] } }
+     }
+     ```
+   - `surface`:
+     ```text
+     {
+       "<verb>": {
+         "help":       tstr,
+         "wraps":      bool,
+         "positional": tstr,
+         "lead":       tstr,
+         "options": {
+           "<option>": {
+             "flags":          [tstr],
+             "type":           tstr,
+             "negation":       tstr,   # optional; omitted when empty
+             "help":           tstr,   # optional; omitted when empty
+             "default":        any,    # optional; omitted when null
+             "choices":        [tstr], # optional; omitted when empty
+             "optional_value": true    # optional; omitted when false
+           }
+         }
+       }
+     }
+     ```
 
    Omitted for download-only records with no surface observations. Never
    fetched by `toolroom lock` or `toolroom create`; fetched only on
    `Catalogue.observation(name, version)` (one version's subtree at a
    time).
 
-## Immutability
+3. **`listing.cbor` (`TierListing`):**
 
-Published versions are immutable. Building an index against a previous
-published index refuses any change to an existing `(tool, version,
-host)` artifact SHA-256 digest, naming the tool, version, host, and both
-digests. Compromised releases are marked `yanked` with a reason rather
-than mutated.
+   ```text
+   {
+     "store_id":   bstr(16),
+     "packs":      [tstr],         # strictly sorted unique *.pack names
+     "loose":      [bstr(32)],     # strictly sorted unique loose digests
+     "pack_sizes": { tstr: uint }  # optional; keys must exist in packs
+   }
+   ```
 
-## Pointer signing and two-level key hierarchy
+## Signing and domain separation
 
 Public keys use an algorithm-prefixed string format:
 
-- `ed25519:<base64-32-bytes>` for raw Ed25519 keys (online rotating CI signing
-  keys, YubiKey 5.7+ PIV Ed25519 keys, or software seeds).
+- `ed25519:<base64-32-bytes>` for raw Ed25519 keys (online rotating CI
+  signing keys, YubiKey 5.7+ PIV Ed25519 keys, or software seeds).
 - `sk-ssh-ed25519:<base64-32-bytes>:<application>` for OpenSSH FIDO2
   hardware-backed Ed25519 keys (default application `ssh:`).
 
 A key's `keyid` is `sha256:<hex(sha256(ascii(public_key_string)))>`.
 
-Signatures live in an algorithm-tagged multi-signature envelope
-`signatures: [{alg, keyid, sig}]` computed over the canonical JSON
-(`canonical()`) of the document with the `signatures` key removed:
+Every signature algorithm binds its document namespace so a signature
+produced for `keys.cbor` can never verify as `pointer.cbor` or vice
+versa:
 
-- `alg: "ed25519"` carries a base64-encoded 64-byte raw RFC 8032 signature.
-- `alg: "ssh-ed25519"` carries a base64-encoded OpenSSH `SSHSIG` v1 binary
-  blob signed by a standard Ed25519 SSH key or SSH agent (such as 1Password's
-  SSH agent / `op-ssh-sign` via `-Y sign -n livery-toolroom-keys` for
-  `keys.json` or `-n livery-toolroom-pointer` for `pointer.json`), verified
-  against an `ed25519:<base64>` public key.
-- `alg: "sk-ssh-ed25519"` carries a base64-encoded OpenSSH `SSHSIG` v1 binary
-  blob (from `ssh-keygen -Y sign -n livery-toolroom-keys` for `keys.json` or
-  `-n livery-toolroom-pointer` for `pointer.json`). Clients verify the `SSHSIG`
-  framing, namespace, embedded FIDO2 public key and application, FIDO2 User
-  Presence flag (`0x01`), and Ed25519 signature over
+- **`alg = "ed25519"`**: `sig` is a 64-byte raw RFC 8032 signature over
+  the domain-separated byte string:
+  - `b"livery-toolroom-keys\x00" + payload_bytes` for `keys.cbor`
+  - `b"livery-toolroom-pointer\x00" + payload_bytes` for `pointer.cbor`
+- **`alg = "ssh-ed25519"`**: `sig` is a raw binary OpenSSH `SSHSIG` v1
+  blob signed with namespace `"livery-toolroom-keys"` or
+  `"livery-toolroom-pointer"` and hash algorithm `sha512` or `sha256`,
+  verified against an `ed25519:<base64>` public key.
+- **`alg = "sk-ssh-ed25519"`**: `sig` is a raw binary OpenSSH `SSHSIG`
+  v1 blob with the same namespace and hash algorithm rules. Verifiers
+  check framing, namespace, embedded FIDO2 public key and application,
+  User Presence flag (`0x01`), and the Ed25519 signature over
   `sha256(application) || flags || counter || sha256(signed_data)` via
-  libsodium (`pynacl`), rejecting non-canonical and small-order public keys.
-- Unknown `alg` entries are ignored so future post-quantum algorithms can
-  dual-sign without breaking existing clients.
+  libsodium (`pynacl`), rejecting non-canonical and small-order public
+  keys.
+- Unknown `alg` entries are skipped during scanning so future algorithms
+  can dual-sign alongside supported ones. If no signature uses a
+  supported algorithm, verification refuses with `unsupported_algorithm`.
 
-Two-level key delegation with multi-root trust anchors:
+## Timestamps, expiry, and rollback protection
 
-1. One or more offline root keys (pinned in `DEFAULT_INDEX_KEYS` for
-   `https://tools.livery.sh` or configured via comma-separated `[toolroom]
-   index-key`) form a 1-of-N root anchor set (supporting primary + backup
-   hardware security keys). Any pinned root key may sign `keys.json` to
-   delegate one or more rotating online `pointer` keys with RFC 3339 UTC
-   `expires` timestamps.
-2. Each publish signs `pointer.json` with an active delegated key (or
-   directly with a root key).
-3. On HTTP(S) indexes, or whenever `[toolroom] index-key` is configured,
-   clients verify `pointer.json` (fetching `keys.json` when a signature
-   references a delegated `keyid`) and refuse unsigned, tampered,
-   expired, or wrong-key pointers. Local filesystem directories without
-   `index-key` remain unsigned for authoring and testing.
+All `expires` fields in `keys.cbor` and `pointer.cbor` must be exact
+20-byte ASCII RFC 3339 UTC `Z` timestamps (`YYYY-MM-DDTHH:MM:SSZ`).
+Timezone offsets, fractional seconds, and lowercase `t`/`z` are refused
+with `invalid_timestamp`.
+
+1. **Two-level delegation (1-of-N roots):** one or more offline root
+   keys (pinned in `DEFAULT_INDEX_KEYS` for `https://tools.livery.sh` or
+   configured via comma-separated `[toolroom] index-key`) may sign
+   `keys.cbor` to delegate rotating `pointer` keys. `pointer.cbor` may
+   be signed by an active delegated key or directly by a root key.
+2. **Expiry:**
+   - A delegated key in `keys.cbor` is active only when
+     `expires > now`. If the pointer matches only an expired delegated
+     key, verification refuses with `expired_key`.
+   - `pointer.cbor` requires a present `expires` field with
+     `expires > now`; missing fails with `invalid_timestamp` and expired
+     fails with `expired_pointer`.
+3. **Rollback high-water marks:**
+   - Both `keys.cbor` and `pointer.cbor` require a positive integer
+     `version >= 1` even on first contact (`invalid_version` when absent
+     or invalid).
+   - Consumers persist verified `pointer.cbor`, optional `keys.cbor`,
+     and `state.cbor` under `<home>/indexes/<tag>/` (where `<tag>` is
+     the first 24 lowercase hex characters of
+     `sha256(normalized_source)`), updated under exclusive lock
+     `<home>/locks/index-<tag>.lock`:
+     ```text
+     {"source": tstr, "keys_version": uint, "pointer_version": uint}
+     ```
+   - Any `keys.cbor` or `pointer.cbor` with `version` lower than the
+     persisted high-water mark is refused with `version_rollback`.
+   - `--offline` reads on HTTP(S) indexes verify the cached
+     `pointer.cbor` (and `keys.cbor` when delegated) against the
+     persisted high-water marks without touching the network.
+4. **Unsigned local directories:** local filesystem directories without
+   `index-key` skip `verify_pointer` for authoring and testing. Passing
+   `index-key` for an unsigned records directory refuses with
+   `invalid_config`.
+
+## Immutability
+
+Published versions are immutable. Building an index against a previous
+published index or append-only `immutability.jsonl` ledger refuses any
+change to an existing `(tool, version, host)` artifact SHA-256 digest
+or `published_at` timestamp. Compromised releases are marked `yanked`
+with a reason rather than mutated.
 
 ## HTTP layout and on-demand fetching
 
 Over HTTP(S), static files sit at:
 
 ```text
-<base>/pointer.json
-<base>/keys.json
+<base>/pointer.cbor
+<base>/keys.cbor
 <base>/strongroom.cbor
 <base>/listing.cbor
 <base>/THIRD-PARTY-LICENSES
@@ -155,37 +260,40 @@ Over HTTP(S), static files sit at:
 <base>/objects/<algorithm>/<hex[0:2]>/<hex[2:]>
 ```
 
-Opening a catalogue fetches and verifies `pointer.json` (and `keys.json`
-when delegated) alone. Each tool's core blob is fetched on demand into
-the machine's strongroom store and verified against its digest before
-use; surface trees are fetched only when stubs are generated. Transient
-HTTP errors (`429`, `5xx`, timeouts, connection resets) retry with
-linear backoff; a missing object on an HTTP index re-reads and
-re-verifies `pointer.json` once to recover when the published index
-moved.
+Opening a catalogue fetches and verifies `pointer.cbor` (and `keys.cbor`
+when any signature references a non-root `keyid`) alone. Each tool's
+core blob is fetched on demand into the machine's strongroom store and
+verified against its digest before use; surface trees are fetched only
+when stubs are generated.
 
-## Records-directory detection
+Transient HTTP errors (`408`, `429`, `5xx`, timeouts, connection resets)
+retry with linear backoff. On a missing object, the client re-reads and
+re-verifies `pointer.cbor` once per tool to recover if the published
+index moved; if the pointer is unchanged and the failure was HTTP `404`,
+it retries with linear backoff for CDN propagation lag up to
+`_fetch.TRIES - 1` attempts.
 
-A local directory containing `.jsonl` record files and **no**
-`pointer.json` is opened directly as a records catalogue, producing
-identical `Deployment` digests to an index built from those records.
+## Source marks and local-record layering (`records` and `overrides`)
 
-## Local-record layering (`records` and `overrides`)
-
-When `[toolroom] records` is configured alongside `[toolroom] index`:
-
-1. Both catalogues are opened with explicit source labels (`index` and
-   `records`).
-2. Any tool present in **both** catalogues is **refused** naming both
-   sources unless the tool name is listed in `[toolroom] overrides`.
-3. Every name listed in `overrides` must exist in the local `records`
-   catalogue; an unused or unknown override is refused so stale overrides
-   cannot linger.
-4. For every merged tool, `Catalogue.source_of(name)` records which
-   catalogue supplied it, and `toolroom.lock` records that `source`
-   string on the locked entry.
+- `source_mark(source)` returns `tree_fingerprint([source])` for a
+  records directory (a directory containing `.jsonl` record files and no
+  `pointer.cbor`) or `sha256` of the raw `pointer.cbor` bytes for an
+  index.
+- When `[toolroom] records` is configured alongside `[toolroom] index`:
+  1. Both catalogues are opened with explicit source labels (`index` and
+     `records`).
+  2. Any tool present in **both** catalogues is **refused**
+     (`invalid_config`) naming both sources unless the tool name is
+     listed in `[toolroom] overrides`.
+  3. Every name listed in `overrides` must exist in the local `records`
+     catalogue; an unused override or `overrides` without `records` is
+     refused (`invalid_config`).
+  4. For every merged tool, `Catalogue.source_of(name)` records which
+     catalogue supplied it, and `toolroom.lock` records that `source`
+     string on the locked entry.
 
 ## Vectors
 
-Golden Ed25519 and two-level pointer signing vectors live in
+Golden Ed25519, SSHSIG, domain-separation, expiry, rollback, and
+two-level pointer signing vectors live in
 [vectors/signing.json](vectors/signing.json).

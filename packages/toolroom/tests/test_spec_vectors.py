@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import importlib
 import itertools
 import json
+import pkgutil
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
 
+import livery.toolroom as toolroom_pkg
 from livery.strongroom import Digest, cbor, digest_of
 from livery.toolroom import (
     HOSTS,
@@ -31,6 +35,7 @@ from livery.toolroom import (
     SignatureError,
     TableError,
     ToolReceipt,
+    ToolroomError,
     ToolSpec,
     Verb,
     ed25519_public_key,
@@ -50,6 +55,7 @@ from livery.toolroom import (
     verify_pointer,
     version_key,
 )
+from livery.toolroom._signing import SSHSIG_KEYS_NAMESPACE, SSHSIG_POINTER_NAMESPACE
 
 VECTORS = Path(__file__).resolve().parents[1] / "spec" / "vectors"
 
@@ -293,6 +299,85 @@ def test_env_emission_vector(
     assert env.emit("windows") == case["windows"]
 
 
+@pytest.mark.parametrize("case", _params("env.json", "state_cases"))
+def test_env_state_cbor_vector(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = Env.for_project(tmp_path)
+    monkeypatch.setattr(
+        Env, "bin_dir", property(lambda self: PurePosixPath(case["bin_dir"]))
+    )
+    receipts = [
+        ToolReceipt(
+            tool=item["tool"],
+            version=item["version"],
+            host=item["host"],
+            kind=item["kind"],
+            mode=item["mode"],
+            digest=item.get("digest", ""),
+            tree=item.get("tree", ""),
+            tool_dir=item.get("tool_dir", ""),
+            paths=tuple(item.get("paths", ())),
+            entry_points=tuple(item.get("entry_points", ())),
+            env=dict(item.get("env", {})),
+        )
+        for item in case["receipts"]
+    ]
+    env.write_receipts(
+        receipts,
+        host=case["host"],
+        links=case.get("links", ()),
+        lock_sha=bytes.fromhex(case["lock_sha_hex"]),
+        lock_path=case.get("lock_path", ""),
+        config_path=case.get("config_path", ""),
+    )
+    raw = env.state_path.read_bytes()
+    assert raw.hex() == case["cbor_hex"]
+    decoded = cbor.decode(raw)
+    assert isinstance(decoded, dict)
+    assert decoded["schema"] == case["expected_schema"]
+    assert isinstance(decoded["fp"], bytes)
+    assert len(decoded["fp"]) == 32
+    assert decoded["fp"].hex() == case["expected_fp_hex"]
+    assert isinstance(decoded["lock_sha"], bytes)
+    assert len(decoded["lock_sha"]) == 32
+    assert decoded["lock_sha"].hex() == case["expected_lock_sha_hex"]
+    for tool_name, expected_tree_hex in case["expected_trees_hex"].items():
+        tree_raw = decoded["receipts"][tool_name]["tree"]
+        assert isinstance(tree_raw, bytes)
+        assert len(tree_raw) == 32
+        assert tree_raw.hex() == expected_tree_hex
+    roundtripped = env.receipts()
+    assert sorted(roundtripped) == sorted(item["tool"] for item in case["receipts"])
+
+
+@pytest.mark.parametrize("case", _params("env.json", "isolated_emit_cases"))
+def test_env_isolated_emit_vector(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = Env.for_project(tmp_path)
+    monkeypatch.setattr(
+        Env, "bin_dir", property(lambda self: PurePosixPath(case["bin_dir"]))
+    )
+    receipts = [
+        ToolReceipt(
+            tool=item["tool"],
+            version=item["version"],
+            host=item["host"],
+            kind=item["kind"],
+            mode=item["mode"],
+            paths=tuple(item["paths"]),
+            env=dict(item["env"]),
+        )
+        for item in case["receipts"]
+    ]
+    env.write_receipts(receipts, host=case["host"])
+    assert (
+        env.emit(case["shell"], isolated=True, environ=case["environ"])
+        == case["expected"]
+    )
+
+
 @pytest.mark.parametrize("case", _params("signing.json", "ed25519_vectors"))
 def test_ed25519_vector(case: dict[str, Any]) -> None:
     seed = bytes.fromhex(case["seed_hex"])
@@ -307,13 +392,58 @@ def test_ed25519_vector(case: dict[str, Any]) -> None:
 @pytest.mark.parametrize("case", _params("signing.json", "pointer_cases"))
 def test_pointer_signing_vector(case: dict[str, Any]) -> None:
     now = datetime.fromisoformat(case["now"].replace("Z", "+00:00"))
+    pointer_raw = bytes.fromhex(case["pointer_cbor_hex"])
+    pointer_env = cbor.decode(pointer_raw)
+    assert cbor.encode(pointer_env) == pointer_raw
+    assert isinstance(pointer_env, list) and len(pointer_env) == 2
+    pointer_payload = cbor.decode(pointer_env[0])
+    assert isinstance(pointer_payload, dict)
+    assert pointer_payload["role"] == "pointer"
+    assert pointer_payload["schema"] == 1
     keys_doc = (
         bytes.fromhex(case["keys_cbor_hex"])
         if case["keys_cbor_hex"] is not None
         else None
     )
+    if keys_doc is not None:
+        keys_env = cbor.decode(keys_doc)
+        assert cbor.encode(keys_env) == keys_doc
+        assert isinstance(keys_env, list) and len(keys_env) == 2
+        keys_payload = cbor.decode(keys_env[0])
+        assert isinstance(keys_payload, dict)
+        assert keys_payload["role"] == "keys"
+        assert keys_payload["schema"] == 1
+        if (
+            isinstance(case["root_key"], str)
+            and case["root_key"].startswith("ed25519:")
+            and keys_env[1][0]["alg"] == "ed25519"
+        ):
+            root_pub = base64.b64decode(case["root_key"].split(":", 1)[1])
+            k_sig = keys_env[1][0]["sig"]
+            assert ed25519_verify(
+                root_pub,
+                SSHSIG_KEYS_NAMESPACE.encode("utf-8") + b"\x00" + keys_env[0],
+                k_sig,
+            )
+            assert not ed25519_verify(
+                root_pub,
+                SSHSIG_POINTER_NAMESPACE.encode("utf-8") + b"\x00" + keys_env[0],
+                k_sig,
+            )
+            ptr_pub = base64.b64decode(keys_payload["keys"][0]["key"].split(":", 1)[1])
+            p_sig = pointer_env[1][0]["sig"]
+            assert ed25519_verify(
+                ptr_pub,
+                SSHSIG_POINTER_NAMESPACE.encode("utf-8") + b"\x00" + pointer_env[0],
+                p_sig,
+            )
+            assert not ed25519_verify(
+                ptr_pub,
+                SSHSIG_KEYS_NAMESPACE.encode("utf-8") + b"\x00" + pointer_env[0],
+                p_sig,
+            )
     kid = verify_pointer(
-        bytes.fromhex(case["pointer_cbor_hex"]),
+        pointer_raw,
         case["root_key"],
         keys_doc=keys_doc,
         now=now,
@@ -351,13 +481,37 @@ def test_stub_ir_vector(case: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("case", _params("stubs.json", "ir_refusals"))
-def test_stub_ir_refusal_vector(case: dict[str, Any]) -> None:
-    with pytest.raises(ValueError) as raised:
+def test_stub_ir_refusal_vector(case: dict[str, Any], tmp_path: Path) -> None:
+    assert case["code"] in RecordError.CODES
+    with pytest.raises(ValueError):
         if case["kind"] == "type":
             Option("flag", type_name=case["type"])
         else:
             Option(case["name"])
-    assert case["reason"] in str(raised.value)
+    if case["kind"] == "type":
+        record_path = tmp_path / "demo.jsonl"
+        lines = [
+            {"name": "demo", "kind": "pypi"},
+            {
+                "version": "1.0.0",
+                "date": "2026-01-01",
+                "read": {"platforms": ["Linux"], "extractor": 1, "help": "Demo."},
+            },
+            {"verb": "run", "help": "Run.", "positional": "any"},
+            {
+                "verb": "run",
+                "option": "flag",
+                "flags": ["--flag"],
+                "type": case["type"],
+            },
+        ]
+        record_path.write_text(
+            "\n".join(json.dumps(line) for line in lines) + "\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(RecordError) as rec_raised:
+            Record.load(record_path)
+        assert rec_raised.value.code == case["code"]
 
 
 @pytest.mark.parametrize("case", _params("stubs.json", "config_cases"))
@@ -369,7 +523,7 @@ def test_stub_config_vector(case: dict[str, Any]) -> None:
 def test_stub_config_refusal_vector(case: dict[str, Any]) -> None:
     with pytest.raises(TableError) as raised:
         parse_stub_targets(case["table"])
-    assert case["reason"] in str(raised.value)
+    assert raised.value.code == case["code"]
 
 
 @pytest.mark.parametrize("case", _params("stubs.json", "toml_patch_cases"))
@@ -469,3 +623,34 @@ def test_stub_python_refusal_vector(case: dict[str, Any]) -> None:
     with pytest.raises(NameCollision) as raised:
         render_python_stub(spec)
     assert raised.value.code == case["code"]
+
+
+def _all_toolroom_error_subclasses() -> list[type[ToolroomError]]:
+    for module_info in pkgutil.iter_modules(toolroom_pkg.__path__):
+        importlib.import_module(f"livery.toolroom.{module_info.name}")
+    seen: list[type[ToolroomError]] = []
+
+    def walk(cls: type[ToolroomError]) -> None:
+        for sub in cls.__subclasses__():
+            if sub not in seen:
+                seen.append(sub)
+                walk(sub)
+
+    walk(ToolroomError)
+    return sorted(seen, key=lambda cls: cls.__name__)
+
+
+def test_errors_md_documents_all_codes() -> None:
+    errors_md = VECTORS.parent / "errors.md"
+    assert errors_md.is_file(), f"missing {errors_md}"
+    text = errors_md.read_text(encoding="utf-8")
+    subclasses = _all_toolroom_error_subclasses()
+    assert subclasses
+    missing: list[str] = []
+    for cls in subclasses:
+        if cls.__name__ not in text:
+            missing.append(f"class {cls.__name__}")
+        for code in cls.CODES:
+            if code not in text:
+                missing.append(f"{cls.__name__}.{code}")
+    assert not missing, f"errors.md missing: {', '.join(missing)}"

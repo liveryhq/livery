@@ -3,31 +3,31 @@
 This document defines the two-layer standard for generating typed CLI
 stubs from locked tool records:
 
-- **Layer 1 (language-neutral)**: the closed Surface IR, `[toolroom.stubs]`
-  configuration and validation, surgical TOML patching rules, shared
-  surface resolution (commandless-tool filtering and `env = true` nearest
-  observation fallback), and the target-keyed `stubs` section inside
-  `.toolroom/state.cbor`.
+- **Layer 1 (language-neutral)**: the closed Surface IR,
+  `[toolroom.stubs]` configuration and validation, surgical TOML
+  patching rules, shared surface resolution (commandless-tool filtering
+  and `env = true` nearest observation fallback), and the target-keyed
+  `stubs` section inside `.toolroom/state.cbor`.
 - **Layer 2 (per-language target)**: rendering rules that map Layer 1
-  data to target-language stub files. This version specifies the
+  data to target-language stub files. This specification defines the
   `python` (`.pyi`) target.
 
 ## Layer 1: Closed Surface IR
 
 ### Canonical option types (`OPTION_TYPES`)
 
-Every option carries a canonical `type_name` from the closed set:
+Every option carries a canonical `type_name` from the closed 5-variant
+set:
 
 ```text
 ("bool", "str", "int", "float", "list[str]")
 ```
 
-Any other type string (including legacy spellings such as `"choice"`,
-`"choice[]"`, `"str[]"`, or `"optvalue"`) is refused directly. Options
-accepting either a bare flag or an explicit value set
-`optional_value = true`. Empty defaults (`negation: ""`, `help: ""`,
-`default: null`, `choices: []`, `optional_value: false`) are omitted
-when written to records and CBOR surface blobs.
+Any other type string is refused directly; there are no type aliases.
+Options accepting either a bare flag or an explicit value set
+`optional_value = true` (`bool`). Empty defaults (`negation: ""`,
+`help: ""`, `default: null`, `choices: []`, `optional_value: false`)
+are omitted when written to records and CBOR surface blobs.
 
 ### Option identifier pattern (`OPTION_NAME_RE`)
 
@@ -79,22 +79,25 @@ Default directories (`STUB_TARGETS`):
 
 1. Empty string `""` returns `""` and explicitly disables the target
    (including any extension default for that target).
-2. Whitespace-only strings are refused.
+2. Whitespace-only strings are refused (`invalid_stub_path`).
 3. POSIX absolute paths (leading `/`), backslash-rooted paths (leading
-   `\`), and Windows drive paths (`<letter>:`) are refused.
+   `\`), and Windows drive paths (`<letter>:`) are refused
+   (`invalid_stub_path`).
 4. Backslashes are replaced with `/`, and the path is split on `/`.
-5. If any segment is `".."`, refuse (no traversal outside project root).
+5. If any segment is `".."`, refuse (`invalid_stub_path`, no traversal
+   outside project root).
 6. Drop empty and `"."` segments. If no segments remain (for example
-   `"."` or `"./"`), refuse (must name a subdirectory under the root).
+   `"."` or `"./"`), refuse (`invalid_stub_path`, must name a
+   subdirectory under the root).
 7. Return `"/".join(parts)`.
 
 ### Table validation (`parse_stub_targets`)
 
 - Absent `"stubs"` returns `{}`.
-- Non-table `"stubs"` is refused.
-- Unknown target names are refused, naming the unknown target and
-  supported targets.
-- Non-string values are refused.
+- Non-table `"stubs"` is refused (`invalid_type`).
+- Unknown target names are refused (`unknown_stub_target`), naming the
+  unknown target and supported targets.
+- Non-string values are refused (`invalid_type`).
 - `validate_table()` invokes `parse_stub_targets()` whenever `"stubs"`
   is present, so `read_table()` eagerly rejects invalid targets and
   paths.
@@ -104,10 +107,10 @@ Default directories (`STUB_TARGETS`):
 Implementations update `[toolroom.stubs]` without rewriting unrelated
 tables, comments, or formatting:
 
-1. Validate input TOML (refuse invalid TOML).
+1. Validate input TOML (refuse invalid TOML with `invalid_toml`).
 2. Validate `add` and `remove` targets against `KNOWN_STUB_TARGETS`,
    normalize `add` values with `normalize_stub_relpath`, and refuse any
-   overlap between `add` and `remove`.
+   overlap between `add` and `remove` (`conflicting_stub_patch`).
 3. Update rules:
    - If `[toolroom.stubs]` exists: update matching keys in place
      (preserving inline comments), append new keys before the next table
@@ -204,8 +207,9 @@ Output layout under `<out>/livery/tools_stubs/`:
 - Reserved module import names (`Argv`, `ToolBase`, `Flag`, `Value`,
   `ValuedFlag`, `PathLike`, `Sequence`, `Any`, `Literal`, `Self`,
   `TypeAlias`, `TypeVar`): if the root or any verb class name lands in
-  this set, `render_python_stub` raises `NameCollision`, and
-  orchestrators record it in `skipped[name]`.
+  this set, `render_python_stub` raises `NameCollision`
+  (`reserved_import_collision`), and orchestrators record it in
+  `skipped[name]`.
 - Python keyword parameter names get a trailing underscore (`_safe`).
 - Structural method parameters (`self`, `args`, `flags`) are dropped
   from typed option lists (they still flow through `**flags: Any`).

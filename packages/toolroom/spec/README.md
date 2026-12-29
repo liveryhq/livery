@@ -12,11 +12,13 @@ business.
 
 | File | Specifies |
 | --- | --- |
-| [table.md](table.md) | `[toolroom]` TOML configuration, discovery, `records`, `overrides`, and refusals |
+| [table.md](table.md) | `[toolroom]` TOML configuration, discovery, `records`, `overrides`, `strict-sources`, and refusals |
 | [record.md](record.md) | `.jsonl` tool records, 4-layer layout inheritance, deployment resolution, `version_key`, and refusals |
-| [index.md](index.md) | `pointer.cbor`, `keys.cbor`, per-tool strongroom trees, HTTP layout, and local-record layering |
+| [index.md](index.md) | `pointer.cbor`, `keys.cbor` (`schema = 1`), per-tool strongroom trees, HTTP layout, and local-record layering |
 | [lock.md](lock.md) | TOML `toolroom.lock` (`schema = 1`), embedded delegated graphs, canonical bytes, and resolution |
-| [env.md](env.md) | `.toolroom/` layout (`state.cbor`, `bin/`, Windows PE32+ trampolines), unified `Stamp` caching, mode-exact `receipt_gap()`, and shell emission (including `--isolated`) |
+| [env.md](env.md) | `.toolroom/` layout (`state.cbor`, `schema = 1`, `bin/`, Windows PE32+ trampolines), unified `Stamp` caching, mode-exact `receipt_gap()`, and shell emission (including `--isolated`) |
+| [home.md](home.md) | Machine-wide `<home>` layout (`LAYOUT_VERSION = 1`), `CACHE_DIRS`, `roots/*.cbor` leases (`schema = 1`), `toolroom gc`, config-isolated delegated installs, fail-closed `PolicyDenied`, and `strict-sources` |
+| [errors.md](errors.md) | `ToolroomError` base contract, closed `snake_case` `CODES` tuples for all 12 subclasses, Strongroom inheritance, and Rust enum mapping |
 | [stubs.md](stubs.md) | Closed Surface IR, `[toolroom.stubs]` config and TOML patching, target-keyed `stubs` state inside `.toolroom/state.cbor`, and the `python` (`.pyi`) target |
 
 ## Golden vectors and conformance

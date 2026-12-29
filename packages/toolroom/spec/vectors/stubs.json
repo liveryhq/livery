@@ -48,37 +48,37 @@
       "id": "unknown-type",
       "kind": "type",
       "type": "dict[str, str]",
-      "reason": "unsupported option type"
+      "code": "invalid_surface"
     },
     {
       "id": "legacy-choice-type",
       "kind": "type",
       "type": "choice",
-      "reason": "unsupported option type"
+      "code": "invalid_surface"
     },
     {
       "id": "legacy-choice-list-type",
       "kind": "type",
       "type": "choice[]",
-      "reason": "unsupported option type"
+      "code": "invalid_surface"
     },
     {
       "id": "legacy-optvalue-type",
       "kind": "type",
       "type": "optvalue",
-      "reason": "unsupported option type"
+      "code": "invalid_surface"
     },
     {
       "id": "hyphen-option-name",
       "kind": "name",
       "name": "output-format",
-      "reason": "invalid option name"
+      "code": "invalid_surface"
     },
     {
       "id": "digit-start-option-name",
       "kind": "name",
       "name": "2fa",
-      "reason": "invalid option name"
+      "code": "invalid_surface"
     }
   ],
   "config_cases": [
@@ -138,7 +138,7 @@
       "table": {
         "stubs": "typings"
       },
-      "reason": "expected a table"
+      "code": "invalid_type"
     },
     {
       "id": "unknown-target",
@@ -147,7 +147,7 @@
           "rust": "stubs"
         }
       },
-      "reason": "unknown stub target 'rust'"
+      "code": "unknown_stub_target"
     },
     {
       "id": "non-string-value",
@@ -156,7 +156,7 @@
           "python": 123
         }
       },
-      "reason": "expected a string"
+      "code": "invalid_type"
     },
     {
       "id": "whitespace-only",
@@ -165,7 +165,7 @@
           "python": "   "
         }
       },
-      "reason": "whitespace-only"
+      "code": "invalid_stub_path"
     },
     {
       "id": "posix-absolute",
@@ -174,7 +174,7 @@
           "python": "/tmp/typings"
         }
       },
-      "reason": "must be relative to the project root"
+      "code": "invalid_stub_path"
     },
     {
       "id": "windows-drive-absolute",
@@ -183,7 +183,7 @@
           "python": "C:\\typings"
         }
       },
-      "reason": "must be relative to the project root"
+      "code": "invalid_stub_path"
     },
     {
       "id": "backslash-rooted",
@@ -192,7 +192,7 @@
           "python": "\\typings"
         }
       },
-      "reason": "must be relative to the project root"
+      "code": "invalid_stub_path"
     },
     {
       "id": "parent-traversal",
@@ -201,7 +201,7 @@
           "python": "../outside"
         }
       },
-      "reason": "must not traverse outside the project root"
+      "code": "invalid_stub_path"
     },
     {
       "id": "dot-root",
@@ -210,7 +210,7 @@
           "python": "."
         }
       },
-      "reason": "must name a subdirectory under the project root"
+      "code": "invalid_stub_path"
     },
     {
       "id": "dot-slash-root",
@@ -219,7 +219,7 @@
           "python": "./"
         }
       },
-      "reason": "must name a subdirectory under the project root"
+      "code": "invalid_stub_path"
     }
   ],
   "toml_patch_cases": [
