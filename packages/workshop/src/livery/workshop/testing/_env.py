@@ -55,16 +55,20 @@ def materialise_test_env(
         The names of tools whose receipts were written into *dummy_root*.
     """
     from livery.footman import fail
-    from livery.toolroom import LOCK_FILE, EnvError, Home
+    from livery.toolroom import (
+        LOCK_FILE,
+        Catalogue,
+        EnvError,
+        Home,
+        read_table,
+        sources_from_table,
+    )
     from livery.workshop._tools import (
         bin_dir,
-        catalogue,
         current_lock,
-        sources,
         this_host,
         tool_env,
         tool_receipts,
-        tools_table,
         try_deployed_tool,
     )
 
@@ -118,18 +122,18 @@ def materialise_test_env(
     if not remaining:
         return tuple(satisfied)
 
-    src_table = tools_table(source_root / "workshop.toml")
+    src_table = read_table(source_root)
     raw_modes = src_table.get("modes", {})
     modes = dict(raw_modes) if isinstance(raw_modes, dict) else {}
-    listing = catalogue(source_root, offline=offline)
     home = _real_store_home(dict(src_receipts))
     assert isinstance(home, Home)
+    listing = Catalogue.from_table(source_root, src_table, home=home, offline=offline)
     try:
         created = dst_env.create(
             src_lock,
             listing,
             home=home,
-            sources=sources(source_root),
+            sources=sources_from_table(src_table, source_root),
             offline=offline,
             strict=True,
             modes=modes,

@@ -384,14 +384,17 @@ def _version_in(text: str) -> str:
 
 
 def npm_isolation_env(where: Path) -> dict[str, str]:
-    """Environment variables isolating npm/bun config to an empty file under *where*."""
+    """Environment variables isolating npm/bun config to empty files under *where*."""
     where.mkdir(parents=True, exist_ok=True)
-    empty_npmrc = where / ".npmrc.empty"
-    if not empty_npmrc.exists():
-        empty_npmrc.write_text("", encoding="utf-8")
+    user_npmrc = where / ".npmrc.user"
+    global_npmrc = where / ".npmrc.global"
+    if not user_npmrc.exists():
+        user_npmrc.write_text("", encoding="utf-8")
+    if not global_npmrc.exists():
+        global_npmrc.write_text("", encoding="utf-8")
     return {
-        "NPM_CONFIG_USERCONFIG": str(empty_npmrc),
-        "NPM_CONFIG_GLOBALCONFIG": str(empty_npmrc),
+        "NPM_CONFIG_USERCONFIG": str(user_npmrc),
+        "NPM_CONFIG_GLOBALCONFIG": str(global_npmrc),
         "NPM_CONFIG_UPDATE_NOTIFIER": "false",
     }
 
@@ -1183,11 +1186,12 @@ class Store:
             _apply_renames(name, version, deployment, scratch)
             _apply_shims(name, version, deployment, scratch)
             _require_entry_points(name, version, self.host, deployment, scratch)
-            _annotate_modes(deployment, scratch)
+            executables = _resolved_executables(deployment, scratch)
+            _annotate_modes(executables, scratch)
             tree = self._objects.collect(
                 scratch,
                 sorted(entry.name for entry in scratch.iterdir()),
-                executable=(*deployment.entry_points, *deployment.executables),
+                executable=executables,
             )
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -2329,20 +2333,35 @@ def _require_entry_points(
                 )
 
 
-def _annotate_modes(deployment: Deployment, into: Path) -> None:
+def _resolved_executables(deployment: Deployment, into: Path) -> tuple[str, ...]:
+    """Return declared entry points and executables plus in-tree symlink targets."""
+    declared = (*deployment.entry_points, *deployment.executables)
+    if sys.platform == "win32":
+        return declared
+    base = into.resolve()
+    seen: dict[str, None] = dict.fromkeys(declared)
+    for entry in declared:
+        candidate = into / entry
+        if not candidate.is_symlink():
+            continue
+        target = candidate.resolve()
+        if target.is_relative_to(base) and target.is_file():
+            seen[target.relative_to(base).as_posix()] = None
+    return tuple(seen)
+
+
+def _annotate_modes(executables: tuple[str, ...], into: Path) -> None:
     """Leave the executable bit to the annotation alone.
 
-    `collect` marks every declared entry point and internal executable
-    executable on every platform; every other file loses the bit the
-    extractor happened to give it, so one archive lands one tree digest
-    wherever it is extracted. On Windows the bit does not exist and
-    nothing moves.
+    `collect` marks every declared entry point, internal executable, and
+    resolved in-tree symlink target executable on every platform; every
+    other file loses the bit the extractor happened to give it, so one
+    archive lands one tree digest wherever it is extracted. On Windows
+    the bit does not exist and nothing moves.
     """
     if sys.platform == "win32":
         return
-    declared = {
-        into / entry for entry in (*deployment.entry_points, *deployment.executables)
-    }
+    declared = {into / entry for entry in executables}
     for path in into.rglob("*"):
         if path.is_symlink() or not path.is_file() or path in declared:
             continue
