@@ -68,6 +68,23 @@ duplication, crash-safe pack replacement, and clean docs/specs ahead of the
    until Toolroom's release cutover retires `0.6.4` readers.
 8. **Standalone bare `fm` execution:** Every task and gate runs as standalone
    bare `fm ...` or `fm -C=<worktree> ...`.
+9. **Structured `snake_case` error codes paired with rich data-tailored human
+   messages, zero English-prose test coupling, and zero dead exceptions:** Delete
+   unused v1 pending-group exceptions (`RefTampered`, `NoSuchPending`,
+   `NotAGroup`, `GroupHalfApplied`) from `_errors.py` and `__init__.py`. Give
+   `StoreError` (and every subclass) and `cbor.CodecError` a closed `snake_case`
+   `.code: str` attribute mapping 1:1 to Rust `StoreError` / `FormatErrorKind` /
+   `CodecError` enum variants. Structured `.code` **never** replaces or shortens
+   the human-readable English error message: every error MUST carry a rich,
+   descriptive English message tailored to the offending input data (naming the
+   field, path, key, or byte offset, what was found, and what was expected -
+   never a bare code or generic fixed phrase). Assert `.code` (and non-empty
+   `str(err)`) in `packages/strongroom/spec/vectors/*.json`,
+   `spec/conformance/*.json`, and `packages/strongroom/tests/` instead of
+   English message regexes (`pytest.raises(..., match=...)`), freeing both
+   Python and Rust `Display` implementations to produce richer diagnostics. In
+   `vectors/cbor.json`, add `"code"` alongside `"reason"` until
+   `packages/rust/cbor/tests/vectors.rs` switches to `CodecError::code()`.
 
 ## Phases
 
@@ -153,6 +170,20 @@ Depends on: Phase 1
   hardlink, owner-token verified unlink, optional `proc_start` liveness check)
   and replace the duplicated `_SealLock` in `_objects.py` and `_head_lock` in
   `_refs.py`.
+- **Structured `.code` errors and dead-exception removal (`_errors.py`,
+  `__init__.py`, `cbor/`):**
+  - Delete dead v1 pending-group exceptions (`RefTampered`, `NoSuchPending`,
+    `NotAGroup`, `GroupHalfApplied`) from `_errors.py` and `__init__.py`.
+  - Add a closed `snake_case` `.code: str` attribute on `StoreError` (and every
+    subclass) and on `cbor.CodecError` mapping 1:1 to Rust error enum variants,
+    including closed `FormatError` sub-codes (`invalid_cbor`, `bad_magic`,
+    `wrong_arity`, `unknown_kind`, `invalid_digest`, `unknown_algorithm`,
+    `trailer_mismatch`, `unsorted_entries`, `not_nfc`, `name_too_long`,
+    `forbidden_char`, `reserved_name`, `invalid_escape`, `symlink_escape`,
+    `invalid_timestamp`, `invalid_key`, `missing_annotation`, and related
+    closed structural codes), while keeping and enriching data-tailored English
+    error messages (naming the offending field, path, key, or byte offset, what
+    was found, and what was expected).
 - **Single `EngineBlockStore` and pack-record decoder:** Delete
   `_EngineBlockAdapter` (`_v2_views.py`) and `_EngineBlockStore` (`_refs.py`),
   reusing `EngineBlockStore` from `_prolly_map.py`. Share one pack-entry header
@@ -282,13 +313,23 @@ Depends on: Phase 1, Phase 2, Phase 3
   - `spec/profiles.md` (`casefold()` sibling escaping and post-escape
     `255`-byte check).
   - `spec/materialiser.md` (sparse `paths` views and `unescape="auto"`).
+  - `spec/errors.md` (closed `snake_case` `.code` table for `StoreError`,
+    `FormatError`, and `cbor.CodecError` mapping 1:1 to Rust error enums).
   - `spec/README.md` (frozen `layout = 1` status, zero `"v2"` / `"SQLite-free"`
     labels).
 - Regenerate and expand `packages/strongroom/spec/vectors/*.json` (especially
   shrinking `vectors/midx.json` from ~1 MiB to a few KiB with the 256-entry
   fanout and adding 45-byte `verified.log`, 32-byte `refs`, `ref_meta`,
   `ViewRecord`, `ViewMarker.paths`, `WriterLease.proc_start`, and Greek `ς`/`σ`
-  escape vectors) and `packages/strongroom/spec/conformance/*.json`.
+  escape vectors) and `packages/strongroom/spec/conformance/*.json`:
+  - Populate `"code"` on every refusal vector in
+    `packages/strongroom/spec/vectors/*.json` (keeping `"reason"` alongside
+    `"code"` in `vectors/cbor.json` until `packages/rust/cbor/tests/vectors.rs`
+    switches to `CodecError::code()`) and `"expect_code"` in
+    `spec/conformance/*.json`.
+  - Replace every `pytest.raises(..., match=...)` English message regex in
+    `packages/strongroom/tests/` with `.code == "..."` assertions plus
+    non-empty `str(err)` checks (preserving rich data-tailored human messages).
 
 #### Acceptance
 - [ ] `fm check` passes green across all affected packages.
@@ -296,6 +337,8 @@ Depends on: Phase 1, Phase 2, Phase 3
 - [ ] `fm coverage.report packages/strongroom` passes at `100.0%` coverage.
 - [ ] `git grep -n -i 'sqlite' -- packages/strongroom/src packages/strongroom/spec packages/strongroom/docs packages/strongroom/tests` returns no matches.
 - [ ] `git grep -n -i '\bv2\b|_v2_' -- packages/strongroom/src packages/strongroom/spec packages/strongroom/docs packages/strongroom/tests packages/workshop/src/livery/workshop/_local_strongroom.py` returns no matches.
+- [ ] `git grep -n 'pytest\.raises.*match=' -- packages/strongroom/tests` returns no matches.
+- [ ] `git grep -n -E 'RefTampered|NoSuchPending|NotAGroup|GroupHalfApplied' -- packages/` returns no matches.
 
 ## Temporary, replaced by
 
@@ -303,6 +346,7 @@ Depends on: Phase 1, Phase 2, Phase 3
 | --- | --- | --- |
 | `include_pack_sizes: bool = False` default in `build_listing()` / `write_listing()` | Default flipped to `True` once `livery-strongroom 0.6.4` readers on `https://tools.livery.sh` retire | Toolroom Phase 7 |
 | Disposable `.workshop/strongroom/` 32-byte `refs/*` sanity reset in `livery.workshop._local_strongroom:_open_pool` | Native Rust `livery-strongroom` backing `ProofStore` and `CoverageStore` | Stage 5 |
+| `"reason"` retained alongside `"code"` in `packages/strongroom/spec/vectors/cbor.json` | Removed once `packages/rust/cbor/tests/vectors.rs` asserts `CodecError::code()` | Next `livery-cbor` update |
 | Python `livery-strongroom` reference engine | Native Rust `livery-strongroom` (`packages/rust/strongroom`, built on `livery-cbor` and `livery-os`) wrapped via `maturin` | Stage 5 |
 
 ## Decision record
@@ -314,6 +358,12 @@ Depends on: Phase 1, Phase 2, Phase 3
   migration phrasing, reset and freeze Strongroom cleanly at `layout = 1`,
   eliminate internal code and facade duplication, and make every binary and CBOR
   format as compact and efficient as possible ahead of the Rust port.
+- **2026-12-29, Willem:** Give Strongroom and CBOR errors a closed `snake_case`
+  `.code` attribute mapping 1:1 to Rust error enum variants, assert `.code`
+  (and non-empty `str(err)`) in spec vectors and tests instead of English
+  message substrings, keep and enrich data-tailored English error descriptions
+  (never bare codes or generic fixed phrases), and delete unused legacy
+  exception classes.
 
 ## Open
 
