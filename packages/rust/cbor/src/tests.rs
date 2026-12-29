@@ -4,7 +4,9 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::float::{CANONICAL_NAN_F64_BITS, f16_bits_to_f64, f64_to_f16_exact};
+use crate::float::{
+    CANONICAL_NAN_F64_BITS, f16_bits_to_f64, f32_bits_to_f64, f64_to_f16_exact, f64_to_f32_exact,
+};
 use crate::value::deep_nested_array;
 use crate::{
     CodecError, INT_MAX, INT_MIN, MAX_DEPTH, Map, Value, canonical_key_cmp, decode, encode,
@@ -409,5 +411,42 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
     assert_eq!(
         decode(&encode(&Value::Float(just_above_half_subnormal)).unwrap()).unwrap(),
         Value::Float(just_above_half_subnormal)
+    );
+
+    // Nested tag refusal reaches `next_non_simple_item` directly.
+    assert!(
+        decode(&[0x81, 0xc0, 0x00])
+            .unwrap_err()
+            .to_string()
+            .contains("tags are refused")
+    );
+
+    // Direct coverage for pure bitwise f32 <-> f64 helper edge cases.
+    assert_eq!(f32_bits_to_f64(0x0000_0000).to_bits(), 0);
+    assert_eq!(
+        f32_bits_to_f64(0x8000_0000).to_bits(),
+        0x8000_0000_0000_0000
+    );
+    assert_eq!(
+        f32_bits_to_f64(0x0000_0001),
+        f64::from_bits(0x36a0_0000_0000_0000)
+    );
+    assert_eq!(f32_bits_to_f64(0x7f80_0000), f64::INFINITY);
+    assert_eq!(
+        f32_bits_to_f64(0x7fc0_0000).to_bits(),
+        CANONICAL_NAN_F64_BITS
+    );
+    assert_eq!(f64_to_f32_exact(f64::INFINITY), Some(0x7f80_0000));
+    assert_eq!(
+        f64_to_f32_exact(f64::from_bits(0x36a0_0000_0000_0000)),
+        Some(1)
+    );
+    assert_eq!(
+        f64_to_f32_exact(f64::from_bits(0x36a0_0000_0000_0001)),
+        None
+    );
+    assert_eq!(
+        decode(&[0xfa, 0x00, 0x00, 0x00, 0x01]).unwrap(),
+        Value::Float(f64::from_bits(0x36a0_0000_0000_0000))
     );
 }

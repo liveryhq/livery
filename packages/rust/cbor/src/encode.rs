@@ -63,15 +63,8 @@ fn encode_inner(root: &Value, out: &mut Vec<u8>) -> Result<(), CodecError> {
             Value::Bool(true) => out.push(0xf5),
             Value::Null => out.push(0xf6),
             Value::Int(n) => {
-                if *n >= 0 {
-                    let arg = u64::try_from(*n)
-                        .map_err(|_| CodecError::IntegerOutOfRange { value: *n })?;
-                    write_head(MAJOR_UINT, arg, out);
-                } else {
-                    let arg = u64::try_from(-1_i128 - *n)
-                        .map_err(|_| CodecError::IntegerOutOfRange { value: *n })?;
-                    write_head(MAJOR_NINT, arg, out);
-                }
+                let (buf, len) = encode_int_bytes(*n)?;
+                out.extend_from_slice(&buf[..len]);
             }
             Value::Float(v) => encode_float_into(*v, out),
             Value::Bytes(bytes) => {
@@ -136,21 +129,38 @@ fn encode_inner(root: &Value, out: &mut Vec<u8>) -> Result<(), CodecError> {
 }
 
 #[inline]
-fn write_head(major: u8, argument: u64, out: &mut Vec<u8>) {
+pub(crate) fn write_head_bytes(major: u8, argument: u64) -> ([u8; 9], usize) {
     let prefix = major << 5;
     if argument < 24 {
-        out.push(prefix | argument as u8);
+        ([prefix | argument as u8, 0, 0, 0, 0, 0, 0, 0, 0], 1)
     } else if argument <= u64::from(u8::MAX) {
-        out.push(prefix | 24);
-        out.push(argument as u8);
+        ([prefix | 24, argument as u8, 0, 0, 0, 0, 0, 0, 0], 2)
     } else if argument <= u64::from(u16::MAX) {
-        out.push(prefix | 25);
-        out.extend_from_slice(&(argument as u16).to_be_bytes());
+        let [b0, b1] = (argument as u16).to_be_bytes();
+        ([prefix | 25, b0, b1, 0, 0, 0, 0, 0, 0], 3)
     } else if argument <= u64::from(u32::MAX) {
-        out.push(prefix | 26);
-        out.extend_from_slice(&(argument as u32).to_be_bytes());
+        let [b0, b1, b2, b3] = (argument as u32).to_be_bytes();
+        ([prefix | 26, b0, b1, b2, b3, 0, 0, 0, 0], 5)
     } else {
-        out.push(prefix | 27);
-        out.extend_from_slice(&argument.to_be_bytes());
+        let [b0, b1, b2, b3, b4, b5, b6, b7] = argument.to_be_bytes();
+        ([prefix | 27, b0, b1, b2, b3, b4, b5, b6, b7], 9)
     }
+}
+
+#[inline]
+pub(crate) fn encode_int_bytes(n: i128) -> Result<([u8; 9], usize), CodecError> {
+    if n >= 0 {
+        let arg = u64::try_from(n).map_err(|_| CodecError::IntegerOutOfRange { value: n })?;
+        Ok(write_head_bytes(MAJOR_UINT, arg))
+    } else {
+        let arg =
+            u64::try_from(-1_i128 - n).map_err(|_| CodecError::IntegerOutOfRange { value: n })?;
+        Ok(write_head_bytes(MAJOR_NINT, arg))
+    }
+}
+
+#[inline]
+fn write_head(major: u8, argument: u64, out: &mut Vec<u8>) {
+    let (buf, len) = write_head_bytes(major, argument);
+    out.extend_from_slice(&buf[..len]);
 }

@@ -1232,3 +1232,7 @@
 {"host": "macos-x64", "published-at": "", "sha256": "ebffeb18ad565df9cbaae20a5263cda564012e9e35956db5a4190bb8618bc66d", "tool": "rust", "version": "1.100.1"}
 {"host": "windows-arm", "published-at": "", "sha256": "d681201320f26a98d223624bb9ab986c3f73e02f8edaec2e95c7857d420a48e8", "tool": "rust", "version": "1.100.1"}
 {"host": "windows-x64", "published-at": "", "sha256": "f37e67e618e60a1180ebccd9841a0e6155bf63b50d8b50e1485527aa3c3cfe5f", "tool": "rust", "version": "1.100.1"}
+{"host": "linux-arm", "published-at": "", "sha256": "536e906f7a3ef6291e28221d97ccaf759eb2193cb54c72ca8a34d41ff4f995cd", "tool": "kani", "version": "0.69.0"}
+{"host": "linux-x64", "published-at": "", "sha256": "acf5acc11d5fb22e8208f1806f001369a50de709297f39a86e62e3a542eadaed", "tool": "kani", "version": "0.69.0"}
+{"host": "macos-arm", "published-at": "", "sha256": "94e342b0e0a9d1f8923ac2f0bc568efda667e7b4cbb290c4374ece7b98a569b0", "tool": "kani", "version": "0.69.0"}
+{"host": "macos-x64", "published-at": "", "sha256": "534facf632e00ad4d2750a50e22b3e8099988f83d26b7c701e3b3061d7e31997", "tool": "kani", "version": "0.69.0"}

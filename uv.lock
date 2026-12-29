@@ -25,6 +25,7 @@ members = [
     "livery-extensions-cpp",
     "livery-extensions-docs",
     "livery-extensions-issues",
+    "livery-extensions-kani",
     "livery-extensions-launchers",
     "livery-extensions-lfs",
     "livery-extensions-maturin",
@@ -966,6 +967,7 @@ dev = [
     { name = "livery-extensions-cpp", extra = ["test"] },
     { name = "livery-extensions-docs", extra = ["test"] },
     { name = "livery-extensions-issues", extra = ["test"] },
+    { name = "livery-extensions-kani", extra = ["test"] },
     { name = "livery-extensions-launchers" },
     { name = "livery-extensions-lfs" },
     { name = "livery-extensions-maturin", extra = ["test"] },
@@ -1027,6 +1029,7 @@ dev = [
     { name = "livery-extensions-cpp", extras = ["test"], editable = "packages/extensions/cpp" },
     { name = "livery-extensions-docs", extras = ["test"], editable = "packages/extensions/docs" },
     { name = "livery-extensions-issues", extras = ["test"], editable = "packages/extensions/issues" },
+    { name = "livery-extensions-kani", extras = ["test"], editable = "packages/extensions/kani" },
     { name = "livery-extensions-launchers", editable = "packages/extensions/launchers" },
     { name = "livery-extensions-lfs", editable = "packages/extensions/lfs" },
     { name = "livery-extensions-maturin", extras = ["test"], editable = "packages/extensions/maturin" },
@@ -1507,6 +1510,32 @@ requires-dist = [
     { name = "livery-forge", editable = "packages/forge" },
     { name = "livery-git", editable = "packages/git" },
     { name = "livery-tools", marker = "extra == 'test'", editable = "packages/tools" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-kani"
+version = "0.1.0"
+source = { editable = "packages/extensions/kani" }
+dependencies = [
+    { name = "livery-extensions-rust" },
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
+]
+
+[package.optional-dependencies]
+test = [
+    { name = "livery-toolroom" },
+    { name = "livery-toolroom-registry" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-toolroom", marker = "extra == 'test'", editable = "packages/toolroom" },
+    { name = "livery-toolroom-registry", marker = "extra == 'test'", editable = "packages/toolroom-registry" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
