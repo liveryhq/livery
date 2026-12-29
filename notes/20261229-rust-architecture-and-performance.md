@@ -5,7 +5,7 @@ Status: ruled design record, 2026-12-29. Companion to Stage 5 of
 [20261217-toolroom-roadmap.md](20261217-toolroom-roadmap.md),
 [20261224-local-strongroom-and-watch-daemon.md](20261224-local-strongroom-and-watch-daemon.md),
 and
-[20261229-strongroom-architecture-and-spec-freeze-plan.md](20261229-strongroom-architecture-and-spec-freeze-plan.md).
+[20261229-strongroom-architecture-and-spec-freeze-plan.md](archive/20261229-strongroom-architecture-and-spec-freeze-plan.md).
 
 Captures the crate dependency DAG, specification ownership, `uv` and `ruff`
 systems-performance discipline, and verification/docs standards that govern
@@ -42,8 +42,8 @@ recompile on domain changes.
      random-offset `read_at` (`FileExt::read_exact_at` on Unix,
      `FileExt::seek_read` with `FILE_SHARE_READ | FILE_SHARE_WRITE |
      FILE_SHARE_DELETE` on Windows), and wait-free read-and-close helpers so
-     multi-threaded pack readers and VFS `read(offset, len)` or FUSE
-     passthrough handles never block atomic renames or `sweep`. Never hold a
+     multi-threaded pack readers and concurrent random-offset readers never block
+     atomic renames or `sweep`. Never hold a
      persistent `mmap` handle on atomically replaced state files such as
      `.toolroom/state.cbor`.
   2. **Four-tier CoW and hardlink materialisation (`clone_file`, `clone_tree`):**
@@ -66,14 +66,17 @@ recompile on domain changes.
   `livery-os`, hashing (`sha2` or `libcrux-sha2`, plus optional `blake3`),
   `zstd` (dictionary and delta frames), and Ed25519 verification
   (`ed25519-dalek` or `libcrux-ed25519`). Keeps HTTP/TLS behind a Cargo feature
-  (`default = ["http"]`). Python `livery-strongroom` transitions to a `maturin`
-  native extension wheel wrapping this crate.
-- **`livery-strongroom-vfs` and `strongroom-fs` adapters (deferred past
-  `livery-strongroom`):** Layer one OS-agnostic VFS state machine strictly above
-  `livery-strongroom` rather than splitting out a separate `strongroom-core`,
-  because a mounted filesystem reuses formats, packs, `midx`, zstd dict/delta,
-  `SRR1` recipes, Bao slices, `RefEngine`, and remote tiers alike. Three thin
-  per-OS user-space drivers adapt that shared crate (see section 6).
+  (`default = ["http"]`). Implements the complete frozen `layout = 1`
+  specification from
+  [20261229-strongroom-pre-rust-plan.md](20261229-strongroom-pre-rust-plan.md)
+  (including session `WriterLease` concurrency across `sweep` and `compact`,
+  algebraic `KIND_CONFLICT` `[removes, adds]` entries, `diff_trees` and
+  conflict-preserving 3-way `merge_trees` across `SRT1` and `SRP1`, racy-clean
+  pre-seeded `status`, incremental `update_view`, ignore-aware and
+  auto-`SRR1`-chunking `collect`, namespace operation-log history/restore,
+  `SRV1` `merge_base`, and missing-closure delta-pack
+  `export_pack`/`import_pack`). Python `livery-strongroom` transitions to a
+  `maturin` native extension wheel wrapping this crate.
 - **`livery-toolroom` (`packages/rust/toolroom`):** Depends on `livery-cbor`,
   `livery-os`, `livery-strongroom`, `ed25519-dalek`, and synchronous
   `ureq`/`rustls` (zero OpenSSL, zero `tokio`, sub-20 ms cold startup).
@@ -241,68 +244,11 @@ Apply the same `const _: () = assert!(is_canonical_key_order(...));` pattern to:
     while preserving `err.to_string()` verbatim as the data-tailored diagnostic
     message.
 
-## 6. Virtual filesystem (`strongroom-fs`) readiness and VFS layering
+## 6. Zero-copy random-access and embeddability invariants
 
-Virtual filesystem mounts are deferred until after `livery-os` and
-`livery-strongroom` land, but four small API choices belong in those two crates
-from day one so `strongroom-fs` plugs straight in without refactoring.
-
-### 6.1 Crate topology (`livery-strongroom` -> `livery-strongroom-vfs` -> OS drivers)
-
-Do not split `livery-strongroom` into `strongroom-core` and `strongroom`: a
-mounted filesystem uses almost all of `livery-strongroom` (trees, `ProllyMap`,
-`SRV1` versions, `SRR1` recipes, packs, `midx`, Bao outboards, `RefEngine`, and
-remote `Range` tiers). Reuse happens one layer up in `livery-strongroom-vfs`,
-keeping roughly 85 to 90 percent of the filesystem logic in one pure, testable
-Rust crate:
-
-- **`livery-strongroom-vfs` (OS-agnostic state machine):**
-  - synthetic `u64` inode and generation table plus `path <-> ino` cache,
-  - `readdir` cursor cookies and `%XX` / private-use name mapping,
-  - open-file handle table and decoded small-pack / `SRR1` chunk LRU cache,
-  - single-flight lazy remote fetch and 1 KiB BLAKE3 Bao slice verification,
-  - writable CoW upper overlay with whiteouts and side-table metadata (`mtime`,
-    owner, and xattrs kept strictly outside content hashes), and
-  - `.snapshots` virtual directory plus explicit `collect` -> `SRV1` commit.
-- **Thin per-OS user-space adapters (roughly 600 to 900 lines each):**
-  - **Linux (`strongroom-fs-linux`):** `/dev/fuse` wire protocol with
-    `FUSE_PASSTHROUGH` (`FUSE_DEV_IOC_BACKING_OPEN` handing the kernel the loose
-    backing `fd` after recording `FUSE_OPEN`), plus daemonless `composefs` /
-    EROFS emission for static read-only views.
-  - **Windows (`strongroom-fs-windows`):** `WinFsp`
-    (`FILE_DEVICE_DISK_FILE_SYSTEM`) as primary driver rather than `ProjFS`.
-    `ProjFS` hydrates placeholders onto NTFS on first read and stops notifying
-    user space on subsequent opens, whereas `WinFsp` observes every `Open`
-    (`CreateFile`, `LoadLibrary`, `CreateProcess`) for exact compiled-binary
-    `ReadSet` provenance while Windows Cache Manager and Memory Manager
-    (`SEC_IMAGE`) keep data pages and `.exe`/`.dll` mappings at kernel speed
-    (and works on portable exFAT drives). Unmounted `livery-os` `Store::view()`
-    remains the zero-driver baseline.
-  - **macOS (`strongroom-fs-macos`):** `FSKit` user-space `.appex` linking
-    `livery-strongroom-vfs` as a C-FFI `staticlib` (never deprecated kernel
-    `macFUSE`), with a pure-Rust localhost `NFSv3` loopback server as the
-    zero-entitlement CLI fallback.
-
-### 6.2 Single-mount `<view_id>` virtual roots and compiled-binary `ReadSet` capture
-
-Rather than mounting and unmounting an OS volume per build or test unit, one
-persistent `strongroom-fs` mount exposes virtual subtrees:
-
-```text
-<mount>/views/<view_id>/...
-```
-
-- Creating a view for a build or test unit is an in-memory table insertion
-  (`view_id -> root_digest`) taking microseconds.
-- Every `Open` under `<mount>/views/<view_id>/...` attributes `ReadSet`
-  dependencies to `<view_id>` by path construction, immune to detached compiler
-  worker daemons, PID reuse, unrelated OS scanners outside the subtree, and
-  `NFSv3` RPCs that carry no caller PID.
-- Read-only test views enforce hermeticity at the kernel boundary (`EROFS` /
-  `ERROR_WRITE_PROTECT`), while build steps write into the view's CoW upper
-  overlay and `collect` outputs straight back into `strongroom` / `fabric`.
-
-### 6.3 Four API invariants required in `livery-os` and `livery-strongroom` now
+External streaming, virtual-view, and embedded consumers depend on four day-1
+API choices in `livery-os` and `livery-strongroom` so random-offset reads and
+directory lookups never require whole-object buffering or network/TLS bloat:
 
 1. **`livery-os` shared handles and offset reads:** provide
    `open_readonly_shared` and lock-free `read_at(offset, &mut [u8])` on shared
@@ -312,16 +258,14 @@ persistent `strongroom-fs` mount exposes virtual subtrees:
    `ProllyNodeRef<'a>`):** expose O(log N) binary-search
    `lookup(name: &str) -> Option<EntryRef<'a>>` directly over `&'a [u8]` bytes
    via `livery_cbor::Reader<'a>` with zero heap allocation, returning inline
-   `kind` and `size` so VFS `lookup()` and `getattr()`/`stat()` never open packs
-   or fetch child blobs.
+   `kind` and `size` without opening packs or fetching child blobs.
 3. **`livery-strongroom` random-access `read_at` and `backing_file` on
    `ObjectEngine`:** alongside whole-object `get(digest) -> Vec<u8>`, expose
-   `read_at(digest, offset, &mut [u8])` and `backing_file(digest)` so loose
-   objects return a backing `File` handle or `pread` slice, `SRR1` recipes
-   binary-search segment offsets and fetch/verify only overlapped chunks (or
-   1 KiB BLAKE3 Bao slices), and small packed blobs decompress into bounded
-   cache pages.
+   `read_at(digest, offset, &mut [u8])` and `backing_file(digest)` (verifying
+   loose-file disk presence after `shed`), binary-searching `SRR1` segment
+   offsets to fetch/verify only overlapped chunks (or 1 KiB BLAKE3 Bao slices),
+   and caching decompressed small-pack pages in bounded memory.
 4. **`livery-strongroom` feature-gated HTTP tier (`default = ["http"]`) behind
-   `TierBackend: Send + Sync`:** keep TLS/HTTP optional so sandboxed `FSKit`
-   `.appex` `staticlib` builds and offline embedded consumers compile
-   `livery-strongroom` with `default-features = false` and zero HTTP/TLS stack.
+   `TierBackend: Send + Sync`:** keep TLS/HTTP optional so sandboxed static
+   libraries and offline embedded consumers compile `livery-strongroom` with
+   `default-features = false` and zero HTTP/TLS stack.

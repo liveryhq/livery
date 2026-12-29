@@ -2,8 +2,8 @@
 
 Status: complete
 
-Companion to [20261229-rust-architecture-and-performance.md](20261229-rust-architecture-and-performance.md)
-and [20261224-local-strongroom-and-watch-daemon.md](20261224-local-strongroom-and-watch-daemon.md).
+Companion to [20261229-rust-architecture-and-performance.md](../20261229-rust-architecture-and-performance.md)
+and [20261224-local-strongroom-and-watch-daemon.md](../20261224-local-strongroom-and-watch-daemon.md).
 Freezes Strongroom at `layout = 1` with compact binary indexes, zero internal
 duplication, crash-safe pack replacement, and clean docs/specs ahead of the
 `livery-os` and `livery-strongroom` Rust crates.

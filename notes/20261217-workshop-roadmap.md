@@ -35,7 +35,8 @@ layer. Detailed execution plans live beside this roadmap:
   pre-implementation): `notes/20260925-strongroom-redesign.md`,
   `notes/20261224-strongroom-v2-plan.md` (superseding Phases 2 to 11 of
   `notes/20260925-strongroom-redesign-plan.md`),
-  `notes/20261229-strongroom-architecture-and-spec-freeze-plan.md`,
+  `notes/archive/20261229-strongroom-architecture-and-spec-freeze-plan.md`,
+  `notes/20261229-strongroom-pre-rust-plan.md`,
   `notes/20260927-data-lineage-and-audit-evidence.md`
 - Repository dependency graph and `Footprint` v2 rework (in progress;
   Phases 1 to 3 landed, Phases 4 to 7 remaining):
