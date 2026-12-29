@@ -9,6 +9,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.1.7] - 2026-12-29
+
 ## [0.1.6] - 2026-12-29
 
 ### Added

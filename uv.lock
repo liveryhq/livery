@@ -1574,7 +1574,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-maturin"
-version = "0.1.6"
+version = "0.1.7"
 source = { editable = "packages/extensions/maturin" }
 dependencies = [
     { name = "livery-extensions-coverage" },
