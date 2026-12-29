@@ -224,23 +224,8 @@ def blake3_digest(data: bytes) -> bytes:
     return blake3_pure(data)
 
 
-def build_bao_outboard(data: bytes) -> tuple[bytes, bytes]:
-    """Build `(root_digest, outboard)` for *data* in Bao pre-order layout.
-
-    The outboard starts with the 8-byte little-endian content length
-    followed by 64-byte `(left_cv || right_cv)` parent records in
-    pre-order traversal order. Single-chunk inputs have only the 8-byte
-    length header.
-    """
-    total_len = len(data)
-    header = struct.pack("<Q", total_len)
-    chunk_count = max(1, (total_len + CHUNK_LEN - 1) // CHUNK_LEN)
-    if chunk_count == 1:
-        return (_chunk_cv(data, 0, is_root=True), header)
-    chunks = [
-        _chunk_cv(data[i * CHUNK_LEN : (i + 1) * CHUNK_LEN], i, is_root=False)
-        for i in range(chunk_count)
-    ]
+def _emit_bao_tree(chunks: list[bytes]) -> tuple[bytes, bytes]:
+    """Reduce non-empty 1024-byte chunk CVs into `(root_digest, pre_order_nodes)`."""
     records: list[bytes] = []
 
     def _emit(items: list[bytes], *, is_root: bool) -> bytes:
@@ -255,7 +240,48 @@ def build_bao_outboard(data: bytes) -> tuple[bytes, bytes]:
         return _parent_cv(left, right, is_root=is_root)
 
     root = _emit(chunks, is_root=True)
-    return (root, header + b"".join(records))
+    return (root, b"".join(records))
+
+
+class Blake3OutboardState:
+    """Streaming BLAKE3 digest and Bao pre-order outboard accumulator."""
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self._chunks: list[bytes] = []
+        self._total_len = 0
+
+    def update(self, data: bytes | bytearray | memoryview) -> None:
+        if not data:
+            return
+        self._buf.extend(data)
+        self._total_len += len(data)
+        while len(self._buf) > CHUNK_LEN:
+            chunk = bytes(self._buf[:CHUNK_LEN])
+            del self._buf[:CHUNK_LEN]
+            self._chunks.append(_chunk_cv(chunk, len(self._chunks), is_root=False))
+
+    def finalize(self) -> tuple[bytes, bytes]:
+        header = struct.pack("<Q", self._total_len)
+        tail = bytes(self._buf)
+        if not self._chunks:
+            return (_chunk_cv(tail, 0, is_root=True), header)
+        chunks = [*self._chunks, _chunk_cv(tail, len(self._chunks), is_root=False)]
+        root, nodes = _emit_bao_tree(chunks)
+        return (root, header + nodes)
+
+
+def build_bao_outboard(data: bytes) -> tuple[bytes, bytes]:
+    """Build `(root_digest, outboard)` for *data* in Bao pre-order layout.
+
+    The outboard starts with the 8-byte little-endian content length
+    followed by 64-byte `(left_cv || right_cv)` parent records in
+    pre-order traversal order. Single-chunk inputs have only the 8-byte
+    length header.
+    """
+    state = Blake3OutboardState()
+    state.update(data)
+    return state.finalize()
 
 
 def verify_bao_slice(

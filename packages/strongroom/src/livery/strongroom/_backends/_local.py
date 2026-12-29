@@ -195,6 +195,37 @@ class LocalTierBackend:
                 found.append(ObjectMeta(key=rel, size=entry.stat().st_size))
         return sorted(found, key=lambda meta: meta.key)
 
+    def place_file(
+        self,
+        src_tmp: Path,
+        key: str,
+        *,
+        if_none_match: bool = False,
+    ) -> bool:
+        """Atomically move a synced staging file *src_tmp* into *key*."""
+        target = self._target(key)
+        if if_none_match and target.is_file():
+            unlink_atomic(src_tmp, missing_ok=True)
+            return False
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if if_none_match:
+            try:
+                os.link(src_tmp, target)
+            except FileExistsError:
+                unlink_atomic(src_tmp, missing_ok=True)
+                return False
+            except PermissionError:
+                if target.is_file():
+                    unlink_atomic(src_tmp, missing_ok=True)
+                    return False
+                with contextlib.suppress(OSError):
+                    unlink_atomic(src_tmp, missing_ok=True)
+                raise
+            unlink_atomic(src_tmp, missing_ok=True)
+            return True
+        replace_atomic(src_tmp, target)
+        return True
+
     def put(
         self,
         key: str,
@@ -218,23 +249,7 @@ class LocalTierBackend:
             durable_sync_fd(fd, self.durability)
         finally:
             os.close(fd)
-        if if_none_match:
-            try:
-                os.link(tmp, target)
-            except FileExistsError:
-                unlink_atomic(tmp, missing_ok=True)
-                return False
-            except PermissionError:
-                if target.is_file():
-                    unlink_atomic(tmp, missing_ok=True)
-                    return False
-                with contextlib.suppress(OSError):
-                    unlink_atomic(tmp, missing_ok=True)
-                raise
-            unlink_atomic(tmp, missing_ok=True)
-            return True
-        replace_atomic(tmp, target)
-        return True
+        return self.place_file(tmp, key, if_none_match=if_none_match)
 
     def delete(self, key: str, *, grant: Grant | None = None) -> None:
         del grant

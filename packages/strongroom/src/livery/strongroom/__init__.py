@@ -86,6 +86,9 @@ if TYPE_CHECKING:
     from livery.strongroom._objects import ObjectEngine as ObjectEngine
     from livery.strongroom._objects import ObjectStat as ObjectStat
     from livery.strongroom._objects import RecipeStream as RecipeStream
+    from livery.strongroom._objects import (
+        ingest_chunked_stream as ingest_chunked_stream,
+    )
     from livery.strongroom._prolly_map import PROLLY_MISSING as PROLLY_MISSING
     from livery.strongroom._prolly_map import BlockStore as BlockStore
     from livery.strongroom._prolly_map import DiffEntry as DiffEntry
@@ -247,6 +250,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "digest_of": ("livery.strongroom._digest", "digest_of"),
     "digest_stream": ("livery.strongroom._digest", "digest_stream"),
     "fetch_url": ("livery.strongroom._sources", "fetch_url"),
+    "ingest_chunked_stream": ("livery.strongroom._objects", "ingest_chunked_stream"),
     "now": ("livery.strongroom._store", "now"),
     "prolly_apply_mutations": ("livery.strongroom._prolly_map", "apply_mutations"),
     "prolly_build_from_sorted": ("livery.strongroom._prolly_map", "build_from_sorted"),
@@ -364,6 +368,7 @@ __all__ = [
     "digest_of",
     "digest_stream",
     "fetch_url",
+    "ingest_chunked_stream",
     "now",
     "prolly_apply_mutations",
     "prolly_build_from_sorted",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import hashlib
 import os
 import stat
@@ -22,6 +23,7 @@ from livery.strongroom._errors import FormatError, MissingObject
 from livery.strongroom._formats._annotation import (
     Annotation,
     resolve_annotation_claims,
+    validate_prefix,
 )
 from livery.strongroom._formats._escape import (
     Profile,
@@ -60,6 +62,42 @@ class ViewReport:
     parked: tuple[str, ...]
     over_limit: tuple[str, ...]
     rungs: tuple[tuple[str, str], ...] = ()
+    paths: tuple[str, ...] = ()
+
+
+def normalize_sparse_paths(paths: Sequence[str] | None) -> tuple[str, ...]:
+    """Validate, deduplicate, and UTF-8-sort sparse checkout path prefixes."""
+    if paths is None:
+        return ()
+    if len(paths) == 0:
+        raise FormatError(
+            "sparse paths must not be empty; pass paths=None for a full view",
+            code="invalid_path",
+        )
+    validated: list[str] = []
+    for item in paths:
+        if type(item) is not str or not item:
+            raise FormatError(
+                f"sparse path entry {item!r} must be a non-empty relative path",
+                code="invalid_path",
+            )
+        validate_prefix(item)
+        validated.append(item)
+    ordered = sorted(set(validated), key=lambda p: p.encode("utf-8"))
+    out: list[str] = []
+    for item in ordered:
+        if any(item.startswith(parent + "/") for parent in out):
+            continue
+        out.append(item)
+    return tuple(out)
+
+
+def _matches_sparse_target(rel_raw: str, norm_paths: tuple[str, ...]) -> bool:
+    return any(rel_raw == p or rel_raw.startswith(p + "/") for p in norm_paths)
+
+
+def _is_sparse_ancestor(rel_raw: str, norm_paths: tuple[str, ...]) -> bool:
+    return any(p.startswith(rel_raw + "/") for p in norm_paths)
 
 
 def _check_symlink_contained(view_root: Path, link_path: Path, target: str) -> None:
@@ -159,8 +197,10 @@ def view(
     profile: Profile = "portable",
     max_workers: int = 4,
     view_id: str | None = None,
+    paths: Sequence[str] | None = None,
 ) -> ViewReport:
     """Materialise *root_digest* into a sibling staging dir and rename into *at*."""
+    norm_paths = normalize_sparse_paths(paths)
     if at.exists() or at.is_symlink():
         raise FormatError(f"view destination {at} already exists")
     vid = view_id if view_id is not None else uuid.uuid4().hex
@@ -174,7 +214,12 @@ def view(
     link_tasks: list[tuple[str, Path, str]] = []
     placed_rungs: list[tuple[str, str]] = []
 
-    def _walk(dir_digest: bytes, dest_dir: Path, rel_prefix: str) -> int:
+    def _walk(
+        dir_digest: bytes,
+        dest_dir: Path,
+        rel_raw_prefix: str,
+        rel_disk_prefix: str,
+    ) -> int:
         entries = list(iter_directory(adapter, dir_digest))
         names = [e.name for e in entries]
         mapping = (
@@ -183,26 +228,45 @@ def view(
         count = 0
         for entry in entries:
             disk_name = mapping[entry.name]
-            rel_raw = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
-            rel_disk = f"{rel_prefix}/{disk_name}" if rel_prefix else disk_name
+            rel_raw = f"{rel_raw_prefix}/{entry.name}" if rel_raw_prefix else entry.name
+            rel_disk = (
+                f"{rel_disk_prefix}/{disk_name}" if rel_disk_prefix else disk_name
+            )
+            if norm_paths:
+                matched = _matches_sparse_target(rel_raw, norm_paths)
+                if entry.kind in (KIND_TREE, KIND_LARGE_DIR):
+                    ancestor = not matched and _is_sparse_ancestor(rel_raw, norm_paths)
+                    if not matched and not ancestor:
+                        continue
+                else:
+                    if not matched:
+                        continue
+                    ancestor = False
+            else:
+                matched = True
+                ancestor = False
             if disk_name != entry.name:
                 escaped_map[rel_raw] = rel_disk
             dest = dest_dir / disk_name
-            full_str = str(at / Path(*rel_disk.split("/")))
-            if len(full_str) > WINDOWS_MAX_PATH:
-                over_limit.append(rel_disk)
+            if not ancestor:
+                full_str = str(at / Path(*rel_disk.split("/")))
+                if len(full_str) > WINDOWS_MAX_PATH:
+                    over_limit.append(rel_disk)
             if entry.kind in (KIND_BLOB, KIND_EXECUTABLE):
                 assert entry.digest is not None
+                dest_dir.mkdir(parents=True, exist_ok=True)
                 blob_tasks.append(
                     (rel_disk, entry.digest, dest, entry.kind == KIND_EXECUTABLE)
                 )
                 count += 1
             elif entry.kind in (KIND_TREE, KIND_LARGE_DIR):
                 assert entry.digest is not None
-                dest.mkdir(parents=True, exist_ok=True)
-                count += _walk(entry.digest, dest, rel_disk)
+                if not ancestor:
+                    dest.mkdir(parents=True, exist_ok=True)
+                count += _walk(entry.digest, dest, rel_raw, rel_disk)
             elif entry.kind == KIND_SYMLINK:
                 assert entry.target is not None
+                dest_dir.mkdir(parents=True, exist_ok=True)
                 link_tasks.append((rel_disk, dest, entry.target))
                 count += 1
             else:
@@ -211,7 +275,7 @@ def view(
         return count
 
     try:
-        total_entries = _walk(root_digest, stage, "")
+        total_entries = _walk(root_digest, stage, "", "")
         # Validate symlink containment before creating links (blocking chained escapes).
         for rel_disk, link_dest, target in link_tasks:
             _check_symlink_contained(stage, link_dest, target)
@@ -245,6 +309,7 @@ def view(
             root=root_digest,
             store_id=engine.manifest.store_id,
             writable=writable,
+            paths=norm_paths,
         )
         (stage / VIEW_MARKER_NAME).write_bytes(marker.encode())
         if not writable:
@@ -263,6 +328,7 @@ def view(
         parked=tuple(parked),
         over_limit=tuple(over_limit),
         rungs=tuple(sorted(placed_rungs)),
+        paths=norm_paths,
     )
 
 
@@ -337,17 +403,75 @@ def collect(
     stat_cache: bool = True,
     unescape: bool | Literal["auto"] = "auto",
 ) -> tuple[int, bytes]:
-    """Snapshot directory *at* into the store, restoring `%XX` escaped names."""
+    """Snapshot directory *at* into the store, restoring `%XX` escaped names.
+
+    When collecting a sparse view carrying `.strongroom-view` `paths` (and
+    `names is None`), collected subtrees are spliced back onto
+    `ViewMarker.root` so unmaterialised sibling entries stay intact.
+    """
     if not at.is_dir():
         raise FormatError(f"collect path {at} is not a directory")
-    should_unescape = (
-        (at / VIEW_MARKER_NAME).is_file() if unescape == "auto" else unescape
-    )
+    marker_path = at / VIEW_MARKER_NAME
+    marker_exists = marker_path.is_file()
+    should_unescape = marker_exists if unescape == "auto" else unescape
     allow_names = set(names) if names is not None else None
     exec_set = {p.replace("\\", "/").lstrip("./") for p in executable}
     adapter = EngineBlockStore(engine)
     cached = _load_stat_cache(engine, at) if stat_cache else {}
     next_cache: dict[str, tuple[int, int, bytes, bool]] = {}
+
+    sparse_marker: ViewMarker | None = None
+    if allow_names is None and marker_exists:
+        with contextlib.suppress(OSError, FormatError):
+            candidate = ViewMarker.decode(read_bytes_retry(marker_path))
+            if (
+                candidate.paths
+                and candidate.store_id == engine.manifest.store_id
+                and engine.stat(candidate.root).location != "absent"
+            ):
+                sparse_marker = candidate
+
+    def _decode_name(child_name: str) -> str:
+        if should_unescape and profile == "portable":
+            validate_name(child_name, profile="portable")
+            return unescape_name(child_name)
+        return validate_name(child_name, profile=profile)
+
+    def _collect_entry(child: Path, logical_name: str, rel: str) -> TreeEntry | None:
+        info = child.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            target = os.readlink(child)
+            return TreeEntry(KIND_SYMLINK, logical_name, target=target)
+        if stat.S_ISDIR(info.st_mode):
+            kind, sub_d = _walk_dir(child, rel)
+            return TreeEntry(kind, logical_name, 0, sub_d)
+        if stat.S_ISREG(info.st_mode):
+            is_exec = bool(info.st_mode & stat.S_IXUSR) or (rel in exec_set)
+            prev = cached.get(rel)
+            if (
+                stat_cache
+                and prev is not None
+                and prev[0] == info.st_size
+                and prev[1] == info.st_mtime_ns
+                and prev[3] == is_exec
+                and engine.stat(prev[2]).location != "absent"
+            ):
+                digest = prev[2]
+                size = info.st_size
+            else:
+                with child.open("rb") as fh:
+                    digest, size, _fresh = engine.put_stream(fh)
+            next_cache[rel] = (size, info.st_mtime_ns, digest, is_exec)
+            kind = KIND_EXECUTABLE if is_exec else KIND_BLOB
+            return TreeEntry(kind, logical_name, size, digest)
+        return None
+
+    def _append_collected(
+        entries: list[TreeEntry], child: Path, logical_name: str, rel: str
+    ) -> None:
+        item = _collect_entry(child, logical_name, rel)
+        if item is not None:
+            entries.append(item)
 
     def _walk_dir(cur: Path, rel_prefix: str) -> tuple[int, bytes]:
         entries: list[TreeEntry] = []
@@ -356,39 +480,79 @@ def collect(
                 continue
             if child.name == VIEW_MARKER_NAME and cur == at:
                 continue
-            if should_unescape and profile == "portable":
-                validate_name(child.name, profile="portable")
-                logical_name = unescape_name(child.name)
-            else:
-                logical_name = validate_name(child.name, profile=profile)
+            logical_name = _decode_name(child.name)
             rel = f"{rel_prefix}/{logical_name}" if rel_prefix else logical_name
-            info = child.lstat()
-            if stat.S_ISLNK(info.st_mode):
-                target = os.readlink(child)
-                entries.append(TreeEntry(KIND_SYMLINK, logical_name, target=target))
-            elif stat.S_ISDIR(info.st_mode):
-                kind, sub_d = _walk_dir(child, rel)
-                entries.append(TreeEntry(kind, logical_name, 0, sub_d))
-            elif stat.S_ISREG(info.st_mode):
-                is_exec = bool(info.st_mode & stat.S_IXUSR) or (rel in exec_set)
-                prev = cached.get(rel)
-                if (
-                    stat_cache
-                    and prev is not None
-                    and prev[0] == info.st_size
-                    and prev[1] == info.st_mtime_ns
-                    and prev[3] == is_exec
-                    and engine.stat(prev[2]).location != "absent"
-                ):
-                    digest = prev[2]
-                else:
-                    digest = engine.put(child.read_bytes())
-                next_cache[rel] = (info.st_size, info.st_mtime_ns, digest, is_exec)
-                kind = KIND_EXECUTABLE if is_exec else KIND_BLOB
-                entries.append(TreeEntry(kind, logical_name, info.st_size, digest))
+            _append_collected(entries, child, logical_name, rel)
         return write_directory(adapter, entries)
 
-    result = _walk_dir(at, "")
+    def _splice_dir(
+        base_dir_digest: bytes | None,
+        cur_disk_dir: Path | None,
+        rel_raw_prefix: str,
+        norm_paths: tuple[str, ...],
+    ) -> tuple[int, bytes]:
+        base_by_name: dict[str, TreeEntry] = (
+            {e.name: e for e in iter_directory(adapter, base_dir_digest)}
+            if base_dir_digest is not None
+            else {}
+        )
+        disk_by_name: dict[str, Path] = {}
+        if cur_disk_dir is not None and cur_disk_dir.is_dir():
+            for child in sorted(cur_disk_dir.iterdir(), key=lambda p: p.name):
+                if child.name == VIEW_MARKER_NAME and cur_disk_dir == at:
+                    continue
+                logical_name = _decode_name(child.name)
+                if logical_name in disk_by_name:
+                    raise FormatError(
+                        f"duplicate logical name {logical_name!r} in {cur_disk_dir}",
+                        code="duplicate_entry",
+                    )
+                disk_by_name[logical_name] = child
+        entries: list[TreeEntry] = []
+        all_names = sorted(
+            set(base_by_name) | set(disk_by_name), key=lambda s: s.encode("utf-8")
+        )
+        for logical_name in all_names:
+            child_rel = (
+                f"{rel_raw_prefix}/{logical_name}" if rel_raw_prefix else logical_name
+            )
+            disk_child = disk_by_name.get(logical_name)
+            base_entry = base_by_name.get(logical_name)
+            if _matches_sparse_target(child_rel, norm_paths):
+                if disk_child is not None:
+                    _append_collected(entries, disk_child, logical_name, child_rel)
+            elif _is_sparse_ancestor(child_rel, norm_paths):
+                if disk_child is not None and not stat.S_ISDIR(
+                    disk_child.lstat().st_mode
+                ):
+                    _append_collected(entries, disk_child, logical_name, child_rel)
+                else:
+                    sub_base = (
+                        base_entry.digest
+                        if (
+                            base_entry is not None
+                            and base_entry.kind in (KIND_TREE, KIND_LARGE_DIR)
+                        )
+                        else None
+                    )
+                    sub_kind, sub_d = _splice_dir(
+                        sub_base, disk_child, child_rel, norm_paths
+                    )
+                    if disk_child is not None or any(
+                        True for _ in iter_directory(adapter, sub_d)
+                    ):
+                        entries.append(TreeEntry(sub_kind, logical_name, 0, sub_d))
+            elif disk_child is not None:
+                _append_collected(entries, disk_child, logical_name, child_rel)
+            else:
+                assert base_entry is not None
+                entries.append(base_entry)
+        return write_directory(adapter, entries)
+
+    if sparse_marker is not None:
+        result = _splice_dir(sparse_marker.root, at, "", sparse_marker.paths)
+    else:
+        result = _walk_dir(at, "")
     engine.seal()
     if stat_cache:
         _save_stat_cache(engine, at, next_cache)
@@ -405,21 +569,58 @@ def shed(engine: ObjectEngine, digest: bytes) -> bool:
     return True
 
 
-def prefetch(engine: ObjectEngine, root_digest: bytes) -> int:
+def prefetch(
+    engine: ObjectEngine,
+    root_digest: bytes,
+    *,
+    paths: Sequence[str] | None = None,
+) -> int:
     """Fetch only structured directory nodes under *root_digest*, never leaf blobs."""
+    norm_paths = normalize_sparse_paths(paths)
     adapter = EngineBlockStore(engine)
+    if not norm_paths:
+        visited = 0
+        stack = [root_digest]
+        seen: set[bytes] = set()
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            visited += 1
+            for entry in iter_directory(adapter, cur):
+                if (
+                    entry.kind in (KIND_TREE, KIND_LARGE_DIR)
+                    and entry.digest is not None
+                ):
+                    stack.append(entry.digest)
+        return visited
+
     visited = 0
-    stack = [root_digest]
-    seen: set[bytes] = set()
-    while stack:
-        cur = stack.pop()
-        if cur in seen:
+    seen_nodes: set[bytes] = set()
+    seen_full: set[bytes] = set()
+    work: list[tuple[bytes, str, bool]] = [(root_digest, "", False)]
+    while work:
+        cur, rel_prefix, full_subtree = work.pop()
+        if full_subtree and cur in seen_full:
             continue
-        seen.add(cur)
-        visited += 1
+        if full_subtree:
+            seen_full.add(cur)
+        if cur not in seen_nodes:
+            seen_nodes.add(cur)
+            visited += 1
         for entry in iter_directory(adapter, cur):
-            if entry.kind in (KIND_TREE, KIND_LARGE_DIR) and entry.digest is not None:
-                stack.append(entry.digest)
+            if entry.kind not in (KIND_TREE, KIND_LARGE_DIR) or entry.digest is None:
+                continue
+            if full_subtree:
+                if entry.digest not in seen_full:
+                    work.append((entry.digest, "", True))
+            else:
+                child_rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+                if _matches_sparse_target(child_rel, norm_paths):
+                    work.append((entry.digest, child_rel, True))
+                elif _is_sparse_ancestor(child_rel, norm_paths):
+                    work.append((entry.digest, child_rel, False))
     return visited
 
 
@@ -462,6 +663,7 @@ __all__ = [
     "check_required_annotations",
     "collect",
     "drop_view",
+    "normalize_sparse_paths",
     "path",
     "prefetch",
     "shed",
