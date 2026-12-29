@@ -5,6 +5,13 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
+## [0.18.0] - 2026-12-29
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Switch signed index envelopes to pointer.cbor and keys.cbor by @willemkokke
+
 ## [0.17.0] - 2026-12-28
 
 ### Added

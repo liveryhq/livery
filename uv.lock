@@ -2348,7 +2348,7 @@ provides-extras = ["blake3"]
 
 [[package]]
 name = "livery-toolroom"
-version = "0.17.0"
+version = "0.18.0"
 source = { editable = "packages/toolroom" }
 dependencies = [
     { name = "livery-strongroom" },
