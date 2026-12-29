@@ -2151,12 +2151,44 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     assert coverage_union.combine_union(work, packages) == packages
 
     # Case B: main record lacks py_item at the new key -> top_up runs py_item alone.
+    # On a sibling shard that did not run py_item, gather_leg omits unresolved
+    # per-item "" markers while keeping whole-unit "" markers, so ci.fold sees
+    # no item-key conflict between shards.
+    from datetime import UTC, datetime
+
+    from livery.workshop import Shard, _metrics, leave_shard
+
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
     monkeypatch.setattr(
         "livery.workshop.proved_item_keys",
         lambda *_a, **_kw: ({py_item: "f" * 64}, ""),
     )
     clear_ran_items(work)
-    record_ran_items(work, skipped={py_item: ""})
+    record_ran_items(work, skipped={py_item: "", "tests": ""})
     coverage_leg.top_up(work, packages, affected)
     assert top_up_calls == [(("test", (py_rs,)), {"tests": {py_rs.path: (py_item,)}})]
+
+    leave_shard(
+        work,
+        shard=Shard(1, 2),
+        digest="0" * 64,
+        items=(),
+        rows=(),
+        before=datetime.now(UTC),
+        suites=(py_rs.path,),
+    )
+    coverage_leg.gather_leg(work, packages, marker=affected)
+    sibling_leaf = captured_leaves[-1]
+    assert sibling_leaf["item_keys"] == {"tests": ""}
+    shard_one = json.loads(
+        (work / _metrics.LEG_SPOOL / coverage_record.RUN_FILE).read_text(
+            encoding="utf-8"
+        )
+    )
+    shard_two = {
+        **shard_one,
+        "units": {py_item: stored_unit(py_item, [py_part], closure="f" * 64)},
+        "item-keys": {py_item: "f" * 64, "tests": ""},
+    }
+    folded = coverage_record.fold_leg([shard_one, shard_two])
+    assert folded["item-keys"] == {py_item: "f" * 64, "tests": ""}
