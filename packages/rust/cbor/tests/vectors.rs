@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use livery_cbor::{Map, Value, decode, encode};
+use livery_cbor::{ItemKind, Map, Reader, Value, Writer, decode, encode, encoded_len};
 
 #[derive(Clone, Debug)]
 enum Json {
@@ -252,18 +252,109 @@ fn in_monorepo() -> Option<PathBuf> {
     ws_toml.is_file().then_some(manifest_dir)
 }
 
+fn read_value_via_reader(reader: &mut Reader<'_>) -> Value {
+    match reader.peek_kind().expect("peek_kind failed") {
+        ItemKind::Null => {
+            reader.read_null().expect("read_null failed");
+            Value::Null
+        }
+        ItemKind::Bool => Value::Bool(reader.read_bool().expect("read_bool failed")),
+        ItemKind::Int => Value::Int(reader.read_i128().expect("read_i128 failed")),
+        ItemKind::Float => Value::Float(reader.read_f64().expect("read_f64 failed")),
+        ItemKind::Bytes => Value::Bytes(reader.read_bytes().expect("read_bytes failed").to_vec()),
+        ItemKind::Text => Value::Text(reader.read_str().expect("read_str failed").to_owned()),
+        ItemKind::Array => {
+            let mut arr = reader.read_array().expect("read_array failed");
+            let mut items = Vec::new();
+            while let Some(item_reader) = arr.next_item().expect("next_item failed") {
+                items.push(read_value_via_reader(item_reader));
+            }
+            arr.finish().expect("array finish failed");
+            Value::Array(items)
+        }
+        ItemKind::Map => {
+            let mut map_reader = reader.read_map().expect("read_map failed");
+            let mut map = Map::new();
+            while let Some((key, val_reader)) = map_reader.next_entry().expect("next_entry failed")
+            {
+                map.insert(key.to_owned(), read_value_via_reader(val_reader));
+            }
+            map_reader.finish().expect("map finish failed");
+            Value::Map(map)
+        }
+    }
+}
+
+fn write_value_via_writer(writer: &mut Writer<'_>, value: &Value) {
+    match value {
+        Value::Null => writer.write_null().expect("write_null failed"),
+        Value::Bool(b) => writer.write_bool(*b).expect("write_bool failed"),
+        Value::Int(n) => writer.write_i128(*n).expect("write_i128 failed"),
+        Value::Float(f) => writer.write_f64(*f).expect("write_f64 failed"),
+        Value::Bytes(b) => writer.write_bytes(b).expect("write_bytes failed"),
+        Value::Text(s) => writer.write_str(s).expect("write_str failed"),
+        Value::Array(items) => writer
+            .write_array(items.len() as u64, |arr| {
+                for item in items {
+                    arr.write_item(|w| {
+                        write_value_via_writer(w, item);
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })
+            .expect("write_array failed"),
+        Value::Map(map) => writer
+            .write_map(map.len() as u64, |m| {
+                for (k, v) in map.iter() {
+                    m.write_entry(k, |w| {
+                        write_value_via_writer(w, v);
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })
+            .expect("write_map failed"),
+    }
+}
+
+fn expected_refusal_code(obj: &BTreeMap<String, Json>) -> &str {
+    if let Some(code) = obj.get("code") {
+        return code.as_str();
+    }
+    match obj["reason"].as_str() {
+        "not the shortest form" => "not_shortest_form",
+        "indefinite length" => "indefinite_length",
+        "reserved additional information" => "reserved_additional_info",
+        "tags are refused" => "tag_refused",
+        "simple value" => "simple_value_refused",
+        "float is not in its shortest form" => "float_not_shortest",
+        "NaN is not the canonical NaN" => "non_canonical_nan",
+        "map key is not a text string" => "map_key_not_text",
+        "map keys are not sorted" => "map_keys_not_sorted",
+        "duplicate map key" => "duplicate_map_key",
+        "not valid UTF-8" => "invalid_utf8",
+        "truncated" => "truncated",
+        "trailing bytes" => "trailing_bytes",
+        "integer past 64 bits" => "integer_out_of_range",
+        other => panic!("unmapped refusal reason: {other}"),
+    }
+}
+
 #[test]
 fn golden_vectors_match_spec_exactly() {
+    let mut synthetic = BTreeMap::new();
+    synthetic.insert(String::from("code"), Json::Str(String::from("truncated")));
+    assert_eq!(expected_refusal_code(&synthetic), "truncated");
+
     let Some(manifest_dir) = in_monorepo() else {
         // Standalone `.crate` unpack smoke check during `[release] prove`.
         assert_eq!(encode(&Value::from(1)).unwrap(), [0x01]);
         assert_eq!(encode(&Value::Float(-0.0)).unwrap(), [0xf9, 0x80, 0x00]);
-        assert!(
-            decode(&[0x18, 0x01])
-                .unwrap_err()
-                .to_string()
-                .contains("not the shortest form")
-        );
+        let err = decode(&[0x18, 0x01]).unwrap_err();
+        assert_eq!(err.code(), "not_shortest_form");
+        assert_eq!(err.offset(), Some(0));
+        assert!(!err.to_string().is_empty());
         return;
     };
 
@@ -298,8 +389,44 @@ fn golden_vectors_match_spec_exactly() {
         assert!(obj.contains_key("diagnostic"), "{id}: missing diagnostic");
 
         let decoded = decode(&data).unwrap_or_else(|e| panic!("{id}: decode failed: {e}"));
+        let measured = encoded_len(&decoded).unwrap_or_else(|e| panic!("{id}: encoded_len: {e}"));
+        assert_eq!(measured, data.len(), "{id}: encoded_len mismatch");
         let round_tripped = encode(&decoded).unwrap_or_else(|e| panic!("{id}: encode failed: {e}"));
         assert_eq!(round_tripped, data, "{id}: round-trip bytes differ");
+
+        let mut reader = Reader::new(&data);
+        let streamed_val = read_value_via_reader(&mut reader);
+        reader
+            .finish()
+            .unwrap_or_else(|e| panic!("{id}: reader finish failed: {e}"));
+        assert_eq!(streamed_val, decoded, "{id}: streamed Reader mismatch");
+
+        let mut streamed_bytes = Vec::with_capacity(data.len());
+        let mut writer = Writer::new(&mut streamed_bytes);
+        write_value_via_writer(&mut writer, &streamed_val);
+        writer
+            .finish()
+            .unwrap_or_else(|e| panic!("{id}: writer finish failed: {e}"));
+        assert_eq!(streamed_bytes, data, "{id}: streamed Writer mismatch");
+
+        let mut raw_reader = Reader::new(&data);
+        let raw_item = raw_reader
+            .read_raw_item()
+            .unwrap_or_else(|e| panic!("{id}: read_raw_item failed: {e}"));
+        raw_reader
+            .finish()
+            .unwrap_or_else(|e| panic!("{id}: raw reader finish failed: {e}"));
+        assert_eq!(raw_item, data.as_slice(), "{id}: raw slice mismatch");
+
+        let mut raw_out = Vec::with_capacity(data.len());
+        let mut raw_writer = Writer::new(&mut raw_out);
+        raw_writer
+            .write_raw_item(raw_item)
+            .unwrap_or_else(|e| panic!("{id}: write_raw_item failed: {e}"));
+        raw_writer
+            .finish()
+            .unwrap_or_else(|e| panic!("{id}: raw writer finish failed: {e}"));
+        assert_eq!(raw_out, data, "{id}: raw round-trip mismatch");
 
         if let Some(json_val) = obj.get("value") {
             let expected_val = json_val.to_cbor();
@@ -330,7 +457,7 @@ fn golden_vectors_match_spec_exactly() {
     for entry in refusals {
         let obj = entry.as_obj();
         let id = obj["id"].as_str();
-        let reason = obj["reason"].as_str();
+        let expected_code = expected_refusal_code(obj);
         let has_hex = obj.contains_key("hex");
         let has_val = obj.contains_key("value");
         assert_ne!(
@@ -340,16 +467,44 @@ fn golden_vectors_match_spec_exactly() {
         assert!(by_id.insert(id, Vec::new()).is_none(), "duplicate id: {id}");
 
         let err = if has_hex {
-            decode(&parse_hex(obj["hex"].as_str()))
-                .expect_err(&format!("{id}: decode unexpectedly succeeded"))
+            let bad = parse_hex(obj["hex"].as_str());
+            let mut r = Reader::new(&bad);
+            let r_err = r
+                .skip_item()
+                .and_then(|()| r.finish())
+                .expect_err(&format!("{id}: Reader unexpectedly succeeded"));
+            assert_eq!(r_err.code(), expected_code, "{id}: Reader error {r_err:?}");
+            assert!(!r_err.to_string().is_empty());
+            let mut out = vec![0xaa];
+            let mut w = Writer::new(&mut out);
+            let w_err = w.write_raw_item(&bad).expect_err(&format!(
+                "{id}: Writer::write_raw_item unexpectedly succeeded"
+            ));
+            assert_eq!(w_err.code(), expected_code, "{id}: Writer error {w_err:?}");
+            assert!(!w_err.to_string().is_empty());
+            assert_eq!(out, [0xaa], "{id}: Writer modified out on error");
+            decode(&bad).expect_err(&format!("{id}: decode unexpectedly succeeded"))
         } else {
-            encode(&obj["value"].to_cbor())
-                .expect_err(&format!("{id}: encode unexpectedly succeeded"))
+            let bad_val = obj["value"].to_cbor();
+            let l_err = encoded_len(&bad_val)
+                .expect_err(&format!("{id}: encoded_len unexpectedly succeeded"));
+            assert_eq!(
+                l_err.code(),
+                expected_code,
+                "{id}: encoded_len error {l_err:?}"
+            );
+            assert!(!l_err.to_string().is_empty());
+            let mut out = vec![0xaa];
+            let mut w = Writer::new(&mut out);
+            let w_err = w
+                .write_value(&bad_val)
+                .expect_err(&format!("{id}: Writer::write_value unexpectedly succeeded"));
+            assert_eq!(w_err.code(), expected_code, "{id}: Writer error {w_err:?}");
+            assert!(!w_err.to_string().is_empty());
+            assert_eq!(out, [0xaa], "{id}: Writer modified out on error");
+            encode(&bad_val).expect_err(&format!("{id}: encode unexpectedly succeeded"))
         };
-        let msg = err.to_string();
-        assert!(
-            msg.contains(reason),
-            "{id}: expected reason {reason:?} in error {msg:?}"
-        );
+        assert_eq!(err.code(), expected_code, "{id}: error {err:?}");
+        assert!(!err.to_string().is_empty(), "{id}: empty Display message");
     }
 }

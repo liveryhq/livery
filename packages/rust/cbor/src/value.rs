@@ -355,18 +355,26 @@ fn drain_drop_worklist(mut work: Vec<Value>) {
     }
 }
 
-fn eq_maps_iterative(lhs: &Map, rhs: &Map) -> bool {
+fn push_map_eq_pairs<'a, 'b>(
+    lhs: &'a Map,
+    rhs: &'b Map,
+    work: &mut Vec<(&'a Value, &'b Value)>,
+) -> bool {
     if lhs.entries.len() != rhs.entries.len() {
         return false;
     }
-    let mut work = Vec::new();
     for ((lk, lv), (rk, rv)) in lhs.entries.iter().zip(rhs.entries.iter()) {
         if lk != rk {
             return false;
         }
         work.push((lv, rv));
     }
-    drain_eq_worklist(work)
+    true
+}
+
+fn eq_maps_iterative(lhs: &Map, rhs: &Map) -> bool {
+    let mut work = Vec::new();
+    push_map_eq_pairs(lhs, rhs, &mut work) && drain_eq_worklist(work)
 }
 
 fn eq_values_iterative(lhs: &Value, rhs: &Value) -> bool {
@@ -404,14 +412,7 @@ fn drain_eq_worklist(mut work: Vec<(&Value, &Value)>) -> bool {
             (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
                 work.extend(a.iter().zip(b.iter()));
             }
-            (Value::Map(a), Value::Map(b)) if a.entries.len() == b.entries.len() => {
-                for ((lk, lv), (rk, rv)) in a.entries.iter().zip(b.entries.iter()) {
-                    if lk != rk {
-                        return false;
-                    }
-                    work.push((lv, rv));
-                }
-            }
+            (Value::Map(a), Value::Map(b)) if push_map_eq_pairs(a, b, &mut work) => {}
             _ => return false,
         }
     }

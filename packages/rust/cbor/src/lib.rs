@@ -18,8 +18,10 @@
 //! - Every `NaN` encodes as canonical `f97e00`, and every other `NaN` bit pattern
 //!   is refused on decode.
 //!
-//! Encoding, decoding, equality, and drop run iteratively with explicit heap
-//! stacks so inputs near [`MAX_DEPTH`] use constant call-stack space.
+//! Encoding, decoding, equality, and drop run iteratively with explicit stacks so
+//! inputs near [`MAX_DEPTH`] use constant call-stack space. [`encoded_len`] measures
+//! values with zero heap allocations, [`encode`] allocates the output buffer once with
+//! exact capacity, and [`Reader`] and [`Writer`] stream without heap allocations.
 //!
 //! # Examples
 //!
@@ -44,7 +46,18 @@ mod decode;
 mod encode;
 mod error;
 mod float;
+mod reader;
 mod value;
+mod writer;
+
+pub(crate) const MAJOR_UINT: u8 = 0;
+pub(crate) const MAJOR_NINT: u8 = 1;
+pub(crate) const MAJOR_BYTES: u8 = 2;
+pub(crate) const MAJOR_TEXT: u8 = 3;
+pub(crate) const MAJOR_ARRAY: u8 = 4;
+pub(crate) const MAJOR_MAP: u8 = 5;
+pub(crate) const MAJOR_TAG: u8 = 6;
+pub(crate) const MAJOR_SIMPLE: u8 = 7;
 
 /// Maximum permitted container nesting depth for both [`encode`] and [`decode`].
 pub const MAX_DEPTH: usize = 512;
@@ -55,13 +68,29 @@ pub const INT_MIN: i128 = -(1_i128 << 64);
 /// Maximum integer encodable in CBOR major type 0 (`2^64 - 1`).
 pub const INT_MAX: i128 = (1_i128 << 64) - 1;
 
-pub use error::CodecError;
+pub use error::{CodecError, ItemKind};
+pub use reader::{ArrayReader, MapReader, Reader};
 pub use value::{Map, Value, canonical_key_cmp};
+pub use writer::{ArrayWriter, MapWriter, Writer};
+
+/// Compute the exact canonical encoded byte length of `value`.
+///
+/// Validation matches [`encode`], enforcing integer range limits and [`MAX_DEPTH`]
+/// iteratively with zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`CodecError::IntegerOutOfRange`] when an integer falls outside
+/// `-2^64 ..= 2^64 - 1`, or [`CodecError::MaxDepthExceeded`] when containers nest
+/// deeper than [`MAX_DEPTH`].
+pub fn encoded_len(value: &Value) -> Result<usize, CodecError> {
+    encode::encoded_len(value)
+}
 
 /// Encode `value` deterministically into a new [`alloc::vec::Vec`].
 ///
-/// Encoding uses an explicit heap stack so containers up to [`MAX_DEPTH`] deep use
-/// constant call-stack space.
+/// Computes [`encoded_len`] first and allocates the output buffer once with exact
+/// capacity, performing zero auxiliary heap allocations and zero reallocations.
 ///
 /// # Errors
 ///
@@ -74,8 +103,8 @@ pub fn encode(value: &Value) -> Result<alloc::vec::Vec<u8>, CodecError> {
 
 /// Append the deterministic encoding of `value` to `out`.
 ///
-/// If encoding fails, `out` is truncated back to its original length before returning
-/// the error.
+/// Validates `value` upfront via [`encoded_len`] and reserves exact remaining capacity
+/// before appending any bytes, leaving `out` untouched on error.
 ///
 /// # Errors
 ///
@@ -109,21 +138,6 @@ mod kani_proofs {
 
     use super::*;
 
-    fn slice_cmp(lhs: &[u8], rhs: &[u8]) -> Ordering {
-        let min_len = lhs.len().min(rhs.len());
-        let mut idx = 0;
-        while idx < min_len {
-            if lhs[idx] < rhs[idx] {
-                return Ordering::Less;
-            }
-            if lhs[idx] > rhs[idx] {
-                return Ordering::Greater;
-            }
-            idx += 1;
-        }
-        lhs.len().cmp(&rhs.len())
-    }
-
     fn slice_eq(lhs: &[u8], rhs: &[u8]) -> bool {
         if lhs.len() != rhs.len() {
             return false;
@@ -143,7 +157,7 @@ mod kani_proofs {
     }
 
     fn encode_text_frame_small(bytes: &[u8]) -> ([u8; 12], usize) {
-        let (head, hlen) = encode::write_head_bytes(3, bytes.len() as u64);
+        let (head, hlen) = encode::write_head_bytes(MAJOR_TEXT, bytes.len() as u64);
         let mut out = [0_u8; 12];
         let mut idx = 0;
         while idx < hlen {
@@ -174,11 +188,14 @@ mod kani_proofs {
     }
 
     fn canonical_bytes_lt(lhs: &[u8], rhs: &[u8]) -> bool {
-        lhs.len().cmp(&rhs.len()).then_with(|| slice_cmp(lhs, rhs)) == Ordering::Less
+        lhs.len()
+            .cmp(&rhs.len())
+            .then_with(|| writer::cmp_key_bytes(lhs, rhs))
+            == Ordering::Less
     }
 
     fn assert_text_frame_eq(encoded: &[u8], utf8: &[u8]) {
-        let (head, hlen) = encode::write_head_bytes(3, utf8.len() as u64);
+        let (head, hlen) = encode::write_head_bytes(MAJOR_TEXT, utf8.len() as u64);
         assert!(encoded.len() == hlen + utf8.len());
         assert!(slice_eq(&encoded[..hlen], &head[..hlen]));
         assert!(slice_eq(&encoded[hlen..], utf8));
@@ -221,7 +238,7 @@ mod kani_proofs {
                 panic!("float heads excluded by assumption");
             }
             decode::StepItem::Bytes(bytes) => {
-                let (head, hlen) = encode::write_head_bytes(2, bytes.len() as u64);
+                let (head, hlen) = encode::write_head_bytes(MAJOR_BYTES, bytes.len() as u64);
                 assert!(consumed.len() == hlen + bytes.len());
                 assert!(slice_eq(&consumed[..hlen], &head[..hlen]));
                 assert!(slice_eq(&consumed[hlen..], bytes));
@@ -234,7 +251,7 @@ mod kani_proofs {
             decode::StepItem::ArrayStart { count, cap } => {
                 assert!(depth < MAX_DEPTH);
                 assert!(cap <= post_remaining);
-                let (head, hlen) = encode::write_head_bytes(4, count);
+                let (head, hlen) = encode::write_head_bytes(MAJOR_ARRAY, count);
                 assert!(slice_eq(&head[..hlen], consumed));
                 count == 0
             }
@@ -246,7 +263,7 @@ mod kani_proofs {
             } => {
                 assert!(depth < MAX_DEPTH);
                 assert!(cap <= prev_remaining / 2);
-                let (head, hlen) = encode::write_head_bytes(5, count);
+                let (head, hlen) = encode::write_head_bytes(MAJOR_MAP, count);
                 assert!(consumed.len() >= hlen);
                 assert!(slice_eq(&consumed[..hlen], &head[..hlen]));
                 if count == 0 {
@@ -487,11 +504,11 @@ mod kani_proofs {
     fn proof_major3_header_order_monotonic() {
         let len_a: u64 = kani::any();
         let len_b: u64 = kani::any();
-        let (head_a, ha_len) = encode::write_head_bytes(3, len_a);
-        let (head_b, hb_len) = encode::write_head_bytes(3, len_b);
+        let (head_a, ha_len) = encode::write_head_bytes(MAJOR_TEXT, len_a);
+        let (head_b, hb_len) = encode::write_head_bytes(MAJOR_TEXT, len_b);
         let ha = &head_a[..ha_len];
         let hb = &head_b[..hb_len];
-        assert!(slice_cmp(ha, hb) == len_a.cmp(&len_b));
+        assert!(writer::cmp_key_bytes(ha, hb) == len_a.cmp(&len_b));
         if len_a != len_b {
             assert!(!is_prefix(ha, hb) && !is_prefix(hb, ha));
         }
@@ -522,7 +539,7 @@ mod kani_proofs {
 
         let (fa, fa_len) = encode_text_frame_small(a.as_bytes());
         let (fb, fb_len) = encode_text_frame_small(b.as_bytes());
-        assert!(ab == slice_cmp(&fa[..fa_len], &fb[..fb_len]));
+        assert!(ab == writer::cmp_key_bytes(&fa[..fa_len], &fb[..fb_len]));
     }
 
     #[kani::proof]
@@ -586,6 +603,236 @@ mod kani_proofs {
             }
             Ok(_) => panic!("truncated 64-bit length prefix must not decode"),
             Err(_) => panic!("unexpected error variant for 64-bit length prefix"),
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_encoded_len_matches_primitives_and_headers() {
+        let major: u8 = kani::any();
+        let arg: u64 = kani::any();
+        kani::assume(major <= 5);
+        assert!(encode::head_len(arg) == encode::write_head_bytes(major, arg).1);
+
+        assert!(encoded_len(&Value::Null) == Ok(1));
+        let flag: bool = kani::any();
+        assert!(encoded_len(&Value::Bool(flag)) == Ok(1));
+
+        let x: i128 = kani::any();
+        let int_len = encoded_len(&Value::Int(x));
+        match encode::encode_int_bytes(x) {
+            Ok((_, elen)) => assert!(int_len == Ok(elen)),
+            Err(err) => assert!(int_len == Err(err)),
+        }
+
+        let bits: u64 = kani::any();
+        let f = f64::from_bits(bits);
+        assert!(encoded_len(&Value::Float(f)) == Ok(float::encode_float_bytes(f).1));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn proof_reader_raw_item_non_float() {
+        let raw_in: [u8; 4] = kani::any();
+        let in_len: usize = kani::any();
+        kani::assume(in_len <= 4);
+        kani::assume(in_len == 0 || !matches!(raw_in[0], 0xf9..=0xfb));
+        let slice = &raw_in[..in_len];
+        let mut r_raw = Reader::new(slice);
+        if let Ok(item) = r_raw.read_raw_item_non_float() {
+            assert!(slice_eq(item, &slice[..item.len()]));
+            if item.len() == slice.len() {
+                assert!(r_raw.finish().is_ok());
+            } else {
+                assert!(matches!(
+                    r_raw.finish(),
+                    Err(CodecError::TrailingBytes { offset }) if offset == item.len()
+                ));
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_writer_scalars_match_encoders() {
+        // Exhaustive Writer::write_null and Writer::write_bool emission.
+        let mut nraw = [0_u8; 16];
+        let mut nlen: usize = 0;
+        {
+            let mut w = Writer::new_stack(&mut nraw, &mut nlen);
+            assert!(w.write_null().is_ok());
+            assert!(w.finish().is_ok());
+        }
+        assert!(nlen == 1 && nraw[0] == 0xf6);
+
+        let flag: bool = kani::any();
+        let mut braw = [0_u8; 16];
+        let mut blen: usize = 0;
+        {
+            let mut w = Writer::new_stack(&mut braw, &mut blen);
+            assert!(w.write_bool(flag).is_ok());
+            assert!(w.finish().is_ok());
+        }
+        assert!(blen == 1 && braw[0] == if flag { 0xf5 } else { 0xf4 });
+
+        // Exhaustive Writer::write_u64 equivalence to write_head_bytes(MAJOR_UINT, u).
+        let u: u64 = kani::any();
+        let mut uraw = [0_u8; 16];
+        let mut ulen: usize = 0;
+        {
+            let mut w = Writer::new_stack(&mut uraw, &mut ulen);
+            assert!(w.write_u64(u).is_ok());
+            assert!(w.finish().is_ok());
+        }
+        let (uexp, uelen) = encode::write_head_bytes(MAJOR_UINT, u);
+        assert!(slice_eq(&uraw[..ulen], &uexp[..uelen]));
+
+        // Exhaustive Writer::write_i64 equivalence to encode_int_bytes(i128::from(y)).
+        let y: i64 = kani::any();
+        let mut yraw = [0_u8; 16];
+        let mut ylen: usize = 0;
+        {
+            let mut w = Writer::new_stack(&mut yraw, &mut ylen);
+            assert!(w.write_i64(y).is_ok());
+            assert!(w.finish().is_ok());
+        }
+        let Ok((yexp, yelen)) = encode::encode_int_bytes(i128::from(y)) else {
+            panic!("i64 must encode");
+        };
+        assert!(slice_eq(&yraw[..ylen], &yexp[..yelen]));
+
+        // Exhaustive Writer::write_i128 equivalence to encode_int_bytes.
+        let x: i128 = kani::any();
+        let mut iraw = [0_u8; 16];
+        let mut ilen: usize = 0;
+        let wrote = {
+            let mut w = Writer::new_stack(&mut iraw, &mut ilen);
+            let res = w.write_i128(x);
+            if res.is_ok() {
+                assert!(w.finish().is_ok());
+            }
+            res
+        };
+        if (INT_MIN..=INT_MAX).contains(&x) {
+            assert!(wrote.is_ok());
+            let Ok((expected, elen)) = encode::encode_int_bytes(x) else {
+                panic!("in-range int must encode");
+            };
+            assert!(slice_eq(&iraw[..ilen], &expected[..elen]));
+            assert!(Value::Int(x).as_u64() == u64::try_from(x).ok());
+            assert!(Value::Int(x).as_i64() == i64::try_from(x).ok());
+        } else {
+            assert!(matches!(wrote, Err(CodecError::IntegerOutOfRange { .. })));
+            assert!(ilen == 0);
+        }
+
+        // Exhaustive Writer::write_f64 equivalence to encode_float_bytes (transitive with
+        // proof_float_encode_decode_bijection for full 2^64 decode fidelity).
+        let bits: u64 = kani::any();
+        let f = f64::from_bits(bits);
+        let mut fraw = [0_u8; 16];
+        let mut flen: usize = 0;
+        {
+            let mut w = Writer::new_stack(&mut fraw, &mut flen);
+            assert!(w.write_f64(f).is_ok());
+            assert!(w.finish().is_ok());
+        }
+        let (fexp, felen) = float::encode_float_bytes(f);
+        assert!(slice_eq(&fraw[..flen], &fexp[..felen]));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_writer_reader_bytes_roundtrip() {
+        // Symbolic 0..=3-byte Writer::write_bytes <-> Reader::read_bytes round-trip.
+        let payload: [u8; 3] = kani::any();
+        let plen: usize = kani::any();
+        kani::assume(plen <= 3);
+        let input = &payload[..plen];
+        let mut raw = [0_u8; 16];
+        let mut len: usize = 0;
+        {
+            let mut w = Writer::new_stack(&mut raw, &mut len);
+            assert!(w.write_bytes(input).is_ok());
+            assert!(w.finish().is_ok());
+        }
+        let mut r = Reader::new(&raw[..len]);
+        let Ok(decoded_bytes) = r.read_bytes() else {
+            panic!("written bytes must decode");
+        };
+        assert!(slice_eq(decoded_bytes, input));
+        assert!(r.finish().is_ok());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn proof_map_writer_canonical_order_and_rollback() {
+        let k1_raw: [u8; 2] = kani::any();
+        let k2_raw: [u8; 2] = kani::any();
+        let k1_len: usize = kani::any();
+        let k2_len: usize = kani::any();
+        kani::assume(k1_len <= 2 && k2_len <= 2);
+        kani::assume(k1_raw[0] < 0x80 && k1_raw[1] < 0x80);
+        kani::assume(k2_raw[0] < 0x80 && k2_raw[1] < 0x80);
+        let k1_bytes: &[u8] = match k1_len {
+            0 => &[],
+            1 => &k1_raw[..1],
+            _ => &k1_raw[..2],
+        };
+        let k2_bytes: &[u8] = match k2_len {
+            0 => &[],
+            1 => &k2_raw[..1],
+            _ => &k2_raw[..2],
+        };
+        let Ok(k1) = core::str::from_utf8(k1_bytes) else {
+            panic!("ASCII is valid UTF-8");
+        };
+        let Ok(k2) = core::str::from_utf8(k2_bytes) else {
+            panic!("ASCII is valid UTF-8");
+        };
+        let v1: u8 = kani::any();
+        let v2: u8 = kani::any();
+
+        let mut buf = [0_u8; 16];
+        buf[0] = 0xaa;
+        let mut blen: usize = 1;
+        let res = {
+            let mut w = Writer::new_stack(&mut buf, &mut blen);
+            let r = w.write_map(2, |m| {
+                m.write_entry(k1, |vw| vw.write_u64(u64::from(v1)))?;
+                m.write_entry(k2, |vw| vw.write_u64(u64::from(v2)))
+            });
+            if r.is_ok() {
+                assert!(w.finish().is_ok());
+            }
+            r
+        };
+        match canonical_key_cmp(k1, k2) {
+            Ordering::Less => {
+                assert!(res.is_ok());
+                let (f1, f1_len) = encode_text_frame_small(k1.as_bytes());
+                let (vb1, vb1_len) = encode::write_head_bytes(0, u64::from(v1));
+                let (f2, f2_len) = encode_text_frame_small(k2.as_bytes());
+                let (vb2, vb2_len) = encode::write_head_bytes(0, u64::from(v2));
+                assert!(blen == 2 + f1_len + vb1_len + f2_len + vb2_len);
+                assert!(buf[0] == 0xaa && buf[1] == 0xa2);
+                let p1 = 2;
+                let p2 = p1 + f1_len;
+                let p3 = p2 + vb1_len;
+                let p4 = p3 + f2_len;
+                assert!(slice_eq(&buf[p1..p2], &f1[..f1_len]));
+                assert!(slice_eq(&buf[p2..p3], &vb1[..vb1_len]));
+                assert!(slice_eq(&buf[p3..p4], &f2[..f2_len]));
+                assert!(slice_eq(&buf[p4..blen], &vb2[..vb2_len]));
+            }
+            Ordering::Equal => {
+                assert!(matches!(res, Err(CodecError::DuplicateMapKey { .. })));
+                assert!(blen == 1 && buf[0] == 0xaa);
+            }
+            Ordering::Greater => {
+                assert!(matches!(res, Err(CodecError::MapKeysNotSorted { .. })));
+                assert!(blen == 1 && buf[0] == 0xaa);
+            }
         }
     }
 }
