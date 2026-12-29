@@ -2,6 +2,12 @@
 
 All notable changes to livery-extensions-issues are documented here.
 
+## [0.2.3] - 2026-12-29
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+
 ## [0.2.2] - 2026-12-28
 
 ### Added
