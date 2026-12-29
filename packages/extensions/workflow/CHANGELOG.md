@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.7.7] - 2026-12-29
+
+### Fixed
+
+- Scope rust_env to target packages and parse uv.lock in _locked_workshop by @willemkokke
+
 ## [0.7.6] - 2026-12-29
 
 ### Added

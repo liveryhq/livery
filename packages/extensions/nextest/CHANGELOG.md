@@ -9,6 +9,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.1.2] - 2026-12-29
+
+### Added
+
+- Add livery-cbor crate and onboard Cargo workspace by @willemkokke
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Add Rust architecture note, agent rules, and pipeline speed defaults by @willemkokke
+
+### Fixed
+
+- Scope rust_env to target packages and parse uv.lock in _locked_workshop by @willemkokke
+
 ## [0.1.1] - 2026-12-28
 
 ### Added

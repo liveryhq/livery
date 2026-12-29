@@ -1231,7 +1231,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-clippy"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/extensions/clippy" }
 dependencies = [
     { name = "livery-extensions-rust" },
@@ -1574,7 +1574,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-maturin"
-version = "0.1.5"
+version = "0.1.6"
 source = { editable = "packages/extensions/maturin" }
 dependencies = [
     { name = "livery-extensions-coverage" },
@@ -1740,7 +1740,7 @@ test = [
 
 [[package]]
 name = "livery-extensions-nextest"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/extensions/nextest" }
 dependencies = [
     { name = "livery-extensions-coverage" },
@@ -2005,7 +2005,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-rust"
-version = "0.1.11"
+version = "0.1.12"
 source = { editable = "packages/extensions/rust" }
 dependencies = [
     { name = "livery-extensions-conan" },
@@ -2043,7 +2043,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-rustfmt"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/extensions/rustfmt" }
 dependencies = [
     { name = "livery-extensions-rust" },
@@ -2166,7 +2166,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-workflow"
-version = "0.7.6"
+version = "0.7.7"
 source = { editable = "packages/extensions/workflow" }
 dependencies = [
     { name = "livery-footman" },

@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "mined-at": "63fcd7348744e65b995ab6b6f58e015a537edbdf",
+ "members": [
+  {
+   "dir": "extensions/rust",
+   "name": "livery-extensions-rust",
+   "version": "0.1.12"
+  },
+  {
+   "dir": "extensions/clippy",
+   "name": "livery-extensions-clippy",
+   "version": "0.1.2"
+  },
+  {
+   "dir": "extensions/rustfmt",
+   "name": "livery-extensions-rustfmt",
+   "version": "0.1.2"
+  },
+  {
+   "dir": "extensions/nextest",
+   "name": "livery-extensions-nextest",
+   "version": "0.1.2"
+  },
+  {
+   "dir": "extensions/maturin",
+   "name": "livery-extensions-maturin",
+   "version": "0.1.6"
+  },
+  {
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.7.7"
+  }
+ ]
+}
