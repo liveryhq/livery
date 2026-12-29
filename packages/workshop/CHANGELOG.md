@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.23.3] - 2026-12-29
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+
+### Fixed
+
+- Scope Conan consumer env to active closure and skip cdylib doctests by @willemkokke
+- Handle unit-skipped selection items in coverage.leg and 2-parent merge cycles in submit by @willemkokke
+- Preserve whole-unit skip keys in gather_leg and guard isolated license tests by @willemkokke
+
 ## [0.23.2] - 2026-12-28
 
 ### Fixed
