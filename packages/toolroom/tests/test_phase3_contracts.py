@@ -173,7 +173,7 @@ def test_env_bin_dir_excluded_and_candidate_order(
 
     def fake_which(cmd: str, path: str | None = None) -> str | None:
         probed.append((cmd, path))
-        if cmd == "my-pkg-cli" and path and str(host_bin) in path:
+        if cmd == f"my-pkg-cli{EXE}" and path and str(host_bin) in path:
             return str(real_exe)
         return None
 
@@ -779,10 +779,34 @@ def test_windows_make_link_always_uses_trampoline_not_symlink(
     def forbid_symlink(_t: Path, _l: Path) -> None:
         raise AssertionError("os.symlink must not be attempted on win32")
 
-    monkeypatch.setattr(_engine.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(_engine, "symlink", forbid_symlink)
     placed = _engine._make_link(target, link)
     assert placed == link
     parsed = read_trampoline(placed)
     assert parsed is not None
     assert parsed[0] == str(target)
+
+    # Suffixless entry points resolve to `.exe`/`.cmd` trampolines on win32.
+    from livery.toolroom import ToolReceipt, receipt_gap
+
+    rec = ToolReceipt(
+        "git", "2.40.0", "windows-x64", "system", "link", entry_points=("git",)
+    )
+    assert receipt_gap("git", rec, link.parent) == ""
+    bat = link.parent / "helper.cmd"
+    bat.write_text("@echo off\r\n", encoding="utf-8")
+    rec_cmd = ToolReceipt(
+        "helper", "1.0.0", "windows-x64", "system", "link", entry_points=("helper",)
+    )
+    assert receipt_gap("helper", rec_cmd, link.parent) == ""
+    rec_miss = ToolReceipt(
+        "absent_exe",
+        "1.0.0",
+        "windows-x64",
+        "system",
+        "link",
+        entry_points=("absent_exe",),
+    )
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+    assert receipt_gap("absent_exe", rec_miss, link.parent).startswith("MISSING")

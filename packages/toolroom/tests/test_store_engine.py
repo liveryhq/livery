@@ -1553,7 +1553,7 @@ def test_a_uv_tool_is_installed_once_into_its_own_directory(
     ]
     # The launchers link like any entry point.
     links = store.link([ensured], home.root / "bin")
-    assert sorted(p.name for p in links) == ["helper", f"ruff{EXE}"]
+    assert sorted(p.name for p in links) == [f"helper{EXE}", f"ruff{EXE}"]
 
 
 def test_a_system_tool_is_found_on_path_and_held_to_its_floor(

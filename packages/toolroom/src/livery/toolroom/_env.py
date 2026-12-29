@@ -238,12 +238,17 @@ def _entry_point_runs(
     name: str, receipt: ToolReceipt, extra_bins: tuple[Path, ...]
 ) -> bool:
     """Whether *name* runs from the receipt's paths, *extra_bins*, or PATH."""
-    own = (Path(spelled) / name for spelled in receipt.paths)
-    return (
-        any(candidate.is_file() for candidate in own)
-        or any((directory / name).is_file() for directory in extra_bins)
-        or bool(shutil.which(name))
+    names = (
+        (name, f"{name}.exe", f"{name}.cmd")
+        if sys.platform == "win32" and not Path(name).suffix
+        else (name,)
     )
+    directories = (*map(Path, receipt.paths), *extra_bins)
+    return any(
+        (directory / candidate).is_file()
+        for directory in directories
+        for candidate in names
+    ) or bool(shutil.which(name))
 
 
 def receipt_gap(
