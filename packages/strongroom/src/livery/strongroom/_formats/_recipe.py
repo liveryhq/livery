@@ -7,7 +7,9 @@ from typing import Final
 
 from livery.strongroom import cbor
 from livery.strongroom._errors import FormatError
-from livery.strongroom._formats._blake3 import DIGEST_SIZE
+from livery.strongroom._formats._check import check_digest as _check_digest
+from livery.strongroom._formats._check import check_pos_int as _check_pos_int
+from livery.strongroom._formats._check import check_uint as _check_uint
 
 MAGIC_RECIPE: Final = b"SRR1"
 SEG_CHUNK: Final = 0
@@ -15,24 +17,6 @@ SEG_SLICE: Final = 1
 SEG_LITERAL: Final = 2
 SEG_HOLE: Final = 3
 SEG_SPAN: Final = 4
-
-
-def _check_digest(value: object, where: str) -> bytes:
-    if type(value) is not bytes or len(value) != DIGEST_SIZE:
-        raise FormatError(f"{where} must be a {DIGEST_SIZE}-byte digest")
-    return value
-
-
-def _check_pos_int(value: object, where: str) -> int:
-    if type(value) is not int or value < 1:
-        raise FormatError(f"{where} must be a positive integer")
-    return value
-
-
-def _check_uint(value: object, where: str) -> int:
-    if type(value) is not int or value < 0:
-        raise FormatError(f"{where} must be a non-negative integer")
-    return value
 
 
 @dataclass(frozen=True)

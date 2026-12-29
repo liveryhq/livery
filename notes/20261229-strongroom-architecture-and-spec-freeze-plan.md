@@ -156,7 +156,7 @@ Depends on: none
 
 ### Phase 2: Engine deduplication, crash-safe `compact` / `erase`, and unified `Store` facade
 
-Status: pending
+Status: landed
 Depends on: Phase 1
 
 #### Deliverables
@@ -225,10 +225,10 @@ Depends on: Phase 1
     protection.
 
 #### Acceptance
-- [ ] `fm check` passes green across `packages/strongroom` (and any affected
+- [x] `fm check` passes green across `packages/strongroom` (and any affected
   dependent package tests).
-- [ ] `fm layering.graph` passes green.
-- [ ] Regression tests verify: `erase()` preserves `kind_hint` on surviving
+- [x] `fm layering.graph` passes green.
+- [x] Regression tests verify: `erase()` preserves `kind_hint` on surviving
   structured objects across a subsequent `sweep()`; `compact()` rolls packs at
   `policy.pack_target` and keeps old packs readable until `index/midx` swaps;
   `Store.create(..., algorithm="blake3")` succeeds end-to-end; `fetch_url`
@@ -236,6 +236,12 @@ Depends on: Phase 1
   `Store.drop_ref` raise `RefConflict` on mismatched `previous`; and
   `Store.view()` -> `Store.collect()` round-trips `%XX`-escaped names while
   external `Store.collect()` preserves literal `%` filenames.
+
+#### Audit
+- Deduplicated digest registry (`_digest.py` + `blake3_hasher`), field validators (`_formats/_check.py`), HTTP origin/redirect isolation (`_backends/_http.py` + `_sources.py`), cross-process lock (`_locks.py:TokenLock`), `EngineBlockStore` (`_prolly_map.py`), pack entry header decoder (`_formats/_pack.py:decode_pack_entry_header`), reachability walker (`_sweep.py:walk_reachable`), and `Store.collect()` (`_v2_views.collect(..., unescape="auto")`).
+- Removed dead v1 exceptions (`RefTampered`, `NoSuchPending`, `NotAGroup`, `GroupHalfApplied`) and added closed `snake_case` `.code: str` across `StoreError` subclasses, `PolicyDenied`, and `cbor.CodecError` while preserving and enriching data-tailored English messages.
+- Fixed `erase()` `kind_hint` preservation, crash-safe write-new -> swap-`midx` -> unlink-old ordering in `compact()` and `erase()`, `compact()` rolling at `policy.pack_target` (skipping full zero-dead packs and grouping multi-hop `ref_digest` chains), fast-noop `seal()`, actual `MadeRung` reporting in `Store.view()`, and `_UNSET` CAS protection in `Store.set_ref` / `Store.drop_ref`.
+- `packages/strongroom/tests/test_phase2_regressions.py` + full `packages/strongroom` suite, `fm layering.graph`, `fm lint.ruff`, and all 4 typecheckers pass green.
 
 ---
 

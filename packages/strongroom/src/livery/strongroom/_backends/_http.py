@@ -27,6 +27,8 @@ _POLICY_STATUSES: Final[frozenset[int]] = frozenset({401, 403, 451})
 _SENSITIVE_HEADERS: Final[frozenset[str]] = frozenset(
     {"authorization", "cookie", "proxy-authorization"}
 )
+REDIRECT_STATUSES: Final[frozenset[int]] = _REDIRECT_STATUSES
+POLICY_STATUSES: Final[frozenset[int]] = _POLICY_STATUSES
 
 
 def _origin(parsed: urllib.parse.SplitResult) -> tuple[str, str, int]:
@@ -36,6 +38,19 @@ def _origin(parsed: urllib.parse.SplitResult) -> tuple[str, str, int]:
         parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
     )
     return (scheme, host, port)
+
+
+http_origin = _origin
+
+
+def open_http_connection(
+    origin: tuple[str, str, int], *, timeout: float
+) -> http.client.HTTPConnection:
+    """Open an HTTP or HTTPS connection for *origin* `(scheme, host, port)`."""
+    scheme, host, port = origin
+    if scheme == "https":
+        return http.client.HTTPSConnection(host, port, timeout=timeout)
+    return http.client.HTTPConnection(host, port, timeout=timeout)
 
 
 def coalesce_ranges(
@@ -108,11 +123,7 @@ class HttpTierBackend:
         conn = pool.get(origin)
         if conn is not None:
             return conn
-        scheme, host, port = origin
-        if scheme == "https":
-            conn = http.client.HTTPSConnection(host, port, timeout=self.timeout)
-        else:
-            conn = http.client.HTTPConnection(host, port, timeout=self.timeout)
+        conn = open_http_connection(origin, timeout=self.timeout)
         pool[origin] = conn
         return conn
 

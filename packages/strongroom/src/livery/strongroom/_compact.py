@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from livery.strongroom._backends._local import unlink_atomic
 from livery.strongroom._formats._blake3 import compute_digest_bytes
@@ -66,11 +67,35 @@ def compact(
 
     plains: dict[bytes, bytes] = {}
     hints: dict[bytes, int] = {}
+    kept_packs: set[str] = set()
+    kept_bytes = 0
+    seen_digests: set[bytes] = set()
+    allow_skip_full = not train_dict and not delta_pairs and not auto_delta
+    rewritten_packs: list[Path] = []
     for pack_path in pack_files:
         idx_path = pack_path.with_suffix(".idx")
-        pack_data = pack_path.read_bytes()
         idx = decode_idx(idx_path.read_bytes(), algorithm=engine.manifest.algorithm)
+        pack_size = pack_path.stat().st_size
+        has_dead = live_digests is not None and any(
+            d not in live_digests for d in idx.digests
+        )
+        has_dup = any(d in seen_digests for d in idx.digests)
+        if (
+            allow_skip_full
+            and pack_size >= engine.policy.pack_target
+            and not has_dead
+            and not has_dup
+        ):
+            kept_packs.add(pack_path.name)
+            kept_bytes += pack_size + (
+                idx_path.stat().st_size if idx_path.is_file() else 0
+            )
+            seen_digests.update(idx.digests)
+            continue
+        rewritten_packs.append(pack_path)
+        pack_data = pack_path.read_bytes()
         for digest, row in zip(idx.digests, idx.rows, strict=True):
+            seen_digests.add(digest)
             if live_digests is not None and digest not in live_digests:
                 continue
             if digest in plains:
@@ -85,6 +110,13 @@ def compact(
             )
             plains[digest] = plain
             hints[digest] = pack_data[offset]
+    if not rewritten_packs:
+        return CompactResult(
+            packs_before=len(pack_files),
+            packs_after=len(kept_packs),
+            bytes_before=bytes_before,
+            bytes_after=kept_bytes,
+        )
 
     entries: list[PackInputEntry] = []
     used_digests: set[bytes] = set()
@@ -265,19 +297,17 @@ def compact(
             )
         )
 
+    batches = _roll_pack_batches(entries, target_bytes=engine.policy.pack_target)
     with engine._seal_lock:
-        for pack_path in pack_files:
-            engine._close_pack_cache(pack_path.name)
-            unlink_atomic(pack_path, missing_ok=True)
-            unlink_atomic(pack_path.with_suffix(".idx"), missing_ok=True)
-        packs_after = 0
-        bytes_after = 0
-        if entries:
+        written_names: set[str] = set()
+        bytes_after = kept_bytes
+        for batch in batches:
             new_pack, new_idx, new_digest = build_pack_and_idx(
-                entries, algorithm=engine.manifest.algorithm
+                batch, algorithm=engine.manifest.algorithm
             )
+            new_name = f"{new_digest.hex()}.pack"
             engine._local.put(
-                f"objects/pack/{new_digest.hex()}.pack",
+                f"objects/pack/{new_name}",
                 new_pack,
                 if_none_match=True,
             )
@@ -286,9 +316,16 @@ def compact(
                 new_idx,
                 if_none_match=True,
             )
-            packs_after = 1
-            bytes_after = len(new_pack) + len(new_idx)
-        engine._rebuild_midx_locked()
+            written_names.add(new_name)
+            bytes_after += len(new_pack) + len(new_idx)
+        to_delete = {p.name for p in rewritten_packs} - written_names
+        engine._rebuild_midx_locked(exclude_packs=to_delete)
+        for old_name in sorted(to_delete):
+            engine._close_pack_cache(old_name)
+            old_pack = pack_dir / old_name
+            unlink_atomic(old_pack, missing_ok=True)
+            unlink_atomic(old_pack.with_suffix(".idx"), missing_ok=True)
+        packs_after = len(kept_packs) + len(written_names)
 
     return CompactResult(
         packs_before=len(pack_files),
@@ -297,3 +334,38 @@ def compact(
         bytes_after=bytes_after,
         dict_digest=dict_digest,
     )
+
+
+def _roll_pack_batches(
+    entries: list[PackInputEntry], *, target_bytes: int
+) -> list[list[PackInputEntry]]:
+    """Split *entries* into self-contained packs bounded near *target_bytes*."""
+    if not entries:
+        return []
+    groups: list[list[PackInputEntry]] = []
+    grouped_digests: dict[bytes, list[PackInputEntry]] = {}
+    for entry in entries:
+        if entry.ref_digest is None:
+            grp = [entry]
+            groups.append(grp)
+            grouped_digests[entry.digest] = grp
+    by_digest = {entry.digest: entry for entry in entries}
+    for entry in entries:
+        if entry.ref_digest is not None:
+            root_d = entry.ref_digest
+            while (parent := by_digest[root_d].ref_digest) is not None:
+                root_d = parent
+            grouped_digests[root_d].append(entry)
+    batches: list[list[PackInputEntry]] = []
+    cur: list[PackInputEntry] = []
+    cur_size = 0
+    for grp in groups:
+        grp_size = sum(len(item.payload) for item in grp)
+        if cur and cur_size + grp_size > target_bytes:
+            batches.append(cur)
+            cur = []
+            cur_size = 0
+        cur.extend(grp)
+        cur_size += grp_size
+    batches.append(cur)
+    return batches

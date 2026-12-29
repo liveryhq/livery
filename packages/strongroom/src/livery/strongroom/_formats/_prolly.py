@@ -9,6 +9,8 @@ from typing import Final
 from livery.strongroom import cbor
 from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._blake3 import DIGEST_SIZE
+from livery.strongroom._formats._check import check_digest as _check_digest
+from livery.strongroom._formats._check import check_uint as _check_uint
 from livery.strongroom._formats._tree import TreeEntry
 
 MAGIC_PROLLY: Final = b"SRP1"
@@ -20,18 +22,6 @@ VALID_SCHEMAS: Final[frozenset[int]] = frozenset(
     {SCHEMA_GENERIC, SCHEMA_DIRECTORY, SCHEMA_REFS, SCHEMA_BLOB_MAP}
 )
 MAX_PROLLY_LEVEL: Final = 255
-
-
-def _check_digest(value: object, where: str) -> bytes:
-    if type(value) is not bytes or len(value) != DIGEST_SIZE:
-        raise FormatError(f"{where} must be a {DIGEST_SIZE}-byte digest")
-    return value
-
-
-def _check_uint(value: object, where: str) -> int:
-    if type(value) is not int or value < 0:
-        raise FormatError(f"{where} must be a non-negative integer")
-    return value
 
 
 def validate_ref_key(key: bytes) -> str:

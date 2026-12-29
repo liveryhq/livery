@@ -8,7 +8,8 @@ from typing import Final
 
 from livery.strongroom import cbor
 from livery.strongroom._errors import FormatError
-from livery.strongroom._formats._blake3 import DIGEST_SIZE
+from livery.strongroom._formats._check import check_digest as _check_digest
+from livery.strongroom._formats._check import check_uint as _check_uint
 from livery.strongroom._formats._escape import Profile, validate_name
 
 MAGIC_TREE: Final = b"SRT1"
@@ -33,18 +34,6 @@ SIZED_KINDS: Final[frozenset[int]] = frozenset(
 )
 DEVICE_KINDS: Final[frozenset[int]] = frozenset({KIND_BLOCK_DEV, KIND_CHAR_DEV})
 MARKER_KINDS: Final[frozenset[int]] = frozenset({KIND_FIFO, KIND_SOCKET, KIND_WHITEOUT})
-
-
-def _check_digest(value: object, where: str) -> bytes:
-    if type(value) is not bytes or len(value) != DIGEST_SIZE:
-        raise FormatError(f"{where} must be a {DIGEST_SIZE}-byte digest")
-    return value
-
-
-def _check_uint(value: object, where: str) -> int:
-    if type(value) is not int or value < 0:
-        raise FormatError(f"{where} must be a non-negative integer")
-    return value
 
 
 def check_symlink_target(target: str) -> str:

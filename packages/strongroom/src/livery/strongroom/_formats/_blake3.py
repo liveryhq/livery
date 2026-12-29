@@ -195,6 +195,27 @@ def _load_native_blake3() -> _Blake3ModuleProto | None:
         return None
 
 
+class _Blake3Hasher:
+    """Hashlib-compatible BLAKE3 hasher using native `blake3` when installed."""
+
+    def __init__(self, data: bytes = b"") -> None:
+        self._buf = bytearray(data)
+
+    def update(self, data: bytes, /) -> None:
+        self._buf.extend(data)
+
+    def digest(self) -> bytes:
+        return blake3_digest(bytes(self._buf))
+
+    def hexdigest(self) -> str:
+        return self.digest().hex()
+
+
+def blake3_hasher(data: bytes = b"") -> _Blake3Hasher:
+    """Return a hashlib-compatible BLAKE3 hasher initialized with *data*."""
+    return _Blake3Hasher(data)
+
+
 def blake3_digest(data: bytes) -> bytes:
     """Compute the 32-byte BLAKE3 digest, delegating to `blake3` if installed."""
     native = _load_native_blake3()
@@ -312,4 +333,6 @@ def compute_digest_bytes(data: bytes, algorithm: str = "sha256") -> bytes:
         return hashlib.sha256(data).digest()
     if algorithm == "blake3":
         return blake3_digest(data)
-    raise FormatError(f"unsupported digest algorithm {algorithm!r}")
+    raise FormatError(
+        f"unsupported digest algorithm {algorithm!r}", code="unknown_algorithm"
+    )

@@ -25,10 +25,9 @@ from livery.strongroom._objects import (
     ObjectEngine,
     detect_kind_hint,
 )
-from livery.strongroom._prolly_map import write_directory
+from livery.strongroom._prolly_map import EngineBlockStore, write_directory
 from livery.strongroom._v2_views import (
     VIEW_MARKER_NAME,
-    _EngineBlockAdapter,
     _stat_cache_path,
     check_required_annotations,
     collect,
@@ -44,7 +43,7 @@ from livery.strongroom._v2_views import (
 
 def test_view_and_annotation_refusals(tmp_path: Path) -> None:
     eng = ObjectEngine.create(tmp_path / "store")
-    adapter = _EngineBlockAdapter(eng)
+    adapter = EngineBlockStore(eng)
     blob_d = eng.put(b"hello")
     _, tree_d = write_directory(adapter, [TreeEntry(KIND_BLOB, "a.txt", 5, blob_d)])
     eng.seal()
@@ -101,7 +100,7 @@ def test_view_collect_escape_stat_cache_and_prefetch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     eng = ObjectEngine.create(tmp_path / "store")
-    adapter = _EngineBlockAdapter(eng)
+    adapter = EngineBlockStore(eng)
     b1 = eng.put(b"print('hi')\n")
     b2 = eng.put(b"#!/bin/sh\necho ok\n")
     b3 = eng.put(b"weird name content")
@@ -186,7 +185,7 @@ def test_hardlink_mode_isolation_path_nested_and_cache_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     eng = ObjectEngine.create(tmp_path / "store")
-    adapter = _EngineBlockAdapter(eng)
+    adapter = EngineBlockStore(eng)
     shared_bytes = b"#!/bin/sh\necho shared\n"
     shared_d = eng.put(shared_bytes)
     loose_eng = ObjectEngine.create(
@@ -194,7 +193,7 @@ def test_hardlink_mode_isolation_path_nested_and_cache_recovery(
         policy=eng.policy.__class__(pack_threshold=8),
     )
     loose_d = loose_eng.put(shared_bytes)
-    loose_adapter = _EngineBlockAdapter(loose_eng)
+    loose_adapter = EngineBlockStore(loose_eng)
     eng.seal()
 
     # path() extracts packed blobs into index/extracted/ and returns loose paths.

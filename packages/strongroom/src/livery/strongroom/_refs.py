@@ -6,8 +6,7 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -16,11 +15,9 @@ from livery.strongroom._backends._local import (
     durable_sync_fd,
     read_bytes_retry,
     replace_atomic,
-    unlink_atomic,
 )
 from livery.strongroom._errors import (
     FormatError,
-    LockTimeout,
     NotFastForward,
     RefConflict,
     RefProtected,
@@ -37,9 +34,11 @@ from livery.strongroom._formats._prolly import (
 )
 from livery.strongroom._formats._records import PrunedCut
 from livery.strongroom._formats._version import Version
+from livery.strongroom._locks import TokenLock
 from livery.strongroom._objects import ObjectEngine
 from livery.strongroom._prolly_map import (
     _MISSING,
+    EngineBlockStore,
     _MissingType,
     apply_mutations,
     build_from_sorted,
@@ -56,7 +55,6 @@ from livery.strongroom._prolly_map import (
 from livery.strongroom._prolly_map import (
     stats as prolly_stats,
 )
-from livery.strongroom._store import _PID_ALIVE
 
 
 class _UnsetType:
@@ -64,19 +62,6 @@ class _UnsetType:
 
 
 _UNSET: Final = _UnsetType()
-
-
-class _EngineBlockStore:
-    """Adapter exposing `ObjectEngine` as a `ProllyMap` `BlockStore`."""
-
-    def __init__(self, engine: ObjectEngine) -> None:
-        self._engine = engine
-
-    def put_node(self, data: bytes) -> bytes:
-        return self._engine.put(data)
-
-    def get_node(self, digest: bytes) -> bytes:
-        return self._engine.get(digest)
 
 
 _REF_META_ATTACHMENT: Final[str] = "ref_meta"
@@ -125,7 +110,7 @@ class RefEngine:
         self._pruned_dir = engine.root / "index" / "pruned"
         self._lock_timeout = lock_timeout
         self._stale_lock_ns = stale_lock_ns
-        self._blocks = _EngineBlockStore(engine)
+        self._blocks = EngineBlockStore(engine)
         self.namespaces: dict[str, NamespaceConfig] = {}
         self._batchers: dict[str, _GroupBatcher] = {}
         self._head_io_locks: dict[str, threading.Lock] = {}
@@ -235,61 +220,14 @@ class RefEngine:
                 out[key] = [item for item in v_raw if type(item) is bytes]
         return out
 
-    @contextmanager
-    def _head_lock(self, namespace: str) -> Generator[None, None, None]:
+    def _head_lock(self, namespace: str) -> TokenLock:
         """Acquire a token-verified temp+link cross-process lock on *namespace*."""
-        self._refs_dir.mkdir(parents=True, exist_ok=True)
-        lock_path = self._lock_path(namespace)
-        token = secrets.token_hex(16)
-        payload = cbor.encode(
-            {"pid": os.getpid(), "token": token, "at_ns": time.time_ns()}
+        return TokenLock(
+            self._lock_path(namespace),
+            timeout=self._lock_timeout,
+            stale_ns=self._stale_lock_ns,
+            label=f"lock on refs/{namespace}",
         )
-        deadline = time.monotonic() + self._lock_timeout
-        acquired = False
-        while True:
-            tmp = self._refs_dir / f".{namespace}.{token}.lock.tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644)
-            try:
-                os.write(fd, payload)
-            finally:
-                os.close(fd)
-            try:
-                os.link(tmp, lock_path)
-                unlink_atomic(tmp, missing_ok=True)
-                acquired = True
-                break
-            except FileExistsError:
-                unlink_atomic(tmp, missing_ok=True)
-            # Check holder liveness and staleness before breaking.
-            try:
-                raw = read_bytes_retry(lock_path)
-                info = cbor.decode(raw)
-                holder_pid = info.get("pid") if type(info) is dict else None
-                at_ns = info.get("at_ns") if type(info) is dict else None
-                dead = type(holder_pid) is int and not _PID_ALIVE(holder_pid)
-                stale = (
-                    type(at_ns) is int
-                    and (time.time_ns() - at_ns) > self._stale_lock_ns
-                )
-                if (dead or stale) and read_bytes_retry(lock_path) == raw:
-                    unlink_atomic(lock_path, missing_ok=True)
-                    continue
-            except (FileNotFoundError, cbor.CodecError):
-                continue
-            if time.monotonic() >= deadline:
-                raise LockTimeout(f"timed out acquiring lock on refs/{namespace}")
-            time.sleep(0.01)
-        try:
-            yield
-        finally:
-            if acquired:
-                try:
-                    raw = read_bytes_retry(lock_path)
-                    info = cbor.decode(raw)
-                    if type(info) is dict and info.get("token") == token:
-                        unlink_atomic(lock_path, missing_ok=True)
-                except (FileNotFoundError, cbor.CodecError):
-                    pass
 
     def _write_head(
         self, namespace: str, version_digest: bytes, durability: DurabilityMode

@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 
 from livery.strongroom._backends._local import read_bytes_retry, unlink_atomic
 from livery.strongroom._errors import MissingObject
 from livery.strongroom._formats._annotation import Annotation
-from livery.strongroom._formats._midx import LOOSE_PACK_ID
+from livery.strongroom._formats._midx import LOOSE_PACK_ID, MultiPackIndex
 from livery.strongroom._formats._prolly import (
     SCHEMA_BLOB_MAP,
     SCHEMA_DIRECTORY,
+    SCHEMA_GENERIC,
     SCHEMA_REFS,
     ProllyInternal,
     ProllyLeaf,
@@ -80,97 +82,69 @@ def _load_pruned_cuts(engine: ObjectEngine) -> set[bytes]:
     return cuts
 
 
-def sweep(
+def walk_reachable(
     engine: ObjectEngine,
-    refs: RefEngine,
+    roots: Sequence[tuple[bytes, str]],
     *,
-    grace_ns: int = 0,
-) -> SweepResult:
-    """Mark live objects from namespace heads and reclaim dead unrooted files.
-
-    Structured nodes (`SRV1`, `SRT1`, `SRP1`, `SRR1`, `SRA1`) are traversed;
-    leaf blobs (`kind_hint == 0`) are marked directly in a dense `midx`-ordinal
-    bitset without ever reading their bytes. Missing reachable structured nodes
-    fail closed before any deletion occurs.
-    """
-    engine.seal()
-    midx = engine._midx
-    if midx is None:
-        midx = engine.rebuild_index()
-    cutoff_ns = _active_epoch_cutoff(engine, grace_ns=grace_ns)
-    pruned = _load_pruned_cuts(engine)
-
-    bitset = bytearray((len(midx.digests) + 7) // 8)
+    pruned: set[bytes] | None = None,
+    midx: MultiPackIndex | None = None,
+    allow_missing: bool = False,
+) -> tuple[frozenset[bytes], bytearray | None]:
+    """Traverse structured nodes from *roots*, returning `(live_digests, bitset)`."""
+    pruned_set = pruned if pruned is not None else set()
+    bitset = bytearray((len(midx.digests) + 7) // 8) if midx is not None else None
     marked_extra: set[bytes] = set()
     seen_structured: set[bytes] = set()
 
     def _mark(digest: bytes) -> bool:
-        ordinal = midx.ordinal(digest)
-        if ordinal is not None:
-            byte_i = ordinal >> 3
-            bit = 1 << (ordinal & 7)
-            if bitset[byte_i] & bit:
-                return False
-            bitset[byte_i] |= bit
-            return True
+        if midx is not None and bitset is not None:
+            ordinal = midx.ordinal(digest)
+            if ordinal is not None:
+                byte_i = ordinal >> 3
+                bit = 1 << (ordinal & 7)
+                if bitset[byte_i] & bit:
+                    return False
+                bitset[byte_i] |= bit
+                return True
         if digest in marked_extra:
             return False
         marked_extra.add(digest)
         return True
 
-    def _is_marked(digest: bytes) -> bool:
-        ordinal = midx.ordinal(digest)
-        if ordinal is not None:
-            return bool(bitset[ordinal >> 3] & (1 << (ordinal & 7)))
-        return digest in marked_extra
-
     def _is_structured_hint(digest: bytes) -> bool:
+        if midx is None:
+            return True
         rec = midx.lookup(digest)
         if rec is None:
             return False
         return rec.kind_hint == KIND_HINT_STRUCTURED
 
-    work: list[tuple[bytes, str]] = []
-    seen_heads: set[bytes] = set()
-    for ns in sorted(refs.namespaces):
-        head = refs.head_version_digest(ns)
-        if head is not None and head not in seen_heads:
-            seen_heads.add(head)
-            work.append((head, "version"))
-    refs_dir = engine.root / "refs"
-    if refs_dir.is_dir():
-        for head_file in sorted(refs_dir.iterdir(), key=lambda p: p.name):
-            if (
-                not head_file.is_file()
-                or head_file.name.startswith(".")
-                or head_file.name.endswith(".lock")
-            ):
-                continue
-            try:
-                head = read_bytes_retry(head_file)
-            except OSError:
-                continue
-            if len(head) == 32 and head not in seen_heads:
-                seen_heads.add(head)
-                work.append((head, "version"))
-
+    work = list(roots)
     while work:
         digest, kind = work.pop()
-        if kind == "version" and digest in pruned:
+        if kind == "version" and digest in pruned_set:
             continue
         _mark(digest)
         if digest in seen_structured:
             continue
-        if kind == "blob_maybe_structured" and not _is_structured_hint(digest):
+        if (
+            not allow_missing
+            and kind == "blob_maybe_structured"
+            and not _is_structured_hint(digest)
+        ):
             continue
         seen_structured.add(digest)
-        # Fail closed if any reachable structured object is missing locally.
-        data = engine.get(digest)
+        try:
+            data = engine.get(digest)
+        except MissingObject:
+            if allow_missing:
+                continue
+            raise
         if kind == "version":
             ver = Version.decode(data)
             work.append((ver.tree, "any_node"))
             for parent in ver.parents:
-                if parent not in pruned:
+                if parent not in pruned_set:
                     work.append((parent, "version"))
             for att_d in ver.attachments.values():
                 work.append((att_d, "blob_maybe_structured"))
@@ -203,11 +177,15 @@ def sweep(
                     elif node.schema_id == SCHEMA_BLOB_MAP:
                         for _k, v_raw in node.entries:
                             work.append((cast(bytes, v_raw), "blob_maybe_structured"))
+                    elif allow_missing and node.schema_id == SCHEMA_GENERIC:
+                        for _k, v_raw in node.entries:
+                            if type(v_raw) is bytes and len(v_raw) == 32:
+                                work.append((v_raw, "blob_maybe_structured"))
             elif data.startswith(b"\x86\x44SRV1"):
                 ver = Version.decode(data)
                 work.append((ver.tree, "any_node"))
                 for parent in ver.parents:
-                    if parent not in pruned:
+                    if parent not in pruned_set:
                         work.append((parent, "version"))
                 for att_d in ver.attachments.values():
                     work.append((att_d, "blob_maybe_structured"))
@@ -227,6 +205,67 @@ def sweep(
             # kind == "blob_maybe_structured" with kind_hint == KIND_HINT_STRUCTURED
             work.append((digest, "any_node"))
             seen_structured.discard(digest)
+
+    if midx is not None and bitset is not None:
+        live_set = frozenset(
+            d for i, d in enumerate(midx.digests) if bitset[i >> 3] & (1 << (i & 7))
+        ) | frozenset(marked_extra)
+    else:
+        live_set = frozenset(marked_extra)
+    return (live_set, bitset)
+
+
+def sweep(
+    engine: ObjectEngine,
+    refs: RefEngine,
+    *,
+    grace_ns: int = 0,
+) -> SweepResult:
+    """Mark live objects from namespace heads and reclaim dead unrooted files.
+
+    Structured nodes (`SRV1`, `SRT1`, `SRP1`, `SRR1`, `SRA1`) are traversed;
+    leaf blobs (`kind_hint == 0`) are marked directly in a dense `midx`-ordinal
+    bitset without ever reading their bytes. Missing reachable structured nodes
+    fail closed before any deletion occurs.
+    """
+    engine.seal()
+    midx = engine._midx
+    if midx is None:
+        midx = engine.rebuild_index()
+    cutoff_ns = _active_epoch_cutoff(engine, grace_ns=grace_ns)
+    pruned = _load_pruned_cuts(engine)
+
+    roots: list[tuple[bytes, str]] = []
+    seen_heads: set[bytes] = set()
+    for ns in sorted(refs.namespaces):
+        head = refs.head_version_digest(ns)
+        if head is not None and head not in seen_heads:
+            seen_heads.add(head)
+            roots.append((head, "version"))
+    refs_dir = engine.root / "refs"
+    if refs_dir.is_dir():
+        for head_file in sorted(refs_dir.iterdir(), key=lambda p: p.name):
+            if (
+                not head_file.is_file()
+                or head_file.name.startswith(".")
+                or head_file.name.endswith(".lock")
+            ):
+                continue
+            try:
+                head = read_bytes_retry(head_file)
+            except OSError:
+                continue
+            if len(head) == 32 and head not in seen_heads:
+                seen_heads.add(head)
+                roots.append((head, "version"))
+
+    live_set, bitset = walk_reachable(engine, roots, pruned=pruned, midx=midx)
+    assert bitset is not None
+
+    def _is_marked(digest: bytes) -> bool:
+        ordinal = midx.ordinal(digest)
+        assert ordinal is not None
+        return bool(bitset[ordinal >> 3] & (1 << (ordinal & 7)))
 
     # Reclaim unmarked loose files older than active writer epoch cutoff.
     deleted_loose = 0
@@ -276,9 +315,6 @@ def sweep(
         with engine._seal_lock:
             engine._rebuild_midx_locked()
 
-    live_set = frozenset(
-        d for i, d in enumerate(midx.digests) if bitset[i >> 3] & (1 << (i & 7))
-    ) | frozenset(marked_extra)
     return SweepResult(
         reachable_objects=len(live_set),
         deleted_loose=deleted_loose,
@@ -305,4 +341,4 @@ def _enqueue_entry(entry: TreeEntry, work: list[tuple[bytes, str]]) -> None:
         work.append((entry.digest, "any_node"))
 
 
-__all__ = ["MissingObject", "SweepResult", "sweep"]
+__all__ = ["MissingObject", "SweepResult", "sweep", "walk_reachable"]
