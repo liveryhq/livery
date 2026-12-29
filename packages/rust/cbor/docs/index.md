@@ -18,25 +18,40 @@ values as equal to one another, and keeps integers unequal to floats.
 
 ## `no_std` and dependencies
 
-The crate enables `#![no_std]` with `extern crate alloc`, forbids `unsafe`, and has
-zero runtime dependencies. The default `std` feature gates `std::error::Error` for
-`CodecError`.
+The crate enables `#![no_std]` with `extern crate alloc`, forbids `unsafe`, inherits
+workspace lints, and has zero runtime dependencies. The default `std` feature gates
+`std::error::Error` for `CodecError`.
 
 ```toml
 [dependencies]
-livery-cbor = { version = "0.1", default-features = false }
+livery-cbor = { version = "0.2", default-features = false }
 ```
+
+## Streaming cursors and exact preallocation
+
+- `encoded_len` measures any `Value` iteratively with a fixed stack array and zero heap
+  allocations, enforcing integer bounds and `MAX_DEPTH`.
+- `encode` computes `encoded_len` once and allocates the output `Vec<u8>` with exact
+  capacity (one allocation, zero reallocations).
+- `Reader<'a>`, `ArrayReader`, and `MapReader` parse and validate CBOR in place over
+  `&'a [u8]` with zero heap allocations, borrowing byte and text slices directly.
+- `Writer<'a>`, `ArrayWriter`, and `MapWriter` append canonical CBOR into a
+  caller-owned `Vec<u8>` with zero allocations when preallocated, enforcing key order by
+  output byte offsets and rolling back on error.
+
+`tests/zero_alloc.rs` asserts these counts using a `#[global_allocator]` wrapper.
 
 ## Iteration and bounds
 
-`encode`, `encode_into`, `decode`, `Value` equality, and `Value` drop run iteratively
-with explicit heap stacks. Both encoding and decoding enforce `MAX_DEPTH` (`512`).
-Decoding bounds upfront buffer and container allocations by remaining input length so
-truncated 64-bit length headers fail immediately in constant memory.
+`encode`, `encode_into`, `encoded_len`, `decode`, `read_raw_item`, `skip_item`, `Value`
+equality, and `Value` drop run iteratively with explicit stacks. Encoding and decoding
+enforce `MAX_DEPTH` (`512`). Decoding bounds upfront buffer and container allocations by
+remaining input length so truncated 64-bit length headers fail immediately in constant
+memory.
 
 ## Formal verification
 
-`src/lib.rs` defines 11 inline `#[cfg(kani)]` proofs executed by `fm lint.kani` with
+`src/lib.rs` defines 16 inline `#[cfg(kani)]` proofs executed by `fm lint.kani` with
 zero extra crate dependencies:
 
 - Integer range and shortest-head bijection across all `i128` values and 1..=9-byte
@@ -51,3 +66,12 @@ zero extra crate dependencies:
   (`0x5b`, `0x7b`, `0x9b`, `0xbb`), 0..=5-byte single-step canonical bijection,
   consecutive map-key strict ordering and duplicate refusal, and 0..=3-byte nested
   container framing and truncation safety.
+- Equivalence between `encoded_len` and `write_head_bytes`, `encode_int_bytes`, and
+  `encode_float_bytes` across `u64`, `i128`, all `2^64` `f64` bit patterns, booleans,
+  and `null`.
+- `Writer` (using a stack-backed `#[cfg(kani)]` sink) equivalence across `null`,
+  booleans, `u64`, `i64`, `i128`, and all `2^64` `f64` bit patterns, plus `Writer` to
+  `Reader` round-trips over 0..=3-byte byte strings.
+- Canonical validation of 0..=4-byte non-float `Reader::read_raw_item` slices and
+  2-entry `MapWriter` canonical ordering, rollback on duplicate or unsorted 0..=2-byte
+  ASCII keys, and exact canonical map-frame output.

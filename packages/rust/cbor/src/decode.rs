@@ -1,22 +1,16 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::MAX_DEPTH;
 use crate::error::CodecError;
 use crate::float::{
     f16_bits_to_f64, f32_bits_to_f64, f64_to_f16_exact, f64_to_f32_exact, is_nan_f32_bits,
     is_nan_f64_bits,
 };
 use crate::value::{Map, Value};
-
-const MAJOR_UINT: u8 = 0;
-const MAJOR_NINT: u8 = 1;
-const MAJOR_BYTES: u8 = 2;
-const MAJOR_TEXT: u8 = 3;
-const MAJOR_ARRAY: u8 = 4;
-const MAJOR_MAP: u8 = 5;
-const MAJOR_TAG: u8 = 6;
-const MAJOR_SIMPLE: u8 = 7;
+use crate::{
+    MAJOR_ARRAY, MAJOR_BYTES, MAJOR_MAP, MAJOR_NINT, MAJOR_SIMPLE, MAJOR_TAG, MAJOR_TEXT,
+    MAJOR_UINT, MAX_DEPTH,
+};
 
 #[cfg(not(kani))]
 pub(crate) type ValidUtf8<'a> = &'a str;
@@ -25,12 +19,12 @@ pub(crate) type ValidUtf8<'a> = &'a [u8];
 
 #[cfg(not(kani))]
 #[inline]
-fn validate_utf8<'a>(raw: &'a [u8], offset: usize) -> Result<ValidUtf8<'a>, CodecError> {
+pub(crate) fn validate_utf8<'a>(raw: &'a [u8], offset: usize) -> Result<ValidUtf8<'a>, CodecError> {
     core::str::from_utf8(raw).map_err(|_| CodecError::InvalidUtf8 { offset })
 }
 
 #[cfg(kani)]
-fn validate_utf8<'a>(raw: &'a [u8], offset: usize) -> Result<ValidUtf8<'a>, CodecError> {
+pub(crate) fn validate_utf8<'a>(raw: &'a [u8], offset: usize) -> Result<ValidUtf8<'a>, CodecError> {
     let mut idx = 0;
     while idx < raw.len() {
         let Some(width) = utf8_char_width_kani(raw, idx) else {
@@ -39,6 +33,18 @@ fn validate_utf8<'a>(raw: &'a [u8], offset: usize) -> Result<ValidUtf8<'a>, Code
         idx += width;
     }
     Ok(raw)
+}
+
+#[cfg(not(kani))]
+#[inline]
+pub(crate) fn valid_utf8_as_str(text: ValidUtf8<'_>) -> &str {
+    text
+}
+
+#[cfg(kani)]
+#[inline]
+pub(crate) fn valid_utf8_as_str(text: ValidUtf8<'_>) -> &str {
+    core::str::from_utf8(text).expect("already validated UTF-8")
 }
 
 #[cfg(not(kani))]
@@ -186,6 +192,7 @@ pub(crate) fn utf8_char_width_kani(raw: &[u8], start: usize) -> Option<usize> {
     None
 }
 
+#[derive(Copy, Clone)]
 pub(crate) struct Decoder<'a> {
     data: &'a [u8],
     pos: usize,
@@ -197,10 +204,19 @@ impl<'a> Decoder<'a> {
         Self { data, pos: 0 }
     }
 
-    #[cfg(kani)]
     #[inline]
     pub(crate) fn pos(&self) -> usize {
         self.pos
+    }
+
+    #[inline]
+    pub(crate) fn set_pos(&mut self, pos: usize) {
+        self.pos = pos;
+    }
+
+    #[inline]
+    pub(crate) fn data(&self) -> &'a [u8] {
+        self.data
     }
 
     #[inline]
@@ -209,7 +225,12 @@ impl<'a> Decoder<'a> {
     }
 
     #[inline]
-    fn take_byte(&mut self) -> Result<u8, CodecError> {
+    pub(crate) fn remaining_slice(&self) -> &'a [u8] {
+        &self.data[self.pos..]
+    }
+
+    #[inline]
+    pub(crate) fn take_byte(&mut self) -> Result<u8, CodecError> {
         let Some(&byte) = self.data.get(self.pos) else {
             return Err(CodecError::Truncated {
                 wanted: 1,
@@ -222,7 +243,7 @@ impl<'a> Decoder<'a> {
     }
 
     #[inline]
-    fn take_u64(&mut self, count: u64) -> Result<&'a [u8], CodecError> {
+    pub(crate) fn take_u64(&mut self, count: u64) -> Result<&'a [u8], CodecError> {
         let left = self.remaining();
         if count > left as u64 {
             return Err(CodecError::Truncated {
@@ -238,7 +259,7 @@ impl<'a> Decoder<'a> {
         Ok(&self.data[start..end])
     }
 
-    fn take_argument(
+    pub(crate) fn take_argument(
         &mut self,
         major: u8,
         info: u8,
@@ -337,7 +358,7 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    fn decode_simple(&mut self, info: u8, item_offset: usize) -> Result<SimpleScalar, CodecError> {
+    pub(crate) fn decode_float(&mut self, info: u8, item_offset: usize) -> Result<f64, CodecError> {
         match info {
             25 => {
                 let raw = self.take_u64(2)?;
@@ -348,9 +369,9 @@ impl<'a> Decoder<'a> {
                             offset: item_offset,
                         });
                     }
-                    return Ok(SimpleScalar::Float(f64::NAN));
+                    return Ok(f64::NAN);
                 }
-                Ok(SimpleScalar::Float(f16_bits_to_f64(bits16)))
+                Ok(f16_bits_to_f64(bits16))
             }
             26 => {
                 let raw = self.take_u64(4)?;
@@ -367,9 +388,9 @@ impl<'a> Decoder<'a> {
                         offset: item_offset,
                     });
                 }
-                Ok(SimpleScalar::Float(val64))
+                Ok(val64)
             }
-            27 => {
+            _ => {
                 let raw = self.take_u64(8)?;
                 let bits64 = u64::from_be_bytes([
                     raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
@@ -386,9 +407,21 @@ impl<'a> Decoder<'a> {
                         offset: item_offset,
                     });
                 }
-                Ok(SimpleScalar::Float(val64))
+                Ok(val64)
             }
-            _ => self.decode_simple_non_float(info, item_offset),
+        }
+    }
+
+    pub(crate) fn decode_simple(
+        &mut self,
+        info: u8,
+        item_offset: usize,
+    ) -> Result<SimpleScalar, CodecError> {
+        if matches!(info, 25..=27) {
+            self.decode_float(info, item_offset)
+                .map(SimpleScalar::Float)
+        } else {
+            self.decode_simple_non_float(info, item_offset)
         }
     }
 
@@ -583,7 +616,7 @@ pub(crate) fn decode_scalar_item(data: &[u8]) -> Option<Result<SimpleOrInt, Code
 ///
 /// Returns [`CodecError`] when `data` is truncated, has trailing bytes, nests deeper
 /// than [`MAX_DEPTH`], or violates any RFC 8949 section 4.2.1 canonical rule.
-pub fn decode(data: &[u8]) -> Result<Value, CodecError> {
+pub(crate) fn decode(data: &[u8]) -> Result<Value, CodecError> {
     if let Some(result) = decode_scalar_item(data) {
         return result.map(SimpleOrInt::into_value);
     }
