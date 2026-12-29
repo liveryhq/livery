@@ -617,7 +617,7 @@ def gather_leg(
     run = ci_run()
     active_leg = marker.leg or (run.leg if run is not None else "")
     ran_state = read_ran_items(root)
-    item_keys: dict[str, str] = dict(ran_state.skipped)
+    item_keys: dict[str, str] = {k: v for k, v in ran_state.skipped.items() if v}
     if scope == "full":
         base_suites = leg_units_of(root, packages, leg=active_leg)
     elif scope in ("affected", MEASURED):
@@ -807,7 +807,7 @@ def _unrecorded_items(
     """
     from livery.workshop import proved_item_keys
 
-    resolved: dict[str, str] = dict(known_keys)
+    resolved: dict[str, str] = {k: v for k, v in known_keys.items() if v}
     to_query: dict[str, list[str]] = {}
     for unit in items:
         if unit.path not in resolved:

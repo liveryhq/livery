@@ -477,7 +477,14 @@ def resolve_base(root: Path, base: str, *, given: bool, branch: str = "") -> str
     return base
 
 
-def abort_if_merged(repo: Repository, root: Path, branch: str) -> int | None:
+def abort_if_merged(
+    repo: Repository,
+    root: Path,
+    branch: str,
+    *,
+    base: str = "",
+    base_remote: str = "origin",
+) -> int | None:
     """Stop before pushing into a pull request that already merged.
 
     The merge took the pre-push head, so pushing on would open a
@@ -485,10 +492,14 @@ def abort_if_merged(repo: Repository, root: Path, branch: str) -> int | None:
     when the local branch still carries the merged head: a branch
     with the same name cut fresh off the merged base is a new cycle
     (the release train reuses its reserved branch name every
-    release), and it proceeds. Detection is best-effort: a merged
-    pull request whose head branch is already deleted is found by
-    head sha instead, and one invisible both ways surfaces later as
-    the stray-PR symptom the message names.
+    release), and it proceeds. Under a 2-parent merge commit (such as
+    GitLab's default ``merge_method = "merge"``), the merged MR's
+    ``head_sha`` stays an ancestor of ``origin/<base>``, so descending
+    from ``pr.merged_sha`` or ``<base_remote>/<base>`` also proves a
+    fresh cycle. Detection is best-effort: a merged pull request whose
+    head branch is already deleted is found by head sha instead, and
+    one invisible both ways surfaces later as the stray-PR symptom the
+    message names.
 
     Returns the merged pull request's number when HEAD is the head it
     merged: there is nothing to push, and the re-run's job is to
@@ -498,10 +509,27 @@ def abort_if_merged(repo: Repository, root: Path, branch: str) -> int | None:
     pr = merged_pull_request(repo, root, branch)
     if pr is None:
         return None
-    if pr.head_sha and not git.is_ancestor(root, pr.head_sha, "HEAD"):
-        return None
-    if pr.head_sha and pr.head_sha == git.head_sha(root):
+    head = git.head_sha(root)
+    if pr.head_sha and pr.head_sha == head:
         return pr.number
+    if pr.head_sha and not git.is_ancestor(root, pr.head_sha, head):
+        return None
+    if (
+        pr.merged_sha
+        and pr.merged_sha != pr.head_sha
+        and git.is_ancestor(root, pr.merged_sha, head)
+    ):
+        return None
+    target_base = base or pr.base_branch or "main"
+    base_sha = git.sha_of(root, f"{base_remote}/{target_base}")
+    if (
+        pr.head_sha
+        and base_sha
+        and git.is_ancestor(root, pr.head_sha, base_sha)
+        and git.is_ancestor(root, base_sha, head)
+        and (base_sha != pr.head_sha or branch.startswith("workflow/"))
+    ):
+        return None
     fail(
         f"PR #{pr.number} for {branch} has already merged.\n"
         "  Your commit is NOT in it and has not been pushed: the merge took"
@@ -512,7 +540,13 @@ def abort_if_merged(repo: Repository, root: Path, branch: str) -> int | None:
 
 
 def disarm_before_push(
-    repo: Repository, root: Path, branch: str, *, head_repo: str = ""
+    repo: Repository,
+    root: Path,
+    branch: str,
+    *,
+    head_repo: str = "",
+    base: str = "",
+    base_remote: str = "origin",
 ) -> int | None:
     """Disarm an armed pull request before pushing to it.
 
@@ -535,7 +569,7 @@ def disarm_before_push(
             print(f"  disarmed PR #{pr.number} before pushing (the race)")
     except ForgeError as exc:
         print(f"  note: could not read the arming state before pushing ({exc})")
-    return abort_if_merged(repo, root, branch)
+    return abort_if_merged(repo, root, branch, base=base, base_remote=base_remote)
 
 
 def _arm_verified(
@@ -949,7 +983,14 @@ def push_and_pr(
     """Disarm, push, find-or-open the pull request, label and arm as asked."""
     reasons = _security_reasons(root, plan.base, base_remote=base_remote)
     body = apply_security_warning_banner(plan.body, reasons)
-    merged = disarm_before_push(repo, root, plan.branch, head_repo=head_repo)
+    merged = disarm_before_push(
+        repo,
+        root,
+        plan.branch,
+        head_repo=head_repo,
+        base=plan.base,
+        base_remote=base_remote,
+    )
     if merged is not None:
         # Re-running the submit is its recovery procedure: a head the
         # pull request already merged has nothing to push, open, or
@@ -1283,7 +1324,14 @@ def submit_flow(
                     f"  exit {code}: integrating {fork.base_remote}/{plan.base} and"
                     f" re-submitting (self-heal {heals}/{_MAX_HEALS})"
                 )
-                disarm_before_push(repo, root, plan.branch, head_repo=fork.fork_owner)
+                disarm_before_push(
+                    repo,
+                    root,
+                    plan.branch,
+                    head_repo=fork.fork_owner,
+                    base=plan.base,
+                    base_remote=fork.base_remote,
+                )
                 before = git.head_sha(root)
                 from livery.workshop import continue_on_moved_code, merge_branch
 

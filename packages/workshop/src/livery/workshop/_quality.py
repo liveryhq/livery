@@ -931,11 +931,23 @@ def _record_skipped_whole_packages(
     skip_units: frozenset[str],
     *,
     running_test_pkgs: set[str],
+    known_item_fingerprints: Mapping[str, str] | None = None,
+    leg: str = "",
 ) -> None:
-    """Record whole-package test suites skipped entirely via proved verdicts."""
+    """Record whole-package suites and selectable items skipped via proved verdicts."""
     from livery.workshop import _proved
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+    from livery.workshop._queries import TEST_ITEMS, answer
+    from livery.workshop._runners import filter_test_files_for_leg
 
-    selectable = {pkg.path for pkg in packages if pkg.test_selection == "on"}
+    unit_by_path: dict[str, Package] = {pkg.path: pkg for pkg in packages}
+    if any(rec.phase == "test" and tgt == WORKSPACE_TESTS for rec, tgt in candidates):
+        ws = workspace_suite(root)
+        if ws is not None:
+            unit_by_path[WORKSPACE_TESTS] = ws
+    selectable = {
+        path for path, pkg in unit_by_path.items() if pkg.test_selection == "on"
+    }
     all_whole = {
         tgt for rec, tgt in candidates if rec.phase == "test" and tgt not in selectable
     }
@@ -948,8 +960,33 @@ def _record_skipped_whole_packages(
             if rec.phase == "test" and t == tgt
         )
     )
-    if skipped_whole:
-        _proved.record_ran_items(root, skipped=dict.fromkeys(skipped_whole, ""))
+    skipped: dict[str, str] = dict.fromkeys(skipped_whole, "")
+    narrowed = False
+    skipped_selectable = [
+        (rec.name, tgt)
+        for rec, tgt in candidates
+        if rec.phase == "test"
+        and tgt in selectable
+        and _proved.unit_id(rec.name, tgt) in skip_units
+    ]
+    if skipped_selectable:
+        listers = answer(root, TEST_ITEMS)
+        fps = known_item_fingerprints or {}
+        for step_name, tgt in skipped_selectable:
+            lister = listers.get(step_name)
+            if lister is None:
+                continue
+            suite_pkg = unit_by_path[tgt]
+            items = list(lister(suite_pkg))
+            if items and leg:
+                items = list(
+                    filter_test_files_for_leg(root, suite_pkg, items, leg=leg)[0]
+                )
+            for item in items:
+                skipped.setdefault(item, fps.get(item, ""))
+                narrowed = True
+    if skipped:
+        _proved.record_ran_items(root, skipped=skipped, narrowed=narrowed)
 
 
 def _align_with_sibling(
@@ -1655,12 +1692,19 @@ def _run_check(
                         )
                         return
                     if not dry:
+                        flat_fps = {
+                            item: fp
+                            for by_item in leg_plan.skipped_fingerprints.values()
+                            for item, fp in by_item.items()
+                        }
                         _record_skipped_whole_packages(
                             root_for_ci,
                             ctx_all.packages,
                             l_cands,
                             l_skip,
                             running_test_pkgs=run_l_test_pkgs,
+                            known_item_fingerprints=flat_fps,
+                            leg=run.leg,
                         )
                     walk(
                         ctx_all,
@@ -1755,6 +1799,25 @@ def _run_check(
                         leg=run.leg,
                         branch=marker_branch,
                     )
+                    a_cands = (
+                        _candidate_units(ctx_all, role=eff_role)
+                        if eff_role
+                        else _candidate_units(ctx_all)
+                    )
+                    run_a_test_pkgs = {
+                        tgt
+                        for rec, tgt in a_cands
+                        if rec.phase == "test"
+                        and _proved.unit_id(rec.name, tgt) not in skip_units
+                    }
+                    _record_skipped_whole_packages(
+                        root_for_ci,
+                        ctx_all.packages,
+                        a_cands,
+                        skip_units,
+                        running_test_pkgs=run_a_test_pkgs,
+                        leg=run.leg,
+                    )
                 walk(ctx_all, skip_units=skip_units, record_proved=True, role=eff_role)
                 return
             total_units = len(proved_units) + len(running_units)
@@ -1835,6 +1898,7 @@ def _run_check(
                     d_cands,
                     effective_skip,
                     running_test_pkgs=running_test_pkgs,
+                    leg=run.leg,
                 )
             walk(ctx_all, skip_units=effective_skip, record_proved=True, role=eff_role)
             return
