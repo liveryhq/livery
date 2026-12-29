@@ -2005,7 +2005,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-rust"
-version = "0.1.11"
+version = "0.1.12"
 source = { editable = "packages/extensions/rust" }
 dependencies = [
     { name = "livery-extensions-conan" },
