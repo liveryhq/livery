@@ -1,24 +1,26 @@
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::cell::Cell;
 
 use livery_cbor::{Map, Reader, Value, Writer, decode, encode, encoded_len};
 
 struct CountingAlloc;
 
-static ARMED: AtomicBool = AtomicBool::new(false);
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static REALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+thread_local! {
+    static ARMED: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+    static REALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
 
 #[expect(unsafe_code)]
 // SAFETY: delegates every allocation call directly to `std::alloc::System` with the
-// caller's unchanged pointer and layout invariants, touching only lock-free atomics.
+// caller's unchanged pointer and layout invariants, updating only thread-local `Cell`s.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-        }
+        let _ = ARMED.try_with(|armed| {
+            if armed.get() {
+                let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
+            }
+        });
         // SAFETY: forwarded verbatim from the caller of `GlobalAlloc::alloc`.
         unsafe { System.alloc(layout) }
     }
@@ -29,17 +31,21 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-        }
+        let _ = ARMED.try_with(|armed| {
+            if armed.get() {
+                let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
+            }
+        });
         // SAFETY: forwarded verbatim from the caller of `GlobalAlloc::alloc_zeroed`.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
-            REALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-        }
+        let _ = ARMED.try_with(|armed| {
+            if armed.get() {
+                let _ = REALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
+            }
+        });
         // SAFETY: forwarded verbatim from the caller of `GlobalAlloc::realloc`.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -49,14 +55,13 @@ unsafe impl GlobalAlloc for CountingAlloc {
 static GLOBAL: CountingAlloc = CountingAlloc;
 
 fn measure<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    REALLOC_COUNT.store(0, Ordering::SeqCst);
-    ARMED.store(true, Ordering::SeqCst);
+    ALLOC_COUNT.with(|c| c.set(0));
+    REALLOC_COUNT.with(|c| c.set(0));
+    ARMED.with(|a| a.set(true));
     let result = f();
-    ARMED.store(false, Ordering::SeqCst);
-    let allocs = ALLOC_COUNT.load(Ordering::SeqCst);
-    let reallocs = REALLOC_COUNT.load(Ordering::SeqCst);
+    ARMED.with(|a| a.set(false));
+    let allocs = ALLOC_COUNT.with(Cell::get);
+    let reallocs = REALLOC_COUNT.with(Cell::get);
     (result, allocs, reallocs)
 }
 
@@ -126,8 +131,7 @@ fn build_state_cbor_value() -> Value {
     Value::Map(state)
 }
 
-#[test]
-fn encoded_len_zero_alloc_and_encode_single_alloc() {
+fn assert_encoded_len_zero_alloc_and_encode_single_alloc() {
     for value in [
         build_srt1_tree_value(),
         build_srp1_prolly_value(),
@@ -146,8 +150,7 @@ fn encoded_len_zero_alloc_and_encode_single_alloc() {
     }
 }
 
-#[test]
-fn writer_and_reader_zero_alloc_on_srt1_srp1_and_state() {
+fn assert_writer_and_reader_zero_alloc_on_srt1_srp1_and_state() {
     let srt1_expected = encode(&build_srt1_tree_value()).unwrap();
     let srp1_expected = encode(&build_srp1_prolly_value()).unwrap();
     let state_expected = encode(&build_state_cbor_value()).unwrap();
@@ -265,4 +268,10 @@ fn writer_and_reader_zero_alloc_on_srt1_srp1_and_state() {
         r.finish().unwrap();
     });
     assert_eq!((allocs, reallocs), (0, 0));
+}
+
+#[test]
+fn zero_alloc_streaming_and_exact_preallocation() {
+    assert_encoded_len_zero_alloc_and_encode_single_alloc();
+    assert_writer_and_reader_zero_alloc_on_srt1_srp1_and_state();
 }
