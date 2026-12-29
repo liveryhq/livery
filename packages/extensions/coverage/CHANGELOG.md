@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.5] - 2026-12-29
+
+### Added
+
+- Add livery-cbor crate and onboard Cargo workspace by @willemkokke
+- Add inheritable workspace license and rust-version settings by @willemkokke
+
+### Fixed
+
+- Handle unit-skipped selection items in coverage.leg and 2-parent merge cycles in submit by @willemkokke
+- Preserve whole-unit skip keys in gather_leg and guard isolated license tests by @willemkokke
+
+### Changed
+
+- Set CI run context before seeding ci_only coverage record by @willemkokke
+
 ## [0.7.4] - 2026-12-28
 
 ### Added
