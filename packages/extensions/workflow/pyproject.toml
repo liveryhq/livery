@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-workflow"
-version = "0.7.5"
+version = "0.7.6"
 description = "Trunk-based + pull-request + release-train workflow extension for the livery workshop."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -23,7 +23,7 @@ dependencies = [
     "livery-forge>=0.16.3,<0.17.0a0",
     "livery-git>=0.7.3,<0.8.0a0",
     "livery-tools>=0.1.0,<0.2.0a0",
-    "livery-workshop>=0.23.1,<0.24.0a0",
+    "livery-workshop>=0.23.3,<0.24.0a0",
 ]
 
 [project.optional-dependencies]

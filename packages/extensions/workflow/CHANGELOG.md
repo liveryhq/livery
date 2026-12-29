@@ -2,6 +2,17 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.7.6] - 2026-12-29
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+
+### Fixed
+
+- Discover Tier-1 installed extensions when wrapper extensions are unmounted by @willemkokke
+- Handle unit-skipped selection items in coverage.leg and 2-parent merge cycles in submit by @willemkokke
+
 ## [0.7.5] - 2026-12-28
 
 ### Added
