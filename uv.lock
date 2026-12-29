@@ -1957,7 +1957,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-ruff"
-version = "0.6.2"
+version = "0.6.3"
 source = { editable = "packages/extensions/ruff" }
 dependencies = [
     { name = "livery-tools" },
