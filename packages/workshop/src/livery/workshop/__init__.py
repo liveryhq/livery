@@ -805,6 +805,7 @@ if TYPE_CHECKING:
         ensure_fresh_desk_mirror as ensure_fresh_desk_mirror,
     )
     from livery.workshop._sync import restack as restack
+    from livery.workshop._sync import resync_after_move as resync_after_move
     from livery.workshop._sync import stale_locks as stale_locks
     from livery.workshop._sync import store_lines as store_lines
     from livery.workshop._templates import apply_project as apply_project
@@ -1282,6 +1283,7 @@ __all__ = [
     "resolve_runner_labels",
     "restack",
     "restore_release_assets",
+    "resync_after_move",
     "rewrite_package_scalar",
     "root_runners",
     "root_set",
@@ -1785,6 +1787,7 @@ _EXPORTS: dict[str, str] = {
     "resolve_runner_labels": "livery.workshop._runners",
     "restack": "livery.workshop._sync",
     "restore_release_assets": "livery.workshop._release_store",
+    "resync_after_move": "livery.workshop._sync",
     "root_runners": "livery.workshop._runners",
     "root_set": "livery.workshop._extensions",
     "rows_for_run": "livery.workshop._proved",

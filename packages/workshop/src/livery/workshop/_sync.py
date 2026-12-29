@@ -287,6 +287,31 @@ def continue_on_moved_code(
     return True
 
 
+def resync_after_move(
+    root: Path, before: str, after: str, *, verb: str = "workflow"
+) -> bool:
+    """Sync and re-exec when *after* differs from *before* and the env is stale.
+
+    Args:
+        root: Workspace root directory.
+        before: Commit SHA before base integration.
+        after: Commit SHA after base integration.
+        verb: Human-readable command name printed in the handoff message.
+
+    Returns:
+        ``True`` when the checkout moved, the environment was stale, and the
+        handoff ran; ``False`` otherwise.
+    """
+    if after == before or not (root / "workshop.toml").is_file():
+        return False
+    from livery.workshop import _reconcile
+
+    if not _reconcile.is_cli_process() or not _reconcile.current(root):
+        return False
+    sync_and_compare(root, frozen=True)
+    return continue_on_moved_code(root, before, after, verb=verb)
+
+
 def continue_on_moved_extensions(root: Path, moved: tuple[str, ...]) -> None:
     """Hand the sync to a fresh process when its install moved a mounted extension.
 
