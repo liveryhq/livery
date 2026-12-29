@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
+import tomllib
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from livery.workshop import (
     discover_packages,
@@ -28,6 +31,37 @@ CONFIG_REGION = (
     "# -- workshop: region config, yours to edit; the render keeps it --\n"
     "# -- workshop: end config --\n"
 )
+
+
+def _region_toml(path: Path, region_name: str) -> dict[str, Any]:
+    """Parse TOML inside *region_name* of *path*, returning ``{}`` when absent/bad."""
+    if not path.is_file():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    pattern = re.compile(
+        rf"^\s*#\s*-- workshop: region {re.escape(region_name)}, .*--\s*\n"
+        rf"(.*?)"
+        rf"^\s*#\s*-- workshop: end {re.escape(region_name)} --\s*$",
+        re.MULTILINE | re.DOTALL,
+    )
+    match = pattern.search(text)
+    if match is None or not match.group(1).strip():
+        return {}
+    try:
+        parsed = tomllib.loads(match.group(1))
+    except tomllib.TOMLDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _has_path(mapping: Mapping[str, Any], *keys: str) -> bool:
+    """Return ``True`` when nested dictionary *keys* exist in *mapping*."""
+    current: Any = mapping
+    for key in keys:
+        if not isinstance(current, Mapping) or key not in current:
+            return False
+        current = current[key]
+    return True
 
 
 def package_cargo_manifests(root: Path, package: Package) -> tuple[str, ...]:
@@ -66,6 +100,17 @@ def discover_cargo_members(root: Path) -> tuple[str, ...]:
     return tuple(dict.fromkeys(members))
 
 
+def _any_member_inherits_workspace_lints(root: Path, members: Sequence[str]) -> bool:
+    """Return ``True`` when any member sets ``lints.workspace = true``."""
+    from livery.extensions.rust._manifest import _read_cargo_toml
+
+    for member in members:
+        lints = _read_cargo_toml(root, root / member).get("lints")
+        if isinstance(lints, Mapping) and lints.get("workspace") is True:
+            return True
+    return False
+
+
 def render_workspace_cargo_toml(root: Path) -> str:
     """Render root ``Cargo.toml`` across ``[workspace] package-roots``."""
     from livery.workshop import generated_header
@@ -77,9 +122,38 @@ def render_workspace_cargo_toml(root: Path) -> str:
     else:
         items = "".join(f'    "{member}",\n' for member in members)
         members_block = f"members = [\n{items}]\n"
+    user = _region_toml(root / "Cargo.toml", "tables")
+    emit_lints = _any_member_inherits_workspace_lints(root, members)
+    blocks: list[str] = []
+    if emit_lints and not _has_path(user, "workspace", "lints", "rust"):
+        blocks.append(
+            "[workspace.lints.rust]\n"
+            'unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }\n'
+            'unreachable_pub = "warn"\n'
+            'unsafe_code = "deny"\n'
+            'unsafe_op_in_unsafe_fn = "deny"\n'
+            'unused_qualifications = "warn"\n'
+        )
+    if emit_lints and not _has_path(user, "workspace", "lints", "clippy"):
+        blocks.append(
+            "[workspace.lints.clippy]\n"
+            'dbg_macro = "warn"\n'
+            'todo = "warn"\n'
+            'undocumented_unsafe_blocks = "deny"\n'
+        )
+    if not _has_path(user, "profile", "dev"):
+        blocks.append('[profile.dev]\ndebug = "line-tables-only"\n')
+    if not _has_path(user, "profile", "dev", "package"):
+        blocks.append('[profile.dev.package."*"]\ndebug = false\n')
+    if not _has_path(user, "profile", "release"):
+        blocks.append(
+            '[profile.release]\ncodegen-units = 1\nlto = "thin"\nstrip = "symbols"\n'
+        )
+    defaults_text = "\n".join(blocks)
+    defaults_section = f"\n{defaults_text}\n" if defaults_text else "\n"
     return (
         f'{header}[workspace]\nresolver = "2"\n'
-        f'{members_block}exclude = [".workshop"]\n\n{TABLES_REGION}'
+        f'{members_block}exclude = [".workshop"]\n{defaults_section}{TABLES_REGION}'
     )
 
 

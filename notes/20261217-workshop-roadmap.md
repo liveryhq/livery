@@ -43,6 +43,9 @@ layer. Detailed execution plans live beside this roadmap:
 - Local Rust `strongroom` proof/coverage store and `fm watch` daemon
   (ruled design, 2026-12-24):
   `notes/20261224-local-strongroom-and-watch-daemon.md`
+- Rust crate layering, `livery-fs` OS primitives, `spec/` ownership, and
+  `uv`/`ruff` performance discipline (ruled design, 2026-12-29):
+  `notes/20261229-rust-architecture-and-performance.md`
 - Companion toolroom direction: `notes/20261217-toolroom-roadmap.md`
 
 ## Where workshop stands (2026-12-17)
@@ -296,7 +299,8 @@ polyglot monorepo stack using workshop's existing extension grammar.
 ### Stage 5: Rust performance core
 
 Ships once Stage 4's Rust and `maturin` support lands, beside Stage 5
-of `notes/20261217-toolroom-roadmap.md`. Targets the measured Python
+of `notes/20261217-toolroom-roadmap.md` and following
+`notes/20261229-rust-architecture-and-performance.md`. Targets the measured Python
 bottlenecks so `fm ci.balance` wins per-item test selection on far more
 suites and local desk gates feel instant at 500+ packages.
 
