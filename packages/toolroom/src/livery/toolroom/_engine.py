@@ -2464,7 +2464,16 @@ def _place_npm_bin(made: Path, bin_dir: Path, script: str) -> bool:
 
 
 def _make_link(target: Path, link: Path) -> Path:
-    """A symlink to *target* at *link*, or a launcher where the platform refuses."""
+    """A symlink to *target* at *link*, or a launcher where the platform refuses.
+
+    On Windows, native executables always use a PE32+ trampoline ``.exe``
+    (and batch scripts keep a ``.cmd`` wrapper) instead of ``os.symlink``
+    so ``GetModuleFileNameW(NULL)`` keeps pointing at the real executable
+    directory for sibling DLL and libexec resolution even under Developer
+    Mode.
+    """
+    if sys.platform == "win32":
+        return _launcher(target, link)
     try:
         symlink(target, link)
         return link

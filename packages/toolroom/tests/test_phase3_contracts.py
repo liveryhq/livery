@@ -763,3 +763,26 @@ def test_phase3_branch_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         strict=False,
         offline=True,
     )
+
+
+def test_windows_make_link_always_uses_trampoline_not_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.toolroom import _engine, read_trampoline
+
+    target = tmp_path / "real" / "git.exe"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"MZ")
+    link = tmp_path / "bin" / "git.exe"
+    link.parent.mkdir(parents=True)
+
+    def forbid_symlink(_t: Path, _l: Path) -> None:
+        raise AssertionError("os.symlink must not be attempted on win32")
+
+    monkeypatch.setattr(_engine.sys, "platform", "win32")
+    monkeypatch.setattr(_engine, "symlink", forbid_symlink)
+    placed = _engine._make_link(target, link)
+    assert placed == link
+    parsed = read_trampoline(placed)
+    assert parsed is not None
+    assert parsed[0] == str(target)
