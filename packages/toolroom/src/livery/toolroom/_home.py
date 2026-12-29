@@ -13,10 +13,14 @@ Reach for [livery.toolroom.Home][] and its `open_store`.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
+import shutil
+import stat
+import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -30,11 +34,14 @@ from livery.strongroom import (
     Source,
     Store,
     StoreError,
+    cbor,
     digest_of,
     silent,
 )
+from livery.toolroom._exclusive import exclusive
 
 if TYPE_CHECKING:
+    from livery.toolroom._env import ToolReceipt
     from livery.toolroom._lock import Graph
 
 LAYOUT_VERSION: int = 1
@@ -46,6 +53,12 @@ restore. CI workflow renderers embed ``v{LAYOUT_VERSION}`` in the tool
 store cache key so a layout change starts a fresh cache instead of
 staying pinned to a stale primary hit.
 """
+
+ROOT_LEASE_SCHEMA: int = 1
+"""Schema version of ``<home>/roots/<sha256>.cbor`` environment lease files."""
+
+_SHA256_BYTES = 32
+_SECONDS_PER_DAY = 86400
 
 CACHE_DIRS: tuple[str, ...] = ("store", "uv", "npm", "dotnet", "graphs", "indexes")
 """Subdirectories under [livery.toolroom.Home][] archived by CI caches.
@@ -87,6 +100,63 @@ def short_digest(value: Digest | str) -> str:
     if ":" in raw:
         _, _, raw = raw.partition(":")
     return raw[:12]
+
+
+@dataclass(frozen=True)
+class GcReport:
+    """Summary counters returned by [livery.toolroom.Home.gc][]."""
+
+    pruned_leases: int
+    kept_leases: int
+    removed_views: int
+    removed_delegated: int
+    swept_objects: int
+    bytes_reclaimed: int
+    compacted_packs: int
+
+
+def _tree_bytes(path: Path) -> int:
+    """Sum file sizes under *path* without following symlinks."""
+    if path.is_symlink() or path.is_file():
+        try:
+            return path.lstat().st_size
+        except OSError:
+            return 0
+    total = 0
+    for root, _dirs, files in os.walk(path, followlinks=False):
+        root_path = Path(root)
+        for filename in files:
+            try:
+                total += (root_path / filename).lstat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def _remove_path(path: Path) -> None:
+    """Remove *path* (file, symlink, or directory tree), clearing read-only bits."""
+    if path.is_symlink() or path.is_file():
+        with contextlib.suppress(OSError):
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        path.unlink(missing_ok=True)
+        return
+    if not path.exists():
+        return
+    for root, dirs, files in os.walk(path, followlinks=False):
+        root_path = Path(root)
+        with contextlib.suppress(OSError):
+            os.chmod(root_path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        for dirname in dirs:
+            candidate = root_path / dirname
+            if not candidate.is_symlink():
+                with contextlib.suppress(OSError):
+                    os.chmod(candidate, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        for filename in files:
+            candidate = root_path / filename
+            if not candidate.is_symlink():
+                with contextlib.suppress(OSError):
+                    os.chmod(candidate, stat.S_IWRITE | stat.S_IREAD)
+    shutil.rmtree(path)
 
 
 @dataclass(frozen=True)
@@ -175,6 +245,211 @@ class Home:
     def env_dir(self, name: str) -> Path:
         """The directory of the named environment *name*."""
         return self.envs / name
+
+    @property
+    def roots(self) -> Path:
+        """Environment root lease files under this machine's home, `roots/*.cbor`."""
+        return self.root / "roots"
+
+    def root_lease_path(self, env_dir: Path) -> Path:
+        """Lease file path for *env_dir* under `self.roots`."""
+        digest = hashlib.sha256(str(env_dir.resolve()).encode("utf-8")).hexdigest()
+        return self.roots / f"{digest}.cbor"
+
+    def write_root_lease(
+        self,
+        env_dir: Path,
+        host: str,
+        receipts: Mapping[str, ToolReceipt],
+    ) -> Path:
+        """Atomically record *env_dir*'s active tool receipts as a GC root lease."""
+        tools_map: dict[str, cbor.Value] = {}
+        for name, rec in sorted(receipts.items()):
+            entry: dict[str, cbor.Value] = {
+                "kind": rec.kind,
+                "version": rec.version,
+            }
+            if rec.digest:
+                entry["digest"] = bytes.fromhex(rec.digest.split(":", 1)[1])
+            if rec.tree:
+                entry["tree"] = bytes.fromhex(rec.tree.split(":", 1)[1])
+            tools_map[name] = entry
+        doc: dict[str, cbor.Value] = {
+            "env_dir": str(env_dir.resolve()),
+            "host": host,
+            "schema": ROOT_LEASE_SCHEMA,
+            "tools": tools_map,
+            "updated_at": int(time.time()),
+        }
+        target = self.root_lease_path(env_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            with tmp.open("wb") as handle:
+                handle.write(cbor.encode(doc))
+                handle.flush()
+            os.replace(tmp, target)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return target
+
+    def remove_root_lease(self, env_dir: Path) -> bool:
+        """Remove *env_dir*'s GC root lease if present; return True if removed."""
+        target = self.root_lease_path(env_dir)
+        if target.is_file() or target.is_symlink():
+            target.unlink()
+            return True
+        return False
+
+    def gc(
+        self,
+        *,
+        dry_run: bool = False,
+        max_age_days: int | None = None,
+    ) -> GcReport:
+        """Prune stale root leases, unreferenced views/delegated dirs, and store junk.
+
+        Retains every live lease's content tree digest as an ``extra_roots``
+        entry when calling strongroom's sweeper so deleted views can still be
+        re-materialised offline from the store. Compacts packs after a live
+        sweep.
+        """
+        if max_age_days is not None and max_age_days < 0:
+            raise ValueError("max_age_days must be >= 0")
+        from livery.strongroom import compact
+        from livery.strongroom import sweep as strongroom_sweep
+
+        pruned_leases = 0
+        kept_leases = 0
+        removed_views = 0
+        removed_delegated = 0
+        swept_objects = 0
+        bytes_reclaimed = 0
+        compacted_packs = 0
+        extra_roots: set[bytes] = set()
+        live_views: set[str] = set()
+        live_delegated: set[str] = set()
+
+        with exclusive(self.locks / "gc.lock"):
+            now = int(time.time())
+            if self.roots.is_dir():
+                for lease_path in sorted(self.roots.glob("*.cbor")):
+                    try:
+                        doc = cbor.decode(lease_path.read_bytes())
+                    except (OSError, cbor.CodecError):
+                        doc = None
+                    stale = not isinstance(doc, dict)
+                    if not stale:
+                        assert isinstance(doc, dict)
+                        schema = doc.get("schema")
+                        env_dir_raw = doc.get("env_dir")
+                        updated_at = doc.get("updated_at")
+                        tools_raw = doc.get("tools")
+                        if (
+                            isinstance(schema, bool)
+                            or schema != ROOT_LEASE_SCHEMA
+                            or not isinstance(env_dir_raw, str)
+                            or not env_dir_raw
+                            or isinstance(updated_at, bool)
+                            or not isinstance(updated_at, int)
+                            or not isinstance(tools_raw, dict)
+                            or not (Path(env_dir_raw) / "state.cbor").is_file()
+                            or (
+                                max_age_days is not None
+                                and now - updated_at > max_age_days * _SECONDS_PER_DAY
+                            )
+                        ):
+                            stale = True
+                    if stale:
+                        if not dry_run:
+                            lease_path.unlink(missing_ok=True)
+                        pruned_leases += 1
+                        continue
+                    assert isinstance(doc, dict)
+                    tools_map = doc["tools"]
+                    assert isinstance(tools_map, dict)
+                    kept_leases += 1
+                    for name, entry in tools_map.items():
+                        if not isinstance(name, str) or not isinstance(entry, dict):
+                            continue
+                        tree_raw = entry.get("tree")
+                        if (
+                            isinstance(tree_raw, bytes)
+                            and len(tree_raw) == _SHA256_BYTES
+                        ):
+                            extra_roots.add(tree_raw)
+                        version = entry.get("version")
+                        if isinstance(version, str) and version:
+                            live_views.add(f"{name}@{version}")
+                            live_delegated.add(f"{name}@{version}")
+                            digest_raw = entry.get("digest")
+                            if (
+                                isinstance(digest_raw, bytes)
+                                and len(digest_raw) == _SHA256_BYTES
+                            ):
+                                qualified = f"{name}@{version}-{digest_raw.hex()[:12]}"
+                                live_views.add(qualified)
+                                live_delegated.add(qualified)
+
+            if self.tools.is_dir():
+                for entry in sorted(self.tools.iterdir()):
+                    if not entry.is_dir():
+                        continue
+                    if entry.name.startswith(".build-"):
+                        continue
+                    if entry.name in live_views:
+                        continue
+                    bytes_reclaimed += _tree_bytes(entry)
+                    removed_views += 1
+                    if not dry_run:
+                        _remove_path(entry)
+
+            for delegated_root in (
+                self.uv / "tools",
+                self.npm / "tools",
+                self.dotnet / "tools",
+            ):
+                if not delegated_root.is_dir():
+                    continue
+                for entry in sorted(delegated_root.iterdir()):
+                    if not entry.is_dir():
+                        continue
+                    if entry.name in live_delegated:
+                        continue
+                    bytes_reclaimed += _tree_bytes(entry)
+                    removed_delegated += 1
+                    if not dry_run:
+                        _remove_path(entry)
+
+            if (self.store / "strongroom.cbor").is_file():
+                store = self.open_store()
+                try:
+                    sweep_res = strongroom_sweep(
+                        store.engine,
+                        store.ref_engine,
+                        extra_roots=extra_roots,
+                        dry_run=dry_run,
+                    )
+                    swept_objects += sweep_res.deleted_loose + sweep_res.deleted_packs
+                    bytes_reclaimed += sweep_res.bytes_reclaimed
+                    if not dry_run:
+                        compact_res = compact(store.engine)
+                        compacted_packs = max(
+                            0, compact_res.packs_before - compact_res.packs_after
+                        )
+                finally:
+                    store.close()
+
+        return GcReport(
+            pruned_leases=pruned_leases,
+            kept_leases=kept_leases,
+            removed_views=removed_views,
+            removed_delegated=removed_delegated,
+            swept_objects=swept_objects,
+            bytes_reclaimed=bytes_reclaimed,
+            compacted_packs=compacted_packs,
+        )
 
     def sweep(self) -> tuple[int, str]:
         """Sweep unreached objects from the home's strongroom store.

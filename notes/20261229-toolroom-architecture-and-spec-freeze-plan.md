@@ -225,7 +225,7 @@ Status: landed `.toolroom/receipts/*.json`, `.toolroom/bin/.links.json`, and `.t
 
 ### Phase 5: `<home>` GC root leases (`toolroom gc`), fail-closed `PolicyDenied`, and `[toolroom] strict-sources`
 
-Status: pending
+Status: landed
 Depends on: Phase 4
 
 #### Deliverables
@@ -242,9 +242,16 @@ Depends on: Phase 4
   - Add `[toolroom] strict-sources = true` boolean in `contract.toml` and `_table.py`: when `true`, disables upstream URL fallback completely and requires `[toolroom] sources` to be non-empty and serve every artifact.
 
 #### Acceptance
-- [ ] `fm check` passes green across all affected packages, including unit tests covering GC lease retention/pruning, `--dry-run`, HTTP `401`/`403`/`451` fail-closed behavior, and `strict-sources = true`.
-- [ ] `fm layering.graph` passes green.
-- [ ] `fm docs.build` passes green.
+- [x] `fm check` passes green across all affected packages, including unit tests covering GC lease retention/pruning, `--dry-run`, HTTP `401`/`403`/`451` fail-closed behavior, and `strict-sources = true`.
+- [x] `fm layering.graph` passes green.
+- [x] `fm docs.build` passes green.
+
+#### Audit
+- Added `ROOT_LEASE_SCHEMA = 1`, `GcReport`, `Home.roots`, atomic `Home.write_root_lease()`, `Home.remove_root_lease()`, and `Home.gc(dry_run=..., max_age_days=...)` in `packages/toolroom/src/livery/toolroom/_home.py`, acquiring `<home>/locks/gc.lock`, pruning malformed/wrong-schema/missing-`state.cbor`/expired leases, cleaning unreferenced `tools/` views and `{uv,npm,dotnet}/tools/` installs, passing retained 32-byte `tree` digests as `extra_roots` to `strongroom.sweep(store.engine, store.ref_engine, ...)`, and compacting packs via `strongroom.compact(store.engine)`.
+- Wired root lease updates into `Env.create()` / `Env.refresh()`, lease removal into `Env.remove(*, home=None)`, `Home.gc()` into `_sweep.py`, and `toolroom gc [--dry-run] [--max-age=<days>]` into `_cli.py`.
+- Migrated `FetchError`, `PolicyDenied`, and `UnpackError` onto `ToolroomError` with closed `CODES`, made `fetch_bytes` / `fetch_file` / `Store._land` fail closed immediately on HTTP `401`/`403`/`451` with zero retries and zero upstream origin fallback, and added `[toolroom] strict-sources = true` (`contract.toml`, `_table.py` bool validation, `Store.strict_sources`, `_env.py`, `_cli.py`, `workshop/_tools.py`).
+- Exported `GcReport`, `PolicyDenied`, and `ROOT_LEASE_SCHEMA` from `livery.toolroom.__init__`, updated `test_store_doctor.py`, `test_store_fetch.py`, `test_toolroom_package.py`, and `test_workshop_optional_contracts_p2.py`, and added `test_store_gc.py` and `test_store_strict_sources.py`.
+- Verified `fm check` (`ok check`, 6m21s, 0 uncovered lines/branches in `_home.py`, `_sweep.py`, `_fetch.py`, `_table.py`, and `_engine.py`), `fm layering.graph` (`0.9s`), `fm docs.build` (`2m34s`, 906 pages, `No issues found`), and zero em-dash or `\bv2\b` hits across all Phase 5 files.
 
 ---
 

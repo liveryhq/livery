@@ -140,7 +140,8 @@ def test_doctor_reports_and_repairs_unreadable_store(
 def test_sweeper_covers_absent_dry_run_error_and_normal_sweep(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.toolroom import _sweep
+    from livery.strongroom import LockTimeout
+    from livery.toolroom import GcReport, _sweep
 
     data = tmp_path / "sweep_data"
     assert _sweep.sweep(data_dir=data) == ["store: no tool store here; nothing swept"]
@@ -149,12 +150,32 @@ def test_sweeper_covers_absent_dry_run_error_and_normal_sweep(
     home.open_store().close()
 
     dry = _sweep.sweep(data_dir=data, dry_run=True)
-    assert dry == [f"store: {home.store} sweep skipped under --dry-run"]
+    assert len(dry) == 1 and dry[0].startswith(f"store: gc {home.root}:")
+    assert "would reclaim" in dry[0]
 
-    monkeypatch.setattr(Home, "sweep", lambda self: (0, "lock busy"))
+    def _busy(
+        self: Home, *, dry_run: bool = False, max_age_days: int | None = None
+    ) -> GcReport:
+        raise LockTimeout("lock busy")
+
+    monkeypatch.setattr(Home, "gc", _busy)
     assert _sweep.sweep(data_dir=data) == ["store: sweep skipped (lock busy)"]
 
-    monkeypatch.setattr(Home, "sweep", lambda self: (3, ""))
+    monkeypatch.setattr(
+        Home,
+        "gc",
+        lambda self, *, dry_run=False, max_age_days=None: GcReport(
+            pruned_leases=1,
+            kept_leases=2,
+            removed_views=1,
+            removed_delegated=0,
+            swept_objects=3,
+            bytes_reclaimed=42,
+            compacted_packs=1,
+        ),
+    )
     assert _sweep.sweep(data_dir=data) == [
-        f"store: 3 unreached object(s) swept from {home.store}"
+        f"store: gc {home.root}: leases pruned=1 kept=2, views removed=1,"
+        " delegated removed=0, objects swept=3, packs compacted=1,"
+        " reclaimed 42 byte(s)"
     ]

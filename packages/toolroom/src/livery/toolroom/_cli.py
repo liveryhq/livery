@@ -1,7 +1,7 @@
 """Standalone `toolroom` command-line interface (zero footman/workshop dependency).
 
 Provides `lock`, `create`, `env`, `status`, `list`, `check`, `audit`, `stubs`,
-`remove`, `drop`, and `run` over [livery.toolroom.Env][],
+`remove`, `drop`, `gc`, and `run` over [livery.toolroom.Env][],
 [livery.toolroom.Catalogue][], and [livery.toolroom.Home][].
 """
 
@@ -231,6 +231,7 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
         project_dir, table, home=home, offline=args.offline
     )
     sources = sources_from_table(table, project_dir)
+    strict_sources = bool(table.get("strict-sources", False))
     modes = cast("dict[str, str]", table.get("modes", {}))
     where = str(resolved_config or project_dir)
     reqs = _table_requirements(table, where=where)
@@ -246,6 +247,7 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
         floors=floors,
         requirements=reqs,
         offline=args.offline,
+        strict_sources=strict_sources,
         lock_path=lock_file,
         config_path=resolved_config,
         host=args.host,
@@ -386,7 +388,7 @@ def _cmd_check(args: argparse.Namespace, home: Home) -> int:
 
 def _cmd_remove(args: argparse.Namespace, home: Home) -> int:
     env = _resolve_target(home, args.target)
-    if env.remove():
+    if env.remove(home=home):
         print(f"removed {env.directory}")
     else:
         print(f"{env.directory}: not present")
@@ -635,6 +637,23 @@ def _cmd_drop(args: argparse.Namespace, home: Home) -> int:
     return 0
 
 
+def _cmd_gc(args: argparse.Namespace, home: Home) -> int:
+    max_age = args.max_age
+    if max_age is not None and max_age < 0:
+        raise ValueError("--max-age must be >= 0")
+    report = home.gc(dry_run=bool(args.dry_run), max_age_days=max_age)
+    verb = "would reclaim" if args.dry_run else "reclaimed"
+    print(
+        f"gc ({home.root}): leases pruned={report.pruned_leases}"
+        f" kept={report.kept_leases}, views removed={report.removed_views},"
+        f" delegated removed={report.removed_delegated},"
+        f" objects swept={report.swept_objects},"
+        f" packs compacted={report.compacted_packs},"
+        f" {verb} {report.bytes_reclaimed} byte(s)"
+    )
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="toolroom",
@@ -862,6 +881,27 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Report what would be dropped without modifying disk.",
     )
     p_drop.set_defaults(handler=_cmd_drop)
+
+    p_gc = sub.add_parser(
+        "gc",
+        help=(
+            "Prune stale root leases, unreferenced views/delegated dirs,"
+            " and store objects."
+        ),
+    )
+    p_gc.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would be pruned or reclaimed without modifying disk.",
+    )
+    p_gc.add_argument(
+        "--max-age",
+        type=int,
+        default=None,
+        metavar="DAYS",
+        help="Prune environment leases older than DAYS days.",
+    )
+    p_gc.set_defaults(handler=_cmd_gc)
 
     p_run = sub.add_parser(
         "run",

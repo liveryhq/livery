@@ -1098,6 +1098,7 @@ class Env:
         sources: Iterable[Source] = (),
         offline: bool = False,
         strict: bool = True,
+        strict_sources: bool = False,
         modes: Mapping[str, str] | None = None,
         modes_where: str = "[toolroom] modes",
         floors: Mapping[str, tuple[str, str]] | None = None,
@@ -1130,6 +1131,7 @@ class Env:
             host=host,
             sources=tuple(sources),
             offline=offline,
+            strict_sources=strict_sources,
             progress=progress,
         )
         host = store.host
@@ -1522,6 +1524,7 @@ class Env:
             lock_path=str(lock_path.resolve()) if lock_path is not None else "",
             config_path=str(config_path.resolve()) if config_path is not None else "",
         )
+        home.write_root_lease(self.directory, host, next_receipts)
         return tuple(done)
 
     refresh = create
@@ -1607,7 +1610,7 @@ class Env:
             results[name] = ""
         return results
 
-    def remove(self) -> bool:
+    def remove(self, *, home: Home | None = None) -> bool:
         """Delete managed links, ``state.cbor``, and legacy files; keep cached views."""
         existed = False
         links: tuple[str, ...] = ()
@@ -1640,4 +1643,6 @@ class Env:
                 existed = True
             except OSError:
                 pass
+        if home is not None and home.remove_root_lease(self.directory):
+            existed = True
         return existed

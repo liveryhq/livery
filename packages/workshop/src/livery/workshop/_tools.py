@@ -1298,7 +1298,9 @@ def materialise(
     from livery.toolroom import version_key
     from livery.workshop._env_tasks import venv_bin
 
-    modes = cast("dict[str, str]", tools_table(root / "workshop.toml").get("modes", {}))
+    table = tools_table(root / "workshop.toml")
+    modes = cast("dict[str, str]", table.get("modes", {}))
+    strict_sources = bool(table.get("strict-sources", False))
     floors = dict(site_floors(root))
     for name, (floor, site) in env_tool_floors(root, listing).items():
         held = floors.get(name)
@@ -1312,6 +1314,7 @@ def materialise(
             sources=env_sources,
             offline=offline,
             strict=strict,
+            strict_sources=strict_sources,
             modes=modes,
             modes_where="workshop.toml: [toolroom] modes",
             floors=floors,

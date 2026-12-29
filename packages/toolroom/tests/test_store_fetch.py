@@ -11,9 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from livery.strongroom import PolicyDenied as StrongroomPolicyDenied
 from livery.strongroom import Unreachable
 from livery.toolroom import (
     FetchError,
+    PolicyDenied,
+    ToolroomError,
     UnpackError,
     _fetch,
     api_headers,
@@ -47,7 +50,7 @@ def _fake_fetch(
     def fetch_url(url: str, **kwargs: object) -> Iterator[_Answer]:
         calls.append({"url": url, "headers": kwargs.get("headers")})
         step = script.pop(0)
-        if isinstance(step, Unreachable):
+        if isinstance(step, (Unreachable, StrongroomPolicyDenied)):
             raise step
         assert isinstance(step, bytes)
         yield _Answer(step)
@@ -64,7 +67,12 @@ def test_an_answer_is_final_and_a_transient_failure_is_tried_again(
     calls = _fake_fetch(monkeypatch, [Unreachable("x: HTTP 404", status=404)])
     with pytest.raises(FetchError, match="HTTP 404") as refused:
         fetch_bytes("https://x/asset")
-    assert refused.value.status == 404 and len(calls) == 1
+    assert isinstance(refused.value, Unreachable)
+    assert isinstance(refused.value, ToolroomError)
+    assert refused.value.code == "http_error"
+    assert refused.value.status == 404
+    assert "HTTP 404" in str(refused.value)
+    assert len(calls) == 1
     # A 503, then a dropped connection, then the bytes: three calls.
     calls = _fake_fetch(
         monkeypatch,
@@ -74,9 +82,49 @@ def test_an_answer_is_final_and_a_transient_failure_is_tried_again(
     assert len(calls) == 3
     # Tries spent: the last cause is named.
     calls = _fake_fetch(monkeypatch, [Unreachable("x: reset")] * 3)
-    with pytest.raises(FetchError, match="reset"):
+    with pytest.raises(FetchError, match="reset") as failed:
         fetch_bytes("https://x/asset", tries=3)
+    assert failed.value.code == "transport_error"
+    assert failed.value.status is None
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("status", [401, 403, 451])
+def test_policy_denied_fails_closed_without_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    calls = _fake_fetch(
+        monkeypatch,
+        [
+            StrongroomPolicyDenied(f"HTTP {status} denied access", status=status),
+            b"should-not-be-fetched",
+        ],
+    )
+    with pytest.raises(PolicyDenied, match=f"HTTP {status}") as denied_bytes:
+        fetch_bytes("https://x/private.bin", tries=3)
+    assert isinstance(denied_bytes.value, StrongroomPolicyDenied)
+    assert isinstance(denied_bytes.value, ToolroomError)
+    assert denied_bytes.value.code == "policy_denied"
+    assert denied_bytes.value.status == status
+    assert f"HTTP {status}" in str(denied_bytes.value)
+    assert len(calls) == 1
+
+    calls = _fake_fetch(
+        monkeypatch,
+        [
+            StrongroomPolicyDenied(f"HTTP {status} denied access", status=status),
+            b"should-not-be-fetched",
+        ],
+    )
+    cache_dir = tmp_path / f"cache-{status}"
+    with pytest.raises(PolicyDenied, match=f"HTTP {status}") as denied_file:
+        fetch_file("https://x/dl/private.zip", cache_dir, tries=3)
+    assert isinstance(denied_file.value, StrongroomPolicyDenied)
+    assert isinstance(denied_file.value, ToolroomError)
+    assert denied_file.value.code == "policy_denied"
+    assert denied_file.value.status == status
+    assert len(calls) == 1
+    assert not (cache_dir / "private.zip").exists()
 
 
 def test_the_token_rides_only_to_githubs_api(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,8 +171,10 @@ def test_json_that_is_not_json_is_a_fetch_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _fake_fetch(monkeypatch, [b"<html>rate limited</html>"])
-    with pytest.raises(FetchError, match="not with JSON"):
+    with pytest.raises(FetchError, match="not with JSON") as bad_json:
         fetch_json("https://api.github.com/x")
+    assert bad_json.value.code == "invalid_json"
+    assert bad_json.value.status is None
     _fake_fetch(monkeypatch, [b'{"assets": []}'])
     assert fetch_json("https://api.github.com/x") == {"assets": []}
 
@@ -134,8 +184,10 @@ def test_a_file_is_cached_by_name_and_a_part_write_is_no_hit(
 ) -> None:
     # The failure first: the tries spent leave nothing behind.
     _fake_fetch(monkeypatch, [Unreachable("x: reset")] * 3)
-    with pytest.raises(FetchError, match="reset"):
+    with pytest.raises(FetchError, match="reset") as failed_file:
         fetch_file("https://x/dl/tool.zip", tmp_path / "cache")
+    assert failed_file.value.code == "transport_error"
+    assert failed_file.value.status is None
     assert not (tmp_path / "cache" / "tool.zip").exists()
     calls = _fake_fetch(monkeypatch, [b"zip-bytes"])
     got = fetch_file("https://x/dl/tool.zip", tmp_path / "cache")
@@ -154,12 +206,14 @@ def test_a_file_is_cached_by_name_and_a_part_write_is_no_hit(
 def test_unpack_refuses_what_it_does_not_know_and_extracts_whole(
     tmp_path: Path,
 ) -> None:
-    with pytest.raises(UnpackError, match="not an archive"):
+    with pytest.raises(UnpackError, match="not an archive") as unsupported:
         unpack(tmp_path / "tool.exe", tmp_path / "out")
+    assert unsupported.value.code == "unsupported_archive"
     broken = tmp_path / "broken.zip"
     broken.write_bytes(b"not a zip")
-    with pytest.raises(UnpackError, match="will not extract"):
+    with pytest.raises(UnpackError, match="will not extract") as failed_extract:
         unpack(broken, tmp_path / "out")
+    assert failed_extract.value.code == "extract_failed"
     tar_path = tmp_path / "t.tgz"
     with tarfile.open(tar_path, "w:gz") as tar:
         for name, data in (

@@ -82,6 +82,13 @@ def _root_schema() -> dict[str, dict[str, Any]]:
 def _validate_value(value: object, spec: dict[str, Any], *, where: str) -> None:
     """Validate *value* against one schema entry from `contract.toml`."""
     types = cast("list[str]", spec.get("types", ()))
+    if "bool" in types:
+        if not isinstance(value, bool):
+            raise TableError(
+                f"{where}: got {type(value).__name__} ({value!r}), expected a boolean",
+                code="invalid_type",
+            )
+        return
     if "str" in types:
         if not isinstance(value, str):
             raise TableError(
