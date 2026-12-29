@@ -9,6 +9,17 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.1.6] - 2026-12-29
+
+### Added
+
+- Tighten test-dependent narrowing, glob cooldown discovery, and verdict 429 wait by @willemkokke
+- Add inheritable workspace license and rust-version settings by @willemkokke
+
+### Fixed
+
+- Scope rust_env to target packages and parse uv.lock in _locked_workshop by @willemkokke
+
 ## [0.1.5] - 2026-12-28
 
 ### Added
