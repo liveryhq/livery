@@ -43,7 +43,7 @@ import functools
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
     from datetime import datetime
 
     from livery.toolroom import (
@@ -794,13 +794,18 @@ def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:
     listing = catalogue(root, offline=offline)
     try:
         glibc = str(tools_table(root / "workshop.toml").get("glibc", "") or "").strip()
+        resolved_env_tools = env_tools(root, listing)
         fresh = resolve_lock(
             listing,
-            with_runtimes(tuple(requirements(root)), listing),
+            with_runtimes(
+                tuple(requirements(root)),
+                listing,
+                env_tools=tuple(resolved_env_tools),
+            ),
             hosts=supported_hosts(root),
             keep=held,
             host_allowed=host_allowed(root),
-            env_tools=env_tools(root, listing),
+            env_tools=resolved_env_tools,
             exclude_newer=exclude_newer_setting(root) or None,
             glibc=glibc,
         )
@@ -845,14 +850,19 @@ def write_lock(
     cutoff = exclude_newer.strip() or exclude_newer_setting(root) or None
     glibc = str(tools_table(root / "workshop.toml").get("glibc", "") or "").strip()
     try:
+        resolved_env_tools = env_tools(root, listing)
         lock = resolve_lock(
             listing,
-            with_runtimes(tuple(requirements(root)), listing),
+            with_runtimes(
+                tuple(requirements(root)),
+                listing,
+                env_tools=tuple(resolved_env_tools),
+            ),
             hosts=supported_hosts(root),
             keep=kept,
             upgrade=upgrade,
             host_allowed=allowed,
-            env_tools=env_tools(root, listing),
+            env_tools=resolved_env_tools,
             exclude_newer=cutoff,
             glibc=glibc,
         )
@@ -1106,52 +1116,28 @@ def with_graphs(
 
 
 def runtime_of(listed: Listed) -> str:
-    """The runtime a tool runs on: an `npm` tool's record's, node unless it says bun."""
+    """The runtime a tool runs on: `python`, `node`/`bun`, or `dotnet`."""
     from livery.toolroom import runtime_of as env_runtime_of
 
     return env_runtime_of(listed)
 
 
 def with_runtimes(
-    found: tuple[Requirement, ...], listing: Catalogue
+    found: tuple[Requirement, ...],
+    listing: Catalogue,
+    *,
+    env_tools: Collection[str] = (),
 ) -> tuple[Requirement, ...]:
-    """*found*, plus each runtime a tool among them runs on and nothing names.
+    """*found*, plus each runtime and installer required by tools among them.
 
-    An `npm` or `dotnet` tool is installed through its runtime and
-    runs on it, so the runtime is the tool's dependency and the lock
-    holds it as such, on the hosts the tool is required on: the site
-    named is the tool that needs it. A runtime some site requires on
-    every host needs no more; otherwise one requirement per distinct
-    scope is added, and the lock unions them. A requirement the
-    catalogue does not list is left for the resolver to refuse by
-    name.
+    Delegates to `livery.toolroom.with_runtimes`, which auto-locks both
+    `runtime_of(listed)` and `installer_of(listed)` (so non-`env` `pypi`
+    tools pull in both `python` and `uv`), propagates host `Scope`, and
+    skips tools listed in *env_tools* that are supplied by `.venv`.
     """
-    from livery.toolroom import CatalogueError, Requirement
+    from livery.toolroom import with_runtimes as env_with_runtimes
 
-    everywhere = {requirement.name for requirement in found if not requirement.scope}
-    present = {(requirement.name, requirement.scope) for requirement in found}
-    added: list[Requirement] = []
-    for requirement in found:
-        try:
-            listed = listing.listed(requirement.name)
-        except CatalogueError:
-            continue
-        runtime = runtime_of(listed)
-        if (
-            not runtime
-            or runtime in everywhere
-            or (runtime, requirement.scope) in present
-        ):
-            continue
-        present.add((runtime, requirement.scope))
-        added.append(
-            Requirement(
-                runtime,
-                scope=requirement.scope,
-                site=f"{requirement.name} ({listed.kind})",
-            )
-        )
-    return (*found, *added)
+    return tuple(env_with_runtimes(found, listing, env_tools=env_tools))
 
 
 def declare(root: Path, text: str) -> bool:
@@ -1467,7 +1453,7 @@ def try_deployed_tool(root: Path, tool: str, binary: str = "") -> Path | None:
     Checks, in order: the stamped path for ``host``/``env`` receipts (when its
     filename matches *binary*/*tool*), ``receipt.paths``, ``.toolroom/bin`` for
     ``link`` mode, and ``receipt.tool_dir`` (``scripts_dir``, ``bin``, root).
-    Only a ``system-check`` receipt may fall back to ``shutil.which``. Never
+    Only a ``system`` receipt may fall back to ``shutil.which``. Never
     falls back to ambient ``PATH`` for store tools.
     """
     import shutil
@@ -1506,7 +1492,7 @@ def try_deployed_tool(root: Path, tool: str, binary: str = "") -> Path | None:
             candidate = directory / name
             if candidate.is_file():
                 return candidate
-    if receipt.kind == "system-check":
+    if receipt.kind == "system":
         for target in targets:
             found = shutil.which(target)
             if found is not None:

@@ -128,6 +128,8 @@ class Listed:
         provenance: Version string to ingestion verification provenance.
         verify: Tool-level upstream verification rule.
         allowed_origins: Tool-level allowed artifact URL prefixes.
+        version_args: Custom arguments passed to probe a `system` tool's
+            version; empty defaults to ``("--version",)``.
     """
 
     name: str
@@ -146,6 +148,7 @@ class Listed:
     verify: Mapping[str, Any] = field(default_factory=dict)
     allowed_origins: tuple[str, ...] = ()
     abi: Mapping[str, Mapping[str, tuple[str, str]]] = field(default_factory=dict)
+    version_args: tuple[str, ...] = ()
 
     def deployment_digest(self, version: str, host: str) -> Digest | None:
         """Deployment digest for *host*, falling back to a ``static`` Linux peer."""
@@ -171,6 +174,24 @@ class Listed:
             if peer_abi[0] == "static":
                 return ("static", "")
         return ("", "")
+
+
+def runtime_of(listed: Listed) -> str:
+    """Runtime a tool runs on (`python`, `node`/`bun`, `dotnet`, or empty)."""
+    if listed.kind == "pypi":
+        return "python"
+    if listed.kind == "npm":
+        return listed.runtime or "node"
+    if listed.kind == "dotnet":
+        return "dotnet"
+    return ""
+
+
+def installer_of(listed: Listed) -> str:
+    """Installer tool required to install *listed* (`uv` for `pypi`, else empty)."""
+    if listed.kind == "pypi":
+        return "uv"
+    return ""
 
 
 def linux_peer_host(host: str) -> str:
@@ -501,6 +522,7 @@ class Catalogue:
                 verify=dict(record.verify),
                 allowed_origins=record.allowed_origins,
                 abi=abi,
+                version_args=record.version_args,
             )
         return cls(tools, deployments, None, records, _source=source)
 
@@ -1300,8 +1322,8 @@ def _parse_core(
         versions.append(version)
         if isinstance(entry.get("yanked"), str) and entry["yanked"]:
             yanked[version] = entry["yanked"]
-        if isinstance(entry.get("published-at"), str) and entry["published-at"]:
-            published_at[version] = entry["published-at"]
+        if isinstance(entry.get("published_at"), str) and entry["published_at"]:
+            published_at[version] = entry["published_at"]
         if isinstance(entry.get("date"), str) and entry["date"]:
             dates[version] = entry["date"]
         if isinstance(entry.get("provenance"), dict) and entry["provenance"]:
@@ -1346,6 +1368,7 @@ def _parse_core(
         verify=dict(record.verify),
         allowed_origins=record.allowed_origins,
         abi=abi,
+        version_args=record.version_args,
     )
 
 

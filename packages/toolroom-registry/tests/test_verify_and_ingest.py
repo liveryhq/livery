@@ -301,7 +301,7 @@ def test_ingest_release_and_poll_upstream_enforce_pinned_trust_anchors(
         v2_url + ".sha256": f"{v2_sha}  demo-linux-x64.zip\n".encode(),
     }
 
-    # 1. Declarative download-only release ingestion records published-at & provenance.
+    # 1. Declarative download-only release ingestion records published_at & provenance.
     report = _ingest.ingest_release(
         pinned,
         "2.0.0",
@@ -315,7 +315,7 @@ def test_ingest_release_and_poll_upstream_enforce_pinned_trust_anchors(
     assert d2.published_at == "2026-06-15T12:00:00Z"
     assert d2.provenance["method"] == "checksum"
 
-    # 2. Outside allowed-origins is refused before any download.
+    # 2. Outside allowed_origins is refused before any download.
     bad_origin = _ingest.ingest_release(
         pinned,
         "2.0.0",
@@ -325,11 +325,11 @@ def test_ingest_release_and_poll_upstream_enforce_pinned_trust_anchors(
     )
     assert (
         not bad_origin.passed
-        and "outside pinned allowed-origins" in bad_origin.rejected[0].reason
+        and "outside pinned allowed_origins" in bad_origin.rejected[0].reason
     )
     assert "2.0.0" not in bad_origin.record.versions
 
-    # 3. Upstream-maintained record polling enforces pinned verify & allowed-origins
+    # 3. Upstream-maintained record polling enforces pinned verify & allowed_origins
     #    even if upstream tries to weaken verify or mutate 1.0.0's digest.
     upstream_lines = [
         {
@@ -339,7 +339,7 @@ def test_ingest_release_and_poll_upstream_enforce_pinned_trust_anchors(
             "hosts": ["linux-x64"],
             # Upstream attempts to weaken verify and widen origins — ignored!
             "verify": {"method": "pin-on-first-sight"},
-            "allowed-origins": [origin, "https://evil.example/"],
+            "allowed_origins": [origin, "https://evil.example/"],
             "layout": {"entry_points": ["demo"], "paths": ["."]},
         },
         # Attempt to mutate published 1.0.0 digest -> refused.
@@ -375,7 +375,7 @@ def test_ingest_release_and_poll_upstream_enforce_pinned_trust_anchors(
         r.version == "1.0.0" and "mutation refused" in r.reason for r in polled.rejected
     )
     assert any(
-        r.version == "3.0.0" and "allowed-origins" in r.reason for r in polled.rejected
+        r.version == "3.0.0" and "allowed_origins" in r.reason for r in polled.rejected
     )
     assert polled.record.versions == ("1.0.0", "2.0.0")
     assert polled.record.verify == pinned.verify
@@ -408,11 +408,9 @@ def test_extensible_surface_parsers_and_declarative_surface_escape_hatch(
                 flag = line.strip().split()[0]
                 opts[flag.lstrip("/")] = {
                     "flags": [flag],
-                    "negation": "",
                     "help": line.strip(),
                     "type": "bool",
                     "default": False,
-                    "choices": [],
                 }
         return Surface(
             platforms=("Windows",),
@@ -453,11 +451,9 @@ def test_extensible_surface_parsers_and_declarative_surface_escape_hatch(
                         "options": {
                             "json": {
                                 "flags": ["--json"],
-                                "negation": "",
                                 "help": "Emit JSON.",
                                 "type": "bool",
                                 "default": False,
-                                "choices": [],
                             }
                         },
                     }

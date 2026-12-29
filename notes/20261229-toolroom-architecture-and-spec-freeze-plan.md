@@ -116,7 +116,7 @@ Depends on: Phase 1
 
 ### Phase 3: Record & Surface IR (`snake_case` JSON/CBOR, 5-kind taxonomy, `python` runtime + `uv` installer, CBOR `Deployment.digest()`, canonical `toolroom.lock`)
 
-Status: pending
+Status: landed
 Depends on: Phase 2
 
 #### Deliverables
@@ -147,10 +147,18 @@ Depends on: Phase 2
   - Keep `LOCK_SCHEMA = 1` (`schema = 1`), add `"bun-lock"` to `GRAPH_FORMATS = ("pylock", "npm-lock", "bun-lock")`, sort top-level `hosts`, per-tool `on`, and `[tools.<name>.hosts]` in ASCII lexicographical order in `Lock.to_toml()`, and re-lock root `toolroom.lock`.
 
 #### Acceptance
-- [ ] `fm check` passes green across all affected packages, including tests proving `toolroom create --offline` installs a `pypi` tool from locked `"python"` + `"uv"` without consulting any catalogue, config-isolated `uv`/`npm`/`dotnet` invocations, `ssh*` `version_args = ["-V"]` `answered` extraction, `stdin=DEVNULL` + timeout on version probes, and `env.bin_dir` exclusion preventing self-referential links.
-- [ ] `fm layering.graph` passes green.
-- [ ] `fm docs.build` passes green.
-- [ ] `git grep -n -E '"system-check"|"kind": "python"|"allowed-origins"|"published-at"|"type": "(optvalue|choice|choice\[\])"' -- packages/ ':!**/CHANGELOG.md' ':!packages/toolroom-registry/src/livery/toolroom_registry/_tasks.py'` returns no matches.
+- [x] `fm check` passes green across all affected packages, including tests proving `toolroom create --offline` installs a `pypi` tool from locked `"python"` + `"uv"` without consulting any catalogue, config-isolated `uv`/`npm`/`dotnet` invocations, `ssh*` `version_args = ["-V"]` `answered` extraction, `stdin=DEVNULL` + timeout on version probes, and `env.bin_dir` exclusion preventing self-referential links.
+- [x] `fm layering.graph` passes green.
+- [x] `fm docs.build` passes green.
+- [x] `git grep -n -E '"system-check"|"kind": "python"|"allowed-origins"|"published-at"|"type": "(optvalue|choice|choice\[\])"' -- packages/ ':!**/CHANGELOG.md' ':!packages/toolroom-registry/src/livery/toolroom_registry/_tasks.py'` returns no matches.
+
+#### Audit
+- Switched `_components_digest()` and `Deployment.digest()` to deterministic CBOR in `_record.py` (deleting `_canonical_json`), fixed multi-component `{version}` immutability comparison across `_index.py` (`_extract_tool_digests`, `record_ledger_entries`, `_check_immutability`) and `_tasks.py:_git_baseline_ledger`, recomputed the 10 `kani`/`rust` composite digests in `immutability.jsonl`, and added regression coverage in `test_index.py`.
+- Converted `allowed-origins` to `allowed_origins`, `published-at` to `published_at` (with strict 20-byte ASCII `YYYY-MM-DDTHH:MM:SSZ` validation), `"system-check"` to `"system"` across all 10 system records (adding `version_args = ["-V"]` on `ssh`, `ssh_keygen`, and `ssh_keyscan`), and `python.jsonl` to `kind = "download"` using verified `astral-sh/python-build-standalone` `20261215` (CPython `3.14.11`) across all 8 closed hosts.
+- Fixed `Elf64_Vernaux` struct format in `_elf.py:122` (`<IIHHI` to `<IHHII`) caught by inspecting real `python-build-standalone` Linux tarballs, stamping `libc = "glibc", min_glibc = "2.17"` on `linux-arm64`/`linux-x64` and `libc = "musl"` on `linux-arm64-musl`/`linux-x64-musl`.
+- Updated `RUNTIMES = ("python", "node", "bun", "dotnet")`, added `installer_of("pypi") == "uv"` and centralized `with_runtimes()`, fixed `tools_add` unpacking in `_tool_tasks.py:165`, enforced config-isolated `uv --no-config`, `NPM_CONFIG_USERCONFIG`/`NPM_CONFIG_GLOBALCONFIG`, and `dotnet --configfile`, set `default_mode = "link"` for `system`/`host` with `env.bin_dir`-filtered probing and `stdin=DEVNULL`/5s timeout.
+- Rewrote all 374 legacy option types across `records/*.jsonl` and goldens onto the closed 5-variant enum with omitted empty defaults, deleted `normalize_option_type()`, migrated `RecordError`/`LockError`/`NameCollision` onto `ToolroomError.code`, added `"bun-lock"` to `GRAPH_FORMATS`, ASCII-sorted `Lock.to_toml()`, regenerated `record.schema.json`, and re-locked `toolroom.lock` (30 tools including `python 3.14.11`).
+- Verified `fm toolroom.index.ledger --check` (1,246 tuples), live HTTPS `fm toolroom.index.build --into=/tmp/phase3-index-dryrun --from-contract --bootstrap` (67 tools against live `https://tools.livery.sh/pointer.cbor`), `fm toolroom.sync`, `fm format`, `fm lint`, `fm typecheck`, `fm layering.graph`, `fm docs.build`, and `fm check` pass green. (Ready for SSH commit signing and submission once 1Password unlocks.)
 
 ---
 

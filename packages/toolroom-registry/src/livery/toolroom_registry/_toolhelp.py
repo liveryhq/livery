@@ -464,9 +464,10 @@ def _option(
         flags=tuple(sorted((_spell(f, stem) for f in flags), key=len, reverse=True)),
         negation=negation,
         help=_clean(help_text),
-        type_name=_kind(is_flag, repeatable, choices, optional),
+        type_name=_kind(is_flag, repeatable),
         default=_coerce_default(default, is_flag),
         choices=choices,
+        optional_value=optional,
     )
 
 
@@ -496,15 +497,9 @@ def _values(text: str) -> tuple[str, ...]:
     return tuple(v.strip() for v in text.split(",") if v.strip())
 
 
-def _kind(
-    is_flag: bool, repeatable: bool, choices: tuple[str, ...], optional: bool = False
-) -> str:
+def _kind(is_flag: bool, repeatable: bool) -> str:
     if is_flag:
         return "bool"
-    if optional:
-        return "optvalue"  # a switch that also accepts a value
-    if choices:
-        return "choice[]" if repeatable else "choice"
     return "list[str]" if repeatable else "str"
 
 

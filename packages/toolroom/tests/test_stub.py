@@ -7,7 +7,6 @@ import pytest
 from livery.toolroom import (
     Option,
     Verb,
-    normalize_option_type,
     platforms_phrase,
     python_class_name,
     render_python_handles,
@@ -24,7 +23,10 @@ from livery.toolroom._stubs_python import (
 
 
 def test_an_option_that_takes_a_value_or_stands_alone_is_a_valued_flag():
-    assert _annotation(Option("gpg_sign", type_name="optvalue")) == "ValuedFlag"
+    assert (
+        _annotation(Option("gpg_sign", type_name="str", optional_value=True))
+        == "ValuedFlag"
+    )
     assert _annotation(Option("m", type_name="str")) == "Value"
     assert _annotation(Option("f", ("--f",), type_name="bool")) == "Flag"
 
@@ -120,21 +122,14 @@ def test_class_name_normalises_punctuation_and_casing():
     assert python_class_name("pre_commit") == "PreCommit"
 
 
-def test_normalize_option_type_and_option_validation():
-    assert normalize_option_type("choice") == ("str", False)
-    assert normalize_option_type("choice[]") == ("list[str]", False)
-    assert normalize_option_type("str[]") == ("list[str]", False)
-    assert normalize_option_type("list[str]") == ("list[str]", False)
-    assert normalize_option_type("optvalue") == ("str", True)
-    assert normalize_option_type("bool") == ("bool", False)
-    assert normalize_option_type("str") == ("str", False)
-    assert normalize_option_type("int") == ("int", False)
-    assert normalize_option_type("float") == ("float", False)
-    assert normalize_option_type("str", optional_value=True) == ("str", True)
-    with pytest.raises(ValueError, match="unsupported option type"):
-        normalize_option_type("bytes")
+def test_option_type_and_name_validation():
+    for valid in ("bool", "str", "int", "float", "list[str]"):
+        assert Option("flag", type_name=valid).type_name == valid
+    for invalid in ("choice", "choice[]", "str[]", "optvalue", "bytes"):
+        with pytest.raises(ValueError, match="unsupported option type"):
+            Option("flag", type_name=invalid)
 
-    opt = Option("gpg_sign", type_name="optvalue")
+    opt = Option("gpg_sign", type_name="str", optional_value=True)
     assert opt.type_name == "str"
     assert opt.optional_value is True
 

@@ -566,7 +566,7 @@ def _core_blob(store: Any, record: Record) -> Digest:
     for delta in record.deltas:
         item: dict[str, Any] = {"version": delta.version, "date": delta.date}
         if delta.published_at:
-            item["published-at"] = delta.published_at
+            item["published_at"] = delta.published_at
         if delta.yanked:
             item["yanked"] = delta.yanked
         if delta.provenance:
@@ -649,7 +649,7 @@ def test_a_deployment_round_trips_through_json_and_names_itself():
     )
     back = Deployment.from_json(deployment.to_json(), where="d")
     assert back == deployment and back.digest() == deployment.digest()
-    with pytest.raises(RecordError, match=r"d: no exclude"):
+    with pytest.raises(RecordError, match=r"d: missing required key 'exclude'"):
         Deployment.from_json(
             {k: v for k, v in deployment.to_json().items() if k != "exclude"}, where="d"
         )
@@ -1010,11 +1010,8 @@ def test_an_observation_is_read_from_the_index_and_refused_for_a_version_never_r
             "options": {
                 "fix": {
                     "flags": ["--fix"],
-                    "negation": "",
                     "help": "Apply fixes.",
                     "type": "bool",
-                    "default": None,
-                    "choices": [],
                 }
             },
         }

@@ -37,8 +37,7 @@ macos-arm64 = "sha256:..."
 ## Canonical serialisation rules
 
 1. Line endings are LF (`\n`), with one trailing newline.
-2. `schema = 1` first, then `hosts = [...]` in the lock's declared host
-   order.
+2. `schema = 1` first, then `hosts = [...]` in ASCII-sorted order.
 3. `[tools.<name>]` sections appear in lexicographical tool-name order,
    separated by one blank line. Keys requiring TOML quoting are double
    quoted.
@@ -51,10 +50,11 @@ macos-arm64 = "sha256:..."
    - `optional = true` (omitted when false)
    - `source` (omitted when empty)
 5. `[tools.<name>.hosts]` appears when the tool has host deployment
-   digests, with host keys in `hosts` order.
+   digests, with host keys in ASCII-sorted order.
 6. `[tools.<name>.graph]` appears when a delegated tool carries an
    embedded dependency graph:
-   - `format`: `"pylock"` (PEP 751) or `"npm-lock"` (`package-lock.json`).
+   - `format`: `"pylock"` (PEP 751), `"npm-lock"` (`package-lock.json`),
+     or `"bun-lock"` (`bun.lock`).
    - `digest`: `sha256:<hex>` of the exact UTF-8 bytes of `content`
      (normalised to LF).
    - `by`: optional tool version string that generated the graph.
@@ -76,7 +76,7 @@ optional `exclude_newer` (UTC cooldown cutoff or duration string):
    - ISO date `YYYY-MM-DD`: midnight UTC (`00:00:00Z`).
    - RFC 3339 timestamp with timezone: converted to UTC.
    A candidate version passes the cutoff when its timestamp (preferring
-   `published-at`, falling back to `date` conservatively at `23:59:59Z`)
+   `published_at`, falling back to `date` conservatively at `23:59:59Z`)
    is present and `<= cutoff`. Undated versions are excluded conservatively.
 3. Group requirements by tool name in sorted order.
 4. Partition a tool's requirements into required (`optional == False`)

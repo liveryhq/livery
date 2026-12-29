@@ -189,15 +189,25 @@ class SupplyRequest:
         version: The version to supply.
         deployment: The resolved deployment for a download kind, or `None`.
         package: The installer's package name when it differs from *name*.
-        min_version: The floor a `system-check` tool is held to.
+        min_version: The floor a `system` tool is held to.
         runtime: The runtime tool name an `npm` tool needs (`node` or `bun`).
-        runtime_exe: A pre-resolved runtime executable, or `None` to take
-            the executable of the runtime supplied in the same batch.
+        runtime_exe: A pre-resolved runtime executable (`python`, `node`,
+            `bun`, or `dotnet`), or `None` to take the executable of the
+            runtime supplied in the same batch.
+        installer_exe: A pre-resolved installer executable (`uv` for `pypi`),
+            or `None` to take the executable of the installer supplied in
+            the same batch.
         graph: The locked dependency graph for a delegated kind, or `None`.
         env_bin: The language environment's ``bin``/``Scripts`` directory
             for an `env`-mode tool, or `None`.
         constraints: Additional version constraints enforced on
-            `system-check` and `env` binary probes.
+            `system` and `env` binary probes.
+        version_args: Custom arguments passed to probe a `system` tool's
+            version; empty defaults to ``("--version",)``.
+        exclude_path_dirs: Directories stripped from `PATH` when probing
+            `system` or `allow-host` tools (prevents self-referential links).
+        entry_points: Declared catalogue entry point basenames checked as
+            additional probe candidates for `allow-host` `download` tools.
     """
 
     name: str
@@ -208,9 +218,13 @@ class SupplyRequest:
     min_version: str = ""
     runtime: str = ""
     runtime_exe: Path | None = None
+    installer_exe: Path | None = None
     graph: Path | None = None
     env_bin: Path | None = None
     constraints: tuple[Constraint, ...] = ()
+    version_args: tuple[str, ...] = ()
+    exclude_path_dirs: tuple[Path, ...] = ()
+    entry_points: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -323,13 +337,15 @@ def _read_version(argv: list[str]) -> str:
     try:
         completed = subprocess.run(
             argv,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            timeout=5.0,
             check=False,
             cwd=Path.cwd(),
             env=dict(os.environ),
         )
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return ""
     return completed.stdout + completed.stderr
 
@@ -343,6 +359,38 @@ def _version_in(text: str) -> str:
     """The first version-shaped run in *text*, or empty."""
     match = re.search(r"\d+(?:\.\d+)+", text)
     return match[0] if match else ""
+
+
+def npm_isolation_env(where: Path) -> dict[str, str]:
+    """Environment variables isolating npm/bun config to an empty file under *where*."""
+    where.mkdir(parents=True, exist_ok=True)
+    empty_npmrc = where / ".npmrc.empty"
+    if not empty_npmrc.exists():
+        empty_npmrc.write_text("", encoding="utf-8")
+    return {
+        "NPM_CONFIG_USERCONFIG": str(empty_npmrc),
+        "NPM_CONFIG_GLOBALCONFIG": str(empty_npmrc),
+        "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+    }
+
+
+_MINIMAL_NUGET_CONFIG = """\
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+</configuration>
+"""
+
+
+def _write_minimal_nuget_config(where: Path) -> Path:
+    """Write a minimal nuget.org-only NuGet.Config inside *where*."""
+    where.mkdir(parents=True, exist_ok=True)
+    cfg = where / "NuGet.Config"
+    cfg.write_text(_MINIMAL_NUGET_CONFIG, encoding="utf-8")
+    return cfg
 
 
 def bun_global_project(install_root: Path) -> Path:
@@ -554,6 +602,13 @@ def _delegated(entry_points: tuple[str, ...]) -> Deployment:
     )
 
 
+def _system_deployment(entry_points: tuple[str, ...]) -> Deployment:
+    """The deployment a system/host probe reports: executable directly in `tool_dir`."""
+    return Deployment(
+        "", "", "", "", "", entry_points, (".",) if entry_points else (), {}, {}, ()
+    )
+
+
 def _symlink(target: Path, link: Path) -> None:
     os.symlink(target, link)
 
@@ -703,14 +758,17 @@ class Store:
         version: str,
         *,
         runtime: Path | None = None,
+        installer: Path | None = None,
         graph: Path | None = None,
     ) -> Ensured:
         """Supply the tool at *version* as its record resolves it on this host.
 
-        *runtime* is the executable of the runtime an `npm` record
-        names, node unless it says bun, supplied by the caller first.
-        *graph* is the resolved set the lock pins for this version,
-        which a delegated kind installs instead of resolving.
+        *runtime* is the executable of the runtime a delegated record
+        names (`python` for `pypi`, `node`/`bun` for `npm`, `dotnet` for
+        `dotnet`), supplied by the caller first. *installer* is the
+        locked installer executable (`uv` for `pypi`). *graph* is the
+        resolved set the lock pins for this version, which a delegated
+        kind installs instead of resolving.
 
         Raises:
             RecordError: for a version the record does not track, or a
@@ -731,7 +789,9 @@ class Store:
             min_version=record.min_version,
             runtime=record.runtime,
             runtime_exe=runtime,
+            installer_exe=installer,
             graph=graph,
+            version_args=record.version_args,
         )
 
     def supply(
@@ -745,18 +805,23 @@ class Store:
         min_version: str = "",
         runtime: str = "",
         runtime_exe: Path | None = None,
+        installer_exe: Path | None = None,
         graph: Path | None = None,
         env_bin: Path | None = None,
         constraints: tuple[Constraint, ...] = (),
+        version_args: tuple[str, ...] = (),
+        exclude_path_dirs: tuple[Path, ...] = (),
+        entry_points: tuple[str, ...] = (),
     ) -> Ensured:
         """Supply *name* at *version* from *deployment* or through its installer.
 
-        An `archive` or `binary` lands its artifact by the deployment's
-        digest, extracts it, collects it as a tree and views it. A
-        `pypi` is installed by uv into its own directory under the
-        home, *package* naming what uv installs when it differs from the
-        tool's name, and its launchers are the entry points. An `npm`
-        tool is installed the same way through *runtime_exe*, the
+        A `download` lands its artifact by the deployment's digest,
+        extracts it, collects it as a tree and views it. A `pypi` tool
+        is installed through *installer_exe* (the locked `uv`) and
+        *runtime_exe* (the locked `python`) into its own directory under
+        the home, *package* naming what uv installs when it differs from
+        the tool's name, and its launchers are the entry points. An
+        `npm` tool is installed the same way through *runtime_exe*, the
         executable of the runtime *runtime* names, node unless it says
         bun, which the caller supplied first: npm run on node, or bun's
         own installer. Its launchers start with `#!/usr/bin/env node`,
@@ -766,11 +831,10 @@ class Store:
         executable, with `dotnet tool install --tool-path` into its
         own directory; its launchers are the shims the SDK writes,
         which find the runtime through `DOTNET_ROOT`, the SDK
-        record's own environment. A `system-check` is the machine's
-        own tool, found on PATH and held to *min_version*. An `env` tool
-        is probed inside *env_bin* against *min_version* without writing
-        anything under the store. `python` is not supplied through the
-        store yet and refuses naming the kind.
+        record's own environment. A `system` tool is the machine's own
+        tool, found on PATH and held to *min_version*. An `env` tool is
+        probed inside *env_bin* against *min_version* without writing
+        anything under the store.
 
         One process at a time supplies a version: the supply holds the
         version's lock in the home while it works, and a second supply
@@ -779,13 +843,13 @@ class Store:
 
         Raises:
             StoreError: for a kind the store cannot supply, a downloaded
-                kind with no deployment, an `npm` tool with no runtime
-                handed over or a node with no npm beside it, a miss
-                while offline, a mismatch at a tier, an archive that
-                will not extract, an installer that failed or placed a
-                launcher outside the tool's directory, a system or env
-                tool missing or below its floor, or a ref already naming
-                another tree.
+                kind with no deployment, a `pypi` tool missing locked
+                `uv`/`python`, an `npm` tool with no runtime handed over
+                or a node with no npm beside it, a miss while offline, a
+                mismatch at a tier, an archive that will not extract, an
+                installer that failed or placed a launcher outside the
+                tool's directory, a system or env tool missing or below
+                its floor, or a ref already naming another tree.
         """
         if kind == "env":
             return self._supply_env(
@@ -819,8 +883,12 @@ class Store:
                 min_version=min_version,
                 runtime=runtime,
                 runtime_exe=runtime_exe,
+                installer_exe=installer_exe,
                 graph=graph,
                 constraints=constraints,
+                version_args=version_args,
+                exclude_path_dirs=exclude_path_dirs,
+                entry_points=entry_points,
             )
 
     def supply_many(
@@ -831,12 +899,13 @@ class Store:
     ) -> tuple[SupplyResult, ...]:
         """Supply every request in *requests* concurrently, bounded by *max_workers*.
 
-        A tool whose kind installs through a runtime (`npm` on `node` or
-        `bun`, `dotnet` on `dotnet`) waits until that runtime finishes
-        when the runtime is in the same batch and no *runtime_exe* was
-        handed over; every other tool starts right away. One failure
-        records its reason in its `SupplyResult` and lets the remaining
-        supplies finish. Outcomes return in *requests*' order.
+        A tool whose kind installs through a runtime or installer (`pypi`
+        on `python` + `uv`, `npm` on `node` or `bun`, `dotnet` on
+        `dotnet`) waits until those dependencies finish when they are in
+        the same batch and no pre-resolved executable was handed over;
+        every other tool starts right away. One failure records its
+        reason in its `SupplyResult` and lets the remaining supplies
+        finish. Outcomes return in *requests*' order.
 
         Raises:
             ValueError: when *max_workers* is below 1.
@@ -849,23 +918,48 @@ class Store:
         in_batch = {req.name for req in items}
         ready: list[int] = []
         dependents: dict[str, list[int]] = {}
+        remaining_deps: dict[int, set[str]] = {}
         for idx, req in enumerate(items):
-            dep = ""
-            if req.runtime_exe is None:
-                if req.kind == "npm":
-                    dep = req.runtime or "node"
-                elif req.kind == "dotnet":
-                    dep = "dotnet"
-            if dep and dep in in_batch and dep != req.name:
-                dependents.setdefault(dep, []).append(idx)
+            deps: set[str] = set()
+            if req.kind == "pypi":
+                if req.runtime_exe is None:
+                    deps.add("python")
+                if req.installer_exe is None:
+                    deps.add("uv")
+            elif req.kind == "npm" and req.runtime_exe is None:
+                deps.add(req.runtime or "node")
+            elif req.kind == "dotnet" and req.runtime_exe is None:
+                deps.add("dotnet")
+            active_deps = {dep for dep in deps if dep in in_batch and dep != req.name}
+            if active_deps:
+                remaining_deps[idx] = active_deps
+                for dep in active_deps:
+                    dependents.setdefault(dep, []).append(idx)
             else:
                 ready.append(idx)
 
         results: list[SupplyResult | None] = [None] * len(items)
-        runtime_exes: dict[str, Path] = {}
+        tool_exes: dict[str, Path] = {}
+
+        def _resolved_exes(req: SupplyRequest) -> tuple[Path | None, Path | None]:
+            rt_exe = req.runtime_exe
+            inst_exe = req.installer_exe
+            if req.kind == "pypi":
+                if rt_exe is None:
+                    rt_exe = tool_exes.get("python")
+                if inst_exe is None:
+                    inst_exe = tool_exes.get("uv")
+            elif req.kind == "npm":
+                rt_exe = tool_exes.get(req.runtime or "node")
+            else:
+                rt_exe = tool_exes.get("dotnet")
+            return rt_exe, inst_exe
 
         def _run(
-            idx: int, req: SupplyRequest, resolved_exe: Path | None
+            idx: int,
+            req: SupplyRequest,
+            resolved_rt: Path | None,
+            resolved_inst: Path | None,
         ) -> tuple[int, SupplyResult]:
             try:
                 ensured = self.supply(
@@ -876,10 +970,14 @@ class Store:
                     package=req.package,
                     min_version=req.min_version,
                     runtime=req.runtime,
-                    runtime_exe=resolved_exe,
+                    runtime_exe=resolved_rt,
+                    installer_exe=resolved_inst,
                     graph=req.graph,
                     env_bin=req.env_bin,
                     constraints=req.constraints,
+                    version_args=req.version_args,
+                    exclude_path_dirs=req.exclude_path_dirs,
+                    entry_points=req.entry_points,
                 )
             except StoreError as error:
                 return idx, SupplyResult(req.name, None, str(error))
@@ -888,7 +986,13 @@ class Store:
         workers = min(max_workers, len(items))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             in_flight: set[concurrent.futures.Future[tuple[int, SupplyResult]]] = {
-                pool.submit(_run, idx, items[idx], items[idx].runtime_exe)
+                pool.submit(
+                    _run,
+                    idx,
+                    items[idx],
+                    items[idx].runtime_exe,
+                    items[idx].installer_exe,
+                )
                 for idx in ready
             }
             while in_flight:
@@ -903,15 +1007,19 @@ class Store:
                         outcome.ensured is not None
                         and outcome.ensured.deployment.entry_points
                     ):
-                        runtime_exes[name] = (
+                        tool_exes[name] = (
                             outcome.ensured.tool_dir
                             / outcome.ensured.deployment.entry_points[0]
                         )
                     for dep_idx in dependents.pop(name, ()):
-                        dep_req = items[dep_idx]
-                        in_flight.add(
-                            pool.submit(_run, dep_idx, dep_req, runtime_exes.get(name))
-                        )
+                        waiting_on = remaining_deps[dep_idx]
+                        waiting_on.discard(name)
+                        if not waiting_on:
+                            dep_req = items[dep_idx]
+                            rt_exe, inst_exe = _resolved_exes(dep_req)
+                            in_flight.add(
+                                pool.submit(_run, dep_idx, dep_req, rt_exe, inst_exe)
+                            )
         return tuple(item for item in results if item is not None)
 
     def _supply(
@@ -925,8 +1033,12 @@ class Store:
         min_version: str,
         runtime: str,
         runtime_exe: Path | None,
+        installer_exe: Path | None = None,
         graph: Path | None,
         constraints: tuple[Constraint, ...] = (),
+        version_args: tuple[str, ...] = (),
+        exclude_path_dirs: tuple[Path, ...] = (),
+        entry_points: tuple[str, ...] = (),
     ) -> Ensured:
         if kind in DOWNLOAD_KINDS:
             if deployment is None:
@@ -935,7 +1047,24 @@ class Store:
                 )
             return self._supply_download(name, kind, version, deployment)
         if kind == "pypi":
-            return self._supply_uv_tool(name, version, package or name, graph)
+            if installer_exe is None:
+                raise StoreError(
+                    f"{name}: a pypi tool needs uv; lock uv first, and hand its"
+                    " executable over"
+                )
+            if runtime_exe is None:
+                raise StoreError(
+                    f"{name}: a pypi tool needs python; lock python first, and hand"
+                    " its executable over"
+                )
+            return self._supply_uv_tool(
+                name,
+                version,
+                package or name,
+                graph,
+                uv_exe=installer_exe,
+                python_exe=runtime_exe,
+            )
         if kind == "npm":
             runs_on = runtime or "node"
             if runtime_exe is None:
@@ -953,8 +1082,17 @@ class Store:
                     " hand its executable over"
                 )
             return self._supply_dotnet(name, version, package or name, runtime_exe)
-        if kind == "system-check":
-            return self._supply_system(name, version, min_version, constraints)
+        if kind == "system":
+            return self._supply_system(
+                name,
+                version,
+                min_version,
+                constraints,
+                package=package,
+                version_args=version_args,
+                exclude_path_dirs=exclude_path_dirs,
+                entry_points=entry_points,
+            )
         raise StoreError(
             f"{name}: kind {kind!r} is delegated to its tool and not supplied"
             " through the store yet"
@@ -1155,12 +1293,17 @@ class Store:
             if not launchers:
                 return None
             return Ensured(name, version, False, tool_dir, _delegated(launchers), None)
-        if kind == "system-check":
+        if kind == "system":
             found = shutil.which(name)
             if found is None:
                 return None
             return Ensured(
-                name, version, False, Path(found).parent, _delegated(()), None
+                name,
+                version,
+                False,
+                Path(found).parent,
+                _system_deployment((Path(found).name,)),
+                None,
             )
         return None
 
@@ -1222,7 +1365,10 @@ class Store:
         cli = npm_cli(exe) if runtime == "node" else None
         tool_dir = self._delegated_dir(name, "npm", version, marker)
         bin_dir = _fresh_delegated_bin(tool_dir)
-        env = {"PATH": os.pathsep.join([str(exe.parent), os.environ.get("PATH", "")])}
+        env = {
+            "PATH": os.pathsep.join([str(exe.parent), os.environ.get("PATH", "")]),
+            **npm_isolation_env(tool_dir),
+        }
         if effective_graph is not None and cli is not None:
             return self._supply_npm_graph(
                 name, version, package, effective_graph, tool_dir, exe, cli, env, marker
@@ -1284,6 +1430,7 @@ class Store:
         tool_dir = self._delegated_dir(name, "dotnet", version)
         bin_dir = _fresh_delegated_bin(tool_dir)
         root = exe.parent
+        nuget_cfg = _write_minimal_nuget_config(tool_dir)
         env = {
             "PATH": os.pathsep.join([str(root), os.environ.get("PATH", "")]),
             "DOTNET_ROOT": str(root),
@@ -1301,9 +1448,11 @@ class Store:
             version,
             "--tool-path",
             str(bin_dir),
+            "--configfile",
+            str(nuget_cfg),
         ]
         self._progress(Event(name, version, "install", " ".join(argv)))
-        code = run_installer(argv, env)
+        code = run_installer_in(argv, env, tool_dir)
         launchers = _launchers(bin_dir)
         if code != 0 or not launchers:
             shutil.rmtree(tool_dir, ignore_errors=True)
@@ -1315,9 +1464,16 @@ class Store:
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
 
     def _supply_uv_tool(
-        self, name: str, version: str, package: str, graph: Path | None = None
+        self,
+        name: str,
+        version: str,
+        package: str,
+        graph: Path | None = None,
+        *,
+        uv_exe: Path,
+        python_exe: Path,
     ) -> Ensured:
-        """Install *package* at *version* through uv, into the tool's own directory.
+        """Install *package* at *version* through locked *uv_exe* and *python_exe*.
 
         With a *graph*, the resolved set is the answer and no
         resolution happens here: uv installs it into a virtual
@@ -1351,9 +1507,24 @@ class Store:
         bin_dir = _fresh_delegated_bin(tool_dir)
         if graph is not None:
             return self._supply_uv_graph(
-                name, version, package, graph, tool_dir, marker
+                name,
+                version,
+                package,
+                graph,
+                tool_dir,
+                marker,
+                uv_exe=uv_exe,
+                python_exe=python_exe,
             )
-        argv = ["uv", "tool", "install", f"{package}=={version}"]
+        argv = [
+            str(uv_exe),
+            "tool",
+            "install",
+            "--no-config",
+            f"--python={python_exe}",
+            "--no-python-downloads",
+            f"{package}=={version}",
+        ]
         if self.offline:
             argv.append("--offline")
         self._progress(Event(name, version, "install", " ".join(argv)))
@@ -1453,6 +1624,9 @@ class Store:
         graph: Path,
         tool_dir: Path,
         marker: str,
+        *,
+        uv_exe: Path,
+        python_exe: Path,
     ) -> Ensured:
         """Install the resolved graph into a venv of the tool's own; the tool.
 
@@ -1471,18 +1645,28 @@ class Store:
         venv = tool_dir / "venv"
         bin_dir = tool_dir / "bin"
         self._progress(Event(name, version, "install", str(graph)))
-        made = ["uv", "venv", "--quiet", str(venv)]
+        made = [
+            str(uv_exe),
+            "venv",
+            "--no-config",
+            "--quiet",
+            f"--python={python_exe}",
+            "--no-python-downloads",
+            str(venv),
+        ]
         if run_installer(made, {}) != 0:
             shutil.rmtree(tool_dir, ignore_errors=True)
             raise StoreError(
                 f"{name} {version}: `{' '.join(made)}` made no environment"
             )
         argv = [
-            "uv",
+            str(uv_exe),
             "pip",
             "install",
+            "--no-config",
             "--quiet",
             f"--python={_venv_python(venv)}",
+            "--no-python-downloads",
             "--require-hashes",
             "--requirements",
             str(graph),
@@ -1525,6 +1709,11 @@ class Store:
         version: str,
         min_version: str,
         constraints: tuple[Constraint, ...] = (),
+        *,
+        package: str = "",
+        version_args: tuple[str, ...] = (),
+        exclude_path_dirs: tuple[Path, ...] = (),
+        entry_points: tuple[str, ...] = (),
     ) -> Ensured:
         """The machine's own *name*, on PATH and matching *min_version*/*constraints*.
 
@@ -1536,20 +1725,34 @@ class Store:
         a tool that prints no version included.
         """
         self._progress(Event(name, version, "probe"))
-        found = shutil.which(name)
+        filtered_path = _filtered_path(exclude_path_dirs)
+        candidates = _probe_candidates(name, package=package, entry_points=entry_points)
+        found: str | None = None
+        for candidate in candidates:
+            found = shutil.which(candidate, path=filtered_path)
+            if found is not None:
+                break
         if found is None:
+            checked = ", ".join(candidates)
             raise StoreError(
-                f"{name}: not on PATH; a system-check tool is the machine's own and"
-                " the store installs nothing for it"
+                f"{name}: not on PATH (checked {checked}); a system tool is the"
+                " machine's own and the store installs nothing for it"
             )
-        reported = _version_in(read_version([found, "--version"]))
+        probe_args = list(version_args) if version_args else ["--version"]
+        reported = _version_in(read_version([found, *probe_args]))
         mismatch = _probe_mismatch(reported, min_version, constraints)
         if mismatch:
             raise StoreError(
                 f"{name}: {found} reports {reported or 'no version'}, {mismatch}"
             )
         return Ensured(
-            name, version, False, Path(found).parent, _delegated(()), None, reported
+            name,
+            version,
+            False,
+            Path(found).parent,
+            _system_deployment((Path(found).name,)),
+            None,
+            reported,
         )
 
     def _supply_env(
@@ -2149,6 +2352,50 @@ def _has_windows_launcher(entry_points: tuple[str, ...]) -> bool:
     return any(
         Path(entry).suffix.lower() in _WINDOWS_LAUNCHERS for entry in entry_points
     )
+
+
+def _filtered_path(exclude_dirs: Iterable[Path] = ()) -> str:
+    """Return `PATH` with any resolved/normcased directory in *exclude_dirs* removed."""
+    raw = os.environ.get("PATH", "")
+    excludes = tuple(exclude_dirs)
+    if not excludes:
+        return raw
+    excluded: set[str] = set()
+    for directory in excludes:
+        try:
+            excluded.add(os.path.normcase(str(directory.resolve())))
+        except OSError:
+            excluded.add(os.path.normcase(str(directory)))
+    kept: list[str] = []
+    for entry in raw.split(os.pathsep):
+        if not entry:
+            continue
+        try:
+            norm = os.path.normcase(str(Path(entry).resolve()))
+        except OSError:
+            norm = os.path.normcase(entry)
+        if norm not in excluded:
+            kept.append(entry)
+    return os.pathsep.join(kept)
+
+
+def _probe_candidates(
+    name: str,
+    *,
+    package: str = "",
+    entry_points: Iterable[str] = (),
+) -> list[str]:
+    """Candidate executable names for host probing, in precedence order."""
+    candidates: list[str] = [name]
+    if "_" in name:
+        candidates.append(name.replace("_", "-"))
+    if package and package not in candidates:
+        candidates.append(package)
+    for ep in entry_points:
+        stem = Path(ep).name
+        if stem and stem not in candidates:
+            candidates.append(stem)
+    return candidates
 
 
 def find_in_env_bin(env_bin: Path, name: str, *, package: str = "") -> Path | None:

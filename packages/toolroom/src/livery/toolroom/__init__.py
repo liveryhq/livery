@@ -41,9 +41,11 @@ if TYPE_CHECKING:
     from livery.toolroom._catalogue import build_current as build_current
     from livery.toolroom._catalogue import index_label as index_label
     from livery.toolroom._catalogue import index_source as index_source
+    from livery.toolroom._catalogue import installer_of as installer_of
     from livery.toolroom._catalogue import is_records as is_records
     from livery.toolroom._catalogue import read_pointer as read_pointer
     from livery.toolroom._catalogue import records_source as records_source
+    from livery.toolroom._catalogue import runtime_of as runtime_of
     from livery.toolroom._catalogue import source_mark as source_mark
     from livery.toolroom._catalogue import (
         sources_from_table as sources_from_table,
@@ -91,7 +93,6 @@ if TYPE_CHECKING:
     from livery.toolroom._graph import resolve_graph as resolve_graph
     from livery.toolroom._graph import resolve_npm_graph as resolve_npm_graph
     from livery.toolroom._graph import resolve_pypi_graph as resolve_pypi_graph
-    from livery.toolroom._graph import runtime_of as runtime_of
     from livery.toolroom._graph import with_graphs as with_graphs
     from livery.toolroom._home import CACHE_DIRS as CACHE_DIRS
     from livery.toolroom._home import LAYOUT_VERSION as LAYOUT_VERSION
@@ -105,6 +106,7 @@ if TYPE_CHECKING:
     from livery.toolroom._lock import Locked as Locked
     from livery.toolroom._lock import LockError as LockError
     from livery.toolroom._lock import resolve_lock as resolve_lock
+    from livery.toolroom._lock import with_runtimes as with_runtimes
     from livery.toolroom._record import ARCHES as ARCHES
     from livery.toolroom._record import ARCHIVE_SUFFIXES as ARCHIVE_SUFFIXES
     from livery.toolroom._record import DEFAULT_HOSTS as DEFAULT_HOSTS
@@ -134,6 +136,7 @@ if TYPE_CHECKING:
     from livery.toolroom._record import RecordError as RecordError
     from livery.toolroom._record import Surface as Surface
     from livery.toolroom._record import artifact_format as artifact_format
+    from livery.toolroom._record import components_digest as components_digest
     from livery.toolroom._record import default_mode as default_mode
     from livery.toolroom._record import export_schema as export_schema
     from livery.toolroom._record import glibc_version as glibc_version
@@ -256,9 +259,6 @@ if TYPE_CHECKING:
     from livery.toolroom._surface import SurfaceObservation as SurfaceObservation
     from livery.toolroom._surface import ToolSpec as ToolSpec
     from livery.toolroom._surface import Verb as Verb
-    from livery.toolroom._surface import (
-        normalize_option_type as normalize_option_type,
-    )
     from livery.toolroom._surface import platforms_phrase as platforms_phrase
     from livery.toolroom._surface import spec_from as spec_from
     from livery.toolroom._table import CONFIG_FILES as CONFIG_FILES
@@ -407,6 +407,7 @@ __all__ = [
     "bun_global_project",
     "check_stubs",
     "check_target_stubs",
+    "components_digest",
     "decode_envelope",
     "decode_keys_payload",
     "decode_pointer_payload",
@@ -431,11 +432,11 @@ __all__ = [
     "index_label",
     "index_source",
     "inspect_elf",
+    "installer_of",
     "is_records",
     "is_script_target",
     "key_id",
     "mode_of",
-    "normalize_option_type",
     "normalize_stub_relpath",
     "npm_cli",
     "observations",
@@ -486,6 +487,7 @@ __all__ = [
     "verify_ssh_sshsig",
     "version_key",
     "with_graphs",
+    "with_runtimes",
     "write_stubs",
     "write_target_stubs",
     "write_trampoline",
@@ -610,6 +612,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "bun_global_project": ("livery.toolroom._engine", "bun_global_project"),
     "check_stubs": ("livery.toolroom._stubs", "check_stubs"),
     "check_target_stubs": ("livery.toolroom._stubs", "check_target_stubs"),
+    "components_digest": ("livery.toolroom._record", "components_digest"),
     "decode_envelope": ("livery.toolroom._signing", "decode_envelope"),
     "decode_keys_payload": ("livery.toolroom._signing", "decode_keys_payload"),
     "decode_pointer_payload": ("livery.toolroom._signing", "decode_pointer_payload"),
@@ -629,6 +632,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "glibc_version": ("livery.toolroom._record", "glibc_version"),
     "host_key": ("livery.toolroom._record", "host_key"),
     "inspect_elf": ("livery.toolroom._elf", "inspect_elf"),
+    "installer_of": ("livery.toolroom._catalogue", "installer_of"),
     "key_id": ("livery.toolroom._signing", "key_id"),
     "npm_cli": ("livery.toolroom._engine", "npm_cli"),
     "observations": ("livery.toolroom._record", "observations"),
@@ -645,7 +649,6 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "is_records": ("livery.toolroom._catalogue", "is_records"),
     "is_script_target": ("livery.toolroom._trampoline", "is_script_target"),
     "mode_of": ("livery.toolroom._env", "mode_of"),
-    "normalize_option_type": ("livery.toolroom._surface", "normalize_option_type"),
     "normalize_stub_relpath": ("livery.toolroom._table", "normalize_stub_relpath"),
     "platforms_phrase": ("livery.toolroom._surface", "platforms_phrase"),
     "python_class_name": ("livery.toolroom._stubs_python", "python_class_name"),
@@ -668,7 +671,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "resolve_lock": ("livery.toolroom._lock", "resolve_lock"),
     "resolve_npm_graph": ("livery.toolroom._graph", "resolve_npm_graph"),
     "resolve_pypi_graph": ("livery.toolroom._graph", "resolve_pypi_graph"),
-    "runtime_of": ("livery.toolroom._graph", "runtime_of"),
+    "runtime_of": ("livery.toolroom._catalogue", "runtime_of"),
     "schema": ("livery.toolroom._record", "schema"),
     "sign_document": ("livery.toolroom._signing", "sign_document"),
     "sign_keys_document": ("livery.toolroom._signing", "sign_keys_document"),
@@ -714,6 +717,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "validate_public_key": ("livery.toolroom._signing", "validate_public_key"),
     "version_key": ("livery.toolroom._record", "version_key"),
     "with_graphs": ("livery.toolroom._graph", "with_graphs"),
+    "with_runtimes": ("livery.toolroom._lock", "with_runtimes"),
     "write_stubs": ("livery.toolroom._stubs", "write_stubs"),
     "write_target_stubs": ("livery.toolroom._stubs", "write_target_stubs"),
     "write_trampoline": ("livery.toolroom._trampoline", "write_trampoline"),

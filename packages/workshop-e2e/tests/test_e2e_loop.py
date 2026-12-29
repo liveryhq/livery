@@ -1821,7 +1821,7 @@ def test_serve_local_toolroom_index_builds_signs_and_verifies_offline(
             {
                 "name": "demo-tool",
                 "description": "Demo tool",
-                "kind": "system-check",
+                "kind": "system",
                 "min_version": "",
                 "hosts": [],
             }

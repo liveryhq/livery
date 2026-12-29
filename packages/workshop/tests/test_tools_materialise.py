@@ -93,6 +93,10 @@ def _workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr("livery.workshop._tools.base_requirements", tuple)
     payload = _zip({"tea": b"#!/bin/sh\necho tea\n", "docs/readme": b"r"})
     digest = digest_of(payload)
+    py_payload = _zip({"bin/python3": b"#!/bin/sh\necho python\n"})
+    py_digest = digest_of(py_payload)
+    uv_payload = _zip({"uv": b"#!/bin/sh\necho uv\n"})
+    uv_digest = digest_of(uv_payload)
     Record(
         "tea",
         kind="download",
@@ -112,9 +116,49 @@ def _workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             ),
         ),
     ).save(root / "records")
+    Record(
+        "python",
+        kind="download",
+        hosts=THREE,
+        layout=Layout(entry_points=("bin/python3",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "3.14.0",
+                "",
+                {
+                    host: Artifact(
+                        f"https://origin.test/python/{host}.zip", py_digest.encoded
+                    )
+                    for host in THREE
+                },
+            ),
+        ),
+    ).save(root / "records")
+    Record(
+        "uv",
+        kind="download",
+        hosts=THREE,
+        layout=Layout(entry_points=("uv",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "0.11.0",
+                "",
+                {
+                    host: Artifact(
+                        f"https://origin.test/uv/{host}.zip", uv_digest.encoded
+                    )
+                    for host in THREE
+                },
+            ),
+        ),
+    ).save(root / "records")
     Record("ruff", kind="pypi", deltas=_read("0.16.0")).save(root / "records")
     mirror = ObjectStore.create(root / "mirror")
     mirror.put(payload)
+    mirror.put(py_payload)
+    mirror.put(uv_payload)
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
     )
@@ -149,7 +193,8 @@ def test_materialising_without_a_lock_or_an_unlocked_tool_refuses(
     ]
     _tools.write_lock(root)
     with pytest.raises(
-        Failed, match=r"black is not in toolroom\.lock; the lock holds ruff, tea"
+        Failed,
+        match=r"black is not in toolroom\.lock; the lock holds python, ruff, tea, uv",
     ):
         _tools.materialise(root, ("black",))
 
@@ -196,14 +241,18 @@ def test_a_store_refusal_and_a_host_the_lock_lacks_refuse_naming_the_tool(
     _tools.write_lock(root)
     monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 7)
     with pytest.raises(
-        Failed, match=r"ruff 0\.16\.0: `uv tool install ruff==0\.16\.0` exited 7"
+        Failed,
+        match=(
+            r"ruff 0\.16\.0: `.* tool install --no-config"
+            r" --python=.* --no-python-downloads ruff==0\.16\.0` exited 7"
+        ),
     ):
         _tools.materialise(root, ("ruff",))
     # Sync is not strict: the others are supplied and the failure is named.
     lines = _sync.materialise_tools(root)
-    assert lines[0] == "  tools: 1 receipt(s), installed tea"
-    assert lines[1].startswith("  tools: could not materialise: ruff 0.16.0: `uv tool")
-    assert list(tool_receipts(root)) == ["tea"]
+    assert lines[0] == "  tools: 3 receipt(s), installed tea"
+    assert "ruff 0.16.0:" in lines[1] and "tool install" in lines[1]
+    assert set(tool_receipts(root)) == {"python", "tea", "uv"}
     # A host the workspace does not support refuses as a host, once.
     monkeypatch.setattr(_engine, "_default_host", lambda: "linux-arm64")
     with pytest.raises(
@@ -228,12 +277,12 @@ def test_a_system_tool_is_held_to_the_highest_floor_and_the_site_is_named(
     """The highest floor holds, the record's or a site's, and the site is named."""
     root = _workspace(tmp_path, monkeypatch)
     Record(
-        "git", kind="system-check", min_version="2.40", deltas=_read("2.40.0", "2.55.0")
+        "git", kind="system", min_version="2.40", deltas=_read("2.40.0", "2.55.0")
     ).save(root / "records")
     contract = root / "workshop.toml"
     contract.write_text(contract.read_text().replace('"ruff"]', '"ruff", "git>=2.50"]'))
     _tools.write_lock(root)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/git")
+    monkeypatch.setattr("shutil.which", lambda name, path=None: "/usr/bin/git")
     monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.45.0")
     with pytest.raises(
         Failed,
@@ -263,9 +312,9 @@ def test_sync_materialises_the_bundle_from_the_folder_source_with_no_network(
     root = _workspace(tmp_path, monkeypatch)
     _tools.write_lock(root)
     lines = _sync.materialise_tools(root)
-    assert lines == ["  tools: 2 receipt(s), installed ruff, tea"]
+    assert lines == ["  tools: 4 receipt(s), installed python, uv, ruff, tea"]
     held = tool_receipts(root)
-    assert set(held) == {"ruff", "tea"}
+    assert set(held) == {"python", "ruff", "tea", "uv"}
     tea = held["tea"]
     assert (tea.version, tea.kind, tea.mode) == ("1.0.0", "download", "path")
     assert tea.host == _engine._default_host()
@@ -293,13 +342,18 @@ def test_a_tool_that_left_the_lock_takes_its_receipt_with_it(
     root = _workspace(tmp_path, monkeypatch)
     _tools.write_lock(root)
     _tools.materialise(root)
-    assert set(tool_receipts(root)) == {"ruff", "tea"}
+    assert set(tool_receipts(root)) == {"python", "ruff", "tea", "uv"}
     (root / "workshop.toml").write_text(
         '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["tea"]\n'
     )
     _tools.write_lock(root)
     _tools.materialise(root, ("tea",))
-    assert set(tool_receipts(root)) == {"ruff", "tea"}  # narrowed: untouched
+    assert set(tool_receipts(root)) == {
+        "python",
+        "ruff",
+        "tea",
+        "uv",
+    }  # narrowed: untouched
     _tools.materialise(root)
     assert set(tool_receipts(root)) == {"tea"}
 
@@ -322,8 +376,8 @@ def test_the_frozen_sync_supplies_the_bundle_and_writes_the_stubs(
     _tools.write_lock(root)
     _tool_tasks.tools_sync(frozen=True)
     out = capsys.readouterr().out
-    assert "tools: 2 receipt(s), installed ruff, tea" in out
-    assert set(tool_receipts(root)) == {"ruff", "tea"}
+    assert "tools: 4 receipt(s), installed python, uv, ruff, tea" in out
+    assert set(tool_receipts(root)) == {"python", "ruff", "tea", "uv"}
 
 
 def test_an_npm_install_is_supplied_after_node_through_its_executable(
@@ -369,7 +423,7 @@ def test_an_npm_install_is_supplied_after_node_through_its_executable(
     ObjectStore.create(root / "mirror2").put(payload)
     lock = _tools.write_lock(root)
     # node joins the lock as basedpyright's dependency, though no site names it.
-    assert set(lock.tools) == {"tea", "ruff", "basedpyright", "node"}
+    assert set(lock.tools) == {"tea", "ruff", "basedpyright", "node", "python", "uv"}
     calls: list[tuple[list[str], dict[str, str]]] = []
 
     def installing(argv: list[str], env: dict[str, str]) -> int:
@@ -452,7 +506,7 @@ def test_a_bun_install_is_supplied_after_bun_through_its_executable(
     ObjectStore.create(root / "mirror2").put(payload)
     lock = _tools.write_lock(root)
     # bun joins the lock as cspell's dependency, though no site names it.
-    assert set(lock.tools) == {"tea", "ruff", "cspell", "bun"}
+    assert set(lock.tools) == {"tea", "ruff", "cspell", "bun", "python", "uv"}
     calls: list[tuple[list[str], dict[str, str]]] = []
 
     def installing(argv: list[str], env: dict[str, str]) -> int:
@@ -520,7 +574,12 @@ def test_a_checkout_that_never_synced_has_every_tool_on_path_before_its_first_co
     lines = materialise_tools(root, offline=True)
     assert lines[0] == "  tools: up to date"
     held = tool_receipts(root)
-    assert _tools.emission(root)[0] == (held["ruff"].paths[0], held["tea"].paths[0])
+    assert _tools.emission(root)[0] == (
+        held["python"].paths[0],
+        held["ruff"].paths[0],
+        held["tea"].paths[0],
+        held["uv"].paths[0],
+    )
     assert _reconcile.tools_current(root) == ""
 
 
@@ -540,9 +599,22 @@ def test_link_mode_fills_the_checkouts_bin_directory_and_the_emission_leads_with
     assert (_tools.bin_dir(root) / "tea").exists()
     assert held["ruff"].mode == "none" and held["ruff"].paths == ()
     paths, env = _tools.emission(root)
-    assert paths == (str(_tools.bin_dir(root)),) and env == {}
+    assert (
+        paths
+        == (
+            str(_tools.bin_dir(root)),
+            held["python"].paths[0],
+            held["uv"].paths[0],
+        )
+        and env == {}
+    )
     delta = _env_tasks.workspace_delta(root, root)
-    assert delta.paths == (str(_env_tasks.venv_bin(root)), str(_tools.bin_dir(root)))
+    assert delta.paths == (
+        str(_env_tasks.venv_bin(root)),
+        str(_tools.bin_dir(root)),
+        held["python"].paths[0],
+        held["uv"].paths[0],
+    )
     agent = _env_tasks.agent_delta(root, root, {})
     assert agent.paths == delta.paths
 
@@ -555,7 +627,12 @@ def test_path_mode_puts_the_tools_directories_on_path_in_tool_order(
     _tools.materialise(root)
     paths, _env = _tools.emission(root)
     held = tool_receipts(root)
-    assert paths == (held["ruff"].paths[0], held["tea"].paths[0])
+    assert paths == (
+        held["python"].paths[0],
+        held["ruff"].paths[0],
+        held["tea"].paths[0],
+        held["uv"].paths[0],
+    )
     assert not _tools.bin_dir(root).exists()
 
 
@@ -739,7 +816,7 @@ def test_the_receipt_round_trips_and_the_default_modes_follow_the_kind(
         "path",
         "path",
     )
-    assert default_mode("system-check") == "none"
+    assert default_mode("system") == "link"
 
 
 def test_the_store_home_is_toolroom_in_the_runner_s_data_directory() -> None:
@@ -1240,21 +1317,15 @@ def test_tools_current_catches_deployment_drift_and_write_lock_propagates_exclud
     from livery.workshop import _reconcile
 
     root = _workspace(tmp_path, monkeypatch)
-    # Give both records published-at dates before the 2026-11-01 cooldown.
-    tea_rec = Record.load(root / "records" / "tea.jsonl")
-    replace(
-        tea_rec,
-        deltas=tuple(
-            replace(d, published_at="2026-01-01T00:00:00Z") for d in tea_rec.deltas
-        ),
-    ).save(root / "records")
-    ruff_rec = Record.load(root / "records" / "ruff.jsonl")
-    replace(
-        ruff_rec,
-        deltas=tuple(
-            replace(d, published_at="2026-01-01T00:00:00Z") for d in ruff_rec.deltas
-        ),
-    ).save(root / "records")
+    # Give both records published_at dates before the 2026-11-01 cooldown.
+    for name in ("tea", "ruff", "python", "uv"):
+        rec = Record.load(root / "records" / f"{name}.jsonl")
+        replace(
+            rec,
+            deltas=tuple(
+                replace(d, published_at="2026-01-01T00:00:00Z") for d in rec.deltas
+            ),
+        ).save(root / "records")
     _tools.forget_catalogues()
 
     (root / "workshop.toml").write_text(

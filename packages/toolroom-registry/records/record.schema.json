@@ -182,10 +182,9 @@
           "enum": [
             "download",
             "pypi",
-            "python",
             "npm",
             "dotnet",
-            "system-check"
+            "system"
           ],
           "default": "download"
         },
@@ -196,6 +195,7 @@
         "runtime": {
           "type": "string",
           "enum": [
+            "python",
             "node",
             "bun",
             "dotnet"
@@ -212,6 +212,13 @@
         "min_version": {
           "type": "string",
           "default": ""
+        },
+        "version_args": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
         "prime": {
           "type": "string",
@@ -253,7 +260,7 @@
           },
           "additionalProperties": true
         },
-        "allowed-origins": {
+        "allowed_origins": {
           "type": "array",
           "items": {
             "type": "string",
@@ -298,9 +305,10 @@
           "type": "string",
           "default": ""
         },
-        "published-at": {
+        "published_at": {
           "type": "string",
-          "format": "date-time"
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
         },
         "yanked": {
           "type": "string"
@@ -443,7 +451,14 @@
           "type": "string"
         },
         "type": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "bool",
+            "str",
+            "int",
+            "float",
+            "list[str]"
+          ]
         },
         "default": {},
         "choices": {
@@ -451,6 +466,9 @@
           "items": {
             "type": "string"
           }
+        },
+        "optional_value": {
+          "type": "boolean"
         }
       }
     }

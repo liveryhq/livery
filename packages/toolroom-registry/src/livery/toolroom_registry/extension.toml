@@ -20,7 +20,7 @@ reads = [
     { glob = "**/keys.cbor" },
 ]
 
-# Gate step verifying record artifact digests and published-at timestamps
+# Gate step verifying record artifact digests and published_at timestamps
 # against the committed append-only immutability ledger.
 [phases.security.toolroom-immutability]
 main = "livery.toolroom_registry._tasks:check_index_immutability"

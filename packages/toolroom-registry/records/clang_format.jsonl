@@ -1,27 +1,27 @@
 {"name": "clang_format", "description": "Format C and C++ sources to the project's .clang-format", "kind": "pypi", "min_version": "", "hosts": []}
 {"version": "20.1.0", "date": "2025-03-10", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 4, "help": "OVERVIEW: A tool to format C/C++/Java/JavaScript/JSON/Objective-C/Protobuf/C# code."}}
 {"verb": "", "help": "OVERVIEW: A tool to format C/C++/Java/JavaScript/JSON/Objective-C/Protobuf/C# code.", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "", "option": "Werror", "flags": ["--Werror"], "negation": "", "help": "- If set, changes formatting warnings to errors", "type": "bool", "default": null, "choices": []}
-{"verb": "", "option": "Wno_error", "flags": ["--Wno-error"], "negation": "", "help": "- If set, don't error out on the specified warning type", "type": "list[str]", "default": null, "choices": []}
-{"verb": "", "option": "assume_filename", "flags": ["--assume-filename"], "negation": "", "help": "- Set filename used to determine the language and to find .clang-format file", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "cursor", "flags": ["--cursor"], "negation": "", "help": "- The position of the cursor when invoking clang-format from an editor integration", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "dry_run", "flags": ["--dry-run"], "negation": "", "help": "- If set, do not actually make the formatting changes", "type": "bool", "default": null, "choices": []}
-{"verb": "", "option": "dump_config", "flags": ["--dump-config"], "negation": "", "help": "- Dump configuration options to stdout and exit", "type": "bool", "default": null, "choices": []}
-{"verb": "", "option": "fail_on_incomplete_format", "flags": ["--fail-on-incomplete-format"], "negation": "", "help": "- If set, fail with exit code 1 on incomplete format", "type": "bool", "default": null, "choices": []}
-{"verb": "", "option": "fallback_style", "flags": ["--fallback-style"], "negation": "", "help": "- The name of the predefined style used as a fallback in case clang-format is invoked with -style=file, but can not find the .clang-format file to use", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "ferror_limit", "flags": ["--ferror-limit"], "negation": "", "help": "- Set the maximum number of clang-format errors to emit before stopping (0 = no limit)", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "files", "flags": ["--files"], "negation": "", "help": "- A file containing a list of files to process, one per line", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "help_list", "flags": ["--help-list"], "negation": "", "help": "- Display list of available options (--help-list-hidden for more)", "type": "bool", "default": null, "choices": []}
-{"verb": "", "option": "i", "flags": ["-i"], "negation": "", "help": "- Inplace edit <file>s, if specified", "type": "bool", "default": null, "choices": []}
-{"verb": "", "option": "length", "flags": ["--length"], "negation": "", "help": "- Format a range of this length (in bytes)", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "lines", "flags": ["--lines"], "negation": "", "help": "- <start line>:<end line> - format a range of lines (both 1-based)", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "n", "flags": ["-n"], "negation": "", "help": "- Alias for --dry-run", "type": "bool", "default": null, "choices": []}
-{"verb": "", "option": "offset", "flags": ["--offset"], "negation": "", "help": "- Format a range starting at this byte offset", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "output_replacements_xml", "flags": ["--output-replacements-xml"], "negation": "", "help": "- Output replacements as XML", "type": "bool", "default": null, "choices": []}
-{"verb": "", "option": "qualifier_alignment", "flags": ["--qualifier-alignment"], "negation": "", "help": "determined by the QualifierAlignment style flag", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "sort_includes", "flags": ["--sort-includes"], "negation": "", "help": "- If set, overrides the include sorting behavior determined by the SortIncludes style flag", "type": "bool", "default": null, "choices": []}
-{"verb": "", "option": "style", "flags": ["--style"], "negation": "", "help": "- Set coding style", "type": "str", "default": null, "choices": []}
-{"verb": "", "option": "verbose", "flags": ["--verbose"], "negation": "", "help": "- If set, shows the list of processed files", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "Werror", "flags": ["--Werror"], "help": "- If set, changes formatting warnings to errors", "type": "bool"}
+{"verb": "", "option": "Wno_error", "flags": ["--Wno-error"], "help": "- If set, don't error out on the specified warning type", "type": "list[str]"}
+{"verb": "", "option": "assume_filename", "flags": ["--assume-filename"], "help": "- Set filename used to determine the language and to find .clang-format file", "type": "str"}
+{"verb": "", "option": "cursor", "flags": ["--cursor"], "help": "- The position of the cursor when invoking clang-format from an editor integration", "type": "str"}
+{"verb": "", "option": "dry_run", "flags": ["--dry-run"], "help": "- If set, do not actually make the formatting changes", "type": "bool"}
+{"verb": "", "option": "dump_config", "flags": ["--dump-config"], "help": "- Dump configuration options to stdout and exit", "type": "bool"}
+{"verb": "", "option": "fail_on_incomplete_format", "flags": ["--fail-on-incomplete-format"], "help": "- If set, fail with exit code 1 on incomplete format", "type": "bool"}
+{"verb": "", "option": "fallback_style", "flags": ["--fallback-style"], "help": "- The name of the predefined style used as a fallback in case clang-format is invoked with -style=file, but can not find the .clang-format file to use", "type": "str"}
+{"verb": "", "option": "ferror_limit", "flags": ["--ferror-limit"], "help": "- Set the maximum number of clang-format errors to emit before stopping (0 = no limit)", "type": "str"}
+{"verb": "", "option": "files", "flags": ["--files"], "help": "- A file containing a list of files to process, one per line", "type": "str"}
+{"verb": "", "option": "help_list", "flags": ["--help-list"], "help": "- Display list of available options (--help-list-hidden for more)", "type": "bool"}
+{"verb": "", "option": "i", "flags": ["-i"], "help": "- Inplace edit <file>s, if specified", "type": "bool"}
+{"verb": "", "option": "length", "flags": ["--length"], "help": "- Format a range of this length (in bytes)", "type": "str"}
+{"verb": "", "option": "lines", "flags": ["--lines"], "help": "- <start line>:<end line> - format a range of lines (both 1-based)", "type": "str"}
+{"verb": "", "option": "n", "flags": ["-n"], "help": "- Alias for --dry-run", "type": "bool"}
+{"verb": "", "option": "offset", "flags": ["--offset"], "help": "- Format a range starting at this byte offset", "type": "str"}
+{"verb": "", "option": "output_replacements_xml", "flags": ["--output-replacements-xml"], "help": "- Output replacements as XML", "type": "bool"}
+{"verb": "", "option": "qualifier_alignment", "flags": ["--qualifier-alignment"], "help": "determined by the QualifierAlignment style flag", "type": "str"}
+{"verb": "", "option": "sort_includes", "flags": ["--sort-includes"], "help": "- If set, overrides the include sorting behavior determined by the SortIncludes style flag", "type": "bool"}
+{"verb": "", "option": "style", "flags": ["--style"], "help": "- Set coding style", "type": "str"}
+{"verb": "", "option": "verbose", "flags": ["--verbose"], "help": "- If set, shows the list of processed files", "type": "bool"}
 {"version": "20.1.3", "date": "2025-04-28", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
 {"version": "20.1.4", "date": "2025-05-07", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
 {"version": "20.1.5", "date": "2025-05-21", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}

@@ -552,3 +552,167 @@ def test_gitlab_runner_record_covers_all_lodge_hosts() -> None:
         dep = cat.deployment("gitlab_runner", "19.1.1", host)
         assert dep.url.startswith("https://gitlab-runner-downloads.s3.amazonaws.com/")
         assert len(dep.sha256) == 64
+
+
+def test_multicomponent_immutability_resolves_version_and_legacy_core_blob(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-component records compare resolved composite digests across formats."""
+    import hashlib
+    import json
+    import subprocess
+    from types import SimpleNamespace
+
+    from livery.toolroom import (
+        Artifact,
+        Component,
+        Layout,
+        Record,
+        RecordDelta,
+        components_digest,
+        resolve,
+    )
+
+    sha1 = "1" * 64
+    sha2 = "2" * 64
+    sha_tampered = "9" * 64
+    comps = (
+        Component(
+            "https://vendor.example/overlay/0.69.0/main.tar.gz",
+            sha1,
+            "overlay-{version}",
+        ),
+        Component("https://vendor.example/overlay/0.69.0/extra.tar.gz", sha2, "extra"),
+    )
+    resolved_comps = (
+        Component(
+            "https://vendor.example/overlay/0.69.0/main.tar.gz", sha1, "overlay-0.69.0"
+        ),
+        Component("https://vendor.example/overlay/0.69.0/extra.tar.gz", sha2, "extra"),
+    )
+    expected_digest = components_digest(resolved_comps)
+    unresolved_digest = components_digest(comps)
+    assert expected_digest != unresolved_digest
+
+    record = Record(
+        "overlay",
+        description="Multi-component tool.",
+        kind="download",
+        hosts=("macos-arm64",),
+        layout=Layout(entry_points=("bin/overlay",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "0.69.0",
+                "2026-12-22",
+                {"macos-arm64": Artifact(comps[0].url, unresolved_digest, comps)},
+            ),
+        ),
+    )
+    records_dir = tmp_path / "packages" / "toolroom-registry" / "records"
+    record.save(records_dir)
+
+    # record_ledger_entries uses resolved {version} composite digest.
+    entries = _index.record_ledger_entries(records_dir)
+    assert entries[("overlay", "0.69.0", "macos-arm64")].sha256 == expected_digest
+    assert resolve(record, "0.69.0", "macos-arm64").sha256 == expected_digest
+
+    # Legacy Phase 1 core blob carries "macos-arm" host key and stale dep["sha256"].
+    legacy_host = "macos-" + "arm"
+    legacy_json_digest = hashlib.sha256(
+        json.dumps(
+            [c.to_json() for c in comps],
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    legacy_core = {
+        "tool": {"name": "overlay"},
+        "versions": [
+            {
+                "version": "0.69.0",
+                "hosts": {
+                    legacy_host: {
+                        "sha256": legacy_json_digest,
+                        "components": [c.to_json() for c in resolved_comps],
+                    }
+                },
+            }
+        ],
+    }
+    extracted = _index._extract_tool_digests(legacy_core)
+    assert extracted == {("0.69.0", "macos-arm64"): expected_digest}
+
+    # Unchanged component archives pass immutability; mutating a component fails.
+    _index._check_immutability([record], {"overlay": extracted})
+    tampered_comps = (
+        Component(comps[0].url, sha_tampered, comps[0].root),
+        comps[1],
+    )
+    tampered_record = Record(
+        "overlay",
+        description="Multi-component tool.",
+        kind="download",
+        hosts=("macos-arm64",),
+        layout=Layout(entry_points=("bin/overlay",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "0.69.0",
+                "2026-12-22",
+                {
+                    "macos-arm64": Artifact(
+                        tampered_comps[0].url,
+                        components_digest(tampered_comps),
+                        tampered_comps,
+                    )
+                },
+            ),
+        ),
+    )
+    with pytest.raises(_index.ImmutabilityError, match="digest is immutable"):
+        _index._check_immutability([tampered_record], {"overlay": extracted})
+
+    # _git_baseline_ledger recomputes matching legacy JSON composite digests.
+    from livery.toolroom_registry import _tasks
+
+    ledger_path = tmp_path / "packages" / "toolroom-registry" / "immutability.jsonl"
+    ledger_path.write_text("", encoding="utf-8")
+    legacy_ts_key = "published" + "-at"
+    legacy_ledger = json.dumps(
+        {
+            "host": legacy_host,
+            legacy_ts_key: "",
+            "sha256": legacy_json_digest,
+            "tool": "overlay",
+            "version": "0.69.0",
+        }
+    )
+    legacy_record_line = json.dumps(
+        {
+            "version": "0.69.0",
+            "date": "2026-12-22",
+            "artifacts": {legacy_host: {"components": [c.to_json() for c in comps]}},
+        }
+    )
+
+    def _fake_git(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "merge-base":
+            return SimpleNamespace(returncode=0, stdout="abc123\n")  # type: ignore[return-value]
+        target = cmd[2]
+        if target.endswith("immutability.jsonl"):
+            return SimpleNamespace(returncode=0, stdout=legacy_ledger + "\n")  # type: ignore[return-value]
+        if target.endswith("overlay.jsonl"):
+            return SimpleNamespace(returncode=0, stdout=legacy_record_line + "\n")  # type: ignore[return-value]
+        return SimpleNamespace(returncode=1, stdout="")  # type: ignore[return-value]
+
+    monkeypatch.setattr(subprocess, "run", _fake_git)
+    baseline = _tasks._git_baseline_ledger(
+        tmp_path, ledger_path, records_dir=records_dir
+    )
+    assert baseline is not None
+    assert baseline[("overlay", "0.69.0", "macos-arm64")].sha256 == expected_digest

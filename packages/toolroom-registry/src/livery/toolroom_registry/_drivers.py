@@ -142,15 +142,15 @@ class Provision:
 
 RECORD_KINDS = {
     "uv": "pypi",
-    "python": "python",
+    "python": "download",
     "node": "npm",
     "nodejs": "download",
     "dotnet": "download",
     "nuget": "dotnet",
-    "man": "system-check",
+    "man": "system",
     # The docker tier fetches a CLI to read; a consumer checks the docker it
     # has, since the daemon is its own install and the CLI belongs with it.
-    "docker": "system-check",
+    "docker": "system",
     "bun": "download",
     "github": "download",
     "gitlab": "download",

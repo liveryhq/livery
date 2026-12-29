@@ -58,7 +58,7 @@ Core tool data and CLI surface/stub data are strictly separated:
        {
          "version": "1.0.0",
          "date": "2026-01-01",
-         "published-at": "2026-01-01T12:00:00Z",
+         "published_at": "2026-01-01T12:00:00Z",
          "yanked": "",
          "provenance": {},
          "hosts": {
@@ -69,7 +69,7 @@ Core tool data and CLI surface/stub data are strictly separated:
    }
    ```
 
-   Optional per-version fields (`published-at`, `yanked`, `provenance`,
+   Optional per-version fields (`published_at`, `yanked`, `provenance`,
    `hosts`) are omitted when empty. One HTTP GET (or HTTP `Range` request
    against a `.pack`) per tool supplies `Listed` and every host `Deployment`.
 

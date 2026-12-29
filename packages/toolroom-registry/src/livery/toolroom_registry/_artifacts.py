@@ -105,9 +105,9 @@ def record_version(
     """*record* with *version*'s artifacts for every host that has an asset.
 
     Lists the release at *tag* (the version when the tag is empty),
-    picks one asset per host, enforces `allowed-origins`, downloads and
+    picks one asset per host, enforces `allowed_origins`, downloads and
     hashes each, verifies each against `record.verify`, lands the bytes
-    in *store*, and writes the artifacts, `published-at`, and
+    in *store*, and writes the artifacts, `published_at`, and
     `provenance` on the version line. Hosts already recorded on the
     version are left as they are. The record's `hosts` gains every host
     recorded. The record validates itself as it is rebuilt, so a layout
@@ -116,7 +116,7 @@ def record_version(
 
     Raises:
         VerificationRejectedError: when an artifact URL falls outside
-            `allowed-origins` or fails `record.verify`.
+            `allowed_origins` or fails `record.verify`.
         ArtifactError: for a driver on a package tier, a version the
             record does not track, a release with no asset for any
             host, or a host whose deployment does not resolve whole.
@@ -174,7 +174,7 @@ def record_version(
         ):
             raise VerificationRejectedError(
                 f"{record.name} {version} ({host}): url {url!r} is outside"
-                f" allowed-origins ({', '.join(record.allowed_origins)})"
+                f" allowed_origins ({', '.join(record.allowed_origins)})"
             )
         try:
             data = _fetch(url)

@@ -685,7 +685,7 @@ def ingest_release(
                 (
                     RejectedVersion(
                         version,
-                        f"{host}: url {url!r} is outside pinned allowed-origins"
+                        f"{host}: url {url!r} is outside pinned allowed_origins"
                         f" ({', '.join(pinned.allowed_origins)})",
                     ),
                 ),
@@ -838,7 +838,7 @@ def poll_upstream(
             claimed = delta.artifacts[host]
             if not _origin_ok(claimed.url, pinned.allowed_origins):
                 failure = (
-                    f"{host}: url {claimed.url!r} is outside pinned allowed-origins"
+                    f"{host}: url {claimed.url!r} is outside pinned allowed_origins"
                     f" ({', '.join(pinned.allowed_origins)})"
                 )
                 break
@@ -922,17 +922,7 @@ def _standard_surface_parser(tool: str, version: str, help_text: str) -> Surface
         if stripped:
             description = stripped
             break
-    verb_options = {
-        opt.name: {
-            "flags": list(opt.flags),
-            "negation": opt.negation,
-            "help": opt.help,
-            "type": "optvalue" if opt.optional_value else opt.type_name,
-            "default": opt.default,
-            "choices": list(opt.choices),
-        }
-        for opt in verb.options
-    }
+    verb_options = {opt.name: _surfaces._option_payload(opt) for opt in verb.options}
     verbs = {
         "": {
             "help": verb.help,
@@ -1005,31 +995,40 @@ def load_declarative_surface(source: Path | Mapping[str, Any]) -> Surface:
             raw = json.loads(source.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             raise RecordError(
-                f"{source}: invalid declarative surface ({error})"
+                f"{source}: invalid declarative surface ({error})",
+                code="invalid_surface",
             ) from None
         where = str(source)
     else:
         raw = source
         where = "declarative surface"
     if not isinstance(raw, Mapping):
-        raise RecordError(f"{where}: must be a JSON object")
+        raise RecordError(f"{where}: must be a JSON object", code="invalid_surface")
     platforms_raw = raw.get("platforms", ("Linux", "macOS", "Windows"))
     if not isinstance(platforms_raw, list | tuple) or not all(
         isinstance(p, str) for p in platforms_raw
     ):
-        raise RecordError(f"{where}: platforms must be a list of strings")
+        raise RecordError(
+            f"{where}: platforms must be a list of strings", code="invalid_surface"
+        )
     extractor = raw.get("extractor", 1)
     if not isinstance(extractor, int) or isinstance(extractor, bool) or extractor < 1:
-        raise RecordError(f"{where}: extractor must be a positive integer")
+        raise RecordError(
+            f"{where}: extractor must be a positive integer", code="invalid_surface"
+        )
     help_text = raw.get("help")
     if help_text is not None and not isinstance(help_text, str):
-        raise RecordError(f"{where}: help must be a string")
+        raise RecordError(f"{where}: help must be a string", code="invalid_surface")
     verbs = raw.get("verbs", {})
     if not isinstance(verbs, Mapping):
-        raise RecordError(f"{where}: verbs must be a JSON object")
+        raise RecordError(
+            f"{where}: verbs must be a JSON object", code="invalid_surface"
+        )
     absent_raw = raw.get("absent", {})
     if not isinstance(absent_raw, Mapping):
-        raise RecordError(f"{where}: absent must be a JSON object")
+        raise RecordError(
+            f"{where}: absent must be a JSON object", code="invalid_surface"
+        )
     absent = {
         str(verb): {str(opt): tuple(str(p) for p in who) for opt, who in opts.items()}
         for verb, opts in absent_raw.items()

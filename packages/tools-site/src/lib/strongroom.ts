@@ -39,7 +39,7 @@ export interface HostDeployment {
 export interface VersionEntry {
   version: string;
   date?: string;
-  "published-at"?: string;
+  published_at?: string;
   yanked?: boolean | string;
   provenance?: Record<string, unknown>;
   hosts?: Record<string, HostDeployment>;
@@ -87,6 +87,7 @@ export interface OptionSpec {
   type?: string;
   default?: unknown;
   choices?: string[];
+  optional_value?: boolean;
 }
 
 export interface VerbSpec {
@@ -413,7 +414,7 @@ export function summaryFromCore(
     description: (tool.description ?? "").trim(),
     kind: tool.kind || "unknown",
     latest: latest?.version ?? "",
-    latest_date: latest?.["published-at"] ?? latest?.date ?? "",
+    latest_date: latest?.published_at ?? latest?.date ?? "",
     version_count: versions.length,
     hosts,
     entry_points: entryPoints.slice(0, 6),

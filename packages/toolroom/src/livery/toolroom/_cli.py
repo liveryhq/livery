@@ -23,18 +23,16 @@ from livery.toolroom import (
     LOCK_FILE,
     STUB_TARGETS,
     Catalogue,
-    CatalogueError,
     Env,
     EnvError,
     Home,
     Lock,
     LockError,
-    RecordError,
     Requirement,
-    RequirementError,
     StoreError,
     Stubbed,
     TableError,
+    ToolroomError,
     __version__,
     check_stubs,
     host_key,
@@ -47,9 +45,9 @@ from livery.toolroom import (
     remove_target_stubs,
     resolve_graph,
     resolve_lock,
-    runtime_of,
     sources_from_table,
     version_key,
+    with_runtimes,
     write_stubs,
 )
 
@@ -120,22 +118,6 @@ def _table_floors(
     return floors
 
 
-def _with_runtimes(
-    requirements: list[Requirement], catalogue: Catalogue
-) -> list[Requirement]:
-    """Append transitive runtime requirements (such as `node`, `bun`, `dotnet`)."""
-    out = list(requirements)
-    seen = {req.name for req in out}
-    for req in requirements:
-        if req.name not in catalogue.tools:
-            continue
-        rt = runtime_of(catalogue.listed(req.name))
-        if rt and rt not in seen:
-            seen.add(rt)
-            out.append(Requirement(rt, site=f"runtime of {req.name}"))
-    return out
-
-
 def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
     directory = Path(args.dir).resolve()
     config = Path(args.config) if args.config else None
@@ -159,7 +141,10 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
     )
     requirements = _table_requirements(table, where=cfg_label)
     if not requirements:
-        raise LockError(f"{cfg_label}: [toolroom] requires lists no tools to lock")
+        raise LockError(
+            f"{cfg_label}: [toolroom] requires lists no tools to lock",
+            code="invalid_config",
+        )
 
     hosts = parse_hosts(table, where=f"{cfg_label}: [toolroom] hosts")
     host_allowed = cast("list[str]", table.get("host-allowed", []))
@@ -173,7 +158,7 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
         else None
     )
     catalogue = Catalogue.from_table(directory, table, home=home, offline=args.offline)
-    all_reqs = _with_runtimes(requirements, catalogue)
+    all_reqs = with_runtimes(requirements, catalogue)
 
     lock_file = directory / LOCK_FILE
     keep: Lock | None = None
@@ -232,7 +217,10 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
 
     lock_file = Path(args.lock) if args.lock else project_dir / LOCK_FILE
     if not lock_file.is_file():
-        raise LockError(f"{lock_file}: not found; run `toolroom lock` first")
+        raise LockError(
+            f"{lock_file}: not found; run `toolroom lock` first",
+            code="invalid_lock",
+        )
     lock = Lock.load(lock_file)
 
     catalogue = Catalogue.from_table(
@@ -327,7 +315,7 @@ def _cmd_check(args: argparse.Namespace, home: Home) -> int:
     else:
         lock_file = Path.cwd() / LOCK_FILE
     if not lock_file.is_file():
-        raise LockError(f"{lock_file}: not found")
+        raise LockError(f"{lock_file}: not found", code="invalid_lock")
     lock = Lock.load(lock_file)
     results = env.check(lock)
     problems = 0
@@ -813,11 +801,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             host_key(host=args.host)
         return cast("int", args.handler(args, home))
     except (
-        TableError,
-        CatalogueError,
-        LockError,
-        RecordError,
-        RequirementError,
+        ToolroomError,
         StoreError,
         EnvError,
         ValueError,

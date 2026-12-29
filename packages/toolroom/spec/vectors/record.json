@@ -7,15 +7,26 @@
           "name": "tea",
           "description": "Example CLI",
           "kind": "download",
-          "hosts": ["linux-x64", "macos-arm64"],
+          "hosts": [
+            "linux-x64",
+            "macos-arm64"
+          ],
           "layout": {
             "root": "tea-$version",
-            "entry_points": ["bin/tea"],
-            "paths": ["bin"],
-            "env": { "TEA_HOME": "$package" }
+            "entry_points": [
+              "bin/tea"
+            ],
+            "paths": [
+              "bin"
+            ],
+            "env": {
+              "TEA_HOME": "$package"
+            }
           },
           "host_layouts": {
-            "macos-arm64": { "format": "zip" }
+            "macos-arm64": {
+              "format": "zip"
+            }
           }
         },
         {
@@ -35,12 +46,12 @@
       ],
       "deployments": {
         "linux-x64": {
-          "canonical": "{\"entry_points\":[\"bin/tea\"],\"env\":{\"TEA_HOME\":\"$package\"},\"exclude\":[],\"file\":\"\",\"format\":\"\",\"paths\":[\"bin\"],\"root\":\"tea-$version\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"shims\":{},\"url\":\"https://example.test/tea-1.0.0-linux.tar.gz\"}",
-          "digest": "sha256:68df671a3a7a06936a0fb2bd4445e100445195675048d45077fb2e88bad7953e"
+          "cbor_hex": "aa63656e76a1685445415f484f4d4568247061636b6167656375726c782b68747470733a2f2f6578616d706c652e746573742f7465612d312e302e302d6c696e75782e7461722e677a6466696c656064726f6f746c7465612d2476657273696f6e657061746873816362696e657368696d73a066666f726d61746066736861323536784061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161676578636c756465806c656e7472795f706f696e7473816762696e2f746561",
+          "digest": "sha256:13555df342094a2cbe0c7c8878d1c6653aaeecb42a20a492b1ea9f95eb8e480f"
         },
         "macos-arm64": {
-          "canonical": "{\"entry_points\":[\"bin/tea\"],\"env\":{\"TEA_HOME\":\"$package\"},\"exclude\":[],\"file\":\"\",\"format\":\"zip\",\"paths\":[\"bin\"],\"root\":\"tea-$version\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"shims\":{},\"url\":\"https://example.test/tea-1.0.0-macos.bin\"}",
-          "digest": "sha256:f30102a4759cbbfd9ac17eebbee0dc9a0b9c5f291c825e1ad80276852236281b"
+          "cbor_hex": "aa63656e76a1685445415f484f4d4568247061636b6167656375726c782868747470733a2f2f6578616d706c652e746573742f7465612d312e302e302d6d61636f732e62696e6466696c656064726f6f746c7465612d2476657273696f6e657061746873816362696e657368696d73a066666f726d6174637a697066736861323536784062626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262676578636c756465806c656e7472795f706f696e7473816762696e2f746561",
+          "digest": "sha256:e532f39173d75f8e66641e5138bdf3bf5c4ff5ddaefdd83461187ec80a504c90"
         }
       }
     },
@@ -50,32 +61,48 @@
         {
           "name": "demo",
           "kind": "download",
-          "hosts": ["linux-x64"],
-          "verify": { "method": "attestation", "repo": "acme/demo" },
-          "allowed-origins": ["https://github.com/acme/demo/releases/"],
+          "hosts": [
+            "linux-x64"
+          ],
+          "verify": {
+            "method": "attestation",
+            "repo": "acme/demo"
+          },
           "layout": {
-            "entry_points": ["bin/demo"],
-            "paths": ["bin"],
-            "rename": { "bin/demo-linux-amd64": "bin/demo" }
-          }
+            "entry_points": [
+              "bin/demo"
+            ],
+            "paths": [
+              "bin"
+            ],
+            "rename": {
+              "bin/demo-linux-amd64": "bin/demo"
+            }
+          },
+          "allowed_origins": [
+            "https://github.com/acme/demo/releases/"
+          ]
         },
         {
           "version": "1.0.0",
           "date": "2026-01-01",
-          "published-at": "2026-01-01T12:00:00Z",
-          "provenance": { "method": "attestation", "repo": "acme/demo" },
+          "provenance": {
+            "method": "attestation",
+            "repo": "acme/demo"
+          },
           "artifacts": {
             "linux-x64": {
               "url": "https://github.com/acme/demo/releases/download/v1.0.0/demo.tar.gz",
               "sha256": "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
             }
-          }
+          },
+          "published_at": "2026-01-01T12:00:00Z"
         }
       ],
       "deployments": {
         "linux-x64": {
-          "canonical": "{\"entry_points\":[\"bin/demo\"],\"env\":{},\"exclude\":[],\"file\":\"\",\"format\":\"\",\"paths\":[\"bin\"],\"rename\":{\"bin/demo-linux-amd64\":\"bin/demo\"},\"root\":\"\",\"sha256\":\"d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620\",\"shims\":{},\"url\":\"https://github.com/acme/demo/releases/download/v1.0.0/demo.tar.gz\"}",
-          "digest": "sha256:45033285180b76bff4d235e6c13ac7a2866912ba92c44e5038966200ad073e2e"
+          "cbor_hex": "ab63656e76a06375726c784168747470733a2f2f6769746875622e636f6d2f61636d652f64656d6f2f72656c65617365732f646f776e6c6f61642f76312e302e302f64656d6f2e7461722e677a6466696c656064726f6f7460657061746873816362696e657368696d73a066666f726d6174606672656e616d65a17462696e2f64656d6f2d6c696e75782d616d6436346862696e2f64656d6f66736861323536784064386239363232313832386164366639376163376163306162376539353837323334316166373633303031653838303365383236373635326332363532363230676578636c756465806c656e7472795f706f696e7473816862696e2f64656d6f",
+          "digest": "sha256:c01f047d2788dd90d88e35a3fab390d70e37e768365da076241f67413b019da0"
         }
       }
     },
@@ -85,13 +112,24 @@
         {
           "name": "rust-mini",
           "kind": "download",
-          "hosts": ["linux-x64"],
-          "allowed-origins": ["https://static.example.test/"],
+          "hosts": [
+            "linux-x64"
+          ],
           "layout": {
-            "entry_points": ["bin/rustc", "bin/cargo"],
-            "executables": ["lib/rustlib/bin/rust-lld"],
-            "paths": ["bin"]
-          }
+            "entry_points": [
+              "bin/rustc",
+              "bin/cargo"
+            ],
+            "executables": [
+              "lib/rustlib/bin/rust-lld"
+            ],
+            "paths": [
+              "bin"
+            ]
+          },
+          "allowed_origins": [
+            "https://static.example.test/"
+          ]
         },
         {
           "version": "1.0.0",
@@ -116,8 +154,8 @@
       ],
       "deployments": {
         "linux-x64": {
-          "canonical": "{\"components\":[{\"root\":\"rustc-1.0.0/rustc\",\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"url\":\"https://static.example.test/rustc-1.0.0.tar.xz\"},{\"root\":\"cargo-1.0.0/cargo\",\"sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"url\":\"https://static.example.test/cargo-1.0.0.tar.xz\"}],\"entry_points\":[\"bin/rustc\",\"bin/cargo\"],\"env\":{},\"exclude\":[],\"executables\":[\"lib/rustlib/bin/rust-lld\"],\"file\":\"\",\"format\":\"\",\"paths\":[\"bin\"],\"root\":\"\",\"sha256\":\"0ead6c539ff1d945c556bbd6813c222586bc4e13ec57597e1aa551518c3d40cc\",\"shims\":{},\"url\":\"https://static.example.test/rustc-1.0.0.tar.xz\"}",
-          "digest": "sha256:a645db1d60e76ec3b46644dbb2f284edee1683c9d0f30f33f753c7bdb9082d2b"
+          "cbor_hex": "ac63656e76a06375726c782e68747470733a2f2f7374617469632e6578616d706c652e746573742f72757374632d312e302e302e7461722e787a6466696c656064726f6f7460657061746873816362696e657368696d73a066666f726d61746066736861323536784038336439303761306232303635333162363831653365353234376161636336353839303738633266633366393133383033316162616331653734663562316662676578636c756465806a636f6d706f6e656e747382a36375726c782e68747470733a2f2f7374617469632e6578616d706c652e746573742f72757374632d312e302e302e7461722e787a64726f6f747172757374632d312e302e302f727573746366736861323536784031313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131a36375726c782e68747470733a2f2f7374617469632e6578616d706c652e746573742f636172676f2d312e302e302e7461722e787a64726f6f7471636172676f2d312e302e302f636172676f667368613235367840323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232326b65786563757461626c65738178186c69622f727573746c69622f62696e2f727573742d6c6c646c656e7472795f706f696e7473826962696e2f72757374636962696e2f636172676f",
+          "digest": "sha256:fafd68ce8ccb2b65a6782a91073f8adb1e8c3e2595e88b39e2b9fbdd70aff079"
         }
       }
     }
@@ -129,9 +167,24 @@
         {
           "name": "dup",
           "kind": "download",
-          "hosts": ["linux-x64"],
-          "layout": { "entry_points": ["bin/dup"], "paths": ["bin"] },
-          "host_layouts": { "linux-x64": { "paths": ["bin"] } }
+          "hosts": [
+            "linux-x64"
+          ],
+          "layout": {
+            "entry_points": [
+              "bin/dup"
+            ],
+            "paths": [
+              "bin"
+            ]
+          },
+          "host_layouts": {
+            "linux-x64": {
+              "paths": [
+                "bin"
+              ]
+            }
+          }
         },
         {
           "version": "1.0.0",
@@ -144,7 +197,7 @@
           }
         }
       ],
-      "reason": "restates paths"
+      "code": "invalid_deployment"
     },
     {
       "id": "incomplete-missing-paths",
@@ -152,8 +205,14 @@
         {
           "name": "nopath",
           "kind": "download",
-          "hosts": ["linux-x64"],
-          "layout": { "entry_points": ["bin/nopath"] }
+          "hosts": [
+            "linux-x64"
+          ],
+          "layout": {
+            "entry_points": [
+              "bin/nopath"
+            ]
+          }
         },
         {
           "version": "1.0.0",
@@ -166,7 +225,7 @@
           }
         }
       ],
-      "reason": "no paths to find it on"
+      "code": "invalid_deployment"
     },
     {
       "id": "unknown-kind",
@@ -176,7 +235,7 @@
           "kind": "homebrew"
         }
       ],
-      "reason": "kind 'homebrew'"
+      "code": "invalid_kind"
     },
     {
       "id": "duplicate-version",
@@ -188,15 +247,26 @@
         {
           "version": "1.0.0",
           "date": "2026-01-01",
-          "read": { "platforms": ["Linux"], "extractor": 1, "help": "Twice." }
+          "read": {
+            "platforms": [
+              "Linux"
+            ],
+            "extractor": 1,
+            "help": "Twice."
+          }
         },
         {
           "version": "1.0.0",
           "date": "2026-01-02",
-          "read": { "platforms": ["Linux"], "extractor": 1 }
+          "read": {
+            "platforms": [
+              "Linux"
+            ],
+            "extractor": 1
+          }
         }
       ],
-      "reason": "was added before"
+      "code": "duplicate_entry"
     },
     {
       "id": "url-outside-allowed-origins",
@@ -204,9 +274,20 @@
         {
           "name": "pinned",
           "kind": "download",
-          "hosts": ["linux-x64"],
-          "allowed-origins": ["https://github.com/acme/pinned/releases/"],
-          "layout": { "entry_points": ["pinned"], "paths": ["."] }
+          "hosts": [
+            "linux-x64"
+          ],
+          "layout": {
+            "entry_points": [
+              "pinned"
+            ],
+            "paths": [
+              "."
+            ]
+          },
+          "allowed_origins": [
+            "https://github.com/acme/pinned/releases/"
+          ]
         },
         {
           "version": "1.0.0",
@@ -219,7 +300,7 @@
           }
         }
       ],
-      "reason": "outside allowed-origins"
+      "code": "invalid_origin"
     },
     {
       "id": "executables-duplicate-entry-point",
@@ -227,11 +308,19 @@
         {
           "name": "dup-exe",
           "kind": "download",
-          "hosts": ["linux-x64"],
+          "hosts": [
+            "linux-x64"
+          ],
           "layout": {
-            "entry_points": ["bin/tool"],
-            "executables": ["bin/tool"],
-            "paths": ["bin"]
+            "entry_points": [
+              "bin/tool"
+            ],
+            "executables": [
+              "bin/tool"
+            ],
+            "paths": [
+              "bin"
+            ]
           }
         },
         {
@@ -245,7 +334,7 @@
           }
         }
       ],
-      "reason": "already declared in entry_points"
+      "code": "invalid_deployment"
     }
   ]
 }

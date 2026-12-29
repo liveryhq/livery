@@ -397,6 +397,38 @@ def test_in_venv_option_controls_dev_group_and_toolroom_env_mode(
         "".join(json.dumps(line) + "\n" for line in record_lines),
         encoding="utf-8",
     )
+    default_hosts = (
+        "linux-arm64",
+        "linux-x64",
+        "macos-arm64",
+        "macos-x64",
+        "windows-arm64",
+        "windows-x64",
+    )
+    for rt_name in ("python", "uv"):
+        rt_lines = [
+            {
+                "name": rt_name,
+                "description": "",
+                "kind": "download",
+                "mode": "none",
+                "min_version": "",
+                "hosts": list(default_hosts),
+                "layout": {"env": {"RUNTIME_DIR": "$package"}},
+            },
+            {
+                "version": "1.0.0",
+                "date": "",
+                "artifacts": {
+                    h: {"url": f"https://x.test/{rt_name}/{h}.tgz", "sha256": "0" * 64}
+                    for h in default_hosts
+                },
+            },
+        ]
+        (records_dir / f"{rt_name}.jsonl").write_text(
+            "".join(json.dumps(line) + "\n" for line in rt_lines),
+            encoding="utf-8",
+        )
     (root / "uv.lock").write_text(
         'version = 1\n\n[[package]]\nname = "mypy"\nversion = "2.4.1"\n',
         encoding="utf-8",

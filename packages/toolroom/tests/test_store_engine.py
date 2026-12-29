@@ -134,12 +134,12 @@ def test_a_host_no_spec_names_and_a_delegated_kind_are_refused(home: Home) -> No
         Store(home, host="plan9-mips")
     store = Store(home, host=HOST)
     artifacts, _ = _tool()
-    delegated = _record("bunx", artifacts, kind="python")
-    with pytest.raises(StoreError, match="kind 'python' is delegated to its tool"):
-        store.ensure(delegated, delegated.versions[-1])
-    assert store.probe(delegated, delegated.versions[-1]) is None
+    with pytest.raises(RecordError, match="kind 'python' is not one of"):
+        _record("bunx", artifacts, kind="python")
     with pytest.raises(StoreError, match=r"tool: a download needs its deployment"):
         store.supply("tool", "download", "1.0.0")
+    with pytest.raises(StoreError, match=r"bunx: kind 'python' is delegated"):
+        store.supply("bunx", "python", "1.0.0")
     with pytest.raises(RecordError, match="no host windows-arm64"):
         Store(home, host="windows-arm64").ensure(_record("tool", artifacts), "1.0.0")
 
@@ -777,10 +777,21 @@ def _uv_tool(name: str = "ruff", *versions: str) -> Record:
     )
 
 
+def _uv_and_python(home: Home) -> tuple[Path, Path]:
+    uv_exe = home.root / "tools" / "uv@0.6.0" / f"uv{EXE}"
+    uv_exe.parent.mkdir(parents=True, exist_ok=True)
+    uv_exe.write_text("")
+    py_exe = home.root / "tools" / "python@3.14.0" / f"python{EXE}"
+    py_exe.parent.mkdir(parents=True, exist_ok=True)
+    py_exe.write_text("")
+    return uv_exe, py_exe
+
+
 def test_an_installer_that_fails_or_writes_no_launcher_leaves_nothing(
     home: Home, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = Store(home, host=HOST)
+    uv_exe, py_exe = _uv_and_python(home)
     calls: list[tuple[list[str], dict[str, str]]] = []
 
     def failing(argv: list[str], env: dict[str, str]) -> int:
@@ -791,17 +802,25 @@ def test_an_installer_that_fails_or_writes_no_launcher_leaves_nothing(
     record = _uv_tool("ruff", "1.0.0")
     with pytest.raises(
         StoreError,
-        match=r"ruff 1\.0\.0: `uv tool install ruff-package==1\.0\.0` exited 3",
+        match=r"ruff 1\.0\.0: `.*uv.* tool install --no-config.*ruff-package==1\.0\.0` exited 3",
     ):
-        store.ensure(record, "1.0.0")
+        store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe)
     assert not (home.uv / "tools" / "ruff@1.0.0").exists()
-    assert calls[0][0] == ["uv", "tool", "install", "ruff-package==1.0.0"]
+    assert calls[0][0] == [
+        str(uv_exe),
+        "tool",
+        "install",
+        "--no-config",
+        f"--python={py_exe}",
+        "--no-python-downloads",
+        "ruff-package==1.0.0",
+    ]
     assert calls[0][1]["UV_TOOL_BIN_DIR"].endswith(os.path.join("ruff@1.0.0", "bin"))
 
     # An installer that exits 0 and writes no launcher is a failure too.
     monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 0)
     with pytest.raises(StoreError, match=r"exited 0 and left no launcher"):
-        store.ensure(record, "1.0.0")
+        store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe)
     assert store.probe(record, "1.0.0") is None
 
 
@@ -842,13 +861,13 @@ def test_a_dotnet_install_that_fails_or_writes_no_shim_leaves_nothing(
     sdk = _sdk(home)
     record = _dotnet("dotnet-coverage", "18.11.2")
     store = Store(home, host=HOST)
-    monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 4)
+    monkeypatch.setattr(_engine, "run_installer_in", lambda argv, env, cwd: 4)
     with pytest.raises(
         StoreError, match=r"dotnet-coverage 18\.11\.2: `.* tool install"
     ):
         store.ensure(record, "18.11.2", runtime=sdk)
     assert not (home.dotnet / "tools" / "dotnet-coverage@18.11.2").exists()
-    monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 0)
+    monkeypatch.setattr(_engine, "run_installer_in", lambda argv, env, cwd: 0)
     with pytest.raises(StoreError, match=r"exited 0 and left no launcher"):
         store.ensure(record, "18.11.2", runtime=sdk)
     assert store.probe(record, "18.11.2") is None
@@ -857,18 +876,18 @@ def test_a_dotnet_install_that_fails_or_writes_no_shim_leaves_nothing(
 def test_a_dotnet_tool_lands_through_the_sdk_into_its_own_bin(
     home: Home, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`dotnet tool install --tool-path` into the tool's `bin`, the SDK's root as DOTNET_ROOT."""
-    calls: list[tuple[list[str], dict[str, str]]] = []
+    """`dotnet tool install --tool-path` into the tool's `bin`, with minimal NuGet.Config."""
+    calls: list[tuple[list[str], dict[str, str], Path]] = []
 
-    def installing(argv: list[str], env: dict[str, str]) -> int:
-        calls.append((argv, env))
+    def installing(argv: list[str], env: dict[str, str], cwd: Path) -> int:
+        calls.append((argv, env, cwd))
         bin_dir = Path(argv[argv.index("--tool-path") + 1])
         bin_dir.mkdir(parents=True, exist_ok=True)
         (bin_dir / f"dotnet-coverage{EXE}").write_text("")
         (bin_dir / ".store").mkdir()  # the package, beside the shim
         return 0
 
-    monkeypatch.setattr(_engine, "run_installer", installing)
+    monkeypatch.setattr(_engine, "run_installer_in", installing)
     sdk = _sdk(home)
     record = _dotnet("dotnet-coverage", "18.11.2")
     store = Store(home, host=HOST)
@@ -877,7 +896,11 @@ def test_a_dotnet_tool_lands_through_the_sdk_into_its_own_bin(
     assert ensured.installed and ensured.tool_dir == tool_dir
     assert ensured.deployment.entry_points == (f"bin/dotnet-coverage{EXE}",)
     assert ensured.paths == (tool_dir / "bin",)
-    ((argv, env),) = calls
+    ((argv, env, cwd),) = calls
+    nuget_cfg = tool_dir / "NuGet.Config"
+    assert cwd == tool_dir
+    assert nuget_cfg.is_file()
+    assert "<clear />" in nuget_cfg.read_text(encoding="utf-8")
     assert argv == [
         str(sdk),
         "tool",
@@ -887,6 +910,8 @@ def test_a_dotnet_tool_lands_through_the_sdk_into_its_own_bin(
         "18.11.2",
         "--tool-path",
         str(tool_dir / "bin"),
+        "--configfile",
+        str(nuget_cfg),
     ]
     assert env["DOTNET_ROOT"] == str(sdk.parent)
     assert env["PATH"].startswith(str(sdk.parent))
@@ -1077,13 +1102,14 @@ def test_a_pypi_graph_refuses_an_artifact_that_does_not_match_it(
     graph.write_text("ruff==1.0.0 --hash=sha256:00\n", encoding="utf-8")
     record = _uv_tool("ruff", "1.0.0")
     store = Store(home, host=HOST)
+    uv_exe, py_exe = _uv_and_python(home)
     tool_dir = store._delegated_dir(
         "ruff", "pypi", "1.0.0", _engine._graph_marker(graph)
     )
 
     monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 1)
     with pytest.raises(StoreError, match="made no environment"):
-        store.ensure(record, "1.0.0", graph=graph)
+        store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe, graph=graph)
     assert not tool_dir.exists()
 
     calls: list[list[str]] = []
@@ -1094,7 +1120,9 @@ def test_a_pypi_graph_refuses_an_artifact_that_does_not_match_it(
 
     monkeypatch.setattr(_engine, "run_installer", refuse_install)
     with pytest.raises(StoreError, match=r"the graph at .*ruff.txt is what this"):
-        store.ensure(record, "1.0.0", graph=graph)
+        store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe, graph=graph)
+    assert "--no-config" in calls[0]
+    assert "--no-config" in calls[1]
     assert "--require-hashes" in calls[1] and str(graph) in calls[1]
     assert not tool_dir.exists()
 
@@ -1102,7 +1130,7 @@ def test_a_pypi_graph_refuses_an_artifact_that_does_not_match_it(
     monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 0)
     monkeypatch.setattr(_engine, "read_version", lambda argv: "[]")
     with pytest.raises(StoreError, match="declares no console script"):
-        store.ensure(record, "1.0.0", graph=graph)
+        store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe, graph=graph)
     assert not tool_dir.exists()
 
 
@@ -1138,12 +1166,19 @@ def test_what_a_graph_install_reads_of_a_package_and_what_it_refuses(
     assert _engine._package_bins(where, "@acme/cli") == []
 
     # A pypi install that writes none of the scripts it declared.
+    uv_exe, py_exe = _uv_and_python(home)
     graph = tmp_path / "ruff.txt"
     graph.write_text("ruff==1.0.0 --hash=sha256:00\n", encoding="utf-8")
     monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 0)
     monkeypatch.setattr(_engine, "read_version", lambda argv: '["ruff"]')
     with pytest.raises(StoreError, match=r"declares ruff, which its install did"):
-        store_of(home).ensure(_uv_tool("ruff", "1.0.0"), "1.0.0", graph=graph)
+        store_of(home).ensure(
+            _uv_tool("ruff", "1.0.0"),
+            "1.0.0",
+            runtime=py_exe,
+            installer=uv_exe,
+            graph=graph,
+        )
     assert not list((home.uv / "tools").glob("ruff@1.0.0*"))
 
     # And an npm install whose manifest promises a command it did not write.
@@ -1197,11 +1232,17 @@ def test_a_pypi_graph_installs_into_its_own_venv_and_places_its_own_scripts(
     monkeypatch.setattr(
         _engine, "read_version", lambda argv: f'["ruff{EXE}", "ruff-lsp{EXE}"]'
     )
-    ensured = store_of(home).ensure(record, "1.0.0", graph=graph)
+    uv_exe, py_exe = _uv_and_python(home)
+    ensured = store_of(home).ensure(
+        record, "1.0.0", runtime=py_exe, installer=uv_exe, graph=graph
+    )
     assert ensured.installed and ensured.tree is None
     assert ensured.tool_dir == tool_dir
-    assert calls[0][:2] == ["uv", "venv"]
-    assert calls[1][:3] == ["uv", "pip", "install"]
+    assert calls[0][:3] == [str(uv_exe), "venv", "--no-config"]
+    assert f"--python={py_exe}" in calls[0]
+    assert "--no-python-downloads" in calls[0]
+    assert calls[1][:4] == [str(uv_exe), "pip", "install", "--no-config"]
+    assert "--no-python-downloads" in calls[1]
     assert "--require-hashes" in calls[1]
     # A set: the names sort against each other differently once the
     # platform gives them an extension.
@@ -1213,7 +1254,11 @@ def test_a_pypi_graph_installs_into_its_own_venv_and_places_its_own_scripts(
     assert not (tool_dir / "bin" / f"pygmentize{EXE}").exists()
     assert not (tool_dir / "bin" / f"python{EXE}").exists()
     # A second ensure is a probe.
-    assert not store_of(home).ensure(record, "1.0.0", graph=graph).installed
+    assert (
+        not store_of(home)
+        .ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe, graph=graph)
+        .installed
+    )
 
 
 class _PythonTool:
@@ -1264,12 +1309,19 @@ def test_a_pypi_venv_whose_interpreter_starts_another_python_is_installed_again(
     tool = _PythonTool(tmp_path, made_with="3.12.3", runs="3.12")
     monkeypatch.setattr(_engine, "run_installer", tool.install)
     monkeypatch.setattr(_engine, "read_version", tool.read)
+    uv_exe, py_exe = _uv_and_python(home)
     record = _uv_tool("clang_tidy", "20.1.0")
-    assert store_of(home).ensure(record, "20.1.0", graph=tool.graph).installed
+    assert (
+        store_of(home)
+        .ensure(record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph)
+        .installed
+    )
     tool.runs = "3.14"
     events: list[Event] = []
     store = Store(home, host=HOST, progress=events.append)
-    again = store.ensure(record, "20.1.0", graph=tool.graph)
+    again = store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    )
     assert again.installed and tool.installs == 2
     stale = [event.detail for event in events if event.action == "stale"]
     assert len(stale) == 1
@@ -1282,18 +1334,25 @@ def test_a_pypi_venv_whose_interpreter_is_gone_or_will_not_start_is_installed_ag
     tool = _PythonTool(tmp_path, made_with="3.12.3", runs="3.12")
     monkeypatch.setattr(_engine, "run_installer", tool.install)
     monkeypatch.setattr(_engine, "read_version", tool.read)
+    uv_exe, py_exe = _uv_and_python(home)
     record = _uv_tool("clang_tidy", "20.1.0")
     store = store_of(home)
-    ensured = store.ensure(record, "20.1.0", graph=tool.graph)
+    ensured = store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    )
     # Gone: the file the venv's interpreter resolved to is removed.
     _engine._venv_python(ensured.tool_dir / "venv").unlink()
-    assert store.ensure(record, "20.1.0", graph=tool.graph).installed
+    assert store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    ).installed
     assert tool.installs == 2
     # Will not start: the interpreter is there and answers nothing.
     tool.runs = ""
     marker = ensured.tool_dir / "venv" / _engine.RAN_ON
     marker.unlink(missing_ok=True)
-    assert store.ensure(record, "20.1.0", graph=tool.graph).installed
+    assert store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    ).installed
     assert tool.installs == 3
 
 
@@ -1309,18 +1368,27 @@ def test_an_unchanged_interpreter_is_asked_once_and_then_read_from_its_stamp(
     tool = _PythonTool(tmp_path, made_with="3.12.3", runs="3.12")
     monkeypatch.setattr(_engine, "run_installer", tool.install)
     monkeypatch.setattr(_engine, "read_version", tool.read)
+    uv_exe, py_exe = _uv_and_python(home)
     record = _uv_tool("clang_tidy", "20.1.0")
     store = store_of(home)
-    ensured = store.ensure(record, "20.1.0", graph=tool.graph)
-    assert not store.ensure(record, "20.1.0", graph=tool.graph).installed
+    ensured = store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    )
+    assert not store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    ).installed
     assert tool.asked == 1
     assert (ensured.tool_dir / "venv" / _engine.RAN_ON).is_file()
-    assert not store.ensure(record, "20.1.0", graph=tool.graph).installed
+    assert not store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    ).installed
     assert tool.asked == 1
     # A patch release rewrites the interpreter's file: asked again, kept.
     python = _engine._venv_python(ensured.tool_dir / "venv")
     python.write_text("#!/bin/sh\n# 3.12.4\n")
-    assert not store.ensure(record, "20.1.0", graph=tool.graph).installed
+    assert not store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    ).installed
     assert tool.asked == 2 and tool.installs == 1
 
 
@@ -1343,18 +1411,25 @@ def test_the_interpreter_home_names_is_stamped_on_windows(
     tool = _PythonTool(tmp_path, made_with="3.12.3", runs="3.12")
     monkeypatch.setattr(_engine, "run_installer", tool.install)
     monkeypatch.setattr(_engine, "read_version", tool.read)
+    uv_exe, py_exe = _uv_and_python(home)
     record = _uv_tool("clang_tidy", "20.1.0")
     store = store_of(home)
-    ensured = store.ensure(record, "20.1.0", graph=tool.graph)
+    ensured = store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    )
     base = tmp_path / "base"
     base.mkdir()
     (base / "python.exe").write_text("base\n")
     config = ensured.tool_dir / "venv" / "pyvenv.cfg"
     config.write_text(f"home = {base}\nversion_info = 3.12.3\n", encoding="utf-8")
-    assert not store.ensure(record, "20.1.0", graph=tool.graph).installed
+    assert not store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    ).installed
     assert tool.asked == 1
     (base / "python.exe").write_text("base, patched\n")
-    assert not store.ensure(record, "20.1.0", graph=tool.graph).installed
+    assert not store.ensure(
+        record, "20.1.0", runtime=py_exe, installer=uv_exe, graph=tool.graph
+    ).installed
     assert tool.asked == (2 if sys.platform == "win32" else 1)
 
 
@@ -1364,6 +1439,7 @@ def test_a_uv_tool_venv_whose_interpreter_changed_is_installed_again(
     """A tool locked before graphs installs through `uv tool`, venv and all."""
     answer = {"runs": "3.12"}
     installs: list[list[str]] = []
+    uv_exe, py_exe = _uv_and_python(home)
 
     def installing(argv: list[str], env: dict[str, str]) -> int:
         installs.append(argv)
@@ -1381,11 +1457,11 @@ def test_a_uv_tool_venv_whose_interpreter_changed_is_installed_again(
     monkeypatch.setattr(_engine, "read_version", lambda argv: answer["runs"])
     record = _uv_tool("ruff", "1.0.0")
     store = store_of(home)
-    assert store.ensure(record, "1.0.0").installed
-    assert not store.ensure(record, "1.0.0").installed
+    assert store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe).installed
+    assert not store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe).installed
     answer["runs"] = "3.14"
     (home.uv / "tools" / "ruff@1.0.0" / "tools" / "ruff" / _engine.RAN_ON).unlink()
-    assert store.ensure(record, "1.0.0").installed
+    assert store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe).installed
     assert len(installs) == 2
 
 
@@ -1449,20 +1525,32 @@ def test_a_uv_tool_is_installed_once_into_its_own_directory(
     monkeypatch.setattr(_engine, "run_installer", counting)
     events: list[Event] = []
     store = Store(home, host=HOST, progress=events.append)
+    uv_exe, py_exe = _uv_and_python(home)
     record = _uv_tool("ruff", "1.0.0")
-    ensured = store.ensure(record, "1.0.0")
+    ensured = store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe)
     assert ensured.installed and ensured.tree is None
     assert ensured.tool_dir == home.uv / "tools" / "ruff@1.0.0"
     assert ensured.deployment.entry_points == ("bin/helper", f"bin/ruff{EXE}")
     assert ensured.paths == (ensured.tool_dir / "bin",)
     assert [e.action for e in events] == ["probe", "install"]
     # A second ensure is a probe: nothing installs again.
-    again = store.ensure(record, "1.0.0")
+    again = store.ensure(record, "1.0.0", runtime=py_exe, installer=uv_exe)
     assert not again.installed and len(calls) == 1
     assert store.probe(record, "1.0.0") is not None
     # Offline, the installer is told so.
-    Store(home, host=HOST, offline=True).ensure(_uv_tool("ruff", "2.0.0"), "2.0.0")
-    assert calls[-1] == ["uv", "tool", "install", "ruff-package==2.0.0", "--offline"]
+    Store(home, host=HOST, offline=True).ensure(
+        _uv_tool("ruff", "2.0.0"), "2.0.0", runtime=py_exe, installer=uv_exe
+    )
+    assert calls[-1] == [
+        str(uv_exe),
+        "tool",
+        "install",
+        "--no-config",
+        f"--python={py_exe}",
+        "--no-python-downloads",
+        "ruff-package==2.0.0",
+        "--offline",
+    ]
     # The launchers link like any entry point.
     links = store.link([ensured], home.root / "bin")
     assert sorted(p.name for p in links) == ["helper", f"ruff{EXE}"]
@@ -1474,15 +1562,15 @@ def test_a_system_tool_is_found_on_path_and_held_to_its_floor(
     store = Store(home, host=HOST)
     record = Record(
         "git",
-        kind="system-check",
+        kind="system",
         min_version="2.40",
         deltas=_uv_tool("git", "2.55.0").deltas,
     )
-    monkeypatch.setattr("shutil.which", lambda name: None)
-    with pytest.raises(StoreError, match=r"git: not on PATH; a system-check tool"):
+    monkeypatch.setattr("shutil.which", lambda name, path=None: None)
+    with pytest.raises(StoreError, match=r"git: not on PATH .* a system tool"):
         store.ensure(record, "2.55.0")
     assert store.probe(record, "2.55.0") is None
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/git")
+    monkeypatch.setattr("shutil.which", lambda name, path=None: "/usr/bin/git")
     monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.39.1")
     with pytest.raises(
         StoreError, match=r"git: /usr/bin/git reports 2\.39\.1, below the floor 2\.40"
@@ -1491,7 +1579,9 @@ def test_a_system_tool_is_found_on_path_and_held_to_its_floor(
     monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.55.0")
     ensured = store.ensure(record, "2.55.0")
     assert not ensured.installed and ensured.tool_dir == Path("/usr/bin")
-    assert ensured.deployment.entry_points == () and ensured.paths == ()
+    assert ensured.deployment.entry_points == ("git",) and ensured.paths == (
+        Path("/usr/bin"),
+    )
     # The version the machine's copy printed rides the outcome, so a
     # receipt can say what answered.
     assert ensured.answered == "2.55.0"
@@ -1499,7 +1589,7 @@ def test_a_system_tool_is_found_on_path_and_held_to_its_floor(
     assert probed is not None and probed.tool_dir == Path("/usr/bin")
     # No floor in the record: the locked version is the newest reading, not
     # a floor, so the machine's own tool passes at any version, or at none.
-    bare = Record("git", kind="system-check", deltas=record.deltas)
+    bare = Record("git", kind="system", deltas=record.deltas)
     monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.39.1")
     unfloored = store.ensure(bare, "2.55.0")
     assert unfloored.tool_dir == Path("/usr/bin") and unfloored.answered == "2.39.1"
@@ -1566,8 +1656,15 @@ def test_an_offline_store_tells_the_graph_install_so(
 
     monkeypatch.setattr(_engine, "run_installer", installing)
     monkeypatch.setattr(_engine, "read_version", lambda argv: f'["ruff{EXE}"]')
+    uv_exe, py_exe = _uv_and_python(home)
     store = Store(home, host=HOST, offline=True)
-    assert store.ensure(_uv_tool("ruff", "1.0.0"), "1.0.0", graph=graph).installed
+    assert store.ensure(
+        _uv_tool("ruff", "1.0.0"),
+        "1.0.0",
+        runtime=py_exe,
+        installer=uv_exe,
+        graph=graph,
+    ).installed
     assert "--offline" in calls[1]
 
 
@@ -1738,6 +1835,7 @@ def test_windows_pypi_graph_copies_exe_console_scripts(
     under `venv/Scripts/`.
     """
     monkeypatch.setattr(sys, "platform", "win32")
+    uv_exe, py_exe = _uv_and_python(home)
     graph = tmp_path / "pytest.txt"
     graph.write_text("pytest==9.2.0 --hash=sha256:00\n", encoding="utf-8")
 
@@ -1745,7 +1843,13 @@ def test_windows_pypi_graph_copies_exe_console_scripts(
     monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 0)
     monkeypatch.setattr(_engine, "read_version", lambda argv: '["missing"]')
     with pytest.raises(StoreError, match=r"declares missing, which its install did"):
-        store_of(home).ensure(_uv_tool("missing", "1.0.0"), "1.0.0", graph=graph)
+        store_of(home).ensure(
+            _uv_tool("missing", "1.0.0"),
+            "1.0.0",
+            runtime=py_exe,
+            installer=uv_exe,
+            graph=graph,
+        )
     assert not list((home.uv / "tools").glob("missing@1.0.0*"))
 
     def installing(argv: list[str], env: dict[str, str]) -> int:
@@ -1768,7 +1872,13 @@ def test_windows_pypi_graph_copies_exe_console_scripts(
         "read_version",
         lambda argv: '["clang-format-diff.py", "py.test", "pytest"]',
     )
-    ensured = store_of(home).ensure(_uv_tool("pytest", "9.2.0"), "9.2.0", graph=graph)
+    ensured = store_of(home).ensure(
+        _uv_tool("pytest", "9.2.0"),
+        "9.2.0",
+        runtime=py_exe,
+        installer=uv_exe,
+        graph=graph,
+    )
     assert ensured.deployment.entry_points == (
         "bin/clang-format-diff.exe",
         "bin/py.test.exe",
@@ -1778,7 +1888,13 @@ def test_windows_pypi_graph_copies_exe_console_scripts(
 
     # A script name that already carries `.exe` still resolves cleanly.
     monkeypatch.setattr(_engine, "read_version", lambda argv: '["ruff.exe"]')
-    direct = store_of(home).ensure(_uv_tool("ruff", "1.0.0"), "1.0.0", graph=graph)
+    direct = store_of(home).ensure(
+        _uv_tool("ruff", "1.0.0"),
+        "1.0.0",
+        runtime=py_exe,
+        installer=uv_exe,
+        graph=graph,
+    )
     assert direct.deployment.entry_points == ("bin/ruff.exe",)
 
 
@@ -1863,6 +1979,11 @@ def test_supply_many_runs_concurrently_orders_runtimes_and_isolates_failures(
         return 0
 
     monkeypatch.setattr(_engine, "run_installer", installing)
+    monkeypatch.setattr(
+        _engine,
+        "run_installer_in",
+        lambda argv, env, cwd: installing(argv, env),
+    )
 
     # Progress callback must never be entered concurrently.
     active_progress = 0
@@ -2212,7 +2333,10 @@ def test_delegated_install_requires_completion_marker_and_coexists_across_graphs
     monkeypatch.setattr(_engine, "run_installer", installing)
     monkeypatch.setattr(_engine, "read_version", lambda argv: f'["ruff{EXE}"]')
 
-    ensured_a = store.ensure(record, "1.0.0", graph=graph_a)
+    uv_exe, py_exe = _uv_and_python(home)
+    ensured_a = store.ensure(
+        record, "1.0.0", runtime=py_exe, installer=uv_exe, graph=graph_a
+    )
     assert ensured_a.installed and ensured_a.tool_dir == dir_a
     assert not (dir_a / "leftover").exists()
     assert (dir_a / _engine.DELEGATED_MARKER).read_text(encoding="utf-8").strip() == (
@@ -2221,12 +2345,18 @@ def test_delegated_install_requires_completion_marker_and_coexists_across_graphs
     assert store.probe(record, "1.0.0", graph=graph_a) is not None
 
     # A changed graph installs into its own directory while keeping graph_a intact.
-    ensured_b = store.ensure(record, "1.0.0", graph=graph_b)
+    ensured_b = store.ensure(
+        record, "1.0.0", runtime=py_exe, installer=uv_exe, graph=graph_b
+    )
     assert ensured_b.installed and ensured_b.tool_dir != dir_a
     assert (dir_a / "bin" / f"ruff{EXE}").is_file()
     assert (ensured_b.tool_dir / "bin" / f"ruff{EXE}").is_file()
-    assert not store.ensure(record, "1.0.0", graph=graph_a).installed
-    assert not store.ensure(record, "1.0.0", graph=graph_b).installed
+    assert not store.ensure(
+        record, "1.0.0", runtime=py_exe, installer=uv_exe, graph=graph_a
+    ).installed
+    assert not store.ensure(
+        record, "1.0.0", runtime=py_exe, installer=uv_exe, graph=graph_b
+    ).installed
 
     # A partial dotnet directory without a marker is wiped and reinstalled cleanly.
     sdk = _sdk(home)
@@ -2235,14 +2365,14 @@ def test_delegated_install_requires_completion_marker_and_coexists_across_graphs
     (partial_dn / "bin").mkdir(parents=True)
     (partial_dn / "stale").write_text("old", encoding="utf-8")
 
-    def fake_dotnet(argv: list[str], env: dict[str, str]) -> int:
-        _ = env
+    def fake_dotnet(argv: list[str], env: dict[str, str], cwd: Path) -> int:
+        _ = (env, cwd)
         bin_dir = Path(argv[argv.index("--tool-path") + 1])
         bin_dir.mkdir(parents=True, exist_ok=True)
         (bin_dir / f"dotnet-coverage{EXE}").write_text("shim", encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(_engine, "run_installer", fake_dotnet)
+    monkeypatch.setattr(_engine, "run_installer_in", fake_dotnet)
     dn_ensured = store.ensure(dotnet_rec, "18.11.2", runtime=sdk)
     assert dn_ensured.installed and not (partial_dn / "stale").exists()
 

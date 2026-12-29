@@ -761,7 +761,7 @@ items:
     with pytest.raises(_convert.ConversionError, match="no mise registry entry"):
         _convert.convert_mise_directory(tmp_path, only=("missing",))
 
-    # _admit_hosts refusals: empty candidates and outside allowed-origins.
+    # _admit_hosts refusals: empty candidates and outside allowed_origins.
     with pytest.raises(_convert.ConversionError, match="no matching host"):
         _convert._admit_hosts(
             name="x",
@@ -780,7 +780,7 @@ items:
             now=NOW,
             stamp="2026-12-06T12:00:00Z",
         )
-    with pytest.raises(_convert.ConversionError, match="outside allowed-origins"):
+    with pytest.raises(_convert.ConversionError, match="outside allowed_origins"):
         _convert._admit_hosts(
             name="x",
             description="",

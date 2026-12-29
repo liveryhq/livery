@@ -72,7 +72,7 @@ def spec_of(**over: Any) -> ToolSpec:
                     Option(
                         "mode",
                         ("--mode",),
-                        type_name="choice",
+                        type_name="str",
                         choices=("fast", "safe"),
                     ),
                 ),

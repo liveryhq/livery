@@ -30,16 +30,21 @@ from pathlib import Path
 from typing import Any, Literal
 
 from livery.strongroom import Source
-from livery.toolroom._catalogue import Catalogue, CatalogueError
+from livery.toolroom._catalogue import (
+    Catalogue,
+    CatalogueError,
+    installer_of,
+    runtime_of,
+)
 from livery.toolroom._engine import (
     Ensured,
     Progress,
     StoreError,
     SupplyRequest,
+    _system_deployment,
     find_in_env_bin,
     silent,
 )
-from livery.toolroom._graph import runtime_of
 from livery.toolroom._home import Home
 from livery.toolroom._lock import LOCK_FILE, Lock
 from livery.toolroom._record import (
@@ -299,16 +304,17 @@ def _stamp(found: Path) -> dict[str, str]:
 def _runtimes_first(
     wanted: tuple[str, ...], lock: Lock, catalogue: Catalogue
 ) -> tuple[str, ...]:
-    """*wanted* with each runtime ahead of the tools that run on it."""
+    """*wanted* with each runtime and installer ahead of the tools that use it."""
     needed: list[str] = []
     for name in wanted:
-        runtime = runtime_of(catalogue.listed(name))
-        if runtime and runtime not in needed:
-            needed.append(runtime)
+        listed = catalogue.listed(name)
+        for dep in (runtime_of(listed), installer_of(listed)):
+            if dep and dep not in needed:
+                needed.append(dep)
     if not needed:
         return wanted
     rest = tuple(name for name in wanted if name not in needed)
-    return (*(runtime for runtime in needed if runtime in lock.tools), *rest)
+    return (*(dep for dep in needed if dep in lock.tools), *rest)
 
 
 def _ps_quote(value: str) -> str:
@@ -577,9 +583,10 @@ class Env:
         done_by_name: dict[str, Materialised] = {}
         linked: list[tuple[ToolReceipt, Ensured]] = []
         wanted = _runtimes_first(wanted, lock, catalogue)
-        runtimes: dict[str, Path] = {}
+        tool_exes: dict[str, Path] = {}
         requests: list[SupplyRequest] = []
         pending_meta: dict[str, tuple[str, str, Deployment | None, str]] = {}
+        exclude_bins = (self.bin_dir,)
 
         for name in wanted:
             locked = lock.tools[name]
@@ -587,9 +594,7 @@ class Env:
             tool_constraints = tuple(dict.fromkeys(req_constraints.get(name, ())))
             floor, site = listed.min_version, ""
             asked = (
-                floor_map.get(name)
-                if (listed.kind == "system-check" or locked.env)
-                else None
+                floor_map.get(name) if (listed.kind == "system" or locked.env) else None
             )
             if asked is not None and (
                 not floor or version_key(asked[0]) > version_key(floor)
@@ -624,36 +629,82 @@ class Env:
                     name, min_version=host_floor, constraints=tool_constraints
                 )
                 if fresh is not None:
-                    if name in RUNTIMES:
-                        runtimes[name] = Path(fresh.stamp["path"])
+                    if name in RUNTIMES or name == "uv":
+                        tool_exes[name] = Path(fresh.stamp["path"])
+                    if fresh.mode == "link" and fresh.entry_points:
+                        linked.append(
+                            (
+                                fresh,
+                                Ensured(
+                                    name,
+                                    fresh.version,
+                                    False,
+                                    Path(fresh.tool_dir),
+                                    _system_deployment(fresh.entry_points),
+                                    None,
+                                    fresh.answered,
+                                ),
+                            )
+                        )
                     done_by_name[name] = Materialised(fresh, False)
                     continue
+                declared_entries: tuple[str, ...] = ()
+                if listed.kind in DOWNLOAD_KINDS:
+                    try:
+                        dep_info = catalogue.deployment(name, locked.version, host)
+                        declared_entries = dep_info.entry_points
+                    except CatalogueError:
+                        declared_entries = ()
                 try:
                     served = store.supply(
                         name,
-                        "system-check",
+                        "system",
                         locked.version,
                         None,
+                        package=listed.package,
                         min_version=host_floor,
                         constraints=tool_constraints,
+                        version_args=listed.version_args,
+                        exclude_path_dirs=exclude_bins,
+                        entry_points=declared_entries,
                     )
                 except StoreError as error:
                     note = f"{error}; the store's {locked.version} serves"
                 else:
-                    found = served.tool_dir / _exe(name)
-                    if name in RUNTIMES:
-                        runtimes[name] = found
+                    found_name = (
+                        served.deployment.entry_points[0]
+                        if served.deployment.entry_points
+                        else _exe(name)
+                    )
+                    found = served.tool_dir / found_name
+                    if name in RUNTIMES or name == "uv":
+                        tool_exes[name] = found
+                    host_mode = mode_of(
+                        modes,
+                        name,
+                        "system",
+                        "",
+                        where=modes_where,
+                    )
+                    host_paths = (str(served.tool_dir),) if host_mode == "path" else ()
+                    host_entries = (
+                        (found_name,) if host_mode in ("link", "path") else ()
+                    )
                     receipt = ToolReceipt(
                         name,
                         locked.version,
                         host,
                         listed.kind,
-                        "none",
+                        host_mode,
                         tool_dir=str(served.tool_dir),
+                        paths=host_paths,
+                        entry_points=host_entries,
                         source="host",
                         answered=served.answered,
                         stamp=_stamp(found),
                     )
+                    if host_mode == "link":
+                        linked.append((receipt, served))
                     done_by_name[name] = Materialised(receipt, False)
                     continue
             deployment: Deployment | None = None
@@ -726,9 +777,12 @@ class Env:
                     package=listed.package,
                     min_version=floor,
                     runtime=listed.runtime,
-                    runtime_exe=runtimes.get(runtime_of(listed)),
+                    runtime_exe=tool_exes.get(runtime_of(listed)),
+                    installer_exe=tool_exes.get(installer_of(listed)),
                     graph=graph_file,
                     constraints=tool_constraints,
+                    version_args=listed.version_args,
+                    exclude_path_dirs=exclude_bins,
                 )
             )
 

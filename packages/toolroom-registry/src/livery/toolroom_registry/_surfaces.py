@@ -116,6 +116,34 @@ def surface_of(spec: ToolSpec) -> dict[str, Any]:
     return surface
 
 
+def _option_payload(option: Option) -> dict[str, Any]:
+    """Encode *option* on the closed 5-variant IR, omitting empty defaults."""
+    type_name = option.type_name
+    optional_value = option.optional_value
+    if type_name == "optvalue":
+        type_name = "str"
+        optional_value = True
+    elif type_name == "choice":
+        type_name = "str"
+    elif type_name == "choice[]":
+        type_name = "list[str]"
+    out: dict[str, Any] = {
+        "flags": list(option.flags),
+        "type": type_name,
+    }
+    if option.negation:
+        out["negation"] = option.negation
+    if option.help:
+        out["help"] = option.help
+    if option.default is not None:
+        out["default"] = option.default
+    if option.choices:
+        out["choices"] = list(option.choices)
+    if optional_value:
+        out["optional_value"] = True
+    return out
+
+
 def _surface(spec: ToolSpec) -> dict[str, Any]:
     return {
         "help": spec.help,
@@ -126,17 +154,7 @@ def _surface(spec: ToolSpec) -> dict[str, Any]:
                 "positional": verb.positional,
                 "lead": verb.lead,
                 "options": {
-                    option.name: {
-                        "flags": list(option.flags),
-                        "negation": option.negation,
-                        "help": option.help,
-                        "type": "optvalue"
-                        if option.optional_value
-                        else option.type_name,
-                        "default": option.default,
-                        "choices": list(option.choices),
-                    }
-                    for option in verb.options
+                    option.name: _option_payload(option) for option in verb.options
                 },
             }
             for verb in spec.verbs
@@ -484,6 +502,7 @@ def _assemble(record: Record, readings: list[_Reading]) -> Record:
         runtime=record.runtime,
         verify=dict(record.verify),
         allowed_origins=record.allowed_origins,
+        version_args=record.version_args,
     )
 
 
