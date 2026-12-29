@@ -188,11 +188,17 @@ class LocalTierBackend:
             return []
         found: list[ObjectMeta] = []
         for entry in sorted(self.root.rglob("*"), key=lambda p: p.as_posix()):
-            if not entry.is_file():
+            if not entry.is_file() or (
+                entry.name.startswith(".") and entry.name.endswith(".part")
+            ):
                 continue
             rel = entry.relative_to(self.root).as_posix()
             if rel.startswith(prefix):
-                found.append(ObjectMeta(key=rel, size=entry.stat().st_size))
+                try:
+                    size = entry.stat().st_size
+                except FileNotFoundError:
+                    continue
+                found.append(ObjectMeta(key=rel, size=size))
         return sorted(found, key=lambda meta: meta.key)
 
     def place_file(

@@ -110,6 +110,11 @@ _O_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
 STREAM_CHUNK_SIZE: Final = 1 << 20
 
 
+def _is_staged_or_hidden(name: str) -> bool:
+    """Return `True` for hidden dotfiles or in-flight `.part` staging files."""
+    return name.startswith(".") or name.endswith(".part")
+
+
 def detect_kind_hint(data: bytes) -> int:
     """Return `KIND_HINT_STRUCTURED` when *data* starts with a tagged CBOR array."""
     if (
@@ -387,10 +392,17 @@ class ObjectEngine:
             sources=sources,
             durability=durability,
         )
-        if engine._midx is None and (
-            engine._midx_path.is_file() or engine._vlog_path.is_file()
-        ):
-            engine.rebuild_index()
+        if engine._midx is None:
+            needs_rebuild = engine._midx_path.is_file()
+            if not needs_rebuild and engine._vlog_path.is_file():
+                try:
+                    vlog_raw = read_bytes_retry(engine._vlog_path)
+                except FileNotFoundError:
+                    vlog_raw = b""
+                if vlog_raw and not decode_verified_log(vlog_raw):
+                    needs_rebuild = True
+            if needs_rebuild:
+                engine.rebuild_index()
         return engine
 
     def _check_self_sources(self) -> None:
@@ -859,9 +871,16 @@ class ObjectEngine:
             alg_dir = self.root / "objects" / self.manifest.algorithm
             if alg_dir.exists():
                 for path in sorted(alg_dir.rglob("*"), key=lambda p: p.as_posix()):
-                    if not path.is_file() or path.name.endswith(".tombstone"):
+                    if (
+                        not path.is_file()
+                        or _is_staged_or_hidden(path.name)
+                        or path.name.endswith(".tombstone")
+                    ):
                         continue
-                    data = read_bytes_retry(path)
+                    try:
+                        data = read_bytes_retry(path)
+                    except FileNotFoundError:
+                        continue
                     digest = self._digest_of(data)
                     if digest.hex() != path.parent.name + path.name:
                         raise IntegrityError(f"loose object {path} digest mismatch")
@@ -943,7 +962,11 @@ class ObjectEngine:
         alg_dir = self.root / "objects" / self.manifest.algorithm
         if alg_dir.exists():
             for path in alg_dir.rglob("*"):
-                if not path.is_file() or path.name.endswith(".tombstone"):
+                if (
+                    not path.is_file()
+                    or _is_staged_or_hidden(path.name)
+                    or path.name.endswith(".tombstone")
+                ):
                     continue
                 hex_name = path.parent.name + path.name
                 if len(hex_name) == DIGEST_SIZE * 2:
