@@ -175,7 +175,7 @@ def test_ci_static_tool_subset_includes_rust_when_docs_and_rust_listed(
 
     # With a toolroom.lock containing [tools.rust], subset includes rust and hashes it.
     (root / "toolroom.lock").write_text(
-        'schema = 1\nhosts = ["macos-arm", "linux-x64"]\n\n'
+        'schema = 1\nhosts = ["macos-arm64", "linux-x64"]\n\n'
         '[tools.rust]\nversion = "1.100.1"\n'
         'source = "packages/toolroom-registry/records"\n',
         encoding="utf-8",

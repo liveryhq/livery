@@ -205,9 +205,9 @@ def test_a_store_refusal_and_a_host_the_lock_lacks_refuse_naming_the_tool(
     assert lines[1].startswith("  tools: could not materialise: ruff 0.16.0: `uv tool")
     assert list(tool_receipts(root)) == ["tea"]
     # A host the workspace does not support refuses as a host, once.
-    monkeypatch.setattr(_engine, "_default_host", lambda: "linux-arm")
+    monkeypatch.setattr(_engine, "_default_host", lambda: "linux-arm64")
     with pytest.raises(
-        Failed, match=r"this host \(linux-arm\) is not one the workspace"
+        Failed, match=r"this host \(linux-arm64\) is not one the workspace"
     ):
         _tools.materialise(root, ("tea",))
     # Supported, but missing from a lock written before: the tool is named.
@@ -218,7 +218,7 @@ def test_a_store_refusal_and_a_host_the_lock_lacks_refuse_naming_the_tool(
             "[toolroom]\n", '[toolroom]\nhosts = ["linux", "macos", "windows"]\n', 1
         )
     )
-    with pytest.raises(Failed, match=r"tea 1\.0\.0: not locked for linux-arm"):
+    with pytest.raises(Failed, match=r"tea 1\.0\.0: not locked for linux-arm64"):
         _tools.materialise(root, ("tea",))
 
 

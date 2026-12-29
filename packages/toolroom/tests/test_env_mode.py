@@ -33,7 +33,7 @@ from livery.toolroom import (
 )
 
 HERE = host_key(platform.system(), platform.machine())
-HOSTS = ("linux-x64", "macos-arm", "windows-x64")
+HOSTS = ("linux-x64", "macos-arm64", "windows-x64")
 LOCK_HOSTS = HOSTS if HERE in HOSTS else (*HOSTS, HERE)
 
 

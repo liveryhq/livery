@@ -70,7 +70,7 @@ def test_the_lodge_seeds_password_and_runner_token_reach_a_trace_as_stars(
     monkeypatch.setattr(footman, "run", stand_in)
     monkeypatch.setattr(lodge_host, "SPAWN", lambda argv, **kwargs: 4001)
     monkeypatch.setattr(lodge_host, "cache_dir", lambda: tmp_path / "cache")
-    monkeypatch.setattr(lodge_host, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(lodge_host, "this_host", lambda: "macos-arm64")
     url = "http://localhost:43210"
 
     def up() -> None:

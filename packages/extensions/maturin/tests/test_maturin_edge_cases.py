@@ -755,7 +755,7 @@ def test_remaining_branch_coverage(
                 "schema": 1,
                 "tool": "llvm_tools",
                 "version": "1.0.0",
-                "host": "macos-arm",
+                "host": "macos-arm64",
                 "kind": "download",
                 "mode": "path",
                 "deployment": "sha256:00",

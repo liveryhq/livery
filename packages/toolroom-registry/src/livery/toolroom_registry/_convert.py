@@ -93,12 +93,12 @@ AQUA_GITHUB_RAW = "https://raw.githubusercontent.com/aquaproj/aqua-registry/main
 """Default raw URL root for fetching a single aqua registry YAML."""
 
 _HOST_TO_AQUA: dict[str, tuple[str, str]] = {
-    "macos-arm": ("darwin", "arm64"),
+    "macos-arm64": ("darwin", "arm64"),
     "macos-x64": ("darwin", "amd64"),
     "linux-x64": ("linux", "amd64"),
-    "linux-arm": ("linux", "arm64"),
+    "linux-arm64": ("linux", "arm64"),
     "windows-x64": ("windows", "amd64"),
-    "windows-arm": ("windows", "arm64"),
+    "windows-arm64": ("windows", "arm64"),
 }
 
 _BUILTIN_LAYOUT: dict[str, Any] = {
@@ -624,10 +624,13 @@ def _merge_aqua_package(pkg: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _aqua_host_supported(pkg: Mapping[str, Any], host: str) -> bool:
+    goos_goarch = _HOST_TO_AQUA.get(host)
+    if goos_goarch is None:
+        return False
     supported = pkg.get("supported_envs")
     if not isinstance(supported, list) or not supported:
         return True
-    goos, goarch = _HOST_TO_AQUA[host]
+    goos, goarch = goos_goarch
     tokens = {str(item).strip().lower() for item in supported}
     if "all" in tokens:
         return True

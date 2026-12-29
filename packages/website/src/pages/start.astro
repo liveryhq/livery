@@ -342,7 +342,7 @@ const extRequires = readExtensionRequires();
       author: "Your Name",
       email: "you@example.com",
       toolroomTools: new Set(["ruff", "uv", "jq", "git"]),
-      toolroomHosts: new Set(["linux-x64", "macos-arm", "windows-x64"]),
+      toolroomHosts: new Set(["linux-x64", "macos-arm64", "windows-x64"]),
       outTab: "config",
       withComments: true,
       repoMode: "new",
@@ -696,7 +696,7 @@ const extRequires = readExtensionRequires();
 
       if (state.layer === "toolroom") {
         const allTools = ["ruff", "uv", "jq", "git", "node", "cmake", "ninja", "gh", "git-cliff"];
-        const allHosts = ["linux-x64", "linux-arm", "macos-arm", "macos-x64", "windows-x64", "windows-arm"];
+        const allHosts = ["linux-arm64", "linux-x64", "macos-arm64", "macos-x64", "windows-arm64", "windows-x64"];
         html += `
           <section class="step-card">
             <div class="step-head"><span class="step-num">Step 2</span></div>

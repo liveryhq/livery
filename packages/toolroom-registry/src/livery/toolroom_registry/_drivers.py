@@ -724,7 +724,7 @@ DRIVERS: tuple[Driver, ...] = (
         "clang-format",
         attr="clang_format",
         # The ssciwr wheels on PyPI repackage LLVM's own binaries, one
-        # build per release for every host but windows-arm at 20.1.0.
+        # build per release for every host but windows-arm64 at 20.1.0.
         url="https://clang.llvm.org/docs/ClangFormat.html",
     ),
     Driver(

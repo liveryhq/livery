@@ -128,7 +128,7 @@ PYTHON_ON_PYPI = (
 #: Not Python and read from PyPI on purpose. LLVM publishes no release
 #: per tool, and the third-party static builds cover four hosts; the
 #: ssciwr wheels repackage LLVM's own binaries, one build per release,
-#: for every host but windows-arm (Willem, 2026-10-03). Adding a tool
+#: for every host but windows-arm64 (Willem, 2026-10-03). Adding a tool
 #: here is a reviewed edit with its reason.
 NATIVE_ON_PYPI = ("clang_format", "clang_tidy")
 

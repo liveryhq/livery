@@ -333,7 +333,7 @@ def _no_label(root: Path) -> Sequence[str]:
 def _two_labels(root: Path) -> Sequence[str]:
     """A runners job's function naming one label twice and another once."""
     del root
-    return ("linux-arm", "linux-arm", "macos-arm")
+    return ("linux-arm64", "linux-arm64", "macos-arm64")
 
 
 def _shipping(
@@ -439,7 +439,9 @@ def test_a_runners_job_fans_out_to_each_label_its_function_names_once(
         assert "strategy" not in jobs["build"]
         assert jobs["build"]["artifacts"] == {"paths": ["out/*"]}
     else:
-        assert jobs["build"]["strategy"]["matrix"] == {"os": ["linux-arm", "macos-arm"]}
+        assert jobs["build"]["strategy"]["matrix"] == {
+            "os": ["linux-arm64", "macos-arm64"]
+        }
         assert jobs["build"]["runs-on"] == "${{ matrix.os }}"
 
 

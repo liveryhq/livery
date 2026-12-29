@@ -110,13 +110,13 @@ marks it optional, `>=floor` is the lowest version that satisfies, and
 excluded with a leading `!`; any other token refuses at parse.
 `Scope.hosts(supported)` resolves a scope against the hosts a
 workspace supports: no inclusion reaches every one of them, and an
-exclusion then removes its hosts, so `tea@!windows-arm` is every
+exclusion then removes its hosts, so `tea@!windows-arm64` is every
 supported host but one. The parser enforces the grammar alone; what a
 site takes of it is the site's rule, refused there with the site named.
 
 A tool requirement is a tool's name with a floor, `ruff` or
 `ruff>=0.16`, and may name the hosts it applies to after `@`,
-`dotnet_coverage@windows` or `tea>=1.1@linux,macos-arm`. The lock
+`dotnet_coverage@windows` or `tea>=1.1@linux,macos-arm64`. The lock
 takes for each tool the newest version the catalogue lists that
 satisfies every floor and resolves on every host the tool is required
 on, the union of its requirements' scopes and the whole lock for one
@@ -251,8 +251,8 @@ its env alone and a system tool take `none`, unless the record says
 otherwise, and every installer's kind takes `path`.
 
 A version or host the record does not carry refuses by name, naming
-what it does carry. The six host keys are `macos-arm`, `macos-x64`,
-`linux-x64`, `linux-arm`, `windows-x64` and `windows-arm`.
+what it does carry. The six host keys are `macos-arm64`, `macos-x64`,
+`linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64`.
 
 A view is a materialisation of a tree the object store keeps, and the
 store keeps a record of every view it made: the tree, the directory and

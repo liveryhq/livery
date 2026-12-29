@@ -1548,7 +1548,11 @@ def test_a_pass_records_its_rows_on_the_local_loop_series(seeds: Seeds) -> None:
 def host_environment(monkeypatch: pytest.MonkeyPatch) -> _e2e.Current:
     """A pass on a host-mode environment with its own runner label."""
     current = _e2e.Current(
-        "scratch", "host", "http://localhost:43210", "token-abc", "scratch-macos-arm-01"
+        "scratch",
+        "host",
+        "http://localhost:43210",
+        "token-abc",
+        "scratch-macos-arm64-01",
     )
     monkeypatch.setattr(_e2e, "CURRENT", current)
     return current

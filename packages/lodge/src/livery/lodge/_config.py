@@ -107,7 +107,7 @@ def render_workshop_config(
     base_url = url.rstrip("/")
     ci_host = _ci_host_for(forge_kind)
     runner_list = list(runners) or [f"{lodge_name}-host-01"]
-    host_list = list(dict.fromkeys(hosts)) or ["macos-arm"]
+    host_list = list(dict.fromkeys(hosts)) or ["macos-arm64"]
     platform_map = _platform_runners_for_lodge(runner_list, host_list)
     platform_block = ""
     if platform_map:

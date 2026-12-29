@@ -19,7 +19,7 @@ def lodge_up(
     mode: Annotated[str, doc("execution mode: host or docker")] = "host",
     runners: Annotated[
         str,
-        doc("runner spec: host, host*<n>, host:macos-x64, container[:linux-arm|x64]"),
+        doc("runner spec: host, host*<n>, host:macos-x64, container[:linux-arm64|x64]"),
     ] = "host",
     cache: Annotated[
         str, doc("runner cache mode: persistent or ephemeral")
@@ -54,7 +54,7 @@ def lodge_create(
     mode: Annotated[str, doc("execution mode: host or docker")] = "host",
     runners: Annotated[
         str,
-        doc("runner spec: host, host*<n>, host:macos-x64, container[:linux-arm|x64]"),
+        doc("runner spec: host, host*<n>, host:macos-x64, container[:linux-arm64|x64]"),
     ] = "host",
     cache: Annotated[
         str, doc("runner cache mode: persistent or ephemeral")

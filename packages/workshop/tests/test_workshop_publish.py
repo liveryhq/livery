@@ -969,7 +969,7 @@ def test_isolated_publish_handles_non_runtime_manifest_package(
 
     dist_dir = pkg_dir / "dist"
     dist_dir.mkdir()
-    archive = dist_dir / "acme-mathlib-0.1.0-macos-arm.tgz"
+    archive = dist_dir / "acme-mathlib-0.1.0-macos-arm64.tgz"
     archive.write_bytes(b"conan-archive-bytes")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (root / "packages" / ".release-dists.json").write_text(
@@ -981,7 +981,7 @@ def test_isolated_publish_handles_non_runtime_manifest_package(
                         "name": "acme-mathlib",
                         "version": "0.1.0",
                         "files": {
-                            "acme-mathlib-0.1.0-macos-arm.tgz": digest,
+                            "acme-mathlib-0.1.0-macos-arm64.tgz": digest,
                         },
                     }
                 },
@@ -1046,7 +1046,9 @@ def test_isolated_publish_handles_non_runtime_manifest_package(
     assert receipts[0].version == "0.1.0"
     assert receipts[0].published is True
     assert cut_tags == [("packages/mathlib/v0.1.0", squash_sha)]
-    assert uploaded == [("acme-mathlib", "0.1.0", ["acme-mathlib-0.1.0-macos-arm.tgz"])]
+    assert uploaded == [
+        ("acme-mathlib", "0.1.0", ["acme-mathlib-0.1.0-macos-arm64.tgz"])
+    ]
 
 
 def test_isolated_publish_strips_ambient_uv_publish_token_and_isolates_registries(

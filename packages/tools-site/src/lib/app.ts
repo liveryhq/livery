@@ -20,12 +20,14 @@ interface SurfaceView {
 }
 
 const ALL_HOSTS = [
-  "macos-arm",
-  "macos-x64",
+  "linux-arm64",
+  "linux-arm64-musl",
   "linux-x64",
-  "linux-arm",
+  "linux-x64-musl",
+  "macos-arm64",
+  "macos-x64",
+  "windows-arm64",
   "windows-x64",
-  "windows-arm",
 ] as const;
 
 function esc(value: unknown): string {
@@ -450,9 +452,12 @@ export function mountToolsApp(): void {
                 const sha = dep.sha256 ?? "";
                 const eps = (dep.entry_points ?? []).join(", ") || "-";
                 const dom = originHost(dep.url ?? "");
+                const abiBadge = dep.libc
+                  ? ` <span class="badge mono">${esc(dep.libc === "glibc" && dep.min_glibc ? `glibc>=${dep.min_glibc}` : dep.libc)}</span>`
+                  : "";
                 return `
                   <tr>
-                    <td class="mono"><strong>${h}</strong></td>
+                    <td class="mono"><strong>${h}</strong>${abiBadge}</td>
                     <td>${sha ? `<button type="button" class="sha-btn" data-copy="${esc(sha)}" title="Copy full SHA-256">${esc(sha.slice(0, 12))}…</button>` : "-"}</td>
                     <td class="mono">${esc(eps)}</td>
                     <td>${dep.url ? `<a href="${esc(dep.url)}" target="_blank" rel="noopener" class="accent mono">${esc(dom || "link")} &#8599;</a>` : "-"}</td>

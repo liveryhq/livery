@@ -246,7 +246,7 @@ def test_a_version_on_fewer_hosts_than_the_lock_covers_refuses_naming_the_host(
     (root / "workshop.toml").write_text(
         "[workspace]\n\n"
         '[toolroom]\nindex = "records"\n'
-        'hosts = ["linux-x64", "macos-arm"]\n'
+        'hosts = ["linux-x64", "macos-arm64"]\n'
         'requires = ["tea>=1.1"]\n'
     )
     assert _tools.write_lock(root).tools["tea"].version == "1.1.0"
@@ -856,14 +856,16 @@ def test_a_scope_no_locked_host_matches_locks_nothing_and_says_so(
     # The refusal first: a scope token that is no host, named with its site.
     root = _workspace(tmp_path, monkeypatch, tools='requires = ["tea@windwos"]\n')
     _records(root, _tea())
-    with pytest.raises(Failed, match=r"workshop.toml: 'windwos' in 'tea@windwos'"):
+    with pytest.raises(
+        Failed, match=r"workshop.toml: token 'windwos' in 'tea@windwos'"
+    ):
         _tools.write_lock(root)
     # A scope reaching none of the locked hosts: the tool is not locked,
     # and the lock says which requirement went unmet.
     (root / "workshop.toml").write_text(
         "[workspace]\n\n"
         '[toolroom]\nindex = "records"\n'
-        'hosts = ["linux-x64", "macos-arm"]\n'
+        'hosts = ["linux-x64", "macos-arm64"]\n'
         'requires = ["tea@windows"]\n'
     )
     lock = _tools.write_lock(root)
@@ -953,8 +955,10 @@ def test_a_runtime_inherits_the_scope_of_the_tool_that_runs_on_it(
     added = _tools.with_runtimes(
         (Requirement.parse("dotnet_coverage@windows", site="s"),), listing
     )
+    from livery.toolroom import Scope
+
     assert added[-1] == Requirement(
-        "dotnet", site="dotnet_coverage (dotnet)", hosts=("windows",)
+        "dotnet", site="dotnet_coverage (dotnet)", scope=Scope(("windows",))
     )
     # A site requiring the SDK everywhere needs no scoped copy.
     everywhere = _tools.with_runtimes(
@@ -1005,7 +1009,7 @@ def test_a_native_member_requires_the_msvc_measurer_only_while_coverage_is_liste
     # The absence first: without coverage the native build is not
     # measured, so no Windows host requires Microsoft's engine, and the
     # lock holds neither it nor the SDK it runs on.
-    for host in ("windows-x64", "windows-arm"):
+    for host in ("windows-x64", "windows-arm64"):
         assert "dotnet_coverage" not in _tools.tool_names(root, host)
     assert not {"dotnet_coverage", "dotnet"} & set(_tools.write_lock(root).tools)
     # Listed, cmake measures for coverage: its [for.coverage] table
@@ -1018,12 +1022,12 @@ def test_a_native_member_requires_the_msvc_measurer_only_while_coverage_is_liste
         '[workspace]\nextensions = ["cmake", "conan", "coverage"]\n\n'
         '[toolroom]\nindex = "records"\n'
     )
-    for host in ("windows-x64", "windows-arm"):
+    for host in ("windows-x64", "windows-arm64"):
         assert "dotnet_coverage" in _tools.tool_names(root, host)
-    for host in ("linux-x64", "macos-arm"):
+    for host in ("linux-x64", "macos-arm64"):
         assert "dotnet_coverage" not in _tools.tool_names(root, host)
     (found,) = [r for r in _tools.requirements(root) if r.name == "dotnet_coverage"]
-    assert (found.site, found.hosts) == ("extension cmake", ("windows",))
+    assert (found.site, found.scope.include) == ("extension cmake", ("windows",))
     lock = _tools.write_lock(root)
     windows = tuple(host for host in HOSTS if host.startswith("windows-"))
     assert lock.tools["dotnet_coverage"].on == windows
@@ -1036,7 +1040,7 @@ def test_a_tool_locked_for_other_hosts_is_skipped_here_and_its_receipt_swept(
     from livery.toolroom import Store, StoreError
     from workshop_hosts import HERE
 
-    elsewhere = "linux-x64" if HERE != "linux-x64" else "macos-arm"
+    elsewhere = "linux-x64" if HERE != "linux-x64" else "macos-arm64"
     root = _workspace(tmp_path, monkeypatch, tools=f'requires = ["tea@{elsewhere}"]\n')
     _records(root, _tea())
     _tools.write_lock(root)
@@ -1080,7 +1084,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
     from livery.toolroom import Store, StoreError
     from workshop_hosts import HERE
 
-    elsewhere = "linux-x64" if HERE != "linux-x64" else "macos-arm"
+    elsewhere = "linux-x64" if HERE != "linux-x64" else "macos-arm64"
     root = _workspace(
         tmp_path,
         monkeypatch,
@@ -1129,7 +1133,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
 def test_the_supported_hosts_read_the_scope_tokens_and_refuse_a_bad_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.toolroom import HOSTS
+    from livery.toolroom import DEFAULT_HOSTS, HOSTS
 
     monkeypatch.setattr(_tools, "DEFAULT_HOSTS", ())
     root = _workspace(tmp_path, monkeypatch)
@@ -1142,25 +1146,29 @@ def test_the_supported_hosts_read_the_scope_tokens_and_refuse_a_bad_list(
     # The refusals first: a token that is no host, an empty list, and
     # a list that removes every host.
     declare('["macos", "bsd"]')
-    with pytest.raises(Failed, match=r"\[toolroom\] hosts: 'bsd' in .* is neither"):
+    with pytest.raises(
+        Failed, match=r"\[toolroom\] hosts: token 'bsd' in .* is neither"
+    ):
         _tools.supported_hosts(root)
     declare("[]")
-    with pytest.raises(Failed, match=r"\[toolroom\] hosts is empty"):
+    with pytest.raises(Failed, match=r"\[toolroom\] hosts: host list is empty"):
         _tools.supported_hosts(root)
     declare('["!linux", "!macos", "!windows"]')
     with pytest.raises(Failed, match=r"leaves no host"):
         _tools.supported_hosts(root)
-    # Undeclared, every host key, in the store's order.
+    # Undeclared, the six default host keys in ASCII order; "all" expands to all 8.
     (root / "workshop.toml").write_text(
         '[workspace]\n\n[toolroom]\nindex = "records"\n'
     )
+    assert _tools.supported_hosts(root) == DEFAULT_HOSTS
+    declare('["all"]')
     assert _tools.supported_hosts(root) == HOSTS
-    # A platform reaches both its hosts; a removal alone starts from all.
+    # A platform reaches both its hosts; a removal alone starts from default hosts.
     declare('["macos", "linux-x64"]')
-    assert _tools.supported_hosts(root) == ("macos-arm", "macos-x64", "linux-x64")
-    declare('["!windows-arm"]')
+    assert _tools.supported_hosts(root) == ("linux-x64", "macos-arm64", "macos-x64")
+    declare('["!windows-arm64"]')
     assert _tools.supported_hosts(root) == tuple(
-        host for host in HOSTS if host != "windows-arm"
+        host for host in DEFAULT_HOSTS if host != "windows-arm64"
     )
 
 

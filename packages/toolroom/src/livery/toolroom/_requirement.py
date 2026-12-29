@@ -1,22 +1,21 @@
-"""The one requirement grammar: ``name[options]?<constraints>@scope``, parsed once.
+"""The one requirement grammar: ``name?<constraints>@scope``, parsed once.
 
 Every site that names a tool or an extension spells it the same way,
-and [livery.toolroom.Spec][] is the one parser:
+and [livery.toolroom.Requirement][] is the one parser:
 
-- ``[...]`` names options: a tool's profile, or an extension's
-  switches;
 - ``?`` marks the requirement optional;
 - ``<constraints>`` is one or more comma-separated version constraints
   using ``>=``, ``>``, ``<=``, ``<``, ``==``, ``!=`` (plus ``==X.*``
   and ``!=X.*`` prefix wildcards);
-- ``@scope`` limits it to some hosts: comma-separated platforms
-  (``windows``) or host keys (``windows-x64``), each excluded with a
-  leading ``!``.
+- ``@scope`` limits it to some hosts: comma-separated scope families
+  (``linux``, ``linux-glibc``, ``linux-musl``, ``macos``, ``windows``)
+  or host keys (``windows-x64``, ``linux-x64-musl``), each excluded
+  with a leading ``!``.
 
 The parser enforces the grammar alone. What a site allows of it
-(constraints, options, ``?``) is the site's own rule, so a refusal
-there names the site. [livery.toolroom.Scope][] resolves a scope
-against the hosts a workspace supports.
+(constraints, ``?``, scope) is the site's own rule, so a refusal there
+names the site. [livery.toolroom.Scope][] resolves a scope against the
+hosts a workspace supports.
 """
 
 from __future__ import annotations
@@ -24,11 +23,22 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import ClassVar
 
-from livery.toolroom._record import HOSTS, PLATFORMS, version_key
+from livery.toolroom._errors import ToolroomError
+from livery.toolroom._record import HOSTS, version_key
 
 CONSTRAINT_OPS: tuple[str, ...] = (">=", ">", "<=", "<", "==", "!=")
 """Supported version constraint operators."""
+
+SCOPE_FAMILIES: dict[str, tuple[str, ...]] = {
+    "linux": ("linux-arm64", "linux-arm64-musl", "linux-x64", "linux-x64-musl"),
+    "linux-glibc": ("linux-arm64", "linux-x64"),
+    "linux-musl": ("linux-arm64-musl", "linux-x64-musl"),
+    "macos": ("macos-arm64", "macos-x64"),
+    "windows": ("windows-arm64", "windows-x64"),
+}
+"""Named host families accepted inside ``@scope`` and ``[toolroom] hosts``."""
 
 _OPS_BY_LEN: tuple[str, ...] = (">=", "<=", "==", "!=", ">", "<")
 _SUPPORTED_MSG = "supported operators are >=, >, <=, <, ==, != (plus ==X.* and !=X.*)"
@@ -36,16 +46,25 @@ _TARGET_RE = re.compile(r"^[0-9][A-Za-z0-9._+\-]*$")
 
 _HEAD = re.compile(
     r"^\s*(?P<name>[A-Za-z0-9_.\-]+)\s*"
-    r"(?:\[(?P<options>[^\]]*)\])?\s*"
     r"(?P<optional>\?)?\s*"
     r"(?P<tail>.*?)\s*$"
 )
 
-_OPTION = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
+class RequirementError(ToolroomError, ValueError):
+    """A spelling the requirement grammar rejects, tagged with a closed code."""
 
-class SpecError(ValueError):
-    """A spelling the requirement grammar does not read; the message names why."""
+    CODES: ClassVar[tuple[str, ...]] = (
+        "empty_constraint",
+        "empty_scope",
+        "invalid_requirement",
+        "invalid_target",
+        "invalid_wildcard",
+        "missing_operator",
+        "missing_target",
+        "unknown_scope_token",
+        "unsupported_operator",
+    )
 
 
 def _padded_pair(
@@ -94,30 +113,35 @@ def _validate_constraint(
 ) -> None:
     context = f" in {spelled!r}" if spelled else ""
     if op not in CONSTRAINT_OPS:
-        raise SpecError(
-            f"{where}: {op!r}{context} is not a supported operator; {_SUPPORTED_MSG}"
+        raise RequirementError(
+            f"{where}: operator {op!r}{context} is not supported; {_SUPPORTED_MSG}",
+            code="unsupported_operator",
         )
     if prefix_wildcard:
         if op not in ("==", "!="):
-            raise SpecError(
-                f"{where}: {op}{target}.*{context}: wildcard '.*' is only supported"
-                " with '==' or '!='"
+            raise RequirementError(
+                f"{where}: {op}{target}.*{context}: trailing wildcard '.*' is only"
+                " supported with '==' or '!='",
+                code="invalid_wildcard",
             )
         if not _is_digit_dotted(target):
-            raise SpecError(
+            raise RequirementError(
                 f"{where}: {op}{target}.*{context}: wildcard '.*' requires"
-                " dot-separated ASCII digits before '.*'"
+                f" dot-separated ASCII digits before '.*', got {target!r}",
+                code="invalid_wildcard",
             )
         return
     if "*" in target:
-        raise SpecError(
+        raise RequirementError(
             f"{where}: {op}{target}{context}: wildcard '*' is only supported as"
-            " trailing '.*' with '==' or '!='"
+            " trailing '.*' with '==' or '!='",
+            code="invalid_wildcard",
         )
     if not _TARGET_RE.match(target) or version_key(target)[0] == ():
-        raise SpecError(
+        raise RequirementError(
             f"{where}: {op}{target}{context}: {target!r} is not a numeric version"
-            " target"
+            " target (expected digits such as '22' or '2.40.1')",
+            code="invalid_target",
         )
 
 
@@ -152,21 +176,23 @@ class Constraint:
             spelled: The whole spelling the clause came from, for refusals.
 
         Raises:
-            SpecError: for unsupported operators, malformed wildcards, or
+            RequirementError: for unsupported operators, malformed wildcards, or
                 empty/non-numeric targets.
         """
         whole = spelled or clause
         raw = clause.strip()
         if not raw:
-            raise SpecError(
-                f"{where}: {whole!r} has an empty constraint clause; {_SUPPORTED_MSG}"
+            raise RequirementError(
+                f"{where}: {whole!r} has an empty constraint clause; {_SUPPORTED_MSG}",
+                code="empty_constraint",
             )
         if raw.startswith(("~=", "^", "~")) or (
             raw.startswith("=") and not raw.startswith("==")
         ):
-            raise SpecError(
+            raise RequirementError(
                 f"{where}: {raw!r} in {whole!r} uses an unsupported operator;"
-                f" {_SUPPORTED_MSG}"
+                f" {_SUPPORTED_MSG}",
+                code="unsupported_operator",
             )
         op = ""
         rest = ""
@@ -176,37 +202,43 @@ class Constraint:
                 rest = raw[len(candidate) :].strip()
                 break
         if not op:
-            raise SpecError(
+            raise RequirementError(
                 f"{where}: {raw!r} in {whole!r} has no supported operator;"
-                f" {_SUPPORTED_MSG}"
+                f" {_SUPPORTED_MSG}",
+                code="missing_operator",
             )
         if not rest:
-            raise SpecError(
-                f"{where}: {raw!r} in {whole!r} names no version after {op!r};"
-                f" {_SUPPORTED_MSG}"
+            raise RequirementError(
+                f"{where}: {raw!r} in {whole!r} names no version target after {op!r};"
+                f" {_SUPPORTED_MSG}",
+                code="missing_target",
             )
         if rest.endswith(".*"):
             if op not in ("==", "!="):
-                raise SpecError(
-                    f"{where}: {raw!r} in {whole!r}: wildcard '.*' is only supported"
-                    " with '==' or '!='"
+                raise RequirementError(
+                    f"{where}: {raw!r} in {whole!r}: trailing wildcard '.*' is only"
+                    " supported with '==' or '!='",
+                    code="invalid_wildcard",
                 )
             base = rest[:-2]
             if not _is_digit_dotted(base):
-                raise SpecError(
+                raise RequirementError(
                     f"{where}: {raw!r} in {whole!r}: wildcard '.*' requires"
-                    " dot-separated ASCII digits before '.*'"
+                    f" dot-separated ASCII digits before '.*', got {base!r}",
+                    code="invalid_wildcard",
                 )
             return cls(op, base, prefix_wildcard=True)
         if "*" in rest:
-            raise SpecError(
+            raise RequirementError(
                 f"{where}: {raw!r} in {whole!r}: wildcard '*' is only supported as"
-                " trailing '.*' with '==' or '!='"
+                " trailing '.*' with '==' or '!='",
+                code="invalid_wildcard",
             )
         if not _TARGET_RE.match(rest) or version_key(rest)[0] == ():
-            raise SpecError(
+            raise RequirementError(
                 f"{where}: {raw!r} in {whole!r}: {rest!r} is not a numeric version"
-                " target"
+                " target (expected digits such as '22' or '2.40.1')",
+                code="invalid_target",
             )
         return cls(op, rest, prefix_wildcard=False)
 
@@ -240,8 +272,14 @@ class Constraint:
 
 
 def _matches(host: str, tokens: tuple[str, ...]) -> bool:
-    """Whether *host* is one of *tokens*, by its key or by its platform."""
-    return host in tokens or host.partition("-")[0] in tokens
+    """Whether *host* is matched by any host key or scope family in *tokens*."""
+    for token in tokens:
+        if host == token:
+            return True
+        family = SCOPE_FAMILIES.get(token)
+        if family is not None and host in family:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -249,9 +287,9 @@ class Scope:
     """The hosts a requirement is limited to, as written after ``@``.
 
     Attributes:
-        include: The platforms and host keys named without ``!``; empty
+        include: The scope families and host keys named without ``!``; empty
             for every supported host.
-        exclude: The platforms and host keys named with ``!``.
+        exclude: The scope families and host keys named with ``!``.
     """
 
     include: tuple[str, ...] = ()
@@ -264,31 +302,33 @@ class Scope:
         """The scope comma-separated *text* spells, every token checked.
 
         Args:
-            text: The tokens after ``@``, ``linux,!linux-arm`` say.
+            text: The tokens after ``@``, such as ``linux,!linux-arm64``.
             where: The site a refusal names.
             spelled: The whole spelling the scope came from, for a
                 refusal; *text* itself when empty.
 
         Raises:
-            SpecError: for a scope naming no token, or a token that is
-                neither a platform nor a host key.
+            RequirementError: for a scope naming no token, or a token that is
+                neither a scope family nor a host key.
         """
         whole = spelled or text
         tokens = tuple(token.strip() for token in text.split(",") if token.strip())
         if not tokens:
-            raise SpecError(
-                f"{where}: {whole!r} names no host after @; a scope names a"
-                f" platform ({', '.join(PLATFORMS)}) or a host key"
-                f" ({', '.join(HOSTS)})"
+            raise RequirementError(
+                f"{where}: {whole!r} names no host after '@'; a scope names a family"
+                f" ({', '.join(SCOPE_FAMILIES)}) or a host key ({', '.join(HOSTS)})",
+                code="empty_scope",
             )
         include: list[str] = []
         exclude: list[str] = []
         for token in tokens:
             name = token.removeprefix("!")
-            if name not in PLATFORMS and name not in HOSTS:
-                raise SpecError(
-                    f"{where}: {name!r} in {whole!r} is neither a platform"
-                    f" ({', '.join(PLATFORMS)}) nor a host key ({', '.join(HOSTS)})"
+            if name not in SCOPE_FAMILIES and name not in HOSTS:
+                raise RequirementError(
+                    f"{where}: token {name!r} in {whole!r} is neither a scope family"
+                    f" ({', '.join(SCOPE_FAMILIES)}) nor a host key"
+                    f" ({', '.join(HOSTS)})",
+                    code="unknown_scope_token",
                 )
             (exclude if token.startswith("!") else include).append(name)
         return cls(tuple(include), tuple(exclude))
@@ -317,102 +357,94 @@ class Scope:
 
 
 @dataclass(frozen=True)
-class Spec:
-    """One requirement as the grammar spells it: ``name[options]?<constraints>@scope``.
+class Requirement:
+    """One site's requirement: ``name?<constraints>@scope``.
 
     Attributes:
-        name: The tool's or the extension's name.
-        options: The names inside ``[...]``, in their order.
+        name: The tool's or extension's name.
         optional: Whether ``?`` marks it optional.
-        floor: The highest ``>=`` floor target; empty when no ``>=``
-            comparator is declared.
-        scope: The hosts it is limited to; empty for every host.
         constraints: Parsed version constraints in declaration order.
+        scope: The hosts it is limited to; empty for every supported host.
+        site: Where the requirement was declared, for refusals.
     """
 
     name: str
-    options: tuple[str, ...] = ()
     optional: bool = False
-    floor: str = ""
-    scope: Scope = field(default_factory=Scope)
     constraints: tuple[Constraint, ...] = ()
+    scope: Scope = field(default_factory=Scope)
+    site: str = ""
 
-    def __post_init__(self) -> None:
-        if self.floor and not self.constraints:
-            object.__setattr__(
-                self, "constraints", (Constraint.parse(f">={self.floor}"),)
-            )
-        elif self.constraints and not self.floor:
-            object.__setattr__(self, "floor", _highest_floor(self.constraints))
+    @property
+    def floor(self) -> str:
+        """The highest ``>=`` target in ``constraints``, or empty string."""
+        return _highest_floor(self.constraints)
 
     @classmethod
-    def parse(cls, text: str, *, where: str = "a requirement") -> Spec:
-        """The requirement *text* spells.
+    def parse(cls, text: str, *, site: str = "", where: str = "") -> Requirement:
+        """Parse ``name?<constraints>@scope``.
 
         Args:
-            text: ``ruff``, ``llvm[slim]>=20,<21``, ``docker?@!windows``.
-            where: The site a refusal names: the one that declared it.
+            text: ``ruff``, ``node>=22,<23@linux-glibc``, ``docker?@!windows``.
+            site: Logical declaration site stored on the returned `Requirement`.
+            where: Override label for refusal messages (defaults to *site*).
 
         Raises:
-            SpecError: for a spelling the grammar does not read, an
-                empty or malformed option, an invalid constraint, or a
-                scope [livery.toolroom.Scope.parse][] refuses.
+            RequirementError: for malformed syntax, bracketed options, invalid
+                constraints, or unknown scope tokens.
         """
+        label = where or site or "a requirement"
         if "@" in text:
             head, scope_text = text.split("@", 1)
-            scope = Scope.parse(scope_text, where=where, spelled=text)
+            scope = Scope.parse(scope_text, where=label, spelled=text)
         else:
             head = text
             scope = Scope()
         found = _HEAD.match(head)
         if found is None:
-            raise SpecError(
-                f"{where}: {text!r} is not a requirement; spell it"
-                " `name[options]?<constraints>@scope`, every part after the name"
-                " optional"
+            raise RequirementError(
+                f"{label}: {text!r} is not a valid requirement; spell it"
+                " `name?<constraints>@scope` with every part after the name optional",
+                code="invalid_requirement",
             )
         tail = found["tail"]
-        if "[" in tail or "]" in tail:
-            raise SpecError(
-                f"{where}: {text!r} is not a requirement; spell it"
-                " `name[options]?<constraints>@scope`, every part after the name"
-                " optional"
+        if "[" in text or "]" in text or "[" in tail or "]" in tail:
+            raise RequirementError(
+                f"{label}: {text!r} contains brackets; requirement options are not"
+                " supported, spell it `name?<constraints>@scope`",
+                code="invalid_requirement",
             )
-        options: tuple[str, ...] = ()
-        if found["options"] is not None:
-            options = tuple(part.strip() for part in found["options"].split(","))
-            bad = [option for option in options if not _OPTION.match(option)]
-            if bad:
-                raise SpecError(
-                    f"{where}: {text!r} names an option that is not a name:"
-                    f" {', '.join(repr(option) for option in bad)}"
-                )
         constraints: tuple[Constraint, ...] = ()
         if tail:
             clauses = tail.split(",")
             parsed: list[Constraint] = []
             for raw_clause in clauses:
                 if not raw_clause.strip():
-                    raise SpecError(
-                        f"{where}: {text!r} has an empty constraint clause;"
-                        f" {_SUPPORTED_MSG}"
+                    raise RequirementError(
+                        f"{label}: {text!r} has an empty constraint clause;"
+                        f" {_SUPPORTED_MSG}",
+                        code="empty_constraint",
                     )
-                parsed.append(Constraint.parse(raw_clause, where=where, spelled=text))
+                parsed.append(Constraint.parse(raw_clause, where=label, spelled=text))
             constraints = tuple(parsed)
         return cls(
-            found["name"],
-            options,
-            found["optional"] is not None,
-            _highest_floor(constraints),
-            scope,
-            constraints,
+            name=found["name"],
+            optional=found["optional"] is not None,
+            constraints=constraints,
+            scope=scope,
+            site=site,
         )
 
+    def satisfied_by(self, version: str) -> bool:
+        """Whether *version* satisfies every declared constraint."""
+        return all(constraint.satisfied_by(version) for constraint in self.constraints)
+
+    def on(self, locked: Iterable[str]) -> tuple[str, ...]:
+        """The hosts of *locked* this requirement applies to, in their order."""
+        return self.scope.hosts(locked)
+
     def __str__(self) -> str:
-        """The requirement as the grammar spells it."""
+        """The canonical requirement spelling."""
         spelled = self.name
-        if self.options:
-            spelled += f"[{','.join(self.options)}]"
         if self.optional:
             spelled += "?"
         if self.constraints:

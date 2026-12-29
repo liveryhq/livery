@@ -136,7 +136,7 @@ def test_a_host_pass_hands_its_children_the_environments_own_token(
             "mode": "host",
             "forge": "gitea",
             "url": "http://localhost:43210",
-            "labels": ["scratch-macos-arm-01", "macos"],
+            "labels": ["scratch-macos-arm64-01", "macos"],
         }
     )
     target.write_secrets({"FORGE_TOKEN": "token-abc"})
@@ -155,7 +155,7 @@ def test_a_host_pass_hands_its_children_the_environments_own_token(
             "host",
             "http://localhost:43210",
             "token-abc",
-            "scratch-macos-arm-01",
+            "scratch-macos-arm64-01",
         )
         == _e2e.CURRENT
     )

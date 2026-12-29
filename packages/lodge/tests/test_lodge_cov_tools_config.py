@@ -145,8 +145,8 @@ def test_tools_sync_and_binary_materialization_and_errors(
 
     data_root = tmp_path / "data"
     real_host = Store(Home(data_root / "toolroom")).host
-    foreign_host = "macos-arm" if real_host == "linux-x64" else "linux-x64"
-    unsupported_host = "linux-arm"
+    foreign_host = "macos-arm64" if real_host == "linux-x64" else "linux-x64"
+    unsupported_host = "linux-arm64"
     monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data_root)
     monkeypatch.setattr(tools_mod, "data_dir", lambda: data_root)
     monkeypatch.setattr(tools_mod, "this_host", lambda: real_host)

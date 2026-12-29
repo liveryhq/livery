@@ -32,6 +32,8 @@ export interface HostDeployment {
   shims?: Record<string, string>;
   env?: Record<string, string>;
   exclude?: string[];
+  libc?: string;
+  min_glibc?: string;
 }
 
 export interface VersionEntry {

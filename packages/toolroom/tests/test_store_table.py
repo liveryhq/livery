@@ -8,11 +8,13 @@ from pathlib import Path
 import pytest
 
 from livery.toolroom import (
+    DEFAULT_HOSTS,
     HOSTS,
     MODES,
     SCHEMA_FRAGMENT,
     TABLE,
     TableError,
+    parse_glibc,
     parse_hosts,
     read_table,
 )
@@ -22,18 +24,21 @@ from livery.toolroom import (
 
 def test_a_file_that_is_not_toml_refuses_naming_it(tmp_path: Path) -> None:
     (tmp_path / "toolroom.toml").write_text("[toolroom\n", encoding="utf-8")
-    with pytest.raises(TableError, match=r"toolroom\.toml: not TOML: "):
+    with pytest.raises(TableError) as caught:
         read_table(tmp_path)
+    assert caught.value.code == "invalid_toml"
+    assert "toolroom.toml" in str(caught.value)
 
 
 def test_a_toolroom_key_that_is_no_table_refuses_naming_the_file(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "workshop.toml").write_text('toolroom = "ruff"\n', encoding="utf-8")
-    with pytest.raises(
-        TableError, match=r"workshop\.toml: \[toolroom\] is str; it must be a table"
-    ):
+    with pytest.raises(TableError) as caught:
         read_table(tmp_path)
+    assert caught.value.code == "invalid_type"
+    assert "workshop.toml" in str(caught.value)
+    assert "str" in str(caught.value)
 
 
 def test_both_workshop_and_toolroom_toml_refuse_naming_both(tmp_path: Path) -> None:
@@ -43,10 +48,11 @@ def test_both_workshop_and_toolroom_toml_refuse_naming_both(tmp_path: Path) -> N
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\n\n[toolroom]\nrequires = ["git"]\n', encoding="utf-8"
     )
-    with pytest.raises(
-        TableError, match=r"both workshop\.toml and toolroom\.toml exist"
-    ):
+    with pytest.raises(TableError) as caught:
         read_table(tmp_path)
+    assert caught.value.code == "conflicting_configs"
+    assert "workshop.toml" in str(caught.value)
+    assert "toolroom.toml" in str(caught.value)
 
 
 def test_unknown_key_and_wrong_types_refuse_in_standalone_toolroom_toml(
@@ -54,28 +60,34 @@ def test_unknown_key_and_wrong_types_refuse_in_standalone_toolroom_toml(
 ) -> None:
     config = tmp_path / "toolroom.toml"
     config.write_text('[toolroom]\nunknown = "x"\n', encoding="utf-8")
-    with pytest.raises(
-        TableError, match=r"toolroom\.toml: \[toolroom\]: unknown key 'unknown'"
-    ):
+    with pytest.raises(TableError) as caught:
         read_table(tmp_path)
+    assert caught.value.code == "unknown_key"
+    assert "unknown" in str(caught.value)
 
     config.write_text('[toolroom]\nrequires = "ruff"\n', encoding="utf-8")
-    with pytest.raises(TableError, match=r"requires must be a list of strings"):
+    with pytest.raises(TableError) as caught:
         read_table(tmp_path)
+    assert caught.value.code == "invalid_type"
+    assert "requires" in str(caught.value)
 
     config.write_text("[toolroom]\nindex = 42\n", encoding="utf-8")
-    with pytest.raises(TableError, match=r"index is int; it must be a string"):
+    with pytest.raises(TableError) as caught:
         read_table(tmp_path)
+    assert caught.value.code == "invalid_type"
+    assert "index" in str(caught.value)
 
     config.write_text('[toolroom]\nmodes = "link"\n', encoding="utf-8")
-    with pytest.raises(TableError, match=r"modes is str; it must be a table"):
+    with pytest.raises(TableError) as caught:
         read_table(tmp_path)
+    assert caught.value.code == "invalid_type"
+    assert "modes" in str(caught.value)
 
     config.write_text('[toolroom.modes]\nruff = "symlink"\n', encoding="utf-8")
-    with pytest.raises(
-        TableError, match=r"modes\.ruff is 'symlink'; expected one of link, path, none"
-    ):
+    with pytest.raises(TableError) as caught:
         read_table(tmp_path)
+    assert caught.value.code == "invalid_value"
+    assert "symlink" in str(caught.value)
 
 
 def test_explicit_config_path_reads_that_file_and_refuses_when_missing(
@@ -90,10 +102,10 @@ def test_explicit_config_path_reads_that_file_and_refuses_when_missing(
         "records": "local/recs",
         "overrides": ["git"],
     }
-    with pytest.raises(
-        TableError, match=r"missing\.toml: configuration file not found"
-    ):
+    with pytest.raises(TableError) as caught:
         read_table(tmp_path, path=tmp_path / "missing.toml")
+    assert caught.value.code == "missing_config"
+    assert "missing.toml" in str(caught.value)
 
 
 # --- the reader -----------------------------------------------------------------
@@ -110,34 +122,74 @@ def test_toolroom_toml_holds_the_table_where_there_is_no_workshop_toml(
 ) -> None:
     (tmp_path / "toolroom.toml").write_text(
         '[toolroom]\nindex = "records"\nrequires = ["ruff>=0.16"]\n'
-        'hosts = ["macos", "linux-x64"]\n',
+        'hosts = ["macos", "linux-x64"]\nglibc = "2.28"\n',
         encoding="utf-8",
     )
     assert read_table(tmp_path) == {
         "index": "records",
         "requires": ["ruff>=0.16"],
         "hosts": ["macos", "linux-x64"],
+        "glibc": "2.28",
     }
 
 
+def test_parse_glibc_accepts_versions_and_refuses_bad_values(tmp_path: Path) -> None:
+    assert parse_glibc("2.28") == "2.28"
+    assert parse_glibc(" 2.34.1 ") == "2.34.1"
+    for bad in ("2", "glibc-2.28", "2.x", ""):
+        with pytest.raises(TableError) as caught:
+            parse_glibc(bad)
+        assert caught.value.code == "invalid_glibc"
+    config = tmp_path / "toolroom.toml"
+    config.write_text('[toolroom]\nglibc = "bad"\n', encoding="utf-8")
+    with pytest.raises(TableError) as caught:
+        read_table(tmp_path)
+    assert caught.value.code == "invalid_glibc"
+
+
 def test_parse_hosts_reads_scope_tokens_and_refuses_invalid_values() -> None:
-    assert parse_hosts({}) == HOSTS
-    assert parse_hosts({"hosts": ["macos", "linux-x64"]}) == (
-        "macos-arm",
-        "macos-x64",
+    assert parse_hosts({}) == DEFAULT_HOSTS
+    assert parse_hosts({"hosts": ["all"]}) == HOSTS
+    assert parse_hosts({"hosts": ["all", "!windows"]}) == (
+        "linux-arm64",
+        "linux-arm64-musl",
         "linux-x64",
+        "linux-x64-musl",
+        "macos-arm64",
+        "macos-x64",
     )
-    assert parse_hosts({"hosts": ["!windows-arm"]}) == tuple(
-        h for h in HOSTS if h != "windows-arm"
+    assert parse_hosts({"hosts": ["all", "!windows", "windows-x64"]}) == (
+        "linux-arm64",
+        "linux-arm64-musl",
+        "linux-x64",
+        "linux-x64-musl",
+        "macos-arm64",
+        "macos-x64",
     )
-    with pytest.raises(TableError, match="is empty"):
-        parse_hosts({"hosts": []})
-    with pytest.raises(TableError, match="must be a list of strings"):
-        parse_hosts({"hosts": "linux-x64"})
-    with pytest.raises(TableError, match="leaves no host"):
-        parse_hosts({"hosts": ["!linux", "!macos", "!windows"]})
-    with pytest.raises(TableError, match="is neither"):
-        parse_hosts({"hosts": ["bsd"]})
+    assert parse_hosts({"hosts": ["macos", "linux-x64"]}) == (
+        "linux-x64",
+        "macos-arm64",
+        "macos-x64",
+    )
+    assert parse_hosts({"hosts": ["linux-musl"]}) == (
+        "linux-arm64-musl",
+        "linux-x64-musl",
+    )
+    assert parse_hosts({"hosts": ["!windows-arm64"]}) == tuple(
+        h for h in DEFAULT_HOSTS if h != "windows-arm64"
+    )
+    for bad_table, expected_code in (
+        ({"hosts": []}, "empty_hosts"),
+        ({"hosts": ["!all"]}, "empty_hosts"),
+        ({"hosts": ["!all", "!windows"]}, "empty_hosts"),
+        ({"hosts": "linux-x64"}, "invalid_type"),
+        ({"hosts": [""]}, "invalid_host_token"),
+        ({"hosts": ["!linux", "!macos", "!windows"]}, "empty_hosts"),
+        ({"hosts": ["bsd"]}, "invalid_host_token"),
+    ):
+        with pytest.raises(TableError) as caught:
+            parse_hosts(bad_table)
+        assert caught.value.code == expected_code, (bad_table, caught.value.code)
 
 
 # --- the schema fragment --------------------------------------------------------
@@ -182,18 +234,17 @@ def test_parse_exclude_newer_durations_timestamps_and_refusals() -> None:
         2026, 11, 1, 6, 30, 0, tzinfo=UTC
     )
 
-    with pytest.raises(TableError, match="empty value"):
-        parse_exclude_newer("   ")
-    with pytest.raises(TableError, match="unsupported duration unit"):
-        parse_exclude_newer("1m")
-    with pytest.raises(TableError, match="must be positive"):
-        parse_exclude_newer("0d")
-    with pytest.raises(TableError, match="invalid date"):
-        parse_exclude_newer("2026-02-30")
-    with pytest.raises(TableError, match="invalid value"):
-        parse_exclude_newer("last-month")
-    with pytest.raises(TableError, match="must include a timezone"):
-        parse_exclude_newer("2026-11-01T12:00:00")
+    for bad in (
+        "   ",
+        "1m",
+        "0d",
+        "2026-02-30",
+        "last-month",
+        "2026-11-01T12:00:00",
+    ):
+        with pytest.raises(TableError) as caught:
+            parse_exclude_newer(bad)
+        assert caught.value.code == "invalid_exclude_newer"
 
 
 def test_parse_stub_targets_and_eager_validation(tmp_path: Path) -> None:
@@ -204,23 +255,25 @@ def test_parse_stub_targets_and_eager_validation(tmp_path: Path) -> None:
     assert parse_stub_targets({}) == {}
     assert parse_stub_targets({"stubs": {"python": "typings"}}) == {"python": "typings"}
 
-    with pytest.raises(TableError, match="must be a table"):
+    with pytest.raises(TableError) as caught_tbl:
         parse_stub_targets({"stubs": "typings"})
-    with pytest.raises(TableError, match="unknown stub target 'rust'"):
+    assert caught_tbl.value.code == "invalid_type"
+    with pytest.raises(TableError) as caught_tgt:
         parse_stub_targets({"stubs": {"rust": "out"}})
-    with pytest.raises(TableError, match="must be a string"):
+    assert caught_tgt.value.code == "unknown_stub_target"
+    with pytest.raises(TableError) as caught_type:
         parse_stub_targets({"stubs": {"python": 1}})
+    assert caught_type.value.code == "invalid_type"
 
     config = tmp_path / "toolroom.toml"
-    config.write_text('[toolroom.stubs]\nrust = "out"\n', encoding="utf-8")
-    with pytest.raises(TableError, match="unknown stub target 'rust'"):
-        read_table(tmp_path)
-    config.write_text('[toolroom.stubs]\npython = "../outside"\n', encoding="utf-8")
-    with pytest.raises(TableError, match="must not traverse outside"):
-        read_table(tmp_path)
-    config.write_text('[toolroom.stubs]\npython = "."\n', encoding="utf-8")
-    with pytest.raises(TableError, match="must name a subdirectory"):
-        read_table(tmp_path)
-    config.write_text('[toolroom.stubs]\npython = "/abs"\n', encoding="utf-8")
-    with pytest.raises(TableError, match="must be relative"):
-        read_table(tmp_path)
+    for content, expected_code in (
+        ('[toolroom.stubs]\nrust = "out"\n', "unknown_stub_target"),
+        ('[toolroom.stubs]\npython = "../outside"\n', "invalid_stub_path"),
+        ('[toolroom.stubs]\npython = "."\n', "invalid_stub_path"),
+        ('[toolroom.stubs]\npython = "/abs"\n', "invalid_stub_path"),
+        ('[toolroom.stubs]\npython = "   "\n', "invalid_stub_path"),
+    ):
+        config.write_text(content, encoding="utf-8")
+        with pytest.raises(TableError) as caught:
+            read_table(tmp_path)
+        assert caught.value.code == expected_code, content

@@ -161,10 +161,13 @@ def test_preview_edge_cases_and_static_index(
 
 def test_runners_platform_and_network_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cover RunnerSpec.docker_platform, unsupported host arch, and network probes."""
-    host_spec = RunnerSpec(kind="host", arch="macos-arm", emulated=False, raw="host")
+    host_spec = RunnerSpec(kind="host", arch="macos-arm64", emulated=False, raw="host")
     assert host_spec.docker_platform == ""
     arm_spec = RunnerSpec(
-        kind="container", arch="linux-arm", emulated=False, raw="container:linux-arm"
+        kind="container",
+        arch="linux-arm64",
+        emulated=False,
+        raw="container:linux-arm64",
     )
     assert arm_spec.docker_platform == "linux/arm64"
     other_spec = RunnerSpec(
@@ -173,7 +176,7 @@ def test_runners_platform_and_network_probes(monkeypatch: pytest.MonkeyPatch) ->
     assert other_spec.docker_platform == ""
 
     with pytest.raises(Failed, match="unsupported host runner arch"):
-        parse_runners("host:linux-x64", native_host="macos-arm")
+        parse_runners("host:linux-x64", native_host="macos-arm64")
 
     # _host_docker_internal_resolves True and False.
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: [])

@@ -138,7 +138,7 @@ def test_maturin_llvm_reduces_profraw_and_renders_combined_python_and_rust_page(
                 "schema": 1,
                 "tool": "llvm_tools",
                 "version": "1.0.0",
-                "host": "macos-arm",
+                "host": "macos-arm64",
                 "kind": "download",
                 "mode": "path",
                 "deployment": "sha256:00",

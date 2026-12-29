@@ -155,7 +155,7 @@
       "table": {
         "stubs": "typings"
       },
-      "reason": "must be a table"
+      "reason": "expected a table"
     },
     {
       "id": "unknown-target",
@@ -173,7 +173,7 @@
           "python": 123
         }
       },
-      "reason": "must be a string"
+      "reason": "expected a string"
     },
     {
       "id": "whitespace-only",

@@ -1181,9 +1181,9 @@ so on a desk conan's own default home stands.
 
 Six sites declare tool requirements, each in the one requirement
 grammar, `name?>=floor@scope`: `ruff`, `ruff>=0.16`,
-`dotnet_coverage@windows`, `tea>=1.1@linux,macos-arm`. A scope names
+`dotnet_coverage@windows`, `tea>=1.1@linux,macos-arm64`. A scope names
 platforms (every locked host of one) or host keys, each excluded with a
-leading `!`, so `tea@!windows-arm` is every locked host but one. `?`
+leading `!`, so `tea@!windows-arm64` is every locked host but one. `?`
 marks a tool optional: the lock takes it where the catalogue can serve
 it and never refuses it, its entry says `optional`, and what it left
 out is printed when the lock is written; `fm toolroom.sync` names an
@@ -1210,7 +1210,7 @@ authors the records reads them directly.
 
 `[toolroom] hosts` names the hosts the workspace supports, in the
 scope tokens a requirement takes after `@`: a platform (`macos`), a
-host key (`linux-arm`), and either with `!` to remove it. Without the
+host key (`linux-arm64`), and either with `!` to remove it. Without the
 key every host key is supported. The lock covers every supported host,
 so a requirement without a scope must resolve on all of them. `fm
 sync` on another host says so once; in CI, and from `fm toolroom.add`, it

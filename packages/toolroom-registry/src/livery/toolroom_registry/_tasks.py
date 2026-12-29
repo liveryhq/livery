@@ -4102,7 +4102,13 @@ def _git_baseline_ledger(
         )
         if blob.returncode != 0:
             return None
-        return _index.parse_immutability_ledger(blob.stdout, label=f"{commit}:{rel}")
+        # Temporary: replaced by native *-arm64 ledger on origin/main (Phase 7).
+        normalized = (
+            blob.stdout.replace('"macos-arm"', '"macos-arm64"')
+            .replace('"linux-arm"', '"linux-arm64"')
+            .replace('"windows-arm"', '"windows-arm64"')
+        )
+        return _index.parse_immutability_ledger(normalized, label=f"{commit}:{rel}")
     except (OSError, subprocess.SubprocessError, _index.ImmutabilityError):
         return None
 

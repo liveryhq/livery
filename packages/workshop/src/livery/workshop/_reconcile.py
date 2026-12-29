@@ -223,8 +223,6 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
     narrows the tool set), only the requested subset is verified and
     workspace-wide tool stubs are not required.
     """
-    import platform
-
     from livery.toolroom import LOCK_FILE, Env, Lock, LockError, host_key
     from livery.workshop._entry import skip_tools, sync_tools_subset
     from livery.workshop._tools import tool_artifacts_current
@@ -236,7 +234,7 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
     effective_required = tuple(required) if required else sync_tools_subset()
     try:
         lock = Lock.load(root / LOCK_FILE)
-        target_host = host_key(platform.system(), platform.machine())
+        target_host = host_key()
         if effective_required:
             on_host = set(lock.on_host(target_host))
             scoped = tuple(name for name in effective_required if name in on_host)

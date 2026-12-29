@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import platform
 import re
 import shutil
 import tomllib
@@ -579,7 +578,8 @@ def write_target_stubs(
     if target not in STUB_TARGETS:
         known = ", ".join(KNOWN_STUB_TARGETS)
         raise TableError(
-            f"unknown stub target {target!r}; supported targets are {known}"
+            f"unknown stub target {target!r}; supported targets are {known}",
+            code="unknown_stub_target",
         )
     cfg = read_table(root, path=config)
     configured = parse_stub_targets(cfg)
@@ -740,7 +740,7 @@ def target_stubs_current(root: Path, target: str, *, default_dir: str = "") -> s
         lock = Lock.load(lock_file)
     except (OSError, ValueError):
         return ""
-    host = host_key(platform.system(), platform.machine())
+    host = host_key()
     if lock.on_host(host) and not (root / out_rel).is_dir():
         return f"no stubs in {out_rel}/"
     return ""
@@ -765,7 +765,7 @@ def stubs_current(
         lock = Lock.load(eff_lock)
     except (OSError, ValueError):
         return ""
-    host = host_key(platform.system(), platform.machine())
+    host = host_key()
     if not lock.on_host(host):
         return ""
     for _, out_rel in sorted(active.items()):
@@ -880,7 +880,9 @@ def _patch_inline_stubs(
     inline_match = _INLINE_TABLE_RE.match(rhs.strip())
     if inline_match is None:
         raise TableError(
-            "[toolroom].stubs inline definition must be a single-line table"
+            f"[toolroom].stubs inline definition {rhs.strip()!r} must be a"
+            " single-line TOML table",
+            code="invalid_toml",
         )
     body, comment = inline_match.groups()
     entries: list[tuple[str, str]] = []
@@ -888,7 +890,8 @@ def _patch_inline_stubs(
         item_match = _KEY_LINE_RE.match(item)
         if item_match is None:
             raise TableError(
-                f"[toolroom].stubs inline entry cannot be parsed: {item!r}"
+                f"[toolroom].stubs inline entry cannot be parsed: {item!r}",
+                code="invalid_toml",
             )
         _, item_key, _, item_rhs = item_match.groups()
         unquoted = _strip_key_quotes(item_key)
@@ -929,10 +932,16 @@ def _validate_patched_toml(text: str) -> None:
     try:
         parsed = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
-        raise TableError(f"patched TOML is invalid: {error}") from error
+        raise TableError(
+            f"patched TOML is invalid: {error}",
+            code="invalid_toml",
+        ) from error
     table: object = parsed.get(TABLE, {})
     if not isinstance(table, dict):
-        raise TableError(f"[{TABLE}] is {type(table).__name__}; it must be a table")
+        raise TableError(
+            f"[{TABLE}] is {type(table).__name__} ({table!r}); expected a table",
+            code="invalid_type",
+        )
     validate_table(table, where=f"[{TABLE}]")
 
 
@@ -954,7 +963,7 @@ def patch_stub_targets_toml(
     try:
         tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
-        raise TableError(f"not TOML: {error}") from error
+        raise TableError(f"not TOML: {error}", code="invalid_toml") from error
 
     known = ", ".join(KNOWN_STUB_TARGETS)
     add_norm: dict[str, str] = {}
@@ -962,7 +971,8 @@ def patch_stub_targets_toml(
         if target not in KNOWN_STUB_TARGETS:
             raise TableError(
                 f"[{TABLE}.stubs]: unknown stub target {target!r};"
-                f" supported targets are {known}"
+                f" supported targets are {known}",
+                code="unknown_stub_target",
             )
         add_norm[target] = normalize_stub_relpath(
             raw_path, where=f"[{TABLE}.stubs].{target}"
@@ -972,12 +982,14 @@ def patch_stub_targets_toml(
         if target not in KNOWN_STUB_TARGETS:
             raise TableError(
                 f"[{TABLE}.stubs]: unknown stub target {target!r};"
-                f" supported targets are {known}"
+                f" supported targets are {known}",
+                code="unknown_stub_target",
             )
     overlap = sorted(set(add_norm) & set(remove_list))
     if overlap:
         raise TableError(
-            f"[{TABLE}.stubs]: cannot both add and remove {', '.join(overlap)}"
+            f"[{TABLE}.stubs]: cannot both add and remove {', '.join(overlap)}",
+            code="conflicting_stub_patch",
         )
     remove_set = set(remove_list)
 

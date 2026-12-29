@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from importlib.metadata import Distribution, EntryPoint
 
-    from livery.toolroom import Spec
+    from livery.toolroom import Requirement
     from livery.workshop._packages import Package
     from livery.workshop._steps import StepRecord
     from livery.workshop._triggers import JobContribution
@@ -280,22 +280,23 @@ def missing_list(root: Path) -> str:
     )
 
 
-def listing(text: str) -> Spec:
+def listing(text: str) -> Requirement:
     """An entry of an ``extensions`` list, as the requirement grammar reads it.
 
     An entry is a name. A spelling the grammar does not read is taken
     whole as a name: no distribution declares it, so the mount names
     it, and ``layering.graph`` refuses the spelling. One it reads with
-    brackets, a version or a scope is read as its name, and
+    a version, ``?``, or a scope is read as its name, and
     ``layering.graph`` refuses the spelling too
     (`livery.workshop._extensions.listing_problems`).
     """
-    from livery.toolroom import Spec, SpecError
+    from livery.toolroom import Requirement, RequirementError
 
     try:
-        return Spec.parse(text, where="[workspace] extensions")
-    except SpecError:
-        return Spec(text)
+        return Requirement.parse(text, where="[workspace] extensions")
+    except RequirementError:
+        head = text.split("[", 1)[0].strip() if "[" in text and "]" in text else text
+        return Requirement(head or text)
 
 
 def _listed(start: Path | None) -> list[Any]:
@@ -2395,16 +2396,16 @@ def listing_problems(root: Path) -> list[str]:
     lock pins it. An extension no installed distribution declares is
     [livery.workshop._extensions.entry_problems][]'s to name.
     """
-    from livery.toolroom import Spec, SpecError
+    from livery.toolroom import Requirement, RequirementError
 
     problems: list[str] = []
     for entry in _listed(root):
         spelled = _spelling(entry)
         try:
-            spec = Spec.parse(spelled, where="[workspace] extensions")
-        except SpecError:
-            spec = None
-        if spec is None or spec.options or spec.optional or spec.floor or spec.scope:
+            req = Requirement.parse(spelled, where="[workspace] extensions")
+        except RequirementError:
+            req = None
+        if req is None or req.optional or req.constraints or req.scope:
             problems.append(
                 f"[workspace] extensions lists {spelled!r}; an entry is a name alone,"
                 " with no brackets, version or scope: the lock pins an extension's"

@@ -1505,15 +1505,22 @@ def test_the_nodejs_index_lists_support_lines_newest_first(monkeypatch):
 
     picked = {
         host: _provision._pick_asset(list(assets.items()), host=host)[0]
-        for host in _provision.HOST_TOKENS
+        for host in (
+            "linux-x64",
+            "linux-arm64",
+            "macos-x64",
+            "macos-arm64",
+            "windows-x64",
+            "windows-arm64",
+        )
     }
     assert picked == {
         "linux-x64": "node-v24.21.0-linux-x64.tar.gz",
-        "linux-arm": "node-v24.21.0-linux-arm64.tar.gz",
+        "linux-arm64": "node-v24.21.0-linux-arm64.tar.gz",
         "macos-x64": "node-v24.21.0-darwin-x64.tar.gz",
-        "macos-arm": "node-v24.21.0-darwin-arm64.tar.gz",
+        "macos-arm64": "node-v24.21.0-darwin-arm64.tar.gz",
         "windows-x64": "node-v24.21.0-win-x64.zip",
-        "windows-arm": "node-v24.21.0-win-arm64.zip",
+        "windows-arm64": "node-v24.21.0-win-arm64.zip",
     }
 
 

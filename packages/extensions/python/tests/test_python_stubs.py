@@ -27,7 +27,7 @@ from livery.toolroom import (
 )
 from livery.workshop import _env_tasks, _sync, _tool_tasks, _tools
 
-GATED = ("linux-x64", "macos-arm", "windows-x64")
+GATED = ("linux-x64", "macos-arm64", "windows-x64")
 HERE = host_key(platform.system(), platform.machine())
 THREE = GATED if HERE in GATED else (*GATED, HERE)
 

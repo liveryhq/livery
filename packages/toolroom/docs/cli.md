@@ -16,7 +16,7 @@ silently). Pass `--config <path>` to read an explicit file.
 ```toml
 [toolroom]
 requires = ["ruff>=0.14", "ty>=0.0.1"]
-hosts = ["linux-x64", "macos-arm", "windows-x64"]
+hosts = ["linux-x64", "macos-arm64", "windows-x64"]
 index = "https://tools.livery.sh"
 records = "records"
 overrides = ["custom-tool"]
@@ -57,7 +57,7 @@ Resolve `[toolroom] requires` against the catalogue and write
 
 ```bash
 toolroom lock
-toolroom lock --platform linux-x64 --platform macos-arm --relock
+toolroom lock --platform linux-x64 --platform macos-arm64 --relock
 ```
 
 Options:

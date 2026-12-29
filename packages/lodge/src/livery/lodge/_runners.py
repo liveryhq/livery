@@ -18,7 +18,7 @@ from livery.lodge._tools import this_host
 CacheMode = Literal["persistent", "ephemeral"]
 
 #: Valid container runner architectures.
-CONTAINER_ARCHES: tuple[str, ...] = ("linux-arm", "linux-x64")
+CONTAINER_ARCHES: tuple[str, ...] = ("linux-arm64", "linux-x64")
 
 #: Supported host-emulated architectures (Rosetta on Apple Silicon).
 HOST_EMULATED_ARCHES: tuple[str, ...] = ("macos-x64",)
@@ -30,12 +30,12 @@ class RunnerSpec:
 
     Attributes:
         kind: ``"host"`` (local host process) or ``"container"`` (Docker container).
-        arch: Target toolroom host key (for example ``"macos-arm"``, ``"macos-x64"``,
-            ``"linux-arm"``, ``"linux-x64"``).
+        arch: Target toolroom host key (for example ``"macos-arm64"``, ``"macos-x64"``,
+            ``"linux-arm64"``, ``"linux-x64"``).
         emulated: True when *arch* differs from the machine's native architecture
             (Rosetta on Apple Silicon or cross-arch Docker emulation).
         raw: Normalized token spelling (for example ``"host"``, ``"host:macos-x64"``,
-            ``"container:linux-arm"``, ``"container:linux-x64"``).
+            ``"container:linux-arm64"``, ``"container:linux-x64"``).
     """
 
     kind: Literal["host", "container"]
@@ -51,7 +51,7 @@ class RunnerSpec:
             return ""
         if self.arch == "linux-x64":
             return "linux/amd64"
-        if self.arch == "linux-arm":
+        if self.arch == "linux-arm64":
             return "linux/arm64"
         return ""
 
@@ -62,7 +62,7 @@ class RunnerSpec:
 
 
 def _native_container_arch(native_host: str) -> str:
-    return "linux-arm" if native_host.endswith("-arm") else "linux-x64"
+    return "linux-arm64" if native_host.endswith("-arm64") else "linux-x64"
 
 
 def parse_runners(
@@ -75,11 +75,11 @@ def parse_runners(
 
     Accepted shapes (comma-separated, optional ``:persistent`` / ``:ephemeral``
     qualifier, optional ``*<n>`` multiplier with ``n >= 1``):
-    - ``host`` — native host runner (default).
-    - ``host:macos-x64`` — Apple Silicon Rosetta runner (refuses on non-``macos-arm``).
-    - ``container`` — native-arch Linux container runner (no forced amd64 emulation).
-    - ``container:linux-arm`` — arm64 Linux container runner.
-    - ``container:linux-x64`` — x86_64 Linux container runner.
+    - ``host``: native host runner (default).
+    - ``host:macos-x64``: Apple Silicon Rosetta runner (refuses on non-``macos-arm64``).
+    - ``container``: native-arch Linux container runner (no forced amd64 emulation).
+    - ``container:linux-arm64``: arm64 Linux container runner.
+    - ``container:linux-x64``: x86_64 Linux container runner.
     """
     if default_cache not in CACHE_MODES:
         fail(f"--cache={default_cache!r} is not one of {', '.join(CACHE_MODES)}")
@@ -96,7 +96,7 @@ def parse_runners(
             if not count.isdigit() or int(count) < 1:
                 fail(
                     f"--runners: {token!r} must use a positive integer multiplier"
-                    " (for example host*2 or container:linux-arm*2)"
+                    " (for example host*2 or container:linux-arm64*2)"
                 )
             times = int(count)
 
@@ -149,10 +149,10 @@ def parse_runners(
                     cache=effective_cache,
                 )
             elif arch_part == "macos-x64":
-                if current_host != "macos-arm":
+                if current_host != "macos-arm64":
                     fail(
                         "--runners: host:macos-x64 (Rosetta) requires an Apple"
-                        f" Silicon (macos-arm) host; this machine is {current_host}"
+                        f" Silicon (macos-arm64) host; this machine is {current_host}"
                     )
                 base_raw = "host:macos-x64"
                 item = RunnerSpec(
@@ -201,7 +201,7 @@ def parse_runners(
         else:
             fail(
                 f"--runners names {shape!r}; use 'host', 'host:macos-x64',"
-                " 'container', 'container:linux-arm', or 'container:linux-x64'"
+                " 'container', 'container:linux-arm64', or 'container:linux-x64'"
             )
         parsed.extend([item] * times)
 

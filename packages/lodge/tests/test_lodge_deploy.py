@@ -156,8 +156,8 @@ def test_lodge_local_deploy_site_bucket_custom_local_and_fail_closed_http_previe
             forge_kind="gitea",
             url="http://localhost:51234",
             owner="livery",
-            runners=("demo-macos-arm-01",),
-            hosts=("macos-arm",),
+            runners=("demo-macos-arm64-01",),
+            hosts=("macos-arm64",),
             local_root=str(target.deploys_dir),
             local_url=preview_url,
         )
@@ -261,14 +261,14 @@ def test_preview_lifecycle_docker_bind_mount_open_and_logs(
     target = Lodge(name="pv", directory=data_root / "lodge" / "envs" / "pv")
 
     # Docker Compose mounts <lodge>/deploys at the identical path into runners.
-    specs = parse_runners("container:linux-arm")
+    specs = parse_runners("container:linux-arm64")
     compose = render_compose_yaml(
         target,
         forge_kind="gitea",
         include_forge=True,
         port=51234,
         public_host="localhost",
-        container_runners=[(1, specs[0], "pv-linux-arm-01")],
+        container_runners=[(1, specs[0], "pv-linux-arm64-01")],
     )
     assert f"- {target.deploys_dir}:{target.deploys_dir}" in compose
 

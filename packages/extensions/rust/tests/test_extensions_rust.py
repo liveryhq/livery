@@ -279,7 +279,7 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     (toolroom_receipts / "rust.json").write_text(
         json.dumps(
             {
-                "host": "macos-arm",
+                "host": "macos-arm64",
                 "kind": "download",
                 "mode": "path",
                 "paths": [str(tmp_path / "still-missing")],
@@ -298,7 +298,7 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     (toolroom_receipts / "rust.json").write_text(
         json.dumps(
             {
-                "host": "macos-arm",
+                "host": "macos-arm64",
                 "kind": "download",
                 "mode": "path",
                 "paths": [str(empty_bin)],
@@ -324,7 +324,7 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     (toolroom_receipts / "rust.json").write_text(
         json.dumps(
             {
-                "host": "macos-arm",
+                "host": "macos-arm64",
                 "kind": "download",
                 "mode": "path",
                 "paths": [str(tmp_path / "nonexistent"), str(rust_bin)],

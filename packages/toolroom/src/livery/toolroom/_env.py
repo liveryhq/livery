@@ -41,7 +41,7 @@ from livery.toolroom._engine import (
 )
 from livery.toolroom._graph import runtime_of
 from livery.toolroom._home import Home
-from livery.toolroom._lock import LOCK_FILE, Lock, Requirement
+from livery.toolroom._lock import LOCK_FILE, Lock
 from livery.toolroom._record import (
     DOWNLOAD_KINDS,
     MODES,
@@ -50,7 +50,7 @@ from livery.toolroom._record import (
     default_mode,
     version_key,
 )
-from livery.toolroom._requirement import Constraint
+from livery.toolroom._requirement import Constraint, Requirement
 
 DEFAULT_ENV_DIR = ".toolroom"
 """Default project environment directory name, beside ``.venv/``."""
@@ -523,6 +523,8 @@ class Env:
         lock_path: Path | None = None,
         config_path: Path | None = None,
         env_bin: Path | None = None,
+        host: str = "",
+        host_glibc: str | None = None,
         progress: Progress = silent,
     ) -> tuple[Materialised, ...]:
         """Provision *lock* into this env, writing links, receipts, and metadata.
@@ -541,7 +543,11 @@ class Env:
         import livery.toolroom as _env
 
         store = _env.Store(
-            home, sources=tuple(sources), offline=offline, progress=progress
+            home,
+            host=host,
+            sources=tuple(sources),
+            offline=offline,
+            progress=progress,
         )
         host = store.host
         here = lock.on_host(host)
@@ -683,6 +689,28 @@ class Env:
                         raise EnvError(reason)
                     done_by_name[name] = Materialised(None, False, reason)
                     continue
+                if host in ("linux-x64", "linux-arm64") and deployment.min_glibc:
+                    from livery.toolroom._record import glibc_version, version_tuple
+
+                    detected_glibc = (
+                        glibc_version() if host_glibc is None else host_glibc
+                    )
+                    if detected_glibc:
+                        req_t = version_tuple(deployment.min_glibc)
+                        det_t = version_tuple(detected_glibc)
+                        width = max(len(req_t), len(det_t))
+                        det_pad = (*det_t, *(0,) * (width - len(det_t)))
+                        req_pad = (*req_t, *(0,) * (width - len(req_t)))
+                        if det_pad < req_pad:
+                            reason = (
+                                f"{name} {locked.version}: {host} deployment requires"
+                                f" glibc >= {deployment.min_glibc}, but this host"
+                                f" has glibc {detected_glibc}"
+                            )
+                            if strict and not locked.optional:
+                                raise EnvError(reason)
+                            done_by_name[name] = Materialised(None, False, reason)
+                            continue
             pending_meta[name] = (floor, site, deployment, note)
             graph_file = (
                 home.materialize_graph(locked.graph)
@@ -835,11 +863,9 @@ class Env:
         *required* is empty): missing receipt, version mismatch,
         deployment digest drift, and on-disk `receipt_gap`.
         """
-        import platform
-
         from livery.toolroom._record import host_key
 
-        target_host = host or host_key(platform.system(), platform.machine())
+        target_host = host or host_key()
         names = tuple(required) if required else lock.on_host(target_host)
         held = self.receipts()
         results: dict[str, str] = {}

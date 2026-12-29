@@ -30,10 +30,10 @@ def cache_lodge_env(
     monkeypatch.setenv("WORKSHOP_CONFIG_CACHE_DIR", str(wc_cache))
     monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data_root)
     monkeypatch.setattr("livery.lodge._tools.data_dir", lambda: data_root)
-    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm64")
     monkeypatch.setattr(runners_mod, "DOCKER_BRIDGE_IP", lambda: "")
-    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
-    monkeypatch.setattr(docker_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm64")
+    monkeypatch.setattr(docker_mod, "this_host", lambda: "macos-arm64")
 
     fake_forge = FakeForge()
     alive_pids: set[int] = set()
@@ -127,31 +127,31 @@ def test_parse_runners_cache_qualifiers_and_refusals() -> None:
     with pytest.raises(Failed, match="--cache='invalid'"):
         parse_runners("host", default_cache="invalid")
     with pytest.raises(Failed, match="too many ':' qualifiers"):
-        parse_runners("host:macos-x64:persistent:extra", native_host="macos-arm")
+        parse_runners("host:macos-x64:persistent:extra", native_host="macos-arm64")
     with pytest.raises(Failed, match="unsupported cache qualifier 'sticky'"):
-        parse_runners("host:macos-x64:sticky", native_host="macos-arm")
+        parse_runners("host:macos-x64:sticky", native_host="macos-arm64")
 
-    default_p = parse_runners("host,container", native_host="macos-arm")
+    default_p = parse_runners("host,container", native_host="macos-arm64")
     assert [(s.raw, s.cache) for s in default_p] == [
         ("host", "persistent"),
-        ("container:linux-arm", "persistent"),
+        ("container:linux-arm64", "persistent"),
     ]
 
     default_e = parse_runners(
-        "host,host:macos-arm,host:macos-x64,container,container:linux-x64:persistent*2",
-        native_host="macos-arm",
+        "host,host:macos-arm64,host:macos-x64,container,container:linux-x64:persistent*2",
+        native_host="macos-arm64",
         default_cache="ephemeral",
     )
     assert [(s.raw, s.cache) for s in default_e] == [
         ("host:ephemeral", "ephemeral"),
-        ("host:macos-arm:ephemeral", "ephemeral"),
+        ("host:macos-arm64:ephemeral", "ephemeral"),
         ("host:macos-x64:ephemeral", "ephemeral"),
-        ("container:linux-arm:ephemeral", "ephemeral"),
+        ("container:linux-arm64:ephemeral", "ephemeral"),
         ("container:linux-x64:persistent", "persistent"),
         ("container:linux-x64:persistent", "persistent"),
     ]
 
-    mixed = parse_runners("host:persistent,host:ephemeral", native_host="macos-arm")
+    mixed = parse_runners("host:persistent,host:ephemeral", native_host="macos-arm64")
     assert [(s.raw, s.cache) for s in mixed] == [
         ("host:persistent", "persistent"),
         ("host:ephemeral", "ephemeral"),
@@ -219,7 +219,7 @@ def test_host_gitea_persistent_ephemeral_mixed_and_restart(
         "mix",
         runners=(
             "host:persistent,host:ephemeral,"
-            "container:linux-arm:persistent,container:linux-arm:ephemeral"
+            "container:linux-arm64:persistent,container:linux-arm64:ephemeral"
         ),
         push_config=False,
     )
@@ -256,11 +256,11 @@ def test_gitlab_compose_and_host_runner_cache_modes(
     _data_root, footman_runs = cache_lodge_env
     target = lodge("gl-cache")
     pers_spec = parse_runners(
-        "container:linux-arm:persistent", native_host="macos-arm"
+        "container:linux-arm64:persistent", native_host="macos-arm64"
     )[0]
-    eph_spec = parse_runners("container:linux-arm:ephemeral", native_host="macos-arm")[
-        0
-    ]
+    eph_spec = parse_runners(
+        "container:linux-arm64:ephemeral", native_host="macos-arm64"
+    )[0]
 
     pers_yaml = docker_mod.render_compose_yaml(
         target,
@@ -268,7 +268,7 @@ def test_gitlab_compose_and_host_runner_cache_modes(
         include_forge=True,
         port=8929,
         public_host="localhost",
-        container_runners=[(1, pers_spec, "gl-cache-linux-arm-01")],
+        container_runners=[(1, pers_spec, "gl-cache-linux-arm64-01")],
     )
     _, _, pers_runner = pers_yaml.partition("  runner-01:")
     assert "    environment:\n" in pers_runner
@@ -281,7 +281,7 @@ def test_gitlab_compose_and_host_runner_cache_modes(
         include_forge=True,
         port=8929,
         public_host="localhost",
-        container_runners=[(1, eph_spec, "gl-cache-linux-arm-01")],
+        container_runners=[(1, eph_spec, "gl-cache-linux-arm64-01")],
     )
     _, _, eph_runner = eph_yaml.partition("  runner-01:")
     assert "    environment:\n" not in eph_runner
@@ -290,8 +290,8 @@ def test_gitlab_compose_and_host_runner_cache_modes(
 
     # Host gitlab-runner registration includes/omits cache --env flags per spec.
     fake_exe = target.directory / "gitlab-runner"
-    host_pers = parse_runners("host:persistent", native_host="macos-arm")[0]
-    host_eph = parse_runners("host:ephemeral", native_host="macos-arm")[0]
+    host_pers = parse_runners("host:persistent", native_host="macos-arm64")[0]
+    host_eph = parse_runners("host:ephemeral", native_host="macos-arm64")[0]
     docker_mod._start_host_gitlab_runner(
         target, fake_exe, 1, "http://localhost:8929", "tok", host_pers
     )

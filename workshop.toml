@@ -152,9 +152,9 @@ requires = [
     "git",
     "coverage",
     "zensical",
-    "clang_format@!windows-arm",
-    "clang_tidy@!windows-arm",
-    "rumdl@!windows-arm",
+    "clang_format@!windows-arm64",
+    "clang_tidy@!windows-arm64",
+    "rumdl@!windows-arm64",
     "typos",
 ]
 

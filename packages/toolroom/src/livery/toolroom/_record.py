@@ -33,9 +33,13 @@ whole surface; the rest is what a load validates.
 from __future__ import annotations
 
 import json
+import os
+import platform
 import posixpath
 import re
-from collections.abc import Mapping
+import subprocess
+import sys
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -84,18 +88,45 @@ def _canonical_json(value: Any) -> bytes:
 PLATFORMS = ("windows", "macos", "linux")
 """The operating systems a record may name."""
 
-ARCHES = ("x64", "arm")
+ARCHES = ("x64", "arm64")
 """The CPU architectures a record may name."""
 
 HOSTS = (
-    "macos-arm",
-    "macos-x64",
+    "linux-arm64",
+    "linux-arm64-musl",
     "linux-x64",
-    "linux-arm",
+    "linux-x64-musl",
+    "macos-arm64",
+    "macos-x64",
+    "windows-arm64",
     "windows-x64",
-    "windows-arm",
 )
-"""The six host keys, `<platform>-<arch>`. A record carries any subset."""
+"""The eight closed host keys in ASCII-sorted order. A record carries any subset."""
+
+DEFAULT_HOSTS = (
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "macos-x64",
+    "windows-arm64",
+    "windows-x64",
+)
+"""The six standard host keys locked when ``[toolroom] hosts`` is omitted."""
+
+LIBCS: tuple[str, ...] = ("static", "glibc", "musl")
+"""Closed set of Linux ABI classifications recorded on Linux artifacts."""
+
+GLIBC_LOADERS: dict[str, tuple[str, ...]] = {
+    "x64": (
+        "/lib64/ld-linux-x86-64.so.2",
+        "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    ),
+    "arm64": (
+        "/lib/ld-linux-aarch64.so.1",
+        "/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+    ),
+}
+"""Architectural Linux glibc dynamic loaders probed at runtime by `host_key()`."""
 
 KINDS = ("download", "pypi", "python", "npm", "dotnet", "system-check")
 """The installer kinds. A `download` is fetched by URL and lands in the
@@ -229,8 +260,13 @@ _VERSION_KEYS = (
 )
 _READ_KEYS = ("platforms", "extractor", "help")
 _STATEMENT_KEYS = ("verb", "option", "gone", "absent", *_VERB_FIELDS, *OPTION_KEYS)
-_ARTIFACT_KEYS = ("url", "sha256", "components")
+_ARTIFACT_KEYS = ("url", "sha256", "components", "libc", "min_glibc")
 _COMPONENT_KEYS = ("url", "sha256", "root")
+
+
+def _is_glibc_version(value: str) -> bool:
+    parts = value.split(".")
+    return len(parts) >= 2 and all(part.isascii() and part.isdigit() for part in parts)
 
 
 class RecordError(ValueError):
@@ -423,11 +459,17 @@ class Artifact:
             when *components* is non-empty; mandatory 64 hex digits).
         components: Ordered multi-archive overlay components, or empty for a
             single-artifact deployment.
+        libc: Optional Linux ABI classification (``"static"``, ``"glibc"``, or
+            ``"musl"``); empty when unset or on non-Linux hosts.
+        min_glibc: Optional minimum required glibc version (e.g. ``"2.17"``)
+            when ``libc == "glibc"``; empty otherwise.
     """
 
     url: str
     sha256: str
     components: tuple[Component, ...] = ()
+    libc: str = ""
+    min_glibc: str = ""
 
     def __post_init__(self) -> None:
         if not _SHA256.match(self.sha256):
@@ -436,6 +478,21 @@ class Artifact:
             )
         if not self.url:
             raise RecordError("artifact without a url")
+        if self.libc and self.libc not in LIBCS:
+            raise RecordError(
+                f"artifact libc {self.libc!r} is not one of {', '.join(LIBCS)}"
+            )
+        if self.min_glibc:
+            if self.libc != "glibc":
+                raise RecordError(
+                    f"artifact min_glibc {self.min_glibc!r} requires libc='glibc',"
+                    f" got {self.libc!r}"
+                )
+            if not _is_glibc_version(self.min_glibc):
+                raise RecordError(
+                    f"artifact min_glibc {self.min_glibc!r} must be dot-separated"
+                    " ASCII digits (MAJOR.MINOR[.PATCH])"
+                )
 
     @property
     def urls(self) -> tuple[str, ...]:
@@ -447,8 +504,16 @@ class Artifact:
     def to_json(self) -> dict[str, Any]:
         """The artifact as a JSON object."""
         if self.components:
-            return {"components": [comp.to_json() for comp in self.components]}
-        return {"url": self.url, "sha256": self.sha256}
+            out: dict[str, Any] = {
+                "components": [comp.to_json() for comp in self.components]
+            }
+        else:
+            out = {"url": self.url, "sha256": self.sha256}
+        if self.libc:
+            out["libc"] = self.libc
+        if self.min_glibc:
+            out["min_glibc"] = self.min_glibc
+        return out
 
     @classmethod
     def from_json(cls, value: Any, *, where: str) -> Artifact:
@@ -459,6 +524,12 @@ class Artifact:
                 non-empty ``{components: [...]}`` overlay.
         """
         data = _object(value, _ARTIFACT_KEYS, where=where)
+        libc = _text(data["libc"], where=f"{where} libc") if "libc" in data else ""
+        min_glibc = (
+            _text(data["min_glibc"], where=f"{where} min_glibc")
+            if "min_glibc" in data
+            else ""
+        )
         if "components" in data:
             if "url" in data or "sha256" in data:
                 raise RecordError(
@@ -471,7 +542,16 @@ class Artifact:
                 Component.from_json(item, where=f"{where} components[{idx}]")
                 for idx, item in enumerate(raw_list)
             )
-            return cls(comps[0].url, _components_digest(comps), comps)
+            try:
+                return cls(
+                    comps[0].url,
+                    _components_digest(comps),
+                    comps,
+                    libc=libc,
+                    min_glibc=min_glibc,
+                )
+            except RecordError as error:
+                raise RecordError(f"{where}: {error}") from None
         for required in ("url", "sha256"):
             if required not in data:
                 raise RecordError(f"{where}: no {required}")
@@ -479,6 +559,8 @@ class Artifact:
             return cls(
                 _text(data["url"], where=f"{where} url"),
                 _text(data["sha256"], where=f"{where} sha256"),
+                libc=libc,
+                min_glibc=min_glibc,
             )
         except RecordError as error:
             raise RecordError(f"{where}: {error}") from None
@@ -508,6 +590,10 @@ class Deployment:
         executables: See [livery.toolroom.Layout][].
         components: Ordered multi-archive overlay components, or empty
             for a single-artifact deployment.
+        libc: Optional Linux ABI classification (``"static"``, ``"glibc"``, or
+            ``"musl"``); empty when unset.
+        min_glibc: Optional minimum required glibc version when
+            ``libc == "glibc"``; empty otherwise.
     """
 
     url: str
@@ -523,6 +609,8 @@ class Deployment:
     rename: dict[str, str] = field(default_factory=dict)
     executables: tuple[str, ...] = ()
     components: tuple[Component, ...] = ()
+    libc: str = ""
+    min_glibc: str = ""
 
     def to_json(self) -> dict[str, Any]:
         """The deployment as a JSON object, every field, lists for the tuples.
@@ -548,6 +636,10 @@ class Deployment:
             out["executables"] = list(self.executables)
         if self.components:
             out["components"] = [comp.to_json() for comp in self.components]
+        if self.libc:
+            out["libc"] = self.libc
+        if self.min_glibc:
+            out["min_glibc"] = self.min_glibc
         return out
 
     @classmethod
@@ -570,6 +662,27 @@ class Deployment:
                 Component.from_json(item, where=f"{where} components[{idx}]")
                 for idx, item in enumerate(raw_comps)
             )
+        libc = _text(data["libc"], where=f"{where} libc") if "libc" in data else ""
+        if libc and libc not in LIBCS:
+            raise RecordError(
+                f"{where}: libc {libc!r} is not one of {', '.join(LIBCS)}"
+            )
+        min_glibc = (
+            _text(data["min_glibc"], where=f"{where} min_glibc")
+            if "min_glibc" in data
+            else ""
+        )
+        if min_glibc:
+            if libc != "glibc":
+                raise RecordError(
+                    f"{where}: min_glibc {min_glibc!r} requires libc='glibc',"
+                    f" got {libc!r}"
+                )
+            if not _is_glibc_version(min_glibc):
+                raise RecordError(
+                    f"{where}: min_glibc {min_glibc!r} must be dot-separated"
+                    " ASCII digits (MAJOR.MINOR[.PATCH])"
+                )
         dep = cls(
             _text(data["url"], where=f"{where} url"),
             _text(data["sha256"], where=f"{where} sha256"),
@@ -588,6 +701,8 @@ class Deployment:
             if "executables" in data
             else (),
             components=comps,
+            libc=libc,
+            min_glibc=min_glibc,
         )
         fault = _deployment_layout_fault(
             root=dep.root,
@@ -622,7 +737,14 @@ _REQUIRED_DEPLOYMENT_KEYS = (
     "exclude",
 )
 
-_DEPLOYMENT_KEYS = (*_REQUIRED_DEPLOYMENT_KEYS, "rename", "executables", "components")
+_DEPLOYMENT_KEYS = (
+    *_REQUIRED_DEPLOYMENT_KEYS,
+    "rename",
+    "executables",
+    "components",
+    "libc",
+    "min_glibc",
+)
 
 #: What a field resolves to when no layer sets it.
 _BUILTIN: dict[str, Any] = {
@@ -1400,6 +1522,8 @@ def resolve(record: Record, version: str, host: str) -> Deployment:
         rename=dict(values["rename"]),
         executables=tuple(values["executables"]),
         components=resolved_comps,
+        libc=artifact.libc,
+        min_glibc=artifact.min_glibc,
     )
 
 
@@ -1542,6 +1666,20 @@ def validate(record: Record) -> None:
                     f"{at}: an artifact for {host}, a host the record lacks; it"
                     f" has {', '.join(record.hosts) or 'none'}"
                 )
+            if artifact.libc or artifact.min_glibc:
+                if not host.startswith("linux-"):
+                    raise RecordError(
+                        f"{at} {host}: libc/min_glibc is only valid on Linux hosts,"
+                        f" got libc={artifact.libc!r}, min_glibc={artifact.min_glibc!r}"
+                    )
+                if host.endswith("-musl") and artifact.libc == "glibc":
+                    raise RecordError(
+                        f"{at} {host}: musl host cannot carry libc='glibc' artifact"
+                    )
+                if not host.endswith("-musl") and artifact.libc == "musl":
+                    raise RecordError(
+                        f"{at} {host}: glibc host cannot carry libc='musl' artifact"
+                    )
             if record.allowed_origins:
                 for candidate_url in artifact.urls:
                     if not any(
@@ -1607,10 +1745,10 @@ def _validate_surface(
     """
     if not surface.platforms:
         raise RecordError(f"{at}: no platform read it")
-    for platform in surface.platforms:
-        if platform not in SURFACE_PLATFORMS:
+    for surf_plat in surface.platforms:
+        if surf_plat not in SURFACE_PLATFORMS:
             raise RecordError(
-                f"{at}: platform {platform!r} is not one of"
+                f"{at}: platform {surf_plat!r} is not one of"
                 f" {', '.join(SURFACE_PLATFORMS)}"
             )
     if len(set(surface.platforms)) != len(surface.platforms):
@@ -1671,10 +1809,10 @@ def _validate_surface(
                 raise RecordError(
                     f"{at}: absent names no platform for {verb_name!r} {option!r}"
                 )
-            for platform in who:
-                if platform not in surface.platforms:
+            for surf_plat in who:
+                if surf_plat not in surface.platforms:
                     raise RecordError(
-                        f"{at}: absent names {platform}, which did not read the"
+                        f"{at}: absent names {surf_plat}, which did not read the"
                         f" version; it was read on {', '.join(surface.platforms)}"
                     )
     return surface.help if surface.help is not None else str(help_)
@@ -1690,7 +1828,7 @@ def artifact_format(url: str) -> str:
     return "file"
 
 
-TAR_SUFFIXES = (".tar.gz", ".tgz", ".tar.xz", ".tar.bz2")
+TAR_SUFFIXES = (".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tzst")
 """The suffixes of the tar archives the store unpacks."""
 
 ARCHIVE_SUFFIXES = (*TAR_SUFFIXES, ".zip")
@@ -1922,25 +2060,140 @@ def version_key(version: str, date: str = "") -> tuple[tuple[int, ...], int, str
     return version_tuple(version), int(match[1]) if match else 0, date
 
 
-def host_key(system: str, machine: str) -> str:
-    """The host key for a `platform.system()` and `platform.machine()` pair.
+_GLIBC_VERSION_RE = re.compile(r"(\d+\.\d+(?:\.\d+)?)")
+
+
+def glibc_version(*, loader_runner: Callable[[str], str] | None = None) -> str:
+    """Detect the running Linux host's glibc version (e.g. ``"2.39"``), or ``""``.
+
+    Reads ``os.confstr("CS_GNU_LIBC_VERSION")`` first on Linux, falling back
+    to executing the architectural dynamic loader with ``--version`` (using
+    *loader_runner* when supplied for testing). Returns ``""`` on non-Linux
+    or musl-only hosts.
+    """
+    if loader_runner is None:
+        if not sys.platform.startswith("linux"):
+            return ""
+        confstr = getattr(os, "confstr", None)
+        if confstr is not None:
+            try:
+                raw = confstr("CS_GNU_LIBC_VERSION")
+            except (OSError, ValueError):
+                raw = None
+            if isinstance(raw, str):
+                match = _GLIBC_VERSION_RE.search(raw)
+                if match is not None:
+                    return match.group(1)
+    machines = {
+        "amd64": "x64",
+        "x86_64": "x64",
+        "x64": "x64",
+        "arm64": "arm64",
+        "aarch64": "arm64",
+    }
+    arch = machines.get(platform.machine().lower(), "")
+    loaders = GLIBC_LOADERS.get(arch, ())
+    if loader_runner is not None:
+        for loader in loaders:
+            output = loader_runner(loader)
+            match = _GLIBC_VERSION_RE.search(output)
+            if match is not None:
+                return match.group(1)
+        return ""
+    for loader in loaders:
+        if not Path(loader).exists():
+            continue
+        try:
+            proc = subprocess.run(
+                [loader, "--version"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        match = _GLIBC_VERSION_RE.search(proc.stdout or proc.stderr or "")
+        if match is not None:
+            return match.group(1)
+    return ""
+
+
+def host_key(
+    system: str | None = None,
+    machine: str | None = None,
+    *,
+    host: str = "",
+    environ: Mapping[str, str] | None = None,
+    libc: str = "",
+    loader_exists: Callable[[str], bool] | None = None,
+) -> str:
+    """The host key for this machine, or for a synthetic `(system, machine)` pair.
+
+    Precedence when probing the current machine (`system` and `machine` omitted):
+    explicit *host*, then ``TOOLROOM_HOST`` from *environ* (or ``os.environ``),
+    then OS/architecture detection. On Linux, architectural glibc dynamic
+    loaders are probed so a static-musl binary detects glibc hosts accurately.
 
     Raises:
-        RecordError: for a platform or architecture no record can name.
+        RecordError: for a host, platform, architecture, or libc no record can name.
     """
+    if host:
+        if host not in HOSTS:
+            raise RecordError(
+                f"unknown host {host!r}; supported hosts are {', '.join(HOSTS)}"
+            )
+        return host
+    live_probe = False
+    if system is None and machine is None:
+        env = os.environ if environ is None else environ
+        override = env.get("TOOLROOM_HOST", "").strip()
+        if override:
+            if override not in HOSTS:
+                raise RecordError(
+                    f"TOOLROOM_HOST={override!r} is not one of {', '.join(HOSTS)}"
+                )
+            return override
+        system = platform.system()
+        machine = platform.machine()
+        live_probe = sys.platform.startswith("linux")
+    elif system is None or machine is None:
+        raise RecordError(
+            "host_key requires both system and machine, or neither to probe this host"
+        )
     systems = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}
     machines = {
         "amd64": "x64",
         "x86_64": "x64",
         "x64": "x64",
-        "arm64": "arm",
-        "aarch64": "arm",
+        "arm64": "arm64",
+        "aarch64": "arm64",
     }
-    platform = systems.get(system)
+    plat = systems.get(system)
     arch = machines.get(machine.lower())
-    if platform is None or arch is None:
-        raise RecordError(f"no record names the host {system}/{machine}")
-    return f"{platform}-{arch}"
+    if plat is None or arch is None:
+        raise RecordError(
+            f"unsupported host platform/architecture {system}/{machine};"
+            f" supported platforms are {', '.join(PLATFORMS)}"
+            f" and architectures are {', '.join(ARCHES)}"
+        )
+    if plat == "linux":
+        if libc:
+            if libc == "glibc":
+                return f"linux-{arch}"
+            if libc == "musl":
+                return f"linux-{arch}-musl"
+            raise RecordError(
+                f"unsupported Linux host libc {libc!r}; expected 'glibc' or 'musl'"
+            )
+        if loader_exists is not None:
+            has_glibc = any(loader_exists(p) for p in GLIBC_LOADERS[arch])
+            return f"linux-{arch}" if has_glibc else f"linux-{arch}-musl"
+        if live_probe:
+            has_glibc = any(Path(p).exists() for p in GLIBC_LOADERS[arch])
+            return f"linux-{arch}" if has_glibc else f"linux-{arch}-musl"
+    return f"{plat}-{arch}"
 
 
 def schema() -> dict[str, Any]:
@@ -1989,6 +2242,11 @@ def schema() -> dict[str, Any]:
                 "properties": {
                     "url": {"type": "string", "minLength": 1},
                     "sha256": {"type": "string", "pattern": _SHA256.pattern},
+                    "libc": {"type": "string", "enum": list(LIBCS)},
+                    "min_glibc": {
+                        "type": "string",
+                        "pattern": r"^[0-9]+(?:\.[0-9]+)+$",
+                    },
                 },
             },
             {
@@ -2000,7 +2258,12 @@ def schema() -> dict[str, Any]:
                         "type": "array",
                         "minItems": 1,
                         "items": {"$ref": "#/$defs/Component"},
-                    }
+                    },
+                    "libc": {"type": "string", "enum": list(LIBCS)},
+                    "min_glibc": {
+                        "type": "string",
+                        "pattern": r"^[0-9]+(?:\.[0-9]+)+$",
+                    },
                 },
             },
         ]

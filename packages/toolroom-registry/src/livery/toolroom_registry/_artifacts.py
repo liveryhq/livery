@@ -197,7 +197,67 @@ def record_version(
                 f" failed: {verdict.detail}"
             )
         digest = store.objects.put(data)
-        artifacts[host] = Artifact(url, digest.encoded)
+        detected_libc = ""
+        detected_min_glibc = ""
+        if host.startswith("linux-") and record.kind == "download":
+            import shutil
+            import tempfile
+            from pathlib import Path
+
+            from livery.toolroom import RecordError, StoreError, resolve
+            from livery.toolroom_registry import _ingest
+
+            provisional = replace(
+                delta,
+                artifacts={**artifacts, host: Artifact(url, digest.encoded)},
+            )
+            try:
+                provisional_rec = replace(
+                    record,
+                    hosts=tuple(
+                        h
+                        for h in HOSTS
+                        if h in record.hosts or h in provisional.artifacts
+                    ),
+                    deltas=tuple(
+                        provisional if d.version == version else d
+                        for d in record.deltas
+                    ),
+                )
+                provisional_dep = resolve(provisional_rec, version, host)
+            except RecordError:
+                provisional_dep = None
+            if provisional_dep is not None:
+                with tempfile.TemporaryDirectory(
+                    prefix=f"abi-{record.name}-"
+                ) as scratch:
+                    into = Path(scratch) / "tree"
+                    into.mkdir()
+                    try:
+                        store.stage(
+                            record.name, record.kind, version, provisional_dep, into
+                        )
+                    except StoreError:
+                        pass
+                    else:
+                        for src_rel, dst_rel in provisional_dep.rename.items():
+                            src_path = into / src_rel
+                            dst_path = into / dst_rel
+                            if src_path.exists():
+                                dst_path.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.move(str(src_path), str(dst_path))
+                        detected_libc, detected_min_glibc, abi_findings = (
+                            _ingest.inspect_linux_tree_abi(host, provisional_dep, into)
+                        )
+                        if abi_findings:
+                            detail = "; ".join(f.detail for f in abi_findings)
+                            raise VerificationRejectedError(
+                                f"{record.name} {version} ({host}): ABI check failed:"
+                                f" {detail}"
+                            )
+        artifacts[host] = Artifact(
+            url, digest.encoded, libc=detected_libc, min_glibc=detected_min_glibc
+        )
         found[host] = (asset, len(data))
         per_host_prov[host] = verdict.provenance
     if not found and not delta.artifacts:

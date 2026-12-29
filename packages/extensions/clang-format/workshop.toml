@@ -2,4 +2,4 @@
 platform-neutral = true
 
 [toolroom]
-requires = ["clang_format@!windows-arm"]
+requires = ["clang_format@!windows-arm64"]

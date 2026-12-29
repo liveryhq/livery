@@ -686,7 +686,7 @@ def test_the_compositions_and_tools_fragments_render_what_is_present(
     )
     assert render_tools(root, AGENT) == ""
     lock = SimpleNamespace(
-        hosts=("macos-arm", "linux-x64", "windows-x64"),
+        hosts=("macos-arm64", "linux-x64", "windows-x64"),
         tools={
             "ruff": SimpleNamespace(version="0.6.0", on=()),
             "uv": SimpleNamespace(version="0.4.0", on=()),
@@ -703,7 +703,7 @@ def test_the_compositions_and_tools_fragments_render_what_is_present(
         ),
     )
     agent = render_tools(root, AGENT)
-    assert "pinned by `toolroom.lock` for macos-arm, linux-x64, windows-x64" in agent
+    assert "pinned by `toolroom.lock` for macos-arm64, linux-x64, windows-x64" in agent
     assert "only `uv` may come from the host to bootstrap" in agent
     assert "- ruff 0.6.0: step format, step lint\n- uv 0.4.0\n" in agent
     # A tool locked for some hosts alone says so.

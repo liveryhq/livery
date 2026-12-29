@@ -28,8 +28,8 @@ optional CLI surface deltas.
 - `DOWNLOAD_KINDS`: `download`.
 - `MODES`: `link`, `path`, `none`.
 - `RUNTIMES`: `node`, `bun`, `dotnet`.
-- `HOSTS`: `macos-arm`, `macos-x64`, `linux-x64`, `linux-arm`,
-  `windows-x64`, `windows-arm`.
+- `HOSTS`: `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`,
+  `windows-x64`, `windows-arm64`.
 - `VERIFY_METHODS`: `attestation`, `cosign`, `minisign`, `checksum`,
   `pin-on-first-sight`.
 

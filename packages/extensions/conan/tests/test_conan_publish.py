@@ -376,7 +376,7 @@ def test_the_publish_seam_hands_the_targets_token_to_the_upload(
 # cache. The refusals and the cases that restore nothing come first.
 
 #: Three hosts, in the order their saved caches' names sort.
-_HOSTS = ("linux-x64", "macos-arm", "windows-x64")
+_HOSTS = ("linux-x64", "macos-arm64", "windows-x64")
 
 
 def _collected(package: Package, *hosts: str, version: str = "0.1.0") -> list[Path]:
@@ -447,7 +447,7 @@ def test_a_restore_conan_refuses_stops_the_publish_before_the_upload(
 
     monkeypatch.setattr(_conan, "_conan", _fake)
     package = _package(tmp_path / "packages" / "lib", "acme-lib", "cmake", "conan")
-    first, second = _collected(package, "linux-x64", "macos-arm")
+    first, second = _collected(package, "linux-x64", "macos-arm64")
     target = RegistryTarget(kind="conan", url=_REMOTE)
     with pytest.raises(_FAILURES) as refused:
         _conan.publish_artifact(
@@ -539,7 +539,7 @@ def test_a_prebuilt_member_s_caches_are_restored_and_then_uploaded(
 ) -> None:
     calls = _recorded_conan(monkeypatch)
     package = _package(tmp_path / "packages" / "lib", "acme-lib", "cmake", "conan")
-    collected = _collected(package, "linux-x64", "macos-arm")
+    collected = _collected(package, "linux-x64", "macos-arm64")
     if route == "remote":
         target = RegistryTarget(kind="conan", url=_REMOTE)
         uploads = [("remote", "add"), ("upload", "acme-lib/0.1.0")]
