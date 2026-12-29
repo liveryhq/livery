@@ -338,7 +338,8 @@ def _behind_default(root: Path, base: str) -> int:
 
 
 def _merge_default(root: Path, base: str) -> None:
-    """Merge origin/*base* in; a conflict stops with the resolution path."""
+    """Merge origin/*base* in; resync and re-exec when the base moved the env."""
+    before = git.head_sha(root)
     try:
         git.integrate(root, base)
     except git.GitError as exc:
@@ -346,6 +347,11 @@ def _merge_default(root: Path, base: str) -> None:
             f"  The merge from {base} stopped on a conflict. Resolve it,"
             f" commit, and run the workflow again to resume.\n{exc}"
         ) from None
+    after = git.head_sha(root)
+    if after != before:
+        from livery.workshop import resync_after_move
+
+        resync_after_move(root, before, after, verb="workflow")
 
 
 def _reopen(repo: Repository, branch: str) -> None:

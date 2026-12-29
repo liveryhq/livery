@@ -502,6 +502,43 @@ def test_a_moved_checkout_hands_the_sync_to_a_fresh_process(
     assert ran == [(tmp_path, _reconcile.MOVED)]
 
 
+def test_resync_after_move_syncs_and_hands_off_when_stale(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.workshop import _reconcile, _sync
+
+    calls: list[tuple[str, object]] = []
+    monkeypatch.setattr(_reconcile, "is_cli_process", lambda: False)
+
+    def _fake_sync(path: Path, *, frozen: bool = False) -> None:
+        calls.append(("sync", (path, frozen)))
+
+    monkeypatch.setattr(_sync, "sync_and_compare", _fake_sync)
+
+    def _handoff(path: Path, before: str, after: str, *, verb: str = "sync") -> bool:
+        calls.append(("handoff", (path, before, after, verb)))
+        return True
+
+    monkeypatch.setattr(_sync, "continue_on_moved_code", _handoff)
+
+    assert _sync.resync_after_move(tmp_path, "a", "a") is False
+    assert _sync.resync_after_move(tmp_path, "a", "b") is False
+    (tmp_path / "workshop.toml").write_text("[workspace]\n")
+    assert _sync.resync_after_move(tmp_path, "a", "b") is False
+
+    monkeypatch.setattr(_reconcile, "is_cli_process", lambda: True)
+    monkeypatch.setattr(_reconcile, "current", lambda _path: "")
+    assert _sync.resync_after_move(tmp_path, "a", "b") is False
+
+    monkeypatch.setattr(_reconcile, "current", lambda _path: "stale")
+    assert _sync.resync_after_move(tmp_path, "a", "b", verb="workflow") is True
+    assert calls == [
+        ("sync", (tmp_path, True)),
+        ("handoff", (tmp_path, "a", "b", "workflow")),
+    ]
+
+
 def test_an_identical_committed_copy_is_reclaimed(tmp_path: Path) -> None:
     source = tmp_path / "content" / "skills"
     (source / "thing").mkdir(parents=True)

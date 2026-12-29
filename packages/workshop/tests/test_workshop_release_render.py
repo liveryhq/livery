@@ -156,3 +156,143 @@ def test_a_workspace_listing_ruff_alone_renders_no_coverage_entry(
     rendered = _workflows(root)
     assert not [name for name, text in rendered.items() if "coverage." in text]
     match(rendered, FIXTURES / "ruff-alone" / forge, tmp_path / "render")
+
+
+@pytest.mark.usefixtures("nanobind_jobs")
+@pytest.mark.parametrize("forge", FORGES)
+def test_mixed_workspace_gates_auxiliary_wheel_jobs(tmp_path: Path, forge: str) -> None:
+    import re
+    import subprocess
+    import sys
+    import textwrap
+
+    from livery.workshop._ci_generate import release_plan_job_outputs
+
+    mixed = {
+        "native": (
+            'name = "acme-native"\n\n'
+            "[nanobind]\n"
+            'wheel-platforms = ["ubuntu-latest", "macos-latest"]\n'
+        ),
+        "pure": 'name = "acme-pure"\n',
+    }
+    root = _workspace(
+        tmp_path / "workspace", forge, mixed, '"cmake", "conan", "nanobind"'
+    )
+    native = root / "packages" / "native"
+    (native / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]\n'
+        'build-backend = "scikit_build_core.build"\n\n'
+        '[project]\nname = "acme-native"\n'
+    )
+    (native / "CMakeLists.txt").write_text("project(native)\n")
+    rendered = _workflows(root)
+    assert release_plan_job_outputs(
+        '{"members":[{"dir":"packages/pure","version":"0.1.0"}]}',
+        {"run_wheels": ("native", "packages/native")},
+    ) == {"run_wheels": False}
+    assert release_plan_job_outputs(
+        '{"members":[{"dir":"native","version":"0.1.0"}]}',
+        {"run_wheels": ("native", "packages/native")},
+    ) == {"run_wheels": True}
+    assert release_plan_job_outputs(
+        "not json",
+        {"run_wheels": ("native", "packages/native")},
+    ) == {"run_wheels": False}
+    assert release_plan_job_outputs("", {"run_wheels": ("native",)}) == {
+        "run_wheels": False
+    }
+    assert release_plan_job_outputs("[]", {"run_wheels": ("native",)}) == {
+        "run_wheels": False
+    }
+    assert release_plan_job_outputs(
+        '{"members": "bad"}', {"run_wheels": ("native",)}
+    ) == {"run_wheels": False}
+    assert release_plan_job_outputs(
+        '{"members": [123, {}, {"dir": "native"}]}',
+        {"run_wheels": ("", "native")},
+    ) == {"run_wheels": True}
+
+    if forge == "gitlab":
+        gitlab = rendered[".gitlab-ci.yml"]
+        assert "needs: [build, wheels]" in gitlab
+        assert "Plan release jobs" not in gitlab
+        return
+
+    yml = rendered["release.yml"]
+    assert "  plan:\n" in yml
+    assert "Plan release jobs" in yml
+    assert "run_wheels: ${{ steps.plan.outputs.run_wheels }}" in yml
+    assert "if: needs.plan.outputs.run_wheels == 'true'" in yml
+    assert "needs: plan" in yml
+    assert (
+        "if: always() && needs.build.result == 'success' &&"
+        " (needs.wheels.result == 'success' || needs.wheels.result == 'skipped')"
+    ) in yml
+    if forge == "github":
+        assert (
+            "if: always() && needs.build.result == 'success' &&"
+            " needs.publish.result == 'success' &&"
+            " needs.publish.outputs.pending_receipts == 'true'"
+        ) in yml
+
+    match_script = re.search(
+        r"python3 - <<'PY' >> \"\$GITHUB_OUTPUT\"\n(.*?)\n\s*PY", yml, re.S
+    )
+    assert match_script is not None
+    script = textwrap.dedent(match_script.group(1))
+
+    repo = tmp_path / "git-repo"
+    repo.mkdir()
+
+    def _run_git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    _run_git("init", "-b", "main")
+    _run_git("config", "user.email", "t@livery.local")
+    _run_git("config", "user.name", "Test")
+    manifests = repo / ".release-manifests"
+    manifests.mkdir()
+
+    def _eval_plan() -> str:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return proc.stdout.strip()
+
+    # (d) No manifest on commit.
+    (repo / "README.md").write_text("seed\n")
+    _run_git("add", ".")
+    _run_git("commit", "-m", "chore: seed")
+    assert _eval_plan() == "run_wheels=false"
+
+    # (a) .release-manifests/pure.json -> false.
+    (manifests / "pure.json").write_text(
+        '{"members":[{"dir":"packages/pure","version":"0.1.0"}]}'
+    )
+    _run_git("add", ".")
+    _run_git("commit", "-m", "chore(release): pure")
+    assert _eval_plan() == "run_wheels=false"
+
+    # (b) .release-manifests/native.json -> true.
+    (manifests / "native.json").write_text(
+        '{"members":[{"dir":"packages/native","version":"0.1.0"}]}'
+    )
+    _run_git("add", ".")
+    _run_git("commit", "-m", "chore(release): native")
+    assert _eval_plan() == "run_wheels=true"
+
+    # (c) Release-Manifest trailer -> true.
+    (repo / "note.txt").write_text("trailer\n")
+    _run_git("add", ".")
+    trailer = (
+        "chore(release): trailer\n\n"
+        'Release-Manifest: {"members":[{"dir":"native","version":"0.2.0"}]}'
+    )
+    _run_git("commit", "-m", trailer)
+    assert _eval_plan() == "run_wheels=true"

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import livery.footman as footman
 from livery.ci import (
+    Always,
     And,
     ArtifactDownloadSpec,
     ArtifactUploadSpec,
@@ -36,6 +37,7 @@ from livery.ci import (
     ChildTriggerSpec,
     Coalesce,
     ConcurrencySpec,
+    Condition,
     CredentialSpec,
     DefaultToken,
     DispatchTrigger,
@@ -45,11 +47,13 @@ from livery.ci import (
     ExprValue,
     FormatExpr,
     HashFiles,
+    In,
     InputRef,
     JobSpec,
     MatrixRef,
     MatrixSpec,
     Ne,
+    NeedResultRef,
     OidcAudience,
     Or,
     OutputRef,
@@ -3180,6 +3184,90 @@ def _compile_audit_workflow(
     )
 
 
+def release_plan_job_outputs(
+    manifest_json: str,
+    job_members: Mapping[str, Sequence[str]],
+) -> dict[str, bool]:
+    """Compute which gated release matrix jobs apply to *manifest_json*."""
+    import json
+
+    released_dirs: set[str] = set()
+    if manifest_json:
+        try:
+            data = json.loads(manifest_json)
+        except ValueError:
+            data = None
+        if isinstance(data, Mapping):
+            members = data.get("members")
+            if isinstance(members, list):
+                released_dirs = {
+                    str(item.get("dir", "")).strip("/")
+                    for item in members
+                    if isinstance(item, Mapping) and item.get("dir")
+                }
+    return {
+        out_key: bool(released_dirs & {d.strip("/") for d in dirs if d.strip("/")})
+        for out_key, dirs in sorted(job_members.items())
+    }
+
+
+def _release_plan_script(job_members: Mapping[str, tuple[str, ...]]) -> str:
+    """Emit the shell script that decides which release wheel jobs run at HEAD."""
+    import json
+
+    encoded = json.dumps(
+        {key: list(dirs) for key, dirs in sorted(job_members.items())},
+        sort_keys=True,
+    )
+    return (
+        "python3 - <<'PY' >> \"$GITHUB_OUTPUT\"\n"
+        "import json, pathlib, re, subprocess\n"
+        f"JOB_MEMBERS = {encoded}\n"
+        "def _read_manifest():\n"
+        "    msg = subprocess.run(\n"
+        "        ['git', 'log', '-1', '--format=%B', 'HEAD'],\n"
+        "        check=False, capture_output=True, text=True,\n"
+        "    ).stdout\n"
+        "    match = re.search(r'^Release-Manifest: (\\{.*\\})\\r?$', msg, re.M)\n"
+        "    if match:\n"
+        "        try:\n"
+        "            return json.loads(match.group(1))\n"
+        "        except ValueError:\n"
+        "            pass\n"
+        "    out = subprocess.run(\n"
+        "        [\n"
+        "            'git', 'diff-tree', '-m', '--first-parent', '--no-commit-id',\n"
+        "            '--name-only', '-r', '--root', '--diff-filter=AM', 'HEAD',\n"
+        "            '--', '.release-manifests',\n"
+        "        ],\n"
+        "        check=False, capture_output=True, text=True,\n"
+        "    ).stdout\n"
+        "    paths = [p.strip() for p in out.splitlines() if p.strip().endswith('.json')]\n"
+        "    readable = []\n"
+        "    for rel in sorted(paths):\n"
+        "        file_path = pathlib.Path(rel)\n"
+        "        if not file_path.is_file():\n"
+        "            continue\n"
+        "        try:\n"
+        "            parsed = json.loads(file_path.read_text(encoding='utf-8'))\n"
+        "        except (OSError, ValueError):\n"
+        "            continue\n"
+        "        if isinstance(parsed, dict) and isinstance(parsed.get('members'), list):\n"
+        "            readable.append(parsed)\n"
+        "    return readable[0] if len(readable) == 1 else None\n"
+        "data = _read_manifest()\n"
+        "released = set()\n"
+        "if isinstance(data, dict):\n"
+        "    for item in data.get('members', []):\n"
+        "        if isinstance(item, dict) and item.get('dir'):\n"
+        "            released.add(str(item['dir']).strip('/'))\n"
+        "for out_key, dirs in sorted(JOB_MEMBERS.items()):\n"
+        "    active = bool(released & {str(d).strip('/') for d in dirs if str(d).strip('/')})\n"
+        "    print(f\"{out_key}={'true' if active else 'false'}\")\n"
+        "PY"
+    )
+
+
 def _compile_release_workflow(
     facts: dict[str, Any],
     prog: str,
@@ -3214,6 +3302,8 @@ def _compile_release_workflow(
         else None
     )
 
+    import re
+
     rendered_release_jobs = [
         job
         for job in trigger.jobs
@@ -3225,11 +3315,74 @@ def _compile_release_workflow(
     published_arts = {job.publishes for job in rendered_release_jobs if job.publishes}
     has_workshop_input = any(item.name == "workshop" for item in trigger.inputs)
 
+    gated_aux_jobs: dict[str, tuple[str, tuple[str, ...]]] = {}
+    if (
+        host_kind != "gitlab-ci"
+        and root_path is not None
+        and (root_path / "workshop.toml").is_file()
+    ):
+        from livery.workshop._packages import discover_packages
+        from livery.workshop._queries import JOB_BUILT_MEMBERS, answer
+
+        built_map = dict(answer(root_path, JOB_BUILT_MEMBERS))
+        ws_packages = discover_packages(root_path)
+        for aux_job in rendered_release_jobs:
+            if aux_job.isolated or aux_job.name == "build":
+                continue
+            match_dirs = tuple(
+                sorted(
+                    {
+                        variant
+                        for pkg in ws_packages
+                        if built_map.get(pkg.path) == aux_job.name
+                        for variant in (pkg.path.strip("/"), pkg.member.strip("/"))
+                        if variant
+                    }
+                )
+            )
+            if match_dirs and any(
+                pkg.publish and built_map.get(pkg.path) != aux_job.name
+                for pkg in ws_packages
+            ):
+                out_key = "run_" + re.sub(r"[^A-Za-z0-9_]", "_", aux_job.name)
+                gated_aux_jobs[aux_job.name] = (out_key, match_dirs)
+
     jobs: list[JobSpec] = []
+    if gated_aux_jobs:
+        jobs.append(
+            JobSpec(
+                name="plan",
+                runs_on=primary_runs_on,
+                access="minimal",
+                timeout_minutes=timeout,
+                outputs=tuple(
+                    (out_key, StepOutputRef("plan", out_key))
+                    for out_key, _dirs in gated_aux_jobs.values()
+                ),
+                steps=(
+                    _checkout_step(facts, fetch="full", ref=checkout_ref),
+                    StepSpec(
+                        name="Plan release jobs",
+                        id="plan",
+                        run=_release_plan_script(dict(gated_aux_jobs.values())),
+                        shell="bash",
+                    ),
+                ),
+                stage="plan",
+                note="Skip auxiliary native wheel legs when the release manifest contains none of their members.",
+            )
+        )
     for job in rendered_release_jobs:
         job_needs = tuple(n for n in job.needs if n in rendered_names)
 
         if not job.isolated:
+            gate_info = gated_aux_jobs.get(job.name)
+            aux_needs = (*job_needs, "plan") if gate_info is not None else job_needs
+            aux_cond: Condition | None = (
+                Eq(OutputRef("plan", gate_info[0]), "true")
+                if gate_info is not None
+                else None
+            )
             job_runners_list: list[str] = list(_labels(facts, trigger, job) or runners)
             use_matrix = (
                 job.matrix == "runners"
@@ -3351,7 +3504,8 @@ def _compile_release_workflow(
                     if host_kind == "gitlab-ci"
                     else None,
                     matrix=job_matrix,
-                    needs=job_needs,
+                    needs=aux_needs,
+                    condition=aux_cond,
                     access=job.access,
                     timeout_minutes=timeout,
                     steps=tuple(steps),
@@ -3624,11 +3778,30 @@ def _compile_release_workflow(
             if job.name == "publish" and host_kind == "github-actions"
             else ()
         )
-        job_cond = (
-            Eq(OutputRef("publish", "pending_receipts"), "true")
-            if job.name == "receipts" and job.if_condition == "pending_receipts"
-            else None
-        )
+        job_cond: Condition | None = None
+        if job.name == "publish" and any(n in gated_aux_jobs for n in job_needs):
+            job_cond = And(
+                (
+                    Always(),
+                    *(
+                        In(NeedResultRef(n), ("success", "skipped"))
+                        if n in gated_aux_jobs
+                        else Eq(NeedResultRef(n), "success")
+                        for n in job_needs
+                    ),
+                )
+            )
+        elif job.name == "receipts" and job.if_condition == "pending_receipts":
+            if gated_aux_jobs:
+                job_cond = And(
+                    (
+                        Always(),
+                        *(Eq(NeedResultRef(n), "success") for n in job_needs),
+                        Eq(OutputRef("publish", "pending_receipts"), "true"),
+                    )
+                )
+            else:
+                job_cond = Eq(OutputRef("publish", "pending_receipts"), "true")
         jobs.append(
             JobSpec(
                 name=job.name,

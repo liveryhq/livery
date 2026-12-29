@@ -868,6 +868,69 @@ def test_a_merge_conflict_pulling_the_base_teaches_the_resume(
     assert "conflict" in str(caught.value)
 
 
+def test_merge_default_resyncs_and_reexecs_when_base_moves_env(
+    engine_rig: tuple[FakeForge, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import livery.workshop as workshop
+    from livery.extensions.workflow._workflow_engine import _merge_default
+    from livery.workshop import _reconcile, _sync
+
+    _fake, root = engine_rig
+    (root / "workshop.toml").write_text("[workspace]\n")
+    other = root.parent / "other_reexec"
+    _git(root.parent, "clone", str(root.parent / "origin.git"), "other_reexec")
+    _git(other, "config", "user.email", "o@livery.local")
+    _git(other, "config", "user.name", "O")
+    (other / "extra.txt").write_text("extra\n")
+    _git(other, "add", ".")
+    _git(other, "commit", "-m", "feat: upstream change")
+    _git(other, "push", "origin", "main")
+    _git(root, "fetch", "origin")
+
+    calls: list[tuple[str, object]] = []
+    monkeypatch.setattr(_reconcile, "is_cli_process", lambda: True)
+    monkeypatch.setattr(
+        _sync,
+        "sync_and_compare",
+        lambda path, *, frozen=False: calls.append(("sync", (path, frozen))),
+    )
+    monkeypatch.setattr(
+        _sync,
+        "continue_on_moved_code",
+        lambda path, before, after, *, verb="sync": calls.append(
+            ("reexec", (path, verb, before != after))
+        ),
+    )
+
+    # Direct helper check when HEAD did not move.
+    assert workshop.resync_after_move(root, "same", "same", verb="workflow") is False
+
+    # First: HEAD moves, but checkout is already current -> no sync/reexec.
+    monkeypatch.setattr(_reconcile, "current", lambda _path: "")
+    (root / "local.txt").write_text("local\n")
+    git.commit_all(root, "feat: local")
+    _merge_default(root, "main")
+    assert calls == []
+
+    # Second: HEAD does not move -> no sync/reexec.
+    _merge_default(root, "main")
+    assert calls == []
+
+    # Third: HEAD moves and checkout is stale -> sync and re-exec.
+    (other / "extra2.txt").write_text("extra2\n")
+    _git(other, "add", ".")
+    _git(other, "commit", "-m", "feat: upstream change 2")
+    _git(other, "push", "origin", "main")
+    _git(root, "fetch", "origin")
+    monkeypatch.setattr(_reconcile, "current", lambda _path: "toolroom.lock moved")
+    _merge_default(root, "main")
+    assert calls == [
+        ("sync", (root, True)),
+        ("reexec", (root, "workflow", True)),
+    ]
+
+
 def test_gather_reads_receipts_and_an_unreadable_arm(
     engine_rig: tuple[FakeForge, Path],
     monkeypatch: pytest.MonkeyPatch,
