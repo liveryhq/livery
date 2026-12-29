@@ -111,6 +111,9 @@ Depends on: none
     in `packs` with non-negative `uint` values), and add
     `include_pack_sizes: bool = False` on `build_listing()` / `write_listing()`
     (default `False` during live R2 transition).
+- `packages/strongroom/src/livery/strongroom/_objects.py` and `_store.py`:
+  - In `ObjectEngine.open()`, rebuild `index/midx` automatically when `index/midx` or `index/verified.log` exists on disk but fails to decode (self-healing pre-freeze 65,536-entry `midx` files from CI caches and developer stores without dropping packs).
+  - Add `_upgrade_pre_freeze_store()` in `Store.open()` to losslessly upgrade 64/65-byte ASCII hex `refs/*` heads (migrating `Version.headers["ref_meta"]` to `Version.attachments["ref_meta"]` with raw `bstr(32)` digests) and string-typed `index/views/*.cbor` `tree` fields in place.
 - `packages/workshop/src/livery/workshop/_local_strongroom.py`:
   - In `_open_pool()`, detect any legacy 65-byte hex `refs/*` file inside
     disposable `.workshop/strongroom/` and reset the pool cleanly so existing
@@ -307,6 +310,7 @@ Depends on: Phase 1, Phase 2, Phase 3
 | Scaffold | Replaced by | Target |
 | --- | --- | --- |
 | `include_pack_sizes: bool = False` default in `build_listing()` / `write_listing()` | Default flipped to `True` once `livery-strongroom 0.6.4` readers on `https://tools.livery.sh` retire | Toolroom Phase 7 |
+| `ObjectEngine.open()` `midx` self-healing and `_upgrade_pre_freeze_store()` in `Store.open()` | Preserves live CI `tools-v3-...` caches and developer `~/.local/share/footman/toolroom/store` data across the `layout = 1` freeze without re-downloading tools; retired with the Python reference engine | Stage 5 |
 | Disposable `.workshop/strongroom/` 32-byte `refs/*` sanity reset in `livery.workshop._local_strongroom:_open_pool` | Native Rust `livery-strongroom` backing `ProofStore` and `CoverageStore` | Stage 5 |
 | Python `livery-strongroom` reference engine | Native Rust `livery-strongroom` (`packages/rust/strongroom`, built on `livery-cbor` and `livery-os`) wrapped via `maturin` | Stage 5 |
 

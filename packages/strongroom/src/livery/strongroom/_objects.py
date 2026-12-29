@@ -446,13 +446,18 @@ class ObjectEngine:
             manifest = Manifest.decode(manifest_path.read_bytes())
         except FormatError as error:
             raise ManifestError(str(error)) from None
-        return cls(
+        engine = cls(
             root,
             manifest,
             policy=policy,
             sources=sources,
             durability=durability,
         )
+        if engine._midx is None and (
+            engine._midx_path.is_file() or engine._vlog_path.is_file()
+        ):
+            engine.rebuild_index()
+        return engine
 
     def _check_self_sources(self) -> None:
         for source in self.sources:

@@ -470,6 +470,90 @@ class _ProgressingSourceWrapper:
         return self._backend.path(key)
 
 
+def _upgrade_pre_freeze_store(engine: Any, ref_engine: Any) -> None:
+    """Losslessly upgrade pre-freeze 64/65-byte hex refs and string view trees."""
+    from livery.strongroom._formats._prolly import SCHEMA_GENERIC
+    from livery.strongroom._formats._version import Version
+    from livery.strongroom._prolly_map import build_from_sorted
+
+    needs_seal = False
+    refs_dir: Path = engine.root / "refs"
+    if refs_dir.is_dir():
+        for entry in sorted(refs_dir.iterdir(), key=lambda p: p.name):
+            if (
+                not entry.is_file()
+                or entry.name.startswith(".")
+                or entry.name.endswith(".lock")
+            ):
+                continue
+            raw = read_bytes_retry(entry)
+            stripped = raw[:-1] if len(raw) == 65 and raw.endswith(b"\n") else raw
+            if len(stripped) != 64 or not all(
+                48 <= b <= 57 or 97 <= b <= 102 for b in stripped
+            ):
+                continue
+            ver_digest = bytes.fromhex(stripped.decode("ascii"))
+            old_ver = Version.decode(engine.get(ver_digest))
+            legacy_meta: dict[str, cbor.Value] | None = None
+            if "ref_meta" not in old_ver.attachments:
+                for hk, hv in old_ver.headers:
+                    if hk == "ref_meta" and type(hv) is dict:
+                        legacy_meta = hv
+                        break
+            if legacy_meta is not None:
+                items: list[tuple[bytes, cbor.Value]] = []
+                for ref_name, row in sorted(legacy_meta.items()):
+                    if (
+                        type(row) is list
+                        and len(row) == 6
+                        and type(row[0]) is str
+                        and type(row[4]) is dict
+                    ):
+                        new_row: list[cbor.Value] = [
+                            bytes.fromhex(Digest.parse(row[0]).encoded),
+                            row[1],
+                            row[2],
+                            row[3],
+                        ]
+                        if type(row[5]) is str:
+                            new_row.append(dict(row[4]))
+                            new_row.append(bytes.fromhex(Digest.parse(row[5]).encoded))
+                        elif row[4]:
+                            new_row.append(dict(row[4]))
+                        items.append((ref_name.encode("utf-8"), new_row))
+                meta_root = build_from_sorted(
+                    ref_engine._blocks, items, schema_id=SCHEMA_GENERIC
+                )
+                new_ver = Version(
+                    tree=old_ver.tree,
+                    parents=old_ver.parents,
+                    attachments={**old_ver.attachments, "ref_meta": meta_root},
+                    receipt=old_ver.receipt,
+                    headers=tuple(
+                        (hk, hv) for hk, hv in old_ver.headers if hk != "ref_meta"
+                    ),
+                )
+                ver_digest = engine.put(new_ver.encode())
+                needs_seal = True
+            tmp = refs_dir / f".{entry.name}.{uuid.uuid4().hex}.tmp"
+            tmp.write_bytes(ver_digest)
+            replace_atomic(tmp, entry)
+        if needs_seal:
+            engine.seal()
+
+    views_dir: Path = engine.root / "index" / _VIEWS_INDEX_DIR
+    if views_dir.is_dir():
+        for view_path in sorted(views_dir.glob("*.cbor")):
+            raw_view = cbor.decode(read_bytes_retry(view_path))
+            if type(raw_view) is dict and type(raw_view.get("tree")) is str:
+                parsed = Digest.parse(raw_view["tree"])
+                updated = dict(raw_view)
+                updated["tree"] = bytes.fromhex(parsed.encoded)
+                tmp = views_dir / f".{view_path.name}.{uuid.uuid4().hex}.tmp"
+                tmp.write_bytes(cbor.encode(updated))
+                replace_atomic(tmp, view_path)
+
+
 class Store:
     """Unified high-level strongroom v2 store backed by CBOR packs and prolly refs."""
 
@@ -588,6 +672,7 @@ class Store:
         )
         engine = ObjectEngine.open(root, policy=policy, sources=wrapped)
         ref_engine = RefEngine(engine, {ns.name: ns.to_config() for ns in ns_list})
+        _upgrade_pre_freeze_store(engine, ref_engine)
         return cls(
             engine,
             ref_engine,
