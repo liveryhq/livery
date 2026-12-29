@@ -249,7 +249,7 @@ def rust_toolchain_env(root: Path | None = None) -> dict[str, str]:
 
     Combines the ``cpp`` toolchain environment (entering MSVC on Windows)
     with the pinned ``rust`` tool directory prepended to ``PATH`` when
-    present in ``.toolroom/receipts/rust.json``, without running Conan
+    present in ``.toolroom/state.cbor``, without running Conan
     consumer preparation. Disables incremental compilation in CI runs where
     ephemeral ``target/`` directories discard dep-graphs.
     """

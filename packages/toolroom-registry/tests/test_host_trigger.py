@@ -42,7 +42,7 @@ class _FakeStore:
     def ensure(self, record: Record, version: str) -> Ensured:
         self.asked.append((record.name, version))
         if self.refuse:
-            raise StoreError(self.refuse)
+            raise StoreError(self.refuse, code="tool_not_found")
         deployment = resolve(record, version, HOST)
         return Ensured(record.name, version, True, self.tool_dir, deployment, None)
 

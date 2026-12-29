@@ -73,12 +73,13 @@ def _receipted_path(held: Mapping[str, ToolReceipt], name: str) -> str:
 
 
 def _tool_receipts(root: Path) -> Mapping[str, ToolReceipt]:
-    """Read tool receipts from *root*, returning empty on corrupt JSON."""
+    """Read tool receipts from *root*, returning empty on corrupt state."""
+    from livery.toolroom import EnvError
     from livery.workshop import tool_receipts
 
     try:
         return tool_receipts(root)
-    except ValueError:
+    except (EnvError, ValueError):
         return {}
 
 

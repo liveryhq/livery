@@ -117,24 +117,9 @@ def test_a_url_is_an_index_wherever_it_is_named(tmp_path: Path) -> None:
     assert raised.value.code == "invalid_config"
 
 
-def test_doctor_reports_and_repairs_legacy_and_unreadable_store(
+def test_doctor_reports_and_repairs_unreadable_store(
     tmp_path: Path,
 ) -> None:
-    # Legacy directory refs under store/refs/tools.
-    data1 = tmp_path / "d1"
-    h1 = Home.under(data1)
-    (h1.store / "refs" / "tools").mkdir(parents=True)
-    findings1 = _doctor.doctor(data_dir=data1)
-    assert len(findings1) == 1
-    assert findings1[0].what == "store"
-    assert "store/refs/tools" in findings1[0].found
-    assert findings1[0].repair is not None
-    findings1[0].repair()
-    assert not h1.store.exists()
-    assert [f.what for f in _doctor.doctor(data_dir=data1)] == [
-        "views: every tool's view is whole"
-    ]
-
     # Corrupt strongroom.cbor manifest.
     data2 = tmp_path / "d2"
     h2 = Home.under(data2)

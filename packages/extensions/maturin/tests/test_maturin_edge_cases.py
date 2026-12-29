@@ -747,28 +747,27 @@ def test_remaining_branch_coverage(
     _editable.rebuild_editable(ws, top_pkg, instrument_coverage=True)
 
     # _coverage: receipt without matching file -> PATH; empty item dir -> zeros.
-    receipt_dir = ws / ".toolroom" / "receipts"
-    receipt_dir.mkdir(parents=True)
-    (receipt_dir / "llvm_tools.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "tool": "llvm_tools",
-                "version": "1.0.0",
-                "host": "macos-arm64",
-                "kind": "download",
-                "mode": "path",
-                "deployment": "sha256:00",
-                "tool_dir": str(tmp_path / "empty-tool"),
-                "paths": [str(tmp_path / "empty-path")],
-                "env": {},
-                "entry_points": [],
-                "source": "store",
-                "answered": "",
-                "stamp": {},
-            }
-        ),
-        encoding="utf-8",
+    from livery.toolroom import Env, ToolReceipt
+
+    Env.for_project(ws).write_receipts(
+        {
+            "llvm_tools": ToolReceipt(
+                tool="llvm_tools",
+                version="1.0.0",
+                host="macos-arm64",
+                kind="download",
+                mode="path",
+                digest="sha256:" + "0" * 64,
+                tool_dir=str(tmp_path / "empty-tool"),
+                paths=(str(tmp_path / "empty-path"),),
+                env={},
+                entry_points=(),
+                source="store",
+                answered="",
+                stamp=None,
+            )
+        },
+        host="macos-arm64",
     )
     monkeypatch.setattr(shutil, "which", lambda _b: sys.executable)
     with pytest.raises(Failed, match="llvm_tools is not on PATH"):

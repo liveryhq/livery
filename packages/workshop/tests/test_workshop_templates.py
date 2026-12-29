@@ -942,11 +942,11 @@ def test_a_github_job_restores_caches_read_only_and_warms_on_main(
     assert tool_restore["with"]["path"].strip() == expected_paths
     assert "${{ runner.temp }}/footman/toolroom/tools" not in ci
     assert (
-        f"key: tools-{version}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
+        f"key: toolroom-{version}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
         "${{ hashFiles('toolroom.lock') }}" in ci
     )
     assert (
-        f"restore-keys: tools-{version}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
+        f"restore-keys: toolroom-{version}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
         in ci
     )
     # Test job restores uv + toolroom read-only before entering the workspace

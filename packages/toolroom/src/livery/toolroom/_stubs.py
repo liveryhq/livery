@@ -1,6 +1,6 @@
 """Multi-target CLI stub orchestration, receipt tracking, and config patching.
 
-Manages target-keyed stub receipts in `.toolroom/stubs.json` (`schema = 1`),
+Manages target-keyed stub state under ``stubs`` inside `.toolroom/state.cbor`,
 shared CLI observation resolution across targets, stale-file cleanup on target
 relocation or removal, and stdlib-only surgical patching of `[toolroom.stubs]`
 in `toolroom.toml` or `workshop.toml`.
@@ -8,10 +8,9 @@ in `toolroom.toml` or `workshop.toml`.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
-import json
 import re
-import shutil
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -25,7 +24,7 @@ from livery.toolroom._catalogue import (
     records_source,
     source_mark,
 )
-from livery.toolroom._env import Env
+from livery.toolroom._env import Env, EnvError
 from livery.toolroom._home import Home
 from livery.toolroom._lock import LOCK_FILE, Lock
 from livery.toolroom._record import (
@@ -51,15 +50,10 @@ from livery.toolroom._table import (
     validate_table,
 )
 
-STUBS_SCHEMA = 1
-"""Schema version of the target-keyed `.toolroom/stubs.json` receipt."""
-
 DEFAULT_STUB_BANNER = (
     "Rendered by toolroom: the handles this workspace locks. Do not edit by hand."
 )
 """Default comment header written to generated index files such as `handles.pyi`."""
-
-_LEGACY_STUBS_RECEIPT = ".workshop/state/stubs.json"
 
 
 @dataclass(frozen=True)
@@ -97,11 +91,11 @@ class Stubbed:
     removed: tuple[str, ...] = ()
 
 
-def _lock_digest_bytes(raw: bytes) -> str:
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
+def _lock_digest_bytes(raw: bytes) -> bytes:
+    return hashlib.sha256(raw).digest()
 
 
-def _lock_digest(path: Path) -> str:
+def _lock_digest(path: Path) -> bytes:
     return _lock_digest_bytes(path.read_bytes())
 
 
@@ -135,34 +129,25 @@ def _prune_empty_dirs(start: Path, *, stop_at: Path) -> None:
         current = current.parent
 
 
-def _unlink_legacy_receipt(root: Path) -> None:
-    legacy = root / _LEGACY_STUBS_RECEIPT
-    if legacy.is_file():
-        legacy.unlink()
-
-
 def _read_receipt_doc(root: Path) -> dict[str, Any]:
-    path = Env.for_project(root).stubs_meta_path
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"schema": STUBS_SCHEMA, "targets": {}}
-    if (
-        not isinstance(data, dict)
-        or data.get("schema") != STUBS_SCHEMA
-        or not isinstance(data.get("targets"), dict)
-    ):
-        return {"schema": STUBS_SCHEMA, "targets": {}}
-    return {"schema": STUBS_SCHEMA, "targets": dict(data["targets"])}
+        data = Env.for_project(root).stubs_state()
+    except EnvError:
+        return {"targets": {}}
+    if not data:
+        return {"targets": {}}
+    targets = data.get("targets")
+    if not isinstance(targets, dict):
+        return {"targets": {}}
+    out: dict[str, Any] = {"targets": dict(targets)}
+    digest = data.get("digest")
+    if isinstance(digest, bytes) and len(digest) == 32:
+        out["digest"] = digest
+    return out
 
 
 def _write_receipt_doc(root: Path, doc: dict[str, Any]) -> None:
-    path = Env.for_project(root).stubs_meta_path
-    text = json.dumps(doc, indent=2) + "\n"
-    if not path.is_file() or path.read_text(encoding="utf-8") != text:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    _unlink_legacy_receipt(root)
+    Env.for_project(root).write_stubs_state(doc)
 
 
 def _write_if_changed(path: Path, text: str) -> bool:
@@ -173,14 +158,10 @@ def _write_if_changed(path: Path, text: str) -> bool:
     return True
 
 
-def _clean_python_legacy_dirs(out_dir: Path) -> None:
-    shutil.rmtree(out_dir.joinpath("livery", "toolroom"), ignore_errors=True)
-    shutil.rmtree(out_dir.joinpath(*PYTHON_STUBS_PACKAGE, "tools"), ignore_errors=True)
-
-
 def _remove_managed_files(
     root: Path, old_out: str, written: Sequence[object], *, target: str
 ) -> tuple[str, ...]:
+    _ = target
     removed: list[str] = []
     stop_at = _safe_project_path(root, old_out)
     for item in written:
@@ -193,36 +174,31 @@ def _remove_managed_files(
         removed.append("/".join(p for p in item.replace("\\", "/").split("/") if p))
         if stop_at is not None:
             _prune_empty_dirs(safe.parent, stop_at=stop_at)
-    if target == "python" and stop_at is not None and stop_at.is_dir():
-        _clean_python_legacy_dirs(stop_at)
-        _prune_empty_dirs(stop_at.joinpath("livery"), stop_at=stop_at)
-        _prune_empty_dirs(stop_at, stop_at=stop_at)
     return tuple(removed)
 
 
 def remove_target_stubs(root: Path, target: str) -> tuple[str, ...]:
-    """Delete managed stub files for *target* and remove its receipt entry.
+    """Delete managed stub files for *target* and remove its entry from `state.cbor`.
 
-    Sibling entries under `.toolroom/stubs.json`'s `"targets"` map are
-    preserved untouched. If no targets remain, `.toolroom/stubs.json` is
-    removed. Returns the project-relative POSIX paths of deleted files.
+    Sibling entries under `state.cbor`'s ``stubs.targets`` map are preserved
+    untouched. If no targets remain, ``stubs`` is omitted from `state.cbor`
+    (and `state.cbor` is removed when no receipts exist). Returns the
+    project-relative POSIX paths of deleted files.
     """
     doc = _read_receipt_doc(root)
     entry = doc["targets"].pop(target, None)
     removed: tuple[str, ...] = ()
     if isinstance(entry, dict):
-        raw_out = entry.get("out")
+        raw_out = entry.get("dir")
         old_out = raw_out if isinstance(raw_out, str) else ""
-        raw_written = entry.get("written")
+        raw_written = entry.get("files")
         old_written: list[object] = raw_written if isinstance(raw_written, list) else []
         removed = _remove_managed_files(root, old_out, old_written, target=target)
     if doc["targets"]:
         _write_receipt_doc(root, doc)
     else:
-        meta = Env.for_project(root).stubs_meta_path
-        if meta.is_file():
-            meta.unlink()
-        _unlink_legacy_receipt(root)
+        with contextlib.suppress(EnvError):
+            Env.for_project(root).write_stubs_state(None)
     return removed
 
 
@@ -240,24 +216,26 @@ def _target_standing(
     target: str,
     out_rel: str,
     mark: str,
-    lock_digest: str,
+    lock_digest: bytes,
     locked_names: list[str],
 ) -> Stubbed | None:
-    if not locked_names:
+    if not locked_names or not lock_digest:
+        return None
+    if doc.get("digest") != lock_digest:
         return None
     entry = doc["targets"].get(target)
     if not isinstance(entry, dict):
         return None
-    if entry.get("out") != out_rel:
+    if entry.get("dir") != out_rel:
         return None
-    if entry.get("source") != mark or entry.get("lock") != lock_digest:
+    if entry.get("source") != mark:
         return None
-    if entry.get("locked") != locked_names or entry.get("tools") != locked_names:
+    if entry.get("tools") != locked_names:
         return None
-    written = entry.get("written")
-    if not isinstance(written, list) or not all(isinstance(p, str) for p in written):
+    files = entry.get("files")
+    if not isinstance(files, list) or not all(isinstance(p, str) for p in files):
         return None
-    for rel in written:
+    for rel in files:
         safe = _safe_project_path(root, rel)
         if safe is None or not safe.is_file():
             return None
@@ -375,9 +353,7 @@ def _write_python_target(
     *,
     banner: str,
 ) -> tuple[Stubbed, list[str]]:
-    out_dir = root / out_rel
     stubs_dir = _python_stubs_dir(root, out_rel)
-    _clean_python_legacy_dirs(out_dir)
     stubs_dir.mkdir(parents=True, exist_ok=True)
     files, target_skipped, declared = _render_python_files(
         out_rel, observations, banner=banner
@@ -418,11 +394,11 @@ def _write_python_target(
 
 def _load_lock_state(
     root: Path, *, lock_path: Path | None, lock: Lock | None
-) -> tuple[Lock | None, str]:
+) -> tuple[Lock | None, bytes]:
     eff_lock = lock_path if lock_path is not None else root / LOCK_FILE
     if lock is None:
         if not eff_lock.is_file():
-            return None, ""
+            return None, b""
         loaded = Lock.load(eff_lock)
         return loaded, _lock_digest(eff_lock)
     if eff_lock.is_file():
@@ -475,10 +451,10 @@ def _write_targets(
             relocated_removed: tuple[str, ...] = ()
             prev = doc["targets"].get(target)
             if isinstance(prev, dict):
-                prev_raw_out = prev.get("out")
+                prev_raw_out = prev.get("dir")
                 prev_out = prev_raw_out if isinstance(prev_raw_out, str) else ""
                 if prev_out and prev_out != out_rel:
-                    prev_raw_written = prev.get("written")
+                    prev_raw_written = prev.get("files")
                     prev_written: list[object] = (
                         prev_raw_written if isinstance(prev_raw_written, list) else []
                     )
@@ -499,18 +475,17 @@ def _write_targets(
                 )
             results[target] = stubbed
             if mark is not None and lock_digest:
+                doc["digest"] = lock_digest
                 doc["targets"][target] = {
-                    "out": out_rel,
+                    "dir": out_rel,
+                    "files": managed,
                     "source": mark,
-                    "lock": lock_digest,
-                    "locked": locked_names,
                     "tools": [
                         name
                         for name in locked_names
                         if name not in stubbed.skipped
                         and (name in stubbed.written or name in stubbed.kept)
                     ],
-                    "written": managed,
                 }
                 receipt_changed = True
         if receipt_changed:

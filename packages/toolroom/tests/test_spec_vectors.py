@@ -13,7 +13,6 @@ import pytest
 from livery.strongroom import Digest, cbor, digest_of
 from livery.toolroom import (
     HOSTS,
-    STUBS_SCHEMA,
     Catalogue,
     Constraint,
     Env,
@@ -265,7 +264,7 @@ def test_mode_resolution_vector(case: dict[str, Any]) -> None:
 def test_mode_refusal_vector(case: dict[str, Any]) -> None:
     with pytest.raises(EnvError) as raised:
         mode_of(case["modes"], case["tool"], case["kind"])
-    assert case["reason"] in str(raised.value)
+    assert raised.value.code == case["code"]
 
 
 @pytest.mark.parametrize("case", _params("env.json", "emit_cases"))
@@ -273,9 +272,11 @@ def test_env_emission_vector(
     case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = Env.for_project(tmp_path)
+    monkeypatch.setattr(
+        Env, "bin_dir", property(lambda self: PurePosixPath(case["bin_dir"]))
+    )
     if case["receipts"]:
-        env.receipts_dir.mkdir(parents=True)
-        for item in case["receipts"]:
+        receipts = [
             ToolReceipt(
                 tool=item["tool"],
                 version=item["version"],
@@ -284,10 +285,10 @@ def test_env_emission_vector(
                 mode=item["mode"],
                 paths=tuple(item["paths"]),
                 env=dict(item["env"]),
-            ).save(env.receipts_dir / f"{item['tool']}.json")
-    monkeypatch.setattr(
-        Env, "bin_dir", property(lambda self: PurePosixPath(case["bin_dir"]))
-    )
+            )
+            for item in case["receipts"]
+        ]
+        env.write_receipts(receipts, host=case["receipts"][0]["host"])
     assert env.emit("posix") == case["posix"]
     assert env.emit("windows") == case["windows"]
 
@@ -381,11 +382,11 @@ def test_stub_toml_patch_vector(case: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("case", _params("stubs.json", "receipt_cases"))
 def test_stub_receipt_vector(case: dict[str, Any]) -> None:
-    assert case["schema"] == STUBS_SCHEMA
     doc = case["document"]
-    assert doc["schema"] == STUBS_SCHEMA
+    assert doc["digest"].startswith("sha256:")
     assert "python" in doc["targets"]
-    assert isinstance(doc["targets"]["python"]["written"], list)
+    assert isinstance(doc["targets"]["python"]["files"], list)
+    assert isinstance(doc["targets"]["python"]["dir"], str)
 
 
 @pytest.mark.parametrize(

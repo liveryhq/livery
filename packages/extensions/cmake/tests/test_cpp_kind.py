@@ -1154,17 +1154,22 @@ def test_run_ctest_oserror_and_live_dotnet_coverage_receipt(
     tool_dir.mkdir()
     exe_name = "dotnet-coverage.exe" if sys.platform == "win32" else "dotnet-coverage"
     (tool_dir / exe_name).write_text("", encoding="utf-8")
-    receipts = tmp_path / ".toolroom" / "receipts"
-    receipts.mkdir(parents=True)
-    ToolReceipt(
-        tool="dotnet_coverage",
-        version="18.11.2",
+    from livery.workshop._tools import tool_env
+
+    tool_env(tmp_path).write_receipts(
+        {
+            "dotnet_coverage": ToolReceipt(
+                tool="dotnet_coverage",
+                version="18.11.2",
+                host=this_host(),
+                kind="download",
+                mode="path",
+                paths=(str(tool_dir),),
+                entry_points=("dotnet-coverage",),
+            )
+        },
         host=this_host(),
-        kind="download",
-        mode="path",
-        paths=(str(tool_dir),),
-        entry_points=("dotnet-coverage",),
-    ).save(receipts / "dotnet_coverage.json")
+    )
     seen_env: dict[str, str] = {}
 
     def _fake_run(

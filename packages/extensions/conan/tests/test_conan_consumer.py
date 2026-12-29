@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -208,10 +207,12 @@ def test_conan_tools_without_provider_and_install_consumer_flow(
     conan_home = tmp_path / "conan-home"
     out_dir = tmp_path / "out"
 
-    # Corrupt .toolroom/receipts makes _ninja_available return False (no PATH fallback).
-    bad_receipts = root / ".toolroom" / "receipts"
-    bad_receipts.mkdir(parents=True)
-    (bad_receipts / "ninja.json").write_text("{corrupt", encoding="utf-8")
+    # Corrupt .toolroom/state.cbor makes _ninja_available False (no PATH fallback).
+    from livery.toolroom import Env
+
+    bad_state = Env.for_project(root).state_path
+    bad_state.parent.mkdir(parents=True, exist_ok=True)
+    bad_state.write_bytes(b"\xff\xff\xff")
     assert _consumer._ninja_available(root, {"PATH": str(conan_bin)}) is False
 
     monkeypatch.setattr(
@@ -399,46 +400,37 @@ def test_cmake_conan_environment_and_container_helpers_cover_both_modes(
     )
     assert _consumer.conan_version(root, str(bin_dir)) == "2.35.0"
 
-    receipts_dir = root / ".toolroom" / "receipts"
-    receipts_dir.mkdir(parents=True)
+    from livery.toolroom import Env, ToolReceipt
+
     provider = tmp_path / "provider" / "conan_provider.cmake"
     provider.parent.mkdir(parents=True)
     provider.write_text("# provider\n", encoding="utf-8")
-    (receipts_dir / "cmake_conan.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "tool": "cmake_conan",
-                "version": "0.19.0",
-                "host": "linux-x64",
-                "kind": "download",
-                "mode": "none",
-                "deployment": "sha256:" + "0" * 64,
-                "tool_dir": str(provider.parent),
-                "paths": [],
-                "env": {"CMAKE_CONAN_PROVIDER": str(provider)},
-                "entry_points": [],
-            }
-        ),
-        encoding="utf-8",
+    cmake_conan_receipt = ToolReceipt(
+        tool="cmake_conan",
+        version="0.19.0",
+        host="linux-x64",
+        kind="download",
+        mode="none",
+        digest="sha256:" + "0" * 64,
+        tool_dir=str(provider.parent),
+        paths=(),
+        env={"CMAKE_CONAN_PROVIDER": str(provider)},
+        entry_points=(),
     )
-    (receipts_dir / "conan.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "tool": "conan",
-                "version": "2.35.0",
-                "host": "linux-x64",
-                "kind": "download",
-                "mode": "path",
-                "deployment": "sha256:" + "0" * 64,
-                "tool_dir": str(bin_dir.parent),
-                "paths": [str(bin_dir)],
-                "env": {},
-                "entry_points": ["conan"],
-            }
-        ),
-        encoding="utf-8",
+    conan_receipt = ToolReceipt(
+        tool="conan",
+        version="2.35.0",
+        host="linux-x64",
+        kind="download",
+        mode="path",
+        digest="sha256:" + "0" * 64,
+        tool_dir=str(bin_dir.parent),
+        paths=(str(bin_dir),),
+        env={},
+        entry_points=("conan",),
+    )
+    Env.for_project(root).write_receipts(
+        {"cmake_conan": cmake_conan_receipt, "conan": conan_receipt}, host="linux-x64"
     )
     assert _consumer.conan_version(root, str(bin_dir)) == "2.35.0"
 
@@ -475,7 +467,9 @@ def test_cmake_conan_environment_and_container_helpers_cover_both_modes(
 
     # install_consumer when conan is missing from PATH/receipts still invokes _conan
     # (which handles undeployed) and skips empty ensure_profile lines.
-    (receipts_dir / "conan.json").unlink()
+    Env.for_project(root).write_receipts(
+        {"cmake_conan": cmake_conan_receipt}, host="linux-x64"
+    )
     monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
     monkeypatch.setattr(_package, "ensure_profile", lambda cwd, env=None: [])
     monkeypatch.setattr(_package, "_host_settings", lambda cwd, env=None: {})
@@ -689,8 +683,8 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     _consumer.check_rust_staticlib_closure(app_dir, tmp_path / "no-ws")
 
     # rust_build_env merges pinned rust receipt PATH once and handles missing receipt.
-    receipts_dir = root / ".toolroom" / "receipts"
-    receipts_dir.mkdir(parents=True, exist_ok=True)
+    from livery.toolroom import Env, ToolReceipt
+
     no_receipt_env = _consumer.rust_build_env(root, {"PATH": "/usr/bin"})
     assert no_receipt_env["PATH"] == "/usr/bin"
     assert no_receipt_env["CC"] == "cc"
@@ -700,24 +694,19 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
 
     rust_bin = tmp_path / "rust-bin"
     rust_bin.mkdir()
-    (receipts_dir / "rust.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "tool": "rust",
-                "version": "1.100.1",
-                "host": "linux-x64",
-                "kind": "download",
-                "mode": "path",
-                "deployment": "sha256:" + "0" * 64,
-                "tool_dir": str(rust_bin.parent),
-                "paths": [str(rust_bin)],
-                "env": {},
-                "entry_points": ["rustc", "cargo"],
-            }
-        ),
-        encoding="utf-8",
+    rust_receipt = ToolReceipt(
+        tool="rust",
+        version="1.100.1",
+        host="linux-x64",
+        kind="download",
+        mode="path",
+        digest="sha256:" + "0" * 64,
+        tool_dir=str(rust_bin.parent),
+        paths=(str(rust_bin),),
+        env={},
+        entry_points=("rustc", "cargo"),
     )
+    Env.for_project(root).write_receipts({"rust": rust_receipt}, host="linux-x64")
     resolved_rust_bin = str(rust_bin.resolve())
     added = _consumer.rust_build_env(root, {"PATH": "/usr/bin"})
     assert added["PATH"].split(os.pathsep) == [resolved_rust_bin, "/usr/bin"]
@@ -730,44 +719,40 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     provider = tmp_path / "provider" / "conan_provider.cmake"
     provider.parent.mkdir(parents=True, exist_ok=True)
     provider.write_text("# provider\n", encoding="utf-8")
-    (receipts_dir / "cmake_conan.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "tool": "cmake_conan",
-                "version": "0.19.0",
-                "host": "linux-x64",
-                "kind": "download",
-                "mode": "none",
-                "deployment": "sha256:" + "0" * 64,
-                "tool_dir": str(provider.parent),
-                "paths": [],
-                "env": {"CMAKE_CONAN_PROVIDER": str(provider)},
-                "entry_points": [],
-            }
-        ),
-        encoding="utf-8",
+    cmake_conan_receipt = ToolReceipt(
+        tool="cmake_conan",
+        version="0.19.0",
+        host="linux-x64",
+        kind="download",
+        mode="none",
+        digest="sha256:" + "0" * 64,
+        tool_dir=str(provider.parent),
+        paths=(),
+        env={"CMAKE_CONAN_PROVIDER": str(provider)},
+        entry_points=(),
     )
     (tmp_path / "conan").write_text("", encoding="utf-8")
     if sys.platform == "win32":
         (tmp_path / "conan.exe").write_text("", encoding="utf-8")
-    (receipts_dir / "conan.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "tool": "conan",
-                "version": "2.35.0",
-                "host": "linux-x64",
-                "kind": "download",
-                "mode": "path",
-                "deployment": "sha256:" + "0" * 64,
-                "tool_dir": str(tmp_path),
-                "paths": [str(tmp_path)],
-                "env": {},
-                "entry_points": ["conan"],
-            }
-        ),
-        encoding="utf-8",
+    conan_receipt = ToolReceipt(
+        tool="conan",
+        version="2.35.0",
+        host="linux-x64",
+        kind="download",
+        mode="path",
+        digest="sha256:" + "0" * 64,
+        tool_dir=str(tmp_path),
+        paths=(str(tmp_path),),
+        env={},
+        entry_points=("conan",),
+    )
+    Env.for_project(root).write_receipts(
+        {
+            "rust": rust_receipt,
+            "cmake_conan": cmake_conan_receipt,
+            "conan": conan_receipt,
+        },
+        host="linux-x64",
     )
     monkeypatch.setattr(sys, "platform", "darwin")
     c_env = _consumer.cmake_conan_environment(root)
@@ -885,25 +870,24 @@ def test_cmake_conan_environment_linux_sets_and_mounts_uv_cache(
     uv_exe = uv_bin_dir / ("uv.exe" if sys.platform == "win32" else "uv")
     uv_exe.write_text("#!/bin/sh\n", encoding="utf-8")
     uv_exe.chmod(0o755)
-    receipts_dir = root / ".toolroom" / "receipts"
-    receipts_dir.mkdir(parents=True)
-    (receipts_dir / "uv.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "tool": "uv",
-                "version": "0.11.25",
-                "host": "linux-x64",
-                "kind": "download",
-                "mode": "path",
-                "deployment": "sha256:" + "0" * 64,
-                "tool_dir": str(uv_bin_dir),
-                "paths": [str(uv_bin_dir)],
-                "env": {},
-                "entry_points": [uv_exe.name],
-            }
-        ),
-        encoding="utf-8",
+    from livery.toolroom import Env, ToolReceipt
+
+    Env.for_project(root).write_receipts(
+        {
+            "uv": ToolReceipt(
+                tool="uv",
+                version="0.11.25",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                digest="sha256:" + "0" * 64,
+                tool_dir=str(uv_bin_dir),
+                paths=(str(uv_bin_dir),),
+                env={},
+                entry_points=(uv_exe.name,),
+            )
+        },
+        host="linux-x64",
     )
     env_ext = _consumer.cmake_conan_environment(
         root,

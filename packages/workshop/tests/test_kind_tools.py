@@ -637,7 +637,8 @@ def test_add_declares_at_the_project_site_and_locks_with_no_network(
     # The base's uv, the step's pytest, python (runtime), and this one.
     assert "git-cliff 2.1.0" in out and "toolroom.lock: 4 tool(s)" in out
     assert "git-cliff 2.1.0: installed at" in out and "receipt written" in out
-    assert (root / ".toolroom" / "receipts" / "git-cliff.json").is_file()
+    assert (root / ".toolroom" / "state.cbor").is_file()
+    assert "git-cliff" in _tools.tool_receipts(root)
     contract = (root / "workshop.toml").read_text(encoding="utf-8")
     assert 'requires = ["git-cliff>=2.0"]' in contract
     lock = tomllib.loads((root / "toolroom.lock").read_text(encoding="utf-8"))
@@ -1174,7 +1175,7 @@ def test_a_tool_locked_for_other_hosts_is_skipped_here_and_its_receipt_swept(
 
         def supply(self, name: str, *args: object, **kwargs: object) -> object:
             supplied.append(name)
-            raise StoreError(f"{name}: stood in for")
+            raise StoreError(f"{name}: stood in for", code="tool_not_found")
 
     monkeypatch.setattr("livery.toolroom.Store", _Store)
     # Named outright, the tool refuses: it is locked for another host.
@@ -1184,14 +1185,20 @@ def test_a_tool_locked_for_other_hosts_is_skipped_here_and_its_receipt_swept(
         _tools.materialise(root, ("tea",))
     # The whole bundle skips it, and a receipt an earlier install left
     # for it goes with the sweep.
-    receipts = _tools.receipts_dir(root)
-    receipts.mkdir(parents=True)
-    (receipts / "tea.json").write_text("{}")
-    (receipts / "pytest.json").write_text("{}")
+    from livery.toolroom import Env, ToolReceipt
+
+    env = Env.for_project(root)
+    env.write_receipts(
+        {
+            "tea": ToolReceipt("tea", "1.0.0", elsewhere, "download", "path"),
+            "pytest": ToolReceipt("pytest", "1.0.0", HERE, "pypi", "path"),
+        },
+        host=HERE,
+    )
     outcomes = _tools.materialise(root, strict=False)
     assert "tea" not in supplied and "pytest" in supplied
     assert all(made.receipt is None for made in outcomes)
-    assert not (receipts / "tea.json").exists()
+    assert "tea" not in env.receipts()
 
 
 def test_a_runner_on_an_unsupported_host_refuses(
@@ -1220,7 +1227,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
 
         def supply(self, name: str, *args: object, **kwargs: object) -> object:
             supplied.append(name)
-            raise StoreError(f"{name}: stood in for")
+            raise StoreError(f"{name}: stood in for", code="tool_not_found")
 
     monkeypatch.setattr("livery.toolroom.Store", _Store)
     unsupported = (
@@ -1412,7 +1419,7 @@ def test_a_receipt_is_checked_against_what_it_claims(tmp_path: Path) -> None:
             "host": "linux-x64",
             "kind": "download",
             "mode": "path",
-            "deployment": "sha256:" + "0" * 64,
+            "digest": "sha256:" + "0" * 64,
             "tool_dir": str(held.parent),
         }
         body.update(fields)
@@ -1435,9 +1442,14 @@ def test_a_receipt_is_checked_against_what_it_claims(tmp_path: Path) -> None:
         bin_dir,
     )
     assert "TEA_PROVIDER" in absent and "is not there" in absent
-    # A receipt claiming nothing was verified on the host, so the host
-    # has to answer for it now.
-    assert "not on PATH now" in _tools.receipt_gap("tea", receipt(mode="none"), bin_dir)
+    # Mode "none" validates tool_dir directly with no PATH fallback.
+    assert (
+        _tools.receipt_gap(
+            "tea", receipt(mode="none", tool_dir=str(tmp_path / "gone-dir")), bin_dir
+        )
+        != ""
+    )
+    assert _tools.receipt_gap("tea", receipt(mode="none"), bin_dir) == ""
 
     # And what holds, in each of the three shapes.
     (held / "tea-real").touch()
@@ -1450,7 +1462,7 @@ def test_a_receipt_is_checked_against_what_it_claims(tmp_path: Path) -> None:
     (bin_dir / "tea-venv").touch()
     assert (
         _tools.receipt_gap(
-            "tea", receipt(paths=(str(held),), entry_points=("tea-venv",)), bin_dir
+            "tea", receipt(mode="link", entry_points=("tea-venv",)), bin_dir
         )
         == ""
     )
@@ -1716,7 +1728,9 @@ class _Probing:
             landed = _engine._delegated(())  # pyright: ignore[reportPrivateUsage]
         return Ensured(name, version, True, Path("/store") / name, landed, None)
 
-    def link(self, ensured: list[object], bin_dir: Path) -> list[Path]:
+    def link(
+        self, ensured: list[object], bin_dir: Path, **_kwargs: object
+    ) -> list[Path]:
         return []
 
 
@@ -1764,7 +1778,8 @@ def test_a_host_copy_absent_or_below_the_floor_is_passed_over_for_the_stores(
     _Probing.answers = {
         "tea": StoreError(
             "tea: not on PATH; a system tool is the machine's own and the"
-            " store installs nothing for it"
+            " store installs nothing for it",
+            code="tool_not_found",
         )
     }
     (made,) = _tools.materialise(root, ("tea",))
@@ -1780,7 +1795,10 @@ def test_a_host_copy_absent_or_below_the_floor_is_passed_over_for_the_stores(
     ]
     _Probing.calls = []
     _Probing.answers = {
-        "tea": StoreError("tea: /usr/bin/tea reports 0.9.0, below the floor 1.0")
+        "tea": StoreError(
+            "tea: /usr/bin/tea reports 0.9.0, below the floor 1.0",
+            code="probe_failed",
+        )
     }
     (made,) = _tools.materialise(root, ("tea",))
     assert made.receipt is not None and made.receipt.source == "store"
@@ -1818,7 +1836,11 @@ def test_a_satisfying_host_copy_serves_and_a_fresh_receipt_is_reused_without_a_p
     assert receipt is not None and receipt.source == "host" and not made.installed
     assert receipt.version == "1.0.0" and receipt.answered == "1.2.0"
     assert receipt.mode == "link" and receipt.tool_dir == str(host_bin)
-    assert receipt.stamp["path"] == str(found) and receipt.stamp["size"] == "10"
+    assert (
+        receipt.stamp is not None
+        and receipt.stamp.path == str(found)
+        and receipt.stamp.size == 10
+    )
     # The store was never asked to install anything.
     assert _Probing.calls == [("tea", "system", "")]
     written = _tools.tool_receipts(root)["tea"]
@@ -1833,7 +1855,11 @@ def test_a_satisfying_host_copy_serves_and_a_fresh_receipt_is_reused_without_a_p
     found.write_bytes(b"#!/bin/sh\necho tea\n")
     (probed,) = _tools.materialise(root, ("tea",))
     assert _Probing.calls == [("tea", "system", "")]
-    assert probed.receipt is not None and probed.receipt.stamp["size"] == "19"
+    assert (
+        probed.receipt is not None
+        and probed.receipt.stamp is not None
+        and probed.receipt.stamp.size == 19
+    )
 
 
 def test_a_missing_system_tool_refuses_unless_it_is_optional(
@@ -1852,7 +1878,7 @@ def test_a_missing_system_tool_refuses_unless_it_is_optional(
     root = _workspace(tmp_path, monkeypatch, tools='requires = ["dock"]\n')
     _records(root, dock)
     _tools.write_lock(root)
-    _Probing.answers = {"dock": StoreError(missing)}
+    _Probing.answers = {"dock": StoreError(missing, code="tool_not_found")}
     _Probing.calls = []
     monkeypatch.setattr("livery.toolroom.Store", _Probing)
     with pytest.raises(Failed, match="dock: not on PATH"):
@@ -2058,47 +2084,52 @@ def test_strict_deployed_tool_never_falls_back_to_ambient_path(
         assert _tools.try_deployed_tool(ws, tool) is None
         with pytest.raises(Failed, match="is not on PATH"):
             _tools.deployed_tool(ws, tool)
-    # system receipt allows PATH lookup.
-    receipts = ws / ".toolroom" / "receipts"
-    receipts.mkdir(parents=True)
-    ToolReceipt(
+    from livery.toolroom import Env, Stamp
+
+    env = Env.for_project(ws)
+    git_receipt = ToolReceipt(
         tool="git",
         version="2.56.1",
         host=HERE,
         kind="system",
         mode="none",
-    ).save(receipts / "git.json")
+    )
+    env.write_receipts({"git": git_receipt}, host=HERE)
     found_git = _tools.try_deployed_tool(ws, "git")
     assert found_git is not None and found_git.parent == fake_bin
 
-    # source="host" / source="env" honour stamp["path"] when name matches.
+    # source="host" / source="env" honour stamp.path when name matches.
     host_tool = tmp_path / "host-node" / "node"
     host_tool.parent.mkdir()
     host_tool.write_text("", encoding="utf-8")
-    ToolReceipt(
+    node_receipt = ToolReceipt(
         tool="node",
         version="24.0.0",
         host=HERE,
         kind="download",
         mode="none",
         source="host",
-        stamp={"path": str(host_tool)},
-    ).save(receipts / "node.json")
+        stamp=Stamp(path=str(host_tool), size=0, mtime_ns=0),
+    )
+    env.write_receipts({"git": git_receipt, "node": node_receipt}, host=HERE)
     assert _tools.deployed_tool(ws, "node") == host_tool
-    # Mismatched binary name skips stamp["path"] cleanly.
+    # Mismatched binary name skips stamp.path cleanly.
     assert _tools.try_deployed_tool(ws, "node", "npm") is None
 
     # mode="link" resolves from .toolroom/bin.
     link_bin = ws / ".toolroom" / "bin" / ("cmake.exe" if os.name == "nt" else "cmake")
     link_bin.parent.mkdir(parents=True)
     link_bin.write_text("", encoding="utf-8")
-    ToolReceipt(
+    cmake_receipt = ToolReceipt(
         tool="cmake",
         version="4.5.1",
         host=HERE,
         kind="download",
         mode="link",
-    ).save(receipts / "cmake.json")
+    )
+    env.write_receipts(
+        {"git": git_receipt, "node": node_receipt, "cmake": cmake_receipt}, host=HERE
+    )
     assert _tools.deployed_tool(ws, "cmake") == link_bin
 
     # mode="path" resolves from receipt.paths (and ignores ambient PATH).
@@ -2106,20 +2137,29 @@ def test_strict_deployed_tool_never_falls_back_to_ambient_path(
     store_dir.mkdir()
     ninja_bin = store_dir / ("ninja.exe" if os.name == "nt" else "ninja")
     ninja_bin.write_text("", encoding="utf-8")
-    ToolReceipt(
+    ninja_receipt = ToolReceipt(
         tool="ninja",
         version="1.13.2",
         host=HERE,
         kind="download",
         mode="path",
         paths=(str(store_dir),),
-    ).save(receipts / "ninja.json")
+    )
+    env.write_receipts(
+        {
+            "git": git_receipt,
+            "node": node_receipt,
+            "cmake": cmake_receipt,
+            "ninja": ninja_receipt,
+        },
+        host=HERE,
+    )
     assert _tools.deployed_tool(ws, "ninja") == ninja_bin
 
-    # Corrupt receipt returns None without falling back to ambient PATH.
-    (receipts / "ninja.json").write_text("{corrupt", encoding="utf-8")
+    # Corrupt state.cbor returns None without falling back to ambient PATH.
+    env.state_path.write_bytes(b"\xff\xff\xff")
     assert _tools.try_deployed_tool(ws, "ninja") is None
-    (receipts / "ninja.json").unlink()
+    env.clear_receipts()
 
     # Empty binary resolves via receipt.entry_points (e.g. underscore tool keys).
     cov_dir = tmp_path / "store-dotnet-cov"
@@ -2127,7 +2167,7 @@ def test_strict_deployed_tool_never_falls_back_to_ambient_path(
     cov_exe = "dotnet-coverage.exe" if os.name == "nt" else "dotnet-coverage"
     cov_bin = cov_dir / cov_exe
     cov_bin.write_text("", encoding="utf-8")
-    ToolReceipt(
+    cov_receipt = ToolReceipt(
         tool="dotnet_coverage",
         version="18.11.2",
         host=HERE,
@@ -2135,7 +2175,8 @@ def test_strict_deployed_tool_never_falls_back_to_ambient_path(
         mode="path",
         paths=(str(cov_dir),),
         entry_points=("dotnet-coverage",),
-    ).save(receipts / "dotnet_coverage.json")
+    )
+    env.write_receipts({"dotnet_coverage": cov_receipt}, host=HERE)
     assert _tools.try_deployed_tool(ws, "dotnet_coverage") == cov_bin
 
 

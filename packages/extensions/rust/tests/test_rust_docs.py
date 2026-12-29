@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 import tomllib
@@ -94,25 +93,24 @@ def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
         ensured = store.supply("rust", record.kind, "1.100.1", deployment)
     except (StoreError, OSError):
         return False
-    receipt_dir = root / ".toolroom" / "receipts"
-    receipt_dir.mkdir(parents=True, exist_ok=True)
-    receipt = {
-        "schema": 1,
-        "tool": "rust",
-        "version": "1.100.1",
-        "host": store.host,
-        "kind": "download",
-        "mode": "path",
-        "deployment": str(deployment.digest()),
-        "tool_dir": str(ensured.tool_dir),
-        "paths": [str(p) for p in ensured.paths],
-        "env": ensured.env,
-        "entry_points": list(deployment.entry_points),
-        "source": "store",
-        "answered": "",
-        "stamp": {},
-    }
-    (receipt_dir / "rust.json").write_text(json.dumps(receipt), encoding="utf-8")
+    from livery.toolroom import Env, ToolReceipt
+
+    receipt = ToolReceipt(
+        tool="rust",
+        version="1.100.1",
+        host=store.host,
+        kind="download",
+        mode="path",
+        digest=str(deployment.digest()),
+        tool_dir=str(ensured.tool_dir),
+        paths=tuple(str(p) for p in ensured.paths),
+        env=ensured.env,
+        entry_points=tuple(deployment.entry_points),
+        source="store",
+        answered="",
+        stamp=None,
+    )
+    Env.for_project(root).write_receipts({"rust": receipt}, host=store.host)
     monkeypatch.setenv("CARGO_HOME", str(root / ".cargo-home"))
     return True
 

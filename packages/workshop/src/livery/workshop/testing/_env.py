@@ -55,16 +55,20 @@ def materialise_test_env(
         The names of tools whose receipts were written into *dummy_root*.
     """
     from livery.footman import fail
-    from livery.toolroom import LOCK_FILE, EnvError, Home
+    from livery.toolroom import (
+        LOCK_FILE,
+        Catalogue,
+        EnvError,
+        Home,
+        read_table,
+        sources_from_table,
+    )
     from livery.workshop._tools import (
         bin_dir,
-        catalogue,
         current_lock,
-        sources,
         this_host,
         tool_env,
         tool_receipts,
-        tools_table,
         try_deployed_tool,
     )
 
@@ -85,10 +89,11 @@ def materialise_test_env(
     )
     try:
         src_receipts = tool_receipts(source_root)
-    except ValueError:
+    except (EnvError, ValueError):
         src_receipts = {}
 
     dst_env = tool_env(dummy_root)
+    dst_receipts = dst_env.receipts()
     satisfied: list[str] = []
     remaining: list[str] = []
     for name in wanted:
@@ -103,7 +108,7 @@ def materialise_test_env(
                 )
             )
         ):
-            receipt.save(dst_env.receipts_dir / f"{name}.json")
+            dst_receipts[name] = receipt
             if receipt.mode == "link":
                 _link_matching_bins(
                     bin_dir(source_root), bin_dir(dummy_root), receipt.entry_points
@@ -111,22 +116,24 @@ def materialise_test_env(
             satisfied.append(name)
         else:
             remaining.append(name)
+    if satisfied:
+        dst_env.write_receipts(dst_receipts, host=host)
 
     if not remaining:
         return tuple(satisfied)
 
-    src_table = tools_table(source_root / "workshop.toml")
+    src_table = read_table(source_root)
     raw_modes = src_table.get("modes", {})
     modes = dict(raw_modes) if isinstance(raw_modes, dict) else {}
-    listing = catalogue(source_root, offline=offline)
     home = _real_store_home(dict(src_receipts))
     assert isinstance(home, Home)
+    listing = Catalogue.from_table(source_root, src_table, home=home, offline=offline)
     try:
         created = dst_env.create(
             src_lock,
             listing,
             home=home,
-            sources=sources(source_root),
+            sources=sources_from_table(src_table, source_root),
             offline=offline,
             strict=True,
             modes=modes,

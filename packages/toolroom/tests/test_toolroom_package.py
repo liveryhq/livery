@@ -30,8 +30,7 @@ def test_the_public_surface_is_pinned() -> None:
         "DEFAULT_INDEX_KEY",
         "DEFAULT_INDEX_KEYS",
         "DEFAULT_WORKERS",
-        "ENV_META",
-        "ENV_SCHEMA",
+        "ENV_STATE",
         "ElfAbi",
         "GLIBC_LOADERS",
         "Graph",
@@ -44,8 +43,6 @@ def test_the_public_surface_is_pinned() -> None:
         "RUNTIMES",
         "LAYOUT_KEYS",
         "LAYOUT_VERSION",
-        "LEGACY_ENV_DIR",
-        "LEGACY_ENV_META",
         "LIBCS",
         "OPTION_KEYS",
         "OPTION_NAME_RE",
@@ -58,7 +55,6 @@ def test_the_public_surface_is_pinned() -> None:
         "POINTER_FILE",
         "POINTER_SCHEMA",
         "PYTHON_STUBS_PACKAGE",
-        "RECEIPT_SCHEMA",
         "SURFACE_PLATFORMS",
         "RECORD_SUFFIX",
         "ROLE_KEYS",
@@ -66,11 +62,9 @@ def test_the_public_surface_is_pinned() -> None:
         "SCOPE_FAMILIES",
         "VERB_KEYS",
         "VERIFY_METHODS",
-        "LINKS",
         "LOCK_FILE",
         "MODES",
-        "STUBS_META",
-        "STUBS_SCHEMA",
+        "STATE_SCHEMA",
         "STUB_TARGETS",
         "TOOLS",
         "URLS",
@@ -125,6 +119,7 @@ def test_the_public_surface_is_pinned() -> None:
         "RequirementError",
         "Scope",
         "SignatureError",
+        "Stamp",
         "Store",
         "StoreError",
         "StubTarget",
@@ -213,6 +208,7 @@ def test_the_public_surface_is_pinned() -> None:
         "spec_from",
         "stubs_current",
         "surface_at",
+        "system_base_paths",
         "target_stubs_current",
         "tree_fingerprint",
         "validate",
@@ -224,7 +220,7 @@ def test_the_public_surface_is_pinned() -> None:
         "write_target_stubs",
     }
     assert isinstance(package.LAYOUT_VERSION, int)
-    assert package.LAYOUT_VERSION >= 2
+    assert package.LAYOUT_VERSION == 1
 
 
 def test_runtime_dependencies_exclude_tools_footman_and_workshop() -> None:

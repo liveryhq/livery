@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import platform
 import shutil
@@ -19,7 +18,6 @@ from livery.strongroom import Store as ObjectStore
 from livery.strongroom import digest_of
 from livery.toolroom import (
     LOCK_FILE,
-    STUBS_SCHEMA,
     Artifact,
     Catalogue,
     CatalogueError,
@@ -128,7 +126,7 @@ def _make_ruff_project(
     return proj, records_dir, home_dir
 
 
-def test_receipt_preserves_sibling_target_and_unlinks_legacy_receipt(
+def test_receipt_preserves_sibling_target_inside_state_cbor(
     tmp_path: Path,
 ) -> None:
     proj, _, home_dir = _make_ruff_project(
@@ -136,52 +134,39 @@ def test_receipt_preserves_sibling_target_and_unlinks_legacy_receipt(
     )
     home = Home(home_dir)
 
-    # Seed legacy receipt + sibling target in .toolroom/stubs.json.
-    legacy = proj / ".workshop" / "state" / "stubs.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text('{"schema": 1}\n', encoding="utf-8")
-
     sibling = {
-        "out": "gen/rs",
+        "dir": "gen/rs",
+        "files": ["gen/rs/ruff.rs"],
         "source": "sha256:aaaa",
-        "lock": "sha256:bbbb",
-        "locked": ["ruff"],
         "tools": ["ruff"],
-        "written": ["gen/rs/ruff.rs"],
     }
-    meta = Env.for_project(proj).stubs_meta_path
-    meta.parent.mkdir(parents=True)
-    meta.write_text(
-        json.dumps({"schema": STUBS_SCHEMA, "targets": {"rust": sibling}}, indent=2)
-        + "\n",
-        encoding="utf-8",
-    )
+    env = Env.for_project(proj)
+    env.write_stubs_state({"digest": b"\xaa" * 32, "targets": {"rust": sibling}})
 
     res = write_target_stubs(proj, "python", home=home)
     assert res.target == "python"
     assert res.out_dir == "typings"
     assert res.written == ("ruff",)
-    assert not legacy.exists()
-    assert legacy.parent.is_dir()
 
-    doc = json.loads(meta.read_text(encoding="utf-8"))
+    doc = env.stubs_state()
     assert doc["targets"]["rust"] == sibling
     assert doc["targets"]["python"]["tools"] == ["ruff"]
+    assert isinstance(doc["digest"], bytes) and len(doc["digest"]) == 32
 
     # CLI restub also preserves sibling target and hits standing cache.
     assert _cli.main(["--home", str(home_dir), "stubs", str(proj), "--restub"]) == 0
-    doc2 = json.loads(meta.read_text(encoding="utf-8"))
+    doc2 = env.stubs_state()
     assert doc2["targets"]["rust"] == sibling
 
-    # Removing python leaves sibling target intact and keeps stubs.json.
+    # Removing python leaves sibling target intact and keeps state.cbor.
     removed = remove_target_stubs(proj, "python")
     assert "typings/livery/tools_stubs/stubs/ruff.pyi" in removed
-    doc3 = json.loads(meta.read_text(encoding="utf-8"))
+    doc3 = env.stubs_state()
     assert list(doc3["targets"]) == ["rust"]
 
-    # Removing last target deletes stubs.json cleanly.
+    # Removing last target deletes state.cbor cleanly when no receipts exist.
     remove_target_stubs(proj, "rust")
-    assert not meta.exists()
+    assert not env.state_path.exists()
 
 
 def test_create_skips_stubs_when_unconfigured_and_writes_when_configured(
@@ -376,10 +361,7 @@ def test_relocation_stale_cleanup_commandless_collision_and_env_fallback(
     )
     home = Home(home_dir)
 
-    # Seed legacy dirs under typings/ and a stale tool stub.
-    legacy_dir = proj / "typings" / "livery" / "toolroom"
-    legacy_dir.mkdir(parents=True)
-    (legacy_dir / "old.pyi").write_text("", encoding="utf-8")
+    # Seed a stale tool stub.
     stale = proj / "typings" / "livery" / "tools_stubs" / "stubs" / "gone.pyi"
     stale.parent.mkdir(parents=True)
     stale.write_text("# old\n", encoding="utf-8")
@@ -409,7 +391,6 @@ def test_relocation_stale_cleanup_commandless_collision_and_env_fallback(
     )
 
     (res,) = write_stubs(proj, home=home)
-    assert not legacy_dir.exists()
     assert not stale.exists()
     assert "typings/livery/tools_stubs/stubs/gone.pyi" in res.removed
     assert set(res.written) == {"ruff", "envtool"}
@@ -526,7 +507,7 @@ def test_fail_closed_when_observation_has_cause(
         write_stubs(proj, home=home)
     assert raised.value.code == "invalid_surface"
     assert not (proj / "typings").exists()
-    assert not Env.for_project(proj).stubs_meta_path.exists()
+    assert not Env.for_project(proj).state_path.exists()
 
 
 def test_check_stubs_check_target_stubs_and_current_helpers(
@@ -851,13 +832,13 @@ def test_patch_toml_and_safe_path_edge_cases(
         tmp_path.resolve() / "sub" / "file.pyi"
     )
 
-    # Corrupt receipt doc falls back to fresh schema=1 doc.
-    meta = Env.for_project(tmp_path).stubs_meta_path
-    meta.parent.mkdir(parents=True)
-    meta.write_text("{corrupt", encoding="utf-8")
-    assert _stubs._read_receipt_doc(tmp_path) == {"schema": STUBS_SCHEMA, "targets": {}}
-    meta.write_text('{"schema": 99, "targets": {}}', encoding="utf-8")
-    assert _stubs._read_receipt_doc(tmp_path) == {"schema": STUBS_SCHEMA, "targets": {}}
+    # Corrupt state.cbor falls back to empty targets doc in _read_receipt_doc.
+    state_file = Env.for_project(tmp_path).state_path
+    state_file.parent.mkdir(parents=True)
+    state_file.write_bytes(b"\xff\xfe{corrupt")
+    assert _stubs._read_receipt_doc(tmp_path) == {"targets": {}}
+    state_file.unlink()
+    assert _stubs._read_receipt_doc(tmp_path) == {"targets": {}}
 
     # _remove_managed_files skips non-strings and unsafe/missing paths.
     assert (
@@ -868,44 +849,51 @@ def test_patch_toml_and_safe_path_edge_cases(
     )
 
     # _target_standing edge cases.
+    digest = b"\x01" * 32
     assert (
         _stubs._target_standing(
-            {"targets": {}}, tmp_path, "python", "typings", "m", "d", []
+            {"digest": digest, "targets": {}},
+            tmp_path,
+            "python",
+            "typings",
+            "m",
+            digest,
+            [],
         )
         is None
     )
     assert (
         _stubs._target_standing(
-            {"targets": {"python": "bad"}},
+            {"digest": digest, "targets": {"python": "bad"}},
             tmp_path,
             "python",
             "typings",
             "m",
-            "d",
+            digest,
             ["ruff"],
         )
         is None
     )
     assert (
         _stubs._target_standing(
-            {"targets": {"python": {"out": "other"}}},
+            {"digest": digest, "targets": {"python": {"dir": "other"}}},
             tmp_path,
             "python",
             "typings",
             "m",
-            "d",
+            digest,
             ["ruff"],
         )
         is None
     )
     assert (
         _stubs._target_standing(
-            {"targets": {"python": {"out": "typings", "source": "x", "lock": "y"}}},
+            {"digest": b"\x02" * 32, "targets": {"python": {"dir": "typings"}}},
             tmp_path,
             "python",
             "typings",
             "m",
-            "d",
+            digest,
             ["ruff"],
         )
         is None
@@ -913,21 +901,20 @@ def test_patch_toml_and_safe_path_edge_cases(
     assert (
         _stubs._target_standing(
             {
+                "digest": digest,
                 "targets": {
                     "python": {
-                        "out": "typings",
+                        "dir": "typings",
                         "source": "m",
-                        "lock": "d",
-                        "locked": ["a"],
                         "tools": ["a"],
                     }
-                }
+                },
             },
             tmp_path,
             "python",
             "typings",
             "m",
-            "d",
+            digest,
             ["ruff"],
         )
         is None
@@ -935,22 +922,21 @@ def test_patch_toml_and_safe_path_edge_cases(
     assert (
         _stubs._target_standing(
             {
+                "digest": digest,
                 "targets": {
                     "python": {
-                        "out": "typings",
+                        "dir": "typings",
                         "source": "m",
-                        "lock": "d",
-                        "locked": ["ruff"],
                         "tools": ["ruff"],
-                        "written": [1],
+                        "files": [1],
                     }
-                }
+                },
             },
             tmp_path,
             "python",
             "typings",
             "m",
-            "d",
+            digest,
             ["ruff"],
         )
         is None
@@ -964,22 +950,21 @@ def test_patch_toml_and_safe_path_edge_cases(
     assert (
         _stubs._target_standing(
             {
+                "digest": digest,
                 "targets": {
                     "python": {
-                        "out": "typings",
+                        "dir": "typings",
                         "source": "m",
-                        "lock": "d",
-                        "locked": ["ruff"],
                         "tools": ["ruff"],
-                        "written": ["typings/livery/tools_stubs/stubs/ruff.pyi"],
+                        "files": ["typings/livery/tools_stubs/stubs/ruff.pyi"],
                     }
-                }
+                },
             },
             tmp_path,
             "python",
             "typings",
             "m",
-            "d",
+            digest,
             ["ruff"],
         )
         is None
@@ -993,17 +978,6 @@ def test_patch_toml_and_safe_path_edge_cases(
         _stubs._validate_patched_toml('toolroom = "nope"\n')
     assert c_tbl.value.code == "invalid_type"
 
-    # Additional branch coverage for helper edge cases:
-    # 1. _remove_managed_files with legacy dir left under out_rel.
-    legacy_root = tmp_path / "legacy_out"
-    (legacy_root / "livery" / "toolroom").mkdir(parents=True)
-    (legacy_root / "livery" / "toolroom" / "x.pyi").write_text("", encoding="utf-8")
-    (legacy_root / "keep.txt").write_text("stay", encoding="utf-8")
-    assert (
-        _stubs._remove_managed_files(tmp_path, "legacy_out", [], target="python") == ()
-    )
-    assert not (legacy_root / "livery").exists()
-    assert (legacy_root / "keep.txt").is_file()
     # Non-python target and unsafe old_out skip stop_at pruning cleanly.
     other_file = tmp_path / "other_out" / "a.txt"
     other_file.parent.mkdir(parents=True)
@@ -1023,22 +997,21 @@ def test_patch_toml_and_safe_path_edge_cases(
     rust_file.write_text("// ok\n", encoding="utf-8")
     assert _stubs._target_standing(
         {
+            "digest": digest,
             "targets": {
                 "rust": {
-                    "out": "gen",
+                    "dir": "gen",
                     "source": "m",
-                    "lock": "d",
-                    "locked": ["ruff"],
                     "tools": ["ruff"],
-                    "written": ["gen/ruff.rs"],
+                    "files": ["gen/ruff.rs"],
                 }
-            }
+            },
         },
         tmp_path,
         "rust",
         "gen",
         "m",
-        "d",
+        digest,
         ["ruff"],
     ) == Stubbed("rust", "gen", (), ("ruff",), {}, ())
     # _split_inline_items handles multiple items, trailing commas, and empty body.
@@ -1100,6 +1073,17 @@ def test_patch_toml_and_safe_path_edge_cases(
     )
     (bad_lock_dir / LOCK_FILE).write_text("[bad\n", encoding="utf-8")
     assert stubs_current(bad_lock_dir) == ""
+
+    # _read_receipt_doc without digest and defensive non-dict targets fallback.
+    no_digest_dir = tmp_path / "no_digest_proj"
+    Env.for_project(no_digest_dir).write_stubs_state(
+        {"targets": {"python": {"dir": "typings"}}}
+    )
+    assert _stubs._read_receipt_doc(no_digest_dir) == {
+        "targets": {"python": {"dir": "typings"}}
+    }
+    monkeypatch.setattr(Env, "stubs_state", lambda self: {"targets": "bad"})
+    assert _stubs._read_receipt_doc(no_digest_dir) == {"targets": {}}
 
 
 def _find_typechecker(name: str) -> str | None:

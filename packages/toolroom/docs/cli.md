@@ -34,7 +34,7 @@ Every key under `[toolroom]`:
 | `requires` | Tool requirements (`name`, `name>=floor`, `name@scope`, `name?`) |
 | `hosts` | Target hosts or platforms locked in `toolroom.lock` |
 | `index` | Catalogue URL or local directory (defaults to the published index) |
-| `index-key` | Pinned Ed25519 root public key (`ed25519:<base64>`) verifying `pointer.json` / `keys.json` (defaults to the published index's key) |
+| `index-key` | Pinned Ed25519 root public key (`ed25519:<base64>`) verifying `pointer.cbor` / `keys.cbor` (defaults to the published index's key) |
 | `records` | Local directory of `.jsonl` tool records layered over `index` |
 | `overrides` | Tools allowed to replace matching names from `index` |
 | `sources` | Local or HTTP strongroom mirrors consulted before origin URLs |
@@ -96,14 +96,26 @@ Options:
 
 Print shell statements that prepend the environment's directories to `PATH`
 and export tool environment variables. `target` is a directory path or a
-named environment (default: `.toolroom`).
+named environment (default: `.toolroom`). Pass `--isolated` to replace
+ambient `PATH` with toolroom paths plus minimal system base paths.
 
 ```bash
 eval "$(toolroom env --shell posix)"
+eval "$(toolroom env --shell posix --isolated)"
 ```
 
 ```powershell
 toolroom env --shell windows | Invoke-Expression
+```
+
+### `toolroom status [target] [--json]`
+
+Display an environment's `.toolroom/state.cbor` as a human summary, or
+deterministic JSON (rendering raw 32-byte CBOR digests as `sha256:<hex>`).
+
+```bash
+toolroom status
+toolroom status --json
 ```
 
 ### `toolroom list`
@@ -145,18 +157,19 @@ Options:
 
 ### `toolroom remove [target]`
 
-Delete an environment's `bin/` links, `receipts/`, `stubs.json`, and
-`toolroom.json` metadata.
-Cached tool versions under `<home>/tools/` stay intact so recreating the
-environment is instant.
+Delete an environment's managed `bin/` links, `state.cbor`, and any
+leftover legacy files. Cached tool versions under `<home>/tools/` stay
+intact so recreating the environment is instant.
 
-### `toolroom run [target] -- <cmd...>`
+### `toolroom run [--isolated] [target] -- <cmd...>`
 
 Run `<cmd...>` with `target` (default: `.toolroom`) activated on `PATH`
 and its environment variables applied, exiting with the command's status
-code.
+code. Pass `--isolated` to replace ambient `PATH` with toolroom paths
+plus minimal system base paths.
 
 ```bash
 toolroom run -- ruff --version
+toolroom run --isolated -- ruff --version
 toolroom run alt -- ruff --version
 ```

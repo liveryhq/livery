@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -56,14 +55,16 @@ def registered() -> Iterator[tuple[StepRecord, ...]]:
 
 
 def _try_provision_kani(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
-    repo_receipt = REPO_ROOT / ".toolroom" / "receipts" / "kani.json"
-    receipt_dir = root / ".toolroom" / "receipts"
-    if repo_receipt.is_file():
-        data = json.loads(repo_receipt.read_text(encoding="utf-8"))
-        tool_dir = Path(str(data.get("tool_dir", "")))
+    from livery.toolroom import Env, ToolReceipt
+
+    repo_receipts = Env.for_project(REPO_ROOT).receipts()
+    repo_kani = repo_receipts.get("kani")
+    if repo_kani is not None and repo_kani.tool_dir:
+        tool_dir = Path(repo_kani.tool_dir)
         if (tool_dir / "bin" / "cargo-kani").is_file():
-            receipt_dir.mkdir(parents=True, exist_ok=True)
-            (receipt_dir / "kani.json").write_text(json.dumps(data), encoding="utf-8")
+            Env.for_project(root).write_receipts(
+                {"kani": repo_kani}, host=repo_kani.host
+            )
             monkeypatch.setenv("CARGO_HOME", str(root / ".cargo-home"))
             return True
     home: Home = store_home()
@@ -81,24 +82,22 @@ def _try_provision_kani(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
         ensured = store.supply("kani", record.kind, "0.69.0", deployment)
     except (StoreError, OSError):
         return False
-    receipt_dir.mkdir(parents=True, exist_ok=True)
-    receipt = {
-        "schema": 1,
-        "tool": "kani",
-        "version": "0.69.0",
-        "host": store.host,
-        "kind": "download",
-        "mode": "path",
-        "deployment": str(deployment.digest()),
-        "tool_dir": str(ensured.tool_dir),
-        "paths": [str(p) for p in ensured.paths],
-        "env": ensured.env,
-        "entry_points": list(deployment.entry_points),
-        "source": "store",
-        "answered": "",
-        "stamp": {},
-    }
-    (receipt_dir / "kani.json").write_text(json.dumps(receipt), encoding="utf-8")
+    receipt = ToolReceipt(
+        tool="kani",
+        version="0.69.0",
+        host=store.host,
+        kind="download",
+        mode="path",
+        digest=str(deployment.digest()),
+        tool_dir=str(ensured.tool_dir),
+        paths=tuple(str(p) for p in ensured.paths),
+        env=ensured.env,
+        entry_points=tuple(deployment.entry_points),
+        source="store",
+        answered="",
+        stamp=None,
+    )
+    Env.for_project(root).write_receipts({"kani": receipt}, host=store.host)
     monkeypatch.setenv("CARGO_HOME", str(root / ".cargo-home"))
     return True
 

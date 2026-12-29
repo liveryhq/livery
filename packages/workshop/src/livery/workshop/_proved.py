@@ -549,48 +549,37 @@ def unrecorded_fallback_fingerprint(
 
 
 def _receipt_tool_aliases(root: Path) -> dict[str, str]:
-    """Map executable basenames from ``.toolroom/receipts/*.json`` to tool names."""
-    from livery.toolroom import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+    """Map executable basenames from ``.toolroom/state.cbor`` to tool names."""
+    from livery.toolroom import Env, EnvError
 
-    receipts_dir = root / DEFAULT_ENV_DIR / "receipts"
-    if not receipts_dir.is_dir():
-        receipts_dir = root / LEGACY_ENV_DIR / "receipts"
-    if not receipts_dir.is_dir():
+    try:
+        receipts = Env.for_project(root).receipts()
+    except (EnvError, OSError, ValueError):
         return {}
     aliases: dict[str, str] = {}
-    for path in sorted(receipts_dir.glob("*.json"), key=lambda p: p.as_posix()):
-        try:
-            data = json.loads(path.read_text("utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, Mapping):
-            continue
-        tool = str(data.get("tool") or path.stem).strip()
+    for key, receipt in sorted(receipts.items()):
+        tool = (receipt.tool or key).strip()
         if not tool:
             continue
-        raw_eps = data.get("entry_points")
-        if isinstance(raw_eps, list):
-            for ep in raw_eps:
-                ep_name = str(ep).strip().lower()
-                if ep_name:
-                    aliases.setdefault(ep_name, tool)
-        raw_paths = data.get("paths")
-        if isinstance(raw_paths, list):
-            for entry in raw_paths:
-                bin_dir = Path(str(entry))
-                if not bin_dir.is_dir():
-                    continue
-                try:
-                    for child in sorted(bin_dir.iterdir(), key=lambda p: p.as_posix()):
-                        stem = child.name.lower()
-                        for suffix in (".exe", ".cmd", ".bat"):
-                            if stem.endswith(suffix):
-                                stem = stem[: -len(suffix)]
-                                break
-                        if stem:
-                            aliases.setdefault(stem, tool)
-                except OSError:
-                    continue
+        for ep in receipt.entry_points:
+            ep_name = ep.strip().lower()
+            if ep_name:
+                aliases.setdefault(ep_name, tool)
+        for entry in receipt.paths:
+            bin_dir = Path(entry)
+            if not bin_dir.is_dir():
+                continue
+            try:
+                for child in sorted(bin_dir.iterdir(), key=lambda p: p.as_posix()):
+                    stem = child.name.lower()
+                    for suffix in (".exe", ".cmd", ".bat"):
+                        if stem.endswith(suffix):
+                            stem = stem[: -len(suffix)]
+                            break
+                    if stem:
+                        aliases.setdefault(stem, tool)
+            except OSError:
+                continue
     return aliases
 
 
@@ -5075,7 +5064,7 @@ class FingerprintContext:
                 for p in root.rglob("*")
                 if p.is_file() and ".git" not in p.parts
             ]
-        from livery.toolroom import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+        from livery.toolroom import DEFAULT_ENV_DIR
 
         listed = tuple(
             path
@@ -5084,7 +5073,6 @@ class FingerprintContext:
             and not path.startswith("fm-profile")
             and not path.startswith(".workshop/")
             and not path.startswith(f"{DEFAULT_ENV_DIR}/")
-            and not path.startswith(f"{LEGACY_ENV_DIR}/")
         )
         return cls(root=root, packages=packages, files=listed)
 

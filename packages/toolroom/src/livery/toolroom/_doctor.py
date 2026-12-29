@@ -40,24 +40,14 @@ def doctor(**facts: Any) -> list[Finding]:
     """Audit every view under the store's home; the findings.
 
     Without a store under the runner's data directory there is nothing
-    to audit and the one finding says so. A legacy or unreadable store
-    is reported with `home.drop()` as its repair; a damaged view is a
+    to audit and the one finding says so. An unreadable store is
+    reported with `home.drop()` as its repair; a damaged view is a
     finding with the mend as its repair; whole views are one healthy
     line.
     """
     home = Home.under(Path(facts["data_dir"]))
     if not home.root.is_dir():
         return [Finding("views: no tool store here")]
-    if (home.store / "refs" / "tools").is_dir():
-        return [
-            Finding(
-                "store",
-                "legacy directory refs under store/refs/tools",
-                "fm doctor --fix (or fm toolroom.drop) drops the store"
-                " so sync rebuilds",
-                lambda: _reset_home(home),
-            )
-        ]
     try:
         store = Store(home, offline=True)
         damaged_list = store.audit_views()

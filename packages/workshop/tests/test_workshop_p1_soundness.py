@@ -213,11 +213,20 @@ def test_toolroom_lock_moves_astro_and_wakes_only_matching_pytest_items(
         fp_pytest_0 = _proved.step_fingerprint(pytest_rec, ctx, "packages/app")
 
         # Provide a receipt mapping npm -> node (as toolroom writes on sync).
-        receipts = tmp_path / ".toolroom" / "receipts"
-        receipts.mkdir(parents=True)
-        (receipts / "node.json").write_text(
-            '{"tool": "node", "entry_points": ["node", "npm"]}\n',
-            encoding="utf-8",
+        from livery.toolroom import Env, ToolReceipt
+
+        Env.for_project(tmp_path).write_receipts(
+            {
+                "node": ToolReceipt(
+                    tool="node",
+                    version="24.3.0",
+                    host="linux-x64",
+                    kind="download",
+                    mode="path",
+                    entry_points=("node", "npm"),
+                )
+            },
+            host="linux-x64",
         )
 
         # Record three items on the v1 lock: node-spawning, pure-python, unrecorded.
@@ -601,20 +610,36 @@ def test_p1_edge_paths_receipt_bin_dirs_nongit_narrowing_and_words_skip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover receipt bin-dir aliases, non-git scoped_paths, and words skip paths."""
-    # 1. _receipt_tool_aliases handles paths dirs, .exe suffixes, and corrupt receipts.
+    # 1. _receipt_tool_aliases handles paths dirs, .exe suffixes, and corrupt state.
+    from livery.toolroom import Env, ToolReceipt
+
     tool_bin = tmp_path / "store" / "bin"
     tool_bin.mkdir(parents=True)
     (tool_bin / "npx.cmd").write_text("", encoding="utf-8")
     (tool_bin / "corepack.exe").write_text("", encoding="utf-8")
-    receipts = tmp_path / ".toolroom" / "receipts"
-    receipts.mkdir(parents=True)
-    (receipts / "bad.json").write_text("{not-json", encoding="utf-8")
-    (receipts / "list.json").write_text("[]", encoding="utf-8")
-    (receipts / "empty.json").write_text('{"tool": ""}\n', encoding="utf-8")
-    (receipts / "node.json").write_text(
-        f'{{"tool": "node", "paths": ["{tool_bin.as_posix()}", '
-        f'"{(tmp_path / "missing-bin").as_posix()}"]}}\n',
-        encoding="utf-8",
+    env = Env.for_project(tmp_path)
+    env.state_path.parent.mkdir(parents=True, exist_ok=True)
+    env.state_path.write_bytes(b"\xff\xff\xff")
+    assert _proved._receipt_tool_aliases(tmp_path) == {}
+    env.write_receipts(
+        {
+            "empty": ToolReceipt(
+                tool="",
+                version="1.0.0",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+            ),
+            "node": ToolReceipt(
+                tool="node",
+                version="24.3.0",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(tool_bin), str(tmp_path / "missing-bin")),
+            ),
+        },
+        host="linux-x64",
     )
     (tmp_path / "toolroom.lock").write_text(
         'schema = 1\nhosts = []\n\n[tools.node]\nversion = "24.3.0"\n',

@@ -301,20 +301,30 @@ def test_resolve_node_and_node_env(
     with pytest.raises(Failed, match="node"):
         _node.resolve_node()
 
-    # A corrupt receipt refuses (no ambient PATH fallback).
-    receipt = tmp_path / ".toolroom" / "receipts" / "node.json"
-    receipt.parent.mkdir(parents=True)
-    receipt.write_text("{not json\n", encoding="utf-8")
+    # A corrupt state.cbor refuses (no ambient PATH fallback).
+    from livery.toolroom import Env, ToolReceipt
+
+    env = Env.for_project(tmp_path)
+    env.state_path.parent.mkdir(parents=True, exist_ok=True)
+    env.state_path.write_bytes(b"\xff\xff\xff")
     with pytest.raises(Failed, match="node"):
         _node.resolve_node(tmp_path)
 
     # A receipt whose paths contain no node binary also refuses.
     empty_dir = tmp_path / "empty-dir"
     empty_dir.mkdir()
-    receipt.write_text(
-        f'{{"schema": 1, "tool": "node", "version": "22.0.0", "host": "linux-x64",'
-        f' "kind": "download", "mode": "path", "paths": ["{empty_dir.as_posix()}"]}}\n',
-        encoding="utf-8",
+    env.write_receipts(
+        {
+            "node": ToolReceipt(
+                tool="node",
+                version="22.0.0",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(empty_dir),),
+            )
+        },
+        host="linux-x64",
     )
     with pytest.raises(Failed, match="node"):
         _node.resolve_node(tmp_path)
@@ -324,11 +334,18 @@ def test_resolve_node_and_node_env(
     deployed_dir.mkdir(parents=True)
     deployed_node = deployed_dir / "node"
     deployed_node.write_text("", encoding="utf-8")
-    receipt.write_text(
-        f'{{"schema": 1, "tool": "node", "version": "22.0.0", "host": "linux-x64",'
-        f' "kind": "download", "mode": "path",'
-        f' "paths": ["{deployed_dir.as_posix()}"]}}\n',
-        encoding="utf-8",
+    env.write_receipts(
+        {
+            "node": ToolReceipt(
+                tool="node",
+                version="22.0.0",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(deployed_dir),),
+            )
+        },
+        host="linux-x64",
     )
     assert _node.resolve_node(tmp_path) == deployed_node.resolve()
     assert _node.resolve_node() == deployed_node.resolve()

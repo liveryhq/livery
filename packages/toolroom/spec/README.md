@@ -14,10 +14,10 @@ business.
 | --- | --- |
 | [table.md](table.md) | `[toolroom]` TOML configuration, discovery, `records`, `overrides`, and refusals |
 | [record.md](record.md) | `.jsonl` tool records, 4-layer layout inheritance, deployment resolution, `version_key`, and refusals |
-| [index.md](index.md) | `pointer.json`, per-tool strongroom trees, HTTP layout, and local-record layering |
+| [index.md](index.md) | `pointer.cbor`, `keys.cbor`, per-tool strongroom trees, HTTP layout, and local-record layering |
 | [lock.md](lock.md) | TOML `toolroom.lock` (`schema = 1`), embedded delegated graphs, canonical bytes, and resolution |
-| [env.md](env.md) | `.toolroom/` layout (`bin/`, `.links.json`, Windows trampolines, `receipts/`, `toolroom.json`, `stubs.json`), `host-allowed` stat stamps, and shell emission |
-| [stubs.md](stubs.md) | Closed Surface IR, `[toolroom.stubs]` config and TOML patching, target-keyed `.toolroom/stubs.json` receipt, and the `python` (`.pyi`) target |
+| [env.md](env.md) | `.toolroom/` layout (`state.cbor`, `bin/`, Windows PE32+ trampolines), unified `Stamp` caching, mode-exact `receipt_gap()`, and shell emission (including `--isolated`) |
+| [stubs.md](stubs.md) | Closed Surface IR, `[toolroom.stubs]` config and TOML patching, target-keyed `stubs` state inside `.toolroom/state.cbor`, and the `python` (`.pyi`) target |
 
 ## Golden vectors and conformance
 

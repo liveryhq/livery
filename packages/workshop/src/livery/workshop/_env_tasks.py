@@ -215,9 +215,11 @@ def apply_entry(root: Path, environ: MutableMapping[str, str]) -> tuple[str, ...
     """
     import sys
 
+    from livery.toolroom import EnvError
+
     try:
         paths, env = _receipts_emission(root)
-    except ValueError as error:
+    except (EnvError, ValueError) as error:
         sys.stderr.write(f"tool receipts skipped ({error})\n")
         paths, env = (), {}
     current = [e for e in environ.get("PATH", "").split(os.pathsep) if e]

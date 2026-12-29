@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import platform
 from pathlib import Path
 from typing import Any
@@ -284,9 +283,6 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
     stubs = _stubs.stubs_dir(root)
     stubs.mkdir(parents=True)
     (stubs / "gone.pyi").write_text("class Gone: ...\n")
-    inside = _stubs.typings_dir(root) / "livery" / "toolroom" / "tools"
-    inside.mkdir(parents=True)
-    (inside / "stale.pyi").write_text("")
     Lock(THREE, {"ruff": Locked("1.0.0", {})}).save(_tools.lock_path(root))
     assert _tools.write_lock(root).tools["ruff"].version == "1.0.0"
     made = _stubs.write_stubs(root)
@@ -317,7 +313,6 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
         "ruff.pyi",
         "uv.pyi",
     ]
-    assert not _stubs.typings_dir(root).joinpath("livery", "toolroom").exists()
     assert _stubs.stubs_present(root) == 3
     again = _stubs.write_stubs(root)
     assert again.written == () and again.kept == ("python", "ruff", "uv")
@@ -328,11 +323,11 @@ def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
 
     # A locked tool with no stub is named on every write: the receipt never
     # answers for this lock, so the catalogue is read again.
-    receipt_path = root / ".toolroom" / "stubs.json"
-    assert receipt_path.is_file()
-    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    assert receipt["schema"] == 1
-    assert receipt["targets"]["python"]["out"] == "typings"
+    from livery.toolroom import Env
+
+    state = Env.for_project(root).state()
+    assert state["schema"] == 1
+    assert state["stubs"]["targets"]["python"]["dir"] == "typings"
     reads: list[Path] = []
     real_from_table = Catalogue.from_table
 
@@ -458,7 +453,9 @@ def test_write_stubs_refuses_when_an_index_object_cannot_be_read(
     with pytest.raises(Failed, match="the surface cannot be read"):
         _stubs.write_stubs(root)
     assert not (_stubs.stubs_dir(root) / "ruff.pyi").exists()
-    assert not (root / ".toolroom" / "stubs.json").exists()
+    from livery.toolroom import Env
+
+    assert "stubs" not in Env.for_project(root).state()
 
 
 def test_local_records_layer_over_index_for_lock_stubs_and_refuse_collisions(
@@ -619,9 +616,11 @@ def test_python_stubs_custom_directory_and_disabled_target(
     assert _stubs.check_stubs(root) == (["  stubs: 3 in custom/stubs/"], [])
     assert _stubs.stubs_current(root) == ""
 
-    receipt = json.loads((root / ".toolroom" / "stubs.json").read_text("utf-8"))
-    assert receipt["schema"] == 1
-    assert receipt["targets"]["python"]["out"] == "custom/stubs"
+    from livery.toolroom import Env
+
+    state = Env.for_project(root).state()
+    assert state["schema"] == 1
+    assert state["stubs"]["targets"]["python"]["dir"] == "custom/stubs"
 
     import shutil
 

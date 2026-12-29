@@ -42,7 +42,6 @@ PTH_CONTENT = (
 
 #: Repository-internal directories and ephemeral files ignored by the observer.
 _DEFAULT_ENV_DIR = ".toolroom"
-LEGACY_ENV_DIR = ".toolenv"
 _IGNORED_DIRS: frozenset[str] = frozenset(
     {
         ".git",
@@ -440,7 +439,7 @@ def _is_allowed_write_relative(relative: str) -> bool:
     """Whether a write under *relative* targets a runner cache or virtualenv."""
     parts = relative.split("/")
     first = parts[0]
-    if first in (".workshop", ".venv", _DEFAULT_ENV_DIR, LEGACY_ENV_DIR):
+    if first in (".workshop", ".venv", _DEFAULT_ENV_DIR):
         return True
     if ".pytest_cache" in parts:
         return True
@@ -478,7 +477,7 @@ def _prune_sys_path(
                 else real[len(root_prefix_cmp) :].replace("\\", "/")
             )
             first = rel.split("/", 1)[0]
-            if first in (".venv", _DEFAULT_ENV_DIR, LEGACY_ENV_DIR, ".workshop"):
+            if first in (".venv", _DEFAULT_ENV_DIR, ".workshop"):
                 kept.append(entry)
                 continue
             if not any(cmp == a or cmp.startswith(ap) for a, ap in norm_allowed):

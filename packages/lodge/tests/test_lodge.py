@@ -1114,7 +1114,9 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
         tool_dir=str(fake_dir),
         entry_points=("gitea",),
     )
-    receipt.save(Env.for_project(target.directory).receipts_dir / "gitea.json")
+    Env.for_project(target.directory).write_receipts(
+        {"gitea": receipt}, host="macos-arm64"
+    )
     assert tools_mod.binary(target, "gitea", offline=True) == fake_exe
 
 

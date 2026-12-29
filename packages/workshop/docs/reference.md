@@ -1277,11 +1277,11 @@ typecheck, typecomplete, test), `uv`, and a tool an extension writes
 the release notes with take no allowance, and the lock refuses one
 by name: a linter that varies by machine makes the gate disagree with
 CI, and a release's entries must not depend on the machine. The lock's entry carries
-`allow-host`, so every checkout agrees on which tools may vary. Each
-tool leaves a receipt under `.toolroom/receipts/`, this checkout's
-statement of what it installed: the exact version, the host, the
-deployment's digest and what reached PATH, and for a host-served
-tool `source: host` with the version its copy printed, as the release
+`allow-host`, so every checkout agrees on which tools may vary. The
+checkout writes `.toolroom/state.cbor`, its atomic statement of what it
+installed: the exact version, the host, the deployment's digest and what
+reached PATH, and for a host-served tool `source: host` with the version
+its copy printed, as the release train's receipt is a release's statement.
 train's receipt is a release's statement. `fm env.emit` carries the
 receipts' paths and variables, and `fm env.check` names each required
 tool's receipt and the drift when the lock's deployment has moved

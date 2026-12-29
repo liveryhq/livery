@@ -26,6 +26,7 @@ from livery.toolroom import (
     Env,
     Graph,
     Home,
+    Layout,
     Lock,
     Locked,
     LockError,
@@ -510,8 +511,11 @@ def test_npm_and_bun_graph_resolvers_isolate_config(
     graph, why = resolve_npm_graph("cspell", "2.0.0", node=node_bin, node_version="22")
     assert why == "" and graph is not None and graph.format == "npm-lock"
     assert seen_envs[0]["NPM_CONFIG_UPDATE_NOTIFIER"] == "false"
-    assert seen_envs[0]["NPM_CONFIG_USERCONFIG"].endswith(".npmrc.empty")
-    assert seen_envs[0]["NPM_CONFIG_GLOBALCONFIG"].endswith(".npmrc.empty")
+    assert seen_envs[0]["NPM_CONFIG_USERCONFIG"].endswith(".npmrc.user")
+    assert seen_envs[0]["NPM_CONFIG_GLOBALCONFIG"].endswith(".npmrc.global")
+    assert (
+        seen_envs[0]["NPM_CONFIG_USERCONFIG"] != seen_envs[0]["NPM_CONFIG_GLOBALCONFIG"]
+    )
 
     bun_bin = tmp_path / "bun"
     bun_bin.write_text("", encoding="utf-8")
@@ -577,7 +581,7 @@ def test_phase3_branch_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     filtered = _engine._filtered_path((Path("/boom/exclude"),))
     assert "/ok/entry" in filtered
     assert _engine._probe_candidates("a_b", package="a-b") == ["a_b", "a-b"]
-    # _engine.npm_isolation_env false branch when .npmrc.empty already exists
+    # _engine.npm_isolation_env false branch when .npmrc.user/.global already exist
     npm_twice = tmp_path / "npm_twice"
     _engine.npm_isolation_env(npm_twice)
     _engine.npm_isolation_env(npm_twice)
@@ -810,3 +814,72 @@ def test_windows_make_link_always_uses_trampoline_not_symlink(
     )
     monkeypatch.setattr("shutil.which", lambda _cmd: None)
     assert receipt_gap("absent_exe", rec_miss, link.parent).startswith("MISSING")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink exec bit")
+def test_symlink_entry_point_preserves_target_executable_bit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In-tree symlink targets for declared entry points stay executable."""
+    import tarfile
+
+    buf = BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        real_bytes = b"#!/bin/sh\necho ok-symlink\n"
+        real_info = tarfile.TarInfo("pkg/bin/tool-3.14")
+        real_info.size = len(real_bytes)
+        real_info.mode = 0o755
+        tf.addfile(real_info, BytesIO(real_bytes))
+
+        link_info = tarfile.TarInfo("pkg/bin/tool")
+        link_info.type = tarfile.SYMTYPE
+        link_info.linkname = "tool-3.14"
+        tf.addfile(link_info)
+
+    archive = buf.getvalue()
+    url = "https://origin.test/tool/1.0.0/tool.tar.gz"
+    rec = Record(
+        "tool",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(
+            root="pkg",
+            entry_points=("bin/tool",),
+            paths=("bin",),
+        ),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {HERE: Artifact(url, digest_of(archive).encoded)},
+            ),
+        ),
+    )
+    monkeypatch.setattr(_engine, "download", lambda asked: archive)
+    ensured = _engine.Store(Home(tmp_path / "home"), host=HERE).ensure(rec, "1.0.0")
+    real_bin = ensured.tool_dir / "bin" / "tool-3.14"
+    link_bin = ensured.tool_dir / "bin" / "tool"
+    assert real_bin.stat().st_mode & 0o111 != 0
+    ran = subprocess.run([str(link_bin)], capture_output=True, text=True, check=False)
+    assert ran.returncode == 0
+    assert ran.stdout.strip() == "ok-symlink"
+    # Direct _resolved_executables call ignores escaping symlinks outside base.
+    esc_root = tmp_path / "esc_tree"
+    (esc_root / "bin").mkdir(parents=True)
+    (esc_root / "bin" / "out").symlink_to("/bin/sh")
+    esc_dep = resolve(
+        Record(
+            "esc",
+            kind="download",
+            hosts=(HERE,),
+            layout=Layout(entry_points=("bin/out",), paths=("bin",)),
+            deltas=(
+                RecordDelta(1, "1.0.0", "2026-01-01", {HERE: Artifact(url, SHA_A)}),
+            ),
+        ),
+        "1.0.0",
+        HERE,
+    )
+    assert esc_dep is not None
+    assert _engine._resolved_executables(esc_dep, esc_root) == ("bin/out",)

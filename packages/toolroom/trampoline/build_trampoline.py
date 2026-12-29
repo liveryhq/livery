@@ -1,30 +1,133 @@
-"""Compile ``trampoline.c`` to a deterministic PE32+ x86_64 Windows executable.
+"""Compile ``trampoline.c`` to deterministic PE32+ Windows executables.
 
-Uses ``clang --target=x86_64-pc-windows-msvc`` to compile ``trampoline.c``
-into a single AMD64 COFF object file and links its ``.text`` and ``.rdata``
-sections directly against ``KERNEL32.dll`` into a zero-CRT console executable
-at ``../src/livery/toolroom/_trampoline_x64.exe``.
+Uses ``clang`` targeting ``x86_64-pc-windows-msvc`` or
+``aarch64-pc-windows-msvc`` to compile ``trampoline.c`` into a single COFF
+object file and links its ``.text`` and ``.rdata`` sections directly against
+``KERNEL32.dll`` into a zero-CRT console executable at
+``../src/livery/toolroom/_trampoline_x64.exe`` or
+``../src/livery/toolroom/_trampoline_arm64.exe``.
 """
 
 from __future__ import annotations
 
+import argparse
 import shutil
 import struct
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
+
+Arch = Literal["x64", "arm64"]
 
 SECTION_ALIGNMENT = 0x1000
 FILE_ALIGNMENT = 0x200
 IMAGE_BASE = 0x140000000
+
+MACHINE_AMD64 = 0x8664
+MACHINE_ARM64 = 0xAA64
+
 IMAGE_REL_AMD64_ADDR32NB = 0x0003
 IMAGE_REL_AMD64_REL32 = 0x0004
 IMAGE_REL_AMD64_REL32_5 = 0x0009
 
+IMAGE_REL_ARM64_ADDR32NB = 0x0002
+IMAGE_REL_ARM64_BRANCH26 = 0x0003
+IMAGE_REL_ARM64_PAGEBASE_REL21 = 0x0004
+IMAGE_REL_ARM64_PAGEOFFSET_12A = 0x0006
+IMAGE_REL_ARM64_PAGEOFFSET_12L = 0x0007
+
+_ARM64_BRK0 = b"\x00\x00\x20\xd4"
+_HOMEBREW_CLANG = Path("/opt/homebrew/opt/llvm/bin/clang")
+
+_ARCH_CONFIG: dict[Arch, tuple[str, int, str]] = {
+    "x64": ("x86_64-pc-windows-msvc", MACHINE_AMD64, "_trampoline_x64.exe"),
+    "arm64": ("aarch64-pc-windows-msvc", MACHINE_ARM64, "_trampoline_arm64.exe"),
+}
+
 
 def _align(value: int, alignment: int) -> int:
     return (value + alignment - 1) & ~(alignment - 1)
+
+
+def _pad_text_section(text_buf: bytearray, arch: Arch) -> None:
+    if arch == "arm64":
+        to_four = _align(len(text_buf), 4) - len(text_buf)
+        text_buf.extend(b"\x00" * to_four)
+        rem = _align(len(text_buf), 16) - len(text_buf)
+        text_buf.extend(_ARM64_BRK0 * (rem // 4))
+    else:
+        pad = _align(len(text_buf), 16) - len(text_buf)
+        text_buf.extend(b"\xcc" * pad)
+
+
+def _apply_amd64_reloc(
+    buf: bytearray, buf_off: int, patch_rva: int, target_rva: int, rtype: int
+) -> None:
+    addend = struct.unpack_from("<i", buf, buf_off)[0]
+    if IMAGE_REL_AMD64_REL32 <= rtype <= IMAGE_REL_AMD64_REL32_5:
+        extra = rtype - IMAGE_REL_AMD64_REL32
+        disp = target_rva - (patch_rva + 4 + extra) + addend
+        struct.pack_into("<i", buf, buf_off, disp)
+    elif rtype == IMAGE_REL_AMD64_ADDR32NB:
+        struct.pack_into("<I", buf, buf_off, (target_rva + addend) & 0xFFFFFFFF)
+    else:
+        raise ValueError(f"Unsupported AMD64 COFF relocation type 0x{rtype:x}")
+
+
+def _apply_arm64_reloc(
+    buf: bytearray, buf_off: int, patch_rva: int, target_rva: int, rtype: int
+) -> None:
+    if rtype == IMAGE_REL_ARM64_ADDR32NB:
+        addend = struct.unpack_from("<i", buf, buf_off)[0]
+        struct.pack_into("<I", buf, buf_off, (target_rva + addend) & 0xFFFFFFFF)
+    elif rtype == IMAGE_REL_ARM64_BRANCH26:
+        diff = target_rva - patch_rva
+        if diff & 3:
+            raise ValueError(
+                f"Unaligned ARM64 BRANCH26 target delta: 0x{diff:x} "
+                f"(patch 0x{patch_rva:x} -> target 0x{target_rva:x})"
+            )
+        imm26 = diff >> 2
+        if not (-(1 << 25) <= imm26 < (1 << 25)):
+            raise ValueError(
+                f"ARM64 BRANCH26 target out of range: {imm26} words "
+                f"(patch 0x{patch_rva:x} -> target 0x{target_rva:x})"
+            )
+        insn = struct.unpack_from("<I", buf, buf_off)[0]
+        patched = (insn & 0xFC000000) | (imm26 & 0x03FFFFFF)
+        struct.pack_into("<I", buf, buf_off, patched)
+    elif rtype == IMAGE_REL_ARM64_PAGEBASE_REL21:
+        page_delta = ((target_rva & ~0xFFF) - (patch_rva & ~0xFFF)) >> 12
+        if not (-(1 << 20) <= page_delta < (1 << 20)):
+            raise ValueError(
+                f"ARM64 PAGEBASE_REL21 target out of range: {page_delta} pages"
+            )
+        immlo = page_delta & 0x3
+        immhi = (page_delta >> 2) & 0x7FFFF
+        insn = struct.unpack_from("<I", buf, buf_off)[0]
+        patched = (insn & ~0x60FFFFE0) | (immlo << 29) | (immhi << 5)
+        struct.pack_into("<I", buf, buf_off, patched)
+    elif rtype == IMAGE_REL_ARM64_PAGEOFFSET_12A:
+        page_off = target_rva & 0xFFF
+        insn = struct.unpack_from("<I", buf, buf_off)[0]
+        patched = (insn & ~0x003FFC00) | (page_off << 10)
+        struct.pack_into("<I", buf, buf_off, patched)
+    elif rtype == IMAGE_REL_ARM64_PAGEOFFSET_12L:
+        insn = struct.unpack_from("<I", buf, buf_off)[0]
+        scale = 4 if ((insn >> 26) & 1) and ((insn >> 23) & 1) else ((insn >> 30) & 3)
+        page_off = target_rva & 0xFFF
+        if page_off & ((1 << scale) - 1):
+            raise ValueError(
+                f"Unaligned ARM64 PAGEOFFSET_12L offset 0x{page_off:x} "
+                f"for scale {scale}"
+            )
+        scaled = page_off >> scale
+        patched = (insn & ~0x003FFC00) | (scaled << 10)
+        struct.pack_into("<I", buf, buf_off, patched)
+    else:
+        raise ValueError(f"Unsupported ARM64 COFF relocation type 0x{rtype:x}")
 
 
 @dataclass
@@ -45,12 +148,16 @@ class _CoffSymbol:
     storage_class: int
 
 
-def _parse_coff(raw: bytes) -> tuple[list[_CoffSection], dict[int, _CoffSymbol]]:
+def _parse_coff(
+    raw: bytes, expected_machine: int = MACHINE_AMD64
+) -> tuple[list[_CoffSection], dict[int, _CoffSymbol]]:
     machine, num_sections, _ts, sym_off, num_syms, opt_size, _chars = (
         struct.unpack_from("<HHIIIHH", raw, 0)
     )
-    if machine != 0x8664:
-        raise ValueError(f"Expected AMD64 COFF (0x8664), got 0x{machine:04x}")
+    if machine != expected_machine:
+        raise ValueError(
+            f"Expected COFF machine 0x{expected_machine:04x}, got 0x{machine:04x}"
+        )
     strtab_off = sym_off + num_syms * 18
     strtab_size = struct.unpack_from("<I", raw, strtab_off)[0]
     strtab = raw[strtab_off : strtab_off + strtab_size]
@@ -101,9 +208,17 @@ def _parse_coff(raw: bytes) -> tuple[list[_CoffSection], dict[int, _CoffSymbol]]
     return sections, symbols
 
 
-def link_pe32plus(coff_bytes: bytes, entry_name: str = "mainCRTStartup") -> bytes:
-    """Link an AMD64 COFF object's code and read-only data into a PE32+ executable."""
-    sections, symbols = _parse_coff(coff_bytes)
+def link_pe32plus(
+    coff_bytes: bytes,
+    entry_name: str = "mainCRTStartup",
+    arch: Arch = "x64",
+) -> bytes:
+    """Link an AMD64 or ARM64 COFF object's code and read-only data into PE32+."""
+    if arch not in _ARCH_CONFIG:
+        raise ValueError(f"Unsupported architecture: {arch!r}")
+    _triple, machine, _filename = _ARCH_CONFIG[arch]
+
+    sections, symbols = _parse_coff(coff_bytes, expected_machine=machine)
     code_secs = [s for s in sections if s.name.startswith(".text") and s.data]
     ro_secs = [s for s in sections if s.name.startswith(".rdata") and s.data]
     sec_by_idx = {s.index: s for s in sections}
@@ -111,8 +226,7 @@ def link_pe32plus(coff_bytes: bytes, entry_name: str = "mainCRTStartup") -> byte
     text_rva = SECTION_ALIGNMENT
     text_buf = bytearray()
     for sec in code_secs:
-        pad = _align(len(text_buf), 16) - len(text_buf)
-        text_buf.extend(b"\xcc" * pad)
+        _pad_text_section(text_buf, arch)
         sec.rva = text_rva + len(text_buf)
         text_buf.extend(sec.data)
 
@@ -182,6 +296,7 @@ def link_pe32plus(coff_bytes: bytes, entry_name: str = "mainCRTStartup") -> byte
             )
         return target_sec.rva + sym.value
 
+    apply_reloc = _apply_arm64_reloc if arch == "arm64" else _apply_amd64_reloc
     for sec in (*code_secs, *ro_secs):
         buf = text_buf if sec in code_secs else rdata_buf
         base_rva = text_rva if sec in code_secs else rdata_rva
@@ -190,15 +305,7 @@ def link_pe32plus(coff_bytes: bytes, entry_name: str = "mainCRTStartup") -> byte
             target_rva = _sym_rva(sym)
             buf_off = (sec.rva - base_rva) + rel_off
             patch_rva = sec.rva + rel_off
-            addend = struct.unpack_from("<i", buf, buf_off)[0]
-            if IMAGE_REL_AMD64_REL32 <= rtype <= IMAGE_REL_AMD64_REL32_5:
-                extra = rtype - IMAGE_REL_AMD64_REL32
-                disp = target_rva - (patch_rva + 4 + extra) + addend
-                struct.pack_into("<i", buf, buf_off, disp)
-            elif rtype == IMAGE_REL_AMD64_ADDR32NB:
-                struct.pack_into("<I", buf, buf_off, target_rva + addend)
-            else:
-                raise ValueError(f"Unsupported COFF relocation type 0x{rtype:x}")
+            apply_reloc(buf, buf_off, patch_rva, target_rva, rtype)
 
     entry_rva = 0
     for sym in symbols.values():
@@ -215,7 +322,7 @@ def link_pe32plus(coff_bytes: bytes, entry_name: str = "mainCRTStartup") -> byte
     pe_sig = b"PE\x00\x00"
     coff_header = struct.pack(
         "<HHIIIHH",
-        0x8664,
+        machine,
         2,
         0,
         0,
@@ -305,39 +412,72 @@ def link_pe32plus(coff_bytes: bytes, entry_name: str = "mainCRTStartup") -> byte
     return bytes(image)
 
 
-def build(src: Path, dst: Path) -> bytes:
+def _find_clang() -> str:
+    if _HOMEBREW_CLANG.is_file():
+        return str(_HOMEBREW_CLANG)
+    return shutil.which("clang") or "/usr/bin/clang"
+
+
+def build(src: Path, dst: Path, arch: Arch = "x64") -> bytes:
     """Compile *src* with ``clang`` and write the linked PE32+ executable to *dst*."""
-    clang = shutil.which("clang") or "/usr/bin/clang"
+    if arch not in _ARCH_CONFIG:
+        raise ValueError(f"Unsupported architecture: {arch!r}")
+    triple, _machine, _filename = _ARCH_CONFIG[arch]
+    clang = _find_clang()
+    cmd = [
+        clang,
+        f"--target={triple}",
+        "-Os",
+        "-ffreestanding",
+        "-fno-builtin",
+        "-fno-stack-protector",
+    ]
+    if arch == "x64":
+        cmd.append("-mno-stack-arg-probe")
+    cmd.extend(
+        [
+            "-fno-asynchronous-unwind-tables",
+            "-fno-unwind-tables",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+            str(src),
+            "-o",
+        ]
+    )
     with tempfile.TemporaryDirectory() as tmp:
         obj = Path(tmp) / "trampoline.obj"
-        subprocess.run(
-            [
-                clang,
-                "--target=x86_64-pc-windows-msvc",
-                "-Os",
-                "-ffreestanding",
-                "-fno-builtin",
-                "-fno-stack-protector",
-                "-mno-stack-arg-probe",
-                "-fno-asynchronous-unwind-tables",
-                "-fno-unwind-tables",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-c",
-                str(src),
-                "-o",
-                str(obj),
-            ],
-            check=True,
-        )
-        exe = link_pe32plus(obj.read_bytes())
+        cmd.append(str(obj))
+        subprocess.run(cmd, check=True)
+        exe = link_pe32plus(obj.read_bytes(), arch=arch)
     dst.write_bytes(exe)
     return exe
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
+    """Parse CLI arguments and build the requested trampoline executable(s)."""
+    parser = argparse.ArgumentParser(
+        description="Build Windows PE32+ trampoline executable(s) from trampoline.c."
+    )
+    parser.add_argument(
+        "--arch",
+        choices=("x64", "arm64", "all"),
+        default="all",
+        help="Target architecture to build (default: all).",
+    )
+    args = parser.parse_args(argv)
     here = Path(__file__).resolve().parent
-    out_path = here.parent / "src" / "livery" / "toolroom" / "_trampoline_x64.exe"
-    out = build(here / "trampoline.c", out_path)
-    print(f"Built {len(out)} bytes -> {out_path}")
+    src = here / "trampoline.c"
+    out_dir = here.parent / "src" / "livery" / "toolroom"
+    targets: tuple[Arch, ...] = ("x64", "arm64") if args.arch == "all" else (args.arch,)
+    for arch in targets:
+        _triple, _machine, filename = _ARCH_CONFIG[arch]
+        out_path = out_dir / filename
+        out = build(src, out_path, arch=arch)
+        print(f"Built {arch} {len(out)} bytes -> {out_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

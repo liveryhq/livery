@@ -223,7 +223,7 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
     narrows the tool set), only the requested subset is verified and
     workspace-wide tool stubs are not required.
     """
-    from livery.toolroom import LOCK_FILE, Env, Lock, LockError, host_key
+    from livery.toolroom import LOCK_FILE, Env, EnvError, Lock, LockError, host_key
     from livery.workshop._entry import skip_tools, sync_tools_subset
     from livery.workshop._tools import tool_artifacts_current
 
@@ -245,7 +245,7 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
             )
         else:
             results = Env.for_project(root).check(lock, host=target_host)
-    except (LockError, ValueError, OSError):
+    except (EnvError, LockError, ValueError, OSError):
         # An unreadable lock or receipt is the sync's to name, not
         # the hook's to judge: the sync reads both and refuses by name.
         return f"{LOCK_FILE} or a receipt could not be read"
