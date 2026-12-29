@@ -193,7 +193,13 @@ def test_clippy_check_and_fix_unit_paths_and_refusals(
 
     fake_cargo = tmp_path / "bin" / "cargo"
     monkeypatch.setattr(rust, "resolve_rust_tool", lambda r, b: fake_cargo)
-    monkeypatch.setattr(rust, "rust_env", lambda r: {})
+    seen_env_pkgs: list[object] = []
+
+    def _fake_rust_env(_r: Path, *, packages: object = None) -> dict[str, str]:
+        seen_env_pkgs.append(packages)
+        return {}
+
+    monkeypatch.setattr(rust, "rust_env", _fake_rust_env)
 
     calls: list[list[str]] = []
 
@@ -207,6 +213,7 @@ def test_clippy_check_and_fix_unit_paths_and_refusals(
     _steps.clippy_check(
         PhaseContext(root=root, packages=(pkg,), arguments=("-A", "clippy::all"))
     )
+    assert seen_env_pkgs[-1] == (pkg,)
     assert calls[-1] == [
         str(fake_cargo),
         "clippy",

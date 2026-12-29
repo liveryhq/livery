@@ -552,25 +552,20 @@ def workflow_update(
 
 
 def _locked_workshop(root: pathlib.Path) -> str:
-    """livery-workshop's locked registry version; empty when from source.
+    """Locked registry versions of ``livery-*`` packages; empty from source."""
+    import tomllib
 
-    The monorepo consumes the workshop from source, where the lock
-    entry carries no registry version and the running code is always
-    the tree's; only an instance's locked wheel can go stale under
-    its own update.
-    """
     lock = root / "uv.lock"
     if not lock.is_file():
         return ""
-    text = lock.read_text("utf-8")
-    marker = 'name = "livery-workshop"'
-    start = text.find(marker)
-    if start == -1:
+    try:
+        data = tomllib.loads(lock.read_text("utf-8"))
+    except tomllib.TOMLDecodeError:
         return ""
-    block = text[start : start + 400]
-    if "registry" not in block:
-        return ""
-    for line in block.splitlines():
-        if line.startswith("version = "):
-            return line.split('"')[1]
-    return ""
+    pinned = sorted(
+        f"{entry.get('name')}=={entry.get('version')}"
+        for entry in data.get("package", ())
+        if str(entry.get("name", "")).startswith("livery-")
+        and "registry" in (entry.get("source") or {})
+    )
+    return ",".join(pinned)

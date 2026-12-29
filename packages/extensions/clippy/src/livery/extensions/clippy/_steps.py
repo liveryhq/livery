@@ -68,7 +68,7 @@ def _run_clippy(ctx: PhaseContext, *, fix: bool) -> None:
     res = footman.run(
         cmd,
         cwd=ctx.root,
-        env=rust.rust_env(ctx.root),
+        env=rust.rust_env(ctx.root, packages=scoped),
         nofail=True,
         recorded=False,
     )

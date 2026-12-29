@@ -544,7 +544,7 @@ def run_nextest(ctx: PhaseContext) -> None:
     crates = _crates_for(scoped)
     cargo = rust.resolve_rust_tool(ctx.root, "cargo")
     nextest_bin = _resolve_cargo_nextest(ctx.root)
-    env = rust.rust_env(ctx.root)
+    env = rust.rust_env(ctx.root, packages=scoped)
     nextest_dir = str(nextest_bin.parent)
     current_path = env.get("PATH", "")
     path_parts = [part for part in current_path.split(os.pathsep) if part]
