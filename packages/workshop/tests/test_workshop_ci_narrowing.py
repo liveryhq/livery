@@ -1344,3 +1344,106 @@ def test_classify_changes_defers_zero_hit_test_dependents(
     )
     assert ast_neutral.tier == "platform-neutral"
     assert ast_neutral.single_runner is True
+
+
+def test_record_skipped_whole_packages_includes_unit_skipped_selectable_items(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unit-skipped ``selection='on'`` test steps record their items for coverage."""
+    from livery.workshop import _packages as _pkgs
+    from livery.workshop import _quality
+    from livery.workshop._queries import TEST_ITEMS
+
+    work = tmp_path / "ws"
+    (work / "packages" / "py-rs" / "tests").mkdir(parents=True)
+    (work / "packages" / "py-rs" / "workshop.toml").write_text(
+        'name = "py-rs"\n[tests]\nselection = "on"\n',
+        encoding="utf-8",
+    )
+    (work / "packages" / "whole" / "tests").mkdir(parents=True)
+    (work / "tests").mkdir(parents=True)
+    (work / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+        '[tests]\nselection = "on"\n',
+        encoding="utf-8",
+    )
+
+    py_rs = _pkgs.Package(
+        name="py-rs",
+        path="packages/py-rs",
+        directory=work / "packages" / "py-rs",
+        depends=(),
+        test_selection="on",
+        test_routes=(
+            _pkgs.TestRoute(paths=("tests/test_mac.py",), runners=("macos-latest",)),
+        ),
+    )
+    whole = _pkgs.Package(
+        name="whole",
+        path="packages/whole",
+        directory=work / "packages" / "whole",
+        depends=(),
+        test_selection="off",
+    )
+    rec_pytest: Any = SimpleNamespace(name="test.pytest", phase="test")
+    rec_nextest: Any = SimpleNamespace(name="test.nextest", phase="test")
+    candidates: list[tuple[Any, str]] = [
+        (rec_pytest, "packages/py-rs"),
+        (rec_nextest, "packages/py-rs"),
+        (rec_pytest, "packages/whole"),
+        (rec_pytest, "tests"),
+    ]
+    skip_units = frozenset(
+        {
+            "test.pytest@packages/py-rs",
+            "test.pytest@packages/whole",
+            "test.pytest@tests",
+        }
+    )
+    listed = {
+        "packages/py-rs": (
+            "packages/py-rs/tests/test_linux.py",
+            "packages/py-rs/tests/test_mac.py",
+        ),
+        "tests": ("tests/test_root.py",),
+    }
+    monkeypatch.setattr(
+        "livery.workshop._queries.answer",
+        lambda _root, query: (
+            {"test.pytest": lambda pkg: listed.get(pkg.path, ())}
+            if query == TEST_ITEMS
+            else {}
+        ),
+    )
+    _proved.clear_ran_items(work)
+    _quality._record_skipped_whole_packages(
+        work,
+        (py_rs, whole),
+        candidates,
+        skip_units,
+        running_test_pkgs={"packages/py-rs"},
+        known_item_fingerprints={"packages/py-rs/tests/test_linux.py": "a" * 64},
+        leg="test-ubuntu-latest-3.14",
+    )
+    ran = _proved.read_ran_items(work)
+    assert ran.narrowed is True
+    assert ran.skipped == {
+        "packages/py-rs/tests/test_linux.py": "a" * 64,
+        "packages/whole": "",
+        "tests/test_root.py": "",
+    }
+
+    # Missing lister (e.g. non-item step like test.nextest) is skipped cleanly.
+    skip_only_nextest = frozenset({"test.nextest@packages/py-rs"})
+    _proved.clear_ran_items(work)
+    _quality._record_skipped_whole_packages(
+        work,
+        (py_rs,),
+        [(rec_nextest, "packages/py-rs")],
+        skip_only_nextest,
+        running_test_pkgs=set(),
+        leg="test-ubuntu-latest-3.14",
+    )
+    assert _proved.read_ran_items(work).skipped == {}

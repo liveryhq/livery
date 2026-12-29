@@ -660,6 +660,82 @@ def test_a_fresh_cycle_of_a_reused_branch_name_proceeds(
     assert fresh is not None and fresh.number != 1 and not fresh.merged
 
 
+def test_fresh_cycle_after_two_parent_merge_commit_proceeds(
+    rig: tuple[FakeForge, Path],
+) -> None:
+    # GitLab's default merge_method="merge" keeps a 1-commit MR's head_sha as
+    # the second parent of main's 2-parent merge commit, so a fresh cycle cut
+    # off origin/main still has is_ancestor(pr.head_sha, HEAD) == True.
+    from livery.extensions.workflow._submit import abort_if_merged
+
+    fake, root = rig
+    repo = _repo(fake)
+    _git(root, "checkout", "-B", "workflow/update/dependencies", "origin/main")
+    (root / "deps.txt").write_text("cycle 1\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "chore: update dependencies")
+    head1 = git.head_sha(root)
+    number = _submit(fake, root, armed=False, follow_to_verdict=False)
+    assert number == 1
+    repo.pr.arm(1, title="chore: update dependencies")
+    merged_pr = repo.pr.get(1)
+    assert merged_pr is not None and merged_pr.merged
+
+    # Simulate GitLab's 2-parent merge commit on origin/main whose 2nd parent is head1.
+    _git(root, "checkout", "main")
+    _git(root, "merge", "--no-ff", "-m", "Merge MR !1", "workflow/update/dependencies")
+    merge_sha = git.head_sha(root)
+    _git(root, "push", "origin", "main")
+    _git(root, "push", "origin", "--delete", "workflow/update/dependencies")
+    _git(root, "fetch", "origin")
+
+    state = fake._repos[(OWNER, NAME)]
+    state.prs[1].merged_sha = merge_sha
+
+    # 1. Idempotent re-run at HEAD == pr.head_sha still reports the merge.
+    _git(root, "checkout", "-B", "workflow/update/dependencies", head1)
+    assert abort_if_merged(repo, root, "workflow/update/dependencies") == 1
+
+    # 2. Racing commit directly on head1 without integrating origin/main refuses.
+    (root / "race.txt").write_text("late\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "chore: late race")
+    with pytest.raises(_FAILURES, match="has already merged"):
+        abort_if_merged(repo, root, "workflow/update/dependencies")
+
+    # 3. Fresh cycle cut off 2-parent origin/main proceeds via merged_sha.
+    _git(root, "checkout", "-B", "workflow/update/dependencies", "origin/main")
+    (root / "deps.txt").write_text("cycle 2\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "chore: update dependencies")
+    assert abort_if_merged(repo, root, "workflow/update/dependencies") is None
+    _submit(fake, root, armed=False, follow_to_verdict=False)
+    fresh = repo.pr.find_by_head("workflow/update/dependencies")
+    assert fresh is not None and fresh.number != 1 and not fresh.merged
+
+    # 4. Unreachable merged_sha safely falls through to origin/main ancestor check.
+    state.prs[1].merged_sha = "f" * 40
+    assert abort_if_merged(repo, root, "workflow/update/dependencies") is None
+
+    # 5. Fast-forward origin/main == head1 allows workflow/* but refuses feat/*.
+    _git(root, "update-ref", "refs/remotes/origin/main", head1)
+    state.prs[1].merged_sha = ""
+    assert abort_if_merged(repo, root, "workflow/update/dependencies") is None
+    _git(root, "checkout", "-B", "feat/1-first", "origin/main")
+    (root / "feat.txt").write_text("first\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "feat: first")
+    feat_head = git.head_sha(root)
+    feat_num = _submit(fake, root, armed=False, follow_to_verdict=False)
+    repo.pr.arm(feat_num, title="feat: first")
+    _git(root, "update-ref", "refs/remotes/origin/main", feat_head)
+    (root / "feat.txt").write_text("late\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "feat: late")
+    with pytest.raises(_FAILURES, match="has already merged"):
+        abort_if_merged(repo, root, "feat/1-first")
+
+
 def test_abandon_in_a_linked_worktree_removes_the_worktree(
     rig: tuple[FakeForge, Path],
     tmp_path: Path,

@@ -1966,3 +1966,176 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
     assert nkeys_1 == nkeys_2 == {item_one: fp_one}
     assert nothing_1.scope == nothing_2.scope == coverage_leg.MEASURED
     assert nothing_1.packages == nothing_2.packages == ("packages/base",)
+
+
+def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty skipped key on a hybrid ``selection='on'`` suite resolves proved key."""
+    import json
+
+    from extensions_coverage_meter import GCOV
+    from livery.extensions.coverage import _parts as coverage_parts
+    from livery.workshop import TEST_ITEMS, answer, record_ran_items
+    from livery.workshop._proved import clear_ran_items
+    from livery.workshop._scope import AFFECTED
+
+    core_rs = Package(
+        directory=work / "packages" / "core-rs",
+        path="packages/core-rs",
+        name="example-core-rs",
+        depends=(),
+        extensions=("rust",),
+        test_selection="off",
+    )
+    (core_rs.directory / "src").mkdir(parents=True, exist_ok=True)
+    (core_rs.directory / "Cargo.toml").write_text(
+        '[package]\nname = "example-core-rs"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (core_rs.directory / "src" / "lib.rs").write_text(
+        "pub fn ok() -> i32 { 1 }\n", encoding="utf-8"
+    )
+
+    py_rs = Package(
+        directory=work / "packages" / "py-rs",
+        path="packages/py-rs",
+        name="example-py-rs",
+        depends=(),
+        extensions=("python", "rust", "maturin"),
+        test_selection="on",
+    )
+    py_item = "packages/py-rs/tests/test_py_rs.py"
+    (py_rs.directory / "src" / "py_rs").mkdir(parents=True, exist_ok=True)
+    (py_rs.directory / "tests").mkdir(parents=True, exist_ok=True)
+    (py_rs.directory / "src" / "py_rs" / "__init__.py").write_text(
+        "X = 1\n", encoding="utf-8"
+    )
+    (work / py_item).write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "add core-rs and py-rs")
+    packages = (core_rs, py_rs)
+    fp_py = "e" * 64
+
+    run = _ci_context.RunContext("gitea", "9001", "push", "refs/heads/main", leg=UBUNTU)
+
+    # Seed main's coverage record with py_item at fp_py.
+    core_part = part(
+        work,
+        "packages/core-rs",
+        {"packages/core-rs/src/lib.rs": [1]},
+        measurer=GCOV,
+    )
+    py_part = part(
+        work,
+        py_item,
+        {"packages/py-rs/src/py_rs/__init__.py": [1]},
+    )
+    coverage_record.put_record(
+        work,
+        run,
+        leg=UBUNTU,
+        fresh={
+            "packages/core-rs": stored_unit(
+                "packages/core-rs", [core_part], closure="c" * 64
+            ),
+            py_item: stored_unit(py_item, [py_part], closure=fp_py),
+        },
+    )
+    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", run.run_id)
+    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
+
+    orig_answer = answer
+
+    class _RefusingArcs:
+        def leg(self, root: Path, units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            raise AssertionError("coverage.py arcs reduction must not run")
+
+    def _fake_answer(target: Any, query: Any) -> Any:
+        if query == TEST_ITEMS:
+            return {"test.pytest": lambda p: (py_item,) if p.path == py_rs.path else ()}
+        if query == coverage_parts.MEASURERS:
+            return {"arcs": _RefusingArcs()}
+        return orig_answer(target, query)
+
+    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr(
+        "livery.workshop.proved_item_keys",
+        lambda *_a, **_kw: ({py_item: fp_py}, ""),
+    )
+
+    # Write native part left by test.nextest for core-rs; leave zero .coverage.* files.
+    native_dir = work / coverage_parts.PARTS / "llvm-cov"
+    native_dir.mkdir(parents=True, exist_ok=True)
+    (native_dir / "packages-core-rs.json").write_text(
+        json.dumps(core_part), encoding="utf-8"
+    )
+
+    top_up_calls: list[Any] = []
+    monkeypatch.setattr(
+        "livery.workshop.run_phase_over",
+        lambda *a, **kw: top_up_calls.append((a, kw)),
+    )
+
+    # Case A: main record holds py_item at proved_item_keys key -> carries cleanly.
+    clear_ran_items(work)
+    record_ran_items(work, skipped={py_item: "", "packages/other-whole": ""})
+    captured_leaves: list[dict[str, Any]] = []
+    orig_leave = coverage_record.leave_run
+
+    def _spy_leave(root: Path, r: Any, **kw: Any) -> str:
+        captured_leaves.append(dict(kw))
+        return orig_leave(root, r, **kw)
+
+    monkeypatch.setattr(coverage_record, "leave_run", _spy_leave)
+    affected = LegScope(AFFECTED, (core_rs.path, py_rs.path), UBUNTU)
+    updated = coverage_leg.top_up(work, packages, affected)
+    assert updated == affected
+    assert top_up_calls == []
+    coverage_leg.gather_leg(work, packages, marker=updated)
+    leaf = captured_leaves[-1]
+    assert set(leaf["units"]) == {"packages/core-rs"}
+    assert leaf["item_keys"] == {py_item: fp_py}
+
+    gate_run = _ci_context.RunContext(
+        "gitea", "9001", "push", "refs/heads/main", leg="gate"
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: gate_run)
+    monkeypatch.setattr(
+        coverage_union, "expected_legs", lambda root, r: ([UBUNTU], [UBUNTU])
+    )
+    monkeypatch.setattr(coverage_union, "_moved_on", lambda root, r, b: ("", ""))
+    monkeypatch.setattr(
+        coverage_record,
+        "run_legs",
+        lambda root, r: (
+            [
+                coverage_record.Leg(
+                    git.slug(UBUNTU),
+                    UBUNTU,
+                    AFFECTED,
+                    (core_rs.path, py_rs.path),
+                    leaf["units"],
+                    item_keys=leaf["item_keys"],
+                )
+            ],
+            "",
+        ),
+    )
+    assert coverage_union.combine_union(work, packages) == packages
+
+    # Case B: main record lacks py_item at the new key -> top_up runs py_item alone.
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
+    monkeypatch.setattr(
+        "livery.workshop.proved_item_keys",
+        lambda *_a, **_kw: ({py_item: "f" * 64}, ""),
+    )
+    clear_ran_items(work)
+    record_ran_items(work, skipped={py_item: ""})
+    coverage_leg.top_up(work, packages, affected)
+    assert top_up_calls == [(("test", (py_rs,)), {"tests": {py_rs.path: (py_item,)}})]
