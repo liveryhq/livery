@@ -20,6 +20,7 @@ from livery.workshop._license import (
 from livery.workshop._packages import verify_graph
 from livery.workshop._proved import FingerprintContext, step_fingerprint
 from livery.workshop._steps import StepRecord
+from workshop_installed import skip_unless_installed
 
 
 def _write_workspace(
@@ -67,6 +68,7 @@ def _write_rs_pkg(root: Path, rel: str, name: str, extra_toml: str = "") -> Path
 
 
 def test_license_and_msrv_cascade_and_sync(tmp_path: Path) -> None:
+    skip_unless_installed("python", "rust")
     ws = tmp_path / "ws"
     _write_workspace(
         ws,
@@ -179,6 +181,7 @@ def test_license_and_msrv_cascade_and_sync(tmp_path: Path) -> None:
 
 
 def test_omitted_license_and_msrv_stay_unforced(tmp_path: Path) -> None:
+    skip_unless_installed("python")
     ws = tmp_path / "ws"
     _write_workspace(ws, '[workspace]\nname = "acme"\nextensions = ["python"]\n')
     _write_py_pkg(ws, "packages/lib", "acme-lib")
@@ -192,6 +195,7 @@ def test_omitted_license_and_msrv_stay_unforced(tmp_path: Path) -> None:
 def test_toolchain_rust_version_invalidates_rust_and_clippy_fingerprints_only(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("clippy", "python", "rust")
     ws = tmp_path / "ws"
     _write_workspace(
         ws,

@@ -2012,14 +2012,28 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
         "X = 1\n", encoding="utf-8"
     )
     (work / py_item).write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    (work / "tests").mkdir(parents=True, exist_ok=True)
+    (work / "tests" / "test_root.py").write_text(
+        "def test_root():\n    pass\n", encoding="utf-8"
+    )
     _git(work, "add", ".")
-    _git(work, "commit", "-m", "add core-rs and py-rs")
+    _git(work, "commit", "-m", "add core-rs, py-rs, and root tests")
     packages = (core_rs, py_rs)
+    ws_unit = Package(
+        directory=work / "tests",
+        path="tests",
+        name="workspace-tests",
+        depends=(),
+        extensions=("python",),
+        test_selection="off",
+    )
+    monkeypatch.setattr(coverage_leg, "own_tests", lambda _root: (ws_unit,))
     fp_py = "e" * 64
+    ws_key = coverage_record.closure_id(work, packages, ws_unit)
 
     run = _ci_context.RunContext("gitea", "9001", "push", "refs/heads/main", leg=UBUNTU)
 
-    # Seed main's coverage record with py_item at fp_py.
+    # Seed main's coverage record with py_item at fp_py and whole-unit tests suite.
     core_part = part(
         work,
         "packages/core-rs",
@@ -2031,6 +2045,11 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
         py_item,
         {"packages/py-rs/src/py_rs/__init__.py": [1]},
     )
+    ws_part = part(
+        work,
+        "tests",
+        {"packages/py-rs/src/py_rs/__init__.py": [1]},
+    )
     coverage_record.put_record(
         work,
         run,
@@ -2040,6 +2059,7 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
                 "packages/core-rs", [core_part], closure="c" * 64
             ),
             py_item: stored_unit(py_item, [py_part], closure=fp_py),
+            "tests": stored_unit("tests", [ws_part], closure=ws_key),
         },
     )
     for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
@@ -2082,9 +2102,10 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
         lambda *a, **kw: top_up_calls.append((a, kw)),
     )
 
-    # Case A: main record holds py_item at proved_item_keys key -> carries cleanly.
+    # Case A: main record holds py_item at proved_item_keys key and tests at ws_key;
+    # gather_leg preserves whole-unit "" skip marker for coverage.union.
     clear_ran_items(work)
-    record_ran_items(work, skipped={py_item: "", "packages/other-whole": ""})
+    record_ran_items(work, skipped={py_item: "", "tests": ""})
     captured_leaves: list[dict[str, Any]] = []
     orig_leave = coverage_record.leave_run
 
@@ -2100,7 +2121,7 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     coverage_leg.gather_leg(work, packages, marker=updated)
     leaf = captured_leaves[-1]
     assert set(leaf["units"]) == {"packages/core-rs"}
-    assert leaf["item_keys"] == {py_item: fp_py}
+    assert leaf["item_keys"] == {py_item: fp_py, "tests": ""}
 
     gate_run = _ci_context.RunContext(
         "gitea", "9001", "push", "refs/heads/main", leg="gate"
@@ -2130,12 +2151,44 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     assert coverage_union.combine_union(work, packages) == packages
 
     # Case B: main record lacks py_item at the new key -> top_up runs py_item alone.
+    # On a sibling shard that did not run py_item, gather_leg omits unresolved
+    # per-item "" markers while keeping whole-unit "" markers, so ci.fold sees
+    # no item-key conflict between shards.
+    from datetime import UTC, datetime
+
+    from livery.workshop import Shard, _metrics, leave_shard
+
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
     monkeypatch.setattr(
         "livery.workshop.proved_item_keys",
         lambda *_a, **_kw: ({py_item: "f" * 64}, ""),
     )
     clear_ran_items(work)
-    record_ran_items(work, skipped={py_item: ""})
+    record_ran_items(work, skipped={py_item: "", "tests": ""})
     coverage_leg.top_up(work, packages, affected)
     assert top_up_calls == [(("test", (py_rs,)), {"tests": {py_rs.path: (py_item,)}})]
+
+    leave_shard(
+        work,
+        shard=Shard(1, 2),
+        digest="0" * 64,
+        items=(),
+        rows=(),
+        before=datetime.now(UTC),
+        suites=(py_rs.path,),
+    )
+    coverage_leg.gather_leg(work, packages, marker=affected)
+    sibling_leaf = captured_leaves[-1]
+    assert sibling_leaf["item_keys"] == {"tests": ""}
+    shard_one = json.loads(
+        (work / _metrics.LEG_SPOOL / coverage_record.RUN_FILE).read_text(
+            encoding="utf-8"
+        )
+    )
+    shard_two = {
+        **shard_one,
+        "units": {py_item: stored_unit(py_item, [py_part], closure="f" * 64)},
+        "item-keys": {py_item: "f" * 64, "tests": ""},
+    }
+    folded = coverage_record.fold_leg([shard_one, shard_two])
+    assert folded["item-keys"] == {py_item: "f" * 64, "tests": ""}
