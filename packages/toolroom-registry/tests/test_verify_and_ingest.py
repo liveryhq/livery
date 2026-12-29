@@ -629,20 +629,30 @@ def test_fake_vendor_gather_verify_assemble_and_index_build_pipeline(
     assert not tools_run(["index.sign", str(index_dir)]).ok
     root_seed, root_pub = generate_keypair()
     ci_seed, ci_pub = generate_keypair()
+    from livery.toolroom import (
+        SSHSIG_POINTER_NAMESPACE,
+        decode_envelope,
+        decode_pointer_payload,
+        encode_pointer_payload,
+    )
+
     keys_doc = sign_keys_document(
         root_seed, [DelegatedKey(ci_pub, expires="2099-01-01T00:00:00Z")]
     )
-    (index_dir / KEYS_FILE).write_text(
-        json.dumps(keys_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    (index_dir / KEYS_FILE).write_bytes(keys_doc)
+    raw_ptr = (index_dir / POINTER).read_bytes()
+    payload_bytes, _sigs = decode_envelope(raw_ptr, where=POINTER)
+    pointer = decode_pointer_payload(payload_bytes, where=POINTER)
+    unsigned_payload = encode_pointer_payload(
+        tools=pointer["tools"],
+        version=int(pointer.get("version") or 1),
+        expires="2099-01-01T00:00:00Z",
     )
-    pointer = json.loads((index_dir / POINTER).read_text(encoding="utf-8"))
-    pointer.setdefault("version", 1)
-    pointer["expires"] = "2099-01-01T00:00:00Z"
-    signed = sign_document(pointer, ci_seed)
+    signed = sign_document(
+        unsigned_payload, ci_seed, namespace=SSHSIG_POINTER_NAMESPACE
+    )
     verify_pointer(signed, root_pub, keys_doc=keys_doc)
-    (index_dir / POINTER).write_text(
-        json.dumps(signed, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    (index_dir / POINTER).write_bytes(signed)
     verified_cat = Catalogue.of_index(
         str(index_dir), home=Home(tmp_path / "verified-home"), index_key=root_pub
     )

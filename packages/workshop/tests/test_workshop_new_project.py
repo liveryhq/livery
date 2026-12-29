@@ -30,7 +30,7 @@ def test_a_birth_test_that_reaches_the_network_refuses_naming_the_host() -> None
             AssertionError, match=r"reached the network: .*tools\.livery\.sh"
         ),
         fetch_url(
-            "https://tools.livery.sh/pointer.json",
+            "https://tools.livery.sh/pointer.cbor",
             connect_timeout=5,
             transfer_timeout=5,
         ),

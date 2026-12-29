@@ -5,16 +5,21 @@ protected CI environment holding only ``TOOLROOM_SIGNING_SEED`` and
 ``CLOUDFLARE_API_TOKEN``.
 
 Pipeline:
-1. Reads the unprivileged build artifact's ``pointer.json`` and ``keys.json``.
-2. Signs ``pointer.json`` with the rotating online Ed25519 seed from
+1. Reads the unprivileged build artifact's ``pointer.cbor`` and ``keys.cbor``.
+2. Signs ``pointer.cbor`` with the rotating online Ed25519 seed from
    ``TOOLROOM_SIGNING_SEED`` (never echoes seed bytes).
-3. Verifies the signed ``pointer.json`` against the pinned root key(s)
-   (``--root-key`` or ``DEFAULT_INDEX_KEYS``) and ``keys.json`` BEFORE
+3. Verifies the signed ``pointer.cbor`` against the pinned root key(s)
+   (``--root-key`` or ``DEFAULT_INDEX_KEYS``) and ``keys.cbor`` BEFORE
    invoking any upload step.
-4. Delegates incremental pointer-last R2 sync (`objects/*` immutable first,
-   `keys.json` and `pointer.json` strictly last) to the isolated Cloudflare
-   destination entry point (``python3 -I -m livery.extensions.cloudflare._entry``)
-   without importing any workshop extension module directly.
+4. When ``delete_stale`` is false and ``index_url`` serves a live
+   ``listing.cbor``, unions remote ``packs`` and ``loose`` entries into the
+   built ``listing.cbor`` so already-released consumers holding older pointers
+   continue resolving legacy packs.
+5. Delegates incremental pointer-last R2 sync (`objects/*` immutable first,
+   `listing.cbor`, `keys.cbor`, and `pointer.cbor` strictly last) to the
+   isolated Cloudflare destination entry point
+   (``python3 -I -m livery.extensions.cloudflare._entry``) without importing
+   any workshop extension module directly.
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -33,11 +40,16 @@ from pathlib import Path
 from typing import Any
 
 from livery.footman import Failed, fail
+from livery.strongroom import FormatError, TierListing
 from livery.toolroom import (
     DEFAULT_INDEX_KEYS,
     KEYS_FILE,
     POINTER,
+    SSHSIG_POINTER_NAMESPACE,
     SignatureError,
+    decode_envelope,
+    decode_pointer_payload,
+    encode_pointer_payload,
     parse_root_keys,
     sign_document,
     verify_pointer,
@@ -141,16 +153,47 @@ def _decode_seed(raw: str, *, where: str) -> bytes:
     return seed
 
 
-def _load_json_object(path: Path, *, label: str) -> dict[str, Any]:
+def _read_bytes(path: Path, *, label: str) -> bytes:
     if not path.is_file():
         fail(f"{path}: {label} not found")
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+        return path.read_bytes()
+    except OSError as error:
         fail(f"{path}: cannot read {label} ({error})")
-    if not isinstance(parsed, dict):
-        fail(f"{path}: {label} must be a JSON object")
-    return parsed
+
+
+def _union_remote_listing(target_dir: Path, index_url: str) -> None:
+    """Union live ``listing.cbor`` packs/loose digests into *target_dir*'s listing."""
+    listing_path = target_dir / "listing.cbor"
+    if not index_url or not listing_path.is_file():
+        return
+    try:
+        local = TierListing.decode(listing_path.read_bytes())
+    except (OSError, ValueError, FormatError) as error:
+        fail(f"{listing_path}: cannot decode local listing.cbor ({error})")
+    remote_url = index_url.rstrip("/") + "/listing.cbor"
+    req = urllib.request.Request(
+        remote_url, headers={"User-Agent": "livery-toolroom-registry/1.0"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            remote_bytes = response.read()
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return
+        fail(f"{remote_url}: could not fetch remote listing.cbor (HTTP {error.code})")
+    except (urllib.error.URLError, OSError) as error:
+        fail(f"{remote_url}: could not fetch remote listing.cbor ({error})")
+    try:
+        remote = TierListing.decode(remote_bytes)
+    except (ValueError, FormatError) as error:
+        fail(f"{remote_url}: invalid remote listing.cbor ({error})")
+    merged = TierListing(
+        store_id=local.store_id,
+        packs=tuple(sorted(set(local.packs) | set(remote.packs))),
+        loose=tuple(sorted(set(local.loose) | set(remote.loose))),
+    )
+    listing_path.write_bytes(merged.encode())
 
 
 def _toml_str(value: str) -> str:
@@ -213,21 +256,27 @@ def sign_and_publish_index(
     dry_run: bool = False,
     environ: Mapping[str, str] | None = None,
     api_base: str = "",
+    index_url: str = "",
     pointer_version: int | None = None,
     ttl_days: int = DEFAULT_POINTER_TTL_DAYS,
     now: datetime | None = None,
 ) -> PublishOutcome:
-    """Sign *index_dir*'s `pointer.json`, verify against *root_keys*, and sync to R2."""
+    """Sign *index_dir*'s `pointer.cbor`, verify against *root_keys*, and sync to R2."""
     env = dict(os.environ if environ is None else environ)
     target_dir = index_dir.expanduser().resolve()
     pointer_path = target_dir / POINTER
-    pointer = _load_json_object(pointer_path, label=POINTER)
+    pointer_raw = _read_bytes(pointer_path, label=POINTER)
+    try:
+        payload_bytes, _sigs = decode_envelope(pointer_raw, where=str(pointer_path))
+        pointer = decode_pointer_payload(payload_bytes, where=str(pointer_path))
+    except SignatureError as error:
+        fail(f"{pointer_path}: cannot read {POINTER} ({error})")
 
-    keys_doc: dict[str, Any] | None = None
+    keys_bytes: bytes | None = None
     if keys_path is not None:
-        keys_doc = _load_json_object(keys_path.expanduser().resolve(), label=KEYS_FILE)
+        keys_bytes = _read_bytes(keys_path.expanduser().resolve(), label=KEYS_FILE)
     elif (target_dir / KEYS_FILE).is_file():
-        keys_doc = _load_json_object(target_dir / KEYS_FILE, label=KEYS_FILE)
+        keys_bytes = _read_bytes(target_dir / KEYS_FILE, label=KEYS_FILE)
 
     if ttl_days < 1:
         fail(f"pointer TTL must be at least 1 day, got {ttl_days}")
@@ -235,32 +284,36 @@ def sign_and_publish_index(
     if pointer_version is not None:
         if isinstance(pointer_version, bool) or pointer_version < 1:
             fail(f"pointer version must be a positive integer, got {pointer_version!r}")
-        pointer["version"] = pointer_version
-    elif "version" not in pointer:
-        pointer["version"] = 1
-    if "expires" not in pointer:
-        pointer["expires"] = (instant + timedelta(days=ttl_days)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+        chosen_version = pointer_version
+    else:
+        chosen_version = int(pointer.get("version") or 1)
+    chosen_expires = str(
+        pointer.get("expires")
+        or (instant + timedelta(days=ttl_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
 
     seed = _decode_seed(env.get(seed_env) or "", where=seed_env)
     try:
+        unsigned_payload = encode_pointer_payload(
+            tools=pointer["tools"],
+            version=chosen_version,
+            expires=chosen_expires,
+            algorithm=str(pointer.get("algorithm", "sha256")),
+        )
         pinned = parse_root_keys(root_keys)
-        signed = sign_document(pointer, seed)
-        verified_kid = verify_pointer(signed, pinned, keys_doc=keys_doc, now=instant)
+        signed = sign_document(
+            unsigned_payload, seed, namespace=SSHSIG_POINTER_NAMESPACE
+        )
+        verified_kid = verify_pointer(signed, pinned, keys_doc=keys_bytes, now=instant)
     except SignatureError as error:
         fail(f"{target_dir}: {error}")
 
     if not dry_run:
-        if keys_doc is not None and keys_path is not None:
-            (target_dir / KEYS_FILE).write_text(
-                json.dumps(keys_doc, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-        pointer_path.write_text(
-            json.dumps(signed, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        if keys_bytes is not None and keys_path is not None:
+            (target_dir / KEYS_FILE).write_bytes(keys_bytes)
+        pointer_path.write_bytes(signed)
+        if not delete_stale and index_url:
+            _union_remote_listing(target_dir, index_url)
 
     cleaned_prefix = prefix.strip("/")
     resolved_account = (
@@ -351,7 +404,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--index",
         default="",
-        help="built index directory containing objects/ and pointer.json",
+        help="built index directory containing objects/ and pointer.cbor",
     )
     parser.add_argument(
         "--bucket",
@@ -377,7 +430,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--keys",
         default="",
-        help="optional path to root-signed keys.json to copy beside pointer.json",
+        help="optional path to root-signed keys.cbor to copy beside pointer.cbor",
     )
     parser.add_argument(
         "--root-key",
@@ -393,7 +446,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--delete-stale",
         action="store_true",
         default=None,
-        help="delete stale R2 keys under prefix after new pointer.json is live",
+        help="delete stale R2 keys under prefix after new pointer.cbor is live",
     )
     parser.add_argument(
         "--dry-run",
@@ -406,11 +459,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="optional Cloudflare API base URL override",
     )
     parser.add_argument(
+        "--index-url",
+        default="",
+        help=(
+            "live public index URL used to union listing.cbor packs when keeping"
+            " stale keys"
+        ),
+    )
+    parser.add_argument(
         "--ttl-days",
         type=int,
         default=DEFAULT_POINTER_TTL_DAYS,
         help=(
-            f"pointer.json expiry window in days (default: {DEFAULT_POINTER_TTL_DAYS})"
+            f"pointer.cbor expiry window in days (default: {DEFAULT_POINTER_TTL_DAYS})"
         ),
     )
     parsed = parser.parse_args(list(argv) if argv is not None else None)
@@ -424,6 +485,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         bucket = parsed.bucket or str(cfg.get("bucket") or DEFAULT_BUCKET)
         account_id = parsed.account_id or str(cfg.get("account-id") or "")
         prefix = parsed.prefix or str(cfg.get("prefix") or "")
+        index_url = parsed.index_url or str(cfg.get("index-url") or "")
         raw_keys = parsed.keys or str(cfg.get("keys") or "")
         keys_path: Path | None = None
         if raw_keys:
@@ -452,6 +514,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             delete_stale=delete_stale,
             dry_run=parsed.dry_run,
             api_base=parsed.api_base,
+            index_url=index_url,
             ttl_days=parsed.ttl_days,
         )
     except Failed as error:

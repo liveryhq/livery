@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import pathlib
 from typing import Any
 
@@ -99,17 +98,35 @@ def test_a_record_that_does_not_validate_refuses_the_build(tmp_path):
 
 
 def test_a_pointer_that_is_not_one_is_refused_naming_the_file(tmp_path):
+    from livery.strongroom import cbor
+
     root = _records(tmp_path, _installable())
     into = tmp_path / "index"
     into.mkdir()
-    (into / _index.POINTER).write_text("{not json")
-    with pytest.raises(ValueError, match=r"pointer\.json: not JSON"):
+    (into / _index.POINTER).write_bytes(b"\xff\x00broken")
+    with pytest.raises(ValueError, match=r"pointer\.cbor: malformed CBOR envelope"):
         _index.build(root, into)
-    (into / _index.POINTER).write_text('{"schema": 99, "tools": {}}')
-    with pytest.raises(ValueError, match=r"not a pointer document of schema 2"):
+    (into / _index.POINTER).write_bytes(
+        cbor.encode([cbor.encode({"schema": 99, "role": "pointer", "tools": {}}), []])
+    )
+    with pytest.raises(ValueError, match=r"expected schema 1"):
         _index.build(root, into)
-    (into / _index.POINTER).write_text('{"schema": 2, "tools": []}')
-    with pytest.raises(ValueError, match=r"names no tools object"):
+    (into / _index.POINTER).write_bytes(
+        cbor.encode(
+            [
+                cbor.encode(
+                    {
+                        "schema": 1,
+                        "role": "pointer",
+                        "algorithm": "sha256",
+                        "tools": [],
+                    }
+                ),
+                [],
+            ]
+        )
+    )
+    with pytest.raises(ValueError, match=r"tools must be a CBOR map"):
         _index.build(root, into)
     # ...and from genesis the pointer is not read at all.
     built = _index.build(root, into, from_genesis=True)
@@ -174,7 +191,7 @@ def test_the_pointer_names_every_tool_and_the_record_it_was_built_from(tmp_path)
     pointer = _index.read_pointer(tmp_path / "index")
     assert pointer is not None
     assert pointer["schema"] == _index.SCHEMA and pointer["algorithm"] == "sha256"
-    assert list(pointer["tools"]) == ["other", "tool"]
+    assert list(pointer["tools"]) == ["tool", "other"]
     assert pointer["tools"]["tool"] == {
         "core": built.tools["tool"],
         "surface": built.surfaces["tool"],
@@ -195,9 +212,9 @@ def test_two_builds_from_genesis_land_equal_objects_and_equal_pointers(tmp_path)
     first = _index.build(root, tmp_path / "one", from_genesis=True)
     second = _index.build(root, tmp_path / "two", from_genesis=True)
     assert first.tools == second.tools
-    assert (tmp_path / "one" / _index.POINTER).read_text() == (
+    assert (tmp_path / "one" / _index.POINTER).read_bytes() == (
         tmp_path / "two" / _index.POINTER
-    ).read_text()
+    ).read_bytes()
     one = set(_index.open_index(tmp_path / "one").objects())
     two = set(_index.open_index(tmp_path / "two").objects())
     assert one == two and one
@@ -325,7 +342,7 @@ def test_the_verb_defaults_to_the_workspaces_generated_index(tmp_path, monkeypat
 
 
 def test_the_checked_in_records_build_and_keys_verify_against_the_default_root():
-    """Checked-in records build and ``keys.json`` chains to ``DEFAULT_INDEX_KEYS``.
+    """Checked-in records build and ``keys.cbor`` chains to ``DEFAULT_INDEX_KEYS``.
 
     The build and key delegation are what ``tools-publish.yml`` runs on
     ``main``, so both must hold on the checkout as it is.
@@ -338,10 +355,10 @@ def test_the_checked_in_records_build_and_keys_verify_against_the_default_root()
     records = pathlib.Path(tools._records_dir())
     if not records.is_dir():
         pytest.skip("the checked-in records are a checkout fact")
-    keys_path = records.parent / "keys.json"
+    keys_path = records.parent / "keys.cbor"
     assert keys_path.is_file()
     verified = _signing.verify_keys_document(
-        json.loads(keys_path.read_text(encoding="utf-8")),
+        keys_path.read_bytes(),
         root_key=_catalogue.DEFAULT_INDEX_KEYS,
     )
     assert verified
@@ -519,8 +536,9 @@ def test_index_build_supports_download_only_records_and_two_level_signing(tmp_pa
     }
     assert listed.verify == {"method": "attestation", "repo": "jqlang/jq"}
     assert listed.allowed_origins == ("https://github.com/jqlang/jq/releases/",)
-    with pytest.raises(CatalogueError, match=r"never read"):
+    with pytest.raises(CatalogueError) as raised:
         cat.observation("jq", "1.7.1")
+    assert raised.value.code == "missing_surface"
 
 
 def test_gitlab_runner_record_covers_all_lodge_hosts() -> None:

@@ -1071,7 +1071,12 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
 ) -> None:
     """One read of the pointer serves the process until the pointer moves."""
     from livery.strongroom import cbor
-    from livery.toolroom import POINTER, _catalogue
+    from livery.toolroom import (
+        POINTER,
+        _catalogue,
+        encode_envelope,
+        encode_pointer_payload,
+    )
 
     root = tmp_path / "ws"
     (root / "packages" / "member").mkdir(parents=True)
@@ -1099,23 +1104,25 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
             "versions": [{"version": "1.0.0", "date": ""}],
         }
     )
-    (index / POINTER).write_text(
-        json.dumps(
-            {
-                "schema": 2,
-                "tools": {"ruff": {"core": str(store.put(core_bytes)), "record": "x"}},
-            }
+    (index / POINTER).write_bytes(
+        encode_envelope(
+            encode_pointer_payload(
+                tools={
+                    "ruff": {"core": str(store.put(core_bytes)), "record": b"\x02" * 32}
+                },
+                version=1,
+            )
         )
     )
 
     reads: list[str] = []
-    real = _catalogue._read_pointer
+    real = _catalogue._read_pointer_bytes
 
-    def counted(source: str) -> object:
+    def counted(source: str) -> bytes:
         reads.append(source)
         return real(source)
 
-    monkeypatch.setattr(_catalogue, "_read_pointer", counted)
+    monkeypatch.setattr(_catalogue, "_read_pointer_bytes", counted)
     _tools.forget_catalogues()
     first = _tools.catalogue(root)
     assert _tools.catalogue(root) is first
@@ -1141,6 +1148,8 @@ def test_workshop_enforces_index_key_for_local_and_http_indexes(
     from livery.toolroom import (
         POINTER,
         _engine,
+        encode_envelope,
+        encode_pointer_payload,
         generate_keypair,
         sign_document,
     )
@@ -1171,13 +1180,12 @@ def test_workshop_enforces_index_key_for_local_and_http_indexes(
             "versions": [{"version": "1.0.0", "date": ""}],
         }
     )
-    unsigned_pointer = {
-        "schema": 2,
-        "version": 1,
-        "expires": "2099-01-01T00:00:00Z",
-        "tools": {"ruff": {"core": str(store.put(core_bytes)), "record": "x"}},
-    }
-    (index / POINTER).write_text(json.dumps(unsigned_pointer), encoding="utf-8")
+    unsigned_pointer = encode_pointer_payload(
+        tools={"ruff": {"core": str(store.put(core_bytes)), "record": b"\x00" * 32}},
+        version=1,
+        expires="2099-01-01T00:00:00Z",
+    )
+    (index / POINTER).write_bytes(encode_envelope(unsigned_pointer, ()))
 
     # 1. Unsigned local index is refused when [toolroom] index-key is set.
     (root / "workshop.toml").write_text(
@@ -1191,7 +1199,7 @@ def test_workshop_enforces_index_key_for_local_and_http_indexes(
 
     # 2. Signed local index passes with the matching index-key and refuses wrong key.
     signed_pointer = sign_document(unsigned_pointer, seed)
-    (index / POINTER).write_text(json.dumps(signed_pointer), encoding="utf-8")
+    (index / POINTER).write_bytes(signed_pointer)
     assert list(_tools.catalogue(root).tools) == ["ruff"]
 
     # Changing index-key misses the per-process cache and refuses with the wrong key.
@@ -1204,11 +1212,7 @@ def test_workshop_enforces_index_key_for_local_and_http_indexes(
         _tools.catalogue(root)
 
     # 3. Self-hosted HTTP index signed by index-key passes through _tools.catalogue.
-    served = {
-        "https://selfhosted.test/pointer.json": json.dumps(signed_pointer).encode(
-            "utf-8"
-        )
-    }
+    served = {"https://selfhosted.test/pointer.cbor": signed_pointer}
 
     def fake_download(url: str) -> bytes:
         if url not in served:

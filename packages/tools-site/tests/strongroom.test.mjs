@@ -5,6 +5,7 @@ import {
   StrongroomClient,
   decodeCbor,
   decodePackEntry,
+  decodePointerEnvelope,
   lookupPackIndex,
   parsePackIndex,
 } from "../src/lib/strongroom.ts";
@@ -28,6 +29,57 @@ function fromBase64(b64) {
 function hexToBytes(hex) {
   return new Uint8Array(Buffer.from(hex, "hex"));
 }
+
+test("decodePointerEnvelope decodes [payload_bytes, signatures] and formats bstr(32) digests", () => {
+  const coreBytes = hexToBytes(CORE_HEX);
+  const recBytes = hexToBytes(TREE_HEX);
+  const sigBytes = new Uint8Array(64).fill(0xab);
+
+  function encBytes(b) {
+    if (b.length < 24) return [0x40 | b.length, ...b];
+    return [0x58, b.length, ...b];
+  }
+  function encText(s) {
+    const b = new TextEncoder().encode(s);
+    if (b.length < 24) return [0x60 | b.length, ...b];
+    return [0x78, b.length, ...b];
+  }
+  const toolEntry = [
+    0xa2,
+    ...encText("core"), ...encBytes(coreBytes),
+    ...encText("record"), ...encBytes(recBytes),
+  ];
+  const toolsMap = [0xa1, ...encText("ruff"), ...toolEntry];
+  const payload = new Uint8Array([
+    0xa6,
+    ...encText("role"), ...encText("pointer"),
+    ...encText("tools"), ...toolsMap,
+    ...encText("schema"), 0x01,
+    ...encText("expires"), ...encText("2030-01-01T00:00:00Z"),
+    ...encText("version"), 0x03,
+    ...encText("algorithm"), ...encText("sha256"),
+  ]);
+  const sigEntry = [
+    0xa3,
+    ...encText("alg"), ...encText("ed25519"),
+    ...encText("sig"), ...encBytes(sigBytes),
+    ...encText("keyid"), ...encText("sha256:test"),
+  ];
+  const envelope = new Uint8Array([0x82, ...encBytes(payload), 0x81, ...sigEntry]);
+  const doc = decodePointerEnvelope(envelope);
+  assert.equal(doc.schema, 1);
+  assert.equal(doc.role, "pointer");
+  assert.equal(doc.version, 3);
+  assert.equal(doc.expires, "2030-01-01T00:00:00Z");
+  assert.equal(doc.algorithm, "sha256");
+  assert.deepEqual(doc.tools, {
+    ruff: { core: `sha256:${CORE_HEX}`, record: `sha256:${TREE_HEX}` },
+  });
+  assert.equal(doc.signatures?.length, 1);
+  assert.equal(doc.signatures?.[0].alg, "ed25519");
+  assert.equal(doc.signatures?.[0].sig, "ab".repeat(64));
+  assert.throws(() => decodePointerEnvelope(new Uint8Array([0xa0])), /2-element/);
+});
 
 test("decodes Python-generated v2 listing, idx, core CBOR blob, and SRT1 tree", () => {
   const listingBytes = fromBase64(LISTING_B64);

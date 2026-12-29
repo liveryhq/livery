@@ -9,10 +9,11 @@ function serveLocalStrongroomIndex() {
   const middleware = (req, res, next) => {
     const rawUrl = (req.url || "").split("?")[0];
     const allowed =
-      rawUrl === "/pointer.json" ||
-      rawUrl === "/keys.json" ||
+      rawUrl === "/pointer.cbor" ||
+      rawUrl === "/keys.cbor" ||
+      rawUrl === "/listing.cbor" ||
+      rawUrl === "/strongroom.cbor" ||
       rawUrl === "/catalog.json" ||
-      rawUrl === "/strongroom.json" ||
       rawUrl === "/THIRD-PARTY-LICENSES" ||
       rawUrl.startsWith("/objects/");
     if (!allowed) return next();
@@ -21,7 +22,11 @@ function serveLocalStrongroomIndex() {
       return next();
     }
     const contentType =
-      rawUrl === "/THIRD-PARTY-LICENSES" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8";
+      rawUrl === "/THIRD-PARTY-LICENSES"
+        ? "text/plain; charset=utf-8"
+        : rawUrl.endsWith(".cbor")
+          ? "application/cbor"
+          : "application/json; charset=utf-8";
     res.setHeader("Content-Type", contentType);
     fs.createReadStream(target).pipe(res);
   };

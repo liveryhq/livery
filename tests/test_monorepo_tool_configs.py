@@ -91,10 +91,10 @@ def test_committed_toolroom_keys_verify_under_default_roots() -> None:
         verify_keys_document,
     )
 
-    repo_keys = ROOT / "packages" / "toolroom-registry" / "keys.json"
+    repo_keys = ROOT / "packages" / "toolroom-registry" / "keys.cbor"
     assert repo_keys.is_file()
     active = verify_keys_document(
-        json.loads(repo_keys.read_text(encoding="utf-8")),
+        repo_keys.read_bytes(),
         DEFAULT_INDEX_KEYS,
         now=datetime(2026, 12, 1, tzinfo=UTC),
     )

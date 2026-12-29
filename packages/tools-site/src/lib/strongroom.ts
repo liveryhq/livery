@@ -12,6 +12,9 @@ export interface PointerToolEntry {
 
 export interface PointerDocument {
   schema: number;
+  role: string;
+  version?: number;
+  expires?: string;
   algorithm: string;
   tools: Record<string, PointerToolEntry>;
   signatures?: PointerSignature[];
@@ -442,6 +445,85 @@ export function stubFromPointer(name: string, entry: PointerToolEntry): CatalogT
   };
 }
 
+export function decodePointerEnvelope(input: Uint8Array): PointerDocument {
+  const outer = decodeCbor(input);
+  if (!Array.isArray(outer) || outer.length !== 2) {
+    throw new Error("pointer.cbor must be a 2-element CBOR array");
+  }
+  const [payloadBytes, rawSigs] = outer;
+  if (!(payloadBytes instanceof Uint8Array)) {
+    throw new Error("pointer.cbor payload must be a byte string");
+  }
+  if (!Array.isArray(rawSigs)) {
+    throw new Error("pointer.cbor signatures must be an array");
+  }
+  const payload = decodeCbor(payloadBytes) as Record<string, unknown>;
+  if (!payload || typeof payload !== "object") {
+    throw new Error("pointer.cbor payload must be a map");
+  }
+  const schema = payload.schema;
+  const role = payload.role;
+  const algorithm = payload.algorithm;
+  if (schema !== 1 || role !== "pointer" || algorithm !== "sha256") {
+    throw new Error("pointer.cbor payload must have schema=1, role=pointer, algorithm=sha256");
+  }
+  const rawTools = payload.tools as Record<string, Record<string, unknown>> | undefined;
+  if (!rawTools || typeof rawTools !== "object") {
+    throw new Error("pointer.cbor tools must be a map");
+  }
+  const tools: Record<string, PointerToolEntry> = {};
+  for (const [name, entry] of Object.entries(rawTools)) {
+    if (!entry || typeof entry !== "object") {
+      throw new Error(`pointer.cbor tools.${name} must be a map`);
+    }
+    const core = entry.core;
+    const record = entry.record;
+    if (!(core instanceof Uint8Array) || core.length !== DIGEST_SIZE) {
+      throw new Error(`pointer.cbor tools.${name}.core must be 32 bytes`);
+    }
+    if (!(record instanceof Uint8Array) || record.length !== DIGEST_SIZE) {
+      throw new Error(`pointer.cbor tools.${name}.record must be 32 bytes`);
+    }
+    const mapped: PointerToolEntry = {
+      core: `${algorithm}:${bytesToHex(core)}`,
+      record: `${algorithm}:${bytesToHex(record)}`,
+    };
+    if (entry.surface !== undefined) {
+      if (!(entry.surface instanceof Uint8Array) || entry.surface.length !== DIGEST_SIZE) {
+        throw new Error(`pointer.cbor tools.${name}.surface must be 32 bytes`);
+      }
+      mapped.surface = `${algorithm}:${bytesToHex(entry.surface)}`;
+    }
+    tools[name] = mapped;
+  }
+  const signatures: PointerSignature[] = rawSigs.map((item) => {
+    const entry = item as Record<string, unknown>;
+    if (
+      !entry ||
+      typeof entry.alg !== "string" ||
+      typeof entry.keyid !== "string" ||
+      !(entry.sig instanceof Uint8Array)
+    ) {
+      throw new Error("pointer.cbor signature entry must have alg, keyid, and byte sig");
+    }
+    return {
+      alg: entry.alg,
+      keyid: entry.keyid,
+      sig: bytesToHex(entry.sig),
+    };
+  });
+  const doc: PointerDocument = {
+    schema,
+    role,
+    algorithm,
+    tools,
+    signatures,
+  };
+  if (typeof payload.version === "number") doc.version = payload.version;
+  if (typeof payload.expires === "string") doc.expires = payload.expires;
+  return doc;
+}
+
 export class StrongroomClient {
   private readonly cache = new Map<string, unknown>();
   private indexesPromise: Promise<IdxTable[]> | null = null;
@@ -470,6 +552,16 @@ export class StrongroomClient {
       }
     })();
     return this.indexesPromise;
+  }
+
+  async fetchPointerOptional(relPath = "pointer.cbor"): Promise<PointerDocument | null> {
+    try {
+      const res = await fetch(`/${relPath}`, { cache: "no-cache" });
+      if (!res.ok) return null;
+      return decodePointerEnvelope(new Uint8Array(await res.arrayBuffer()));
+    } catch {
+      return null;
+    }
   }
 
   async fetchJsonOptional<T>(relPath: string): Promise<T | null> {

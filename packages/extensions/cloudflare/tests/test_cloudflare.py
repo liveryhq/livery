@@ -661,6 +661,7 @@ def test_r2_sync_ordering_incremental_skip_and_atomic_abort(tmp_path: Path) -> N
 
     # Guess content types across explicit, extensionless, mimetypes, and unknown.
     assert guess_content_type(Path("pointer.json")) == "application/json"
+    assert guess_content_type(Path("pointer.cbor")) == "application/cbor"
     assert (
         guess_content_type(Path("THIRD-PARTY-LICENSES")) == "text/plain; charset=utf-8"
     )

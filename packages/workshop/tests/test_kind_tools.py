@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import re
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 
@@ -1174,7 +1173,9 @@ def test_the_catalogue_reads_an_index_directory_through_the_machines_store(
     root = _workspace(tmp_path, monkeypatch)
     index = root / "index"
     store = Store.create(index)
-    pointer: dict[str, object] = {}
+    pointer: dict[str, dict[str, Any]] = {}
+    from livery.toolroom import encode_envelope, encode_pointer_payload
+
     for record in _python_tools("1.0.0", "1.1.0"):
         core_doc = {
             "tool": record.to_json(),
@@ -1185,9 +1186,11 @@ def test_the_catalogue_reads_an_index_directory_through_the_machines_store(
         }
         pointer[record.name] = {
             "core": str(store.put(cbor.encode(core_doc))),
-            "record": "x",
+            "record": b"\x00" * 32,
         }
-    (index / "pointer.json").write_text(json.dumps({"schema": 2, "tools": pointer}))
+    (index / "pointer.cbor").write_bytes(
+        encode_envelope(encode_pointer_payload(tools=pointer, version=1))
+    )
     import shutil
 
     shutil.rmtree(root / "records", ignore_errors=True)

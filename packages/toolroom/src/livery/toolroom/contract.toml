@@ -25,7 +25,7 @@ doc = "where the tool catalogue is read from: the published index's URL, or a di
 
 [contract.root.toolroom.index-key]
 types = ["str"]
-doc = "one or more comma-separated pinned root public keys (ed25519:<base64> or sk-ssh-ed25519:<base64>:<app>) that sign the index's keys.json or pointer.json; defaults to the published index's root keys"
+doc = "one or more comma-separated pinned root public keys (ed25519:<base64> or sk-ssh-ed25519:<base64>:<app>) that sign the index's keys.cbor or pointer.cbor; defaults to the published index's root keys"
 
 [contract.root.toolroom.modes]
 types = ["table"]

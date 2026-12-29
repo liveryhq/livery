@@ -3397,13 +3397,13 @@ def index_build(
         str,
         doc(
             "comma-separated root public key(s) verifying live --previous"
-            " pointer.json (default: DEFAULT_INDEX_KEYS)"
+            " pointer.cbor (default: DEFAULT_INDEX_KEYS)"
         ),
     ] = "",
     bootstrap: Annotated[
         bool,
         doc(
-            "allow HTTP 404 on live --previous pointer.json for first-time index"
+            "allow HTTP 404 on live --previous pointer.cbor for first-time index"
             " bootstrap"
         ),
     ] = False,
@@ -3413,7 +3413,7 @@ def index_build(
     The index is a strongroom store served as static files, one core
     blob per tool holding the tool axis, versions, and every host's
     resolved deployment, plus a separate optional surface tree for tools
-    with CLI surface observations, and beside it `pointer.json` and
+    with CLI surface observations, and beside it `pointer.cbor` and
     `THIRD-PARTY-LICENSES`. A build into a directory that already holds
     one reads its pointer and reuses every tool whose record did not
     move; `--from-genesis` ignores cached reuse and rebuilds every tool,
@@ -3644,9 +3644,9 @@ def index_delegate(
     out: Annotated[
         str,
         doc(
-            "destination keys.json path (default: packages/toolroom-registry/keys.json)"
+            "destination keys.cbor path (default: packages/toolroom-registry/keys.cbor)"
         ),
-    ] = "packages/toolroom-registry/keys.json",
+    ] = "packages/toolroom-registry/keys.cbor",
     root_ssh_key: Annotated[
         str,
         doc(
@@ -3699,19 +3699,19 @@ def index_delegate(
         str,
         doc(
             "comma-separated pinned root public key(s) verifying existing"
-            " keys.json on --append (defaults to DEFAULT_INDEX_KEYS plus the"
+            " keys.cbor on --append (defaults to DEFAULT_INDEX_KEYS plus the"
             " signing root)"
         ),
     ] = "",
 ) -> str:
-    """Write and verify a root-signed `keys.json` delegating an online signing key.
+    """Write and verify a root-signed `keys.cbor` delegating an online signing key.
 
     Supports three signing paths:
 
     1. **SSH / 1Password / FIDO2 key (`--root-ssh-key`):** invokes
        ``ssh-keygen -Y sign -n livery-toolroom-keys`` (or ``--ssh-program``,
-       such as 1Password's ``op-ssh-sign``) over the canonical unsigned
-       `keys.json` payload so the offline private key never touches disk or
+       such as 1Password's ``op-ssh-sign``) over the deterministic CBOR unsigned
+       `keys.cbor` payload bytes so the offline private key never touches disk or
        leaves the hardware token/agent. Accepts a private/FIDO2 key file, a
        ``.pub`` file, or an inline ``ssh-ed25519 ...`` /
        ``sk-ssh-ed25519@openssh.com ...`` public key line.
@@ -3720,10 +3720,10 @@ def index_delegate(
     3. **Raw Ed25519 seed (`--root-seed-env`):** signs with a 32-byte Ed25519
        seed from the named environment variable.
 
-    When ``--append`` is set, verifies the existing `keys.json` signature
+    When ``--append`` is set, verifies the existing `keys.cbor` signature
     against pinned roots before carrying existing keys forward, bumps the
     monotonic ``version`` field, prints every key ID and expiry being signed,
-    and verifies the resulting `keys.json` with ``verify_keys_document``
+    and verifies the resulting `keys.cbor` with ``verify_keys_document``
     before writing to *out*.
     """
     import base64
@@ -3732,13 +3732,17 @@ def index_delegate(
     import tempfile
     from datetime import UTC, datetime
 
+    from livery.strongroom import cbor
     from livery.toolroom import (
         DEFAULT_INDEX_KEYS,
         KEYS_SCHEMA,
+        ROLE_KEYS,
         SSHSIG_KEYS_NAMESPACE,
         DelegatedKey,
         SignatureError,
         attach_sshsig,
+        decode_envelope,
+        decode_keys_payload,
         decode_public_key,
         ed25519_public_key,
         encode_public_key,
@@ -3747,15 +3751,6 @@ def index_delegate(
         sign_keys_document,
         verify_keys_document,
     )
-
-    def canonical(value: Any) -> bytes:
-        return json.dumps(
-            value,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        ).encode("utf-8")
 
     try:
         decode_public_key(public_key.strip())
@@ -3822,21 +3817,21 @@ def index_delegate(
     delegated: list[DelegatedKey] = []
     if append and dest.is_file():
         try:
-            existing_doc = json.loads(dest.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            fail(f"{dest}: cannot read existing keys.json ({error})")
-        if not isinstance(existing_doc, dict):
-            fail(f"{dest}: existing keys.json must be a JSON object")
+            existing_bytes = dest.read_bytes()
+        except OSError as error:
+            fail(f"{dest}: cannot read existing keys.cbor ({error})")
         try:
             verify_roots = (
                 parse_root_keys(root_key)
                 if root_key.strip()
                 else parse_root_keys((*DEFAULT_INDEX_KEYS, resolved_root))
             )
-            verify_keys_document(existing_doc, verify_roots, now=now)
+            verify_keys_document(existing_bytes, verify_roots, now=now)
+            existing_payload, _sigs = decode_envelope(existing_bytes, where=str(dest))
+            existing_doc = decode_keys_payload(existing_payload, where=str(dest))
         except SignatureError as error:
             fail(
-                f"{dest}: refusing --append on untrusted or tampered keys.json"
+                f"{dest}: refusing --append on untrusted or tampered keys.cbor"
                 f" ({error})"
             )
         raw_prior = existing_doc.get("version")
@@ -3862,8 +3857,10 @@ def index_delegate(
                 delegated.append(DelegatedKey(key_str, exp_str, role=role_str))
     elif dest.is_file():
         try:
-            existing_doc = json.loads(dest.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            existing_bytes = dest.read_bytes()
+            existing_payload, _sigs = decode_envelope(existing_bytes, where=str(dest))
+            existing_doc = decode_keys_payload(existing_payload, where=str(dest))
+        except (OSError, SignatureError):
             existing_doc = None
         if isinstance(existing_doc, dict):
             raw_prior = existing_doc.get("version")
@@ -3878,11 +3875,12 @@ def index_delegate(
     delegated.append(DelegatedKey(public_key.strip(), exp_iso))
     unsigned_doc: dict[str, Any] = {
         "schema": KEYS_SCHEMA,
+        "role": ROLE_KEYS,
         "version": next_version,
         "keys": [item.to_json() for item in delegated],
     }
 
-    print(f"signing keys.json (version {next_version}, {len(delegated)} key(s)):")
+    print(f"signing keys.cbor (version {next_version}, {len(delegated)} key(s)):")
     for item in delegated:
         print(f"  {key_id(item.key)}  role={item.role}  expires={item.expires}")
 
@@ -3901,7 +3899,7 @@ def index_delegate(
                 expected_namespace=SSHSIG_KEYS_NAMESPACE,
             )
         else:
-            payload = canonical(unsigned_doc)
+            payload = cbor.encode(unsigned_doc)
             program = ssh_program.strip() or "ssh-keygen"
             uses_agent = inline_pub or (
                 key_path is not None and key_path.suffix == ".pub"
@@ -3916,7 +3914,7 @@ def index_delegate(
                 if sign_key_path is None:
                     sign_key_path = Path(tmpdir) / "root.pub"
                     sign_key_path.write_text(cleaned_key + "\n", encoding="utf-8")
-                payload_path = Path(tmpdir) / "keys-unsigned.json"
+                payload_path = Path(tmpdir) / "keys-unsigned.cbor"
                 payload_path.write_bytes(payload)
                 cmd = [
                     program,
@@ -3961,14 +3959,12 @@ def index_delegate(
                 )
         active = verify_keys_document(signed, resolved_root, now=now)
     except SignatureError as error:
-        fail(f"keys.json verification failed: {error}")
+        fail(f"keys.cbor verification failed: {error}")
 
     if not active:
-        fail("keys.json contains no active non-expired pointer key")
+        fail("keys.cbor contains no active non-expired pointer key")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(
-        json.dumps(signed, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    dest.write_bytes(signed)
     print(
         f"wrote {dest} (version {next_version}, {len(active)} active key(s),"
         f" root {resolved_root})"
@@ -3993,22 +3989,24 @@ def validate_index_keys_file(
     from livery.toolroom import (
         DEFAULT_INDEX_KEYS,
         SignatureError,
+        decode_envelope,
+        decode_keys_payload,
         verify_keys_document,
     )
 
     if not keys_path.is_file():
-        return [f"{keys_path}: keys.json not found"]
+        return [f"{keys_path}: keys.cbor not found"]
     try:
-        doc = json.loads(keys_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        return [f"{keys_path}: cannot read keys.json ({error})"]
-    if not isinstance(doc, dict):
-        return [f"{keys_path}: keys.json must be a JSON object"]
+        raw = keys_path.read_bytes()
+    except OSError as error:
+        return [f"{keys_path}: cannot read keys.cbor ({error})"]
 
     roots: str | Sequence[str] = root_keys or DEFAULT_INDEX_KEYS
     instant = (now or datetime.now(tz=UTC)).astimezone(UTC)
     try:
-        active = verify_keys_document(doc, roots, now=instant)
+        active = verify_keys_document(raw, roots, now=instant)
+        payload_bytes, _sigs = decode_envelope(raw, where=str(keys_path))
+        doc = decode_keys_payload(payload_bytes, where=str(keys_path))
     except SignatureError as error:
         return [f"{keys_path}: {error}"]
     if not active:
@@ -4041,7 +4039,7 @@ def validate_index_keys_file(
 
 
 def check_index_keys(ctx: Any) -> None:
-    """Gate step checking `keys.json` signature validity and 30-day expiry margin."""
+    """Gate step checking `keys.cbor` signature validity and 30-day expiry margin."""
     import tomllib
 
     root = Path(ctx.root)
@@ -4060,7 +4058,7 @@ def check_index_keys(ctx: Any) -> None:
     if keys_rel:
         keys_path = (root / keys_rel).resolve()
     else:
-        keys_path = root / "packages" / "toolroom-registry" / "keys.json"
+        keys_path = root / "packages" / "toolroom-registry" / "keys.cbor"
         if not keys_path.is_file():
             return
     problems = validate_index_keys_file(keys_path, root_keys=root_key_cfg)

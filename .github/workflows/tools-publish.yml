@@ -52,7 +52,7 @@ jobs:
           name: tools-index
           path: dist/tools-index
           retention-days: 1
-  # Sign pointer.json with the rotating online key, verify against pinned
+  # Sign pointer.cbor with the rotating online key, verify against pinned
   # root keys, and sync atomically to Cloudflare R2 in Tier 1 isolation.
   publish:
     runs-on: ubuntu-latest

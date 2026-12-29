@@ -112,8 +112,9 @@ def test_a_url_is_an_index_wherever_it_is_named(tmp_path: Path) -> None:
     )
     assert index_source({"index": "records"}, tmp_path) == str(tmp_path / "records")
     assert index_source({}, tmp_path) == DEFAULT_INDEX
-    with pytest.raises(CatalogueError, match="names no source"):
+    with pytest.raises(CatalogueError) as raised:
         index_source({"index": ""}, tmp_path)
+    assert raised.value.code == "invalid_config"
 
 
 def test_doctor_reports_and_repairs_legacy_and_unreadable_store(

@@ -50,10 +50,14 @@ def test_the_public_surface_is_pinned() -> None:
         "VERSION_VAR",
         "PLATFORMS",
         "POINTER",
+        "POINTER_FILE",
+        "POINTER_SCHEMA",
         "PYTHON_STUBS_PACKAGE",
         "RECEIPT_SCHEMA",
         "SURFACE_PLATFORMS",
         "RECORD_SUFFIX",
+        "ROLE_KEYS",
+        "ROLE_POINTER",
         "VERB_KEYS",
         "VERIFY_METHODS",
         "LINKS",
@@ -126,14 +130,20 @@ def test_the_public_surface_is_pinned() -> None:
         "SurfaceObservation",
         "ToolReceipt",
         "ToolSpec",
+        "ToolroomError",
         "Verb",
         "__version__",
         "default_mode",
+        "decode_envelope",
+        "decode_keys_payload",
+        "decode_pointer_payload",
         "decode_public_key",
         "decode_sk_public_key",
         "ed25519_public_key",
         "ed25519_sign",
         "ed25519_verify",
+        "encode_envelope",
+        "encode_pointer_payload",
         "encode_public_key",
         "encode_sk_public_key",
         "export_schema",
@@ -219,3 +229,22 @@ def test_runtime_dependencies_exclude_tools_footman_and_workshop() -> None:
     assert any(d.startswith("pynacl") for d in deps), deps
     for forbidden in ("livery-tools", "livery-footman", "livery-workshop"):
         assert not any(d.startswith(forbidden) for d in deps), deps
+
+
+def test_toolroom_error_validates_closed_codes() -> None:
+    import pytest
+
+    class _SampleError(package.ToolroomError, ValueError):
+        CODES = ("alpha", "beta")
+
+    err = _SampleError("detail", code="alpha")
+    assert err.code == "alpha"
+    assert isinstance(err, package.ToolroomError)
+    assert isinstance(err, ValueError)
+    with pytest.raises(ValueError, match="unknown error code"):
+        _SampleError("detail", code="gamma")
+
+    class _DerivedSampleError(_SampleError):
+        pass
+
+    assert _DerivedSampleError("detail", code="beta").code == "beta"

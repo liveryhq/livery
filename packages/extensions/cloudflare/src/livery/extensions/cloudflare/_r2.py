@@ -17,6 +17,7 @@ _ItemT = TypeVar("_ItemT")
 
 #: Explicit MIME types for common strongroom and static-site artifacts.
 _CONTENT_TYPES: dict[str, str] = {
+    ".cbor": "application/cbor",
     ".css": "text/css; charset=utf-8",
     ".gif": "image/gif",
     ".html": "text/html; charset=utf-8",

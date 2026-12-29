@@ -1496,8 +1496,8 @@ class LocalToolroomIndex:
     """An ephemeral locally built, signed, and HTTP-served toolroom index.
 
     Attributes:
-        url: HTTP base URL serving ``pointer.json`` and content-addressed blobs.
-        index_key: Ephemeral ``ed25519:<base64>`` public key verifying ``pointer.json``.
+        url: HTTP base URL serving ``pointer.cbor`` and content-addressed blobs.
+        index_key: Ephemeral ``ed25519:<base64>`` public key verifying ``pointer.cbor``.
         directory: Temporary directory holding the built index files.
     """
 
