@@ -2,8 +2,10 @@
 
 Status: ruled design record, 2026-12-29. Companion to Stage 5 of
 [20261217-workshop-roadmap.md](20261217-workshop-roadmap.md), Stage 5 of
-[20261217-toolroom-roadmap.md](20261217-toolroom-roadmap.md), and
-[20261224-local-strongroom-and-watch-daemon.md](20261224-local-strongroom-and-watch-daemon.md).
+[20261217-toolroom-roadmap.md](20261217-toolroom-roadmap.md),
+[20261224-local-strongroom-and-watch-daemon.md](20261224-local-strongroom-and-watch-daemon.md),
+and
+[20261229-strongroom-architecture-and-spec-freeze-plan.md](20261229-strongroom-architecture-and-spec-freeze-plan.md).
 
 Captures the crate dependency DAG, specification ownership, `uv` and `ruff`
 systems-performance discipline, and verification/docs standards that govern
@@ -23,7 +25,7 @@ recompile on domain changes.
   with both the owned `Value` DOM (exact `encoded_len` preallocation) and
   zero-allocation streaming `Reader<'a>` and `Writer<'a>` cursors, model-checked
   with Kani (`fm lint.kani`).
-- **`livery-fs` (`packages/rust/fs`):** Narrow cross-platform OS and filesystem
+- **`livery-os` (`packages/rust/os`):** Narrow cross-platform OS and filesystem
   foundation crate (never a generic `livery-core`). Depends only on minimal
   platform syscall bindings (`rustix`/`libc` on POSIX, `windows-sys` on
   Windows; zero crypto, HTTP, serialization, or async runtime). Owns five shared
@@ -53,17 +55,17 @@ recompile on domain changes.
      worker priority (`QOS_CLASS_UTILITY`, `nice`/`ionice`,
      `BELOW_NORMAL_PRIORITY_CLASS`).
 - **`livery-strongroom` (`packages/rust/strongroom`):** Depends on `livery-cbor`,
-  `livery-fs`, hashing (`sha2` or `libcrux-sha2`, plus optional `blake3`),
+  `livery-os`, hashing (`sha2` or `libcrux-sha2`, plus optional `blake3`),
   `zstd` (dictionary and delta frames), and Ed25519 verification
   (`ed25519-dalek` or `libcrux-ed25519`). Python `livery-strongroom` transitions
   to a `maturin` native extension wheel wrapping this crate.
 - **`livery-toolroom` (`packages/rust/toolroom`):** Depends on `livery-cbor`,
-  `livery-fs`, `livery-strongroom`, `ed25519-dalek`, and synchronous
+  `livery-os`, `livery-strongroom`, `ed25519-dalek`, and synchronous
   `ureq`/`rustls` (zero OpenSSL, zero `tokio`, sub-20 ms cold startup).
   Distributed as a standalone static binary and wrapped as a `maturin` (`bin`)
   PyPI wheel.
 - **`livery-footman`, `workshop` Stage 5, `tally`, and `paddock`:** Build on
-  `livery-cbor` and `livery-fs` (adding `livery-strongroom` only where
+  `livery-cbor` and `livery-os` (adding `livery-strongroom` only where
   content-addressed stores are used), keeping `footman` decoupled from
   `strongroom` when only OS primitives are needed.
 
@@ -107,7 +109,7 @@ arrows point downward and standalone `.crate` tarballs run their own suites:
 - **Binary release profile and global allocator boundary:** Configure `mimalloc`
   (or `tikv-jemallocator`) and `panic = "abort"` strictly in top-level CLI
   binary crates (`toolroom`, `footman`, `tally`, `paddock`), never in library
-  crates (`livery-cbor`, `livery-fs`, `livery-strongroom`). Root `Cargo.toml`
+  crates (`livery-cbor`, `livery-os`, `livery-strongroom`). Root `Cargo.toml`
   renders `lto = "thin"`, `codegen-units = 1`, and `strip = "symbols"` for
   `release`, plus `debug = "line-tables-only"` (with `debug = false` on
   dependencies) for `dev`.
@@ -116,7 +118,7 @@ arrows point downward and standalone `.crate` tarballs run their own suites:
 
 - `rust-version = "1.100"` (Edition 2024) and `license = "MIT OR Apache-2.0"`
   cascade from root `workshop.toml`; `clippy.toml` mirrors `msrv` automatically.
-- Pure crates set `#![forbid(unsafe_code)]`; OS and FFI crates (`livery-fs`)
+- Pure crates set `#![forbid(unsafe_code)]`; OS and FFI crates (`livery-os`)
   inherit `[lints] workspace = true` (root `Cargo.toml` emits
   `[workspace.lints.rust]` and `[workspace.lints.clippy]` automatically once
   any member opts in, avoiding `cargo::missing_lints_inheritance` warnings on
