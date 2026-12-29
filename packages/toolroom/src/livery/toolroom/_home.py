@@ -37,15 +37,14 @@ from livery.strongroom import (
 if TYPE_CHECKING:
     from livery.toolroom._lock import Graph
 
-LAYOUT_VERSION: int = 3
+LAYOUT_VERSION: int = 1
 """Version of the on-disk directory layout under [livery.toolroom.Home][].
 
 Bump whenever a change to `Home`'s directory naming, ref metadata, or
 delegated-tool placement makes an earlier cache tree miss or rebuild on
-restore (version 2 introduced deployment-digest qualified view and
-delegated-tool directories). CI workflow renderers embed
-``v{LAYOUT_VERSION}`` in the tool store cache key so a layout change
-starts a fresh cache instead of staying pinned to a stale primary hit.
+restore. CI workflow renderers embed ``v{LAYOUT_VERSION}`` in the tool
+store cache key so a layout change starts a fresh cache instead of
+staying pinned to a stale primary hit.
 """
 
 CACHE_DIRS: tuple[str, ...] = ("store", "uv", "npm", "dotnet", "graphs", "indexes")
@@ -267,11 +266,6 @@ class Home:
         object it lacks, *offline* keeps it from every origin, and
         *progress* receives any source skips strongroom reports.
         """
-        if (self.store / "strongroom.json").exists() or any(
-            (self.store / "refs" / ns.name).is_dir() for ns in NAMESPACES
-        ):
-            Store.drop(self.store, views=False)
-            Store.drop(self.tools, views=False)
         if not (self.store / "strongroom.cbor").is_file():
             self.root.mkdir(parents=True, exist_ok=True)
             try:

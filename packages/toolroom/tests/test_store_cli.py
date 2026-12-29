@@ -113,18 +113,38 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
     assert _cli.main(["--home", str(home_dir), "create", "--offline"]) == 0
     out = capsys.readouterr().out
     assert "installed tea" in out
-    assert (proj / ".toolroom" / "receipts" / "tea.json").is_file()
+    assert (proj / ".toolroom" / "state.cbor").is_file()
     assert (proj / ".toolroom" / "bin").is_dir()
 
     # Second create is idempotent ("up to date").
     assert _cli.main(["--home", str(home_dir), "create", "--offline"]) == 0
     assert "up to date" in capsys.readouterr().out
 
-    # 3. `toolroom env` emits POSIX and Windows activation commands.
+    # 3. `toolroom env` emits POSIX, Windows, and isolated activation commands.
     assert _cli.main(["--home", str(home_dir), "env", "--shell", "posix"]) == 0
     assert "export PATH=" in capsys.readouterr().out
     assert _cli.main(["--home", str(home_dir), "env", "--shell", "windows"]) == 0
     assert "$env:PATH =" in capsys.readouterr().out
+    assert (
+        _cli.main(["--home", str(home_dir), "env", "--shell", "posix", "--isolated"])
+        == 0
+    )
+    iso_out = capsys.readouterr().out
+    assert "export PATH=" in iso_out and '"$PATH"' not in iso_out
+
+    # 3b. `toolroom status` renders human summary and deterministic JSON.
+    import json
+
+    assert _cli.main(["--home", str(home_dir), "status"]) == 0
+    status_text = capsys.readouterr().out
+    assert "schema: 1" in status_text and "tea@2.0.0" in status_text
+    assert _cli.main(["--home", str(home_dir), "status", "--json"]) == 0
+    status_json = json.loads(capsys.readouterr().out)
+    assert status_json["schema"] == 1
+    assert status_json["fp"].startswith("sha256:")
+    assert status_json["lock_sha"].startswith("sha256:")
+    assert status_json["receipts"]["tea"]["digest"].startswith("sha256:")
+    assert status_json["receipts"]["tea"]["tree"].startswith("sha256:")
 
     # 4. `toolroom check` verifies receipts and exits 0.
     assert _cli.main(["--home", str(home_dir), "check"]) == 0
@@ -488,16 +508,22 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
     assert _cli.main(["--home", str(home_dir), "env", "no-such-named-env"]) == 0
     assert capsys.readouterr().out == ""
 
-    # list handles unreadable receipt and empty named env cleanly.
+    # list handles unreadable state.cbor and empty named env cleanly.
     home = Home(home_dir)
     empty_named = home.env_dir("empty")
     empty_named.mkdir(parents=True)
     broken_named = home.env_dir("broken")
-    (broken_named / "receipts").mkdir(parents=True)
-    (broken_named / "receipts" / "bad.json").write_text("{corrupt", encoding="utf-8")
+    broken_named.mkdir(parents=True)
+    (broken_named / "state.cbor").write_bytes(b"\xff\xfe{corrupt")
     assert _cli.main(["--home", str(home_dir), "list"]) == 0
     list_out = capsys.readouterr().out
     assert "(empty)" in list_out and "(unreadable:" in list_out
+
+    # status on missing env prints empty JSON / no state.cbor.
+    assert _cli.main(["--home", str(home_dir), "status", "empty"]) == 0
+    assert "no state.cbor" in capsys.readouterr().out
+    assert _cli.main(["--home", str(home_dir), "status", "empty", "--json"]) == 0
+    assert capsys.readouterr().out.strip() == "{}"
 
     # check with explicit --lock, cwd fallback, and missing lock error.
     assert (
@@ -514,7 +540,12 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
         == 0
     )
     capsys.readouterr()
-    (custom_env / "toolroom.json").unlink()
+    env_custom = Env(custom_env)
+    env_custom.write_receipts(
+        env_custom.receipts(),
+        host=env_custom.metadata()["host"],
+        links=env_custom.state().get("links", ()),
+    )
     assert _cli.main(["--home", str(home_dir), "check", str(custom_env)]) == 0
     capsys.readouterr()
     (proj / LOCK_FILE).unlink()
@@ -545,6 +576,26 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
         == 0
     )
     assert str(custom_env / "bin") in seen_calls[-1][1]["PATH"]
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "run",
+                "--isolated",
+                str(custom_env),
+                "--",
+                "echo",
+                "iso",
+            ]
+        )
+        == 0
+    )
+    iso_path = seen_calls[-1][1]["PATH"].split(os.pathsep)
+    assert str(custom_env / "bin") == iso_path[0]
+    from livery.toolroom import system_base_paths
+
+    assert iso_path[1:] == list(system_base_paths(HERE, os.environ))
 
 
 def test_wheel_install_runs_toolroom_without_footman_or_workshop(

@@ -630,24 +630,28 @@ def _receipt(
     paths: tuple[str, ...] = (),
     env: dict[str, str] | None = None,
 ) -> None:
-    import json
+    from livery.toolroom import Env
+    from livery.workshop._tools import ToolReceipt
 
-    from livery.workshop._tools import ToolReceipt, receipts_dir
-
-    receipts_dir(root).mkdir(parents=True, exist_ok=True)
-    receipt = ToolReceipt(
+    env_obj = Env.for_project(root)
+    current = env_obj.receipts()
+    tool_dir = root / "store" / tool
+    tool_dir.mkdir(parents=True, exist_ok=True)
+    (tool_dir / tool).write_text("", encoding="utf-8")
+    eff_paths = paths if paths else (str(tool_dir),)
+    current[tool] = ToolReceipt(
         tool,
         "1.0.0",
         "linux-x64",
         "download",
         "path",
         "sha256:" + "0" * 64,
-        str(root / "store" / tool),
-        paths,
+        str(tool_dir),
+        eff_paths,
         dict(env or {}),
         (tool,),
     )
-    (receipts_dir(root) / f"{tool}.json").write_text(json.dumps(receipt.to_json()))
+    env_obj.write_receipts(current, host="linux-x64")
 
 
 def test_apply_entry_skips_a_broken_receipt_and_still_enters_the_venv(
@@ -655,11 +659,12 @@ def test_apply_entry_skips_a_broken_receipt_and_still_enters_the_venv(
 ) -> None:
     # The refusal first: a file that is not a receipt costs the tools'
     # half of the entry, said on stderr, and never the command itself.
+    from livery.toolroom import Env
     from livery.workshop import _env_tasks
-    from livery.workshop._tools import receipts_dir
 
-    receipts_dir(tmp_path).mkdir(parents=True)
-    (receipts_dir(tmp_path) / "bad.json").write_text("{")
+    env_obj = Env.for_project(tmp_path)
+    env_obj.state_path.parent.mkdir(parents=True, exist_ok=True)
+    env_obj.state_path.write_bytes(b"\xff\xff\xff")
     monkeypatch.setenv("PATH", "/usr/bin")
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
     monkeypatch.setattr(_env_tasks, "_APPLIED", {})

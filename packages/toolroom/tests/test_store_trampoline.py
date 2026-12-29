@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import json
+import platform
 import struct
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -239,3 +242,311 @@ def test_windows_trampoline_preserves_cmd_metacharacters_and_exit_code(
         check=False,
     )
     assert ran_fail.returncode == 42
+
+
+def _load_build_trampoline() -> ModuleType:
+    script = Path(__file__).resolve().parents[1] / "trampoline" / "build_trampoline.py"
+    spec = importlib.util.spec_from_file_location("build_trampoline", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _parse_pe_machine_and_imports(raw: bytes) -> tuple[int, int, list[str]]:
+    assert raw[:2] == b"MZ"
+    (pe_off,) = struct.unpack_from("<I", raw, 0x3C)
+    assert raw[pe_off : pe_off + 4] == b"PE\x00\x00"
+    machine, num_sections, _ts, _sym_off, _num_syms, opt_size, _chars = (
+        struct.unpack_from("<HHIIIHH", raw, pe_off + 4)
+    )
+    opt_off = pe_off + 24
+    (magic,) = struct.unpack_from("<H", raw, opt_off)
+    (import_rva, import_size) = struct.unpack_from("<II", raw, opt_off + 112 + 8)
+    assert import_rva > 0 and import_size >= 20
+
+    sections: list[tuple[int, int, int]] = []
+    sec_off = opt_off + opt_size
+    for idx in range(num_sections):
+        _name, vsize, vaddr, raw_size, raw_ptr = struct.unpack_from(
+            "<8sIIII", raw, sec_off + idx * 40
+        )
+        sections.append((vaddr, max(vsize, raw_size), raw_ptr))
+
+    def _rva_to_off(rva: int) -> int:
+        for vaddr, span, raw_ptr in sections:
+            if vaddr <= rva < vaddr + span:
+                return raw_ptr + (rva - vaddr)
+        raise AssertionError(f"RVA 0x{rva:x} not mapped in any PE section")
+
+    dlls: list[str] = []
+    desc_off = _rva_to_off(import_rva)
+    while True:
+        ilt_rva, _ts, _fwd, name_rva, iat_rva = struct.unpack_from(
+            "<IIIII", raw, desc_off
+        )
+        if ilt_rva == 0 and name_rva == 0 and iat_rva == 0:
+            break
+        name_off = _rva_to_off(name_rva)
+        end = raw.index(b"\x00", name_off)
+        dlls.append(raw[name_off:end].decode("ascii"))
+        desc_off += 20
+    return machine, magic, dlls
+
+
+def _build_synthetic_coff(
+    machine: int,
+    text_data: bytes,
+    text_relocs: list[tuple[int, int, int]],
+    rdata_data: bytes,
+    symbols: list[tuple[str, int, int]],
+) -> bytes:
+    """Build a minimal two-section COFF object (.text + .rdata) for unit tests."""
+    num_sections = 2
+    header_size = 20
+    sec_hdr_size = 40
+    text_raw_off = header_size + num_sections * sec_hdr_size
+    rdata_raw_off = text_raw_off + len(text_data)
+    text_reloc_off = rdata_raw_off + len(rdata_data)
+    sym_off = text_reloc_off + len(text_relocs) * 10
+
+    strtab = bytearray(4)
+    sym_records = bytearray()
+    for name, value, sec_num in symbols:
+        enc = name.encode("ascii")
+        if len(enc) <= 8:
+            name_field = enc.ljust(8, b"\x00")
+        else:
+            offset = len(strtab)
+            strtab.extend(enc + b"\x00")
+            name_field = struct.pack("<II", 0, offset)
+        sym_records.extend(struct.pack("<8sIhHBB", name_field, value, sec_num, 0, 2, 0))
+    struct.pack_into("<I", strtab, 0, len(strtab))
+
+    header = struct.pack(
+        "<HHIIIHH", machine, num_sections, 0, sym_off, len(symbols), 0, 0
+    )
+    text_hdr = struct.pack(
+        "<8sIIIIIIHHI",
+        b".text\x00\x00\x00",
+        0,
+        0,
+        len(text_data),
+        text_raw_off,
+        text_reloc_off if text_relocs else 0,
+        0,
+        len(text_relocs),
+        0,
+        0x60000020,
+    )
+    rdata_hdr = struct.pack(
+        "<8sIIIIIIHHI",
+        b".rdata\x00\x00",
+        0,
+        0,
+        len(rdata_data),
+        rdata_raw_off,
+        0,
+        0,
+        0,
+        0,
+        0x40000040,
+    )
+    reloc_bytes = b"".join(
+        struct.pack("<IIH", off, sym_idx, rtype) for off, sym_idx, rtype in text_relocs
+    )
+    return (
+        header
+        + text_hdr
+        + rdata_hdr
+        + text_data
+        + rdata_data
+        + reloc_bytes
+        + bytes(sym_records)
+        + bytes(strtab)
+    )
+
+
+@pytest.mark.parametrize(
+    ("stub_name", "expected_machine"),
+    [
+        ("_trampoline_x64.exe", 0x8664),
+        ("_trampoline_arm64.exe", 0xAA64),
+    ],
+)
+def test_shipped_trampoline_stubs_have_valid_pe32plus_headers(
+    stub_name: str, expected_machine: int
+) -> None:
+    stub_path = Path(_trampoline.__file__).with_name(stub_name)
+    assert stub_path.is_file()
+    machine, magic, dlls = _parse_pe_machine_and_imports(stub_path.read_bytes())
+    assert machine == expected_machine
+    assert magic == 0x020B
+    assert dlls == ["KERNEL32.dll"]
+
+
+@pytest.mark.parametrize(
+    ("arch", "expected_machine"),
+    [
+        ("x64", 0x8664),
+        ("windows-x64", 0x8664),
+        ("amd64", 0x8664),
+        ("x86_64", 0x8664),
+        ("arm64", 0xAA64),
+        ("windows-arm64", 0xAA64),
+        ("aarch64", 0xAA64),
+    ],
+)
+def test_write_trampoline_selects_requested_arch_and_round_trips(
+    tmp_path: Path, arch: str, expected_machine: int
+) -> None:
+    target = tmp_path / "tool.exe"
+    dest = tmp_path / f"shim-{arch}.exe"
+    write_trampoline(dest, target, ("--ok",), arch=arch)
+    machine, magic, dlls = _parse_pe_machine_and_imports(dest.read_bytes())
+    assert machine == expected_machine
+    assert magic == 0x020B
+    assert dlls == ["KERNEL32.dll"]
+    assert read_trampoline(dest) == (str(target), f'"{target}" --ok')
+
+
+def test_write_trampoline_infers_arch_and_rejects_unknown_arch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "tool.exe"
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    arm_dest = tmp_path / "inferred-arm.exe"
+    write_trampoline(arm_dest, target)
+    arm_machine, _magic, _dlls = _parse_pe_machine_and_imports(arm_dest.read_bytes())
+    assert arm_machine == 0xAA64
+
+    monkeypatch.setattr(platform, "machine", lambda: "AMD64")
+    x64_dest = tmp_path / "inferred-x64.exe"
+    write_trampoline(x64_dest, target)
+    x64_machine, _magic, _dlls = _parse_pe_machine_and_imports(x64_dest.read_bytes())
+    assert x64_machine == 0x8664
+
+    with pytest.raises(ValueError, match="Unsupported Windows trampoline architecture"):
+        write_trampoline(tmp_path / "bad.exe", target, arch="riscv64")
+
+
+def test_link_pe32plus_synthetic_arm64_relocations_and_determinism() -> None:
+    bt = _load_build_trampoline()
+
+    # .text layout (placed at RVA 0x1000):
+    #   0x00: adrp x0, __imp_ExitProcess   (PAGEBASE_REL21 = 0x0004)
+    #   0x04: ldr  x0, [x0, #0]            (PAGEOFFSET_12L = 0x0007, scale=3)
+    #   0x08: adrp x1, ro_msg              (PAGEBASE_REL21 = 0x0004)
+    #   0x0c: add  x1, x1, #0              (PAGEOFFSET_12A = 0x0006)
+    #   0x10: bl   helper                  (BRANCH26       = 0x0003)
+    #   0x14: .long ro_msg (addend = 4)    (ADDR32NB       = 0x0002)
+    #   0x18: ret (helper)
+    # .rdata layout (placed at RVA 0x2000):
+    #   0x00..0x0f: b"0123456789abcdef"
+    #   0x10..0x1f: b"hello\x00" padded to 16 bytes (ro_msg at RVA 0x2010)
+    #   0x20..0x27: IAT[0] = __imp_ExitProcess (RVA 0x2020)
+    text_data = struct.pack(
+        "<7I",
+        0x90000000,  # adrp x0, #0
+        0xF9400000,  # ldr  x0, [x0, #0]  (size=3 => scale=3)
+        0x90000001,  # adrp x1, #0
+        0x91000021,  # add  x1, x1, #0
+        0x94000000,  # bl   #0
+        0x00000004,  # ADDR32NB addend = 4
+        0xD65F03C0,  # ret
+    )
+    rdata_data = b"0123456789abcdef" + b"hello\x00".ljust(16, b"\x00")
+    symbols = [
+        ("mainCRTStartup", 0x00, 1),
+        ("helper", 0x18, 1),
+        ("ro_msg", 0x10, 2),
+        ("__imp_ExitProcess", 0x00, 0),
+    ]
+    relocs = [
+        (0x00, 3, bt.IMAGE_REL_ARM64_PAGEBASE_REL21),
+        (0x04, 3, bt.IMAGE_REL_ARM64_PAGEOFFSET_12L),
+        (0x08, 2, bt.IMAGE_REL_ARM64_PAGEBASE_REL21),
+        (0x0C, 2, bt.IMAGE_REL_ARM64_PAGEOFFSET_12A),
+        (0x10, 1, bt.IMAGE_REL_ARM64_BRANCH26),
+        (0x14, 2, bt.IMAGE_REL_ARM64_ADDR32NB),
+    ]
+    coff = _build_synthetic_coff(
+        bt.MACHINE_ARM64, text_data, relocs, rdata_data, symbols
+    )
+
+    image_a = bt.link_pe32plus(coff, arch="arm64")
+    image_b = bt.link_pe32plus(coff, arch="arm64")
+    assert image_a == image_b
+
+    machine, magic, dlls = _parse_pe_machine_and_imports(image_a)
+    assert machine == 0xAA64
+    assert magic == 0x020B
+    assert dlls == ["KERNEL32.dll"]
+
+    text_off = bt.FILE_ALIGNMENT
+    insns = struct.unpack_from("<7I", image_a, text_off)
+
+    def _decode_adrp_pages(insn: int) -> int:
+        immlo = (insn >> 29) & 0x3
+        immhi = (insn >> 5) & 0x7FFFF
+        val = (immhi << 2) | immlo
+        if val & (1 << 20):
+            val -= 1 << 21
+        return val
+
+    # adrp x0 -> page 0x2000 from page 0x1000 => +1 page
+    assert (insns[0] & 0x9F00001F) == 0x90000000
+    assert _decode_adrp_pages(insns[0]) == 1
+    # ldr x0, [x0, #0x20] => scaled imm12 = 0x20 >> 3 = 4
+    assert (insns[1] & 0xFFC003FF) == 0xF9400000
+    assert ((insns[1] >> 10) & 0xFFF) == (0x20 >> 3)
+    # adrp x1 -> page 0x2000 from page 0x1000 => +1 page
+    assert (insns[2] & 0x9F00001F) == 0x90000001
+    assert _decode_adrp_pages(insns[2]) == 1
+    # add x1, x1, #0x10 => imm12 = 0x10
+    assert (insns[3] & 0xFFC003FF) == 0x91000021
+    assert ((insns[3] >> 10) & 0xFFF) == 0x10
+    # bl helper: 0x1010 -> 0x1018 => +8 bytes => +2 words
+    assert (insns[4] & 0xFC000000) == 0x94000000
+    assert (insns[4] & 0x03FFFFFF) == 2
+    # ADDR32NB: ro_msg (0x2010) + addend (4) = 0x2014
+    assert insns[5] == 0x2014
+    # ret preserved verbatim
+    assert insns[6] == 0xD65F03C0
+
+    # Unaligned PAGEOFFSET_12L (offset 0x10, SIMD 128-bit q-register scale 4 -> aligned ok;
+    # offset 0x04, x-register scale 3 -> rejected).
+    bad_ldr_text = struct.pack("<I", 0xF9400000)
+    bad_coff = _build_synthetic_coff(
+        bt.MACHINE_ARM64,
+        bad_ldr_text,
+        [(0x00, 1, bt.IMAGE_REL_ARM64_PAGEOFFSET_12L)],
+        b"0123abcd",
+        [("mainCRTStartup", 0x00, 1), ("misaligned", 0x04, 2)],
+    )
+    with pytest.raises(ValueError, match="Unaligned ARM64 PAGEOFFSET_12L"):
+        bt.link_pe32plus(bad_coff, arch="arm64")
+
+    # Unaligned BRANCH26 target raises ValueError.
+    bad_br_coff = _build_synthetic_coff(
+        bt.MACHINE_ARM64,
+        struct.pack("<I", 0x94000000),
+        [(0x00, 1, bt.IMAGE_REL_ARM64_BRANCH26)],
+        b"0123",
+        [("mainCRTStartup", 0x00, 1), ("odd", 0x02, 1)],
+    )
+    with pytest.raises(ValueError, match="Unaligned ARM64 BRANCH26"):
+        bt.link_pe32plus(bad_br_coff, arch="arm64")
+
+    # 128-bit SIMD ldr q (V=1 bit 26, opc[1]=1 bit 23 => scale=4) encodes offset >> 4.
+    q_coff = _build_synthetic_coff(
+        bt.MACHINE_ARM64,
+        struct.pack("<I", 0x3DC00000),
+        [(0x00, 1, bt.IMAGE_REL_ARM64_PAGEOFFSET_12L)],
+        b"\x00" * 0x20,
+        [("mainCRTStartup", 0x00, 1), ("qdata", 0x10, 2)],
+    )
+    q_img = bt.link_pe32plus(q_coff, arch="arm64")
+    (q_insn,) = struct.unpack_from("<I", q_img, text_off)
+    assert ((q_insn >> 10) & 0xFFF) == (0x10 >> 4)

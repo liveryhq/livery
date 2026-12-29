@@ -10,13 +10,11 @@ from pathlib import Path
 import pytest
 
 from livery.strongroom import Store as ObjectStore
-from livery.strongroom import digest_of
+from livery.strongroom import cbor, digest_of
 from livery.toolroom import (
     DEFAULT_ENV_DIR,
-    ENV_META,
-    LEGACY_ENV_DIR,
-    LEGACY_ENV_META,
-    STUBS_META,
+    ENV_STATE,
+    STATE_SCHEMA,
     Artifact,
     Catalogue,
     Env,
@@ -28,6 +26,7 @@ from livery.toolroom import (
     Locked,
     Record,
     RecordDelta,
+    Stamp,
     StoreError,
     Surface,
     ToolReceipt,
@@ -37,6 +36,7 @@ from livery.toolroom import (
     receipt_gap,
     source_mark,
     sources_from_table,
+    system_base_paths,
 )
 
 HERE = host_key(platform.system(), platform.machine())
@@ -99,7 +99,7 @@ def test_env_create_refresh_emit_check_and_remove_preserves_store(
     assert env.emit("windows") == ""
     assert env.remove() is False
 
-    # Create provisions .toolroom/bin and .toolroom/receipts and caches under Home.tools.
+    # Create provisions .toolroom/bin and .toolroom/state.cbor and caches under Home.tools.
     sources = sources_from_table(
         {"sources": ["mirror", "https://mirror.invalid"]}, tmp_path
     )
@@ -115,13 +115,25 @@ def test_env_create_refresh_emit_check_and_remove_preserves_store(
     )
     assert len(first) == 1 and first[0].installed is True
     assert first[0].receipt is not None and first[0].receipt.mode == "link"
+    assert first[0].receipt.tree.startswith("sha256:")
     assert (env.bin_dir / "tea").exists() or (env.bin_dir / "tea.exe").exists()
-    assert (env.receipts_dir / "tea.json").is_file()
+    assert env.state_path == env.directory / ENV_STATE
+    assert env.state_path.is_file()
+    state = env.state()
+    assert state["schema"] == STATE_SCHEMA
+    assert isinstance(state["fp"], bytes) and len(state["fp"]) == 32
+    assert isinstance(state["lock_sha"], bytes) and len(state["lock_sha"]) == 32
+    assert env.fingerprint() == state["fp"]
     assert env.metadata()["host"] == HERE
     assert env.metadata()["lock"] == str(lock_file.resolve())
+    assert env.metadata()["lock_sha"].startswith("sha256:")
+    # RFC 8949 length-first hot header precedes "receipts".
+    keys = list(state.keys())
+    assert keys.index("fp") < keys.index("receipts")
+    assert keys.index("lock_sha") < keys.index("receipts")
 
-    # Idempotent refresh does not rewrite receipts or re-install from store.
-    mtime_before = (env.receipts_dir / "tea.json").stat().st_mtime_ns
+    # Idempotent refresh does not rewrite state.cbor or re-install from store.
+    mtime_before = env.state_path.stat().st_mtime_ns
     second = env.refresh(
         lock,
         cat,
@@ -132,7 +144,7 @@ def test_env_create_refresh_emit_check_and_remove_preserves_store(
         config_path=tmp_path / "toolroom.toml",
     )
     assert second[0].installed is False
-    assert (env.receipts_dir / "tea.json").stat().st_mtime_ns == mtime_before
+    assert env.state_path.stat().st_mtime_ns == mtime_before
 
     # Shell emission (POSIX and Windows) names .toolroom/bin and env vars.
     from livery.toolroom._env import _posix_path_entry
@@ -193,20 +205,26 @@ def test_env_named_path_mode_pruning_and_refusals(
             "ruff": Locked("0.16.0", on=(other,)),
         },
     )
-    with pytest.raises(EnvError, match=r"not in toolroom\.lock"):
+    with pytest.raises(EnvError) as err_missing:
         env.create(scoped_lock, cat, home=home, names=("ghost",))
-    with pytest.raises(EnvError, match="not for this host"):
+    assert err_missing.value.code == "missing_lock_entry"
+    with pytest.raises(EnvError) as err_host:
         env.create(scoped_lock, cat, home=home, names=("ruff",))
-    with pytest.raises(EnvError, match="the modes are"):
+    assert err_host.value.code == "missing_lock_entry"
+    with pytest.raises(EnvError) as err_mode:
         mode_of({"tea": "bogus"}, "tea", "download")
+    assert err_mode.value.code == "invalid_mode"
 
     # Path mode + stale receipt pruning + receipt_gap + check drift/mismatch.
     src = sources_from_table({"sources": ["mirror"]}, tmp_path)
     env.create(scoped_lock, cat, home=home, sources=src, offline=True)
     stale = ToolReceipt("old", "0.1.0", HERE, "pypi", "path")
-    stale.save(env.receipts_dir / "old.json")
+    held = env.receipts()
+    held["old"] = stale
+    env.write_receipts(held, host=HERE)
+    assert "old" in env.receipts()
     env.refresh(scoped_lock, cat, home=home, sources=src, offline=True)
-    assert not (env.receipts_dir / "old.json").exists()
+    assert "old" not in env.receipts()
 
     # Check detects version mismatch, digest drift, missing receipt, and receipt gaps.
     bumped = Lock((HERE,), {"tea": Locked("2.0.0", {HERE: dep})})
@@ -219,11 +237,11 @@ def test_env_named_path_mode_pruning_and_refusals(
     missing_rec = Lock((HERE,), {"ruff": Locked("0.16.0")})
     assert "no receipt" in env.check(missing_rec, host=HERE)["ruff"]
 
-    # receipt_gap checks missing path, missing entry point, missing abs env path, and host binary.
+    # Mode-exact receipt_gap checks missing path, missing link bin, missing abs env path, and no PATH fallback.
     assert "is not there" in receipt_gap(
         "x", ToolReceipt("x", "1", HERE, "download", "path", paths=("/no/such/path",))
     )
-    assert "does not run" in receipt_gap(
+    assert "does not run in bin" in receipt_gap(
         "x",
         ToolReceipt(
             "x", "1", HERE, "download", "link", entry_points=("no_such_bin_xyz",)
@@ -235,28 +253,40 @@ def test_env_named_path_mode_pruning_and_refusals(
         "x",
         ToolReceipt("x", "1", HERE, "download", "none", env={"CFG": missing_file}),
     )
-    assert "not on PATH now" in receipt_gap(
-        "no_such_host_tool_xyz",
-        ToolReceipt("no_such_host_tool_xyz", "1", HERE, "system", "none"),
+    # mode == "none" with existing tool_dir passes without requiring entry_points in bin or PATH.
+    tool_dir = tmp_path / "tool-none"
+    tool_dir.mkdir()
+    assert (
+        receipt_gap(
+            "no_such_host_tool_xyz",
+            ToolReceipt(
+                "no_such_host_tool_xyz",
+                "1",
+                HERE,
+                "system",
+                "none",
+                tool_dir=str(tool_dir),
+                entry_points=("no_such_host_tool_xyz",),
+            ),
+        )
+        == ""
     )
 
-    # Corrupt metadata file returns empty metadata dict cleanly.
-    env.meta_path.write_text("{bad", encoding="utf-8")
-    assert env.metadata() == {}
-    env.meta_path.write_text('{"schema": 99}', encoding="utf-8")
-    assert env.metadata() == {}
-
-    # Corrupt receipt file refuses on ToolReceipt.load.
-    bad_rec = tmp_path / "bad.json"
-    bad_rec.write_text("{not json", encoding="utf-8")
-    with pytest.raises(ValueError, match="not a receipt"):
-        ToolReceipt.load(bad_rec)
-    bad_rec.write_text('{"schema": 9}', encoding="utf-8")
-    with pytest.raises(ValueError, match="schema 1"):
-        ToolReceipt.load(bad_rec)
-    bad_rec.write_text('{"schema": 1, "tool": "x"}', encoding="utf-8")
-    with pytest.raises(ValueError, match="not a receipt"):
-        ToolReceipt.load(bad_rec)
+    # Corrupt state.cbor and wrong schema raise EnvError(code="invalid_state").
+    env.state_path.write_bytes(b"\xff\xfe{bad")
+    with pytest.raises(EnvError) as err_corrupt:
+        env.state()
+    assert err_corrupt.value.code == "invalid_state"
+    env.state_path.write_bytes(cbor.encode({"schema": 99}))
+    with pytest.raises(EnvError) as err_schema:
+        env.state()
+    assert err_schema.value.code == "invalid_state"
+    with pytest.raises(EnvError) as err_stamp:
+        Stamp.from_cbor({"path": "/a", "size": -1, "mtime_ns": 0})
+    assert err_stamp.value.code == "invalid_state"
+    with pytest.raises(EnvError) as err_rec:
+        ToolReceipt.from_cbor({"tool": "x"})
+    assert err_rec.value.code == "invalid_state"
 
 
 def test_env_allow_host_stat_caching_delegated_graph_and_home_sweep(
@@ -364,7 +394,9 @@ def test_env_allow_host_stat_caching_delegated_graph_and_home_sweep(
     monkeypatch.setattr(
         Home,
         "open_store",
-        lambda self, **kw: (_ for _ in ()).throw(StoreError("locked")),
+        lambda self, **kw: (_ for _ in ()).throw(
+            StoreError("locked", code="view_conflict")
+        ),
     )
     # Use a fresh Home subclass / patch on Home.open_store to exercise error path.
     monkeypatch.setattr(
@@ -393,7 +425,7 @@ def test_env_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
     """Exercise runtime ordering, host-runtime caching, check gaps, and remove edges."""
     from livery.toolroom._env import _runtimes_first, _stamp
 
-    assert _stamp(tmp_path / "missing") == {}
+    assert _stamp(tmp_path / "missing") is None
 
     records_dir = tmp_path / "records"
     Record(
@@ -445,27 +477,36 @@ def test_env_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
     second = env.create(lock, cat, home=home, names=("node",), modes={"node": "none"})
     assert second[0].receipt == first[0].receipt
     assert env.check(lock, required=("node",)) == {"node": ""}
-    monkeypatch.setattr("shutil.which", lambda n, path=None: None)
+    node_exe.unlink()
     assert "MISSING" in env.check(lock, required=("node",))["node"]
 
     node_exe.write_text("#!/bin/sh\necho v22.6.0-longer\n", encoding="utf-8")
     assert env._fresh_host_receipt("node") is None
-    ToolReceipt("node", "22.0.0", HERE, "download", "none", source="store").save(
-        env.receipts_dir / "node.json"
+    env.write_receipts(
+        {
+            "node": ToolReceipt(
+                "node", "22.0.0", HERE, "download", "none", source="store"
+            )
+        },
+        host=HERE,
     )
     assert env._fresh_host_receipt("node") is None
-    (env.receipts_dir / "node.json").write_text("{corrupt", encoding="utf-8")
+    env.state_path.write_bytes(b"\xff\xfe{corrupt")
     assert env._fresh_host_receipt("node") is None
 
     shared = tmp_path / "shared-bin"
     shared.mkdir()
-    ToolReceipt("a", "1.0.0", HERE, "download", "path", paths=(str(shared),)).save(
-        env.receipts_dir / "a.json"
+    env.write_receipts(
+        {
+            "a": ToolReceipt(
+                "a", "1.0.0", HERE, "download", "path", paths=(str(shared),)
+            ),
+            "b": ToolReceipt(
+                "b", "1.0.0", HERE, "download", "path", paths=(str(shared),)
+            ),
+        },
+        host=HERE,
     )
-    ToolReceipt("b", "1.0.0", HERE, "download", "path", paths=(str(shared),)).save(
-        env.receipts_dir / "b.json"
-    )
-    (env.receipts_dir / "node.json").unlink()
     paths, _ = env.emission()
     assert paths == (str(shared),)
     assert (
@@ -498,19 +539,41 @@ def test_env_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
 
 def test_env_emit_posix_converts_windows_drive_paths(tmp_path: Path) -> None:
     env = Env.for_project(tmp_path)
-    env.receipts_dir.mkdir(parents=True)
-    ToolReceipt(
-        "ruff",
-        "0.17.6",
-        HERE,
-        "download",
-        "path",
-        paths=(r"C:\Users\dev\.local\share\footman\toolroom\tools\ruff@0.17.6", "E:"),
-    ).save(env.receipts_dir / "ruff.json")
+    env.write_receipts(
+        {
+            "ruff": ToolReceipt(
+                "ruff",
+                "0.17.6",
+                "windows-x64",
+                "download",
+                "path",
+                paths=(
+                    r"C:\Users\dev\.local\share\footman\toolroom\tools\ruff@0.17.6",
+                    "E:",
+                ),
+            )
+        },
+        host="windows-x64",
+    )
     posix = env.emit("posix")
     assert "/c/Users/dev/.local/share/footman/toolroom/tools/ruff@0.17.6:/e" in posix
     win = env.emit("windows")
     assert r"C:\Users\dev\.local\share\footman\toolroom\tools\ruff@0.17.6;E:" in win
+
+    # Isolated emission replaces ambient PATH with toolroom paths + system_base_paths.
+    iso_posix = env.emit("posix", isolated=True, environ={"SystemRoot": r"C:\Windows"})
+    assert (
+        "/c/Users/dev/.local/share/footman/toolroom/tools/ruff@0.17.6:/e:"
+        "/c/Windows/System32:/c/Windows:/c/Windows/System32/Wbem:"
+        "/c/Windows/System32/WindowsPowerShell/v1.0"
+    ) in iso_posix
+    assert '"$PATH"' not in iso_posix
+    iso_win = env.emit("windows", isolated=True, environ={"SystemRoot": r"D:\Win"})
+    assert (
+        r"D:\Win\System32;D:\Win;D:\Win\System32\Wbem;D:\Win\System32\WindowsPowerShell\v1.0"
+        in iso_win
+    )
+    assert "$env:PATH = " in iso_win and '+ ";" + $env:PATH' not in iso_win
 
 
 def test_env_create_refuses_deployment_digest_mismatch_before_supplying(
@@ -684,7 +747,7 @@ def test_env_records_and_checks_delegated_graph_digest(
         if item.receipt is not None
     }
     assert first["ruff"].installed and first["ruff"].receipt is not None
-    assert first["ruff"].receipt.deployment == str(g1.digest)
+    assert first["ruff"].receipt.digest == str(g1.digest)
     assert env.check(lock1, host=HERE)["ruff"] == ""
 
     # When the lock's graph moves, check reports DRIFT naming receipt vs lock digests.
@@ -700,15 +763,15 @@ def test_env_records_and_checks_delegated_graph_digest(
         if item.receipt is not None
     }
     assert second["ruff"].installed and second["ruff"].receipt is not None
-    assert second["ruff"].receipt.deployment == str(g2.digest)
+    assert second["ruff"].receipt.digest == str(g2.digest)
     assert second["ruff"].receipt.tool_dir != first["ruff"].receipt.tool_dir
     assert env.check(lock2, host=HERE)["ruff"] == ""
 
 
-def test_env_legacy_dir_and_metadata_migration_and_stubs_removal(
+def test_env_legacy_files_self_cleanup_on_write_and_remove(
     tmp_path: Path,
 ) -> None:
-    """`Env` migrates legacy metadata/dirs, keeps user files, and deletes `stubs.json`."""
+    """`Env` self-cleans leftover legacy JSON/manifest/receipts files on write and remove."""
     payload = _zip({"tea": b"#!/bin/sh\necho tea\n", "share/cfg": b"ok\n"})
     mirror_dir = tmp_path / "mirror"
     ObjectStore.create(mirror_dir).put(payload)
@@ -720,53 +783,187 @@ def test_env_legacy_dir_and_metadata_migration_and_stubs_removal(
     sources = sources_from_table({"sources": ["mirror"]}, tmp_path)
     home = Home(tmp_path / "home")
 
-    # 1. `Env.metadata()` falls back to legacy metadata when `toolroom.json` is absent.
-    proj_meta = tmp_path / "proj-meta"
-    env_meta = Env.for_project(proj_meta)
-    env_meta.directory.mkdir(parents=True)
-    legacy_meta_file = env_meta.directory / LEGACY_ENV_META
-    legacy_meta_file.write_text(
-        f'{{"schema": 1, "host": "{HERE}", "lock": "/old/toolroom.lock"}}\n',
-        encoding="utf-8",
+    proj = tmp_path / "proj"
+    env = Env.for_project(proj)
+    env.bin_dir.mkdir(parents=True)
+    (env.directory / "receipts").mkdir(parents=True)
+    (env.directory / "receipts" / "tea.json").write_text("{}", encoding="utf-8")
+    (env.directory / "toolroom.json").write_text("{}", encoding="utf-8")
+    (env.directory / "stubs.json").write_text("{}", encoding="utf-8")
+    (env.bin_dir / ".links.json").write_text("[]", encoding="utf-8")
+
+    env.create(lock, cat, home=home, sources=sources, offline=True)
+    assert env.state_path.is_file()
+    assert not (env.directory / "toolroom.json").exists()
+    assert not (env.directory / "stubs.json").exists()
+    assert not (env.directory / "receipts").exists()
+    assert not (env.bin_dir / ".links.json").exists()
+
+    # Re-seed legacy artifacts and verify Env.remove() cleans them too.
+    (env.directory / "toolroom.json").write_text("{}", encoding="utf-8")
+    (env.directory / "stubs.json").write_text("{}", encoding="utf-8")
+    (env.directory / "receipts").mkdir(parents=True)
+    (env.bin_dir / ".links.json").write_text("[]", encoding="utf-8")
+    assert env.remove() is True
+    assert not env.directory.exists()
+
+
+def test_state_cbor_determinism_fingerprint_system_cache_and_mode_exact_gaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify deterministic state.cbor bytes, cross-worktree fp, system caching, and gaps."""
+    # 1. Identical state.cbor bytes regardless of input receipt order.
+    shared_a = tmp_path / "a-bin"
+    shared_b = tmp_path / "b-bin"
+    shared_a.mkdir()
+    shared_b.mkdir()
+    r_alpha = ToolReceipt(
+        "alpha",
+        "1.0.0",
+        HERE,
+        "download",
+        "path",
+        digest="sha256:" + "aa" * 32,
+        paths=(str(shared_a),),
+        env={"SHARED": "from-alpha", "A_ONLY": "1"},
+        entry_points=("z_bin", "a_bin", "a_bin"),
     )
-    assert env_meta.metadata()["lock"] == "/old/toolroom.lock"
-
-    # Writing metadata replaces the legacy file with `toolroom.json`.
-    env_meta.create(lock, cat, home=home, sources=sources, offline=True)
-    assert (env_meta.directory / ENV_META).is_file()
-    assert not legacy_meta_file.exists()
-
-    # 2. `Env.remove()` removes `stubs.json`, `toolroom.json`, and legacy metadata.
-    env_meta.stubs_meta_path.write_text('{"schema": 1, "targets": {}}\n', "utf-8")
-    legacy_meta_file.write_text('{"schema": 1}\n', encoding="utf-8")
-    assert env_meta.remove() is True
-    assert not env_meta.directory.exists()
-
-    # 3. `Env.create()` removes a managed legacy directory automatically.
-    proj_clean = tmp_path / "proj-clean"
-    legacy_clean = proj_clean / LEGACY_ENV_DIR
-    (legacy_clean / "bin").mkdir(parents=True)
-    (legacy_clean / "receipts").mkdir(parents=True)
-    (legacy_clean / LEGACY_ENV_META).write_text('{"schema": 1}\n', encoding="utf-8")
-    (legacy_clean / STUBS_META).write_text('{"schema": 1}\n', encoding="utf-8")
-    env_clean = Env.for_project(proj_clean)
-    env_clean.create(lock, cat, home=home, sources=sources, offline=True)
-    assert env_clean.directory.is_dir()
-    assert not legacy_clean.exists()
-
-    # 4. Unrelated user files inside the legacy directory are preserved untouched.
-    proj_keep = tmp_path / "proj-keep"
-    legacy_keep = proj_keep / LEGACY_ENV_DIR
-    (legacy_keep / "bin").mkdir(parents=True)
-    (legacy_keep / LEGACY_ENV_META).write_text('{"schema": 1}\n', encoding="utf-8")
-    note = legacy_keep / "notes.txt"
-    note.write_text("user note\n", encoding="utf-8")
-    Env.for_project(proj_keep).create(
-        lock, cat, home=home, sources=sources, offline=True
+    r_beta = ToolReceipt(
+        "beta",
+        "2.0.0",
+        HERE,
+        "download",
+        "path",
+        digest="sha256:" + "bb" * 32,
+        paths=(str(shared_b), str(shared_a)),
+        env={"SHARED": "from-beta"},
+        entry_points=("b_bin",),
     )
-    assert not (legacy_keep / "bin").exists()
-    assert not (legacy_keep / LEGACY_ENV_META).exists()
-    assert note.read_text(encoding="utf-8") == "user note\n"
+    env_1 = Env.for_project(tmp_path / "ord1")
+    env_2 = Env.for_project(tmp_path / "ord2")
+    env_1.write_receipts([r_beta, r_alpha], host=HERE, lock_sha=b"\x11" * 32)
+    env_2.write_receipts([r_alpha, r_beta], host=HERE, lock_sha=b"\x11" * 32)
+    assert env_1.state_path.read_bytes() == env_2.state_path.read_bytes()
+    assert env_1.emission() == (
+        (str(shared_a), str(shared_b)),
+        {"A_ONLY": "1", "SHARED": "from-beta"},
+    )
+    assert env_1.receipts()["alpha"].entry_points == ("a_bin", "z_bin")
+
+    # 2. Cross-worktree identical fingerprint despite different paths and mtime_ns.
+    wt1 = Env.for_project(tmp_path / "wt1")
+    wt2 = Env.for_project(tmp_path / "wt2")
+    wt1.write_receipts(
+        {
+            "git": ToolReceipt(
+                "git",
+                "2.45.0",
+                HERE,
+                "system",
+                "link",
+                tool_dir="/opt/wt1/git",
+                answered="2.45.0",
+                entry_points=("git",),
+                stamp=Stamp("/opt/wt1/git/git", 100, 11111),
+            )
+        },
+        host=HERE,
+    )
+    wt2.write_receipts(
+        {
+            "git": ToolReceipt(
+                "git",
+                "2.45.0",
+                HERE,
+                "system",
+                "link",
+                tool_dir="/other/wt2/git",
+                answered="2.45.0",
+                entry_points=("git",),
+                stamp=Stamp("/other/wt2/git/git", 100, 99999),
+            )
+        },
+        host=HERE,
+    )
+    assert wt1.fingerprint() is not None
+    assert wt1.fingerprint() == wt2.fingerprint()
+
+    # 3. Mode-exact receipt_gap has zero shutil.which fallback.
+    monkeypatch.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/fake")
+    assert "does not run in bin" in receipt_gap(
+        "fake",
+        ToolReceipt("fake", "1.0.0", HERE, "system", "link", entry_points=("fake",)),
+        tmp_path / "empty-bin",
+    )
+    assert "does not run in paths" in receipt_gap(
+        "fake",
+        ToolReceipt(
+            "fake",
+            "1.0.0",
+            HERE,
+            "download",
+            "path",
+            paths=(str(shared_a),),
+            entry_points=("fake",),
+        ),
+    )
+
+    # 4. Warm kind=="system" receipt reuses stat stamp without spawning version probe.
+    records_dir = tmp_path / "sys-records"
+    Record(
+        "git",
+        kind="system",
+        min_version="2.0",
+        deltas=(
+            RecordDelta(
+                1,
+                "2.45.0",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Git.", {}),
+            ),
+        ),
+    ).save(records_dir)
+    cat = Catalogue.of_records(records_dir)
+    sys_bin = tmp_path / "sys-bin"
+    sys_bin.mkdir()
+    git_exe = sys_bin / ("git.exe" if platform.system() == "Windows" else "git")
+    git_exe.write_text("#!/bin/sh\necho git 2.45.0\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "shutil.which", lambda name, path=None: str(git_exe) if name == "git" else None
+    )
+    monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.45.0")
+    lock = Lock((HERE,), {"git": Locked("2.45.0")})
+    home = Home(tmp_path / "sys-home")
+    sys_env = Env.for_project(tmp_path / "sys-proj")
+    first = sys_env.create(lock, cat, home=home)
+    assert first[0].receipt is not None and first[0].receipt.stamp is not None
+    assert first[0].receipt.source == "store"
+    monkeypatch.setattr(
+        _engine,
+        "read_version",
+        lambda argv: (_ for _ in ()).throw(AssertionError("should reuse stamp")),
+    )
+    second = sys_env.refresh(lock, cat, home=home)
+    assert second[0].receipt == first[0].receipt
+
+    # 5. system_base_paths covers POSIX, Windows, and refuses unknown hosts.
+    assert system_base_paths("linux-x64") == ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+    assert system_base_paths("macos-arm64") == (
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    )
+    assert system_base_paths("windows-x64", {"SystemRoot": r"C:\Win"}) == (
+        r"C:\Win\System32",
+        r"C:\Win",
+        r"C:\Win\System32\Wbem",
+        r"C:\Win\System32\WindowsPowerShell\v1.0",
+    )
+    with pytest.raises(EnvError) as err_host:
+        system_base_paths("plan9-sparc")
+    assert err_host.value.code == "unsupported_host"
 
 
 def test_env_create_enforces_requirements_constraints_on_host_and_env(

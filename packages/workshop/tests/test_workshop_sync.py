@@ -615,7 +615,7 @@ def test_explain_tells_a_fragment_from_this_checkout_s_own_state(
     assert fragment is not None and fragment.channel == "extension fragment"
     state = _materialised(tmp_path, Path(".workshop/state/stubs.json"))
     assert state is not None and state.channel == "checkout state"
-    receipts = _materialised(tmp_path, Path(".toolroom/receipts/conan.json"))
+    receipts = _materialised(tmp_path, Path(".toolroom/state.cbor"))
     assert receipts is not None and receipts.channel == "checkout state"
 
 
@@ -1083,50 +1083,24 @@ def test_prepare_installs_forwards_offline_to_sync_phase(
     assert seen == [False, True, True]
 
 
-def test_sync_locked_tools_cleans_legacy_env_dir_when_skipped(
+def test_proved_receipt_tool_aliases_reads_state_cbor(
     tmp_path: Path,
 ) -> None:
-    """`_sync_locked_tools(..., skip=True)` removes managed legacy state only."""
-    from livery.toolroom import LEGACY_ENV_DIR, LEGACY_ENV_META
-    from livery.workshop import _sync
-
-    legacy_dir = tmp_path / LEGACY_ENV_DIR
-    (legacy_dir / "bin").mkdir(parents=True)
-    (legacy_dir / "receipts").mkdir(parents=True)
-    (legacy_dir / LEGACY_ENV_META).write_text('{"schema": 1}\n', encoding="utf-8")
-    _sync._sync_locked_tools(tmp_path, frozen=True, offline=True, skip=True)
-    assert not legacy_dir.exists()
-
-    # Preserve unrelated user files inside the legacy directory.
-    (legacy_dir / "bin").mkdir(parents=True)
-    keep = legacy_dir / "user.txt"
-    keep.write_text("keep\n", encoding="utf-8")
-    _sync._sync_locked_tools(tmp_path, frozen=True, offline=True, skip=True)
-    assert not (legacy_dir / "bin").exists()
-    assert keep.read_text(encoding="utf-8") == "keep\n"
-
-
-def test_proved_receipt_tool_aliases_falls_back_to_legacy_dir(
-    tmp_path: Path,
-) -> None:
-    """`_receipt_tool_aliases` reads `.toolroom/receipts` and falls back to legacy."""
-    import json
-
-    from livery.toolroom import DEFAULT_ENV_DIR, LEGACY_ENV_DIR
+    """`_receipt_tool_aliases` reads tool entry points from `.toolroom/state.cbor`."""
+    from livery.toolroom import Env, ToolReceipt
     from livery.workshop._proved import _receipt_tool_aliases
 
-    legacy_receipts = tmp_path / LEGACY_ENV_DIR / "receipts"
-    legacy_receipts.mkdir(parents=True)
-    (legacy_receipts / "oldtool.json").write_text(
-        json.dumps({"tool": "oldtool", "entry_points": ["oldbin"]}),
-        encoding="utf-8",
-    )
-    assert _receipt_tool_aliases(tmp_path) == {"oldbin": "oldtool"}
-
-    current_receipts = tmp_path / DEFAULT_ENV_DIR / "receipts"
-    current_receipts.mkdir(parents=True)
-    (current_receipts / "newtool.json").write_text(
-        json.dumps({"tool": "newtool", "entry_points": ["newbin"]}),
-        encoding="utf-8",
+    Env.for_project(tmp_path).write_receipts(
+        {
+            "newtool": ToolReceipt(
+                tool="newtool",
+                version="1.0.0",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                entry_points=("newbin",),
+            )
+        },
+        host="linux-x64",
     )
     assert _receipt_tool_aliases(tmp_path) == {"newbin": "newtool"}

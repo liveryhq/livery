@@ -289,39 +289,30 @@
   ],
   "receipt_cases": [
     {
-      "id": "schema-1-python-with-sibling",
-      "schema": 1,
+      "id": "state-cbor-stubs-python-with-sibling",
       "document": {
-        "schema": 1,
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
         "targets": {
           "python": {
-            "out": "typings",
-            "source": "sha256:0000",
-            "lock": "sha256:1111",
-            "locked": [
-              "ruff"
-            ],
-            "tools": [
-              "ruff"
-            ],
-            "written": [
+            "dir": "typings",
+            "files": [
               "typings/livery/tools_stubs/handles.pyi",
               "typings/livery/tools_stubs/stubs/__init__.pyi",
               "typings/livery/tools_stubs/stubs/ruff.pyi"
+            ],
+            "source": "sha256:0000",
+            "tools": [
+              "ruff"
             ]
           },
           "rust": {
-            "out": "generated/rs",
-            "source": "sha256:0000",
-            "lock": "sha256:1111",
-            "locked": [
-              "ruff"
+            "dir": "generated/rs",
+            "files": [
+              "generated/rs/ruff.rs"
             ],
+            "source": "sha256:0000",
             "tools": [
               "ruff"
-            ],
-            "written": [
-              "generated/rs/ruff.rs"
             ]
           }
         }

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.metadata
-import json
 import re
 import sys
 from pathlib import Path
@@ -120,6 +119,7 @@ def test_missing_host_linker_or_missing_rust_binary_or_broken_probe_refuses(
         rust.ensure_toolchain_receipt(root)
 
     # Fake rustc & cargo binaries in a receipted .toolroom; test probe failure modes.
+    from livery.toolroom import Env
     from livery.workshop import ToolReceipt
 
     bin_dir = tmp_path / "bin"
@@ -128,16 +128,19 @@ def test_missing_host_linker_or_missing_rust_binary_or_broken_probe_refuses(
     cargo_bin = bin_dir / ("cargo.exe" if sys.platform == "win32" else "cargo")
     rustc_bin.write_text("", encoding="utf-8")
     cargo_bin.write_text("", encoding="utf-8")
-    receipts_dir = root / ".toolroom" / "receipts"
-    receipts_dir.mkdir(parents=True, exist_ok=True)
-    ToolReceipt(
-        tool="rust",
-        version="1.100.1",
+    Env.for_project(root).write_receipts(
+        {
+            "rust": ToolReceipt(
+                tool="rust",
+                version="1.100.1",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(bin_dir),),
+            )
+        },
         host="linux-x64",
-        kind="download",
-        mode="path",
-        paths=(str(bin_dir),),
-    ).save(receipts_dir / "rust.json")
+    )
 
     # 2. Non-zero rustc -vV exit.
     monkeypatch.setattr(
@@ -232,7 +235,7 @@ def test_rust_conforms(clause: Clause, tmp_path: Path) -> None:
 def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`sync.rust` resolves `.toolroom/receipts/rust.json` and writes the receipt."""
+    """`sync.rust` resolves `.toolroom/state.cbor` and writes the receipt."""
     from livery.workshop import _lifecycle
     from livery.workshop._categories import (
         CONFIGURATION,
@@ -253,7 +256,7 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     assert category_of(pkg, "tests/fixtures/data.json").name == TEST_SUPPORT
     assert category_of(pkg, "Cargo.toml").name == CONFIGURATION
 
-    # Receipt resolution from .toolroom/receipts/rust.json + [toolchain.rust] targets.
+    # Receipt resolution from .toolroom/state.cbor + [toolchain.rust] targets.
     root = _workspace(
         tmp_path / "ws",
         {"core": 'name = "acme-core"\n'},
@@ -269,45 +272,45 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     receipt_file.write_text('{"only": 1}', encoding="utf-8")
     assert rust.read_toolchain_receipt(root) is None
 
-    # Invalid toolroom receipt JSON falls back cleanly in _receipt_bin_dir.
-    toolroom_receipts = root / ".toolroom" / "receipts"
-    toolroom_receipts.mkdir(parents=True)
-    (toolroom_receipts / "rust.json").write_text("{corrupt", encoding="utf-8")
+    # Invalid toolroom state.cbor falls back cleanly in _receipt_bin_dir.
+    from livery.toolroom import Env, ToolReceipt
+
+    env = Env.for_project(root)
+    env.state_path.parent.mkdir(parents=True, exist_ok=True)
+    env.state_path.write_bytes(b"\xff\xff\xff")
     assert _toolchain._receipt_bin_dir(root) is None
 
     # Valid toolroom receipt whose paths do not exist returns None in _receipt_bin_dir.
-    (toolroom_receipts / "rust.json").write_text(
-        json.dumps(
-            {
-                "host": "macos-arm64",
-                "kind": "download",
-                "mode": "path",
-                "paths": [str(tmp_path / "still-missing")],
-                "schema": 1,
-                "tool": "rust",
-                "version": "1.100.1",
-            }
-        ),
-        encoding="utf-8",
+    env.write_receipts(
+        {
+            "rust": ToolReceipt(
+                tool="rust",
+                version="1.100.1",
+                host="macos-arm64",
+                kind="download",
+                mode="path",
+                paths=(str(tmp_path / "still-missing"),),
+            )
+        },
+        host="macos-arm64",
     )
     assert _toolchain._receipt_bin_dir(root) is None
 
     # Valid toolroom receipt with an empty directory falls back to shutil.which.
     empty_bin = tmp_path / "empty-bin"
     empty_bin.mkdir(parents=True)
-    (toolroom_receipts / "rust.json").write_text(
-        json.dumps(
-            {
-                "host": "macos-arm64",
-                "kind": "download",
-                "mode": "path",
-                "paths": [str(empty_bin)],
-                "schema": 1,
-                "tool": "rust",
-                "version": "1.100.1",
-            }
-        ),
-        encoding="utf-8",
+    env.write_receipts(
+        {
+            "rust": ToolReceipt(
+                tool="rust",
+                version="1.100.1",
+                host="macos-arm64",
+                kind="download",
+                mode="path",
+                paths=(str(empty_bin),),
+            )
+        },
+        host="macos-arm64",
     )
     fallback_rustc = tmp_path / "fallback-rustc"
     fallback_rustc.write_text("", encoding="utf-8")
@@ -321,19 +324,18 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     rust_bin.mkdir(parents=True)
     for binary in ("rustc", "cargo"):
         (rust_bin / binary).write_text("#!/bin/sh\n", encoding="utf-8")
-    (toolroom_receipts / "rust.json").write_text(
-        json.dumps(
-            {
-                "host": "macos-arm64",
-                "kind": "download",
-                "mode": "path",
-                "paths": [str(tmp_path / "nonexistent"), str(rust_bin)],
-                "schema": 1,
-                "tool": "rust",
-                "version": "1.100.1",
-            }
-        ),
-        encoding="utf-8",
+    env.write_receipts(
+        {
+            "rust": ToolReceipt(
+                tool="rust",
+                version="1.100.1",
+                host="macos-arm64",
+                kind="download",
+                mode="path",
+                paths=(str(tmp_path / "nonexistent"), str(rust_bin)),
+            )
+        },
+        host="macos-arm64",
     )
     fake_cc_dir = tmp_path / "cc-bin"
     fake_cc_dir.mkdir()
@@ -356,8 +358,8 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     monkeypatch.setattr(_toolchain, "cpp", SimpleNamespace())
     monkeypatch.setattr(_toolchain, "_on_windows", lambda: False)
     monkeypatch.setenv("PATH", str(fake_cc_dir))
-    env = rust.rust_env(root)
-    assert env["PATH"].startswith(str(rust_bin.resolve()))
+    found_env = rust.rust_env(root)
+    assert found_env["PATH"].startswith(str(rust_bin.resolve()))
     assert rust.rust_env(None)["PATH"] == str(fake_cc_dir)
 
     def ok_probe(argv: list[str], **_k: object) -> object:

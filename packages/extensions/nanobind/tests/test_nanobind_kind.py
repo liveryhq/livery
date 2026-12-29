@@ -715,30 +715,33 @@ def test_the_build_container_finds_a_workspace_file_at_its_root(
 
 
 def _receipt(root: Path, tool: str, version: str, **fields: object) -> Path:
-    """Write a receipt for *tool* as `fm sync` would; the file."""
-    import json
+    """Write a receipt for *tool* as `fm sync` would; the state file."""
+    from livery.toolroom import Env, ToolReceipt
 
-    from livery.workshop._tools import receipts_dir
-
-    directory = receipts_dir(root)
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{tool}.json"
     body: dict[str, object] = {
-        "schema": 1,
         "tool": tool,
         "version": version,
         "host": "linux-x64",
         "kind": "download",
         "mode": "path",
-        "deployment": "sha256:" + "0" * 64,
+        "digest": "sha256:" + "0" * 64,
         "tool_dir": "",
-        "paths": [],
+        "paths": (),
         "env": {},
-        "entry_points": [],
+        "entry_points": (),
     }
-    body.update(fields)
-    path.write_text(json.dumps(body), encoding="utf-8")
-    return path
+    for key, val in fields.items():
+        if key == "deployment":
+            body["digest"] = val
+        elif key in ("paths", "entry_points") and isinstance(val, list):
+            body[key] = tuple(str(x) for x in val)
+        else:
+            body[key] = val
+    env = Env.for_project(root)
+    current = env.receipts()
+    current[tool] = ToolReceipt(**body)  # type: ignore[arg-type]
+    env.write_receipts(current, host=str(body["host"]))
+    return env.state_path
 
 
 def test_the_build_rig_skips_where_the_native_tools_are_not_here(

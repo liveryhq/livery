@@ -153,14 +153,13 @@ def _ref_tree_stats(root: Path, ref: str) -> tuple[int, int]:
 
 def _resolve_tool_bin(tool: str) -> Path:
     """Resolve the pinned toolroom binary for *tool*."""
-    receipt = LIVE_ROOT / ".toolroom" / "receipts" / f"{tool}.json"
-    if receipt.is_file():
-        data = json.loads(receipt.read_text(encoding="utf-8"))
-        tool_dir = data.get("tool_dir")
-        if isinstance(tool_dir, str) and tool_dir:
-            candidate = Path(tool_dir) / tool
-            if candidate.is_file():
-                return candidate
+    from livery.toolroom import Env
+
+    receipt = Env.for_project(LIVE_ROOT).receipts().get(tool)
+    if receipt is not None and receipt.tool_dir:
+        candidate = Path(receipt.tool_dir) / tool
+        if candidate.is_file():
+            return candidate
     direct = LIVE_ROOT / ".toolroom" / "bin" / tool
     if direct.is_file():
         return direct

@@ -254,15 +254,13 @@ def test_tools_sync_and_binary_materialization_and_errors(
             tool_dir=str(tmp_path / "gone-dir"),
             entry_points=("gitea",),
         )
-        stale_receipt.save(
-            Env.for_project(target.directory).receipts_dir / "gitea.json"
-        )
+        target_env = Env.for_project(target.directory)
+        target_env.write_receipts({"gitea": stale_receipt}, host=real_host)
         rematerialized = tools_mod.binary(target, "gitea", offline=False)
         assert rematerialized.is_file()
 
         # Native binary() cache miss -> materializes via env.create.
-        receipt_file = Env.for_project(target.directory).receipts_dir / "gitea.json"
-        receipt_file.unlink(missing_ok=True)
+        target_env.clear_receipts()
         native_path = tools_mod.binary(target, "gitea", offline=False)
         assert native_path.is_file()
 
@@ -273,13 +271,75 @@ def test_tools_sync_and_binary_materialization_and_errors(
         assert foreign_path.is_file()
 
         # Native binary() fails when env.create receipt has no entry points.
-        receipt_file.unlink(missing_ok=True)
+        target_env.clear_receipts()
         with monkeypatch.context() as mp:
             mp.setattr(
                 Env, "create", lambda *_a, **_kw: [SimpleNamespace(receipt=None)]
             )
             with pytest.raises(Failed, match="declares no entry point executable"):
                 tools_mod.binary(target, "gitea", offline=False)
+
+        # Native binary() falls back to tool_dir/entry_points[0] when absent on disk.
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                Env,
+                "create",
+                lambda *_a, **_kw: [
+                    SimpleNamespace(
+                        receipt=ToolReceipt(
+                            tool="gitea",
+                            version="28.1.0",
+                            host=real_host,
+                            kind="download",
+                            mode="link",
+                            tool_dir=str(tmp_path / "mock-dir"),
+                            entry_points=("gitea",),
+                        )
+                    )
+                ],
+            )
+            assert (
+                tools_mod.binary(target, "gitea", offline=False)
+                == tmp_path / "mock-dir" / "gitea"
+            )
+
+        # _resolve_receipt_binary covers stamp, paths, tool_dir/bin, and hyphen names.
+        from livery.toolroom import Stamp
+
+        stamped_exe = tmp_path / "stamped" / "ssh-keygen"
+        stamped_exe.parent.mkdir()
+        stamped_exe.write_text("", encoding="utf-8")
+        stamped_rec = ToolReceipt(
+            tool="ssh_keygen",
+            version="9.9",
+            host=real_host,
+            kind="system",
+            mode="link",
+            source="host",
+            entry_points=("ssh-keygen",),
+            stamp=Stamp(path=str(stamped_exe), size=0, mtime_ns=0),
+        )
+        assert (
+            tools_mod._resolve_receipt_binary(stamped_rec, "ssh_keygen") == stamped_exe
+        )
+
+        bin_root = tmp_path / "nested-tool"
+        (bin_root / "bin").mkdir(parents=True)
+        for ep in ("ccmake", "cmake"):
+            (bin_root / "bin" / ep).write_text("", encoding="utf-8")
+        nested_rec = ToolReceipt(
+            tool="cmake",
+            version="4.5.1",
+            host=real_host,
+            kind="download",
+            mode="path",
+            tool_dir=str(bin_root),
+            entry_points=("ccmake", "cmake"),
+        )
+        assert (
+            tools_mod._resolve_receipt_binary(nested_rec, "cmake")
+            == bin_root / "bin" / "cmake"
+        )
 
         # binary() foreign-host path when deployment declares no entry points -> fails.
         with monkeypatch.context() as mp:

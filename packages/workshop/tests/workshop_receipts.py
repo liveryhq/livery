@@ -8,14 +8,13 @@ has its own builder, so a test can leave one out or move one.
 
 from __future__ import annotations
 
-import json
 import platform
 from pathlib import Path
 
-from livery.toolroom import LOCK_FILE, Lock, Locked, host_key
+from livery.toolroom import LOCK_FILE, Env, Lock, Locked, host_key
 from livery.workshop import _reconcile
 from livery.workshop._fragment_engine import LOCAL_RECEIPT
-from livery.workshop._tools import ToolReceipt, receipts_dir
+from livery.workshop._tools import ToolReceipt
 
 LOCK = "version = 1\n"
 
@@ -50,7 +49,6 @@ def tool_lock(root: Path, name: str, version: str) -> None:
 def tool_receipt(root: Path, name: str, version: str, *, tool_dir: str = "") -> None:
     """A receipt saying *name* is installed at *version*, in *tool_dir* when given."""
     host = host_key(platform.system(), platform.machine())
-    receipts_dir(root).mkdir(parents=True, exist_ok=True)
     if not tool_dir:
         default_dir = root / ".toolroom" / "_store" / name
         default_dir.mkdir(parents=True, exist_ok=True)
@@ -64,7 +62,10 @@ def tool_receipt(root: Path, name: str, version: str, *, tool_dir: str = "") -> 
         tool_dir=tool_dir,
         paths=(tool_dir,),
     )
-    (receipts_dir(root) / f"{name}.json").write_text(json.dumps(receipt.to_json()))
+    env = Env.for_project(root)
+    current = env.receipts()
+    current[name] = receipt
+    env.write_receipts(current, host=host)
 
 
 def delivered(root: Path) -> None:

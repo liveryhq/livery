@@ -113,9 +113,11 @@ def _append_flag(env: dict[str, str], var: str, flag: str) -> None:
 
 def _rust_and_llvm_versions(root: Path) -> tuple[str, str, str]:
     """Return ``(rust_ver, rust_llvm_ver, llvm_tools_ver)`` from receipts."""
+    from livery.toolroom import EnvError
+
     try:
         receipts = tool_receipts(root)
-    except ValueError:
+    except (EnvError, ValueError):
         receipts = {}
     tc = rust.read_toolchain_receipt(root)
     rust_receipt = receipts.get("rust")

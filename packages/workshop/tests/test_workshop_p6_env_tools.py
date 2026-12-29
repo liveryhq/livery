@@ -217,7 +217,7 @@ def test_dev_and_docs_group_tools_resolve_in_env_mode_with_zero_uv_installs(
     for name, expected_ver in versions.items():
         rec = receipts[name]
         assert rec.source == "env"
-        assert rec.kind == "env"
+        assert rec.kind == "pypi"
         assert rec.mode == "none"
         assert rec.version == expected_ver
         assert rec.tool_dir == str(venv_bin)
@@ -372,14 +372,31 @@ def test_env_tools_report_and_source_drift_detection(
     assert "mypy 2.4.1\n" in out
 
     # Write a store receipt for env-mode pytest and an env receipt for store mypy.
-    from livery.toolroom import ToolReceipt
+    from livery.toolroom import Env, ToolReceipt
 
-    ToolReceipt(
-        "pytest", "9.1.1", HERE, "pypi", "path", tool_dir=str(venv_bin), source="store"
-    ).save(_tools.receipts_dir(root) / "pytest.json")
-    ToolReceipt(
-        "mypy", "2.4.1", HERE, "env", "none", tool_dir=str(venv_bin), source="env"
-    ).save(_tools.receipts_dir(root) / "mypy.json")
+    Env.for_project(root).write_receipts(
+        {
+            "pytest": ToolReceipt(
+                "pytest",
+                "9.1.1",
+                HERE,
+                "pypi",
+                "path",
+                tool_dir=str(venv_bin),
+                source="store",
+            ),
+            "mypy": ToolReceipt(
+                "mypy",
+                "2.4.1",
+                HERE,
+                "env",
+                "none",
+                tool_dir=str(venv_bin),
+                source="env",
+            ),
+        },
+        host=HERE,
+    )
     said = _tools.drift(root)
     assert said["pytest"].startswith("DRIFT: receipt is from store, lock requires env")
     assert said["mypy"].startswith("DRIFT: receipt is from env, lock requires store")

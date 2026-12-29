@@ -1,6 +1,6 @@
 """Standalone `toolroom` command-line interface (zero footman/workshop dependency).
 
-Provides `lock`, `create`, `env`, `list`, `check`, `audit`, `stubs`,
+Provides `lock`, `create`, `env`, `status`, `list`, `check`, `audit`, `stubs`,
 `remove`, `drop`, and `run` over [livery.toolroom.Env][],
 [livery.toolroom.Catalogue][], and [livery.toolroom.Home][].
 """
@@ -8,6 +8,7 @@ Provides `lock`, `create`, `env`, `list`, `check`, `audit`, `stubs`,
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from livery.toolroom import (
     CONFIG_FILES,
@@ -29,7 +30,6 @@ from livery.toolroom import (
     Lock,
     LockError,
     Requirement,
-    StoreError,
     Stubbed,
     TableError,
     ToolroomError,
@@ -46,6 +46,7 @@ from livery.toolroom import (
     resolve_graph,
     resolve_lock,
     sources_from_table,
+    system_base_paths,
     version_key,
     with_runtimes,
     write_stubs,
@@ -202,7 +203,10 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
 
 def _cmd_create(args: argparse.Namespace, home: Home) -> int:
     if args.path and args.name:
-        raise EnvError("pass either a path or --name, not both")
+        raise EnvError(
+            "pass either a path or --name, not both",
+            code="conflicting_targets",
+        )
     if args.name:
         env = Env.named(home, args.name)
     elif args.path:
@@ -275,9 +279,61 @@ def _cmd_env(args: argparse.Namespace, home: Home) -> int:
     shell: Literal["posix", "windows"] = args.shell or (
         "windows" if sys.platform == "win32" else "posix"
     )
-    output = env.emit(shell)
+    output = env.emit(shell, isolated=bool(args.isolated))
     if output:
         sys.stdout.write(output)
+    return 0
+
+
+def _state_to_display(value: Any) -> Any:
+    """Convert raw 32-byte CBOR digests inside `state.cbor` to hex strings."""
+    if isinstance(value, bytes):
+        return f"sha256:{value.hex()}"
+    if isinstance(value, dict):
+        return {str(k): _state_to_display(v) for k, v in sorted(value.items())}
+    if isinstance(value, list):
+        return [_state_to_display(item) for item in value]
+    return value
+
+
+def _cmd_status(args: argparse.Namespace, home: Home) -> int:
+    env = _resolve_target(home, args.target)
+    state = env.state()
+    if args.json:
+        print(json.dumps(_state_to_display(state), indent=2, sort_keys=True))
+        return 0
+    if not state:
+        print(f"{env.directory}: no state.cbor")
+        return 0
+    print(f"env: {env.directory}")
+    print(f"schema: {state.get('schema')}")
+    if state.get("host"):
+        print(f"host: {state['host']}")
+    fp = state.get("fp")
+    if isinstance(fp, bytes):
+        print(f"fp: sha256:{fp.hex()}")
+    lock_sha = state.get("lock_sha")
+    if isinstance(lock_sha, bytes):
+        print(f"lock_sha: sha256:{lock_sha.hex()}")
+    if state.get("lock_path"):
+        print(f"lock_path: {state['lock_path']}")
+    if state.get("config_path"):
+        print(f"config_path: {state['config_path']}")
+    paths = state.get("paths", [])
+    if paths:
+        print(f"paths: {', '.join(str(p) for p in paths)}")
+    links = state.get("links", [])
+    if links:
+        print(f"links: {', '.join(str(link) for link in links)}")
+    stubs = state.get("stubs")
+    if isinstance(stubs, dict) and isinstance(stubs.get("targets"), dict):
+        targets = ", ".join(sorted(str(k) for k in stubs["targets"]))
+        print(f"stubs: {targets}")
+    receipts = env.receipts()
+    if receipts:
+        print(f"tools ({len(receipts)}):")
+        for name, rec in sorted(receipts.items()):
+            print(f"  {name}@{rec.version} ({rec.kind}, {rec.mode}, {rec.source})")
     return 0
 
 
@@ -294,7 +350,7 @@ def _cmd_list(args: argparse.Namespace, home: Home) -> int:
         env = Env(entry)
         try:
             receipts = env.receipts()
-        except ValueError as error:
+        except (EnvError, ValueError) as error:
             print(f"{entry.name}  {entry}  (unreadable: {error})")
             continue
         tools = (
@@ -363,7 +419,12 @@ def _cmd_run(args: argparse.Namespace, home: Home) -> int:
     paths, extra_env = env_dir.emission()
     env = dict(os.environ)
     env.update(extra_env)
-    if paths:
+    if args.isolated:
+        meta = env_dir.metadata()
+        target_host = args.host or meta.get("host") or host_key()
+        isolated_paths = [*paths, *system_base_paths(target_host, os.environ)]
+        env["PATH"] = os.pathsep.join(isolated_paths)
+    elif paths:
         current = env.get("PATH", "")
         prefix = os.pathsep.join(paths)
         env["PATH"] = f"{prefix}{os.pathsep}{current}" if current else prefix
@@ -671,7 +732,28 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Target shell syntax (default: current platform).",
     )
+    p_env.add_argument(
+        "--isolated",
+        action="store_true",
+        help="Replace ambient PATH with toolroom paths plus minimal system base paths.",
+    )
     p_env.set_defaults(handler=_cmd_env)
+
+    p_status = sub.add_parser(
+        "status", help="Display an environment's state.cbor summary or JSON."
+    )
+    p_status.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Environment path or name (default: .toolroom).",
+    )
+    p_status.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit deterministic JSON rendering bstr(32) digests as sha256:<hex>.",
+    )
+    p_status.set_defaults(handler=_cmd_status)
 
     p_list = sub.add_parser(
         "list", help="List named environments under the machine home."
@@ -783,7 +865,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser(
         "run",
-        help="Run a command with an environment activated: run [target] -- <cmd...>",
+        help="Run a command in an activated env: run [--isolated] [target] -- <cmd...>",
+    )
+    p_run.add_argument(
+        "--isolated",
+        action="store_true",
+        help="Replace ambient PATH with toolroom paths plus minimal system base paths.",
     )
     p_run.add_argument("rest", nargs=argparse.REMAINDER, help="[path|name] -- <cmd...>")
     p_run.set_defaults(handler=_cmd_run)
@@ -802,8 +889,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cast("int", args.handler(args, home))
     except (
         ToolroomError,
-        StoreError,
-        EnvError,
         ValueError,
         OSError,
     ) as error:

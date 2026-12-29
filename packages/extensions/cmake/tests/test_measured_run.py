@@ -582,16 +582,21 @@ def test_the_msvc_measurer_refuses_a_ctest_report_that_is_not_xml(
     from livery.workshop import ToolReceipt
 
     store = _programs(tmp_path / "store", "ctest")
-    receipts = tmp_path / ".toolroom" / "receipts"
-    receipts.mkdir(parents=True, exist_ok=True)
-    ToolReceipt(
-        tool="cmake",
-        version="4.5.1",
+    from livery.workshop._tools import tool_env
+
+    tool_env(tmp_path).write_receipts(
+        {
+            "cmake": ToolReceipt(
+                tool="cmake",
+                version="4.5.1",
+                host="windows-x64",
+                kind="download",
+                mode="path",
+                paths=(str(store),),
+            )
+        },
         host="windows-x64",
-        kind="download",
-        mode="path",
-        paths=(str(store),),
-    ).save(receipts / "cmake.json")
+    )
     monkeypatch.setenv("PATH", str(store))
     package, native = _msvc(tmp_path)
     monkeypatch.setattr(tools, "ctest", _Ctest(listing=_listing(native)))

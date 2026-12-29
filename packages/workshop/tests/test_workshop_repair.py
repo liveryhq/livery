@@ -16,10 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from livery.toolroom import LOCK_FILE
+from livery.toolroom import LOCK_FILE, Env
 from livery.workshop import _reconcile, _sync
 from livery.workshop._fragment_engine import LOCAL_RECEIPT, apply_untracked
-from livery.workshop._tools import receipts_dir
 from workshop_receipts import LOCK, delivered, synced, tool_lock, tool_receipt, venv
 
 
@@ -350,7 +349,7 @@ def test_current_names_the_first_receipt_that_is_off(tmp_path: Path) -> None:
     _reconcile.record_receipt(tmp_path)
     tool_lock(tmp_path, "ruff", "2.0")
     assert _reconcile.current(tmp_path) == "ruff: receipt 1.0, lock 2.0"
-    (receipts_dir(tmp_path) / "ruff.json").unlink()
+    Env.for_project(tmp_path).clear_receipts()
     assert _reconcile.current(tmp_path) == "no receipt for ruff"
     gone = tmp_path / "store" / "ruff"
     tool_receipt(tmp_path, "ruff", "2.0", tool_dir=str(gone))
@@ -382,7 +381,7 @@ def test_an_unreadable_tool_lock_or_receipt_is_the_syncs_to_name(
     tmp_path: Path,
 ) -> None:
     synced(tmp_path, "something-1.0.0")
-    (receipts_dir(tmp_path) / "ruff.json").write_text("{not json")
+    Env.for_project(tmp_path).state_path.write_bytes(b"\xff\xff\xff")
     unread = f"{LOCK_FILE} or a receipt could not be read"
     assert _reconcile.current(tmp_path) == unread
 

@@ -21,6 +21,7 @@ Each trampoline binary carries a small trailer appended after the PE image::
 from __future__ import annotations
 
 import functools
+import platform
 import struct
 import subprocess
 from collections.abc import Sequence
@@ -32,7 +33,20 @@ TRAILER_MAGIC: bytes = b"LSHM"
 #: Target suffixes that still require a ``.cmd`` wrapper on Windows.
 SCRIPT_SUFFIXES: tuple[str, ...] = (".cmd", ".bat")
 
-_STUB_PATH = Path(__file__).with_name("_trampoline_x64.exe")
+_STUB_PATHS: dict[str, Path] = {
+    "x64": Path(__file__).with_name("_trampoline_x64.exe"),
+    "arm64": Path(__file__).with_name("_trampoline_arm64.exe"),
+}
+
+_ARCH_ALIASES: dict[str, str] = {
+    "x64": "x64",
+    "windows-x64": "x64",
+    "amd64": "x64",
+    "x86_64": "x64",
+    "arm64": "arm64",
+    "windows-arm64": "arm64",
+    "aarch64": "arm64",
+}
 
 
 def is_script_target(target: Path) -> bool:
@@ -48,24 +62,37 @@ def format_command_prefix(target: Path, args: Sequence[str] = ()) -> str:
     return f"{head} {subprocess.list2cmdline(args)}"
 
 
-@functools.lru_cache(maxsize=1)
-def _stub_bytes() -> bytes:
-    return _STUB_PATH.read_bytes()
+def _resolve_arch(arch: str) -> str:
+    if not arch:
+        machine = platform.machine().lower()
+        return "arm64" if machine in ("arm64", "aarch64") else "x64"
+    resolved = _ARCH_ALIASES.get(arch.lower())
+    if resolved is None:
+        raise ValueError(f"Unsupported Windows trampoline architecture: {arch!r}")
+    return resolved
 
 
-def write_trampoline(dest: Path, target: Path, args: Sequence[str] = ()) -> Path:
+@functools.lru_cache(maxsize=2)
+def _stub_bytes(arch: str) -> bytes:
+    return _STUB_PATHS[arch].read_bytes()
+
+
+def write_trampoline(
+    dest: Path, target: Path, args: Sequence[str] = (), *, arch: str = ""
+) -> Path:
     """Write a native Windows ``.exe`` trampoline at *dest* forwarding to *target*.
 
     Any existing symlink or file at *dest* is unlinked before writing so the
     write never follows an existing link. Returns *dest*.
     """
+    resolved_arch = _resolve_arch(arch)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.is_symlink() or dest.exists():
         dest.unlink()
     prefix = format_command_prefix(target, args)
     payload = str(target).encode("utf-8") + b"\x00" + prefix.encode("utf-8")
     footer = struct.pack("<I", len(payload)) + TRAILER_MAGIC
-    dest.write_bytes(_stub_bytes() + payload + footer)
+    dest.write_bytes(_stub_bytes(resolved_arch) + payload + footer)
     return dest
 
 

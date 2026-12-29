@@ -164,11 +164,7 @@ Depends on: Phase 2
 
 ### Phase 4: Single-file atomic `.toolroom/state.cbor`, legacy shim deletion, and ARM64 Windows PE trampoline
 
-Status: pending
-Depends on: Phase 3
-
-#### Deliverables
-- Replace `.toolroom/toolroom.json`, `.toolroom/receipts/*.json`, `.toolroom/bin/.links.json`, and `.toolroom/stubs.json` with a single deterministic-CBOR file `.toolroom/state.cbor` (`ENV_STATE = "state.cbor"`, `STATE_SCHEMA = 1`) encoded with `livery.strongroom.cbor`:
+Status: landed `.toolroom/receipts/*.json`, `.toolroom/bin/.links.json`, and `.toolroom/stubs.json` with a single deterministic-CBOR file `.toolroom/state.cbor` (`ENV_STATE = "state.cbor"`, `STATE_SCHEMA = 1`) encoded with `livery.strongroom.cbor`:
   - Top-level map keys (exact RFC 8949 length-first deterministic key order keeps the entire hot header strictly ahead of `receipts` so streaming readers such as `livery_cbor::Reader<'a>` extract `fp`, `paths`, `env`, and `lock_sha` with zero allocation on warm `toolroom run` / `toolroom env`):
     - `"fp": bstr(32)` (len 2): path-independent environment fingerprint computed as `sha256(cbor.encode({"host": host, "tools": {tool_name: {...}}}))` over sorted `tool_name` with `{"answered": tstr, "digest": bstr(32), "entry_points": [tstr], "kind": tstr, "mode": tstr, "source": tstr, "version": tstr}` (empty defaults omitted, zero filesystem paths or `mtime_ns`). Expose `Env.fingerprint() -> bytes | None`.
     - `"env": {tstr: tstr}` (len 3): pre-merged environment variables, folded in sorted `tool_name` ASCII order, later tool winning.
@@ -211,11 +207,19 @@ Depends on: Phase 3
   - Extend `packages/toolroom/trampoline/build_trampoline.py` to support `--target=aarch64-pc-windows-msvc` (`IMAGE_FILE_MACHINE_ARM64 = 0xAA64` and ARM64 COFF relocations) alongside `x86_64-pc-windows-msvc` (`0x8664`), emit deterministic `_trampoline_arm64.exe` beside `_trampoline_x64.exe`, and dispatch in `_trampoline.py` by target/host architecture (`windows-arm64` vs `windows-x64`).
 
 #### Acceptance
-- [ ] `fm check` passes green across all affected packages, including tests asserting identical `state.cbor` bytes regardless of `supply_many` completion order, cross-worktree identical `Env.fingerprint()`, `tree` persistence, mode-exact `receipt_gap()` without `shutil.which` fallback, warm `system` stat-stamp reuse, unconditional Windows PE32+ trampolines, and `--isolated` `PATH` emission across POSIX, PowerShell, and MSYS.
-- [ ] `fm layering.graph` passes green.
-- [ ] `fm docs.build` passes green.
-- [ ] `git grep -i 'toolenv' -- packages/ ':!**/CHANGELOG.md'` returns no matches.
-- [ ] `git grep -n -E 'receipts_dir|bin/\.links\.json|toolroom\.json|\.toolroom/stubs\.json' -- packages/workshop/src packages/extensions/*/src` returns no matches.
+- [x] `fm check` passes green across all affected packages, including tests asserting identical `state.cbor` bytes regardless of `supply_many` completion order, cross-worktree identical `Env.fingerprint()`, `tree` persistence, mode-exact `receipt_gap()` without `shutil.which` fallback, warm `system` stat-stamp reuse, unconditional Windows PE32+ trampolines, and `--isolated` `PATH` emission across POSIX, PowerShell, and MSYS.
+- [x] `fm layering.graph` passes green.
+- [x] `fm docs.build` passes green.
+- [x] `git grep -i 'toolenv' -- packages/ ':!**/CHANGELOG.md'` returns no matches.
+- [x] `git grep -n -E 'receipts_dir|bin/\.links\.json|toolroom\.json|\.toolroom/stubs\.json' -- packages/workshop/src packages/extensions/*/src` returns no matches.
+
+#### Audit
+- Replaced `.toolroom/toolroom.json`, `.toolroom/receipts/*.json`, `.toolroom/bin/.links.json`, and `.toolroom/stubs.json` with single-file atomic `.toolroom/state.cbor` (`ENV_STATE = "state.cbor"`, `STATE_SCHEMA = 1`) carrying the length-first hot header (`fp`, `env`, `host`, `links`, `paths`, optional `stubs`, `schema`, optional `lock_sha`, `receipts`, optional `lock_path` / `config_path`), native `uint64` `Stamp` fields, raw 32-byte `digest` and `tree` fields, and always-populated sorted unique `entry_points`.
+- Added deterministic `packages/toolroom/src/livery/toolroom/_trampoline_arm64.exe` (4,096 bytes, SHA-256 `1247de7d7a6e6adc00ff8edc2203e87f00cbd5e49ebde9586938e3f2bbe7503c`) alongside `_trampoline_x64.exe` with `arch` dispatch in `_trampoline.py` and `--arch=x64|arm64|all` in `build_trampoline.py`.
+- Implemented mode-exact `receipt_gap()` with zero `shutil.which` fallback, warm `system` stat-stamp caching, `system_base_paths()` and `--isolated` `PATH` emission, `toolroom status [target] [--json]`, `ToolroomError` codes on `EnvError` and `StoreError`, `LAYOUT_VERSION = 1` with `toolroom-v1-` CI cache keys, and legacy shim deletion across `toolroom`, `workshop`, `lodge`, and extensions.
+- Fixed sorted multi-entry-point binary resolution in `packages/workshop/src/livery/workshop/_tools.py` (`try_deployed_tool` preferring `(tool, tool.replace("_", "-"))` over sorted `entry_points`, preventing `cmake` from resolving to interactive `ccmake`) and added `_resolve_receipt_binary` in `packages/lodge/src/livery/lodge/_tools.py` (without consulting `env.bin_dir`), plus regression tests in `test_tools_materialise.py` and `test_lodge_cov_tools_config.py`.
+- Blocked live forge lookups in `packages/toolroom-registry/tests/toolroom_registry_readings.py` (`isolate()`).
+- Verified `fm check` (`ok check`, 6m57s, 0 toolroom coverage hints), `fm sync`, `fm format.ruff`, `fm lint.ruff`, `fm typecheck`, `fm layering.graph`, `fm docs.build`, `TOOLENV_CLEAN`, `SRC_CLEAN`, and zero em-dash or `\bv2\b` diff matches.
 
 ---
 

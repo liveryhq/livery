@@ -575,9 +575,8 @@ def runtime_manifest_version(package: Package) -> str:
     return ""
 
 
-#: Environment directory names kept in sync without loading the tool store.
+#: Environment directory name kept in sync without loading the tool store.
 _DEFAULT_ENV_DIR = ".toolroom"
-LEGACY_ENV_DIR = ".toolenv"
 
 #: Reserved top-level directory names refused in ``[workspace] package-roots``.
 RESERVED_PACKAGE_ROOTS: frozenset[str] = frozenset(
@@ -590,7 +589,6 @@ RESERVED_PACKAGE_ROOTS: frozenset[str] = frozenset(
         ".agents",
         ".venv",
         _DEFAULT_ENV_DIR,
-        LEGACY_ENV_DIR,
         "tests",
         "docs",
         "notes",

@@ -6,8 +6,8 @@ stubs from locked tool records:
 - **Layer 1 (language-neutral)**: the closed Surface IR, `[toolroom.stubs]`
   configuration and validation, surgical TOML patching rules, shared
   surface resolution (commandless-tool filtering and `env = true` nearest
-  observation fallback), and the target-keyed `.toolroom/stubs.json`
-  receipt (`schema = 1`).
+  observation fallback), and the target-keyed `stubs` section inside
+  `.toolroom/state.cbor`.
 - **Layer 2 (per-language target)**: rendering rules that map Layer 1
   data to target-language stub files. This version specifies the
   `python` (`.pyi`) target.
@@ -41,9 +41,9 @@ Any option name failing this pattern is refused.
 
 ### IR nodes
 
-- `Option`: `name`, `flags`, `negation`, `help`, `type_name` (normalized
-  via `normalize_option_type`), `default`, `choices`, `since`, `until`,
-  `not_on`, and `optional_value` (`bool`).
+- `Option`: `name`, `flags`, `negation`, `help`, `type_name` (from
+  `OPTION_TYPES`), `default`, `choices`, `since`, `until`, `not_on`, and
+  `optional_value` (`bool`).
 - `Verb`: `name` (dotted path such as `"compose.up"`, or `""` for the
   root command), `help`, `options`, `not_on`, `wraps`, `positional`
   (`"any"`, `"none"`, or `"required"`), and `lead` (name of the required
@@ -140,53 +140,50 @@ When reconciling one or more active targets against `toolroom.lock`:
 4. Tools without an observation (and `__cause__ is None`) are recorded
    in `skipped[name] = reason` instead of aborting.
 
-## Target-keyed receipt (`.toolroom/stubs.json`)
+## Target-keyed stub state (`state.cbor` `"stubs"`)
 
-Each project stores stub freshness metadata at `.toolroom/stubs.json`
-with `schema = 1`:
+Each project stores stub freshness state under the optional `"stubs"`
+map inside `.toolroom/state.cbor` (omitted when empty):
 
 ```json
 {
-  "schema": 1,
+  "digest": "sha256:<64hex>",
   "targets": {
     "python": {
-      "out": "typings",
-      "source": "<source_mark>",
-      "lock": "sha256:<hex>",
-      "locked": ["ruff"],
-      "tools": ["ruff"],
-      "written": [
+      "dir": "typings",
+      "files": [
         "typings/livery/tools_stubs/handles.pyi",
         "typings/livery/tools_stubs/stubs/__init__.pyi",
         "typings/livery/tools_stubs/stubs/ruff.pyi"
-      ]
+      ],
+      "source": "<source_mark>",
+      "tools": ["ruff"]
     }
   }
 }
 ```
 
+In CBOR, `"digest"` is stored as a raw 32-byte `bstr(32)` SHA-256 of
+`toolroom.lock` bytes.
+
 Rules:
 
 - Updating or removing one target MUST preserve all sibling entries
   under `"targets"`.
-- Writing or removing stubs unlinks any legacy
-  `<root>/.workshop/state/stubs.json` file (leaving `.workshop/state`
-  intact).
-- Removing a target, disabling it via `""`, or changing its `out`
+- Removing a target, disabling it via `""`, or changing its `dir`
   directory deletes every project-relative file listed in previous
-  `targets.<target>.written` (after verifying the resolved path stays
+  `targets.<target>.files` (after verifying the resolved path stays
   strictly inside `root`) and prunes now-empty parent directories up to
-  `<root>/<old_out>`.
-- If removing a target leaves `"targets"` empty, `.toolroom/stubs.json`
-  is removed.
+  `<root>/<old_dir>`.
+- If removing a target leaves `"targets"` empty, `"stubs"` is omitted
+  from `state.cbor` (and `state.cbor` is removed when no receipts exist).
 - **Standing cache fast-path**: when `locked` is non-empty, skip opening
-  the catalogue for a target if `entry["out"] == out_rel`,
-  `entry["source"] == mark`, `entry["lock"] == lock_digest`,
-  `entry["locked"] == locked_names`, `entry["tools"] == locked_names`
-  (so skipped tools force re-read and re-report), every file listed in
-  `entry["written"]` exists on disk, and target-specific presence checks
-  pass (for `python`, `stubs/*.pyi` stems minus `"__init__"` equals
-  `set(tools)`).
+  the catalogue for a target if `stubs["digest"] == lock_digest`,
+  `entry["dir"] == out_rel`, `entry["source"] == mark`,
+  `entry["tools"] == locked_names` (so skipped tools force re-read and
+  re-report), every file listed in `entry["files"]` exists on disk, and
+  target-specific presence checks pass (for `python`, `stubs/*.pyi`
+  stems minus `"__init__"` equals `set(tools)`).
 
 ## Target: python (`.pyi`)
 
@@ -195,10 +192,6 @@ Output layout under `<out>/livery/tools_stubs/`:
 - `handles.pyi`: typed handle bindings for each rendered tool
 - `stubs/__init__.pyi`: empty marker file
 - `stubs/<name>.pyi`: one stub module per rendered tool
-
-Legacy directories `<out>/livery/toolroom` and
-`<out>/livery/tools_stubs/tools` are removed during reconciliation and
-cleanup.
 
 ### Class and parameter naming
 

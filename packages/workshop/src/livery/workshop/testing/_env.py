@@ -85,10 +85,11 @@ def materialise_test_env(
     )
     try:
         src_receipts = tool_receipts(source_root)
-    except ValueError:
+    except (EnvError, ValueError):
         src_receipts = {}
 
     dst_env = tool_env(dummy_root)
+    dst_receipts = dst_env.receipts()
     satisfied: list[str] = []
     remaining: list[str] = []
     for name in wanted:
@@ -103,7 +104,7 @@ def materialise_test_env(
                 )
             )
         ):
-            receipt.save(dst_env.receipts_dir / f"{name}.json")
+            dst_receipts[name] = receipt
             if receipt.mode == "link":
                 _link_matching_bins(
                     bin_dir(source_root), bin_dir(dummy_root), receipt.entry_points
@@ -111,6 +112,8 @@ def materialise_test_env(
             satisfied.append(name)
         else:
             remaining.append(name)
+    if satisfied:
+        dst_env.write_receipts(dst_receipts, host=host)
 
     if not remaining:
         return tuple(satisfied)

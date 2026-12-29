@@ -30,12 +30,12 @@ import sys
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from io import BytesIO
 from pathlib import Path
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 from livery.strongroom import (
     Digest,
@@ -50,6 +50,7 @@ from livery.strongroom import (
     digest_of,
 )
 from livery.strongroom import Store as ObjectStore
+from livery.toolroom._errors import ToolroomError
 from livery.toolroom._exclusive import exclusive
 from livery.toolroom._fetch import UnpackError, fetch_bytes, unpack
 from livery.toolroom._home import TOOLS, Home, short_digest
@@ -82,9 +83,6 @@ BY = _by()
 DEPLOYMENT = "deployment"
 """The key beside a `tools/` ref naming the deployment that produced its tree."""
 
-LINKS = ".links.json"
-"""The manifest a bin directory keeps of the links the engine made there."""
-
 DEFAULT_WORKERS = 6
 """Default maximum number of concurrent tool supplies or mirror downloads."""
 
@@ -99,8 +97,32 @@ DELEGATED_MARKER = ".toolroom-complete"
 _UNPINNED_MARKER = "unpinned"
 
 
-class StoreError(Exception):
+class StoreError(ToolroomError):
     """A tool the store cannot supply; the message names the tool and the reason."""
+
+    CODES: ClassVar[tuple[str, ...]] = (
+        "archive_extract_failed",
+        "checksum_mismatch",
+        "deployment_required",
+        "entry_point_missing",
+        "graph_unreadable",
+        "installer_failed",
+        "invalid_host",
+        "invalid_root",
+        "missing_env_bin",
+        "missing_installer",
+        "missing_npm",
+        "missing_runtime",
+        "missing_view",
+        "offline_miss",
+        "origin_unreachable",
+        "path_escape",
+        "probe_failed",
+        "rename_source_missing",
+        "tool_not_found",
+        "unsupported_kind",
+        "view_conflict",
+    )
 
 
 @dataclass(frozen=True)
@@ -427,7 +449,8 @@ def npm_cli(node: Path) -> Path:
         if candidate.is_file():
             return candidate
     raise StoreError(
-        f"{node}: no npm beside it; looked for {candidates[0]} and {candidates[1]}"
+        f"{node}: no npm beside it; looked for {candidates[0]} and {candidates[1]}",
+        code="missing_npm",
     )
 
 
@@ -710,7 +733,10 @@ class Store:
         self.home: Home = home
         self.host: str = host or _default_host()
         if self.host not in HOSTS:
-            raise StoreError(f"host {self.host!r} is not one of {', '.join(HOSTS)}")
+            raise StoreError(
+                f"host {self.host!r} is not one of {', '.join(HOSTS)}",
+                code="invalid_host",
+            )
         self.offline: bool = offline
         if progress is silent:
             self._progress: Progress = silent
@@ -871,7 +897,8 @@ class Store:
                 lock_key = _graph_marker(graph)
             except OSError as error:
                 raise StoreError(
-                    f"{name} {version}: graph file {graph} cannot be read ({error})"
+                    f"{name} {version}: graph file {graph} cannot be read ({error})",
+                    code="graph_unreadable",
                 ) from None
         with exclusive(self.home.lock(name, version, lock_key), waiting=waiting):
             return self._supply(
@@ -1043,19 +1070,22 @@ class Store:
         if kind in DOWNLOAD_KINDS:
             if deployment is None:
                 raise StoreError(
-                    f"{name}: a {kind} needs its deployment to be supplied"
+                    f"{name}: a {kind} needs its deployment to be supplied",
+                    code="deployment_required",
                 )
             return self._supply_download(name, kind, version, deployment)
         if kind == "pypi":
             if installer_exe is None:
                 raise StoreError(
                     f"{name}: a pypi tool needs uv; lock uv first, and hand its"
-                    " executable over"
+                    " executable over",
+                    code="missing_installer",
                 )
             if runtime_exe is None:
                 raise StoreError(
                     f"{name}: a pypi tool needs python; lock python first, and hand"
-                    " its executable over"
+                    " its executable over",
+                    code="missing_runtime",
                 )
             return self._supply_uv_tool(
                 name,
@@ -1070,7 +1100,8 @@ class Store:
             if runtime_exe is None:
                 raise StoreError(
                     f"{name}: an npm tool needs {runs_on}; lock {runs_on} first, and"
-                    " hand its executable over"
+                    " hand its executable over",
+                    code="missing_runtime",
                 )
             return self._supply_npm(
                 name, version, package or name, runs_on, runtime_exe, graph
@@ -1079,7 +1110,8 @@ class Store:
             if runtime_exe is None:
                 raise StoreError(
                     f"{name}: a dotnet tool needs dotnet; lock dotnet first, and"
-                    " hand its executable over"
+                    " hand its executable over",
+                    code="missing_runtime",
                 )
             return self._supply_dotnet(name, version, package or name, runtime_exe)
         if kind == "system":
@@ -1095,7 +1127,8 @@ class Store:
             )
         raise StoreError(
             f"{name}: kind {kind!r} is delegated to its tool and not supplied"
-            " through the store yet"
+            " through the store yet",
+            code="unsupported_kind",
         )
 
     def _probe_download(
@@ -1193,7 +1226,8 @@ class Store:
         if tool_dir.exists() and any(tool_dir.iterdir()):
             raise StoreError(
                 f"{name} {version}: {tool_dir} exists and is not the store's"
-                " view; the store never removes what it did not create"
+                " view; the store never removes what it did not create",
+                code="view_conflict",
             )
         tool_dir.parent.mkdir(parents=True, exist_ok=True)
         intent.write_text(str(tree_digest), encoding="utf-8")
@@ -1394,7 +1428,8 @@ class Store:
             shutil.rmtree(tool_dir, ignore_errors=True)
             raise StoreError(
                 f"{name} {version}: `{' '.join(argv)}` exited {code} and left"
-                f" {'no launcher' if code == 0 else 'nothing'} in {bin_dir}"
+                f" {'no launcher' if code == 0 else 'nothing'} in {bin_dir}",
+                code="installer_failed",
             )
         inside = tool_dir.resolve()
         for launcher in launchers:
@@ -1404,7 +1439,8 @@ class Store:
                 raise StoreError(
                     f"{name} {version}: {runtime} placed {launcher} outside"
                     f" {tool_dir}, at {target}; the store runs nothing it did not"
-                    " place"
+                    " place",
+                    code="path_escape",
                 )
         _write_delegated_marker(tool_dir, marker)
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
@@ -1458,7 +1494,8 @@ class Store:
             shutil.rmtree(tool_dir, ignore_errors=True)
             raise StoreError(
                 f"{name} {version}: `{' '.join(argv)}` exited {code} and left"
-                f" {'no launcher' if code == 0 else 'nothing'} in {bin_dir}"
+                f" {'no launcher' if code == 0 else 'nothing'} in {bin_dir}",
+                code="installer_failed",
             )
         _write_delegated_marker(tool_dir, _UNPINNED_MARKER)
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
@@ -1540,7 +1577,8 @@ class Store:
             shutil.rmtree(tool_dir, ignore_errors=True)
             raise StoreError(
                 f"{name} {version}: `{' '.join(argv)}` exited {code} and left"
-                f" {'no launcher' if code == 0 else 'nothing'} in {bin_dir}"
+                f" {'no launcher' if code == 0 else 'nothing'} in {bin_dir}",
+                code="installer_failed",
             )
         _write_delegated_marker(tool_dir, marker)
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
@@ -1595,7 +1633,8 @@ class Store:
                 f" {'no launcher' if code == 0 else 'nothing'} in {made}; the graph"
                 f" at {graph} is what this version installs, so a runtime it has"
                 f" no build for is the usual reason; `fm toolroom.lock --relock={name}`"
-                " resolves it again"
+                " resolves it again",
+                code="installer_failed",
             )
         bin_dir = tool_dir / "bin"
         wanted = _package_bins(tool_dir, package)
@@ -1604,12 +1643,14 @@ class Store:
             cmds = [one for one in names if one.lower().endswith(".cmd")]
             if cmds:
                 names = cmds
+        arch = "arm64" if self.host == "windows-arm64" else "x64"
         for script in names:
-            if not _place_npm_bin(made, bin_dir, script):
+            if not _place_npm_bin(made, bin_dir, script, arch=arch):
                 shutil.rmtree(tool_dir, ignore_errors=True)
                 raise StoreError(
                     f"{name} {version}: {package} declares {script}, which the"
-                    f" install did not write to {made}"
+                    f" install did not write to {made}",
+                    code="entry_point_missing",
                 )
         _write_delegated_marker(tool_dir, marker)
         return Ensured(
@@ -1657,7 +1698,8 @@ class Store:
         if run_installer(made, {}) != 0:
             shutil.rmtree(tool_dir, ignore_errors=True)
             raise StoreError(
-                f"{name} {version}: `{' '.join(made)}` made no environment"
+                f"{name} {version}: `{' '.join(made)}` made no environment",
+                code="installer_failed",
             )
         argv = [
             str(uv_exe),
@@ -1680,14 +1722,16 @@ class Store:
                 f"{name} {version}: `{' '.join(argv)}` exited {code}; the graph"
                 f" at {graph} is what this version installs, so an artifact that"
                 " does not match it, or a runtime it has no build for, is the"
-                f" reason; `fm toolroom.lock --relock={name}` resolves it again"
+                f" reason; `fm toolroom.lock --relock={name}` resolves it again",
+                code="installer_failed",
             )
         wanted = _console_scripts(venv, package)
         if not wanted:
             shutil.rmtree(tool_dir, ignore_errors=True)
             raise StoreError(
                 f"{name} {version}: {package} declares no console script, so the"
-                " install offers nothing to run"
+                " install offers nothing to run",
+                code="entry_point_missing",
             )
         scripts_dir = _venv_bin(venv)
         for script in wanted:
@@ -1696,7 +1740,8 @@ class Store:
                 shutil.rmtree(tool_dir, ignore_errors=True)
                 raise StoreError(
                     f"{name} {version}: {package} declares {script}, which its"
-                    f" install did not write to {scripts_dir}"
+                    f" install did not write to {scripts_dir}",
+                    code="entry_point_missing",
                 )
             shutil.copy2(source, bin_dir / source.name)
         launchers = _launchers(bin_dir)
@@ -1736,14 +1781,16 @@ class Store:
             checked = ", ".join(candidates)
             raise StoreError(
                 f"{name}: not on PATH (checked {checked}); a system tool is the"
-                " machine's own and the store installs nothing for it"
+                " machine's own and the store installs nothing for it",
+                code="tool_not_found",
             )
         probe_args = list(version_args) if version_args else ["--version"]
         reported = _version_in(read_version([found, *probe_args]))
         mismatch = _probe_mismatch(reported, min_version, constraints)
         if mismatch:
             raise StoreError(
-                f"{name}: {found} reports {reported or 'no version'}, {mismatch}"
+                f"{name}: {found} reports {reported or 'no version'}, {mismatch}",
+                code="probe_failed",
             )
         return Ensured(
             name,
@@ -1775,19 +1822,22 @@ class Store:
         self._progress(Event(name, version, "probe"))
         if env_bin is None:
             raise StoreError(
-                f"{name}: no environment bin directory was provided for an env tool"
+                f"{name}: no environment bin directory was provided for an env tool",
+                code="missing_env_bin",
             )
         found = find_in_env_bin(env_bin, name, package=package)
         if found is None:
             raise StoreError(
                 f"{name}: not in {env_bin}; an env tool is supplied by the language"
-                " environment and the store installs nothing for it"
+                " environment and the store installs nothing for it",
+                code="tool_not_found",
             )
         reported = _version_in(read_version([str(found), "--version"]))
         mismatch = _probe_mismatch(reported, min_version, constraints)
         if mismatch:
             raise StoreError(
-                f"{name}: {found} reports {reported or 'no version'}, {mismatch}"
+                f"{name}: {found} reports {reported or 'no version'}, {mismatch}",
+                code="probe_failed",
             )
         return Ensured(
             name,
@@ -1807,7 +1857,8 @@ class Store:
             if self.offline:
                 raise StoreError(
                     f"{name}@{version}: {digest} is in no source and the store is"
-                    f" offline; {url} would have satisfied it ({miss})"
+                    f" offline; {url} would have satisfied it ({miss})",
+                    code="offline_miss",
                 ) from None
         self._progress(Event(name, version, "fetch", url))
         try:
@@ -1815,14 +1866,16 @@ class Store:
         except (Unreachable, OSError) as error:
             raise StoreError(
                 f"{name}@{version}: the origin {url} did not answer ({error}); the"
-                " artifact is in no source either"
+                " artifact is in no source either",
+                code="origin_unreachable",
             ) from None
         try:
             self._objects.land(BytesIO(data), expected=digest)
         except IntegrityError as error:
             raise StoreError(
                 f"{name}@{version}: the origin {url} served bytes that are not"
-                f" {digest}; refused ({error})"
+                f" {digest}; refused ({error})",
+                code="checksum_mismatch",
             ) from None
         return self._objects.path(digest)
 
@@ -1848,7 +1901,8 @@ class Store:
                 unpack(artifact, into, name=_archive_name(url), format=form)
             except UnpackError as error:
                 raise StoreError(
-                    f"{name}: the archive at {url} will not extract: {error}"
+                    f"{name}: the archive at {url} will not extract: {error}",
+                    code="archive_extract_failed",
                 ) from None
             return
         with tempfile.TemporaryDirectory(prefix="unpack-", dir=into.parent) as sub:
@@ -1858,18 +1912,23 @@ class Store:
                 unpack(artifact, raw_dir, name=_archive_name(url), format=form)
             except UnpackError as error:
                 raise StoreError(
-                    f"{name}: the archive at {url} will not extract: {error}"
+                    f"{name}: the archive at {url} will not extract: {error}",
+                    code="archive_extract_failed",
                 ) from None
             raw_base = raw_dir.resolve()
             hoisted = (raw_base / root).resolve()
             if not hoisted.is_relative_to(raw_base) or hoisted == raw_base:
-                raise StoreError(f"{name}: root {root!r} escapes the install directory")
+                raise StoreError(
+                    f"{name}: root {root!r} escapes the install directory",
+                    code="path_escape",
+                )
             if not hoisted.is_dir():
                 found = (
                     ", ".join(sorted(p.name for p in raw_dir.iterdir())) or "nothing"
                 )
                 raise StoreError(
-                    f"{name}: the archive has no root {root!r}; it holds {found}"
+                    f"{name}: the archive has no root {root!r}; it holds {found}",
+                    code="invalid_root",
                 )
             for member in list(hoisted.iterdir()):
                 shutil.move(str(member), into / member.name)
@@ -1884,7 +1943,8 @@ class Store:
             placed = (base / deployment.file).resolve()
             if not placed.is_relative_to(base) or placed == base:
                 raise StoreError(
-                    f"{name}: file {deployment.file!r} escapes the install directory"
+                    f"{name}: file {deployment.file!r} escapes the install directory",
+                    code="path_escape",
                 )
             placed.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(artifact, placed)
@@ -1994,32 +2054,38 @@ class Store:
         matched = self._views_for(name, version, deployment)
         if not matched:
             tool_dir = self.home.tool_dir(name, version, deployment)
-            raise StoreError(f"{name} {version}: no view at {tool_dir} to mend")
+            raise StoreError(
+                f"{name} {version}: no view at {tool_dir} to mend",
+                code="missing_view",
+            )
         for tool_dir, stale in matched:
             self._populate_view(name, version, stale.tree, tool_dir)
 
     # --- the bin directory ---------------------------------------------------
 
-    def link(self, ensured: Iterable[Ensured], into: Path) -> tuple[Path, ...]:
+    def link(
+        self,
+        ensured: Iterable[Ensured],
+        into: Path,
+        *,
+        previous: Sequence[str] = (),
+    ) -> tuple[Path, ...]:
         """Fill *into* with one link per executable the installs put on PATH.
 
-        A link is a symlink where the platform allows one and a
-        launcher where it refuses; `LINKS` in *into* records what the
-        engine made, and a link it did not make is never removed. A
-        name two installs both offer goes to the first.
+        A link is a symlink on POSIX (with launcher fallback) and a PE32+
+        trampoline on Windows (`.cmd` for batch scripts). Any stale entries
+        listed in *previous* are removed first; files not listed in *previous*
+        are never touched. A name two installs both offer goes to the first.
 
         Returns:
             The links made, in order.
         """
         into.mkdir(parents=True, exist_ok=True)
-        manifest = into / LINKS
-        previous: list[str] = (
-            json.loads(manifest.read_text("utf-8")) if manifest.is_file() else []
-        )
         for name in previous:
             stale = into / name
             if stale.is_symlink() or stale.is_file():
                 stale.unlink()
+        arch = "arm64" if self.host == "windows-arm64" else "x64"
         made: list[Path] = []
         names: set[str] = set()
         for item in ensured:
@@ -2031,11 +2097,10 @@ class Store:
                 if not candidate.is_file() or candidate.name in names:
                     continue
                 link = into / candidate.name
-                placed = _make_link(candidate, link)
+                placed = _make_link(candidate, link, arch=arch)
                 names.add(candidate.name)
                 made.append(placed)
                 self._progress(Event(item.name, item.version, "link", str(placed)))
-        manifest.write_text(json.dumps([p.name for p in made]) + "\n", encoding="utf-8")
         return tuple(made)
 
     # --- emission ------------------------------------------------------------
@@ -2194,11 +2259,15 @@ def _hoist_root(name: str, root_rel: str, into: Path) -> None:
     base = into.resolve()
     hoisted = (base / root_rel).resolve()
     if not hoisted.is_relative_to(base) or hoisted == base:
-        raise StoreError(f"{name}: root {root_rel!r} escapes the install directory")
+        raise StoreError(
+            f"{name}: root {root_rel!r} escapes the install directory",
+            code="path_escape",
+        )
     if not hoisted.is_dir():
         found = ", ".join(sorted(p.name for p in into.iterdir())) or "nothing"
         raise StoreError(
-            f"{name}: the archive has no root {root_rel!r}; it holds {found}"
+            f"{name}: the archive has no root {root_rel!r}; it holds {found}",
+            code="invalid_root",
         )
     with tempfile.TemporaryDirectory(prefix="hoist-", dir=into.parent) as sub:
         staged = Path(sub) / "kept"
@@ -2248,13 +2317,15 @@ def _require_entry_points(
             if not target.is_relative_to(base) or target == base:
                 raise StoreError(
                     f"{name} {version} on {host}: {label} {entry!r} escapes the"
-                    " install directory"
+                    " install directory",
+                    code="path_escape",
                 )
             if not target.is_file():
                 raise StoreError(
                     f"{name} {version} on {host}: the declared {label}"
                     f" {entry!r} is not in the extracted tree; the record's"
-                    " annotation and the artifact disagree"
+                    " annotation and the artifact disagree",
+                    code="entry_point_missing",
                 )
 
 
@@ -2289,12 +2360,14 @@ def _apply_renames(name: str, version: str, deployment: Deployment, into: Path) 
         if not source.is_relative_to(root) or not target.is_relative_to(root):
             raise StoreError(
                 f"{name} {version}: rename {src_rel!r} -> {dst_rel!r} escapes the"
-                " install directory"
+                " install directory",
+                code="path_escape",
             )
         if not source.exists():
             raise StoreError(
                 f"{name} {version}: rename source {src_rel!r} is missing from the"
-                " unpacked artifact"
+                " unpacked artifact",
+                code="rename_source_missing",
             )
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(source), str(target))
@@ -2315,7 +2388,8 @@ def _apply_shims(name: str, version: str, deployment: Deployment, into: Path) ->
             ):
                 raise StoreError(
                     f"{name} {version}: shim {link_name!r} -> {target_name!r}"
-                    " escapes the install directory"
+                    " escapes the install directory",
+                    code="path_escape",
                 )
             if not link.exists():
                 link.parent.mkdir(parents=True, exist_ok=True)
@@ -2325,18 +2399,21 @@ def _apply_shims(name: str, version: str, deployment: Deployment, into: Path) ->
         if not link.is_relative_to(base) or link == base:
             raise StoreError(
                 f"{name} {version}: shim {link_name!r} -> {target_name!r}"
-                " escapes the install directory"
+                " escapes the install directory",
+                code="path_escape",
             )
         if Path(target_name).is_absolute():
             raise StoreError(
                 f"{name} {version}: shim {link_name!r} -> {target_name!r}"
-                " escapes the install directory"
+                " escapes the install directory",
+                code="path_escape",
             )
         resolved_target = (link.parent / target_name).resolve()
         if not resolved_target.is_relative_to(base) or resolved_target == base:
             raise StoreError(
                 f"{name} {version}: shim {link_name!r} -> {target_name!r}"
-                " escapes the install directory"
+                " escapes the install directory",
+                code="path_escape",
             )
         if link.is_symlink() or link.exists():
             continue
@@ -2440,7 +2517,9 @@ def _script_file(scripts_dir: Path, script: str) -> Path | None:
     return None
 
 
-def _place_npm_bin(made: Path, bin_dir: Path, script: str) -> bool:
+def _place_npm_bin(
+    made: Path, bin_dir: Path, script: str, *, arch: str = "x64"
+) -> bool:
     """Expose *script* from `node_modules/.bin` (*made*) in *bin_dir*.
 
     On POSIX, a symlink preserves npm's relative module resolution: a
@@ -2454,16 +2533,16 @@ def _place_npm_bin(made: Path, bin_dir: Path, script: str) -> bool:
         cmd_name = script if script.lower().endswith(".cmd") else f"{script}.cmd"
         cmd = made / cmd_name
         if cmd.is_file():
-            _launcher(cmd, bin_dir / cmd_name)
+            _launcher(cmd, bin_dir / cmd_name, arch=arch)
             return True
     source = made / script
     if not source.exists():
         return False
-    _make_link(source, bin_dir / script)
+    _make_link(source, bin_dir / script, arch=arch)
     return True
 
 
-def _make_link(target: Path, link: Path) -> Path:
+def _make_link(target: Path, link: Path, *, arch: str = "x64") -> Path:
     """A symlink to *target* at *link*, or a launcher where the platform refuses.
 
     On Windows, native executables always use a PE32+ trampoline ``.exe``
@@ -2473,15 +2552,15 @@ def _make_link(target: Path, link: Path) -> Path:
     Mode.
     """
     if sys.platform == "win32":
-        return _launcher(target, link)
+        return _launcher(target, link, arch=arch)
     try:
         symlink(target, link)
         return link
     except OSError:
-        return _launcher(target, link)
+        return _launcher(target, link, arch=arch)
 
 
-def _launcher(target: Path, link: Path) -> Path:
+def _launcher(target: Path, link: Path, *, arch: str = "x64") -> Path:
     """A launcher at *link* that runs *target* with the arguments it got.
 
     On Windows, native executables get a PE32+ trampoline ``.exe`` so
@@ -2498,7 +2577,7 @@ def _launcher(target: Path, link: Path) -> Path:
             )
             return script
         link.with_suffix(".cmd").unlink(missing_ok=True)
-        return write_trampoline(link.with_suffix(".exe"), target)
+        return write_trampoline(link.with_suffix(".exe"), target, arch=arch)
     link.write_text(f'#!/bin/sh\nexec "{target}" "$@"\n', encoding="utf-8")
     link.chmod(link.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return link

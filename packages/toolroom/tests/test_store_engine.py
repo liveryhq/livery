@@ -576,8 +576,8 @@ def test_link_fills_the_bin_directory_and_removes_only_what_it_made(
     if sys.platform != "win32":
         assert (bin_dir / "tool").is_symlink()
         assert os.access(bin_dir / "tool", os.X_OK)
-    # The pins change: only the store's links move; the person's file stays.
-    made = store.link(installs[1:], bin_dir)
+    # The pins change: only the store's links listed in previous move; the person's file stays.
+    made = store.link(installs[1:], bin_dir, previous=[p.name for p in made])
     assert [p.name for p in made] == [f"other{EXE}"]
     assert not (bin_dir / f"tool{EXE}").exists()
     assert (bin_dir / "mine").read_text() == "a person's file"
@@ -728,9 +728,11 @@ def test_link_links_the_declared_entry_points_and_skips_a_name_taken(
     # under sub never reaches the bin directory, README is prose, and
     # the twin's tool is a name already taken.
     assert [p.name for p in made] == [f"tool{EXE}"]
-    # A link the manifest names but that is already gone is no error.
+    # A link named in previous that is already gone is no error.
     (bin_dir / f"tool{EXE}").unlink()
-    assert [p.name for p in store.link(installs, bin_dir)] == [f"tool{EXE}"]
+    assert [p.name for p in store.link(installs, bin_dir, previous=[f"tool{EXE}"])] == [
+        f"tool{EXE}"
+    ]
     # The same install twice contributes its directory once.
     assert store.delta([installs[0], installs[0]]).paths == installs[0].paths
 

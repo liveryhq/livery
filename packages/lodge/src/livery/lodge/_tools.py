@@ -24,6 +24,7 @@ from livery.footman import data_dir, fail
 
 if TYPE_CHECKING:
     from livery.lodge._paths import Lodge
+    from livery.toolroom import ToolReceipt
 
 #: Minimum compatible toolroom floors required by ``livery-lodge``.
 #: ``resolve_lock`` picks the newest signed version satisfying each floor.
@@ -246,6 +247,40 @@ def sync_lodge_tools(
     return {name: entry.version for name, entry in lock.tools.items()}
 
 
+def _exe_candidates(name: str) -> tuple[str, ...]:
+    """Return candidate executable filenames for *name* on this host."""
+    import sys
+
+    if sys.platform == "win32" and not name.lower().endswith((".exe", ".cmd", ".bat")):
+        return (f"{name}.exe", f"{name}.cmd", f"{name}.bat", name)
+    return (name,)
+
+
+def _resolve_receipt_binary(receipt: ToolReceipt, name: str) -> Path | None:
+    """Resolve *name*'s executable from *receipt* without consulting ``env.bin_dir``."""
+    preferred = (name, name.replace("_", "-")) if "_" in name else (name,)
+    ordered = tuple(dict.fromkeys((*preferred, *receipt.entry_points)))
+    candidates = tuple(
+        dict.fromkeys(cand for item in ordered for cand in _exe_candidates(item))
+    )
+    if receipt.source in ("host", "env") and receipt.stamp is not None:
+        stamped = Path(receipt.stamp.path)
+        if stamped.is_file() and stamped.name.lower() in {
+            cand.lower() for cand in candidates
+        }:
+            return stamped
+    search_dirs: list[Path] = [Path(entry) for entry in receipt.paths]
+    if receipt.tool_dir:
+        tool_dir = Path(receipt.tool_dir)
+        search_dirs.extend((tool_dir, tool_dir / "bin"))
+    for directory in search_dirs:
+        for cand in candidates:
+            candidate = directory / cand
+            if candidate.is_file():
+                return candidate
+    return None
+
+
 def binary(
     target: Lodge,
     name: str,
@@ -295,8 +330,8 @@ def binary(
             and receipt.host == native_host
             and receipt.entry_points
         ):
-            candidate = Path(receipt.tool_dir) / receipt.entry_points[0]
-            if candidate.is_file():
+            candidate = _resolve_receipt_binary(receipt, name)
+            if candidate is not None:
                 return candidate
 
     try:
@@ -325,6 +360,9 @@ def binary(
             prov_receipt = materialised[0].receipt
             if prov_receipt is None or not prov_receipt.entry_points:
                 fail(f"tool {name}@{locked.version} declares no entry point executable")
+            resolved = _resolve_receipt_binary(prov_receipt, name)
+            if resolved is not None:
+                return resolved
             return Path(prov_receipt.tool_dir) / prov_receipt.entry_points[0]
 
         store = Store(home, sources=store_sources, offline=offline)

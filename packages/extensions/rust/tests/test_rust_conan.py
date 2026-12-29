@@ -99,28 +99,29 @@ def _write_receipt(
     mode: str,
     tool_dir: Path | str,
     paths: list[str],
-    deployment: str = "sha256:" + "0" * 64,
+    digest: str = "sha256:" + "0" * 64,
     entry_points: list[str] | None = None,
 ) -> None:
-    receipt_dir = root / ".toolroom" / "receipts"
-    receipt_dir.mkdir(parents=True, exist_ok=True)
-    receipt = {
-        "schema": 1,
-        "tool": tool,
-        "version": version,
-        "host": host,
-        "kind": kind,
-        "mode": mode,
-        "deployment": deployment,
-        "tool_dir": str(tool_dir),
-        "paths": paths,
-        "env": {},
-        "entry_points": entry_points or [tool],
-        "source": "store",
-        "answered": "",
-        "stamp": {},
-    }
-    (receipt_dir / f"{tool}.json").write_text(json.dumps(receipt), encoding="utf-8")
+    from livery.toolroom import Env, ToolReceipt
+
+    env = Env.for_project(root)
+    current = env.receipts()
+    current[tool] = ToolReceipt(
+        tool=tool,
+        version=version,
+        host=host,
+        kind=kind,
+        mode=mode,
+        digest=digest,
+        tool_dir=str(tool_dir),
+        paths=tuple(paths),
+        env={},
+        entry_points=tuple(entry_points or [tool]),
+        source="store",
+        answered="",
+        stamp=None,
+    )
+    env.write_receipts(current, host=host)
 
 
 def _try_provision_tool(
@@ -149,7 +150,7 @@ def _try_provision_tool(
         mode="path",
         tool_dir=ensured.tool_dir,
         paths=[str(p) for p in ensured.paths],
-        deployment=str(deployment.digest()) if deployment is not None else "pypi",
+        digest=str(deployment.digest()) if deployment is not None else "",
         entry_points=list(deployment.entry_points)
         if deployment is not None
         else [name],
@@ -230,12 +231,17 @@ def test_resolve_pkgconf_receipt_modes_and_undeployed_refusal(
     with pytest.raises(Failed, match="pkgconf is not on PATH"):
         _conan.resolve_pkgconf(root)
 
-    # Corrupt receipt JSON falls back to PATH / undeployed.
-    receipts = root / ".toolroom" / "receipts"
-    receipts.mkdir(parents=True)
-    (receipts / "pkgconf.json").write_text("{corrupt", encoding="utf-8")
+    # Corrupt state.cbor falls back to PATH / undeployed.
+    from livery.toolroom import Env
+
+    env = Env.for_project(root)
+    env.state_path.parent.mkdir(parents=True, exist_ok=True)
+    env.state_path.write_bytes(b"\xff\xff\xff")
     with pytest.raises(Failed, match="pkgconf is not on PATH"):
         _conan.resolve_pkgconf(root)
+
+    # Clear corrupt state before writing valid receipts.
+    env.clear_receipts()
 
     # Mode "link" resolves .toolroom/bin/pkgconf.
     link_bin = root / ".toolroom" / "bin" / "pkgconf"
@@ -306,7 +312,7 @@ def test_resolve_pkgconf_receipt_modes_and_undeployed_refusal(
         _conan.resolve_pkgconf(root)
 
     # Missing receipt also refuses (no PATH fallback).
-    (receipts / "pkgconf.json").unlink()
+    env.clear_receipts()
     with pytest.raises(Failed, match="pkgconf is not on PATH"):
         _conan.resolve_pkgconf(root)
 

@@ -283,13 +283,15 @@ def test_env_mode_lifecycle_caching_gaps_and_checks(
     receipt = done[0].receipt
     assert receipt is not None
     assert receipt.source == "env"
-    assert receipt.kind == "env"
+    assert receipt.kind == "pypi"
     assert receipt.mode == "none"
     assert receipt.version == "9.1.1"
     assert receipt.answered == "9.1.1"
     assert receipt.tool_dir == str(env_bin)
     assert receipt.paths == ()
-    assert receipt.stamp["path"] == str(pytest_exe)
+    assert receipt.entry_points == (_exe("pytest"),)
+    assert receipt.stamp is not None
+    assert receipt.stamp.path == str(pytest_exe)
     assert done[0].installed is False
     assert not home.uv.exists()
     assert env.check(lock, host=HERE) == {"pytest": ""}
@@ -337,14 +339,14 @@ def test_env_mode_lifecycle_caching_gaps_and_checks(
     store_receipt = ToolReceipt(
         "pytest", "9.2.0", HERE, "pypi", "path", tool_dir=str(env_bin), source="store"
     )
-    store_receipt.save(env.receipts_dir / "pytest.json")
+    env.write_receipts({"pytest": store_receipt}, host=HERE)
     assert env._fresh_env_receipt("pytest", "9.2.0", env_bin, "") is None
     assert env.check(lock_v2, host=HERE) == {
         "pytest": "receipt is from store, lock requires env"
     }
 
-    # Corrupt receipt returns None from _fresh_env_receipt.
-    (env.receipts_dir / "pytest.json").write_text("{bad", encoding="utf-8")
+    # Corrupt state.cbor returns None from _fresh_env_receipt.
+    env.state_path.write_bytes(b"\xff\xfe{bad")
     assert env._fresh_env_receipt("pytest", "9.2.0", env_bin, "") is None
 
     # Floor failure under strict=True and strict=False names the site.
@@ -368,20 +370,20 @@ def test_env_mode_lifecycle_caching_gaps_and_checks(
     assert soft[0].receipt is None and "python.dev-group" in soft[0].failure
 
     # receipt_gap edge cases for source == "env".
-    no_dir = ToolReceipt("pytest", "9.2.0", HERE, "env", "none", source="env")
+    no_dir = ToolReceipt("pytest", "9.2.0", HERE, "pypi", "none", source="env")
     assert "env directory (unset)" in receipt_gap("pytest", no_dir)
     missing_dir = ToolReceipt(
         "pytest",
         "9.2.0",
         HERE,
-        "env",
+        "pypi",
         "none",
         tool_dir=str(tmp_path / "gone"),
         source="env",
     )
     assert "env directory" in receipt_gap("pytest", missing_dir)
     unstamped_ok = ToolReceipt(
-        "pytest", "9.2.0", HERE, "env", "none", tool_dir=str(env_bin), source="env"
+        "pytest", "9.2.0", HERE, "pypi", "none", tool_dir=str(env_bin), source="env"
     )
     assert receipt_gap("pytest", unstamped_ok) == ""
     pytest_exe.unlink()

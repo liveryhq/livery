@@ -329,7 +329,7 @@ def test_materialise_test_env_translates_env_error_to_failed(
     monkeypatch.setattr(_tools, "catalogue", lambda _root, *, offline=False: object())
 
     def _boom(*_args: object, **_kwargs: object) -> object:
-        raise EnvError("store unavailable offline")
+        raise EnvError("store unavailable offline", code="supply_failed")
 
     monkeypatch.setattr(Env, "create", _boom)
     with pytest.raises(Failed, match="store unavailable offline"):

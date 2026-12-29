@@ -1470,11 +1470,6 @@ def _sync_locked_tools(
     tools: tuple[str, ...] = (),
     skip: bool = False,
 ) -> None:
-    from livery.toolroom import LEGACY_ENV_DIR, Env
-
-    legacy_dir = root / LEGACY_ENV_DIR
-    if legacy_dir.is_dir():
-        Env(legacy_dir).remove()
     if skip:
         from livery.toolroom import LOCK_FILE
         from livery.workshop._tools import post_sync_tools

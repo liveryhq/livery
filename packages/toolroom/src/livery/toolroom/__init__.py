@@ -54,7 +54,6 @@ if TYPE_CHECKING:
     from livery.toolroom._elf import ElfAbi as ElfAbi
     from livery.toolroom._elf import inspect_elf as inspect_elf
     from livery.toolroom._engine import DEFAULT_WORKERS as DEFAULT_WORKERS
-    from livery.toolroom._engine import LINKS as LINKS
     from livery.toolroom._engine import DamagedView as DamagedView
     from livery.toolroom._engine import Delta as Delta
     from livery.toolroom._engine import Ensured as Ensured
@@ -69,18 +68,16 @@ if TYPE_CHECKING:
     from livery.toolroom._engine import npm_cli as npm_cli
     from livery.toolroom._engine import silent as silent
     from livery.toolroom._env import DEFAULT_ENV_DIR as DEFAULT_ENV_DIR
-    from livery.toolroom._env import ENV_META as ENV_META
-    from livery.toolroom._env import ENV_SCHEMA as ENV_SCHEMA
-    from livery.toolroom._env import LEGACY_ENV_DIR as LEGACY_ENV_DIR
-    from livery.toolroom._env import LEGACY_ENV_META as LEGACY_ENV_META
-    from livery.toolroom._env import RECEIPT_SCHEMA as RECEIPT_SCHEMA
-    from livery.toolroom._env import STUBS_META as STUBS_META
+    from livery.toolroom._env import ENV_STATE as ENV_STATE
+    from livery.toolroom._env import STATE_SCHEMA as STATE_SCHEMA
     from livery.toolroom._env import Env as Env
     from livery.toolroom._env import EnvError as EnvError
     from livery.toolroom._env import Materialised as Materialised
+    from livery.toolroom._env import Stamp as Stamp
     from livery.toolroom._env import ToolReceipt as ToolReceipt
     from livery.toolroom._env import mode_of as mode_of
     from livery.toolroom._env import receipt_gap as receipt_gap
+    from livery.toolroom._env import system_base_paths as system_base_paths
     from livery.toolroom._errors import ToolroomError as ToolroomError
     from livery.toolroom._fetch import FetchError as FetchError
     from livery.toolroom._fetch import UnpackError as UnpackError
@@ -228,7 +225,6 @@ if TYPE_CHECKING:
     from livery.toolroom._signing import verify_sk_sshsig as verify_sk_sshsig
     from livery.toolroom._signing import verify_ssh_sshsig as verify_ssh_sshsig
     from livery.toolroom._stubs import STUB_TARGETS as STUB_TARGETS
-    from livery.toolroom._stubs import STUBS_SCHEMA as STUBS_SCHEMA
     from livery.toolroom._stubs import Stubbed as Stubbed
     from livery.toolroom._stubs import StubTarget as StubTarget
     from livery.toolroom._stubs import check_stubs as check_stubs
@@ -295,8 +291,7 @@ __all__ = [
     "DEFAULT_INDEX_KEYS",
     "DEFAULT_WORKERS",
     "DOWNLOAD_KINDS",
-    "ENV_META",
-    "ENV_SCHEMA",
+    "ENV_STATE",
     "FORMATS",
     "GLIBC_LOADERS",
     "GRAPH_FORMATS",
@@ -308,10 +303,7 @@ __all__ = [
     "KNOWN_STUB_TARGETS",
     "LAYOUT_KEYS",
     "LAYOUT_VERSION",
-    "LEGACY_ENV_DIR",
-    "LEGACY_ENV_META",
     "LIBCS",
-    "LINKS",
     "LOCK_FILE",
     "MODES",
     "OPTION_KEYS",
@@ -323,7 +315,6 @@ __all__ = [
     "POINTER_FILE",
     "POINTER_SCHEMA",
     "PYTHON_STUBS_PACKAGE",
-    "RECEIPT_SCHEMA",
     "RECORD_SUFFIX",
     "ROLE_KEYS",
     "ROLE_POINTER",
@@ -337,8 +328,7 @@ __all__ = [
     "SSHSIG_KEYS_NAMESPACE",
     "SSHSIG_POINTER_NAMESPACE",
     "SSH_SIGNATURE_ALG",
-    "STUBS_META",
-    "STUBS_SCHEMA",
+    "STATE_SCHEMA",
     "STUB_TARGETS",
     "SURFACE_PLATFORMS",
     "TABLE",
@@ -382,6 +372,7 @@ __all__ = [
     "RequirementError",
     "Scope",
     "SignatureError",
+    "Stamp",
     "Store",
     "StoreError",
     "StubTarget",
@@ -475,6 +466,7 @@ __all__ = [
     "spec_from",
     "stubs_current",
     "surface_at",
+    "system_base_paths",
     "target_stubs_current",
     "tree_fingerprint",
     "unpack",
@@ -520,8 +512,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Deployment": ("livery.toolroom._record", "Deployment"),
     "DamagedView": ("livery.toolroom._engine", "DamagedView"),
     "DelegatedKey": ("livery.toolroom._signing", "DelegatedKey"),
-    "ENV_META": ("livery.toolroom._env", "ENV_META"),
-    "ENV_SCHEMA": ("livery.toolroom._env", "ENV_SCHEMA"),
+    "ENV_STATE": ("livery.toolroom._env", "ENV_STATE"),
     "ElfAbi": ("livery.toolroom._elf", "ElfAbi"),
     "Ensured": ("livery.toolroom._engine", "Ensured"),
     "Env": ("livery.toolroom._env", "Env"),
@@ -542,10 +533,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "KNOWN_STUB_TARGETS": ("livery.toolroom._table", "KNOWN_STUB_TARGETS"),
     "LAYOUT_KEYS": ("livery.toolroom._record", "LAYOUT_KEYS"),
     "LAYOUT_VERSION": ("livery.toolroom._home", "LAYOUT_VERSION"),
-    "LEGACY_ENV_DIR": ("livery.toolroom._env", "LEGACY_ENV_DIR"),
-    "LEGACY_ENV_META": ("livery.toolroom._env", "LEGACY_ENV_META"),
     "LIBCS": ("livery.toolroom._elf", "LIBCS"),
-    "LINKS": ("livery.toolroom._engine", "LINKS"),
     "LOCK_FILE": ("livery.toolroom._lock", "LOCK_FILE"),
     "Layout": ("livery.toolroom._record", "Layout"),
     "Listed": ("livery.toolroom._catalogue", "Listed"),
@@ -569,7 +557,6 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "ROLE_POINTER": ("livery.toolroom._signing", "ROLE_POINTER"),
     "PYTHON_STUBS_PACKAGE": ("livery.toolroom._stubs_python", "PYTHON_STUBS_PACKAGE"),
     "Progress": ("livery.toolroom._engine", "Progress"),
-    "RECEIPT_SCHEMA": ("livery.toolroom._env", "RECEIPT_SCHEMA"),
     "RECORD_SUFFIX": ("livery.toolroom._record", "RECORD_SUFFIX"),
     "RUNTIMES": ("livery.toolroom._record", "RUNTIMES"),
     "Record": ("livery.toolroom._record", "Record"),
@@ -581,11 +568,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "SCOPE_FAMILIES": ("livery.toolroom._requirement", "SCOPE_FAMILIES"),
     "SCHEMA_FRAGMENT": ("livery.toolroom._table", "SCHEMA_FRAGMENT"),
     "SIGNATURE_ALG": ("livery.toolroom._signing", "SIGNATURE_ALG"),
-    "STUBS_META": ("livery.toolroom._env", "STUBS_META"),
-    "STUBS_SCHEMA": ("livery.toolroom._stubs", "STUBS_SCHEMA"),
+    "STATE_SCHEMA": ("livery.toolroom._env", "STATE_SCHEMA"),
     "STUB_TARGETS": ("livery.toolroom._stubs", "STUB_TARGETS"),
     "SURFACE_PLATFORMS": ("livery.toolroom._record", "SURFACE_PLATFORMS"),
     "SignatureError": ("livery.toolroom._signing", "SignatureError"),
+    "Stamp": ("livery.toolroom._env", "Stamp"),
     "Store": ("livery.toolroom._engine", "Store"),
     "StoreError": ("livery.toolroom._engine", "StoreError"),
     "StubTarget": ("livery.toolroom._stubs", "StubTarget"),
@@ -681,6 +668,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "spec_from": ("livery.toolroom._surface", "spec_from"),
     "stubs_current": ("livery.toolroom._stubs", "stubs_current"),
     "surface_at": ("livery.toolroom._record", "surface_at"),
+    "system_base_paths": ("livery.toolroom._env", "system_base_paths"),
     "target_stubs_current": ("livery.toolroom._stubs", "target_stubs_current"),
     "tree_fingerprint": ("livery.toolroom._fingerprint", "tree_fingerprint"),
     "unpack": ("livery.toolroom._fetch", "unpack"),

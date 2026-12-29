@@ -1502,7 +1502,7 @@ def _standard_cache_steps(
         ver = f"v{LAYOUT_VERSION}"
         if tool_mode == "subset" and tool_subset:
             sub_slug = "-".join(tool_subset)
-            prefix = f"tools-{ver}-sub-{sub_slug}-"
+            prefix = f"toolroom-{ver}-sub-{sub_slug}-"
             key_parts: list[ExprValue] = [
                 prefix,
                 RunnerRef("os"),
@@ -1512,7 +1512,7 @@ def _standard_cache_steps(
                 tool_subset_hash or HashFiles(("toolroom.lock",)),
             ]
         else:
-            prefix = f"tools-{ver}-"
+            prefix = f"toolroom-{ver}-"
             key_parts = [
                 prefix,
                 RunnerRef("os"),

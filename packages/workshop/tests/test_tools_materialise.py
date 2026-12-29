@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import tomllib
 import zipfile
@@ -221,16 +220,21 @@ def test_a_mode_outside_the_three_and_a_receipt_off_its_shape_refuse(
     )
     with pytest.raises(Failed, match=r"toolroom.sources is a string"):
         _tools.sources(root)
-    receipts = _tools.receipts_dir(root)
-    receipts.mkdir(parents=True)
-    (receipts / "tea.json").write_text("{not json")
-    with pytest.raises(ValueError, match=r"tea\.json: not a receipt \("):
+    from livery.strongroom import cbor
+    from livery.toolroom import Env, EnvError
+
+    env = Env.for_project(root)
+    env.state_path.parent.mkdir(parents=True, exist_ok=True)
+    env.state_path.write_bytes(b"\xff\xff\xff")
+    with pytest.raises(EnvError, match=r"state\.cbor"):
         tool_receipts(root)
-    (receipts / "tea.json").write_text('{"schema": 9}')
-    with pytest.raises(ValueError, match=r"not a receipt of schema 1"):
+    env.state_path.write_bytes(cbor.encode({"schema": 9}))
+    with pytest.raises(EnvError, match=r"schema"):
         tool_receipts(root)
-    (receipts / "tea.json").write_text('{"schema": 1, "tool": "tea"}')
-    with pytest.raises(ValueError, match=r"tea\.json: not a receipt \("):
+    env.state_path.write_bytes(
+        cbor.encode({"schema": 1, "host": "linux-x64", "receipts": {"tea": {}}})
+    )
+    with pytest.raises(EnvError, match=r"state\.cbor|receipt|tea"):
         tool_receipts(root)
 
 
@@ -282,21 +286,27 @@ def test_a_system_tool_is_held_to_the_highest_floor_and_the_site_is_named(
     contract = root / "workshop.toml"
     contract.write_text(contract.read_text().replace('"ruff"]', '"ruff", "git>=2.50"]'))
     _tools.write_lock(root)
-    monkeypatch.setattr("shutil.which", lambda name, path=None: "/usr/bin/git")
+    import re
+
+    fake_git = tmp_path / "git"
+    fake_git.write_text("git-2.45.0", encoding="utf-8")
+    monkeypatch.setattr("shutil.which", lambda name, path=None: str(fake_git))
     monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.45.0")
     with pytest.raises(
         Failed,
-        match=r"git: /usr/bin/git reports 2\.45\.0, below the floor 2\.50;"
-        r" workshop\.toml requires git>=2\.50$",
+        match=rf"git: {re.escape(str(fake_git))} reports 2\.45\.0, below the floor"
+        r" 2\.50; workshop\.toml requires git>=2\.50$",
     ):
         _tools.materialise(root, ("git",))
     lines = _sync.materialise_tools(root)
     assert any("workshop.toml requires git>=2.50" in line for line in lines)
+    fake_git.write_text("git-2.55.0-ok", encoding="utf-8")
     monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.55.0")
     (done,) = _tools.materialise(root, ("git",))
     assert done.receipt is not None and done.receipt.tool == "git"
     # A site floor below the record's: the record's floor holds, unnamed.
     contract.write_text(contract.read_text().replace("git>=2.50", "git>=2.30"))
+    fake_git.write_text("git-2.35.0-downgraded", encoding="utf-8")
     monkeypatch.setattr(_engine, "read_version", lambda argv: "git version 2.35.0")
     with pytest.raises(Failed, match=r"below the floor 2\.40$"):
         _tools.materialise(root, ("git",))
@@ -319,17 +329,19 @@ def test_sync_materialises_the_bundle_from_the_folder_source_with_no_network(
     assert (tea.version, tea.kind, tea.mode) == ("1.0.0", "download", "path")
     assert tea.host == _engine._default_host()
     lock = _tools.current_lock(root)
-    assert lock is not None and tea.deployment == str(lock.tools["tea"].hosts[tea.host])
+    assert lock is not None and tea.digest == str(lock.tools["tea"].hosts[tea.host])
     assert tea.paths == (tea.tool_dir,) and Path(tea.tool_dir, "tea").is_file()
     ruff = held["ruff"]
-    assert (ruff.kind, ruff.mode, ruff.deployment) == ("pypi", "path", "")
+    assert (ruff.kind, ruff.mode, ruff.digest) == ("pypi", "path", "")
     assert ruff.paths == (str(Path(ruff.tool_dir) / "bin"),)
     # A second sync finds everything present.
     assert _sync.materialise_tools(root)[0] == "  tools: up to date"
-    written = json.loads((_tools.receipts_dir(root) / "tea.json").read_text())
+    from livery.toolroom import Env
+
+    state = Env.for_project(root).state()
     # The receipt names what reached PATH, in path mode too: a check
     # resolves the tool by these names, never by its lock name.
-    assert written["schema"] == 1 and written["entry_points"] == ["tea"]
+    assert state["schema"] == 1 and held["tea"].entry_points == ("tea",)
 
 
 def test_a_tool_that_left_the_lock_takes_its_receipt_with_it(
@@ -552,8 +564,6 @@ def test_a_checkout_that_never_synced_has_every_tool_on_path_before_its_first_co
     them from another checkout's sync; nothing is installed again and
     nothing is downloaded.
     """
-    import shutil
-
     from livery.workshop import _reconcile
     from livery.workshop._fragment_engine import LOCAL_RECEIPT
     from livery.workshop._sync import materialise_tools
@@ -561,7 +571,9 @@ def test_a_checkout_that_never_synced_has_every_tool_on_path_before_its_first_co
     root = _workspace(tmp_path, monkeypatch)
     _tools.write_lock(root)
     _tools.materialise(root)
-    shutil.rmtree(_tools.receipts_dir(root))
+    from livery.toolroom import Env
+
+    Env.for_project(root).clear_receipts()
     assert _tools.emission(root) == ((), {})
 
     def installing_again(argv: list[str], env: dict[str, str]) -> int:
@@ -774,7 +786,11 @@ def test_env_check_names_each_receipt_and_the_drift_under_it(
 
     # A tool not resolving at all is missing, breakdown and remedy printed.
     monkeypatch.setattr("livery.workshop._env_tasks.shutil.which", lambda tool: None)
-    (_tools.receipts_dir(root) / "ruff.json").unlink()
+    from livery.toolroom import Env
+
+    env = Env.for_project(root)
+    remaining_receipts = {k: v for k, v in env.receipts().items() if k != "ruff"}
+    env.write_receipts(remaining_receipts, host=_engine._default_host())
     assert _env_tasks.env_check() == 1
     out = capsys.readouterr().out
     assert "ruff: MISSING" in out and "materialise them" in out
@@ -804,9 +820,11 @@ def test_the_receipt_round_trips_and_the_default_modes_follow_the_kind(
         {"A": "b"},
         (),
     )
-    path = tmp_path / "tea.json"
-    path.write_text(json.dumps(receipt.to_json()))
-    assert ToolReceipt.load(path) == receipt
+    from livery.toolroom import Env
+
+    env = Env.for_project(tmp_path)
+    env.write_receipts({"tea": receipt}, host="linux-x64")
+    assert env.receipts()["tea"] == receipt
     from livery.toolroom import default_mode
 
     assert (
@@ -869,7 +887,11 @@ def test_the_tools_step_supplies_when_a_receipt_is_off(
     from workshop_receipts import synced
 
     synced(tmp_path, "something-1.0.0")
-    (_tools.receipts_dir(tmp_path) / "ruff.json").unlink()
+    from livery.toolroom import Env
+
+    env = Env.for_project(tmp_path)
+    remaining_receipts = {k: v for k, v in env.receipts().items() if k != "ruff"}
+    env.write_receipts(remaining_receipts)
     supplied: list[Path] = []
 
     def materialise_tools(root: Path, *, offline: bool = False) -> list[str]:
@@ -979,7 +1001,7 @@ def test_materialise_supplies_independent_tools_concurrently(
 def test_materialise_writes_into_dot_toolroom_and_is_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Materialising populates `.toolroom/bin` and `.toolroom/receipts` only."""
+    """Materialising populates `.toolroom/bin` and `.toolroom/state.cbor` only."""
     root = _workspace(tmp_path, monkeypatch)
     linked_zip = _zip({"bin/cli": b"#!/bin/sh\necho cli\n"})
     linked_digest = digest_of(linked_zip)
@@ -1010,10 +1032,9 @@ def test_materialise_writes_into_dot_toolroom_and_is_idempotent(
     done = _tools.materialise(root)
     assert any(m.installed for m in done)
     assert (root / ".toolroom" / "bin").is_dir()
-    assert (root / ".toolroom" / "receipts" / "tea.json").is_file()
-    assert (root / ".toolroom" / "receipts" / "cli.json").is_file()
-    assert (root / ".toolroom" / "receipts" / "ruff.json").is_file()
-    assert (root / ".toolroom" / "toolroom.json").is_file()
+    assert (root / ".toolroom" / "state.cbor").is_file()
+    assert {"tea", "cli", "ruff"} <= set(_tools.tool_receipts(root))
+    assert not (root / ".toolroom" / "receipts").exists()
     assert not (root / ".workshop" / "bin").exists()
     assert not (root / ".workshop" / "receipts").exists()
     # A second materialise changes nothing.
@@ -1061,10 +1082,9 @@ def test_workshop_sync_and_toolroom_create_produce_identical_toolroom(
 
     # 1. Materialise via workshop (`fm sync` path) into `<root>/.toolroom`.
     _tools.materialise(root)
-    ws_receipts = {
-        p.name: p.read_text(encoding="utf-8")
-        for p in sorted((root / ".toolroom" / "receipts").glob("*.json"))
-    }
+    from livery.toolroom import Env
+
+    ws_state = Env.for_project(root).state_path.read_bytes()
     ws_links = sorted(p.name for p in (root / ".toolroom" / "bin").iterdir())
 
     # 2. Materialise the exact same lock via standalone `toolroom create`.
@@ -1088,14 +1108,30 @@ def test_workshop_sync_and_toolroom_create_produce_identical_toolroom(
         capture_output=True,
         text=True,
     )
-    cli_receipts = {
-        p.name: p.read_text(encoding="utf-8")
-        for p in sorted((cli_env / "receipts").glob("*.json"))
-    }
+    assert Env(cli_env).state_path.is_file()
     cli_links = sorted(p.name for p in (cli_env / "bin").iterdir())
 
-    assert cli_receipts == ws_receipts
+    ws_fp = Env.for_project(root).fingerprint()
+    assert ws_fp is not None and Env(cli_env).fingerprint() == ws_fp
     assert cli_links == ws_links
+
+    # At the same target path, state.cbor is byte-for-byte identical.
+    Env.for_project(root).remove()
+    subprocess.run(
+        [
+            str(exe),
+            "--home",
+            str(store_home().root),
+            "create",
+            str(root / ".toolroom"),
+            "--offline",
+        ],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert Env.for_project(root).state_path.read_bytes() == ws_state
 
 
 def test_the_entry_script_materialises_the_tools_before_it_emits(
@@ -1401,16 +1437,18 @@ def test_toolroom_drop_skips_reconcile_and_clears_home_and_receipts(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from livery.toolroom import Home
+    from livery.toolroom import Env, Home
     from livery.workshop import _reconcile
 
     assert _reconcile.apply(tmp_path, "toolroom.drop", {}) is False
 
     home = Home(tmp_path / "home")
     ws = tmp_path / "ws"
-    receipts = _tools.receipts_dir(ws)
-    receipts.mkdir(parents=True)
-    (receipts / "ruff.json").write_text("{}", encoding="utf-8")
+    env = Env.for_project(ws)
+    env.write_receipts(
+        {"ruff": ToolReceipt("ruff", "1.0.0", "linux-x64", "pypi", "path")},
+        host="linux-x64",
+    )
 
     monkeypatch.setattr(_tools, "store_home", lambda: home)
     monkeypatch.setattr(
@@ -1421,7 +1459,7 @@ def test_toolroom_drop_skips_reconcile_and_clears_home_and_receipts(
 
     assert _tool_tasks.tools_drop() == ()
     assert "nothing to drop" in capsys.readouterr().out
-    assert receipts.is_dir()
+    assert env.state_path.is_file()
 
     home.open_store().close()
     home.uv.mkdir(parents=True, exist_ok=True)
@@ -1429,13 +1467,66 @@ def test_toolroom_drop_skips_reconcile_and_clears_home_and_receipts(
 
     assert _tool_tasks.tools_drop() == ("store",)
     assert "would drop store" in capsys.readouterr().out
-    assert home.store.is_dir() and receipts.is_dir()
+    assert home.store.is_dir() and env.state_path.is_file()
 
     dry_flag["on"] = False
     assert _tool_tasks.tools_drop() == ("store",)
     assert "dropped store" in capsys.readouterr().out
-    assert not home.store.exists() and not receipts.exists() and home.uv.is_dir()
+    assert not home.store.exists() and not env.state_path.exists() and home.uv.is_dir()
 
     assert _tool_tasks.tools_drop(all_=True) == ("uv",)
     assert "dropped uv" in capsys.readouterr().out
     assert not home.uv.exists()
+
+
+def test_deployed_tool_prefers_tool_name_over_sorted_entry_points(
+    tmp_path: Path,
+) -> None:
+    """Sorted `entry_points` must not resolve `cmake` to `ccmake`."""
+    from livery.toolroom import Env, Stamp
+
+    cmake_dir = tmp_path / "cmake-bin"
+    cmake_dir.mkdir()
+    for exe_name in ("ccmake", "cmake", "cpack", "ctest"):
+        (cmake_dir / exe_name).write_text("", encoding="utf-8")
+
+    ssh_dir = tmp_path / "ssh-bin"
+    ssh_dir.mkdir()
+    ssh_keygen = ssh_dir / "ssh-keygen"
+    ssh_keygen.write_text("", encoding="utf-8")
+
+    env = Env.for_project(tmp_path)
+    env.write_receipts(
+        {
+            "cmake": ToolReceipt(
+                tool="cmake",
+                version="4.5.1",
+                host="macos-arm64",
+                kind="download",
+                mode="path",
+                paths=(str(cmake_dir),),
+                entry_points=("ccmake", "cmake", "cpack", "ctest"),
+            ),
+            "ssh_keygen": ToolReceipt(
+                tool="ssh_keygen",
+                version="9.9",
+                host="macos-arm64",
+                kind="system",
+                mode="path",
+                paths=(str(ssh_dir),),
+                entry_points=("ssh-keygen",),
+                stamp=Stamp(
+                    path=str(ssh_keygen),
+                    size=0,
+                    mtime_ns=ssh_keygen.stat().st_mtime_ns,
+                ),
+            ),
+        },
+        host="macos-arm64",
+    )
+
+    assert _tools.deployed_tool(tmp_path, "cmake") == cmake_dir / "cmake"
+    assert _tools.deployed_tool(tmp_path, "ssh_keygen") == ssh_keygen
+    assert (
+        _tools.deployed_tool(tmp_path, "cmake", binary="ctest") == cmake_dir / "ctest"
+    )

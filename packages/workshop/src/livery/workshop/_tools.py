@@ -24,7 +24,7 @@ Entering the environment materialises the bundle the sites require, on
 `fm sync` and on `fm toolroom.add`, into `.toolroom/` beside `.venv/`:
 each locked tool is supplied through the machine's store in one of three
 modes, its entry points linked into `.toolroom/bin/`, its own directories
-on PATH, or no PATH at all, and a receipt under `.toolroom/receipts/`
+on PATH, or no PATH at all, and a receipt in `.toolroom/state.cbor`
 records the exact version, the host, the deployment's digest and what
 reached PATH. A receipt is a checkout's statement of what it installed,
 as the release train's receipt is a release's; `fm env.check` reads them
@@ -68,9 +68,6 @@ from typing import Any, NoReturn, cast
 from livery.footman import fail, prog
 from livery.toolroom import (
     DEFAULT_ENV_DIR,
-)
-from livery.toolroom import (
-    RECEIPT_SCHEMA as RECEIPT_SCHEMA,
 )
 from livery.toolroom import (
     Materialised as Materialised,
@@ -725,13 +722,11 @@ def store_home() -> Home:
 
 
 def clear_tool_caches(root: Path | None) -> None:
-    """Clear in-process catalogue caches and *root*'s tool receipts directory."""
-    from livery.strongroom import Store
-
+    """Clear in-process catalogue caches and *root*'s tool receipts."""
     _CATALOGUES.clear()
     _LAYERED_CATALOGUES.clear()
     if root is not None:
-        Store.drop(receipts_dir(root), views=False)
+        tool_env(root).clear_receipts()
 
 
 def lock_path(root: Path) -> Path:
@@ -1192,9 +1187,6 @@ def declare(root: Path, text: str) -> bool:
 
 # --- receipts and materialisation -------------------------------------------------
 
-RECEIPTS = f"{DEFAULT_ENV_DIR}/receipts"
-"""Where a checkout keeps its receipts, one file per tool, gitignored."""
-
 BIN = f"{DEFAULT_ENV_DIR}/bin"
 """The checkout's bin directory: the entry points of every tool in `link` mode."""
 
@@ -1206,11 +1198,6 @@ def tool_env(root: Path) -> Env:
     return Env.for_project(root)
 
 
-def receipts_dir(root: Path) -> Path:
-    """The checkout's receipts directory (``.toolroom/receipts``)."""
-    return tool_env(root).receipts_dir
-
-
 def bin_dir(root: Path) -> Path:
     """The checkout's bin directory (``.toolroom/bin``)."""
     return tool_env(root).bin_dir
@@ -1219,14 +1206,13 @@ def bin_dir(root: Path) -> Path:
 def tool_receipts(root: Path) -> dict[str, ToolReceipt]:
     """What the checkout at *root* installed of each tool, by the tool's name.
 
-    The receipts the last sync wrote under ``.toolroom/receipts/``, each a
+    The receipts the last sync recorded in ``.toolroom/state.cbor``, each a
     [livery.workshop.ToolReceipt][]: a receipt names the version the
     lock pins and where the tool is on this machine. Empty for a
     checkout no sync has supplied.
 
     Raises:
-        ValueError: for a file under the receipts directory that is not
-            a receipt, naming it.
+        EnvError: when ``.toolroom/state.cbor`` is corrupt or invalid.
     """
     return tool_env(root).receipts()
 
@@ -1421,16 +1407,16 @@ def drift(root: Path) -> dict[str, str]:
         if receipt.source in ("host", "env"):
             found[name] = ""
             continue
-        if expected is not None and str(expected) != receipt.deployment:
-            rec_disp = f"{receipt.deployment[:19]}..." if receipt.deployment else "none"
+        if expected is not None and str(expected) != receipt.digest:
+            rec_disp = f"{receipt.digest[:19]}..." if receipt.digest else "none"
             found[name] = (
                 f"DRIFT: the deployment of {locked.version} on {receipt.host}"
                 f" disagrees with toolroom.lock (receipt {rec_disp},"
                 f" lock {str(expected)[:19]}...); run `{prog()} sync`"
             )
             continue
-        if locked.graph is not None and str(locked.graph.digest) != receipt.deployment:
-            rec_disp = f"{receipt.deployment[:19]}..." if receipt.deployment else "none"
+        if locked.graph is not None and str(locked.graph.digest) != receipt.digest:
+            rec_disp = f"{receipt.digest[:19]}..." if receipt.digest else "none"
             found[name] = (
                 f"DRIFT: the graph of {locked.version} on {receipt.host}"
                 f" disagrees with toolroom.lock (receipt {rec_disp},"
@@ -1458,25 +1444,25 @@ def try_deployed_tool(root: Path, tool: str, binary: str = "") -> Path | None:
     """
     import shutil
 
+    from livery.toolroom import EnvError
     from livery.workshop._pythons import scripts_dir
 
     try:
         receipt = tool_receipts(root).get(tool)
-    except ValueError:
+    except (EnvError, ValueError):
         return None
     if receipt is None:
         return None
-    targets = (
-        (binary,)
-        if binary
-        else tuple(
-            dict.fromkeys((*(Path(ep).name for ep in receipt.entry_points if ep), tool))
-        )
-    )
+    entry_names = tuple(Path(ep).name for ep in receipt.entry_points if ep)
+    if binary:
+        targets = (binary,)
+    else:
+        preferred = (tool, tool.replace("_", "-")) if "_" in tool else (tool,)
+        targets = tuple(dict.fromkeys((*preferred, *entry_names)))
     names = tuple(dict.fromkeys(cand for t in targets for cand in _exe_candidates(t)))
     lower_names = {name.lower() for name in names}
     if receipt.source in ("host", "env"):
-        stamped = receipt.stamp.get("path", "")
+        stamped = receipt.stamp.path if receipt.stamp is not None else ""
         if stamped:
             candidate = Path(stamped)
             if candidate.name.lower() in lower_names and candidate.is_file():

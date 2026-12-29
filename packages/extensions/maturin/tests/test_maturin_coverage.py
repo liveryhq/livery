@@ -130,28 +130,27 @@ def test_maturin_llvm_reduces_profraw_and_renders_combined_python_and_rust_page(
     for name in ("llvm-profdata", "llvm-cov", "llvm-cxxfilt"):
         p = bin_dir / (f"{name}.exe" if sys.platform == "win32" else name)
         p.write_text("", encoding="utf-8")
-    receipt_dir = tmp_path / ".toolroom" / "receipts"
-    receipt_dir.mkdir(parents=True)
-    (receipt_dir / "llvm_tools.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "tool": "llvm_tools",
-                "version": "1.0.0",
-                "host": "macos-arm64",
-                "kind": "download",
-                "mode": "path",
-                "deployment": "sha256:00",
-                "tool_dir": str(bin_dir),
-                "paths": [str(bin_dir)],
-                "env": {},
-                "entry_points": [],
-                "source": "store",
-                "answered": "",
-                "stamp": {},
-            }
-        ),
-        encoding="utf-8",
+    from livery.toolroom import Env, ToolReceipt
+
+    Env.for_project(tmp_path).write_receipts(
+        {
+            "llvm_tools": ToolReceipt(
+                tool="llvm_tools",
+                version="1.0.0",
+                host="macos-arm64",
+                kind="download",
+                mode="path",
+                digest="sha256:" + "0" * 64,
+                tool_dir=str(bin_dir),
+                paths=(str(bin_dir),),
+                env={},
+                entry_points=(),
+                source="store",
+                answered="",
+                stamp=None,
+            )
+        },
+        host="macos-arm64",
     )
 
     llvm_json = _llvm_export_payload(rs_file)
