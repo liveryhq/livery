@@ -2032,6 +2032,13 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     ws_key = coverage_record.closure_id(work, packages, ws_unit)
 
     run = _ci_context.RunContext("gitea", "9001", "push", "refs/heads/main", leg=UBUNTU)
+    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", run.run_id)
+    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
 
     # Seed main's coverage record with py_item at fp_py and whole-unit tests suite.
     core_part = part(
@@ -2050,25 +2057,21 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
         "tests",
         {"packages/py-rs/src/py_rs/__init__.py": [1]},
     )
-    coverage_record.put_record(
-        work,
-        run,
-        leg=UBUNTU,
-        fresh={
-            "packages/core-rs": stored_unit(
-                "packages/core-rs", [core_part], closure="c" * 64
-            ),
-            py_item: stored_unit(py_item, [py_part], closure=fp_py),
-            "tests": stored_unit("tests", [ws_part], closure=ws_key),
-        },
+    assert (
+        coverage_record.put_record(
+            work,
+            run,
+            leg=UBUNTU,
+            fresh={
+                "packages/core-rs": stored_unit(
+                    "packages/core-rs", [core_part], closure="c" * 64
+                ),
+                py_item: stored_unit(py_item, [py_part], closure=fp_py),
+                "tests": stored_unit("tests", [ws_part], closure=ws_key),
+            },
+        )
+        == ""
     )
-    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setenv("GITEA_ACTIONS", "true")
-    monkeypatch.setenv("GITHUB_RUN_ID", run.run_id)
-    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
 
     orig_answer = answer
 
