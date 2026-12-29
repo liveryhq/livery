@@ -394,16 +394,6 @@ def _coerce_sources(
     return (raw_list, tuple(backends))
 
 
-def _read_bytes_source(
-    source: bytes | bytearray | memoryview | IO[bytes] | Path,
-) -> bytes:
-    if isinstance(source, Path):
-        return source.read_bytes()
-    if isinstance(source, (bytes, bytearray, memoryview)):
-        return bytes(source)
-    return source.read()
-
-
 class _ProgressingSourceWrapper:
     """Thin backend proxy that forwards transport errors to a `Progress` callback."""
 
@@ -744,29 +734,34 @@ class Store:
             self.engine.seal()
         return [_to_digest(self.algorithm.name, raw) for raw in raws]
 
+    def land_stream(
+        self,
+        stream: IO[bytes],
+        *,
+        expected: Digest | None = None,
+    ) -> Landed:
+        exp_raw = _raw_digest(expected, self.algorithm.name) if expected else None
+        raw, size, fresh = self.engine.put_stream(stream, expected=exp_raw)
+        if self.auto_seal:
+            self.engine.seal()
+        return Landed(
+            digest=_to_digest(self.algorithm.name, raw),
+            size=size,
+            fresh=fresh,
+        )
+
     def land(
         self,
         source: bytes | bytearray | memoryview | IO[bytes] | Path,
         *,
         expected: Digest | None = None,
     ) -> Landed:
-        data = _read_bytes_source(source)
-        exp_raw = _raw_digest(expected, self.algorithm.name) if expected else None
-        raw = compute_digest_bytes(data, self.algorithm.name)
-        if exp_raw is not None and raw != exp_raw:
-            raise IntegrityError(
-                f"landing digest mismatch: expected {expected},"
-                f" got {_to_digest(self.algorithm.name, raw)}"
-            )
-        already = self.engine.stat(raw).location in ("unsealed", "packed", "loose")
-        self.engine.put(data, expected=exp_raw)
-        if self.auto_seal:
-            self.engine.seal()
-        return Landed(
-            digest=_to_digest(self.algorithm.name, raw),
-            size=len(data),
-            fresh=not already,
-        )
+        if isinstance(source, Path):
+            with source.open("rb") as fh:
+                return self.land_stream(fh, expected=expected)
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            return self.land_stream(io.BytesIO(source), expected=expected)
+        return self.land_stream(source, expected=expected)
 
     def get(self, digest: Digest) -> bytes:
         raw = _raw_digest(digest, self.algorithm.name)
@@ -861,11 +856,10 @@ class Store:
                         connect_timeout=hint.connect_timeout,
                         transfer_timeout=hint.transfer_timeout,
                     ) as resp:
-                        data = resp.read()
+                        self.engine.put_stream(resp, expected=raw)
                 except Unreachable as error:
                     self.progress(f"{hint.url}: {error}")
                     continue
-                self.engine.put(data, expected=raw)
                 return self.path(digest)
         raise MissingObject(f"object {digest} is absent")
 
@@ -1052,15 +1046,38 @@ class Store:
 
     # ---- Sweep ----
 
-    def sweep(self, *, grace_ns: int = 0) -> SweepReport:
+    def sweep(
+        self,
+        *,
+        grace_ns: int = 0,
+        extra_roots: Iterable[Digest] = (),
+        dry_run: bool = False,
+    ) -> SweepReport:
         from livery.strongroom._sweep import sweep as _run_sweep
 
-        before = set(self.objects())
-        res = _run_sweep(self.engine, self.ref_engine, grace_ns=grace_ns)
-        after = set(self.objects())
+        raw_roots = tuple(_raw_digest(d, self.algorithm.name) for d in extra_roots)
+        res = _run_sweep(
+            self.engine,
+            self.ref_engine,
+            grace_ns=grace_ns,
+            extra_roots=raw_roots,
+            dry_run=dry_run,
+        )
+        kept = tuple(
+            sorted(
+                (_to_digest(self.algorithm.name, d) for d in res.kept_digests),
+                key=str,
+            )
+        )
+        removed = tuple(
+            sorted(
+                (_to_digest(self.algorithm.name, d) for d in res.reclaimed_digests),
+                key=str,
+            )
+        )
         return SweepReport(
-            kept=tuple(sorted(after, key=str)),
-            removed=tuple(sorted(before - after, key=str)),
+            kept=kept,
+            removed=removed,
             reachable_objects=res.reachable_objects,
             deleted_loose=res.deleted_loose,
             deleted_packs=res.deleted_packs,
@@ -1080,6 +1097,7 @@ class Store:
         writable: bool = False,
         profile: ProfileName = "portable",
         max_workers: int = 4,
+        paths: Sequence[str] | None = None,
     ) -> ViewRecord:
         from livery.strongroom import _v2_views
 
@@ -1091,6 +1109,7 @@ class Store:
             writable=writable,
             profile=profile,
             max_workers=max_workers,
+            paths=paths,
         )
         entries = tuple(ViewEntry(path=p, rung=r) for p, r in report.rungs)
         rec = ViewRecord(
@@ -1099,6 +1118,7 @@ class Store:
             tree=tree_digest,
             writable=writable,
             entries=entries,
+            paths=report.paths,
         )
         self._views_dir.mkdir(parents=True, exist_ok=True)
         tmp = self._views_dir / f".{rec.id}.{uuid.uuid4().hex}.tmp"
@@ -1186,11 +1206,13 @@ class Store:
         raw = _raw_digest(digest, self.algorithm.name)
         return ShedReport(removed=_v2_views.shed(self.engine, raw))
 
-    def prefetch(self, tree_digest: Digest) -> int:
+    def prefetch(
+        self, tree_digest: Digest, *, paths: Sequence[str] | None = None
+    ) -> int:
         from livery.strongroom import _v2_views
 
         raw = _raw_digest(tree_digest, self.algorithm.name)
-        return _v2_views.prefetch(self.engine, raw)
+        return _v2_views.prefetch(self.engine, raw, paths=paths)
 
 
 __all__ = [

@@ -247,7 +247,7 @@ Depends on: Phase 1
 
 ### Phase 3: Unicode `%XX` fixes, external GC roots, sparse views, and streaming ingest
 
-Status: pending
+Status: landed
 Depends on: Phase 2
 
 #### Deliverables
@@ -290,14 +290,21 @@ Depends on: Phase 2
     on large artifacts.
 
 #### Acceptance
-- [ ] `fm check` passes green across `packages/strongroom`.
-- [ ] `fm layering.graph` passes green.
-- [ ] Unit tests verify: Greek `ς`/`σ` sibling escaping in `escape_siblings()`;
+- [x] `fm check` passes green across `packages/strongroom`.
+- [x] `fm layering.graph` passes green.
+- [x] Unit tests verify: Greek `ς`/`σ` sibling escaping in `escape_siblings()`;
   post-`%XX` names exceeding `255` UTF-8 bytes raise `FormatError`;
   `sweep(extra_roots=..., dry_run=True)` retains extra roots and live view roots
   without deleting files; sparse `view(..., paths=...)` -> edit -> `collect()`
   preserves untouched sibling subtrees; and streaming `land()` / `put_stream()`
   handles payloads exceeding `pack_threshold` without single-buffer reads.
+
+#### Audit
+- `_formats/_escape.py`: added `_check_utf8_str()` surrogate/`invalid_utf8` rejection (including POSIX `surrogateescape` byte context), explicit `.code` attributes on all `FormatError` raises, `ch.casefold() != ch` sibling collision escaping (Greek final/medial sigma), and post-`%XX` 255-byte ceiling enforcement (`name_too_long`).
+- `_sweep.py` and `_store.py`: added `extra_roots` (validated before `_active_epoch_cutoff()` so invalid arguments have no disk side effects), `dry_run`, automatic live view root retention from `index/views/*.cbor` matching `.strongroom-view`, `kept_digests`/`reclaimed_digests` on `SweepResult`, and removed both `set(self.objects())` scans in `Store.sweep()`.
+- `_v2_views.py` and `_store.py`: added `normalize_sparse_paths()`, sparse `view(..., paths=...)` and `prefetch(..., paths=...)`, `ViewReport.paths` / `ViewRecord.paths`, and recursive 3-way sparse `collect()` splicing against `ViewMarker.root`.
+- `_formats/_blake3.py`, `_backends/_local.py`, `_formats/_chunkers.py`, `_objects.py`, `_store.py`, and `__init__.py`: added `Blake3OutboardState`, `LocalTierBackend.place_file`, `ObjectEngine.put_stream`, `Store.land_stream` (routing `Store.land()`, `Store.fetch()`, and `_v2_views.collect()` through `put_stream`), `iter_fastcdc_stream`, and lazy-exported `ingest_chunked_stream`.
+- Verification: `packages/strongroom/tests/test_phase3_features.py` + full `packages/strongroom` suite green (`99.7%` local coverage, 0 uncovered changed lines/branches), `fm lint.ruff`, `fm layering.graph`, and all 4 typecheckers (`ty`, `pyrefly`, `mypy`, `basedpyright`) green.
 
 ---
 

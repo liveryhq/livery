@@ -44,42 +44,71 @@ def _pct_encode_char(ch: str) -> str:
     return "".join(_pct_encode_byte(b) for b in ch.encode("utf-8"))
 
 
+def _check_utf8_str(value: str, *, kind: str) -> None:
+    """Reject lone or surrogateescape code points before UTF-8 encoding."""
+    for idx, ch in enumerate(value):
+        cp = ord(ch)
+        if 0xD800 <= cp <= 0xDFFF:
+            raw_hint = (
+                f"0x{cp - 0xDC00:02x}" if 0xDC80 <= cp <= 0xDCFF else f"U+{cp:04X}"
+            )
+            raise FormatError(
+                f"{kind} {value!r} is not valid UTF-8 at index {idx} ({raw_hint})",
+                code="invalid_utf8",
+            )
+
+
 def validate_name(name: str, *, profile: Profile = "portable") -> str:
     """Validate a single directory entry name under *profile*."""
     if not name:
-        raise FormatError("entry name is empty")
+        raise FormatError("entry name is empty", code="invalid_name")
     if name in (".", ".."):
-        raise FormatError(f"entry name {name!r} is a relative directory marker")
+        raise FormatError(
+            f"entry name {name!r} is a relative directory marker",
+            code="invalid_name",
+        )
     if "/" in name or "\x00" in name:
-        raise FormatError(f"entry name {name!r} contains '/' or NUL")
+        raise FormatError(
+            f"entry name {name!r} contains '/' or NUL", code="forbidden_char"
+        )
+    _check_utf8_str(name, kind="entry name")
     if unicodedata.normalize("NFC", name) != name:
-        raise FormatError(f"entry name {name!r} is not in Unicode NFC")
-    if len(name.encode("utf-8")) > NAME_BUDGET:
+        raise FormatError(f"entry name {name!r} is not in Unicode NFC", code="not_nfc")
+    name_len = len(name.encode("utf-8"))
+    if name_len > NAME_BUDGET:
         raise FormatError(
             f"entry name {name!r} is longer than {NAME_BUDGET} UTF-8 bytes"
+            f" ({name_len} bytes)",
+            code="name_too_long",
         )
     if profile == "portable":
         for ch in name:
             code = ord(ch)
             if code < 0x20 or code == 0x7F or ch in _PORTABLE_FORBIDDEN:
                 raise FormatError(
-                    f"entry name {name!r} contains forbidden portable character {ch!r}"
+                    f"entry name {name!r} contains forbidden portable character {ch!r}",
+                    code="forbidden_char",
                 )
         if name[-1] in (" ", "."):
-            raise FormatError(f"entry name {name!r} ends in a space or dot")
+            raise FormatError(
+                f"entry name {name!r} ends in a space or dot", code="forbidden_char"
+            )
         if _is_windows_reserved(name):
-            raise FormatError(f"entry name {name!r} is a Windows-reserved device name")
+            raise FormatError(
+                f"entry name {name!r} is a Windows-reserved device name",
+                code="reserved_name",
+            )
     elif profile != "permissive":
-        raise FormatError(f"unknown profile {profile!r}")
+        raise FormatError(f"unknown profile {profile!r}", code="unknown_profile")
     return name
 
 
 def escape_name(name: str, *, case_collision: bool = False) -> str:
     """Escape *name* into a reversible Windows/POSIX-safe `%XX` form.
 
-    Under `case_collision=True`, every uppercase ASCII letter or character
-    whose lowercase differs is encoded as `%XX` so case-insensitive
-    filesystems preserve sibling uniqueness.
+    Under `case_collision=True`, every character whose lowercase or casefold
+    differs is encoded as `%XX` so case-insensitive filesystems preserve
+    sibling uniqueness (including Greek final/medial sigma and similar folds).
     """
     validate_name(name, profile="permissive")
     chars = list(name)
@@ -95,19 +124,28 @@ def escape_name(name: str, *, case_collision: bool = False) -> str:
             or ch in _PORTABLE_FORBIDDEN
             or (idx == last_index and ch in (" ", "."))
             or (reserved and idx == 0)
-            or (case_collision and ch.lower() != ch)
+            or (case_collision and (ch.lower() != ch or ch.casefold() != ch))
         )
         if must_escape:
             encoded.append(_pct_encode_char(ch))
         else:
             encoded.append(ch)
-    return "".join(encoded)
+    result = "".join(encoded)
+    encoded_len = len(result.encode("utf-8"))
+    if encoded_len > NAME_BUDGET:
+        raise FormatError(
+            f"escaped entry name {result!r} for {name!r} is {encoded_len} UTF-8 bytes"
+            f" (longer than {NAME_BUDGET} UTF-8 bytes)",
+            code="name_too_long",
+        )
+    return result
 
 
 def unescape_name(escaped: str) -> str:
     """Reverse uppercase `%XX` escaping back into a validated NFC entry name."""
     if not escaped:
-        raise FormatError("escaped name is empty")
+        raise FormatError("escaped name is empty", code="invalid_escape")
+    _check_utf8_str(escaped, kind="escaped name")
     out = bytearray()
     idx = 0
     length = len(escaped)
@@ -115,14 +153,21 @@ def unescape_name(escaped: str) -> str:
         ch = escaped[idx]
         if ch == "%":
             if idx + 2 >= length:
-                raise FormatError(f"truncated percent-escape in {escaped!r}")
+                raise FormatError(
+                    f"truncated percent-escape in {escaped!r}", code="invalid_escape"
+                )
             hi = escaped[idx + 1]
             lo = escaped[idx + 2]
             if hi not in _HEX_UPPER or lo not in _HEX_UPPER:
-                raise FormatError(f"non-uppercase hex escape in {escaped!r}")
+                raise FormatError(
+                    f"non-uppercase hex escape in {escaped!r}", code="invalid_escape"
+                )
             byte = int(hi + lo, 16)
             if byte == 0 or byte == 0x2F:
-                raise FormatError(f"forbidden escaped byte %{hi}{lo} in {escaped!r}")
+                raise FormatError(
+                    f"forbidden escaped byte %{hi}{lo} in {escaped!r}",
+                    code="invalid_escape",
+                )
             out.append(byte)
             idx += 3
         else:
@@ -132,7 +177,8 @@ def unescape_name(escaped: str) -> str:
         decoded = out.decode("utf-8")
     except UnicodeDecodeError as error:
         raise FormatError(
-            f"escaped name {escaped!r} is not valid UTF-8: {error}"
+            f"escaped name {escaped!r} is not valid UTF-8: {error}",
+            code="invalid_utf8",
         ) from None
     return validate_name(decoded, profile="permissive")
 

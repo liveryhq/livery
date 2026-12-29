@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import concurrent.futures
+import hashlib
 import io
 import os
 import secrets
@@ -14,7 +15,7 @@ from collections.abc import Callable, Collection, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal
+from typing import IO, Final, Literal
 
 from livery.strongroom._backends._local import (
     _WIN_RETRY_ATTEMPTS,
@@ -35,8 +36,15 @@ from livery.strongroom._errors import (
 )
 from livery.strongroom._formats._blake3 import (
     DIGEST_SIZE,
+    Blake3OutboardState,
     build_bao_outboard,
     compute_digest_bytes,
+)
+from livery.strongroom._formats._chunkers import (
+    DEFAULT_FASTCDC_AVG,
+    DEFAULT_FASTCDC_MAX,
+    DEFAULT_FASTCDC_MIN,
+    iter_fastcdc_stream,
 )
 from livery.strongroom._formats._compression import (
     ENCODING_PLAIN,
@@ -99,6 +107,7 @@ _STRUCTURED_MAGICS: Final[frozenset[bytes]] = frozenset(
 )
 _DEFAULT_POLICY: Final = StoragePolicy()
 _O_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
+STREAM_CHUNK_SIZE: Final = 1 << 20
 
 
 def detect_kind_hint(data: bytes) -> int:
@@ -550,6 +559,117 @@ class ObjectEngine:
         if should_seal:
             self.seal()
         return digest
+
+    def put_stream(
+        self,
+        stream: IO[bytes],
+        *,
+        expected: bytes | None = None,
+        kind_hint: int = 0,
+        chunk_size: int = STREAM_CHUNK_SIZE,
+    ) -> tuple[bytes, int, bool]:
+        """Stream *stream* into the store in bounded chunks.
+
+        Returns `(digest, total_size, fresh)`. Payloads at or below
+        `policy.pack_threshold` are delegated to `put()` (zero extra temp file
+        I/O); larger payloads stream straight to a staged loose file while
+        incrementally hashing and building any BLAKE3 Bao outboard.
+        """
+        if type(chunk_size) is not int or chunk_size < 1:
+            raise FormatError(
+                f"stream chunk_size must be a positive integer, got {chunk_size!r}",
+                code="invalid_chunk_size",
+            )
+        limit = self.policy.pack_threshold + 1
+        head = bytearray()
+        while len(head) < limit:
+            piece = stream.read(min(chunk_size, limit - len(head)))
+            if not piece:
+                break
+            head.extend(piece)
+        if len(head) <= self.policy.pack_threshold:
+            data = bytes(head)
+            digest = self._digest_of(data)
+            already = self.stat(digest).location in ("unsealed", "packed", "loose")
+            self.put(data, expected=expected, kind_hint=kind_hint)
+            return (digest, len(data), not already)
+
+        resolved_hint = (
+            detect_kind_hint(bytes(head[:6])) if kind_hint == 0 else kind_hint
+        )
+        sha_hasher = hashlib.sha256() if self.manifest.algorithm == "sha256" else None
+        b3_state = (
+            Blake3OutboardState() if self.manifest.algorithm == "blake3" else None
+        )
+        stage_dir = self.root / "objects" / self.manifest.algorithm
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        stage_path = stage_dir / f".stage-{uuid.uuid4().hex}.part"
+
+        def _write_all(fd: int, buf: bytes | bytearray | memoryview) -> None:
+            view = memoryview(buf)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+
+        with self.writer_lease():
+            total_size = 0
+            fd = os.open(
+                stage_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644
+            )
+            try:
+                try:
+                    if sha_hasher is not None:
+                        sha_hasher.update(head)
+                    else:
+                        assert b3_state is not None
+                        b3_state.update(head)
+                    _write_all(fd, head)
+                    total_size += len(head)
+                    head.clear()
+                    while True:
+                        buf = stream.read(chunk_size)
+                        if not buf:
+                            break
+                        if sha_hasher is not None:
+                            sha_hasher.update(buf)
+                        else:
+                            assert b3_state is not None
+                            b3_state.update(buf)
+                        _write_all(fd, buf)
+                        total_size += len(buf)
+                    durable_sync_fd(fd, self.durability)
+                finally:
+                    os.close(fd)
+
+                if sha_hasher is not None:
+                    digest = sha_hasher.digest()
+                    outboard: bytes | None = None
+                else:
+                    assert b3_state is not None
+                    digest, outboard = b3_state.finalize()
+
+                if expected is not None and digest != expected:
+                    raise IntegrityError(
+                        f"put_stream bytes digest {digest.hex()} does not match"
+                        f" expected {expected.hex()}"
+                    )
+                if self._is_erased(digest):
+                    raise ErasedObject(f"object {digest.hex()} is erased")
+                already = self.stat(digest).location in ("unsealed", "packed", "loose")
+                self._local.place_file(
+                    stage_path, self._loose_key(digest), if_none_match=True
+                )
+            except BaseException:
+                unlink_atomic(stage_path, missing_ok=True)
+                raise
+            if outboard is not None:
+                self._local.put(
+                    f"index/outboards/{digest.hex()}.bao",
+                    outboard,
+                    if_none_match=True,
+                )
+            self._append_verified_log(digest, total_size, resolved_hint)
+            return (digest, total_size, not already)
 
     def put_many(
         self,
@@ -1243,3 +1363,34 @@ class ObjectEngine:
         with self._pack_fd_lock:
             self._pack_data_cache.clear()
             self._pack_idx_cache.clear()
+
+
+def ingest_chunked_stream(
+    engine: ObjectEngine,
+    stream: IO[bytes],
+    *,
+    min_size: int = DEFAULT_FASTCDC_MIN,
+    avg_size: int = DEFAULT_FASTCDC_AVG,
+    max_size: int = DEFAULT_FASTCDC_MAX,
+) -> tuple[bytes, Recipe]:
+    """Stream *stream* through normalized FastCDC and persist an `SRR1` `Recipe`."""
+    segments: list[ChunkSeg] = []
+    total = 0
+    with engine.writer_lease():
+        for chunk in iter_fastcdc_stream(
+            stream,
+            min_size=min_size,
+            avg_size=avg_size,
+            max_size=max_size,
+        ):
+            chunk_digest = engine.put(chunk)
+            segments.append(ChunkSeg(digest=chunk_digest, size=len(chunk)))
+            total += len(chunk)
+        if not segments:
+            raise FormatError(
+                "cannot build chunked SRR1 recipe from an empty stream",
+                code="empty_recipe",
+            )
+        recipe = Recipe(total_size=total, segments=tuple(segments), chunker="fastcdc")
+        recipe_digest = engine.put(recipe.encode())
+    return (recipe_digest, recipe)

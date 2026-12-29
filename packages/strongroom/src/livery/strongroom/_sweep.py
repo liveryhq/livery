@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import cast
 
 from livery.strongroom._backends._local import read_bytes_retry, unlink_atomic
-from livery.strongroom._errors import MissingObject
+from livery.strongroom._errors import FormatError, MissingObject
 from livery.strongroom._formats._annotation import Annotation
 from livery.strongroom._formats._midx import LOOSE_PACK_ID, MultiPackIndex
 from livery.strongroom._formats._prolly import (
@@ -26,7 +27,12 @@ from livery.strongroom._formats._recipe import (
     SliceSeg,
     SpanSeg,
 )
-from livery.strongroom._formats._records import PrunedCut, WriterLease
+from livery.strongroom._formats._records import (
+    PrunedCut,
+    ViewMarker,
+    ViewRecord,
+    WriterLease,
+)
 from livery.strongroom._formats._tree import (
     KIND_BLOB,
     KIND_CONFLICT,
@@ -53,9 +59,13 @@ class SweepResult:
     deleted_packs: int
     bytes_reclaimed: int
     live_digests: frozenset[bytes] = frozenset()
+    kept_digests: frozenset[bytes] = frozenset()
+    reclaimed_digests: frozenset[bytes] = frozenset()
 
 
-def _active_epoch_cutoff(engine: ObjectEngine, *, grace_ns: int) -> int:
+def _active_epoch_cutoff(
+    engine: ObjectEngine, *, grace_ns: int, dry_run: bool = False
+) -> int:
     writers_dir = engine.root / "index" / "writers"
     now_ns = time.time_ns()
     oldest = now_ns
@@ -66,7 +76,8 @@ def _active_epoch_cutoff(engine: ObjectEngine, *, grace_ns: int) -> int:
             except Exception:
                 continue
             if not _PID_ALIVE(lease.pid):
-                unlink_atomic(path, missing_ok=True)
+                if not dry_run:
+                    unlink_atomic(path, missing_ok=True)
                 continue
             oldest = min(oldest, lease.epoch_ns)
     return oldest - grace_ns
@@ -220,19 +231,32 @@ def sweep(
     refs: RefEngine,
     *,
     grace_ns: int = 0,
+    extra_roots: Iterable[bytes] = (),
+    dry_run: bool = False,
 ) -> SweepResult:
-    """Mark live objects from namespace heads and reclaim dead unrooted files.
+    """Mark live objects from namespace heads, extra roots, and live views.
 
     Structured nodes (`SRV1`, `SRT1`, `SRP1`, `SRR1`, `SRA1`) are traversed;
     leaf blobs (`kind_hint == 0`) are marked directly in a dense `midx`-ordinal
     bitset without ever reading their bytes. Missing reachable structured nodes
-    fail closed before any deletion occurs.
+    fail closed before any deletion occurs. When `dry_run=True`, counters and
+    digest sets are computed without unlinking files, removing stale writer
+    leases, or rebuilding `index/midx`.
     """
     engine.seal()
     midx = engine._midx
     if midx is None:
         midx = engine.rebuild_index()
-    cutoff_ns = _active_epoch_cutoff(engine, grace_ns=grace_ns)
+    all_before = frozenset(midx.digests)
+    extra_root_list: list[bytes] = []
+    for root_d in extra_roots:
+        if type(root_d) is not bytes or len(root_d) != 32:
+            raise FormatError(
+                f"extra_roots entry {root_d!r} must be a 32-byte raw digest",
+                code="invalid_digest",
+            )
+        extra_root_list.append(root_d)
+    cutoff_ns = _active_epoch_cutoff(engine, grace_ns=grace_ns, dry_run=dry_run)
     pruned = _load_pruned_cuts(engine)
 
     roots: list[tuple[bytes, str]] = []
@@ -259,6 +283,39 @@ def sweep(
                 seen_heads.add(head)
                 roots.append((head, "version"))
 
+    # External GC roots supplied by the caller.
+    seen_extra: set[bytes] = set()
+    for root_d in extra_root_list:
+        if root_d in seen_extra or root_d in seen_heads:
+            continue
+        seen_extra.add(root_d)
+        if midx.lookup(root_d) is not None:
+            roots.append((root_d, "blob_maybe_structured"))
+
+    # Retain roots of live materialised views whose marker matches index/views/.
+    views_dir = engine.root / "index" / "views"
+    if views_dir.is_dir():
+        for record_path in sorted(views_dir.glob("*.cbor")):
+            try:
+                view_rec = ViewRecord.decode(
+                    read_bytes_retry(record_path), algorithm=engine.manifest.algorithm
+                )
+            except (OSError, FormatError):
+                continue
+            marker_path = Path(view_rec.at) / ".strongroom-view"
+            try:
+                marker = ViewMarker.decode(read_bytes_retry(marker_path))
+            except (OSError, FormatError):
+                continue
+            if (
+                marker.view_id == view_rec.id
+                and marker.store_id == engine.manifest.store_id
+            ):
+                roots.append((marker.root, "any_node"))
+                rec_tree_raw = bytes.fromhex(view_rec.tree.encoded)
+                if rec_tree_raw != marker.root:
+                    roots.append((rec_tree_raw, "any_node"))
+
     live_set, bitset = walk_reachable(engine, roots, pruned=pruned, midx=midx)
     assert bitset is not None
 
@@ -271,6 +328,8 @@ def sweep(
     deleted_loose = 0
     deleted_packs = 0
     bytes_reclaimed = 0
+    reclaimed_loose: set[bytes] = set()
+    reclaimed_pack_ids: set[int] = set()
     for rec in list(midx.iter_entries()):
         if rec.pack_id == LOOSE_PACK_ID and not _is_marked(rec.digest):
             path = engine._loose_path(rec.digest)
@@ -279,11 +338,13 @@ def sweep(
             except FileNotFoundError:
                 continue
             if info.st_mtime_ns < cutoff_ns:
-                unlink_atomic(path, missing_ok=True)
-                unlink_atomic(
-                    engine._outboards_dir / f"{rec.digest.hex()}.bao",
-                    missing_ok=True,
-                )
+                reclaimed_loose.add(rec.digest)
+                if not dry_run:
+                    unlink_atomic(path, missing_ok=True)
+                    unlink_atomic(
+                        engine._outboards_dir / f"{rec.digest.hex()}.bao",
+                        missing_ok=True,
+                    )
                 deleted_loose += 1
                 bytes_reclaimed += info.st_size
 
@@ -305,15 +366,31 @@ def sweep(
         if info.st_mtime_ns < cutoff_ns:
             idx_path = pack_path.with_suffix(".idx")
             idx_size = idx_path.stat().st_size if idx_path.is_file() else 0
-            engine._close_pack_cache(pack_name)
-            unlink_atomic(pack_path, missing_ok=True)
-            unlink_atomic(idx_path, missing_ok=True)
+            reclaimed_pack_ids.add(pack_id)
+            if not dry_run:
+                engine._close_pack_cache(pack_name)
+                unlink_atomic(pack_path, missing_ok=True)
+                unlink_atomic(idx_path, missing_ok=True)
             deleted_packs += 1
             bytes_reclaimed += info.st_size + idx_size
 
-    if deleted_loose or deleted_packs:
+    if not dry_run and (deleted_loose or deleted_packs):
         with engine._seal_lock:
             engine._rebuild_midx_locked()
+        assert engine._midx is not None
+        kept_set = frozenset(engine._midx.digests)
+        reclaimed_set = all_before - kept_set
+    elif deleted_loose or deleted_packs:
+        reclaimed_set = frozenset(
+            rec.digest
+            for rec in midx.iter_entries()
+            if (rec.pack_id == LOOSE_PACK_ID and rec.digest in reclaimed_loose)
+            or (rec.pack_id in reclaimed_pack_ids)
+        )
+        kept_set = all_before - reclaimed_set
+    else:
+        kept_set = all_before
+        reclaimed_set = frozenset()
 
     return SweepResult(
         reachable_objects=len(live_set),
@@ -321,6 +398,8 @@ def sweep(
         deleted_packs=deleted_packs,
         bytes_reclaimed=bytes_reclaimed,
         live_digests=live_set,
+        kept_digests=kept_set,
+        reclaimed_digests=reclaimed_set,
     )
 
 
