@@ -450,7 +450,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
     # 3. Same-version co-release skips separate floor build; cargo package packs .crate.
     existing_crate.unlink()
     monkeypatch.setattr(rust, "resolve_rust_tool", lambda _r, _t: Path("cargo"))
-    monkeypatch.setattr(rust, "rust_env", lambda _r: {})
+    monkeypatch.setattr(rust, "rust_env", lambda _r, **_kw: {})
     monkeypatch.setattr(
         footman,
         "run",

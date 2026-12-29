@@ -101,7 +101,7 @@ def test_ci_edge_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         encoding="utf-8",
     )
     monkeypatch.setattr(rust, "resolve_rust_tool", lambda _r, _t: Path("cargo"))
-    monkeypatch.setattr(rust, "rust_env", lambda _r: {})
+    monkeypatch.setattr(rust, "rust_env", lambda _r, **_kw: {})
     monkeypatch.setattr(
         footman,
         "run",
@@ -457,7 +457,7 @@ def test_editable_and_coverage_edge_branches(
 
     # rebuild_editable without .venv or uv.lock, and silences profraw when instrumented.
     seen_envs: list[dict[str, str]] = []
-    monkeypatch.setattr(rust, "rust_env", lambda _r: {})
+    monkeypatch.setattr(rust, "rust_env", lambda _r, **_kw: {})
 
     def _capture_uv(**kw: Any) -> Any:
         seen_envs.append(dict(kw.get("env") or {}))
@@ -735,7 +735,7 @@ def test_remaining_branch_coverage(
     (ws / "uv.lock").write_text("# lock\n", encoding="utf-8")
     monkeypatch.setenv("RUSTFLAGS", "-C instrument-coverage")
     monkeypatch.setattr(
-        rust, "rust_env", lambda _r: {"RUSTFLAGS": "-C instrument-coverage"}
+        rust, "rust_env", lambda _r, **_kw: {"RUSTFLAGS": "-C instrument-coverage"}
     )
     monkeypatch.setattr(
         tools,

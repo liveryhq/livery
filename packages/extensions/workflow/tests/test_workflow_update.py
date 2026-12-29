@@ -1166,3 +1166,47 @@ def test_update_driver_forwards_probed_exclude_newer_args(
         ),
         ("sync", "--exclude-newer-package", "livery-new=false"),
     ]
+
+
+def test_locked_workshop_parses_registry_livery_packages(tmp_path: Path) -> None:
+    """``_locked_workshop`` reads ``[[package]]`` entries, never dep arrays."""
+    from livery.extensions.workflow._update_driver import _locked_workshop
+
+    assert _locked_workshop(tmp_path) == ""
+
+    lock = tmp_path / "uv.lock"
+    lock.write_text("bad = [\n", encoding="utf-8")
+    assert _locked_workshop(tmp_path) == ""
+
+    lock.write_text(
+        '[[package]]\nname = "pytest"\nversion = "9.0.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n\n'
+        '[[package]]\nname = "livery-workshop"\nversion = "0.23.2"\n'
+        'source = { editable = "." }\n',
+        encoding="utf-8",
+    )
+    assert _locked_workshop(tmp_path) == ""
+
+    lock.write_text(
+        '[[package]]\nname = "livery-extensions-basedpyright"\nversion = "0.1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'dependencies = [{ name = "livery-workshop" }]\n\n'
+        '[[package]]\nname = "livery-extensions-workflow"\nversion = "0.7.5"\n'
+        'source = { registry = "https://pypi.org/simple" }\n\n'
+        '[[package]]\nname = "livery-workshop"\nversion = "0.23.2"\n'
+        'source = { registry = "https://pypi.org/simple" }\n',
+        encoding="utf-8",
+    )
+    before = _locked_workshop(tmp_path)
+    assert before == (
+        "livery-extensions-basedpyright==0.1.0,"
+        "livery-extensions-workflow==0.7.5,"
+        "livery-workshop==0.23.2"
+    )
+    lock.write_text(lock.read_text("utf-8").replace("0.7.5", "0.7.6"), encoding="utf-8")
+    assert _locked_workshop(tmp_path) != before
+    lock.write_text(
+        lock.read_text("utf-8").replace("0.7.6", "0.7.5").replace("0.23.2", "0.23.3"),
+        encoding="utf-8",
+    )
+    assert _locked_workshop(tmp_path) != before

@@ -175,9 +175,13 @@ def test_editing_core_crate_invalidates_editable_and_pytest_extra_reads(
 
     # Editing core .rs invalidates stamp -> rebuild_editable sets PYO3_PYTHON.
     sync_calls: list[tuple[tuple[str, ...], dict[str, str]]] = []
-    monkeypatch.setattr(
-        rust, "rust_env", lambda _r: {"CARGO_HOME": str(tmp_path / "ch")}
-    )
+    seen_env_pkgs: list[object] = []
+
+    def _fake_rust_env(_r: Path, *, packages: object = None) -> dict[str, str]:
+        seen_env_pkgs.append(packages)
+        return {"CARGO_HOME": str(tmp_path / "ch")}
+
+    monkeypatch.setattr(rust, "rust_env", _fake_rust_env)
 
     def _uv_ok(**kw: Any) -> Callable[..., SimpleNamespace]:
         raw_env = kw.get("env")
@@ -194,6 +198,7 @@ def test_editing_core_crate_invalidates_editable_and_pytest_extra_reads(
         "pub fn add(a: i32, b: i32) -> i32 { a + b + 1 }\n", encoding="utf-8"
     )
     _editable.ensure_fresh(PhaseContext(root=tmp_path, packages=(ext,), package=ext))
+    assert seen_env_pkgs == [(ext,)]
     assert "rebuilding acme-ext (packages/core/src/lib.rs changed)" in (
         capsys.readouterr().out
     )
