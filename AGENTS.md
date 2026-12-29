@@ -40,3 +40,8 @@ note.
   fails to hand off into the target worktree's environment, report
   the exact command and failure details rather than silently working
   around it.
+- Rust crates live under `packages/rust/<name>` following the layering
+  DAG (`livery-cbor` -> `livery-fs` -> `livery-strongroom` ->
+  `livery-toolroom` / `livery-footman`), `spec/` ownership migration,
+  Kani verification rules, and `uv`/`ruff` allocation and I/O discipline
+  in `notes/20261229-rust-architecture-and-performance.md`.

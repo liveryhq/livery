@@ -289,6 +289,67 @@ def test_build_cargo_accepts_workspace_context_without_package(
     assert seen_rustflags[-1] == "-D warnings -C instrument-coverage"
 
 
+def test_ci_incremental_disabled_and_apply_coverage_env_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.rust import _toolchain
+
+    (tmp_path / "workshop.toml").write_text(WS_CONTRACT, encoding="utf-8")
+    monkeypatch.setattr(_toolchain, "_cpp_toolchain_env", lambda: {"PATH": ""})
+    monkeypatch.setattr(_toolchain, "_receipt_bin_dir", lambda root: None)
+
+    monkeypatch.setattr(_toolchain, "ci_run", lambda: None)
+    assert "CARGO_INCREMENTAL" not in _toolchain.rust_toolchain_env(tmp_path)
+
+    monkeypatch.setattr(_toolchain, "ci_run", lambda: object())
+    assert _toolchain.rust_toolchain_env(tmp_path)["CARGO_INCREMENTAL"] == "0"
+
+    # Without a toolchain receipt, only -C instrument-coverage is added.
+    env_no_tc: dict[str, str] = {}
+    rust.apply_coverage_env(tmp_path, env_no_tc)
+    assert env_no_tc == {"RUSTFLAGS": "-C instrument-coverage"}
+
+    # With a macOS receipt, CARGO_BUILD_TARGET scopes coverage away from proc-macros.
+    receipt_path = tmp_path / rust.RECEIPT_REL
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    receipt_path.write_text(
+        json.dumps(
+            {
+                "cargo": "/bin/cargo",
+                "host": "aarch64-apple-darwin",
+                "linker": "cc",
+                "rustc": "/bin/rustc",
+                "version": "1.100.1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    env_mac: dict[str, str] = {}
+    rust.apply_coverage_env(tmp_path, env_mac)
+    assert env_mac == {
+        "CARGO_BUILD_TARGET": "aarch64-apple-darwin",
+        "RUSTFLAGS": "-C instrument-coverage",
+    }
+
+    # Explicit --target or --target=... preserves caller choice.
+    env_explicit: dict[str, str] = {}
+    rust.apply_coverage_env(
+        tmp_path, env_explicit, arguments=("--target=wasm32-wasip2",)
+    )
+    assert "CARGO_BUILD_TARGET" not in env_explicit
+
+    # Existing RUSTFLAGS are preserved without duplicating -C instrument-coverage.
+    env_custom: dict[str, str] = {"RUSTFLAGS": "-D warnings"}
+    rust.apply_coverage_env(tmp_path, env_custom)
+    assert env_custom == {
+        "CARGO_BUILD_TARGET": "aarch64-apple-darwin",
+        "RUSTFLAGS": "-D warnings -C instrument-coverage",
+    }
+    env_dup: dict[str, str] = {"RUSTFLAGS": "-C instrument-coverage -D warnings"}
+    rust.apply_coverage_env(tmp_path, env_dup)
+    assert env_dup["RUSTFLAGS"] == "-C instrument-coverage -D warnings"
+
+
 def test_has_lib_target_and_crate_names_of_variants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -325,7 +325,13 @@ def test_run_nextest_mocked_sharding_crates_ci_spool_and_refusals(
     nextest_bin = tmp_path / "nextest-bin" / "cargo-nextest"
     monkeypatch.setattr(rust, "resolve_rust_tool", lambda r, b: cargo)
     monkeypatch.setattr(_steps, "_resolve_cargo_nextest", lambda r: nextest_bin)
-    monkeypatch.setattr(rust, "rust_env", lambda r: {"PATH": ""})
+    seen_env_pkgs: list[object] = []
+
+    def _fake_rust_env(_r: Path, *, packages: object = None) -> dict[str, str]:
+        seen_env_pkgs.append(packages)
+        return {"PATH": ""}
+
+    monkeypatch.setattr(rust, "rust_env", _fake_rust_env)
 
     calls: list[tuple[list[str], dict[str, str]]] = []
     monkeypatch.setattr(_steps, "ci_run", lambda: object())
@@ -361,6 +367,7 @@ def test_run_nextest_mocked_sharding_crates_ci_spool_and_refusals(
             root=root, packages=(pkg,), shard=Shard(1, 2), arguments=("--retries", "1")
         )
     )
+    assert seen_env_pkgs[0] == (pkg,)
     assert calls[0][0] == [
         str(cargo),
         "nextest",
@@ -385,7 +392,9 @@ def test_run_nextest_mocked_sharding_crates_ci_spool_and_refusals(
 
     # Shard 2 with nextest_bin already on PATH skips --doc cleanly.
     calls.clear()
-    monkeypatch.setattr(rust, "rust_env", lambda r: {"PATH": str(nextest_bin.parent)})
+    monkeypatch.setattr(
+        rust, "rust_env", lambda r, **_kw: {"PATH": str(nextest_bin.parent)}
+    )
     _steps.run_nextest(PhaseContext(root=root, packages=(pkg,), shard=Shard(2, 2)))
     assert len(calls) == 1
     assert "--partition" in calls[0][0] and "hash:2/2" in calls[0][0]
@@ -1360,7 +1369,9 @@ def test_coverage_collection_unit_edges_and_refusals(
     # run_nextest: shard>1 skips doc, PATH deduplication, run failure, doc failure
     monkeypatch.setattr(rust, "resolve_rust_tool", lambda r, b: cargo)
     monkeypatch.setattr(_steps, "_resolve_cargo_nextest", lambda r: nextest_bin)
-    monkeypatch.setattr(rust, "rust_env", lambda r: {"PATH": str(nextest_bin.parent)})
+    monkeypatch.setattr(
+        rust, "rust_env", lambda r, **_kw: {"PATH": str(nextest_bin.parent)}
+    )
     monkeypatch.setattr(_steps, "_check_llvm_rust_compatibility", lambda r: None)
     monkeypatch.setattr(
         _steps,

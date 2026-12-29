@@ -189,7 +189,7 @@ def _package_wave_crate(root: Path, package: Package, staging: Path) -> Path | N
             str(target_dir),
         ],
         cwd=root,
-        env=rust.rust_env(root),
+        env=rust.rust_env(root, packages=(package,)),
         nofail=True,
         recorded=False,
     )

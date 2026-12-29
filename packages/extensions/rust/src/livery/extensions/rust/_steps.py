@@ -19,6 +19,7 @@ from livery.extensions.rust import (
 )
 from livery.extensions.rust._manifest import crate_names_of
 from livery.extensions.rust._toolchain import (
+    apply_coverage_env,
     cargo_unstable_cli_args,
     resolve_rust_tool,
     rust_env,
@@ -78,9 +79,7 @@ def build_cargo(ctx: PhaseContext) -> None:
     ]
     env = rust_env(ctx.root, packages=targets)
     if _coverage_active(ctx.root):
-        existing_flags = env.get("RUSTFLAGS", "").strip()
-        if "-C instrument-coverage" not in existing_flags:
-            env["RUSTFLAGS"] = f"{existing_flags} -C instrument-coverage".strip()
+        apply_coverage_env(ctx.root, env, ctx.arguments)
         env.setdefault("LLVM_PROFILE_FILE", os.devnull)
     res = footman.run(
         cmd,

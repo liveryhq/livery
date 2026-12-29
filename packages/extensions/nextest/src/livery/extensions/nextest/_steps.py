@@ -544,7 +544,7 @@ def run_nextest(ctx: PhaseContext) -> None:
     crates = _crates_for(scoped)
     cargo = rust.resolve_rust_tool(ctx.root, "cargo")
     nextest_bin = _resolve_cargo_nextest(ctx.root)
-    env = rust.rust_env(ctx.root)
+    env = rust.rust_env(ctx.root, packages=scoped)
     nextest_dir = str(nextest_bin.parent)
     current_path = env.get("PATH", "")
     path_parts = [part for part in current_path.split(os.pathsep) if part]
@@ -566,7 +566,7 @@ def run_nextest(ctx: PhaseContext) -> None:
             remove_parts(ctx.root, pkg.path)
         shutil.rmtree(profraw_dir, ignore_errors=True)
         profraw_dir.mkdir(parents=True, exist_ok=True)
-        _append_flag(env, "RUSTFLAGS", "-C instrument-coverage")
+        rust.apply_coverage_env(ctx.root, env, ctx.arguments)
         env["LLVM_PROFILE_FILE"] = str(profraw_dir / "%p-%m.profraw")
 
     pkg_flags = [arg for crate in crates for arg in ("-p", crate)]

@@ -249,7 +249,7 @@ def rebuild_editable(
     Raises:
         Failed: When ``uv sync --reinstall-package`` exits non-zero.
     """
-    env = rust.rust_env(root)
+    env = rust.rust_env(root, packages=(package,))
     venv_dir = root / ".venv"
     if venv_dir.is_dir():
         py_exe = venv_python(venv_dir)

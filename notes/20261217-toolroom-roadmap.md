@@ -283,7 +283,8 @@ workflows.
 
 Parked until livery's Rust support lands (2026-12-07 ruling); serves as
 the flagship Rust project in the monorepo targeting the frozen
-`strongroom` and `toolroom` specs.
+`strongroom` and `toolroom` specs and following
+`notes/20261229-rust-architecture-and-performance.md`.
 
 **Deliverables:**
 - Rust implementations of `strongroom` and `toolroom` (`ed25519-dalek`

@@ -105,6 +105,9 @@ if TYPE_CHECKING:
         apply_allow_features_guard as apply_allow_features_guard,
     )
     from livery.extensions.rust._toolchain import (
+        apply_coverage_env as apply_coverage_env,
+    )
+    from livery.extensions.rust._toolchain import (
         cargo_unstable_cli_args as cargo_unstable_cli_args,
     )
     from livery.extensions.rust._toolchain import (
@@ -149,6 +152,7 @@ __all__ = [
     "ToolchainReceipt",
     "__version__",
     "apply_allow_features_guard",
+    "apply_coverage_env",
     "cargo_lock_affected",
     "cargo_unstable_cli_args",
     "cargo_workspace_locks",
@@ -196,6 +200,7 @@ _EXPORTS: dict[str, str] = {
     "RestoreResult": "livery.extensions.rust._cache",
     "ToolchainReceipt": "livery.extensions.rust._toolchain",
     "apply_allow_features_guard": "livery.extensions.rust._toolchain",
+    "apply_coverage_env": "livery.extensions.rust._toolchain",
     "cargo_lock_affected": "livery.extensions.rust._lock",
     "cargo_unstable_cli_args": "livery.extensions.rust._toolchain",
     "cargo_workspace_locks": "livery.extensions.rust._lock",

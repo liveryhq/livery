@@ -31,6 +31,7 @@ def test_the_public_surface_is_pinned() -> None:
         "ToolchainReceipt",
         "__version__",
         "apply_allow_features_guard",
+        "apply_coverage_env",
         "cargo_lock_affected",
         "cargo_unstable_cli_args",
         "cargo_workspace_locks",
