@@ -19,4 +19,7 @@ exclude = ["workshop.toml", ".workshop-rendered", "cliff.toml", "docs/"]
 default = ["std"]
 std = []
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
 [dependencies]

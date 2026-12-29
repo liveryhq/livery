@@ -47,3 +47,21 @@ Encoding, decoding, equality, and drop run iteratively with explicit heap stacks
 containers near `MAX_DEPTH` (`512`) use constant call-stack space. Decoding caps
 upfront byte, text, array, and map allocations by remaining unconsumed input bytes so
 truncated 64-bit length prefixes fail immediately in constant memory.
+
+## Formal verification
+
+The crate embeds 11 `#[cfg(kani)]` bounded model-checking proofs in `src/lib.rs`, run
+by `fm lint.kani`:
+
+- Exhaustive integer range and shortest-head bijection over `i128` and 1..=9-byte
+  major 0 and major 1 frames, including `TrailingBytes` rejection.
+- Exhaustive IEEE 754 shortest-width, signed-zero, and canonical-`NaN` bijection over
+  all `2^64` `f64` bit patterns and `0xf9..=0xfb` frames.
+- Canonical map-key comparator strict total order and CBOR major-3 frame equivalence,
+  including header monotonicity across all `u64` byte lengths.
+- Equivalence between the `#[cfg(kani)]` bytewise Unicode Table 3-7 UTF-8 validator and
+  `core::str::from_utf8` over 1..=4-byte sequences.
+- Constant-memory rejection of truncated 64-bit length headers (`0x5b`, `0x7b`, `0x9b`,
+  `0xbb`), 0..=5-byte single-step canonical bijection, consecutive map-key strict
+  ordering and duplicate refusal, and 0..=3-byte nested container framing and
+  truncation safety.

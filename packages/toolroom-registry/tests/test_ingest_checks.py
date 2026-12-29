@@ -176,10 +176,16 @@ def test_a_shim_target_and_an_env_path_that_are_not_in_the_tree_are_named(
     fine = rig.record(
         second={LINUX: _linux_payload(extra={"bin/other": b"o", "share/x": b"x"})},
         second_layout=Layout(
-            shims={"t": "bin/other"}, env={"TOOL_HOME": "$package/share"}
+            shims={"t": "bin/other", "bin/alias": "other"},
+            env={"TOOL_HOME": "$package/share"},
         ),
     )
     assert _ingest.verify(fine, "1.1.0", store=rig.store, hosts=(LINUX,)).passed
+    # A subdirectory shim whose sibling target is absent fails.
+    sub_missing = rig.record(second_layout=Layout(shims={"bin/alias": "other"}))
+    sub_report = _ingest.verify(sub_missing, "1.1.0", store=rig.store, hosts=(LINUX,))
+    assert _checks(sub_report) == [("shims", LINUX)]
+    assert "shim 'bin/alias' names 'other'" in sub_report.findings[0].detail
 
 
 def test_an_entry_point_or_a_host_the_previous_version_had_must_stay(

@@ -212,6 +212,7 @@ def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
         "ruff",
         "rust",
         "clippy",
+        "kani",
         "nextest",
         "rustfmt",
         "toolroom-registry",

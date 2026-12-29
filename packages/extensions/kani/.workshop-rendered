@@ -1,0 +1,14 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/kani/__init__.py",
+    "src/livery/extensions/kani/py.typed",
+    "tests/test_kani_package.py"
+  ],
+  "cliff.toml": "14b3be8fc1df74c35fa387284b5cbb578f3bdf7dd900e72fb98c879965a1bf18"
+}

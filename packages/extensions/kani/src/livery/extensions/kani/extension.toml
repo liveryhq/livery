@@ -1,0 +1,22 @@
+# The kani extension: verifies #[kani::proof] model-checking harnesses across Rust workspace crates.
+
+[extension]
+description = "The Kani Rust Verifier, proving #[kani::proof] bounded model-checking harnesses across Rust workspace crates on supported POSIX hosts."
+tags = ["rust", "testing"]
+api-version = 1
+requires = ["rust"]
+
+[toolroom]
+requires = ["kani@!windows"]
+
+[phases.lint.kani]
+main = "livery.extensions.kani._steps:kani_check"
+extensions = ["rust"]
+tools = ["kani@!windows"]
+
+[phases.lint.kani.inputs]
+reads = [
+    { category = "configuration", suffixes = [".toml", ".lock"] },
+    { category = "source" },
+]
+per-file = false

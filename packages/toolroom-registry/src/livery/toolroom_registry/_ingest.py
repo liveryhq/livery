@@ -276,7 +276,9 @@ def _check_tree(
                 )
             )
     for link_name, target in deployment.shims.items():
-        target_path = into / (f"{target}.exe" if windows else target)
+        target_path = (
+            into / f"{target}.exe" if windows else (into / link_name).parent / target
+        )
         if not target_path.is_file():
             found.append(
                 Finding(

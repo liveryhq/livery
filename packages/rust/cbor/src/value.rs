@@ -179,6 +179,7 @@ impl<'a> IntoIterator for &'a Map {
     }
 }
 
+#[cfg(not(kani))]
 impl Drop for Map {
     fn drop(&mut self) {
         if self.entries.is_empty() {
@@ -312,6 +313,7 @@ impl PartialEq for Value {
 
 impl Eq for Value {}
 
+#[cfg(not(kani))]
 impl Drop for Value {
     fn drop(&mut self) {
         let work = match self {
@@ -330,6 +332,7 @@ impl Drop for Value {
     }
 }
 
+#[cfg(not(kani))]
 fn push_nested_children(mut value: Value, work: &mut Vec<Value>) {
     match &mut value {
         Value::Array(items) if !items.is_empty() => {
@@ -345,6 +348,7 @@ fn push_nested_children(mut value: Value, work: &mut Vec<Value>) {
     }
 }
 
+#[cfg(not(kani))]
 fn drain_drop_worklist(mut work: Vec<Value>) {
     while let Some(value) = work.pop() {
         push_nested_children(value, &mut work);

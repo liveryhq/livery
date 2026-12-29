@@ -506,6 +506,17 @@ macos-x64 = "sha256:31106252d32a9735c297acbaa27b656c41251333f12c6796adf0a594aafe
 windows-arm = "sha256:6831133023789d465225a807df9790d0a0d79d2b2d943f01d9cdfa50f75d0e1a"
 windows-x64 = "sha256:37946bff76aaa19803b6470f8c4b59c394534c2ba51e1421079cf1a470e19361"
 
+[tools.kani]
+version = "0.69.0"
+on = ["macos-arm", "macos-x64", "linux-x64", "linux-arm"]
+source = "packages/toolroom-registry/records"
+
+[tools.kani.hosts]
+linux-arm = "sha256:c6e20b17cd5f1eda27022727c669d915783e8736396b4e02453249d1bbca08b2"
+linux-x64 = "sha256:d3230af7ea6c05b8dacb31e49ec6c81a704031f07f5f54917eaaf932c277e51f"
+macos-arm = "sha256:33a5d7a743104e6c6354420b9b8c48a04e14f23475e94cf4fd6b1c0ef7b85cdc"
+macos-x64 = "sha256:984c5b339a8d27f13c2069d9770572188f5176d2dbf7df69d025c75cb5e84512"
+
 [tools.llvm_tools]
 version = "1.100.1"
 source = "packages/toolroom-registry/records"

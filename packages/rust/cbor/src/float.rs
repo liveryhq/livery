@@ -1,16 +1,29 @@
 use alloc::vec::Vec;
 
-pub(crate) const CANONICAL_NAN_BYTES: [u8; 3] = [0xf9, 0x7e, 0x00];
 pub(crate) const CANONICAL_NAN_F64_BITS: u64 = 0x7ff8_0000_0000_0000;
+
+/// Return `true` when `bits64` encodes an IEEE 754 binary64 `NaN`.
+#[inline]
+pub(crate) fn is_nan_f64_bits(bits64: u64) -> bool {
+    (bits64 & 0x7ff0_0000_0000_0000) == 0x7ff0_0000_0000_0000
+        && (bits64 & 0x000f_ffff_ffff_ffff) != 0
+}
+
+/// Return `true` when `bits32` encodes an IEEE 754 binary32 `NaN`.
+#[inline]
+pub(crate) fn is_nan_f32_bits(bits32: u32) -> bool {
+    (bits32 & 0x7f80_0000) == 0x7f80_0000 && (bits32 & 0x007f_ffff) != 0
+}
 
 /// Return a canonical bit representation for `f64` where `-0.0 != +0.0` and all
 /// `NaN` values share one bit pattern.
 #[inline]
 pub(crate) fn canonical_f64_bits(value: f64) -> u64 {
-    if value.is_nan() {
+    let bits = value.to_bits();
+    if is_nan_f64_bits(bits) {
         CANONICAL_NAN_F64_BITS
     } else {
-        value.to_bits()
+        bits
     }
 }
 
@@ -45,6 +58,36 @@ pub(crate) fn f16_bits_to_f64(bits16: u16) -> f64 {
     f64::from_bits(sign64 | (exp64 << 52) | (u64::from(mant16) << 42))
 }
 
+/// Convert an IEEE 754 binary32 bit pattern to `f64` using pure integer bit math.
+///
+/// The caller checks for `NaN` bit patterns before accepting decoded binary32 inputs.
+pub(crate) fn f32_bits_to_f64(bits32: u32) -> f64 {
+    let sign64 = u64::from(bits32 & 0x8000_0000) << 32;
+    let exp32 = (bits32 >> 23) & 0xff;
+    let mant32 = bits32 & 0x007f_ffff;
+
+    if exp32 == 0 {
+        if mant32 == 0 {
+            return f64::from_bits(sign64);
+        }
+        // Normalize a 23-bit subnormal mantissa: bit 23 is the implicit leading 1.
+        let shift = mant32.leading_zeros() - 8;
+        let norm_mant = (mant32 << shift) & 0x007f_ffff;
+        let exp64 = u64::from(897_u32 - shift);
+        return f64::from_bits(sign64 | (exp64 << 52) | (u64::from(norm_mant) << 29));
+    }
+
+    if exp32 == 0xff {
+        if mant32 == 0 {
+            return f64::from_bits(sign64 | (0x7ff_u64 << 52));
+        }
+        return f64::from_bits(CANONICAL_NAN_F64_BITS);
+    }
+
+    let exp64 = u64::from(exp32) + 896;
+    f64::from_bits(sign64 | (exp64 << 52) | (u64::from(mant32) << 29))
+}
+
 /// Return the exact IEEE 754 binary16 encoding of a non-`NaN` `f64`, if one exists.
 pub(crate) fn f64_to_f16_exact(value: f64) -> Option<u16> {
     let bits64 = value.to_bits();
@@ -56,7 +99,7 @@ pub(crate) fn f64_to_f16_exact(value: f64) -> Option<u16> {
         return (mant64 == 0).then_some(sign16);
     }
     if exp64 == 0x7ff {
-        return Some(sign16 | 0x7c00);
+        return (mant64 == 0).then_some(sign16 | 0x7c00);
     }
 
     let exp = exp64 - 1023;
@@ -82,24 +125,60 @@ pub(crate) fn f64_to_f16_exact(value: f64) -> Option<u16> {
 }
 
 /// Return the exact IEEE 754 binary32 encoding of a non-`NaN` `f64`, if one exists.
-#[inline]
 pub(crate) fn f64_to_f32_exact(value: f64) -> Option<u32> {
-    let narrow = value as f32;
-    (f64::from(narrow).to_bits() == value.to_bits()).then_some(narrow.to_bits())
+    let bits64 = value.to_bits();
+    let sign32 = ((bits64 >> 32) & 0x8000_0000) as u32;
+    let exp64 = ((bits64 >> 52) & 0x7ff) as i32;
+    let mant64 = bits64 & 0x000f_ffff_ffff_ffff;
+
+    if exp64 == 0 {
+        return (mant64 == 0).then_some(sign32);
+    }
+    if exp64 == 0x7ff {
+        return (mant64 == 0).then_some(sign32 | 0x7f80_0000);
+    }
+
+    let exp = exp64 - 1023;
+    if !(-149..=127).contains(&exp) {
+        return None;
+    }
+
+    if exp >= -126 {
+        if (mant64 & ((1_u64 << 29) - 1)) != 0 {
+            return None;
+        }
+        let biased = (exp + 127) as u32;
+        return Some(sign32 | (biased << 23) | ((mant64 >> 29) as u32));
+    }
+
+    // Subnormal binary32 range: exponent in -149..=-127.
+    let sig = (1_u64 << 52) | mant64;
+    let shift = (-97 - exp) as u32;
+    if (sig & ((1_u64 << shift) - 1)) != 0 {
+        return None;
+    }
+    Some(sign32 | ((sig >> shift) as u32))
+}
+
+/// Encode `value` into a fixed buffer in the shortest exact IEEE 754 width.
+pub(crate) fn encode_float_bytes(value: f64) -> ([u8; 9], usize) {
+    if is_nan_f64_bits(value.to_bits()) {
+        ([0xf9, 0x7e, 0x00, 0, 0, 0, 0, 0, 0], 3)
+    } else if let Some(bits16) = f64_to_f16_exact(value) {
+        let [b0, b1] = bits16.to_be_bytes();
+        ([0xf9, b0, b1, 0, 0, 0, 0, 0, 0], 3)
+    } else if let Some(bits32) = f64_to_f32_exact(value) {
+        let [b0, b1, b2, b3] = bits32.to_be_bytes();
+        ([0xfa, b0, b1, b2, b3, 0, 0, 0, 0], 5)
+    } else {
+        let [b0, b1, b2, b3, b4, b5, b6, b7] = value.to_bits().to_be_bytes();
+        ([0xfb, b0, b1, b2, b3, b4, b5, b6, b7], 9)
+    }
 }
 
 /// Encode `value` in the shortest exact IEEE 754 width, canonicalizing any `NaN`.
+#[inline]
 pub(crate) fn encode_float_into(value: f64, out: &mut Vec<u8>) {
-    if value.is_nan() {
-        out.extend_from_slice(&CANONICAL_NAN_BYTES);
-    } else if let Some(bits16) = f64_to_f16_exact(value) {
-        out.push(0xf9);
-        out.extend_from_slice(&bits16.to_be_bytes());
-    } else if let Some(bits32) = f64_to_f32_exact(value) {
-        out.push(0xfa);
-        out.extend_from_slice(&bits32.to_be_bytes());
-    } else {
-        out.push(0xfb);
-        out.extend_from_slice(&value.to_bits().to_be_bytes());
-    }
+    let (buf, len) = encode_float_bytes(value);
+    out.extend_from_slice(&buf[..len]);
 }

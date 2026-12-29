@@ -73,6 +73,7 @@ const OFFICIAL_EXAMPLE_MAP: Record<string, string> = {
   cmake: "example-native",
   conan: "example-native",
   cpp: "example-native",
+  kani: "example-rust",
   lfs: "example-native",
   maturin: "example-rust",
   nanobind: "example-native",

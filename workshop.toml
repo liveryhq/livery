@@ -72,6 +72,8 @@ extensions = [
     "ruff",
     # The Rust linter clippy, judging workspace crates with warnings denied.
     "clippy",
+    # The Kani Rust Verifier, proving #[kani::proof] harnesses on POSIX hosts.
+    "kani",
     # The Rust test runner cargo-nextest with JUnit timings and doctests.
     "nextest",
     # The Rust formatter rustfmt, configured by the root rustfmt.toml.
