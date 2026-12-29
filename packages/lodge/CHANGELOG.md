@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.2.4] - 2026-12-29
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+
 ## [0.2.3] - 2026-12-28
 
 ### Added
