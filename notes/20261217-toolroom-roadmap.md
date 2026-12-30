@@ -19,7 +19,7 @@ roadmap:
 - Package architecture split and spec freeze, Stage 2 (complete; shipped
   in `livery-tools 0.1.0`, `livery-toolroom 0.17.0`,
   `livery-toolroom-registry 0.8.0`, and `livery-workshop 0.23.0`):
-  `notes/20261227-toolroom-stage2-architecture-and-spec-plan.md`
+  `notes/archive/20261227-toolroom-stage2-architecture-and-spec-plan.md`
 - Clean-slate architecture and golden-vector spec freeze ahead of Stage 5
   native Rust `toolroom` (complete; Phases 1 to 7 landed on `main`):
   `notes/20261229-toolroom-architecture-and-spec-freeze-plan.md`

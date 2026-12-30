@@ -1,0 +1,188 @@
+# Dynamic Variant Matrix, Unit-Level Sharding, and WASM-Ready Workshop Extension SDK
+
+Status: active
+
+Companion to [20261223-repository-dependency-graph.md](20261223-repository-dependency-graph.md), [20261229-rust-architecture-and-performance.md](20261229-rust-architecture-and-performance.md), [20261229-toolroom-architecture-and-spec-freeze-plan.md](20261229-toolroom-architecture-and-spec-freeze-plan.md), and [20261229-hermeticity-and-narrowing-plan.md](20261229-hermeticity-and-narrowing-plan.md).
+
+## Ground-truth contracts (do not violate)
+
+1. **Downward-only DAG and zero-dependency `livery-workshop-sdk`:** Never create `livery/__init__.py`. `livery-workshop-sdk` (`packages/workshop-sdk`, module `livery.workshop_sdk`) depends solely on the Python standard library (`dependencies = []`), importing zero modules from `livery.workshop`, `livery.strongroom`, `livery.forge`, `livery.git`, `livery.ci`, `livery.toolroom`, `livery.tools`, or `livery.extensions.*`. Extensions that also register Footman CLI task groups (`plugin = ...`) may depend on `livery-footman` for CLI task registration alongside `livery-workshop-sdk`.
+2. **WASM-ready value-in/value-out ABI and one way per capability:** Every input and output across `livery.workshop_sdk` is CBOR/WIT-serializable data (scalars, `bytes`, tuples/lists, dicts, and frozen value records: `PackageInfo`, `StepInput`, `UnitResult`, `ExecRequest`, `ExecResult`, `DirEntry`, `ActionRequest`, `ActionResult`, `DeployTarget`, `DeployOutcome`). No `Path` objects, `Repository` sockets, `livery.git.Series` handles, `ProofStore` or `CoverageStore` instances, or Python callables cross the host-guest boundary. Each capability has one path:
+   - **Configuration:** pre-resolved judged `config` map scoped to `[contract]` sections and `[phases.*.*.options]` declared by the extension (automatically recording section-level TOML digests into `Footprint`), retiring `read_contract`, `read_package_contract`, `effective_package_contract`, `load_contract`, `load_contract_unjudged`, and `step_option` from extension code.
+   - **Workspace files:** sparse-transparent read-only VFS (`read_file(relpath) -> bytes | None`, `list_dir(relpath) -> tuple[DirEntry, ...]`) recording file, piece, and directory-listing digests into `Footprint`, retiring `package_file_bytes`, `sparse_file_bytes`, `sparse_head_blobs`, `is_sparse_checkout`, and direct filesystem walks in steps and queries.
+   - **Tool execution:** single `exec(ExecRequest) -> ExecResult` host call resolving binaries on the step's hermetic toolroom `PATH`, enforcing declared `tools = [...]` and `host-tools`, and recording invoked `ToolReceipt` digests into `Footprint`, retiring `deployed_tool`, `try_deployed_tool`, `undeployed`, `tool_receipts`, `store_home`, and guest `livery.tools.*` calls.
+   - **Fragments:** single engine (`_fragment_engine.py` + `_shipped_files.py`), retiring `_fragments.py` and `generated_header` from extension code.
+   - **Target scoping:** pre-narrowed `StepInput(target, units, files, config, fix_mode)` supplied by the host, retiring `workspace_root`, `discover_packages`, `raw_packages`, `scoped_packages`, `scoped_files`, and `selected_files` from steps.
+   - **Queries and ecosystem hooks:** pure declarative rules in `extension.toml` (`package.detect`, `graph.part-rules`, `ci.fold` merge strategies, `when`-guarded `[queries]` and `[toolroom]` literals) or named guest exports (`answer_query`, `discover_units`, `run_step`, `render_tree`, `ecosystem_action`), retiring callable-returning queries across the SDK boundary.
+3. **Unified `ProvedBackend` (Git + Strongroom) and single proof-and-parts validity:** Workshop core owns `Footprint` storage, escape detection, duration-balanced shard packing, and compact CBOR generic namespaced `parts` (`"coverage"`, etc.) behind one internal `ProvedBackend` protocol with two concrete implementations: `GitProvedBackend` (`refs/workshop/proved/*` and `proved-parts/*`) and `StrongroomProvedBackend` (`ProllyMap` CBOR in `.workshop/strongroom/`, warm-seeded from Git and ready for remote Strongroom backing), retiring the coverage-specific `CoverageStore` split and all `74` `proved`/shard exports from `livery.workshop.__all__`. Both backends share one validity rule: a unit `(unit_id, variant)` is skipped if and only if `ProvedBackend` holds a green verdict at `(input_fp, hermetic_fp)` (across current and kept entries) **and** holds every required active `part` (such as `"coverage"` when coverage is enabled). Missing-proof or missing-part units are scheduled once in `RunPlan` and executed once in `check`; `coverage.leg` `top_up()` re-execution and shard-side `git fetch refs/workshop/*` are retired.
+4. **WIT-style capability tiers across all `37` extensions:**
+   - `13` config-only extensions (`basedpyright`, `clang-format`, `clang-tidy`, `clippy`, `launchers`, `mypy`, `pages`, `pyrefly`, `ruff`, `rumdl`, `rustfmt`, `ty`, `typos`) ship `0` lines of Python and `0` runtime dependencies on `livery-workshop` or `livery-workshop-sdk`.
+   - `20` hermetic code-bearing extensions (`agents`, `astro`, `changelog`, `cloudflare`, `cmake`, `conan`, `coverage`, `cpp`, `docs`, `kani`, `lfs`, `maturin`, `mkdocstrings`, `nanobind`, `nextest`, `pytest`, `python`, `rust`, `scikit-build-core`, `ssh`) use only the `5` base hermetic host calls (`read_file`, `list_dir`, `answer`, `exec`, `log`).
+   - `1` telemetry extension (`observatory`) declares `[capabilities] store-read = ["metrics", "queue/state", "proved/batches"]` and `store-write = ["observatory/index"]` in `extension.toml` to access data-only `read_series` / `write_series` on `livery.workshop_sdk` with zero `livery.git` or `livery.workshop` imports.
+   - `3` forge/control-plane extensions (`issues`, `queue`, `workflow`) remain external extensions on `livery-workshop` until their control-plane capability world is specified (`Open` #1).
+5. **Single unit-graph narrowing engine, per-step root attribution, and module-reach provider invalidation:** Collapse the four separate selection mechanisms (`_graph.py` `affected_from_paths`, `_influence.py` `Inputs`, `_proved.py` package `decide_units` vs item `unrecorded_fallback_fingerprint`, and `coverage/_leg.py` `top_up`) into one unit-graph decision engine over `(unit_id, variant)`. Retire global `_attribute -> None` ("outside the packages; everything runs") blowups for tool configs and tool locks: root files rendered by an extension's `[fragments]` (`ruff.toml`, `rustfmt.toml`, `clippy.toml`, `mypy.ini`, `pytest.toml`, `.config/nextest.toml`, `pyrefly.toml`, `rumdl.toml`, `.typos.toml`) widen only that extension's steps (narrowed further by piece-level TOML section digests via `_toml.py`); `toolroom.lock` `[tools.<name>]` diffs wake only steps declaring `<name>` in `tools = [...]`; `uv.lock` and `Cargo.lock` diffs wake only packages whose resolved closure moved (deriving cross-OS Python distribution digests in `ci.plan` from `uv.lock` target-platform markers rather than the Linux planner host's `.venv` `installed_dists`); dynamic `Footprint` readers wake automatically via the read-set index; and only CI bootstrap or workflow definitions (`setup.sh`, `.github/workflows/ci.yml`, `workshop.toml` `[ci]`) widen the whole pipeline. `FingerprintContext.provider_code_digest` hashes the transitive Python module import reach of each step's declared callables plus its `extension.toml` (resolving `livery.workshop.__init__._EXPORTS` lazy re-exports to their defining submodules) rather than whole-package `runtime_dependency_paths`. In `_evaluate_leg_plan`, `decide_units` wakes on pull requests and `livery-queue/*` batches never schedule target packages outside `affected_from_paths` + `affected_recorded_items` unless one of the step's reachable provider modules, governing `extension.toml` files, tool pins, or `[toolchain.<ext>]` settings moved. Cold graph reach and unrecorded-unit fallback share one `RepositoryGraph.reach` rule (honoring `dependency-surface = "interface"` uniformly so package-level and unit-level validity cannot disagree).
+6. **Orthogonal `scope = "workspace" | "package" | "unit"` and single `variants = [...]` dynamic matrix:** Every step decomposes along `scope` (`workspace`, `package`, or `unit`, where `units` is either `units = "module:function"` or declarative `units = { query = "<name>" }`). `variants` (`strs`, e.g. `[]`, `["os"]`, `["os", "python"]`, extensible via `[ci.variants]` or extension declarations such as `"gpu"`, `"arch"`, `"browser"`, `"forge"`, `"sanitizer"`) is the sole expansion mechanism, retiring `platform-independent`, `[phases.*.*.matrix]` (`_words.py`), `ci.test-items`, `flags = ["shard"]`, `pytest/_slice.py`, and hardcoded `static`/`docs`/`test` CI jobs. Every leg between `plan` and `gate` is a `(variant, shard)` entry in one auto-sharded dynamic matrix (`base` for `variants = []` with `skip_native_sync = true`; `["os"]` co-scheduled onto `{os, primary_py}` when active). Per-shard `sync_tools`, `skip_native_sync`, and workflow cache restore gates for `toolroom` and `cargo` are derived strictly from the unproved units assigned to that individual `(variant, shard)`.
+7. **Windows ReFS / Dev Drive placement and zero-copy Strongroom materialization:** On CI jobs with `RUNNER_TEMP` (located on `D:\` ReFS on GitHub-hosted `windows-latest` since `actions/runner-images#15315`) or `WORKSHOP_RUNNER_CACHE_DIR` (persistent ReFS Dev Drive on self-hosted Windows runners), `setup.sh` and job-placed extension env declarations place `TMP`, `TEMP`, `TMPDIR`, `UV_CACHE_DIR`, `FOOTMAN_DATA_DIR`, `CARGO_HOME`, and `CONAN_HOME` on the runner's `D:\` / cache volume rather than `C:\` NTFS (`C:\Users\runneradmin\AppData\Local\Temp` or `\.conan2`). `packages/strongroom/src/livery/strongroom/_views.py` only skips `hardlink` for `is_loose and executable` when `os.name == "posix"` (since `_chmod_file` does not mutate inode modes on Windows), and `packages/strongroom/src/livery/strongroom/_rungs.py` wires `clone_windows` via `FSCTL_DUPLICATE_EXTENTS_TO_FILE` ReFS block-cloning (falling back cleanly to `hardlink` when the volume does not support block-cloning).
+8. **Standalone bare `fm` execution:** Every gate and task invocation runs as standalone bare `fm ...` or `fm -C=<worktree> ...` (never chained with `&&`, `;`, `||`, or wrapped in `cd`, `env`, `uv run`, or `.venv/bin/fm`).
+
+## Phases
+
+### Phase 1: First-principles narrowing relief, per-step root attribution, Windows Strongroom zero-copy & ReFS temp placement, module-reach `provider_code_digest`, pruning unused `livery-workshop` dependencies and `168` unused `__all__` exports, and Issue `#2536` fixes
+
+Status: pending
+Depends on: none
+
+#### Deliverables
+- Replace global `_attribute -> None` blowups in `packages/workshop/src/livery/workshop/_graph.py` and `packages/workshop/src/livery/workshop/_plan.py` for extension-rendered root `[fragments]` destinations (`ruff.toml`, `rustfmt.toml`, `clippy.toml`, `mypy.ini`, `pytest.toml`, `.config/nextest.toml`, `pyrefly.toml`, `rumdl.toml`, `.typos.toml`) and `toolroom.lock` with per-step widening (waking only steps owned by the fragment's extension or steps declaring a changed `toolroom.lock` `[tools.<name>]` pin in `tools = [...]`).
+- Derive target-platform Python package digests during `ci.plan` from `uv.lock` markers for the target leg's OS/Python instead of passing the Linux planner host's `installed_dists` to Windows/macOS leg evaluations.
+- Align `unrecorded_fallback_fingerprint` in `packages/workshop/src/livery/workshop/_proved.py` with `decide_units` `interface` dependency-surface rules, and update `_missing_states` in `packages/extensions/coverage/src/livery/extensions/coverage/_leg.py` to check `record.at(path, key)` (covering both `record.units` and `record.kept`) so `coverage.leg` never triggers a false second `pytest` pass while `top_up` awaits retirement in Phase 2.
+- Fix Strongroom Windows toolchain materialization: restrict the `is_loose and executable` hardlink bypass in `packages/strongroom/src/livery/strongroom/_views.py` to `os.name == "posix"`, implement `clone_windows` (`FSCTL_DUPLICATE_EXTENTS_TO_FILE` ReFS block-cloning, falling back to `RungUnavailable` -> `hardlink` on non-ReFS volumes) in `packages/strongroom/src/livery/strongroom/_rungs.py`, and avoid caching duplicate `store/index/extracted` copies beside `store/objects/pack` when loose/unpacked thresholds or cache paths apply.
+- Keep all Windows CI temp and package traffic off `C:\` NTFS and on `D:\` ReFS: export `TMP`, `TEMP`, and `TMPDIR` under `$RUNNER_TEMP/tmp` (or `$_cache_base/tmp`) in `packages/workshop/src/livery/workshop/_setup_script.py` (`setup.sh`) with best-effort non-fatal `fsutil devdrv trust` on Windows CI, declare job-placed `CONAN_HOME` in `packages/extensions/conan/src/livery/extensions/conan/extension.toml`, and add a Windows ReFS / Dev Drive check to `fm doctor`.
+- Drop unused `livery-workshop` runtime dependencies from `pyproject.toml` on existing declaration-only packages (`ruff`, `rumdl`, `pyrefly`, `ty`, `typos`, and `toolroom-registry`).
+- Prune the `168` symbols from `packages/workshop/src/livery/workshop/__init__.py` (`__all__` and `_EXPORTS`) that zero extension `src/` modules reference, updating internal `workshop` tests or `lodge` callers to import their narrow defining modules or `livery.workshop.testing`.
+- Narrow `FingerprintContext.provider_code_digest` in `packages/workshop/src/livery/workshop/_proved.py` to transitive AST module-import reach seeded from each step's declared callables (`module:function`) and `extension.toml`, resolving `livery.workshop.__init__._EXPORTS` entries to concrete submodules while keeping `packages/workshop/tests/test_workshop_p1_soundness.py` green when any actually imported provider or runtime-dependency module changes.
+- Intersect `_evaluate_leg_plan` in `packages/workshop/src/livery/workshop/_plan.py` on `pull_request` and `livery-queue/*` batch runs with static graph reach + read-set wakes + provider-moved step reach so edits to `strongroom`, `toolroom`, `forge`, `footman`, or `workshop` planner modules never schedule unrelated packages (`packages/rust/cbor`, `packages/rust/os`, `packages/website`, `packages/tools-site`, `packages/extensions-site`, `packages/ci`, `packages/tools`).
+- Fix `dir_listing_digest` in `packages/workshop/src/livery/workshop/_footprint.py` by adding `"target"` to `_IGNORED_ENTRIES` and supporting root-anchored `/<dir>/` entries in `_gitignore_dir_names(root)` when `norm_rel == ""`, and stamp promoted `proved-parts` rows with the promotion timestamp as `since` on `main` so `recorded(..., before=checkout_time)` isolates in-flight sharded runs from mid-run queue promotions (closing Issue `#2536`).
+
+#### Acceptance
+- [ ] `fm check` passes green.
+- [ ] `fm test packages/workshop packages/strongroom packages/extensions/coverage packages/extensions/conan` passes unit tests proving: editing `ruff.toml` schedules only `lint.ruff` and `format.ruff` (zero `pytest`, `nextest`, or `kani` units, and zero Windows legs); editing one `[tools.<name>]` pin in `toolroom.lock` wakes only steps declaring `<name>` in `tools = [...]`; cross-OS `ci.plan` on Linux produces identical Python distribution digests to a Windows runner (`colorama` marker agreement); editing a private module (`_tools.py`) whose public `interface` digest is unchanged does not wake downstream `unrecorded_fallback_fingerprint` items or trigger a second `pytest` run in `coverage.leg`, and `_missing_states` hits `record.kept` ring entries via `record.at(path, key)`; on Windows (`os.name == "nt"`), `_materialize_blob` uses `clone` (on ReFS) or `hardlink` (never `copy`) for read-only loose executables, and `setup.sh github` exports `TMP`/`TEMP`/`TMPDIR` and `CONAN_HOME` under `RUNNER_TEMP`; editing a `strongroom` or `toolroom` module unreachable from `lint.kani` leaves `step_fingerprint` for `lint.kani` unchanged; editing an imported module or `extension.toml` moves the key; `_evaluate_leg_plan` on a `pull_request` or `livery-queue/*` batch run touching only `packages/strongroom/src/` does not schedule `packages/rust/cbor` or `packages/rust/os`; `dir_listing_digest(root, ".")` is invariant to untracked `<root>/target/` and root-anchored `/<dir>/` `.gitignore` directories across shards; and `recorded(..., before=checkout_time)` ignores a `proved-parts` promotion whose source measurement `since` predates `checkout_time`.
+- [ ] `fm workflow.release.rehearse` passes green.
+- [ ] `fm layering` passes green.
+- [ ] `fm docs.build` passes green.
+
+---
+
+### Phase 2: Unified `ProvedBackend` (`GitProvedBackend` + `StrongroomProvedBackend`), single unit-graph proof-and-parts validity retiring `coverage.leg` `top_up`, `scope = "unit"` engine decomposition, `UnitResult` parts protocol, and Kani per-proof sharding
+
+Status: pending
+Depends on: Phase 1
+
+#### Deliverables
+- Introduce `ProvedBackend` in `packages/workshop/src/livery/workshop/_proved_backend.py` with `GitProvedBackend` (`refs/workshop/proved/*` and `proved-parts/*`) and `StrongroomProvedBackend` (`ProllyMap` CBOR in `.workshop/strongroom/`, generalizing `ProofStore` and `CoverageStore` in `_local_strongroom.py` into generic unit rows, `Footprint` blobs, durations, and compact CBOR namespaced `parts` with Git warm-seeding).
+- Collapse `_graph.py`, `_influence.py`, `_proved.py`, and `coverage/_leg.py` unit selection into one `decide_units` pass over `(unit_id, variant)` requiring both a green verdict and all active required `parts` (such as `"coverage"`) at `(input_fp, hermetic_fp)`.
+- Add `scope = "unit"`, `units` (`"module:function"` or `{ query = "<name>" }`), and `UnitResult(unit, status, duration_ms, message, reads, parts)` to `contract.toml`, `_declaration.py`, `_steps.py`, `_plan.py`, `_phases.py`, `_shard.py`, and `_fold.py`. The engine owns `Footprint` persistence, escape detection, duration-balanced shard packing, `SHARD_FILE` completeness proofs, and compact CBOR `parts` storage/unioning across both backends.
+- Delete `coverage.leg` `top_up()` re-execution and shard-side `git fetch refs/workshop/*`: `plan` hands each shard its final `RunPlan` unit list, `check` runs every unproved or missing-part unit once and records compact CBOR `UnitResult.parts["coverage"]`, and `ci.fold` unions compact CBOR coverage parts in `gate` (eliminating the `82s` JSON tree re-parse in `coverage.union`).
+- Migrate `pytest`, `nextest`, and `coverage` onto `UnitResult(..., parts={"coverage": ...})` and host-supplied merged `parts`, deleting `packages/extensions/pytest/src/livery/extensions/pytest/_slice.py`, `SETS_FILE`, `ci.test-items`, `flags = ["shard"]`, extension-side `CoverageStore` / `PROVED_PARTS` calls, and all `74` `proved`/shard symbols from `livery.workshop.__all__`.
+- Migrate `packages/extensions/kani` (`[phases.lint.kani]`) to `scope = "unit"` enumerating `#[kani::proof]` harnesses (`<crate>::<harness_fqn>`), narrowing to affected proofs by Rust symbol/module reach and per-proof `Footprint` read-sets, and running assigned shard units in one compile per crate (`--exact --harness <fqn>`).
+
+#### Acceptance
+- [ ] `fm check` passes green.
+- [ ] `fm test packages/workshop packages/extensions/pytest packages/extensions/nextest packages/extensions/coverage packages/extensions/kani` passes green proving: both `GitProvedBackend` and `StrongroomProvedBackend` pass identical `ProvedBackend` conformance tests; a green verdict missing a required `"coverage"` part is scheduled once in `RunPlan` without `coverage.leg` `top_up()` re-execution or shard-side `git fetch refs/workshop/*`; `ci.fold` unions compact CBOR coverage parts without reparsing JSON trees; `CoverageStore` special-casing and `_slice.py` are gone; those `74` `proved`/shard symbols are absent from `livery.workshop.__all__`; editing one Rust module narrows `lint.kani` to reachable `#[kani::proof]` harnesses; and multiple harnesses of one crate split across shards and compile once per shard with repeated `--exact --harness` flags.
+- [ ] `fm docs.build` passes green.
+
+---
+
+### Phase 3: Single fragment engine (retiring `_fragments.py`), declarative config-only primitives, and converting `7` extensions to `0 LOC` (`6 -> 13` config-only)
+
+Status: pending
+Depends on: Phase 2
+
+#### Deliverables
+- Delete `packages/workshop/src/livery/workshop/_fragments.py` and route `[phases.<phase>.<step>.fragments]` directly into `_fragment_engine.py` `Fragment` records gated by `when = "step_enabled['<phase>.<step>']"`.
+- Support `when` expression guards (reusing `_evaluate_when` from `_fragment_engine.py`) on `[queries]` and `[toolroom]` contributions in `_declaration.py` and `_queries.py`.
+- Expose judged `contract` (scoped to declared keys) and locked `tool_versions` in `_shipped_files.py` Jinja render data.
+- Update `_words.py` `run_tool` to resolve `argv[0]` against the step's hermetic toolroom `PATH` (recording invoked `ToolReceipt` digests), support `{unit}`, `{package-name}`, and query-backed extra-arg placeholders (`cpp.clang-extra-args` answered by `packages/extensions/cpp/src/livery/extensions/cpp/_toolchain.py`), and add generic `fm deploy.status` in `_deploy_tasks.py`.
+- Convert `mypy` (`26` LOC), `basedpyright` (`46` LOC), `rustfmt` (`81` LOC), `clang-tidy` (`101` LOC), `clippy` (`109` LOC), `pages` (`175` LOC), and `launchers` (`484` LOC) to `0 LOC` (`extension.toml` + `content/` Jinja templates only, removing `1,022` non-comment LOC of Python and dropping `livery-workshop` from their `[project] dependencies`).
+
+#### Acceptance
+- [ ] `fm sync` produces zero drift.
+- [ ] `fm check` passes green.
+- [ ] `fm test packages/workshop packages/extensions/mypy packages/extensions/basedpyright packages/extensions/rustfmt packages/extensions/clang-tidy packages/extensions/clippy packages/extensions/pages packages/extensions/launchers` passes green, asserting `_fragments.py` is deleted and all `13` config-only extensions contain zero `.py` files under `src/` and zero `livery-workshop` runtime dependencies.
+- [ ] `fm workflow.release.rehearse` passes green.
+- [ ] `fm docs.build` passes green.
+
+---
+
+### Phase 4: Zero-dependency WASM-ready `packages/workshop-sdk` (`livery-workshop-sdk`), automatic VFS/config/exec `Footprint` recording, and declarative query data rules
+
+Status: pending
+Depends on: Phase 2, Phase 3
+
+#### Deliverables
+- Add `packages/workshop-sdk` (`pyproject.toml` with `dependencies = []`, `workshop.toml`, `src/livery/workshop_sdk/`, `tests/`, `docs/`) at 100% line/branch coverage and 100% type-completeness.
+- Define the CBOR/WIT-aligned value types (`PackageInfo`, `StepInput`, `UnitResult`, `ExecRequest`, `ExecResult`, `DirEntry`, `ActionRequest`, `ActionResult`, `DeployTarget`, `DeployOutcome`) and `contextvars`-bound host capabilities: `read_file`, `list_dir`, `answer`, `exec`, `log`, plus `[capabilities]`-gated `read_series` / `write_series`.
+- Wire host bindings in `livery-workshop` so `config` delivery records TOML section digests, `read_file` / `list_dir` serve working-tree or `fm sparse` git blobs transparently while recording file/piece/listing digests into `Footprint`, and `exec` enforces declared `tools` / `host-tools` while recording `ToolReceipt` digests into `Footprint`.
+- Add declarative `extension.toml` schemas for `package.detect`, `graph.part-rules`, `ci.fold` built-in merge strategies, `[capabilities] store-read` / `store-write`, `render_tree`, and `ecosystem_action` (lockfile sync/affected, requirement writes, release notes, isolated publish), retiring callable-returning queries across the SDK boundary.
+- Enforce `livery-workshop-sdk` downward-only layering in `layering.base-imports-no-extension` and `layering.graph`.
+
+#### Acceptance
+- [ ] `fm check` passes green.
+- [ ] `fm test packages/workshop-sdk packages/workshop` passes green with 100% coverage on `packages/workshop-sdk`.
+- [ ] `fm layering` passes green.
+- [ ] `fm docs.build` passes green.
+
+---
+
+### Phase 5: Migrate `16` tool, build, deploy, and observability extensions to `livery-workshop-sdk`
+
+Status: pending
+Depends on: Phase 4
+
+#### Deliverables
+- Migrate `agents`, `astro`, `changelog`, `cloudflare`, `cmake`, `conan`, `cpp`, `kani`, `lfs`, `maturin`, `mkdocstrings`, `nanobind`, `nextest`, `observatory` (declaring `[capabilities] store-read = ["metrics", "queue/state", "proved/batches"]` and `store-write = ["observatory/index"]`), `scikit-build-core`, and `ssh` onto `livery-workshop-sdk`, replacing all direct contract, disk/sparse file, and toolroom helper calls with `config`, `read_file` / `list_dir`, and `exec`, and dropping `livery-workshop` from `[project] dependencies` (moving `livery-workshop` to `[project.optional-dependencies] test` only where integration tests mount the engine).
+- Pin in `tests/test_extension_imports.py` that all `13` config-only extensions plus these `16` migrated extensions (`29` of `37`) have zero `[project] dependencies` on `livery-workshop` and zero `livery.workshop` imports under `src/`.
+
+#### Acceptance
+- [ ] `fm check` passes green.
+- [ ] `fm test tests/test_extension_imports.py` passes green asserting zero `livery-workshop` runtime dependencies and zero `livery.workshop` imports across those `29` extensions.
+- [ ] `fm workflow.release.rehearse` passes green.
+- [ ] `fm docs.build` passes green.
+
+---
+
+### Phase 6: Migrate `python`, `rust`, `pytest`, `coverage`, and `docs` to `livery-workshop-sdk` (`34` of `37` decoupled) and lock down `livery.workshop.__all__`
+
+Status: pending
+Depends on: Phase 5
+
+#### Deliverables
+- Migrate `python`, `rust`, `pytest`, `coverage`, and `docs` onto `livery-workshop-sdk` (`ecosystem_action`, `render_tree`, `StepInput` / `UnitResult`, VFS, and `exec`), dropping `livery-workshop` from `[project] dependencies` across all `5` packages (`34` of `37` extensions free of `livery-workshop` at runtime, leaving only `issues`, `queue`, and `workflow`).
+- Delete all retired Tier-1 duplicate exports (`read_contract`, `effective_package_contract`, `read_package_contract`, `load_contract`, `deployed_tool`, `try_deployed_tool`, `undeployed`, `tool_receipts`, `store_home`, `package_file_bytes`, `sparse_file_bytes`, `sparse_head_blobs`, `is_sparse_checkout`, `scoped_packages`, `scoped_files`, `selected_files`, `generated_header`, and any other symbol unused by `{issues, queue, workflow}`) from `livery.workshop.__all__`, and pin the remaining `__all__` allowlist in `tests/test_extension_imports.py`.
+- Verify `affected_from_paths` on a `packages/strongroom/src/` edit selects `<= 12` packages (down from `44`).
+
+#### Acceptance
+- [ ] `fm check` passes green.
+- [ ] `fm test tests/test_extension_imports.py packages/workshop packages/extensions/python packages/extensions/rust packages/extensions/pytest packages/extensions/coverage packages/extensions/docs` passes green asserting `34` of `37` extensions have zero `livery-workshop` runtime dependencies, the `__all__` allowlist holds, and `affected_from_paths` selects `<= 12` packages on a `packages/strongroom/src/` edit.
+- [ ] `fm workflow.release.rehearse` passes green.
+- [ ] `fm docs.build` passes green.
+
+---
+
+### Phase 7: Unified `variants = [...]` dynamic matrix and per-shard tool/cache isolation (retiring `platform-independent`, step `matrix`, fixed `static`/`docs` jobs, and PR `#2535` temporary filter)
+
+Status: pending
+Depends on: Phase 2, Phase 3
+
+#### Deliverables
+- Add `variants: tuple[str, ...]` and an extensible variant dimension registry (`os` and `python` built in, extensible via root `[ci.variants]` or extension declarations for dimensions such as `gpu`, `arch`, `browser`, `forge`, `sanitizer`) to `contract.toml`, `_declaration.py`, `_steps.py`, and `_proved.py` (generalizing `Platform` to `dict[str, str]` bindings matched strictly over `step.variants`).
+- Migrate `typecheck.mypy` (`0 LOC` in `mypy/extension.toml`) to `variants = ["os"]` (running one pass per active OS leg against that OS's real `.venv`) and delete `[phases.*.*.matrix]` from `contract.toml`, `_declaration.py`, and `_words.py`.
+- Migrate all `platform-independent = true` steps (`ruff`, `basedpyright`, `pyrefly`, `ty`, `rumdl`, `typos`, `clang-format`, `rustfmt`, `astro`, `docs`, builtin checks, and `kani` locked as `kani@linux`) to `variants = []`, native OS-only steps (`nextest`, `clippy`, `rustdoc`, `cmake`, `clang-tidy`) to `variants = ["os"]`, and Python+OS steps (`pytest`, `maturin`, `nanobind`, `scikit-build-core`) to `variants = ["os", "python"]`; delete `platform-independent` from `contract.toml` and `_steps.py`.
+- Collapse `static`, `docs`, and `test` in `_plan.py`, `_ci_generate.py`, and `_ci_tasks.py` (`ci.fold` / `ci.verdict`) into a single dynamic CI matrix (`plan` -> `legs` -> `gate`) where `base` (`variants = []`, `skip_native_sync = true`) and active platform/capability variants (co-scheduling `["os"]` onto `{os, primary_py}` when active) auto-shard `1ofN .. NofN` via `shards_for_selection` + `partition`, compute both `sync_tools` and `skip_native_sync` per individual `(variant, shard)` from that shard's assigned units (caching `.workshop/.cache/kani` only on shards syncing `kani`), gate `.github/workflows/ci.yml` to skip `Cache toolroom` when `matrix.sync_tools == ''` and skip `Cache cargo` when `'rust'` is not in `matrix.sync_tools`, and retire `run_static`, `run_docs`, `run_test`, `docs_folded`, and the temporary CI filter in `packages/extensions/kani/src/livery/extensions/kani/_steps.py`. Refresh `toolroom.lock` (`fm lock`) and re-render `.github/workflows/ci.yml` (`fm sync`).
+
+#### Acceptance
+- [ ] `fm lock` and `fm sync` produce clean lock and workflow files with zero drift.
+- [ ] `fm check` passes green.
+- [ ] `fm test packages/workshop packages/extensions/mypy packages/extensions/kani` passes unit tests proving: `[phases.*.*.matrix]` and `platform-independent` are gone; `typecheck.mypy` expands across `variants = ["os"]` and reuses proved rows across Python versions on the same OS; a custom dimension (such as `gpu`) expands and routes cleanly; `base` (`variants = []`) auto-shards heavy `lint.kani` proof units and `docs.build` across `base (1ofN .. NofN)` with per-shard `sync_tools` and `skip_native_sync` (omitting `kani` on shards with no Kani units, skipping `Cache toolroom` when `matrix.sync_tools == ''`, and skipping `Cache cargo` when `'rust'` is absent from `matrix.sync_tools`); and `ci.fold` folds `base` and platform variants through one codepath.
+- [ ] `fm docs.build` passes green.
+
+## Temporary, replaced by
+
+| Scaffold | Introduced in | Replaced by | Retired in |
+|---|---|---|---|
+| In-step Linux CI check and PR/queue Cargo crate diff filter in `packages/extensions/kani/src/livery/extensions/kani/_steps.py` | 2026-12-30 relief PR #2535 (`846d64832f`) | Phase 1 (`_plan.py` diff intersection + module-reach `provider_code_digest`), Phase 2 (`scope = "unit"` per-proof Kani narrowing), and Phase 7 (`variants = []` + `kani@linux` + per-shard `sync_tools`) | Phase 7 |
+
+## Decision record
+
+- **2026-12-30:** Cut workshop-to-extension coupling in stages: narrow `provider_code_digest` to AST module-import reach and prune `168` unused `__all__` exports in Phase 1, then extract a zero-dependency (`stdlib`-only) CBOR/WIT-ready `livery-workshop-sdk` (`packages/workshop-sdk`) in Phases 4 to 6 so `34` of `37` extensions drop their runtime dependency on `livery-workshop`.
+- **2026-12-30:** Keep three distinct decomposition scopes (`scope = "workspace" | "package" | "unit"`) with `units = "module:function"` or `units = { query = "<name>" }` on `scope = "unit"` steps so `lint.kani` narrows and shards at individual `#[kani::proof]` harness granularity (compiling once per shard via repeated `--exact --harness` flags) through the same engine-owned sharder as `test.pytest` and `test.nextest`, retiring `ci.test-items`, `flags = ["shard"]`, and `pytest/_slice.py`.
+- **2026-12-30:** Unify environment expansion and `proved` platform matching around `variants = [...]` (open dimension names such as `os`, `python`, `gpu`, `arch`, `browser`, `forge`, `sanitizer`) as the single way to expand work: retire `platform-independent`, delete `[phases.*.*.matrix]` (`_words.py`) by moving `typecheck.mypy` to `variants = ["os"]` against each OS's real `.venv`, and collapse `static`, `docs`, and `test` into one auto-sharded dynamic CI matrix (`base` for `variants = []` with `kani@linux`, co-scheduling `["os"]` onto `{os, primary_py}`) with per-shard `sync_tools`.
+- **2026-12-30:** Unify `Footprint`, durations, shard packing, and generic namespaced `parts` behind one internal `ProvedBackend` protocol with `GitProvedBackend` and `StrongroomProvedBackend` implementations inside Workshop core, retiring `CoverageStore` special-casing and all `74` `proved`/shard exports from `livery.workshop.__all__`.
+- **2026-12-30:** Maximize config-only (`0 LOC`) extensions from `6` to `13` (`+ mypy`, `basedpyright`, `rustfmt`, `clang-tidy`, `clippy`, `pages`, `launchers`, removing `1,022` non-comment LOC of Python) and collapse `_fragments.py` into `_fragment_engine.py`.
+- **2026-12-30:** Distill `livery-workshop-sdk` to a zero-dependency (`stdlib`-only), value-in/value-out CBOR/WIT-serializable boundary with one mechanism per concern (scoped `config`, sparse-transparent `read_file`/`list_dir`, toolroom-`PATH` `exec`, `answer`, `log`) plus opt-in `[capabilities] store-read` / `store-write` so `observatory` stays an independent WASM-ready extension outside core while `issues`, `queue`, and `workflow` remain external extensions pending a separate control-plane capability design.
+- **2026-12-30:** Collapse the four narrowing/selection engines (`_graph.py`, `_influence.py`, `_proved.py` package vs item fallback, and `coverage/_leg.py` `top_up`) into one `(unit_id, variant)` decision engine at `(input_fp, hermetic_fp)` with joint verdict + required `parts` validity, retiring `coverage.leg` `top_up` re-execution, global `_attribute -> None` blowups for root tool configs and `toolroom.lock`, and Linux-host `installed_dists` leakage into cross-OS `ci.plan` evaluations.
+- **2026-12-30:** Leverage GitHub-hosted `windows-latest` `D:\` ReFS (`actions/runner-images#15315`) without `.vhdx` mount overhead by moving `TMP`/`TEMP`/`TMPDIR` and `CONAN_HOME` onto `RUNNER_TEMP` (`D:\`), advising persistent ReFS Dev Drives (`Format-Volume -FileSystem ReFS -DevDrive`) for self-hosted Windows runners and local Windows checkouts via `fm doctor`, fixing Strongroom `_views.py` to hardlink loose executables on Windows, and wiring `FSCTL_DUPLICATE_EXTENTS_TO_FILE` ReFS block-cloning in `_rungs.py`.
+
+## Open
+
+1. **Control-plane capability world for `workflow`, `queue`, and `issues` (Owner: Willem):** Decide what WIT/SDK capability surface (git branch/rebase, forge PR/release/issue operations, state-store coordination) `workflow`, `queue`, and `issues` should declare once the `34` hermetic and telemetry extensions are decoupled on `livery-workshop-sdk`.
