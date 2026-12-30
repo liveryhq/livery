@@ -408,14 +408,6 @@ fn atomic_file_durability_if_absent_drop_and_helpers() {
     assert_eq!(rep_fail.code(), "io_pair");
 
     sync_parent_dir(&race_target, Durability::Os).unwrap();
-
-    #[cfg(windows)]
-    {
-        use std::ffi::OsString;
-        use std::os::windows::ffi::OsStringExt;
-        let bad = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0, b'b' as u16]));
-        assert!(atomic::encode_wide_nul(&bad).is_err());
-    }
 }
 
 #[test]

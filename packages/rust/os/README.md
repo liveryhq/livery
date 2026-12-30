@@ -12,9 +12,10 @@ crypto, HTTP, serialization, or async runtime dependencies.
 - **Atomic file and directory replacement (`atomic`):** Same-filesystem sibling `.part`
   staging (`AtomicFile`, `AtomicDir`, `atomic_write`, `atomic_write_if_absent`),
   explicit durability (`Durability::Os` vs `Durability::Full` with macOS `F_FULLFSYNC`
-  and Unix parent-directory sync), and Windows `MoveFileExW(...,
-  MOVEFILE_REPLACE_EXISTING)` exponential retry backoff against transient sharing and
-  antivirus locks (`replace_atomic`, `read_bytes_retry`, `unlink_retry`).
+  and Unix parent-directory sync), and Windows POSIX-semantics atomic replacement
+  (`FileRenameInfoEx` with `FILE_RENAME_POSIX_SEMANTICS` and `MoveFileExW` fallback)
+  with exponential retry backoff against transient sharing and antivirus locks
+  (`replace_atomic`, `read_bytes_retry`, `unlink_retry`).
 - **Shared handles and lock-free random-offset reads (`io`):** `open_readonly_shared`
   (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` on Windows) paired with
   `read_at` and `read_exact_at` (`FileExt::read_at` on Unix, `FileExt::seek_read` on

@@ -214,53 +214,20 @@ pub(crate) fn create_unique_staging<T>(
 
 /// Atomically replace `dst` with `src` on the same filesystem.
 ///
-/// Uses `rename` on Unix and `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` with
-/// bounded exponential retry backoff against transient sharing locks on Windows.
+/// Uses `std::fs::rename` (`rename` on Unix; `SetFileInformationByHandle` with
+/// `FileRenameInfoEx` and `FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS`
+/// plus `MoveFileExW` fallback on Windows so open `FILE_SHARE_DELETE` readers never block
+/// replacement), wrapped in bounded exponential retry backoff against transient sharing
+/// locks on Windows.
 pub fn replace_atomic(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<()> {
     let src = src.as_ref();
     let dst = dst.as_ref();
-    map_io_pair(sys_replace_atomic(src, dst), "replace_atomic", src, dst)
-}
-
-#[cfg(unix)]
-fn sys_replace_atomic(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::rename(src, dst)
-}
-
-#[cfg(windows)]
-pub(crate) fn encode_wide_nul(path: &Path) -> io::Result<Vec<u16>> {
-    use std::os::windows::ffi::OsStrExt;
-    let mut wide: Vec<u16> = Vec::with_capacity(path.as_os_str().len() + 1);
-    for unit in path.as_os_str().encode_wide() {
-        if unit == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "path contains interior NUL character",
-            ));
-        }
-        wide.push(unit);
-    }
-    wide.push(0);
-    Ok(wide)
-}
-
-#[cfg(windows)]
-fn sys_replace_atomic(src: &Path, dst: &Path) -> io::Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
-
-    let src_w = encode_wide_nul(src)?;
-    let dst_w = encode_wide_nul(dst)?;
-    run_platform_retry(|| {
-        // SAFETY: `src_w` and `dst_w` are valid NUL-terminated UTF-16 buffers that outlive
-        // the `MoveFileExW` call.
-        #[expect(unsafe_code)]
-        let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), MOVEFILE_REPLACE_EXISTING) };
-        if ok != 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    })
+    map_io_pair(
+        run_platform_retry(|| fs::rename(src, dst)),
+        "replace_atomic",
+        src,
+        dst,
+    )
 }
 
 /// Unlink `path`, treating `NotFound` as `Ok(false)` and retrying transient Windows

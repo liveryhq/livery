@@ -165,6 +165,14 @@ strictly below `livery-strongroom`, `livery-toolroom`, `livery-footman`, `tally`
   `$XDG_DATA_HOME` / `~/.local/share` on Linux) and XDG-everywhere resolution (`footman`
   style: `$XDG_DATA_HOME` / `~/.local/share` on all platforms), each honoring
   `<PREFIX>_DATA_DIR` first.
+- **2026-12-30:** Route Windows `replace_atomic` through `std::fs::rename` wrapped in
+  bounded exponential retry backoff rather than bare `MoveFileExW(...,
+  MOVEFILE_REPLACE_EXISTING)`: on Windows NTFS, bare `MoveFileExW` omits
+  `FILE_RENAME_POSIX_SEMANTICS` and fails with `ERROR_ACCESS_DENIED` whenever a reader
+  holds the destination open with `FILE_SHARE_DELETE`, whereas `std::fs::rename` uses
+  `SetFileInformationByHandle(FileRenameInfoEx, FILE_RENAME_REPLACE_IF_EXISTS |
+  FILE_RENAME_POSIX_SEMANTICS)` (with `MoveFileExW` fallback) so concurrent
+  `open_readonly_shared` readers never block atomic replacement.
 
 ## Open
 
