@@ -3,6 +3,7 @@
 resolver = "2"
 members = [
     "packages/rust/cbor",
+    "packages/rust/os",
 ]
 exclude = [".workshop"]
 
