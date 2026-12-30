@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 #: Where each root lives.
 SOURCES = {
+    "livery.cbor": "packages/python/cbor/src/livery/cbor",
     "livery.ci": "packages/ci/src/livery/ci",
     "livery.footman": "packages/footman/src/livery/footman",
     "livery.forge": "packages/forge/src/livery/forge",
@@ -66,6 +67,10 @@ RESERVED = ("testing",)
 #: what its entry module needs at runtime. The handles bind the result
 #: types for real and build the colour table at import.
 EAGER = {
+    "livery.cbor": [
+        "livery.cbor._errors",
+        "livery.cbor._native",
+    ],
     "livery.tools": [
         "livery.tools._colordata",
         "livery.tools._host",

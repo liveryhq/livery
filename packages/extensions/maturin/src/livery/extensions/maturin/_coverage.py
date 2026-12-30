@@ -114,31 +114,37 @@ def _merge_and_export(
             detail = f"{merge_res.stdout or ''}{merge_res.stderr or ''}".strip()
             fail(f"llvm-profdata merge exited {merge_res.code}:\n{detail}")
 
-        cmd = [
-            str(cov_bin),
-            "export",
-            "-format=text",
-            f"-instr-profile={profdata}",
-            str(binaries[0]),
-            *(arg for extra in binaries[1:] for arg in ("-object", str(extra))),
-        ]
-        exp_res = footman.run(cmd, cwd=root, nofail=True, recorded=False)
-        if exp_res.code != 0:
-            detail = f"{exp_res.stdout or ''}{exp_res.stderr or ''}".strip()
-            fail(f"llvm-cov export exited {exp_res.code}:\n{detail}")
-
-    readings = coverage.from_llvm_json(exp_res.stdout or "")
-    demangler = (
-        functools.partial(_run_cxxfilt, cxxfilt_bin)
-        if cxxfilt_bin is not None
-        else None
-    )
-    coverage.demangle(readings, demangler)
-    rel = coverage.relativise(readings, root)
-    if context_name:
-        for reading in rel.values():
-            reading.add_context(context_name)
-    return rel
+        demangler = (
+            functools.partial(_run_cxxfilt, cxxfilt_bin)
+            if cxxfilt_bin is not None
+            else None
+        )
+        combined: dict[str, coverage.Reading] = {}
+        for binary in binaries:
+            exp_res = footman.run(
+                [
+                    str(cov_bin),
+                    "export",
+                    "-format=text",
+                    f"-instr-profile={profdata}",
+                    str(binary),
+                ],
+                cwd=root,
+                nofail=True,
+                recorded=False,
+            )
+            if exp_res.code != 0:
+                detail = f"{exp_res.stdout or ''}{exp_res.stderr or ''}".strip()
+                if "no coverage data found" in detail:
+                    continue
+                fail(f"llvm-cov export exited {exp_res.code}:\n{detail}")
+            readings = coverage.from_llvm_json(exp_res.stdout or "")
+            coverage.demangle(readings, demangler)
+            for name, rd in coverage.relativise(readings, root).items():
+                if context_name:
+                    rd.add_context(context_name)
+                combined.setdefault(name, coverage.Reading()).add(rd)
+    return combined
 
 
 def _maturin_binaries(root: Path) -> dict[str, tuple[Path, ...]]:

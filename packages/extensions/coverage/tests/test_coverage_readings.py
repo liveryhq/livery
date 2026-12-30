@@ -376,3 +376,73 @@ def test_v0_parser_deep_recursion_and_const_bool_branches() -> None:
     assert parser.const() == "true"
     parser._take()
     assert parser.const() == "true"  # B_ points back to index 0 ('b1_')
+
+
+def test_from_llvm_json_strips_pyo3_pymethod_stub_spans() -> None:
+    import json
+
+    from livery.extensions.coverage import from_llvm_json
+
+    payload = {
+        "data": [
+            {
+                "files": [
+                    {
+                        "filename": "src/raw.rs",
+                        "segments": [
+                            [10, 12, 0, True, True, False],
+                            [10, 13, 0, False, False, False],
+                            [12, 12, 0, True, True, False],
+                            [12, 13, 0, False, False, False],
+                            [20, 5, 3, True, True, False],
+                            [21, 6, 0, False, False, False],
+                        ],
+                        "branches": [],
+                    }
+                ],
+                "functions": [
+                    {
+                        "name": "_RNvPyRaw19___pymethod_decode__",
+                        "count": 0,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[10, 12, 10, 13, 0, 0, 0, 0]],
+                    },
+                    {
+                        "name": "_RNvPyRaw19___pymethod_shared__",
+                        "count": 0,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[12, 12, 12, 13, 0, 0, 0, 0]],
+                    },
+                    {
+                        "name": "_RNvPyRaw19___pymethod_called__",
+                        "count": 2,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[12, 12, 12, 13, 2, 0, 0, 0]],
+                    },
+                    {
+                        "name": "_RNvPyRaw6decode",
+                        "count": 3,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[20, 5, 21, 6, 3, 0, 0, 0], []],
+                    },
+                    {
+                        "name": "_RNvPyRaw19___pymethod_multi__",
+                        "count": 0,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[20, 5, 21, 6, 0, 0, 0, 0]],
+                    },
+                ],
+            }
+        ]
+    }
+    reading = from_llvm_json(json.dumps(payload))["src/raw.rs"]
+    # Line 10 stub is completely removed from lines, ranges, and functions.
+    assert 10 not in reading.lines
+    assert (10, 12, 10, 13) not in reading.ranges
+    assert all("decode__" not in name for name, _line in reading.functions)
+    # Line 12 extent shared with a live function stays intact.
+    assert reading.lines[12] == 0
+    assert (12, 12, 12, 13) in reading.ranges
+    # Live function on lines 20-21 stays intact.
+    assert reading.lines[20] == 3
+    assert any("PyRaw6decode" in name for name, _line in reading.functions)

@@ -616,3 +616,36 @@ def test_rust_declines_api_inherits_subtree(tmp_path: Path) -> None:
         depends=(),
     )
     assert _docs.declines_api(detached) is False
+
+
+def test_python_maturin_package_yields_api_docs_to_mkdocstrings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pkg_dir = tmp_path / "packages" / "maturin-rs"
+    _make_crate(pkg_dir, crate_name="maturin-rs", lib_rs="pub fn binding() {}\n")
+    (tmp_path / "workshop.toml").write_text(WS_RUST_DOCS, encoding="utf-8")
+    (pkg_dir / "workshop.toml").write_text("", encoding="utf-8")
+    generated = pkg_dir / "docs" / "_generated"
+    (generated / "api").mkdir(parents=True)
+    index_md = generated / "api" / "index.md"
+    nav_toml = generated / "nav.api.toml"
+    index_md.write_text("# mkdocstrings\n", encoding="utf-8")
+    nav_toml.write_text("nav = []\n", encoding="utf-8")
+
+    pkg = Package(
+        pkg_dir,
+        "packages/maturin-rs",
+        "maturin-rs",
+        (),
+        extensions=("maturin", "python", "rust"),
+    )
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *_a, **_k: pytest.fail("cargo doc must not run for maturin packages"),
+    )
+    assert _docs.documented_crates(pkg) == ()
+    assert _docs._rust_package_digest(pkg) == ""
+    assert _docs.build_rustdoc_pages(tmp_path, (pkg,)) == []
+    assert index_md.read_text(encoding="utf-8") == "# mkdocstrings\n"
+    assert nav_toml.read_text(encoding="utf-8") == "nav = []\n"

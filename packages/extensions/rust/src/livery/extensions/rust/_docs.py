@@ -320,9 +320,15 @@ def _crate_doc_targets(
     return pkg_name, tuple(dict.fromkeys(doc_dirs))
 
 
+def _owns_api_docs(package: Package) -> bool:
+    """Whether ``rustdoc`` owns *package*'s API pages (yields to ``python``)."""
+    exts = extension_set(package)
+    return EXTENSION in exts and "python" not in exts
+
+
 def documented_crates(package: Package) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Return ``((cargo_pkg_name, doc_dir_names), ...)`` for *package*."""
-    if EXTENSION not in extension_set(package) or declines_api(package):
+    if not _owns_api_docs(package) or declines_api(package):
         return ()
     found: list[tuple[str, tuple[str, ...]]] = []
     for rel in package_cargo_manifests(package.root, package):
@@ -404,7 +410,7 @@ def build_rustdoc_pages(root: Path, packages: Sequence[Package]) -> list[str]:
     """Generate themed ``rustdoc`` API pages for documented Rust *packages*."""
     documented: list[tuple[Package, tuple[tuple[str, tuple[str, ...]], ...]]] = []
     for package in packages:
-        if EXTENSION not in extension_set(package):
+        if not _owns_api_docs(package):
             continue
         targets = documented_crates(package)
         if not targets:
@@ -491,7 +497,7 @@ def rustdoc_run(ctx: PhaseContext) -> None:
 
 def _rust_package_digest(package: Package) -> str:
     """Return deterministic SHA-256 of Cargo manifests and sources for *package*."""
-    if EXTENSION not in extension_set(package) or declines_api(package):
+    if not _owns_api_docs(package) or declines_api(package):
         return ""
     manifests = package_cargo_manifests(package.root, package)
     if not manifests:

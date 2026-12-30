@@ -1507,6 +1507,7 @@ def try_deployed_tool(root: Path, tool: str, binary: str = "") -> Path | None:
     if receipt is None:
         return None
     entry_names = tuple(Path(ep).name for ep in receipt.entry_points if ep)
+    targets: tuple[str, ...]
     if binary:
         targets = (binary,)
     else:

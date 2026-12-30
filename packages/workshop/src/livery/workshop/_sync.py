@@ -1688,7 +1688,12 @@ def materialise_tools(
 
 #: The files whose change across a HEAD move leaves the venv behind:
 #: the lock, the root manifest, and every member's.
-LOCK_FILES = ("uv.lock", "pyproject.toml", "packages/*/pyproject.toml")
+LOCK_FILES = (
+    "uv.lock",
+    "pyproject.toml",
+    "packages/*/pyproject.toml",
+    "packages/*/*/pyproject.toml",
+)
 
 
 def match_lock(root: Path, *, since: str) -> None:
