@@ -9,6 +9,19 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.9.0] - 2026-12-30
+
+### Added
+
+- Tighten test-dependent narrowing, glob cooldown discovery, and verdict 429 wait by @willemkokke
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Add hermetic Kani verifier extension and livery-cbor formal proofs by @willemkokke
+- Switch signed index envelopes to pointer.cbor and keys.cbor by @willemkokke
+- Adopt 8-host ABI taxonomy, ELF inspection, and unified Requirement by @willemkokke
+- Freeze snake_case record and surface IR, 5-kind taxonomy, and hermetic runtimes by @willemkokke
+- Replace JSON state files with atomic state.cbor, delete legacy shims, and add arm64 PE trampoline by @willemkokke
+- Complete pre-release review hardening, bun-lock supply, unified Home, and Surface IR freeze by @willemkokke
+
 ## [0.8.0] - 2026-12-28
 
 ### Added
