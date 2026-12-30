@@ -19,6 +19,10 @@ while it is pre-1.0 a minor version may include breaking changes.
 - Declare LLVM_PROFILE_FILE={devnull} in maturin extension by @willemkokke
 - Pin manylinux_2_28 floor and use host maturin builds on local macOS desks by @willemkokke
 
+### Fixed
+
+- Inline standalone workspace lints and isolate concurrent stubtest caches by @willemkokke
+
 ### Changed
 
 - Move PyO3 pymethods coverage stub filter from coverage to maturin by @willemkokke

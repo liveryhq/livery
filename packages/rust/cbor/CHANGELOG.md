@@ -15,6 +15,10 @@ while it is pre-1.0 a minor version may include breaking changes.
 
 - Move cbor spec to rust crate and add ConstWriter by @willemkokke
 
+### Fixed
+
+- Bound nested container allocations, fuse WalkReader, and add Value move extractors by @willemkokke
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
