@@ -547,6 +547,28 @@ def test_editable_and_coverage_edge_branches(
             empty_ws, Path("pd"), Path("cov"), None, [raw_f], [so_m]
         )
 
+    # Uninstrumented binary (e.g. rebuilt by uv sync without -C instrument-coverage)
+    # reporting "no coverage data found" is skipped cleanly rather than crashing.
+    no_cov_n = [0]
+
+    def _merge_ok_no_cov(_argv: list[str], **_kw: Any) -> SimpleNamespace:
+        no_cov_n[0] += 1
+        if no_cov_n[0] == 1:
+            return SimpleNamespace(code=0, stdout="", stderr="")
+        return SimpleNamespace(
+            code=1,
+            stdout="",
+            stderr="error: failed to load coverage: 'x.so': no coverage data found",
+        )
+
+    monkeypatch.setattr(footman, "run", _merge_ok_no_cov)
+    assert (
+        _coverage._merge_and_export(
+            empty_ws, Path("pd"), Path("cov"), None, [raw_f], [so_m]
+        )
+        == {}
+    )
+
     # leg using per-item slug match & left using item_groups alone (no flat_raws).
     item_d = empty_ws / _coverage.ITEM_COVERAGE_ROOT / "packages-m"
     item_d.mkdir(parents=True)

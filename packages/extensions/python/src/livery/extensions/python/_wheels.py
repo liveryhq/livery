@@ -757,6 +757,9 @@ def verify_native_stubs(
     py = str(python_executable)
     run_cwd = cwd if cwd is not None else package.directory
     run_env = dict(env) if env is not None else dict(os.environ)
+    run_env["MYPYPATH"] = os.pathsep.join(
+        filter(None, (str(package.directory / "src"), run_env.get("MYPYPATH", "")))
+    )
     if install_mypy:
         probe = footman.run(
             [py, "-c", "import mypy.stubtest"],

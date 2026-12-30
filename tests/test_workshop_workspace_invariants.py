@@ -112,7 +112,12 @@ def test_core_ecosystem_dists_covers_all_publishable_core_packages() -> None:
     if not (ROOT / "packages" / "ci" / "pyproject.toml").is_file():
         return
     missing: list[str] = []
-    for pyproject in sorted((ROOT / "packages").glob("*/pyproject.toml")):
+    for pyproject in sorted(
+        [
+            *(ROOT / "packages").glob("*/pyproject.toml"),
+            *(ROOT / "packages/python").glob("*/pyproject.toml"),
+        ]
+    ):
         contract = pyproject.parent / "workshop.toml"
         if contract.is_file():
             raw_contract = tomllib.loads(contract.read_text("utf-8"))
@@ -213,6 +218,7 @@ def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
         "rust",
         "clippy",
         "kani",
+        "maturin",
         "nextest",
         "rustfmt",
         "toolroom-registry",
@@ -303,7 +309,7 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance() -
 
     state = _triggers.snapshot()
     try:
-        for ext_name in ("docs", "workflow", "coverage"):
+        for ext_name in ("docs", "workflow", "coverage", "maturin"):
             decl = declaration(ext_name)
             if decl is not None and decl.additions.jobs:
                 register_jobs(ext_name, decl.additions.jobs)

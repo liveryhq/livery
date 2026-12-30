@@ -2,6 +2,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "packages/python/cbor",
     "packages/rust/cbor",
     "packages/rust/os",
 ]

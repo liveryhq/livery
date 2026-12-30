@@ -48,7 +48,7 @@ prune = "livery.extensions.rust._cache:prune_cargo_cache"
 [categories]
 test = ["tests/**/*.rs", "benches/**/*.rs"]
 test-support = ["tests/**", "benches/**"]
-source = ["src/**", "build.rs"]
+source = ["src/**/*.rs", "build.rs"]
 
 # Package-level and workspace-level queries answered by rust.
 [queries]

@@ -1,0 +1,44 @@
+# Seeded from the maturin-module preset at
+# birth; this file is the workspace's own. Edit it directly:
+# nothing rewrites it.
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "livery-cbor"
+version = "0.1.0"
+description = "Deterministic RFC 8949 CBOR codec, compiled in Rust."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.11"
+authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Rust",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/liveryhq/livery"
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "build.rs" },
+    { file = "../../rust/cbor/Cargo.toml" },
+    { file = "../../rust/cbor/src/**/*.rs" },
+    { file = "../../rust/cbor/build.rs" },
+    { file = "../../../Cargo.lock" },
+]
+
+[tool.maturin]
+python-source = "src"
+module-name = "livery.cbor._native"
+bindings = "pyo3"
+features = ["extension-module"]

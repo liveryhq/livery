@@ -60,11 +60,6 @@ extensions = [
     # The test runner and its coverage meter, configured by the root
     # pytest.toml and .coveragerc.
     "pytest",
-    # Each python package's build, release and layering rules, in a
-    # distribution of its own, livery-extensions-python. The root's own
-    # tests are python, and so is tasks.py: the root's tests hold the
-    # root's set, so the python steps judge them and pytest runs them.
-    "python",
     # The cross-forge merge queue (serial or batched), advancing queued PRs
     # in Tier 1 isolation via queue.yml, in livery-extensions-queue.
     "queue",
@@ -74,6 +69,9 @@ extensions = [
     "clippy",
     # The Kani Rust Verifier, proving #[kani::proof] harnesses on POSIX hosts.
     "kani",
+    # The Python/Rust extension builder, PyO3 + maturin wheels, stubtest,
+    # and combined LLVM coverage, in livery-extensions-maturin.
+    "maturin",
     # The Rust test runner cargo-nextest with JUnit timings and doctests.
     "nextest",
     # The Rust formatter rustfmt, configured by the root rustfmt.toml.
@@ -303,6 +301,9 @@ floor = 100
 
 [subtrees."packages/extensions".docs]
 prefix = "workshop.extensions"
+
+[subtrees."packages/python".docs]
+prefix = "python"
 
 [subtrees."packages/rust".docs]
 prefix = "rust"

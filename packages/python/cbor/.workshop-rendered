@@ -1,0 +1,18 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/lib.rs",
+    "src/livery/cbor/__init__.py",
+    "src/livery/cbor/_native.pyi",
+    "src/livery/cbor/py.typed",
+    "tests/test_cbor_package.py"
+  ],
+  ".gitignore": "6c377ea058dda48aa37343a2c6eb1f1dba4c315066f63c70a0d8f58ea2548f6f",
+  "cliff.toml": "63d6967b8e4d61d38a7310fb5669fd0e3e0e20e88a734a0eea0dab3d1af61fa1"
+}

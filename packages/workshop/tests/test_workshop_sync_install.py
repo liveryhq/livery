@@ -181,7 +181,10 @@ def _workspace(
 def _locked(root: Path) -> dict[str, Any]:
     """The extension's distribution's entry in *root*'s ``uv.lock``."""
     lock = tomllib.loads((root / "uv.lock").read_text("utf-8"))
-    return next(entry for entry in lock["package"] if entry["name"] == DIST)
+    found: dict[str, Any] = next(
+        entry for entry in lock["package"] if entry["name"] == DIST
+    )
+    return found
 
 
 def _held(root: Path) -> dict[str, bytes | None]:

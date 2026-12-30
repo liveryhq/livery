@@ -29,6 +29,7 @@ def _in_this_checkout() -> None:
 def test_the_extension_answers_each_python_package_here_as_its_code_does() -> None:
     """Every package here holding python is answered as python's code reads it."""
     from livery.extensions.python import _backend
+    from livery.extensions.rust import _manifest as _rust_manifest
     from livery.workshop._composition import extension_set
     from livery.workshop._queries import (
         CURRENT_VERSION,
@@ -56,12 +57,23 @@ def test_the_extension_answers_each_python_package_here_as_its_code_does() -> No
     )
     checked_references: set[str] = set()
     for package in listing:
+        exts = extension_set(package)
         assert answer(package, CURRENT_VERSION) == _backend.current_version(package)
-        assert answer(package, VERSION_FILES) == tuple(
-            _backend.stamp_version(package).homes()
+        expected_version_files = tuple(
+            dict.fromkeys(
+                (
+                    *_backend.stamp_version(package).homes(),
+                    *(_rust_manifest.version_files(package) if "rust" in exts else ()),
+                )
+            )
         )
+        assert answer(package, VERSION_FILES) == expected_version_files
         requirements = answer(package, REQUIREMENTS)
-        assert dict(requirements) == _backend.declared_requirements(package)
+        expected_requirements = {
+            **_backend.declared_requirements(package),
+            **(_rust_manifest.requirements(package) if "rust" in exts else {}),
+        }
+        assert dict(requirements) == expected_requirements
         assert answer(package, MODULE_ROOTS) == tuple(_backend.module_roots(package))
         assert answer(package, PUBLIC_MODULES) == tuple(
             _backend.public_modules(package)

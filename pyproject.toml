@@ -70,6 +70,7 @@ members = [
     "packages/forge",
     "packages/git",
     "packages/lodge",
+    "packages/python/cbor",
     "packages/strongroom",
     "packages/toolroom",
     "packages/toolroom-registry",
@@ -121,6 +122,7 @@ livery-footman = { workspace = true }
 livery-forge = { workspace = true }
 livery-git = { workspace = true }
 livery-lodge = { workspace = true }
+livery-cbor = { workspace = true }
 livery-strongroom = { workspace = true }
 livery-toolroom = { workspace = true }
 livery-toolroom-registry = { workspace = true }
@@ -185,6 +187,7 @@ dev = [
     "livery-forge[github-app,github-secrets]",
     "livery-git[test]",
     "livery-lodge[test]",
+    "livery-cbor",
     "livery-strongroom",
     "livery-toolroom[test]",
     "livery-toolroom-registry[test]",
@@ -201,6 +204,8 @@ dev = [
     "pytest-xdist>=3.6",
     "pytest-cov>=5",
     "coverage>=7.13",
+    "maturin>=1.8,<2",
+    "mypy>=1.14",
 ]
 
 [tool.footman]

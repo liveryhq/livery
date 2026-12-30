@@ -61,7 +61,8 @@ def _run_json(tmp_path: Path, line: str) -> dict[str, Any]:
 
 
 def _item(payload: dict[str, Any], task: str) -> dict[str, Any]:
-    return next(i for i in payload["items"] if i.get("task") == task)
+    found: dict[str, Any] = next(i for i in payload["items"] if i.get("task") == task)
+    return found
 
 
 def test_sections_reach_the_envelope_with_their_placement(tmp_path):
