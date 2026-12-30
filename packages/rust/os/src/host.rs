@@ -160,7 +160,7 @@ impl Host {
 
     /// Parse one of the eight canonical Livery host strings without allocating on failure.
     #[inline]
-    pub fn parse_opt(raw: &str) -> Option<Self> {
+    pub(crate) fn parse_opt(raw: &str) -> Option<Self> {
         match raw {
             "linux-arm64" => Some(Self::LinuxArm64),
             "linux-arm64-musl" => Some(Self::LinuxArm64Musl),
@@ -224,46 +224,43 @@ impl Host {
     }
 
     /// Return the architectural `glibc` dynamic loader paths probed on Linux hosts.
-    ///
-    /// Probing these paths at runtime allows a static-`musl` binary to detect a `glibc`
-    /// host accurately (matching `livery.toolroom.host_key`).
     #[inline]
-    pub const fn glibc_loaders(arch: Arch) -> &'static [&'static str] {
+    pub(crate) const fn glibc_loaders(arch: Arch) -> &'static [&'static str] {
         match arch {
             Arch::X64 => GLIBC_LOADERS_X64,
             Arch::Arm64 => GLIBC_LOADERS_ARM64,
         }
     }
 
-    /// Classify a `(system, machine, linux_libc)` triple without allocating on failure.
-    pub fn classify_parts(
-        system: &str,
-        machine: &str,
+    /// Classify a `(platform, arch, linux_libc)` triple without allocating on failure.
+    pub(crate) fn classify_parts(
+        platform: &str,
+        arch: &str,
         linux_libc: Option<LinuxLibc>,
     ) -> core::result::Result<Self, &'static str> {
-        let platform = match system {
+        let parsed_platform = match platform {
             "linux" | "Linux" => Platform::Linux,
             "macos" | "Darwin" | "darwin" => Platform::Macos,
             "windows" | "Windows" => Platform::Windows,
-            _ => return Err("os"),
+            _ => return Err("platform"),
         };
-        let arch = if machine.eq_ignore_ascii_case("x86_64")
-            || machine.eq_ignore_ascii_case("amd64")
-            || machine.eq_ignore_ascii_case("x64")
+        let parsed_arch = if arch.eq_ignore_ascii_case("x86_64")
+            || arch.eq_ignore_ascii_case("amd64")
+            || arch.eq_ignore_ascii_case("x64")
         {
             Arch::X64
-        } else if machine.eq_ignore_ascii_case("aarch64") || machine.eq_ignore_ascii_case("arm64") {
+        } else if arch.eq_ignore_ascii_case("aarch64") || arch.eq_ignore_ascii_case("arm64") {
             Arch::Arm64
         } else {
             return Err("arch");
         };
 
-        if platform != Platform::Linux && linux_libc.is_some() {
-            return Err("libc");
+        if parsed_platform != Platform::Linux && linux_libc.is_some() {
+            return Err("linux_libc");
         }
 
         let is_musl = matches!(linux_libc, Some(LinuxLibc::Musl));
-        Ok(match (platform, arch) {
+        Ok(match (parsed_platform, parsed_arch) {
             (Platform::Linux, Arch::Arm64) => {
                 if is_musl {
                     Self::LinuxArm64Musl
@@ -285,40 +282,40 @@ impl Host {
         })
     }
 
-    /// Classify a `(system, machine, linux_libc)` triple into a canonical [`Host`].
+    /// Classify a `(platform, arch, linux_libc)` triple into a canonical [`Host`].
     ///
     /// Accepts `std::env::consts::OS` / `uname` spellings (`"linux"`, `"Linux"`,
     /// `"macos"`, `"Darwin"`, `"windows"`, `"Windows"`) and `std::env::consts::ARCH` /
     /// `uname -m` spellings (`"x86_64"`, `"amd64"`, `"x64"`, `"aarch64"`, `"arm64"`).
     /// On Linux, `linux_libc` defaults to `Glibc` when `None`.
-    pub fn from_parts(system: &str, machine: &str, linux_libc: Option<LinuxLibc>) -> Result<Self> {
-        match Self::classify_parts(system, machine, linux_libc) {
+    pub fn from_parts(platform: &str, arch: &str, linux_libc: Option<LinuxLibc>) -> Result<Self> {
+        match Self::classify_parts(platform, arch, linux_libc) {
             Ok(host) => Ok(host),
-            Err("os") => Err(OsError::UnsupportedHost {
-                detail: format!("unsupported OS {system:?}"),
+            Err("platform") => Err(OsError::UnsupportedHost {
+                detail: format!("unsupported platform {platform:?}"),
             }),
             Err("arch") => Err(OsError::UnsupportedHost {
-                detail: format!("unsupported CPU architecture {machine:?}"),
+                detail: format!("unsupported CPU architecture {arch:?}"),
             }),
             Err(_) => Err(OsError::UnsupportedHost {
-                detail: format!("linux_libc cannot be set for non-Linux platform {system:?}"),
+                detail: format!("linux_libc cannot be set for non-Linux platform {platform:?}"),
             }),
         }
     }
 
     /// Detect the current runtime [`Host`].
     ///
-    /// On Linux, probes [`Host::glibc_loaders`] on disk so static-`musl` binaries
-    /// running on a `glibc` distribution report `linux-x64` or `linux-arm64`.
+    /// On Linux, probes standard `glibc` dynamic loader paths on disk so static-`musl`
+    /// binaries running on a `glibc` distribution report `linux-x64` or `linux-arm64`.
     pub fn detect() -> Result<Self> {
         Self::detect_with_override(None)
     }
 
-    /// Detect the current runtime [`Host`], honoring `<PREFIX>_HOST` when `prefix` is
-    /// provided (for example `Some("TOOLROOM")` reads `TOOLROOM_HOST`).
-    pub fn detect_with_override(prefix: Option<&str>) -> Result<Self> {
+    /// Detect the current runtime [`Host`], honoring `<PREFIX>_HOST` when `env_prefix`
+    /// is provided (for example `Some("TOOLROOM")` reads `TOOLROOM_HOST`).
+    pub fn detect_with_override(env_prefix: Option<&str>) -> Result<Self> {
         detect_host_with(
-            prefix,
+            env_prefix,
             env::consts::OS,
             env::consts::ARCH,
             env_var_opt,
@@ -420,20 +417,121 @@ fn non_empty_env(name: &str, get_env: &impl Fn(&str) -> Option<String>) -> Optio
     })
 }
 
-/// Resolve `<PREFIX>_DATA_DIR` with platform-native fallback (`toolroom` convention).
-///
-/// Precedence:
-/// 1. `<PREFIX>_DATA_DIR` (with leading `~` expanded).
-/// 2. Platform user data directory:
-///    - Windows: `%LOCALAPPDATA%\<app_name>` or `%USERPROFILE%\AppData\Local\<app_name>`
-///    - macOS: `~/Library/Application Support/<app_name>`
-///    - Linux: `$XDG_DATA_HOME/<app_name>` or `~/.local/share/<app_name>`
-pub fn resolve_platform_data_dir(prefix: &str, app_name: &str) -> Result<PathBuf> {
-    resolve_platform_data_dir_with(current_platform(), prefix, app_name, |k| env::var(k).ok())
+/// User directory category resolved by [`user_dir`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DirKind {
+    /// Persistent application data (`<PREFIX>_DATA_DIR`).
+    Data,
+    /// Ephemeral application cache (`<PREFIX>_CACHE_DIR`).
+    Cache,
+    /// User configuration (`<PREFIX>_CONFIG_DIR`).
+    Config,
 }
 
-pub(crate) fn resolve_platform_data_dir_with(
+impl DirKind {
+    /// Return the canonical lowercase directory kind name (`"data"`, `"cache"`, or `"config"`).
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Data => "data",
+            Self::Cache => "cache",
+            Self::Config => "config",
+        }
+    }
+
+    const fn env_suffix(self) -> &'static str {
+        match self {
+            Self::Data => "DATA_DIR",
+            Self::Cache => "CACHE_DIR",
+            Self::Config => "CONFIG_DIR",
+        }
+    }
+
+    const fn xdg_var(self) -> &'static str {
+        match self {
+            Self::Data => "XDG_DATA_HOME",
+            Self::Cache => "XDG_CACHE_HOME",
+            Self::Config => "XDG_CONFIG_HOME",
+        }
+    }
+
+    const fn xdg_segments(self) -> &'static [&'static str] {
+        match self {
+            Self::Data => &[".local", "share"],
+            Self::Cache => &[".cache"],
+            Self::Config => &[".config"],
+        }
+    }
+}
+
+impl fmt::Display for DirKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// User directory layout convention passed to [`user_dir`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DirLayout {
+    /// Native OS conventions on macOS (`~/Library/...`) and Windows (`%LOCALAPPDATA%` /
+    /// `%APPDATA%`), and XDG on Linux (`toolroom` convention).
+    Platform,
+    /// XDG environment variables and dotfile defaults across all platforms (`footman`
+    /// convention).
+    Xdg,
+}
+
+impl DirLayout {
+    /// Return the canonical lowercase layout name (`"platform"` or `"xdg"`).
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Platform => "platform",
+            Self::Xdg => "xdg",
+        }
+    }
+}
+
+impl fmt::Display for DirLayout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Resolve a user data, cache, or configuration directory for `app_name`.
+///
+/// Precedence:
+/// 1. `<PREFIX>_DATA_DIR` / `<PREFIX>_CACHE_DIR` / `<PREFIX>_CONFIG_DIR` when
+///    `env_prefix` is non-empty (with leading `~` expanded).
+/// 2. When `layout` is [`DirLayout::Xdg`] (or on Linux under [`DirLayout::Platform`]):
+///    `$XDG_DATA_HOME` (`~/.local/share`), `$XDG_CACHE_HOME` (`~/.cache`), or
+///    `$XDG_CONFIG_HOME` (`~/.config`) joined with `app_name`.
+/// 3. When `layout` is [`DirLayout::Platform`] on macOS:
+///    `~/Library/Application Support/<app_name>` for [`DirKind::Data`] and
+///    [`DirKind::Config`], and `~/Library/Caches/<app_name>` for [`DirKind::Cache`].
+/// 4. When `layout` is [`DirLayout::Platform`] on Windows:
+///    `%LOCALAPPDATA%\<app_name>` (`Data`), `%LOCALAPPDATA%\<app_name>\Cache` (`Cache`),
+///    and `%APPDATA%\<app_name>` (`Config`), falling back to `%USERPROFILE%\AppData\...`.
+pub fn user_dir(
+    kind: DirKind,
+    layout: DirLayout,
+    env_prefix: &str,
+    app_name: &str,
+) -> Result<PathBuf> {
+    user_dir_with(
+        current_platform(),
+        kind,
+        layout,
+        env_prefix,
+        app_name,
+        |k| env::var(k).ok(),
+    )
+}
+
+pub(crate) fn user_dir_with(
     platform: Platform,
+    kind: DirKind,
+    layout: DirLayout,
     prefix: &str,
     app_name: &str,
     get_env: impl Fn(&str) -> Option<String>,
@@ -441,115 +539,66 @@ pub(crate) fn resolve_platform_data_dir_with(
     let home = resolve_home_with(platform, &get_env);
     let norm = normalize_env_prefix(prefix);
     if !norm.is_empty() {
-        let var = format!("{norm}_DATA_DIR");
+        let var = format!("{norm}_{}", kind.env_suffix());
         if let Some(override_val) = non_empty_env(&var, &get_env) {
             return Ok(expand_tilde_with(&override_val, home.as_deref()));
         }
     }
-    match platform {
-        Platform::Windows => {
-            if let Some(local_app_data) = non_empty_env("LOCALAPPDATA", &get_env) {
-                return Ok(PathBuf::from(local_app_data).join(app_name));
+
+    if layout == DirLayout::Xdg || platform == Platform::Linux {
+        if let Some(xdg) = non_empty_env(kind.xdg_var(), &get_env) {
+            return Ok(expand_tilde_with(&xdg, home.as_deref()).join(app_name));
+        }
+        let missing_var = if platform == Platform::Windows {
+            "USERPROFILE"
+        } else {
+            "HOME"
+        };
+        let mut base = home.ok_or(OsError::MissingHomeDir { var: missing_var })?;
+        for seg in kind.xdg_segments() {
+            base.push(seg);
+        }
+        base.push(app_name);
+        return Ok(base);
+    }
+
+    if platform == Platform::Macos {
+        let base = home.ok_or(OsError::MissingHomeDir { var: "HOME" })?;
+        let sub = match kind {
+            DirKind::Data | DirKind::Config => "Application Support",
+            DirKind::Cache => "Caches",
+        };
+        return Ok(base.join("Library").join(sub).join(app_name));
+    }
+
+    // Windows + DirLayout::Platform
+    match kind {
+        DirKind::Data => {
+            if let Some(local) = non_empty_env("LOCALAPPDATA", &get_env) {
+                return Ok(PathBuf::from(local).join(app_name));
             }
             let base = home.ok_or(OsError::MissingHomeDir { var: "USERPROFILE" })?;
             Ok(base.join("AppData").join("Local").join(app_name))
         }
-        Platform::Macos => {
-            let base = home.ok_or(OsError::MissingHomeDir { var: "HOME" })?;
-            Ok(base
-                .join("Library")
-                .join("Application Support")
-                .join(app_name))
-        }
-        Platform::Linux => {
-            if let Some(xdg) = non_empty_env("XDG_DATA_HOME", &get_env) {
-                return Ok(expand_tilde_with(&xdg, home.as_deref()).join(app_name));
+        DirKind::Cache => {
+            if let Some(local) = non_empty_env("LOCALAPPDATA", &get_env) {
+                return Ok(PathBuf::from(local).join(app_name).join("Cache"));
             }
-            let base = home.ok_or(OsError::MissingHomeDir { var: "HOME" })?;
-            Ok(base.join(".local").join("share").join(app_name))
+            let base = home.ok_or(OsError::MissingHomeDir { var: "USERPROFILE" })?;
+            Ok(base
+                .join("AppData")
+                .join("Local")
+                .join(app_name)
+                .join("Cache"))
+        }
+        DirKind::Config => {
+            if let Some(roaming) = non_empty_env("APPDATA", &get_env) {
+                return Ok(PathBuf::from(roaming).join(app_name));
+            }
+            let base = home.ok_or(OsError::MissingHomeDir { var: "USERPROFILE" })?;
+            Ok(base.join("AppData").join("Roaming").join(app_name))
         }
     }
-}
-
-/// Resolve `<PREFIX>_DATA_DIR` with XDG-everywhere fallback (`footman` convention).
-///
-/// Precedence across all platforms: `<PREFIX>_DATA_DIR`, else `$XDG_DATA_HOME/<app_name>`,
-/// else `~/.local/share/<app_name>`.
-pub fn resolve_xdg_data_dir(prefix: &str, app_name: &str) -> Result<PathBuf> {
-    resolve_xdg_dir_with(
-        current_platform(),
-        prefix,
-        "DATA_DIR",
-        "XDG_DATA_HOME",
-        &[".local", "share"],
-        app_name,
-        |k| env::var(k).ok(),
-    )
-}
-
-/// Resolve `<PREFIX>_CACHE_DIR` with XDG-everywhere fallback (`footman` convention).
-///
-/// Precedence across all platforms: `<PREFIX>_CACHE_DIR`, else `$XDG_CACHE_HOME/<app_name>`,
-/// else `~/.cache/<app_name>`.
-pub fn resolve_xdg_cache_dir(prefix: &str, app_name: &str) -> Result<PathBuf> {
-    resolve_xdg_dir_with(
-        current_platform(),
-        prefix,
-        "CACHE_DIR",
-        "XDG_CACHE_HOME",
-        &[".cache"],
-        app_name,
-        |k| env::var(k).ok(),
-    )
-}
-
-/// Resolve `<PREFIX>_CONFIG_DIR` with XDG-everywhere fallback (`footman` convention).
-///
-/// Precedence across all platforms: `<PREFIX>_CONFIG_DIR`, else `$XDG_CONFIG_HOME/<app_name>`,
-/// else `~/.config/<app_name>`.
-pub fn resolve_xdg_config_dir(prefix: &str, app_name: &str) -> Result<PathBuf> {
-    resolve_xdg_dir_with(
-        current_platform(),
-        prefix,
-        "CONFIG_DIR",
-        "XDG_CONFIG_HOME",
-        &[".config"],
-        app_name,
-        |k| env::var(k).ok(),
-    )
-}
-
-pub(crate) fn resolve_xdg_dir_with(
-    platform: Platform,
-    prefix: &str,
-    suffix: &str,
-    xdg_var: &str,
-    default_segments: &[&str],
-    app_name: &str,
-    get_env: impl Fn(&str) -> Option<String>,
-) -> Result<PathBuf> {
-    let home = resolve_home_with(platform, &get_env);
-    let norm = normalize_env_prefix(prefix);
-    if !norm.is_empty() {
-        let var = format!("{norm}_{suffix}");
-        if let Some(override_val) = non_empty_env(&var, &get_env) {
-            return Ok(expand_tilde_with(&override_val, home.as_deref()));
-        }
-    }
-    if let Some(xdg) = non_empty_env(xdg_var, &get_env) {
-        return Ok(expand_tilde_with(&xdg, home.as_deref()).join(app_name));
-    }
-    let missing_var = if platform == Platform::Windows {
-        "USERPROFILE"
-    } else {
-        "HOME"
-    };
-    let mut base = home.ok_or(OsError::MissingHomeDir { var: missing_var })?;
-    for seg in default_segments {
-        base.push(seg);
-    }
-    base.push(app_name);
-    Ok(base)
 }
 
 #[cfg(target_os = "macos")]

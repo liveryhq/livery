@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use livery_os::{
-    CloneOptions, Durability, LockFile, LockOptions, MadeRung, atomic_write, clone_tree,
+    CloneMode, Durability, LockFile, LockOptions, MadeRung, atomic_write, clone_tree,
     open_readonly_shared, process_alive, process_start_time, read_exact_at, remove_sealed_all,
     seal_readonly,
 };
@@ -71,7 +71,6 @@ fn multithreaded_lockfile_exclusion_subprocess_liveness_and_sealed_clone_lifecyc
         handles.push(thread::spawn(move || {
             let opts = LockOptions {
                 timeout: Duration::from_secs(10),
-                stale_after: Some(Duration::from_secs(30)),
                 initial_backoff: Duration::from_millis(1),
                 max_backoff: Duration::from_millis(10),
             };
@@ -93,7 +92,7 @@ fn multithreaded_lockfile_exclusion_subprocess_liveness_and_sealed_clone_lifecyc
         h.join().unwrap();
     }
     assert_eq!(total_turns.load(Ordering::SeqCst), 32);
-    assert!(!lock_path.exists());
+    assert!(lock_path.is_file());
 
     // 3. End-to-end store -> sealed view materialisation -> shared offset read -> teardown (`#2429`).
     let store_pkg = root.join("store").join("pkg-a");
@@ -113,7 +112,7 @@ fn multithreaded_lockfile_exclusion_subprocess_liveness_and_sealed_clone_lifecyc
     seal_readonly(&store_pkg).unwrap();
 
     let view_pkg = root.join("views").join("active-tool");
-    let rung = clone_tree(&store_pkg, &view_pkg, CloneOptions::READONLY).unwrap();
+    let rung = clone_tree(&store_pkg, &view_pkg, CloneMode::ReadOnly).unwrap();
     assert!(matches!(
         rung,
         MadeRung::Clone | MadeRung::Hardlink | MadeRung::Copy

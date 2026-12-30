@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use livery_os::{Durability, LinuxLibc, OsError};
+use livery_os::{CloneMode, DirKind, DirLayout, Durability, LinuxLibc, OsError};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -35,9 +35,7 @@ fn extract_error_paths(err: &OsError) -> (Option<&Path>, Option<&Path>) {
         | OsError::InvalidPath { path, .. }
         | OsError::DestinationExists { path }
         | OsError::LockTimeout { path, .. } => (Some(path.as_path()), None),
-        OsError::IoPair { src, dst, .. } | OsError::NoAllowedRung { src, dst } => {
-            (Some(src.as_path()), Some(dst.as_path()))
-        }
+        OsError::IoPair { src, dst, .. } => (Some(src.as_path()), Some(dst.as_path())),
         _ => (None, None),
     }
 }
@@ -68,6 +66,38 @@ pub(crate) fn parse_durability(value: &str) -> PyResult<Durability> {
         "full" => Ok(Durability::Full),
         _ => Err(PyValueError::new_err(format!(
             "invalid durability {value:?}: expected 'os' or 'full'"
+        ))),
+    }
+}
+
+pub(crate) fn parse_clone_mode(value: &str) -> PyResult<CloneMode> {
+    match value {
+        "readonly" => Ok(CloneMode::ReadOnly),
+        "readonly_executable" => Ok(CloneMode::ReadOnlyExecutable),
+        "writable" => Ok(CloneMode::Writable),
+        _ => Err(PyValueError::new_err(format!(
+            "invalid clone mode {value:?}: expected 'readonly', 'readonly_executable', or 'writable'"
+        ))),
+    }
+}
+
+pub(crate) fn parse_dir_kind(value: &str) -> PyResult<DirKind> {
+    match value {
+        "data" => Ok(DirKind::Data),
+        "cache" => Ok(DirKind::Cache),
+        "config" => Ok(DirKind::Config),
+        _ => Err(PyValueError::new_err(format!(
+            "invalid dir kind {value:?}: expected 'data', 'cache', or 'config'"
+        ))),
+    }
+}
+
+pub(crate) fn parse_dir_layout(value: &str) -> PyResult<DirLayout> {
+    match value {
+        "platform" => Ok(DirLayout::Platform),
+        "xdg" => Ok(DirLayout::Xdg),
+        _ => Err(PyValueError::new_err(format!(
+            "invalid dir layout {value:?}: expected 'platform' or 'xdg'"
         ))),
     }
 }

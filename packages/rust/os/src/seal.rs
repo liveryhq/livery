@@ -19,8 +19,9 @@ use crate::atomic::{run_platform_retry, unlink_retry};
 use crate::error::{OsError, Result, map_io};
 
 /// Compute the sealed POSIX file mode (`0o555` if any execute bit is set, else `0o444`).
+#[cfg(any(unix, test))]
 #[inline]
-pub const fn sealed_posix_file_mode(current_mode: u32) -> u32 {
+pub(crate) const fn sealed_posix_file_mode(current_mode: u32) -> u32 {
     if (current_mode & 0o111) != 0 {
         0o555
     } else {
@@ -30,8 +31,9 @@ pub const fn sealed_posix_file_mode(current_mode: u32) -> u32 {
 
 /// Compute the writable POSIX directory mode preserving existing permission bits while
 /// ensuring owner `rwx` (`0o700`).
+#[cfg(any(unix, test))]
 #[inline]
-pub const fn unsealed_posix_dir_mode(current_mode: u32) -> u32 {
+pub(crate) const fn unsealed_posix_dir_mode(current_mode: u32) -> u32 {
     (current_mode & 0o7777) | 0o700
 }
 

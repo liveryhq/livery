@@ -64,14 +64,7 @@ pub enum OsError {
         /// Existing destination path.
         path: PathBuf,
     },
-    /// None of the caller-allowed materialisation rungs could produce the destination.
-    NoAllowedRung {
-        /// Source path.
-        src: PathBuf,
-        /// Destination path.
-        dst: PathBuf,
-    },
-    /// Cross-process lock acquisition timed out while held by a live non-stale owner.
+    /// Cross-process lock acquisition timed out while held by a live owner.
     LockTimeout {
         /// Contended lockfile path.
         path: PathBuf,
@@ -93,6 +86,13 @@ pub enum OsError {
         /// Primary environment variable that was expected (for example `"HOME"`).
         var: &'static str,
     },
+    /// UTC timestamp string or Unix-seconds value failed 20-byte `YYYY-MM-DDTHH:MM:SSZ` validation.
+    InvalidTimestamp {
+        /// Offending input string or formatted numeric value.
+        value: String,
+        /// Static explanation of why validation failed.
+        reason: &'static str,
+    },
 }
 
 impl OsError {
@@ -106,11 +106,11 @@ impl OsError {
             Self::OffsetOverflow { .. } => "offset_overflow",
             Self::InvalidPath { .. } => "invalid_path",
             Self::DestinationExists { .. } => "destination_exists",
-            Self::NoAllowedRung { .. } => "no_allowed_rung",
             Self::LockTimeout { .. } => "lock_timeout",
             Self::InvalidLockToken { .. } => "invalid_lock_token",
             Self::UnsupportedHost { .. } => "unsupported_host",
             Self::MissingHomeDir { .. } => "missing_home_dir",
+            Self::InvalidTimestamp { .. } => "invalid_timestamp",
         }
     }
 
@@ -123,11 +123,11 @@ impl OsError {
             | Self::OffsetOverflow { .. }
             | Self::InvalidPath { .. }
             | Self::DestinationExists { .. }
-            | Self::NoAllowedRung { .. }
             | Self::LockTimeout { .. }
             | Self::InvalidLockToken { .. }
             | Self::UnsupportedHost { .. }
-            | Self::MissingHomeDir { .. } => None,
+            | Self::MissingHomeDir { .. }
+            | Self::InvalidTimestamp { .. } => None,
         }
     }
 
@@ -207,12 +207,6 @@ impl fmt::Display for OsError {
             Self::DestinationExists { path } => {
                 write!(f, "destination {} already exists", path.display())
             }
-            Self::NoAllowedRung { src, dst } => write!(
-                f,
-                "no allowed materialisation rung succeeded from {} to {}",
-                src.display(),
-                dst.display()
-            ),
             Self::LockTimeout { path, waited } => write!(
                 f,
                 "timed out after {waited:?} waiting for lock {}",
@@ -230,6 +224,9 @@ impl fmt::Display for OsError {
                     "cannot resolve user data directory: environment variable {var} is unset"
                 )
             }
+            Self::InvalidTimestamp { value, reason } => {
+                write!(f, "invalid UTC timestamp {value:?}: {reason}")
+            }
         }
     }
 }
@@ -242,11 +239,11 @@ impl std::error::Error for OsError {
             | Self::OffsetOverflow { .. }
             | Self::InvalidPath { .. }
             | Self::DestinationExists { .. }
-            | Self::NoAllowedRung { .. }
             | Self::LockTimeout { .. }
             | Self::InvalidLockToken { .. }
             | Self::UnsupportedHost { .. }
-            | Self::MissingHomeDir { .. } => None,
+            | Self::MissingHomeDir { .. }
+            | Self::InvalidTimestamp { .. } => None,
         }
     }
 }
