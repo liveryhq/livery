@@ -442,7 +442,7 @@ def _export_suite_readings(
         fail(
             f"llvm-cov export exited {res.code} on {suite.binary_path.name}:\n{detail}"
         )
-    readings = from_llvm_json(res.stdout or "")
+    readings = from_llvm_json(res.stdout or "", package=suite.package)
     demangler = (
         functools.partial(_run_cxxfilt, cxxfilt_bin)
         if cxxfilt_bin is not None

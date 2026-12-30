@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import json
 import re
 import shutil
 import tempfile
@@ -83,6 +84,91 @@ def _run_cxxfilt(cxxfilt_bin: Path, names: list[str]) -> list[str]:
     return list((res.stdout or "").splitlines())
 
 
+def _is_pyo3_pymethod_stub(function: Mapping[str, Any]) -> bool:
+    """Whether *function* is an uninstantiated PyO3 ``#[pymethods]`` generic stub."""
+    if (
+        "__pymethod_" not in str(function.get("name", ""))
+        or int(function.get("count", 0)) != 0
+    ):
+        return False
+    regions = [r for r in (function.get("regions") or []) if len(r) >= 8]
+    return bool(regions) and all(
+        int(r[0]) == int(r[2]) and int(r[3]) == int(r[1]) + 1 for r in regions
+    )
+
+
+def _record_function_extents(
+    function: Mapping[str, Any], target: dict[str, set[tuple[int, int, int, int]]]
+) -> None:
+    """Collect 4-tuple region extents of *function* keyed by filename."""
+    fnames = [str(name) for name in function.get("filenames") or []]
+    for r in function.get("regions") or []:
+        if len(r) >= 8 and int(r[5]) < len(fnames):
+            target.setdefault(fnames[int(r[5])], set()).add(
+                (int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+            )
+
+
+def _filter_stub_segments(
+    segments: Sequence[Any], dead: set[tuple[int, int, int, int]]
+) -> list[Any]:
+    """Drop zero-count start/end segments belonging solely to *dead* stub extents."""
+    dead_starts = {(e[0], e[1]) for e in dead}
+    dead_ends = {(e[2], e[3]) for e in dead}
+    return [
+        s
+        for s in segments
+        if not (
+            len(s) >= 6
+            and (
+                (
+                    (int(s[0]), int(s[1])) in dead_starts
+                    and int(s[2]) == 0
+                    and bool(s[3])
+                    and bool(s[4])
+                )
+                or (
+                    (int(s[0]), int(s[1])) in dead_ends
+                    and not bool(s[3])
+                    and not bool(s[4])
+                )
+            )
+        )
+    ]
+
+
+def _strip_pyo3_pymethod_stubs(text: str) -> str:
+    """Omit uninstantiated PyO3 ``#[pymethods]`` 1-char zero-count stub spans."""
+    if "__pymethod_" not in text:
+        return text
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return text
+    changed = False
+    for export in document.get("data") or []:
+        kept_functions: list[dict[str, Any]] = []
+        stub_extents: dict[str, set[tuple[int, int, int, int]]] = {}
+        live_extents: dict[str, set[tuple[int, int, int, int]]] = {}
+        for function in export.get("functions") or []:
+            if _is_pyo3_pymethod_stub(function):
+                _record_function_extents(function, stub_extents)
+                changed = True
+            else:
+                kept_functions.append(function)
+                _record_function_extents(function, live_extents)
+        if stub_extents:
+            export["functions"] = kept_functions
+            for entry in export.get("files") or []:
+                fname = str(entry.get("filename", ""))
+                dead = stub_extents.get(fname, set()) - live_extents.get(fname, set())
+                if dead:
+                    entry["segments"] = _filter_stub_segments(
+                        entry.get("segments") or [], dead
+                    )
+    return json.dumps(document) if changed else text
+
+
 def _merge_and_export(
     root: Path,
     profdata_bin: Path,
@@ -138,7 +224,9 @@ def _merge_and_export(
                 if "no coverage data found" in detail:
                     continue
                 fail(f"llvm-cov export exited {exp_res.code}:\n{detail}")
-            readings = coverage.from_llvm_json(exp_res.stdout or "")
+            readings = coverage.from_llvm_json(
+                _strip_pyo3_pymethod_stubs(exp_res.stdout or "")
+            )
             coverage.demangle(readings, demangler)
             for name, rd in coverage.relativise(readings, root).items():
                 if context_name:
@@ -295,6 +383,12 @@ class MaturinLlvm:
             ).items():
                 combined.setdefault(name, coverage.Reading()).add(rd)
         return [coverage.build_part(root, ".", combined, "llvm")]
+
+
+def llvm_filters(package: Package) -> tuple[Callable[[str], str], ...]:
+    """Answer ``coverage.llvm-filters`` with `_strip_pyo3_pymethod_stubs`."""
+    del package
+    return (_strip_pyo3_pymethod_stubs,)
 
 
 def measurers(root: Path) -> dict[str, MaturinLlvm]:

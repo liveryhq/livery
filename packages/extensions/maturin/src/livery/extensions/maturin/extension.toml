@@ -40,6 +40,7 @@ requires = ["abi3audit"]
 requires = ["llvm_tools"]
 
 [for.coverage.queries]
+"coverage.llvm-filters" = "livery.extensions.maturin._coverage:llvm_filters"
 "coverage.measurers" = "livery.extensions.maturin._coverage:measurers"
 "python.test.env" = "livery.extensions.maturin._coverage:test_env_provider"
 

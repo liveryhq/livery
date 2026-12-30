@@ -34,6 +34,7 @@ from xml.etree import ElementTree
 
 from livery.extensions.coverage._format import pack_set
 from livery.footman import fail
+from livery.workshop import Query, answer
 
 if TYPE_CHECKING:
     from livery.workshop import Package
@@ -77,6 +78,11 @@ MEASURERS: dict[str, dict[str, Any]] = {
 CODE_REGION = 0
 EXPANSION_REGION = 1
 SKIPPED_REGION = 2
+
+#: Raw ``llvm-cov export`` JSON transforms contributed by extensions on a package.
+LLVM_FILTERS: Query[tuple[Callable[[str], str], ...]] = Query(
+    "coverage.llvm-filters", owner="coverage"
+)
 
 
 @dataclass
@@ -248,66 +254,11 @@ def _strip_llvm_file_prefix(raw: str) -> str:
     return raw
 
 
-def _is_pyo3_pymethod_stub(function: dict[str, Any]) -> bool:
-    """Whether *function* is an uninstantiated PyO3 ``#[pymethods]`` generic stub."""
-    if (
-        "__pymethod_" not in str(function.get("name", ""))
-        or int(function.get("count", 0)) != 0
-    ):
-        return False
-    regions = [
-        r
-        for r in (function.get("regions") or [])
-        if isinstance(r, list) and len(r) >= 8
-    ]
-    return bool(regions) and all(
-        int(r[0]) == int(r[2]) and int(r[3]) == int(r[1]) + 1 for r in regions
-    )
-
-
-def _record_function_extents(
-    function: dict[str, Any], target: dict[str, set[tuple[int, int, int, int]]]
-) -> None:
-    """Collect 4-tuple region extents of *function* keyed by filename."""
-    fnames = [str(name) for name in function.get("filenames") or []]
-    for r in function.get("regions") or []:
-        if isinstance(r, list) and len(r) >= 8 and int(r[5]) < len(fnames):
-            target.setdefault(fnames[int(r[5])], set()).add(
-                (int(r[0]), int(r[1]), int(r[2]), int(r[3]))
-            )
-
-
-def _filter_stub_segments(
-    segments: Iterable[Any], dead: set[tuple[int, int, int, int]]
-) -> list[Any]:
-    """Drop zero-count start/end segments belonging solely to *dead* stub extents."""
-    dead_starts = {(e[0], e[1]) for e in dead}
-    dead_ends = {(e[2], e[3]) for e in dead}
-    return [
-        s
-        for s in segments
-        if not (
-            isinstance(s, list)
-            and len(s) >= 6
-            and (
-                (
-                    (int(s[0]), int(s[1])) in dead_starts
-                    and int(s[2]) == 0
-                    and bool(s[3])
-                    and bool(s[4])
-                )
-                or (
-                    (int(s[0]), int(s[1])) in dead_ends
-                    and not bool(s[3])
-                    and not bool(s[4])
-                )
-            )
-        )
-    ]
-
-
-def from_llvm_json(text: str) -> dict[str, Reading]:
+def from_llvm_json(text: str, *, package: Package | None = None) -> dict[str, Reading]:
     """What ``llvm-cov export -format=text`` prints, per file as llvm-cov names it.
+
+    When *package* is given, each transform its extensions contribute to
+    ``coverage.llvm-filters`` pre-processes *text* before parsing.
 
     A line's count is the one llvm-cov's own line view gives, the view
     its lcov export prints, read from the file's segments
@@ -321,13 +272,14 @@ def from_llvm_json(text: str) -> dict[str, Reading]:
     one stretch, as each instance of a template or Rust generic gives,
     add their counts. Its skipped regions, the code the preprocessor
     removed, mark their lines excluded; uninstrumented regions such as
-    Rust ``#[coverage(off)]`` functions stay unmapped. Uninstantiated
-    PyO3 ``#[pymethods]`` generic stub spans (1-character attribute
-    markers with count 0) are omitted when no live function shares them.
+    Rust ``#[coverage(off)]`` functions stay unmapped.
 
     Raises:
         Failed: when *text* is not llvm-cov's JSON export, naming why.
     """
+    if package is not None:
+        for transform in answer(package, LLVM_FILTERS):
+            text = transform(text)
     try:
         document = json.loads(text)
     except ValueError as error:
@@ -340,32 +292,17 @@ def from_llvm_json(text: str) -> dict[str, Reading]:
     for export in exports:
         if not isinstance(export, dict):
             continue
-        kept_functions: list[dict[str, Any]] = []
-        stub_extents: dict[str, set[tuple[int, int, int, int]]] = {}
-        live_extents: dict[str, set[tuple[int, int, int, int]]] = {}
-        for function in export.get("functions") or []:
-            if not isinstance(function, dict):
-                continue
-            if _is_pyo3_pymethod_stub(function):
-                _record_function_extents(function, stub_extents)
-            else:
-                kept_functions.append(function)
-                _record_function_extents(function, live_extents)
         for entry in export.get("files") or []:
             if not isinstance(entry, dict) or not entry.get("filename"):
                 continue
-            fname = str(entry["filename"])
-            found = readings.setdefault(fname, Reading())
-            segments: Iterable[Any] = entry.get("segments") or []
-            dead = stub_extents.get(fname, set()) - live_extents.get(fname, set())
-            if dead:
-                segments = _filter_stub_segments(segments, dead)
-            for line, runs in line_counts(segments).items():
+            found = readings.setdefault(str(entry["filename"]), Reading())
+            for line, runs in line_counts(entry.get("segments") or []).items():
                 found.lines[line] = found.lines.get(line, 0) + runs
             for line, index, taken in _conditions(entry.get("branches") or []):
                 found.add_branch(line, index, taken, "")
-        for function in kept_functions:
-            _llvm_function(function, readings, kinds)
+        for function in export.get("functions") or []:
+            if isinstance(function, dict):
+                _llvm_function(function, readings, kinds)
     return readings
 
 
