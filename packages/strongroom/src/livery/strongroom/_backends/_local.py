@@ -211,8 +211,11 @@ class LocalTierBackend:
         """Atomically move a synced staging file *src_tmp* into *key*."""
         target = self._target(key)
         if if_none_match and target.is_file():
-            unlink_atomic(src_tmp, missing_ok=True)
-            return False
+            if target.stat().st_size == src_tmp.stat().st_size:
+                unlink_atomic(src_tmp, missing_ok=True)
+                return False
+            replace_atomic(src_tmp, target)
+            return True
         target.parent.mkdir(parents=True, exist_ok=True)
         if if_none_match:
             try:
@@ -242,7 +245,7 @@ class LocalTierBackend:
     ) -> bool:
         del grant
         target = self._target(key)
-        if if_none_match and target.is_file():
+        if if_none_match and target.is_file() and target.stat().st_size == len(data):
             return False
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")

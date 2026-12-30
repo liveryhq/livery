@@ -15,6 +15,8 @@ _PORTABLE_FORBIDDEN: Final[frozenset[str]] = frozenset('\\:*?"<>|')
 _RESERVED_BASES: Final[frozenset[str]] = frozenset(
     {
         "CON",
+        "CONIN$",
+        "CONOUT$",
         "PRN",
         "AUX",
         "NUL",
@@ -32,7 +34,7 @@ _HEX_UPPER: Final = frozenset("0123456789ABCDEF")
 
 
 def _is_windows_reserved(name: str) -> bool:
-    stem = name.split(".", 1)[0]
+    stem = name.split(".", 1)[0].rstrip(" ")
     return stem.upper() in _RESERVED_BASES
 
 

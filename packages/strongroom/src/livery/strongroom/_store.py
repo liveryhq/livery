@@ -14,6 +14,7 @@ import io
 import os
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,7 +66,9 @@ from livery.strongroom._formats._records import (
     Subject,
     Tombstone,
     ViewEntry,
+    ViewMarker,
     ViewRecord,
+    WriterLease,
     check_timestamp,
 )
 from livery.strongroom._formats._tree import (
@@ -921,6 +924,12 @@ class Store:
         raw = _raw_digest(digest, self.algorithm.name)
         return self.engine.erase(raw, by_kind=by.kind, by_value=by.value, reason=reason)
 
+    def writer_lease(
+        self, *, proc_start: int | None = None
+    ) -> AbstractContextManager[WriterLease]:
+        """Register a re-entrant writer epoch lease protecting in-flight writes."""
+        return self.engine.writer_lease(proc_start=proc_start)
+
     def compact(
         self,
         *,
@@ -930,6 +939,8 @@ class Store:
         auto_delta: bool = False,
         delta_window: int = 4,
         dict_size: int = 8192,
+        grace_ns: int = 0,
+        cutoff_ns: int | None = None,
     ) -> Any:
         from livery.strongroom._compact import compact
 
@@ -941,6 +952,8 @@ class Store:
             auto_delta=auto_delta,
             delta_window=delta_window,
             dict_size=dict_size,
+            grace_ns=grace_ns,
+            cutoff_ns=cutoff_ns,
         )
 
     def scrub(self) -> ScrubReport:
@@ -1177,6 +1190,7 @@ class Store:
         grace_ns: int = 0,
         extra_roots: Iterable[Digest] = (),
         dry_run: bool = False,
+        proc_start_probe: Callable[[int], int | None] | None = None,
     ) -> SweepReport:
         from livery.strongroom._sweep import sweep as _run_sweep
 
@@ -1187,6 +1201,7 @@ class Store:
             grace_ns=grace_ns,
             extra_roots=raw_roots,
             dry_run=dry_run,
+            proc_start_probe=proc_start_probe,
         )
         kept = tuple(
             sorted(
@@ -1249,6 +1264,10 @@ class Store:
         tmp = self._views_dir / f".{rec.id}.{uuid.uuid4().hex}.tmp"
         tmp.write_bytes(rec.encode())
         replace_atomic(tmp, self._view_record_path(rec.id))
+        at_str = str(at)
+        for old in self.views():
+            if old.at == at_str and old.id != rec.id:
+                unlink_atomic(self._view_record_path(old.id), missing_ok=True)
         return rec
 
     def views(self) -> tuple[ViewRecord, ...]:
@@ -1267,6 +1286,27 @@ class Store:
         return tuple(out)
 
     def view_record(self, at_or_id: Path | str) -> ViewRecord | None:
+        if isinstance(at_or_id, str) and "/" not in at_or_id and "\\" not in at_or_id:
+            rec_path = self._view_record_path(at_or_id)
+            if rec_path.is_file():
+                try:
+                    return ViewRecord.decode(
+                        read_bytes_retry(rec_path), algorithm=self.algorithm.name
+                    )
+                except (OSError, FormatError):
+                    pass
+        marker_path = Path(at_or_id) / ".strongroom-view"
+        if marker_path.is_file():
+            try:
+                marker = ViewMarker.decode(read_bytes_retry(marker_path))
+                if marker.store_id == self.engine.manifest.store_id:
+                    rec_path = self._view_record_path(marker.view_id)
+                    if rec_path.is_file():
+                        return ViewRecord.decode(
+                            read_bytes_retry(rec_path), algorithm=self.algorithm.name
+                        )
+            except (OSError, FormatError):
+                pass
         wanted = str(at_or_id)
         for rec in self.views():
             if rec.at == wanted or rec.id == wanted:
@@ -1284,7 +1324,15 @@ class Store:
             )
         at_path = Path(rec.at)
         if at_path.exists() or at_path.is_symlink():
-            _views.drop_view(at_path, rec.id)
+            skip_disk = False
+            if str(at_or_id) == rec.id:
+                marker_path = at_path / ".strongroom-view"
+                if marker_path.is_file():
+                    with contextlib.suppress(OSError, FormatError):
+                        marker = ViewMarker.decode(read_bytes_retry(marker_path))
+                        skip_disk = marker.view_id != rec.id
+            if not skip_disk:
+                _views.drop_view(at_path, rec.id)
         unlink_atomic(self._view_record_path(rec.id), missing_ok=True)
         return DropReport(removed=len(rec.entries), view_id=rec.id)
 
@@ -1299,14 +1347,15 @@ class Store:
         from livery.strongroom import _views
         from livery.strongroom._prolly_map import EngineBlockStore, iter_directory
 
-        _kind, root_d = _views.collect(
-            self.engine,
-            root,
-            names=names,
-            executable=executable,
-            profile=profile,
-            unescape="auto",
-        )
+        with self.writer_lease():
+            _kind, root_d = _views.collect(
+                self.engine,
+                root,
+                names=names,
+                executable=executable,
+                profile=profile,
+                unescape="auto",
+            )
         adapter = EngineBlockStore(self.engine)
         hi: list[Entry | Link] = []
         for entry in iter_directory(adapter, root_d):

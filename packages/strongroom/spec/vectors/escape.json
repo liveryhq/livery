@@ -26,6 +26,21 @@
       "escaped": "%43ON.txt"
     },
     {
+      "name": "windows-reserved-conin",
+      "raw": "CONIN$",
+      "escaped": "%43ONIN$"
+    },
+    {
+      "name": "windows-reserved-conout",
+      "raw": "CONOUT$.txt",
+      "escaped": "%43ONOUT$.txt"
+    },
+    {
+      "name": "windows-reserved-trailing-space",
+      "raw": "CON .txt",
+      "escaped": "%43ON .txt"
+    },
+    {
       "name": "control-char",
       "raw": "a\tb",
       "escaped": "a%09b"

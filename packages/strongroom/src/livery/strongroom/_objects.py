@@ -26,6 +26,7 @@ from livery.strongroom._backends._local import (
     read_bytes_retry,
     unlink_atomic,
 )
+from livery.strongroom._digest import ALGORITHMS
 from livery.strongroom._errors import (
     ErasedObject,
     FormatError,
@@ -314,6 +315,10 @@ class ObjectEngine:
         self._midx_lock = threading.Lock()
         self._midx: MultiPackIndex | None = None
         self._midx_stamp: tuple[int, int, int] | None = None
+        self._lease_lock = threading.Lock()
+        self._lease_depth = 0
+        self._active_lease: WriterLease | None = None
+        self._active_lease_rel: str | None = None
         self._pack_fd_lock = threading.Lock()
         self._pack_idx_cache: dict[str, PackIndex] = {}
         self._pack_data_cache: dict[str, bytes] = {}
@@ -471,22 +476,41 @@ class ObjectEngine:
         return arena
 
     @contextmanager
-    def writer_lease(self) -> Generator[WriterLease, None, None]:
-        """Register an active writer epoch lease under `index/writers/`."""
-        self._writers_dir.mkdir(parents=True, exist_ok=True)
-        writer_id = uuid.uuid4().hex
-        lease = WriterLease(
-            writer_id=writer_id,
-            pid=os.getpid(),
-            epoch_ns=time.time_ns(),
-            token=secrets.token_hex(8),
-        )
-        rel = f"index/writers/{writer_id}.cbor"
-        self._local.put(rel, lease.encode())
+    def writer_lease(
+        self, *, proc_start: int | None = None
+    ) -> Generator[WriterLease, None, None]:
+        """Register a re-entrant active writer epoch lease under `index/writers/`."""
+        with self._lease_lock:
+            if self._lease_depth == 0:
+                self._writers_dir.mkdir(parents=True, exist_ok=True)
+                writer_id = uuid.uuid4().hex
+                lease = WriterLease(
+                    writer_id=writer_id,
+                    pid=os.getpid(),
+                    epoch_ns=time.time_ns(),
+                    token=secrets.token_hex(8),
+                    proc_start=proc_start,
+                )
+                rel = f"index/writers/{writer_id}.cbor"
+                self._local.put(rel, lease.encode())
+                self._active_lease = lease
+                self._active_lease_rel = rel
+            else:
+                assert self._active_lease is not None
+                lease = self._active_lease
+            self._lease_depth += 1
         try:
             yield lease
         finally:
-            self._local.delete(rel)
+            rel_to_delete: str | None = None
+            with self._lease_lock:
+                self._lease_depth -= 1
+                if self._lease_depth == 0:
+                    rel_to_delete = self._active_lease_rel
+                    self._active_lease = None
+                    self._active_lease_rel = None
+            if rel_to_delete is not None:
+                self._local.delete(rel_to_delete)
 
     def _append_verified_log_locked(
         self, digest: bytes, size: int, kind_hint: int = 0
@@ -519,8 +543,22 @@ class ObjectEngine:
         with self._seal_lock:
             self._append_verified_log_locked(digest, size, kind_hint)
 
+    def _file_matches_digest(self, path: Path, digest: bytes, chunk_size: int) -> bool:
+        hasher = ALGORITHMS[self.manifest.algorithm].constructor(b"")
+        with path.open("rb") as fh:
+            while chunk := fh.read(chunk_size):
+                hasher.update(chunk)
+        return hasher.hexdigest() == digest.hex()
+
     def _write_loose(self, digest: bytes, data: bytes, kind_hint: int = 0) -> None:
-        self._local.put(self._loose_key(digest), data, if_none_match=True)
+        loose_key = self._loose_key(digest)
+        if not self._local.put(loose_key, data, if_none_match=True):
+            loose_path = self._loose_path(digest)
+            if (
+                not loose_path.is_file()
+                or self._digest_of(read_bytes_retry(loose_path)) != digest
+            ):
+                self._local.put(loose_key, data, if_none_match=False)
         if self.manifest.algorithm == "blake3":
             _root, outboard = build_bao_outboard(data)
             self._local.put(
@@ -667,9 +705,15 @@ class ObjectEngine:
                     )
                 if self._is_erased(digest):
                     raise ErasedObject(f"object {digest.hex()} is erased")
+                loose_key = self._loose_key(digest)
+                loose_path = self._loose_path(digest)
                 already = self.stat(digest).location in ("unsealed", "packed", "loose")
+                replace_corrupt = loose_path.is_file() and (
+                    loose_path.stat().st_size != total_size
+                    or not self._file_matches_digest(loose_path, digest, chunk_size)
+                )
                 self._local.place_file(
-                    stage_path, self._loose_key(digest), if_none_match=True
+                    stage_path, loose_key, if_none_match=not replace_corrupt
                 )
             except BaseException:
                 unlink_atomic(stage_path, missing_ok=True)
@@ -929,9 +973,11 @@ class ObjectEngine:
             rec = midx.lookup(digest)
             if rec is not None:
                 if rec.pack_id == LOOSE_PACK_ID:
-                    return ObjectStat(
-                        digest=digest, size=rec.plain_size, location="loose"
-                    )
+                    if self._loose_path(digest).is_file():
+                        return ObjectStat(
+                            digest=digest, size=rec.plain_size, location="loose"
+                        )
+                    return ObjectStat(digest=digest, size=0, location="absent")
                 return ObjectStat(
                     digest=digest,
                     size=rec.plain_size,

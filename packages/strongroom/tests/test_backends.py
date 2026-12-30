@@ -66,7 +66,7 @@ def test_local_backend_refusals_and_sync(
         backend.get_range("x", -1, 4)
 
     assert backend.put("a/b.bin", b"0123456789", if_none_match=True) is True
-    assert backend.put("a/b.bin", b"overwrite", if_none_match=True) is False
+    assert backend.put("a/b.bin", b"overwrite!", if_none_match=True) is False
     assert backend.get("a/b.bin") == b"0123456789"
     assert backend.get_range("a/b.bin", 0, 0) == b""
     assert backend.get_ranges("a/b.bin", [(0, 3), (5, 4)]) == [b"012", b"5678"]

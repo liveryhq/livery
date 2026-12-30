@@ -177,8 +177,8 @@ def test_compact_edge_cases_and_dict_training(tmp_path: Path) -> None:
     compact(eng2, delta_pairs={target_b: short_b})
     assert eng2.get(target_b) == b"target payload bytes " * 4
 
-    # Live filter keeping nothing removes all packs.
-    res_empty = compact(eng2, live_digests=set())
+    # Live filter keeping nothing removes all packs (with immediate zero grace).
+    res_empty = compact(eng2, live_digests=set(), grace_ns=-(10**12))
     assert res_empty.packs_after == 0
     eng2.close()
 
@@ -785,7 +785,7 @@ def test_schema_blob_map_reachable_sweep_and_auto_delta_compact(
     assert Digest("sha256", dead_d.hex()) not in reachable
 
     # sweep() retains mapped blobs in res.live_digests and deletes dead loose file.
-    sw = sweep(store.engine, store.ref_engine)
+    sw = sweep(store.engine, store.ref_engine, grace_ns=-(10**12))
     for d in live_digests:
         assert d in sw.live_digests
     assert dead_d not in sw.live_digests
@@ -804,6 +804,7 @@ def test_schema_blob_map_reachable_sweep_and_auto_delta_compact(
         live_digests=set(sw.live_digests),
         auto_delta=True,
         delta_window=0,
+        grace_ns=-(10**12),
     )
     assert res_no_delta.packs_after == 1
     assert store.engine.stat(dead_d).location == "absent"
@@ -820,6 +821,7 @@ def test_schema_blob_map_reachable_sweep_and_auto_delta_compact(
         train_dict=True,
         auto_delta=True,
         delta_window=2,
+        grace_ns=-(10**12),
     )
     assert res_delta.packs_after == 1
     pack_path = next((store.root / "objects" / "pack").glob("*.pack"))

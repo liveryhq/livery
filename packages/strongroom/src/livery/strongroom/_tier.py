@@ -15,6 +15,7 @@ class PolicyDenied(StoreError):
     """A remote tier denied access (HTTP 401, 403, or 451); abort without fallback."""
 
     _default_code: ClassVar[str] = "policy_denied"
+    CODES: ClassVar[tuple[str, ...]] = ("policy_denied",)
 
     def __init__(
         self,

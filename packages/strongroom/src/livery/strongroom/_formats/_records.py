@@ -19,7 +19,7 @@ from livery.strongroom._formats._check import decode_map as _decode_map
 SubjectKind = Literal["person", "call", "receipt", "code"]
 """Identity slot kind carried by a `Subject` record."""
 SUBJECT_KINDS: Final[tuple[SubjectKind, ...]] = ("person", "call", "receipt", "code")
-_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,11 @@ class Subject:
 
 def check_timestamp(value: str, *, where: str = "timestamp") -> str:
     """Validate an exact 20-byte ASCII RFC 3339 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ)."""
-    if not isinstance(value, str) or _TIMESTAMP.match(value) is None:
+    if (
+        not isinstance(value, str)
+        or _TIMESTAMP.match(value) is None
+        or len(value.encode("utf-8")) != 20
+    ):
         raise FormatError(
             f"{where} {value!r} must be exact 20-byte UTC YYYY-MM-DDTHH:MM:SSZ",
             code="invalid_timestamp",
