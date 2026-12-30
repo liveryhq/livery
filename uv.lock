@@ -1429,7 +1429,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-clippy"
-version = "0.1.2"
+version = "0.2.0"
 source = { editable = "packages/extensions/clippy" }
 dependencies = [
     { name = "livery-extensions-rust" },
