@@ -738,5 +738,6 @@ def test_sweep_home_resolution_precedence(
     xdg = tmp_path / "xdg"
     (xdg / "toolroom" / "roots").mkdir(parents=True)
     monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    monkeypatch.setenv("LOCALAPPDATA", str(xdg))
     _sweep.sweep(data_dir=tmp_path / "footman")
     assert seen_roots[-1] == (xdg / "toolroom").resolve()
