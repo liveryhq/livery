@@ -1,6 +1,6 @@
 # Rust OS and filesystem foundation crate (`livery-os`)
 
-Status: active
+Status: complete
 
 Build `livery-os` (`0.1.0`) at `packages/rust/os` as the narrow cross-platform OS and
 filesystem foundation crate sitting alongside `livery-cbor` (`packages/rust/cbor`) and
@@ -105,7 +105,7 @@ strictly below `livery-strongroom`, `livery-toolroom`, `livery-footman`, `tally`
 
 ### Phase 2: Four-tier CoW/hardlink `clone`, `seal` (`#2429`), PID-reuse-safe `lock` (`#1200`), full Kani suite, and complete docs
 
-- Status: pending
+- Status: landed
 - Depends on: Phase 1
 - Deliverables:
   - `src/seal.rs`: `seal_readonly(path)` (sealing regular files to `0o444`/`0o555` and
@@ -135,18 +135,36 @@ strictly below `livery-strongroom`, `livery-toolroom`, `livery-footman`, `tally`
     `proof_posix_pid_guard`, and complete `packages/rust/os/README.md` and
     `packages/rust/os/docs/index.md`.
 - Acceptance:
-  - [ ] `fm -C=<worktree> lint.clippy` and `fm -C=<worktree> lint.rustdoc` exit 0.
-  - [ ] `fm -C=<worktree> lint.kani` exits 0 across all 6 `livery-os` proofs.
-  - [ ] `fm -C=<worktree> test packages/rust/os` exits 0 and
-    `fm -C=<worktree> coverage.report packages/rust/os` meets the `100%` floor.
-  - [ ] `fm -C=<worktree> docs.build`, `fm -C=<worktree> drift.check`,
-    `fm -C=<worktree> layering.graph`, and `fm -C=<worktree> check` exit 0.
+  - [x] `fm -C=<worktree> lint.clippy` (`0.8s`) and `fm -C=<worktree> lint.rustdoc`
+    (`2.3s`) exit 0.
+  - [x] `fm -C=<worktree> lint.kani` exits 0 across all 6 `livery-os` proofs (`2m18s`
+    solo `packages/rust/os`; `2m11s` across all 25 workspace harnesses; `1m15s` warm in
+    `fm check`).
+  - [x] `fm -C=<worktree> test packages/rust/os` exits 0 (`3.3s`) and
+    `fm -C=<worktree> coverage.report packages/rust/os` meets the `100%` floor
+    (`100.0% (3070/3070) - no missing lines or branches`).
+  - [x] `fm -C=<worktree> docs.build` (`2m22s`, 910 pages, zero issues),
+    `fm -C=<worktree> drift.check` (`3.5s`), `fm -C=<worktree> layering.graph` (`1.0s`),
+    and `fm -C=<worktree> check` (`1m41s`) exit 0.
+
+**Audit (2026-12-30):**
+- Verified fresh in `/Users/willem/.local/share/footman/worktrees/livery/feat-rust-os-clone-seal-lock`:
+  - `fm -C=... lint.clippy`: exit 0 (`0.8s`).
+  - `fm -C=... lint.rustdoc`: exit 0 (`2.3s`).
+  - `fm -C=... lint.kani packages/rust/os`: exit 0 (`2m18s` across all 6 `livery-os` harnesses); workspace `fm -C=... lint.kani`: exit 0 (`2m11s` across all 25 workspace harnesses).
+  - `fm -C=... test packages/rust/os`: exit 0 (`3.3s`, 12 tests across 3 binaries).
+  - `fm -C=... coverage.report packages/rust/os`: `100.0% (3070/3070) - no missing lines or branches`.
+  - `fm -C=... drift.check`: exit 0 (`3.5s`).
+  - `fm -C=... layering.graph`: exit 0 (`1.0s`).
+  - `fm -C=... docs.build`: exit 0 (`2m22s`, 910 pages, `rustdoc API pages for rust/cbor, rust/os`, zero issues).
+  - `fm -C=... check`: exit 0 (`1m41s`).
+- Contracts checked: `Cargo.lock` unchanged (`libc 0.2.192` on `cfg(unix)` and `windows-sys 0.59.0` on `cfg(windows)` only, zero dependency on `livery-cbor`); `[lints] workspace = true` and `#![deny(missing_docs)]` active with narrow item-scoped `#[expect(unsafe_code)]` and `// SAFETY:` proofs; `AtomicDir` temporary `remove_dir_all` cleanup replaced with `seal::remove_sealed_all`; sibling packages and plan notes untouched.
 
 ## Temporary, replaced by
 
 | File | Temporary contents | Replaced by | Status |
 | --- | --- | --- | --- |
-| `packages/rust/os/src/atomic.rs` | `std::fs::remove_dir_all` staging cleanup in `AtomicDir` during Phase 1 | `seal::remove_sealed_all` in Phase 2 so sealed staging or replaced directories tear down cleanly | Active until Phase 2 |
+| `packages/rust/os/src/atomic.rs` | `std::fs::remove_dir_all` staging cleanup in `AtomicDir` during Phase 1 | `seal::remove_sealed_all` in Phase 2 so sealed staging or replaced directories tear down cleanly | Replaced in Phase 2 |
 
 ## Decision record
 
@@ -173,6 +191,12 @@ strictly below `livery-strongroom`, `livery-toolroom`, `livery-footman`, `tally`
   `SetFileInformationByHandle(FileRenameInfoEx, FILE_RENAME_REPLACE_IF_EXISTS |
   FILE_RENAME_POSIX_SEMANTICS)` (with `MoveFileExW` fallback) so concurrent
   `open_readonly_shared` readers never block atomic replacement.
+- **2026-12-30:** Preserve `FILE_ATTRIBUTE_READONLY` on surviving Windows NTFS hardlinks
+  during `remove_sealed_all`: because `FILE_ATTRIBUTE_READONLY` lives on the shared NTFS
+  MFT record and blocks unlinking, Windows `remove_regular_file` probes
+  `GetFileInformationByHandle` (`nNumberOfLinks > 1`) via a `FILE_SHARE_DELETE` attribute
+  handle before clearing `FILE_ATTRIBUTE_READONLY` and restores `FILE_ATTRIBUTE_READONLY`
+  through that handle immediately after unlinking so hardlinked store blobs remain sealed.
 
 ## Open
 

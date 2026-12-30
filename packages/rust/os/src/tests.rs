@@ -12,13 +12,28 @@ use crate::atomic::{
     publish_hardlink_if_absent, replace_existing_via_backup, retry_transient_io, sleep_micros,
     sync_parent_dir, validate_target_name,
 };
+use crate::clone::{
+    bytes_to_cstring, check_zero_syscall, cleanup_created_cow_dst, duplicate_extents_chunks,
+    ensure_copy_created, finish_cow_attempt, finish_hardlink_result,
+    is_posix_cow_unsupported_errno, is_windows_cow_unsupported_code,
+};
 use crate::error::map_io_pair;
 use crate::host::{
     detect_host_with, env_var_opt, expand_tilde_with, loader_path_exists,
     resolve_platform_data_dir_with, resolve_xdg_dir_with,
 };
 use crate::io::{read_exact_at_with, retry_interrupted};
+use crate::lock::{
+    acquire_lock_with_probes, classify_lock_link_result, classify_posix_kill,
+    classify_win_exit_code, classify_win_open_null, decode_lock_record_slice,
+    encode_lock_record_slice, finalize_broken_lock, finish_win_times, is_lock_breakable,
+    parse_linux_proc_stat_bytes, parse_u64_decimal, release_if_owner, try_break_stale_lock,
+    try_recover_contended_lock, validate_lock_token,
+};
 use crate::qos::{check_errno_return, combine_linux_qos, finish_qos_result};
+use crate::seal::{
+    TeardownFrame, classify_optional_lstat, finish_rmdir_result, process_teardown_child,
+};
 use crate::*;
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -44,7 +59,7 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = remove_sealed_all(&self.0);
     }
 }
 
@@ -821,4 +836,862 @@ fn background_qos_helpers_and_worker_thread() {
         res
     });
     handle.join().unwrap().unwrap();
+}
+
+#[cfg(unix)]
+fn create_test_file_symlink(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).unwrap();
+    true
+}
+
+#[cfg(windows)]
+fn create_test_file_symlink(target: &Path, link: &Path) -> bool {
+    std::os::windows::fs::symlink_file(target, link).is_ok()
+}
+
+#[cfg(unix)]
+fn create_test_dir_symlink(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).unwrap();
+    true
+}
+
+#[cfg(windows)]
+fn create_test_dir_symlink(target: &Path, link: &Path) -> bool {
+    std::os::windows::fs::symlink_dir(target, link).is_ok()
+}
+
+#[test]
+fn seal_readonly_and_remove_sealed_all_preserve_hardlinks_and_clean_trees() {
+    assert_eq!(sealed_posix_file_mode(0o644), 0o444);
+    assert_eq!(sealed_posix_file_mode(0o755), 0o555);
+    assert_eq!(sealed_posix_file_mode(0o700), 0o555);
+    assert_eq!(unsealed_posix_dir_mode(0o555), 0o755);
+    assert_eq!(unsealed_posix_dir_mode(0o500), 0o700);
+
+    let dir = TempDir::new("seal");
+
+    // Missing path is a no-op for `remove_sealed_all` and an error for `seal_readonly`.
+    remove_sealed_all(dir.path().join("does-not-exist")).unwrap();
+    assert_eq!(
+        seal_readonly(dir.path().join("does-not-exist"))
+            .unwrap_err()
+            .code(),
+        "io"
+    );
+
+    // Standalone regular and executable files.
+    let standalone = dir.path().join("plain.txt");
+    fs::write(&standalone, b"sealed-data").unwrap();
+    seal_readonly(&standalone).unwrap();
+    assert!(fs::metadata(&standalone).unwrap().permissions().readonly());
+    // Sealing an already-sealed file is idempotent.
+    seal_readonly(&standalone).unwrap();
+    remove_sealed_all(&standalone).unwrap();
+    assert!(!standalone.exists());
+
+    // Store blob hardlinked into a sealed view directory: tearing down the view must
+    // leave the store blob intact and still sealed read-only (`#2429`).
+    let store_blob = dir.path().join("store-blob.bin");
+    fs::write(&store_blob, b"immutable-store-object").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&store_blob, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    seal_readonly(&store_blob).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&store_blob).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+    }
+
+    let view = dir.path().join("tool-view");
+    let nested = view.join("bin").join("sub");
+    fs::create_dir_all(&nested).unwrap();
+    fs::hard_link(&store_blob, nested.join("tool")).unwrap();
+    fs::write(view.join("manifest.json"), b"{}").unwrap();
+
+    let ext_target = dir.path().join("external-target.txt");
+    fs::write(&ext_target, b"keep-me").unwrap();
+    let ext_dir = dir.path().join("external-dir");
+    fs::create_dir_all(&ext_dir).unwrap();
+    fs::write(ext_dir.join("survive.txt"), b"untouched").unwrap();
+
+    let file_link = view.join("ext-file-link");
+    let _ = create_test_file_symlink(&ext_target, &file_link);
+    let dir_link = view.join("ext-dir-link");
+    let _ = create_test_dir_symlink(&ext_dir, &dir_link);
+
+    // Sealing a symlink directly is a no-op and never modifies its target.
+    #[cfg(unix)]
+    seal_readonly(&file_link).unwrap();
+
+    seal_readonly(&view).unwrap();
+    // Sealing an already-sealed directory tree on Windows/Unix is idempotent.
+    #[cfg(windows)]
+    seal_readonly(&view).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&view).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        assert_eq!(
+            fs::metadata(&nested).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        assert_eq!(
+            fs::metadata(view.join("manifest.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o444
+        );
+    }
+
+    // Standalone root symlink removal (including dangling symlinks).
+    #[cfg(unix)]
+    {
+        let root_link = dir.path().join("dangling-link");
+        std::os::unix::fs::symlink(dir.path().join("missing-target"), &root_link).unwrap();
+        remove_sealed_all(&root_link).unwrap();
+        assert!(fs::symlink_metadata(&root_link).is_err());
+
+        let root_dir_link = dir.path().join("root-dir-link");
+        std::os::unix::fs::symlink(&ext_dir, &root_dir_link).unwrap();
+        remove_sealed_all(&root_dir_link).unwrap();
+        assert!(fs::symlink_metadata(&root_dir_link).is_err());
+    }
+    #[cfg(windows)]
+    {
+        let root_link = dir.path().join("dangling-link");
+        if create_test_file_symlink(&dir.path().join("missing-target"), &root_link) {
+            seal_readonly(&root_link).unwrap();
+            remove_sealed_all(&root_link).unwrap();
+        }
+        let root_dir_link = dir.path().join("root-dir-link");
+        if create_test_dir_symlink(&ext_dir, &root_dir_link) {
+            remove_sealed_all(&root_dir_link).unwrap();
+        }
+    }
+
+    remove_sealed_all(&view).unwrap();
+    assert!(!view.exists());
+    // External symlink targets and shared store blob remain untouched and sealed.
+    assert_eq!(fs::read(&ext_target).unwrap(), b"keep-me");
+    assert_eq!(fs::read(ext_dir.join("survive.txt")).unwrap(), b"untouched");
+    assert_eq!(fs::read(&store_blob).unwrap(), b"immutable-store-object");
+    assert!(fs::metadata(&store_blob).unwrap().permissions().readonly());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&store_blob).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+    }
+
+    // `AtomicDir` drop and `commit_replace` tear down sealed staging and replaced dirs cleanly.
+    let sealed_stage_path: PathBuf;
+    {
+        let ad = AtomicDir::new(dir.path().join("aborted-sealed"), Durability::Os).unwrap();
+        sealed_stage_path = ad.staging_path().to_path_buf();
+        fs::write(sealed_stage_path.join("ro.txt"), b"x").unwrap();
+        seal_readonly(&sealed_stage_path).unwrap();
+    }
+    assert!(!sealed_stage_path.exists());
+
+    let live_sealed = dir.path().join("live-sealed");
+    let ad1 = AtomicDir::new(&live_sealed, Durability::Os).unwrap();
+    fs::write(ad1.staging_path().join("gen.txt"), b"1").unwrap();
+    ad1.commit_new().unwrap();
+    seal_readonly(&live_sealed).unwrap();
+
+    let ad2 = AtomicDir::new(&live_sealed, Durability::Os).unwrap();
+    fs::write(ad2.staging_path().join("gen.txt"), b"2").unwrap();
+    ad2.commit_replace().unwrap();
+    assert_eq!(fs::read(live_sealed.join("gen.txt")).unwrap(), b"2");
+
+    // Internal helper error and race branches.
+    assert!(
+        classify_optional_lstat(
+            Err(io::Error::new(io::ErrorKind::NotFound, "gone")),
+            "lstat",
+            Path::new("x"),
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        classify_optional_lstat(
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+            "lstat",
+            Path::new("x"),
+        )
+        .unwrap_err()
+        .code(),
+        "io"
+    );
+    let mut stack: Vec<TeardownFrame> = Vec::new();
+    process_teardown_child(
+        PathBuf::from("vanished"),
+        Err(io::Error::new(io::ErrorKind::NotFound, "vanished")),
+        &mut stack,
+    )
+    .unwrap();
+    assert!(stack.is_empty());
+
+    finish_rmdir_result(Path::new("d"), Ok(())).unwrap();
+    finish_rmdir_result(
+        Path::new("d"),
+        Err(io::Error::new(io::ErrorKind::NotFound, "gone")),
+    )
+    .unwrap();
+    assert_eq!(
+        finish_rmdir_result(
+            Path::new("d"),
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "busy")),
+        )
+        .unwrap_err()
+        .code(),
+        "io"
+    );
+}
+
+#[test]
+fn four_tier_clone_file_clone_tree_and_capability_cache() {
+    assert!(MadeRung::Clone < MadeRung::Hardlink);
+    assert!(MadeRung::Hardlink < MadeRung::Copy);
+    assert_eq!(MadeRung::Clone.as_str(), "clone");
+    assert_eq!(MadeRung::Hardlink.as_str(), "hardlink");
+    assert_eq!(MadeRung::Copy.as_str(), "copy");
+    assert_eq!(MadeRung::Clone.to_string(), "clone");
+    assert_eq!(MadeRung::Hardlink.to_string(), "hardlink");
+    assert_eq!(MadeRung::Copy.to_string(), "copy");
+
+    assert_eq!(CloneOptions::default(), CloneOptions::WRITABLE);
+    assert_eq!(CloneOptions::for_writable(true), CloneOptions::WRITABLE);
+    assert_eq!(CloneOptions::for_writable(false), CloneOptions::READONLY);
+    assert_eq!(
+        CloneOptions::READONLY.cheapest_enabled(),
+        Some(MadeRung::Clone)
+    );
+    assert_eq!(
+        CloneOptions {
+            allow_clone: false,
+            allow_hardlink: true,
+            allow_copy: true,
+        }
+        .cheapest_enabled(),
+        Some(MadeRung::Hardlink)
+    );
+    assert_eq!(
+        CloneOptions {
+            allow_clone: false,
+            allow_hardlink: false,
+            allow_copy: true,
+        }
+        .cheapest_enabled(),
+        Some(MadeRung::Copy)
+    );
+    let none_opts = CloneOptions {
+        allow_clone: false,
+        allow_hardlink: false,
+        allow_copy: false,
+    };
+    assert_eq!(none_opts.cheapest_enabled(), None);
+
+    // `CloneCache` sentinel `0`, duplicate insertion, probe-window saturation, and eviction.
+    let cache = CloneCache::default();
+    assert!(!cache.is_unsupported(0));
+    cache.mark_unsupported(0);
+    assert!(cache.is_unsupported(0));
+    assert!(!cache.is_unsupported(42));
+    cache.mark_unsupported(42);
+    cache.mark_unsupported(42);
+    assert!(cache.is_unsupported(42));
+
+    // Inserting 320 distinct IDs into 64 slots (> 64 * 4) guarantees probe-window saturation.
+    for dev in 1u64..=320 {
+        cache.mark_unsupported(dev);
+    }
+    assert!((1u64..=640).any(|probe| !cache.is_unsupported(probe)));
+
+    // Cluster alignment and ReFS chunked extent duplication helpers.
+    assert_eq!(align_up_cluster(0, 4096), 0);
+    assert_eq!(align_up_cluster(1, 0), 4096);
+    assert_eq!(align_up_cluster(1, 3000), 4096);
+    assert_eq!(align_up_cluster(4097, 4096), 8192);
+    assert_eq!(align_up_cluster(u64::MAX, 4096), (i64::MAX as u64) & !4095);
+    assert_eq!(
+        align_up_cluster((i64::MAX as u64) - 1, 4096),
+        (i64::MAX as u64) & !4095
+    );
+
+    let run_dup = |src_len: u64| {
+        let mut lens = Vec::new();
+        let mut spans = Vec::new();
+        duplicate_extents_chunks(
+            src_len,
+            4096,
+            8192,
+            |l| {
+                lens.push(l);
+                Ok(())
+            },
+            |off, len| {
+                spans.push((off, len));
+                Ok(())
+            },
+        )
+        .unwrap();
+        (lens, spans)
+    };
+
+    assert_eq!(run_dup(0), (vec![], vec![(0, 0)]));
+    assert_eq!(
+        run_dup(10_000),
+        (vec![12_288, 10_000], vec![(0, 8192), (8192, 4096)])
+    );
+    assert_eq!(run_dup(8192), (vec![8192], vec![(0, 8192)]));
+
+    assert!(!is_posix_cow_unsupported_errno(None));
+    #[cfg(unix)]
+    assert!(is_posix_cow_unsupported_errno(Some(libc::EXDEV)));
+    #[cfg(not(unix))]
+    assert!(is_posix_cow_unsupported_errno(Some(18)));
+    assert!(is_windows_cow_unsupported_code(Some(1)));
+    assert!(is_windows_cow_unsupported_code(Some(50)));
+    assert!(!is_windows_cow_unsupported_code(Some(5)));
+    assert!(!is_windows_cow_unsupported_code(None));
+
+    assert!(bytes_to_cstring(b"valid").is_ok());
+    assert_eq!(
+        bytes_to_cstring(b"bad\0path").unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert!(check_zero_syscall(0, io::Error::other("unused")).is_ok());
+    assert!(check_zero_syscall(-1, io::Error::other("boom")).is_err());
+
+    let dir = TempDir::new("clone");
+    let helper_cache = CloneCache::new();
+    assert!(
+        finish_cow_attempt(
+            Ok(()),
+            Path::new("d"),
+            Some(77),
+            is_windows_cow_unsupported_code,
+            &helper_cache,
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        finish_cow_attempt(
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, "dup")),
+            Path::new("d"),
+            Some(77),
+            is_windows_cow_unsupported_code,
+            &helper_cache,
+        )
+        .unwrap_err()
+        .code(),
+        "destination_exists"
+    );
+    assert!(
+        !finish_cow_attempt(
+            Err(io::Error::from_raw_os_error(1)),
+            Path::new("d"),
+            Some(77),
+            is_windows_cow_unsupported_code,
+            &helper_cache,
+        )
+        .unwrap()
+    );
+    assert!(helper_cache.is_unsupported(77));
+    assert!(
+        !finish_cow_attempt(
+            Err(io::Error::other("transient")),
+            Path::new("d"),
+            None,
+            is_windows_cow_unsupported_code,
+            &helper_cache,
+        )
+        .unwrap()
+    );
+
+    let staged_ok = dir.path().join("staged-ok.bin");
+    fs::write(&staged_ok, b"ok").unwrap();
+    let perms = fs::metadata(&staged_ok).unwrap().permissions();
+    cleanup_created_cow_dst(Ok(()), &staged_ok, Some(perms)).unwrap();
+    cleanup_created_cow_dst(Ok(()), &staged_ok, None).unwrap();
+
+    let staged_fail = dir.path().join("staged-fail.bin");
+    fs::write(&staged_fail, b"partial").unwrap();
+    assert!(
+        cleanup_created_cow_dst(Err(io::Error::from_raw_os_error(50)), &staged_fail, None).is_err()
+    );
+    assert!(!staged_fail.exists());
+
+    assert!(finish_hardlink_result(Path::new("d"), Ok(())).unwrap());
+    assert_eq!(
+        finish_hardlink_result(
+            Path::new("d"),
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, "exists")),
+        )
+        .unwrap_err()
+        .code(),
+        "destination_exists"
+    );
+    assert!(!finish_hardlink_result(Path::new("d"), Err(io::Error::other("xdev"))).unwrap());
+    ensure_copy_created(true, Path::new("d")).unwrap();
+    assert_eq!(
+        ensure_copy_created(false, Path::new("d"))
+            .unwrap_err()
+            .code(),
+        "destination_exists"
+    );
+
+    // Live `clone_file` across every rung + multi-chunk (>64 KiB) staged copy.
+    let src_blob = dir.path().join("blob.bin");
+    let large_payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
+    fs::write(&src_blob, &large_payload).unwrap();
+
+    let dst_auto = dir.path().join("out").join("auto.bin");
+    let rung_auto = clone_file(&src_blob, &dst_auto, CloneOptions::READONLY).unwrap();
+    assert!(matches!(
+        rung_auto,
+        MadeRung::Clone | MadeRung::Hardlink | MadeRung::Copy
+    ));
+    assert_eq!(fs::read(&dst_auto).unwrap(), large_payload);
+
+    // Existing destination and disabled-options rejection.
+    assert_eq!(
+        clone_file(&src_blob, &dst_auto, CloneOptions::READONLY)
+            .unwrap_err()
+            .code(),
+        "destination_exists"
+    );
+    assert_eq!(
+        clone_file(&src_blob, dir.path().join("never.bin"), none_opts)
+            .unwrap_err()
+            .code(),
+        "no_allowed_rung"
+    );
+
+    // Explicit `Hardlink` rung (`allow_clone = false`).
+    let dst_hl = dir.path().join("hardlink.bin");
+    let rung_hl = clone_file(
+        &src_blob,
+        &dst_hl,
+        CloneOptions {
+            allow_clone: false,
+            allow_hardlink: true,
+            allow_copy: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(rung_hl, MadeRung::Hardlink);
+    assert_eq!(fs::read(&dst_hl).unwrap(), large_payload);
+
+    // Explicit `Copy` rung (`allow_clone = false, allow_hardlink = false`), verifying
+    // mutations to destination never corrupt `src_blob`.
+    let dst_cp = dir.path().join("copy.bin");
+    let rung_cp = clone_file(
+        &src_blob,
+        &dst_cp,
+        CloneOptions {
+            allow_clone: false,
+            allow_hardlink: false,
+            allow_copy: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(rung_cp, MadeRung::Copy);
+    assert_eq!(fs::read(&dst_cp).unwrap(), large_payload);
+    fs::write(&dst_cp, b"mutated").unwrap();
+    assert_eq!(fs::read(&src_blob).unwrap().len(), large_payload.len());
+
+    // Pre-populated `CloneCache` skipping CoW when only `allow_clone` is enabled -> `NoAllowedRung`.
+    let poison_cache = CloneCache::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        poison_cache.mark_unsupported(fs::metadata(&src_blob).unwrap().dev());
+    }
+    let only_clone = CloneOptions {
+        allow_clone: true,
+        allow_hardlink: false,
+        allow_copy: false,
+    };
+    let res_only_clone = clone_file_with_cache(
+        &src_blob,
+        &dir.path().join("only-clone.bin"),
+        only_clone,
+        &poison_cache,
+    );
+    assert_eq!(res_only_clone.unwrap_err().code(), "no_allowed_rung");
+
+    // `clone_tree`: single-file delegation, whole-tree CoW, staged tree walk with nested
+    // subdirs + symlinks + empty directory, and error cases.
+    let single_dst = dir.path().join("tree-single.bin");
+    let _ = clone_tree(&src_blob, &single_dst, CloneOptions::WRITABLE).unwrap();
+    assert_eq!(fs::read(&single_dst).unwrap(), large_payload);
+
+    assert_eq!(
+        clone_tree(&src_blob, &single_dst, CloneOptions::WRITABLE)
+            .unwrap_err()
+            .code(),
+        "destination_exists"
+    );
+    assert_eq!(
+        clone_tree(&src_blob, dir.path().join("tree-none"), none_opts)
+            .unwrap_err()
+            .code(),
+        "no_allowed_rung"
+    );
+
+    let src_tree = dir.path().join("pkg-src");
+    fs::create_dir_all(src_tree.join("bin")).unwrap();
+    fs::create_dir_all(src_tree.join("empty-sub")).unwrap();
+    fs::write(src_tree.join("bin").join("app"), b"binary-1").unwrap();
+    fs::write(src_tree.join("README.txt"), b"readme-2").unwrap();
+    let _ = create_test_file_symlink(Path::new("README.txt"), &src_tree.join("doc-link"));
+    let _ = create_test_dir_symlink(Path::new("bin"), &src_tree.join("bin-link"));
+
+    let tree_auto = dir.path().join("pkg-auto");
+    let tree_rung = clone_tree(&src_tree, &tree_auto, CloneOptions::WRITABLE).unwrap();
+    assert!(matches!(tree_rung, MadeRung::Clone | MadeRung::Copy));
+    assert_eq!(
+        fs::read(tree_auto.join("bin").join("app")).unwrap(),
+        b"binary-1"
+    );
+
+    // Force the staged `AtomicDir` tree walk on every OS (including macOS APFS).
+    let tree_staged = dir.path().join("pkg-staged");
+    let staged_rung = clone_tree(
+        &src_tree,
+        &tree_staged,
+        CloneOptions {
+            allow_clone: false,
+            allow_hardlink: false,
+            allow_copy: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(staged_rung, MadeRung::Copy);
+    assert_eq!(
+        fs::read(tree_staged.join("README.txt")).unwrap(),
+        b"readme-2"
+    );
+    assert!(tree_staged.join("empty-sub").is_dir());
+
+    let empty_src = dir.path().join("empty-root");
+    fs::create_dir_all(&empty_src).unwrap();
+    let empty_dst = dir.path().join("empty-cloned");
+    let empty_rung = clone_tree(
+        &empty_src,
+        &empty_dst,
+        CloneOptions {
+            allow_clone: false,
+            allow_hardlink: true,
+            allow_copy: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(empty_rung, MadeRung::Hardlink);
+    assert!(empty_dst.is_dir());
+}
+
+#[test]
+fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
+    assert_eq!(valid_posix_pid(0), None);
+    assert_eq!(valid_posix_pid(1), Some(1));
+    assert_eq!(valid_posix_pid(i32::MAX as u32), Some(i32::MAX));
+    assert_eq!(valid_posix_pid((i32::MAX as u32) + 1), None);
+    assert_eq!(valid_posix_pid(u32::MAX), None);
+
+    assert_eq!(parse_u64_decimal(b""), None);
+    assert_eq!(parse_u64_decimal(b"12x"), None);
+    assert_eq!(parse_u64_decimal(b"99999999999999999999999999999"), None);
+    assert_eq!(parse_u64_decimal(b"18446744073709551616"), None);
+    assert_eq!(parse_u64_decimal(b"0"), Some(0));
+    assert_eq!(parse_u64_decimal(b"987654321"), Some(987_654_321));
+
+    // Linux `/proc/<pid>/stat` parser with adversarial `(comm)` containing spaces and `)`.
+    let normal_stat =
+        "1234 (cargo) S 1 1234 1234 0 -1 4194304 10 0 0 0 5 2 0 0 20 0 4 0 778899 1000 200\n";
+    assert_eq!(parse_linux_proc_stat_start_time(normal_stat), Some(778_899));
+
+    let evil_stat =
+        "42 (we (ir) d ) name) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 554433\r\n";
+    assert_eq!(
+        parse_linux_proc_stat_bytes(evil_stat.as_bytes()),
+        Some((b'Z', 554_433))
+    );
+
+    for bad in [
+        "",
+        "no-parens",
+        "12(nospace) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 99",
+        "0 (zero) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 99",
+        "12 (unclosed S 1 2",
+        "12 (tight)S 1 2",
+        "12 (end)",
+        "12 (multistate) RUN 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 99",
+        "12 (short) S 1 2 3\n",
+        "12 (trailing-spaces) S 1 2   ",
+        "12 (badstart) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 nope 0",
+    ] {
+        assert_eq!(parse_linux_proc_stat_start_time(bad), None);
+    }
+
+    // Platform liveness classification helpers.
+    assert!(classify_posix_kill(0, None, 1, false));
+    assert!(!classify_posix_kill(0, None, 1, true));
+    assert!(classify_posix_kill(-1, Some(1), 1, false));
+    assert!(!classify_posix_kill(-1, Some(3), 1, false));
+    assert!(classify_win_open_null(Some(5)));
+    assert!(!classify_win_open_null(Some(87)));
+    assert!(!classify_win_open_null(None));
+    assert!(classify_win_exit_code(0, 0));
+    assert!(classify_win_exit_code(1, 259));
+    assert!(!classify_win_exit_code(1, 0));
+    assert_eq!(
+        finish_win_times(1, 0x5678_9abc, 0x1234_0000),
+        Some(0x1234_0000_5678_9abc)
+    );
+    assert_eq!(finish_win_times(0, 1, 1), None);
+
+    // Live process probes for `0`, self, nonexistent PID, and a spawned child before/after exit.
+    assert!(!process_alive(0));
+    assert_eq!(process_start_time(0), None);
+    let me = std::process::id();
+    assert!(process_alive(me));
+    let my_start = process_start_time(me);
+    assert!(my_start.is_some());
+    assert!(!process_alive(999_999_999));
+    assert_eq!(process_start_time(999_999_999), None);
+
+    // `LIVERY-LOCK-1` encoding, buffer overflow checks, and malformed decoding checks.
+    let mut small = [0u8; 8];
+    assert_eq!(encode_lock_record_slice(0, None, 1, b"a", &mut small), None);
+    assert_eq!(encode_lock_record_slice(1, None, 1, b"", &mut small), None);
+    assert_eq!(
+        encode_lock_record_slice(1, Some(9), 1, b"tok", &mut small),
+        None
+    );
+    let mut tiny_num = [0u8; 19];
+    assert_eq!(
+        encode_lock_record_slice(123_456, Some(99), 0, b"tok", &mut tiny_num),
+        None
+    );
+
+    let binary_tok = b"tok\0with\nnewlines=and=equals";
+    let mut buf = [0u8; 256];
+    let n1 = encode_lock_record_slice(77, Some(123_456), 0, binary_tok, &mut buf).unwrap();
+    let d1 = decode_lock_record_slice(&buf[..n1]).unwrap();
+    assert_eq!(d1.pid, 77);
+    assert_eq!(d1.start_time, Some(123_456));
+    assert_eq!(d1.at_ms, 0);
+    assert_eq!(d1.token, binary_tok);
+
+    let n2 = encode_lock_record_slice(77, None, 999, b"plain", &mut buf).unwrap();
+    let d2 = decode_lock_record_slice(&buf[..n2]).unwrap();
+    assert_eq!(d2.start_time, None);
+    assert_eq!(d2.at_ms, 999);
+    assert_eq!(d2.token, b"plain");
+
+    for bad_lock in [
+        &b"WRONG\n"[..],
+        &b"LIVERY-LOCK-1\nno-newline"[..],
+        &b"LIVERY-LOCK-1\npid=0\nstart=none\nat_ms=1\ntoken_len=1\ntoken=a\n"[..],
+        &b"LIVERY-LOCK-1\npid=1\nstart=bad\nat_ms=1\ntoken_len=1\ntoken=a\n"[..],
+        &b"LIVERY-LOCK-1\npid=1\nstart=none\nat_ms=x\ntoken_len=1\ntoken=a\n"[..],
+        &b"LIVERY-LOCK-1\npid=1\nstart=none\nat_ms=1\ntoken_len=0\ntoken=\n"[..],
+        &b"LIVERY-LOCK-1\npid=1\nstart=none\nat_ms=1\ntoken_len=999\ntoken=a\n"[..],
+        &b"LIVERY-LOCK-1\npid=1\nstart=none\nat_ms=1\ntoken_len=3\ntoken=a\n"[..],
+        &b"LIVERY-LOCK-1\npid=1\nstart=none\nat_ms=1\ntoken_len=1\ntoken=ab"[..],
+    ] {
+        assert!(decode_lock_record_slice(bad_lock).is_none());
+    }
+
+    // Token validation.
+    assert_eq!(
+        validate_lock_token(b"").unwrap_err().code(),
+        "invalid_lock_token"
+    );
+    assert_eq!(
+        validate_lock_token(&[b'x'; MAX_LOCK_TOKEN_LEN + 1])
+            .unwrap_err()
+            .code(),
+        "invalid_lock_token"
+    );
+
+    // Live `LockFile` acquire, contention timeout, dead-PID break, PID-reuse break,
+    // stale-age break, and stolen-lock token-verified release (`#1200`).
+    let dir = TempDir::new("lock");
+    let lock_path = dir.path().join("locks").join("store.lock");
+    let fast_opts = LockOptions {
+        timeout: Duration::from_millis(25),
+        stale_after: None,
+        initial_backoff: Duration::from_millis(2),
+        max_backoff: Duration::from_millis(8),
+    };
+
+    let guard = LockFile::acquire(&lock_path, &LockOptions::default()).unwrap();
+    assert_eq!(guard.path(), lock_path.as_path());
+    assert_eq!(guard.token().len(), 32);
+
+    // Contention against our live lock times out cleanly with `LockTimeout`.
+    let timeout_err =
+        LockFile::acquire_with_token(&lock_path, b"contender", &fast_opts).unwrap_err();
+    assert_eq!(timeout_err.code(), "lock_timeout");
+    assert!(guard.release().unwrap());
+    assert!(!lock_path.exists());
+
+    // Dropping an unreleased `LockFile` unlinks it automatically.
+    {
+        let auto_guard =
+            LockFile::acquire_with_token(&lock_path, b"drop-owner", &fast_opts).unwrap();
+        assert_eq!(auto_guard.token(), b"drop-owner");
+        assert!(lock_path.is_file());
+    }
+    assert!(!lock_path.exists());
+
+    // Dead-PID recovery: write a lock record owned by dead PID `999_999_999`.
+    let dead_len =
+        encode_lock_record_slice(999_999_999, Some(111), 500, b"dead", &mut buf).unwrap();
+    fs::write(&lock_path, &buf[..dead_len]).unwrap();
+    let recovered_dead = LockFile::acquire_with_token(&lock_path, b"new-1", &fast_opts).unwrap();
+    assert_eq!(recovered_dead.token(), b"new-1");
+    assert!(recovered_dead.release().unwrap());
+
+    // PID-reuse recovery: PID appears alive, but `process_start_time` changed!
+    let reused_len =
+        encode_lock_record_slice(me, Some(12_345), 500, b"old-incarnation", &mut buf).unwrap();
+    fs::write(&lock_path, &buf[..reused_len]).unwrap();
+    let recovered_reuse = acquire_lock_with_probes(
+        &lock_path,
+        b"new-incarnation",
+        &fast_opts,
+        |_| true,
+        |_| Some(99_999),
+    )
+    .unwrap();
+    assert_eq!(recovered_reuse.token(), b"new-incarnation");
+
+    // Stolen lock: overwrite `lock_path` with another owner's token and verify
+    // `recovered_reuse.release()` returns `Ok(false)` WITHOUT unlinking the thief's lock!
+    let thief_len = encode_lock_record_slice(me, my_start, 999, b"thief-token", &mut buf).unwrap();
+    atomic_write(&lock_path, &buf[..thief_len], Durability::Os).unwrap();
+    assert!(!recovered_reuse.release().unwrap());
+    assert!(lock_path.is_file());
+
+    // Stale-timeout recovery on an old lockfile AND on a corrupt lockfile.
+    let stale_opts = LockOptions {
+        timeout: Duration::from_millis(30),
+        stale_after: Some(Duration::from_millis(1)),
+        initial_backoff: Duration::from_millis(1),
+        max_backoff: Duration::from_millis(4),
+    };
+    let old_len = encode_lock_record_slice(me, my_start, 1, b"ancient", &mut buf).unwrap();
+    atomic_write(&lock_path, &buf[..old_len], Durability::Os).unwrap();
+    let recovered_stale =
+        LockFile::acquire_with_token(&lock_path, b"fresh-owner", &stale_opts).unwrap();
+    assert!(recovered_stale.release().unwrap());
+
+    // `is_lock_breakable` and race-helper branches.
+    assert!(is_lock_breakable(
+        b"corrupt",
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(1)),
+        100,
+        |_| true,
+        |_| None,
+    ));
+    assert!(!is_lock_breakable(
+        b"corrupt",
+        None,
+        None,
+        100,
+        |_| true,
+        |_| None,
+    ));
+
+    assert!(classify_lock_link_result(Ok(()), Path::new("t"), &lock_path).unwrap());
+    assert!(
+        !classify_lock_link_result(
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, "taken")),
+            Path::new("t"),
+            &lock_path,
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        classify_lock_link_result(
+            Err(io::Error::other("xdev")),
+            Path::new("t"),
+            &dir.path().join("absent.lock"),
+        )
+        .unwrap_err()
+        .code(),
+        "io_pair"
+    );
+
+    let missing_lock = dir.path().join("vanished.lock");
+    assert!(try_recover_contended_lock(
+        &missing_lock,
+        dir.path(),
+        "vanished.lock",
+        None,
+        0,
+        |_| true,
+        |_| None,
+    ));
+    assert!(try_break_stale_lock(
+        &missing_lock,
+        dir.path(),
+        "vanished.lock",
+        b"anything",
+    ));
+
+    fs::write(&lock_path, b"actual-bytes").unwrap();
+    assert!(!try_break_stale_lock(
+        &lock_path,
+        dir.path(),
+        "store.lock",
+        b"different-expected",
+    ));
+    assert!(!try_break_stale_lock(
+        &lock_path,
+        &dir.path().join("missing-break-parent"),
+        "store.lock",
+        b"actual-bytes",
+    ));
+    let _ = unlink_retry(&lock_path).unwrap();
+
+    // `finalize_broken_lock` race restoration when moved bytes changed mid-break.
+    let break_file = dir.path().join("moved.lock.break");
+    let restore_target = dir.path().join("restored.lock");
+    fs::write(&break_file, b"new-owner-payload").unwrap();
+    assert!(!finalize_broken_lock(
+        &break_file,
+        &restore_target,
+        b"stale-payload",
+    ));
+    assert!(!break_file.exists());
+    assert_eq!(fs::read(&restore_target).unwrap(), b"new-owner-payload");
+
+    // `release_if_owner` on missing file, corrupt file, and directory I/O error.
+    assert!(!release_if_owner(&missing_lock, b"tok").unwrap());
+    fs::write(&restore_target, b"not-a-valid-header").unwrap();
+    assert!(!release_if_owner(&restore_target, b"tok").unwrap());
+    let dir_as_lock = dir.path().join("dir-not-lock");
+    fs::create_dir_all(&dir_as_lock).unwrap();
+    assert!(release_if_owner(&dir_as_lock, b"tok").is_err());
 }
