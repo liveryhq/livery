@@ -1,6 +1,6 @@
 # Strongroom review (`livery-strongroom` and local Strongroom pool)
 
-Status: implemented by [20261229-strongroom-pre-rust-plan.md](../20261229-strongroom-pre-rust-plan.md)
+Status: implemented by [20261229-strongroom-pre-rust-plan.md](20261229-strongroom-pre-rust-plan.md)
 
 Verified against `main` at `3e0251fce2` (2026-12-29), after Strongroom
 `layout = 1` spec freeze (`30b5f0b882`) and zero-copy random-access

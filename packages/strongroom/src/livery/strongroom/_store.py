@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from livery.strongroom._bundle import ImportReport
     from livery.strongroom._diff import TreeDiffEntry
     from livery.strongroom._merge import MergeResult
+    from livery.strongroom._views import IgnoreSpec, ViewStatus
 
 from livery.strongroom import cbor
 from livery.strongroom._backends._http import HttpTierBackend
@@ -65,6 +66,7 @@ from livery.strongroom._formats._policy import (
 from livery.strongroom._formats._records import (
     Subject,
     Tombstone,
+    ViewConflict,
     ViewEntry,
     ViewMarker,
     ViewRecord,
@@ -73,6 +75,7 @@ from livery.strongroom._formats._records import (
 )
 from livery.strongroom._formats._tree import (
     KIND_BLOB,
+    KIND_CONFLICT,
     KIND_EXECUTABLE,
     KIND_LARGE_DIR,
     KIND_SYMLINK,
@@ -1229,6 +1232,12 @@ class Store:
     def _view_record_path(self, view_id: str) -> Path:
         return self._views_dir / f"{view_id}.cbor"
 
+    def _save_view_record(self, rec: ViewRecord) -> None:
+        self._views_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._views_dir / f".{rec.id}.{uuid.uuid4().hex}.tmp"
+        tmp.write_bytes(rec.encode())
+        replace_atomic(tmp, self._view_record_path(rec.id))
+
     def view(
         self,
         tree_digest: Digest,
@@ -1238,6 +1247,7 @@ class Store:
         profile: ProfileName = "portable",
         max_workers: int = 4,
         paths: Sequence[str] | None = None,
+        materialize_sides: bool = False,
     ) -> ViewRecord:
         from livery.strongroom import _views
 
@@ -1250,6 +1260,7 @@ class Store:
             profile=profile,
             max_workers=max_workers,
             paths=paths,
+            materialize_sides=materialize_sides,
         )
         entries = tuple(ViewEntry(path=p, rung=r) for p, r in report.rungs)
         rec = ViewRecord(
@@ -1259,16 +1270,96 @@ class Store:
             writable=writable,
             entries=entries,
             paths=report.paths,
+            conflicts=dict(report.conflicts),
         )
-        self._views_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self._views_dir / f".{rec.id}.{uuid.uuid4().hex}.tmp"
-        tmp.write_bytes(rec.encode())
-        replace_atomic(tmp, self._view_record_path(rec.id))
+        self._save_view_record(rec)
         at_str = str(at)
         for old in self.views():
             if old.at == at_str and old.id != rec.id:
                 unlink_atomic(self._view_record_path(old.id), missing_ok=True)
         return rec
+
+    def status(
+        self,
+        at: Path,
+        *,
+        ignore: IgnoreSpec = None,
+        profile: ProfileName = "portable",
+    ) -> ViewStatus:
+        """Compare view *at* against its recorded tree without mutating the store."""
+        from livery.strongroom import _views
+
+        return _views.status(self.engine, at, ignore=ignore, profile=profile)
+
+    def update_view(
+        self,
+        at: Path,
+        target_tree: Digest,
+        *,
+        paths: Sequence[str] | None = None,
+        force: bool = False,
+        profile: ProfileName = "portable",
+        materialize_sides: bool = False,
+    ) -> ViewRecord:
+        """Incrementally switch view *at* to *target_tree* on changed paths only."""
+        from livery.strongroom import _views
+
+        raw_target = _raw_digest(target_tree, self.algorithm.name)
+        report = _views.update_view(
+            self.engine,
+            at,
+            raw_target,
+            paths=paths,
+            force=force,
+            profile=profile,
+            materialize_sides=materialize_sides,
+        )
+        old_rec = self.view_record(report.view_id)
+        writable = old_rec.writable if old_rec is not None else False
+        entries = tuple(ViewEntry(path=p, rung=r) for p, r in report.rungs)
+        rec = ViewRecord(
+            id=report.view_id,
+            at=str(at),
+            tree=target_tree,
+            writable=writable,
+            entries=entries,
+            paths=report.paths,
+            conflicts=dict(report.conflicts),
+        )
+        self._save_view_record(rec)
+        return rec
+
+    def resolve_conflict(
+        self,
+        at: Path,
+        rel_path: str,
+        *,
+        choice: Literal["base", "delete", "working"] | int = "working",
+        materialize_sides: bool = False,
+        profile: ProfileName = "portable",
+    ) -> ViewRecord:
+        """Resolve one conflicted path in view *at* and persist the updated record."""
+        from livery.strongroom import _views
+
+        updated_marker = _views.resolve_conflict(
+            self.engine,
+            at,
+            rel_path,
+            choice=choice,
+            materialize_sides=materialize_sides,
+            profile=profile,
+        )
+        rec = self.view_record(updated_marker.view_id)
+        if rec is not None:
+            return rec
+        return ViewRecord(
+            id=updated_marker.view_id,
+            at=str(at),
+            tree=_to_digest(self.algorithm.name, updated_marker.root),
+            writable=updated_marker.writable,
+            paths=updated_marker.paths,
+            conflicts=dict(updated_marker.conflicts),
+        )
 
     def views(self) -> tuple[ViewRecord, ...]:
         if not self._views_dir.is_dir():
@@ -1343,6 +1434,9 @@ class Store:
         *,
         executable: Iterable[str] = (),
         profile: ProfileName = "portable",
+        ignore: IgnoreSpec = None,
+        chunk_threshold: int | None = None,
+        allow_conflicts: bool = False,
     ) -> Tree:
         from livery.strongroom import _views
         from livery.strongroom._prolly_map import EngineBlockStore, iter_directory
@@ -1355,10 +1449,15 @@ class Store:
                 executable=executable,
                 profile=profile,
                 unescape="auto",
+                ignore=ignore,
+                chunk_threshold=chunk_threshold,
+                allow_conflicts=allow_conflicts,
             )
         adapter = EngineBlockStore(self.engine)
         hi: list[Entry | Link] = []
         for entry in iter_directory(adapter, root_d):
+            if entry.kind == KIND_CONFLICT:
+                continue
             if entry.kind == KIND_SYMLINK:
                 hi.append(Link(name=entry.name, target=entry.target or ""))
             else:
@@ -1431,6 +1530,25 @@ class Store:
             text_merge=text_merge,
         )
 
+    def merge_versions(
+        self,
+        ours_version: Digest,
+        theirs_version: Digest,
+        *,
+        text_merge: bool = True,
+    ) -> MergeResult:
+        """Merge two `SRV1` versions using `merge_base` and `merge_trees`."""
+        from livery.strongroom._merge import merge_versions as _merge_versions
+
+        ours_raw = _raw_digest(ours_version, self.algorithm.name)
+        theirs_raw = _raw_digest(theirs_version, self.algorithm.name)
+        return _merge_versions(
+            self.engine,
+            ours_raw,
+            theirs_raw,
+            text_merge=text_merge,
+        )
+
 
 __all__ = [
     "LAYOUT_VERSION",
@@ -1453,6 +1571,7 @@ __all__ = [
     "Store",
     "SweepReport",
     "Tree",
+    "ViewConflict",
     "ViewEntry",
     "ViewRecord",
     "now",

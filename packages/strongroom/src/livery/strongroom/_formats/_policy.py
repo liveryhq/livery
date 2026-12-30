@@ -7,7 +7,6 @@ from typing import Final, Literal
 
 from livery.strongroom import cbor
 from livery.strongroom._errors import FormatError
-from livery.strongroom._formats._check import decode_map
 from livery.strongroom._formats._manifest import PROFILES, ProfileName
 
 MutationMode = Literal["write-once", "monotone", "volatile"]
@@ -30,6 +29,7 @@ DURABILITY_MODES: Final[tuple[DurabilityMode, ...]] = ("full", "os", "none")
 
 DEFAULT_PACK_THRESHOLD: Final = 65536
 DEFAULT_PACK_TARGET: Final = 64 * 1024 * 1024
+DEFAULT_CHUNK_THRESHOLD: Final = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -203,6 +203,7 @@ class StoragePolicy:
     min_savings_pct: int = 5
     zstd_level: int = 3
     default_namespace: NamespaceConfig = NamespaceConfig()
+    chunk_threshold: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.pack_threshold) is not int or self.pack_threshold < 0:
@@ -224,34 +225,56 @@ class StoragePolicy:
             raise FormatError(
                 "policy.zstd_level must be between 1 and 22", code="out_of_range"
             )
+        if self.chunk_threshold is not None and (
+            type(self.chunk_threshold) is not int or self.chunk_threshold < 1
+        ):
+            raise FormatError(
+                "policy.chunk_threshold must be a positive integer",
+                code="invalid_policy",
+            )
 
     def encode(self) -> bytes:
         """Encode the storage policy as deterministic CBOR."""
-        return cbor.encode(
-            {
-                "pack_threshold": self.pack_threshold,
-                "pack_target": self.pack_target,
-                "min_savings_pct": self.min_savings_pct,
-                "zstd_level": self.zstd_level,
-                "default_namespace": self.default_namespace.to_cbor_value(),
-            }
-        )
+        payload: dict[str, cbor.Value] = {
+            "pack_threshold": self.pack_threshold,
+            "pack_target": self.pack_target,
+            "min_savings_pct": self.min_savings_pct,
+            "zstd_level": self.zstd_level,
+            "default_namespace": self.default_namespace.to_cbor_value(),
+        }
+        if self.chunk_threshold is not None:
+            payload["chunk_threshold"] = self.chunk_threshold
+        return cbor.encode(payload)
 
     @classmethod
     def decode(cls, data: bytes) -> StoragePolicy:
         """Decode and validate a CBOR-encoded storage policy."""
-        expected = {
+        try:
+            raw = cbor.decode(data)
+        except cbor.CodecError as error:
+            raise FormatError(
+                f"storage policy CBOR is invalid: {error}", code="invalid_cbor"
+            ) from None
+        if type(raw) is not dict:
+            raise FormatError(
+                "storage policy must be a CBOR map", code="invalid_format"
+            )
+        required = {
             "pack_threshold",
             "pack_target",
             "min_savings_pct",
             "zstd_level",
             "default_namespace",
         }
-        raw = decode_map(data, expected, "storage policy")
+        allowed = required | {"chunk_threshold"}
+        keys = set(raw)
+        if not required.issubset(keys) or not keys.issubset(allowed):
+            raise FormatError("storage policy has invalid keys", code="invalid_key")
         pack_threshold = raw["pack_threshold"]
         pack_target = raw["pack_target"]
         min_savings_pct = raw["min_savings_pct"]
         zstd_level = raw["zstd_level"]
+        chunk_threshold = raw.get("chunk_threshold")
         if (
             type(pack_threshold) is not int
             or type(pack_target) is not int
@@ -261,6 +284,11 @@ class StoragePolicy:
             raise FormatError(
                 "storage policy integer fields must be integers", code="invalid_format"
             )
+        if chunk_threshold is not None and type(chunk_threshold) is not int:
+            raise FormatError(
+                "policy.chunk_threshold must be a positive integer",
+                code="invalid_policy",
+            )
         default_ns = NamespaceConfig.from_cbor_value(raw["default_namespace"])
         return cls(
             pack_threshold=pack_threshold,
@@ -268,4 +296,5 @@ class StoragePolicy:
             min_savings_pct=min_savings_pct,
             zstd_level=zstd_level,
             default_namespace=default_ns,
+            chunk_threshold=chunk_threshold,
         )

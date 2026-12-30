@@ -6,6 +6,7 @@ import difflib
 from dataclasses import dataclass
 from typing import Final
 
+from livery.strongroom._dag import merge_base
 from livery.strongroom._digest import Digest
 from livery.strongroom._formats._prolly import decode_prolly_node
 from livery.strongroom._formats._tree import (
@@ -18,6 +19,7 @@ from livery.strongroom._formats._tree import (
     TreeEntry,
     simplify_conflict_terms,
 )
+from livery.strongroom._formats._version import Version
 from livery.strongroom._objects import ObjectEngine
 from livery.strongroom._prolly_map import (
     BlockStore,
@@ -337,4 +339,31 @@ def merge_trees(
     )
 
 
-__all__ = ["MAX_TEXT_MERGE_BYTES", "MergeResult", "merge_trees"]
+def merge_versions(
+    engine: ObjectEngine,
+    ours_version: bytes,
+    theirs_version: bytes,
+    *,
+    text_merge: bool = True,
+) -> MergeResult:
+    """Merge two `SRV1` versions using `merge_base`, folding criss-cross LCAs."""
+    ours_ver = Version.decode(engine.get(ours_version))
+    theirs_ver = Version.decode(engine.get(theirs_version))
+    bases = merge_base(engine, ours_version, theirs_version)
+    if not bases:
+        base_tree: bytes | None = None
+    elif len(bases) == 1:
+        base_tree = Version.decode(engine.get(bases[0])).tree
+    else:
+        acc = Version.decode(engine.get(bases[0])).tree
+        for base_v in bases[1:]:
+            base_t = Version.decode(engine.get(base_v)).tree
+            merged_lca = merge_trees(engine, None, acc, base_t, text_merge=text_merge)
+            acc = bytes.fromhex(merged_lca.tree.encoded)
+        base_tree = acc
+    return merge_trees(
+        engine, base_tree, ours_ver.tree, theirs_ver.tree, text_merge=text_merge
+    )
+
+
+__all__ = ["MAX_TEXT_MERGE_BYTES", "MergeResult", "merge_trees", "merge_versions"]

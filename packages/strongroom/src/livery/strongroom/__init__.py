@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from livery.strongroom._formats._records import SubjectKind as SubjectKind
     from livery.strongroom._formats._records import TierListing as TierListing
     from livery.strongroom._formats._records import Tombstone as Tombstone
+    from livery.strongroom._formats._records import ViewConflict as ViewConflict
     from livery.strongroom._formats._records import ViewMarker as ViewMarker
     from livery.strongroom._formats._records import WriterLease as WriterLease
     from livery.strongroom._formats._records import check_timestamp as check_timestamp
@@ -151,6 +152,7 @@ if TYPE_CHECKING:
     from livery.strongroom._tier import PolicyDenied as PolicyDenied
     from livery.strongroom._tier import TierBackend as TierBackend
     from livery.strongroom._tier import TierCapabilities as TierCapabilities
+    from livery.strongroom._views import ViewStatus as ViewStatus
 
 __version__: str = _distribution_version("livery-strongroom")
 
@@ -252,9 +254,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "UnknownNamespace": ("livery.strongroom._errors", "UnknownNamespace"),
     "Unreachable": ("livery.strongroom._errors", "Unreachable"),
     "Version": ("livery.strongroom._formats._version", "Version"),
+    "ViewConflict": ("livery.strongroom._formats._records", "ViewConflict"),
     "ViewEntry": ("livery.strongroom._store", "ViewEntry"),
     "ViewMarker": ("livery.strongroom._formats._records", "ViewMarker"),
     "ViewRecord": ("livery.strongroom._store", "ViewRecord"),
+    "ViewStatus": ("livery.strongroom._views", "ViewStatus"),
     "WriteOnceRefused": ("livery.strongroom._errors", "WriteOnceRefused"),
     "WriterLease": ("livery.strongroom._formats._records", "WriterLease"),
     "check_timestamp": ("livery.strongroom._formats._records", "check_timestamp"),
@@ -377,9 +381,11 @@ __all__ = [
     "UnknownNamespace",
     "Unreachable",
     "Version",
+    "ViewConflict",
     "ViewEntry",
     "ViewMarker",
     "ViewRecord",
+    "ViewStatus",
     "WriteOnceRefused",
     "WriterLease",
     "__version__",

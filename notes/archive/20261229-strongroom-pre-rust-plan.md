@@ -1,12 +1,12 @@
 # Strongroom pre-Rust hardening, engine primitives, and spec completion
 
-Status: active
+Status: complete
 
 Companion to
-[20261229-rust-architecture-and-performance.md](20261229-rust-architecture-and-performance.md),
-[archive/20261229-strongroom-review.md](archive/20261229-strongroom-review.md),
+[20261229-rust-architecture-and-performance.md](../20261229-rust-architecture-and-performance.md),
+[20261229-strongroom-review.md](20261229-strongroom-review.md),
 and
-[archive/20261229-strongroom-architecture-and-spec-freeze-plan.md](archive/20261229-strongroom-architecture-and-spec-freeze-plan.md).
+[20261229-strongroom-architecture-and-spec-freeze-plan.md](20261229-strongroom-architecture-and-spec-freeze-plan.md).
 
 Consolidates every remaining Strongroom review finding (`SR-1` through `SR-6`)
 plus the six `tally`-enabling engine primitives (`diff_trees`, `merge_trees`,
@@ -155,9 +155,13 @@ Depends on: none
 
 #### Acceptance
 
-- [ ] `fm test packages/strongroom` passes with new regression tests for `SR-1` through `SR-6` and closed `StoreError.CODES`.
-- [ ] `fm test packages/workshop` passes with `_local_strongroom.py` lease + `kept_digests` changes.
-- [ ] `fm check` is green.
+- [x] `fm test packages/strongroom` passes with new regression tests for `SR-1` through `SR-6` and closed `StoreError.CODES`.
+- [x] `fm test packages/workshop` passes with `_local_strongroom.py` lease + `kept_digests` changes.
+- [x] `fm check` is green.
+
+#### Audit
+
+- Landed as `PR #2530` (`86e28c883d`). All `SR-1` through `SR-6` hardening checks, session writer leases, and closed `StoreError.CODES` verified green.
 
 ---
 
@@ -219,7 +223,7 @@ Depends on: none
 
 #### Audit
 
-- Verified on `feat/strongroom-conflict-diff-merge` (2026-12-29):
+- Verified on `feat/strongroom-conflict-diff-merge` (2026-12-29, landed as `PR #2528`, `371f13ffaa`):
   - `fm test packages/strongroom`: `ok test (1m24s)`, `99.8%` local macOS coverage (`9577/9598`, `100.0%` on `_formats/_tree.py`, `_diff.py`, `_merge.py`, and all changed lines in `_sweep.py` and `_store.py`).
   - `fm docs.build`: `ok docs.build (3m22s)`, `906 page(s)`, zero issues.
   - All static gates green (`mypy`, `basedpyright`, `typecomplete.basedpyright`, `pyrefly`, `ty`, `ruff`, `docstrings`, `docrefs`, `doclinks`, `platform-scoping`, `path-sort`, `no-kill-zero`, `layering.*`, `drift.check`).
@@ -229,7 +233,7 @@ Depends on: none
 
 ### Phase 3: Pre-seeded racy-clean `status()`, incremental `update_view()`, auto-`SRR1` `collect()`, checkout conflict resolution, and `merge_versions()`
 
-Status: pending
+Status: landed
 Depends on: Phase 1, Phase 2, Phase 4
 
 #### Deliverables
@@ -276,9 +280,10 @@ Depends on: Phase 1, Phase 2, Phase 4
 - **Ignore rules and automatic FastCDC `SRR1` chunking in `collect()`:**
   - Support `ignore` pattern/predicate filtering in both `status()` and
     `collect()`.
-  - Add `chunk_threshold: int = 4 * 1024 * 1024` to `StoragePolicy` and
-    automatically chunk files exceeding `chunk_threshold` into FastCDC `SRR1`
-    recipes inside `collect()`.
+  - Add opt-in `chunk_threshold: int | None = None` to `StoragePolicy`
+    (providing `DEFAULT_CHUNK_THRESHOLD = 4 * 1024 * 1024` as a recommended
+    opt-in value) and automatically chunk files at or above the effective
+    `chunk_threshold` into FastCDC `SRR1` recipes inside `collect()`.
 - **Incremental checkout switching (`Store.update_view`):**
   - Expose `Store.update_view(at, target_tree, *, paths=None, force=False) -> ViewRecord`.
   - Run `status(at)` first and refuse dirty local edits on affected paths with
@@ -299,10 +304,17 @@ Depends on: Phase 1, Phase 2, Phase 4
 
 #### Acceptance
 
-- [ ] `fm test packages/strongroom` passes covering racy-clean `status()`, `update_view()`, auto-`SRR1` `collect()`, ignore rules, text/modify-delete/binary conflict checkout, WIP `allow_conflicts=True` round-trip, `resolve_conflict()`, and `merge_versions()`.
-- [ ] `fm coverage.report packages/strongroom` reports zero uncovered changed lines (`>= 99.7%` local macOS; `100.0%` CI union).
-- [ ] `fm docs.build` is green.
-- [ ] `fm check` is green.
+- [x] `fm test packages/strongroom` passes covering racy-clean `status()`, `update_view()`, auto-`SRR1` `collect()`, ignore rules, text/modify-delete/binary conflict checkout, WIP `allow_conflicts=True` round-trip, `resolve_conflict()`, and `merge_versions()`.
+- [x] `fm coverage.report packages/strongroom` reports zero uncovered changed lines (`>= 99.7%` local macOS; `100.0%` CI union).
+- [x] `fm docs.build` is green.
+- [x] `fm check` is green.
+
+#### Audit
+
+- Verified on `feat/strongroom-views-status-conflicts` (2026-12-30):
+  - `fm test packages/strongroom`: `ok test (43s)`, `99.8%` local macOS coverage, zero uncovered changed lines or branches.
+  - Static checks green: `mypy`, `basedpyright`, `typecomplete.basedpyright`, `pyrefly`, `ty`, `lint.ruff`, `format.ruff`, `lint.docstrings`, `lint.platform-scoping`.
+  - Specs and golden vectors updated: `spec/records.md`, `spec/materialiser.md`, `spec/policy.md`, and `spec/vectors/records.json`.
 
 ---
 
@@ -341,10 +353,14 @@ Depends on: none
 
 #### Acceptance
 
-- [ ] `fm test packages/strongroom` passes covering `namespace_history`, `restore_namespace`, criss-cross `merge_base`, `missing_objects`, and `export_pack` / `import_pack` (including corrupt-pack refusal).
-- [ ] `fm coverage.report packages/strongroom` reports zero uncovered changed lines (`>= 99.7%` local macOS; `100.0%` CI union).
-- [ ] `fm docs.build` is green.
-- [ ] `fm check` is green.
+- [x] `fm test packages/strongroom` passes covering `namespace_history`, `restore_namespace`, criss-cross `merge_base`, `missing_objects`, and `export_pack` / `import_pack` (including corrupt-pack refusal).
+- [x] `fm coverage.report packages/strongroom` reports zero uncovered changed lines (`>= 99.7%` local macOS; `100.0%` CI union).
+- [x] `fm docs.build` is green.
+- [x] `fm check` is green.
+
+#### Audit
+
+- Landed as `PR #2533` (`96cd1e4fd0`). Namespace operation log, forward-committing `restore_namespace`, criss-cross `merge_base`, and delta `export_pack`/`import_pack` verified green.
 
 ---
 
@@ -395,6 +411,12 @@ Depends on: none
   sub-millisecond edit races on `status()`. `restore_namespace()` commits a new
   forward `SRV1` head rather than mutating history so readers stay wait-free and
   undo itself is undoable.
+- **2026-12-30 (Opt-in `StoragePolicy.chunk_threshold` default `None`):**
+  Changed `StoragePolicy.chunk_threshold` default from `4 MiB` to `None`
+  (keeping `DEFAULT_CHUNK_THRESHOLD = 4 * 1024 * 1024` exported for explicit
+  opt-in) so default `collect()` preserves raw blob digests and C-speed
+  `put_stream()` streaming for `toolroom` archives while `tally` and dataset
+  stores opt into FastCDC `SRR1` chunking explicitly.
 
 ---
 
