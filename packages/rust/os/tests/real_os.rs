@@ -15,11 +15,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use livery_os::{
-    AtomicDir, CloneMode, Durability, LockFile, LockOptions, MadeRung, atomic_write,
-    atomic_write_if_absent, clone_file, clone_tree, process_alive, read_bytes_retry,
-    remove_sealed_all,
-};
+use livery_os::{LockFile, LockOptions, process_alive, remove_sealed_all};
 
 static INTEGRATION_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -177,6 +173,11 @@ fn eight_thread_lockfile_contention_stress_never_wedges_or_overlaps() {
 #[cfg(target_os = "macos")]
 #[test]
 fn real_mounted_exfat_volume_supports_atomic_clone_and_lock_without_hardlinks() {
+    use livery_os::{
+        AtomicDir, CloneMode, Durability, MadeRung, atomic_write, atomic_write_if_absent,
+        clone_file, clone_tree, read_bytes_retry,
+    };
+
     struct MountedExfat {
         mountpoint: PathBuf,
     }

@@ -18,10 +18,12 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+#[cfg(any(target_os = "linux", windows, test))]
+use crate::atomic::unlink_retry;
 use crate::atomic::{AtomicDir, AtomicFile, Durability, effective_parent};
 #[cfg(any(target_os = "linux", windows))]
 use crate::atomic::{
-    create_unique_staging, next_staging_path, publish_if_absent, unlink_retry, validate_target_name,
+    create_unique_staging, next_staging_path, publish_if_absent, validate_target_name,
 };
 use crate::error::{OsError, Result, map_io, map_io_pair};
 use crate::io::open_readonly_shared;
@@ -536,7 +538,7 @@ pub(crate) fn cleanup_created_cow_dst(
             Ok(())
         }
         Err(err) => {
-            let _ = crate::atomic::unlink_retry(dst);
+            let _ = unlink_retry(dst);
             Err(err)
         }
     }
@@ -569,10 +571,11 @@ fn volume_serial_of_handle(file: &File) -> Option<u64> {
 
 #[cfg(windows)]
 fn query_volume_cluster_size(path: &Path) -> u64 {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
 
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let Ok(wide) = crate::atomic::encode_win32_verbatim_path(path) else {
+        return 4096;
+    };
     let mut root_buf = vec![0u16; wide.len() + 16];
     // SAFETY: `wide` is NUL-terminated UTF-16 and `root_buf` is writable UTF-16 storage
     // of length `root_buf.len()`.

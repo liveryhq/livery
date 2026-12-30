@@ -208,6 +208,7 @@ pub(crate) fn sync_dir_path(dir_path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn finish_dir_fsync_result(dir_path: &Path, res: io::Result<()>) -> Result<()> {
     match res {
         Ok(()) => Ok(()),
@@ -627,13 +628,54 @@ fn sys_rename_noreplace(_src: &Path, _dst: &Path) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
+/// Prefix an absolute UTF-16 Windows path with `\\?\` (or `\\?\UNC\` for `\\server\share`)
+/// so raw Win32 calls such as `MoveFileExW` and `GetVolumePathNameW` bypass the legacy
+/// 260-character `MAX_PATH` ceiling. Returns a NUL-terminated UTF-16 buffer.
+#[cfg(any(windows, test))]
+pub(crate) fn win32_verbatim_wide(abs_wide: &[u16]) -> Vec<u16> {
+    const BSLASH: u16 = b'\\' as u16;
+    const QMARK: u16 = b'?' as u16;
+    const DOT: u16 = b'.' as u16;
+
+    let mut out = Vec::with_capacity(abs_wide.len() + 9);
+    if abs_wide.starts_with(&[BSLASH, BSLASH, QMARK, BSLASH])
+        || abs_wide.starts_with(&[BSLASH, BSLASH, DOT, BSLASH])
+    {
+        out.extend_from_slice(abs_wide);
+    } else if let Some(unc_tail) = abs_wide.strip_prefix(&[BSLASH, BSLASH]) {
+        out.extend_from_slice(&[
+            BSLASH,
+            BSLASH,
+            QMARK,
+            BSLASH,
+            b'U' as u16,
+            b'N' as u16,
+            b'C' as u16,
+            BSLASH,
+        ]);
+        out.extend_from_slice(unc_tail);
+    } else {
+        out.extend_from_slice(&[BSLASH, BSLASH, QMARK, BSLASH]);
+        out.extend_from_slice(abs_wide);
+    }
+    out.push(0);
+    out
+}
+
+#[cfg(windows)]
+pub(crate) fn encode_win32_verbatim_path(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let abs = std::path::absolute(path)?;
+    let raw: Vec<u16> = abs.as_os_str().encode_wide().collect();
+    Ok(win32_verbatim_wide(&raw))
+}
+
 #[cfg(windows)]
 fn sys_rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-    let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    let src_w = encode_win32_verbatim_path(src)?;
+    let dst_w = encode_win32_verbatim_path(dst)?;
     run_platform_retry(|| {
         // SAFETY: `src_w` and `dst_w` are NUL-terminated UTF-16 buffers outliving the call,
         // and `dwFlags = 0` omits `MOVEFILE_REPLACE_EXISTING` so existing targets fail

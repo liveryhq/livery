@@ -17,6 +17,7 @@ use crate::atomic::{
     next_retry_delay_us, publish_claim_and_rename_if_absent, publish_hardlink_if_absent,
     publish_if_absent, replace_existing_via_backup, retry_delay_us, retry_transient_io,
     sleep_micros, sync_parent_dir, sync_tree_contents, truncate_utf8_bound, validate_target_name,
+    win32_verbatim_wide,
 };
 use crate::clone::{
     CloneCache, PrivateDirClone, align_up_cluster, apply_cloned_file_permissions, bytes_to_cstring,
@@ -34,8 +35,9 @@ use crate::lock::{
     MAX_LOCK_TOKEN_LEN, acquire_kernel_lock_with, classify_macos_bsdinfo_status,
     classify_posix_kill, classify_try_lock_err, classify_win_exit_code, classify_win_open_null,
     compute_lock_sleep, decode_lock_record_slice, encode_lock_record_slice, finish_win_times,
-    locked_file_matches_path, macos_start_time_from_bsdinfo, parse_linux_proc_stat_bytes,
-    parse_linux_proc_stat_start_time, parse_u64_decimal, valid_posix_pid, validate_lock_token,
+    locked_file_matches_path, macos_start_time_from_bsdinfo, open_lock_file_once,
+    parse_linux_proc_stat_bytes, parse_linux_proc_stat_start_time, parse_u64_decimal,
+    valid_posix_pid, validate_lock_token,
 };
 use crate::qos::{check_errno_return, combine_linux_qos, finish_qos_result};
 use crate::seal::{
@@ -459,6 +461,25 @@ fn atomic_file_durability_if_absent_drop_and_helpers() {
     assert!(!atomic_write_if_absent(&path_255, b"long-2", Durability::Os).unwrap());
     atomic_write(&path_255, b"long-3", Durability::Os).unwrap();
     assert_eq!(read_bytes_retry(&path_255).unwrap(), b"long-3");
+
+    // Win32 extended-length verbatim path encoding (`\\?\` and `\\?\UNC\`) for > 260-char paths.
+    let to_u16_nul = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    assert_eq!(
+        win32_verbatim_wide(&"C:\\dir\\file.txt".encode_utf16().collect::<Vec<_>>()),
+        to_u16_nul("\\\\?\\C:\\dir\\file.txt")
+    );
+    assert_eq!(
+        win32_verbatim_wide(&"\\\\srv\\share\\f.txt".encode_utf16().collect::<Vec<_>>()),
+        to_u16_nul("\\\\?\\UNC\\srv\\share\\f.txt")
+    );
+    assert_eq!(
+        win32_verbatim_wide(&"\\\\?\\C:\\already".encode_utf16().collect::<Vec<_>>()),
+        to_u16_nul("\\\\?\\C:\\already")
+    );
+    assert_eq!(
+        win32_verbatim_wide(&"\\\\.\\pipe\\foo".encode_utf16().collect::<Vec<_>>()),
+        to_u16_nul("\\\\.\\pipe\\foo")
+    );
 
     // Permission preservation across `AtomicFile` and `atomic_write` (`0o600` and `0o400`).
     #[cfg(unix)]
@@ -2106,10 +2127,7 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
     let guard = LockFile::acquire(&lock_path, &LockOptions::default()).unwrap();
     assert_eq!(guard.path(), lock_path.as_path());
     assert_eq!(guard.token().len(), 32);
-    let diag = fs::read(&lock_path).unwrap();
-    let parsed_diag = decode_lock_record_slice(&diag).unwrap();
-    assert_eq!(parsed_diag.pid, me);
-    assert_eq!(parsed_diag.token, guard.token());
+    let expected_token = guard.token().to_vec();
 
     // Contention against our live lock times out cleanly with `LockTimeout` (including zero timeout).
     let zero_opts = LockOptions {
@@ -2127,8 +2145,14 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
         LockFile::acquire_with_token(&lock_path, b"contender", &fast_opts).unwrap_err();
     assert_eq!(timeout_err.code(), "lock_timeout");
     assert!(guard.release().unwrap());
-    // Kernel lockfile inode stays in place after `release()`.
+    // Kernel lockfile inode stays in place after `release()` with the diagnostic owner record
+    // readable on every OS (including Windows, where `File::try_lock` holds a mandatory
+    // byte-range lock until `release()`).
     assert!(lock_path.is_file());
+    let diag = fs::read(&lock_path).unwrap();
+    let parsed_diag = decode_lock_record_slice(&diag).unwrap();
+    assert_eq!(parsed_diag.pid, me);
+    assert_eq!(parsed_diag.token, expected_token.as_slice());
 
     // Dropping an unreleased `LockFile` unlocks its kernel lock automatically so the next
     // holder acquires immediately, and `Duration::MAX` timeout never panics.
@@ -2217,13 +2241,7 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
     );
 
     let probe_path = dir.path().join("inode-probe.lock");
-    let probe_file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&probe_path)
-        .unwrap();
+    let probe_file = open_lock_file_once(&probe_path).unwrap();
     assert!(locked_file_matches_path(&probe_file, &probe_path).unwrap());
     fs::remove_file(&probe_path).unwrap();
     assert!(!locked_file_matches_path(&probe_file, &probe_path).unwrap());
@@ -2249,12 +2267,7 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
     let mut open_calls = 0usize;
     let raced_guard = acquire_kernel_lock_with(&race_lock, b"raced", &fast_opts, |p| {
         open_calls += 1;
-        let f = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(p)?;
+        let f = open_lock_file_once(p)?;
         if open_calls == 1 {
             let _ = fs::remove_file(p);
         }
@@ -2265,12 +2278,7 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
     assert!(raced_guard.release().unwrap());
 
     let race_timeout_err = acquire_kernel_lock_with(&race_lock, b"expired", &zero_opts, |p| {
-        let f = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(p)?;
+        let f = open_lock_file_once(p)?;
         let _ = fs::remove_file(p);
         Ok(f)
     })
@@ -2356,10 +2364,18 @@ fn utc_timestamp_golden_vectors_calendar_system_time_and_refusals() {
         UtcTimestamp::from_system_time(st_post).unwrap(),
         UtcTimestamp::UNIX_EPOCH
     );
-    let st_pre_1ns = std::time::UNIX_EPOCH - Duration::from_nanos(1);
+    // Windows `SystemTime` has 100ns (`FILETIME`) tick resolution, so test 100ns on
+    // `SystemTime` and 1ns directly on `system_time_delta_to_unix_secs`.
+    let st_pre_1tick = std::time::UNIX_EPOCH - Duration::from_nanos(100);
     assert_eq!(
-        UtcTimestamp::from_system_time(st_pre_1ns).unwrap().as_str(),
+        UtcTimestamp::from_system_time(st_pre_1tick)
+            .unwrap()
+            .as_str(),
         "1969-12-31T23:59:59Z"
+    );
+    assert_eq!(
+        system_time_delta_to_unix_secs(Err(Duration::from_nanos(1))).unwrap(),
+        -1
     );
     let st_pre_exact = std::time::UNIX_EPOCH - Duration::from_secs(1);
     assert_eq!(

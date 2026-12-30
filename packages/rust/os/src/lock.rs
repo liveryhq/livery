@@ -358,6 +358,7 @@ pub(crate) fn classify_posix_kill(
 /// On XNU, `proc_pidinfo(PROC_PIDTBSDINFO)` returns `0` bytes (`None`) for unreaped
 /// zombie (`SZOMB`) processes while `kill(pid, 0)` still returns `0`; only `EPERM` from
 /// `proc_pidinfo` means a live process we lack permission to inspect.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const fn classify_macos_bsdinfo_status(
     status_or_err: std::result::Result<u32, Option<i32>>,
     eperm: i32,
@@ -370,6 +371,7 @@ pub(crate) const fn classify_macos_bsdinfo_status(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const fn macos_start_time_from_bsdinfo(
     status: u32,
     tvsec: u64,
@@ -693,7 +695,7 @@ pub(crate) fn validate_lock_token(token: &[u8]) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
+pub(crate) fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     // Reject symlinks (`O_NOFOLLOW`) so locking never traverses a symlink at `lock_path`.
     OpenOptions::new()
@@ -706,7 +708,7 @@ fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
 }
 
 #[cfg(windows)]
-fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
+pub(crate) fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -738,7 +740,14 @@ pub(crate) fn locked_file_matches_path(file: &File, lock_path: &Path) -> Result<
 pub(crate) fn locked_file_matches_path(_file: &File, lock_path: &Path) -> Result<bool> {
     match fs::symlink_metadata(lock_path) {
         Ok(pmeta) => Ok(!pmeta.file_type().is_symlink()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(false)
+        }
         Err(err) => Err(OsError::io("LockFile::lstat", lock_path, err)),
     }
 }
