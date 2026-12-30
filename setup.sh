@@ -146,7 +146,7 @@ _sync_args=()
 # resolves its native dependencies), so this sync leaves it out; the
 # workshop's sync below enters the environment itself and its own uv
 # sync builds it.
-_native=(--no-install-package livery-cbor)
+_native=(--no-install-package livery-cbor --no-install-package livery-os)
 _sync() { uv sync --project "$_root" "${_sync_args[@]}" "$@" >&2; }
 _sync "${_native[@]}" \
     || { sleep 10; _sync "${_native[@]}"; } \

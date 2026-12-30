@@ -53,6 +53,7 @@ members = [
     "livery-forge",
     "livery-git",
     "livery-lodge",
+    "livery-os",
     "livery-strongroom",
     "livery-toolroom",
     "livery-toolroom-registry",
@@ -1179,6 +1180,7 @@ dev = [
     { name = "livery-forge", extra = ["github-app", "github-secrets"] },
     { name = "livery-git", extra = ["test"] },
     { name = "livery-lodge", extra = ["test"] },
+    { name = "livery-os" },
     { name = "livery-strongroom" },
     { name = "livery-toolroom", extra = ["test"] },
     { name = "livery-toolroom-registry", extra = ["test"] },
@@ -1244,6 +1246,7 @@ dev = [
     { name = "livery-forge", extras = ["github-app", "github-secrets"], editable = "packages/forge" },
     { name = "livery-git", extras = ["test"], editable = "packages/git" },
     { name = "livery-lodge", extras = ["test"], editable = "packages/lodge" },
+    { name = "livery-os", editable = "packages/python/os" },
     { name = "livery-strongroom", editable = "packages/strongroom" },
     { name = "livery-toolroom", extras = ["test"], editable = "packages/toolroom" },
     { name = "livery-toolroom-registry", extras = ["test"], editable = "packages/toolroom-registry" },
@@ -2520,6 +2523,11 @@ requires-dist = [
     { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[[package]]
+name = "livery-os"
+version = "0.1.0"
+source = { editable = "packages/python/os" }
 
 [[package]]
 name = "livery-strongroom"

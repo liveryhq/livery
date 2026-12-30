@@ -1,0 +1,18 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/lib.rs",
+    "src/livery/os/__init__.py",
+    "src/livery/os/_native.pyi",
+    "src/livery/os/py.typed",
+    "tests/test_os_package.py"
+  ],
+  ".gitignore": "9bbd7e364a3be94f36a2f03b7b6a8120798f5badd200b1d05584b20ac30b0014",
+  "cliff.toml": "6f85fac564ce77519e0d71caca92c5640277c45c0d3f34714ef973efb9a2528f"
+}

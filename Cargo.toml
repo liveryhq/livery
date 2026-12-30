@@ -3,6 +3,7 @@
 resolver = "2"
 members = [
     "packages/python/cbor",
+    "packages/python/os",
     "packages/rust/cbor",
     "packages/rust/os",
 ]

@@ -44,7 +44,7 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, pathlib, re, subprocess
-          JOB_MEMBERS = {"run_maturin_wheels": ["packages/python/cbor", "python/cbor"]}
+          JOB_MEMBERS = {"run_maturin_wheels": ["packages/python/cbor", "packages/python/os", "python/cbor", "python/os"]}
           def _read_manifest():
               msg = subprocess.run(
                   ['git', 'log', '-1', '--format=%B', 'HEAD'],
