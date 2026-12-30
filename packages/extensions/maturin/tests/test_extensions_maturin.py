@@ -748,6 +748,121 @@ def test_build_wheels_build_dist_and_phase_entry(
     )
 
 
+def test_effective_wheel_builder_macos_desk_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fall back to host builder on non-CI macOS desks missing framework pythons."""
+    abi3_pass = (
+        python.WheelPass(
+            kind="abi3", pythons=("3.11", "3.12"), build_python="3.11", py_api="cp311"
+        ),
+    )
+    mixed_passes = (
+        *abi3_pass,
+        python.WheelPass(
+            kind="per-interpreter", pythons=("3.14t",), build_python="3.14t"
+        ),
+    )
+
+    assert (
+        _build._effective_wheel_builder(
+            "host", abi3_pass, platform="darwin", env={}, framework_versions=tmp_path
+        )
+        == "host"
+    )
+    assert (
+        _build._effective_wheel_builder(
+            "cibuildwheel",
+            abi3_pass,
+            platform="linux",
+            env={},
+            framework_versions=tmp_path,
+        )
+        == "cibuildwheel"
+    )
+    assert (
+        _build._effective_wheel_builder(
+            "cibuildwheel",
+            abi3_pass,
+            platform="darwin",
+            env={"CI": "true"},
+            framework_versions=tmp_path,
+        )
+        == "cibuildwheel"
+    )
+    assert (
+        _build._effective_wheel_builder(
+            "cibuildwheel",
+            mixed_passes,
+            platform="darwin",
+            env={},
+            framework_versions=tmp_path,
+        )
+        == "host"
+    )
+    (tmp_path / "3.11").mkdir()
+    assert (
+        _build._effective_wheel_builder(
+            "cibuildwheel",
+            mixed_passes,
+            platform="darwin",
+            env={},
+            framework_versions=tmp_path,
+        )
+        == "host"
+    )
+    (tmp_path / "3.14").mkdir()
+    assert (
+        _build._effective_wheel_builder(
+            "cibuildwheel",
+            mixed_passes,
+            platform="darwin",
+            env={},
+            framework_versions=tmp_path,
+        )
+        == "cibuildwheel"
+    )
+
+    # Also exercise builder=None resolution through build_wheels.
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["maturin"]\n', encoding="utf-8"
+    )
+    pkg = _make_maturin_member(
+        ws, wheel_builder="cibuildwheel", requires_python=">=3.11"
+    )
+    monkeypatch.setattr(
+        rust,
+        "rust_toolchain_env",
+        lambda _r: {"PATH": "/custom/bin", "RUSTC": "/custom/bin/rustc"},
+    )
+    seen_builders: list[str] = []
+
+    def _fake_run(
+        _pkg: Package,
+        _passes: tuple[python.WheelPass, ...],
+        dist: Path,
+        *,
+        env: dict[str, str],
+        builder: str,
+        **_kw: Any,
+    ) -> dict[str, str]:
+        seen_builders.append(builder)
+        _write_wheel(
+            dist,
+            "ext-0.2.0-cp311-abi3-macosx_14_0_arm64.whl",
+            {"acme/ext/__init__.py": "", "acme/ext/_native.so": ""},
+        )
+        return dict(env)
+
+    monkeypatch.setattr(python, "run_wheel_passes", _fake_run)
+    monkeypatch.setattr(python, "audit_stable_wheels", lambda _p, _r, _d: None)
+    monkeypatch.setattr(_build, "_effective_wheel_builder", lambda _d, _p: "host")
+    _build.build_wheels(pkg, ws, pkg.directory / "dist-auto", builder=None)
+    assert seen_builders == ["host"]
+
+
 def test_container_mounts_and_rust_environment_linux_and_darwin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

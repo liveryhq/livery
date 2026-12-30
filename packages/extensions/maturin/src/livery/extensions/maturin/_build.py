@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import sys
 import sysconfig
 import tomllib
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -32,6 +33,32 @@ PYO3_ABI3_MIN: tuple[int, int] = (3, 8)
 
 #: Minimum PyO3 free-threaded stable-ABI version (``3.14t`` stays per-interpreter).
 PYO3_ABI3T_MIN: tuple[int, int] = (3, 15)
+
+_MACOS_FRAMEWORK_VERSIONS = Path("/Library/Frameworks/Python.framework/Versions")
+
+
+def _effective_wheel_builder(
+    declared: WheelBuilder,
+    passes: Sequence[python.WheelPass],
+    *,
+    platform: str = sys.platform,
+    env: Mapping[str, str] | None = None,
+    framework_versions: Path = _MACOS_FRAMEWORK_VERSIONS,
+) -> WheelBuilder:
+    """Fall back to ``"host"`` on non-CI macOS desks lacking ``Python.framework``."""
+    if declared == "host":
+        return "host"
+    active_env = os.environ if env is None else env
+    if platform != "darwin" or active_env.get("CI", "").strip():
+        return "cibuildwheel"
+    required = {
+        ver.rstrip("t")
+        for wp in passes
+        for ver in ((wp.build_python,) if wp.kind in ("abi3", "abi3t") else wp.pythons)
+    }
+    if all((framework_versions / ver).is_dir() for ver in required):
+        return "cibuildwheel"
+    return "host"
 
 
 def build(ctx: PhaseContext) -> None:
@@ -172,13 +199,17 @@ def build_wheels(
         Failed: When wheel planning/building, ``abi3audit``, or wheel validation
             fails.
     """
-    chosen_builder = declared_wheel_builder(package) if builder is None else builder
     passes = python.plan_wheel_passes(
         package,
         root,
         abi3_min=PYO3_ABI3_MIN,
         abi3t_min=PYO3_ABI3T_MIN,
         one_host_wheel=one_host_wheel,
+    )
+    chosen_builder = (
+        _effective_wheel_builder(declared_wheel_builder(package), passes)
+        if builder is None
+        else builder
     )
     with cargo_paths_aside(
         package,
