@@ -9,6 +9,29 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.6.5] - 2026-12-30
+
+### Added
+
+- Tighten test-dependent narrowing, glob cooldown discovery, and verdict 429 wait by @willemkokke
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Switch strongroom layout 1 to compact binary indexes and raw bstr digests by @willemkokke
+- Deduplicate strongroom engine, add error codes, and make compact crash-safe by @willemkokke
+- Add casefold escaping, GC extra roots, sparse views, and streaming ingest by @willemkokke
+- Add algebraic KIND_CONFLICT, diff_trees, and merge_trees by @willemkokke
+- Move cbor spec to rust crate and add ConstWriter by @willemkokke
+- Add namespace operation log, merge_base, and delta-pack exchange by @willemkokke
+- Add racy-clean status, update_view, conflict resolution, and auto-SRR1 collect by @willemkokke
+
+### Fixed
+
+- Harden writer leases, sweep/compact concurrency, view records, and error codes by @willemkokke
+
+### Changed
+
+- Document why deterministic CBOR was chosen by @willemkokke
+- Freeze layout 1 spec, error codes, and golden vectors by @willemkokke
+
 ## [0.6.4] - 2026-12-26
 
 ### Added

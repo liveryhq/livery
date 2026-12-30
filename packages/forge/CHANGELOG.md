@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.16.4] - 2026-12-30
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+
+### Fixed
+
+- Name gitlab push pipelines and strip runner API URL env in git-cliff by @willemkokke
+- Handle unit-skipped selection items in coverage.leg and 2-parent merge cycles in submit by @willemkokke
+
 ## [0.16.3] - 2026-12-28
 
 ### Added

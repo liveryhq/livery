@@ -5,6 +5,17 @@ All notable changes to footman are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). While footman is pre-1.0, minor
 versions may include breaking changes.
 
+## [0.67.3] - 2026-12-30
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Add maturin Python wrapper at packages/python/cbor by @willemkokke
+
+### Fixed
+
+- Unlock sealed read-only directories when cleaning scratch trees by @willemkokke
+
 ## [0.67.2] - 2026-12-28
 
 ### Added

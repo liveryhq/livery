@@ -4,6 +4,14 @@ All notable changes to livery-extensions-rust are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- Adopt 8-host ABI taxonomy, ELF inspection, and unified Requirement by @willemkokke
+- Replace JSON state files with atomic state.cbor, delete legacy shims, and add arm64 PE trampoline by @willemkokke
+- Add maturin Python wrapper at packages/python/cbor by @willemkokke
+
 ## [0.1.12] - 2026-12-29
 
 ### Added

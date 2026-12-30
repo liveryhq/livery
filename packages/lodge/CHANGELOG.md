@@ -2,6 +2,14 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Adopt 8-host ABI taxonomy, ELF inspection, and unified Requirement by @willemkokke
+- Replace JSON state files with atomic state.cbor, delete legacy shims, and add arm64 PE trampoline by @willemkokke
+
 ## [0.2.3] - 2026-12-28
 
 ### Added

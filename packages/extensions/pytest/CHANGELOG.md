@@ -9,6 +9,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.9.0] - 2026-12-30
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Replace JSON state files with atomic state.cbor, delete legacy shims, and add arm64 PE trampoline by @willemkokke
+- Declare LLVM_PROFILE_FILE={devnull} in maturin extension by @willemkokke
+
+### Fixed
+
+- Unlock sealed read-only directories when cleaning scratch trees by @willemkokke
+
 ## [0.8.2] - 2026-12-28
 
 ### Changed

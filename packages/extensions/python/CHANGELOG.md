@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.0] - 2026-12-30
+
+### Added
+
+- Tighten test-dependent narrowing, glob cooldown discovery, and verdict 429 wait by @willemkokke
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Switch signed index envelopes to pointer.cbor and keys.cbor by @willemkokke
+- Adopt 8-host ABI taxonomy, ELF inspection, and unified Requirement by @willemkokke
+- Freeze snake_case record and surface IR, 5-kind taxonomy, and hermetic runtimes by @willemkokke
+- Replace JSON state files with atomic state.cbor, delete legacy shims, and add arm64 PE trampoline by @willemkokke
+- Add maturin Python wrapper at packages/python/cbor by @willemkokke
+- Pin manylinux_2_28 floor and use host maturin builds on local macOS desks by @willemkokke
+
+### Fixed
+
+- Honour PEP 735 dependency-groups in sparse and fix-mode test requirements by @willemkokke
+
 ## [0.7.3] - 2026-12-28
 
 ### Added

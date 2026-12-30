@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.24.0] - 2026-12-30
+
+### Added
+
+- Switch signed index envelopes to pointer.cbor and keys.cbor by @willemkokke
+- Switch strongroom layout 1 to compact binary indexes and raw bstr digests by @willemkokke
+- Adopt 8-host ABI taxonomy, ELF inspection, and unified Requirement by @willemkokke
+- Freeze snake_case record and surface IR, 5-kind taxonomy, and hermetic runtimes by @willemkokke
+- Replace JSON state files with atomic state.cbor, delete legacy shims, and add arm64 PE trampoline by @willemkokke
+- Add root leases, toolroom gc, fail-closed PolicyDenied, and strict-sources by @willemkokke
+- Complete pre-release review hardening, bun-lock supply, unified Home, and Surface IR freeze by @willemkokke
+- Add maturin Python wrapper at packages/python/cbor by @willemkokke
+- Add maturin Python wrapper at packages/python/os by @willemkokke
+- Declare LLVM_PROFILE_FILE={devnull} in maturin extension by @willemkokke
+
+### Fixed
+
+- Gate mixed-repo release wheel matrices and resync after base integration by @willemkokke
+- Treat incompatible toolroom.lock files as stale during re-lock by @willemkokke
+- Harden writer leases, sweep/compact concurrency, view records, and error codes by @willemkokke
+
+### Changed
+
+- Freeze layout 1 spec, error codes, and golden vectors by @willemkokke
+
 ## [0.23.3] - 2026-12-29
 
 ### Added
