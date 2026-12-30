@@ -414,8 +414,14 @@ def _enqueue_entry(entry: TreeEntry, work: list[tuple[bytes, str]]) -> None:
         assert entry.digest is not None
         work.append((entry.digest, "version"))
     elif entry.kind == KIND_CONFLICT:
-        for cand in entry.candidates:
-            work.append((cand, "any_node"))
+        for term in (*entry.removes, *entry.adds):
+            if term.kind in SIZED_KINDS and term.digest is not None:
+                tag = (
+                    "blob_maybe_structured"
+                    if term.kind in (KIND_BLOB, KIND_EXECUTABLE)
+                    else "any_node"
+                )
+                work.append((term.digest, tag))
     elif entry.kind in SIZED_KINDS and entry.digest is not None:  # pragma: no cover
         work.append((entry.digest, "any_node"))
 

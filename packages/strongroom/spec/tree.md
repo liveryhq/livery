@@ -17,6 +17,10 @@ A flat directory tree encodes as a deterministic CBOR 4-element array:
 - `0` blob, `1` executable blob, `2` flat tree, `4` version, `5` large dir:
   `[kind, name, size, digest, ?aliases]`. `aliases`, when present, is non-empty.
 - `3` symlink: `[3, name, target]` (relative, NFC, no NUL).
-- `6` conflict: `[6, name, [digest, ...]]` (at least two sorted unique digests).
+- `6` conflict: `[6, name, removes, adds]` where `removes` and `adds` are arrays
+  of nameless non-conflict entry tails (`[kind, ...]`, identical to `SRP1`
+  `schema_id = 1` values). Invariants: `len(adds) >= 1`,
+  `len(removes) + len(adds) >= 2`, `removes` and `adds` are each sorted in
+  non-decreasing canonical CBOR byte order, and the two multisets are disjoint.
 - `16` block device, `17` char device: `[kind, name, major, minor]`.
 - `18` FIFO, `19` socket, `20` whiteout: `[kind, name]`.

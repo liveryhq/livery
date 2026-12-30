@@ -591,20 +591,72 @@ def test_tree_and_version_refusals() -> None:
         _tree.TreeEntry(_tree.KIND_SYMLINK, "a")
     with pytest.raises(FormatError):
         _tree.TreeEntry(_tree.KIND_SYMLINK, "a", target="b", digest=D1)
+    t1 = _tree.ConflictTerm(_tree.KIND_BLOB, 1, D1)
+    t2 = _tree.ConflictTerm(_tree.KIND_BLOB, 1, D2)
+    sorted_t = tuple(sorted((t1, t2), key=lambda t: t.canonical_key()))
     with pytest.raises(FormatError):
-        _tree.TreeEntry(_tree.KIND_CONFLICT, "a", candidates=(D1,))
+        _tree.TreeEntry(_tree.KIND_CONFLICT, "a", adds=(t1,))
     with pytest.raises(FormatError):
-        _tree.TreeEntry(_tree.KIND_CONFLICT, "a", candidates=(D1, D1))
+        _tree.TreeEntry(_tree.KIND_CONFLICT, "a", removes=(t1,), adds=())
+    with pytest.raises(FormatError):
+        _tree.TreeEntry(_tree.KIND_CONFLICT, "a", removes=(t1,), adds=(t1,))
+    with pytest.raises(FormatError):
+        _tree.TreeEntry(_tree.KIND_CONFLICT, "a", adds=tuple(reversed(sorted_t)))
+    with pytest.raises(FormatError):
+        _tree.TreeEntry(_tree.KIND_CONFLICT, "a", adds=sorted_t, digest=D1)
     with pytest.raises(FormatError):
         _tree.TreeEntry(
-            _tree.KIND_CONFLICT, "a", candidates=tuple(SORTED_12), digest=D1
+            _tree.KIND_CONFLICT, "a", removes=(cast(Any, "bad"),), adds=(t1,)
         )
+    with pytest.raises(FormatError):
+        _tree.TreeEntry(_tree.KIND_CONFLICT, "a", adds=(cast(Any, "bad"), t1))
+    with pytest.raises(FormatError):
+        _tree.TreeEntry(_tree.KIND_BLOB, "a", 1, D1, adds=(t1,))
     with pytest.raises(FormatError):
         _tree.TreeEntry(_tree.KIND_BLOCK_DEV, "a", major=1, minor=2, digest=D1)
     with pytest.raises(FormatError):
         _tree.TreeEntry(_tree.KIND_FIFO, "a", digest=D1)
     with pytest.raises(FormatError):
         _tree.TreeEntry(99, "a")
+
+    # ConflictTerm validation refusals
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(cast(Any, "0"))
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(_tree.KIND_CONFLICT)
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(_tree.KIND_BLOB, 1, D1, target="x")
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(_tree.KIND_BLOB, 1, D1, aliases={"": b"1"})
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(_tree.KIND_BLOB, 1, D1, aliases={"k": cast(Any, "1")})
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(_tree.KIND_SYMLINK)
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(_tree.KIND_SYMLINK, target="b", digest=D1)
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(_tree.KIND_BLOCK_DEV, major=1, minor=2, digest=D1)
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(_tree.KIND_FIFO, digest=D1)
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm(99)
+    with pytest.raises(FormatError):
+        _tree.ConflictTerm.from_tree_entry(
+            _tree.TreeEntry(_tree.KIND_CONFLICT, "c", adds=sorted_t)
+        )
+    for bad_term in (
+        [],
+        ["0"],
+        [6],
+        [0, 1],
+        [0, 1, D1, {1: b"x"}],
+        [3],
+        [16, 1],
+        [18, 1],
+        [99],
+    ):
+        with pytest.raises(FormatError):
+            _tree.ConflictTerm.from_cbor_list(cast(cbor.Value, bad_term))
 
     # TreeEntry.from_cbor_list refusals
     for raw in (
@@ -614,8 +666,10 @@ def test_tree_and_version_refusals() -> None:
         [0, "a", 1, D1, {1: b"x"}],
         [3, "a"],
         [6, "a", "bad"],
+        [6, "a", [], "bad"],
         [16, "a", 1],
         [18, "a", 1],
+        [99, "a"],
     ):
         with pytest.raises(FormatError):
             _tree.TreeEntry.from_cbor_list(cast(cbor.Value, raw))

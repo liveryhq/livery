@@ -163,7 +163,7 @@ Depends on: none
 
 ### Phase 2: Algebraic `KIND_CONFLICT`, structural `diff_trees`, and conflict-preserving 3-way `merge_trees`
 
-Status: pending
+Status: landed
 Depends on: none
 
 #### Deliverables
@@ -213,9 +213,17 @@ Depends on: none
 
 #### Acceptance
 
-- [ ] `fm test packages/strongroom` passes with algebraic conflict, `diff_trees`, and `merge_trees` vector/property tests.
-- [ ] `fm docs.build` is green.
-- [ ] `fm check` is green.
+- [x] `fm test packages/strongroom` passes with algebraic conflict, `diff_trees`, and `merge_trees` vector/property tests.
+- [x] `fm docs.build` is green.
+- [x] `fm check` is green.
+
+#### Audit
+
+- Verified on `feat/strongroom-conflict-diff-merge` (2026-12-29):
+  - `fm test packages/strongroom`: `ok test (1m24s)`, `99.8%` local macOS coverage (`9577/9598`, `100.0%` on `_formats/_tree.py`, `_diff.py`, `_merge.py`, and all changed lines in `_sweep.py` and `_store.py`).
+  - `fm docs.build`: `ok docs.build (3m22s)`, `906 page(s)`, zero issues.
+  - All static gates green (`mypy`, `basedpyright`, `typecomplete.basedpyright`, `pyrefly`, `ty`, `ruff`, `docstrings`, `docrefs`, `doclinks`, `platform-scoping`, `path-sort`, `no-kill-zero`, `layering.*`, `drift.check`).
+  - Deviation: 3-way executable mode merge uses `o.kind if (o.kind == t.kind or o.kind != b.kind) else t.kind` instead of raw XOR so both sides setting `+x` resolves to `KIND_EXECUTABLE`.
 
 ---
 

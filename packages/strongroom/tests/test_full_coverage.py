@@ -79,6 +79,7 @@ from livery.strongroom._formats._tree import (
     KIND_FIFO,
     KIND_TREE,
     KIND_VERSION,
+    ConflictTerm,
     TreeEntry,
 )
 from livery.strongroom._formats._tree import Tree as RawTree
@@ -1025,7 +1026,20 @@ def test_sweep_and_views_path_edges(
             TreeEntry(KIND_TREE, "rec", 9, outer_r_d),
             TreeEntry(KIND_TREE, "ann", 0, ann_d),
             TreeEntry(KIND_VERSION, "ver", 0, nested_v_d),
-            TreeEntry(KIND_CONFLICT, "cf", 0, candidates=conf_pair),
+            TreeEntry(
+                KIND_CONFLICT,
+                "cf",
+                0,
+                adds=tuple(
+                    sorted(
+                        (
+                            ConflictTerm(KIND_BLOB, 2, conf_a),
+                            ConflictTerm(KIND_BLOB, 2, conf_b),
+                        ),
+                        key=lambda t: t.canonical_key(),
+                    )
+                ),
+            ),
         ]
     )
     root_t_d = eng.put(root_t.encode())

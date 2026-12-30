@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from livery.strongroom._backends._local import LocalTierBackend as LocalTierBackend
     from livery.strongroom._compact import CompactResult as CompactResult
     from livery.strongroom._compact import compact as compact
+    from livery.strongroom._diff import TreeDiffEntry as TreeDiffEntry
     from livery.strongroom._digest import ALGORITHMS as ALGORITHMS
     from livery.strongroom._digest import SHA256 as SHA256
     from livery.strongroom._digest import Algorithm as Algorithm
@@ -82,7 +83,12 @@ if TYPE_CHECKING:
     from livery.strongroom._formats._records import ViewMarker as ViewMarker
     from livery.strongroom._formats._records import WriterLease as WriterLease
     from livery.strongroom._formats._records import check_timestamp as check_timestamp
+    from livery.strongroom._formats._tree import ConflictTerm as ConflictTerm
+    from livery.strongroom._formats._tree import (
+        simplify_conflict_terms as simplify_conflict_terms,
+    )
     from livery.strongroom._formats._version import Version as Version
+    from livery.strongroom._merge import MergeResult as MergeResult
     from livery.strongroom._objects import ObjectEngine as ObjectEngine
     from livery.strongroom._objects import ObjectStat as ObjectStat
     from livery.strongroom._objects import RecipeStream as RecipeStream
@@ -161,6 +167,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "ChunkSeg": ("livery.strongroom._formats._recipe", "ChunkSeg"),
     "Clock": ("livery.strongroom._store", "Clock"),
     "CompactResult": ("livery.strongroom._compact", "CompactResult"),
+    "ConflictTerm": ("livery.strongroom._formats._tree", "ConflictTerm"),
     "DiffEntry": ("livery.strongroom._prolly_map", "DiffEntry"),
     "Digest": ("livery.strongroom._digest", "Digest"),
     "DropReport": ("livery.strongroom._store", "DropReport"),
@@ -190,6 +197,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Manifest": ("livery.strongroom._formats._manifest", "Manifest"),
     "ManifestError": ("livery.strongroom._errors", "ManifestError"),
     "MergeMode": ("livery.strongroom._formats._policy", "MergeMode"),
+    "MergeResult": ("livery.strongroom._merge", "MergeResult"),
     "MissingObject": ("livery.strongroom._errors", "MissingObject"),
     "MutationClass": ("livery.strongroom._store", "MutationClass"),
     "MutationMode": ("livery.strongroom._formats._policy", "MutationMode"),
@@ -236,6 +244,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "TierListing": ("livery.strongroom._formats._records", "TierListing"),
     "Tombstone": ("livery.strongroom._formats._records", "Tombstone"),
     "Tree": ("livery.strongroom._store", "Tree"),
+    "TreeDiffEntry": ("livery.strongroom._diff", "TreeDiffEntry"),
     "UnknownNamespace": ("livery.strongroom._errors", "UnknownNamespace"),
     "Unreachable": ("livery.strongroom._errors", "Unreachable"),
     "Version": ("livery.strongroom._formats._version", "Version"),
@@ -259,6 +268,10 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "prolly_merge": ("livery.strongroom._prolly_map", "merge"),
     "prolly_range_iter": ("livery.strongroom._prolly_map", "range_iter"),
     "silent": ("livery.strongroom._store", "silent"),
+    "simplify_conflict_terms": (
+        "livery.strongroom._formats._tree",
+        "simplify_conflict_terms",
+    ),
     "sweep": ("livery.strongroom._sweep", "sweep"),
 }
 
@@ -280,6 +293,7 @@ __all__ = [
     "ChunkSeg",
     "Clock",
     "CompactResult",
+    "ConflictTerm",
     "DiffEntry",
     "Digest",
     "DropReport",
@@ -309,6 +323,7 @@ __all__ = [
     "Manifest",
     "ManifestError",
     "MergeMode",
+    "MergeResult",
     "MissingObject",
     "MutationClass",
     "MutationMode",
@@ -352,6 +367,7 @@ __all__ = [
     "TierListing",
     "Tombstone",
     "Tree",
+    "TreeDiffEntry",
     "UnknownNamespace",
     "Unreachable",
     "Version",
@@ -377,6 +393,7 @@ __all__ = [
     "prolly_merge",
     "prolly_range_iter",
     "silent",
+    "simplify_conflict_terms",
     "sweep",
     "testing",
 ]

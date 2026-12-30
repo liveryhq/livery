@@ -64,6 +64,7 @@ from livery.strongroom._formats._tree import (
     KIND_EXECUTABLE,
     KIND_TREE,
     KIND_VERSION,
+    ConflictTerm,
     Tree,
     TreeEntry,
 )
@@ -267,7 +268,15 @@ def test_sweep_structured_nodes_leases_cuts_and_unlisted_heads(tmp_path: Path) -
                         TreeEntry(
                             KIND_CONFLICT,
                             "conf",
-                            candidates=tuple(sorted((recipe_d, ann_d))),
+                            adds=tuple(
+                                sorted(
+                                    (
+                                        ConflictTerm(KIND_TREE, 0, recipe_d),
+                                        ConflictTerm(KIND_TREE, 0, ann_d),
+                                    ),
+                                    key=lambda t: t.canonical_key(),
+                                )
+                            ),
                         ),
                     ),
                     key=lambda e: e.name.encode("utf-8"),
