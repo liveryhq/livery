@@ -201,6 +201,42 @@ def test_collect_sweeps_a_scratch_directory_whose_owner_is_gone(tmp_path):
     assert _gc.collect(cache) == 0
 
 
+def test_collect_removes_sealed_and_unreadable_scratch_without_touching_symlink_target(
+    tmp_path: Path,
+) -> None:
+    import stat
+
+    ext = tmp_path / "external"
+    ext.mkdir()
+    outside = ext / "outside.txt"
+    outside.write_text("readonly", encoding="utf-8")
+    outside.chmod(0o444)
+
+    cache = tmp_path / "cache"
+    room = cache / _gc.SCRATCH
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    ended.wait()
+    dead = room / f"test-session-{ended.pid}-sealed"
+    sealed = dead / "tool" / "bin"
+    sealed.mkdir(parents=True)
+    binary = sealed / "rustc"
+    binary.write_text("bin", encoding="utf-8")
+    binary.chmod(0o444)
+    os.symlink(outside, sealed / "ext-link")
+    zero_dir = dead / "zero"
+    zero_dir.mkdir()
+    (zero_dir / "inner").write_text("x", encoding="utf-8")
+    zero_dir.chmod(0o000)
+    sealed.chmod(0o555)
+    sealed.parent.chmod(0o555)
+
+    assert _gc.collect(cache) == 1
+    assert not dead.exists()
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o444
+    outside.chmod(0o600)
+    _gc.rmtree_scratch(tmp_path / "missing-scratch")
+
+
 def test_a_scratch_name_carries_its_owner_or_names_nobody():
     assert _gc.owner("fm-replay-4242-x1y2z3") == 4242
     assert _gc.owner("shell-7-abc") == 7

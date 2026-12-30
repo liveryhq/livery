@@ -522,6 +522,52 @@ def test_the_home_is_this_process_s_scratch_and_goes_at_unconfigure(
     assert os.environ["FOOTMAN_CACHE_DIR"] == str(tmp_path / "cache")
 
 
+def test_pytest_unconfigure_unlocks_sealed_and_unreadable_scratch_safely(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import stat
+
+    from livery.footman import _pytest_plugin as pytest_plugin
+
+    ext = tmp_path / "external"
+    ext.mkdir()
+    outside = ext / "outside.txt"
+    outside.write_text("readonly", encoding="utf-8")
+    outside.chmod(0o444)
+
+    monkeypatch.setenv("FOOTMAN_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("FOOTMAN_DATA_DIR", raising=False)
+    monkeypatch.delenv("FOOTMAN_CONFIG_DIR", raising=False)
+
+    class Config:
+        stash = pytest.Stash()
+
+    config = cast("pytest.Config", Config())
+    pytest_plugin.pytest_configure(config)
+    data_dir = Path(os.environ["FOOTMAN_DATA_DIR"])
+    home = data_dir.parent
+    sealed = data_dir / "toolroom" / "tools" / "rust" / "bin"
+    sealed.mkdir(parents=True)
+    binary = sealed / "rustc"
+    binary.write_text("bin", encoding="utf-8")
+    binary.chmod(0o444)
+    os.symlink(outside, sealed / "ext-link")
+    zero_dir = data_dir / "zero"
+    zero_dir.mkdir()
+    (zero_dir / "inner").write_text("x", encoding="utf-8")
+    zero_dir.chmod(0o000)
+    sealed.chmod(0o555)
+    sealed.parent.chmod(0o555)
+
+    pytest_plugin.pytest_unconfigure(config)
+    assert not home.exists()
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o444
+    outside.chmod(0o600)
+    from livery.footman_pytest import _plugin as raw_plugin
+
+    raw_plugin._rmtree_scratch(str(tmp_path / "missing-home"))
+
+
 def test_a_test_that_leaks_into_the_global_registry_fails_by_name(
     pytester: pytest.Pytester,
 ) -> None:
