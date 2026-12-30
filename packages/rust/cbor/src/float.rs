@@ -2,7 +2,7 @@ pub(crate) const CANONICAL_NAN_F64_BITS: u64 = 0x7ff8_0000_0000_0000;
 
 /// Return `true` when `bits64` encodes an IEEE 754 binary64 `NaN`.
 #[inline]
-pub(crate) fn is_nan_f64_bits(bits64: u64) -> bool {
+pub(crate) const fn is_nan_f64_bits(bits64: u64) -> bool {
     (bits64 & 0x7ff0_0000_0000_0000) == 0x7ff0_0000_0000_0000
         && (bits64 & 0x000f_ffff_ffff_ffff) != 0
 }
@@ -87,21 +87,25 @@ pub(crate) fn f32_bits_to_f64(bits32: u32) -> f64 {
 }
 
 /// Return the exact IEEE 754 binary16 encoding of a non-`NaN` `f64`, if one exists.
-pub(crate) fn f64_to_f16_exact(value: f64) -> Option<u16> {
+pub(crate) const fn f64_to_f16_exact(value: f64) -> Option<u16> {
     let bits64 = value.to_bits();
     let sign16 = ((bits64 >> 48) & 0x8000) as u16;
     let exp64 = ((bits64 >> 52) & 0x7ff) as i32;
     let mant64 = bits64 & 0x000f_ffff_ffff_ffff;
 
     if exp64 == 0 {
-        return (mant64 == 0).then_some(sign16);
+        return if mant64 == 0 { Some(sign16) } else { None };
     }
     if exp64 == 0x7ff {
-        return (mant64 == 0).then_some(sign16 | 0x7c00);
+        return if mant64 == 0 {
+            Some(sign16 | 0x7c00)
+        } else {
+            None
+        };
     }
 
     let exp = exp64 - 1023;
-    if !(-24..=15).contains(&exp) {
+    if exp < -24 || exp > 15 {
         return None;
     }
 
@@ -123,21 +127,25 @@ pub(crate) fn f64_to_f16_exact(value: f64) -> Option<u16> {
 }
 
 /// Return the exact IEEE 754 binary32 encoding of a non-`NaN` `f64`, if one exists.
-pub(crate) fn f64_to_f32_exact(value: f64) -> Option<u32> {
+pub(crate) const fn f64_to_f32_exact(value: f64) -> Option<u32> {
     let bits64 = value.to_bits();
     let sign32 = ((bits64 >> 32) & 0x8000_0000) as u32;
     let exp64 = ((bits64 >> 52) & 0x7ff) as i32;
     let mant64 = bits64 & 0x000f_ffff_ffff_ffff;
 
     if exp64 == 0 {
-        return (mant64 == 0).then_some(sign32);
+        return if mant64 == 0 { Some(sign32) } else { None };
     }
     if exp64 == 0x7ff {
-        return (mant64 == 0).then_some(sign32 | 0x7f80_0000);
+        return if mant64 == 0 {
+            Some(sign32 | 0x7f80_0000)
+        } else {
+            None
+        };
     }
 
     let exp = exp64 - 1023;
-    if !(-149..=127).contains(&exp) {
+    if exp < -149 || exp > 127 {
         return None;
     }
 
@@ -159,7 +167,7 @@ pub(crate) fn f64_to_f32_exact(value: f64) -> Option<u32> {
 }
 
 /// Encode `value` into a fixed buffer in the shortest exact IEEE 754 width.
-pub(crate) fn encode_float_bytes(value: f64) -> ([u8; 9], usize) {
+pub(crate) const fn encode_float_bytes(value: f64) -> ([u8; 9], usize) {
     if is_nan_f64_bits(value.to_bits()) {
         ([0xf9, 0x7e, 0x00, 0, 0, 0, 0, 0, 0], 3)
     } else if let Some(bits16) = f64_to_f16_exact(value) {

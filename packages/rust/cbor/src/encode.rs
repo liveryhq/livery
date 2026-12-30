@@ -14,14 +14,14 @@ use crate::{MAJOR_NINT, MAJOR_UINT};
 
 /// Return the canonical encoded byte length of a CBOR item header for `argument`.
 #[inline]
-pub(crate) fn head_len(argument: u64) -> usize {
+pub const fn head_len(argument: u64) -> usize {
     if argument < 24 {
         1
-    } else if argument <= u64::from(u8::MAX) {
+    } else if argument <= u8::MAX as u64 {
         2
-    } else if argument <= u64::from(u16::MAX) {
+    } else if argument <= u16::MAX as u64 {
         3
-    } else if argument <= u64::from(u32::MAX) {
+    } else if argument <= u32::MAX as u64 {
         5
     } else {
         9
@@ -29,16 +29,16 @@ pub(crate) fn head_len(argument: u64) -> usize {
 }
 
 #[inline]
-pub(crate) fn write_head_bytes(major: u8, argument: u64) -> ([u8; 9], usize) {
+pub(crate) const fn write_head_bytes(major: u8, argument: u64) -> ([u8; 9], usize) {
     let prefix = major << 5;
     if argument < 24 {
         ([prefix | argument as u8, 0, 0, 0, 0, 0, 0, 0, 0], 1)
-    } else if argument <= u64::from(u8::MAX) {
+    } else if argument <= u8::MAX as u64 {
         ([prefix | 24, argument as u8, 0, 0, 0, 0, 0, 0, 0], 2)
-    } else if argument <= u64::from(u16::MAX) {
+    } else if argument <= u16::MAX as u64 {
         let [b0, b1] = (argument as u16).to_be_bytes();
         ([prefix | 25, b0, b1, 0, 0, 0, 0, 0, 0], 3)
-    } else if argument <= u64::from(u32::MAX) {
+    } else if argument <= u32::MAX as u64 {
         let [b0, b1, b2, b3] = (argument as u32).to_be_bytes();
         ([prefix | 26, b0, b1, b2, b3, 0, 0, 0, 0], 5)
     } else {
@@ -48,14 +48,18 @@ pub(crate) fn write_head_bytes(major: u8, argument: u64) -> ([u8; 9], usize) {
 }
 
 #[inline]
-pub(crate) fn encode_int_bytes(n: i128) -> Result<([u8; 9], usize), CodecError> {
+pub(crate) const fn encode_int_bytes(n: i128) -> Result<([u8; 9], usize), CodecError> {
     if n >= 0 {
-        let arg = u64::try_from(n).map_err(|_| CodecError::IntegerOutOfRange { value: n })?;
-        Ok(write_head_bytes(MAJOR_UINT, arg))
+        if n > u64::MAX as i128 {
+            return Err(CodecError::IntegerOutOfRange { value: n });
+        }
+        Ok(write_head_bytes(MAJOR_UINT, n as u64))
     } else {
-        let arg =
-            u64::try_from(-1_i128 - n).map_err(|_| CodecError::IntegerOutOfRange { value: n })?;
-        Ok(write_head_bytes(MAJOR_NINT, arg))
+        let mag = -1_i128 - n;
+        if mag > u64::MAX as i128 {
+            return Err(CodecError::IntegerOutOfRange { value: n });
+        }
+        Ok(write_head_bytes(MAJOR_NINT, mag as u64))
     }
 }
 

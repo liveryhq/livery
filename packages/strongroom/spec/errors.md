@@ -99,5 +99,6 @@ Matches `livery_cbor::CodecError::code()` in `packages/rust/cbor/src/error.rs`:
 | `max_depth_exceeded` | `MaxDepthExceeded` | Container nesting exceeds `MAX_DEPTH` |
 | `unsupported_type` | (Python encoder only) | Python value type is outside the deterministic subset |
 
-Rust's streaming cursor also defines `unexpected_kind`, `integer_narrowing`, and
-`container_length_mismatch` for typed reads/writes.
+Rust's streaming and slice APIs also define `unexpected_kind`, `integer_narrowing`,
+`container_length_mismatch`, `length_overflow`, `buffer_too_small`, and
+`unexpected_byte_length` for typed reads/writes.

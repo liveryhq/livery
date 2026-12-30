@@ -26,8 +26,8 @@
 //! - `alloc = []` (enables `Value`, `Map`, `Vec`-backed `Writer::new`, `encoded_len`,
 //!   `encode`, `encode_into`, `encode_into_slice`, `decode`, and `Reader::read_value`)
 //! - `default-features = false` compiles on pure `core` with no allocator (`Reader`,
-//!   `WalkReader`, `Writer::new_slice`, `CborInt`, `CodecError`, `canonical_key_cmp`,
-//!   and `is_canonical_key_order`).
+//!   `WalkReader`, `Writer::new_slice`, `ConstWriter`, `head_len`, `CborInt`,
+//!   `CodecError`, `canonical_key_cmp`, and `is_canonical_key_order`).
 //!
 //! # Examples
 //!
@@ -53,6 +53,7 @@ extern crate alloc;
 
 use core::cmp::Ordering;
 
+mod const_writer;
 mod decode;
 mod encode;
 mod error;
@@ -84,6 +85,8 @@ pub const INT_MIN: i128 = -(1_i128 << 64);
 /// Maximum integer encodable in CBOR major type 0 (`2^64 - 1`).
 pub const INT_MAX: i128 = (1_i128 << 64) - 1;
 
+pub use const_writer::ConstWriter;
+pub use encode::head_len;
 pub use error::{CborInt, CodecError, ItemKind};
 pub use reader::{ArrayReader, MapReader, Reader, Token, WalkReader};
 #[cfg(feature = "alloc")]
@@ -232,6 +235,7 @@ const _: () = {
         AssertSendSync::<Reader<'static>>(core::marker::PhantomData),
         AssertSendSync::<WalkReader<'static>>(core::marker::PhantomData),
         AssertSendSync::<Writer<'static>>(core::marker::PhantomData),
+        AssertSendSync::<ConstWriter<16>>(core::marker::PhantomData),
     );
     #[cfg(feature = "alloc")]
     let _ = (
@@ -1038,5 +1042,73 @@ mod kani_proofs {
         );
         let mut walker = WalkReader::<3>::with_capacity_depth(&raw[..len]);
         let _ = walker.next_token_non_float();
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_const_writer_equivalence_and_bounds() {
+        let cap: usize = kani::any();
+        kani::assume(cap <= 4);
+        let u: u32 = kani::any();
+        let (exp, elen) = encode::write_head_bytes(MAJOR_UINT, u64::from(u));
+        let mut cw = ConstWriter::<4>::new();
+        if cap == 4 {
+            match cw.try_u64(u64::from(u)) {
+                Ok(()) => {
+                    assert!(elen <= 4);
+                    let (out, olen) = cw.try_finish().expect("const finish");
+                    assert!(olen == elen);
+                    assert!(slice_eq(&out[..olen], &exp[..elen]));
+                }
+                Err(CodecError::BufferTooSmall { needed, capacity }) => {
+                    assert!(elen > 4 && capacity == 4 && needed == elen);
+                    assert!(cw.bytes_written() == 0);
+                }
+                Err(_) => panic!("unexpected error variant from ConstWriter"),
+            }
+        }
+
+        let bits: u64 = kani::any();
+        let f = f64::from_bits(bits);
+        let mut fcw = ConstWriter::<9>::new();
+        let mut fwbuf = [0_u8; 9];
+        let mut fw = Writer::new_slice(&mut fwbuf);
+        assert!(fcw.try_f64(f).is_ok());
+        assert!(fw.write_f64(f).is_ok());
+        let (fout, flen) = fcw.try_finish().expect("float const finish");
+        let fwlen = fw.finish_len().expect("float writer finish");
+        assert!(flen == fwlen);
+        assert!(slice_eq(&fout[..flen], &fwbuf[..fwlen]));
+
+        let s1: [u8; 2] = kani::any();
+        let s2: [u8; 2] = kani::any();
+        let l1: usize = kani::any();
+        let l2: usize = kani::any();
+        kani::assume(l1 <= 2 && l2 <= 2);
+        kani::assume(s1[0] < 0x80 && s1[1] < 0x80);
+        kani::assume(s2[0] < 0x80 && s2[1] < 0x80);
+        let k1 = core::str::from_utf8(&s1[..l1]).expect("ASCII");
+        let k2 = core::str::from_utf8(&s2[..l2]).expect("ASCII");
+        let mut mcw = ConstWriter::<16>::new();
+        assert!(mcw.try_begin_map(2).is_ok());
+        assert!(mcw.try_key(k1).is_ok());
+        assert!(mcw.try_u64(1).is_ok());
+        let before = mcw.bytes_written();
+        let k2_res = mcw.try_key(k2);
+        match canonical_key_cmp(k1, k2) {
+            Ordering::Less => {
+                assert!(k2_res.is_ok());
+                assert!(mcw.try_u64(2).is_ok());
+                assert!(mcw.try_finish().is_ok());
+            }
+            Ordering::Equal => {
+                assert!(matches!(k2_res, Err(CodecError::DuplicateMapKey { .. })));
+                assert!(mcw.bytes_written() == before);
+            }
+            Ordering::Greater => {
+                assert!(matches!(k2_res, Err(CodecError::MapKeysNotSorted { .. })));
+                assert!(mcw.bytes_written() == before);
+            }
+        }
     }
 }

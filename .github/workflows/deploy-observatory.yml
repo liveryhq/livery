@@ -35,6 +35,7 @@ on:
       - "packages/git/pyproject.toml"
       - "packages/git/src/**"
       - "packages/git/workshop.toml"
+      - "packages/rust/cbor/**"
       - "packages/strongroom/**"
       - "packages/toolroom/**"
       - "packages/tools/LICENSE-APACHE"

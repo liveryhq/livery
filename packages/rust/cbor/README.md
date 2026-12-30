@@ -25,8 +25,8 @@ and has zero runtime dependencies.
   `Reader::read_value`.
 - `default-features = false`: compiles on pure `core` with no allocator at all
   (`Reader`, `ArrayReader`, `MapReader`, `WalkReader`, `Token`, `Writer::new_slice`,
-  `CborInt`, `CodecError`, `canonical_key_cmp`, `canonical_key_cmp_bytes`, and
-  `is_canonical_key_order`).
+  `ConstWriter`, `head_len`, `CborInt`, `CodecError`, `canonical_key_cmp`,
+  `canonical_key_cmp_bytes`, and `is_canonical_key_order`).
 
 ```toml
 [dependencies]
@@ -81,6 +81,10 @@ assert_eq!(decode(&bytes).unwrap(), Value::Map(map));
   Validation errors from `Writer::write_raw_item(raw)` report `CodecError::offset()`
   relative to `raw`, while `MapWriter` key-order errors report offsets within the
   destination buffer.
+- `ConstWriter<const CAP: usize, const DEPTH: usize = 16>` builds deterministic CBOR
+  frames at compile time inside `const` contexts (using `const fn head_len` and shared
+  `const fn` primitives) with both atomic `try_*` methods and chainable `finish_len` /
+  `finish_array` builders.
 - `encode_into_slice(&value, &mut buf)` (with `alloc`) measures once and encodes
   directly into a caller-supplied slice with zero heap allocations.
 
@@ -103,8 +107,9 @@ formats a descriptive English diagnostic tailored to the offending input data.
 
 ## Formal verification
 
-The crate embeds 19 `#[cfg(kani)]` bounded model-checking proofs in `src/lib.rs`, run
-by `fm lint.kani`:
+The crate owns the canonical specification (`spec/cbor.md`) and golden vector corpus
+(`spec/vectors/cbor.json`) and embeds 20 `#[cfg(kani)]` bounded model-checking proofs
+in `src/lib.rs`, run by `fm lint.kani`:
 
 - Exhaustive integer range and shortest-head bijection over `i128` and 1..=9-byte
   major 0 and major 1 frames, including `TrailingBytes` rejection.
@@ -134,3 +139,5 @@ by `fm lint.kani`:
   `WalkReader::<3>` progression, plus 2-entry
   `MapWriter` canonical ordering, rollback on duplicate or unsorted 0..=2-byte ASCII
   keys, and exact canonical map-frame output.
+- `ConstWriter` equivalence against integer headers, all `2^64` `f64` bit patterns,
+  `BufferTooSmall` atomicity, and 2-entry canonical map-key ordering/rollback.

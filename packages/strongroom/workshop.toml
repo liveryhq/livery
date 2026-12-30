@@ -1,2 +1,10 @@
 [tests]
 selection = "on"
+reads = [
+    "//packages/rust/cbor/spec/cbor.md",
+    "//packages/rust/cbor/spec/vectors/cbor.json",
+]
+
+[[depends]]
+path = "packages/rust/cbor"
+kind = "tool"

@@ -89,12 +89,11 @@ it helps, the offset.
 | float | the shortest of half, single and double that is exact; one NaN, `f97e00` |
 
 No tags, no indefinite lengths, no other simple values. The full rules
-and the refusals are in `spec/cbor.md` beside the package in the
-repository, and its vectors in `spec/vectors/cbor.json`. A vector
+and the refusals are in `packages/rust/cbor/spec/cbor.md`, and its vectors in
+`packages/rust/cbor/spec/vectors/cbor.json`. A vector
 case pins the one encoding of a value, with a `diagnostic` string in
 RFC 8949's notation and, where JSON can carry it, the `value`; a
-refusal pins an input or a value that must be refused, by its closed `.code`
-(and temporarily `"reason"` for compatibility). A second implementation needs
+refusal pins an input or a value that must be refused, by its closed `.code`. A second implementation needs
 about two hundred lines and that file; a general CBOR library's canonical mode
 is not a substitute until the vectors check it.
 

@@ -19,14 +19,14 @@ use crate::float::{
 use crate::value::deep_nested_array;
 #[cfg(feature = "alloc")]
 use crate::{
-    CborInt, CodecError, INT_MAX, INT_MIN, ItemKind, MAX_DEPTH, Map, Reader, Token, Value,
-    WalkReader, Writer, canonical_key_cmp, decode, encode, encode_into, encode_into_slice,
+    CborInt, CodecError, ConstWriter, INT_MAX, INT_MIN, ItemKind, MAX_DEPTH, Map, Reader, Token,
+    Value, WalkReader, Writer, canonical_key_cmp, decode, encode, encode_into, encode_into_slice,
     encoded_len, is_canonical_key_order,
 };
 #[cfg(not(feature = "alloc"))]
 use crate::{
-    CborInt, CodecError, Reader, Token, WalkReader, Writer, canonical_key_cmp,
-    is_canonical_key_order,
+    CborInt, CodecError, ConstWriter, ItemKind, Reader, Token, WalkReader, Writer,
+    canonical_key_cmp, is_canonical_key_order,
 };
 
 #[test]
@@ -1504,4 +1504,197 @@ fn writer_covers_all_methods_rollbacks_and_depth_limits() {
         })
     );
     assert_eq!(ws.bytes_written(), 0);
+}
+
+#[test]
+fn const_writer_round_trips_and_refuses_invalid_sequences() {
+    let mut cw: ConstWriter<32, 2> = ConstWriter::default();
+    assert_eq!(cw.bytes_written(), 0);
+    assert!(cw.as_slice().is_empty());
+
+    // Empty finish and key outside map.
+    assert_eq!(
+        ConstWriter::<8>::new().try_finish(),
+        Err(CodecError::ContainerLengthMismatch {
+            expected: 1,
+            actual: 0
+        })
+    );
+    assert_eq!(
+        cw.try_key("a"),
+        Err(CodecError::UnexpectedKind {
+            expected: ItemKind::Map,
+            found: ItemKind::Text,
+            offset: 0
+        })
+    );
+
+    // Valid nested map + array + empty containers + bool false.
+    cw.try_begin_map(3).unwrap();
+    assert_eq!(cw.try_null(), Err(CodecError::MapKeyNotText { offset: 1 }));
+    cw.try_key("a").unwrap();
+    assert_eq!(
+        cw.try_key("b"),
+        Err(CodecError::UnexpectedKind {
+            expected: ItemKind::Map,
+            found: ItemKind::Text,
+            offset: 3
+        })
+    );
+    cw.try_begin_array(1).unwrap();
+    cw.try_bool(false).unwrap();
+    assert_eq!(
+        cw.try_key("a"),
+        Err(CodecError::DuplicateMapKey { offset: 5 })
+    );
+    cw.try_key("z").unwrap();
+    cw.try_begin_array(0).unwrap();
+    assert_eq!(
+        cw.try_key("b"),
+        Err(CodecError::MapKeysNotSorted { offset: 8 })
+    );
+    cw.try_key("aa").unwrap();
+    cw.try_begin_map(0).unwrap();
+    assert_eq!(
+        cw.try_null(),
+        Err(CodecError::ContainerLengthMismatch {
+            expected: 1,
+            actual: 2
+        })
+    );
+    let expected_len = cw.bytes_written();
+    assert_eq!(cw.as_slice().len(), expected_len);
+    let (buf, len) = cw.try_finish().unwrap();
+    assert_eq!(len, expected_len);
+    assert_eq!(
+        &buf[..len],
+        &[
+            0xa3, 0x61, b'a', 0x81, 0xf4, 0x61, b'z', 0x80, 0x62, b'a', b'a', 0xa0
+        ]
+    );
+
+    // try_finish with open container.
+    let mut open = ConstWriter::<8>::new();
+    open.try_begin_array(2).unwrap();
+    open.try_u64(1).unwrap();
+    assert_eq!(
+        open.try_finish(),
+        Err(CodecError::ContainerLengthMismatch {
+            expected: 1,
+            actual: 0
+        })
+    );
+
+    // try_finish_array exact and mismatch.
+    let exact = ConstWriter::<1>::new().null().try_finish_array();
+    assert_eq!(exact, Ok([0xf6]));
+    assert_eq!(
+        ConstWriter::<2>::new().null().try_finish_array(),
+        Err(CodecError::UnexpectedByteLength {
+            expected: 2,
+            actual: 1,
+            offset: 1
+        })
+    );
+    assert_eq!(
+        ConstWriter::<2>::new().try_finish_array(),
+        Err(CodecError::ContainerLengthMismatch {
+            expected: 1,
+            actual: 0
+        })
+    );
+
+    // Max depth limit (DEPTH < MAX_DEPTH and DEPTH > MAX_DEPTH).
+    let mut d = ConstWriter::<8, 1>::new();
+    d.try_begin_array(1).unwrap();
+    assert_eq!(
+        d.try_begin_array(0),
+        Err(CodecError::MaxDepthExceeded { limit: 1 })
+    );
+    let mut big_d = ConstWriter::<8, 600>::new();
+    big_d.try_null().unwrap();
+    assert_eq!(big_d.try_finish().unwrap().1, 1);
+
+    // BufferTooSmall atomicity across single, two-part, and key writes.
+    let mut tiny = ConstWriter::<0>::new();
+    assert_eq!(
+        tiny.try_null(),
+        Err(CodecError::BufferTooSmall {
+            needed: 1,
+            capacity: 0
+        })
+    );
+    let mut two = ConstWriter::<2>::new();
+    assert_eq!(
+        two.try_bytes(&[1, 2]),
+        Err(CodecError::BufferTooSmall {
+            needed: 3,
+            capacity: 2
+        })
+    );
+    assert_eq!(two.bytes_written(), 0);
+    let mut map_tiny = ConstWriter::<2>::new();
+    map_tiny.try_begin_map(1).unwrap();
+    assert_eq!(
+        map_tiny.try_key("ab"),
+        Err(CodecError::BufferTooSmall {
+            needed: 4,
+            capacity: 2
+        })
+    );
+    assert_eq!(map_tiny.bytes_written(), 1);
+
+    // IntegerOutOfRange through ConstWriter.
+    let mut int_cw = ConstWriter::<10>::new();
+    assert_eq!(
+        int_cw.try_i128(1_i128 << 64),
+        Err(CodecError::IntegerOutOfRange {
+            value: 1_i128 << 64
+        })
+    );
+    assert_eq!(
+        int_cw.try_i128(-(1_i128 << 64) - 1),
+        Err(CodecError::IntegerOutOfRange {
+            value: -(1_i128 << 64) - 1
+        })
+    );
+    assert_eq!(int_cw.try_i64(-25), Ok(()));
+    assert_eq!(&int_cw.try_finish().unwrap().0[..2], &[0x38, 0x18]);
+
+    // Chainable finish_len / finish_array / finish on happy path (covers all builders at runtime).
+    assert_eq!(ConstWriter::<4>::new().null().finish_len(), 1);
+    assert_eq!(ConstWriter::<1>::new().bool(true).finish_array(), [0xf5]);
+    let (chain_buf, chain_len) = ConstWriter::<32>::new()
+        .begin_array(5)
+        .i64(-1)
+        .i128(1_i128 << 63)
+        .f64(-0.0)
+        .bytes(&[0xde, 0xad])
+        .str("ok")
+        .finish();
+    assert_eq!(chain_len, 20);
+    assert_eq!(chain_buf[0], 0x85);
+    #[cfg(feature = "alloc")]
+    {
+        assert_eq!(f64_to_f16_exact(f64::NAN), None);
+        assert_eq!(f64_to_f32_exact(f64::NAN), None);
+    }
+}
+
+#[test]
+#[should_panic(expected = "ConstWriter error")]
+fn const_writer_chainable_check_panics_on_error() {
+    let _ = ConstWriter::<0>::new().null();
+}
+
+#[test]
+#[should_panic(expected = "ConstWriter error")]
+fn const_writer_finish_panics_when_empty() {
+    let _ = ConstWriter::<1>::new().finish();
+}
+
+#[test]
+#[should_panic(expected = "ConstWriter error")]
+fn const_writer_finish_array_panics_on_short_fill() {
+    let _ = ConstWriter::<2>::new().null().finish_array();
 }

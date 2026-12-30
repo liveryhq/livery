@@ -5,8 +5,9 @@ on-disk contract for strongroom (`layout = 1`):
 
 - `manifest`: `strongroom.cbor` identifying `layout`, `algorithm`, `store_id`,
   and optional filesystem `profile`.
-- `cbor.md`: deterministic RFC 8949 subset (no floats, no indefinite lengths,
-  strict key ordering, iterative encoder, `MAX_DEPTH = 512`).
+- `packages/rust/cbor/spec/cbor.md`: deterministic RFC 8949 subset (no tags,
+  no indefinite lengths, shortest-width IEEE 754 floats, strict key ordering,
+  iterative encoder, `MAX_DEPTH = 512`).
 - `digest.md`: `sha256` and optional `blake3` (with Bao outboards).
 - `pack.md` and `midx.md`: immutable `SRPACK\x00\x01` / `SRPIDX\x00\x01`
   archives and disposable `index/midx` (256-entry fanout) + 45-byte CRC32C
