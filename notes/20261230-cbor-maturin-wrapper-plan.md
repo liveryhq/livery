@@ -115,8 +115,9 @@ Audit:
   Remove the redundant `[[depends]]` edge from `packages/python/cbor/workshop.toml`
   since `Cargo.toml` owns that edge.
 - 2026-12-30: Strip uninstantiated PyO3 `#[pymethods]` 1-char zero-count stub spans in
-  `coverage._readings.from_llvm_json` so every `maturin` package can meet the `100.0%`
-  coverage floor honestly without excluding real source lines.
+  `maturin._coverage._strip_pyo3_pymethod_stubs` (keeping `coverage` PyO3-agnostic) so
+  every `maturin` package can meet the `100.0%` coverage floor honestly without
+  excluding real source lines.
 - 2026-12-30: Applied zero-copy review polish in `packages/python/cbor/src/`:
   `EncodedAtom::Bytes(&'a [u8])`, unified `py.detach` across `validate_py` and
   `PyRaw::from_validated_vec`, `&'a str` borrowed `key_cache` entries in

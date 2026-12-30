@@ -254,3 +254,100 @@ def test_maturin_llvm_reduces_profraw_and_renders_combined_python_and_rust_page(
     )
     with pytest.raises(Failed, match="llvm-profdata merge exited 3"):
         measurer.left(tmp_path)
+
+
+def test_strip_pyo3_pymethod_stubs_covers_all_branches(tmp_path: Path) -> None:
+    """``_strip_pyo3_pymethod_stubs`` drops dead 1-char stubs, keeping live code."""
+    assert _coverage.llvm_filters(_make_pkg_with_rs(tmp_path)) == (
+        _coverage._strip_pyo3_pymethod_stubs,
+    )
+    assert _coverage._strip_pyo3_pymethod_stubs('{"data":[]}') == '{"data":[]}'
+    assert (
+        _coverage._strip_pyo3_pymethod_stubs("not json __pymethod_")
+        == "not json __pymethod_"
+    )
+    only_live = json.dumps(
+        {
+            "data": [
+                {
+                    "files": [],
+                    "functions": [
+                        {
+                            "name": "_RNvPyRaw19___pymethod_live__",
+                            "count": 1,
+                            "filenames": ["src/raw.rs"],
+                            "regions": [[10, 12, 10, 13, 1, 0, 0, 0]],
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+    assert _coverage._strip_pyo3_pymethod_stubs(only_live) == only_live
+
+    payload = {
+        "data": [
+            {
+                "files": [
+                    {
+                        "filename": "src/raw.rs",
+                        "segments": [
+                            [10, 12, 0, True, True, False],
+                            [10, 13, 0, False, False, False],
+                            [12, 12, 0, True, True, False],
+                            [12, 13, 0, False, False, False],
+                            [20, 5, 3, True, True, False],
+                            [21, 6, 0, False, False, False],
+                        ],
+                        "branches": [],
+                    },
+                    {
+                        "filename": "src/other.rs",
+                        "segments": [[1, 1, 1, True, True, False]],
+                        "branches": [],
+                    },
+                ],
+                "functions": [
+                    {
+                        "name": "_RNvPyRaw19___pymethod_decode__",
+                        "count": 0,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[10, 12, 10, 13, 0, 0, 0, 0]],
+                    },
+                    {
+                        "name": "_RNvPyRaw19___pymethod_shared__",
+                        "count": 0,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[12, 12, 12, 13, 0, 0, 0, 0]],
+                    },
+                    {
+                        "name": "_RNvPyRaw19___pymethod_called__",
+                        "count": 2,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[12, 12, 12, 13, 2, 0, 0, 0]],
+                    },
+                    {
+                        "name": "_RNvPyRaw6decode",
+                        "count": 3,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[20, 5, 21, 6, 3, 0, 0, 0], []],
+                    },
+                    {
+                        "name": "_RNvPyRaw19___pymethod_multi__",
+                        "count": 0,
+                        "filenames": ["src/raw.rs"],
+                        "regions": [[20, 5, 21, 6, 0, 0, 0, 0]],
+                    },
+                ],
+            }
+        ]
+    }
+    cleaned = _coverage._strip_pyo3_pymethod_stubs(json.dumps(payload))
+    reading = coverage.from_llvm_json(cleaned)["src/raw.rs"]
+    assert 10 not in reading.lines
+    assert (10, 12, 10, 13) not in reading.ranges
+    assert all("decode__" not in name for name, _line in reading.functions)
+    assert reading.lines[12] == 0
+    assert (12, 12, 12, 13) in reading.ranges
+    assert reading.lines[20] == 3
+    assert any("PyRaw6decode" in name for name, _line in reading.functions)

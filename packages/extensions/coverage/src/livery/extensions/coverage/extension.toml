@@ -113,3 +113,8 @@ judges = ["coverage.union"]
 [queries."coverage.measurers"]
 level = "workspace"
 combine = "livery.extensions.coverage._parts:measurers_by_name"
+
+# Optional raw llvm-cov JSON transforms contributed by extensions on a package.
+[queries."coverage.llvm-filters"]
+level = "package"
+combine = "union"
