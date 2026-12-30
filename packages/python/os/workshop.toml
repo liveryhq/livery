@@ -1,0 +1,7 @@
+[maturin]
+# The runner labels that build this package's platform wheels, one leg
+# of the release's maturin-wheels job each.
+wheel-platforms = ["ubuntu-latest", "macos-latest", "windows-latest"]
+
+[tests]
+selection = "on"

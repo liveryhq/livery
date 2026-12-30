@@ -27,6 +27,7 @@ CORE_ECOSYSTEM_DISTS: tuple[str, ...] = (
     "livery-forge",
     "livery-git",
     "livery-lodge",
+    "livery-os",
     "livery-strongroom",
     "livery-toolroom",
     "livery-toolroom-registry",

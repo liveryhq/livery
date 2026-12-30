@@ -170,6 +170,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "extensions/typos": "workshop.extensions.typos",
         "extensions/workflow": "workshop.extensions.workflow",
         "python/cbor": "python.cbor",
+        "python/os": "python.os",
         "rust/cbor": "rust.cbor",
         "rust/os": "rust.os",
     }

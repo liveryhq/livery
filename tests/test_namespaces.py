@@ -34,6 +34,7 @@ SOURCES = {
     "livery.ci": "packages/ci/src/livery/ci",
     "livery.footman": "packages/footman/src/livery/footman",
     "livery.forge": "packages/forge/src/livery/forge",
+    "livery.os": "packages/python/os/src/livery/os",
     "livery.strongroom": "packages/strongroom/src/livery/strongroom",
     "livery.workshop": "packages/workshop/src/livery/workshop",
     "livery.toolroom": "packages/toolroom/src/livery/toolroom",
@@ -70,6 +71,10 @@ EAGER = {
     "livery.cbor": [
         "livery.cbor._errors",
         "livery.cbor._native",
+    ],
+    "livery.os": [
+        "livery.os._errors",
+        "livery.os._native",
     ],
     "livery.tools": [
         "livery.tools._colordata",

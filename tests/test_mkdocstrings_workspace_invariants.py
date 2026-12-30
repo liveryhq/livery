@@ -112,6 +112,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_tools_stubs(
                 "packages/git/src",
                 "packages/lodge/src",
                 "packages/python/cbor/src",
+                "packages/python/os/src",
                 "packages/strongroom/src",
                 "packages/toolroom/src",
                 "packages/toolroom-registry/src",
