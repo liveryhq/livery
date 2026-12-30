@@ -50,10 +50,10 @@ LinuxLibcName: TypeAlias = Literal["glibc", "musl"]
 PathLike: TypeAlias = str | os.PathLike[str]
 """Filesystem path accepted by ``livery.os`` primitives."""
 
-ReadableBuffer: TypeAlias = bytes | bytearray | memoryview[int]
+ReadableBuffer: TypeAlias = "bytes | bytearray | memoryview[int]"
 """Read-only byte buffer accepted by writers and lock tokens."""
 
-WriteableBuffer: TypeAlias = bytearray | memoryview[int]
+WriteableBuffer: TypeAlias = "bytearray | memoryview[int]"
 """Mutable byte buffer accepted by ``SharedFile.read_into_at``."""
 
 
