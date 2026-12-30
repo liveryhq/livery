@@ -8,9 +8,9 @@ add a real pure-`core` / `alloc` / `std` feature hierarchy, mark `CodecError`
 `#[non_exhaustive]`, remove hot-path stack-zeroing and heap allocations, add
 slice-backed encoding, `WalkReader`, `CborInt`, and Strongroom/Toolroom
 ergonomics, extend Kani formal verification, and record the integration playbook
-in [20261229-rust-architecture-and-performance.md](20261229-rust-architecture-and-performance.md).
+in [20261229-rust-architecture-and-performance.md](../20261229-rust-architecture-and-performance.md).
 Workflows follow
-[20260830-development-workflows.md](20260830-development-workflows.md).
+[20260830-development-workflows.md](../20260830-development-workflows.md).
 
 ## Ground-truth contracts (do not violate)
 
@@ -151,7 +151,7 @@ None.
   efficiency and integration notes for the upcoming `livery-strongroom` and
   `livery-toolroom` Rust crates.
 - **2026-12-29:** Keep Strongroom/Toolroom + `maturin`/PyO3 guidance in
-  [20261229-rust-architecture-and-performance.md](20261229-rust-architecture-and-performance.md)
+  [20261229-rust-architecture-and-performance.md](../20261229-rust-architecture-and-performance.md)
   to avoid conflicting with active sibling worktrees editing
   `notes/20261229-strongroom-architecture-and-spec-freeze-plan.md`,
   `notes/20261229-toolroom-architecture-and-spec-freeze-plan.md`,
