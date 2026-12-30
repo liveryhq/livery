@@ -104,7 +104,7 @@ def test_16_threads_group_commit_and_wait_free_readers(tmp_path: Path) -> None:
         mutation="volatile", merge="lww", history="full", durability="os"
     )
     eng = ObjectEngine.create(tmp_path / "mt")
-    refs = RefEngine(eng, {"ns": cfg})
+    refs = RefEngine(eng, {"ns": cfg}, lock_timeout=15.0)
     stop = threading.Event()
     read_errors: list[BaseException] = []
 
@@ -120,16 +120,18 @@ def test_16_threads_group_commit_and_wait_free_readers(tmp_path: Path) -> None:
             d = eng.put(f"t{tid}-{i}".encode())
             refs.set_ref("ns", f"t{tid}/k{i}", d)
 
-    r_threads = [threading.Thread(target=reader) for _ in range(4)]
+    r_threads = [threading.Thread(target=reader, daemon=True) for _ in range(4)]
     for t in r_threads:
         t.start()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
-        futs = [pool.submit(writer, tid) for tid in range(16)]
-        for fut in futs:
-            fut.result()
-    stop.set()
-    for t in r_threads:
-        t.join()
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+            futs = [pool.submit(writer, tid) for tid in range(16)]
+            for fut in futs:
+                fut.result()
+    finally:
+        stop.set()
+        for t in r_threads:
+            t.join()
 
     assert read_errors == []
     all_refs = refs.list_refs("ns")
@@ -202,7 +204,7 @@ def test_sweep_reads_zero_leaf_blobs_and_protects_active_writers(
     # Active writer epoch protects freshly created unrooted object.
     with eng.writer_lease():
         fresh_d = eng.put(b"FRESH-UNROOTED-UNDER-LEASE")
-        res_protected = sweep(eng, refs)
+        res_protected = sweep(eng, refs, grace_ns=0)
         assert eng.stat(fresh_d).location == "loose"
         assert res_protected.deleted_loose == 1  # dead_d removed, fresh_d kept!
 
@@ -251,6 +253,7 @@ def test_compact_reclaims_space_with_deltas_and_dict(tmp_path: Path) -> None:
         train_dict=True,
         delta_pairs={next_d: base_d},
         dict_size=2048,
+        grace_ns=-(10**12),
     )
     assert result.packs_before == 2
     assert result.packs_after == 1

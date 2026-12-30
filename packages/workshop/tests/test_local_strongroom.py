@@ -668,6 +668,12 @@ def test_large_coverage_parts_pack_with_zstd_delta_and_legacy_generic_migrates(
     assert before_bytes > 0
 
     # Pruning drops dead >100 KiB unit and compacts with trained dict + auto_delta.
+    import os
+    import time
+
+    old_ts = time.time() - 3600
+    for p in pack_dir.glob("*"):
+        os.utime(p, (old_ts, old_ts))
     dropped_parts, _ = cs.prune(valid_units={"pkg-0", "pkg-1", "pkg-2"})
     assert dropped_parts == 1
     after_bytes = sum(p.stat().st_size for p in pack_dir.glob("*.pack"))

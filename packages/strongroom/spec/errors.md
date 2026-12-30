@@ -35,6 +35,7 @@ instead of matching English prose regexes.
 | --- | --- |
 | `bad_magic` | Missing or wrong format magic tag |
 | `compression_error` | Zstd compression/decompression or dictionary training failure |
+| `dirty_view` | Materialised view contains uncollected local modifications |
 | `duplicate_entry` | Duplicate entry, digest, parent, or annotation key |
 | `empty_collection` | Required non-empty array, map, or subject value is empty |
 | `empty_recipe` | `SRR1` recipe contains no segments |
@@ -68,6 +69,7 @@ instead of matching English prose regexes.
 | `unknown_encoding` | Unrecognized pack entry encoding byte |
 | `unknown_kind` | Unrecognized tree entry, subject, recipe segment, or prolly schema kind |
 | `unknown_profile` | Unrecognized filesystem profile name |
+| `unresolved_conflict` | Operation refused because tree contains unresolved conflict entries |
 | `unsorted_entries` | Entries, keys, candidates, fanout, or paths are not strictly sorted |
 | `unsupported_flags` | Non-zero or unsupported binary header/row flags |
 | `unsupported_layout` | Root manifest `layout` value is unsupported |

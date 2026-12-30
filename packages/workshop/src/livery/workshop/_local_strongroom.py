@@ -248,11 +248,12 @@ def _encode_muts(
     return out
 
 
-def _sweep_and_compact(store: Store) -> None:
-    res = sweep(store.engine, store.ref_engine)
+def _sweep_and_compact(store: Store, *, grace_ns: int = 60_000_000_000) -> None:
+    res = sweep(store.engine, store.ref_engine, grace_ns=grace_ns)
     compact(
         store.engine,
-        live_digests=set(res.live_digests),
+        live_digests=set(res.kept_digests),
+        grace_ns=grace_ns,
         train_dict=True,
         auto_delta=True,
     )
@@ -287,49 +288,52 @@ class ProofStore:
         read_updates: Mapping[str, cbor.Value | ProllyMissing] | None = None,
         mark_seeded: bool = False,
     ) -> None:
-        unit_muts = (
-            _encode_muts(
-                self._store.engine,
-                {k.encode("utf-8"): v for k, v in unit_updates.items()},
+        with self._store.writer_lease():
+            unit_muts = (
+                _encode_muts(
+                    self._store.engine,
+                    {k.encode("utf-8"): v for k, v in unit_updates.items()},
+                )
+                if unit_updates
+                else None
             )
-            if unit_updates
-            else None
-        )
-        read_muts = (
-            _encode_muts(
-                self._store.engine,
-                {k.encode("utf-8"): v for k, v in read_updates.items()},
+            read_muts = (
+                _encode_muts(
+                    self._store.engine,
+                    {k.encode("utf-8"): v for k, v in read_updates.items()},
+                )
+                if read_updates
+                else None
             )
-            if read_updates
-            else None
-        )
-        with self._lock:
-            for attempt in range(_MAX_CAS_RETRIES):
-                base_ver = self._store.ref_engine.head_version_digest(self.namespace)
-                updates: dict[str, bytes | None] = {}
-                if unit_muts:
-                    units_root = self._map_root(_UNITS_REF)
-                    updates[_UNITS_REF] = prolly_apply_mutations(
-                        self._blocks, units_root, unit_muts
+            with self._lock:
+                for attempt in range(_MAX_CAS_RETRIES):
+                    base_ver = self._store.ref_engine.head_version_digest(
+                        self.namespace
                     )
-                if read_muts:
-                    reads_root = self._map_root(_READS_REF)
-                    updates[_READS_REF] = prolly_apply_mutations(
-                        self._blocks, reads_root, read_muts
-                    )
-                if mark_seeded:
-                    seeded_blob = self._store.engine.put(b"1")
-                    updates[_SEEDED_REF] = seeded_blob
-                if not updates:
-                    return
-                try:
-                    self._store.ref_engine.set_refs(
-                        self.namespace, updates, base_version=base_ver
-                    )
-                    return
-                except RefConflict:
-                    if attempt + 1 >= _MAX_CAS_RETRIES:
-                        raise
+                    updates: dict[str, bytes | None] = {}
+                    if unit_muts:
+                        units_root = self._map_root(_UNITS_REF)
+                        updates[_UNITS_REF] = prolly_apply_mutations(
+                            self._blocks, units_root, unit_muts
+                        )
+                    if read_muts:
+                        reads_root = self._map_root(_READS_REF)
+                        updates[_READS_REF] = prolly_apply_mutations(
+                            self._blocks, reads_root, read_muts
+                        )
+                    if mark_seeded:
+                        seeded_blob = self._store.engine.put(b"1")
+                        updates[_SEEDED_REF] = seeded_blob
+                    if not updates:
+                        return
+                    try:
+                        self._store.ref_engine.set_refs(
+                            self.namespace, updates, base_version=base_ver
+                        )
+                        return
+                    except RefConflict:
+                        if attempt + 1 >= _MAX_CAS_RETRIES:
+                            raise
 
     def warm_seed_from_git(self, git_store: git.StateStore | None = None) -> int:
         """Seed missing unit rows from fetched `proved/main/*` refs read-only."""
@@ -392,61 +396,66 @@ class ProofStore:
                 read_updates[fp.encode("utf-8")] = _to_cbor_value(
                     obs.read_set.to_dict()
                 )
-        read_digests: dict[bytes, cbor.Value | ProllyMissing] = (
-            dict(_put_blobs(self._store.engine, read_updates)) if read_updates else {}
-        )
+        with self._store.writer_lease():
+            read_digests: dict[bytes, cbor.Value | ProllyMissing] = (
+                dict(_put_blobs(self._store.engine, read_updates))
+                if read_updates
+                else {}
+            )
 
-        with self._lock:
-            for attempt in range(_MAX_CAS_RETRIES):
-                base_ver = self._store.ref_engine.head_version_digest(self.namespace)
-                units_root = self._map_root(_UNITS_REF)
-                merged_values: dict[bytes, cbor.Value] = {}
-                for _slug_name, row_dict in incoming_rows.items():
-                    unit_key = str(row_dict.get("unit", ""))
-                    if not unit_key:
-                        continue
-                    key_bytes = unit_key.encode("utf-8")
-                    found, existing_raw = prolly_get(
-                        self._blocks, units_root, key_bytes
+            with self._lock:
+                for attempt in range(_MAX_CAS_RETRIES):
+                    base_ver = self._store.ref_engine.head_version_digest(
+                        self.namespace
                     )
-                    existing_val = (
-                        _load_blob_value(self._store.engine, existing_raw)
-                        if found
-                        else None
-                    )
-                    if found and isinstance(existing_val, Mapping):
-                        merged_json = merge_unit_files(
-                            {unit_key: json.dumps(existing_val, sort_keys=True)},
-                            {unit_key: json.dumps(row_dict, sort_keys=True)},
-                            keep=keep,
+                    units_root = self._map_root(_UNITS_REF)
+                    merged_values: dict[bytes, cbor.Value] = {}
+                    for _slug_name, row_dict in incoming_rows.items():
+                        unit_key = str(row_dict.get("unit", ""))
+                        if not unit_key:
+                            continue
+                        key_bytes = unit_key.encode("utf-8")
+                        found, existing_raw = prolly_get(
+                            self._blocks, units_root, key_bytes
                         )
-                        merged_dict = json.loads(merged_json[unit_key])
-                        merged_values[key_bytes] = _to_cbor_value(merged_dict)
-                    else:
-                        merged_values[key_bytes] = _to_cbor_value(row_dict)
-                updates: dict[str, bytes | None] = {}
-                if merged_values:
-                    unit_digests: dict[bytes, cbor.Value | ProllyMissing] = dict(
-                        _put_blobs(self._store.engine, merged_values)
-                    )
-                    updates[_UNITS_REF] = prolly_apply_mutations(
-                        self._blocks, units_root, unit_digests
-                    )
-                if read_digests:
-                    reads_root = self._map_root(_READS_REF)
-                    updates[_READS_REF] = prolly_apply_mutations(
-                        self._blocks, reads_root, read_digests
-                    )
-                if not updates:
-                    return ""
-                try:
-                    self._store.ref_engine.set_refs(
-                        self.namespace, updates, base_version=base_ver
-                    )
-                    return ""
-                except RefConflict:
-                    if attempt + 1 >= _MAX_CAS_RETRIES:
-                        raise
+                        existing_val = (
+                            _load_blob_value(self._store.engine, existing_raw)
+                            if found
+                            else None
+                        )
+                        if found and isinstance(existing_val, Mapping):
+                            merged_json = merge_unit_files(
+                                {unit_key: json.dumps(existing_val, sort_keys=True)},
+                                {unit_key: json.dumps(row_dict, sort_keys=True)},
+                                keep=keep,
+                            )
+                            merged_dict = json.loads(merged_json[unit_key])
+                            merged_values[key_bytes] = _to_cbor_value(merged_dict)
+                        else:
+                            merged_values[key_bytes] = _to_cbor_value(row_dict)
+                    updates: dict[str, bytes | None] = {}
+                    if merged_values:
+                        unit_digests: dict[bytes, cbor.Value | ProllyMissing] = dict(
+                            _put_blobs(self._store.engine, merged_values)
+                        )
+                        updates[_UNITS_REF] = prolly_apply_mutations(
+                            self._blocks, units_root, unit_digests
+                        )
+                    if read_digests:
+                        reads_root = self._map_root(_READS_REF)
+                        updates[_READS_REF] = prolly_apply_mutations(
+                            self._blocks, reads_root, read_digests
+                        )
+                    if not updates:
+                        return ""
+                    try:
+                        self._store.ref_engine.set_refs(
+                            self.namespace, updates, base_version=base_ver
+                        )
+                        return ""
+                    except RefConflict:
+                        if attempt + 1 >= _MAX_CAS_RETRIES:
+                            raise
         return ""
 
     def read_unit_rows(self, *, warm_seed: bool = True) -> tuple[UnitRow, ...]:
@@ -525,7 +534,7 @@ class ProofStore:
             read_muts: dict[bytes, cbor.Value | ProllyMissing] = {
                 fp.encode("utf-8"): PROLLY_MISSING for fp in dropped_read_keys
             }
-            with self._lock:
+            with self._store.writer_lease(), self._lock:
                 base_ver = self._store.ref_engine.head_version_digest(self.namespace)
                 updates: dict[str, bytes | None] = {}
                 if unit_muts:
@@ -572,36 +581,39 @@ class CoverageStore:
         fact_muts: Mapping[bytes, cbor.Value | ProllyMissing] | None = None,
         mark_seeded: bool = False,
     ) -> None:
-        encoded_parts = (
-            _encode_muts(self._store.engine, part_muts) if part_muts else None
-        )
-        encoded_facts = (
-            _encode_muts(self._store.engine, fact_muts) if fact_muts else None
-        )
-        with self._lock:
-            for attempt in range(_MAX_CAS_RETRIES):
-                base_ver = self._store.ref_engine.head_version_digest(self.namespace)
-                updates: dict[str, bytes | None] = {}
-                if encoded_parts:
-                    updates[_PARTS_REF] = prolly_apply_mutations(
-                        self._blocks, self._map_root(_PARTS_REF), encoded_parts
+        with self._store.writer_lease():
+            encoded_parts = (
+                _encode_muts(self._store.engine, part_muts) if part_muts else None
+            )
+            encoded_facts = (
+                _encode_muts(self._store.engine, fact_muts) if fact_muts else None
+            )
+            with self._lock:
+                for attempt in range(_MAX_CAS_RETRIES):
+                    base_ver = self._store.ref_engine.head_version_digest(
+                        self.namespace
                     )
-                if encoded_facts:
-                    updates[_FACTS_REF] = prolly_apply_mutations(
-                        self._blocks, self._map_root(_FACTS_REF), encoded_facts
-                    )
-                if mark_seeded:
-                    updates[_SEEDED_REF] = self._store.engine.put(b"1")
-                if not updates:
-                    return
-                try:
-                    self._store.ref_engine.set_refs(
-                        self.namespace, updates, base_version=base_ver
-                    )
-                    return
-                except RefConflict:
-                    if attempt + 1 >= _MAX_CAS_RETRIES:
-                        raise
+                    updates: dict[str, bytes | None] = {}
+                    if encoded_parts:
+                        updates[_PARTS_REF] = prolly_apply_mutations(
+                            self._blocks, self._map_root(_PARTS_REF), encoded_parts
+                        )
+                    if encoded_facts:
+                        updates[_FACTS_REF] = prolly_apply_mutations(
+                            self._blocks, self._map_root(_FACTS_REF), encoded_facts
+                        )
+                    if mark_seeded:
+                        updates[_SEEDED_REF] = self._store.engine.put(b"1")
+                    if not updates:
+                        return
+                    try:
+                        self._store.ref_engine.set_refs(
+                            self.namespace, updates, base_version=base_ver
+                        )
+                        return
+                    except RefConflict:
+                        if attempt + 1 >= _MAX_CAS_RETRIES:
+                            raise
 
     def warm_seed_from_git(self, git_store: git.StateStore | None = None) -> int:
         """Seed missing coverage parts and facts from `proved-parts/coverage/main/*`."""

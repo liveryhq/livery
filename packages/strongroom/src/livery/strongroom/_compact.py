@@ -23,6 +23,7 @@ from livery.strongroom._formats._pack import (
     pack_read_entry,
 )
 from livery.strongroom._objects import ObjectEngine, detect_kind_hint
+from livery.strongroom._sweep import DEFAULT_GRACE_NS, _active_epoch_cutoff
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,8 @@ def compact(
     auto_delta: bool = False,
     delta_window: int = 4,
     dict_size: int = 8192,
+    grace_ns: int = DEFAULT_GRACE_NS,
+    cutoff_ns: int | None = None,
 ) -> CompactResult:
     """Compact sealed packs, optionally training a zstd dictionary or prefix deltas."""
     engine.seal()
@@ -54,6 +57,12 @@ def compact(
     pack_files = sorted(pack_dir.glob("*.pack"))
     if not pack_files:
         return CompactResult(0, 0, 0, 0)
+
+    effective_cutoff_ns = (
+        _active_epoch_cutoff(engine, grace_ns=grace_ns)
+        if cutoff_ns is None
+        else cutoff_ns
+    )
 
     bytes_before = sum(
         p.stat().st_size
@@ -74,13 +83,20 @@ def compact(
     rewritten_packs: list[Path] = []
     for pack_path in pack_files:
         idx_path = pack_path.with_suffix(".idx")
+        try:
+            pack_stat = pack_path.stat()
+        except FileNotFoundError:
+            continue
         idx = decode_idx(idx_path.read_bytes(), algorithm=engine.manifest.algorithm)
-        pack_size = pack_path.stat().st_size
+        pack_size = pack_stat.st_size
+        is_fresh = (
+            live_digests is not None and pack_stat.st_mtime_ns >= effective_cutoff_ns
+        )
         has_dead = live_digests is not None and any(
             d not in live_digests for d in idx.digests
         )
         has_dup = any(d in seen_digests for d in idx.digests)
-        if (
+        if is_fresh or (
             allow_skip_full
             and pack_size >= engine.policy.pack_target
             and not has_dead
@@ -318,7 +334,7 @@ def compact(
             )
             written_names.add(new_name)
             bytes_after += len(new_pack) + len(new_idx)
-        to_delete = {p.name for p in rewritten_packs} - written_names
+        to_delete = ({p.name for p in rewritten_packs} - kept_packs) - written_names
         engine._rebuild_midx_locked(exclude_packs=to_delete)
         for old_name in sorted(to_delete):
             engine._close_pack_cache(old_name)

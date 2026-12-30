@@ -211,6 +211,7 @@ def fetch_url(
                     )
                 chain.append(urljoin(chain[-1], location))
                 _check_url(chain[-1])
+                connection.close()
                 continue
             if response.status in POLICY_STATUSES:
                 raise PolicyDenied(
@@ -221,11 +222,17 @@ def fetch_url(
                 raise Unreachable(
                     f"{chain[-1]}: HTTP {response.status}", status=response.status
                 )
-            yield response
-            return
         except (OSError, http.client.HTTPException) as error:
+            connection.close()
             raise Unreachable(f"{chain[-1]}: {error}") from None
         except ValueError as error:
-            raise Unreachable(f"{chain[-1]}: {error}") from None
-        finally:
             connection.close()
+            raise Unreachable(f"{chain[-1]}: {error}") from None
+        except BaseException:
+            connection.close()
+            raise
+        break
+    try:
+        yield response
+    finally:
+        connection.close()

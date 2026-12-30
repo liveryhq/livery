@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -63,24 +63,130 @@ class SweepResult:
     reclaimed_digests: frozenset[bytes] = frozenset()
 
 
+DEFAULT_GRACE_NS = 0
+LEASE_CLOCK_SKEW_NS = 2_000_000_000
+
+
 def _active_epoch_cutoff(
-    engine: ObjectEngine, *, grace_ns: int, dry_run: bool = False
+    engine: ObjectEngine,
+    *,
+    grace_ns: int,
+    dry_run: bool = False,
+    proc_start_probe: Callable[[int], int | None] | None = None,
 ) -> int:
     writers_dir = engine.root / "index" / "writers"
     now_ns = time.time_ns()
-    oldest = now_ns
+    oldest = now_ns + 1_000_000
     if writers_dir.exists():
         for path in sorted(writers_dir.glob("*.cbor")):
             try:
                 lease = WriterLease.decode(read_bytes_retry(path))
             except Exception:
                 continue
-            if not _PID_ALIVE(lease.pid):
+            dead = not _PID_ALIVE(lease.pid)
+            if (
+                not dead
+                and proc_start_probe is not None
+                and lease.proc_start is not None
+            ):
+                actual = proc_start_probe(lease.pid)
+                if actual is not None and actual != lease.proc_start:
+                    dead = True
+            if dead:
                 if not dry_run:
                     unlink_atomic(path, missing_ok=True)
                 continue
-            oldest = min(oldest, lease.epoch_ns)
+            oldest = min(oldest, lease.epoch_ns - LEASE_CLOCK_SKEW_NS)
     return oldest - grace_ns
+
+
+def _scan_refs_and_views(
+    engine: ObjectEngine,
+    refs: RefEngine,
+    seen_heads: set[bytes],
+    seen_views: set[tuple[str, bytes, bytes]],
+) -> tuple[list[tuple[bytes, str]], list[Path]]:
+    roots: list[tuple[bytes, str]] = []
+    stale_view_paths: list[Path] = []
+    for ns in sorted(refs.namespaces):
+        head = refs.head_version_digest(ns)
+        if head is not None and head not in seen_heads:
+            seen_heads.add(head)
+            roots.append((head, "version"))
+    refs_dir = engine.root / "refs"
+    if refs_dir.is_dir():
+        for head_file in sorted(refs_dir.iterdir(), key=lambda p: p.name):
+            if (
+                not head_file.is_file()
+                or head_file.name.startswith(".")
+                or head_file.name.endswith(".lock")
+            ):
+                continue
+            try:
+                head = read_bytes_retry(head_file)
+            except OSError:
+                continue
+            if len(head) == 32 and head not in seen_heads:
+                seen_heads.add(head)
+                roots.append((head, "version"))
+
+    # Retain roots of live materialised views whose marker matches index/views/.
+    views_dir = engine.root / "index" / "views"
+    if views_dir.is_dir():
+        for record_path in sorted(views_dir.glob("*.cbor")):
+            try:
+                view_rec = ViewRecord.decode(
+                    read_bytes_retry(record_path), algorithm=engine.manifest.algorithm
+                )
+            except (OSError, FormatError):
+                continue
+            at_path = Path(view_rec.at)
+            marker_path = at_path / ".strongroom-view"
+            if not at_path.exists() and not at_path.is_symlink():
+                stale_view_paths.append(record_path)
+                continue
+            try:
+                marker = ViewMarker.decode(read_bytes_retry(marker_path))
+            except (OSError, FormatError):
+                continue
+            if (
+                marker.view_id == view_rec.id
+                and marker.store_id == engine.manifest.store_id
+            ):
+                rec_tree_raw = bytes.fromhex(view_rec.tree.encoded)
+                view_key = (view_rec.id, marker.root, rec_tree_raw)
+                if view_key not in seen_views:
+                    seen_views.add(view_key)
+                    roots.append((marker.root, "any_node"))
+                    if rec_tree_raw != marker.root:
+                        roots.append((rec_tree_raw, "any_node"))
+            else:
+                stale_view_paths.append(record_path)
+    return (roots, stale_view_paths)
+
+
+def _collect_roots(
+    engine: ObjectEngine,
+    refs: RefEngine,
+    extra_root_list: Sequence[bytes],
+    midx: MultiPackIndex,
+) -> tuple[
+    list[tuple[bytes, str]],
+    set[bytes],
+    set[tuple[str, bytes, bytes]],
+    list[Path],
+]:
+    seen_heads: set[bytes] = set()
+    seen_views: set[tuple[str, bytes, bytes]] = set()
+    roots, stale_view_paths = _scan_refs_and_views(engine, refs, seen_heads, seen_views)
+    seen_extra: set[bytes] = set()
+    for root_d in extra_root_list:
+        if root_d in seen_extra or root_d in seen_heads:
+            continue
+        seen_extra.add(root_d)
+        if midx.lookup(root_d) is not None:
+            roots.append((root_d, "blob_maybe_structured"))
+    return (roots, seen_heads, seen_views, stale_view_paths)
 
 
 def _load_pruned_cuts(engine: ObjectEngine) -> set[bytes]:
@@ -230,9 +336,10 @@ def sweep(
     engine: ObjectEngine,
     refs: RefEngine,
     *,
-    grace_ns: int = 0,
+    grace_ns: int = DEFAULT_GRACE_NS,
     extra_roots: Iterable[bytes] = (),
     dry_run: bool = False,
+    proc_start_probe: Callable[[int], int | None] | None = None,
 ) -> SweepResult:
     """Mark live objects from namespace heads, extra roots, and live views.
 
@@ -244,6 +351,7 @@ def sweep(
     leases, or rebuilding `index/midx`.
     """
     engine.seal()
+    engine._load_midx_if_present()
     midx = engine._midx
     if midx is None:
         midx = engine.rebuild_index()
@@ -256,68 +364,56 @@ def sweep(
                 code="invalid_digest",
             )
         extra_root_list.append(root_d)
-    cutoff_ns = _active_epoch_cutoff(engine, grace_ns=grace_ns, dry_run=dry_run)
+    cutoff_ns = _active_epoch_cutoff(
+        engine,
+        grace_ns=grace_ns,
+        dry_run=dry_run,
+        proc_start_probe=proc_start_probe,
+    )
     pruned = _load_pruned_cuts(engine)
 
-    roots: list[tuple[bytes, str]] = []
-    seen_heads: set[bytes] = set()
-    for ns in sorted(refs.namespaces):
-        head = refs.head_version_digest(ns)
-        if head is not None and head not in seen_heads:
-            seen_heads.add(head)
-            roots.append((head, "version"))
-    refs_dir = engine.root / "refs"
-    if refs_dir.is_dir():
-        for head_file in sorted(refs_dir.iterdir(), key=lambda p: p.name):
-            if (
-                not head_file.is_file()
-                or head_file.name.startswith(".")
-                or head_file.name.endswith(".lock")
-            ):
-                continue
-            try:
-                head = read_bytes_retry(head_file)
-            except OSError:
-                continue
-            if len(head) == 32 and head not in seen_heads:
-                seen_heads.add(head)
-                roots.append((head, "version"))
-
-    # External GC roots supplied by the caller.
-    seen_extra: set[bytes] = set()
-    for root_d in extra_root_list:
-        if root_d in seen_extra or root_d in seen_heads:
-            continue
-        seen_extra.add(root_d)
-        if midx.lookup(root_d) is not None:
-            roots.append((root_d, "blob_maybe_structured"))
-
-    # Retain roots of live materialised views whose marker matches index/views/.
-    views_dir = engine.root / "index" / "views"
-    if views_dir.is_dir():
-        for record_path in sorted(views_dir.glob("*.cbor")):
-            try:
-                view_rec = ViewRecord.decode(
-                    read_bytes_retry(record_path), algorithm=engine.manifest.algorithm
-                )
-            except (OSError, FormatError):
-                continue
-            marker_path = Path(view_rec.at) / ".strongroom-view"
-            try:
-                marker = ViewMarker.decode(read_bytes_retry(marker_path))
-            except (OSError, FormatError):
-                continue
-            if (
-                marker.view_id == view_rec.id
-                and marker.store_id == engine.manifest.store_id
-            ):
-                roots.append((marker.root, "any_node"))
-                rec_tree_raw = bytes.fromhex(view_rec.tree.encoded)
-                if rec_tree_raw != marker.root:
-                    roots.append((rec_tree_raw, "any_node"))
+    roots, seen_heads, seen_views, stale_view_paths = _collect_roots(
+        engine, refs, extra_root_list, midx
+    )
 
     live_set, bitset = walk_reachable(engine, roots, pruned=pruned, midx=midx)
     assert bitset is not None
+
+    # Re-scan refs, views, and active writer leases once after the initial walk
+    # so concurrently advanced heads, new views, or late writers are protected.
+    cutoff_ns = min(
+        cutoff_ns,
+        _active_epoch_cutoff(
+            engine,
+            grace_ns=grace_ns,
+            dry_run=True,
+            proc_start_probe=proc_start_probe,
+        ),
+    )
+    new_roots, stale_after = _scan_refs_and_views(engine, refs, seen_heads, seen_views)
+    stale_view_paths.extend(stale_after)
+    if new_roots:
+        if any(midx.lookup(d) is None for d, _kind in new_roots):
+            engine._load_midx_if_present()
+            assert engine._midx is not None
+            midx = engine._midx
+            all_before = all_before | frozenset(midx.digests)
+            bitset = bytearray((len(midx.digests) + 7) // 8)
+            for d in live_set:
+                ordinal = midx.ordinal(d)
+                if ordinal is not None:
+                    bitset[ordinal >> 3] |= 1 << (ordinal & 7)
+        new_live, new_bitset = walk_reachable(
+            engine, new_roots, pruned=pruned, midx=midx
+        )
+        assert new_bitset is not None
+        live_set = live_set | new_live
+        for idx in range(len(bitset)):
+            bitset[idx] |= new_bitset[idx]
+
+    if not dry_run and stale_view_paths:
+        for stale_path in dict.fromkeys(stale_view_paths):
+            unlink_atomic(stale_path, missing_ok=True)
 
     def _is_marked(digest: bytes) -> bool:
         ordinal = midx.ordinal(digest)

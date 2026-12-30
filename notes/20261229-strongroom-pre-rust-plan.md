@@ -66,7 +66,7 @@ track and are intentionally excluded from this plan.
 
 ### Phase 1: Review hardening, session writer leases, and closed `StoreError.CODES` (`SR-1`..`SR-6`)
 
-Status: pending
+Status: landed
 Depends on: none
 
 #### Deliverables
@@ -147,7 +147,7 @@ Depends on: none
   - `packages/strongroom/src/livery/strongroom/_errors.py`,
     `packages/strongroom/src/livery/strongroom/_tier.py`, and
     `packages/strongroom/spec/errors.md`: Define closed
-    `CODES: ClassVar[frozenset[str]]` on `StoreError` and every subclass
+    `CODES: ClassVar[tuple[str, ...]]` on `StoreError` and every subclass
     matching `packages/strongroom/spec/errors.md` (including pre-registering
     `unresolved_conflict` and `dirty_view` for Phase 3), validating `code`
     membership in `StoreError.__init__`. Leave the `cbor.CodecError` section of
@@ -379,6 +379,16 @@ Depends on: none
   `Store.merge_versions()` in Phase 3 so Phases 1, 2, and 4 carry zero mutual
   dependencies and execute concurrently in Wave 1 before Phase 3 closes out the
   plan in Wave 2.
+- **2026-12-29 (Phase 1 `grace_ns = 0` default with live-lease skew margin & tuple `CODES`):**
+  Kept `grace_ns = 0` as the default on `sweep()` / `Store.sweep()` /
+  `compact()` / `Store.compact()` so single-writer callers (`Home.gc()` and
+  ephemeral CI `Home.sweep()`) immediately reclaim orphans when no
+  `WriterLease` is active, while applying `LEASE_CLOCK_SKEW_NS = 2_000_000_000`
+  to every live lease epoch plus a post-walk lease/ref/view re-scan and keeping
+  `grace_ns = 60_000_000_000` in `_local_strongroom._sweep_and_compact()`.
+  Switched `StoreError.CODES` from `frozenset` to sorted `tuple[str, ...]` to
+  match `livery.toolroom`'s `FetchError` / `PolicyDenied` subclass contract
+  with zero `packages/toolroom/**` edits.
 - **2026-12-29 (Racy-clean `index/stat/` and forward-committing undo):**
   Pre-seeding `index/stat/<key>.cbor` on `view()`/`update_view()` with
   `(size, mtime_ns, ctime_ns, ino, digest, is_exec)` plus `synced_at_ns` closes

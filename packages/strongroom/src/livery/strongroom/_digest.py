@@ -23,7 +23,8 @@ from livery.strongroom._formats._blake3 import blake3_hasher
 # The OCI grammar: algorithm ":" encoded. The registry narrows the
 # encoded form per algorithm; the grammar alone admits nothing.
 _GRAMMAR = re.compile(
-    r"^(?P<algorithm>[a-z0-9]+(?:[.+_-][a-z0-9]+)*):(?P<encoded>[a-zA-Z0-9=_-]+)$"
+    r"^(?P<algorithm>[a-z0-9]+(?:[.+_-][a-z0-9]+)*):(?P<encoded>[a-zA-Z0-9=_-]+)\Z",
+    re.ASCII,
 )
 
 _STREAM_CHUNK = 1 << 20
@@ -58,10 +59,14 @@ class Algorithm:
     constructor: HashConstructor
 
 
-SHA256: Final = Algorithm("sha256", re.compile(r"^[a-f0-9]{64}$"), hashlib.sha256)
+SHA256: Final = Algorithm(
+    "sha256", re.compile(r"^[a-f0-9]{64}\Z", re.ASCII), hashlib.sha256
+)
 """The required algorithm."""
 
-BLAKE3: Final = Algorithm("blake3", re.compile(r"^[a-f0-9]{64}$"), blake3_hasher)
+BLAKE3: Final = Algorithm(
+    "blake3", re.compile(r"^[a-f0-9]{64}\Z", re.ASCII), blake3_hasher
+)
 """Optional BLAKE3 algorithm backed by `blake3` when installed or pure Python."""
 
 ALGORITHMS: Final[dict[str, Algorithm]] = {
