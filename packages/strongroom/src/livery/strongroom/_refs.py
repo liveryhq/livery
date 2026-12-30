@@ -6,6 +6,7 @@ import os
 import secrets
 import threading
 import time
+from collections import deque
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
@@ -18,6 +19,7 @@ from livery.strongroom._backends._local import (
 )
 from livery.strongroom._errors import (
     FormatError,
+    MissingObject,
     NotFastForward,
     RefConflict,
     RefProtected,
@@ -566,3 +568,87 @@ class RefEngine:
             headers=headers,
             resolve_mode=True,
         )
+
+    def _load_pruned_cuts(self) -> set[bytes]:
+        cuts: set[bytes] = set()
+        if self._pruned_dir.exists():
+            for path in sorted(self._pruned_dir.glob("*.cbor")):
+                cut = PrunedCut.decode(read_bytes_retry(path))
+                cuts.add(cut.version_digest)
+        return cuts
+
+    def namespace_history(
+        self, namespace: str, *, limit: int | None = None
+    ) -> list[tuple[bytes, Version]]:
+        """Walk *namespace* history backwards in BFS order over `Version.parents`.
+
+        Deduplicates visited version digests and stops cleanly at missing
+        parents or `index/pruned/*.cbor` cuts.
+        """
+        self._config(namespace)
+        if limit is not None and limit < 0:
+            raise FormatError("history limit must be >= 0", code="out_of_range")
+        if limit == 0:
+            return []
+        head = self.head_version_digest(namespace)
+        if head is None:
+            return []
+        pruned = self._load_pruned_cuts()
+        seen: set[bytes] = set()
+        queue: deque[bytes] = deque([head])
+        out: list[tuple[bytes, Version]] = []
+        while queue:
+            cur = queue.popleft()
+            if cur in seen or cur in pruned:
+                continue
+            seen.add(cur)
+            try:
+                raw = self.engine.get(cur)
+            except MissingObject:
+                continue
+            ver = Version.decode(raw)
+            out.append((cur, ver))
+            if limit is not None and len(out) >= limit:
+                break
+            for parent in ver.parents:
+                if parent not in seen and parent not in pruned:
+                    queue.append(parent)
+        return out
+
+    def restore_namespace(
+        self,
+        namespace: str,
+        op_digest: bytes,
+        *,
+        headers: Sequence[tuple[str, cbor.Value]] = (),
+        receipt: bytes | None = None,
+    ) -> bytes:
+        """Forward-commit *namespace* back to the tree and attachments of *op_digest*.
+
+        Creates a new `SRV1` `Version` whose parent is the current head rather
+        than rewriting history, so monotone and audit invariants remain intact.
+        """
+        cfg = self._config(namespace)
+        if type(op_digest) is not bytes or len(op_digest) != DIGEST_SIZE:
+            raise FormatError(
+                f"op_digest must be a {DIGEST_SIZE}-byte raw digest",
+                code="invalid_digest",
+            )
+        target_ver = Version.decode(self.engine.get(op_digest))
+        with self._head_lock(namespace):
+            self.engine.seal()
+            current_head = self.head_version_digest(namespace)
+            parents: tuple[bytes, ...] = (
+                (current_head,) if current_head is not None else ()
+            )
+            restored = Version(
+                tree=target_ver.tree,
+                parents=parents,
+                attachments=dict(target_ver.attachments),
+                receipt=receipt,
+                headers=tuple(headers),
+            )
+            ver_digest = self.engine.put(restored.encode())
+            self.engine.seal()
+            self._write_head(namespace, ver_digest, cfg.durability)
+            return ver_digest

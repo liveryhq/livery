@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from livery.strongroom._backends._fake import FakeTierBackend as FakeTierBackend
     from livery.strongroom._backends._http import HttpTierBackend as HttpTierBackend
     from livery.strongroom._backends._local import LocalTierBackend as LocalTierBackend
+    from livery.strongroom._bundle import ImportReport as ImportReport
     from livery.strongroom._compact import CompactResult as CompactResult
     from livery.strongroom._compact import compact as compact
     from livery.strongroom._diff import TreeDiffEntry as TreeDiffEntry
@@ -131,6 +132,7 @@ if TYPE_CHECKING:
     from livery.strongroom._store import Link as Link
     from livery.strongroom._store import MutationClass as MutationClass
     from livery.strongroom._store import Namespace as Namespace
+    from livery.strongroom._store import NamespaceOp as NamespaceOp
     from livery.strongroom._store import ObjectState as ObjectState
     from livery.strongroom._store import RefRecord as RefRecord
     from livery.strongroom._store import ScrubReport as ScrubReport
@@ -187,6 +189,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "HoleSeg": ("livery.strongroom._formats._recipe", "HoleSeg"),
     "HttpSource": ("livery.strongroom._sources", "HttpSource"),
     "HttpTierBackend": ("livery.strongroom._backends._http", "HttpTierBackend"),
+    "ImportReport": ("livery.strongroom._bundle", "ImportReport"),
     "IntegrityError": ("livery.strongroom._errors", "IntegrityError"),
     "Landed": ("livery.strongroom._store", "Landed"),
     "Link": ("livery.strongroom._store", "Link"),
@@ -203,6 +206,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "MutationMode": ("livery.strongroom._formats._policy", "MutationMode"),
     "Namespace": ("livery.strongroom._store", "Namespace"),
     "NamespaceConfig": ("livery.strongroom._formats._policy", "NamespaceConfig"),
+    "NamespaceOp": ("livery.strongroom._store", "NamespaceOp"),
     "NotFastForward": ("livery.strongroom._errors", "NotFastForward"),
     "ObjectEngine": ("livery.strongroom._objects", "ObjectEngine"),
     "ObjectMeta": ("livery.strongroom._tier", "ObjectMeta"),
@@ -313,6 +317,7 @@ __all__ = [
     "HoleSeg",
     "HttpSource",
     "HttpTierBackend",
+    "ImportReport",
     "IntegrityError",
     "Landed",
     "Link",
@@ -329,6 +334,7 @@ __all__ = [
     "MutationMode",
     "Namespace",
     "NamespaceConfig",
+    "NamespaceOp",
     "NotFastForward",
     "ObjectEngine",
     "ObjectMeta",
