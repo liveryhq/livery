@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use crate::atomic::{
     create_unique_staging, effective_parent, finish_dir_commit_new, finish_fullfsync_rc,
-    finish_unlink_result, is_already_exists_link_err, publish_hardlink_if_absent,
-    replace_existing_via_backup, retry_transient_io, sync_parent_dir, validate_target_name,
+    finish_unlink_result, is_already_exists_link_err, is_windows_transient_io_err,
+    publish_hardlink_if_absent, replace_existing_via_backup, retry_transient_io, sleep_micros,
+    sync_parent_dir, validate_target_name,
 };
 use crate::error::map_io_pair;
 use crate::host::{
@@ -231,6 +232,11 @@ fn retry_backoff_math_and_transient_retry_engine() {
     assert!(is_windows_transient_lock_code(32));
     assert!(is_windows_transient_lock_code(33));
     assert!(!is_windows_transient_lock_code(2));
+    assert!(is_windows_transient_io_err(&io::Error::from_raw_os_error(
+        32
+    )));
+    assert!(!is_windows_transient_io_err(&io::Error::other("custom")));
+    sleep_micros(1);
 
     let mut sleeps = Vec::new();
     let mut count = 0;
@@ -394,6 +400,13 @@ fn atomic_file_durability_if_absent_drop_and_helpers() {
     .unwrap_err();
     assert_eq!(link_fail.code(), "io_pair");
 
+    let rep_fail = replace_atomic(
+        dir.path().join("missing-replace-src"),
+        dir.path().join("missing-replace-dst"),
+    )
+    .unwrap_err();
+    assert_eq!(rep_fail.code(), "io_pair");
+
     sync_parent_dir(&race_target, Durability::Os).unwrap();
 
     #[cfg(windows)]
@@ -401,7 +414,7 @@ fn atomic_file_durability_if_absent_drop_and_helpers() {
         use std::ffi::OsString;
         use std::os::windows::ffi::OsStringExt;
         let bad = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0, b'b' as u16]));
-        assert!(crate::atomic::encode_wide_nul(&bad).is_err());
+        assert!(atomic::encode_wide_nul(&bad).is_err());
     }
 }
 
@@ -786,14 +799,15 @@ fn background_qos_helpers_and_worker_thread() {
 
     #[cfg(windows)]
     {
-        assert!(crate::qos::check_win_bool(1, io::Error::other("ok")).is_ok());
-        assert!(crate::qos::check_win_bool(0, io::Error::other("fail")).is_err());
+        assert!(qos::check_win_bool(1, io::Error::other("ok")).is_ok());
+        assert!(qos::check_win_bool(0, io::Error::other("fail")).is_err());
     }
 
     let handle = thread::spawn(|| {
         #[cfg(windows)]
         let prev = {
             use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass};
+            // SAFETY: `GetCurrentProcess()` returns the valid current process pseudo-handle.
             #[expect(unsafe_code)]
             unsafe {
                 GetPriorityClass(GetCurrentProcess())
@@ -803,8 +817,9 @@ fn background_qos_helpers_and_worker_thread() {
         let res = set_background_qos();
 
         #[cfg(windows)]
-        if prev != 0 {
+        {
             use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass};
+            // SAFETY: Restores the previously queried priority class on the current process.
             #[expect(unsafe_code)]
             unsafe {
                 let _ = SetPriorityClass(GetCurrentProcess(), prev);

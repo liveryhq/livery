@@ -87,17 +87,17 @@ strictly below `livery-strongroom`, `livery-toolroom`, `livery-footman`, `tally`
     `1m43s` cold solo `-p livery-os`).
   - [x] `fm -C=<worktree> test packages/rust/os` exits 0 (`3.0s`) and
     `fm -C=<worktree> coverage.report packages/rust/os` meets the `100%` floor
-    (`100.0% (1386/1386) - no missing lines or branches`).
+    (`100.0% (1418/1418) - no missing lines or branches`).
   - [x] `fm -C=<worktree> docs.build` (`2m56s`, 910 pages, `rustdoc API pages for
     rust/cbor, rust/os`, no issues) and `fm -C=<worktree> check` (`5m31s`) exit 0.
 
 **Audit (2026-12-30):**
 - Verified fresh in `/Users/willem/.local/share/footman/worktrees/livery/feat-rust-os-foundation`:
-  - `fm -C=... lint.clippy`: exit 0 (`1.2s`).
+  - `fm -C=... lint.clippy`: exit 0 (`0.9s`).
   - `fm -C=... lint.rustdoc`: exit 0 (`2.5s`).
   - `fm -C=... lint.kani`: exit 0 (`1m10s` across 21 workspace harnesses).
-  - `fm -C=... test packages/rust/os`: exit 0 (`3.0s`).
-  - `fm -C=... coverage.report packages/rust/os`: `100.0% (1386/1386) - no missing lines or branches` (`0.4s`).
+  - `fm -C=... test packages/rust/os`: exit 0 (`3.2s`).
+  - `fm -C=... coverage.report packages/rust/os`: `100.0% (1418/1418) - no missing lines or branches`.
   - `fm -C=... drift.check`: exit 0 (`3.7s`).
   - `fm -C=... docs.build`: exit 0 (`2m56s`, 910 pages, zero issues).
   - `fm -C=... check`: exit 0 (`5m31s`).

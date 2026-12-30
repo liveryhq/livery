@@ -5,9 +5,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::thread;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::time::Duration;
 
 use crate::error::{OsError, Result, map_io, map_io_pair};
@@ -101,6 +101,17 @@ pub(crate) fn retry_transient_io<T>(
     }
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn is_windows_transient_io_err(err: &io::Error) -> bool {
+    err.raw_os_error()
+        .is_some_and(is_windows_transient_lock_code)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn sleep_micros(us: u64) {
+    thread::sleep(Duration::from_micros(us));
+}
+
 #[cfg(unix)]
 pub(crate) fn run_platform_retry<T>(op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     retry_transient_io(1, |_| false, drop, op)
@@ -110,11 +121,8 @@ pub(crate) fn run_platform_retry<T>(op: impl FnMut() -> io::Result<T>) -> io::Re
 pub(crate) fn run_platform_retry<T>(op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     retry_transient_io(
         DEFAULT_RETRY_ATTEMPTS,
-        |err| {
-            err.raw_os_error()
-                .is_some_and(is_windows_transient_lock_code)
-        },
-        |us| thread::sleep(Duration::from_micros(us)),
+        is_windows_transient_io_err,
+        sleep_micros,
         op,
     )
 }
