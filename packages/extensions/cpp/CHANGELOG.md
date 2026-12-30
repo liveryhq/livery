@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.3] - 2026-12-30
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+
 ## [0.2.2] - 2026-12-28
 
 ## [0.2.1] - 2026-12-25

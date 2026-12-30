@@ -1612,7 +1612,7 @@ test = [
 
 [[package]]
 name = "livery-extensions-cpp"
-version = "0.2.2"
+version = "0.2.3"
 source = { editable = "packages/extensions/cpp" }
 dependencies = [
     { name = "livery-workshop" },
