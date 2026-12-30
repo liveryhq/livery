@@ -5,8 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use livery_cbor::{
-    ItemKind, Map, Reader, Token, Value, WalkReader, Writer, decode, encode, encode_into_slice,
-    encoded_len,
+    ConstWriter, ItemKind, Map, Reader, Token, Value, WalkReader, Writer, decode, encode,
+    encode_into_slice, encoded_len,
 };
 
 #[derive(Clone, Debug)]
@@ -235,11 +235,14 @@ impl<'a> JsonParser<'a> {
 }
 
 fn parse_hex(text: &str) -> Vec<u8> {
-    let cleaned: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    assert_eq!(cleaned.len() % 2, 0, "odd hex length: {text}");
-    (0..cleaned.len())
+    assert!(
+        !text.bytes().any(|b| b.is_ascii_whitespace()),
+        "hex literal must not contain whitespace: {text}"
+    );
+    assert_eq!(text.len() % 2, 0, "odd hex length: {text}");
+    (0..text.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&cleaned[i..i + 2], 16).expect("valid hex byte"))
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("valid hex byte"))
         .collect()
 }
 
@@ -249,12 +252,6 @@ fn to_hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{b:02x}"));
     }
     out
-}
-
-fn in_monorepo() -> Option<PathBuf> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let ws_toml = manifest_dir.join("../../../workshop.toml");
-    ws_toml.is_file().then_some(manifest_dir)
 }
 
 fn read_value_via_reader(reader: &mut Reader<'_>) -> Value {
@@ -323,87 +320,152 @@ fn write_value_via_writer(writer: &mut Writer<'_>, value: &Value) {
     }
 }
 
+enum WalkFrame {
+    Array {
+        remaining: u64,
+        items: Vec<Value>,
+    },
+    Map {
+        remaining: u64,
+        map: Map,
+        pending_key: Option<String>,
+    },
+}
+
 fn read_value_via_walker(walker: &mut WalkReader<'_>) -> Value {
-    let token = walker
-        .next_token()
-        .expect("walker next_token failed")
-        .expect("unexpected end of walker stream");
-    value_from_token(token, walker)
-}
-
-fn value_from_token(token: Token<'_>, walker: &mut WalkReader<'_>) -> Value {
-    match token {
-        Token::Null => Value::Null,
-        Token::Bool(b) => Value::Bool(b),
-        Token::Int(n) => Value::Int(n.as_i128()),
-        Token::Float(f) => Value::Float(f),
-        Token::Bytes(b) => Value::Bytes(b.to_vec()),
-        Token::Text(s) => Value::Text(s.to_owned()),
-        Token::Array { len, bounded_cap } => {
-            assert!(bounded_cap <= len as usize);
-            let mut items = Vec::with_capacity(bounded_cap);
-            for _ in 0..len {
-                items.push(read_value_via_walker(walker));
+    let mut stack: Vec<WalkFrame> = Vec::new();
+    loop {
+        let token = walker
+            .next_token()
+            .expect("walker next_token failed")
+            .expect("unexpected end of walker stream");
+        let value = match token {
+            Token::MapKey(k) => {
+                match stack.last_mut().expect("MapKey outside map") {
+                    WalkFrame::Map { pending_key, .. } => {
+                        assert!(pending_key.replace(k.to_owned()).is_none());
+                    }
+                    WalkFrame::Array { .. } => panic!("MapKey inside array"),
+                }
+                continue;
             }
-            Value::Array(items)
-        }
-        Token::Map { len, bounded_cap } => {
-            assert!(bounded_cap <= len as usize);
-            let mut map = Map::with_capacity(bounded_cap);
-            for _ in 0..len {
-                let key = match walker.next_token().expect("walker map key failed") {
-                    Some(Token::MapKey(k)) => k.to_owned(),
-                    other => panic!("expected MapKey token, got {other:?}"),
-                };
-                map.insert(key, read_value_via_walker(walker));
+            Token::Array { len, bounded_cap } => {
+                assert!(bounded_cap <= len as usize);
+                if len > 0 {
+                    stack.push(WalkFrame::Array {
+                        remaining: len,
+                        items: Vec::with_capacity(bounded_cap),
+                    });
+                    continue;
+                }
+                Value::Array(Vec::new())
             }
-            Value::Map(map)
+            Token::Map { len, bounded_cap } => {
+                assert!(bounded_cap <= len as usize);
+                if len > 0 {
+                    stack.push(WalkFrame::Map {
+                        remaining: len,
+                        map: Map::with_capacity(bounded_cap),
+                        pending_key: None,
+                    });
+                    continue;
+                }
+                Value::Map(Map::new())
+            }
+            Token::Null => Value::Null,
+            Token::Bool(b) => Value::Bool(b),
+            Token::Int(n) => Value::Int(n.as_i128()),
+            Token::Float(f) => Value::Float(f),
+            Token::Bytes(b) => Value::Bytes(b.to_vec()),
+            Token::Text(s) => Value::Text(s.to_owned()),
+        };
+        let mut current = value;
+        loop {
+            let Some(frame) = stack.last_mut() else {
+                return current;
+            };
+            match frame {
+                WalkFrame::Array { remaining, items } => {
+                    items.push(current);
+                    *remaining -= 1;
+                    if *remaining > 0 {
+                        break;
+                    }
+                }
+                WalkFrame::Map {
+                    remaining,
+                    map,
+                    pending_key,
+                } => {
+                    let key = pending_key.take().expect("missing pending map key");
+                    map.insert(key, current);
+                    *remaining -= 1;
+                    if *remaining > 0 {
+                        break;
+                    }
+                }
+            }
+            current = match stack.pop().expect("stack non-empty") {
+                WalkFrame::Array { items, .. } => Value::Array(items),
+                WalkFrame::Map { map, .. } => Value::Map(map),
+            };
         }
-        Token::MapKey(k) => panic!("unexpected standalone MapKey token: {k:?}"),
     }
 }
 
-fn expected_refusal_code(obj: &BTreeMap<String, Json>) -> &str {
-    if let Some(code) = obj.get("code") {
-        return code.as_str();
+fn value_depth(root: &Value) -> usize {
+    let mut max_depth = 0_usize;
+    let mut stack = vec![(root, 0_usize)];
+    while let Some((node, depth)) = stack.pop() {
+        match node {
+            Value::Array(items) => {
+                let next = depth + 1;
+                max_depth = max_depth.max(next);
+                for item in items {
+                    stack.push((item, next));
+                }
+            }
+            Value::Map(map) => {
+                let next = depth + 1;
+                max_depth = max_depth.max(next);
+                for (_, v) in map.iter() {
+                    stack.push((v, next));
+                }
+            }
+            _ => {}
+        }
     }
-    match obj["reason"].as_str() {
-        "not the shortest form" => "not_shortest_form",
-        "indefinite length" => "indefinite_length",
-        "reserved additional information" => "reserved_additional_info",
-        "tags are refused" => "tag_refused",
-        "simple value" => "simple_value_refused",
-        "float is not in its shortest form" => "float_not_shortest",
-        "NaN is not the canonical NaN" => "non_canonical_nan",
-        "map key is not a text string" => "map_key_not_text",
-        "map keys are not sorted" => "map_keys_not_sorted",
-        "duplicate map key" => "duplicate_map_key",
-        "not valid UTF-8" => "invalid_utf8",
-        "truncated" => "truncated",
-        "trailing bytes" => "trailing_bytes",
-        "integer past 64 bits" => "integer_out_of_range",
-        other => panic!("unmapped refusal reason: {other}"),
+    max_depth
+}
+
+fn write_value_via_const_writer(cw: &mut ConstWriter<2048, 64>, value: &Value) {
+    match value {
+        Value::Null => cw.try_null().expect("const null"),
+        Value::Bool(b) => cw.try_bool(*b).expect("const bool"),
+        Value::Int(n) => cw.try_i128(*n).expect("const int"),
+        Value::Float(f) => cw.try_f64(*f).expect("const float"),
+        Value::Bytes(b) => cw.try_bytes(b).expect("const bytes"),
+        Value::Text(s) => cw.try_str(s).expect("const str"),
+        Value::Array(items) => {
+            cw.try_begin_array(items.len() as u64)
+                .expect("const begin_array");
+            for item in items {
+                write_value_via_const_writer(cw, item);
+            }
+        }
+        Value::Map(map) => {
+            cw.try_begin_map(map.len() as u64).expect("const begin_map");
+            for (k, v) in map.iter() {
+                cw.try_key(k).expect("const key");
+                write_value_via_const_writer(cw, v);
+            }
+        }
     }
 }
 
 #[test]
 fn golden_vectors_match_spec_exactly() {
-    let mut synthetic = BTreeMap::new();
-    synthetic.insert(String::from("code"), Json::Str(String::from("truncated")));
-    assert_eq!(expected_refusal_code(&synthetic), "truncated");
-
-    let Some(manifest_dir) = in_monorepo() else {
-        // Standalone `.crate` unpack smoke check during `[release] prove`.
-        assert_eq!(encode(&Value::from(1)).unwrap(), [0x01]);
-        assert_eq!(encode(&Value::Float(-0.0)).unwrap(), [0xf9, 0x80, 0x00]);
-        let err = decode(&[0x18, 0x01]).unwrap_err();
-        assert_eq!(err.code(), "not_shortest_form");
-        assert_eq!(err.offset(), Some(0));
-        assert!(!err.to_string().is_empty());
-        return;
-    };
-
-    let vector_path = manifest_dir.join("../../strongroom/spec/vectors/cbor.json");
+    let vector_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("spec/vectors/cbor.json");
     assert!(
         vector_path.is_file(),
         "missing golden vectors at {}",
@@ -425,12 +487,8 @@ fn golden_vectors_match_spec_exactly() {
     for entry in cases {
         let obj = entry.as_obj();
         let id = obj["id"].as_str();
-        let expected_hex: String = obj["hex"]
-            .as_str()
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace())
-            .collect();
-        let data = parse_hex(&expected_hex);
+        let expected_hex = obj["hex"].as_str();
+        let data = parse_hex(expected_hex);
         assert!(obj.contains_key("diagnostic"), "{id}: missing diagnostic");
 
         let decoded = decode(&data).unwrap_or_else(|e| panic!("{id}: decode failed: {e}"));
@@ -439,20 +497,27 @@ fn golden_vectors_match_spec_exactly() {
         let round_tripped = encode(&decoded).unwrap_or_else(|e| panic!("{id}: encode failed: {e}"));
         assert_eq!(round_tripped, data, "{id}: round-trip bytes differ");
 
-        let mut reader = Reader::new(&data);
-        let streamed_val = read_value_via_reader(&mut reader);
-        reader
-            .finish()
-            .unwrap_or_else(|e| panic!("{id}: reader finish failed: {e}"));
-        assert_eq!(streamed_val, decoded, "{id}: streamed Reader mismatch");
+        if value_depth(&decoded) <= 64 && data.len() <= 2048 {
+            let mut reader = Reader::new(&data);
+            let streamed_val = read_value_via_reader(&mut reader);
+            reader
+                .finish()
+                .unwrap_or_else(|e| panic!("{id}: reader finish failed: {e}"));
+            assert_eq!(streamed_val, decoded, "{id}: streamed Reader mismatch");
 
-        let mut streamed_bytes = Vec::with_capacity(data.len());
-        let mut writer = Writer::new(&mut streamed_bytes);
-        write_value_via_writer(&mut writer, &streamed_val);
-        writer
-            .finish()
-            .unwrap_or_else(|e| panic!("{id}: writer finish failed: {e}"));
-        assert_eq!(streamed_bytes, data, "{id}: streamed Writer mismatch");
+            let mut streamed_bytes = Vec::with_capacity(data.len());
+            let mut writer = Writer::new(&mut streamed_bytes);
+            write_value_via_writer(&mut writer, &streamed_val);
+            writer
+                .finish()
+                .unwrap_or_else(|e| panic!("{id}: writer finish failed: {e}"));
+            assert_eq!(streamed_bytes, data, "{id}: streamed Writer mismatch");
+
+            let mut cw = ConstWriter::<2048, 64>::new();
+            write_value_via_const_writer(&mut cw, &streamed_val);
+            let (cbuf, clen) = cw.try_finish().expect("const finish failed");
+            assert_eq!(&cbuf[..clen], data.as_slice(), "{id}: ConstWriter mismatch");
+        }
 
         let mut raw_reader = Reader::new(&data);
         let raw_item = raw_reader
@@ -527,7 +592,11 @@ fn golden_vectors_match_spec_exactly() {
     for entry in refusals {
         let obj = entry.as_obj();
         let id = obj["id"].as_str();
-        let expected_code = expected_refusal_code(obj);
+        assert!(
+            !obj.contains_key("reason"),
+            "{id}: legacy reason field present"
+        );
+        let expected_code = obj["code"].as_str();
         let has_hex = obj.contains_key("hex");
         let has_val = obj.contains_key("value");
         assert_ne!(

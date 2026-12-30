@@ -4,7 +4,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use livery_cbor::{
-    Map, Reader, Token, Value, WalkReader, Writer, decode, encode, encode_into_slice, encoded_len,
+    ConstWriter, Map, Reader, Token, Value, WalkReader, Writer, decode, encode, encode_into_slice,
+    encoded_len,
 };
 
 struct CountingAlloc;
@@ -355,4 +356,17 @@ fn assert_new_fast_paths_zero_alloc() {
     let flat_val = Value::Map(flat);
     let ((), allocs, reallocs) = measure(|| drop(flat_val));
     assert_eq!((allocs, reallocs), (0, 0));
+
+    // ConstWriter performs 0 heap allocations.
+    let (cw_out, allocs, reallocs) = measure(|| {
+        ConstWriter::<64>::new()
+            .begin_map(2)
+            .key("kind")
+            .str("SRT1")
+            .key("count")
+            .u64(2)
+            .finish()
+    });
+    assert_eq!((allocs, reallocs), (0, 0));
+    assert_eq!(cw_out.1, 18);
 }

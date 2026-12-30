@@ -1,2 +1,2 @@
 [tests]
-reads = ["//packages/strongroom/spec/vectors/cbor.json"]
+reads = ["spec/vectors/cbor.json"]

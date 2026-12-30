@@ -1,6 +1,6 @@
 use livery_cbor::{
-    CborInt, CodecError, Reader, Token, WalkReader, Writer, canonical_key_cmp,
-    canonical_key_cmp_bytes, is_canonical_key_order,
+    CborInt, CodecError, ConstWriter, Reader, Token, WalkReader, Writer, canonical_key_cmp,
+    canonical_key_cmp_bytes, head_len, is_canonical_key_order,
 };
 
 const _: () = {
@@ -21,7 +21,48 @@ const _: () = {
     ]));
     assert!(!is_canonical_key_order(&["aa", "z"]));
     assert!(!is_canonical_key_order(&["a", "a"]));
+    assert!(head_len(0) == 1);
+    assert!(head_len(24) == 2);
+    assert!(head_len(256) == 3);
+    assert!(head_len(65_536) == 5);
+    assert!(head_len(u64::MAX) == 9);
 };
+
+const CONST_FRAME_LEN: usize = ConstWriter::<64>::new()
+    .begin_map(5)
+    .key("z")
+    .u64(42)
+    .key("aa")
+    .i64(-1)
+    .key("bb")
+    .begin_array(4)
+    .null()
+    .bool(true)
+    .f64(-0.0)
+    .bytes(&[0xde, 0xad])
+    .key("cc")
+    .str("ok")
+    .key("dd")
+    .i128(1_i128 << 63)
+    .finish_len();
+
+const CONST_FRAME: [u8; CONST_FRAME_LEN] = ConstWriter::<CONST_FRAME_LEN>::new()
+    .begin_map(5)
+    .key("z")
+    .u64(42)
+    .key("aa")
+    .i64(-1)
+    .key("bb")
+    .begin_array(4)
+    .null()
+    .bool(true)
+    .f64(-0.0)
+    .bytes(&[0xde, 0xad])
+    .key("cc")
+    .str("ok")
+    .key("dd")
+    .i128(1_i128 << 63)
+    .finish_array();
 
 #[test]
 fn pure_core_streaming_round_trip_and_bounds() {
@@ -91,4 +132,24 @@ fn pure_core_streaming_round_trip_and_bounds() {
         canonical_key_cmp("z", "aa"),
         canonical_key_cmp_bytes(b"z", b"aa")
     );
+
+    let mut cr = Reader::new(&CONST_FRAME);
+    let mut cm = cr.read_map().unwrap();
+    assert_eq!(cm.next_key_str(), Ok(Some("z")));
+    assert_eq!(cm.value_reader().unwrap().read_u64(), Ok(42));
+    assert_eq!(cm.next_key_str(), Ok(Some("aa")));
+    assert_eq!(cm.value_reader().unwrap().read_i64(), Ok(-1));
+    assert_eq!(cm.next_key_str(), Ok(Some("bb")));
+    let mut ca = cm.value_reader().unwrap().read_array().unwrap();
+    assert_eq!(ca.read_null(), Ok(()));
+    assert_eq!(ca.read_bool(), Ok(true));
+    assert_eq!(ca.read_f64().unwrap().to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(ca.read_bytes(), Ok(&[0xde, 0xad][..]));
+    ca.finish().unwrap();
+    assert_eq!(cm.next_key_str(), Ok(Some("cc")));
+    assert_eq!(cm.value_reader().unwrap().read_str(), Ok("ok"));
+    assert_eq!(cm.next_key_str(), Ok(Some("dd")));
+    assert_eq!(cm.value_reader().unwrap().read_i128(), Ok(1_i128 << 63));
+    cm.finish().unwrap();
+    cr.finish().unwrap();
 }

@@ -7,7 +7,7 @@ headers, closed error codes ([errors.md](errors.md)), golden vectors
 as the byte-exact contract for the native Rust `livery-os` and
 `livery-strongroom` crates.
 
-All structured objects encode with deterministic CBOR ([cbor.md](cbor.md))
+All structured objects encode with deterministic CBOR ([cbor.md](../../rust/cbor/spec/cbor.md))
 using integer-only schemas and 4-byte ASCII magic tags at array element `0`.
 Every digest inside CBOR objects and control records is a raw 32-byte `bstr(32)`.
 

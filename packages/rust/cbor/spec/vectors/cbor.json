@@ -488,7 +488,7 @@
         "ab": 2,
         "aa": 3
       },
-      "hex": "a361610162616103626162 02",
+      "hex": "a36161016261610362616202",
       "diagnostic": "{\"a\": 1, \"aa\": 3, \"ab\": 2}"
     },
     {
@@ -525,332 +525,293 @@
       ],
       "hex": "8401f93c0020f9bc00",
       "diagnostic": "[1, 1.0, -1, -1.0]"
+    },
+    {
+      "id": "depth-512-array",
+      "hex": "818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818100",
+      "diagnostic": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
     }
   ],
   "refusals": [
     {
       "id": "int-24-in-one-byte-not-shortest",
       "hex": "1801",
-      "reason": "not the shortest form",
       "code": "not_shortest_form"
     },
     {
       "id": "int-two-bytes-not-shortest",
       "hex": "190001",
-      "reason": "not the shortest form",
       "code": "not_shortest_form"
     },
     {
       "id": "int-four-bytes-not-shortest",
       "hex": "1a00000001",
-      "reason": "not the shortest form",
       "code": "not_shortest_form"
     },
     {
       "id": "int-eight-bytes-not-shortest",
       "hex": "1b0000000000000001",
-      "reason": "not the shortest form",
       "code": "not_shortest_form"
     },
     {
       "id": "text-length-not-shortest",
       "hex": "780161",
-      "reason": "not the shortest form",
       "code": "not_shortest_form"
     },
     {
       "id": "negative-not-shortest",
       "hex": "3800",
-      "reason": "not the shortest form",
       "code": "not_shortest_form"
     },
     {
       "id": "indefinite-bytes",
       "hex": "5fff",
-      "reason": "indefinite length",
       "code": "indefinite_length"
     },
     {
       "id": "indefinite-text",
       "hex": "7fff",
-      "reason": "indefinite length",
       "code": "indefinite_length"
     },
     {
       "id": "indefinite-array",
       "hex": "9fff",
-      "reason": "indefinite length",
       "code": "indefinite_length"
     },
     {
       "id": "indefinite-map",
       "hex": "bfff",
-      "reason": "indefinite length",
       "code": "indefinite_length"
     },
     {
       "id": "break-alone",
       "hex": "ff",
-      "reason": "indefinite length",
       "code": "indefinite_length"
     },
     {
       "id": "reserved-28",
       "hex": "1c",
-      "reason": "reserved additional information",
       "code": "reserved_additional_info"
     },
     {
       "id": "reserved-29",
       "hex": "1d",
-      "reason": "reserved additional information",
       "code": "reserved_additional_info"
     },
     {
       "id": "reserved-30",
       "hex": "1e",
-      "reason": "reserved additional information",
       "code": "reserved_additional_info"
     },
     {
       "id": "reserved-31-on-uint",
       "hex": "1f",
-      "reason": "reserved additional information",
       "code": "reserved_additional_info"
     },
     {
       "id": "reserved-28-on-simple",
       "hex": "fc",
-      "reason": "reserved additional information",
       "code": "reserved_additional_info"
     },
     {
       "id": "tag-0",
       "hex": "c074323031332d30332d32315432303a30343a30305a",
-      "reason": "tags are refused",
       "code": "tag_refused"
     },
     {
       "id": "tag-self-described",
       "hex": "d9d9f701",
-      "reason": "tags are refused",
       "code": "tag_refused"
     },
     {
       "id": "undefined",
       "hex": "f7",
-      "reason": "simple value",
       "code": "simple_value_refused"
     },
     {
       "id": "simple-16",
       "hex": "f0",
-      "reason": "simple value",
       "code": "simple_value_refused"
     },
     {
       "id": "simple-32",
       "hex": "f820",
-      "reason": "simple value",
       "code": "simple_value_refused"
     },
     {
       "id": "float-0-as-single",
       "hex": "fa00000000",
-      "reason": "float is not in its shortest form",
       "code": "float_not_shortest"
     },
     {
       "id": "float-negative-0-as-single",
       "hex": "fa80000000",
-      "reason": "float is not in its shortest form",
       "code": "float_not_shortest"
     },
     {
       "id": "float-negative-0-as-double",
       "hex": "fb8000000000000000",
-      "reason": "float is not in its shortest form",
       "code": "float_not_shortest"
     },
     {
       "id": "float-1-as-single",
       "hex": "fa3f800000",
-      "reason": "float is not in its shortest form",
       "code": "float_not_shortest"
     },
     {
       "id": "float-1-as-double",
       "hex": "fb3ff0000000000000",
-      "reason": "float is not in its shortest form",
       "code": "float_not_shortest"
     },
     {
       "id": "float-65536-as-double",
       "hex": "fb40f0000000000000",
-      "reason": "float is not in its shortest form",
       "code": "float_not_shortest"
     },
     {
       "id": "float-infinity-as-single",
       "hex": "fa7f800000",
-      "reason": "float is not in its shortest form",
       "code": "float_not_shortest"
     },
     {
       "id": "float-negative-infinity-as-single",
       "hex": "faff800000",
-      "reason": "float is not in its shortest form",
       "code": "float_not_shortest"
     },
     {
       "id": "float-half-subnormal-as-single",
       "hex": "fa33800000",
-      "reason": "float is not in its shortest form",
       "code": "float_not_shortest"
     },
     {
       "id": "nan-as-single",
       "hex": "fa7fc00000",
-      "reason": "NaN is not the canonical NaN",
       "code": "non_canonical_nan"
     },
     {
       "id": "nan-as-double",
       "hex": "fb7ff8000000000000",
-      "reason": "NaN is not the canonical NaN",
       "code": "non_canonical_nan"
     },
     {
       "id": "nan-half-with-payload",
       "hex": "f97e01",
-      "reason": "NaN is not the canonical NaN",
       "code": "non_canonical_nan"
     },
     {
       "id": "nan-half-signalling",
       "hex": "f97c01",
-      "reason": "NaN is not the canonical NaN",
       "code": "non_canonical_nan"
     },
     {
       "id": "map-key-integer",
       "hex": "a10102",
-      "reason": "map key is not a text string",
       "code": "map_key_not_text"
     },
     {
       "id": "map-key-bytes",
       "hex": "a1416101",
-      "reason": "map key is not a text string",
       "code": "map_key_not_text"
     },
     {
       "id": "map-keys-unsorted",
       "hex": "a2616201616102",
-      "reason": "map keys are not sorted",
       "code": "map_keys_not_sorted"
     },
     {
       "id": "map-keys-unsorted-length",
       "hex": "a262616101617a02",
-      "reason": "map keys are not sorted",
       "code": "map_keys_not_sorted"
     },
     {
       "id": "map-key-duplicate",
       "hex": "a2616101616102",
-      "reason": "duplicate map key",
       "code": "duplicate_map_key"
     },
     {
       "id": "text-invalid-utf8",
       "hex": "62c328",
-      "reason": "not valid UTF-8",
       "code": "invalid_utf8"
     },
     {
       "id": "text-encoded-surrogate",
       "hex": "63eda080",
-      "reason": "not valid UTF-8",
       "code": "invalid_utf8"
     },
     {
       "id": "map-key-invalid-utf8",
       "hex": "a162c32801",
-      "reason": "not valid UTF-8",
       "code": "invalid_utf8"
     },
     {
       "id": "truncated-text",
       "hex": "6261",
-      "reason": "truncated",
       "code": "truncated"
     },
     {
       "id": "truncated-bytes-uint64-max",
       "hex": "5bffffffffffffffff",
-      "reason": "truncated",
       "code": "truncated"
     },
     {
       "id": "truncated-text-uint64-max",
       "hex": "7bffffffffffffffff",
-      "reason": "truncated",
       "code": "truncated"
     },
     {
       "id": "truncated-array",
       "hex": "8201",
-      "reason": "truncated",
       "code": "truncated"
     },
     {
       "id": "truncated-array-uint64-max",
       "hex": "9bffffffffffffffff",
-      "reason": "truncated",
       "code": "truncated"
     },
     {
       "id": "truncated-argument",
       "hex": "1a0000",
-      "reason": "truncated",
       "code": "truncated"
     },
     {
       "id": "truncated-map-value",
       "hex": "a16161",
-      "reason": "truncated",
       "code": "truncated"
     },
     {
       "id": "truncated-map-uint64-max",
       "hex": "bbffffffffffffffff",
-      "reason": "truncated",
       "code": "truncated"
     },
     {
       "id": "empty-input",
       "hex": "",
-      "reason": "truncated",
       "code": "truncated"
     },
     {
       "id": "trailing-bytes",
       "hex": "0101",
-      "reason": "trailing bytes",
       "code": "trailing_bytes"
     },
     {
       "id": "encode-integer-past-64-bits",
       "value": 18446744073709551616,
-      "reason": "integer past 64 bits",
       "code": "integer_out_of_range"
     },
     {
       "id": "encode-integer-below-64-bits",
       "value": -18446744073709551617,
-      "reason": "integer past 64 bits",
       "code": "integer_out_of_range"
+    },
+    {
+      "id": "depth-513-array",
+      "hex": "81818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818100",
+      "code": "max_depth_exceeded"
+    },
+    {
+      "id": "depth-513-map",
+      "hex": "a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a16161a1616100",
+      "code": "max_depth_exceeded"
     }
   ]
 }

@@ -65,5 +65,6 @@ def test_the_public_surface_is_pinned() -> None:
 
 
 def test_the_spec_and_its_vectors_are_beside_the_package() -> None:
-    assert (PACKAGE / "spec" / "cbor.md").is_file()
-    assert (PACKAGE / "spec" / "vectors" / "cbor.json").is_file()
+    spec = PACKAGE.parent / "rust" / "cbor" / "spec"
+    assert (spec / "cbor.md").is_file()
+    assert (spec / "vectors" / "cbor.json").is_file()

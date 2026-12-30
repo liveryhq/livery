@@ -98,22 +98,22 @@ holds the value, by rule 7.
 
 ## Refusals
 
-| Input | Rule |
-| --- | --- |
-| `1801`, `190001`, `1a00000001`, `1b0000000000000001`, `780161` | not the shortest form |
-| `5fff`, `7fff`, `9fff`, `bfff`, `ff` | indefinite length |
-| `1c`, `1d`, `1e`, `1f`, `fc` | reserved additional information |
-| `c074…`, `d9d9f7…` | tags are refused |
-| `f7`, `f0`, `f820` | simple value |
-| `fa3f800000`, `fa80000000`, `fa33800000`, `fb3ff0000000000000` | float is not in its shortest form |
-| `fa7fc00000`, `fb7ff8000000000000`, `f97e01` | NaN is not the canonical NaN |
-| `a10102`, `a1416101` | map key is not a text string |
-| `a26162016161 02` | map keys are not sorted |
-| `a26161016161 02` | duplicate map key |
-| `62c328`, `63eda080` | not valid UTF-8 |
-| `6261`, `8201`, `1a0000`, `5bffffffffffffffff`, `9bffffffffffffffff`, an empty input | truncated |
-| `0101` | trailing bytes |
-| an integer past 2^64 - 1 or below -2^64, on encode | integer past 64 bits |
-| a map key that is not text, on encode | map key is not a text string |
-| a value of another type, on encode | no canonical form |
-| a 513th level of nesting, either way | nesting deeper than 512 |
+| Input | Code | Rule |
+| --- | --- | --- |
+| `1801`, `190001`, `1a00000001`, `1b0000000000000001`, `780161` | `not_shortest_form` | not the shortest form |
+| `5fff`, `7fff`, `9fff`, `bfff`, `ff` | `indefinite_length` | indefinite length |
+| `1c`, `1d`, `1e`, `1f`, `fc` | `reserved_additional_info` | reserved additional information |
+| `c074...`, `d9d9f7...` | `tag_refused` | tags are refused |
+| `f7`, `f0`, `f820` | `simple_value_refused` | simple value |
+| `fa3f800000`, `fa80000000`, `fa33800000`, `fb3ff0000000000000` | `float_not_shortest` | float is not in its shortest form |
+| `fa7fc00000`, `fb7ff8000000000000`, `f97e01` | `non_canonical_nan` | NaN is not the canonical NaN |
+| `a10102`, `a1416101` | `map_key_not_text` | map key is not a text string |
+| `a2616201616102` | `map_keys_not_sorted` | map keys are not sorted |
+| `a2616101616102` | `duplicate_map_key` | duplicate map key |
+| `62c328`, `63eda080` | `invalid_utf8` | not valid UTF-8 |
+| `6261`, `8201`, `1a0000`, `5bffffffffffffffff`, `9bffffffffffffffff`, an empty input | `truncated` | truncated |
+| `0101` | `trailing_bytes` | trailing bytes |
+| an integer past 2^64 - 1 or below -2^64, on encode | `integer_out_of_range` | integer past 64 bits |
+| a map key that is not text, on encode | `map_key_not_text` | map key is not a text string |
+| a value of another type, on encode | `unsupported_type` | no canonical form |
+| a 513th level of nesting, either way | `max_depth_exceeded` | nesting deeper than 512 |

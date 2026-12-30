@@ -1,8 +1,8 @@
 """The golden vectors under spec/vectors drive these tests.
 
 The vector file is data: a case pins the one encoding of a value, a
-refusal pins the rule that rejects an input, by a phrase the error
-must contain. A vector added to the file is a test added here, by
+refusal pins the rule that rejects an input, by its closed `.code`.
+A vector added to the file is a test added here, by
 parametrisation, and a second implementation runs the same file.
 """
 
@@ -17,7 +17,14 @@ import pytest
 
 from livery.strongroom.cbor import CodecError, decode, encode
 
-VECTORS = Path(__file__).resolve().parents[1] / "spec" / "vectors" / "cbor.json"
+VECTORS = (
+    Path(__file__).resolve().parents[2]
+    / "rust"
+    / "cbor"
+    / "spec"
+    / "vectors"
+    / "cbor.json"
+)
 
 
 def _load() -> dict[str, list[dict[str, Any]]]:
@@ -30,7 +37,8 @@ def _params(key: str) -> list[Any]:
 
 
 def _hex(text: str) -> bytes:
-    return bytes.fromhex(text.replace(" ", ""))
+    assert " " not in text
+    return bytes.fromhex(text)
 
 
 # Refusals first: a decoder that admits a second encoding of a value is
@@ -58,7 +66,7 @@ def test_round_trips_to_the_same_bytes(case: dict[str, Any]) -> None:
     "case", [c for c in _params("cases") if "value" in c.values[0]]
 )
 def test_encodes_the_value_to_the_pinned_bytes(case: dict[str, Any]) -> None:
-    assert encode(case["value"]).hex() == case["hex"].replace(" ", "")
+    assert encode(case["value"]).hex() == case["hex"]
 
 
 @pytest.mark.parametrize(
@@ -101,7 +109,12 @@ def test_every_vector_has_an_id_and_a_rule_or_bytes() -> None:
     assert len(ids) == len(set(ids))
     for case in loaded["cases"]:
         assert "hex" in case and "diagnostic" in case
+        assert " " not in case["hex"]
     for case in loaded["refusals"]:
         assert (
-            "code" in case and "reason" in case and ("hex" in case) != ("value" in case)
+            "code" in case
+            and "reason" not in case
+            and ("hex" in case) != ("value" in case)
         )
+        if "hex" in case:
+            assert " " not in case["hex"]

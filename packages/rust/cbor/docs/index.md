@@ -33,8 +33,8 @@ The crate enables `#![no_std]`, forbids `unsafe`, inherits workspace lints, enfo
   `encode`, `encode_into`, `encode_into_slice`, `decode`, and `Reader::read_value`.
 - `default-features = false`: compiles on pure `core` with no global allocator
   (`Reader`, `ArrayReader`, `MapReader`, `WalkReader`, `Token`, `Writer::new_slice`,
-  `CborInt`, `CodecError`, `canonical_key_cmp`, `canonical_key_cmp_bytes`, and
-  `is_canonical_key_order`).
+  `ConstWriter`, `head_len`, `CborInt`, `CodecError`, `canonical_key_cmp`,
+  `canonical_key_cmp_bytes`, and `is_canonical_key_order`).
 
 ```toml
 [dependencies]
@@ -60,6 +60,9 @@ livery-cbor = { version = "0.3", default-features = false, features = ["alloc"] 
   `MapWriter` checks canonical key order before writing bytes and provides typed entry
   helpers (`write_u64`, `write_str`, `write_bytes`, `write_raw_entry`, `write_array`,
   `write_map`, etc.).
+- `ConstWriter<const CAP: usize, const DEPTH: usize = 16>` and `const fn head_len`
+  enable compile-time deterministic CBOR frame generation in `const` contexts with
+  both atomic `try_*` APIs and chainable `finish_len` / `finish_array` builders.
 
 `tests/zero_alloc.rs` asserts allocation counts using a `#[global_allocator]` wrapper,
 and `tests/core_only.rs` exercises the allocator-free `core` surface.
@@ -82,8 +85,9 @@ than the destination buffer.
 
 ## Formal verification
 
-`src/lib.rs` defines 19 inline `#[cfg(kani)]` proofs executed by `fm lint.kani` with
-zero extra crate dependencies:
+The crate owns `spec/cbor.md` and `spec/vectors/cbor.json`. `src/lib.rs` defines 20
+inline `#[cfg(kani)]` proofs executed by `fm lint.kani` with zero extra crate
+dependencies:
 
 - Integer range and shortest-head bijection across all `i128` values and 1..=9-byte
   major 0 and major 1 frames, including `TrailingBytes` rejection.
@@ -112,3 +116,5 @@ zero extra crate dependencies:
   `WalkReader::<3>` progression, plus 2-entry
   `MapWriter` canonical ordering, rollback on duplicate or unsorted 0..=2-byte ASCII
   keys, and exact canonical map-frame output.
+- `ConstWriter` equivalence across integer headers, all `2^64` `f64` bit patterns,
+  `BufferTooSmall` atomicity, and 2-entry canonical map-key ordering/rollback.
