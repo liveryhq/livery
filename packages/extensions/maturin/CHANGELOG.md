@@ -9,6 +9,20 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- Adopt 8-host ABI taxonomy, ELF inspection, and unified Requirement by @willemkokke
+- Replace JSON state files with atomic state.cbor, delete legacy shims, and add arm64 PE trampoline by @willemkokke
+- Add maturin Python wrapper at packages/python/cbor by @willemkokke
+- Declare LLVM_PROFILE_FILE={devnull} in maturin extension by @willemkokke
+- Pin manylinux_2_28 floor and use host maturin builds on local macOS desks by @willemkokke
+
+### Changed
+
+- Move PyO3 pymethods coverage stub filter from coverage to maturin by @willemkokke
+
 ## [0.1.6] - 2026-12-29
 
 ### Added
