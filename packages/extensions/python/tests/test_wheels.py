@@ -284,14 +284,24 @@ def test_run_wheel_passes_per_interpreter_cibw(
     )
     assert last_env["CIBW_BUILD"] == "cp312-* cp314t-*"
     assert last_env["CMAKE_ARGS"] == "-DEXISTING=1 -DLIVERY_STABLE_ABI=OFF"
+    assert last_env["CIBW_MANYLINUX_X86_64_IMAGE"] == "manylinux_2_28"
+    assert last_env["CIBW_MANYLINUX_AARCH64_IMAGE"] == "manylinux_2_28"
+    assert last_env["CIBW_MUSLLINUX_X86_64_IMAGE"] == "musllinux_1_2"
+    assert last_env["CIBW_MUSLLINUX_AARCH64_IMAGE"] == "musllinux_1_2"
     assert calls[0][1][:2] == ("tool", "run")
 
-    # Preserve wildcard CIBW_BUILD on single-pass non-one_host_wheel builds.
+    # Preserve wildcard CIBW_BUILD and explicit image overrides.
     monkeypatch.setenv("CIBW_BUILD", "cp3*-*")
     wildcard_env = _wheels.run_wheel_passes(
-        pkg, passes, tmp_path / "dist2", env={}, builder="cibuildwheel"
+        pkg,
+        passes,
+        tmp_path / "dist2",
+        env={"CIBW_MANYLINUX_X86_64_IMAGE": "manylinux_2_34"},
+        builder="cibuildwheel",
     )
     assert wildcard_env["CIBW_BUILD"] == "cp3*-*"
+    assert wildcard_env["CIBW_MANYLINUX_X86_64_IMAGE"] == "manylinux_2_34"
+    assert wildcard_env["CIBW_MANYLINUX_AARCH64_IMAGE"] == "manylinux_2_28"
 
     # one_host_wheel targets wheel_pass.build_python (not the running interpreter).
     monkeypatch.delenv("CIBW_BUILD", raising=False)
