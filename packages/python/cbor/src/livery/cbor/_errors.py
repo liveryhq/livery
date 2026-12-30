@@ -46,7 +46,7 @@ ErrorCode: TypeAlias = Literal[
 ReadableBuffer: TypeAlias = "bytes | bytearray | memoryview[int]"
 """Buffer types accepted by decoders and validators."""
 
-WriteableBuffer: TypeAlias = "bytearray | memoryview[int]"
+WritableBuffer: TypeAlias = "bytearray | memoryview[int]"
 """Mutable byte buffer types accepted by ``encode_into`` and ``Writer.finish_into``."""
 
 

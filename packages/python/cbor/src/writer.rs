@@ -362,7 +362,7 @@ impl WriterState {
         let key_str = extract_utf8(py, str_obj)?;
         let offset = self.buf.len();
         if let Some(prev) = &frame.prev_key {
-            match canonical_key_cmp(prev, key_str) {
+            match canonical_key_cmp(prev.as_bytes(), key_str.as_bytes()) {
                 Ordering::Less => {}
                 Ordering::Equal => {
                     return Err(codec_err_to_py(py, &CodecError::DuplicateMapKey { offset }));
@@ -583,11 +583,6 @@ pub(crate) struct PyArrayWriter {
 #[pymethods]
 impl PyArrayWriter {
     #[getter]
-    fn length(&self) -> u64 {
-        self.length
-    }
-
-    #[getter]
     fn remaining(&self) -> u64 {
         let guard = self.state.lock().unwrap();
         if guard.frames.len() >= self.depth && guard.frames[self.depth - 1].id == self.frame_id {
@@ -710,11 +705,6 @@ pub(crate) struct PyMapWriter {
 
 #[pymethods]
 impl PyMapWriter {
-    #[getter]
-    fn length(&self) -> u64 {
-        self.length
-    }
-
     #[getter]
     fn remaining(&self) -> u64 {
         let guard = self.state.lock().unwrap();

@@ -77,21 +77,21 @@ pub(crate) fn shift_codec_err_to_py(py: Python<'_>, err: &CodecError, base: usiz
             offset: base.saturating_add(offset),
         },
         CodecError::Truncated {
-            wanted,
-            left,
+            expected,
+            actual,
             offset,
         } => CodecError::Truncated {
-            wanted,
-            left,
+            expected,
+            actual,
             offset: base.saturating_add(offset),
         },
         CodecError::UnexpectedKind {
             expected,
-            found,
+            actual,
             offset,
         } => CodecError::UnexpectedKind {
             expected,
-            found,
+            actual,
             offset: base.saturating_add(offset),
         },
         _ => return custom_codec_err(py, err.to_string(), err.code(), shifted_offset),

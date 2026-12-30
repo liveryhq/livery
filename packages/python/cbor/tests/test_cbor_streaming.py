@@ -13,7 +13,8 @@ import livery.cbor as cbor
 
 def test_raw_properties_equality_hash_repr_and_splicing() -> None:
     raw_a = cbor.Raw(cbor.encode({"z": 1, "aa": [True, None]}))
-    raw_b = cbor.Raw(bytearray(raw_a.data))
+    raw_b = cbor.Raw(bytearray(bytes(raw_a)))
+    assert not hasattr(raw_a, "data")
     raw_c = cbor.Raw(cbor.encode(42))
     raw_empty_arr = cbor.Raw(b"\x80")
     raw_empty_map = cbor.Raw(b"\xa0")
@@ -84,14 +85,15 @@ def test_reader_scalars_containers_iteration_and_skip_remaining() -> None:
     )
     with cbor.Reader(payload) as r:
         assert r.offset == 0
-        assert r.remaining == payload
+        assert r.remaining_bytes == payload
+        assert not hasattr(r, "remaining")
         assert not r.is_eof
         assert r.peek_kind() == "map"
         with r.read_map() as m:
             assert len(m) == 10
-            assert m.len == 10
+            assert not hasattr(m, "len")
+            assert not hasattr(m, "is_empty")
             assert m.remaining == 10
-            assert not m.is_empty
 
             assert m.next_key() == "a"
             assert m.peek_kind() == "null"
@@ -114,8 +116,8 @@ def test_reader_scalars_containers_iteration_and_skip_remaining() -> None:
             assert m.next_key() == "i"
             with m.read_array() as a:
                 assert len(a) == 10
-                assert a.len == 10
-                assert not a.is_empty
+                assert not hasattr(a, "len")
+                assert not hasattr(a, "is_empty")
                 assert a.peek_kind() == "null"
                 a.read_null()
                 assert a.read_bool() is False
@@ -145,12 +147,12 @@ def test_reader_scalars_containers_iteration_and_skip_remaining() -> None:
     with cbor.Reader(memoryview(b"\x02")) as r_mv:
         assert r_mv.read_int() == 2
 
-    # ArrayReader.read_value/read_raw/skip_item and MapReader.skip_item/read_value
+    # ArrayReader.read_value/read_raw/skip and MapReader.skip/read_value
     arr_bytes = cbor.encode([1, 2, 3, [4], {"a": 5}])
     with cbor.Reader(arr_bytes) as r, r.read_array() as a:
         assert a.read_value() == 1
         assert a.read_raw() == cbor.Raw(b"\x02")
-        a.skip_item()
+        a.skip()
         assert a.read_value() == [4]
         with a.read_map() as m:
             assert m.next_key() == "a"
@@ -228,15 +230,15 @@ def test_reader_scalars_containers_iteration_and_skip_remaining() -> None:
             _ = a_dc.read_value()
         assert exc_info.value.code == "max_depth_exceeded"
 
-    # MapReader.skip_item + empty containers
+    # MapReader.skip + empty containers
     with cbor.Reader(cbor.encode({"a": 1})) as r, r.read_map() as m:
         assert m.next_key() == "a"
-        m.skip_item()
+        m.skip()
     with cbor.Reader(b"\x80") as r, r.read_array() as a:
-        assert a.is_empty
+        assert len(a) == 0
         assert list(a) == []
     with cbor.Reader(b"\xa0") as r, r.read_map() as m:
-        assert m.is_empty
+        assert len(m) == 0
         assert list(m) == []
 
 
@@ -331,7 +333,7 @@ def test_reader_errors_and_offset_shifting() -> None:
         rm.read_map() as m,
     ):
         assert m.next_key() == "a"
-        m.skip_item()
+        m.skip()
     assert exc_info.value.code == "container_length_mismatch"
 
     with cbor.Reader(cbor.encode({"a": 1})) as rm, rm.read_map() as m:
@@ -372,14 +374,14 @@ def test_reader_errors_and_offset_shifting() -> None:
         assert exc_info.value.code == expected_code
         assert exc_info.value.offset is not None and exc_info.value.offset >= 1
 
-    # Shifted non-positional error (max_depth_exceeded) via skip_item inside array
+    # Shifted non-positional error (max_depth_exceeded) via skip inside array
     too_deep = b"\x81" * (cbor.MAX_DEPTH + 2) + b"\x00"
     with (
         pytest.raises(cbor.CodecError) as exc_info,
         cbor.Reader(too_deep) as rs,
         rs.read_array() as a,
     ):
-        a.skip_item()
+        a.skip()
     assert exc_info.value.code == "max_depth_exceeded"
 
     # Shifted unexpected_kind and unexpected_byte_length inside array
@@ -440,14 +442,14 @@ def test_writer_full_api_transactional_rollback_and_errors() -> None:
         assert w.bytes_written == 0
         with w.write_map(2) as m:
             assert len(m) == 2
-            assert m.length == 2
+            assert not hasattr(m, "length")
             assert m.remaining == 2
             m.write_entry("z", raw_frag)
             assert m.remaining == 1
             m.write_key("aa")
             with m.write_array(8) as a:
                 assert len(a) == 8
-                assert a.length == 8
+                assert not hasattr(a, "length")
                 assert a.remaining == 8
                 a.write_null()
                 a.write_bool(True)
@@ -700,7 +702,7 @@ def test_multithreaded_encode_decode_validate() -> None:
             cbor.decode(data) == {"i": idx, "p": payload}
             and cbor.decode(encoded) == payload
             and shared_raw.decode() == payload
-            and shared_raw.data == encoded
+            and bytes(shared_raw) == encoded
             and shared_raw.kind == "map"
         )
 

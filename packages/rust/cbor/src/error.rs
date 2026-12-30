@@ -1,58 +1,5 @@
 use core::fmt;
 
-/// Canonical 65-bit CBOR integer preserving its major-type representation.
-///
-/// Storing major type 0 and major type 1 separately lets callers and FFI bindings
-/// convert values directly to `u64` or `i64` without 128-bit arithmetic on the hot path.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum CborInt {
-    /// Major type 0 unsigned integer (`0 ..= 2^64 - 1`).
-    Uint(u64),
-    /// Major type 1 negative integer (`-1 - i128::from(n)`, spanning `-2^64 ..= -1`).
-    Nint(u64),
-}
-
-impl CborInt {
-    /// Return the exact integer value as `i128`.
-    #[inline]
-    pub const fn as_i128(self) -> i128 {
-        match self {
-            Self::Uint(u) => u as i128,
-            Self::Nint(n) => -1_i128 - (n as i128),
-        }
-    }
-
-    /// Return the value as `u64` when it is non-negative (major type 0).
-    #[inline]
-    pub const fn as_u64(self) -> Option<u64> {
-        match self {
-            Self::Uint(u) => Some(u),
-            Self::Nint(_) => None,
-        }
-    }
-
-    /// Return the value as `i64` when it fits in `i64::MIN..=i64::MAX`.
-    #[inline]
-    pub const fn as_i64(self) -> Option<i64> {
-        match self {
-            Self::Uint(u) => {
-                if u <= i64::MAX as u64 {
-                    Some(u as i64)
-                } else {
-                    None
-                }
-            }
-            Self::Nint(n) => {
-                if n <= i64::MAX as u64 {
-                    Some(-1_i64 - (n as i64))
-                } else {
-                    None
-                }
-            }
-        }
-    }
-}
-
 /// Logical kind of a CBOR data item in the deterministic subset.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ItemKind {
@@ -169,9 +116,9 @@ pub enum CodecError {
     /// Input ended before the item or declared payload finished.
     Truncated {
         /// Number of bytes required.
-        wanted: u64,
+        expected: u64,
         /// Number of bytes remaining in the input.
-        left: usize,
+        actual: usize,
         /// Byte offset where the bytes were expected.
         offset: usize,
     },
@@ -195,7 +142,7 @@ pub enum CodecError {
         /// Expected item kind.
         expected: ItemKind,
         /// Actual item kind found in the input.
-        found: ItemKind,
+        actual: ItemKind,
         /// Byte offset of the item head.
         offset: usize,
     },
@@ -345,12 +292,12 @@ impl fmt::Display for CodecError {
                 "invalid UTF-8 in CBOR text payload starting at offset {offset}"
             ),
             Self::Truncated {
-                wanted,
-                left,
+                expected,
+                actual,
                 offset,
             } => write!(
                 f,
-                "truncated CBOR input at offset {offset}: needed {wanted} byte(s), only {left} remaining"
+                "truncated CBOR input at offset {offset}: needed {expected} byte(s), only {actual} remaining"
             ),
             Self::TrailingBytes { offset } => write!(
                 f,
@@ -365,11 +312,11 @@ impl fmt::Display for CodecError {
             }
             Self::UnexpectedKind {
                 expected,
-                found,
+                actual,
                 offset,
             } => write!(
                 f,
-                "expected CBOR {expected}, found {found} at offset {offset}"
+                "expected CBOR {expected}, found {actual} at offset {offset}"
             ),
             Self::IntegerNarrowing {
                 target,

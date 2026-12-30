@@ -6,7 +6,7 @@ use crate::decode::{
     Decoder, SimpleScalar, StepItem, bounded_container_capacity, valid_utf8_as_bytes,
     valid_utf8_as_str, validate_utf8,
 };
-use crate::error::{CborInt, CodecError, ItemKind};
+use crate::error::{CodecError, ItemKind};
 #[cfg(feature = "alloc")]
 use crate::value::Value;
 use crate::{
@@ -68,9 +68,9 @@ fn unexpected_after_head(
     expected: ItemKind,
 ) -> CodecError {
     match read_kind_after_head(dec, major, info, offset) {
-        Ok(found) => CodecError::UnexpectedKind {
+        Ok(actual) => CodecError::UnexpectedKind {
             expected,
-            found,
+            actual,
             offset,
         },
         Err(err) => err,
@@ -238,7 +238,7 @@ impl<'a> Reader<'a> {
 
     /// Return the unconsumed byte slice remaining in the input buffer.
     #[inline]
-    pub fn remaining(&self) -> &'a [u8] {
+    pub fn remaining_bytes(&self) -> &'a [u8] {
         self.dec.remaining_slice()
     }
 
@@ -282,8 +282,8 @@ impl<'a> Reader<'a> {
         if self.incomplete || self.ready {
             if self.ready && self.dec.pos() == 0 && self.dec.remaining() == 0 {
                 return Err(CodecError::Truncated {
-                    wanted: 1,
-                    left: 0,
+                    expected: 1,
+                    actual: 0,
                     offset: 0,
                 });
             }
@@ -351,12 +351,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Read a CBOR integer preserving its major type (`Uint(u64)` or `Nint(u64)`).
+    /// Read a CBOR integer in `-2^64 ..= 2^64 - 1`.
     ///
     /// # Errors
     ///
     /// Returns [`CodecError`] if the next item is not an integer or is invalid.
-    pub fn read_cbor_int(&mut self) -> Result<CborInt, CodecError> {
+    pub fn read_i128(&mut self) -> Result<i128, CodecError> {
         self.ensure_ready()?;
         let start = self.dec.pos();
         let head = self.dec.take_byte()?;
@@ -367,9 +367,9 @@ impl<'a> Reader<'a> {
                 Ok(argument) => {
                     self.ready = false;
                     let value = if major == MAJOR_UINT {
-                        CborInt::Uint(argument)
+                        i128::from(argument)
                     } else {
-                        CborInt::Nint(argument)
+                        -1_i128 - i128::from(argument)
                     };
                     Ok(value)
                 }
@@ -383,15 +383,6 @@ impl<'a> Reader<'a> {
             self.dec.set_pos(start);
             Err(err)
         }
-    }
-
-    /// Read a CBOR integer in `-2^64 ..= 2^64 - 1`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError`] if the next item is not an integer or is invalid.
-    pub fn read_i128(&mut self) -> Result<i128, CodecError> {
-        self.read_cbor_int().map(CborInt::as_i128)
     }
 
     fn read_narrow_int<T: TryFrom<i128>>(&mut self, target: &'static str) -> Result<T, CodecError> {
@@ -606,13 +597,13 @@ impl<'a> Reader<'a> {
             let item_weight: u64 = if expected_major == MAJOR_MAP { 2 } else { 1 };
             let added = count.saturating_mul(item_weight);
             let min_needed = self.owed_bytes.saturating_add(added);
-            let left = self.dec.remaining();
-            if min_needed > left as u64 {
+            let actual = self.dec.remaining();
+            if min_needed > actual as u64 {
                 let err_offset = self.dec.pos();
                 self.dec.set_pos(start);
                 return Err(CodecError::Truncated {
-                    wanted: min_needed,
-                    left,
+                    expected: min_needed,
+                    actual,
                     offset: err_offset,
                 });
             }
@@ -689,7 +680,7 @@ impl<'a> Reader<'a> {
     ///
     /// Returns [`CodecError`] if the item or any nested item is truncated, exceeds
     /// [`MAX_DEPTH`], or violates any RFC 8949 section 4.2.1 canonical rule.
-    pub fn read_raw_item(&mut self) -> Result<&'a [u8], CodecError> {
+    pub fn read_raw(&mut self) -> Result<&'a [u8], CodecError> {
         self.ensure_ready()?;
         let start = self.dec.pos();
         if let Err(err) = scan_raw_item(&mut self.dec, self.depth, self.owed_bytes) {
@@ -707,12 +698,12 @@ impl<'a> Reader<'a> {
     ///
     /// Returns [`CodecError`] if the item or any nested item is truncated, exceeds
     /// [`MAX_DEPTH`], or violates any RFC 8949 section 4.2.1 canonical rule.
-    pub fn skip_item(&mut self) -> Result<(), CodecError> {
-        self.read_raw_item().map(|_| ())
+    pub fn skip(&mut self) -> Result<(), CodecError> {
+        self.read_raw().map(|_| ())
     }
 
     #[cfg(kani)]
-    pub(crate) fn read_raw_item_non_float(&mut self) -> Result<&'a [u8], CodecError> {
+    pub(crate) fn read_raw_non_float(&mut self) -> Result<&'a [u8], CodecError> {
         self.ensure_ready()?;
         let start = self.dec.pos();
         match self.dec.next_item_non_float(self.depth, self.owed_bytes) {
@@ -775,7 +766,7 @@ impl<'r, 'a> ArrayReader<'r, 'a> {
         let ancestors_owed = self.reader.owed_bytes - self.remaining;
         let unclaimed = self
             .reader
-            .remaining()
+            .remaining_bytes()
             .len()
             .saturating_sub(usize::try_from(ancestors_owed).unwrap_or(usize::MAX));
         bounded_container_capacity(self.remaining, unclaimed, 1)
@@ -805,89 +796,20 @@ impl<'r, 'a> ArrayReader<'r, 'a> {
         Ok(Some(self.reader))
     }
 
-    fn expect_item(&mut self) -> Result<&mut Reader<'a>, CodecError> {
+    /// Advance to the next array element and return a mutable handle to read it,
+    /// refusing end-of-array.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError::ContainerLengthMismatch`] when no declared elements remain
+    /// or when the previously returned element has not yet been consumed.
+    pub fn item(&mut self) -> Result<&mut Reader<'a>, CodecError> {
         let len = self.len;
         self.next_item()?
             .ok_or(CodecError::ContainerLengthMismatch {
                 expected: len,
                 actual: len + 1,
             })
-    }
-
-    /// Read the next element as `null`.
-    pub fn read_null(&mut self) -> Result<(), CodecError> {
-        self.expect_item()?.read_null()
-    }
-
-    /// Read the next element as a boolean.
-    pub fn read_bool(&mut self) -> Result<bool, CodecError> {
-        self.expect_item()?.read_bool()
-    }
-
-    /// Read the next element as a [`CborInt`].
-    pub fn read_cbor_int(&mut self) -> Result<CborInt, CodecError> {
-        self.expect_item()?.read_cbor_int()
-    }
-
-    /// Read the next element as a `u64`.
-    pub fn read_u64(&mut self) -> Result<u64, CodecError> {
-        self.expect_item()?.read_u64()
-    }
-
-    /// Read the next element as an `i64`.
-    pub fn read_i64(&mut self) -> Result<i64, CodecError> {
-        self.expect_item()?.read_i64()
-    }
-
-    /// Read the next element as an `i128`.
-    pub fn read_i128(&mut self) -> Result<i128, CodecError> {
-        self.expect_item()?.read_i128()
-    }
-
-    /// Read the next element as an `f64`.
-    pub fn read_f64(&mut self) -> Result<f64, CodecError> {
-        self.expect_item()?.read_f64()
-    }
-
-    /// Read the next element as a borrowed byte string.
-    pub fn read_bytes(&mut self) -> Result<&'a [u8], CodecError> {
-        self.expect_item()?.read_bytes()
-    }
-
-    /// Read the next element as a fixed-length borrowed byte array.
-    pub fn read_byte_array<const N: usize>(&mut self) -> Result<&'a [u8; N], CodecError> {
-        self.expect_item()?.read_byte_array::<N>()
-    }
-
-    /// Read the next element as a borrowed UTF-8 text string.
-    pub fn read_str(&mut self) -> Result<&'a str, CodecError> {
-        self.expect_item()?.read_str()
-    }
-
-    /// Decode the next element into an owned [`Value`] in a single pass.
-    #[cfg(feature = "alloc")]
-    pub fn read_value(&mut self) -> Result<Value, CodecError> {
-        self.expect_item()?.read_value()
-    }
-
-    /// Validate and return the next element as a raw canonical byte slice.
-    pub fn read_raw_item(&mut self) -> Result<&'a [u8], CodecError> {
-        self.expect_item()?.read_raw_item()
-    }
-
-    /// Validate and skip the next element.
-    pub fn skip_item(&mut self) -> Result<(), CodecError> {
-        self.expect_item()?.skip_item()
-    }
-
-    /// Enter the next element as a nested array.
-    pub fn read_array(&mut self) -> Result<ArrayReader<'_, 'a>, CodecError> {
-        self.expect_item()?.read_array()
-    }
-
-    /// Enter the next element as a nested map.
-    pub fn read_map(&mut self) -> Result<MapReader<'_, 'a>, CodecError> {
-        self.expect_item()?.read_map()
     }
 
     /// Confirm all declared elements were consumed and close the array cursor.
@@ -950,24 +872,13 @@ impl<'r, 'a> MapReader<'r, 'a> {
         let ancestors_owed = self.reader.owed_bytes - (self.remaining * 2);
         let unclaimed = self
             .reader
-            .remaining()
+            .remaining_bytes()
             .len()
             .saturating_sub(usize::try_from(ancestors_owed).unwrap_or(usize::MAX));
         bounded_container_capacity(self.remaining, unclaimed, 2)
     }
 
-    /// Read and canonically validate the next map key as a borrowed `&'a str`.
-    ///
-    /// Returns `Ok(None)` after every declared entry has been consumed. Call
-    /// [`MapReader::value_reader`] to read the associated value before requesting the
-    /// next key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::MapKeyNotText`], [`CodecError::InvalidUtf8`],
-    /// [`CodecError::DuplicateMapKey`], [`CodecError::MapKeysNotSorted`], or
-    /// [`CodecError::ContainerLengthMismatch`] when a previous value was not consumed.
-    pub fn next_key_str(&mut self) -> Result<Option<&'a str>, CodecError> {
+    fn next_key(&mut self) -> Result<Option<&'a str>, CodecError> {
         if self.reader.ready || self.reader.incomplete {
             return Err(CodecError::ContainerLengthMismatch {
                 expected: 1,
@@ -997,29 +908,17 @@ impl<'r, 'a> MapReader<'r, 'a> {
         }
     }
 
-    /// Return the cursor positioned at the value for the key just read by
-    /// [`MapReader::next_key_str`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::ContainerLengthMismatch`] if no key is currently active.
-    pub fn value_reader(&mut self) -> Result<&mut Reader<'a>, CodecError> {
-        if !self.reader.ready || self.reader.incomplete {
-            return Err(CodecError::ContainerLengthMismatch {
-                expected: 1,
-                actual: 0,
-            });
-        }
-        Ok(self.reader)
-    }
-
     /// Read the next canonical map key and return it paired with its value cursor.
     ///
+    /// Returns `Ok(None)` after every declared entry has been consumed.
+    ///
     /// # Errors
     ///
-    /// Propagates any error from [`MapReader::next_key_str`].
+    /// Returns [`CodecError::MapKeyNotText`], [`CodecError::InvalidUtf8`],
+    /// [`CodecError::DuplicateMapKey`], [`CodecError::MapKeysNotSorted`], or
+    /// [`CodecError::ContainerLengthMismatch`] when a previous value was not consumed.
     pub fn next_entry(&mut self) -> Result<Option<(&'a str, &mut Reader<'a>)>, CodecError> {
-        match self.next_key_str()? {
+        match self.next_key()? {
             Some(key) => Ok(Some((key, self.reader))),
             None => Ok(None),
         }
@@ -1055,8 +954,8 @@ pub enum Token<'a> {
     Null,
     /// CBOR boolean (`0xf4` or `0xf5`).
     Bool(bool),
-    /// CBOR 65-bit integer split by major type.
-    Int(CborInt),
+    /// CBOR 65-bit integer in `-2^64 ..= 2^64 - 1`.
+    Int(i128),
     /// CBOR IEEE 754 float in shortest canonical form.
     Float(f64),
     /// Borrowed CBOR byte string (major type 2).
@@ -1068,14 +967,14 @@ pub enum Token<'a> {
         /// Declared element count.
         len: u64,
         /// Safe preallocation hint capped by remaining input bytes.
-        bounded_cap: usize,
+        bounded_capacity: usize,
     },
     /// Start of a definite-length map (`len` entries follow, each preceded by [`Token::MapKey`]).
     Map {
         /// Declared entry count.
         len: u64,
         /// Safe preallocation hint capped by remaining input bytes.
-        bounded_cap: usize,
+        bounded_capacity: usize,
     },
     /// Canonically validated and ordered UTF-8 map key preceding its value token.
     MapKey(&'a str),
@@ -1299,12 +1198,12 @@ macro_rules! impl_walk_core_common {
                             });
                             return Ok(Some(Token::Array {
                                 len: count,
-                                bounded_cap: cap,
+                                bounded_capacity: cap,
                             }));
                         }
                         Token::Array {
                             len: 0,
-                            bounded_cap: 0,
+                            bounded_capacity: 0,
                         }
                     }
                     StepItem::MapStart {
@@ -1327,12 +1226,12 @@ macro_rules! impl_walk_core_common {
                             self.pending_key = Some(valid_utf8_as_str(first_key_text));
                             return Ok(Some(Token::Map {
                                 len: count,
-                                bounded_cap: cap,
+                                bounded_capacity: cap,
                             }));
                         }
                         Token::Map {
                             len: 0,
-                            bounded_cap: 0,
+                            bounded_capacity: 0,
                         }
                     }
                 };
@@ -1392,7 +1291,7 @@ impl<'a, const CAP: usize> WalkReader<'a, CAP> {
 
     /// Return the unconsumed byte slice remaining in the input buffer.
     #[inline]
-    pub fn remaining(&self) -> &'a [u8] {
+    pub fn remaining_bytes(&self) -> &'a [u8] {
         self.inner.dec.remaining_slice()
     }
 

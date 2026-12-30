@@ -1,13 +1,13 @@
 use std::cmp::Ordering;
 use std::sync::{Arc, Mutex};
 
-use livery_cbor::{CodecError, MAX_DEPTH, Reader, canonical_key_cmp_bytes};
+use livery_cbor::{CodecError, MAX_DEPTH, Reader, canonical_key_cmp};
 use pyo3::exceptions::PyStopIteration;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::buffer::{BackingBytes, extract_backing_bytes};
-use crate::codec::{cbor_int_to_py, decode_slice};
+use crate::codec::{decode_slice, i128_to_py};
 use crate::error::{codec_err_to_py, shift_codec_err_to_py};
 use crate::raw::{PyRaw, kind_name};
 
@@ -161,10 +161,10 @@ impl ReaderState {
 
     fn read_int(&mut self, py: Python<'_>, depth: usize, id: u64) -> PyResult<Py<PyAny>> {
         self.with_reader(py, depth, id, |r, pos| {
-            let ci = r
-                .read_cbor_int()
+            let val = r
+                .read_i128()
                 .map_err(|err| shift_codec_err_to_py(py, &err, pos))?;
-            Ok((cbor_int_to_py(py, ci)?, r.offset()))
+            Ok((i128_to_py(py, val)?, r.offset()))
         })
     }
 
@@ -228,7 +228,7 @@ impl ReaderState {
     fn read_value(&mut self, py: Python<'_>, depth: usize, id: u64) -> PyResult<Py<PyAny>> {
         self.with_reader(py, depth, id, |r, pos| {
             let raw = r
-                .read_raw_item()
+                .read_raw()
                 .map_err(|err| shift_codec_err_to_py(py, &err, pos))?;
             let consumed = r.offset();
             let val = decode_slice(py, raw, depth, pos)?;
@@ -239,7 +239,7 @@ impl ReaderState {
     fn read_raw(&mut self, py: Python<'_>, depth: usize, id: u64) -> PyResult<PyRaw> {
         self.with_reader(py, depth, id, |r, pos| {
             let raw = r
-                .read_raw_item()
+                .read_raw()
                 .map_err(|err| shift_codec_err_to_py(py, &err, pos))?;
             let consumed = r.offset();
             let wrapped = PyRaw::from_validated_vec(py, raw.to_vec())?;
@@ -247,9 +247,9 @@ impl ReaderState {
         })
     }
 
-    fn skip_item(&mut self, py: Python<'_>, depth: usize, id: u64) -> PyResult<()> {
+    fn skip(&mut self, py: Python<'_>, depth: usize, id: u64) -> PyResult<()> {
         self.with_reader(py, depth, id, |r, pos| {
-            r.skip_item()
+            r.skip()
                 .map_err(|err| shift_codec_err_to_py(py, &err, pos))?;
             Ok(((), r.offset()))
         })
@@ -365,7 +365,7 @@ impl ReaderState {
         let payload_end = pos + consumed;
         let payload_start = payload_end - key_len;
         if let Some((ps, pe)) = prev_range {
-            match canonical_key_cmp_bytes(&backing[ps..pe], key_bytes) {
+            match canonical_key_cmp(&backing[ps..pe], key_bytes) {
                 Ordering::Less => {}
                 Ordering::Equal => {
                     return Err(codec_err_to_py(
@@ -427,8 +427,8 @@ impl ReaderState {
                 return Err(codec_err_to_py(
                     py,
                     &CodecError::Truncated {
-                        wanted: 1,
-                        left: 0,
+                        expected: 1,
+                        actual: 0,
                         offset: 0,
                     },
                 ));
@@ -480,7 +480,7 @@ impl PyReader {
     }
 
     #[getter]
-    fn remaining<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+    fn remaining_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         let guard = self.state.lock().unwrap();
         PyBytes::new(py, &guard.backing.as_slice()[guard.pos..])
     }
@@ -538,8 +538,8 @@ impl PyReader {
         self.state.lock().unwrap().read_raw(py, 0, 0)
     }
 
-    fn skip_item(&self, py: Python<'_>) -> PyResult<()> {
-        self.state.lock().unwrap().skip_item(py, 0, 0)
+    fn skip(&self, py: Python<'_>) -> PyResult<()> {
+        self.state.lock().unwrap().skip(py, 0, 0)
     }
 
     fn read_array(&self, py: Python<'_>) -> PyResult<PyArrayReader> {
@@ -589,11 +589,6 @@ pub(crate) struct PyArrayReader {
 #[pymethods]
 impl PyArrayReader {
     #[getter]
-    fn len(&self) -> u64 {
-        self.len
-    }
-
-    #[getter]
     fn remaining(&self) -> u64 {
         let guard = self.state.lock().unwrap();
         if guard.frames.len() >= self.depth && guard.frames[self.depth - 1].id == self.frame_id {
@@ -601,11 +596,6 @@ impl PyArrayReader {
         } else {
             0
         }
-    }
-
-    #[getter]
-    fn is_empty(&self) -> bool {
-        self.len == 0
     }
 
     fn peek_kind(&self, py: Python<'_>) -> PyResult<&'static str> {
@@ -682,11 +672,11 @@ impl PyArrayReader {
             .read_raw(py, self.depth, self.frame_id)
     }
 
-    fn skip_item(&self, py: Python<'_>) -> PyResult<()> {
+    fn skip(&self, py: Python<'_>) -> PyResult<()> {
         self.state
             .lock()
             .unwrap()
-            .skip_item(py, self.depth, self.frame_id)
+            .skip(py, self.depth, self.frame_id)
     }
 
     fn skip_remaining(&self, py: Python<'_>) -> PyResult<()> {
@@ -696,7 +686,7 @@ impl PyArrayReader {
             if guard.frames[self.depth - 1].remaining == 0 {
                 return Ok(());
             }
-            guard.skip_item(py, self.depth, self.frame_id)?;
+            guard.skip(py, self.depth, self.frame_id)?;
         }
     }
 
@@ -776,11 +766,6 @@ pub(crate) struct PyMapReader {
 #[pymethods]
 impl PyMapReader {
     #[getter]
-    fn len(&self) -> u64 {
-        self.len
-    }
-
-    #[getter]
     fn remaining(&self) -> u64 {
         let guard = self.state.lock().unwrap();
         if guard.frames.len() >= self.depth && guard.frames[self.depth - 1].id == self.frame_id {
@@ -788,11 +773,6 @@ impl PyMapReader {
         } else {
             0
         }
-    }
-
-    #[getter]
-    fn is_empty(&self) -> bool {
-        self.len == 0
     }
 
     fn next_key(&self, py: Python<'_>) -> PyResult<Option<String>> {
@@ -876,11 +856,11 @@ impl PyMapReader {
             .read_raw(py, self.depth, self.frame_id)
     }
 
-    fn skip_item(&self, py: Python<'_>) -> PyResult<()> {
+    fn skip(&self, py: Python<'_>) -> PyResult<()> {
         self.state
             .lock()
             .unwrap()
-            .skip_item(py, self.depth, self.frame_id)
+            .skip(py, self.depth, self.frame_id)
     }
 
     fn skip_remaining(&self, py: Python<'_>) -> PyResult<()> {
@@ -889,14 +869,14 @@ impl PyMapReader {
             guard.ensure_scope(py, self.depth, self.frame_id)?;
             let frame = &guard.frames[self.depth - 1];
             if frame.awaiting_value {
-                guard.skip_item(py, self.depth, self.frame_id)?;
+                guard.skip(py, self.depth, self.frame_id)?;
                 continue;
             }
             if frame.remaining == 0 {
                 return Ok(());
             }
             let _ = guard.next_map_key(py, self.depth, self.frame_id)?;
-            guard.skip_item(py, self.depth, self.frame_id)?;
+            guard.skip(py, self.depth, self.frame_id)?;
         }
     }
 

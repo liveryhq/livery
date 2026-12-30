@@ -47,8 +47,8 @@ macro_rules! const_try {
 ///
 /// Builds a single canonical RFC 8949 section 4.2.1 CBOR item inside an owned
 /// `[u8; CAP]` buffer with an inline frame stack of depth `DEPTH.min(MAX_DEPTH)`.
-/// Every `try_*` method returns a [`CodecError`] without mutating `self` on failure;
-/// the chainable counterparts panic at compile time (or runtime) on violation.
+/// Every chainable builder method panics at compile time (or runtime) on violation;
+/// runtime callers that need a `Result` should use [`crate::Writer::new_slice`].
 ///
 /// # Examples
 ///
@@ -61,7 +61,8 @@ macro_rules! const_try {
 ///     .u64(1)
 ///     .key("aa")
 ///     .str("ok")
-///     .finish_len();
+///     .finish()
+///     .1;
 /// const FRAME: [u8; LEN] = ConstWriter::<LEN>::new()
 ///     .begin_map(2)
 ///     .key("z")
@@ -190,26 +191,14 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok(())
     }
 
-    /// Encode `null` (`0xf6`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::MapKeyNotText`] if a map key is expected,
-    /// [`CodecError::ContainerLengthMismatch`] if a top-level item was already written,
-    /// or [`CodecError::BufferTooSmall`] if `CAP` cannot hold the byte.
-    pub const fn try_null(&mut self) -> Result<(), CodecError> {
+    pub(crate) const fn try_null(&mut self) -> Result<(), CodecError> {
         const_try!(self.prepare_value_slot());
         const_try!(self.write_atomic(&[0xf6]));
         self.finish_value_slot();
         Ok(())
     }
 
-    /// Encode `false` (`0xf4`) or `true` (`0xf5`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError`] on slot mismatch or insufficient capacity.
-    pub const fn try_bool(&mut self, value: bool) -> Result<(), CodecError> {
+    pub(crate) const fn try_bool(&mut self, value: bool) -> Result<(), CodecError> {
         const_try!(self.prepare_value_slot());
         let byte = if value { 0xf5 } else { 0xf4 };
         const_try!(self.write_atomic(&[byte]));
@@ -217,12 +206,7 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok(())
     }
 
-    /// Encode an unsigned integer (`0 ..= 2^64 - 1`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError`] on slot mismatch or insufficient capacity.
-    pub const fn try_u64(&mut self, value: u64) -> Result<(), CodecError> {
+    pub(crate) const fn try_u64(&mut self, value: u64) -> Result<(), CodecError> {
         const_try!(self.prepare_value_slot());
         let (buf, len) = write_head_bytes(MAJOR_UINT, value);
         const_try!(self.write_atomic(buf.split_at(len).0));
@@ -230,22 +214,11 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok(())
     }
 
-    /// Encode a signed 64-bit integer.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError`] on slot mismatch or insufficient capacity.
-    pub const fn try_i64(&mut self, value: i64) -> Result<(), CodecError> {
+    pub(crate) const fn try_i64(&mut self, value: i64) -> Result<(), CodecError> {
         self.try_i128(value as i128)
     }
 
-    /// Encode an integer in `-2^64 ..= 2^64 - 1`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::IntegerOutOfRange`] outside `-2^64 ..= 2^64 - 1`, or
-    /// [`CodecError`] on slot mismatch or insufficient capacity.
-    pub const fn try_i128(&mut self, value: i128) -> Result<(), CodecError> {
+    pub(crate) const fn try_i128(&mut self, value: i128) -> Result<(), CodecError> {
         const_try!(self.prepare_value_slot());
         let (buf, len) = const_try!(encode_int_bytes(value));
         const_try!(self.write_atomic(buf.split_at(len).0));
@@ -253,12 +226,7 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok(())
     }
 
-    /// Encode an IEEE 754 float in its shortest exact width (canonical `NaN` `f97e00`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError`] on slot mismatch or insufficient capacity.
-    pub const fn try_f64(&mut self, value: f64) -> Result<(), CodecError> {
+    pub(crate) const fn try_f64(&mut self, value: f64) -> Result<(), CodecError> {
         const_try!(self.prepare_value_slot());
         let (buf, len) = encode_float_bytes(value);
         const_try!(self.write_atomic(buf.split_at(len).0));
@@ -266,12 +234,7 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok(())
     }
 
-    /// Encode a definite-length byte string (major type 2).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError`] on slot mismatch or insufficient capacity.
-    pub const fn try_bytes(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+    pub(crate) const fn try_bytes(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
         const_try!(self.prepare_value_slot());
         let (buf, len) = write_head_bytes(MAJOR_BYTES, bytes.len() as u64);
         const_try!(self.write_two_atomic(buf.split_at(len).0, bytes));
@@ -279,12 +242,7 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok(())
     }
 
-    /// Encode a definite-length UTF-8 text string (major type 3).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError`] on slot mismatch or insufficient capacity.
-    pub const fn try_str(&mut self, text: &str) -> Result<(), CodecError> {
+    pub(crate) const fn try_str(&mut self, text: &str) -> Result<(), CodecError> {
         const_try!(self.prepare_value_slot());
         let bytes = text.as_bytes();
         let (buf, len) = write_head_bytes(MAJOR_TEXT, bytes.len() as u64);
@@ -322,40 +280,19 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok(())
     }
 
-    /// Begin a definite-length array containing `len` items.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::MaxDepthExceeded`] when nesting would exceed
-    /// `DEPTH.min(MAX_DEPTH)`, or [`CodecError`] on slot mismatch or insufficient
-    /// capacity.
-    pub const fn try_begin_array(&mut self, len: u64) -> Result<(), CodecError> {
+    pub(crate) const fn try_begin_array(&mut self, len: u64) -> Result<(), CodecError> {
         self.try_begin_container(MAJOR_ARRAY, len, false)
     }
 
-    /// Begin a definite-length map containing `len` key-value pairs.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::MaxDepthExceeded`] when nesting would exceed
-    /// `DEPTH.min(MAX_DEPTH)`, or [`CodecError`] on slot mismatch or insufficient
-    /// capacity.
-    pub const fn try_begin_map(&mut self, len: u64) -> Result<(), CodecError> {
+    pub(crate) const fn try_begin_map(&mut self, len: u64) -> Result<(), CodecError> {
         self.try_begin_container(MAJOR_MAP, len, true)
     }
 
-    /// Emit the next canonical text key for the innermost open map.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::UnexpectedKind`] if no map key is expected,
-    /// [`CodecError::DuplicateMapKey`] or [`CodecError::MapKeysNotSorted`] on ordering
-    /// violations, or [`CodecError::BufferTooSmall`] if `CAP` cannot hold the key.
-    pub const fn try_key(&mut self, key: &str) -> Result<(), CodecError> {
+    pub(crate) const fn try_key(&mut self, key: &str) -> Result<(), CodecError> {
         if self.sp == 0 {
             return Err(CodecError::UnexpectedKind {
                 expected: ItemKind::Map,
-                found: ItemKind::Text,
+                actual: ItemKind::Text,
                 offset: self.len,
             });
         }
@@ -364,7 +301,7 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         if !frame.is_map || !frame.expecting_key {
             return Err(CodecError::UnexpectedKind {
                 expected: ItemKind::Map,
-                found: ItemKind::Text,
+                actual: ItemKind::Text,
                 offset: self.len,
             });
         }
@@ -392,14 +329,7 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok(())
     }
 
-    /// Consume the writer and return `(buffer, bytes_written)` after confirming that
-    /// exactly one complete top-level item was written.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::ContainerLengthMismatch`] when a container remains open or
-    /// no top-level item was written.
-    pub const fn try_finish(self) -> Result<([u8; CAP], usize), CodecError> {
+    pub(crate) const fn try_finish(self) -> Result<([u8; CAP], usize), CodecError> {
         if self.sp > 0 {
             return Err(CodecError::ContainerLengthMismatch {
                 expected: self.stack[self.sp - 1].remaining,
@@ -415,13 +345,7 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok((self.buf, self.len))
     }
 
-    /// Consume the writer and return the buffer when it was filled to exact length `CAP`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::ContainerLengthMismatch`] if the item is incomplete, or
-    /// [`CodecError::UnexpectedByteLength`] when `bytes_written() != CAP`.
-    pub const fn try_finish_array(self) -> Result<[u8; CAP], CodecError> {
+    pub(crate) const fn try_finish_array(self) -> Result<[u8; CAP], CodecError> {
         let (buf, len) = const_try!(self.try_finish());
         if len != CAP {
             return Err(CodecError::UnexpectedByteLength {
@@ -433,67 +357,67 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         Ok(buf)
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_null`].
+    /// Encode `null` (`0xf6`), panicking on slot mismatch or insufficient capacity.
     pub const fn null(mut self) -> Self {
         check(self.try_null());
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_bool`].
+    /// Encode `false` (`0xf4`) or `true` (`0xf5`), panicking on error.
     pub const fn bool(mut self, value: bool) -> Self {
         check(self.try_bool(value));
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_u64`].
+    /// Encode an unsigned 64-bit integer, panicking on error.
     pub const fn u64(mut self, value: u64) -> Self {
         check(self.try_u64(value));
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_i64`].
+    /// Encode a signed 64-bit integer, panicking on error.
     pub const fn i64(mut self, value: i64) -> Self {
         check(self.try_i64(value));
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_i128`].
+    /// Encode an integer in `-2^64 ..= 2^64 - 1`, panicking on error.
     pub const fn i128(mut self, value: i128) -> Self {
         check(self.try_i128(value));
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_f64`].
+    /// Encode an IEEE 754 float in its shortest exact width, panicking on error.
     pub const fn f64(mut self, value: f64) -> Self {
         check(self.try_f64(value));
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_bytes`].
+    /// Encode a definite-length byte string, panicking on error.
     pub const fn bytes(mut self, bytes: &[u8]) -> Self {
         check(self.try_bytes(bytes));
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_str`].
+    /// Encode a definite-length UTF-8 text string, panicking on error.
     pub const fn str(mut self, text: &str) -> Self {
         check(self.try_str(text));
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_begin_array`].
+    /// Begin a definite-length array containing `len` items, panicking on error.
     pub const fn begin_array(mut self, len: u64) -> Self {
         check(self.try_begin_array(len));
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_begin_map`].
+    /// Begin a definite-length map containing `len` key-value pairs, panicking on error.
     pub const fn begin_map(mut self, len: u64) -> Self {
         check(self.try_begin_map(len));
         self
     }
 
-    /// Chainable `const fn` wrapper around [`ConstWriter::try_key`].
+    /// Emit the next canonical text key for the innermost open map, panicking on error.
     pub const fn key(mut self, key: &str) -> Self {
         check(self.try_key(key));
         self
@@ -505,11 +429,6 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
             Ok(out) => out,
             Err(_) => panic!("ConstWriter error"),
         }
-    }
-
-    /// Consume the writer and return the exact encoded byte length, panicking on error.
-    pub const fn finish_len(self) -> usize {
-        self.finish().1
     }
 
     /// Consume the writer and return the exact-sized `[u8; CAP]` array, panicking on error.

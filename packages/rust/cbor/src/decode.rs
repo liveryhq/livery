@@ -5,7 +5,7 @@ use alloc::string::String;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-use crate::error::{CborInt, CodecError};
+use crate::error::CodecError;
 use crate::float::{
     f16_bits_to_f64, f32_bits_to_f64, f64_to_f16_exact, f64_to_f32_exact, is_nan_f32_bits,
     is_nan_f64_bits,
@@ -14,7 +14,7 @@ use crate::float::{
 use crate::value::{Map, Value};
 use crate::{
     MAJOR_ARRAY, MAJOR_BYTES, MAJOR_MAP, MAJOR_NINT, MAJOR_SIMPLE, MAJOR_TAG, MAJOR_TEXT,
-    MAJOR_UINT, MAX_DEPTH, canonical_key_cmp_bytes,
+    MAJOR_UINT, MAX_DEPTH, canonical_key_cmp,
 };
 
 #[cfg(not(kani))]
@@ -109,7 +109,7 @@ impl SimpleScalar {
 
 #[derive(Copy, Clone)]
 pub(crate) enum SimpleOrInt {
-    Int(CborInt),
+    Int(i128),
     Simple(SimpleScalar),
 }
 
@@ -118,7 +118,7 @@ impl SimpleOrInt {
     #[inline]
     pub(crate) fn into_value(self) -> Value {
         match self {
-            Self::Int(value) => Value::Int(value.as_i128()),
+            Self::Int(value) => Value::Int(value),
             Self::Simple(scalar) => scalar.into_value(),
         }
     }
@@ -254,8 +254,8 @@ impl<'a> Decoder<'a> {
     pub(crate) fn take_byte(&mut self) -> Result<u8, CodecError> {
         let Some(&byte) = self.data.get(self.pos) else {
             return Err(CodecError::Truncated {
-                wanted: 1,
-                left: 0,
+                expected: 1,
+                actual: 0,
                 offset: self.pos,
             });
         };
@@ -265,11 +265,11 @@ impl<'a> Decoder<'a> {
 
     #[inline]
     pub(crate) fn take_u64(&mut self, count: u64) -> Result<&'a [u8], CodecError> {
-        let left = self.remaining();
-        if count > left as u64 {
+        let actual = self.remaining();
+        if count > actual as u64 {
             return Err(CodecError::Truncated {
-                wanted: count,
-                left,
+                expected: count,
+                actual,
                 offset: self.pos,
             });
         }
@@ -470,7 +470,7 @@ impl<'a> Decoder<'a> {
     ) -> Result<(&'a [u8], ValidUtf8<'a>), CodecError> {
         let key_start = self.pos;
         let (encoded, text) = self.read_first_map_key_slices()?;
-        match canonical_key_cmp_bytes(valid_utf8_as_bytes(text), prev_utf8) {
+        match canonical_key_cmp(valid_utf8_as_bytes(text), prev_utf8) {
             Ordering::Equal => Err(CodecError::DuplicateMapKey { offset: key_start }),
             Ordering::Less => Err(CodecError::MapKeysNotSorted { offset: key_start }),
             Ordering::Greater => Ok((encoded, text)),
@@ -526,8 +526,10 @@ impl<'a> Decoder<'a> {
     ) -> Result<StepItem<'a>, CodecError> {
         let argument = self.take_argument(major, info, item_offset)?;
         match major {
-            MAJOR_UINT => Ok(StepItem::Scalar(SimpleOrInt::Int(CborInt::Uint(argument)))),
-            MAJOR_NINT => Ok(StepItem::Scalar(SimpleOrInt::Int(CborInt::Nint(argument)))),
+            MAJOR_UINT => Ok(StepItem::Scalar(SimpleOrInt::Int(i128::from(argument)))),
+            MAJOR_NINT => Ok(StepItem::Scalar(SimpleOrInt::Int(
+                -1_i128 - i128::from(argument),
+            ))),
             MAJOR_BYTES => Ok(StepItem::Bytes(self.take_u64(argument)?)),
             MAJOR_TEXT => {
                 let text_offset = self.pos;
@@ -544,11 +546,11 @@ impl<'a> Decoder<'a> {
                 }
                 let cap = if argument > 0 {
                     let min_needed = owed_bytes.saturating_add(argument);
-                    let left = self.remaining();
-                    if min_needed > left as u64 {
+                    let actual = self.remaining();
+                    if min_needed > actual as u64 {
                         return Err(CodecError::Truncated {
-                            wanted: min_needed,
-                            left,
+                            expected: min_needed,
+                            actual,
                             offset: self.pos,
                         });
                     }
@@ -569,11 +571,11 @@ impl<'a> Decoder<'a> {
                     let (_first_key_encoded, first_key_text) = self.read_first_map_key_slices()?;
                     let map_needed = (argument - 1).saturating_mul(2).saturating_add(1);
                     let min_needed = owed_bytes.saturating_add(map_needed);
-                    let left = self.remaining();
-                    if min_needed > left as u64 {
+                    let actual = self.remaining();
+                    if min_needed > actual as u64 {
                         return Err(CodecError::Truncated {
-                            wanted: min_needed,
-                            left,
+                            expected: min_needed,
+                            actual,
                             offset: self.pos,
                         });
                     }
@@ -640,9 +642,9 @@ pub(crate) fn decode_scalar_item(data: &[u8]) -> Option<Result<SimpleOrInt, Code
                 }));
             }
             let integer = if major == MAJOR_UINT {
-                CborInt::Uint(argument)
+                i128::from(argument)
             } else {
-                CborInt::Nint(argument)
+                -1_i128 - i128::from(argument)
             };
             Some(Ok(SimpleOrInt::Int(integer)))
         }

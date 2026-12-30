@@ -20,7 +20,7 @@ from livery.cbor._errors import (
     ErrorCode,
     ItemKind,
     ReadableBuffer,
-    WriteableBuffer,
+    WritableBuffer,
 )
 from livery.cbor._native import (
     CANONICAL_NAN,
@@ -61,7 +61,7 @@ __all__ = [
     "ReadableBuffer",
     "Reader",
     "Value",
-    "WriteableBuffer",
+    "WritableBuffer",
     "Writer",
     "canonical_key_cmp",
     "canonical_sort_keys",

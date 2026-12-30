@@ -47,7 +47,9 @@ impl Map {
     pub fn get(&self, key: &str) -> Option<&Value> {
         let index = self
             .entries
-            .binary_search_by(|(candidate, _)| canonical_key_cmp(candidate, key))
+            .binary_search_by(|(candidate, _)| {
+                canonical_key_cmp(candidate.as_bytes(), key.as_bytes())
+            })
             .ok()?;
         Some(&self.entries[index].1)
     }
@@ -63,10 +65,9 @@ impl Map {
     /// Returns the previous value when `key` was already present.
     pub fn insert(&mut self, key: impl Into<String>, value: Value) -> Option<Value> {
         let key = key.into();
-        match self
-            .entries
-            .binary_search_by(|(candidate, _)| canonical_key_cmp(candidate, &key))
-        {
+        match self.entries.binary_search_by(|(candidate, _)| {
+            canonical_key_cmp(candidate.as_bytes(), key.as_bytes())
+        }) {
             Ok(index) => Some(core::mem::replace(&mut self.entries[index].1, value)),
             Err(index) => {
                 self.entries.insert(index, (key, value));
@@ -79,7 +80,9 @@ impl Map {
     pub fn remove(&mut self, key: &str) -> Option<Value> {
         let index = self
             .entries
-            .binary_search_by(|(candidate, _)| canonical_key_cmp(candidate, key))
+            .binary_search_by(|(candidate, _)| {
+                canonical_key_cmp(candidate.as_bytes(), key.as_bytes())
+            })
             .ok()?;
         Some(self.entries.remove(index).1)
     }
@@ -138,7 +141,7 @@ where
             .into_iter()
             .map(|(key, value)| (key.into(), value.into()))
             .collect();
-        entries.sort_by(|(lhs, _), (rhs, _)| canonical_key_cmp(lhs, rhs));
+        entries.sort_by(|(lhs, _), (rhs, _)| canonical_key_cmp(lhs.as_bytes(), rhs.as_bytes()));
         // Stable sort preserves insertion order among duplicate keys; keeping `second`
         // (and overwriting `first`) implements last-wins semantics in O(n log n).
         entries.dedup_by(|later, earlier| {
@@ -156,7 +159,7 @@ where
 impl From<BTreeMap<String, Value>> for Map {
     fn from(tree: BTreeMap<String, Value>) -> Self {
         let mut entries: Vec<(String, Value)> = tree.into_iter().collect();
-        entries.sort_by(|(lhs, _), (rhs, _)| canonical_key_cmp(lhs, rhs));
+        entries.sort_by(|(lhs, _), (rhs, _)| canonical_key_cmp(lhs.as_bytes(), rhs.as_bytes()));
         Self { entries }
     }
 }

@@ -13,7 +13,7 @@ use crate::reader::Reader;
 #[cfg(feature = "alloc")]
 use crate::value::Value;
 use crate::{
-    MAJOR_ARRAY, MAJOR_BYTES, MAJOR_MAP, MAJOR_TEXT, MAJOR_UINT, MAX_DEPTH, canonical_key_cmp_bytes,
+    MAJOR_ARRAY, MAJOR_BYTES, MAJOR_MAP, MAJOR_TEXT, MAJOR_UINT, MAX_DEPTH, canonical_key_cmp,
 };
 
 enum Sink<'a> {
@@ -228,21 +228,12 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Consume the writer and confirm exactly one item was written.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::ContainerLengthMismatch`] when no item was written.
-    pub fn finish(self) -> Result<(), CodecError> {
-        self.finish_len().map(|_| ())
-    }
-
     /// Consume the writer, confirm one item was written, and return bytes written.
     ///
     /// # Errors
     ///
     /// Returns [`CodecError::ContainerLengthMismatch`] when no item was written.
-    pub fn finish_len(self) -> Result<usize, CodecError> {
+    pub fn finish(self) -> Result<usize, CodecError> {
         if !self.written {
             return Err(CodecError::ContainerLengthMismatch {
                 expected: 1,
@@ -353,10 +344,10 @@ impl<'a> Writer<'a> {
     /// Returns [`CodecError`] if `raw` does not contain exactly one canonically encoded
     /// CBOR item fitting within the remaining [`MAX_DEPTH`] budget or if the destination
     /// slice is too small.
-    pub fn write_raw_item(&mut self, raw: &[u8]) -> Result<(), CodecError> {
+    pub fn write_raw(&mut self, raw: &[u8]) -> Result<(), CodecError> {
         self.ensure_slot()?;
         let mut reader = Reader::with_depth(raw, self.depth);
-        reader.skip_item()?;
+        reader.skip()?;
         reader.finish()?;
         self.out.extend_from_slice(raw)?;
         self.written = true;
@@ -573,8 +564,8 @@ impl ArrayWriter<'_> {
     }
 
     /// Validate and splice a raw canonical CBOR element.
-    pub fn write_raw_item(&mut self, raw: &[u8]) -> Result<(), CodecError> {
-        self.write_item(|w| w.write_raw_item(raw))
+    pub fn write_raw(&mut self, raw: &[u8]) -> Result<(), CodecError> {
+        self.write_item(|w| w.write_raw(raw))
     }
 
     /// Write a nested definite-length array element.
@@ -644,7 +635,7 @@ impl MapWriter<'_> {
         let checkpoint = self.out.len();
         if let Some((prev_start, prev_end)) = self.prev_key_utf8_range {
             let slice = self.out.as_slice();
-            match canonical_key_cmp_bytes(key.as_bytes(), &slice[prev_start..prev_end]) {
+            match canonical_key_cmp(key.as_bytes(), &slice[prev_start..prev_end]) {
                 Ordering::Equal => {
                     return Err(CodecError::DuplicateMapKey { offset: checkpoint });
                 }
@@ -717,7 +708,7 @@ impl MapWriter<'_> {
 
     /// Validate and splice a raw canonical CBOR value under `key`.
     pub fn write_raw_entry(&mut self, key: &str, raw: &[u8]) -> Result<(), CodecError> {
-        self.write_entry(key, |w| w.write_raw_item(raw))
+        self.write_entry(key, |w| w.write_raw(raw))
     }
 
     /// Write a `(key, array)` entry of exactly `len` elements.

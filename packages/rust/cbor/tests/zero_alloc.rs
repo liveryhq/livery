@@ -228,12 +228,14 @@ fn assert_writer_and_reader_zero_alloc_on_srt1_srp1_and_state() {
     let ((), allocs, reallocs) = measure(|| {
         let mut r = Reader::new(&srt1_buf);
         let mut m = r.read_map().unwrap();
-        assert_eq!(m.next_key_str().unwrap(), Some("kind"));
-        assert_eq!(m.value_reader().unwrap().read_str().unwrap(), "SRT1");
-        assert_eq!(m.next_key_str().unwrap(), Some("entries"));
-        let mut arr = m.value_reader().unwrap().read_array().unwrap();
+        let (mk0, mv0) = m.next_entry().unwrap().unwrap();
+        assert_eq!(mk0, "kind");
+        assert_eq!(mv0.read_str().unwrap(), "SRT1");
+        let (mk1, mv1) = m.next_entry().unwrap().unwrap();
+        assert_eq!(mk1, "entries");
+        let mut arr = mv1.read_array().unwrap();
         for expected_name in ["lib.rs", "build.rs"] {
-            let mut em = arr.read_map().unwrap();
+            let mut em = arr.item().unwrap().read_map().unwrap();
             let (k0, v0) = em.next_entry().unwrap().unwrap();
             assert_eq!(k0, "mode");
             let _ = v0.read_u64().unwrap();
@@ -280,7 +282,7 @@ fn assert_writer_and_reader_zero_alloc_on_srt1_srp1_and_state() {
 
     let (raw_srp1, allocs, reallocs) = measure(|| {
         let mut r = Reader::new(&srp1_buf);
-        let raw = r.read_raw_item().unwrap();
+        let raw = r.read_raw().unwrap();
         r.finish().unwrap();
         raw
     });
@@ -290,7 +292,7 @@ fn assert_writer_and_reader_zero_alloc_on_srt1_srp1_and_state() {
     let mut state_buf = Vec::with_capacity(state_expected.len());
     let ((), allocs, reallocs) = measure(|| {
         let mut w = Writer::new(&mut state_buf);
-        w.write_raw_item(&state_expected).unwrap();
+        w.write_raw(&state_expected).unwrap();
         w.finish().unwrap();
     });
     assert_eq!((allocs, reallocs), (0, 0));
@@ -299,15 +301,21 @@ fn assert_writer_and_reader_zero_alloc_on_srt1_srp1_and_state() {
     let ((), allocs, reallocs) = measure(|| {
         let mut r = Reader::new(&state_buf);
         let mut m = r.read_map().unwrap();
-        assert_eq!(m.next_key_str().unwrap(), Some("env"));
-        m.value_reader().unwrap().skip_item().unwrap();
-        assert_eq!(m.next_key_str().unwrap(), Some("paths"));
-        let mut paths = m.value_reader().unwrap().read_array().unwrap();
-        assert_eq!(paths.read_str().unwrap(), "/store/rust/bin");
-        assert_eq!(paths.read_str().unwrap(), "/store/nextest/bin");
+        let (sk0, sv0) = m.next_entry().unwrap().unwrap();
+        assert_eq!(sk0, "env");
+        sv0.skip().unwrap();
+        let (sk1, sv1) = m.next_entry().unwrap().unwrap();
+        assert_eq!(sk1, "paths");
+        let mut paths = sv1.read_array().unwrap();
+        assert_eq!(paths.item().unwrap().read_str().unwrap(), "/store/rust/bin");
+        assert_eq!(
+            paths.item().unwrap().read_str().unwrap(),
+            "/store/nextest/bin"
+        );
         paths.finish().unwrap();
-        assert_eq!(m.next_key_str().unwrap(), Some("receipts"));
-        m.value_reader().unwrap().skip_item().unwrap();
+        let (sk2, sv2) = m.next_entry().unwrap().unwrap();
+        assert_eq!(sk2, "receipts");
+        sv2.skip().unwrap();
         m.finish().unwrap();
         r.finish().unwrap();
     });
@@ -338,7 +346,7 @@ fn assert_hostile_nested_containers_strict_linear_memory() {
     assert_eq!(w_res.unwrap().unwrap_err().code(), "truncated");
     assert_eq!((w_allocs, w_peak), (0, 0));
 
-    let (r_res, r_allocs, _, r_peak) = measure_with_peak(|| Reader::new(&array_bomb).skip_item());
+    let (r_res, r_allocs, _, r_peak) = measure_with_peak(|| Reader::new(&array_bomb).skip());
     assert_eq!(r_res.unwrap_err().code(), "truncated");
     assert_eq!((r_allocs, r_peak), (0, 0));
 
@@ -479,7 +487,7 @@ fn assert_new_fast_paths_zero_alloc() {
             })
         })
         .unwrap();
-        w.finish_len().unwrap()
+        w.finish().unwrap()
     });
     assert_eq!((allocs, reallocs), (0, 0));
     assert_eq!(&stack_buf[..written], srt1_expected.as_slice());

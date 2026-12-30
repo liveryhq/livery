@@ -40,7 +40,7 @@ def test_public_surface_is_pinned() -> None:
         "ReadableBuffer",
         "Reader",
         "Value",
-        "WriteableBuffer",
+        "WritableBuffer",
         "Writer",
         "canonical_key_cmp",
         "canonical_sort_keys",

@@ -349,23 +349,29 @@ fn read_value_via_walker(walker: &mut WalkReader<'_>) -> Value {
                 }
                 continue;
             }
-            Token::Array { len, bounded_cap } => {
-                assert!(bounded_cap <= len as usize);
+            Token::Array {
+                len,
+                bounded_capacity,
+            } => {
+                assert!(bounded_capacity <= len as usize);
                 if len > 0 {
                     stack.push(WalkFrame::Array {
                         remaining: len,
-                        items: Vec::with_capacity(bounded_cap),
+                        items: Vec::with_capacity(bounded_capacity),
                     });
                     continue;
                 }
                 Value::Array(Vec::new())
             }
-            Token::Map { len, bounded_cap } => {
-                assert!(bounded_cap <= len as usize);
+            Token::Map {
+                len,
+                bounded_capacity,
+            } => {
+                assert!(bounded_capacity <= len as usize);
                 if len > 0 {
                     stack.push(WalkFrame::Map {
                         remaining: len,
-                        map: Map::with_capacity(bounded_cap),
+                        map: Map::with_capacity(bounded_capacity),
                         pending_key: None,
                     });
                     continue;
@@ -374,7 +380,7 @@ fn read_value_via_walker(walker: &mut WalkReader<'_>) -> Value {
             }
             Token::Null => Value::Null,
             Token::Bool(b) => Value::Bool(b),
-            Token::Int(n) => Value::Int(n.as_i128()),
+            Token::Int(n) => Value::Int(n),
             Token::Float(f) => Value::Float(f),
             Token::Bytes(b) => Value::Bytes(b.to_vec()),
             Token::Text(s) => Value::Text(s.to_owned()),
@@ -438,27 +444,31 @@ fn value_depth(root: &Value) -> usize {
     max_depth
 }
 
-fn write_value_via_const_writer(cw: &mut ConstWriter<2048, 64>, value: &Value) {
+fn write_value_via_const_writer(
+    mut cw: ConstWriter<2048, 64>,
+    value: &Value,
+) -> ConstWriter<2048, 64> {
     match value {
-        Value::Null => cw.try_null().expect("const null"),
-        Value::Bool(b) => cw.try_bool(*b).expect("const bool"),
-        Value::Int(n) => cw.try_i128(*n).expect("const int"),
-        Value::Float(f) => cw.try_f64(*f).expect("const float"),
-        Value::Bytes(b) => cw.try_bytes(b).expect("const bytes"),
-        Value::Text(s) => cw.try_str(s).expect("const str"),
+        Value::Null => cw.null(),
+        Value::Bool(b) => cw.bool(*b),
+        Value::Int(n) => cw.i128(*n),
+        Value::Float(f) => cw.f64(*f),
+        Value::Bytes(b) => cw.bytes(b),
+        Value::Text(s) => cw.str(s),
         Value::Array(items) => {
-            cw.try_begin_array(items.len() as u64)
-                .expect("const begin_array");
+            cw = cw.begin_array(items.len() as u64);
             for item in items {
-                write_value_via_const_writer(cw, item);
+                cw = write_value_via_const_writer(cw, item);
             }
+            cw
         }
         Value::Map(map) => {
-            cw.try_begin_map(map.len() as u64).expect("const begin_map");
+            cw = cw.begin_map(map.len() as u64);
             for (k, v) in map.iter() {
-                cw.try_key(k).expect("const key");
-                write_value_via_const_writer(cw, v);
+                cw = cw.key(k);
+                cw = write_value_via_const_writer(cw, v);
             }
+            cw
         }
     }
 }
@@ -513,16 +523,15 @@ fn golden_vectors_match_spec_exactly() {
                 .unwrap_or_else(|e| panic!("{id}: writer finish failed: {e}"));
             assert_eq!(streamed_bytes, data, "{id}: streamed Writer mismatch");
 
-            let mut cw = ConstWriter::<2048, 64>::new();
-            write_value_via_const_writer(&mut cw, &streamed_val);
-            let (cbuf, clen) = cw.try_finish().expect("const finish failed");
+            let cw = write_value_via_const_writer(ConstWriter::<2048, 64>::new(), &streamed_val);
+            let (cbuf, clen) = cw.finish();
             assert_eq!(&cbuf[..clen], data.as_slice(), "{id}: ConstWriter mismatch");
         }
 
         let mut raw_reader = Reader::new(&data);
         let raw_item = raw_reader
-            .read_raw_item()
-            .unwrap_or_else(|e| panic!("{id}: read_raw_item failed: {e}"));
+            .read_raw()
+            .unwrap_or_else(|e| panic!("{id}: read_raw failed: {e}"));
         raw_reader
             .finish()
             .unwrap_or_else(|e| panic!("{id}: raw reader finish failed: {e}"));
@@ -531,8 +540,8 @@ fn golden_vectors_match_spec_exactly() {
         let mut raw_out = Vec::with_capacity(data.len());
         let mut raw_writer = Writer::new(&mut raw_out);
         raw_writer
-            .write_raw_item(raw_item)
-            .unwrap_or_else(|e| panic!("{id}: write_raw_item failed: {e}"));
+            .write_raw(raw_item)
+            .unwrap_or_else(|e| panic!("{id}: write_raw failed: {e}"));
         raw_writer
             .finish()
             .unwrap_or_else(|e| panic!("{id}: raw writer finish failed: {e}"));
@@ -554,10 +563,10 @@ fn golden_vectors_match_spec_exactly() {
 
         let mut ws_out = vec![0_u8; data.len()];
         let mut ws = Writer::new_slice(&mut ws_out);
-        ws.write_raw_item(raw_item)
+        ws.write_raw(raw_item)
             .unwrap_or_else(|e| panic!("{id}: slice writer failed: {e}"));
         assert_eq!(
-            ws.finish_len(),
+            ws.finish(),
             Ok(data.len()),
             "{id}: slice writer len mismatch"
         );
@@ -609,16 +618,16 @@ fn golden_vectors_match_spec_exactly() {
             let bad = parse_hex(obj["hex"].as_str());
             let mut r = Reader::new(&bad);
             let r_err = r
-                .skip_item()
+                .skip()
                 .and_then(|()| r.finish())
                 .expect_err(&format!("{id}: Reader unexpectedly succeeded"));
             assert_eq!(r_err.code(), expected_code, "{id}: Reader error {r_err:?}");
             assert!(!r_err.to_string().is_empty());
             let mut out = vec![0xaa];
             let mut w = Writer::new(&mut out);
-            let w_err = w.write_raw_item(&bad).expect_err(&format!(
-                "{id}: Writer::write_raw_item unexpectedly succeeded"
-            ));
+            let w_err = w
+                .write_raw(&bad)
+                .expect_err(&format!("{id}: Writer::write_raw unexpectedly succeeded"));
             assert_eq!(w_err.code(), expected_code, "{id}: Writer error {w_err:?}");
             assert!(!w_err.to_string().is_empty());
             assert_eq!(out, [0xaa], "{id}: Writer modified out on error");
