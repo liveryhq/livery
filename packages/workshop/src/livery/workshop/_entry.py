@@ -373,9 +373,14 @@ def _declared_lines(variables: tuple[DeclaredVariable, ...]) -> str:
     unless a persistent runner cache override (``shared`` or ``slot``)
     applies via ``WORKSHOP_RUNNER_CACHE_DIR``.
     """
-    from livery.workshop._variables import PLACE_WORD
+    from livery.workshop._variables import DEVNULL_WORD, PLACE_WORD
 
     lines: list[str] = []
+    if any(DEVNULL_WORD in variable.value for variable in variables):
+        lines.append(
+            'case "${OSTYPE:-}" in msys*|cygwin*|win32*) _devnull=NUL ;;'
+            " *) _devnull=/dev/null ;; esac\n"
+        )
     has_runner_cache = any(
         variable.sharing in ("shared", "slot") and variable.cache_key
         for variable in variables
@@ -395,7 +400,10 @@ def _declared_lines(variables: tuple[DeclaredVariable, ...]) -> str:
         )
     for variable in variables:
         value = '"$_place"'.join(
-            shlex.quote(part) if part else ""
+            '"$_devnull"'.join(
+                shlex.quote(piece) if piece else ""
+                for piece in part.split(DEVNULL_WORD)
+            )
             for part in variable.value.split(PLACE_WORD)
         )
         always_arg = "always" if variable.always else "''"

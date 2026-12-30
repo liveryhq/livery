@@ -99,6 +99,7 @@ if [ "${WORKSHOP_SYNC_TOOLS+set}" = set ]; then
         export WORKSHOP_SKIP_TOOLS
     fi
 fi
+case "${OSTYPE:-}" in msys*|cygwin*|win32*) _devnull=NUL ;; *) _devnull=/dev/null ;; esac
 _cache_root="${WORKSHOP_RUNNER_CACHE_DIR:-}"
 _cache_root="${_cache_root%/}"
 _slot="${WORKSHOP_RUNNER_SLOT:-}"
@@ -111,6 +112,7 @@ if [ -n "$_cache_root" ]; then
 elif [ -n "$_place" ]; then
     _declared CARGO_HOME "$_place"/cargo always rust 'cargo'"'"'s registry and git caches live per CI job, loop pass and scale fixture when {place} is named'
 fi
+_declared LLVM_PROFILE_FILE "$_devnull" '' maturin 'suppress default_*.profraw dumps from instrumented native extensions outside measured test runs'
 # Any uv on PATH bootstraps the venv and the first sync; when none is
 # present, install the lock's pin once under the runner's data
 # directory. Once `fm sync --locked` and the emission below run,

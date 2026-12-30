@@ -339,11 +339,14 @@ class DeclaredVariable:
 
         return PLACE_WORD in self.value
 
-    def render(self, place: str) -> str:
-        """The value with *place* where ``{place}`` stands."""
-        from livery.workshop._variables import PLACE_WORD
+    def render(self, place: str, *, devnull: str | None = None) -> str:
+        """Render *place* for ``{place}`` and the null sink for ``{devnull}``."""
+        import os
 
-        return self.value.replace(PLACE_WORD, place)
+        from livery.workshop._variables import DEVNULL_WORD, PLACE_WORD
+
+        sink = os.devnull if devnull is None else devnull
+        return self.value.replace(PLACE_WORD, place).replace(DEVNULL_WORD, sink)
 
 
 _CACHE_SHARING_MODES: tuple[str, ...] = ("job", "shared", "slot")
@@ -2273,7 +2276,12 @@ class _Reader:
         naming it: so a later placeholder never changes what a declared
         value means.
         """
-        from livery.workshop._variables import NAME, PLACE_WORD, unanswered
+        from livery.workshop._variables import (
+            DEVNULL_WORD,
+            NAME,
+            PLACE_WORD,
+            unanswered,
+        )
 
         found: list[DeclaredVariable] = []
         for name, table in data.get("env", {}).items():
@@ -2305,8 +2313,8 @@ class _Reader:
                 raise self.refuse(
                     (*where, "value"),
                     f"names {', '.join(wrong)}, which an [env] value does not"
-                    f" answer; it answers {PLACE_WORD} alone, a directory of the"
-                    " variable's own",
+                    f" answer; it answers {PLACE_WORD} (a directory of the"
+                    f" variable's own) and {DEVNULL_WORD} (the host's null sink)",
                 )
             var_name = str(name)
             matched_cache = (
