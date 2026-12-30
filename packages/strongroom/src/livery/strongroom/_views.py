@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
-import errno
 import hashlib
 import os
 import stat
@@ -106,21 +105,24 @@ def _check_symlink_contained(view_root: Path, link_path: Path, target: str) -> N
     root_real = view_root.resolve()
     # Check both direct lexical resolution and real-path resolution through parents.
     candidate = link_path.parent.resolve() / target
+    # Detect symlink cycles directly across POSIX and Windows.
+    cur = Path(os.path.normpath(str(candidate)))
+    seen_links: set[Path] = set()
+    while cur.is_symlink():
+        if cur in seen_links:
+            raise FormatError(
+                f"symlink {link_path.name!r} -> {target!r} forms a symlink loop",
+                code="symlink_escape",
+            )
+        seen_links.add(cur)
+        cur = Path(os.path.normpath(str(cur.parent / os.readlink(cur))))
     try:
         resolved = candidate.resolve()
-        candidate.resolve(strict=True)
     except RuntimeError:
         raise FormatError(
             f"symlink {link_path.name!r} -> {target!r} forms a symlink loop",
             code="symlink_escape",
         ) from None
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            raise FormatError(
-                f"symlink {link_path.name!r} -> {target!r} forms a symlink loop",
-                code="symlink_escape",
-            ) from None
-        resolved = candidate.resolve()
     if resolved != root_real and root_real not in resolved.parents:
         raise FormatError(
             f"symlink {link_path.name!r} -> {target!r} escapes view root",
