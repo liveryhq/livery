@@ -191,6 +191,12 @@ strictly below `livery-strongroom`, `livery-toolroom`, `livery-footman`, `tally`
   `SetFileInformationByHandle(FileRenameInfoEx, FILE_RENAME_REPLACE_IF_EXISTS |
   FILE_RENAME_POSIX_SEMANTICS)` (with `MoveFileExW` fallback) so concurrent
   `open_readonly_shared` readers never block atomic replacement.
+- **2026-12-30:** Preserve `FILE_ATTRIBUTE_READONLY` on surviving Windows NTFS hardlinks
+  during `remove_sealed_all`: because `FILE_ATTRIBUTE_READONLY` lives on the shared NTFS
+  MFT record and blocks unlinking, Windows `remove_regular_file` probes
+  `GetFileInformationByHandle` (`nNumberOfLinks > 1`) via a `FILE_SHARE_DELETE` attribute
+  handle before clearing `FILE_ATTRIBUTE_READONLY` and restores `FILE_ATTRIBUTE_READONLY`
+  through that handle immediately after unlinking so hardlinked store blobs remain sealed.
 
 ## Open
 

@@ -8,7 +8,8 @@
 //! across macOS, Linux, and Windows by restoring owner-write permissions on directories
 //! top-down before unlinking children. On POSIX, child files are unlinked directly once
 //! their parent directory is writable so hardlinked store blobs retain their sealed
-//! `0o444` / `0o555` inode permissions.
+//! `0o444` / `0o555` inode permissions; on Windows, surviving hardlinks (`nNumberOfLinks > 1`)
+//! have `FILE_ATTRIBUTE_READONLY` restored via a shared attribute handle after unlinking.
 
 use std::fs;
 use std::io;
@@ -242,14 +243,49 @@ fn remove_regular_file(path: &Path, _meta: &fs::Metadata) -> Result<()> {
 }
 
 #[cfg(windows)]
+fn open_shared_link_guard(path: &Path) -> Option<fs::File> {
+    use std::mem::MaybeUninit;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, GetFileInformationByHandle,
+    };
+
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(path)
+        .ok()?;
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    // SAFETY: `file.as_raw_handle()` is a valid open handle and `info` points to
+    // writable `BY_HANDLE_FILE_INFORMATION` stack storage.
+    #[expect(unsafe_code)]
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
+    // SAFETY: `info` was zero-initialized above and populated when `ok != 0`.
+    #[expect(unsafe_code)]
+    let links = unsafe { info.assume_init() }.nNumberOfLinks;
+    (ok != 0 && links > 1).then_some(file)
+}
+
+#[cfg(windows)]
 #[allow(clippy::permissions_set_readonly_false)]
 fn remove_regular_file(path: &Path, meta: &fs::Metadata) -> Result<()> {
     let mut perms = meta.permissions();
-    if perms.readonly() {
-        perms.set_readonly(false);
-        map_io(fs::set_permissions(path, perms), "unseal_file", path)?;
+    if !perms.readonly() {
+        let _ = unlink_retry(path)?;
+        return Ok(());
     }
-    let _ = unlink_retry(path)?;
+    let shared_guard = open_shared_link_guard(path);
+    perms.set_readonly(false);
+    map_io(fs::set_permissions(path, perms), "unseal_file", path)?;
+    let unlink_res = unlink_retry(path);
+    if let Some(file) = shared_guard {
+        let mut ro = meta.permissions();
+        ro.set_readonly(true);
+        let _ = file.set_permissions(ro);
+    }
+    let _ = unlink_res?;
     Ok(())
 }
 

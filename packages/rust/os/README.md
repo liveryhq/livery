@@ -29,8 +29,8 @@ crypto, HTTP, serialization, or async runtime dependencies.
 - **Sealed read-only trees and safe teardown (`seal`, `#2429`):** `seal_readonly`
   (`0o444`/`0o555` files and bottom-up `0o555` directories on POSIX;
   `FILE_ATTRIBUTE_READONLY` on Windows) and `remove_sealed_all` (restoring directory
-  owner-write permissions top-down before unlinking while preserving shared POSIX
-  hardlinked store blob permissions).
+  owner-write permissions top-down before unlinking while preserving sealed permissions
+  on surviving store-blob hardlinks across both POSIX and Windows NTFS).
 - **Cross-process token locks and PID-reuse-safe liveness (`lock`, `#1200`):**
   `process_alive` and `process_start_time` across macOS (`proc_pidinfo`
   `PROC_PIDTBSDINFO`), Linux (`/proc/<pid>/stat` field 22 `starttime` after the last
