@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.6] - 2026-12-30
+
+### Added
+
+- Add maturin Python wrapper at packages/python/cbor by @willemkokke
+
+### Changed
+
+- Move PyO3 pymethods coverage stub filter from coverage to maturin by @willemkokke
+
 ## [0.7.5] - 2026-12-29
 
 ### Added
