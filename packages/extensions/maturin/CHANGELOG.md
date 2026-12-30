@@ -22,6 +22,7 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Fixed
 
 - Inline standalone workspace lints and isolate concurrent stubtest caches by @willemkokke
+- Preserve musllinux skip default in maturin.wheels by @willemkokke
 
 ### Changed
 
