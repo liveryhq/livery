@@ -2213,3 +2213,38 @@ def test_redundant_extension_tool_warnings_builtin_clean_and_synthetic(
     assert "ninja" in warnings[0]
     assert "base-ext" in warnings[0]
     assert tmp_path.is_dir()
+
+
+def test_legacy_or_invalid_lock_is_reported_stale_and_rewritten_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Incompatible pre-0.18.0 locks fail strict loads but re-lock cleanly."""
+    from livery.workshop import _prose, _sync, _tool_tasks
+
+    root = _workspace(tmp_path, monkeypatch, tools='requires = ["ruff"]\n')
+    monkeypatch.chdir(root)
+    (root / "toolroom.lock").write_text(
+        'schema = 1\nhosts = ["macos-arm", "linux-x64"]\n\n'
+        '[tools.ruff]\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(Failed, match="hosts outside"):
+        _tools.current_lock(root)
+
+    parsed, invalid = _tools.try_current_lock(root)
+    assert parsed is None
+    assert "hosts outside" in invalid
+    assert _tools.lock_is_current(root) == (False, invalid)
+    assert _prose.render_tools(root, _prose.AGENT) == ""
+    assert _sync._pre_uv_tool_subset(root, ()) == ((), False)
+
+    with pytest.raises(Failed, match="the lock is not current"):
+        _tool_tasks.tools_lock(check=True)
+
+    _tool_tasks.tools_lock(upgrade=True)
+    assert _tools.try_current_lock(root)[1] == ""
+    assert _tools.lock_is_current(root) == (True, "")
+    rewritten = _tools.current_lock(root)
+    assert rewritten is not None
+    assert "macos-arm64" in rewritten.hosts

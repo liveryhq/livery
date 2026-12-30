@@ -505,9 +505,9 @@ def render_compositions(root: Path, audience: str | None) -> str:
 
 def render_tools(root: Path, audience: str | None) -> str:
     """The tools the lock pins, each with its version and the sites requiring it."""
-    from livery.workshop._tools import current_lock, requirements
+    from livery.workshop._tools import requirements, try_current_lock
 
-    lock = current_lock(root)
+    lock, _ = try_current_lock(root)
     if lock is None or not lock.tools:
         return ""
     sites: dict[str, set[str]] = {}

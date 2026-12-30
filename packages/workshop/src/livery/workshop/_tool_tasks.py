@@ -89,10 +89,10 @@ def tools_lock(
     """
     from livery.toolroom import LOCK_FILE
     from livery.workshop._tools import (
-        current_lock,
         lock_is_current,
         post_sync_tools,
         tool_names,
+        try_current_lock,
         write_lock,
     )
 
@@ -106,7 +106,7 @@ def tools_lock(
             fail(f"the lock is not current: {why}; run `{prog()} toolroom.lock`")
         print(f"  {LOCK_FILE}: current")
         return
-    before = current_lock(root)
+    before, _ = try_current_lock(root)
     moving = tool_names(root) if upgrade else named
     lock = write_lock(
         root,
