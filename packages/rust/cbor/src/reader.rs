@@ -77,28 +77,38 @@ fn unexpected_after_head(
     }
 }
 
-fn scan_raw_item(dec: &mut Decoder<'_>, base_depth: usize) -> Result<(), CodecError> {
-    let first_frame = match dec.next_item(base_depth)? {
+fn scan_raw_item(
+    dec: &mut Decoder<'_>,
+    base_depth: usize,
+    base_owed_bytes: u64,
+) -> Result<(), CodecError> {
+    let (first_frame, first_owed) = match dec.next_item(base_depth, base_owed_bytes)? {
         StepItem::Scalar(_) | StepItem::Bytes(_) | StepItem::Text(_) => return Ok(()),
         StepItem::ArrayStart { count: 0, .. } => return Ok(()),
         StepItem::MapStart { count: 0, .. } => return Ok(()),
-        StepItem::ArrayStart { count, .. } => SkipFrame::Array { remaining: count },
+        StepItem::ArrayStart { count, .. } => (
+            SkipFrame::Array { remaining: count },
+            base_owed_bytes + (count - 1),
+        ),
         StepItem::MapStart {
             count,
             first_key_text,
             ..
-        } => SkipFrame::Map {
-            remaining: count,
-            prev_utf8: valid_utf8_as_bytes(first_key_text),
-        },
+        } => (
+            SkipFrame::Map {
+                remaining: count,
+                prev_utf8: valid_utf8_as_bytes(first_key_text),
+            },
+            base_owed_bytes + (count - 1) * 2,
+        ),
     };
     let saved = *dec;
     let mut small = [SkipFrame::Array { remaining: 0 }; SMALL_DEPTH];
-    if scan_raw_container_with(dec, base_depth, first_frame, &mut small)? {
+    if scan_raw_container_with(dec, base_depth, first_frame, first_owed, &mut small)? {
         return Ok(());
     }
     *dec = saved;
-    scan_raw_container_deep(dec, base_depth, first_frame)
+    scan_raw_container_deep(dec, base_depth, first_frame, first_owed)
 }
 
 #[cold]
@@ -107,9 +117,10 @@ fn scan_raw_container_deep<'a>(
     dec: &mut Decoder<'a>,
     base_depth: usize,
     first_frame: SkipFrame<'a>,
+    first_owed: u64,
 ) -> Result<(), CodecError> {
     let mut big = [SkipFrame::Array { remaining: 0 }; MAX_DEPTH];
-    let _ = scan_raw_container_with(dec, base_depth, first_frame, &mut big)?;
+    let _ = scan_raw_container_with(dec, base_depth, first_frame, first_owed, &mut big)?;
     Ok(())
 }
 
@@ -117,13 +128,14 @@ fn scan_raw_container_with<'a>(
     dec: &mut Decoder<'a>,
     base_depth: usize,
     first_frame: SkipFrame<'a>,
+    mut owed_bytes: u64,
     stack: &mut [SkipFrame<'a>],
 ) -> Result<bool, CodecError> {
     stack[0] = first_frame;
     let mut sp: usize = 1;
 
     loop {
-        let pushed = match dec.next_item(base_depth + sp)? {
+        let pushed = match dec.next_item(base_depth + sp, owed_bytes)? {
             StepItem::Scalar(_) | StepItem::Bytes(_) | StepItem::Text(_) => false,
             StepItem::ArrayStart { count: 0, .. } => false,
             StepItem::MapStart { count: 0, .. } => false,
@@ -131,6 +143,7 @@ fn scan_raw_container_with<'a>(
                 if sp == stack.len() {
                     return Ok(false);
                 }
+                owed_bytes += count - 1;
                 stack[sp] = SkipFrame::Array { remaining: count };
                 sp += 1;
                 true
@@ -143,6 +156,7 @@ fn scan_raw_container_with<'a>(
                 if sp == stack.len() {
                     return Ok(false);
                 }
+                owed_bytes += (count - 1) * 2;
                 stack[sp] = SkipFrame::Map {
                     remaining: count,
                     prev_utf8: valid_utf8_as_bytes(first_key_text),
@@ -160,6 +174,7 @@ fn scan_raw_container_with<'a>(
                 SkipFrame::Array { remaining } => {
                     *remaining -= 1;
                     if *remaining > 0 {
+                        owed_bytes -= 1;
                         break;
                     }
                     sp -= 1;
@@ -170,6 +185,7 @@ fn scan_raw_container_with<'a>(
                 } => {
                     *remaining -= 1;
                     if *remaining > 0 {
+                        owed_bytes -= 2;
                         let (_, text) = dec.read_next_map_key_slices(prev_utf8)?;
                         *prev_utf8 = valid_utf8_as_bytes(text);
                         break;
@@ -191,6 +207,7 @@ fn scan_raw_container_with<'a>(
 pub struct Reader<'a> {
     dec: Decoder<'a>,
     depth: usize,
+    owed_bytes: u64,
     ready: bool,
     incomplete: bool,
 }
@@ -207,6 +224,7 @@ impl<'a> Reader<'a> {
         Self {
             dec: Decoder::new(buf),
             depth,
+            owed_bytes: 0,
             ready: true,
             incomplete: false,
         }
@@ -551,7 +569,7 @@ impl<'a> Reader<'a> {
     pub fn read_value(&mut self) -> Result<Value, CodecError> {
         self.ensure_ready()?;
         let start = self.dec.pos();
-        match decode_item_at_depth(&mut self.dec, self.depth) {
+        match decode_item_at_depth(&mut self.dec, self.depth, self.owed_bytes) {
             Ok(value) => {
                 self.ready = false;
                 Ok(value)
@@ -585,6 +603,20 @@ impl<'a> Reader<'a> {
                 self.dec.set_pos(start);
                 return Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH });
             }
+            let item_weight: u64 = if expected_major == MAJOR_MAP { 2 } else { 1 };
+            let added = count.saturating_mul(item_weight);
+            let min_needed = self.owed_bytes.saturating_add(added);
+            let left = self.dec.remaining();
+            if min_needed > left as u64 {
+                let err_offset = self.dec.pos();
+                self.dec.set_pos(start);
+                return Err(CodecError::Truncated {
+                    wanted: min_needed,
+                    left,
+                    offset: err_offset,
+                });
+            }
+            self.owed_bytes = min_needed;
             self.ready = false;
             self.depth += 1;
             Ok(count)
@@ -660,7 +692,7 @@ impl<'a> Reader<'a> {
     pub fn read_raw_item(&mut self) -> Result<&'a [u8], CodecError> {
         self.ensure_ready()?;
         let start = self.dec.pos();
-        if let Err(err) = scan_raw_item(&mut self.dec, self.depth) {
+        if let Err(err) = scan_raw_item(&mut self.dec, self.depth, self.owed_bytes) {
             self.dec.set_pos(start);
             return Err(err);
         }
@@ -683,7 +715,7 @@ impl<'a> Reader<'a> {
     pub(crate) fn read_raw_item_non_float(&mut self) -> Result<&'a [u8], CodecError> {
         self.ensure_ready()?;
         let start = self.dec.pos();
-        match self.dec.next_item_non_float(self.depth) {
+        match self.dec.next_item_non_float(self.depth, self.owed_bytes) {
             Ok(
                 StepItem::Scalar(SimpleOrInt::Int(_))
                 | StepItem::Scalar(SimpleOrInt::Simple(SimpleScalar::Bool(_) | SimpleScalar::Null))
@@ -737,10 +769,16 @@ impl<'r, 'a> ArrayReader<'r, 'a> {
         self.remaining
     }
 
-    /// Return a safe preallocation hint for remaining elements capped by unconsumed bytes.
+    /// Return a safe preallocation hint for remaining elements capped by unclaimed bytes.
     #[inline]
     pub fn bounded_capacity(&self) -> usize {
-        bounded_container_capacity(self.remaining, self.reader.remaining().len(), 1)
+        let ancestors_owed = self.reader.owed_bytes - self.remaining;
+        let unclaimed = self
+            .reader
+            .remaining()
+            .len()
+            .saturating_sub(usize::try_from(ancestors_owed).unwrap_or(usize::MAX));
+        bounded_container_capacity(self.remaining, unclaimed, 1)
     }
 
     /// Advance to the next array element and return a mutable handle to read it.
@@ -762,6 +800,7 @@ impl<'r, 'a> ArrayReader<'r, 'a> {
             return Ok(None);
         }
         self.remaining -= 1;
+        self.reader.owed_bytes -= 1;
         self.reader.ready = true;
         Ok(Some(self.reader))
     }
@@ -867,6 +906,7 @@ impl<'r, 'a> ArrayReader<'r, 'a> {
 impl Drop for ArrayReader<'_, '_> {
     fn drop(&mut self) {
         self.reader.depth -= 1;
+        self.reader.owed_bytes -= self.remaining;
         if !self.finished {
             self.reader.incomplete = true;
         }
@@ -904,10 +944,16 @@ impl<'r, 'a> MapReader<'r, 'a> {
         self.remaining
     }
 
-    /// Return a safe preallocation hint for remaining entries capped by unconsumed bytes.
+    /// Return a safe preallocation hint for remaining entries capped by unclaimed bytes.
     #[inline]
     pub fn bounded_capacity(&self) -> usize {
-        bounded_container_capacity(self.remaining, self.reader.remaining().len(), 2)
+        let ancestors_owed = self.reader.owed_bytes - (self.remaining * 2);
+        let unclaimed = self
+            .reader
+            .remaining()
+            .len()
+            .saturating_sub(usize::try_from(ancestors_owed).unwrap_or(usize::MAX));
+        bounded_container_capacity(self.remaining, unclaimed, 2)
     }
 
     /// Read and canonically validate the next map key as a borrowed `&'a str`.
@@ -940,6 +986,7 @@ impl<'r, 'a> MapReader<'r, 'a> {
             Ok((_encoded, text)) => {
                 self.prev_utf8 = Some(valid_utf8_as_bytes(text));
                 self.remaining -= 1;
+                self.reader.owed_bytes -= 2;
                 self.reader.ready = true;
                 Ok(Some(valid_utf8_as_str(text)))
             }
@@ -994,6 +1041,7 @@ impl<'r, 'a> MapReader<'r, 'a> {
 impl Drop for MapReader<'_, '_> {
     fn drop(&mut self) {
         self.reader.depth -= 1;
+        self.reader.owed_bytes -= self.remaining * 2;
         if !self.finished {
             self.reader.incomplete = true;
         }
@@ -1034,28 +1082,280 @@ pub enum Token<'a> {
 }
 
 #[derive(Copy, Clone)]
-enum WalkFrame<'a> {
-    Array {
-        remaining: u64,
-    },
-    Map {
-        remaining: u64,
-        prev_utf8: &'a [u8],
-        next_key: Option<&'a str>,
-    },
+struct WalkFrame<'a> {
+    remaining: u64,
+    prev_utf8: Option<&'a [u8]>,
 }
 
-/// Flat, zero-allocation, non-recursive single-pass token walker over deterministic CBOR.
-///
-/// Designed for FFI/Python decoders (such as PyO3 `cbor.decode`) that want to materialize
-/// target language objects directly in a single pass with zero intermediate DOM
-/// allocation and zero double-peeking.
-pub struct WalkReader<'a, const CAP: usize = MAX_DEPTH> {
+const EMPTY_WALK_FRAME: WalkFrame<'static> = WalkFrame {
+    remaining: 0,
+    prev_utf8: None,
+};
+
+#[cfg(all(feature = "alloc", not(kani)))]
+struct WalkCore<'a> {
     dec: Decoder<'a>,
-    stack: [WalkFrame<'a>; CAP],
+    inline: [WalkFrame<'a>; SMALL_DEPTH],
+    spill: alloc::vec::Vec<WalkFrame<'a>>,
+    pending_key: Option<&'a str>,
+    owed_bytes: u64,
     sp: usize,
     depth_limit: usize,
     finished: bool,
+}
+
+#[cfg(any(not(feature = "alloc"), kani))]
+struct WalkCore<'a, const CAP: usize> {
+    dec: Decoder<'a>,
+    inline: [WalkFrame<'a>; CAP],
+    pending_key: Option<&'a str>,
+    owed_bytes: u64,
+    sp: usize,
+    depth_limit: usize,
+    finished: bool,
+}
+
+#[cfg(all(feature = "alloc", not(kani)))]
+type WalkInner<'a, const CAP: usize> = WalkCore<'a>;
+#[cfg(any(not(feature = "alloc"), kani))]
+type WalkInner<'a, const CAP: usize> = WalkCore<'a, CAP>;
+
+#[cfg(all(feature = "alloc", not(kani)))]
+impl<'a> WalkCore<'a> {
+    #[inline]
+    fn new(buf: &'a [u8], depth_limit: usize) -> Self {
+        Self {
+            dec: Decoder::new(buf),
+            inline: [EMPTY_WALK_FRAME; SMALL_DEPTH],
+            spill: alloc::vec::Vec::new(),
+            pending_key: None,
+            owed_bytes: 0,
+            sp: 0,
+            depth_limit,
+            finished: false,
+        }
+    }
+
+    #[inline]
+    fn push_frame(&mut self, frame: WalkFrame<'a>) {
+        if self.sp < SMALL_DEPTH {
+            self.inline[self.sp] = frame;
+        } else {
+            self.spill.push(frame);
+        }
+        self.sp += 1;
+    }
+
+    #[inline]
+    fn top_frame_mut(&mut self) -> &mut WalkFrame<'a> {
+        let idx = self.sp - 1;
+        if idx < SMALL_DEPTH {
+            &mut self.inline[idx]
+        } else {
+            &mut self.spill[idx - SMALL_DEPTH]
+        }
+    }
+
+    #[inline]
+    fn pop_frame(&mut self) {
+        self.sp -= 1;
+        if self.sp >= SMALL_DEPTH {
+            self.spill.pop();
+        }
+    }
+}
+
+#[cfg(any(not(feature = "alloc"), kani))]
+impl<'a, const CAP: usize> WalkCore<'a, CAP> {
+    #[inline]
+    fn new(buf: &'a [u8], depth_limit: usize) -> Self {
+        Self {
+            dec: Decoder::new(buf),
+            inline: [EMPTY_WALK_FRAME; CAP],
+            pending_key: None,
+            owed_bytes: 0,
+            sp: 0,
+            depth_limit,
+            finished: false,
+        }
+    }
+
+    #[inline]
+    fn push_frame(&mut self, frame: WalkFrame<'a>) {
+        self.inline[self.sp] = frame;
+        self.sp += 1;
+    }
+
+    #[inline]
+    fn top_frame_mut(&mut self) -> &mut WalkFrame<'a> {
+        &mut self.inline[self.sp - 1]
+    }
+
+    #[inline]
+    fn pop_frame(&mut self) {
+        self.sp -= 1;
+    }
+}
+
+macro_rules! impl_walk_core_common {
+    ($($generics:tt)*) => {
+        impl $($generics)* {
+            fn advance_after_leaf(&mut self) -> Result<(), CodecError> {
+                while self.sp > 0 {
+                    let next_map_prev = {
+                        let frame = self.top_frame_mut();
+                        frame.remaining -= 1;
+                        if frame.remaining > 0 {
+                            match frame.prev_utf8 {
+                                None => {
+                                    self.owed_bytes -= 1;
+                                    return Ok(());
+                                }
+                                Some(prev) => Some(prev),
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(prev) = next_map_prev {
+                        self.owed_bytes -= 2;
+                        let (_, text) = self.dec.read_next_map_key_slices(prev)?;
+                        self.top_frame_mut().prev_utf8 = Some(valid_utf8_as_bytes(text));
+                        self.pending_key = Some(valid_utf8_as_str(text));
+                        return Ok(());
+                    }
+                    self.pop_frame();
+                }
+                debug_assert_eq!(self.owed_bytes, 0);
+                if self.dec.remaining() != 0 {
+                    return Err(CodecError::TrailingBytes {
+                        offset: self.dec.pos(),
+                    });
+                }
+                self.finished = true;
+                Ok(())
+            }
+
+            fn next_token(&mut self) -> Result<Option<Token<'a>>, CodecError> {
+                if self.finished {
+                    return Ok(None);
+                }
+                if let Some(key) = self.pending_key.take() {
+                    return Ok(Some(Token::MapKey(key)));
+                }
+                let res = self
+                    .dec
+                    .next_item(self.sp, self.owed_bytes)
+                    .and_then(|item| self.step_item(item));
+                if res.is_err() {
+                    self.finished = true;
+                }
+                res
+            }
+
+            #[cfg(kani)]
+            fn next_token_non_float(&mut self) -> Result<Option<Token<'a>>, CodecError> {
+                if self.finished {
+                    return Ok(None);
+                }
+                if let Some(key) = self.pending_key.take() {
+                    return Ok(Some(Token::MapKey(key)));
+                }
+                let res = self
+                    .dec
+                    .next_item_non_float(self.sp, self.owed_bytes)
+                    .and_then(|item| self.step_item(item));
+                if res.is_err() {
+                    self.finished = true;
+                }
+                res
+            }
+
+            fn step_item(&mut self, item: StepItem<'a>) -> Result<Option<Token<'a>>, CodecError> {
+                let token = match item {
+                    StepItem::Scalar(scalar) => match scalar {
+                        crate::decode::SimpleOrInt::Int(n) => Token::Int(n),
+                        crate::decode::SimpleOrInt::Simple(SimpleScalar::Null) => Token::Null,
+                        crate::decode::SimpleOrInt::Simple(SimpleScalar::Bool(flag)) => {
+                            Token::Bool(flag)
+                        }
+                        crate::decode::SimpleOrInt::Simple(SimpleScalar::Float(val)) => {
+                            Token::Float(val)
+                        }
+                    },
+                    StepItem::Bytes(bytes) => Token::Bytes(bytes),
+                    StepItem::Text(text) => Token::Text(valid_utf8_as_str(text)),
+                    StepItem::ArrayStart { count, cap } => {
+                        if self.sp >= self.depth_limit {
+                            return Err(CodecError::MaxDepthExceeded {
+                                limit: self.depth_limit,
+                            });
+                        }
+                        if count > 0 {
+                            self.owed_bytes += count - 1;
+                            self.push_frame(WalkFrame {
+                                remaining: count,
+                                prev_utf8: None,
+                            });
+                            return Ok(Some(Token::Array {
+                                len: count,
+                                bounded_cap: cap,
+                            }));
+                        }
+                        Token::Array {
+                            len: 0,
+                            bounded_cap: 0,
+                        }
+                    }
+                    StepItem::MapStart {
+                        count,
+                        cap,
+                        first_key_text,
+                        ..
+                    } => {
+                        if self.sp >= self.depth_limit {
+                            return Err(CodecError::MaxDepthExceeded {
+                                limit: self.depth_limit,
+                            });
+                        }
+                        if count > 0 {
+                            self.owed_bytes += (count - 1) * 2;
+                            self.push_frame(WalkFrame {
+                                remaining: count,
+                                prev_utf8: Some(valid_utf8_as_bytes(first_key_text)),
+                            });
+                            self.pending_key = Some(valid_utf8_as_str(first_key_text));
+                            return Ok(Some(Token::Map {
+                                len: count,
+                                bounded_cap: cap,
+                            }));
+                        }
+                        Token::Map {
+                            len: 0,
+                            bounded_cap: 0,
+                        }
+                    }
+                };
+                self.advance_after_leaf()?;
+                Ok(Some(token))
+            }
+        }
+    };
+}
+
+#[cfg(all(feature = "alloc", not(kani)))]
+impl_walk_core_common!(<'a> WalkCore<'a>);
+#[cfg(any(not(feature = "alloc"), kani))]
+impl_walk_core_common!(<'a, const CAP: usize> WalkCore<'a, CAP>);
+
+/// Flat, non-recursive single-pass token walker over deterministic CBOR.
+///
+/// Uses a `16`-frame inline stack (`384` bytes, zero heap allocations up to depth `16`)
+/// and spills only when container nesting exceeds `16`. After returning either `Ok(None)`
+/// or an `Err`, subsequent calls to [`WalkReader::next_token`] or [`Iterator::next`] are
+/// fused and always return `Ok(None)` / `None`.
+pub struct WalkReader<'a, const CAP: usize = MAX_DEPTH> {
+    inner: WalkInner<'a, CAP>,
 }
 
 impl<'a> WalkReader<'a, MAX_DEPTH> {
@@ -1074,163 +1374,56 @@ impl<'a, const CAP: usize> WalkReader<'a, CAP> {
     pub fn with_capacity_depth(buf: &'a [u8]) -> Self {
         let depth_limit = if CAP < MAX_DEPTH { CAP } else { MAX_DEPTH };
         Self {
-            dec: Decoder::new(buf),
-            stack: [WalkFrame::Array { remaining: 0 }; CAP],
-            sp: 0,
-            depth_limit,
-            finished: false,
+            inner: WalkInner::<CAP>::new(buf, depth_limit),
         }
     }
 
     /// Return the current byte offset from the start of the backing slice.
     #[inline]
     pub fn offset(&self) -> usize {
-        self.dec.pos()
+        self.inner.dec.pos()
     }
 
     /// Return the current container nesting depth.
     #[inline]
     pub fn depth(&self) -> usize {
-        self.sp
+        self.inner.sp
     }
 
     /// Return the unconsumed byte slice remaining in the input buffer.
     #[inline]
     pub fn remaining(&self) -> &'a [u8] {
-        self.dec.remaining_slice()
-    }
-
-    fn advance_after_leaf(&mut self) -> Result<(), CodecError> {
-        while self.sp > 0 {
-            match &mut self.stack[self.sp - 1] {
-                WalkFrame::Array { remaining } => {
-                    *remaining -= 1;
-                    if *remaining > 0 {
-                        return Ok(());
-                    }
-                    self.sp -= 1;
-                }
-                WalkFrame::Map {
-                    remaining,
-                    prev_utf8,
-                    next_key,
-                } => {
-                    *remaining -= 1;
-                    if *remaining > 0 {
-                        let (_, text) = self.dec.read_next_map_key_slices(prev_utf8)?;
-                        *prev_utf8 = valid_utf8_as_bytes(text);
-                        *next_key = Some(valid_utf8_as_str(text));
-                        return Ok(());
-                    }
-                    self.sp -= 1;
-                }
-            }
-        }
-        if self.dec.remaining() != 0 {
-            return Err(CodecError::TrailingBytes {
-                offset: self.dec.pos(),
-            });
-        }
-        self.finished = true;
-        Ok(())
+        self.inner.dec.remaining_slice()
     }
 
     /// Validate and return the next streaming [`Token`], or `Ok(None)` after the single
-    /// top-level item has been completely walked with no trailing bytes.
+    /// top-level item has been completely walked with no trailing bytes or after any
+    /// previous error.
     ///
     /// # Errors
     ///
     /// Returns [`CodecError`] on empty/truncated input, trailing bytes after the
     /// top-level item, nesting deeper than `CAP.min(MAX_DEPTH)`, or any RFC 8949
     /// section 4.2.1 canonical violation.
+    #[inline]
     pub fn next_token(&mut self) -> Result<Option<Token<'a>>, CodecError> {
-        if self.finished {
-            return Ok(None);
-        }
-        if self.sp > 0
-            && let WalkFrame::Map { next_key, .. } = &mut self.stack[self.sp - 1]
-            && let Some(key) = next_key.take()
-        {
-            return Ok(Some(Token::MapKey(key)));
-        }
-        let item = self.dec.next_item(self.sp)?;
-        self.step_item(item)
+        self.inner.next_token()
     }
 
     #[cfg(kani)]
+    #[inline]
     pub(crate) fn next_token_non_float(&mut self) -> Result<Option<Token<'a>>, CodecError> {
-        if self.finished {
-            return Ok(None);
-        }
-        if self.sp > 0
-            && let WalkFrame::Map { next_key, .. } = &mut self.stack[self.sp - 1]
-            && let Some(key) = next_key.take()
-        {
-            return Ok(Some(Token::MapKey(key)));
-        }
-        let item = self.dec.next_item_non_float(self.sp)?;
-        self.step_item(item)
-    }
-
-    fn step_item(&mut self, item: StepItem<'a>) -> Result<Option<Token<'a>>, CodecError> {
-        let token = match item {
-            StepItem::Scalar(scalar) => match scalar {
-                crate::decode::SimpleOrInt::Int(n) => Token::Int(n),
-                crate::decode::SimpleOrInt::Simple(SimpleScalar::Null) => Token::Null,
-                crate::decode::SimpleOrInt::Simple(SimpleScalar::Bool(flag)) => Token::Bool(flag),
-                crate::decode::SimpleOrInt::Simple(SimpleScalar::Float(val)) => Token::Float(val),
-            },
-            StepItem::Bytes(bytes) => Token::Bytes(bytes),
-            StepItem::Text(text) => Token::Text(valid_utf8_as_str(text)),
-            StepItem::ArrayStart { count, cap } => {
-                if self.sp >= self.depth_limit {
-                    return Err(CodecError::MaxDepthExceeded {
-                        limit: self.depth_limit,
-                    });
-                }
-                if count > 0 {
-                    self.stack[self.sp] = WalkFrame::Array { remaining: count };
-                    self.sp += 1;
-                    return Ok(Some(Token::Array {
-                        len: count,
-                        bounded_cap: cap,
-                    }));
-                }
-                Token::Array {
-                    len: 0,
-                    bounded_cap: 0,
-                }
-            }
-            StepItem::MapStart {
-                count,
-                cap,
-                first_key_text,
-                ..
-            } => {
-                if self.sp >= self.depth_limit {
-                    return Err(CodecError::MaxDepthExceeded {
-                        limit: self.depth_limit,
-                    });
-                }
-                if count > 0 {
-                    self.stack[self.sp] = WalkFrame::Map {
-                        remaining: count,
-                        prev_utf8: valid_utf8_as_bytes(first_key_text),
-                        next_key: Some(valid_utf8_as_str(first_key_text)),
-                    };
-                    self.sp += 1;
-                    return Ok(Some(Token::Map {
-                        len: count,
-                        bounded_cap: cap,
-                    }));
-                }
-                Token::Map {
-                    len: 0,
-                    bounded_cap: 0,
-                }
-            }
-        };
-        self.advance_after_leaf()?;
-        Ok(Some(token))
+        self.inner.next_token_non_float()
     }
 }
+
+impl<'a, const CAP: usize> Iterator for WalkReader<'a, CAP> {
+    type Item = Result<Token<'a>, CodecError>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_token().transpose()
+    }
+}
+
+impl<const CAP: usize> core::iter::FusedIterator for WalkReader<'_, CAP> {}

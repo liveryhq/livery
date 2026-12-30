@@ -1,9 +1,18 @@
 use livery_cbor::{
     CborInt, CodecError, ConstWriter, Reader, Token, WalkReader, Writer, canonical_key_cmp,
-    canonical_key_cmp_bytes, head_len, is_canonical_key_order,
+    canonical_key_cmp_bytes, const_canonical_key_cmp, const_canonical_key_cmp_bytes, head_len,
+    is_canonical_key_order,
 };
 
 const _: () = {
+    assert!(matches!(
+        const_canonical_key_cmp("z", "aa"),
+        core::cmp::Ordering::Less
+    ));
+    assert!(matches!(
+        const_canonical_key_cmp_bytes(b"aa", b"z"),
+        core::cmp::Ordering::Greater
+    ));
     assert!(is_canonical_key_order(&[]));
     assert!(is_canonical_key_order(&["v"]));
     assert!(is_canonical_key_order(&[
@@ -152,4 +161,17 @@ fn pure_core_streaming_round_trip_and_bounds() {
     assert_eq!(cm.value_reader().unwrap().read_i128(), Ok(1_i128 << 63));
     cm.finish().unwrap();
     cr.finish().unwrap();
+
+    // Deep pure-core WalkReader (> SMALL_DEPTH = 16) spills into inline [WalkFrame; CAP]
+    // without requiring an allocator, and fuses on error.
+    let mut deep_core = [0x81_u8; 21];
+    deep_core[20] = 0x07;
+    let mut deep_walker = WalkReader::<24>::with_capacity_depth(&deep_core);
+    let mut count = 0_usize;
+    for res in deep_walker.by_ref() {
+        let _ = res.unwrap();
+        count += 1;
+    }
+    assert_eq!(count, 21);
+    assert_eq!(deep_walker.next(), None);
 }

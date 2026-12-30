@@ -26,7 +26,8 @@ and has zero runtime dependencies.
 - `default-features = false`: compiles on pure `core` with no allocator at all
   (`Reader`, `ArrayReader`, `MapReader`, `WalkReader`, `Token`, `Writer::new_slice`,
   `ConstWriter`, `head_len`, `CborInt`, `CodecError`, `canonical_key_cmp`,
-  `canonical_key_cmp_bytes`, and `is_canonical_key_order`).
+  `canonical_key_cmp_bytes`, `const_canonical_key_cmp`,
+  `const_canonical_key_cmp_bytes`, and `is_canonical_key_order`).
 
 ```toml
 [dependencies]
@@ -71,8 +72,9 @@ assert_eq!(decode(&bytes).unwrap(), Value::Map(map));
   `skip_item()`, and (with `alloc`) `read_value()`. `ArrayReader` and `MapReader` add
   `bounded_capacity()` to cap caller-side `Vec::with_capacity` hints by remaining bytes.
 - `WalkReader<'a, const CAP: usize = MAX_DEPTH>` emits flat `Token<'a>` events in a
-  single non-recursive pass with zero heap allocations and zero double-peeking, designed
-  for FFI/Python decoders such as PyO3 `cbor.decode`.
+  single non-recursive pass (using a `16`-frame inline stack and spilling only past depth
+  `16`), implements `Iterator` and `FusedIterator` (stopping permanently after clean EOF
+  or the first error), and avoids intermediate DOM allocation for FFI/Python decoders.
 - `Writer<'a>` targets either a caller-owned `Vec<u8>` (`Writer::new`, with `alloc`) or
   a fixed `&mut [u8]` slice (`Writer::new_slice`, pure `core`), exposing
   `bytes_written()`, `finish_len()`, and typed `MapWriter` entry helpers (`write_u64`,
@@ -92,9 +94,13 @@ assert_eq!(decode(&bytes).unwrap(), Value::Map(map));
 
 Encoding, length measurement, decoding, raw skipping, equality, and drop run iteratively
 so containers near `MAX_DEPTH` (`512`) use constant call-stack space. `measure_at_depth`,
-`encode_valid_into_buf`, `scan_raw_container`, and `Value::eq` use small inline
-`16`-frame stacks (`SMALL_DEPTH`) and spill to `#[cold]` `MAX_DEPTH` stacks only for
-deeper nesting, avoiding multi-kilobyte stack zeroing on shallow payloads. Length
+`encode_valid_into_buf`, `scan_raw_container`, `WalkReader`, and `Value::eq` use small
+inline `16`-frame stacks (`SMALL_DEPTH`) and spill only for deeper nesting, avoiding
+multi-kilobyte stack zeroing on shallow payloads. Container decoders track cumulative
+unconsumed items owed across all open ancestor containers so nested truncated container
+headers fail immediately and total reserved container capacity stays strictly linear in
+the input length. `Value` provides zero-copy `into_bytes`, `into_text`, `into_array`,
+`into_map`, and `TryFrom<Value>` move extractors alongside `Map::into_entries`. Length
 accumulation saturates in `u64` and checks against `isize::MAX`. Dropping flat
 `Value::Map` instances performs zero heap allocations. `Map::from_iter` sorts once in
 `O(n log n)` with last-wins deduplication.

@@ -14,9 +14,11 @@ distinctions:
   `-0.0` (`f98000`) versus `+0.0` (`f90000`), encodes any `NaN` as `f97e00`, and
   refuses every other `NaN` bit pattern on decode.
 - `Map` stores unique text keys sorted bytewise by encoded CBOR bytes (UTF-8 byte
-  length first, then lexicographic UTF-8 bytes) using `canonical_key_cmp`.
+  length first, then lexicographic UTF-8 bytes) using `canonical_key_cmp` (slice
+  `memcmp` at runtime; `const_canonical_key_cmp` and `is_canonical_key_order` for
+  `const` contexts). `Value` and `Map` expose zero-copy `into_bytes`, `into_text`,
+  `into_array`, `into_map`, `TryFrom<Value>`, and `Map::into_entries` move extractors.
   `Map::from_iter` collects and sorts once in `O(n log n)` with last-wins deduplication.
-  Compile-time schema assertions use `const fn is_canonical_key_order(&[&str]) -> bool`.
 
 Structural equality (`Value::eq`) treats `-0.0` and `+0.0` as unequal, treats `NaN`
 values as equal to one another, keeps integers unequal to floats, and uses an inline
@@ -54,7 +56,8 @@ livery-cbor = { version = "0.3", default-features = false, features = ["alloc"] 
   `&'a str` slices directly and exposing `offset()`, `read_cbor_int()`,
   `read_byte_array::<N>()`, `bounded_capacity()`, and (with `alloc`) `read_value()`.
 - `WalkReader<'a, const CAP: usize = MAX_DEPTH>` emits flat `Token<'a>` events in a
-  single non-recursive pass with zero allocations and zero double-peeking.
+  single non-recursive pass (using a `16`-frame inline stack and spilling only past depth
+  `16`), implementing `Iterator` and `FusedIterator`.
 - `Writer<'a>`, `ArrayWriter`, and `MapWriter` write canonical CBOR into either a
   caller-owned `Vec<u8>` (`Writer::new`) or fixed `&mut [u8]` (`Writer::new_slice`).
   `MapWriter` checks canonical key order before writing bytes and provides typed entry
@@ -71,9 +74,10 @@ and `tests/core_only.rs` exercises the allocator-free `core` surface.
 
 `encode`, `encode_into`, `encode_into_slice`, `encoded_len`, `decode`, `read_raw_item`,
 `skip_item`, `WalkReader`, `Value` equality, and `Value` drop run iteratively.
-Encoding and decoding enforce `MAX_DEPTH` (`512`). Decoding bounds upfront buffer and
-container allocations by remaining input length so truncated 64-bit length headers fail
-immediately in constant memory. Dropping flat `Value::Map` instances allocates nothing.
+Encoding and decoding enforce `MAX_DEPTH` (`512`). Decoding tracks cumulative items owed
+across all open containers so truncated length headers fail immediately and total
+reserved container capacity stays strictly linear in the input length. Dropping flat
+`Value::Map` instances allocates nothing.
 
 `CodecError` is `#[non_exhaustive]`. `CodecError::code()` returns a closed
 `snake_case` machine-readable code mapping 1:1 to each variant (including

@@ -20,13 +20,15 @@ use crate::value::deep_nested_array;
 #[cfg(feature = "alloc")]
 use crate::{
     CborInt, CodecError, ConstWriter, INT_MAX, INT_MIN, ItemKind, MAX_DEPTH, Map, Reader, Token,
-    Value, WalkReader, Writer, canonical_key_cmp, decode, encode, encode_into, encode_into_slice,
-    encoded_len, is_canonical_key_order,
+    Value, WalkReader, Writer, canonical_key_cmp, canonical_key_cmp_bytes, const_canonical_key_cmp,
+    const_canonical_key_cmp_bytes, decode, encode, encode_into, encode_into_slice, encoded_len,
+    is_canonical_key_order,
 };
 #[cfg(not(feature = "alloc"))]
 use crate::{
     CborInt, CodecError, ConstWriter, ItemKind, Reader, Token, WalkReader, Writer,
-    canonical_key_cmp, is_canonical_key_order,
+    canonical_key_cmp, canonical_key_cmp_bytes, const_canonical_key_cmp,
+    const_canonical_key_cmp_bytes, is_canonical_key_order,
 };
 
 #[test]
@@ -45,6 +47,28 @@ fn canonical_key_order_is_length_then_utf8_bytes() {
     assert!(is_canonical_key_order(&["b", "z", "aa"]));
     assert!(!is_canonical_key_order(&["aa", "z"]));
     assert!(!is_canonical_key_order(&["a", "a"]));
+
+    // Runtime slice comparator matches const bytewise comparator across 64-byte keys.
+    let key_a = "a".repeat(64);
+    let mut key_b = "a".repeat(63);
+    key_b.push('b');
+    let key_short = "z".repeat(63);
+    for (lhs, rhs) in [
+        (key_a.as_str(), key_a.as_str()),
+        (key_a.as_str(), key_b.as_str()),
+        (key_b.as_str(), key_a.as_str()),
+        (key_short.as_str(), key_a.as_str()),
+        (key_a.as_str(), key_short.as_str()),
+    ] {
+        assert_eq!(
+            canonical_key_cmp(lhs, rhs),
+            const_canonical_key_cmp(lhs, rhs)
+        );
+        assert_eq!(
+            canonical_key_cmp_bytes(lhs.as_bytes(), rhs.as_bytes()),
+            const_canonical_key_cmp_bytes(lhs.as_bytes(), rhs.as_bytes())
+        );
+    }
 }
 
 #[test]
@@ -147,6 +171,9 @@ fn cbor_int_and_slice_writer_and_walk_reader_pure_core() {
     let mut walker_all = WalkReader::new(&[
         0x86, 0xf6, 0xf5, 0x01, 0xf9, 0x3c, 0x00, 0x41, 0x09, 0x61, 0x78,
     ]);
+    assert_eq!(walker_all.offset(), 0);
+    assert_eq!(walker_all.depth(), 0);
+    assert_eq!(walker_all.remaining().len(), 11);
     assert!(matches!(
         walker_all.next_token(),
         Ok(Some(Token::Array { len: 6, .. }))
@@ -168,6 +195,47 @@ fn cbor_int_and_slice_writer_and_walk_reader_pure_core() {
         walker_empty_map.next_token(),
         Err(CodecError::TrailingBytes { offset: 1 })
     );
+    assert_eq!(walker_empty_map.next_token(), Ok(None));
+    assert_eq!(walker_empty_map.next_token(), Ok(None));
+
+    // WalkReader fuses immediately after duplicate key, unsorted key, trailing bytes,
+    // depth overflow, and truncated container headers.
+    let mut walker_dup = WalkReader::new(&[0xa2, 0x61, b'a', 0x01, 0x61, b'a', 0x02]);
+    assert!(matches!(
+        walker_dup.next_token(),
+        Ok(Some(Token::Map {
+            len: 2,
+            bounded_cap: 2
+        }))
+    ));
+    assert_eq!(walker_dup.next_token(), Ok(Some(Token::MapKey("a"))));
+    assert_eq!(
+        walker_dup.next_token(),
+        Err(CodecError::DuplicateMapKey { offset: 4 })
+    );
+    assert_eq!(walker_dup.next_token(), Ok(None));
+    assert_eq!(walker_dup.next(), None);
+
+    let mut walker_unsorted = WalkReader::new(&[0xa2, 0x61, b'b', 0x01, 0x61, b'a', 0x02]);
+    assert!(matches!(
+        walker_unsorted.next(),
+        Some(Ok(Token::Map { len: 2, .. }))
+    ));
+    assert_eq!(walker_unsorted.next(), Some(Ok(Token::MapKey("b"))));
+    assert_eq!(
+        walker_unsorted.next(),
+        Some(Err(CodecError::MapKeysNotSorted { offset: 4 }))
+    );
+    assert_eq!(walker_unsorted.next(), None);
+    assert_eq!(walker_unsorted.next(), None);
+
+    let mut walker_trailing = WalkReader::new(&[0x01, 0x02]);
+    assert_eq!(
+        walker_trailing.next(),
+        Some(Err(CodecError::TrailingBytes { offset: 1 }))
+    );
+    assert_eq!(walker_trailing.next(), None);
+    assert_eq!(walker_trailing.next_token(), Ok(None));
 
     let mut walker_empty_arr = WalkReader::new(&[0x80]);
     assert!(matches!(
@@ -273,6 +341,52 @@ fn value_constructors_conversions_and_accessors() {
     assert_eq!(arr.as_array().map(<[Value]>::len), Some(1));
     assert_eq!(Value::Null.as_array(), None);
     assert_eq!(Value::Null.as_map(), None);
+
+    // Move extractors (`into_*`, `Map::into_entries`, and `TryFrom<Value>`).
+    assert_eq!(Value::Bytes(vec![1, 2]).into_bytes(), Some(vec![1, 2]));
+    assert_eq!(Value::Null.into_bytes(), None);
+    assert_eq!(
+        Value::Text(String::from("ok")).into_text(),
+        Some(String::from("ok"))
+    );
+    assert_eq!(Value::Null.into_text(), None);
+    assert_eq!(
+        Value::Array(vec![Value::Int(1)]).into_array(),
+        Some(vec![Value::Int(1)])
+    );
+    assert_eq!(Value::Null.into_array(), None);
+    let mut m = Map::new();
+    m.insert("k", Value::Int(5));
+    assert_eq!(
+        Value::Map(m.clone()).into_map().unwrap().into_entries(),
+        vec![(String::from("k"), Value::Int(5))]
+    );
+    assert_eq!(Value::Null.into_map(), None);
+
+    assert_eq!(bool::try_from(Value::Bool(true)), Ok(true));
+    assert_eq!(bool::try_from(Value::Null), Err(Value::Null));
+    assert_eq!(i128::try_from(Value::Int(-5)), Ok(-5));
+    assert_eq!(i128::try_from(Value::Null), Err(Value::Null));
+    assert_eq!(u64::try_from(Value::Int(9)), Ok(9));
+    assert_eq!(u64::try_from(Value::Int(-1)), Err(Value::Int(-1)));
+    assert_eq!(i64::try_from(Value::Int(-9)), Ok(-9));
+    assert_eq!(i64::try_from(Value::Int(INT_MAX)), Err(Value::Int(INT_MAX)));
+    assert_eq!(f64::try_from(Value::Float(1.5)), Ok(1.5));
+    assert_eq!(f64::try_from(Value::Null), Err(Value::Null));
+    assert_eq!(Vec::<u8>::try_from(Value::Bytes(vec![3])), Ok(vec![3]));
+    assert_eq!(Vec::<u8>::try_from(Value::Null), Err(Value::Null));
+    assert_eq!(
+        String::try_from(Value::Text(String::from("s"))),
+        Ok(String::from("s"))
+    );
+    assert_eq!(String::try_from(Value::Null), Err(Value::Null));
+    assert_eq!(
+        Vec::<Value>::try_from(Value::Array(vec![Value::Null])),
+        Ok(vec![Value::Null])
+    );
+    assert_eq!(Vec::<Value>::try_from(Value::Null), Err(Value::Null));
+    assert_eq!(Map::try_from(Value::Map(m.clone())), Ok(m));
+    assert_eq!(Map::try_from(Value::Null), Err(Value::Null));
 }
 
 #[cfg(feature = "alloc")]
@@ -886,6 +1000,50 @@ fn encoded_len_covers_all_variants_and_depth_limits() {
     let mut r_spill = Reader::new(&spilled_bytes);
     r_spill.skip_item().unwrap();
     r_spill.finish().unwrap();
+
+    // WalkReader struct size stays compact (< 512 bytes under `alloc`) and handles
+    // deep-spilled multi-entry maps/arrays and deep MaxDepthExceeded cleanly.
+    assert!(size_of::<WalkReader<'_>>() <= 512);
+    let walked_spill: Vec<Token<'_>> = WalkReader::new(&spilled_bytes)
+        .map(|res| res.expect("deep walk token"))
+        .collect();
+    assert!(!walked_spill.is_empty());
+    let mut limited_deep = WalkReader::<18>::with_capacity_depth(&spilled_bytes);
+    let mut saw_limit_err = false;
+    for step in limited_deep.by_ref() {
+        if step == Err(CodecError::MaxDepthExceeded { limit: 18 }) {
+            saw_limit_err = true;
+            break;
+        }
+    }
+    assert!(saw_limit_err);
+    assert_eq!(limited_deep.next(), None);
+
+    // Truncated nested map after first key in decode / WalkReader / scan_raw_item / Reader.
+    let trunc_map_after_key = [0xa2, 0x61, b'a', 0x01];
+    assert_eq!(
+        decode(&trunc_map_after_key).unwrap_err().code(),
+        "truncated"
+    );
+    assert_eq!(
+        WalkReader::new(&trunc_map_after_key)
+            .next()
+            .unwrap()
+            .unwrap_err()
+            .code(),
+        "truncated"
+    );
+    assert!(matches!(
+        Reader::new(&trunc_map_after_key).read_map(),
+        Err(CodecError::Truncated { .. })
+    ));
+    let trunc_arr_header = [0x83, 0x01, 0x02];
+    let mut r_trunc_arr = Reader::new(&trunc_arr_header);
+    assert!(matches!(
+        r_trunc_arr.read_array(),
+        Err(CodecError::Truncated { .. })
+    ));
+    assert_eq!(r_trunc_arr.offset(), 0);
 
     let mixed = Value::Array(vec![
         Value::Null,

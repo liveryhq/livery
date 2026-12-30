@@ -477,7 +477,11 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    pub(crate) fn next_item(&mut self, current_depth: usize) -> Result<StepItem<'a>, CodecError> {
+    pub(crate) fn next_item(
+        &mut self,
+        current_depth: usize,
+        owed_bytes: u64,
+    ) -> Result<StepItem<'a>, CodecError> {
         let item_offset = self.pos;
         let head = self.take_byte()?;
         let major = head >> 5;
@@ -489,13 +493,14 @@ impl<'a> Decoder<'a> {
             )));
         }
 
-        self.next_non_simple_item(major, info, item_offset, current_depth)
+        self.next_non_simple_item(major, info, item_offset, current_depth, owed_bytes)
     }
 
     #[cfg(kani)]
     pub(crate) fn next_item_non_float(
         &mut self,
         current_depth: usize,
+        owed_bytes: u64,
     ) -> Result<StepItem<'a>, CodecError> {
         let item_offset = self.pos;
         let head = self.take_byte()?;
@@ -508,7 +513,7 @@ impl<'a> Decoder<'a> {
             )));
         }
 
-        self.next_non_simple_item(major, info, item_offset, current_depth)
+        self.next_non_simple_item(major, info, item_offset, current_depth, owed_bytes)
     }
 
     fn next_non_simple_item(
@@ -517,6 +522,7 @@ impl<'a> Decoder<'a> {
         info: u8,
         item_offset: usize,
         current_depth: usize,
+        owed_bytes: u64,
     ) -> Result<StepItem<'a>, CodecError> {
         let argument = self.take_argument(major, info, item_offset)?;
         match major {
@@ -537,7 +543,16 @@ impl<'a> Decoder<'a> {
                     return Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH });
                 }
                 let cap = if argument > 0 {
-                    bounded_container_capacity(argument, self.remaining(), 1)
+                    let min_needed = owed_bytes.saturating_add(argument);
+                    let left = self.remaining();
+                    if min_needed > left as u64 {
+                        return Err(CodecError::Truncated {
+                            wanted: min_needed,
+                            left,
+                            offset: self.pos,
+                        });
+                    }
+                    argument as usize
                 } else {
                     0
                 };
@@ -551,8 +566,18 @@ impl<'a> Decoder<'a> {
                     return Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH });
                 }
                 if argument > 0 {
-                    let cap = bounded_container_capacity(argument, self.remaining(), 2);
                     let (_first_key_encoded, first_key_text) = self.read_first_map_key_slices()?;
+                    let map_needed = (argument - 1).saturating_mul(2).saturating_add(1);
+                    let min_needed = owed_bytes.saturating_add(map_needed);
+                    let left = self.remaining();
+                    if min_needed > left as u64 {
+                        return Err(CodecError::Truncated {
+                            wanted: min_needed,
+                            left,
+                            offset: self.pos,
+                        });
+                    }
+                    let cap = argument as usize;
                     Ok(StepItem::MapStart {
                         count: argument,
                         cap,
@@ -632,7 +657,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<Value, CodecError> {
         return result.map(SimpleOrInt::into_value);
     }
     let mut decoder = Decoder::new(data);
-    let value = decode_item_at_depth(&mut decoder, 0)?;
+    let value = decode_item_at_depth(&mut decoder, 0, 0)?;
     if decoder.pos != data.len() {
         return Err(CodecError::TrailingBytes {
             offset: decoder.pos,
@@ -646,16 +671,19 @@ pub(crate) fn decode(data: &[u8]) -> Result<Value, CodecError> {
 pub(crate) fn decode_item_at_depth<'a>(
     decoder: &mut Decoder<'a>,
     base_depth: usize,
+    base_owed_bytes: u64,
 ) -> Result<Value, CodecError> {
     let mut stack: Vec<DecodeFrame<'a>> = Vec::new();
+    let mut owed_bytes: u64 = base_owed_bytes;
 
     loop {
-        let mut value = match decoder.next_item(base_depth + stack.len())? {
+        let mut value = match decoder.next_item(base_depth + stack.len(), owed_bytes)? {
             StepItem::Scalar(scalar) => scalar.into_value(),
             StepItem::Bytes(bytes) => Value::Bytes(bytes.to_vec()),
             StepItem::Text(text) => Value::Text(valid_utf8_to_string(text)),
             StepItem::ArrayStart { count, cap } => {
                 if count > 0 {
+                    owed_bytes += count - 1;
                     stack.push(DecodeFrame::Array {
                         items: Vec::with_capacity(cap),
                         remaining: count,
@@ -671,6 +699,7 @@ pub(crate) fn decode_item_at_depth<'a>(
                 ..
             } => {
                 if count > 0 {
+                    owed_bytes += (count - 1) * 2;
                     stack.push(DecodeFrame::Map {
                         map: Map::with_capacity(cap),
                         remaining: count,
@@ -685,6 +714,7 @@ pub(crate) fn decode_item_at_depth<'a>(
 
         loop {
             let Some(frame) = stack.last_mut() else {
+                debug_assert_eq!(owed_bytes, base_owed_bytes);
                 return Ok(value);
             };
             match frame {
@@ -692,6 +722,7 @@ pub(crate) fn decode_item_at_depth<'a>(
                     items.push(value);
                     *remaining -= 1;
                     if *remaining > 0 {
+                        owed_bytes -= 1;
                         break;
                     }
                 }
@@ -705,6 +736,7 @@ pub(crate) fn decode_item_at_depth<'a>(
                     map.push_sorted_unchecked(key, value);
                     *remaining -= 1;
                     if *remaining > 0 {
+                        owed_bytes -= 2;
                         let (_encoded_key, text) = decoder.read_next_map_key_slices(prev_utf8)?;
                         *prev_utf8 = valid_utf8_as_bytes(text);
                         *pending_key = valid_utf8_to_string(text);

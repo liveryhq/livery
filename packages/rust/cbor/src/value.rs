@@ -98,6 +98,13 @@ impl Map {
             .map(|(key, value)| (key.as_str(), value))
     }
 
+    /// Consume the map and return its `(String, Value)` entries in canonical key order
+    /// without cloning or reallocating.
+    #[inline]
+    pub fn into_entries(mut self) -> Vec<(String, Value)> {
+        core::mem::take(&mut self.entries)
+    }
+
     /// Append an entry that the decoder already proved sorts strictly after the last key.
     #[inline]
     pub(crate) fn push_sorted_unchecked(&mut self, key: String, value: Value) {
@@ -299,6 +306,42 @@ impl Value {
     pub fn as_map(&self) -> Option<&Map> {
         match self {
             Self::Map(map) => Some(map),
+            _ => None,
+        }
+    }
+
+    /// Consume this value and move out the owned byte buffer when it is [`Value::Bytes`].
+    #[inline]
+    pub fn into_bytes(mut self) -> Option<Vec<u8>> {
+        match &mut self {
+            Self::Bytes(bytes) => Some(core::mem::take(bytes)),
+            _ => None,
+        }
+    }
+
+    /// Consume this value and move out the owned `String` when it is [`Value::Text`].
+    #[inline]
+    pub fn into_text(mut self) -> Option<String> {
+        match &mut self {
+            Self::Text(text) => Some(core::mem::take(text)),
+            _ => None,
+        }
+    }
+
+    /// Consume this value and move out the owned `Vec<Value>` when it is [`Value::Array`].
+    #[inline]
+    pub fn into_array(mut self) -> Option<Vec<Value>> {
+        match &mut self {
+            Self::Array(items) => Some(core::mem::take(items)),
+            _ => None,
+        }
+    }
+
+    /// Consume this value and move out the owned [`Map`] when it is [`Value::Map`].
+    #[inline]
+    pub fn into_map(mut self) -> Option<Map> {
+        match &mut self {
+            Self::Map(map) => Some(core::mem::take(map)),
             _ => None,
         }
     }
@@ -571,6 +614,118 @@ impl From<Map> for Value {
 impl From<BTreeMap<String, Value>> for Value {
     fn from(value: BTreeMap<String, Value>) -> Self {
         Self::Map(Map::from(value))
+    }
+}
+
+impl TryFrom<Value> for bool {
+    type Error = Value;
+
+    #[inline]
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value.as_bool() {
+            Some(flag) => Ok(flag),
+            None => Err(value),
+        }
+    }
+}
+
+impl TryFrom<Value> for i128 {
+    type Error = Value;
+
+    #[inline]
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value.as_i128() {
+            Some(num) => Ok(num),
+            None => Err(value),
+        }
+    }
+}
+
+impl TryFrom<Value> for u64 {
+    type Error = Value;
+
+    #[inline]
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value.as_u64() {
+            Some(num) => Ok(num),
+            None => Err(value),
+        }
+    }
+}
+
+impl TryFrom<Value> for i64 {
+    type Error = Value;
+
+    #[inline]
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value.as_i64() {
+            Some(num) => Ok(num),
+            None => Err(value),
+        }
+    }
+}
+
+impl TryFrom<Value> for f64 {
+    type Error = Value;
+
+    #[inline]
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value.as_f64() {
+            Some(num) => Ok(num),
+            None => Err(value),
+        }
+    }
+}
+
+impl TryFrom<Value> for Vec<u8> {
+    type Error = Value;
+
+    #[inline]
+    fn try_from(mut value: Value) -> Result<Self, Self::Error> {
+        if let Value::Bytes(bytes) = &mut value {
+            Ok(core::mem::take(bytes))
+        } else {
+            Err(value)
+        }
+    }
+}
+
+impl TryFrom<Value> for String {
+    type Error = Value;
+
+    #[inline]
+    fn try_from(mut value: Value) -> Result<Self, Self::Error> {
+        if let Value::Text(text) = &mut value {
+            Ok(core::mem::take(text))
+        } else {
+            Err(value)
+        }
+    }
+}
+
+impl TryFrom<Value> for Vec<Value> {
+    type Error = Value;
+
+    #[inline]
+    fn try_from(mut value: Value) -> Result<Self, Self::Error> {
+        if let Value::Array(items) = &mut value {
+            Ok(core::mem::take(items))
+        } else {
+            Err(value)
+        }
+    }
+}
+
+impl TryFrom<Value> for Map {
+    type Error = Value;
+
+    #[inline]
+    fn try_from(mut value: Value) -> Result<Self, Self::Error> {
+        if let Value::Map(map) = &mut value {
+            Ok(core::mem::take(map))
+        } else {
+            Err(value)
+        }
     }
 }
 

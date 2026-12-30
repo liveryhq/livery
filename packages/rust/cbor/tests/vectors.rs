@@ -635,6 +635,16 @@ fn golden_vectors_match_spec_exactly() {
                 expected_code,
                 "{id}: WalkReader error {walk_err:?}"
             );
+            assert_eq!(
+                walker.next_token(),
+                Ok(None),
+                "{id}: WalkReader must fuse to Ok(None) after error"
+            );
+            assert_eq!(
+                walker.next(),
+                None,
+                "{id}: WalkReader Iterator must remain fused after error"
+            );
             decode(&bad).expect_err(&format!("{id}: decode unexpectedly succeeded"))
         } else {
             let bad_val = obj["value"].to_cbor();
