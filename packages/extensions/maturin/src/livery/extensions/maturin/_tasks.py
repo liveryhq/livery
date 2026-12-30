@@ -18,5 +18,4 @@ def maturin_wheels(ctx: Context) -> None:
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
     ctx.env.setdefault("CIBW_BUILD", python.cibw_build_set(python_matrix(root)))
-    ctx.env.setdefault("CIBW_SKIP", "")
     host_build(root)
