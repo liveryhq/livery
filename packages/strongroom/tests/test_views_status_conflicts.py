@@ -300,7 +300,9 @@ def test_racy_clean_stat_cache_and_readonly_status(
 
     st_dirty = store.status(at)
     assert not st_dirty.is_clean
-    assert st_dirty.modified == ("a.txt", "link.txt", "run.sh")
+    assert st_dirty.modified == (
+        ("a.txt", "link.txt", "run.sh") if os.name == "posix" else ("a.txt", "link.txt")
+    )
     assert st_dirty.added == ("build/out.o", "extra.tmp")
     assert st_dirty.removed == ("weird:name",)
     assert st_dirty.conflicted == ()

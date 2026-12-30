@@ -853,7 +853,9 @@ def status(
             modified.append(rel)
             continue
         assert exp.digest is not None
-        is_exec = _file_is_exec(st)
+        is_exec = (
+            _file_is_exec(st) if os.name == "posix" else (exp.kind == KIND_EXECUTABLE)
+        )
         if is_exec != (exp.kind == KIND_EXECUTABLE) or st.st_size != exp.size:
             modified.append(rel)
             continue
