@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "livery-strongroom>=0.6.4,<0.7.0a0",
+    "livery-strongroom>=0.6.5,<0.7.0a0",
     "pynacl>=1.5",
 ]
 
@@ -30,7 +30,7 @@ dependencies = [
 # legs install this extra; a consumer never sees it unasked.
 [project.optional-dependencies]
 test = [
-    "livery-footman>=0.67.2,<0.68.0a0",
+    "livery-footman>=0.67.3,<0.68.0a0",
 ]
 
 [project.scripts]

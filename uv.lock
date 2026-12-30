@@ -1271,7 +1271,7 @@ source = { editable = "packages/python/cbor" }
 
 [[package]]
 name = "livery-ci"
-version = "0.1.4"
+version = "0.1.5"
 source = { editable = "packages/ci" }
 
 [[package]]
