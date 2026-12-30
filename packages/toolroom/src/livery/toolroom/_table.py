@@ -32,7 +32,7 @@ from typing import Any, ClassVar, cast
 
 from livery.toolroom._errors import ToolroomError
 from livery.toolroom._record import DEFAULT_HOSTS, HOSTS
-from livery.toolroom._requirement import RequirementError, Scope
+from livery.toolroom._requirement import RequirementError, Scope, _parse_scope
 
 TABLE = "toolroom"
 """The table every contract keeps the tool configuration under."""
@@ -275,9 +275,18 @@ def parse_hosts(
             code="empty_hosts",
         )
     try:
-        scope = Scope.parse(",".join(filtered), where=where, spelled=str(declared))
+        scope = _parse_scope(
+            ",".join(filtered),
+            where=where,
+            spelled=str(declared),
+            allow_empty=include_all,
+        )
     except RequirementError as error:
-        code = "empty_hosts" if error.code == "empty_scope" else "invalid_host_token"
+        code = (
+            "empty_hosts"
+            if error.code in ("empty_scope", "contradictory_scope")
+            else "invalid_host_token"
+        )
         raise TableError(str(error), code=code) from None
     if exclude_all and not scope.include:
         raise TableError(

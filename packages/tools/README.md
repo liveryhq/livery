@@ -6,7 +6,7 @@ Typed surfaces for command-line tools, generated from the tools themselves.
 from livery.tools import cmake, git
 
 git.switch("-c", "release/v1.4")
-cmake.build("build", parallel=8)
+cmake("--build", "build", parallel=8)
 ```
 
 `livery-tools` (`livery.tools`) translates keyword arguments into command-line

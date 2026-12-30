@@ -20,6 +20,9 @@ roadmap:
   in `livery-tools 0.1.0`, `livery-toolroom 0.17.0`,
   `livery-toolroom-registry 0.8.0`, and `livery-workshop 0.23.0`):
   `notes/20261227-toolroom-stage2-architecture-and-spec-plan.md`
+- Clean-slate architecture and golden-vector spec freeze ahead of Stage 5
+  native Rust `toolroom` (complete; Phases 1 to 7 landed on `main`):
+  `notes/20261229-toolroom-architecture-and-spec-freeze-plan.md`
 
 ## Where toolroom stands (2026-12-17)
 
@@ -249,8 +252,11 @@ workflows.
   Specified in `spec/table.md` and `spec/lock.md` with golden vectors.
 - **High-level verbs and housekeeping:** `toolroom add <spec>`,
   `toolroom upgrade [tool]`, `toolroom sync` (lock-if-stale plus
-  materialise), `toolroom gc` (reclaim unreferenced store views and
-  blobs), and a user-level global toolenv (`toolroom global`).
+  materialise), `toolroom gc` (complete in
+  `notes/20261229-toolroom-architecture-and-spec-freeze-plan.md`:
+  reclaim unreferenced store views, delegated installs, and blobs via
+  `<home>/roots/*.cbor` leases), and a user-level global toolenv
+  (`toolroom global`).
 - **Opt-in shell hook and IDE shims:** `toolroom activate
   bash|zsh|fish|pwsh` for automatic `.toolroom/` switching on `cd`, plus
   an opt-in shims directory for GUI IDEs (VS Code, IntelliJ, Zed) that

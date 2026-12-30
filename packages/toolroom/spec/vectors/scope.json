@@ -195,6 +195,16 @@
       "id": "non-numeric-target",
       "input": "ruff>=nightly",
       "code": "invalid_target"
+    },
+    {
+      "id": "contradictory-scope-negated-family",
+      "input": "tea@!windows,windows-x64",
+      "code": "contradictory_scope"
+    },
+    {
+      "id": "contradictory-scope-same-family",
+      "input": "ruff@linux,!linux",
+      "code": "contradictory_scope"
     }
   ],
   "constraint_eval_cases": [

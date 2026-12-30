@@ -391,3 +391,68 @@ def test_spec_from_and_render_observation() -> None:
     rendered = render_observation("my-tool", obs)
     assert "Read from my-tool 0.5.0 on Linux and macOS." in rendered
     assert "class MyTool(ToolBase[_R]):" in rendered
+    rendered_in_proc = render_observation("my-tool", obs, in_process=True)
+    assert "In-process: available." in rendered_in_proc
+
+
+def test_flag_overrides_argv_and_safe_identifier_edges() -> None:
+    from livery.toolroom._stubs_python import _safe
+
+    assert _safe("") == "_"
+    assert _safe("3way") == "_3way"
+    assert _safe("class") == "class_"
+    assert _safe("dry-run") == "dry_run"
+
+    spec = spec_from(
+        {
+            "help": "Demo.",
+            "verbs": {
+                "build": {
+                    "help": "Build.",
+                    "wraps": False,
+                    "positional": "required",
+                    "lead": "args",
+                    "options": {
+                        "empty": {"flags": [], "type": "bool", "help": ""},
+                        "_3way": {"flags": ["-3"], "type": "bool", "help": ""},
+                        "dry_run": {
+                            "flags": ["--dry-run"],
+                            "type": "bool",
+                            "help": "",
+                        },
+                        "mode": {"flags": ["-m"], "type": "str", "help": ""},
+                        "o": {"flags": ["-o"], "type": "str", "help": ""},
+                    },
+                },
+                "class": {
+                    "help": "Keyword verb.",
+                    "wraps": False,
+                    "positional": "none",
+                    "lead": "",
+                    "options": {},
+                },
+                "from.leaf": {
+                    "help": "Keyword group.",
+                    "wraps": False,
+                    "positional": "none",
+                    "lead": "",
+                    "options": {},
+                },
+            },
+        },
+        name="demo",
+        version="1.0.0",
+        argv=("dotnet", "demo"),
+    )
+    assert spec.argv == ("dotnet", "demo")
+    assert spec.flag_overrides() == {"_3way": "-3", "mode": "-m"}
+    assert spec.flag_overrides(single_dash=True) == {
+        "_3way": "-3",
+        "dry_run": "--dry-run",
+        "mode": "-m",
+    }
+
+    rendered = render(spec)
+    assert "    class_: Class[_R]" in rendered
+    assert "    from_: From[_R]" in rendered
+    assert "        *args: str | PathLike[str]," in rendered

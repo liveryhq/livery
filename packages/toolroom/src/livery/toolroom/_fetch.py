@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import tarfile
 import time
+import uuid
 import zipfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -206,31 +206,48 @@ def fetch_file(url: str, into: Path, *, tries: int = TRIES) -> Path:
         return dest
     last: Unreachable | None = None
     for attempt in range(max(1, tries)):
+        part = dest.parent / f".{dest.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part"
         try:
-            with (
-                fetch_url(
-                    url,
-                    connect_timeout=10.0,
-                    transfer_timeout=600.0,
-                    headers=api_headers(url),
-                ) as response,
-                dest.open("wb") as out,
-            ):
-                shutil.copyfileobj(response, out)
+            with fetch_url(
+                url,
+                connect_timeout=10.0,
+                transfer_timeout=600.0,
+                headers=api_headers(url),
+            ) as response:
+                headers = getattr(response, "headers", None)
+                raw_len = headers.get("Content-Length") if headers is not None else None
+                expected_len = (
+                    int(raw_len)
+                    if isinstance(raw_len, str) and raw_len.isdigit()
+                    else None
+                )
+                written = 0
+                with part.open("wb") as out:
+                    while chunk := response.read(65536):
+                        written += len(chunk)
+                        out.write(chunk)
+                if expected_len is not None and written != expected_len:
+                    raise Unreachable(
+                        f"truncated download: got {written} of {expected_len} bytes"
+                    )
+            os.replace(part, dest)
             return dest
         except _StrongroomPolicyDenied as error:
-            dest.unlink(missing_ok=True)
+            part.unlink(missing_ok=True)
             raise PolicyDenied(
                 f"{url}: {error}",
                 status=error.status,
                 code="policy_denied",
             ) from None
         except (Unreachable, OSError) as error:
-            dest.unlink(missing_ok=True)
+            part.unlink(missing_ok=True)
             last = error if isinstance(error, Unreachable) else Unreachable(str(error))
             if not transient(last) or attempt + 1 == tries:
                 break
             sleep(BACKOFF * (attempt + 1))
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
     raise FetchError(
         f"{url}: {last}",
         status=last.status if last else None,

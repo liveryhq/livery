@@ -2,11 +2,15 @@
 
 `Home` is the single machine-wide directory shared by every checkout
 using toolroom. Resolution precedence for the CLI is `--home`, then
-`TOOLROOM_HOME`, then the platform user data directory:
+`TOOLROOM_HOME` (both resolved via `.resolve()`), then the platform
+user data directory:
 
-- POSIX (Linux): `$XDG_DATA_HOME/toolroom` (default `~/.local/share/toolroom`)
-- macOS: `~/Library/Application Support/toolroom`
+- POSIX (Linux and macOS alike): `$XDG_DATA_HOME/toolroom` (default
+  `~/.local/share/toolroom`)
 - Windows: `%LOCALAPPDATA%\toolroom`
+
+For `fm`, `FOOTMAN_DATA_DIR` redirects to `<FOOTMAN_DATA_DIR>/toolroom`
+only when explicitly set and `TOOLROOM_HOME` is unset.
 
 The library itself never reads environment variables; callers pass the
 resolved `Home` root explicitly.
@@ -37,7 +41,9 @@ resolved `Home` root explicitly.
     refs/                 # tools/<name>@<version>, tools/index/<name>, urls/...
   tools/                  # Materialised views for download tools (excluded from CI cache)
     <name>@<version>[-<short-deployment>]/
-    .build-<name>@<version>-<rand>/   # In-flight extraction scratch (skipped by gc)
+    .build-<name>@<version>-<rand>/     # In-flight extraction scratch (swept if older than 1 hour)
+    .viewing-<name>@<version>-<rand>/   # In-flight view staging (swept if older than 1 hour)
+  index/views/            # Recorded view metadata entries (*.cbor; orphans swept by gc)
   roots/                  # GC root lease files, one per live environment
     <sha256(resolved_env_dir)>.cbor
   locks/                  # Advisory locks
@@ -46,6 +52,7 @@ resolved `Home` root explicitly.
   graphs/                 # Content-addressed delegated dependency graphs
     pylock.<sha256>.toml  # PEP 751 pylock graph for uv
     npm-<sha256>.json     # package-lock.json graph for npm ci
+    bun-<sha256>.lock     # bun.lock graph for bun install --frozen-lockfile
   indexes/                # Per-index cached metadata and rollback high-water state
     <sha256(normalized_source)[:24]>/
       state.cbor          # Cached verified pointer, keys, and high-water versions
@@ -154,20 +161,27 @@ toolroom gc [--dry-run] [--max-age=<days>]
    - When `digest` is a 32-byte `bstr`, also add
      `<name>@<version>-<digest_hex[:12]>` to `live_views` and
      `live_delegated`.
-3. **Remove unreferenced views**: iterate sorted directories directly
-   under `<home>/tools/`:
+3. **Remove unreferenced views and stale staging dirs**: iterate sorted
+   entries directly under `<home>/tools/`:
    - Skip non-directories.
-   - Skip directories whose name starts with `.build-` (in-flight
-     extractions).
+   - For directories whose name starts with `.build-` or `.viewing-`,
+     skip them when newer than 1 hour; sweep them when older than 1 hour.
    - Skip names present in `live_views`.
    - Count bytes (without following symlinks), increment
      `removed_views`, and remove the tree (clearing read-only bits)
      unless `--dry-run`.
-4. **Remove unreferenced delegated installs**: for each of
-   `<home>/uv/tools`, `<home>/npm/tools`, and `<home>/dotnet/tools`,
-   remove every subdirectory whose name is not in `live_delegated`
-   (counting bytes and `removed_delegated`, skipping removal on
-   `--dry-run`).
+4. **Remove unreferenced delegated installs, graphs, and orphaned view
+   records**:
+   - For each of `<home>/uv/tools`, `<home>/npm/tools`, and
+     `<home>/dotnet/tools`, remove every subdirectory whose name is not
+     in `live_delegated` (counting bytes and `removed_delegated`,
+     skipping removal on `--dry-run`).
+   - Sweep unreferenced files under `<home>/graphs/*` whose graph digest
+     is not referenced by any live lease.
+   - Sweep orphaned `<home>/index/views/*.cbor` entries whose view no
+     longer exists.
+   `audit_views()` complements GC by flagging unrecorded directories
+   under `<home>/tools/` and stale `.viewing-*` staging directories.
 5. **Sweep and compact Strongroom**: if `<home>/store/strongroom.cbor`
    exists, open the store and run:
    - `strongroom.sweep(store.engine, store.ref_engine, extra_roots=extra_roots, dry_run=dry_run)`
@@ -217,10 +231,20 @@ closed:
   `livery.strongroom.PolicyDenied` immediately and raise
   `livery.toolroom.PolicyDenied(code="policy_denied", status=error.status)`
   without sleeping or retrying.
+- **Atomic downloads**: `fetch_file()` writes streamed bytes to a
+  sibling `.part` file, verifies that the received byte count matches
+  `Content-Length` when sent (failing closed on truncation), and
+  atomically moves the completed file into place with `os.replace`.
 - **Zero upstream origin fallback**: `_land()` catches
   `livery.strongroom.PolicyDenied` from mirror fetches and raises
   `StoreError(code="policy_denied")` immediately, never attempting the
   upstream origin URL.
+- **Batch provisioning (`supply_many()`) and CLI error handling**:
+  `supply_many()` fails closed immediately on `PolicyDenied` instead of
+  continuing to subsequent tools, while recording
+  `(StoreError, StrongroomError, OSError)` failures per tool. The
+  `toolroom` CLI catches `StrongroomError` alongside `ToolroomError`
+  and reports clean errors without tracebacks.
 
 ### `[toolroom] strict-sources = true`
 

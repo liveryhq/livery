@@ -1102,7 +1102,7 @@ def _rebase(spec: ToolSpec, base: tuple[str, ...]) -> ToolSpec:
     """
     from livery.toolroom import ToolSpec, Verb
 
-    wanted = ".".join(base).replace("-", "_")
+    wanted = ".".join(base)
     for verb in spec.verbs:
         if verb.name == wanted:
             return ToolSpec(
@@ -1152,7 +1152,7 @@ def _select(spec: ToolSpec, verbs: tuple[str, ...]) -> ToolSpec:
 
     if not verbs:
         return spec
-    wanted = {v.replace("-", "_") for v in verbs} | {""}
+    wanted = set(verbs) | {""}
     kept = tuple(v for v in spec.verbs if v.name in wanted)
     return ToolSpec(
         name=spec.name,

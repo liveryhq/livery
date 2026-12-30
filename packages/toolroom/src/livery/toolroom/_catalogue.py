@@ -130,6 +130,8 @@ class Listed:
         allowed_origins: Tool-level allowed artifact URL prefixes.
         version_args: Custom arguments passed to probe a `system` tool's
             version; empty defaults to ``("--version",)``.
+        argv: Default command prefix for invoking the tool when its
+            executable name differs from `name`.
     """
 
     name: str
@@ -149,6 +151,7 @@ class Listed:
     allowed_origins: tuple[str, ...] = ()
     abi: Mapping[str, Mapping[str, tuple[str, str]]] = field(default_factory=dict)
     version_args: tuple[str, ...] = ()
+    argv: tuple[str, ...] = ()
 
     def deployment_digest(self, version: str, host: str) -> Digest | None:
         """Deployment digest for *host*, falling back to a ``static`` Linux peer."""
@@ -523,6 +526,7 @@ class Catalogue:
                 allowed_origins=record.allowed_origins,
                 abi=abi,
                 version_args=record.version_args,
+                argv=record.argv,
             )
         return cls(tools, deployments, None, records, _source=source)
 
@@ -1369,6 +1373,7 @@ def _parse_core(
         allowed_origins=record.allowed_origins,
         abi=abi,
         version_args=record.version_args,
+        argv=record.argv,
     )
 
 

@@ -48,6 +48,7 @@ from livery.toolroom import (
     observations,
     render_python_stub,
     resolve,
+    resolve_lock,
     resolve_npm_graph,
     resolve_pypi_graph,
     runtime_of,
@@ -646,7 +647,7 @@ def test_phase3_branch_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "run",
         lambda *_a, **_k: subprocess.CompletedProcess([], 0, stdout="", stderr=""),
     )
-    assert _graph._run_resolver(["true"], tmp_path, env={"FOO": "bar"}) == 0
+    assert _graph._run_resolver(["true"], tmp_path, env={"FOO": "bar"}) == (0, "")
 
     def _sig_boom(_fn: Any) -> Any:
         raise ValueError("no sig")
@@ -654,7 +655,9 @@ def test_phase3_branch_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     orig_sig = inspect.signature
     monkeypatch.setattr(inspect, "signature", _sig_boom)
     monkeypatch.setattr(_graph, "run_resolver", lambda argv, cwd, env: 0)
-    assert _graph._call_resolver(["true"], tmp_path, {"A": "1"}) == 0
+    assert _graph._call_resolver(["true"], tmp_path, {"A": "1"}) == (0, "")
+    monkeypatch.setattr(_graph, "run_resolver", lambda argv, cwd, env: (2, "err line"))
+    assert _graph._call_resolver(["true"], tmp_path, {"A": "1"}) == (2, "err line")
     monkeypatch.setattr(inspect, "signature", orig_sig)
     py_argv: list[list[str]] = []
 
@@ -883,3 +886,89 @@ def test_symlink_entry_point_preserves_target_executable_bit(
     )
     assert esc_dep is not None
     assert _engine._resolved_executables(esc_dep, esc_root) == ("bin/out",)
+
+
+def test_newest_reports_exclude_newer_over_empty_artifact_deltas(
+    tmp_path: Path,
+) -> None:
+    from livery.toolroom import Layout
+
+    rec = Record(
+        "demo",
+        kind="download",
+        hosts=("macos-arm64",),
+        layout=Layout(entry_points=("demo",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-06-01",
+                artifacts={},
+                surface=Surface(("Linux",), 1, "Demo."),
+                published_at="",
+            ),
+            RecordDelta(
+                2,
+                "1.1.0",
+                "2026-12-15",
+                artifacts={
+                    "macos-arm64": Artifact("https://example.com/t.tar.gz", "a" * 64)
+                },
+                published_at="2026-12-15T00:00:00Z",
+            ),
+        ),
+    )
+    rec.save(tmp_path)
+    cat = Catalogue.of_records(tmp_path)
+    with pytest.raises(LockError) as raised:
+        resolve_lock(
+            cat,
+            (Requirement.parse("demo"),),
+            hosts=("macos-arm64",),
+            exclude_newer="2026-11-30T00:00:00Z",
+        )
+    assert raised.value.code == "constraint_unsatisfied"
+    assert "excluded by exclude-newer" in str(raised.value)
+    # Genuine missing_host still surfaces when no matching version resolves even without cutoff.
+    with pytest.raises(LockError) as missing:
+        resolve_lock(
+            cat,
+            (Requirement.parse("demo"),),
+            hosts=("windows-arm64",),
+            exclude_newer="2026-11-30T00:00:00Z",
+        )
+    assert missing.value.code == "missing_host"
+
+
+def test_supply_many_cancels_in_flight_on_policy_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from livery.toolroom import PolicyDenied, SupplyRequest
+
+    started = threading.Event()
+    release = threading.Event()
+    store = _engine.Store(Home(tmp_path / "home"), host=HERE)
+
+    def _fake_supply(name: str, *_args: Any, **_kwargs: Any) -> Any:
+        if name == "deny":
+            started.wait(timeout=2.0)
+            raise PolicyDenied("HTTP 403", status=403)
+        started.set()
+        release.wait(timeout=2.0)
+        raise AssertionError("slow task should have been canceled")
+
+    monkeypatch.setattr(store, "supply", _fake_supply)
+    try:
+        with pytest.raises(PolicyDenied) as raised:
+            store.supply_many(
+                (
+                    SupplyRequest("slow", "download", "1.0.0", None),
+                    SupplyRequest("deny", "download", "1.0.0", None),
+                ),
+                max_workers=2,
+            )
+    finally:
+        release.set()
+    assert raised.value.code == "policy_denied"

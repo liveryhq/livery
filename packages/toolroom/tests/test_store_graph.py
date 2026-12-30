@@ -201,15 +201,41 @@ def test_graph_helpers_and_edge_branches(
     assert runtime_of(cat.listed("ruff")) == "python"
 
     # _run_resolver and _probe_version real subprocess + missing binary.
-    assert _graph._run_resolver([sys.executable, "-c", "pass"], tmp_path) == 0
-    assert _graph._run_resolver(["/nonexistent-binary-toolroom-xyz"], tmp_path) == -1
+    assert _graph._run_resolver([sys.executable, "-c", "pass"], tmp_path) == (0, "")
+    missing_rc, missing_err = _graph._run_resolver(
+        ["/nonexistent-binary-toolroom-xyz"], tmp_path
+    )
+    assert missing_rc == -1 and missing_err != ""
     assert _graph._probe_version([sys.executable, "--version"]) != ""
     assert _graph._probe_version(["/nonexistent-binary-toolroom-xyz"]) == ""
 
-    # resolve_graph dispatches both pypi and npm.
-    monkeypatch.setattr(_graph, "run_resolver", lambda argv, cwd: 1)
-    assert resolve_graph("ruff", "1.0.0", kind="pypi")[0] is None
+    # _format_stderr_tail handles empty, multi-line, and over-200-char lines.
+    assert _graph._format_stderr_tail("") == ""
+    assert _graph._format_stderr_tail("   \n\t\n") == ""
+    assert _graph._format_stderr_tail("first\n  final detail  \n\n") == ": final detail"
+    long_line = "x" * 220
+    tail = _graph._format_stderr_tail(long_line)
+    assert tail == f": {'x' * 197}..."
+
+    # resolve_graph dispatches both pypi and npm and includes stderr tails.
+    node_bin = tmp_path / "bin" / "node"
+    node_bin.parent.mkdir(parents=True)
+    node_bin.write_text("", encoding="utf-8")
+    cli_js = tmp_path / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    cli_js.parent.mkdir(parents=True)
+    cli_js.write_text("", encoding="utf-8")
+    monkeypatch.setattr(_graph, "run_resolver", lambda argv, cwd: (1, "boom\n"))
+    py_none, py_note = resolve_graph("ruff", "1.0.0", kind="pypi")
+    assert py_none is None and "exit 1): boom" in py_note
+    npm_none, npm_note = resolve_npm_graph("cspell", "2.0.0", node=node_bin)
+    assert npm_none is None and "exit 1): boom" in npm_note
     assert resolve_graph("cspell", "2.0.0", kind="npm")[0] is None
+    monkeypatch.setattr(_graph, "run_resolver", lambda argv, cwd: (-1, "missing uv"))
+    uv_none, uv_note = resolve_graph("ruff", "1.0.0", kind="pypi")
+    assert uv_none is None and "is not available: missing uv" in uv_note
+    # Legacy int-only test seam still works cleanly.
+    monkeypatch.setattr(_graph, "run_resolver", lambda argv, cwd: 1)
+    assert resolve_graph("ruff", "1.0.0", kind="pypi")[1].endswith("(exit 1)")
 
     # with_graphs handles unknown catalogue tool, corrupted kept graph, and failure.
     bad_kept = Lock(
@@ -343,3 +369,92 @@ def test_graph_resolution_propagates_exclude_newer_to_uv_and_npm(
         resolver=capture,
     )
     assert seen_cutoffs == ["2026-11-01"]
+
+
+def test_resolve_bun_graph_exclude_newer_ignore_scripts_and_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bun lockfile resolution passes `--ignore-scripts`, `--minimum-release-age`, and stderr."""
+    from datetime import UTC, datetime, timedelta
+
+    bun_bin = tmp_path / "bun"
+    bun_bin.write_text("", encoding="utf-8")
+
+    # Missing bun launcher explains why resolution was skipped.
+    none_g, none_why = resolve_npm_graph("cspell", "2.0.0", runtime="bun", bun=None)
+    assert none_g is None and "not materialised" in none_why
+
+    calls: list[list[str]] = []
+
+    def fake_bun(argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
+        _ = env
+        calls.append(argv)
+        (cwd / "bun.lock").write_text('{"lockfileVersion": 1}\n', encoding="utf-8")
+        return 0, ""
+
+    monkeypatch.setattr(_graph, "run_resolver", fake_bun)
+
+    # Past aware datetime, naive datetime, and string cutoff pass --minimum-release-age.
+    past_aware = datetime.now(UTC) - timedelta(days=5)
+    g1, why1 = resolve_npm_graph(
+        "cspell",
+        "2.0.0",
+        runtime="bun",
+        bun=bun_bin,
+        bun_version="1.2.0",
+        exclude_newer=past_aware,
+    )
+    assert g1 is not None and why1 == "" and g1.format == "bun-lock"
+    assert "--ignore-scripts" in calls[0]
+    assert any(a.startswith("--minimum-release-age=") for a in calls[0])
+
+    past_naive = (datetime.now(UTC) - timedelta(days=3)).replace(tzinfo=None)
+    resolve_npm_graph(
+        "cspell",
+        "2.0.0",
+        runtime="bun",
+        bun=bun_bin,
+        bun_version="1.2.0",
+        exclude_newer=past_naive,
+    )
+    assert any(a.startswith("--minimum-release-age=") for a in calls[1])
+
+    resolve_npm_graph(
+        "cspell",
+        "2.0.0",
+        runtime="bun",
+        bun=bun_bin,
+        bun_version="1.2.0",
+        exclude_newer="2020-01-01",
+    )
+    assert any(a.startswith("--minimum-release-age=") for a in calls[2])
+
+    # Blank string and future datetime omit --minimum-release-age.
+    resolve_npm_graph(
+        "cspell",
+        "2.0.0",
+        runtime="bun",
+        bun=bun_bin,
+        bun_version="1.2.0",
+        exclude_newer="   ",
+    )
+    assert not any(a.startswith("--minimum-release-age=") for a in calls[3])
+
+    resolve_npm_graph(
+        "cspell",
+        "2.0.0",
+        runtime="bun",
+        bun=bun_bin,
+        bun_version="1.2.0",
+        exclude_newer=datetime.now(UTC) + timedelta(days=30),
+    )
+    assert not any(a.startswith("--minimum-release-age=") for a in calls[4])
+
+    # Non-zero exit includes stderr tail.
+    monkeypatch.setattr(
+        _graph, "run_resolver", lambda *_a: (3, "bun trace\nlock failed")
+    )
+    fail_g, fail_why = resolve_npm_graph(
+        "cspell", "2.0.0", runtime="bun", bun=bun_bin, bun_version="1.2.0"
+    )
+    assert fail_g is None and "exit 3): lock failed" in fail_why

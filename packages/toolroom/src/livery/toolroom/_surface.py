@@ -131,6 +131,25 @@ class ToolSpec:
     in_process: bool = False
     """Whether the tool can run inside the host process (it publishes a
     `[console_scripts]` entry point)."""
+    argv: tuple[str, ...] = ()
+    """Default command prefix for invoking the tool when its executable
+    name differs from `name`."""
+
+    def flag_overrides(self, *, single_dash: bool = False) -> dict[str, str]:
+        """Map option names whose default synthesis differs from declared flags."""
+        overrides: dict[str, str] = {}
+        for verb in self.verbs:
+            for option in verb.options:
+                if not option.flags:
+                    continue
+                key = option.name
+                if len(key) >= 2 and key[0] == "_" and key[1].isdigit():
+                    key = key[1:]
+                norm = key.rstrip("_").replace("_", "-")
+                default = f"-{norm}" if single_dash or len(norm) == 1 else f"--{norm}"
+                if default not in option.flags:
+                    overrides.setdefault(option.name, option.flags[0])
+        return dict(sorted(overrides.items()))
 
     def negations(self) -> dict[str, str]:
         """Map each option to its negation where it is not `--no-<name>`.
@@ -200,6 +219,7 @@ def spec_from(
     name: str,
     version: str = "",
     in_process: bool = False,
+    argv: Iterable[str] = (),
 ) -> ToolSpec:
     """The spec a surface describes: the shape the records and the index hold.
 
@@ -211,6 +231,7 @@ def spec_from(
         help=surface.get("help", ""),
         version=version,
         in_process=in_process,
+        argv=tuple(argv),
         verbs=tuple(
             Verb(
                 name=verb_name,

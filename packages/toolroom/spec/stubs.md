@@ -37,21 +37,39 @@ Canonical option names must match:
 ^[A-Za-z_][A-Za-z0-9_]*$
 ```
 
-Any option name failing this pattern is refused.
+Any option name failing this pattern is refused on load with
+`RecordError(code="invalid_surface")`.
 
 ### IR nodes
 
 - `Option`: `name`, `flags`, `negation`, `help`, `type_name` (from
   `OPTION_TYPES`), `default`, `choices`, `since`, `until`, `not_on`, and
   `optional_value` (`bool`).
-- `Verb`: `name` (dotted path such as `"compose.up"`, or `""` for the
-  root command), `help`, `options`, `not_on`, `wraps`, `positional`
-  (`"any"`, `"none"`, or `"required"`), and `lead` (name of the required
-  leading positional when `positional == "required"`).
-- `ToolSpec`: `name`, `help`, `version`, `verbs`, `in_process`.
+- `Verb`: `name` (dotted path of literal CLI hyphenated tokens such as
+  `"compose.up"`, `"rev-parse"`, `"mcp.add-json"`, or `"setup-token"`,
+  or `""` for the root command), `help`, `options`, `not_on`, `wraps`,
+  `positional` (`"any"`, `"none"`, or `"required"`), and `lead` (name of
+  the required leading positional when `positional == "required"`).
+  Language renderers map `-` to `_` (Python/Rust) or `camelCase`
+  (TypeScript).
+- `ToolSpec`: `name`, `help`, `version`, `verbs`, `in_process`, and
+  `argv: tuple[str, ...]` (non-default base command prefix carried from
+  the record / core CBOR header).
 
-`spec_from(surface, name=..., version=..., in_process=...)` constructs a
-`ToolSpec` from the record/index surface mapping (`{"help": ..., "verbs": ...}`).
+`spec_from(surface, name=..., version=..., in_process=..., argv=...)`
+constructs a `ToolSpec` from the record/index surface mapping
+(`{"help": ..., "verbs": ...}`).
+
+### Flag-value attachment rule
+
+Tool wrappers emit option flag/value pairs using three cases:
+
+1. **Long flag (`--long`)**: emit `--long=<val>` when `attach_long` is
+   set or `<val>` starts with `-`; otherwise emit `--long <val>`.
+2. **One-character short flag (`-X`)**: emit `-X<val>` when `<val>`
+   starts with `-`; otherwise emit `-X <val>`.
+3. **Single-dash multi-character flag (`-word`)**: emit `-word=<val>`
+   when `<val>` starts with `-`; otherwise emit `-word <val>`.
 
 ## Configuration (`[toolroom.stubs]`)
 
@@ -210,7 +228,10 @@ Output layout under `<out>/livery/tools_stubs/`:
   this set, `render_python_stub` raises `NameCollision`
   (`reserved_import_collision`), and orchestrators record it in
   `skipped[name]`.
-- Python keyword parameter names get a trailing underscore (`_safe`).
+- `_safe(name)` replaces `-` with `_`, prefixes `_` if the result starts
+  with a digit (`3way` -> `_3way`), and appends `_` if it is a Python
+  keyword (`import` -> `import_`). It is used for both option parameter
+  names and subcommand attribute names in Python `.pyi` stubs.
 - Structural method parameters (`self`, `args`, `flags`) are dropped
   from typed option lists (they still flow through `**flags: Any`).
 - Duplicate safe parameter names keep only the first occurrence.
@@ -221,7 +242,8 @@ Output layout under `<out>/livery/tools_stubs/`:
   typed options follow, leaving `(self, **flags: Any)`).
 - `positional == "required"`: positional-only leading parameter
   `<lead>: str | PathLike[str], /, *args: str | PathLike[str]`, unless
-  `<lead>` collides with an option name, in which case fall back to
+  `<lead>` collides with `_RESERVED = {"self", "args", "flags"}` or any
+  option's `_safe(name)`, in which case fall back to
   `*args: str | PathLike[str]`.
 - `positional == "any"` (default): `*args: str | PathLike[str]`.
 - Every `__call__` ends with `**flags: Any` and returns the depth TypeVar.
@@ -284,6 +306,9 @@ Only imports referenced by code (excluding docstrings) are emitted:
 - `platforms_phrase(["Linux"])` -> `"Linux"`
 - `platforms_phrase(["Linux", "macOS"])` -> `"Linux and macOS"`
 - `platforms_phrase(["Linux", "macOS", "Windows"])` -> `"Linux, macOS and Windows"`
+- `render_python_observation(name, observation, *, in_process=False)`
+  renders the stub for a single observed version with its `in_process`
+  header status.
 - `render_python_handles(names, banner=...)` writes optional `# ` banner
   lines, `from livery.tools import Result`, re-exported stub classes
   (`from livery.tools_stubs.stubs.<name> import <Class> as <Class>`),

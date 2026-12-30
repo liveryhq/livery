@@ -40,7 +40,8 @@ from __future__ import annotations
 # Every module import is aliased private so `toolroom.<name>` never resolves to
 # it: module attribute lookup beats module `__getattr__`, so a public `run`/`sys`
 # would make `toolroom.run`/`toolroom.sys` the imported object instead of a Tool —
-# typechecking as Tools (per the stub) but crashing at runtime (F50, F53).
+# typechecking as Tools (per the stub) but crashing at runtime.
+import keyword as _keyword
 import os as _os
 import re as _re
 import subprocess as _subprocess
@@ -179,6 +180,45 @@ ValuedFlag: TypeAlias = bool | Value
 with the default key) or with a value (`gpg_sign="KEY"`). Both spell a
 valid command; the tool prints its placeholder attached to the flag,
 `--gpg-sign[=<key-id>]`, which is how the extractor tells the two apart."""
+
+
+# Exact CLI flag spellings that mechanical translation cannot synthesize
+# (dotted TLS version flags, single-dash multi-char flags, literal underscores
+# on Go tools, and trailing dashes such as cmake's `-Wno-`).
+_FLAGS: dict[str, dict[str, str]] = {
+    "bun": {
+        "tls_max_v1_2": "--tls-max-v1.2",
+        "tls_max_v1_3": "--tls-max-v1.3",
+        "tls_min_v1_0": "--tls-min-v1.0",
+        "tls_min_v1_1": "--tls-min-v1.1",
+        "tls_min_v1_2": "--tls-min-v1.2",
+        "tls_min_v1_3": "--tls-min-v1.3",
+    },
+    "node": {
+        "tls_max_v1_2": "--tls-max-v1.2",
+        "tls_max_v1_3": "--tls-max-v1.3",
+        "tls_min_v1_0": "--tls-min-v1.0",
+        "tls_min_v1_1": "--tls-min-v1.1",
+        "tls_min_v1_2": "--tls-min-v1.2",
+        "tls_min_v1_3": "--tls-min-v1.3",
+    },
+    "cmake": {
+        "LR": "-LR",
+        "Werror": "-Werror",
+        "Wno_": "-Wno-",
+        "Wno_error": "-Wno-error",
+        "Wno_deprecated": "-Wno-deprecated",
+        "Wno_dev": "-Wno-dev",
+    },
+    "python": {
+        "OO": "-OO",
+    },
+    "eclint": {
+        "no_gitignore": "-no_gitignore",
+        "show_all_errors": "-show_all_errors",
+        "show_error_quantity": "-show_error_quantity",
+    },
+}
 
 
 # How a tool spells "off" when it is *not* `--no-<name>`. Only the
@@ -338,11 +378,18 @@ def _emit(
     for key, value in kwargs.items():
         if value is None or value is False:
             continue
-        name = key.rstrip("_").replace("_", "-")
         if value is off:
             yield _negation(tool, key, single_dash=single_dash), None
             continue
-        flag = f"-{name}" if single_dash or len(name) == 1 else f"--{name}"
+        exact = _FLAGS.get(tool, {}).get(key)
+        if exact is not None:
+            flag = exact
+        else:
+            raw = (
+                key[1:] if len(key) >= 2 and key[0] == "_" and key[1].isdigit() else key
+            )
+            name = raw.rstrip("_").replace("_", "-")
+            flag = f"-{name}" if single_dash or len(name) == 1 else f"--{name}"
         if value is True:
             yield flag, None
             continue
@@ -366,7 +413,9 @@ def _spell(flag: str, value: str | None, *, attach_long: bool) -> list[str]:
       positional across a space — `--abbrev 4` is ambiguous, `--abbrev=4`
       is not;
     * a short option's value, when it starts with a dash, must be
-      concatenated (`-k-expr`), never `-k=expr`, which most tools reject.
+      concatenated (`-k-expr`), never `-k=expr`, which most tools reject;
+    * a single-dash multi-char option's value, when it starts with a dash,
+      uses `=` (`-color=-1`, never `-color-1`).
 
     Execution attaches every long option (`attach_long=True`) so the second
     case is covered for tools footman can't inspect; the shown line only
@@ -379,7 +428,8 @@ def _spell(flag: str, value: str | None, *, attach_long: bool) -> list[str]:
     if long and (attach_long or dash):
         return [_attach(f"{flag}=", value)]
     if not long and dash:
-        return [_attach(flag, value)]
+        prefix = flag if len(flag) == 2 else f"{flag}="
+        return [_attach(prefix, value)]
     return [flag, value]
 
 
@@ -466,7 +516,7 @@ def _show_parts(
         # separating would produce a line that doesn't run.
         quoted = _shown(value)
         if value.startswith("-"):
-            glue = "=" if flag.startswith("--") else ""
+            glue = "=" if flag.startswith("--") or len(flag) > 2 else ""
             flag_parts.append(("opt", f"{flag}{glue}{quoted}"))
         else:
             flag_parts.append(("opt", flag))
@@ -813,13 +863,16 @@ class Tool:
         """Chain *verb* (underscores converted to dashes) onto this handle."""
         if verb.startswith("_"):
             raise AttributeError(verb)
+        if verb.endswith("_") and _keyword.iskeyword(verb[:-1]):
+            verb = verb[:-1]
         return self._sub(verb.replace("_", "-"))
 
     def opts(self, **overrides: Any) -> Tool:
         """Set footman run-control policy for the call.
 
         Mirrors a task's `.opts()` policy-vs-work split: a closed
-        vocabulary (`nofail`, `in_process`, `capture`, `title`, `step`)
+        vocabulary (`nofail`, `in_process`, `capture`, `title`, `cwd`, `rel`,
+        `recorded`, `timeout`, `pre_record`, `input`, `env`, `color`)
         that rides *beside* the call, never becoming a tool flag:
 
             git.opts(nofail=True).push()          # tolerate a non-zero exit
@@ -1275,6 +1328,7 @@ git_cliff = Tool("git-cliff")
 build = Tool("pyproject-build")  # the `build` package's console script
 cmake = Tool("cmake")
 ninja = Tool("ninja")
+ripgrep = Tool("rg")
 
 
 # pytest runs in-process through the public, arg-accepting `pytest.main`, not

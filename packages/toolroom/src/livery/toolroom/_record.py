@@ -200,6 +200,7 @@ _VERB_FIELDS = ("help", "wraps", "positional", "lead")
 
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_OPTION_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _UTC_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _ALLOWED_ORIGIN_PATTERN = r"^https://[^\s/@?#]+(?:/[^\s?#]*)?$"
 
@@ -247,6 +248,7 @@ _TOOL_KEYS = (
     "mode",
     "min_version",
     "version_args",
+    "argv",
     "prime",
     "hosts",
     "verify",
@@ -282,6 +284,7 @@ class RecordError(ToolroomError, ValueError):
     CODES: ClassVar[tuple[str, ...]] = (
         "duplicate_entry",
         "invalid_abi",
+        "invalid_argv",
         "invalid_artifact",
         "invalid_deployment",
         "invalid_host",
@@ -902,6 +905,11 @@ def _patch_fault(patch: Mapping[str, Any]) -> str:
     if not isinstance(options, Mapping):
         return "options is not an object"
     for name, option in options.items():
+        if not _OPTION_NAME_RE.match(name):
+            return (
+                f"option {name!r}: invalid option name;"
+                f" expected pattern {_OPTION_NAME_RE.pattern!r}"
+            )
         if option is None:
             continue
         fault = _option_fault(option)
@@ -1083,6 +1091,8 @@ class Record:
         version_args: Custom arguments passed to probe a `system` tool's
             version (for example ``("-V",)``); empty defaults to
             ``("--version",)``. Allowed on `kind == "system"` only.
+        argv: Default command prefix for invoking the tool when its
+            executable name differs from `name`.
     """
 
     name: str
@@ -1100,6 +1110,7 @@ class Record:
     verify: Mapping[str, Any] = field(default_factory=dict)
     allowed_origins: tuple[str, ...] = ()
     version_args: tuple[str, ...] = ()
+    argv: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate(self)
@@ -1145,6 +1156,8 @@ class Record:
         out["min_version"] = self.min_version
         if self.version_args:
             out["version_args"] = list(self.version_args)
+        if self.argv:
+            out["argv"] = list(self.argv)
         if self.prime:
             out["prime"] = self.prime
         out["hosts"] = list(self.hosts)
@@ -1183,6 +1196,20 @@ class Record:
             raise RecordError(
                 f"{where}: verify is not an object", code="invalid_record"
             )
+        raw_argv = data.get("argv")
+        argv: tuple[str, ...] = ()
+        if "argv" in data:
+            if (
+                not isinstance(raw_argv, list)
+                or not raw_argv
+                or not all(isinstance(item, str) and bool(item) for item in raw_argv)
+            ):
+                raise RecordError(
+                    f"{where} argv: expected a non-empty list of non-empty strings,"
+                    f" got {raw_argv!r}",
+                    code="invalid_argv",
+                )
+            argv = tuple(raw_argv)
         return cls(
             _text(data["name"], where=f"{where} name"),
             _text(data.get("description", ""), where=f"{where} description"),
@@ -1206,6 +1233,7 @@ class Record:
             version_args=_texts(
                 data.get("version_args", []), where=f"{where} version_args"
             ),
+            argv=argv,
         )
 
     def lines(self) -> list[dict[str, Any]]:
@@ -1592,6 +1620,12 @@ class _Pending:
     def _option(
         self, verb: str, option: str, value: dict[str, Any] | None, *, where: str
     ) -> None:
+        if not _OPTION_NAME_RE.match(option):
+            raise RecordError(
+                f"{where}: option {option!r}: invalid option name;"
+                f" expected pattern {_OPTION_NAME_RE.pattern!r}",
+                code="invalid_surface",
+            )
         patch = self._patch(verb, where=where)
         if option in patch["options"]:
             raise RecordError(
@@ -1786,6 +1820,14 @@ def validate(record: Record) -> None:
                 f" got {list(record.version_args)!r}",
                 code="invalid_version_args",
             )
+    if record.argv and any(
+        not isinstance(item, str) or not item for item in record.argv
+    ):
+        raise RecordError(
+            f"{where}: argv entries must be non-empty strings,"
+            f" got {list(record.argv)!r}",
+            code="invalid_argv",
+        )
     if record.runtime and record.runtime not in RUNTIMES:
         raise RecordError(
             f"{where}: runtime {record.runtime!r} is not one of {', '.join(RUNTIMES)}",

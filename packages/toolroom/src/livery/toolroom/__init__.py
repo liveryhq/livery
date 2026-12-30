@@ -99,6 +99,7 @@ if TYPE_CHECKING:
     from livery.toolroom._home import URLS as URLS
     from livery.toolroom._home import GcReport as GcReport
     from livery.toolroom._home import Home as Home
+    from livery.toolroom._home import default_home as default_home
     from livery.toolroom._lock import GRAPH_FORMATS as GRAPH_FORMATS
     from livery.toolroom._lock import LOCK_FILE as LOCK_FILE
     from livery.toolroom._lock import Graph as Graph
@@ -410,6 +411,7 @@ __all__ = [
     "decode_pointer_payload",
     "decode_public_key",
     "decode_sk_public_key",
+    "default_home",
     "default_mode",
     "ed25519_public_key",
     "ed25519_sign",
@@ -613,6 +615,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "decode_keys_payload": ("livery.toolroom._signing", "decode_keys_payload"),
     "decode_pointer_payload": ("livery.toolroom._signing", "decode_pointer_payload"),
     "decode_public_key": ("livery.toolroom._signing", "decode_public_key"),
+    "default_home": ("livery.toolroom._home", "default_home"),
     "default_mode": ("livery.toolroom._record", "default_mode"),
     "ed25519_public_key": ("livery.toolroom._signing", "ed25519_public_key"),
     "ed25519_sign": ("livery.toolroom._signing", "ed25519_sign"),

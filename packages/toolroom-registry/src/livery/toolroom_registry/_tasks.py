@@ -4066,127 +4066,8 @@ def check_index_keys(ctx: Any) -> None:
         fail("toolroom index keys check failed:\n  " + "\n  ".join(problems))
 
 
-def _normalize_baseline_components(
-    root: Path,
-    commit: str,
-    ledger_path: Path,
-    baseline: dict[tuple[str, str, str], _index.LedgerEntry],
-    records_dir: Path | None = None,
-) -> dict[tuple[str, str, str], _index.LedgerEntry]:
-    """Recompute legacy JSON composite digests in *baseline* using CBOR digests.
-
-    Temporary: replaced by native CBOR composite digests on origin/main (Phase 7).
-    """
-    import hashlib
-    import json
-    import os
-    import subprocess
-
-    from livery.toolroom import VERSION_VAR, Component, components_digest
-
-    rec_dir = records_dir if records_dir is not None else ledger_path.parent / "records"
-    if not rec_dir.is_dir():
-        return baseline
-    try:
-        records_rel = rec_dir.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return baseline
-
-    candidates: set[str] = set()
-    for tool in {k[0] for k in baseline}:
-        path = rec_dir / f"{tool}.jsonl"
-        if path.is_file() and '"components"' in path.read_text(encoding="utf-8"):
-            candidates.add(tool)
-    if not candidates:
-        return baseline
-
-    aliases = {
-        "macos-arm": "macos-arm64",
-        "linux-arm": "linux-arm64",
-        "windows-arm": "windows-arm64",
-    }
-    updated = dict(baseline)
-    git_env = dict(os.environ)
-    for tool in sorted(candidates):
-        proc = subprocess.run(
-            ["git", "show", f"{commit}:{records_rel}/{tool}.jsonl"],
-            cwd=root,
-            env=git_env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if proc.returncode != 0:
-            continue
-        for raw in proc.stdout.splitlines():
-            stripped = raw.strip()
-            if not stripped:
-                continue
-            try:
-                obj = json.loads(stripped)
-            except ValueError:
-                continue
-            if not isinstance(obj, dict) or not isinstance(obj.get("version"), str):
-                continue
-            version = obj["version"]
-            artifacts = obj.get("artifacts")
-            if not isinstance(artifacts, dict):
-                continue
-            for raw_host, raw_art in artifacts.items():
-                if not isinstance(raw_art, dict):
-                    continue
-                raw_comps = raw_art.get("components")
-                if not isinstance(raw_comps, list) or not raw_comps:
-                    continue
-                host = aliases.get(str(raw_host), str(raw_host))
-                entry = updated.get((tool, version, host))
-                if entry is None:
-                    continue
-                try:
-                    raw_tuple = tuple(
-                        Component.from_json(
-                            item, where=f"{tool} {version} ({host}) components[{i}]"
-                        )
-                        for i, item in enumerate(raw_comps)
-                    )
-                except ValueError:
-                    continue
-                resolved_tuple = tuple(
-                    Component(
-                        comp.url,
-                        comp.sha256,
-                        comp.root.replace(VERSION_VAR, version),
-                    )
-                    for comp in raw_tuple
-                )
-
-                def _legacy_json_sha(comps: tuple[Component, ...]) -> str:
-                    payload = json.dumps(
-                        [c.to_json() for c in comps],
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        ensure_ascii=False,
-                        allow_nan=False,
-                    ).encode("utf-8")
-                    return hashlib.sha256(payload).hexdigest()
-
-                if entry.sha256 in (
-                    _legacy_json_sha(raw_tuple),
-                    _legacy_json_sha(resolved_tuple),
-                ):
-                    updated[(tool, version, host)] = _index.LedgerEntry(
-                        entry.tool,
-                        entry.version,
-                        entry.host,
-                        components_digest(resolved_tuple),
-                        entry.published_at,
-                    )
-    return updated
-
-
 def _git_baseline_ledger(
-    root: Path, ledger_path: Path, *, records_dir: Path | None = None
+    root: Path, ledger_path: Path
 ) -> dict[tuple[str, str, str], _index.LedgerEntry] | None:
     """Read the baseline immutability ledger from `origin/main` when available."""
     import os
@@ -4221,17 +4102,7 @@ def _git_baseline_ledger(
         )
         if blob.returncode != 0:
             return None
-        # Temporary: replaced by native *-arm64 / published_at / CBOR ledger (Phase 7).
-        normalized = (
-            blob.stdout.replace('"macos-arm"', '"macos-arm64"')
-            .replace('"linux-arm"', '"linux-arm64"')
-            .replace('"windows-arm"', '"windows-arm64"')
-            .replace('"published-at"', '"published_at"')
-        )
-        parsed = _index.parse_immutability_ledger(normalized, label=f"{commit}:{rel}")
-        return _normalize_baseline_components(
-            root, commit, ledger_path, parsed, records_dir=records_dir
-        )
+        return _index.parse_immutability_ledger(blob.stdout, label=f"{commit}:{rel}")
     except (OSError, subprocess.SubprocessError, _index.ImmutabilityError):
         return None
 
@@ -4262,7 +4133,7 @@ def check_index_immutability(ctx: Any) -> None:
     records_dir = ledger_path.parent / "records"
     if not records_dir.is_dir():
         records_dir = root / "packages" / "toolroom-registry" / "records"
-    baseline = _git_baseline_ledger(root, ledger_path, records_dir=records_dir)
+    baseline = _git_baseline_ledger(root, ledger_path)
     problems = _index.validate_immutability_ledger(
         records_dir, ledger_path, baseline_entries=baseline
     )

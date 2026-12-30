@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from livery.strongroom import digest_of
 from livery.toolroom import (
     LOCK_FILE,
     Artifact,
+    Catalogue,
     Env,
     Graph,
     Home,
@@ -29,6 +31,7 @@ from livery.toolroom import (
     Surface,
     __version__,
     _cli,
+    default_home,
     host_key,
 )
 
@@ -294,11 +297,11 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
 ) -> None:
     """Cover every option, branch, and refusal path in `_cli` for 100% coverage."""
     # default_home honors explicit override and TOOLROOM_HOME.
-    assert _cli.default_home(str(tmp_path / "h1")) == Home(tmp_path / "h1")
+    assert default_home(str(tmp_path / "h1")) == Home((tmp_path / "h1").resolve())
     monkeypatch.setenv("TOOLROOM_HOME", str(tmp_path / "h2"))
-    assert _cli.default_home() == Home(tmp_path / "h2")
+    assert default_home() == Home((tmp_path / "h2").resolve())
     monkeypatch.delenv("TOOLROOM_HOME", raising=False)
-    assert _cli.default_home().root.name == "toolroom"
+    assert default_home().root.name == "toolroom"
 
     # --version prints version and exits 0.
     with pytest.raises(SystemExit) as exited:
@@ -412,18 +415,19 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
         encoding="utf-8",
     )
     pylock = 'lock-version = "1.0"\n'
+    pylock_graph = Graph("pylock", digest_of(pylock.encode()), pylock, by="uv")
 
-    def fake_resolve_graph(
-        package: str, version: str, *, kind: str, exclude_newer: object = None
-    ) -> tuple[Graph | None, str]:
-        _ = (version, kind, exclude_newer)
-        if package == "ruff":
-            return Graph("pylock", digest_of(pylock.encode()), pylock, by="uv"), ""
-        if package == "ty":
-            return None, ""
-        return None, "no npm resolver"
+    def fake_with_graphs(
+        lock: Lock, catalogue: Catalogue, **kwargs: object
+    ) -> tuple[Lock, list[str]]:
+        _ = (catalogue, kwargs)
+        updated = dict(lock.tools)
+        updated["ruff"] = replace(updated["ruff"], graph=pylock_graph)
+        return Lock(lock.hosts, updated, lock.notes), [
+            "graphs: biome 1.0.0: no npm resolver"
+        ]
 
-    monkeypatch.setattr(_cli, "resolve_graph", fake_resolve_graph)
+    monkeypatch.setattr(_cli, "with_graphs", fake_with_graphs)
     assert (
         _cli.main(
             [
@@ -445,7 +449,7 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
     lock = Lock.load(proj / LOCK_FILE)
     assert {"tea", "ruff", "ty", "biome", "node", "python", "uv"} == set(lock.tools)
     assert lock.tools["ruff"].graph is not None
-    # Keeping existing lock on re-lock without --relock.
+    # Keeping existing lock graph on re-lock without --relock, and dropping with --relock-graph.
     assert (
         _cli.main(
             [
@@ -462,6 +466,25 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
         == 0
     )
     capsys.readouterr()
+    assert Lock.load(proj / LOCK_FILE).tools["ruff"].graph == pylock_graph
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "lock",
+                "--records",
+                str(extra_dir),
+                "--platform",
+                HERE,
+                "--no-graphs",
+                "--relock-graph=ruff",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert Lock.load(proj / LOCK_FILE).tools["ruff"].graph is None
 
     # create refusals: both path and --name, and missing lock file.
     assert _cli.main(["--home", str(home_dir), "create", "dir", "--name", "x"]) == 1
@@ -500,13 +523,13 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
     )
     assert "the store's 1.0.0 serves" in capsys.readouterr().out
 
-    # env on empty target emits nothing cleanly; default target resolution covers missing path.
+    # env on missing target refuses with env_not_found.
     assert (
-        _cli.main(["--home", str(home_dir), "env", str(tmp_path / "nonexistent")]) == 0
+        _cli.main(["--home", str(home_dir), "env", str(tmp_path / "nonexistent")]) == 1
     )
-    assert capsys.readouterr().out == ""
-    assert _cli.main(["--home", str(home_dir), "env", "no-such-named-env"]) == 0
-    assert capsys.readouterr().out == ""
+    assert "environment not found" in capsys.readouterr().err
+    assert _cli.main(["--home", str(home_dir), "env", "no-such-named-env"]) == 1
+    assert "environment not found" in capsys.readouterr().err
 
     # list handles unreadable state.cbor and empty named env cleanly.
     home = Home(home_dir)
@@ -569,8 +592,8 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
 
     monkeypatch.setattr("subprocess.run", fake_run)
     monkeypatch.delenv("PATH", raising=False)
-    assert _cli.main(["--home", str(home_dir), "run", "echo", "hi"]) == 0
-    assert seen_calls[-1][0] == ["echo", "hi"]
+    assert _cli.main(["--home", str(home_dir), "run", "echo", "hi"]) == 1
+    assert "environment not found" in capsys.readouterr().err
     assert (
         _cli.main(["--home", str(home_dir), "run", str(custom_env), "--", "echo", "ok"])
         == 0
@@ -1016,3 +1039,129 @@ def test_cli_status_minimal_state_with_stubs_and_empty_fields(
     assert "paths:" not in out
     assert "links:" not in out
     assert "tools (" not in out
+
+
+def test_cli_lock_regenerates_over_legacy_lock_while_create_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`toolroom lock` overwrites an invalid legacy lock; `toolroom create` refuses."""
+    records_dir = tmp_path / "records"
+    Record(
+        "demo",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(entry_points=(_entry_name("demo"),), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {HERE: Artifact("https://origin.test/demo.zip", "0" * 64)},
+                published_at="2026-01-01T00:00:00Z",
+            ),
+        ),
+    ).save(records_dir)
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "toolroom.toml").write_text(
+        f'[toolroom]\nindex = "{records_dir.as_posix()}"\n'
+        f'hosts = ["{HERE}"]\nrequires = ["demo"]\n',
+        encoding="utf-8",
+    )
+    legacy_host = "macos-" + "arm"
+    (proj / "toolroom.lock").write_text(
+        f'schema = 1\nhosts = ["{legacy_host}"]\n\n[tools]\n',
+        encoding="utf-8",
+    )
+    home_dir = tmp_path / "home"
+    monkeypatch.chdir(proj)
+
+    assert _cli.main(["--home", str(home_dir), "create"]) == 1
+    assert legacy_host in capsys.readouterr().err
+
+    assert _cli.main(["--home", str(home_dir), "lock", "--no-graphs"]) == 0
+    rebuilt = Lock.load(proj / "toolroom.lock")
+    assert rebuilt.hosts == (HERE,)
+    assert rebuilt.tools["demo"].version == "1.0.0"
+
+
+def test_cli_probe_tool_exe_and_strongroom_error_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from livery.strongroom import StoreError as StrongroomError
+    from livery.toolroom import Ensured, Locked, Store
+
+    home = Home(tmp_path / "home")
+    store = Store(home, host=HERE)
+    records_dir = tmp_path / "records"
+    Record(
+        "dl",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(entry_points=("bin/dl",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {HERE: Artifact("https://origin.test/dl.zip", "0" * 64)},
+            ),
+        ),
+    ).save(records_dir)
+    Record(
+        "other-host",
+        kind="download",
+        hosts=("windows-x64",),
+        layout=Layout(entry_points=("other.exe",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {"windows-x64": Artifact("https://origin.test/other.zip", "0" * 64)},
+            ),
+        ),
+    ).save(records_dir)
+    Record(
+        "pytool",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1, "1.0.0", "2026-01-01", {}, surface=Surface(("Linux",), 1, "P.", {})
+            ),
+        ),
+    ).save(records_dir)
+    cat = Catalogue.of_records(records_dir)
+    lock = Lock(
+        (HERE,),
+        {
+            "dl": Locked("1.0.0"),
+            "other-host": Locked("1.0.0"),
+            "pytool": Locked("1.0.0"),
+            "ghost": Locked("1.0.0"),
+        },
+    )
+    assert _cli._probe_tool_exe(store, cat, lock, "missing") == (None, "")
+    assert _cli._probe_tool_exe(store, cat, lock, "ghost") == (None, "")
+    assert _cli._probe_tool_exe(store, cat, lock, "other-host") == (None, "")
+    assert _cli._probe_tool_exe(store, cat, lock, "dl") == (None, "")
+    assert _cli._probe_tool_exe(store, cat, lock, "pytool") == (None, "")
+
+    dep = cat.deployment("dl", "1.0.0", HERE)
+    dl_dir = tmp_path / "dl"
+    monkeypatch.setattr(
+        Store,
+        "_probe_download",
+        lambda self, name, ver, d: Ensured(name, ver, False, dl_dir, dep, None),
+    )
+    assert _cli._probe_tool_exe(store, cat, lock, "dl") == (dl_dir / "bin/dl", "1.0.0")
+
+    # StrongroomError raised by a command handler is caught and printed cleanly.
+    def _boom_list(args: object, h: Home) -> int:
+        _ = (args, h)
+        raise StrongroomError("corrupt strongroom")
+
+    monkeypatch.setattr(_cli, "_cmd_list", _boom_list)
+    assert _cli.main(["--home", str(tmp_path / "home"), "list"]) == 1
+    assert "corrupt strongroom" in capsys.readouterr().err

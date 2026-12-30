@@ -49,7 +49,7 @@ def test_click_extraction_reads_the_real_negations():
 
     spec = from_click(entry.cli, name="mkdocs")
     assert spec.name == "mkdocs" and spec.in_process is True
-    assert {"build", "serve", "gh_deploy"} <= {v.name for v in spec.verbs}
+    assert {"build", "serve", "gh-deploy"} <= {v.name for v in spec.verbs}
     assert spec.negations() == {
         "clean": "--dirty",
         "use_directory_urls": "--no-directory-urls",
@@ -150,3 +150,35 @@ def test_the_pypi_tier_carries_python_programs_alone():
     )
     assert on_pypi == sorted(PYTHON_ON_PYPI + NATIVE_ON_PYPI + LEAVING_PYPI)
     assert not set(PYTHON_ON_PYPI) & set(LEAVING_PYPI)
+
+
+def test_flags_table_covers_every_catalogued_record_override():
+    """`livery.tools._FLAGS` covers every `spec.flag_overrides` across records."""
+    from pathlib import Path
+
+    from livery.toolroom import Record, observations, spec_from
+    from livery.tools import _FLAGS
+
+    records_dir = Path(__file__).resolve().parents[1] / "records"
+    for path in sorted(records_dir.glob("*.jsonl")):
+        record = Record.load(path)
+        found = observations(record)
+        if not found:
+            continue
+        latest = found[-1]
+        spec = spec_from(
+            {"help": latest.help, "verbs": latest.verbs},
+            name=record.name,
+            version=latest.version,
+        )
+        handle = getattr(tools, record.name, None)
+        single_dash = bool(getattr(handle, "_single_dash", False))
+        expected = spec.flag_overrides(single_dash=single_dash)
+        if not expected:
+            continue
+        recorded = _FLAGS.get(record.name, {})
+        for key, flag in expected.items():
+            assert recorded.get(key) == flag, (
+                f"{record.name}: missing or mismatched _FLAGS[{record.name!r}][{key!r}]"
+                f" (expected {flag!r}, got {recorded.get(key)!r})"
+            )

@@ -158,6 +158,46 @@
           "digest": "sha256:fafd68ce8ccb2b65a6782a91073f8adb1e8c3e2595e88b39e2b9fbdd70aff079"
         }
       }
+    },
+    {
+      "id": "argv-command-prefix",
+      "lines": [
+        {
+          "name": "cli-sub",
+          "kind": "download",
+          "argv": [
+            "cli",
+            "sub"
+          ],
+          "hosts": [
+            "linux-x64"
+          ],
+          "layout": {
+            "entry_points": [
+              "bin/cli"
+            ],
+            "paths": [
+              "bin"
+            ]
+          }
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "artifacts": {
+            "linux-x64": {
+              "url": "https://example.test/cli-1.0.0-linux.tar.gz",
+              "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            }
+          }
+        }
+      ],
+      "deployments": {
+        "linux-x64": {
+          "cbor_hex": "aa63656e76a06375726c782b68747470733a2f2f6578616d706c652e746573742f636c692d312e302e302d6c696e75782e7461722e677a6466696c656064726f6f7460657061746873816362696e657368696d73a066666f726d61746066736861323536784063636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363676578636c756465806c656e7472795f706f696e7473816762696e2f636c69",
+          "digest": "sha256:1366f0d6b9886b500d65fde18d861e5d00dec57b5328488b5a2eced3c65e41cc"
+        }
+      }
     }
   ],
   "refusals": [
@@ -335,6 +375,51 @@
         }
       ],
       "code": "invalid_deployment"
+    },
+    {
+      "id": "empty-argv",
+      "lines": [
+        {
+          "name": "bad-argv",
+          "kind": "system",
+          "argv": []
+        }
+      ],
+      "code": "invalid_argv"
+    },
+    {
+      "id": "invalid-option-name",
+      "lines": [
+        {
+          "name": "bad-opt",
+          "kind": "pypi"
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "read": {
+            "platforms": [
+              "Linux"
+            ],
+            "extractor": 1,
+            "help": "Demo."
+          }
+        },
+        {
+          "verb": "run",
+          "help": "Run.",
+          "positional": "any"
+        },
+        {
+          "verb": "run",
+          "option": "bad-name",
+          "flags": [
+            "--bad-name"
+          ],
+          "type": "str"
+        }
+      ],
+      "code": "invalid_surface"
     }
   ]
 }

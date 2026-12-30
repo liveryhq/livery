@@ -79,3 +79,40 @@ def test_home_drop_unseals_views_and_respects_all_and_dry_run(tmp_path: Path) ->
     assert not home.npm.exists()
     assert not home.dotnet.exists()
     assert home.envs.is_dir()
+
+
+def test_default_home_precedence_and_bun_lock_materialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from livery.strongroom import digest_of
+    from livery.toolroom import Graph, default_home
+
+    explicit = tmp_path / "explicit"
+    assert default_home(str(explicit)) == Home(explicit.resolve())
+
+    env_home = tmp_path / "from-env"
+    monkeypatch.setenv("TOOLROOM_HOME", str(env_home))
+    assert default_home() == Home(env_home.resolve())
+
+    monkeypatch.delenv("TOOLROOM_HOME", raising=False)
+    if sys.platform != "win32":
+        xdg = tmp_path / "xdg"
+        monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+        assert default_home() == Home((xdg / "toolroom").resolve())
+
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+        fake_user = tmp_path / "user"
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_user))
+        assert default_home() == Home(
+            (fake_user / ".local" / "share" / "toolroom").resolve()
+        )
+
+    home = Home(tmp_path / "home")
+    content = '{"lockfileVersion": 1}\n'
+    digest = digest_of(content.encode("utf-8"))
+    graph = Graph("bun-lock", digest, content, by="bun 1.2.0")
+    out = home.materialize_graph(graph)
+    assert out == home.graphs / f"bun-{digest.encoded}.lock"
+    assert out.read_text(encoding="utf-8") == content

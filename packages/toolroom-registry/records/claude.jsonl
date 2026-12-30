@@ -96,9 +96,9 @@
 {"verb": "mcp.add", "option": "header", "flags": ["--header", "-H"], "help": "Set WebSocket headers (e.g", "type": "str"}
 {"verb": "mcp.add", "option": "scope", "flags": ["--scope", "-s"], "help": "Configuration scope (local, user, or project)", "type": "str", "default": "local"}
 {"verb": "mcp.add", "option": "transport", "flags": ["--transport", "-t"], "help": "Transport type (stdio, sse, http)", "type": "str"}
-{"verb": "mcp.add_json", "help": "Add an MCP server (stdio or SSE) with a JSON string", "wraps": false, "positional": "required", "lead": "name"}
-{"verb": "mcp.add_json", "option": "client_secret", "flags": ["--client-secret"], "help": "Prompt for OAuth client secret (or set MCP_CLIENT_SECRET env var)", "type": "bool"}
-{"verb": "mcp.add_json", "option": "scope", "flags": ["--scope", "-s"], "help": "Configuration scope (local, user, or project)", "type": "str", "default": "local"}
+{"verb": "mcp.add-json", "help": "Add an MCP server (stdio or SSE) with a JSON string", "wraps": false, "positional": "required", "lead": "name"}
+{"verb": "mcp.add-json", "option": "client_secret", "flags": ["--client-secret"], "help": "Prompt for OAuth client secret (or set MCP_CLIENT_SECRET env var)", "type": "bool"}
+{"verb": "mcp.add-json", "option": "scope", "flags": ["--scope", "-s"], "help": "Configuration scope (local, user, or project)", "type": "str", "default": "local"}
 {"verb": "mcp.get", "help": "Get details about an MCP server. Unapproved .mcp.json servers are shown as ⏸", "wraps": false, "positional": "required", "lead": "name"}
 {"verb": "mcp.list", "help": "List configured MCP servers. Unapproved .mcp.json servers are shown as ⏸ Pending", "wraps": false, "positional": "none", "lead": ""}
 {"verb": "mcp.remove", "help": "Remove an MCP server", "wraps": false, "positional": "required", "lead": "name"}
@@ -134,7 +134,7 @@
 {"verb": "plugin.update", "option": "scope", "flags": ["--scope", "-s"], "help": "Installation scope: user, project, local, managed", "type": "str", "default": "user"}
 {"verb": "plugin.validate", "help": "Validate a plugin or marketplace manifest", "wraps": false, "positional": "required", "lead": "path"}
 {"verb": "plugin.validate", "option": "strict", "flags": ["--strict"], "help": "Treat warnings as errors (exit 1)", "type": "bool"}
-{"verb": "setup_token", "help": "Set up a long-lived authentication token (requires Claude subscription)", "wraps": false, "positional": "none", "lead": ""}
+{"verb": "setup-token", "help": "Set up a long-lived authentication token (requires Claude subscription)", "wraps": false, "positional": "none", "lead": ""}
 {"verb": "update", "help": "Check for updates and install if available", "wraps": false, "positional": "none", "lead": ""}
 {"version": "2.1.227", "date": "2026-08-10", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3}}
 {"version": "2.1.228", "date": "2026-08-11", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3}}

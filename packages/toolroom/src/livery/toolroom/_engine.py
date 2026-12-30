@@ -53,9 +53,10 @@ from livery.strongroom import (
     PolicyDenied as _StrongroomPolicyDenied,
 )
 from livery.strongroom import Store as ObjectStore
+from livery.strongroom import StoreError as StrongroomError
 from livery.toolroom._errors import ToolroomError
 from livery.toolroom._exclusive import exclusive
-from livery.toolroom._fetch import UnpackError, fetch_bytes, unpack
+from livery.toolroom._fetch import PolicyDenied, UnpackError, fetch_bytes, unpack
 from livery.toolroom._home import TOOLS, Home, short_digest
 from livery.toolroom._record import (
     DOWNLOAD_KINDS,
@@ -321,14 +322,21 @@ _OUTPUT_LOCK = threading.Lock()
 
 def _run_subprocess(argv: list[str], env: dict[str, str], cwd: Path) -> int:
     """Run an installer subprocess, flushing captured output atomically."""
-    completed = subprocess.run(
-        argv,
-        env={**os.environ, **env},
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            argv,
+            env={**os.environ, **env},
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as error:
+        with _OUTPUT_LOCK:
+            sys.stderr.write(f"{error}\n")
+            sys.stderr.flush()
+        return -1
     if completed.stdout or completed.stderr:
         with _OUTPUT_LOCK:
             if completed.stdout:
@@ -1028,7 +1036,9 @@ class Store:
                     exclude_path_dirs=req.exclude_path_dirs,
                     entry_points=req.entry_points,
                 )
-            except StoreError as error:
+            except PolicyDenied:
+                raise
+            except (StoreError, StrongroomError, OSError) as error:
                 return idx, SupplyResult(req.name, None, str(error))
             return idx, SupplyResult(req.name, ensured)
 
@@ -1049,7 +1059,12 @@ class Store:
                     in_flight, return_when=concurrent.futures.FIRST_COMPLETED
                 )
                 for future in done:
-                    idx, outcome = future.result()
+                    try:
+                        idx, outcome = future.result()
+                    except PolicyDenied:
+                        for pending in in_flight:
+                            pending.cancel()
+                        raise
                     results[idx] = outcome
                     name = items[idx].name
                     if (
@@ -1406,7 +1421,7 @@ class Store:
         since the store runs nothing it did not place.
         """
         self._progress(Event(name, version, "probe"))
-        effective_graph = graph if runtime == "node" else None
+        effective_graph = graph
         marker = _graph_marker(effective_graph)
         present = self._probe_delegated(name, "npm", version, graph=effective_graph)
         if present is not None:
@@ -1426,9 +1441,21 @@ class Store:
             "PATH": os.pathsep.join([str(exe.parent), os.environ.get("PATH", "")]),
             **npm_isolation_env(tool_dir),
         }
-        if effective_graph is not None and cli is not None:
-            return self._supply_npm_graph(
-                name, version, package, effective_graph, tool_dir, exe, cli, env, marker
+        if effective_graph is not None:
+            if cli is not None:
+                return self._supply_npm_graph(
+                    name,
+                    version,
+                    package,
+                    effective_graph,
+                    tool_dir,
+                    exe,
+                    cli,
+                    env,
+                    marker,
+                )
+            return self._supply_bun_graph(
+                name, version, package, effective_graph, tool_dir, exe, env, marker
             )
         if cli is not None:
             prefix = bin_dir if self.host.startswith("windows") else tool_dir
@@ -1655,8 +1682,77 @@ class Store:
                 f"{name} {version}: `{' '.join(argv)}` exited {code} and left"
                 f" {'no launcher' if code == 0 else 'nothing'} in {made}; the graph"
                 f" at {graph} is what this version installs, so a runtime it has"
-                f" no build for is the usual reason; `fm toolroom.lock --relock={name}`"
-                " resolves it again",
+                f" no build for is the usual reason;"
+                f" `toolroom lock --relock-graph={name}`"
+                f" or `fm toolroom.lock --relock={name}` resolves it again",
+                code="installer_failed",
+            )
+        bin_dir = tool_dir / "bin"
+        wanted = _package_bins(tool_dir, package)
+        names = wanted or [Path(one).name for one in found]
+        if sys.platform == "win32" and not wanted:
+            cmds = [one for one in names if one.lower().endswith(".cmd")]
+            if cmds:
+                names = cmds
+        arch = "arm64" if self.host == "windows-arm64" else "x64"
+        for script in names:
+            if not _place_npm_bin(made, bin_dir, script, arch=arch):
+                shutil.rmtree(tool_dir, ignore_errors=True)
+                raise StoreError(
+                    f"{name} {version}: {package} declares {script}, which the"
+                    f" install did not write to {made}",
+                    code="entry_point_missing",
+                )
+        _write_delegated_marker(tool_dir, marker)
+        return Ensured(
+            name, version, True, tool_dir, _delegated(_launchers(bin_dir)), None
+        )
+
+    def _supply_bun_graph(
+        self,
+        name: str,
+        version: str,
+        package: str,
+        graph: Path,
+        tool_dir: Path,
+        bun: Path,
+        env: dict[str, str],
+        marker: str,
+    ) -> Ensured:
+        """Install the recorded `bun.lock` graph with `bun install --frozen-lockfile`.
+
+        Raises:
+            StoreError: when bun refuses the lockfile or leaves no launcher,
+                naming the graph and how to relock it.
+        """
+        (tool_dir / "package.json").write_text(
+            json.dumps(
+                {
+                    "name": f"{name}-tool",
+                    "version": "0.0.0",
+                    "private": True,
+                    "dependencies": {package: version},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (tool_dir / "bun.lock").write_bytes(graph.read_bytes())
+        bun_env = {**env, "BUN_INSTALL_CACHE_DIR": str(self.home.npm / "bun-cache")}
+        argv = [str(bun), "install", "--frozen-lockfile", "--ignore-scripts"]
+        self._progress(Event(name, version, "install", " ".join(argv)))
+        code = run_installer_in(argv, bun_env, tool_dir)
+        made = tool_dir / "node_modules" / ".bin"
+        found = _launchers(made)
+        if code != 0 or not found:
+            shutil.rmtree(tool_dir, ignore_errors=True)
+            raise StoreError(
+                f"{name} {version}: `{' '.join(argv)}` exited {code} and left"
+                f" {'no launcher' if code == 0 else 'nothing'} in {made}; the graph"
+                f" at {graph} is what this version installs, so a runtime it has"
+                f" no build for is the usual reason;"
+                f" `toolroom lock --relock-graph={name}`"
+                f" or `fm toolroom.lock --relock={name}` resolves it again",
                 code="installer_failed",
             )
         bin_dir = tool_dir / "bin"
@@ -1745,7 +1841,8 @@ class Store:
                 f"{name} {version}: `{' '.join(argv)}` exited {code}; the graph"
                 f" at {graph} is what this version installs, so an artifact that"
                 " does not match it, or a runtime it has no build for, is the"
-                f" reason; `fm toolroom.lock --relock={name}` resolves it again",
+                f" reason; `toolroom lock --relock-graph={name}` or"
+                f" `fm toolroom.lock --relock={name}` resolves it again",
                 code="installer_failed",
             )
         wanted = _console_scripts(venv, package)
@@ -2055,10 +2152,14 @@ class Store:
         directory.
         """
         found: list[DamagedView] = []
+        recorded_paths: set[str] = set()
         for record in self._objects.views():
             at = Path(record.at)
             if at.parent != self.home.tools:
                 continue
+            recorded_paths.add(str(at))
+            with contextlib.suppress(OSError):
+                recorded_paths.add(str(at.resolve()))
             parsed = _parse_view_name(at.name)
             if parsed is None:
                 continue
@@ -2070,6 +2171,43 @@ class Store:
             )
             if missing:
                 found.append(DamagedView(name, version, missing, dep_short))
+        if self.home.tools.is_dir():
+            for entry in sorted(self.home.tools.iterdir()):
+                if entry.name.startswith(_VIEWING_PREFIX):
+                    target_name = entry.name.removeprefix(_VIEWING_PREFIX)
+                    parsed = _parse_view_name(target_name)
+                    if parsed is not None:
+                        name, version, dep_short = parsed
+                    else:
+                        name, version, dep_short = target_name, "", ""
+                    found.append(
+                        DamagedView(
+                            name,
+                            version,
+                            (f"incomplete view marker {entry.name}",),
+                            dep_short,
+                        )
+                    )
+                    continue
+                if entry.name.startswith(".") or not entry.is_dir():
+                    continue
+                if str(entry) in recorded_paths:
+                    continue
+                with contextlib.suppress(OSError):
+                    if str(entry.resolve()) in recorded_paths:
+                        continue
+                parsed = _parse_view_name(entry.name)
+                if parsed is None:
+                    continue
+                name, version, dep_short = parsed
+                found.append(
+                    DamagedView(
+                        name,
+                        version,
+                        (f"unrecorded view directory {entry.name}",),
+                        dep_short,
+                    )
+                )
         return tuple(found)
 
     def mend_view(

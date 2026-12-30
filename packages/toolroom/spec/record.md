@@ -7,9 +7,9 @@ history, per-host artifact deployments, and optional CLI surface deltas.
 ## Line kinds
 
 1. **Line 1: Tool axis**: one JSON object with `name`, `description`,
-   `kind`, `min_version`, `hosts`, and optional `package`, `runtime`,
-   `mode`, `version_args`, `prime`, `verify`, `allowed_origins`,
-   `layout`, and `host_layouts`.
+   `kind`, `min_version`, `hosts`, and optional `argv`, `package`,
+   `runtime`, `mode`, `version_args`, `prime`, `verify`,
+   `allowed_origins`, `layout`, and `host_layouts`.
 2. **Version lines**: one JSON object per version in ascending
    `version_key` order, carrying `version`, `date`, `artifacts`, and
    optional `published_at` (strict 20-byte ASCII RFC 3339 UTC `Z`
@@ -67,6 +67,10 @@ executable detects glibc hosts accurately.
 
 ## Trust anchors and release metadata
 
+- `argv`: optional non-empty list of non-empty strings declaring the
+  base command prefix for the tool (omitted when equal to the default
+  `(name.replace("_", "-"),)`). Malformed values refuse with
+  `RecordError(code="invalid_argv")`.
 - `verify`: optional tool-level object declaring the upstream
   verification rule enforced by the registry at ingestion time. Must
   carry `method` in `VERIFY_METHODS`.
@@ -86,6 +90,9 @@ executable detects glibc hosts accurately.
   yanked versions and upgrades off kept yanked versions automatically;
   if every matching version is yanked, resolution refuses naming the
   yank reason.
+- `OPTION_NAME_RE`: every option name in CLI surface statement lines
+  MUST match `^[A-Za-z_][A-Za-z0-9_]*$`; invalid option names are
+  refused on load with `RecordError(code="invalid_surface")`.
 - `provenance`: optional object recording the ingestion verification
   evidence for the version (if `method` is present, it must be in
   `VERIFY_METHODS`).
@@ -169,7 +176,10 @@ system dotfiles so lock graphs and store installs are reproducible:
 - **`npm` / `bun`**: `npm_isolation_env(where)` creates empty
   `.npmrc.user` and `.npmrc.global` files under `where` and sets
   `NPM_CONFIG_USERCONFIG`, `NPM_CONFIG_GLOBALCONFIG`, and
-  `NPM_CONFIG_UPDATE_NOTIFIER=false`.
+  `NPM_CONFIG_UPDATE_NOTIFIER=false`. For `bun-lock` graphs,
+  `exclude_newer` is passed as `--minimum-release-age=<seconds>` during
+  resolution, and locked installs run with `--frozen-lockfile
+  --ignore-scripts`.
 - **`dotnet`**: `dotnet tool install` runs with `cwd=tool_dir`,
   `--configfile <tool_dir>/NuGet.Config` containing a minimal
   `nuget.org`-only source (`<clear />` plus

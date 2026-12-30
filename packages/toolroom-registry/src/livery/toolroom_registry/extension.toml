@@ -124,7 +124,7 @@ publishes = "tools-index"
 paths = ["dist/tools-index"]
 retention-days = 1
 entries = [
-    "toolroom.index.build --into=dist/tools-index --from-contract --bootstrap",
+    "toolroom.index.build --into=dist/tools-index --from-contract",
 ]
 note = "Build the unsigned strongroom index and verify digest immutability against the live pointer."
 

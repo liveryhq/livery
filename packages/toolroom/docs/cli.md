@@ -44,8 +44,12 @@ Every key under `[toolroom]`:
 
 ## Global options
 
-- `--home <dir>`: override the machine-wide toolroom home directory (falls
-  back to `TOOLROOM_HOME`, then the platform user data directory).
+- `--home <dir>`: override the machine-wide toolroom home directory (resolved
+  via `.resolve()`, falling back to `TOOLROOM_HOME`, then
+  `$XDG_DATA_HOME/toolroom` / `~/.local/share/toolroom` on Linux and macOS,
+  or `%LOCALAPPDATA%\toolroom` on Windows). For `fm`, `FOOTMAN_DATA_DIR`
+  redirects to `<FOOTMAN_DATA_DIR>/toolroom` only when explicitly set and
+  `TOOLROOM_HOME` is unset.
 - `--version`: print the installed `toolroom` version.
 
 ## Commands
@@ -71,9 +75,14 @@ Options:
   comma-separated).
 - `--relock`: ignore existing pins in `toolroom.lock` and resolve newest
   eligible versions.
+- `--relock-graph <tool>`: re-resolve the delegated dependency graph for
+  `tool` while preserving standing kept graphs for other tools (standing
+  kept graphs are also preserved under `--no-graphs` and `--offline`).
+  Graph resolution provisions `uv`/`python`/`node`/`bun` through
+  `with_graphs` and surfaces trimmed resolver `stderr` on failure.
 - `--offline`: read only cached store objects without touching the network.
 - `--no-graphs`: skip resolving delegated `pypi` and `npm` dependency
-  graphs.
+  graphs while preserving standing kept graphs.
 
 ### `toolroom create [path]`
 
@@ -96,8 +105,10 @@ Options:
 
 Print shell statements that prepend the environment's directories to `PATH`
 and export tool environment variables. `target` is a directory path or a
-named environment (default: `.toolroom`). Pass `--isolated` to replace
-ambient `PATH` with toolroom paths plus minimal system base paths.
+named environment (default: `.toolroom`). Fails closed with
+`EnvError(code="env_not_found")` when `state.cbor` is missing. Pass
+`--isolated` to replace ambient `PATH` with toolroom paths plus minimal
+system base paths.
 
 ```bash
 eval "$(toolroom env --shell posix)"
@@ -165,8 +176,12 @@ intact so recreating the environment is instant.
 
 Run `<cmd...>` with `target` (default: `.toolroom`) activated on `PATH`
 and its environment variables applied, exiting with the command's status
-code. Pass `--isolated` to replace ambient `PATH` with toolroom paths
-plus minimal system base paths.
+code. Fails closed with `EnvError(code="env_not_found")` when
+`state.cbor` is missing. Pass `--isolated` to replace ambient `PATH`
+with toolroom paths plus minimal system base paths.
+
+The CLI catches `StrongroomError` alongside `ToolroomError` and prints
+concise error messages without Python tracebacks.
 
 ```bash
 toolroom run -- ruff --version

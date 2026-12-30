@@ -171,5 +171,8 @@ calendar dates, and naive timestamps without a timezone refuse with
   (`empty_constraint`), non-numeric targets (`invalid_target`), wildcard
   `.*` with operators other than `==` or `!=`, non-digit wildcard
   prefixes, or `*` outside trailing `.*` (`invalid_wildcard`), empty
-  `@` scope (`empty_scope`), or unknown scope token
-  (`unknown_scope_token`).
+  `@` scope (`empty_scope`), unknown scope token
+  (`unknown_scope_token`), or contradictory `@scope` expressions whose
+  resolved `scope.hosts(HOSTS)` is empty (such as
+  `tea@!windows,windows-x64` or `ruff@linux,!linux`,
+  `contradictory_scope`).

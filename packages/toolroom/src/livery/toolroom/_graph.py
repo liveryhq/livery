@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from livery.strongroom import digest_of
 from livery.toolroom._catalogue import (
@@ -40,10 +40,21 @@ from livery.toolroom._lock import Graph, Lock, Locked
 from livery.toolroom._table import parse_exclude_newer
 
 
+def _format_stderr_tail(stderr: str) -> str:
+    """Return the last non-empty stderr line (up to 200 chars), prefixed with ': '."""
+    for line in reversed(stderr.splitlines()):
+        stripped = line.strip()
+        if stripped:
+            if len(stripped) > 200:
+                stripped = stripped[:197] + "..."
+            return f": {stripped}"
+    return ""
+
+
 def _run_resolver(
     argv: list[str], cwd: Path, env: Mapping[str, str] | None = None
-) -> int:
-    """Run a graph resolver subprocess in *cwd* and return its exit code."""
+) -> tuple[int, str]:
+    """Run a graph resolver subprocess in *cwd* and return `(returncode, stderr)`."""
     merged = dict(os.environ)
     if env:
         merged.update(env)
@@ -52,33 +63,40 @@ def _run_resolver(
             argv,
             cwd=cwd,
             env=merged,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=False,
         )
-    except OSError:
-        return -1
-    return completed.returncode
+    except OSError as error:
+        return -1, str(error)
+    return completed.returncode, completed.stderr or ""
 
 
-run_resolver: Callable[..., int] = _run_resolver
+run_resolver: Callable[..., int | tuple[int, str]] = _run_resolver
 """Runs a delegated graph resolver subprocess; tests may replace this seam."""
 
 
-def _call_resolver(argv: list[str], cwd: Path, env: Mapping[str, str]) -> int:
-    """Invoke `run_resolver`, supporting legacy 2-arg test seams."""
+def _call_resolver(
+    argv: list[str], cwd: Path, env: Mapping[str, str]
+) -> tuple[int, str]:
+    """Invoke `run_resolver`, supporting legacy 2-arg and int-returning test seams."""
     fn: Any = run_resolver
+    raw: Any
     try:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
-        return int(fn(argv, cwd, env))
-    params = list(sig.parameters.values())
-    accepts_three = len(params) >= 3 or any(
-        p.kind == inspect.Parameter.VAR_POSITIONAL for p in params
-    )
-    if accepts_three:
-        return int(fn(argv, cwd, env))
-    return int(fn(argv, cwd))
+        raw = fn(argv, cwd, env)
+    else:
+        params = list(sig.parameters.values())
+        accepts_three = len(params) >= 3 or any(
+            p.kind == inspect.Parameter.VAR_POSITIONAL for p in params
+        )
+        raw = fn(argv, cwd, env) if accepts_three else fn(argv, cwd)
+    if isinstance(raw, tuple):
+        code, stderr = cast("tuple[Any, Any]", raw)
+        return int(code), str(stderr)
+    return int(raw), ""
 
 
 def _probe_version(argv: list[str]) -> str:
@@ -161,11 +179,12 @@ def resolve_pypi_graph(
         if cutoff:
             argv.append(f"--exclude-newer={cutoff}")
         argv.extend([f"--output-file={target}", str(wanted)])
-        code = _call_resolver(argv, where, {})
+        code, stderr = _call_resolver(argv, where, {})
         if code != 0 or not target.is_file():
+            tail = _format_stderr_tail(stderr)
             if code == -1:
-                return None, f"{uv_cmd} is not available"
-            return None, f"uv could not resolve it (exit {code})"
+                return None, f"{uv_cmd} is not available{tail}"
+            return None, f"uv could not resolve it (exit {code}){tail}"
         content = target.read_bytes().decode("utf-8").replace("\r\n", "\n")
     resolved_ver = uv_version or _probe_version([uv_cmd, "--version"])
     by = f"uv {resolved_ver}".strip()
@@ -221,10 +240,11 @@ def resolve_npm_graph(
         if cutoff:
             argv.append(f"--before={cutoff}")
         iso_env = npm_isolation_env(where)
-        code = _call_resolver(argv, where, iso_env)
+        code, stderr = _call_resolver(argv, where, iso_env)
         written = where / "package-lock.json"
         if code != 0 or not written.is_file():
-            return None, f"npm could not resolve it (exit {code})"
+            tail = _format_stderr_tail(stderr)
+            return None, f"npm could not resolve it (exit {code}){tail}"
         content = written.read_bytes().decode("utf-8").replace("\r\n", "\n")
     resolved_ver = node_version or _probe_version([str(node), "--version"])
     by = f"node {resolved_ver}".strip()
@@ -240,9 +260,17 @@ def _resolve_bun_graph(
     exclude_newer: datetime | str | None = None,
 ) -> tuple[Graph | None, str]:
     """Resolve *package* at *version* to a Bun text `bun.lock` `Graph`."""
-    _ = exclude_newer
     if bun is None:
         return None, "bun is not materialised here; the next lock writes it"
+    cutoff_dt: datetime | None = None
+    if isinstance(exclude_newer, datetime):
+        cutoff_dt = (
+            exclude_newer.astimezone(UTC)
+            if exclude_newer.tzinfo is not None
+            else exclude_newer.replace(tzinfo=UTC)
+        )
+    elif isinstance(exclude_newer, str) and exclude_newer.strip():
+        cutoff_dt = parse_exclude_newer(exclude_newer.strip())
     with tempfile.TemporaryDirectory() as scratch:
         where = Path(scratch)
         (where / "package.json").write_text(
@@ -256,11 +284,16 @@ def _resolve_bun_graph(
             + "\n",
             encoding="utf-8",
         )
-        argv = [str(bun), "install", "--lockfile-only"]
-        code = _call_resolver(argv, where, npm_isolation_env(where))
+        argv = [str(bun), "install", "--lockfile-only", "--ignore-scripts"]
+        if cutoff_dt is not None:
+            age_seconds = max(0, int((datetime.now(UTC) - cutoff_dt).total_seconds()))
+            if age_seconds > 0:
+                argv.append(f"--minimum-release-age={age_seconds}")
+        code, stderr = _call_resolver(argv, where, npm_isolation_env(where))
         written = where / "bun.lock"
         if code != 0 or not written.is_file():
-            return None, f"bun could not resolve it (exit {code})"
+            tail = _format_stderr_tail(stderr)
+            return None, f"bun could not resolve it (exit {code}){tail}"
         content = written.read_bytes().decode("utf-8").replace("\r\n", "\n")
     resolved_ver = bun_version or _probe_version([str(bun), "--version"])
     by = f"bun {resolved_ver}".strip()
