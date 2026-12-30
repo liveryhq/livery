@@ -1404,7 +1404,7 @@ types = ["table"]
 
 [contract.extension.env."*".value]
 types = ["str"]
-doc = "the variable's value; {place} in it stands for a directory of the variable's own: a CI job's own directory, the development environment's for a pass of the loop, the scale fixture's; nowhere else names one, and there the variable is not set; required"
+doc = "the variable's value; {place} in it stands for a directory of the variable's own (a CI job's own directory, the development environment's for a pass of the loop, the scale fixture's; nowhere else names one, and there the variable is not set), and {devnull} stands for the host's null sink (/dev/null on POSIX, NUL on Windows); required"
 
 [contract.extension.env."*".always]
 types = ["bool"]

@@ -34,6 +34,10 @@ requires = ["python", "rust"]
 [toolroom]
 requires = ["abi3audit"]
 
+[env.LLVM_PROFILE_FILE]
+value = "{devnull}"
+doc = "suppress default_*.profraw dumps from instrumented native extensions outside measured test runs"
+
 [for.coverage]
 
 [for.coverage.toolroom]

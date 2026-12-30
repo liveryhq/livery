@@ -1204,3 +1204,25 @@ def test_item_mode_core_selection_plugin_disabling_and_subprocesses(
     (left_part,) = _coverage.Arcs().left(repo)
     assert left_part["contexts"] == [item_rel]
     assert left_part["files"]["packages/demo/src/demo/calc.py"]["hits"] == "1-2"
+
+    # Null-sink LLVM_PROFILE_FILE (from [env.LLVM_PROFILE_FILE]) is left alone
+    # rather than rewritten to rust-%p-%m.profraw.
+    sink_item_rel = "packages/demo/tests/test_calc_sink.py"
+    (repo / sink_item_rel).write_text(
+        "import os\n\n"
+        "def test_null_sink_preserved() -> None:\n"
+        f"    assert os.environ.get('LLVM_PROFILE_FILE') == {os.devnull!r}\n",
+        encoding="utf-8",
+    )
+    sink_env = {**meter_env, "LLVM_PROFILE_FILE": os.devnull}
+    sink_outcomes = _runner.run_items(
+        repo,
+        [sink_item_rel],
+        pytest_args=(),
+        env=sink_env,
+        max_workers=1,
+    )
+    assert len(sink_outcomes) == 1
+    assert sink_outcomes[0].verdict == "green", (
+        sink_outcomes[0].stdout + sink_outcomes[0].stderr
+    )

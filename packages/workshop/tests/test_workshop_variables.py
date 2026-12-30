@@ -101,12 +101,13 @@ def test_a_variable_without_a_value_or_a_doc_refuses_naming_the_key(
 def test_a_brace_form_the_table_does_not_answer_refuses_naming_it(
     package: Path, value: str, named: str
 ) -> None:
-    # Every brace form but {place} refuses, so a placeholder added later
-    # changes the meaning of no value declared before it.
+    # Every brace form but {place} and {devnull} refuses, so a placeholder
+    # added later changes the meaning of no value declared before it.
     refused = _refusal(package, f'[env.ACME_HOME]\nvalue = "{value}"\ndoc = "why"\n')
     assert refused.endswith(
         f"env.ACME_HOME.value names {named}, which an [env] value does not"
-        " answer; it answers {place} alone, a directory of the variable's own"
+        " answer; it answers {place} (a directory of the variable's own) and"
+        " {devnull} (the host's null sink)"
     )
 
 
@@ -172,6 +173,17 @@ def test_the_read_keeps_each_variable_in_the_file_s_order(package: Path) -> None
     )
     assert [variable.placed for variable in found.env] == [True, False]
     assert unanswered("{place}/a/{place}") == ()
+    assert unanswered("{devnull}") == ()
+
+
+def test_devnull_placeholder_is_not_placed_and_renders_null_sink() -> None:
+    sink = DeclaredVariable(
+        "LLVM_PROFILE_FILE", "{devnull}", "suppress profraw", extension="acme"
+    )
+    assert sink.placed is False
+    assert sink.render("") == os.devnull
+    assert sink.render("", devnull="NUL") == "NUL"
+    assert placed((sink,), None, {}) == {"LLVM_PROFILE_FILE": os.devnull}
 
 
 def test_without_always_the_environment_s_value_wins() -> None:
