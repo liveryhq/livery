@@ -89,6 +89,7 @@ Audit:
   - `tests/test_python_workspace_invariants.py`: accounted for `"rust"` contributing `Cargo.toml` to `VERSION_FILES` and `REQUIREMENTS` on `maturin` packages.
   - `packages/footman/tests/test_sections.py`: typed `_item` return binding for `mypy 2.5.0` `no-any-return`.
   - `packages/extensions/maturin/src/livery/extensions/maturin/_coverage.py`: updated `_merge_and_export` to export per binary and skip uninstrumented `.so` binaries reporting `no coverage data found` (e.g. after `uv sync` rebuilds a package without `-C instrument-coverage`), with regression test in `packages/extensions/maturin/tests/test_maturin_edge_cases.py`.
+  - `packages/extensions/maturin/src/livery/extensions/maturin/content/package/.gitignore`: added `*.so`, `*.pyd`, and `*.pdb` so compiled editable native binaries are never committed (preventing Windows `llvm-cov` from reading a macOS `.so`).
 - Em-dash check across all added/modified files: `0` matches.
 
 ## Temporary, replaced by

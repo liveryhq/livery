@@ -691,13 +691,17 @@ def test_writer_full_api_transactional_rollback_and_errors() -> None:
 def test_multithreaded_encode_decode_validate() -> None:
     payload = {"z": 1, "aa": list(range(50)), "bytes": b"\x00" * 64}
     encoded = cbor.encode(payload)
+    shared_raw = cbor.Raw(encoded)
 
     def _work(idx: int) -> bool:
-        data = cbor.encode({"i": idx, "p": payload})
+        data = cbor.encode({"i": idx, "p": shared_raw})
         cbor.validate(data)
         return bool(
             cbor.decode(data) == {"i": idx, "p": payload}
             and cbor.decode(encoded) == payload
+            and shared_raw.decode() == payload
+            and shared_raw.data == encoded
+            and shared_raw.kind == "map"
         )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:

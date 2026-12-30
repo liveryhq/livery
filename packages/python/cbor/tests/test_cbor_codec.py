@@ -37,6 +37,7 @@ class _ListSub(list[object]):
 
 
 def test_codec_error_attributes_repr_and_pickle() -> None:
+    assert issubclass(cbor.CodecError, ValueError)
     err_no_off = cbor.CodecError("bad", code="invalid_cbor")
     assert err_no_off.code == "invalid_cbor"
     assert err_no_off.offset is None

@@ -1,3 +1,6 @@
 target/
 *.profraw
 *.profdata
+*.so
+*.pyd
+*.pdb
