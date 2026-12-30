@@ -14,6 +14,7 @@ a failed prepare, leaving ``dist/`` and the report.
 from __future__ import annotations
 
 import contextlib
+import json
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -1080,6 +1081,29 @@ def require_verified_base(
         )
 
 
+def _previous_from_ref(
+    root: Path, ref: str, members: tuple[str, ...], *, merged_squash: bool = False
+) -> tuple[str, tuple[tuple[str, str], ...]] | None:
+    """Extract ``(span_start, (member, version) pairs)`` from *ref*'s manifest.
+
+    For an unmerged discarded branch, ``span_start`` is ``mined-at`` (the base
+    it was cut from). For an abandoned merged squash, ``span_start`` is *ref*
+    itself so the squash's own stamp commits do not mark every member moved.
+    """
+    from livery.workshop import read_manifest
+
+    text, _source = _manifest_at(root, ref, include_history=True, members=members)
+    pairs = read_manifest(text) if text else None
+    if not pairs:
+        return None
+    if merged_squash:
+        return (ref, pairs)
+    mined = ""
+    with contextlib.suppress(ValueError, TypeError, AttributeError):
+        mined = str(json.loads(text).get("mined-at") or "")
+    return (mined, pairs) if mined else None
+
+
 class ReleaseDriver:
     """The release kind's driver for the shared engine."""
 
@@ -1095,6 +1119,8 @@ class ReleaseDriver:
         armed: bool,
         force_unverified_base: bool = False,
         wave_timeout: float = 1800.0,
+        abandoned_ref: str = "",
+        prove: bool = True,
     ) -> None:
         self._root = root
         self._repo = repo
@@ -1104,14 +1130,22 @@ class ReleaseDriver:
         self.armed = armed
         self._force = force_unverified_base
         self._wave_timeout = wave_timeout
+        self._prove = prove
         # An armed release follows its pull request for as long as it
         # would wait for the wave; the engine's own tests pass zero.
         self.watch = wave_timeout
         # Set by `discard`: the next prepare starts from the base, and
         # the given-up branch's manifest says which members' legs
-        # still hold.
+        # still hold. When `--abandon` supersedes a merged squash, seed
+        # `_previous` from that squash so unchanged members skip both
+        # `git-cliff` and `prove`.
         self._fresh = False
-        self._previous: tuple[str, tuple[tuple[str, str], ...]] | None = None
+        self._abandoned = bool(abandoned_ref)
+        self._previous: tuple[str, tuple[tuple[str, str], ...]] | None = (
+            _previous_from_ref(root, abandoned_ref, self.members, merged_squash=True)
+            if abandoned_ref
+            else None
+        )
 
     @property
     def branch(self) -> str:
@@ -1131,21 +1165,10 @@ class ReleaseDriver:
         move since that prepare, at the same versions for the whole
         set, keeps its legs' verdict instead of running them again.
         """
-        import json
-
-        from livery.workshop import read_manifest
-
         root = self._root
         git.fetch(root)
-        text, _source = _manifest_at(
-            root, f"origin/{self.branch}", include_history=True, members=self.members
-        )
-        pairs = read_manifest(text) if text else None
-        mined = ""
-        if pairs:
-            with contextlib.suppress(ValueError, TypeError, AttributeError):
-                mined = str(json.loads(text).get("mined-at") or "")
-        self._previous = (mined, pairs) if pairs and mined else None
+        self._previous = _previous_from_ref(root, f"origin/{self.branch}", self.members)
+        self._abandoned = False
         if git.current_branch(root) == self.branch:
             git.switch(root, self.base)
         if git.local_branch_exists(root, self.branch):
@@ -1224,8 +1247,21 @@ class ReleaseDriver:
                 print(f"  floors raised within the set: {', '.join(floor_changes)}")
             manifest_payload = _write_manifest(self._root, plans, mined_at=mined_at)
             for plan in plans:
+                pkg_prefix = plan.package.path + "/"
+                if (
+                    self._abandoned
+                    and not any(ch.startswith(pkg_prefix) for ch in floor_changes)
+                    and plan.package.member in kept
+                ):
+                    if self._prove and plan.package.member not in rehearsed:
+                        build_if_served(plan.package, self._root)
+                    print(
+                        f"  {plan.package.name} v{plan.version}:"
+                        " kept from abandoned wave; nothing to commit"
+                    )
+                    continue
                 prepare_release(self._root, plan.package.path, plan.version)
-                if plan.package.member not in rehearsed:
+                if self._prove and plan.package.member not in rehearsed:
                     build_if_served(plan.package, self._root)
                 if git.is_clean(root):
                     # Already stamped: a release squash-merged but never
@@ -1250,21 +1286,24 @@ class ReleaseDriver:
             # Every member's wheel exists before any leg runs; a
             # failed leg still tears the whole branch down, commits
             # included, so nothing unvalidated survives.
-            release_dirs = _wheel_dists(plans)
-            for plan in plans:
-                if plan.package.member in rehearsed:
-                    print(
-                        f"  {plan.package.name} v{plan.version}: wheel and legs kept"
-                        f" from local rehearsal at {mined_at[:12]}"
-                    )
-                    continue
-                if plan.package.member in kept:
-                    print(
-                        f"  {plan.package.name} v{plan.version}: legs kept from the"
-                        " discarded prepare; the base did not move its directory"
-                    )
-                    continue
-                validate_member(self._root, plan, release_dirs)
+            if not self._prove:
+                print("  local prove skipped (--no-prove)")
+            else:
+                release_dirs = _wheel_dists(plans)
+                for plan in plans:
+                    if plan.package.member in rehearsed:
+                        print(
+                            f"  {plan.package.name} v{plan.version}: wheel and legs"
+                            f" kept from local rehearsal at {mined_at[:12]}"
+                        )
+                        continue
+                    if plan.package.member in kept:
+                        print(
+                            f"  {plan.package.name} v{plan.version}: legs kept from the"
+                            " discarded prepare; the base did not move its directory"
+                        )
+                        continue
+                    validate_member(self._root, plan, release_dirs)
             prepared = True
         finally:
             if not prepared:
@@ -2168,6 +2207,9 @@ def workflow_release(
             " re-dispatching it"
         ),
     ] = False,
+    prove: Annotated[
+        bool, doc("run local isolated-wheel prove legs before submitting")
+    ] = True,
 ) -> None:
     """Release a set of packages: the branch decides the act.
 
@@ -2239,6 +2281,7 @@ def workflow_release(
     print(f"  act: release train, from '{branch}'")
     pending = pending_release_wave_for(root, members)
     repo = this_repository(root)
+    abandoned_squash = ""
     if abandon:
         if pending is None:
             fail(
@@ -2247,6 +2290,7 @@ def workflow_release(
                 " a release"
             )
         squash, missing = pending
+        abandoned_squash = squash
         print(
             f"  release squash {squash[:12]} abandoned; this release takes over"
             f" its uncut receipts: {', '.join(uncut_in_set(missing, members))}"
@@ -2293,6 +2337,8 @@ def workflow_release(
             armed=armed,
             force_unverified_base=force_unverified_base,
             wave_timeout=1800.0 if wait else 0.0,
+            abandoned_ref=abandoned_squash,
+            prove=prove,
         ),
         repo,
         root,

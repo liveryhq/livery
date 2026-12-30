@@ -644,7 +644,7 @@ class _NewProjectGate:
 def _order_new_projects(
     ordered: tuple[Package, ...],
     registry_for: Callable[[Package], Registry],
-) -> tuple[list[str], _NewProjectGate]:
+) -> tuple[list[Package], _NewProjectGate]:
     """New projects sorted by descending downstream fan-out, and their gate."""
     fanout = _downstream_fanout(ordered)
     index = {package.path: idx for idx, package in enumerate(ordered)}
@@ -657,7 +657,7 @@ def _order_new_projects(
         key=lambda package: (-fanout[package.path], index[package.path]),
     )
     return (
-        [package.name for package in new_packages],
+        new_packages,
         _NewProjectGate([package.path for package in new_packages]),
     )
 
@@ -667,8 +667,8 @@ def _run_first_upload(
     upload: Callable[[], bool],
     *,
     refused_new: list[str],
-    new_projects: Sequence[str],
-    receipts_named: Callable[[], set[str]],
+    new_projects: Sequence[Package],
+    receipts_paths: Callable[[], set[str]],
 ) -> bool:
     """Upload a new project's first version, or name the limit that stops it."""
     if refused_new:
@@ -682,7 +682,8 @@ def _run_first_upload(
         if NEW_PROJECT_LIMIT not in str(exc):
             raise
         refused_new.append(package_name)
-        waiting = [name for name in new_projects if name not in receipts_named()]
+        done_paths = receipts_paths()
+        waiting = [pkg.name for pkg in new_projects if pkg.path not in done_paths]
         raise SystemExit(
             f"{package_name}: the registry refuses more new projects for now"
             f" ({NEW_PROJECT_LIMIT}): it limits how many one account creates"
@@ -750,13 +751,13 @@ def publish_release(
     resolved_ref = ref or git.head_sha(root)
     discovered = discover_release(root, resolved_ref)
     ordered = tuple(package for package, _version in discovered)
-    manifest = {package.name: version for package, version in discovered}
+    versions = {package.path: version for package, version in discovered}
     epoch = int(git.run(root, "log", "-1", "--format=%ct", resolved_ref).strip() or "0")
     # Each member a job of the run builds before the wave, to the job.
     built = answer(root, JOB_BUILT_MEMBERS) if prebuilt else {}
 
     by_path = {p.path: p for p in discover_packages(root)}
-    coreleased = frozenset(f"{p.path}/v{manifest[p.name]}" for p in ordered)
+    coreleased = frozenset(f"{p.path}/v{versions[p.path]}" for p in ordered)
     from livery.workshop._registries import resolve_registries
 
     # Each member goes to the writable target(s) of the ecosystem its
@@ -788,7 +789,7 @@ def publish_release(
                 )
             targets[ecosystem] = resolved
     for package in ordered:
-        tag = f"{package.path}/v{manifest[package.name]}"
+        tag = f"{package.path}/v{versions[package.path]}"
         verify_release(root, tag, coreleased=coreleased)
         movement_check(root, package, resolved_ref)
         floor_probe(package, by_path, registry_for, coreleased=coreleased)
@@ -804,6 +805,7 @@ def publish_release(
     # fan-out order, so hubs go ahead of leaves and a refusal stops at
     # the first of them.
     new_projects, first_upload = _order_new_projects(ordered, registry_for)
+    new_project_paths = {p.path for p in new_projects}
     refused_new: list[str] = []
 
     def _build_member(package: Package) -> None:
@@ -822,12 +824,12 @@ def publish_release(
                 " the wave"
             )
 
-    def receipts_named() -> set[str]:
+    def receipts_paths() -> set[str]:
         with lock:
-            return {receipt.package.name for receipt in receipts.values()}
+            return set(receipts)
 
     def _run_member(package: Package) -> None:
-        version = manifest[package.name]
+        version = versions[package.path]
         tag = f"{package.path}/v{version}"
         try:
             for edge in package.depends:
@@ -910,14 +912,14 @@ def publish_release(
                         did_publish = did_publish or uploaded
                     return did_publish
 
-                if package.name in new_projects:
+                if package.path in new_project_paths:
                     with first_upload.slot(package.path):
                         published = _run_first_upload(
                             package.name,
                             _publish_all,
                             refused_new=refused_new,
                             new_projects=new_projects,
-                            receipts_named=receipts_named,
+                            receipts_paths=receipts_paths,
                         )
                 else:
                     published = _publish_all()
@@ -1212,7 +1214,7 @@ def isolated_publish_wave(
         resolved_ref = ref or git.head_sha(root)
         discovered = discover_release(root, resolved_ref)
         ordered = tuple(package for package, _version in discovered)
-        manifest = {package.name: version for package, version in discovered}
+        versions = {package.path: version for package, version in discovered}
         verify_release_dists(root, resolved_ref)
 
         def _has_runtime_manifest(package: Package) -> bool:
@@ -1425,9 +1427,9 @@ def isolated_publish_wave(
 
     with unjudged(live=True):
         by_path = {p.path: p for p in discover_packages(root)}
-        coreleased = frozenset(f"{p.path}/v{manifest[p.name]}" for p in ordered)
+        coreleased = frozenset(f"{p.path}/v{versions[p.path]}" for p in ordered)
         for package in ordered:
-            tag = f"{package.path}/v{manifest[package.name]}"
+            tag = f"{package.path}/v{versions[package.path]}"
             verify_release(root, tag, coreleased=coreleased, isolated=True)
             movement_check(root, package, resolved_ref)
             if (
@@ -1438,8 +1440,9 @@ def isolated_publish_wave(
                 floor_probe(package, by_path, probe_for, coreleased=coreleased)
         if not receipts_only:
             for eco, eco_pkgs in eco_packages.items():
+                eco_manifest = {pkg.name: versions[pkg.path] for pkg in eco_pkgs}
                 eco_publishers[eco].validate_wave(
-                    root, tuple(eco_pkgs), targets_by_eco[eco], manifest
+                    root, tuple(eco_pkgs), targets_by_eco[eco], eco_manifest
                 )
         publishable_ordered = tuple(
             p
@@ -1451,6 +1454,7 @@ def isolated_publish_wave(
             if receipts_only
             else _order_new_projects(publishable_ordered, probe_for)
         )
+        new_project_paths = {p.path for p in new_projects}
 
     chosen = {p.path for p in ordered}
     done: dict[str, threading.Event] = {p.path: threading.Event() for p in ordered}
@@ -1460,9 +1464,9 @@ def isolated_publish_wave(
     lock = threading.Lock()
     refused_new: list[str] = []
 
-    def receipts_named() -> set[str]:
+    def receipts_paths() -> set[str]:
         with lock:
-            return {receipt.package.name for receipt in receipts.values()}
+            return set(receipts)
 
     def _try_cut_tag(tag: str) -> bool:
         """Push *tag*; return False when deferred to the receipts fallback job."""
@@ -1482,7 +1486,7 @@ def isolated_publish_wave(
         return True
 
     def _run_member(package: Package) -> None:
-        version = manifest[package.name]
+        version = versions[package.path]
         tag = f"{package.path}/v{version}"
         try:
             with unjudged(live=True):
@@ -1596,14 +1600,14 @@ def isolated_publish_wave(
                                     package, version, tag, published=False
                                 )
                             return
-                    if package.name in new_projects:
+                    if package.path in new_project_paths:
                         with first_upload.slot(package.path):
                             published = _run_first_upload(
                                 package.name,
                                 lambda: _upload_to_targets(package, version),
                                 refused_new=refused_new,
                                 new_projects=new_projects,
-                                receipts_named=receipts_named,
+                                receipts_paths=receipts_paths,
                             )
                     else:
                         published = _upload_to_targets(package, version)
