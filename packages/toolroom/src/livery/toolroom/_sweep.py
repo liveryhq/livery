@@ -6,16 +6,23 @@ Registered under footman's ``footman.sweepers`` entry-point group and run by
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
 from livery.strongroom import LockTimeout, StoreError
-from livery.toolroom import Home
+from livery.toolroom import Home, default_home
 
 
 def sweep(**facts: Any) -> list[str]:
     """Run garbage collection on the tool store under ``facts['data_dir']``."""
-    home = Home.under(Path(facts["data_dir"]))
+    data_dir = Path(facts["data_dir"])
+    if os.environ.get("TOOLROOM_HOME", "").strip():
+        home = default_home()
+    elif os.environ.get("FOOTMAN_DATA_DIR", "").strip() or data_dir.name != "footman":
+        home = Home.under(data_dir.resolve())
+    else:
+        home = default_home()
     has_store = (home.store / "strongroom.cbor").is_file()
     has_roots = home.roots.is_dir()
     if not has_store and not has_roots:

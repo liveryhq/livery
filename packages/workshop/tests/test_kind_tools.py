@@ -262,6 +262,7 @@ def test_a_version_on_fewer_hosts_than_the_lock_covers_refuses_naming_the_host(
     root = _workspace(tmp_path, monkeypatch, tools='requires = ["tea>=1.1"]\n')
     _records(
         root,
+        _uv("0.6.0"),
         Record(
             "tea",
             kind="download",
@@ -1278,7 +1279,7 @@ def test_the_supported_hosts_read_the_scope_tokens_and_refuse_a_bad_list(
     with pytest.raises(Failed, match=r"\[toolroom\] hosts: host list is empty"):
         _tools.supported_hosts(root)
     declare('["!linux", "!macos", "!windows"]')
-    with pytest.raises(Failed, match=r"leaves no host"):
+    with pytest.raises(Failed, match=r"matches no supported host"):
         _tools.supported_hosts(root)
     # Undeclared, the six default host keys in ASCII order; "all" expands to all 8.
     (root / "workshop.toml").write_text(

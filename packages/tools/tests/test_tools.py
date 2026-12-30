@@ -1352,3 +1352,80 @@ def test_tool_is_live_detects_live_handles_and_answers_fakes() -> None:
     assert tools.Tool.is_live(object()) is False
     with answers({}):
         assert tools.Tool.is_live(tools.git) is False
+
+
+def test_keyword_verb_unescaping() -> None:
+    assert tools.docker.import_.argv("a.tar") == ["docker", "import", "a.tar"]
+    assert tools.git.rev_parse.argv("HEAD") == ["git", "rev-parse", "HEAD"]
+    # Non-keyword trailing underscore still converts underscores to dashes.
+    assert tools.docker.foo_.argv("x") == ["docker", "foo-", "x"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "kwargs", "expected"),
+    [
+        ("bun", {"tls_max_v1_2": True}, ["bun", "--tls-max-v1.2"]),
+        ("bun", {"tls_max_v1_3": True}, ["bun", "--tls-max-v1.3"]),
+        ("bun", {"tls_min_v1_0": True}, ["bun", "--tls-min-v1.0"]),
+        ("bun", {"tls_min_v1_1": True}, ["bun", "--tls-min-v1.1"]),
+        ("bun", {"tls_min_v1_2": True}, ["bun", "--tls-min-v1.2"]),
+        ("bun", {"tls_min_v1_3": True}, ["bun", "--tls-min-v1.3"]),
+        ("node", {"tls_max_v1_2": True}, ["node", "--tls-max-v1.2"]),
+        ("node", {"tls_max_v1_3": True}, ["node", "--tls-max-v1.3"]),
+        ("node", {"tls_min_v1_0": True}, ["node", "--tls-min-v1.0"]),
+        ("node", {"tls_min_v1_1": True}, ["node", "--tls-min-v1.1"]),
+        ("node", {"tls_min_v1_2": True}, ["node", "--tls-min-v1.2"]),
+        ("node", {"tls_min_v1_3": True}, ["node", "--tls-min-v1.3"]),
+        ("cmake", {"LR": True}, ["cmake", "-LR"]),
+        ("cmake", {"Werror": "dev"}, ["cmake", "-Werror", "dev"]),
+        ("cmake", {"Wno_": True}, ["cmake", "-Wno-"]),
+        ("cmake", {"Wno_error": "dev"}, ["cmake", "-Wno-error", "dev"]),
+        ("cmake", {"Wno_deprecated": True}, ["cmake", "-Wno-deprecated"]),
+        ("cmake", {"Wno_dev": True}, ["cmake", "-Wno-dev"]),
+        ("python", {"OO": True}, ["python", "-OO"]),
+        ("eclint", {"no_gitignore": True}, ["eclint", "-no_gitignore"]),
+        ("eclint", {"show_all_errors": True}, ["eclint", "-show_all_errors"]),
+        ("eclint", {"show_error_quantity": True}, ["eclint", "-show_error_quantity"]),
+    ],
+)
+def test_exact_flag_overrides(
+    tool: str, kwargs: dict[str, object], expected: list[str]
+) -> None:
+    handle = getattr(tools, tool)
+    assert handle.argv(**kwargs) == expected
+
+
+def test_leading_digit_kwargs_strip_leading_underscore() -> None:
+    assert tools.git.diff.argv(_3way=True) == ["git", "diff", "--3way"]
+    assert tools.git.fetch.argv(_4=True) == ["git", "fetch", "-4"]
+
+
+def test_spell_three_case_value_attachment() -> None:
+    from livery.tools import _show_parts, _spell
+
+    assert _spell("--long", "val", attach_long=True) == ["--long=val"]
+    assert _spell("--long", "val", attach_long=False) == ["--long", "val"]
+    assert _spell("--long", "-val", attach_long=False) == ["--long=-val"]
+    assert _spell("-k", "expr", attach_long=True) == ["-k", "expr"]
+    assert _spell("-k", "-expr", attach_long=True) == ["-k-expr"]
+    assert _spell("-color", "always", attach_long=True) == ["-color", "always"]
+    assert _spell("-color", "-1", attach_long=True) == ["-color=-1"]
+
+    # Shown line matches all three dash-leading attachment cases.
+    assert _show_parts("t", [], (), {"long": "-val"}) == (
+        ("prog", "t"),
+        ("opt", "--long=-val"),
+    )
+    assert _show_parts("t", [], (), {"k": "-expr"}) == (
+        ("prog", "t"),
+        ("opt", "-k-expr"),
+    )
+    assert _show_parts("t", [], (), {"color": "-1"}, single_dash=True) == (
+        ("prog", "t"),
+        ("opt", "-color=-1"),
+    )
+
+
+def test_ripgrep_curated_handle() -> None:
+    assert tools.ripgrep._argv0 == "rg"
+    assert tools.ripgrep.argv("pattern") == ["rg", "pattern"]

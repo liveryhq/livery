@@ -30,6 +30,17 @@ def test_an_unknown_scope_token_refuses_naming_the_tokens() -> None:
     assert "tea@" in str(empty_caught.value)
 
 
+def test_contradictory_scope_refuses_when_no_supported_host_matches() -> None:
+    for text in ("linux,!linux", "windows,!windows-x64,!windows-arm64"):
+        with pytest.raises(RequirementError) as caught:
+            Scope.parse(text, where="here")
+        assert caught.value.code == "contradictory_scope"
+        assert text in str(caught.value)
+    with pytest.raises(RequirementError) as req_caught:
+        Requirement.parse("tea@linux,!linux", where="here")
+    assert req_caught.value.code == "contradictory_scope"
+
+
 def test_a_spelling_outside_the_grammar_refuses() -> None:
     for text, expected_code in (
         ("ruff>=", "missing_target"),

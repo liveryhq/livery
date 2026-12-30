@@ -1026,3 +1026,38 @@ def test_multi_component_artifacts_and_internal_executables_round_trip() -> None
             layout=Layout(entry_points=("bin/rustc",), paths=("bin",)),
             deltas=(RecordDelta(1, "1.0.0", artifacts={"linux-x64": bin_art}),),
         )
+
+
+def test_record_argv_round_trips_and_refuses_invalid_entries(tmp_path: Path) -> None:
+    from livery.toolroom import Catalogue, Surface
+
+    surface = Surface(("Linux",), 1, "Dotnet tool.", {})
+    rec = Record(
+        "dotnet-tool",
+        kind="system",
+        argv=("dotnet", "tool"),
+        deltas=(RecordDelta(1, "1.0.0", "2026-01-01", surface=surface),),
+    )
+    assert rec.to_json()["argv"] == ["dotnet", "tool"]
+    parsed = Record.from_json(rec.to_json(), where="rec")
+    assert parsed.argv == ("dotnet", "tool")
+    rec.save(tmp_path)
+    cat = Catalogue.of_records(tmp_path)
+    assert cat.listed("dotnet-tool").argv == ("dotnet", "tool")
+
+    for bad_argv in ([], "dotnet", [""], [123]):
+        with pytest.raises(RecordError) as err:
+            Record.from_json(
+                {**rec.to_json(), "argv": bad_argv},
+                where="rec",
+            )
+        assert err.value.code == "invalid_argv"
+
+    with pytest.raises(RecordError) as direct_err:
+        Record(
+            "dotnet-tool",
+            kind="system",
+            argv=("dotnet", ""),
+            deltas=(RecordDelta(1, "1.0.0", "2026-01-01", surface=surface),),
+        )
+    assert direct_err.value.code == "invalid_argv"

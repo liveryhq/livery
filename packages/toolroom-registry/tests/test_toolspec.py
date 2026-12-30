@@ -601,7 +601,7 @@ def test_click_group_becomes_one_verb_per_command():
         help="Docs.", name="mkdocs", params=[], commands={"gh-deploy": sub}
     )
     spec = _toolspec.from_click(group, name="mkdocs", version="1.6.1")
-    assert [v.name for v in spec.verbs] == ["gh_deploy"]
+    assert [v.name for v in spec.verbs] == ["gh-deploy"]
     assert spec.in_process is True
     assert spec.version == "1.6.1"
 

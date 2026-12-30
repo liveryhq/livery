@@ -185,6 +185,8 @@ def test_parse_hosts_reads_scope_tokens_and_refuses_invalid_values() -> None:
         ({"hosts": "linux-x64"}, "invalid_type"),
         ({"hosts": [""]}, "invalid_host_token"),
         ({"hosts": ["!linux", "!macos", "!windows"]}, "empty_hosts"),
+        ({"hosts": ["linux", "!linux"]}, "empty_hosts"),
+        ({"hosts": ["all", "!linux", "!macos", "!windows"]}, "empty_hosts"),
         ({"hosts": ["bsd"]}, "invalid_host_token"),
     ):
         with pytest.raises(TableError) as caught:

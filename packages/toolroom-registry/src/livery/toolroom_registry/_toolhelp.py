@@ -446,6 +446,8 @@ def _option(
     inline = _INLINE_NEGATION.match(keyed)
     stem = inline["name"] if inline else keyed.lstrip("-")
     name = stem.replace("-", "_").replace(".", "_")
+    if name and name[0].isdigit():
+        name = f"_{name}"
     default = _parse_default(help_text)
     choices = _choices(help_text)
     # An optional-value option (`--gpg-sign[=<key-id>]`) is neither a plain
@@ -1519,11 +1521,8 @@ def from_help(
     for verb in verbs:
         text = run_help([cmd, *verb.split(".")], flag=flag, man=man)
         if text and not _is_the_root_again(text, root):
-            # `git rev-parse` is spelled `tools.git.rev_parse(...)`: the
-            # bridge turns the underscore back into a dash when it calls.
-            parsed.append(
-                parse_help(text, name=verb.replace("-", "_"), man=man, shorts=shorts)
-            )
+            # Keep the verb's literal CLI spelling (`rev-parse`, `gh-deploy`).
+            parsed.append(parse_help(text, name=verb, man=man, shorts=shorts))
     # The tool's own line, and the root verb's when it is the same line —
     # a verb-less tool describes itself once and it lands in both.
     banner = _summary(root)

@@ -30,8 +30,9 @@ from livery.toolroom import (
 class _Answer:
     """What a faked fetch_url yields: a response with a body."""
 
-    def __init__(self, body: bytes) -> None:
+    def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
         self._body = io.BytesIO(body)
+        self.headers = headers
 
     def read(self, size: int = -1) -> bytes:
         return self._body.read(size)
@@ -58,6 +59,51 @@ def _fake_fetch(
     monkeypatch.setattr(_fetch, "fetch_url", fetch_url)
     monkeypatch.setattr(_fetch, "sleep", lambda _seconds: None)
     return calls
+
+
+def test_fetch_file_atomic_part_content_length_and_interrupt_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_dir = tmp_path / "cache"
+
+    @contextlib.contextmanager
+    def short_read(url: str, **kwargs: object) -> Iterator[_Answer]:
+        _ = (url, kwargs)
+        yield _Answer(b"abc", headers={"Content-Length": "10"})
+
+    monkeypatch.setattr(_fetch, "fetch_url", short_read)
+    monkeypatch.setattr(_fetch, "sleep", lambda _seconds: None)
+    with pytest.raises(FetchError, match="truncated download: got 3 of 10 bytes"):
+        fetch_file("https://x/dl/short.zip", cache_dir, tries=2)
+    assert list(cache_dir.iterdir()) == []
+
+    @contextlib.contextmanager
+    def exact_read(url: str, **kwargs: object) -> Iterator[_Answer]:
+        _ = (url, kwargs)
+        yield _Answer(b"hello", headers={"Content-Length": "5"})
+
+    monkeypatch.setattr(_fetch, "fetch_url", exact_read)
+    dest = fetch_file("https://x/dl/exact.zip", cache_dir, tries=1)
+    assert dest.read_bytes() == b"hello"
+    assert [p.name for p in cache_dir.iterdir()] == ["exact.zip"]
+
+    @contextlib.contextmanager
+    def interrupted(url: str, **kwargs: object) -> Iterator[_Answer]:
+        _ = (url, kwargs)
+
+        class _BoomAnswer:
+            headers = None
+
+            def read(self, size: int = -1) -> bytes:
+                _ = size
+                raise KeyboardInterrupt("stop")
+
+        yield _BoomAnswer()  # type: ignore[misc]
+
+    monkeypatch.setattr(_fetch, "fetch_url", interrupted)
+    with pytest.raises(KeyboardInterrupt, match="stop"):
+        fetch_file("https://x/dl/boom.zip", cache_dir, tries=2)
+    assert [p.name for p in cache_dir.iterdir()] == ["exact.zip"]
 
 
 def test_an_answer_is_final_and_a_transient_failure_is_tried_again(

@@ -112,7 +112,7 @@ def _verb_from_click(name: str, command: Any) -> Verb:
         unique.setdefault(option.name, option)
     positional, lead = _click_positional(arguments)
     return Verb(
-        name=name.replace("-", "_"),
+        name=name,
         help=_first_line(getattr(command, "help", "") or ""),
         options=tuple(sorted(unique.values(), key=lambda o: o.name)),
         positional=positional,

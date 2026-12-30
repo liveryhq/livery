@@ -36,6 +36,8 @@ from workshop_hosts import (  # noqa: F401
     no_graph_resolution,
 )
 
+_REAL_RESOLVE_GRAPH = _tools.resolve_graph
+
 THREE = HOSTS
 
 
@@ -839,11 +841,91 @@ def test_the_receipt_round_trips_and_the_default_modes_follow_the_kind(
     assert default_mode("system") == "link"
 
 
-def test_the_store_home_is_toolroom_in_the_runner_s_data_directory() -> None:
-    from livery.footman import data_dir
-    from livery.toolroom import Home
+def test_the_store_home_is_toolroom_in_the_runner_s_data_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.footman import _paths
+    from livery.toolroom import Home, default_home
 
-    assert store_home() == Home(data_dir() / "toolroom")
+    monkeypatch.delenv("TOOLROOM_HOME", raising=False)
+    monkeypatch.delenv(_paths.env_var("DATA_DIR"), raising=False)
+    assert store_home() == default_home()
+
+    custom_data = tmp_path / "custom-data"
+    monkeypatch.setenv(_paths.env_var("DATA_DIR"), str(custom_data))
+    assert store_home() == Home.under(custom_data.resolve())
+
+    explicit_home = tmp_path / "explicit-toolroom"
+    monkeypatch.setenv("TOOLROOM_HOME", str(explicit_home))
+    assert store_home() == default_home()
+    assert store_home() == Home(explicit_home)
+
+
+def test_bun_executable_and_resolve_graph_bun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.toolroom import Env, Graph
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    missing_exe, missing_ver, missing_msg = _tools._bun_executable(root)
+    assert missing_exe is None and missing_ver == ""
+    assert "bun is not materialised" in missing_msg
+
+    bun_dir = tmp_path / "bun-tool"
+    bun_bin = bun_dir / "bin" / _tools.exe("bun")
+    bun_bin.parent.mkdir(parents=True)
+    bun_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    env = Env.for_project(root)
+    env.write_receipts(
+        {
+            "bun": ToolReceipt(
+                "bun",
+                "1.3.0",
+                "linux-x64",
+                "download",
+                "path",
+                "sha256:" + "0" * 64,
+                str(bun_dir),
+                (str(bun_bin.parent),),
+                {},
+                (),
+            )
+        },
+        host="linux-x64",
+    )
+    found_exe, found_ver, found_msg = _tools._bun_executable(root)
+    assert found_exe == bun_bin and found_ver == "1.3.0" and found_msg == ""
+
+    seen: dict[str, object] = {}
+
+    def fake_resolve(package: str, version: str, **kwargs: object) -> tuple[Graph, str]:
+        seen["package"] = package
+        seen["version"] = version
+        seen.update(kwargs)
+        content = "bun-lock\n"
+        return (
+            Graph("bun-lock", digest_of(content.encode()), content, by="bun 1.3.0"),
+            "",
+        )
+
+    monkeypatch.setattr(_tools, "resolve_graph", _REAL_RESOLVE_GRAPH)
+    monkeypatch.setattr("livery.toolroom.resolve_graph", fake_resolve)
+    graph, reason = _tools.resolve_graph(
+        root, "cspell", "cspell", "8.0.0", kind="npm", runtime="bun"
+    )
+    assert graph is not None and reason == ""
+    assert seen["kind"] == "npm"
+    assert seen["runtime"] == "bun"
+    assert seen["bun"] == bun_bin
+    assert seen["bun_version"] == "1.3.0"
+
+    none_graph, unsupported = _tools.resolve_graph(
+        root, "cspell", "cspell", "8.0.0", kind="npm", runtime="deno"
+    )
+    assert none_graph is None
+    assert "deno" in unsupported
 
 
 def test_a_records_directory_is_read_once_until_a_record_changes(

@@ -84,6 +84,7 @@ class EnvError(ToolroomError):
     CODES: ClassVar[tuple[str, ...]] = (
         "conflicting_targets",
         "deployment_mismatch",
+        "env_not_found",
         "glibc_incompatible",
         "invalid_mode",
         "invalid_state",

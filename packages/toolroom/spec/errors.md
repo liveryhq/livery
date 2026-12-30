@@ -42,13 +42,13 @@ variant group), and each string in its `CODES` tuple maps 1:1 to a
 | Subclass | Module | Bases | Extra attributes | Code count |
 | --- | --- | --- | --- | --- |
 | `CatalogueError` | `_catalogue.py` | `ToolroomError`, `ValueError` | | 11 |
-| `EnvError` | `_env.py` | `ToolroomError` | | 9 |
+| `EnvError` | `_env.py` | `ToolroomError` | | 10 |
 | `FetchError` | `_fetch.py` | `ToolroomError`, `livery.strongroom.Unreachable` | `status: int \| None` | 3 |
 | `LockError` | `_lock.py` | `ToolroomError`, `ValueError` | | 7 |
 | `NameCollision` | `_stubs_python.py` | `ToolroomError`, `ValueError` | | 1 |
 | `PolicyDenied` | `_fetch.py` | `ToolroomError`, `livery.strongroom.PolicyDenied` | `status: int \| None` | 1 |
-| `RecordError` | `_record.py` | `ToolroomError`, `ValueError` | | 16 |
-| `RequirementError` | `_requirement.py` | `ToolroomError`, `ValueError` | | 9 |
+| `RecordError` | `_record.py` | `ToolroomError`, `ValueError` | | 17 |
+| `RequirementError` | `_requirement.py` | `ToolroomError`, `ValueError` | | 10 |
 | `SignatureError` | `_signing.py` | `ToolroomError`, `ValueError` | | 15 |
 | `StoreError` | `_engine.py` | `ToolroomError` | | 24 |
 | `TableError` | `_table.py` | `ToolroomError`, `ValueError` | | 13 |
@@ -106,6 +106,7 @@ An environment operation (`create`, `refresh`, `check`, `state`, or
 | --- | --- |
 | `conflicting_targets` | Environment target specification conflicts (for example project dir and named env both given) |
 | `deployment_mismatch` | Provisioned deployment digest disagrees with `toolroom.lock` |
+| `env_not_found` | Requested environment directory or named env has no `state.cbor` |
 | `glibc_incompatible` | Required Linux glibc version exceeds the host or deployment floor |
 | `invalid_mode` | Provisioning mode is outside `link`, `path`, `none` |
 | `invalid_state` | `.toolroom/state.cbor` is malformed, wrong schema, or violates field invariants |
@@ -165,6 +166,7 @@ A `.jsonl` tool record that violates record format or domain rules.
 | --- | --- |
 | `duplicate_entry` | Duplicate version, host, or entry inside a record |
 | `invalid_abi` | Malformed or unsupported ABI tag |
+| `invalid_argv` | Malformed `argv` command prefix (must be a non-empty list of non-empty strings) |
 | `invalid_artifact` | Malformed artifact URL, filename, digest, or archive specification |
 | `invalid_deployment` | Malformed per-host deployment definition |
 | `invalid_host` | Unknown or invalid host key |
@@ -186,6 +188,7 @@ A requirement string rejected by the requirement grammar.
 
 | Code | Meaning |
 | --- | --- |
+| `contradictory_scope` | Host scope expression evaluates to an empty host set (for example `tea@!windows,windows-x64` or `ruff@linux,!linux`) |
 | `empty_constraint` | Empty version constraint clause |
 | `empty_scope` | Empty `@...` host scope clause |
 | `invalid_requirement` | Requirement string fails top-level grammar parsing |

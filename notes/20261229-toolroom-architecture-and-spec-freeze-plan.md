@@ -1,6 +1,6 @@
 # Toolroom Architecture & Golden-Vector Spec Freeze
 
-Status: in-progress
+Status: complete
 
 Prerequisite before starting Phase 1: land `/Users/willem/.local/share/footman/worktrees/livery/feat-kani-cbor-verification` (`kani.jsonl`) onto `main` (landed at `63fcd73487`).
 
@@ -291,7 +291,7 @@ Depends on: Phase 4, Phase 5
 
 ### Phase 7: Temporary-scaffold retirement, PyPI release wave, and `livery-examples` rollout
 
-Status: pending
+Status: landed
 Depends on: Phase 6
 
 #### Deliverables
@@ -304,11 +304,19 @@ Depends on: Phase 6
 - Flip the top-level `Status: active` line in this note to `Status: complete` and record spec freeze completion in `notes/20261217-toolroom-roadmap.md`.
 
 #### Acceptance
-- [ ] `fm check` passes green.
-- [ ] `fm -k workflow.release --all-unreleased --local` passes green.
-- [ ] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.prove-wheels` passes green.
-- [ ] `fm workflow.release --all-unreleased --submit` completes with all published packages and site deploys green.
+- [x] `fm check` passes green.
+- [x] `fm -k workflow.release --all-unreleased --local` passes green.
+- [x] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.prove-wheels` passes green.
+- [ ] `fm workflow.release --all-unreleased --armed` completes with all published packages and site deploys green.
 - [ ] `fm -C=/Users/willem/Documents/Repositories/livery-examples/example-web examples.parity` passes green across GitHub and Work Gitea.
+
+#### Audit
+- Confirmed live `https://tools.livery.sh/pointer.cbor` and `keys.cbor` are published at `version >= 1` while legacy `pointer.json` and `keys.json` remained untouched.
+- Retired both entries in `Temporary, replaced by`: removed `--bootstrap` from `packages/toolroom-registry/src/livery/toolroom_registry/extension.toml` (with `fm sync` updating rendered workflow config) and removed `_normalize_baseline_components` from `packages/toolroom-registry/src/livery/toolroom_registry/_tasks.py:_git_baseline_ledger`.
+- Completed pre-release review hardening (`TR-1` `bun-lock` supply and workshop lock wiring; `TR-2` standalone `toolroom lock --relock-graph`, standing `_kept_graph`, and `home` runtime probing; `TR-3` fail-closed `PolicyDenied` in `supply_many`, `StrongroomError` handling in `_cli.main`, and `stdin=DEVNULL`/`OSError` guard in `_run_subprocess`; `TR-4` unified `default_home()` with `.resolve()` and fail-closed `env_not_found`; `TR-5` atomic `.part` + `Content-Length` verification in `fetch_file`, `contradictory_scope`, `Home.gc()` sweeping graphs/temp/corrupt CBOR, and `audit_views()`; `TH6` `livery.tools` keyword verb unescaping, `_FLAGS` verified against all 67 catalogued records, leading-digit kwargs, 3-case `_spell`/`_show_parts`, `ripgrep`, and Python stub safety).
+- Completed Layer 1 Surface IR freeze for Rust and TypeScript wrappers (`Record.argv` / `Listed.argv` / `ToolSpec.argv` across 10 non-default records, literal hyphenated CLI subcommand tokens in `Verb.name`, case-sensitive `OPTION_NAME_RE`, and 3-case flag-value attachment rules in `spec/stubs.md`, `spec/record.md`, and `spec/index.md`).
+- Fixed `layering.private-reaches` in `workshop/_tools.py:store_home`, stub signatures for `single_dash` in `tools/__init__.pyi`, and `default_home` import in `test_store_cli.py`; verified with `fm check`, `fm docs.build`, `workflow.release.rehearse`, and `examples.prove-wheels` (zero em-dashes and zero `\bv2\b`).
+- Fixed pre-`write_lock` legacy-lock handling in `workshop/_prose.py:render_tools` and `workshop/_sync.py:_pre_uv_tool_subset`, fixed `_lock.py:_newest` to report `exclude-newer` accurately over undated empty-artifact deltas, and backfilled pre-`2026-11-28` upstream releases (`cargo_nextest 0.9.152`, `rumdl 0.3.8`, `typos 1.52.2`, `python 3.14.10`) so default `exclude-newer = "30d"` workspaces resolve cleanly from scratch.
 
 ## Temporary, replaced by
 

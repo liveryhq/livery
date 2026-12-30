@@ -8,6 +8,7 @@ Provides `lock`, `create`, `env`, `status`, `list`, `check`, `audit`, `stubs`,
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -18,23 +19,28 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from livery.strongroom import StoreError as StrongroomError
 from livery.toolroom import (
     CONFIG_FILES,
+    ENV_STATE,
     KNOWN_STUB_TARGETS,
     LOCK_FILE,
     STUB_TARGETS,
     Catalogue,
+    CatalogueError,
     Env,
     EnvError,
     Home,
     Lock,
     LockError,
     Requirement,
+    Store,
     Stubbed,
     TableError,
     ToolroomError,
     __version__,
     check_stubs,
+    default_home,
     host_key,
     normalize_stub_relpath,
     parse_exclude_newer,
@@ -43,36 +49,16 @@ from livery.toolroom import (
     patch_stub_targets_toml,
     read_table,
     remove_target_stubs,
-    resolve_graph,
     resolve_lock,
     sources_from_table,
     system_base_paths,
     version_key,
+    with_graphs,
     with_runtimes,
     write_stubs,
 )
-
-
-def default_home(override: str = "") -> Home:
-    """Resolve the machine-wide toolroom home directory.
-
-    Precedence: explicit *override* (``--home``), ``TOOLROOM_HOME``
-    environment variable, then the platform user data directory.
-    """
-    if override:
-        return Home(Path(override).expanduser())
-    env_home = os.environ.get("TOOLROOM_HOME", "").strip()
-    if env_home:
-        return Home(Path(env_home).expanduser())
-    if sys.platform == "win32":  # pragma: no cover - platform-specific
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Home(Path(base) / "toolroom")
-    if sys.platform == "darwin":  # pragma: no cover - platform-specific
-        return Home(Path.home() / "Library" / "Application Support" / "toolroom")
-    base = os.environ.get("XDG_DATA_HOME") or str(
-        Path.home() / ".local" / "share"
-    )  # pragma: no cover - platform-specific
-    return Home(Path(base) / "toolroom")  # pragma: no cover - platform-specific
+from livery.toolroom._graph import _kept_graph
+from livery.toolroom._record import DOWNLOAD_KINDS
 
 
 def _config_path(directory: Path, explicit: str | None) -> Path | None:
@@ -117,6 +103,27 @@ def _table_floors(
         if held is None or version_key(req.floor) > version_key(held[0]):
             floors[req.name] = (req.floor, req.site)
     return floors
+
+
+def _probe_tool_exe(
+    store: Store, catalogue: Catalogue, lock: Lock, name: str
+) -> tuple[Path | None, str]:
+    """Return `(executable_path, version)` for locked *name* if present in *store*."""
+    locked = lock.tools.get(name)
+    if locked is None or name not in catalogue.tools:
+        return None, ""
+    listed = catalogue.listed(name)
+    if listed.kind in DOWNLOAD_KINDS:
+        try:
+            deployment = catalogue.deployment(name, locked.version, store.host)
+        except CatalogueError:
+            return None, ""
+        ensured = store._probe_download(name, locked.version, deployment)
+    else:
+        ensured = store._probe_delegated(name, listed.kind, locked.version)
+    if ensured is None or not ensured.deployment.entry_points:
+        return None, ""
+    return ensured.tool_dir / ensured.deployment.entry_points[0], locked.version
 
 
 def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
@@ -164,7 +171,8 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
     lock_file = directory / LOCK_FILE
     keep: Lock | None = None
     if not args.relock and lock_file.is_file():
-        keep = Lock.load(lock_file)
+        with contextlib.suppress(LockError):
+            keep = Lock.load(lock_file)
 
     resolved = resolve_lock(
         catalogue,
@@ -176,23 +184,42 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
         glibc=raw_glibc,
     )
 
-    if not args.no_graphs and not args.offline:
+    relock_graphs = _split_csv_items(args.relock_graph)
+    if args.no_graphs or args.offline:
+        relocking = set(relock_graphs)
         updated = dict(resolved.tools)
         for name, locked in resolved.tools.items():
-            listed = catalogue.listed(name)
-            if listed.kind not in ("pypi", "npm"):
+            if name in relocking:
                 continue
-            graph, note = resolve_graph(
-                listed.package or name,
-                locked.version,
-                kind=listed.kind,
-                exclude_newer=cutoff,
-            )
-            if graph is not None:
-                updated[name] = replace(locked, graph=graph)
-            elif note:
-                print(f"  graphs: {name} {locked.version}: {note}", file=sys.stderr)
+            standing = _kept_graph(name, locked, keep)
+            if standing is not None:
+                updated[name] = replace(locked, graph=standing)
         resolved = Lock(resolved.hosts, updated, resolved.notes)
+    else:
+        store = Store(home, host=args.host or "")
+        py_exe, _ = _probe_tool_exe(store, catalogue, resolved, "python")
+        uv_exe, uv_ver = _probe_tool_exe(store, catalogue, resolved, "uv")
+        node_exe, node_ver = _probe_tool_exe(store, catalogue, resolved, "node")
+        bun_exe, bun_ver = _probe_tool_exe(store, catalogue, resolved, "bun")
+        uv_cmd: str | Path = (
+            uv_exe if uv_exe is not None else (shutil.which("uv") or "uv")
+        )
+        resolved, graph_notes = with_graphs(
+            resolved,
+            catalogue,
+            kept=keep,
+            relock=relock_graphs,
+            uv=uv_cmd,
+            uv_version=uv_ver,
+            runtime_exe=py_exe,
+            node=node_exe,
+            node_version=node_ver,
+            bun=bun_exe,
+            bun_version=bun_ver,
+            exclude_newer=cutoff,
+        )
+        for note in graph_notes:
+            print(f"  {note}", file=sys.stderr)
 
     resolved.save(lock_file)
     print(f"{LOCK_FILE}: {len(resolved.tools)} tool(s) for {', '.join(resolved.hosts)}")
@@ -278,6 +305,12 @@ def _cmd_create(args: argparse.Namespace, home: Home) -> int:
 
 def _cmd_env(args: argparse.Namespace, home: Home) -> int:
     env = _resolve_target(home, args.target)
+    if not env.state_path.is_file():
+        raise EnvError(
+            f"{env.directory}: environment not found (missing {ENV_STATE});"
+            " run `toolroom create` first",
+            code="env_not_found",
+        )
     shell: Literal["posix", "windows"] = args.shell or (
         "windows" if sys.platform == "win32" else "posix"
     )
@@ -418,6 +451,12 @@ def _cmd_run(args: argparse.Namespace, home: Home) -> int:
         print(f"toolroom run: {error}", file=sys.stderr)
         return 2
     env_dir = _resolve_target(home, target)
+    if not env_dir.state_path.is_file():
+        raise EnvError(
+            f"{env_dir.directory}: environment not found (missing {ENV_STATE});"
+            " run `toolroom create` first",
+            code="env_not_found",
+        )
     paths, extra_env = env_dir.emission()
     env = dict(os.environ)
     env.update(extra_env)
@@ -701,6 +740,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Ignore existing lock pins and resolve newest eligible versions.",
     )
     p_lock.add_argument(
+        "--relock-graph",
+        action="append",
+        default=[],
+        metavar="TOOL",
+        help=(
+            "Re-resolve embedded dependency graph for TOOL"
+            " (repeatable or comma-separated)."
+        ),
+    )
+    p_lock.add_argument(
         "--offline",
         action="store_true",
         help="Read only cached store objects without touching the network.",
@@ -929,6 +978,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cast("int", args.handler(args, home))
     except (
         ToolroomError,
+        StrongroomError,
         ValueError,
         OSError,
     ) as error:

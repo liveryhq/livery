@@ -91,7 +91,7 @@ Core tool data and CLI surface/stub data are strictly separated:
 
    ```text
    {
-     "tool": { ... },            # Record.to_json() tool axis
+     "tool": { ... },            # Record.to_json() tool axis (includes optional non-default "argv")
      "versions": [
        {
          "version":      tstr,
@@ -146,7 +146,9 @@ Core tool data and CLI surface/stub data are strictly separated:
      }
      ```
 
-   Omitted for download-only records with no surface observations. Never
+   Omitted for download-only records with no surface observations.
+   Option identifiers in surface blobs must match
+   `OPTION_NAME_RE` (`^[A-Za-z_][A-Za-z0-9_]*$`). Never
    fetched by `toolroom lock` or `toolroom create`; fetched only on
    `Catalogue.observation(name, version)` (one version's subtree at a
    time).

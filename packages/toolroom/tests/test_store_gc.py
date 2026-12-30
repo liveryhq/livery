@@ -597,3 +597,146 @@ def test_home_helpers_and_atomic_cleanup(
     with pytest.raises(OSError, match="replace failed"):
         home.write_root_lease(env_dir, "linux-x64", {})
     assert list(home.roots.iterdir()) == []
+
+
+def test_gc_sweeps_stale_staging_orphaned_view_records_and_graphs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.strongroom import Digest, ViewRecord
+
+    home = Home(tmp_path / "home")
+    home.roots.mkdir(parents=True)
+    home.tools.mkdir(parents=True)
+    home.graphs.mkdir(parents=True)
+
+    live_env = tmp_path / "live" / ".toolroom"
+    _write_state(live_env)
+    live_hex = "ab" * 32
+    dead_hex = "cd" * 32
+    home.write_root_lease(
+        live_env,
+        "linux-x64",
+        {"kept": _make_receipt("kept", "1.0.0", digest=f"sha256:{live_hex}")},
+    )
+
+    old_ts = time.time() - 7200
+    # Recent staging entry is kept; stale .build-*/.viewing-* dirs and files are swept.
+    recent_stage = home.tools / ".build-recent"
+    recent_stage.mkdir()
+    stale_stage_dir = home.tools / ".viewing-stale-dir"
+    stale_stage_dir.mkdir()
+    (stale_stage_dir / "payload").write_bytes(b"1234")
+    os.utime(stale_stage_dir, (old_ts, old_ts))
+    stale_stage_file = home.tools / ".build-stale-file"
+    stale_stage_file.write_bytes(b"5678")
+    os.utime(stale_stage_file, (old_ts, old_ts))
+    vanish_stage = home.tools / ".build-vanish"
+    vanish_stage.mkdir()
+
+    # Unreferenced view dir plus orphaned, kept, and corrupt index/views/*.cbor records.
+    dead_view = home.tools / "dead@1.0.0"
+    dead_view.mkdir()
+    (dead_view / "bin").write_bytes(b"dead")
+    kept_view = home.tools / "kept@1.0.0"
+    kept_view.mkdir()
+    views_dir = home.store / "index" / "views"
+    views_dir.mkdir(parents=True)
+    dead_rec_path = views_dir / "dead.cbor"
+    dead_rec_path.write_bytes(
+        ViewRecord("dead", str(dead_view), Digest("sha256", dead_hex), False).encode()
+    )
+    kept_rec_path = views_dir / "kept.cbor"
+    kept_rec_path.write_bytes(
+        ViewRecord("kept", str(kept_view), Digest("sha256", live_hex), False).encode()
+    )
+    corrupt_rec_path = views_dir / "corrupt.cbor"
+    corrupt_rec_path.write_bytes(b"\xff\xfe")
+
+    # Graphs: subdir ignored, live graph kept, dead graph removed, recent/stale/vanishing dotfiles.
+    (home.graphs / "nested").mkdir()
+    live_graph = home.graphs / f"npm-{live_hex}.json"
+    live_graph.write_text("{}", encoding="utf-8")
+    dead_graph = home.graphs / f"bun-{dead_hex}.lock"
+    dead_graph.write_text("{}", encoding="utf-8")
+    recent_dot = home.graphs / ".tmp-recent"
+    recent_dot.write_text("x", encoding="utf-8")
+    stale_dot = home.graphs / ".tmp-stale"
+    stale_dot.write_text("stale", encoding="utf-8")
+    os.utime(stale_dot, (old_ts, old_ts))
+    vanish_dot = home.graphs / ".tmp-vanish"
+    vanish_dot.write_text("v", encoding="utf-8")
+
+    orig_lstat = Path.lstat
+
+    def _fail_vanish(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self in (vanish_stage, vanish_dot):
+            raise OSError("vanished")
+        return orig_lstat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", _fail_vanish)
+
+    dry = home.gc(dry_run=True)
+    assert dry.removed_views == 2
+    assert stale_stage_dir.exists()
+    assert stale_stage_file.exists()
+    assert dead_graph.exists()
+    assert stale_dot.exists()
+    assert dead_rec_path.exists()
+
+    report = home.gc()
+    assert report.removed_views == 2
+    assert recent_stage.is_dir()
+    assert not stale_stage_dir.exists()
+    assert not stale_stage_file.exists()
+    assert not dead_view.exists()
+    assert not dead_rec_path.exists()
+    assert kept_rec_path.is_file()
+    assert corrupt_rec_path.is_file()
+    assert live_graph.is_file()
+    assert not dead_graph.exists()
+    assert recent_dot.is_file()
+    assert not stale_dot.exists()
+
+
+def test_sweep_home_resolution_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_roots: list[Path] = []
+    orig_gc = Home.gc
+
+    def _capture_gc(self: Home, **kwargs: Any) -> GcReport:
+        seen_roots.append(self.root)
+        return orig_gc(self, **kwargs)
+
+    monkeypatch.setattr(Home, "gc", _capture_gc)
+
+    # 1. TOOLROOM_HOME overrides everything.
+    th = tmp_path / "th"
+    th_home = Home(th)
+    th_home.roots.mkdir(parents=True)
+    monkeypatch.setenv("TOOLROOM_HOME", str(th))
+    monkeypatch.delenv("FOOTMAN_DATA_DIR", raising=False)
+    _sweep.sweep(data_dir=tmp_path / "footman")
+    assert seen_roots[-1] == th.resolve()
+
+    # 2. FOOTMAN_DATA_DIR uses Home.under(data_dir.resolve()).
+    monkeypatch.delenv("TOOLROOM_HOME", raising=False)
+    fm_data = tmp_path / "fm_custom" / "footman"
+    Home.under(fm_data).roots.mkdir(parents=True)
+    monkeypatch.setenv("FOOTMAN_DATA_DIR", str(fm_data))
+    _sweep.sweep(data_dir=fm_data)
+    assert seen_roots[-1] == (fm_data.resolve() / "toolroom")
+
+    # 3. Non-"footman" data_dir uses Home.under(data_dir.resolve()).
+    monkeypatch.delenv("FOOTMAN_DATA_DIR", raising=False)
+    other_data = tmp_path / "custom-data"
+    Home.under(other_data).roots.mkdir(parents=True)
+    _sweep.sweep(data_dir=other_data)
+    assert seen_roots[-1] == (other_data.resolve() / "toolroom")
+
+    # 4. Default "footman" data_dir with no env overrides falls back to default_home().
+    xdg = tmp_path / "xdg"
+    (xdg / "toolroom" / "roots").mkdir(parents=True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    _sweep.sweep(data_dir=tmp_path / "footman")
+    assert seen_roots[-1] == (xdg / "toolroom").resolve()

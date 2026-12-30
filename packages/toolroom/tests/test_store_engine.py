@@ -2709,3 +2709,155 @@ def test_merge_tree_and_hoist_root_edge_cases(home: Home, tmp_path: Path) -> Non
         store._unpack_archive(
             "t", good_file, into, url="https://x/good.zip", form="zip", root="../out"
         )
+
+
+def test_run_subprocess_oserror_returns_minus_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = _engine._run_subprocess(
+        ["/nonexistent-toolroom-installer-xyz"], {}, tmp_path
+    )
+    assert code == -1
+    assert capsys.readouterr().err.strip() != ""
+
+
+def test_supply_many_policy_denied_cancels_and_captures_strongroom_oserror(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.strongroom import StoreError as StrongroomError
+    from livery.toolroom import PolicyDenied, SupplyRequest
+
+    store = Store(home, host=HOST)
+
+    def _fail_per_tool(self: Store, name: str, *args: object, **kwargs: object) -> Any:
+        _ = (self, args, kwargs)
+        if name == "sr":
+            raise StrongroomError("bad store")
+        if name == "os":
+            raise OSError("disk error")
+        raise StoreError("normal error", code="deployment_required")
+
+    monkeypatch.setattr(Store, "supply", _fail_per_tool)
+    outcomes = store.supply_many(
+        (
+            SupplyRequest("sr", "download", "1.0.0", None),
+            SupplyRequest("os", "download", "1.0.0", None),
+            SupplyRequest("st", "download", "1.0.0", None),
+        ),
+        max_workers=2,
+    )
+    assert [o.ensured for o in outcomes] == [None, None, None]
+    assert "bad store" in outcomes[0].error
+    assert "disk error" in outcomes[1].error
+    assert "normal error" in outcomes[2].error
+
+    def _deny(self: Store, name: str, *args: object, **kwargs: object) -> Any:
+        _ = (self, name, args, kwargs)
+        raise PolicyDenied("https://x/private: 403", status=403, code="policy_denied")
+
+    monkeypatch.setattr(Store, "supply", _deny)
+    with pytest.raises(PolicyDenied, match="403"):
+        store.supply_many(
+            (
+                SupplyRequest("a", "download", "1.0.0", None),
+                SupplyRequest("b", "download", "1.0.0", None),
+            ),
+            max_workers=2,
+        )
+
+
+def test_supply_bun_graph_success_missing_launcher_and_failure(
+    home: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.toolroom import Surface
+
+    graph = tmp_path / "bun.lock"
+    graph.write_text('{"lockfileVersion": 1}\n', encoding="utf-8")
+    bun_bin = tmp_path / "bun"
+    bun_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    surface = Surface(("Linux",), 1, "Cspell.", {})
+    record = Record(
+        "cspell",
+        kind="npm",
+        runtime="bun",
+        deltas=(RecordDelta(1, "1.0.0", "2026-01-01", {}, surface=surface),),
+    )
+    store = Store(home, host=HOST)
+    calls: list[tuple[list[str], dict[str, str], Path]] = []
+
+    def _ok_bun(argv: list[str], env: dict[str, str], where: Path) -> int:
+        calls.append((argv, env, where))
+        made = where / "node_modules" / ".bin"
+        made.mkdir(parents=True, exist_ok=True)
+        (made / f"cspell{EXE}").write_text("#!/usr/bin/env bun\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer_in", _ok_bun)
+    ensured = store.ensure(record, "1.0.0", runtime=bun_bin, graph=graph)
+    assert ensured.installed
+    argv, env, where = calls[0]
+    assert argv == [str(bun_bin), "install", "--frozen-lockfile", "--ignore-scripts"]
+    assert env["BUN_INSTALL_CACHE_DIR"] == str(home.npm / "bun-cache")
+    assert (where / "bun.lock").read_bytes() == graph.read_bytes()
+    assert ensured.deployment.entry_points == (f"bin/cspell{EXE}",)
+
+    # Exit 0 but no launcher produced.
+    monkeypatch.setattr(_engine, "run_installer_in", lambda *_a: 0)
+    with pytest.raises(StoreError, match="left no launcher"):
+        store.ensure(
+            Record("nol", kind="npm", runtime="bun", deltas=record.deltas),
+            "1.0.0",
+            runtime=bun_bin,
+            graph=graph,
+        )
+
+    # Non-zero exit leaves nothing and names --relock-graph.
+    monkeypatch.setattr(_engine, "run_installer_in", lambda *_a: 2)
+    with pytest.raises(StoreError, match="--relock-graph=failb"):
+        store.ensure(
+            Record("failb", kind="npm", runtime="bun", deltas=record.deltas),
+            "1.0.0",
+            runtime=bun_bin,
+            graph=graph,
+        )
+
+
+def test_audit_views_reports_viewing_markers_and_unrecorded_dirs(
+    home: Home,
+) -> None:
+    store = Store(home, host=HOST)
+    home.tools.mkdir(parents=True, exist_ok=True)
+    # Leftover .viewing-* matching tool@ver-short and non-matching name.
+    (home.tools / ".viewing-alpha@1.0.0-abcdef012345").mkdir()
+    (home.tools / ".viewing-weird").mkdir()
+    # Unrecorded tool@ver-short dir, unrecorded non-matching dir, dotfile, plain file.
+    (home.tools / "beta@2.0.0-123456789abc").mkdir()
+    (home.tools / "not-a-tool-name").mkdir()
+    (home.tools / ".build-staging").mkdir()
+    (home.tools / "stray-file").write_text("x", encoding="utf-8")
+
+    # Also test a recorded view is NOT flagged as unrecorded.
+    recorded_dir = home.tools / "gamma@3.0.0-000000000000"
+    src = home.root / "gamma-src"
+    (src / "bin").mkdir(parents=True)
+    (src / "bin" / "gamma").write_bytes(b"ok")
+    tree = store.objects.collect(src)
+    store.objects.view(tree.digest(), recorded_dir)
+
+    damaged = store.audit_views()
+    by_name = {d.name: d for d in damaged}
+    assert set(by_name) == {"alpha", "weird", "beta"}
+    assert "incomplete view marker" in by_name["alpha"].missing[0]
+    assert by_name["alpha"].version == "1.0.0"
+    assert by_name["alpha"].deployment == "abcdef012345"
+    assert "incomplete view marker" in by_name["weird"].missing[0]
+    assert by_name["weird"].version == ""
+    assert "unrecorded view directory" in by_name["beta"].missing[0]
+    assert by_name["beta"].version == "2.0.0"
+    assert by_name["beta"].deployment == "123456789abc"
+
+    # A symlinked view directory whose resolved target is recorded under home.tools
+    # matches via resolve() and is not reported as unrecorded.
+    resolved_alias = home.tools / "delta@4.0.0-111111111111"
+    resolved_alias.symlink_to(recorded_dir)
+    assert {d.name for d in store.audit_views()} == {"alpha", "weird", "beta"}

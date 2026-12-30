@@ -32,24 +32,24 @@
 {"verb": "install", "option": "system", "flags": ["--system"], "help": "Sets the \"lfs\" smudge and clean filters in the system git config, e.g. /etc/gitconfig instead of the global git config (~/.gitconfig)", "type": "bool"}
 {"verb": "install", "option": "w", "flags": ["-w"], "type": "bool"}
 {"verb": "install", "option": "worktree", "flags": ["--worktree"], "help": "Sets the \"lfs\" smudge and clean filters in the current working tree's git config, instead of the global git config (~/.gitconfig) or local repository's git config ($GIT_DIR/config)", "type": "bool"}
-{"verb": "ls_files", "help": "git lfs ls-files [<ref>]", "wraps": false, "positional": "any", "lead": ""}
-{"verb": "ls_files", "option": "I", "flags": ["-I"], "type": "str"}
-{"verb": "ls_files", "option": "X", "flags": ["-X"], "type": "str"}
-{"verb": "ls_files", "option": "a", "flags": ["-a"], "type": "bool"}
-{"verb": "ls_files", "option": "all", "flags": ["--all"], "help": "Inspects the full history of the repository, not the current HEAD (or other provided reference)", "type": "bool"}
-{"verb": "ls_files", "option": "d", "flags": ["-d"], "type": "bool"}
-{"verb": "ls_files", "option": "debug", "flags": ["--debug"], "help": "Show as much information as possible about a LFS file", "type": "bool"}
-{"verb": "ls_files", "option": "deleted", "flags": ["--deleted"], "help": "Shows the full history of the given reference, including objects that have been deleted", "type": "bool"}
-{"verb": "ls_files", "option": "exclude", "flags": ["--exclude"], "help": "Exclude paths matching any of these patterns; see \"Fetch settings\"", "type": "str"}
-{"verb": "ls_files", "option": "include", "flags": ["--include"], "help": "Include paths matching only these patterns; see \"Fetch settings\"", "type": "str"}
-{"verb": "ls_files", "option": "j", "flags": ["-j"], "type": "bool"}
-{"verb": "ls_files", "option": "json", "flags": ["--json"], "help": "Writes Git LFS file information as JSON to STDOUT, if the command exits successfully", "type": "bool"}
-{"verb": "ls_files", "option": "l", "flags": ["-l"], "type": "bool"}
-{"verb": "ls_files", "option": "long", "flags": ["--long"], "help": "Show the entire 64 character OID, instead of just first 10", "type": "bool"}
-{"verb": "ls_files", "option": "n", "flags": ["-n"], "type": "bool"}
-{"verb": "ls_files", "option": "name_only", "flags": ["--name-only"], "help": "Show only the lfs tracked file names", "type": "bool"}
-{"verb": "ls_files", "option": "s", "flags": ["-s"], "type": "bool"}
-{"verb": "ls_files", "option": "size", "flags": ["--size"], "help": "Show the size of the LFS object between parenthesis at the end of a line", "type": "bool"}
+{"verb": "ls-files", "help": "git lfs ls-files [<ref>]", "wraps": false, "positional": "any", "lead": ""}
+{"verb": "ls-files", "option": "I", "flags": ["-I"], "type": "str"}
+{"verb": "ls-files", "option": "X", "flags": ["-X"], "type": "str"}
+{"verb": "ls-files", "option": "a", "flags": ["-a"], "type": "bool"}
+{"verb": "ls-files", "option": "all", "flags": ["--all"], "help": "Inspects the full history of the repository, not the current HEAD (or other provided reference)", "type": "bool"}
+{"verb": "ls-files", "option": "d", "flags": ["-d"], "type": "bool"}
+{"verb": "ls-files", "option": "debug", "flags": ["--debug"], "help": "Show as much information as possible about a LFS file", "type": "bool"}
+{"verb": "ls-files", "option": "deleted", "flags": ["--deleted"], "help": "Shows the full history of the given reference, including objects that have been deleted", "type": "bool"}
+{"verb": "ls-files", "option": "exclude", "flags": ["--exclude"], "help": "Exclude paths matching any of these patterns; see \"Fetch settings\"", "type": "str"}
+{"verb": "ls-files", "option": "include", "flags": ["--include"], "help": "Include paths matching only these patterns; see \"Fetch settings\"", "type": "str"}
+{"verb": "ls-files", "option": "j", "flags": ["-j"], "type": "bool"}
+{"verb": "ls-files", "option": "json", "flags": ["--json"], "help": "Writes Git LFS file information as JSON to STDOUT, if the command exits successfully", "type": "bool"}
+{"verb": "ls-files", "option": "l", "flags": ["-l"], "type": "bool"}
+{"verb": "ls-files", "option": "long", "flags": ["--long"], "help": "Show the entire 64 character OID, instead of just first 10", "type": "bool"}
+{"verb": "ls-files", "option": "n", "flags": ["-n"], "type": "bool"}
+{"verb": "ls-files", "option": "name_only", "flags": ["--name-only"], "help": "Show only the lfs tracked file names", "type": "bool"}
+{"verb": "ls-files", "option": "s", "flags": ["-s"], "type": "bool"}
+{"verb": "ls-files", "option": "size", "flags": ["--size"], "help": "Show the size of the LFS object between parenthesis at the end of a line", "type": "bool"}
 {"verb": "pull", "help": "git lfs pull [options] [<remote>]", "wraps": false, "positional": "any", "lead": ""}
 {"verb": "pull", "option": "I", "flags": ["-I"], "type": "str"}
 {"verb": "pull", "option": "X", "flags": ["-X"], "type": "str"}

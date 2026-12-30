@@ -400,3 +400,33 @@ def test_save_replaces_the_file_whole(tmp_path: Path) -> None:
         _delta(3, "2", _surface(help="B", verbs={})),
     ).save(tmp_path)
     assert Record.load(tmp_path / "tool.jsonl").versions == ("0", "1", "2")
+
+
+def test_invalid_option_name_refused_in_patch_and_jsonl_stream() -> None:
+    with pytest.raises(RecordError) as patch_err:
+        _record(
+            _delta(
+                1,
+                "1",
+                _surface(verbs={"": _verb(options={"bad-name": _option()})}),
+            )
+        )
+    assert patch_err.value.code == "invalid_surface"
+    assert "invalid option name" in str(patch_err.value)
+
+    raw = "\n".join(
+        json.dumps(line)
+        for line in (
+            {"name": "tool", "kind": "pypi"},
+            {
+                "version": "1",
+                "date": "2026-01-01",
+                "read": {"platforms": ["Linux"], "extractor": 1, "help": "H."},
+            },
+            {"verb": "", "option": "1bad", "flags": ["--1bad"], "type": "bool"},
+        )
+    )
+    with pytest.raises(RecordError) as stream_err:
+        Record.parse(raw, where="tool.jsonl")
+    assert stream_err.value.code == "invalid_surface"
+    assert "invalid option name" in str(stream_err.value)

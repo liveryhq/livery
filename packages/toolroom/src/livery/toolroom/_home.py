@@ -18,6 +18,7 @@ import hashlib
 import os
 import shutil
 import stat
+import sys
 import time
 import uuid
 from collections.abc import Iterable, Mapping
@@ -92,6 +93,26 @@ layout for the version changes; the deployment that produced the tree
 is recorded beside the ref. The artifact never changes under a
 version, since landing verifies its bytes."""
 """The namespaces the home's store is created and opened with."""
+
+
+def default_home(override: str = "") -> Home:
+    r"""Resolve the machine-wide toolroom home directory.
+
+    Precedence: explicit *override* (``--home``), ``TOOLROOM_HOME``
+    environment variable, then the platform user data directory
+    (``%LOCALAPPDATA%\\toolroom`` on Windows,
+    ``$XDG_DATA_HOME/toolroom`` or ``~/.local/share/toolroom`` on POSIX).
+    """
+    if override:
+        return Home(Path(override).expanduser().resolve())
+    env_home = os.environ.get("TOOLROOM_HOME", "").strip()
+    if env_home:
+        return Home(Path(env_home).expanduser().resolve())
+    if sys.platform == "win32":  # pragma: no cover - platform-specific
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Home((Path(base) / "toolroom").resolve())
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Home((Path(base) / "toolroom").resolve())
 
 
 def short_digest(value: Digest | str) -> str:
@@ -317,7 +338,7 @@ class Home:
         """
         if max_age_days is not None and max_age_days < 0:
             raise ValueError("max_age_days must be >= 0")
-        from livery.strongroom import compact
+        from livery.strongroom import FormatError, ViewRecord, compact
         from livery.strongroom import sweep as strongroom_sweep
 
         pruned_leases = 0
@@ -330,6 +351,8 @@ class Home:
         extra_roots: set[bytes] = set()
         live_views: set[str] = set()
         live_delegated: set[str] = set()
+        live_graphs: set[str] = set()
+        removed_view_paths: set[str] = set()
 
         with exclusive(self.locks / "gc.lock"):
             now = int(time.time())
@@ -391,19 +414,66 @@ class Home:
                                 qualified = f"{name}@{version}-{digest_raw.hex()[:12]}"
                                 live_views.add(qualified)
                                 live_delegated.add(qualified)
+                                live_graphs.add(digest_raw.hex())
 
             if self.tools.is_dir():
                 for entry in sorted(self.tools.iterdir()):
-                    if not entry.is_dir():
+                    if entry.name.startswith((".build-", ".viewing-")):
+                        try:
+                            age = now - entry.lstat().st_mtime
+                        except OSError:
+                            continue
+                        if age <= 3600:
+                            continue
+                        bytes_reclaimed += _tree_bytes(entry)
+                        if entry.is_dir():
+                            removed_views += 1
+                        if not dry_run:
+                            _remove_path(entry)
                         continue
-                    if entry.name.startswith(".build-"):
+                    if not entry.is_dir():
                         continue
                     if entry.name in live_views:
                         continue
                     bytes_reclaimed += _tree_bytes(entry)
                     removed_views += 1
+                    removed_view_paths.add(str(entry))
+                    with contextlib.suppress(OSError):
+                        removed_view_paths.add(str(entry.resolve()))
                     if not dry_run:
                         _remove_path(entry)
+
+            if removed_view_paths and not dry_run:
+                views_dir = self.store / "index" / "views"
+                if views_dir.is_dir():
+                    for rec_path in sorted(views_dir.glob("*.cbor")):
+                        try:
+                            rec = ViewRecord.decode(rec_path.read_bytes())
+                        except (OSError, FormatError, ValueError):
+                            continue
+                        if rec.at in removed_view_paths:
+                            rec_path.unlink(missing_ok=True)
+
+            if self.graphs.is_dir():
+                for entry in sorted(self.graphs.iterdir()):
+                    if not (entry.is_file() or entry.is_symlink()):
+                        continue
+                    if entry.name.startswith("."):
+                        try:
+                            age = now - entry.lstat().st_mtime
+                        except OSError:
+                            continue
+                        if age <= 3600:
+                            continue
+                        bytes_reclaimed += _tree_bytes(entry)
+                        if not dry_run:
+                            entry.unlink(missing_ok=True)
+                        continue
+                    if any(hex_digest in entry.name for hex_digest in live_graphs):
+                        continue
+                    bytes_reclaimed += _tree_bytes(entry)
+                    if not dry_run:
+                        entry.unlink(missing_ok=True)
 
             for delegated_root in (
                 self.uv / "tools",
@@ -470,6 +540,7 @@ class Home:
         PEP 751 `pylock` graphs are named `pylock.<sha256>.toml` because
         `uv pip install --requirements` requires a PEP 751 filename.
         `npm-lock` graphs are named `npm-<sha256>.json`.
+        `bun-lock` graphs are named `bun-<sha256>.lock`.
 
         Raises:
             ValueError: when *graph*'s content does not match its digest.
@@ -484,6 +555,8 @@ class Home:
             filename = f"pylock.{graph.digest.encoded}.toml"
         elif graph.format == "npm-lock":
             filename = f"npm-{graph.digest.encoded}.json"
+        elif graph.format == "bun-lock":
+            filename = f"bun-{graph.digest.encoded}.lock"
         else:
             filename = f"{graph.format}-{graph.digest.encoded}"
         target = self.graphs / filename

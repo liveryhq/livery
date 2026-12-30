@@ -675,26 +675,18 @@ def test_multicomponent_immutability_resolves_version_and_legacy_core_blob(
     with pytest.raises(_index.ImmutabilityError, match="digest is immutable"):
         _index._check_immutability([tampered_record], {"overlay": extracted})
 
-    # _git_baseline_ledger recomputes matching legacy JSON composite digests.
+    # _git_baseline_ledger parses native *-arm64, published_at, and CBOR digests.
     from livery.toolroom_registry import _tasks
 
     ledger_path = tmp_path / "packages" / "toolroom-registry" / "immutability.jsonl"
     ledger_path.write_text("", encoding="utf-8")
-    legacy_ts_key = "published" + "-at"
-    legacy_ledger = json.dumps(
+    native_ledger = json.dumps(
         {
-            "host": legacy_host,
-            legacy_ts_key: "",
-            "sha256": legacy_json_digest,
+            "host": "macos-arm64",
+            "published_at": "2026-12-22T00:00:00Z",
+            "sha256": expected_digest,
             "tool": "overlay",
             "version": "0.69.0",
-        }
-    )
-    legacy_record_line = json.dumps(
-        {
-            "version": "0.69.0",
-            "date": "2026-12-22",
-            "artifacts": {legacy_host: {"components": [c.to_json() for c in comps]}},
         }
     )
 
@@ -705,14 +697,10 @@ def test_multicomponent_immutability_resolves_version_and_legacy_core_blob(
             return SimpleNamespace(returncode=0, stdout="abc123\n")  # type: ignore[return-value]
         target = cmd[2]
         if target.endswith("immutability.jsonl"):
-            return SimpleNamespace(returncode=0, stdout=legacy_ledger + "\n")  # type: ignore[return-value]
-        if target.endswith("overlay.jsonl"):
-            return SimpleNamespace(returncode=0, stdout=legacy_record_line + "\n")  # type: ignore[return-value]
+            return SimpleNamespace(returncode=0, stdout=native_ledger + "\n")  # type: ignore[return-value]
         return SimpleNamespace(returncode=1, stdout="")  # type: ignore[return-value]
 
     monkeypatch.setattr(subprocess, "run", _fake_git)
-    baseline = _tasks._git_baseline_ledger(
-        tmp_path, ledger_path, records_dir=records_dir
-    )
+    baseline = _tasks._git_baseline_ledger(tmp_path, ledger_path)
     assert baseline is not None
     assert baseline[("overlay", "0.69.0", "macos-arm64")].sha256 == expected_digest

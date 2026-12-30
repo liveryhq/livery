@@ -865,6 +865,21 @@ def _newest(
     ]
     if resolving:
         return resolving[-1]
+    if cutoff is not None:
+        matching_resolving = [
+            v for v in matching if _resolves(listed, v, hosts, max_glibc=max_glibc)
+        ]
+        if matching_resolving:
+            newest_excluded = matching_resolving[-1]
+            ts = _version_timestamp(listed, newest_excluded)
+            when = ts.strftime("%Y-%m-%dT%H:%M:%SZ") if ts is not None else "undated"
+            cutoff_str = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+            raise LockError(
+                f"{listed.name}: every matching version is excluded by"
+                f" exclude-newer ({cutoff_str}); newest excluded is"
+                f" {newest_excluded} ({when})",
+                code="constraint_unsatisfied",
+            )
     for host in hosts:
         if not any(listed.deployment_digest(v, host) is not None for v in satisfying):
             first = next(

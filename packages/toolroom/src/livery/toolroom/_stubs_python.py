@@ -172,7 +172,7 @@ def _generated_names(tree: dict[str, object], root: str) -> set[str]:
         for key, child in node.items():
             if not key:
                 continue
-            names.add(key.title().replace("_", ""))
+            names.add(python_class_name(key))
             if isinstance(child, dict):
                 walk(child)
 
@@ -298,16 +298,18 @@ def _classes(
     for key in sorted(tree):
         node = tree[key]
         if isinstance(node, dict):
-            child = key.title().replace("_", "")
+            child = python_class_name(key)
+            attr = _safe(key)
             subtree = cast("dict[str, object]", node)
             body.append(_indent(_classes(subtree, child, depth + 1, here, hoisted)))
-            body.append(f"    {key}: {child}[{_tv(depth)}]")
+            body.append(f"    {attr}: {child}[{_tv(depth)}]")
     for key in sorted(tree):
         node = tree[key]
         if isinstance(node, Verb) and key:
-            child = key.title().replace("_", "")
+            child = python_class_name(key)
+            attr = _safe(key)
             body.append(_indent(_classes({"": node}, child, depth + 1, here, hoisted)))
-            body.append(f"    {key}: {child}[{_tv(depth)}]")
+            body.append(f"    {attr}: {child}[{_tv(depth)}]")
     root = tree.get("")
     body.append(_method(root if isinstance(root, Verb) else None, depth, hoisted))
     body.append(_argv_property(here, depth))
@@ -454,10 +456,9 @@ def _positional_lines(verb: Verb) -> list[str]:
         return ["        *,"]
     if verb.positional == "required":
         lead = _safe(verb.lead) if verb.lead else "arg"
-        # If the leading positional's name also names an option, the two
-        # would collide into one parameter. Can't spell both, so don't
-        # constrain: fall back to `*args`.
-        if lead in {_safe(o.name) for o in verb.options}:
+        # If the leading positional's name also names an option or reserved
+        # parameter, the two would collide. Fall back to `*args`.
+        if lead in _RESERVED or lead in {_safe(o.name) for o in verb.options}:
             return [f"        *args: {arg},"]
         return [f"        {lead}: {arg},", "        /,", f"        *args: {arg},"]
     return [f"        *args: {arg},"]
@@ -493,10 +494,15 @@ def _listed(names: tuple[str, ...]) -> str:
 
 
 def _safe(name: str) -> str:
-    """A flag whose name is a Python keyword takes footman's trailing `_`."""
+    """Convert a flag or verb name into a safe Python identifier."""
     import keyword
 
-    return f"{name}_" if keyword.iskeyword(name) else name
+    ident = name.replace("-", "_")
+    if not ident:
+        return "_"
+    if ident[0].isdigit():
+        ident = f"_{ident}"
+    return f"{ident}_" if keyword.iskeyword(ident) else ident
 
 
 def _esc(text: str) -> str:
@@ -682,7 +688,12 @@ def _quoted(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def render_python_observation(name: str, observation: SurfaceObservation) -> str:
+def render_python_observation(
+    name: str,
+    observation: SurfaceObservation,
+    *,
+    in_process: bool = False,
+) -> str:
     """The stub of *name* at one observed version, exactly as that version read.
 
     The verbs and options are the version's own, no history folded in,
@@ -696,6 +707,7 @@ def render_python_observation(name: str, observation: SurfaceObservation) -> str
         {"help": observation.help, "verbs": observation.verbs},
         name=name,
         version=observation.version,
+        in_process=in_process,
     )
     return render_python_stub(
         spec,

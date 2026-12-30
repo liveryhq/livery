@@ -55,6 +55,7 @@ class RequirementError(ToolroomError, ValueError):
     """A spelling the requirement grammar rejects, tagged with a closed code."""
 
     CODES: ClassVar[tuple[str, ...]] = (
+        "contradictory_scope",
         "empty_constraint",
         "empty_scope",
         "invalid_requirement",
@@ -311,27 +312,8 @@ class Scope:
             RequirementError: for a scope naming no token, or a token that is
                 neither a scope family nor a host key.
         """
-        whole = spelled or text
-        tokens = tuple(token.strip() for token in text.split(",") if token.strip())
-        if not tokens:
-            raise RequirementError(
-                f"{where}: {whole!r} names no host after '@'; a scope names a family"
-                f" ({', '.join(SCOPE_FAMILIES)}) or a host key ({', '.join(HOSTS)})",
-                code="empty_scope",
-            )
-        include: list[str] = []
-        exclude: list[str] = []
-        for token in tokens:
-            name = token.removeprefix("!")
-            if name not in SCOPE_FAMILIES and name not in HOSTS:
-                raise RequirementError(
-                    f"{where}: token {name!r} in {whole!r} is neither a scope family"
-                    f" ({', '.join(SCOPE_FAMILIES)}) nor a host key"
-                    f" ({', '.join(HOSTS)})",
-                    code="unknown_scope_token",
-                )
-            (exclude if token.startswith("!") else include).append(name)
-        return cls(tuple(include), tuple(exclude))
+        scope = _parse_scope(text, where=where, spelled=spelled, allow_empty=False)
+        return scope
 
     def hosts(self, supported: Iterable[str]) -> tuple[str, ...]:
         """The hosts of *supported* this scope reaches, in their order.
@@ -354,6 +336,42 @@ class Scope:
     def __str__(self) -> str:
         """The scope as written after ``@``."""
         return ",".join([*self.include, *(f"!{name}" for name in self.exclude)])
+
+
+def _parse_scope(
+    text: str,
+    *,
+    where: str = "a requirement",
+    spelled: str = "",
+    allow_empty: bool = False,
+) -> Scope:
+    """Parse a comma-separated scope, optionally deferring empty-host refusal."""
+    whole = spelled or text
+    tokens = tuple(token.strip() for token in text.split(",") if token.strip())
+    if not tokens:
+        raise RequirementError(
+            f"{where}: {whole!r} names no host after '@'; a scope names a family"
+            f" ({', '.join(SCOPE_FAMILIES)}) or a host key ({', '.join(HOSTS)})",
+            code="empty_scope",
+        )
+    include: list[str] = []
+    exclude: list[str] = []
+    for token in tokens:
+        name = token.removeprefix("!")
+        if name not in SCOPE_FAMILIES and name not in HOSTS:
+            raise RequirementError(
+                f"{where}: token {name!r} in {whole!r} is neither a scope family"
+                f" ({', '.join(SCOPE_FAMILIES)}) nor a host key ({', '.join(HOSTS)})",
+                code="unknown_scope_token",
+            )
+        (exclude if token.startswith("!") else include).append(name)
+    scope = Scope(tuple(include), tuple(exclude))
+    if not allow_empty and not scope.hosts(HOSTS):
+        raise RequirementError(
+            f"{where}: scope {whole!r} matches no supported host ({', '.join(HOSTS)})",
+            code="contradictory_scope",
+        )
+    return scope
 
 
 @dataclass(frozen=True)

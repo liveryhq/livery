@@ -711,14 +711,22 @@ def _home() -> Home:
 def store_home() -> Home:
     """The tool store's home on this machine, where every checkout's tools are.
 
-    The ``toolroom`` directory in the runner's data directory, one per
-    machine and shared by every checkout on it, as a
-    [livery.toolroom.Home][].
+    Returns the unified ``default_home()`` (honouring ``TOOLROOM_HOME`` first).
+    When ``TOOLROOM_HOME`` is unset and ``FOOTMAN_DATA_DIR`` is set or
+    ``data_dir()`` differs from its default location, falls back to
+    ``Home.under(data_dir().resolve())``.
     """
     from livery.footman import data_dir
-    from livery.toolroom import Home
+    from livery.toolroom import Home, default_home
 
-    return Home.under(data_dir())
+    if os.environ.get("TOOLROOM_HOME", "").strip():
+        return default_home()
+    actual_data = data_dir()
+    xdg = os.environ.get("XDG_DATA_HOME")
+    default_data = (Path(xdg) if xdg else Path.home() / ".local" / "share") / "footman"
+    if os.environ.get("FOOTMAN_DATA_DIR", "").strip() or actual_data != default_data:
+        return Home.under(actual_data.resolve())
+    return default_home()
 
 
 def clear_tool_caches(root: Path | None) -> None:
@@ -1020,6 +1028,23 @@ def _node_executable(root: Path) -> tuple[Path | None, str, str]:
     return node, held.version, ""
 
 
+def _bun_executable(root: Path) -> tuple[Path | None, str, str]:
+    """Materialised bun executable, version, and refusal message if absent."""
+    held = tool_receipts(root).get("bun")
+    if held is None:
+        return None, "", "bun is not materialised here; the next lock writes it"
+    bun = Path(held.tool_dir) / "bin" / exe("bun")
+    if not bun.is_file():
+        bun = Path(held.tool_dir) / exe("bun")
+    if not bun.is_file():
+        return (
+            None,
+            "",
+            f"the bun receipt names no executable under {held.tool_dir}",
+        )
+    return bun, held.version, ""
+
+
 def resolve_graph(
     root: Path,
     name: str,
@@ -1045,26 +1070,39 @@ def resolve_graph(
             exclude_newer=exclude_newer,
         )
     if kind == "npm":
-        if runtime != "node":
-            return None, f"a graph of a {runtime} tool is not written yet"
-        node, node_version, missing = _node_executable(root)
-        if node is None:
-            return None, missing
-        return env_resolve_graph(
-            package,
-            version,
-            kind="npm",
-            runtime=runtime,
-            node=node,
-            node_version=node_version,
-            exclude_newer=exclude_newer,
-        )
+        if runtime == "node":
+            node, node_version, missing = _node_executable(root)
+            if node is None:
+                return None, missing
+            return env_resolve_graph(
+                package,
+                version,
+                kind="npm",
+                runtime=runtime,
+                node=node,
+                node_version=node_version,
+                exclude_newer=exclude_newer,
+            )
+        if runtime == "bun":
+            bun, bun_version, missing = _bun_executable(root)
+            if bun is None:
+                return None, missing
+            return env_resolve_graph(
+                package,
+                version,
+                kind="npm",
+                runtime=runtime,
+                bun=bun,
+                bun_version=bun_version,
+                exclude_newer=exclude_newer,
+            )
+        return None, f"a graph of a {runtime} tool is not written yet"
     return None, f"unsupported delegated graph kind {kind!r}"
 
 
 def _tool_version(root: Path, name: str) -> str:
     """The version the lock pins for *name*, or empty when it holds none."""
-    lock = current_lock(root)
+    lock, _ = try_current_lock(root)
     held = lock.tools.get(name) if lock is not None else None
     return held.version if held is not None else ""
 

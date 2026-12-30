@@ -12,22 +12,22 @@
 {"verb": "build", "option": "theme", "flags": ["--theme", "-t"], "help": "The theme to use when building your documentation", "type": "str"}
 {"verb": "build", "option": "use_directory_urls", "flags": ["--use-directory-urls", "--no-directory-urls"], "help": "Use directory URLs when building pages (the default)", "type": "bool"}
 {"verb": "build", "option": "verbose", "flags": ["--verbose", "-v"], "help": "Enable verbose output", "type": "bool"}
-{"verb": "gh_deploy", "help": "Deploy your documentation to GitHub Pages", "wraps": false, "positional": "none", "lead": ""}
-{"verb": "gh_deploy", "option": "clean", "flags": ["--clean", "--dirty", "-c"], "help": "Remove old files from the site_dir before building (the default)", "type": "bool"}
-{"verb": "gh_deploy", "option": "config_file", "flags": ["--config-file", "-f"], "help": "Provide a specific MkDocs config", "type": "str"}
-{"verb": "gh_deploy", "option": "force", "flags": ["--force"], "help": "Force the push to the repository", "type": "bool"}
-{"verb": "gh_deploy", "option": "ignore_version", "flags": ["--ignore-version"], "help": "Ignore check that build is not being deployed with an older version of MkDocs", "type": "bool"}
-{"verb": "gh_deploy", "option": "message", "flags": ["--message", "-m"], "help": "A commit message to use when committing to the GitHub Pages remote branch", "type": "str"}
-{"verb": "gh_deploy", "option": "no_history", "flags": ["--no-history"], "help": "Replace the whole Git history with one new commit", "type": "bool"}
-{"verb": "gh_deploy", "option": "quiet", "flags": ["--quiet", "-q"], "help": "Silence warnings", "type": "bool"}
-{"verb": "gh_deploy", "option": "remote_branch", "flags": ["--remote-branch", "-b"], "help": "The remote branch to commit to for GitHub Pages", "type": "str"}
-{"verb": "gh_deploy", "option": "remote_name", "flags": ["--remote-name", "-r"], "help": "The remote name to commit to for GitHub Pages", "type": "str"}
-{"verb": "gh_deploy", "option": "shell", "flags": ["--shell"], "help": "Use the shell when invoking Git", "type": "bool"}
-{"verb": "gh_deploy", "option": "site_dir", "flags": ["--site-dir", "-d"], "help": "The directory to output the result of the documentation build", "type": "str"}
-{"verb": "gh_deploy", "option": "strict", "flags": ["--strict", "-s"], "help": "Enable strict mode", "type": "bool"}
-{"verb": "gh_deploy", "option": "theme", "flags": ["--theme", "-t"], "help": "The theme to use when building your documentation", "type": "str"}
-{"verb": "gh_deploy", "option": "use_directory_urls", "flags": ["--use-directory-urls", "--no-directory-urls"], "help": "Use directory URLs when building pages (the default)", "type": "bool"}
-{"verb": "gh_deploy", "option": "verbose", "flags": ["--verbose", "-v"], "help": "Enable verbose output", "type": "bool"}
+{"verb": "gh-deploy", "help": "Deploy your documentation to GitHub Pages", "wraps": false, "positional": "none", "lead": ""}
+{"verb": "gh-deploy", "option": "clean", "flags": ["--clean", "--dirty", "-c"], "help": "Remove old files from the site_dir before building (the default)", "type": "bool"}
+{"verb": "gh-deploy", "option": "config_file", "flags": ["--config-file", "-f"], "help": "Provide a specific MkDocs config", "type": "str"}
+{"verb": "gh-deploy", "option": "force", "flags": ["--force"], "help": "Force the push to the repository", "type": "bool"}
+{"verb": "gh-deploy", "option": "ignore_version", "flags": ["--ignore-version"], "help": "Ignore check that build is not being deployed with an older version of MkDocs", "type": "bool"}
+{"verb": "gh-deploy", "option": "message", "flags": ["--message", "-m"], "help": "A commit message to use when committing to the GitHub Pages remote branch", "type": "str"}
+{"verb": "gh-deploy", "option": "no_history", "flags": ["--no-history"], "help": "Replace the whole Git history with one new commit", "type": "bool"}
+{"verb": "gh-deploy", "option": "quiet", "flags": ["--quiet", "-q"], "help": "Silence warnings", "type": "bool"}
+{"verb": "gh-deploy", "option": "remote_branch", "flags": ["--remote-branch", "-b"], "help": "The remote branch to commit to for GitHub Pages", "type": "str"}
+{"verb": "gh-deploy", "option": "remote_name", "flags": ["--remote-name", "-r"], "help": "The remote name to commit to for GitHub Pages", "type": "str"}
+{"verb": "gh-deploy", "option": "shell", "flags": ["--shell"], "help": "Use the shell when invoking Git", "type": "bool"}
+{"verb": "gh-deploy", "option": "site_dir", "flags": ["--site-dir", "-d"], "help": "The directory to output the result of the documentation build", "type": "str"}
+{"verb": "gh-deploy", "option": "strict", "flags": ["--strict", "-s"], "help": "Enable strict mode", "type": "bool"}
+{"verb": "gh-deploy", "option": "theme", "flags": ["--theme", "-t"], "help": "The theme to use when building your documentation", "type": "str"}
+{"verb": "gh-deploy", "option": "use_directory_urls", "flags": ["--use-directory-urls", "--no-directory-urls"], "help": "Use directory URLs when building pages (the default)", "type": "bool"}
+{"verb": "gh-deploy", "option": "verbose", "flags": ["--verbose", "-v"], "help": "Enable verbose output", "type": "bool"}
 {"verb": "new", "help": "Create a new MkDocs project", "wraps": false, "positional": "required", "lead": "project_directory"}
 {"verb": "new", "option": "quiet", "flags": ["--quiet", "-q"], "help": "Silence warnings", "type": "bool"}
 {"verb": "new", "option": "verbose", "flags": ["--verbose", "-v"], "help": "Enable verbose output", "type": "bool"}
@@ -49,7 +49,7 @@
 {"version": "1.5.0", "date": "2023-07-26", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3}}
 {"verb": "", "option": "color", "flags": ["--no-color", "--color"], "help": "Force enable or disable color and wrapping for the output", "type": "bool"}
 {"verb": "build", "option": "strict", "flags": ["--no-strict", "--strict", "-s"], "help": "Enable strict mode", "type": "bool"}
-{"verb": "gh_deploy", "option": "strict", "flags": ["--no-strict", "--strict", "-s"], "help": "Enable strict mode", "type": "bool"}
+{"verb": "gh-deploy", "option": "strict", "flags": ["--no-strict", "--strict", "-s"], "help": "Enable strict mode", "type": "bool"}
 {"verb": "serve", "option": "clean", "flags": ["--clean", "-c"], "help": "Build the site without any effects of `mkdocs serve` - pure `mkdocs build`, then serve", "type": "bool"}
 {"verb": "serve", "option": "dirty", "flags": ["--dirty"], "help": "Only re-build files that have changed", "type": "bool"}
 {"verb": "serve", "option": "dirtyreload", "gone": true}
@@ -61,7 +61,7 @@
 {"version": "1.5.3", "date": "2023-09-18", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3}}
 {"version": "1.6.0", "date": "2024-04-20", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3}}
 {"verb": "build", "help": "Build the MkDocs documentation."}
-{"verb": "gh_deploy", "help": "Deploy your documentation to GitHub Pages."}
+{"verb": "gh-deploy", "help": "Deploy your documentation to GitHub Pages."}
 {"verb": "new", "help": "Create a new MkDocs project."}
 {"verb": "serve", "help": "Run the builtin development server."}
 {"verb": "serve", "option": "open", "flags": ["--open", "-o"], "help": "Open the website in a Web browser after the initial build finishes", "type": "bool"}
@@ -75,21 +75,21 @@
 {"verb": "build", "option": "theme", "flags": ["--theme", "-t"], "help": "The theme to use when building your documentation.", "type": "str", "choices": ["mkdocs", "readthedocs"]}
 {"verb": "build", "option": "use_directory_urls", "flags": ["--use-directory-urls"], "negation": "--no-directory-urls", "help": "Use directory URLs when building pages (the default).", "type": "bool"}
 {"verb": "build", "option": "verbose", "flags": ["--verbose", "-v"], "help": "Enable verbose output", "type": "bool", "default": false}
-{"verb": "gh_deploy", "option": "clean", "flags": ["--clean", "-c"], "negation": "--dirty", "help": "Remove old files from the site_dir before building (the default).", "type": "bool", "default": true}
-{"verb": "gh_deploy", "option": "config_file", "flags": ["--config-file", "-f"], "help": "Provide a specific MkDocs config. This can be a file name, or '-' to read from stdin.", "type": "str"}
-{"verb": "gh_deploy", "option": "force", "flags": ["--force"], "help": "Force the push to the repository.", "type": "bool", "default": false}
-{"verb": "gh_deploy", "option": "ignore_version", "flags": ["--ignore-version"], "help": "Ignore check that build is not being deployed with an older version of MkDocs.", "type": "bool", "default": false}
-{"verb": "gh_deploy", "option": "message", "flags": ["--message", "-m"], "help": "A commit message to use when committing to the GitHub Pages remote branch. Commit {sha} and MkDocs {version} are available as expansions", "type": "str"}
-{"verb": "gh_deploy", "option": "no_history", "flags": ["--no-history"], "help": "Replace the whole Git history with one new commit.", "type": "bool", "default": false}
-{"verb": "gh_deploy", "option": "quiet", "flags": ["--quiet", "-q"], "help": "Silence warnings", "type": "bool", "default": false}
-{"verb": "gh_deploy", "option": "remote_branch", "flags": ["--remote-branch", "-b"], "help": "The remote branch to commit to for GitHub Pages. This overrides the value specified in config", "type": "str"}
-{"verb": "gh_deploy", "option": "remote_name", "flags": ["--remote-name", "-r"], "help": "The remote name to commit to for GitHub Pages. This overrides the value specified in config", "type": "str"}
-{"verb": "gh_deploy", "option": "shell", "flags": ["--shell"], "help": "Use the shell when invoking Git.", "type": "bool", "default": false}
-{"verb": "gh_deploy", "option": "site_dir", "flags": ["--site-dir", "-d"], "help": "The directory to output the result of the documentation build.", "type": "str"}
-{"verb": "gh_deploy", "option": "strict", "flags": ["--strict", "-s"], "negation": "--no-strict", "help": "Enable strict mode. This will cause MkDocs to abort the build on any warnings.", "type": "bool"}
-{"verb": "gh_deploy", "option": "theme", "flags": ["--theme", "-t"], "help": "The theme to use when building your documentation.", "type": "str", "choices": ["mkdocs", "readthedocs"]}
-{"verb": "gh_deploy", "option": "use_directory_urls", "flags": ["--use-directory-urls"], "negation": "--no-directory-urls", "help": "Use directory URLs when building pages (the default).", "type": "bool"}
-{"verb": "gh_deploy", "option": "verbose", "flags": ["--verbose", "-v"], "help": "Enable verbose output", "type": "bool", "default": false}
+{"verb": "gh-deploy", "option": "clean", "flags": ["--clean", "-c"], "negation": "--dirty", "help": "Remove old files from the site_dir before building (the default).", "type": "bool", "default": true}
+{"verb": "gh-deploy", "option": "config_file", "flags": ["--config-file", "-f"], "help": "Provide a specific MkDocs config. This can be a file name, or '-' to read from stdin.", "type": "str"}
+{"verb": "gh-deploy", "option": "force", "flags": ["--force"], "help": "Force the push to the repository.", "type": "bool", "default": false}
+{"verb": "gh-deploy", "option": "ignore_version", "flags": ["--ignore-version"], "help": "Ignore check that build is not being deployed with an older version of MkDocs.", "type": "bool", "default": false}
+{"verb": "gh-deploy", "option": "message", "flags": ["--message", "-m"], "help": "A commit message to use when committing to the GitHub Pages remote branch. Commit {sha} and MkDocs {version} are available as expansions", "type": "str"}
+{"verb": "gh-deploy", "option": "no_history", "flags": ["--no-history"], "help": "Replace the whole Git history with one new commit.", "type": "bool", "default": false}
+{"verb": "gh-deploy", "option": "quiet", "flags": ["--quiet", "-q"], "help": "Silence warnings", "type": "bool", "default": false}
+{"verb": "gh-deploy", "option": "remote_branch", "flags": ["--remote-branch", "-b"], "help": "The remote branch to commit to for GitHub Pages. This overrides the value specified in config", "type": "str"}
+{"verb": "gh-deploy", "option": "remote_name", "flags": ["--remote-name", "-r"], "help": "The remote name to commit to for GitHub Pages. This overrides the value specified in config", "type": "str"}
+{"verb": "gh-deploy", "option": "shell", "flags": ["--shell"], "help": "Use the shell when invoking Git.", "type": "bool", "default": false}
+{"verb": "gh-deploy", "option": "site_dir", "flags": ["--site-dir", "-d"], "help": "The directory to output the result of the documentation build.", "type": "str"}
+{"verb": "gh-deploy", "option": "strict", "flags": ["--strict", "-s"], "negation": "--no-strict", "help": "Enable strict mode. This will cause MkDocs to abort the build on any warnings.", "type": "bool"}
+{"verb": "gh-deploy", "option": "theme", "flags": ["--theme", "-t"], "help": "The theme to use when building your documentation.", "type": "str", "choices": ["mkdocs", "readthedocs"]}
+{"verb": "gh-deploy", "option": "use_directory_urls", "flags": ["--use-directory-urls"], "negation": "--no-directory-urls", "help": "Use directory URLs when building pages (the default).", "type": "bool"}
+{"verb": "gh-deploy", "option": "verbose", "flags": ["--verbose", "-v"], "help": "Enable verbose output", "type": "bool", "default": false}
 {"verb": "new", "option": "quiet", "flags": ["--quiet", "-q"], "help": "Silence warnings", "type": "bool", "default": false}
 {"verb": "new", "option": "verbose", "flags": ["--verbose", "-v"], "help": "Enable verbose output", "type": "bool", "default": false}
 {"verb": "serve", "option": "clean", "flags": ["--clean", "-c"], "help": "Build the site without any effects of `mkdocs serve` - pure `mkdocs build`, then serve.", "type": "bool"}

@@ -305,21 +305,19 @@ def test_record_version_stamps_elf_abi_and_refuses_mismatch(
         )
 
 
-def test_git_baseline_ledger_normalizes_legacy_arm_host_keys(
+def test_git_baseline_ledger_parses_native_arm64_and_published_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger = tmp_path / "packages" / "toolroom-registry" / "immutability.jsonl"
     ledger.parent.mkdir(parents=True)
     ledger.write_text("", encoding="utf-8")
-    legacy_host = "macos-" + "arm"
-    legacy_ts_key = "published" + "-at"
-    legacy_line = json.dumps(
+    native_line = json.dumps(
         {
             "tool": "demo",
             "version": "1.0.0",
-            "host": legacy_host,
+            "host": "macos-arm64",
             "sha256": _SHA,
-            legacy_ts_key: "2026-12-01T00:00:00Z",
+            "published_at": "2026-12-01T00:00:00Z",
         }
     )
 
@@ -328,9 +326,11 @@ def test_git_baseline_ledger_normalizes_legacy_arm_host_keys(
     ) -> subprocess.CompletedProcess[str]:
         if cmd[1] == "merge-base":
             return SimpleNamespace(returncode=0, stdout="deadbeef\n")  # type: ignore[return-value]
-        return SimpleNamespace(returncode=0, stdout=legacy_line + "\n")  # type: ignore[return-value]
+        return SimpleNamespace(returncode=0, stdout=native_line + "\n")  # type: ignore[return-value]
 
     monkeypatch.setattr(subprocess, "run", _fake_run)
     parsed = _tasks._git_baseline_ledger(tmp_path, ledger)
     assert parsed is not None
-    assert ("demo", "1.0.0", "macos-arm64") in parsed
+    entry = parsed[("demo", "1.0.0", "macos-arm64")]
+    assert entry.sha256 == _SHA
+    assert entry.published_at == "2026-12-01T00:00:00Z"

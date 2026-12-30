@@ -136,6 +136,7 @@ def test_the_public_surface_is_pinned() -> None:
         "ToolroomError",
         "Verb",
         "__version__",
+        "default_home",
         "default_mode",
         "decode_envelope",
         "decode_keys_payload",
