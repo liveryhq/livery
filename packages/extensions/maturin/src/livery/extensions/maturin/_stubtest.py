@@ -34,9 +34,11 @@ def stubtest(ctx: PhaseContext) -> None:
         "    importlib.import_module(mod)\n"
     )
     stub_env = {**os.environ, "LLVM_PROFILE_FILE": os.devnull}
+    stub_cwd = ctx.root / ".workshop" / ".cache" / "stubtest" / package.path
+    stub_cwd.mkdir(parents=True, exist_ok=True)
     probe = footman.run(
         [sys.executable, "-c", probe_code, json.dumps(list(modules))],
-        cwd=ctx.root,
+        cwd=stub_cwd,
         env=stub_env,
         nofail=True,
         recorded=False,
@@ -51,7 +53,7 @@ def stubtest(ctx: PhaseContext) -> None:
         package,
         ctx.root,
         python_executable=sys.executable,
-        cwd=ctx.root,
+        cwd=stub_cwd,
         env=stub_env,
         install_mypy=False,
     )

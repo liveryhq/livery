@@ -216,6 +216,7 @@ def build_wheels(
         root,
         pinned_floors=pinned_floors,
         wave_crates=wave_crates,
+        standalone=chosen_builder != "host",
     ) as overlay:
         env = dict(os.environ)
         for k, v in rust.rust_toolchain_env(root).items():

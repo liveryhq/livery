@@ -969,16 +969,20 @@ def test_stamp_and_stubtest_steps(
     )
     probe_code = [1]
     seen_envs: list[dict[str, str] | None] = []
+    seen_cwds: list[object] = []
     verified: list[str] = []
+    expected_cwd = tmp_path / ".workshop" / ".cache" / "stubtest" / pkg.path
 
     def _fake_run(_argv: list[str], **kw: object) -> SimpleNamespace:
         env = kw.get("env")
         seen_envs.append(env if isinstance(env, dict) else None)
+        seen_cwds.append(kw.get("cwd"))
         return SimpleNamespace(code=probe_code[0], stdout="", stderr="")
 
     def _fake_verify(m: object, *_a: object, **kw: object) -> None:
         env = kw.get("env")
         seen_envs.append(env if isinstance(env, dict) else None)
+        seen_cwds.append(kw.get("cwd"))
         verified.append(getattr(m, "name", ""))
 
     monkeypatch.setattr(footman, "run", _fake_run)
@@ -986,6 +990,8 @@ def test_stamp_and_stubtest_steps(
     _stubtest.stubtest(ctx)
     assert "native module or mypy unavailable" in capsys.readouterr().out
     assert verified == []
+    assert expected_cwd.is_dir()
+    assert seen_cwds == [expected_cwd]
     assert (
         seen_envs[-1] is not None and seen_envs[-1]["LLVM_PROFILE_FILE"] == os.devnull
     )
@@ -993,6 +999,7 @@ def test_stamp_and_stubtest_steps(
     probe_code[0] = 0
     _stubtest.stubtest(ctx)
     assert verified == ["ext"]
+    assert seen_cwds == [expected_cwd, expected_cwd, expected_cwd]
     assert (
         seen_envs[-1] is not None and seen_envs[-1]["LLVM_PROFILE_FILE"] == os.devnull
     )
