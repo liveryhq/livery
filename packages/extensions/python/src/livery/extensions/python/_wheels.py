@@ -30,6 +30,12 @@ WHEEL_ABIS: tuple[str, ...] = ("per-interpreter", "stable", "mixed")
 #: Default ``[wheels] abi`` mode when undeclared.
 DEFAULT_WHEEL_ABI: WheelAbi = "mixed"
 
+#: Minimum manylinux container baseline for ``cibuildwheel`` glibc legs.
+DEFAULT_MANYLINUX: str = "manylinux_2_28"
+
+#: Minimum musllinux container baseline for ``cibuildwheel`` musl legs.
+DEFAULT_MUSLLINUX: str = "musllinux_1_2"
+
 WheelAbi = Literal["per-interpreter", "stable", "mixed"]
 PassKind = Literal["abi3", "abi3t", "per-interpreter"]
 
@@ -402,6 +408,16 @@ def run_wheel_passes(
                         )
                     else:
                         pass_env["CIBW_BUILD"] = cibw_build_set(wheel_pass.pythons)
+                for image_var in (
+                    "CIBW_MANYLINUX_X86_64_IMAGE",
+                    "CIBW_MANYLINUX_AARCH64_IMAGE",
+                ):
+                    pass_env.setdefault(image_var, DEFAULT_MANYLINUX)
+                for image_var in (
+                    "CIBW_MUSLLINUX_X86_64_IMAGE",
+                    "CIBW_MUSLLINUX_AARCH64_IMAGE",
+                ):
+                    pass_env.setdefault(image_var, DEFAULT_MUSLLINUX)
                 result = tools.uv.opts(
                     cwd=package.directory,
                     env=pass_env,

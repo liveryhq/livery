@@ -105,7 +105,7 @@ def _declared_ps_lines(root: Path) -> str:
     for var in workspace_variables(root):
         if var.placed:
             continue
-        val = _ps_quote(var.value)
+        val = _ps_quote(var.render("", devnull="NUL"))
         if var.always:
             lines.append(f"$env:{var.name} = {val}")
         else:

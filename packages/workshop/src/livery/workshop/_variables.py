@@ -5,10 +5,11 @@ An extension declares each environment variable it needs in an
 ``always`` when that value beats one the environment already carries,
 and ``doc``, what the variable is for. The value takes the placeholder
 grammar of a step in words, ``{name}`` with lower-case words joined by
-dashes, and answers one placeholder, ``{place}``: a directory of the
-variable's own. Every other brace form refuses when the declaration is
-read, so a placeholder added later changes the meaning of no declared
-value.
+dashes, and answers two placeholders: ``{place}``, a directory of the
+variable's own, and ``{devnull}``, the host's null sink (``/dev/null``
+on POSIX, ``NUL`` on Windows). Every other brace form refuses when the
+declaration is read, so a placeholder added later changes the meaning of
+no declared value.
 
 Each place that sets the variables reads the declarations of the
 extensions of the workspace's installed set, and names the directory
@@ -50,9 +51,13 @@ if TYPE_CHECKING:
 
     from livery.workshop._declaration import DeclaredVariable
 
-#: The one placeholder an ``[env]`` value answers: a directory of the
+#: Directory placeholder an ``[env]`` value answers: a directory of the
 #: variable's own.
 PLACE_WORD = "{place}"
+
+#: Null-sink placeholder an ``[env]`` value answers: ``/dev/null`` on
+#: POSIX and ``NUL`` on Windows.
+DEVNULL_WORD = "{devnull}"
 
 #: Environment variable naming a persistent runner's shared cache root.
 RUNNER_CACHE_VAR = "WORKSHOP_RUNNER_CACHE_DIR"
@@ -85,9 +90,13 @@ _JOB_MARKERS = {"github": "GITHUB_ACTIONS", "gitlab": "GITLAB_CI"}
 
 
 def unanswered(value: str) -> tuple[str, ...]:
-    """Each brace form in *value* other than ``{place}``, in order, once each."""
+    """Each brace form in *value* other than ``{place}`` and ``{devnull}``."""
     return tuple(
-        dict.fromkeys(form for form in _BRACES.findall(value) if form != PLACE_WORD)
+        dict.fromkeys(
+            form
+            for form in _BRACES.findall(value)
+            if form not in (PLACE_WORD, DEVNULL_WORD)
+        )
     )
 
 

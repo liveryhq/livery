@@ -1028,6 +1028,54 @@ def test_the_entry_holds_each_declared_variable_rendered_from_its_declaration(
     assert done.stdout.strip() == "loud|unset", done.stderr
 
 
+def test_the_entry_expands_devnull_per_host_only_when_declared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop._entry import entry_script
+
+    # Without {devnull}, setup.sh emits no _devnull helper.
+    plain_base = tmp_path / "no-devnull"
+    plain_base.mkdir()
+    plain_root = _contract_root(plain_base, "github")
+    assert "_devnull" not in entry_script(plain_root)
+
+    fake_extensions(
+        tmp_path / "fakes",
+        monkeypatch,
+        sink='[env.ACME_SINK]\nvalue = "{devnull}"\ndoc = "null sink"\n',
+    )
+    sink_base = tmp_path / "with-devnull"
+    sink_base.mkdir()
+    root = _contract_root(sink_base, "github", listed='"acme.sink"')
+    script = entry_script(root)
+    assert (
+        'case "${OSTYPE:-}" in msys*|cygwin*|win32*) _devnull=NUL ;;'
+        " *) _devnull=/dev/null ;; esac\n" in script
+    )
+    assert "_declared ACME_SINK \"$_devnull\" '' acme.sink 'null sink'\n" in script
+    if BASH is None:
+        return
+    prelude = script.split("# Any uv on PATH bootstraps")[0]
+    (tmp_path / "sink-prelude.sh").write_text(
+        prelude + 'echo "$ACME_SINK"\n', encoding="utf-8", newline="\n"
+    )
+    env = {key: value for key, value in os.environ.items() if key != "ACME_SINK"}
+    posix = subprocess.run(
+        [str(BASH), str(tmp_path / "sink-prelude.sh")],
+        env={**env, "OSTYPE": "linux-gnu"},
+        capture_output=True,
+        text=True,
+    )
+    assert posix.stdout.strip() == "/dev/null", posix.stderr
+    msys = subprocess.run(
+        [str(BASH), str(tmp_path / "sink-prelude.sh")],
+        env={**env, "OSTYPE": "msys"},
+        capture_output=True,
+        text=True,
+    )
+    assert msys.stdout.strip() == "NUL", msys.stderr
+
+
 def test_the_entry_places_the_uv_cache_before_its_sync_on_a_github_job(
     tmp_path: Path,
 ) -> None:

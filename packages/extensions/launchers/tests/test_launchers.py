@@ -240,6 +240,13 @@ def test_setup_ps1_pins_uv_skips_native_members_and_emits_declared_vars(
                 always=True,
                 extension="acme",
             ),
+            DeclaredVariable(
+                name="NULL_SINK",
+                value="{devnull}",
+                doc="sink",
+                always=False,
+                extension="acme",
+            ),
         ),
     )
     pinned = _render.setup_ps1(root)
@@ -248,6 +255,7 @@ def test_setup_ps1_pins_uv_skips_native_members_and_emits_declared_vars(
     assert "'--no-install-package', 'acme-native'" in pinned
     assert "if (-not $env:KEEP_DEFAULT) { $env:KEEP_DEFAULT = 'v1' }" in pinned
     assert "$env:FORCE_VAL = 'it''s-forced'" in pinned
+    assert "if (-not $env:NULL_SINK) { $env:NULL_SINK = 'NUL' }" in pinned
     assert "JOB_SCOPED" not in pinned
 
     # Empty JOB_BUILT_MEMBERS with a packages/ directory renders empty native args.
