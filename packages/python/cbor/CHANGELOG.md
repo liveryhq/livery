@@ -18,6 +18,7 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Fixed
 
 - Quote memoryview[int] TypeAlias values for Python 3.11 runtime compatibility by @willemkokke
+- Bound nested container allocations, fuse WalkReader, and add Value move extractors by @willemkokke
 
 ### Changed
 
