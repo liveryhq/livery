@@ -11,6 +11,7 @@ failure.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ import queue
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -557,6 +559,25 @@ def _item_pytest_args(root: Path, pytest_args: Sequence[str]) -> tuple[str, ...]
         if stripped != tokens:
             prefix.extend(("-o", f"addopts={shlex.join(stripped)}"))
     return (*prefix, *cleaned)
+
+
+def _unlock_readonly_tree(root: Path) -> None:
+    """Restore owner write/traverse bits on non-symlink entries before rmtree."""
+    if not root.is_symlink():
+        with contextlib.suppress(OSError):
+            root.chmod(stat.S_IRWXU)
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        parent = Path(dirpath)
+        for name in dirnames:
+            entry = parent / name
+            if not entry.is_symlink():
+                with contextlib.suppress(OSError):
+                    entry.chmod(stat.S_IRWXU)
+        for name in filenames:
+            entry = parent / name
+            if not entry.is_symlink():
+                with contextlib.suppress(OSError):
+                    entry.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
 
 def _merge_profile_fragments(
@@ -1497,6 +1518,7 @@ def run_items(
         # Avoid `TemporaryDirectory(ignore_cleanup_errors=True)` which on
         # Python 3.14 still raises `PermissionError` in `_resetperms` when
         # Docker leaves root-owned files inside `basetemp`.
+        _unlock_readonly_tree(tmp_root)
         shutil.rmtree(tmp_root, ignore_errors=True)
 
     per_item_runs = [

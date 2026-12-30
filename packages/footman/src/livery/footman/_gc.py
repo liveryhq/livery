@@ -48,6 +48,7 @@ import contextlib
 import json
 import os
 import shutil
+import stat
 import sys
 import time
 from collections.abc import Callable
@@ -158,11 +159,33 @@ def collect(cache_dir: Path, skip_stem: str = "") -> int:
         pid = owner(scratch.name)
         if pid is None or not scratch.is_dir() or alive(pid):
             continue
-        shutil.rmtree(scratch, ignore_errors=True)
+        rmtree_scratch(scratch)
         if not scratch.exists():
             removed += 1
 
     return removed
+
+
+def rmtree_scratch(path: Path) -> None:
+    """Remove a scratch tree best-effort, unlocking sealed read-only entries first."""
+
+    def _force(func: Callable[..., object], target: str, _exc: object) -> None:
+        parent = os.path.dirname(target)
+        if not os.path.islink(parent):
+            with contextlib.suppress(OSError):
+                os.chmod(parent, stat.S_IRWXU)
+        unlocked = False
+        if not os.path.islink(target):
+            with contextlib.suppress(OSError):
+                os.chmod(target, stat.S_IRWXU)
+                unlocked = True
+        if func in (os.unlink, os.rmdir):
+            with contextlib.suppress(OSError):
+                func(target)
+        elif unlocked and os.path.isdir(target):
+            shutil.rmtree(target, onerror=_force)
+
+    shutil.rmtree(path, onerror=_force)
 
 
 def owner(name: str) -> int | None:

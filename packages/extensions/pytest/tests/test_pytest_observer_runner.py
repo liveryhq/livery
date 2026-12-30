@@ -579,6 +579,55 @@ def test_run_items_ignores_tempdir_cleanup_errors(
     assert seen_flags == [True]
 
 
+def test_run_items_unlocks_sealed_directories_in_scratch(tmp_path: Path) -> None:
+    """Sealed read-only directories created by a test are cleaned up safely."""
+    import stat
+
+    ext = tmp_path / "external"
+    ext.mkdir()
+    outside = ext / "outside.txt"
+    outside.write_text("readonly", encoding="utf-8")
+    outside.chmod(0o444)
+
+    record_file = tmp_path / "recorded_basetemp.txt"
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_sealed.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n\n"
+        "def test_seal(tmp_path: Path) -> None:\n"
+        "    sealed = tmp_path / 'sealed' / 'bin'\n"
+        "    sealed.mkdir(parents=True)\n"
+        "    f = sealed / 'tool'\n"
+        "    f.write_text('x', encoding='utf-8')\n"
+        "    f.chmod(0o444)\n"
+        f"    os.symlink({str(outside)!r}, sealed / 'ext-link')\n"
+        "    zero_dir = tmp_path / 'zero'\n"
+        "    zero_dir.mkdir()\n"
+        "    (zero_dir / 'inner').write_text('x', encoding='utf-8')\n"
+        "    zero_dir.chmod(0o000)\n"
+        "    sealed.chmod(0o555)\n"
+        "    sealed.parent.chmod(0o555)\n"
+        f"    Path({str(record_file)!r}).write_text(str(tmp_path), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+
+    outcomes = _runner.run_items(
+        repo,
+        ["tests/test_sealed.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+    )
+    assert [o.verdict for o in outcomes] == ["green"]
+    recorded = Path(record_file.read_text(encoding="utf-8"))
+    assert not recorded.exists()
+    root_link = tmp_path / "root-link"
+    os.symlink(outside, root_link)
+    _runner._unlock_readonly_tree(root_link)
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o444
+    outside.chmod(0o600)
+
+
 def test_run_items_leaves_unrecorded_item_ran_key_empty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

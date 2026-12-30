@@ -221,16 +221,41 @@ def _point_directories_away(config: pytest.Config) -> None:
     config.stash[_HOME] = (str(home), tuple(unset))
 
 
+def _rmtree_scratch(path: str) -> None:
+    """Remove a scratch tree best-effort, unlocking sealed read-only entries first."""
+    import contextlib
+    import os
+    import shutil
+    import stat
+
+    def _force(func: Callable[..., object], target: str, _exc: object) -> None:
+        parent = os.path.dirname(target)
+        if not os.path.islink(parent):
+            with contextlib.suppress(OSError):
+                os.chmod(parent, stat.S_IRWXU)
+        unlocked = False
+        if not os.path.islink(target):
+            with contextlib.suppress(OSError):
+                os.chmod(target, stat.S_IRWXU)
+                unlocked = True
+        if func in (os.unlink, os.rmdir):
+            with contextlib.suppress(OSError):
+                func(target)
+        elif unlocked and os.path.isdir(target):
+            shutil.rmtree(target, onerror=_force)
+
+    shutil.rmtree(path, onerror=_force)
+
+
 def pytest_unconfigure(config: pytest.Config) -> None:
     """Drop the variables this session set, and the home behind them."""
     import os
-    import shutil
 
     home, names = config.stash.get(_HOME, ("", ()))
     for name in names:
         os.environ.pop(name, None)
     if home:
-        shutil.rmtree(home, ignore_errors=True)
+        _rmtree_scratch(home)
 
 
 def _load_test_guards(config: pytest.Config) -> None:
