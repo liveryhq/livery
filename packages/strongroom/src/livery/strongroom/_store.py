@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, cast
 
 if TYPE_CHECKING:
+    from livery.strongroom._bundle import ImportReport
     from livery.strongroom._diff import TreeDiffEntry
     from livery.strongroom._merge import MergeResult
 
@@ -263,6 +264,17 @@ class RefRecord:
     at: str
     meta: Mapping[str, cbor.Value] = field(default_factory=dict)
     previous: Digest | None = None
+
+
+@dataclass(frozen=True)
+class NamespaceOp:
+    """One `SRV1` operation entry returned by `Store.namespace_history`."""
+
+    version: Digest
+    parents: tuple[Digest, ...]
+    refs_root: Digest
+    receipt: Digest | None
+    headers: tuple[tuple[str, cbor.Value], ...]
 
 
 @dataclass(frozen=True)
@@ -1070,6 +1082,93 @@ class Store:
             meta_updates={name: None},
         )
 
+    def namespace_history(
+        self, namespace: str, *, limit: int | None = None
+    ) -> tuple[NamespaceOp, ...]:
+        """Return *namespace* operation history in BFS order from the current head."""
+        alg = self.algorithm.name
+        entries = self.ref_engine.namespace_history(namespace, limit=limit)
+        return tuple(
+            NamespaceOp(
+                version=_to_digest(alg, digest),
+                parents=tuple(_to_digest(alg, p) for p in ver.parents),
+                refs_root=_to_digest(alg, ver.tree),
+                receipt=(
+                    _to_digest(alg, ver.receipt) if ver.receipt is not None else None
+                ),
+                headers=ver.headers,
+            )
+            for digest, ver in entries
+        )
+
+    def restore_namespace(
+        self,
+        namespace: str,
+        op_digest: Digest,
+        *,
+        headers: Sequence[tuple[str, cbor.Value]] = (),
+        receipt: Digest | None = None,
+    ) -> Digest:
+        """Forward-commit *namespace* to the tree and attachments of *op_digest*."""
+        alg = self.algorithm.name
+        raw_op = _raw_digest(op_digest, alg)
+        raw_receipt = _raw_digest(receipt, alg) if receipt is not None else None
+        new_raw = self.ref_engine.restore_namespace(
+            namespace,
+            raw_op,
+            headers=headers,
+            receipt=raw_receipt,
+        )
+        return _to_digest(alg, new_raw)
+
+    # ---- DAG & delta pack operations ----
+
+    def merge_base(self, v1: Digest, v2: Digest) -> tuple[Digest, ...]:
+        """Return sorted maximal common ancestors of `SRV1` versions *v1* and *v2*."""
+        from livery.strongroom._dag import merge_base as _merge_base
+
+        alg = self.algorithm.name
+        raw1 = _raw_digest(v1, alg)
+        raw2 = _raw_digest(v2, alg)
+        return tuple(_to_digest(alg, d) for d in _merge_base(self.engine, raw1, raw2))
+
+    def missing_objects(
+        self,
+        want_roots: Sequence[Digest],
+        *,
+        have_roots: Sequence[Digest] = (),
+    ) -> tuple[Digest, ...]:
+        """Return post-order digests reachable from *want_roots* minus *have_roots*."""
+        from livery.strongroom._bundle import missing_objects as _missing_objects
+
+        alg = self.algorithm.name
+        raw_want = tuple(_raw_digest(d, alg) for d in want_roots)
+        raw_have = tuple(_raw_digest(d, alg) for d in have_roots)
+        return tuple(
+            _to_digest(alg, d)
+            for d in _missing_objects(self.engine, raw_want, have_roots=raw_have)
+        )
+
+    def export_pack(
+        self,
+        want_roots: Sequence[Digest],
+        *,
+        have_roots: Sequence[Digest] = (),
+    ) -> bytes:
+        """Export a self-contained `.pack` for *want_roots* minus *have_roots*."""
+        from livery.strongroom._bundle import export_pack as _export_pack
+
+        alg = self.algorithm.name
+        raw_want = tuple(_raw_digest(d, alg) for d in want_roots)
+        raw_have = tuple(_raw_digest(d, alg) for d in have_roots)
+        return _export_pack(self.engine, raw_want, have_roots=raw_have)
+
+    def import_pack(self, pack_bytes: bytes) -> ImportReport:
+        """Verify and import a self-contained `.pack` into this store."""
+        from livery.strongroom._bundle import import_pack as _import_pack
+
+        return _import_pack(self.engine, pack_bytes)
+
     # ---- Sweep ----
 
     def sweep(
@@ -1297,6 +1396,7 @@ __all__ = [
     "Manifest",
     "MutationClass",
     "Namespace",
+    "NamespaceOp",
     "ObjectState",
     "RefRecord",
     "ScrubReport",

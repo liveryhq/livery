@@ -308,7 +308,7 @@ Depends on: Phase 1, Phase 2, Phase 4
 
 ### Phase 4: Namespace operation log (`undo`), `SRV1` `merge_base`, and delta-pack exchange
 
-Status: pending
+Status: landed
 Depends on: none
 
 #### Deliverables

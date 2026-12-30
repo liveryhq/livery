@@ -18,3 +18,23 @@ Per-ref metadata lives in `Version.attachments["ref_meta"]`, backed by an
 - In-process writers on the same namespace coalesce through a group commit
   batcher into one merged `Version` and one flush barrier.
 - Dirty pack arenas seal before any head swap moves a ref.
+
+## Operation log and forward-committing undo
+
+- `RefEngine.namespace_history(namespace, *, limit=None)` and
+  `Store.namespace_history(namespace, *, limit=None)` walk backwards from
+  `refs/<namespace>` over `Version.parents` in deduplicated BFS order.
+- Traversal stops cleanly at missing parents and at `index/pruned/*.cbor` cut
+  digests without loading pruned objects. A negative `limit` fails with
+  `FormatError(code="out_of_range")`.
+- `RefEngine.restore_namespace(namespace, op_digest, *, headers=(), receipt=None)`
+  and `Store.restore_namespace(...)` perform forward-committing undo: under
+  `refs/<namespace>.lock`, they verify `op_digest` decodes as an `SRV1`
+  `Version`, seal the object engine, write a new `SRV1` `Version` reusing the
+  target's `tree` and `attachments` (including `ref_meta`) with
+  `parents = (current_head,)` (or `()` when the namespace has no head), seal
+  again, and atomically replace `refs/<namespace>`.
+- `merge_base(engine, v1, v2)` and `Store.merge_base(v1, v2)` return the sorted
+  maximal common ancestors of two `SRV1` versions, stopping cleanly at pruned
+  cuts and missing parents. Criss-cross merges return all maximal common
+  ancestors.

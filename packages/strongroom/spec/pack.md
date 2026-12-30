@@ -22,3 +22,23 @@
 6. 32-byte trailer digest over all preceding bytes.
 
 CRC-32C uses the reflected Castagnoli polynomial `0x82F63B78`.
+
+## Delta discovery and streaming `.pack` transfer
+
+- `missing_objects(engine, want_roots, *, have_roots=())` computes the local
+  reachable closure of `have_roots` (skipping absent roots and absent generic
+  children) and walks `want_roots` in deterministic post-order DFS (children
+  before parents), immediately pruning any digest already in `have` or already
+  visited without descending into its children.
+- `export_pack(engine, want_roots, *, have_roots=())` seals the engine, encodes
+  the missing closure into a self-contained `.pack` with zero external delta
+  base references, and returns the raw `.pack` bytes (a valid 0-entry `.pack`
+  when nothing is missing).
+- `import_pack(engine, pack_bytes)` validates the pack header, trailer digest,
+  record alignment and padding, payload decompression (refusing unresolved or
+  external dict/delta base references), content digests, and structured object
+  encodings (`SRV1`, `SRT1`, `SRP1`, `SRR1`, `SRA1`). Empty packs return
+  `ImportReport(imported=0, pack_name=None)` without writing files. Non-empty
+  packs rebuild the canonical `.idx`, write `objects/pack/<pack_digest>.pack`
+  and `.idx` with `if_none_match=True` under `writer_lease()` and `_seal_lock`,
+  and rebuild `index/midx`.
