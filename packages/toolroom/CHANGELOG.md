@@ -5,6 +5,22 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
+## [0.18.0] - 2026-12-30
+
+### Added
+
+- Add inheritable workspace license and rust-version settings by @willemkokke
+- Switch signed index envelopes to pointer.cbor and keys.cbor by @willemkokke
+- Adopt 8-host ABI taxonomy, ELF inspection, and unified Requirement by @willemkokke
+- Freeze snake_case record and surface IR, 5-kind taxonomy, and hermetic runtimes by @willemkokke
+- Replace JSON state files with atomic state.cbor, delete legacy shims, and add arm64 PE trampoline by @willemkokke
+- Add root leases, toolroom gc, fail-closed PolicyDenied, and strict-sources by @willemkokke
+- Complete pre-release review hardening, bun-lock supply, unified Home, and Surface IR freeze by @willemkokke
+
+### Changed
+
+- Freeze specification, error taxonomy, golden vectors, and fix link replacement by @willemkokke
+
 ## [0.17.0] - 2026-12-28
 
 ### Added

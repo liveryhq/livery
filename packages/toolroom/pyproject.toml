@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-toolroom"
-version = "0.17.0"
+version = "0.18.0"
 description = "The pinned tool store over strongroom: specs, a machine-wide home, verified installs, and CLI stubs."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
