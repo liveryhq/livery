@@ -43,10 +43,10 @@ ErrorCode: TypeAlias = Literal[
 ]
 """Closed snake_case error code shared with Rust ``livery_cbor::CodecError``."""
 
-ReadableBuffer: TypeAlias = bytes | bytearray | memoryview[int]
+ReadableBuffer: TypeAlias = "bytes | bytearray | memoryview[int]"
 """Buffer types accepted by decoders and validators."""
 
-WriteableBuffer: TypeAlias = bytearray | memoryview[int]
+WriteableBuffer: TypeAlias = "bytearray | memoryview[int]"
 """Mutable byte buffer types accepted by ``encode_into`` and ``Writer.finish_into``."""
 
 
