@@ -107,11 +107,6 @@ impl PyRaw {
     }
 
     #[getter]
-    fn data<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, &self.bytes)
-    }
-
-    #[getter]
     fn kind(&self) -> &'static str {
         kind_name(self.kind)
     }

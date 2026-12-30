@@ -82,7 +82,7 @@ def test_refuses_every_golden_refusal_vector(case: dict[str, Any]) -> None:
             pytest.raises(cbor.CodecError) as exc_info,
             cbor.Reader(raw_bytes) as reader,
         ):
-            reader.skip_item()
+            reader.skip()
         assert exc_info.value.code == case["code"]
     else:
         with pytest.raises(cbor.CodecError) as exc_info:
@@ -98,7 +98,6 @@ def test_round_trips_and_validates_every_positive_vector(case: dict[str, Any]) -
     data = _hex(case["hex"])
     cbor.validate(data)
     raw = cbor.Raw(data)
-    assert raw.data == data
     assert bytes(raw) == data
     assert len(raw) == len(data)
     decoded = cbor.decode(data)
@@ -111,7 +110,7 @@ def test_round_trips_and_validates_every_positive_vector(case: dict[str, Any]) -
         buf = bytearray(len(data))
         assert cbor.encode_into(decoded, buf) == len(data)
         assert bytes(buf) == data
-        assert cbor.decode(raw.data) == decoded or (
+        assert cbor.decode(bytes(raw)) == decoded or (
             isinstance(decoded, float) and math.isnan(decoded)
         )
         with cbor.Reader(data) as reader:

@@ -19,27 +19,28 @@ use crate::float::{
 use crate::value::deep_nested_array;
 #[cfg(feature = "alloc")]
 use crate::{
-    CborInt, CodecError, ConstWriter, INT_MAX, INT_MIN, ItemKind, MAX_DEPTH, Map, Reader, Token,
-    Value, WalkReader, Writer, canonical_key_cmp, canonical_key_cmp_bytes, const_canonical_key_cmp,
-    const_canonical_key_cmp_bytes, decode, encode, encode_into, encode_into_slice, encoded_len,
-    is_canonical_key_order,
+    CodecError, ConstWriter, INT_MAX, INT_MIN, ItemKind, MAX_DEPTH, Map, Reader, Token, Value,
+    WalkReader, Writer, canonical_key_cmp, const_canonical_key_cmp, const_canonical_key_cmp_bytes,
+    decode, encode, encode_into, encode_into_slice, encoded_len, is_canonical_key_order,
 };
 #[cfg(not(feature = "alloc"))]
 use crate::{
-    CborInt, CodecError, ConstWriter, ItemKind, Reader, Token, WalkReader, Writer,
-    canonical_key_cmp, canonical_key_cmp_bytes, const_canonical_key_cmp,
-    const_canonical_key_cmp_bytes, is_canonical_key_order,
+    CodecError, ConstWriter, ItemKind, Reader, Token, WalkReader, Writer, canonical_key_cmp,
+    const_canonical_key_cmp, const_canonical_key_cmp_bytes, is_canonical_key_order,
 };
 
 #[test]
 fn canonical_key_order_is_length_then_utf8_bytes() {
-    assert_eq!(canonical_key_cmp("z", "aa"), core::cmp::Ordering::Less);
-    assert_eq!(canonical_key_cmp("aa", "z"), core::cmp::Ordering::Greater);
-    assert_eq!(canonical_key_cmp("b", "z"), core::cmp::Ordering::Less);
-    assert_eq!(canonical_key_cmp("z", "b"), core::cmp::Ordering::Greater);
-    assert_eq!(canonical_key_cmp("z", "é"), core::cmp::Ordering::Less);
+    assert_eq!(canonical_key_cmp(b"z", b"aa"), core::cmp::Ordering::Less);
+    assert_eq!(canonical_key_cmp(b"aa", b"z"), core::cmp::Ordering::Greater);
+    assert_eq!(canonical_key_cmp(b"b", b"z"), core::cmp::Ordering::Less);
+    assert_eq!(canonical_key_cmp(b"z", b"b"), core::cmp::Ordering::Greater);
     assert_eq!(
-        canonical_key_cmp("same", "same"),
+        canonical_key_cmp(b"z", "é".as_bytes()),
+        core::cmp::Ordering::Less
+    );
+    assert_eq!(
+        canonical_key_cmp(b"same", b"same"),
         core::cmp::Ordering::Equal
     );
     assert!(is_canonical_key_order(&[]));
@@ -61,27 +62,18 @@ fn canonical_key_order_is_length_then_utf8_bytes() {
         (key_a.as_str(), key_short.as_str()),
     ] {
         assert_eq!(
-            canonical_key_cmp(lhs, rhs),
+            canonical_key_cmp(lhs.as_bytes(), rhs.as_bytes()),
             const_canonical_key_cmp(lhs, rhs)
         );
         assert_eq!(
-            canonical_key_cmp_bytes(lhs.as_bytes(), rhs.as_bytes()),
+            canonical_key_cmp(lhs.as_bytes(), rhs.as_bytes()),
             const_canonical_key_cmp_bytes(lhs.as_bytes(), rhs.as_bytes())
         );
     }
 }
 
 #[test]
-fn cbor_int_and_slice_writer_and_walk_reader_pure_core() {
-    assert_eq!(CborInt::Uint(0).as_i128(), 0);
-    assert_eq!(CborInt::Uint(u64::MAX).as_u64(), Some(u64::MAX));
-    assert_eq!(CborInt::Uint(u64::MAX).as_i64(), None);
-    assert_eq!(CborInt::Uint(42).as_i64(), Some(42));
-    assert_eq!(CborInt::Nint(0).as_i128(), -1);
-    assert_eq!(CborInt::Nint(0).as_u64(), None);
-    assert_eq!(CborInt::Nint(i64::MAX as u64).as_i64(), Some(i64::MIN));
-    assert_eq!(CborInt::Nint(u64::MAX).as_i64(), None);
-
+fn slice_writer_and_walk_reader_pure_core() {
     let mut empty = [];
     let mut w = Writer::new_slice(&mut empty);
     assert!(matches!(
@@ -173,17 +165,14 @@ fn cbor_int_and_slice_writer_and_walk_reader_pure_core() {
     ]);
     assert_eq!(walker_all.offset(), 0);
     assert_eq!(walker_all.depth(), 0);
-    assert_eq!(walker_all.remaining().len(), 11);
+    assert_eq!(walker_all.remaining_bytes().len(), 11);
     assert!(matches!(
         walker_all.next_token(),
         Ok(Some(Token::Array { len: 6, .. }))
     ));
     assert_eq!(walker_all.next_token(), Ok(Some(Token::Null)));
     assert_eq!(walker_all.next_token(), Ok(Some(Token::Bool(true))));
-    assert_eq!(
-        walker_all.next_token(),
-        Ok(Some(Token::Int(CborInt::Uint(1))))
-    );
+    assert_eq!(walker_all.next_token(), Ok(Some(Token::Int(1))));
     assert_eq!(walker_all.next_token(), Ok(Some(Token::Float(1.0))));
     assert_eq!(walker_all.next_token(), Ok(Some(Token::Bytes(&[0x09]))));
     assert_eq!(walker_all.next_token(), Ok(Some(Token::Text("x"))));
@@ -205,7 +194,7 @@ fn cbor_int_and_slice_writer_and_walk_reader_pure_core() {
         walker_dup.next_token(),
         Ok(Some(Token::Map {
             len: 2,
-            bounded_cap: 2
+            bounded_capacity: 2
         }))
     ));
     assert_eq!(walker_dup.next_token(), Ok(Some(Token::MapKey("a"))));
@@ -688,8 +677,8 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
         ),
         (
             CodecError::Truncated {
-                wanted: 10,
-                left: 1,
+                expected: 10,
+                actual: 1,
                 offset: 0,
             },
             "truncated",
@@ -717,7 +706,7 @@ fn encode_and_decode_cover_all_head_widths_and_errors() {
         (
             CodecError::UnexpectedKind {
                 expected: ItemKind::Bool,
-                found: ItemKind::Text,
+                actual: ItemKind::Text,
                 offset: 3,
             },
             "unexpected_kind",
@@ -998,7 +987,7 @@ fn encoded_len_covers_all_variants_and_depth_limits() {
     let spilled_bytes = encode(&deep_arr_map_spill).unwrap();
     assert_eq!(decode(&spilled_bytes).unwrap(), deep_arr_map_spill);
     let mut r_spill = Reader::new(&spilled_bytes);
-    r_spill.skip_item().unwrap();
+    r_spill.skip().unwrap();
     r_spill.finish().unwrap();
 
     // WalkReader struct size stays compact (< 512 bytes under `alloc`) and handles
@@ -1075,7 +1064,7 @@ fn encoded_len_covers_all_variants_and_depth_limits() {
 fn reader_covers_getters_errors_rewinding_and_depth_limits() {
     let r = Reader::new(&[]);
     assert!(r.is_eof());
-    assert_eq!(r.remaining(), &[] as &[u8]);
+    assert_eq!(r.remaining_bytes(), &[] as &[u8]);
     assert!(matches!(r.peek_kind(), Err(CodecError::Truncated { .. })));
     assert!(matches!(r.finish(), Err(CodecError::Truncated { .. })));
 
@@ -1087,7 +1076,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         r.read_null(),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Null,
-            found: ItemKind::Int,
+            actual: ItemKind::Int,
             offset: 0
         })
     );
@@ -1095,7 +1084,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         r.read_bool(),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Bool,
-            found: ItemKind::Int,
+            actual: ItemKind::Int,
             offset: 0
         })
     );
@@ -1103,7 +1092,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         r.read_f64(),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Float,
-            found: ItemKind::Int,
+            actual: ItemKind::Int,
             offset: 0
         })
     );
@@ -1111,7 +1100,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         r.read_bytes(),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Bytes,
-            found: ItemKind::Int,
+            actual: ItemKind::Int,
             offset: 0
         })
     );
@@ -1119,7 +1108,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         r.read_str(),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Text,
-            found: ItemKind::Int,
+            actual: ItemKind::Int,
             offset: 0
         })
     );
@@ -1127,7 +1116,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         r.read_array(),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Array,
-            found: ItemKind::Int,
+            actual: ItemKind::Int,
             offset: 0
         })
     ));
@@ -1135,7 +1124,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         r.read_map(),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Map,
-            found: ItemKind::Int,
+            actual: ItemKind::Int,
             offset: 0
         })
     ));
@@ -1152,7 +1141,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         r.read_i128(),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Int,
-            found: ItemKind::Null,
+            actual: ItemKind::Null,
             offset: 0
         })
     );
@@ -1160,7 +1149,7 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
         r.read_f64(),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Float,
-            found: ItemKind::Null,
+            actual: ItemKind::Null,
             offset: 0
         })
     );
@@ -1271,29 +1260,32 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
     assert!(!arr.is_empty());
     assert_eq!(arr.remaining(), 15);
     assert!(arr.bounded_capacity() <= 15);
-    arr.read_null().unwrap();
-    assert_eq!(arr.read_bool(), Ok(true));
-    assert_eq!(arr.read_u64(), Ok(1));
-    assert_eq!(arr.read_i64(), Ok(-2));
-    assert_eq!(arr.read_i128(), Ok(INT_MAX));
-    assert_eq!(arr.read_f64(), Ok(1.5));
-    assert_eq!(arr.read_bytes(), Ok(&[7][..]));
-    assert_eq!(arr.read_str(), Ok("ok"));
-    assert_eq!(arr.read_raw_item(), Ok(&[0x41, 0x08][..]));
-    assert_eq!(arr.read_byte_array::<4>(), Ok(&[1, 2, 3, 4]));
-    assert_eq!(arr.read_cbor_int(), Ok(CborInt::Uint(123)));
-    assert_eq!(arr.read_value(), Ok(Value::Map(Map::new())));
-    arr.skip_item().unwrap();
-    let nested_arr = arr.read_array().unwrap();
+    arr.item().unwrap().read_null().unwrap();
+    assert_eq!(arr.item().unwrap().read_bool(), Ok(true));
+    assert_eq!(arr.item().unwrap().read_u64(), Ok(1));
+    assert_eq!(arr.item().unwrap().read_i64(), Ok(-2));
+    assert_eq!(arr.item().unwrap().read_i128(), Ok(INT_MAX));
+    assert_eq!(arr.item().unwrap().read_f64(), Ok(1.5));
+    assert_eq!(arr.item().unwrap().read_bytes(), Ok(&[7][..]));
+    assert_eq!(arr.item().unwrap().read_str(), Ok("ok"));
+    assert_eq!(arr.item().unwrap().read_raw(), Ok(&[0x41, 0x08][..]));
+    assert_eq!(
+        arr.item().unwrap().read_byte_array::<4>(),
+        Ok(&[1, 2, 3, 4])
+    );
+    assert_eq!(arr.item().unwrap().read_i128(), Ok(123));
+    assert_eq!(arr.item().unwrap().read_value(), Ok(Value::Map(Map::new())));
+    arr.item().unwrap().skip().unwrap();
+    let nested_arr = arr.item().unwrap().read_array().unwrap();
     assert!(nested_arr.is_empty());
     nested_arr.finish().unwrap();
-    let nested_map = arr.read_map().unwrap();
+    let nested_map = arr.item().unwrap().read_map().unwrap();
     assert!(nested_map.is_empty());
     nested_map.finish().unwrap();
     assert_eq!(arr.remaining(), 0);
     assert!(matches!(arr.next_item(), Ok(None)));
     assert!(matches!(
-        arr.read_null(),
+        arr.item(),
         Err(CodecError::ContainerLengthMismatch { .. })
     ));
     arr.finish().unwrap();
@@ -1329,18 +1321,19 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
     assert_eq!(mr.len(), 2);
     assert!(!mr.is_empty());
     assert_eq!(mr.remaining(), 2);
+    let (k0, _vr0) = mr.next_entry().unwrap().unwrap();
+    assert_eq!(k0, "b");
     assert!(matches!(
-        mr.value_reader(),
+        mr.next_entry(),
         Err(CodecError::ContainerLengthMismatch { .. })
     ));
-    assert_eq!(mr.next_key_str(), Ok(Some("b")));
+    let mut r = Reader::new(&[0xa2, 0x61, 0x62, 0x01, 0x61, 0x61, 0x02]);
+    let mut mr = r.read_map().unwrap();
+    let (k0, vr0) = mr.next_entry().unwrap().unwrap();
+    assert_eq!(k0, "b");
+    assert_eq!(vr0.read_u64(), Ok(1));
     assert!(matches!(
-        mr.next_key_str(),
-        Err(CodecError::ContainerLengthMismatch { .. })
-    ));
-    assert_eq!(mr.value_reader().unwrap().read_u64(), Ok(1));
-    assert!(matches!(
-        mr.next_key_str(),
+        mr.next_entry(),
         Err(CodecError::MapKeysNotSorted { offset: 4 })
     ));
     assert!(matches!(
@@ -1350,7 +1343,8 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
 
     let mut r = Reader::new(&[0xa1, 0x61, 0x61, 0x01]);
     let mut mr = r.read_map().unwrap();
-    assert_eq!(mr.next_key_str(), Ok(Some("a")));
+    let (k, _vr) = mr.next_entry().unwrap().unwrap();
+    assert_eq!(k, "a");
     assert!(matches!(
         mr.finish(),
         Err(CodecError::ContainerLengthMismatch { .. })
@@ -1367,26 +1361,26 @@ fn reader_covers_getters_errors_rewinding_and_depth_limits() {
 
     // raw skip on malformed nested map, nested empty containers, and MAX_DEPTH = 512.
     let mut r = Reader::new(&[0x82, 0x80, 0xa0]);
-    r.skip_item().unwrap();
+    r.skip().unwrap();
     r.finish().unwrap();
 
     let mut r = Reader::new(&[0xa2, 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]);
     assert!(matches!(
-        r.skip_item(),
+        r.skip(),
         Err(CodecError::DuplicateMapKey { offset: 4 })
     ));
 
     let mut arr_ok = vec![0x81; MAX_DEPTH];
     arr_ok.push(0x01);
     let mut r = Reader::new(&arr_ok);
-    assert_eq!(r.read_raw_item(), Ok(arr_ok.as_slice()));
+    assert_eq!(r.read_raw(), Ok(arr_ok.as_slice()));
     r.finish().unwrap();
 
     let mut arr_too_deep = vec![0x81; MAX_DEPTH + 1];
     arr_too_deep.push(0x01);
     let mut r = Reader::new(&arr_too_deep);
     assert_eq!(
-        r.skip_item(),
+        r.skip(),
         Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH })
     );
 
@@ -1437,7 +1431,7 @@ fn writer_covers_all_methods_rollbacks_and_depth_limits() {
         a.write_bytes(&[1, 2])?;
         a.write_str("hi")?;
         a.write_value(&Value::from(9))?;
-        a.write_raw_item(&[0xf5])?;
+        a.write_raw(&[0xf5])?;
         a.write_array(1, |inner| {
             inner.write_map(0, |m| {
                 assert!(m.is_empty());
@@ -1600,10 +1594,10 @@ fn writer_covers_all_methods_rollbacks_and_depth_limits() {
 
     let mut w = Writer::new(&mut out);
     assert_eq!(
-        w.write_array(1, |a| a.write_raw_item(&vec![0x81; MAX_DEPTH - 1])),
+        w.write_array(1, |a| a.write_raw(&vec![0x81; MAX_DEPTH - 1])),
         Err(CodecError::Truncated {
-            wanted: 1,
-            left: 0,
+            expected: 1,
+            actual: 0,
             offset: MAX_DEPTH - 1
         })
     );
@@ -1613,7 +1607,7 @@ fn writer_covers_all_methods_rollbacks_and_depth_limits() {
     raw_depth.push(0x01);
     let mut w = Writer::new(&mut out);
     assert_eq!(
-        w.write_array(1, |a| a.write_raw_item(&raw_depth)),
+        w.write_array(1, |a| a.write_raw(&raw_depth)),
         Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH })
     );
     assert!(out.is_empty());
@@ -1650,7 +1644,7 @@ fn writer_covers_all_methods_rollbacks_and_depth_limits() {
     let mut val_buf = [0_u8; 4];
     let mut ws = Writer::new_slice(&mut val_buf);
     ws.write_value(&Value::from(42)).unwrap();
-    assert_eq!(ws.finish_len(), Ok(2));
+    assert_eq!(ws.finish(), Ok(2));
     assert_eq!(&val_buf[..2], &[0x18, 0x2a]);
     let mut small_val_buf = [0_u8; 1];
     let mut ws = Writer::new_slice(&mut small_val_buf);
@@ -1682,7 +1676,7 @@ fn const_writer_round_trips_and_refuses_invalid_sequences() {
         cw.try_key("a"),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Map,
-            found: ItemKind::Text,
+            actual: ItemKind::Text,
             offset: 0
         })
     );
@@ -1695,7 +1689,7 @@ fn const_writer_round_trips_and_refuses_invalid_sequences() {
         cw.try_key("b"),
         Err(CodecError::UnexpectedKind {
             expected: ItemKind::Map,
-            found: ItemKind::Text,
+            actual: ItemKind::Text,
             offset: 3
         })
     );
@@ -1819,8 +1813,8 @@ fn const_writer_round_trips_and_refuses_invalid_sequences() {
     assert_eq!(int_cw.try_i64(-25), Ok(()));
     assert_eq!(&int_cw.try_finish().unwrap().0[..2], &[0x38, 0x18]);
 
-    // Chainable finish_len / finish_array / finish on happy path (covers all builders at runtime).
-    assert_eq!(ConstWriter::<4>::new().null().finish_len(), 1);
+    // Chainable finish_array / finish on happy path (covers all builders at runtime).
+    assert_eq!(ConstWriter::<4>::new().null().finish().1, 1);
     assert_eq!(ConstWriter::<1>::new().bool(true).finish_array(), [0xf5]);
     let (chain_buf, chain_len) = ConstWriter::<32>::new()
         .begin_array(5)

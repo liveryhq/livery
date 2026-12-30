@@ -1,18 +1,9 @@
 use livery_cbor::{
-    CborInt, CodecError, ConstWriter, Reader, Token, WalkReader, Writer, canonical_key_cmp,
-    canonical_key_cmp_bytes, const_canonical_key_cmp, const_canonical_key_cmp_bytes, head_len,
+    CodecError, ConstWriter, Reader, Token, WalkReader, Writer, canonical_key_cmp, head_len,
     is_canonical_key_order,
 };
 
 const _: () = {
-    assert!(matches!(
-        const_canonical_key_cmp("z", "aa"),
-        core::cmp::Ordering::Less
-    ));
-    assert!(matches!(
-        const_canonical_key_cmp_bytes(b"aa", b"z"),
-        core::cmp::Ordering::Greater
-    ));
     assert!(is_canonical_key_order(&[]));
     assert!(is_canonical_key_order(&["v"]));
     assert!(is_canonical_key_order(&[
@@ -53,7 +44,8 @@ const CONST_FRAME_LEN: usize = ConstWriter::<64>::new()
     .str("ok")
     .key("dd")
     .i128(1_i128 << 63)
-    .finish_len();
+    .finish()
+    .1;
 
 const CONST_FRAME: [u8; CONST_FRAME_LEN] = ConstWriter::<CONST_FRAME_LEN>::new()
     .begin_map(5)
@@ -86,26 +78,24 @@ fn pure_core_streaming_round_trip_and_bounds() {
             m.write_str("name", "core")
         })
         .unwrap();
-        w.finish_len().unwrap()
+        w.finish().unwrap()
     };
 
     let mut r = Reader::new(&buf[..written]);
     let mut mr = r.read_map().unwrap();
     assert!(mr.bounded_capacity() <= 4);
-    assert_eq!(mr.next_key_str(), Ok(Some("fp")));
-    assert_eq!(
-        mr.value_reader().unwrap().read_byte_array::<32>(),
-        Ok(&digest)
-    );
-    assert_eq!(mr.next_key_str(), Ok(Some("ok")));
-    assert_eq!(
-        mr.value_reader().unwrap().read_cbor_int(),
-        Ok(CborInt::Uint(1))
-    );
-    assert_eq!(mr.next_key_str(), Ok(Some("flag")));
-    assert_eq!(mr.value_reader().unwrap().read_bool(), Ok(true));
-    assert_eq!(mr.next_key_str(), Ok(Some("name")));
-    assert_eq!(mr.value_reader().unwrap().read_str(), Ok("core"));
+    let (k0, v0) = mr.next_entry().unwrap().unwrap();
+    assert_eq!(k0, "fp");
+    assert_eq!(v0.read_byte_array::<32>(), Ok(&digest));
+    let (k1, v1) = mr.next_entry().unwrap().unwrap();
+    assert_eq!(k1, "ok");
+    assert_eq!(v1.read_i128(), Ok(1));
+    let (k2, v2) = mr.next_entry().unwrap().unwrap();
+    assert_eq!(k2, "flag");
+    assert_eq!(v2.read_bool(), Ok(true));
+    let (k3, v3) = mr.next_entry().unwrap().unwrap();
+    assert_eq!(k3, "name");
+    assert_eq!(v3.read_str(), Ok("core"));
     mr.finish().unwrap();
     assert_eq!(r.offset(), written);
     r.finish().unwrap();
@@ -119,7 +109,7 @@ fn pure_core_streaming_round_trip_and_bounds() {
     assert_eq!(walker.next_token(), Ok(Some(Token::MapKey("fp"))));
     assert_eq!(walker.next_token(), Ok(Some(Token::Bytes(&digest))));
     assert_eq!(walker.next_token(), Ok(Some(Token::MapKey("ok"))));
-    assert_eq!(walker.next_token(), Ok(Some(Token::Int(CborInt::Uint(1)))));
+    assert_eq!(walker.next_token(), Ok(Some(Token::Int(1))));
     assert_eq!(walker.next_token(), Ok(Some(Token::MapKey("flag"))));
     assert_eq!(walker.next_token(), Ok(Some(Token::Bool(true))));
     assert_eq!(walker.next_token(), Ok(Some(Token::MapKey("name"))));
@@ -127,7 +117,7 @@ fn pure_core_streaming_round_trip_and_bounds() {
     assert_eq!(walker.next_token(), Ok(None));
     assert_eq!(walker.depth(), 0);
     assert_eq!(walker.offset(), written);
-    assert!(walker.remaining().is_empty());
+    assert!(walker.remaining_bytes().is_empty());
 
     let mut tiny = [0xaa_u8; 2];
     let mut w = Writer::new_slice(&mut tiny);
@@ -137,28 +127,33 @@ fn pure_core_streaming_round_trip_and_bounds() {
     ));
     assert_eq!(w.bytes_written(), 0);
 
-    assert_eq!(
-        canonical_key_cmp("z", "aa"),
-        canonical_key_cmp_bytes(b"z", b"aa")
-    );
+    assert_eq!(canonical_key_cmp(b"z", b"aa"), core::cmp::Ordering::Less);
 
     let mut cr = Reader::new(&CONST_FRAME);
     let mut cm = cr.read_map().unwrap();
-    assert_eq!(cm.next_key_str(), Ok(Some("z")));
-    assert_eq!(cm.value_reader().unwrap().read_u64(), Ok(42));
-    assert_eq!(cm.next_key_str(), Ok(Some("aa")));
-    assert_eq!(cm.value_reader().unwrap().read_i64(), Ok(-1));
-    assert_eq!(cm.next_key_str(), Ok(Some("bb")));
-    let mut ca = cm.value_reader().unwrap().read_array().unwrap();
-    assert_eq!(ca.read_null(), Ok(()));
-    assert_eq!(ca.read_bool(), Ok(true));
-    assert_eq!(ca.read_f64().unwrap().to_bits(), (-0.0_f64).to_bits());
-    assert_eq!(ca.read_bytes(), Ok(&[0xde, 0xad][..]));
+    let (ck0, cv0) = cm.next_entry().unwrap().unwrap();
+    assert_eq!(ck0, "z");
+    assert_eq!(cv0.read_u64(), Ok(42));
+    let (ck1, cv1) = cm.next_entry().unwrap().unwrap();
+    assert_eq!(ck1, "aa");
+    assert_eq!(cv1.read_i64(), Ok(-1));
+    let (ck2, cv2) = cm.next_entry().unwrap().unwrap();
+    assert_eq!(ck2, "bb");
+    let mut ca = cv2.read_array().unwrap();
+    assert_eq!(ca.item().unwrap().read_null(), Ok(()));
+    assert_eq!(ca.item().unwrap().read_bool(), Ok(true));
+    assert_eq!(
+        ca.item().unwrap().read_f64().unwrap().to_bits(),
+        (-0.0_f64).to_bits()
+    );
+    assert_eq!(ca.item().unwrap().read_bytes(), Ok(&[0xde, 0xad][..]));
     ca.finish().unwrap();
-    assert_eq!(cm.next_key_str(), Ok(Some("cc")));
-    assert_eq!(cm.value_reader().unwrap().read_str(), Ok("ok"));
-    assert_eq!(cm.next_key_str(), Ok(Some("dd")));
-    assert_eq!(cm.value_reader().unwrap().read_i128(), Ok(1_i128 << 63));
+    let (ck3, cv3) = cm.next_entry().unwrap().unwrap();
+    assert_eq!(ck3, "cc");
+    assert_eq!(cv3.read_str(), Ok("ok"));
+    let (ck4, cv4) = cm.next_entry().unwrap().unwrap();
+    assert_eq!(ck4, "dd");
+    assert_eq!(cv4.read_i128(), Ok(1_i128 << 63));
     cm.finish().unwrap();
     cr.finish().unwrap();
 

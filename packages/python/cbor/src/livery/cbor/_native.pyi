@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from types import TracebackType
 from typing import Any, final
 
-from livery.cbor._errors import ItemKind, ReadableBuffer, WriteableBuffer
+from livery.cbor._errors import ItemKind, ReadableBuffer, WritableBuffer
 
 __all__ = [
     "CANONICAL_NAN",
@@ -48,11 +48,6 @@ class Raw:
 
     def __new__(cls, data: ReadableBuffer) -> Raw:
         """Validate *data* as a single canonical CBOR item and store it."""
-        ...
-
-    @property
-    def data(self) -> bytes:
-        """The validated canonical CBOR bytes."""
         ...
 
     @property
@@ -102,7 +97,7 @@ class Reader:
         ...
 
     @property
-    def remaining(self) -> bytes:
+    def remaining_bytes(self) -> bytes:
         """Unconsumed bytes remaining in the backing buffer."""
         ...
 
@@ -151,7 +146,7 @@ class Reader:
         """Validate and capture one complete item as a ``Raw`` handle."""
         ...
 
-    def skip_item(self) -> None:
+    def skip(self) -> None:
         """Validate and skip one complete item."""
         ...
 
@@ -185,18 +180,8 @@ class ArrayReader:
     """Streaming cursor over the elements of a definite-length CBOR array."""
 
     @property
-    def len(self) -> int:
-        """Total declared element count."""
-        ...
-
-    @property
     def remaining(self) -> int:
         """Number of elements not yet consumed."""
-        ...
-
-    @property
-    def is_empty(self) -> bool:
-        """Whether the declared element count is zero."""
         ...
 
     def peek_kind(self) -> ItemKind:
@@ -239,7 +224,7 @@ class ArrayReader:
         """Validate and capture the next element as a ``Raw`` handle."""
         ...
 
-    def skip_item(self) -> None:
+    def skip(self) -> None:
         """Validate and skip the next element."""
         ...
 
@@ -289,18 +274,8 @@ class MapReader:
     """Streaming cursor over the entries of a definite-length CBOR map."""
 
     @property
-    def len(self) -> int:
-        """Total declared entry count."""
-        ...
-
-    @property
     def remaining(self) -> int:
         """Number of entries not yet started."""
-        ...
-
-    @property
-    def is_empty(self) -> bool:
-        """Whether the declared entry count is zero."""
         ...
 
     def next_key(self) -> str | None:
@@ -347,7 +322,7 @@ class MapReader:
         """Validate and capture the current entry value as a ``Raw`` handle."""
         ...
 
-    def skip_item(self) -> None:
+    def skip(self) -> None:
         """Validate and skip the current entry value."""
         ...
 
@@ -453,7 +428,7 @@ class Writer:
         """Finalize the writer and return a pre-validated ``Raw`` handle."""
         ...
 
-    def finish_into(self, buffer: WriteableBuffer, *, offset: int = 0) -> int:
+    def finish_into(self, buffer: WritableBuffer, *, offset: int = 0) -> int:
         """Finalize the writer directly into *buffer* starting at *offset*."""
         ...
 
@@ -473,11 +448,6 @@ class Writer:
 @final
 class ArrayWriter:
     """Transactional writer scope for a definite-length CBOR array."""
-
-    @property
-    def length(self) -> int:
-        """Total declared element count."""
-        ...
 
     @property
     def remaining(self) -> int:
@@ -548,11 +518,6 @@ class ArrayWriter:
 @final
 class MapWriter:
     """Transactional writer scope for a definite-length canonical CBOR map."""
-
-    @property
-    def length(self) -> int:
-        """Total declared entry count."""
-        ...
 
     @property
     def remaining(self) -> int:
@@ -632,7 +597,7 @@ def encode(value: Any) -> bytes:
     """Encode *value* deterministically into canonical CBOR bytes."""
     ...
 
-def encode_into(value: Any, buffer: WriteableBuffer, *, offset: int = 0) -> int:
+def encode_into(value: Any, buffer: WritableBuffer, *, offset: int = 0) -> int:
     """Encode *value* directly into mutable *buffer* starting at *offset*."""
     ...
 

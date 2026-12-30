@@ -1,8 +1,6 @@
 use std::cmp::Ordering;
 
-use livery_cbor::{
-    CborInt, CodecError, MAX_DEPTH, Reader, Token, WalkReader, Writer, canonical_key_cmp,
-};
+use livery_cbor::{CodecError, MAX_DEPTH, Reader, Token, WalkReader, Writer, canonical_key_cmp};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PySequence, PyString};
@@ -18,7 +16,7 @@ fn cbor_head_bytes(major: u8, argument: u64) -> ([u8; 9], usize) {
     let mut scratch = [0_u8; 9];
     let mut writer = Writer::new_slice(&mut scratch);
     let _ = writer.write_u64(argument);
-    let len = writer.finish_len().unwrap_or(1);
+    let len = writer.finish().unwrap_or(1);
     scratch[0] |= major << 5;
     (scratch, len)
 }
@@ -75,7 +73,7 @@ pub(crate) fn encode_int_to_vec(value: i128, out: &mut Vec<u8>) {
     let mut scratch = [0_u8; 9];
     let mut writer = Writer::new_slice(&mut scratch);
     let _ = writer.write_i128(value);
-    let written = writer.finish_len().unwrap_or(0);
+    let written = writer.finish().unwrap_or(0);
     out.extend_from_slice(&scratch[..written]);
 }
 
@@ -83,7 +81,7 @@ pub(crate) fn encode_float_to_vec(value: f64, out: &mut Vec<u8>) {
     let mut scratch = [0_u8; 9];
     let mut writer = Writer::new_slice(&mut scratch);
     let _ = writer.write_f64(value);
-    let written = writer.finish_len().unwrap_or(0);
+    let written = writer.finish().unwrap_or(0);
     out.extend_from_slice(&scratch[..written]);
 }
 
@@ -119,14 +117,14 @@ fn collect_sorted_dict_entries<'py>(
         let key_str = extract_backed_utf8(py, key_str_obj)?;
         if sorted
             && let Some((prev, _)) = entries.last()
-            && canonical_key_cmp(prev, &key_str) != Ordering::Less
+            && canonical_key_cmp(prev.as_bytes(), key_str.as_bytes()) != Ordering::Less
         {
             sorted = false;
         }
         entries.push((key_str, val));
     }
     if !sorted {
-        entries.sort_by(|lhs, rhs| canonical_key_cmp(&lhs.0, &rhs.0));
+        entries.sort_by(|lhs, rhs| canonical_key_cmp(lhs.0.as_bytes(), rhs.0.as_bytes()));
     }
     Ok(entries)
 }
@@ -314,14 +312,14 @@ pub(crate) fn encoded_len_py<'py>(
                 let mut scratch = [0_u8; 9];
                 let mut w = Writer::new_slice(&mut scratch);
                 let _ = w.write_i128(n);
-                let len = w.finish_len().unwrap_or(0);
+                let len = w.finish().unwrap_or(0);
                 total = total.saturating_add(len as u64);
             }
             EncodedAtom::Float(v) => {
                 let mut scratch = [0_u8; 9];
                 let mut w = Writer::new_slice(&mut scratch);
                 let _ = w.write_f64(v);
-                let len = w.finish_len().unwrap_or(0);
+                let len = w.finish().unwrap_or(0);
                 total = total.saturating_add(len as u64);
             }
             EncodedAtom::Bytes(bytes) => {
@@ -397,14 +395,14 @@ pub(crate) fn encoded_len_py<'py>(
     }
 }
 
-pub(crate) fn cbor_int_to_py(py: Python<'_>, ci: CborInt) -> PyResult<Py<PyAny>> {
-    if let Some(v) = ci.as_i64() {
+pub(crate) fn i128_to_py(py: Python<'_>, val: i128) -> PyResult<Py<PyAny>> {
+    if let Ok(v) = i64::try_from(val) {
         return Ok(v.into_pyobject(py)?.into_any().unbind());
     }
-    if let Some(v) = ci.as_u64() {
+    if let Ok(v) = u64::try_from(val) {
         return Ok(v.into_pyobject(py)?.into_any().unbind());
     }
-    Ok(ci.as_i128().into_pyobject(py)?.into_any().unbind())
+    Ok(val.into_pyobject(py)?.into_any().unbind())
 }
 
 #[inline]
@@ -469,7 +467,10 @@ pub(crate) fn decode_slice<'a>(
                 pending_keys.push(cached_py_key(py, key, &mut key_cache));
                 continue;
             }
-            Token::Array { len, bounded_cap } => {
+            Token::Array {
+                len,
+                bounded_capacity,
+            } => {
                 if base_depth + stack.len() >= MAX_DEPTH {
                     return Err(codec_err_to_py(
                         py,
@@ -478,7 +479,7 @@ pub(crate) fn decode_slice<'a>(
                 }
                 if len > 0 {
                     stack.push(BuildContainer::Array {
-                        items: Vec::with_capacity(bounded_cap),
+                        items: Vec::with_capacity(bounded_capacity),
                         remaining: len,
                     });
                     continue;
@@ -503,7 +504,7 @@ pub(crate) fn decode_slice<'a>(
             }
             Token::Null => py.None(),
             Token::Bool(flag) => PyBool::new(py, flag).to_owned().into_any().unbind(),
-            Token::Int(ci) => cbor_int_to_py(py, ci)?,
+            Token::Int(val) => i128_to_py(py, val)?,
             Token::Float(val) => PyFloat::new(py, val).into_any().unbind(),
             Token::Bytes(bytes) => PyBytes::new(py, bytes).into_any().unbind(),
             Token::Text(text) => PyString::new(py, text).into_any().unbind(),
@@ -572,7 +573,7 @@ pub(crate) fn validate_py(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<(
     let backing = extract_backing_bytes(py, data)?;
     py.detach(|| -> Result<(), CodecError> {
         let mut reader = Reader::new(backing.as_slice());
-        reader.skip_item()?;
+        reader.skip()?;
         reader.finish()
     })
     .map_err(|err| codec_err_to_py(py, &err))
@@ -601,7 +602,7 @@ pub(crate) fn canonical_key_cmp_py(
     };
     let l = extract_utf8(py, lhs_str_obj)?;
     let r = extract_utf8(py, rhs_str_obj)?;
-    Ok(match canonical_key_cmp(l, r) {
+    Ok(match canonical_key_cmp(l.as_bytes(), r.as_bytes()) {
         Ordering::Less => -1,
         Ordering::Equal => 0,
         Ordering::Greater => 1,
@@ -624,7 +625,7 @@ pub(crate) fn is_canonical_key_order_py(py: Python<'_>, keys: &Bound<'_, PyAny>)
         };
         let text = extract_backed_utf8(py, str_obj)?;
         if let Some(prev_key) = &prev
-            && canonical_key_cmp(prev_key, &text) != Ordering::Less
+            && canonical_key_cmp(prev_key.as_bytes(), text.as_bytes()) != Ordering::Less
         {
             return Ok(false);
         }
@@ -650,7 +651,7 @@ pub(crate) fn canonical_sort_keys_py(
         };
         collected.push(extract_backed_utf8(py, str_obj)?);
     }
-    collected.sort_by(|lhs, rhs| canonical_key_cmp(lhs, rhs));
+    collected.sort_by(|lhs, rhs| canonical_key_cmp(lhs.as_bytes(), rhs.as_bytes()));
     for pair in collected.windows(2) {
         if *pair[0] == *pair[1] {
             return Err(custom_codec_err(

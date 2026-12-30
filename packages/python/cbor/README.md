@@ -18,7 +18,7 @@ with cbor.Writer() as w:
         m.write_entry("aa", 2)
     raw = w.finish_raw()
 
-with cbor.Reader(raw.data) as r:
+with cbor.Reader(bytes(raw)) as r:
     with r.read_map() as m:
         assert list(m) == [("z", 1), ("aa", 2)]
 ```
