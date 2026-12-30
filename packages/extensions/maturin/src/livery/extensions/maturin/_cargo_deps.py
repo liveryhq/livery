@@ -515,6 +515,50 @@ def _link_cargo_caches(overlay_cargo_home: Path) -> tuple[Path, ...]:
     return tuple(linked_sources)
 
 
+def _workspace_lints_toml(root_cargo: Path) -> str:
+    """Render ``[workspace.lints.*]`` from *root_cargo* as ``[lints.*]``."""
+    if not root_cargo.is_file():
+        return ""
+    text = root_cargo.read_text("utf-8")
+    headers = list(_HEADER_RE.finditer(text))
+    blocks: list[str] = []
+    for idx, hdr in enumerate(headers):
+        name = hdr.group(1).strip()
+        if not name.startswith("workspace.lints."):
+            continue
+        end = headers[idx + 1].start() if idx + 1 < len(headers) else len(text)
+        body_lines = [
+            line
+            for line in text[hdr.end() : end].splitlines()
+            if not line.lstrip().startswith("# -- workshop:")
+        ]
+        body = "\n".join(body_lines).strip()
+        blocks.append(f"[{name.removeprefix('workspace.')}]\n{body}\n")
+    return "\n".join(blocks)
+
+
+def _inline_workspace_lints(manifest: Path, root_cargo: Path) -> str | None:
+    """Replace ``[lints] workspace = true`` in *manifest* with ``[lints.*]``."""
+    original = manifest.read_text("utf-8")
+    try:
+        data = tomllib.loads(original)
+    except tomllib.TOMLDecodeError:
+        return None
+    lints = data.get("lints")
+    if not (isinstance(lints, dict) and lints.get("workspace") is True):
+        return None
+    rendered = _workspace_lints_toml(root_cargo)
+    headers = list(_HEADER_RE.finditer(original))
+    for idx, hdr in enumerate(headers):
+        if hdr.group(1).strip() == "lints":
+            end = headers[idx + 1].start() if idx + 1 < len(headers) else len(original)
+            suffix = "\n" if rendered and end < len(original) else ""
+            updated = original[: hdr.start()] + rendered + suffix + original[end:]
+            manifest.write_text(updated, encoding="utf-8")
+            return original
+    return None
+
+
 @contextmanager
 def cargo_paths_aside(
     package: Package,
@@ -522,6 +566,7 @@ def cargo_paths_aside(
     *,
     pinned_floors: Mapping[str, str] | None = None,
     wave_crates: Mapping[str, Path] | None = None,
+    standalone: bool = False,
 ) -> Generator[CargoOverlay]:
     """Set ``publish = true`` workspace Cargo ``path`` deps aside during release builds.
 
@@ -530,54 +575,66 @@ def cargo_paths_aside(
     ``publish = true`` Rust sibling loses its workspace ``path`` and resolves
     from co-released ``.crate`` archives (*wave_crates*, or ``dist/*.crate``)
     or from ``[[registries.cargo]]``, with exact ``=<floor>`` pins when
-    *pinned_floors* is given for floor-proof builds.
+    *pinned_floors* is given for floor-proof builds. When *standalone* is
+    true (e.g. Linux ``cibuildwheel`` containers that copy only *package*),
+    ``[lints] workspace = true`` is temporarily expanded from root
+    ``Cargo.toml``.
 
     Yields:
         `CargoOverlay` holding environment overrides and container mounts.
     """
-    siblings = _sibling_deps(root, package)
-    pub_deps = [dep for dep in siblings if dep.publishable]
-    if not pub_deps:
-        yield CargoOverlay(env={})
-        return
-
-    floors = dict(pinned_floors or {})
-    explicit_waves = dict(wave_crates or {})
-    crate_versions: dict[str, str] = {}
-    patched_sources: dict[str, Path] = {}
-    for dep in pub_deps:
-        if dep.crate_name in floors:
-            crate_versions[dep.crate_name] = f"={floors[dep.crate_name]}"
-            continue
-        crate_versions[dep.crate_name] = dep.floor
-        if dep.crate_name in explicit_waves:
-            patched_sources[dep.crate_name] = explicit_waves[dep.crate_name]
-            continue
-        dist_dir = dep.package.directory / "dist"
-        if dist_dir.is_dir():
-            built_crates = sorted(
-                dist_dir.glob(f"{dep.crate_name}-*.crate"),
-                key=lambda p: p.as_posix(),
-            )
-            if built_crates:
-                patched_sources[dep.crate_name] = built_crates[-1]
-
-    need_registry = any(dep.crate_name not in patched_sources for dep in pub_deps)
-    registries = cargo_registries(root) if need_registry else []
-    use_named_reg = ""
-    if registries:
-        first_url = registries[0]["url"]
-        if (
-            not first_url.startswith("local-registry://")
-            and not Path(first_url).is_dir()
-            and "crates.io" not in first_url
-        ):
-            use_named_reg = "livery"
-
-    restores: list[tuple[Path, str]] = []
+    saved_files: dict[Path, str] = {}
     lock_file = root / "Cargo.lock"
-    saved_lock = lock_file.read_bytes() if lock_file.is_file() else None
+    saved_lock: bytes | None = None
+    has_lock = False
     try:
+        own_manifest = package.directory / "Cargo.toml"
+        if standalone and own_manifest.is_file():
+            prev_lints = _inline_workspace_lints(own_manifest, root / "Cargo.toml")
+            if prev_lints is not None:
+                saved_files.setdefault(own_manifest, prev_lints)
+
+        siblings = _sibling_deps(root, package)
+        pub_deps = [dep for dep in siblings if dep.publishable]
+        if not pub_deps:
+            yield CargoOverlay(env={})
+            return
+
+        floors = dict(pinned_floors or {})
+        explicit_waves = dict(wave_crates or {})
+        crate_versions: dict[str, str] = {}
+        patched_sources: dict[str, Path] = {}
+        for dep in pub_deps:
+            if dep.crate_name in floors:
+                crate_versions[dep.crate_name] = f"={floors[dep.crate_name]}"
+                continue
+            crate_versions[dep.crate_name] = dep.floor
+            if dep.crate_name in explicit_waves:
+                patched_sources[dep.crate_name] = explicit_waves[dep.crate_name]
+                continue
+            dist_dir = dep.package.directory / "dist"
+            if dist_dir.is_dir():
+                built_crates = sorted(
+                    dist_dir.glob(f"{dep.crate_name}-*.crate"),
+                    key=lambda p: p.as_posix(),
+                )
+                if built_crates:
+                    patched_sources[dep.crate_name] = built_crates[-1]
+
+        need_registry = any(dep.crate_name not in patched_sources for dep in pub_deps)
+        registries = cargo_registries(root) if need_registry else []
+        use_named_reg = ""
+        if registries:
+            first_url = registries[0]["url"]
+            if (
+                not first_url.startswith("local-registry://")
+                and not Path(first_url).is_dir()
+                and "crates.io" not in first_url
+            ):
+                use_named_reg = "livery"
+
+        has_lock = True
+        saved_lock = lock_file.read_bytes() if lock_file.is_file() else None
         manifest_dirs = [
             package.directory,
             *(d.crate_dir for d in siblings if not d.publishable),
@@ -588,7 +645,7 @@ def cargo_paths_aside(
                 manifest, crate_versions, registry_name=use_named_reg
             )
             if prev is not None:
-                restores.append((manifest, prev))
+                saved_files.setdefault(manifest, prev)
         root_cargo = root / "Cargo.toml"
         if root_cargo.is_file():
             orig_root = root_cargo.read_text("utf-8")
@@ -597,7 +654,7 @@ def cargo_paths_aside(
             )
             _drop_workspace_members(root_cargo, {d.crate_dir for d in pub_deps}, root)
             if root_cargo.read_text("utf-8") != orig_root:
-                restores.append((root_cargo, orig_root))
+                saved_files.setdefault(root_cargo, orig_root)
 
         with tempfile.TemporaryDirectory(prefix="livery-maturin-aside-") as tmp_dir:
             scratch = Path(tmp_dir)
@@ -623,9 +680,10 @@ def cargo_paths_aside(
                     mounts.append(local_cand.resolve())
             yield CargoOverlay(env=env_out, mounts=tuple(mounts))
     finally:
-        for path, text in restores:
+        for path, text in saved_files.items():
             path.write_text(text, encoding="utf-8")
-        if saved_lock is not None:
-            lock_file.write_bytes(saved_lock)
-        elif lock_file.is_file():
-            lock_file.unlink()
+        if has_lock:
+            if saved_lock is not None:
+                lock_file.write_bytes(saved_lock)
+            elif lock_file.is_file():
+                lock_file.unlink()
