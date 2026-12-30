@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::atomic::{effective_parent, retry_delay_us, run_platform_retry, validate_target_name};
+use crate::atomic::{effective_parent, retry_delay_us, validate_target_name};
 use crate::error::{OsError, Result, map_io};
 
 pub(crate) const MAX_LOCK_TOKEN_LEN: usize = 256;
@@ -707,6 +707,11 @@ pub(crate) fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
         .open(lock_path)
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn is_windows_sharing_violation_err(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(32 | 33))
+}
+
 #[cfg(windows)]
 pub(crate) fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -714,13 +719,20 @@ pub(crate) fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .open(lock_path)
+    crate::atomic::retry_transient_io(
+        6,
+        is_windows_sharing_violation_err,
+        crate::atomic::sleep_micros,
+        || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .open(lock_path)
+        },
+    )
 }
 
 #[cfg(unix)]
@@ -819,11 +831,7 @@ pub(crate) fn acquire_kernel_lock_with(
     let mut attempt = 0u32;
 
     loop {
-        let mut file = map_io(
-            run_platform_retry(|| open_fn(lock_path)),
-            "LockFile::open",
-            lock_path,
-        )?;
+        let mut file = map_io(open_fn(lock_path), "LockFile::open", lock_path)?;
         match file.try_lock() {
             Ok(()) => {
                 if !locked_file_matches_path(&file, lock_path)? {

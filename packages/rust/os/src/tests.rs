@@ -35,9 +35,9 @@ use crate::lock::{
     MAX_LOCK_TOKEN_LEN, acquire_kernel_lock_with, classify_macos_bsdinfo_status,
     classify_posix_kill, classify_try_lock_err, classify_win_exit_code, classify_win_open_null,
     compute_lock_sleep, decode_lock_record_slice, encode_lock_record_slice, finish_win_times,
-    locked_file_matches_path, macos_start_time_from_bsdinfo, open_lock_file_once,
-    parse_linux_proc_stat_bytes, parse_linux_proc_stat_start_time, parse_u64_decimal,
-    valid_posix_pid, validate_lock_token,
+    is_windows_sharing_violation_err, locked_file_matches_path, macos_start_time_from_bsdinfo,
+    open_lock_file_once, parse_linux_proc_stat_bytes, parse_linux_proc_stat_start_time,
+    parse_u64_decimal, valid_posix_pid, validate_lock_token,
 };
 use crate::qos::{check_errno_return, combine_linux_qos, finish_qos_result};
 use crate::seal::{
@@ -1875,12 +1875,13 @@ fn four_tier_clone_file_clone_tree_and_capability_cache() {
     .unwrap();
 
     // `clone_tree` into itself fails with `invalid_path` without recursing or poisoning `CloneCache`.
+    let self_clone_cache = CloneCache::new();
     let self_err = clone_tree_with_cache(
         &src_tree,
         &src_tree.join("inside").join("sub"),
         CloneMode::Writable,
         true,
-        &clean_cache,
+        &self_clone_cache,
     )
     .unwrap_err();
     assert_eq!(self_err.code(), "invalid_path");
@@ -1888,7 +1889,7 @@ fn four_tier_clone_file_clone_tree_and_capability_cache() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        assert!(!clean_cache.is_unsupported(fs::metadata(&src_tree).unwrap().dev()));
+        assert!(!self_clone_cache.is_unsupported(fs::metadata(&src_tree).unwrap().dev()));
     }
 
     // `resolve_nonexistent_path` relative, `.`, `..`, and root fallback branches.
@@ -2228,6 +2229,17 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
         .is_ok()
     );
     assert!(compute_lock_sleep(now, Some(now), Duration::from_millis(10), 0, 1000, 5000).is_err());
+
+    assert!(is_windows_sharing_violation_err(
+        &io::Error::from_raw_os_error(32)
+    ));
+    assert!(is_windows_sharing_violation_err(
+        &io::Error::from_raw_os_error(33)
+    ));
+    assert!(!is_windows_sharing_violation_err(
+        &io::Error::from_raw_os_error(5)
+    ));
+    assert!(!is_windows_sharing_violation_err(&io::Error::other("perm")));
 
     classify_try_lock_err(fs::TryLockError::WouldBlock, &lock_path).unwrap();
     assert_eq!(
