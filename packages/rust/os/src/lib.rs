@@ -13,6 +13,14 @@
 //! - [`io`]: Shared read-only file handles ([`open_readonly_shared`]) and lock-free
 //!   random-offset reads ([`read_at`], [`read_exact_at`]) that never block concurrent
 //!   atomic renames or sweeps on Unix or Windows.
+//! - [`clone`]: Four-tier copy-on-write, hardlink, and byte-copy materialisation
+//!   ([`clone_file`], [`clone_tree`], [`CloneOptions`], [`MadeRung`]) with a lock-free
+//!   per-mount capability cache ([`CloneCache`]).
+//! - [`seal`]: Recursive read-only sealing ([`seal_readonly`]) and top-down
+//!   permission-restoring teardown ([`remove_sealed_all`], `#2429`).
+//! - [`lock`]: PID-reuse-safe process liveness ([`process_alive`],
+//!   [`process_start_time`]) and token-verified cross-process lockfiles ([`LockFile`],
+//!   [`LockOptions`], `#1200`).
 //! - [`host`]: Canonical Livery 8-host classification and runtime discovery ([`Host`],
 //!   [`Platform`], [`Arch`], [`LinuxLibc`]) plus `<PREFIX>_DATA_DIR` / platform and XDG
 //!   directory resolution ([`resolve_platform_data_dir`], [`resolve_xdg_data_dir`]).
@@ -23,38 +31,53 @@
 //!
 //! ```
 //! use livery_os::{
-//!     Durability, Host, atomic_write, open_readonly_shared, read_exact_at, unlink_retry,
+//!     CloneOptions, Durability, Host, LockFile, LockOptions, atomic_write, clone_file,
+//!     open_readonly_shared, read_exact_at, remove_sealed_all, seal_readonly,
 //! };
 //!
 //! let host = Host::detect().unwrap();
 //! assert_eq!(Host::parse(host.as_str()).unwrap(), host);
 //!
 //! let dir = std::env::temp_dir().join(format!("livery-os-doc-{}", std::process::id()));
-//! let path = dir.join("snapshot.bin");
-//! atomic_write(&path, b"header-payload", Durability::Os).unwrap();
+//! let _ = remove_sealed_all(&dir);
+//! let lock = LockFile::acquire(dir.join("repo.lock"), &LockOptions::default()).unwrap();
 //!
-//! let file = open_readonly_shared(&path).unwrap();
+//! let src = dir.join("blob.bin");
+//! let dst = dir.join("view").join("blob.bin");
+//! atomic_write(&src, b"header-payload", Durability::Os).unwrap();
+//! seal_readonly(&src).unwrap();
+//! let _rung = clone_file(&src, &dst, CloneOptions::READONLY).unwrap();
+//! seal_readonly(dir.join("view")).unwrap();
+//!
+//! let file = open_readonly_shared(&dst).unwrap();
 //! let mut slice = [0u8; 7];
 //! read_exact_at(&file, 7, &mut slice).unwrap();
 //! assert_eq!(&slice, b"payload");
 //! drop(file);
 //!
-//! assert!(unlink_retry(&path).unwrap());
-//! let _ = std::fs::remove_dir_all(&dir);
+//! assert!(lock.release().unwrap());
+//! remove_sealed_all(&dir).unwrap();
 //! ```
 
 #![deny(missing_docs)]
 
 pub mod atomic;
+pub mod clone;
 mod error;
 pub mod host;
 pub mod io;
+pub mod lock;
 pub mod qos;
+pub mod seal;
 
 pub use atomic::{
     AtomicDir, AtomicFile, DEFAULT_RETRY_ATTEMPTS, DEFAULT_RETRY_BASE_US, DEFAULT_RETRY_MAX_US,
     Durability, atomic_write, atomic_write_if_absent, is_windows_transient_lock_code,
     next_retry_delay_us, read_bytes_retry, replace_atomic, retry_delay_us, sync_file, unlink_retry,
+};
+pub use clone::{
+    CloneCache, CloneOptions, MadeRung, REFS_MAX_CHUNK_BYTES, align_up_cluster, clone_file,
+    clone_file_with_cache, clone_tree, clone_tree_with_cache,
 };
 pub use error::{OsError, Result};
 pub use host::{
@@ -62,7 +85,12 @@ pub use host::{
     resolve_xdg_cache_dir, resolve_xdg_config_dir, resolve_xdg_data_dir,
 };
 pub use io::{open_readonly_shared, read_at, read_exact_at};
+pub use lock::{
+    LockFile, LockOptions, MAX_LOCK_TOKEN_LEN, parse_linux_proc_stat_start_time, process_alive,
+    process_start_time, valid_posix_pid,
+};
 pub use qos::set_background_qos;
+pub use seal::{remove_sealed_all, seal_readonly, sealed_posix_file_mode, unsealed_posix_dir_mode};
 
 /// Detect and return the canonical Livery [`Host`] for the running machine.
 #[inline]
@@ -77,6 +105,11 @@ const _: () = {
         AssertSendSync::<Durability>(core::marker::PhantomData),
         AssertSendSync::<AtomicFile>(core::marker::PhantomData),
         AssertSendSync::<AtomicDir>(core::marker::PhantomData),
+        AssertSendSync::<MadeRung>(core::marker::PhantomData),
+        AssertSendSync::<CloneOptions>(core::marker::PhantomData),
+        AssertSendSync::<CloneCache>(core::marker::PhantomData),
+        AssertSendSync::<LockOptions>(core::marker::PhantomData),
+        AssertSendSync::<LockFile>(core::marker::PhantomData),
         AssertSendSync::<Host>(core::marker::PhantomData),
         AssertSendSync::<Platform>(core::marker::PhantomData),
         AssertSendSync::<Arch>(core::marker::PhantomData),
@@ -90,6 +123,9 @@ mod tests;
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
+    use crate::lock::{
+        decode_lock_record_slice, encode_lock_record_slice, parse_linux_proc_stat_bytes,
+    };
 
     const fn lex_lt(lhs: &[u8], rhs: &[u8]) -> bool {
         let mut i = 0usize;
@@ -174,6 +210,175 @@ mod kani_proofs {
         } else {
             assert!(host.linux_libc().is_none());
             assert!(!host.is_musl());
+        }
+    }
+
+    /// Prove that `valid_posix_pid` accepts strictly `1..=i32::MAX as u32` and never
+    /// produces `0` or a negative process-group `pid_t`.
+    #[kani::proof]
+    fn proof_posix_pid_guard() {
+        let pid: u32 = kani::any();
+        match valid_posix_pid(pid) {
+            Some(raw) => {
+                assert!(pid >= 1 && pid <= (i32::MAX as u32));
+                assert!(raw >= 1);
+                assert!((raw as u32) == pid);
+            }
+            None => {
+                assert!(pid == 0 || pid > (i32::MAX as u32));
+            }
+        }
+    }
+
+    /// Prove that `CloneCache`'s probe-window table starts empty for every `u64` device
+    /// ID (including sentinel `0` and `u64::MAX`), records two insertions (even under an
+    /// arbitrary hash collision `slot1 == slot2`) losslessly, and never aliases any
+    /// distinct `dev3`.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn proof_clone_cache_soundness() {
+        let dev1: u64 = kani::any();
+        let dev2: u64 = kani::any();
+        let dev3: u64 = kani::any();
+        let slot1: usize = kani::any();
+        let slot2: usize = kani::any();
+        let slot3: usize = kani::any();
+
+        let cache = CloneCache::new();
+        assert!(!cache.is_unsupported_at(dev1, slot1));
+        cache.mark_unsupported_at(dev1, slot1);
+        assert!(cache.is_unsupported_at(dev1, slot1));
+
+        cache.mark_unsupported_at(dev2, slot2);
+        assert!(cache.is_unsupported_at(dev1, slot1));
+        assert!(cache.is_unsupported_at(dev2, slot2));
+
+        if dev3 != dev1 && dev3 != dev2 {
+            assert!(!cache.is_unsupported_at(dev3, slot3));
+        }
+    }
+
+    /// Prove that `parse_linux_proc_stat_bytes` never panics on arbitrary symbolic byte
+    /// slices up to 6 bytes and recovers the exact symbolic `starttime` even when
+    /// `(comm)` contains arbitrary adversarial bytes (`'('`, `')'`, `' '`, `'\n'`, `'\0'`).
+    #[kani::proof]
+    #[kani::unwind(52)]
+    fn proof_linux_proc_stat_parser() {
+        let raw: [u8; 6] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 6);
+        let _ = parse_linux_proc_stat_bytes(&raw[..len]);
+
+        let comm: [u8; 3] = kani::any();
+        let d0: u8 = kani::any();
+        let d1: u8 = kani::any();
+        kani::assume(d0 <= 9 && d1 <= 9);
+        let expected_start = (d0 as u64) * 10 + (d1 as u64);
+
+        let line: [u8; 50] = [
+            b'4',
+            b'2',
+            b' ',
+            b'(',
+            comm[0],
+            comm[1],
+            comm[2],
+            b')',
+            b' ',
+            b'S',
+            b' ',
+            b'1',
+            b' ',
+            b'2',
+            b' ',
+            b'3',
+            b' ',
+            b'4',
+            b' ',
+            b'5',
+            b' ',
+            b'6',
+            b' ',
+            b'7',
+            b' ',
+            b'8',
+            b' ',
+            b'9',
+            b' ',
+            b'0',
+            b' ',
+            b'1',
+            b' ',
+            b'2',
+            b' ',
+            b'3',
+            b' ',
+            b'4',
+            b' ',
+            b'5',
+            b' ',
+            b'6',
+            b' ',
+            b'7',
+            b' ',
+            b'8',
+            b' ',
+            b'0' + d0,
+            b'0' + d1,
+            b'\n',
+        ];
+
+        let parsed = parse_linux_proc_stat_bytes(&line);
+        assert!(matches!(parsed, Some((b'S', s)) if s == expected_start));
+    }
+
+    /// Prove that `encode_lock_record_slice` and `decode_lock_record_slice` reject
+    /// invalid `pid == 0` and empty tokens, never panic on arbitrary symbolic 8-byte
+    /// slices, and form an exact round-trip bijection for `u8`-widened numeric fields
+    /// (`0..=255`) and arbitrary binary token bytes (`0..=3` bytes).
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn proof_lock_record_roundtrip_and_validation() {
+        let fuzz: [u8; 8] = kani::any();
+        let flen: usize = kani::any();
+        kani::assume(flen <= 8);
+        let _ = decode_lock_record_slice(&fuzz[..flen]);
+
+        let pid_b: u8 = kani::any();
+        let pid = u32::from(pid_b);
+        let has_start: bool = kani::any();
+        let start_b: u8 = kani::any();
+        let start_time = if has_start {
+            Some(u64::from(start_b))
+        } else {
+            None
+        };
+        let at_b: u8 = kani::any();
+        let at_ms = u64::from(at_b);
+        let tok_buf: [u8; 3] = kani::any();
+        let tok_len: usize = kani::any();
+        kani::assume(tok_len <= 3);
+
+        let mut out = [0u8; 96];
+        let enc = encode_lock_record_slice(pid, start_time, at_ms, &tok_buf[..tok_len], &mut out);
+        if pid == 0 || tok_len == 0 {
+            assert!(enc.is_none());
+        } else {
+            let Some(written) = enc else {
+                panic!("valid lock record must encode into 96-byte buffer");
+            };
+            let Some(dec) = decode_lock_record_slice(&out[..written]) else {
+                panic!("encoded lock record must decode");
+            };
+            assert!(dec.pid == pid);
+            assert!(dec.start_time == start_time);
+            assert!(dec.at_ms == at_ms);
+            assert!(dec.token.len() == tok_len);
+            let mut idx = 0usize;
+            while idx < tok_len {
+                assert!(dec.token[idx] == tok_buf[idx]);
+                idx += 1;
+            }
         }
     }
 }

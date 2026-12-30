@@ -507,7 +507,7 @@ impl AtomicDir {
             run_platform_retry(|| fs::rename(from, to))
         })?;
         self.committed = true;
-        let _ = remove_path_best_effort(&backup);
+        let _ = crate::seal::remove_sealed_all(&backup);
         sync_parent_dir(&self.target, self.durability)?;
         Ok(())
     }
@@ -561,19 +561,10 @@ pub(crate) fn replace_existing_via_backup(
     Ok(())
 }
 
-fn remove_path_best_effort(path: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
-}
-
 impl Drop for AtomicDir {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = remove_path_best_effort(&self.staging);
+            let _ = crate::seal::remove_sealed_all(&self.staging);
         }
     }
 }
