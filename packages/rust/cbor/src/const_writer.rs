@@ -4,7 +4,8 @@ use crate::encode::{encode_int_bytes, write_head_bytes};
 use crate::error::{CodecError, ItemKind};
 use crate::float::encode_float_bytes;
 use crate::{
-    MAJOR_ARRAY, MAJOR_BYTES, MAJOR_MAP, MAJOR_TEXT, MAJOR_UINT, MAX_DEPTH, canonical_key_cmp_bytes,
+    MAJOR_ARRAY, MAJOR_BYTES, MAJOR_MAP, MAJOR_TEXT, MAJOR_UINT, MAX_DEPTH,
+    const_canonical_key_cmp_bytes,
 };
 
 #[derive(Copy, Clone)]
@@ -371,7 +372,7 @@ impl<const CAP: usize, const DEPTH: usize> ConstWriter<CAP, DEPTH> {
         if frame.has_prev_key {
             let tail = self.buf.split_at(frame.prev_key_start).1;
             let prev = tail.split_at(frame.prev_key_len).0;
-            match canonical_key_cmp_bytes(prev, key_bytes) {
+            match const_canonical_key_cmp_bytes(prev, key_bytes) {
                 Ordering::Less => {}
                 Ordering::Equal => {
                     return Err(CodecError::DuplicateMapKey { offset: self.len });

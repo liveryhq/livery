@@ -93,11 +93,13 @@ pub use reader::{ArrayReader, MapReader, Reader, Token, WalkReader};
 pub use value::{Map, Value};
 pub use writer::{ArrayWriter, MapWriter, Writer};
 
-/// Compare two UTF-8 key byte slices in RFC 8949 section 4.2.1 canonical order.
+/// Compare two UTF-8 key byte slices in RFC 8949 section 4.2.1 canonical order
+/// inside `const` contexts.
 ///
-/// Orders by byte length first, then lexicographically by raw byte value.
+/// Orders by byte length first, then lexicographically by raw byte value. Prefer
+/// [`canonical_key_cmp_bytes`] at runtime so slice comparison dispatches to `memcmp`.
 #[inline]
-pub const fn canonical_key_cmp_bytes(lhs: &[u8], rhs: &[u8]) -> Ordering {
+pub const fn const_canonical_key_cmp_bytes(lhs: &[u8], rhs: &[u8]) -> Ordering {
     if lhs.len() < rhs.len() {
         return Ordering::Less;
     }
@@ -117,13 +119,30 @@ pub const fn canonical_key_cmp_bytes(lhs: &[u8], rhs: &[u8]) -> Ordering {
     Ordering::Equal
 }
 
+/// Compare two text map keys in RFC 8949 section 4.2.1 canonical order inside `const`
+/// contexts.
+///
+/// Prefer [`canonical_key_cmp`] at runtime so slice comparison dispatches to `memcmp`.
+#[inline]
+pub const fn const_canonical_key_cmp(lhs: &str, rhs: &str) -> Ordering {
+    const_canonical_key_cmp_bytes(lhs.as_bytes(), rhs.as_bytes())
+}
+
+/// Compare two UTF-8 key byte slices in RFC 8949 section 4.2.1 canonical order.
+///
+/// Orders by byte length first, then lexicographically by raw byte value.
+#[inline]
+pub fn canonical_key_cmp_bytes(lhs: &[u8], rhs: &[u8]) -> Ordering {
+    lhs.len().cmp(&rhs.len()).then_with(|| lhs.cmp(rhs))
+}
+
 /// Compare two text map keys in RFC 8949 section 4.2.1 canonical order.
 ///
 /// For definite-length CBOR text strings (`major 3 head || utf8`), bytewise comparison
 /// orders by UTF-8 byte length first and then by lexicographic UTF-8 bytes, so `"z"`
 /// sorts before `"aa"`.
 #[inline]
-pub const fn canonical_key_cmp(lhs: &str, rhs: &str) -> Ordering {
+pub fn canonical_key_cmp(lhs: &str, rhs: &str) -> Ordering {
     canonical_key_cmp_bytes(lhs.as_bytes(), rhs.as_bytes())
 }
 
@@ -139,7 +158,10 @@ pub const fn is_canonical_key_order(keys: &[&str]) -> bool {
     }
     let mut idx = 1;
     while idx < keys.len() {
-        if !matches!(canonical_key_cmp(keys[idx - 1], keys[idx]), Ordering::Less) {
+        if !matches!(
+            const_canonical_key_cmp(keys[idx - 1], keys[idx]),
+            Ordering::Less
+        ) {
             return false;
         }
         idx += 1;
@@ -418,7 +440,7 @@ mod kani_proofs {
         let slice = &raw[..len];
         let mut decoder = decode::Decoder::new(slice);
         let prev_remaining = decoder.remaining();
-        let Ok(item) = decoder.next_item_non_float(depth) else {
+        let Ok(item) = decoder.next_item_non_float(depth, 0) else {
             return;
         };
         let _ = assert_non_float_step_bijection(
@@ -505,7 +527,7 @@ mod kani_proofs {
         let mut decoder = decode::Decoder::new(slice);
 
         let prev1 = decoder.remaining();
-        let Ok(step1) = decoder.next_item_non_float(0) else {
+        let Ok(step1) = decoder.next_item_non_float(0, 0) else {
             return;
         };
         let end1 = decoder.pos();
@@ -514,14 +536,15 @@ mod kani_proofs {
         if owe1 == 0 {
             return;
         }
+        let owed_after1 = if is_map1 { (owe1 - 1) * 2 } else { owe1 - 1 };
 
         let prev2 = decoder.remaining();
-        let Ok(step2) = decoder.next_item_non_float(1) else {
+        let Ok(step2) = decoder.next_item_non_float(1, owed_after1) else {
             return;
         };
         let end2 = decoder.pos();
         assert!(end2 > end1 && end2 <= len);
-        let (child2, _) = step_frame_info(prev2, decoder.remaining(), 1, &step2);
+        let (child2, is_map2) = step_frame_info(prev2, decoder.remaining(), 1, &step2);
         if child2 == 0 && owe1 == 1 {
             return;
         }
@@ -530,9 +553,18 @@ mod kani_proofs {
             return;
         }
 
-        let depth3 = if child2 > 0 { 2 } else { 1 };
+        let (depth3, owed_after2) = if child2 > 0 {
+            let add2 = if is_map2 {
+                (child2 - 1) * 2
+            } else {
+                child2 - 1
+            };
+            (2, owed_after1 + add2)
+        } else {
+            (1, owed_after1 - 1)
+        };
         let prev3 = decoder.remaining();
-        let Ok(step3) = decoder.next_item_non_float(depth3) else {
+        let Ok(step3) = decoder.next_item_non_float(depth3, owed_after2) else {
             return;
         };
         let end3 = decoder.pos();
@@ -572,7 +604,7 @@ mod kani_proofs {
             assert!(slice_eq(&buf[..elen], slice));
         }
         let mut dec = decode::Decoder::new(slice);
-        if dec.next_item_non_float(0).is_ok() && dec.pos() < slice.len() {
+        if dec.next_item_non_float(0, 0).is_ok() && dec.pos() < slice.len() {
             assert!(matches!(
                 decode::decode_scalar_item(slice),
                 Some(Err(CodecError::TrailingBytes { offset })) if offset == dec.pos()
@@ -699,12 +731,12 @@ mod kani_proofs {
 
         let mut depth_arr = decode::Decoder::new(&[0x80]);
         assert!(matches!(
-            depth_arr.next_item(MAX_DEPTH),
+            depth_arr.next_item(MAX_DEPTH, 0),
             Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH })
         ));
         let mut depth_map = decode::Decoder::new(&[0xa0]);
         assert!(matches!(
-            depth_map.next_item(MAX_DEPTH),
+            depth_map.next_item(MAX_DEPTH, 0),
             Err(CodecError::MaxDepthExceeded { limit: MAX_DEPTH })
         ));
 
@@ -713,15 +745,8 @@ mod kani_proofs {
         kani::assume((1..=9).contains(&len));
         kani::assume(matches!(raw[0], 0x5b | 0x7b | 0x9b | 0xbb));
         let mut dec = decode::Decoder::new(&raw[..len]);
-        match dec.next_item(0) {
+        match dec.next_item(0, 0) {
             Err(CodecError::Truncated { .. } | CodecError::NotShortestForm { .. }) => {}
-            Ok(decode::StepItem::ArrayStart { count, cap }) => {
-                assert!(raw[0] == 0x9b && len == 9 && count >= (1_u64 << 32) && cap == 0);
-                assert!(matches!(
-                    dec.next_item(1),
-                    Err(CodecError::Truncated { .. })
-                ));
-            }
             Ok(_) => panic!("truncated 64-bit length prefix must not decode"),
             Err(_) => panic!("unexpected error variant for 64-bit length prefix"),
         }
@@ -948,8 +973,13 @@ mod kani_proofs {
         let a: [u8; 2] = kani::any();
         let b: [u8; 2] = kani::any();
         let len: usize = kani::any();
-        kani::assume(len <= 2);
+        let len_b: usize = kani::any();
+        kani::assume(len <= 2 && len_b <= 2);
         assert!(canonical_key_cmp_bytes(&a[..len], &b[..len]) == a[..len].cmp(&b[..len]));
+        assert!(
+            canonical_key_cmp_bytes(&a[..len], &b[..len_b])
+                == const_canonical_key_cmp_bytes(&a[..len], &b[..len_b])
+        );
 
         // Full Unicode char total order is proved in `proof_canonical_key_cmp_order_and_cbor_equiv`.
         let s1: [u8; 2] = kani::any();
@@ -1041,7 +1071,16 @@ mod kani_proofs {
                     && !matches!(raw[0] >> 5, MAJOR_TEXT | MAJOR_MAP)),
         );
         let mut walker = WalkReader::<3>::with_capacity_depth(&raw[..len]);
-        let _ = walker.next_token_non_float();
+        match walker.next_token_non_float() {
+            Err(_) | Ok(None) => {
+                // Fused after error or EOF: subsequent calls must yield Ok(None).
+                assert!(walker.next_token_non_float() == Ok(None));
+            }
+            Ok(Some(Token::Array { bounded_cap, .. })) => {
+                assert!(bounded_cap <= len);
+            }
+            Ok(Some(_)) => {}
+        }
     }
 
     #[kani::proof]

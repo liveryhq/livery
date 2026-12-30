@@ -316,3 +316,13 @@ def test_canonical_key_helpers_and_repeated_key_cache() -> None:
     big_map = {f"k{i:03d}": i for i in range(64)}
     raw_big = cbor.encode(big_map)
     assert cbor.decode(raw_big) == big_map
+
+
+def test_hostile_nested_array_bomb_rejected_immediately() -> None:
+    bomb = b"\x9a\x00\x0f\x42\x40" * 20_000
+    with pytest.raises(cbor.CodecError) as exc_info:
+        cbor.decode(bomb)
+    assert exc_info.value.code == "truncated"
+    with pytest.raises(cbor.CodecError) as val_exc:
+        cbor.validate(bomb)
+    assert val_exc.value.code == "truncated"
