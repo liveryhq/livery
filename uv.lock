@@ -1686,7 +1686,7 @@ test = [
 
 [[package]]
 name = "livery-extensions-issues"
-version = "0.2.2"
+version = "0.2.3"
 source = { editable = "packages/extensions/issues" }
 dependencies = [
     { name = "livery-extensions-workflow" },
