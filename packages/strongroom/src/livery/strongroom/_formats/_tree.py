@@ -331,6 +331,51 @@ def simplify_conflict_terms(
     return (tuple(rem_out), tuple(add_out))
 
 
+def validate_conflict_terms(
+    removes: tuple[ConflictTerm, ...],
+    adds: tuple[ConflictTerm, ...],
+    *,
+    prefix: str = "entry",
+) -> None:
+    """Validate canonical `KIND_CONFLICT` term lists (sorted, disjoint, arity)."""
+    if len(adds) < 1:
+        raise FormatError(
+            f"{prefix} requires at least one add term",
+            code="wrong_arity",
+        )
+    if len(removes) + len(adds) < 2:
+        raise FormatError(
+            f"{prefix} requires at least two total terms",
+            code="wrong_arity",
+        )
+    rem_keys: list[bytes] = []
+    for term in removes:
+        if not isinstance(term, ConflictTerm):
+            raise FormatError(
+                f"{prefix}.removes items must be ConflictTerm",
+                code="invalid_format",
+            )
+        rem_keys.append(term.canonical_key())
+    add_keys: list[bytes] = []
+    for term in adds:
+        if not isinstance(term, ConflictTerm):
+            raise FormatError(
+                f"{prefix}.adds items must be ConflictTerm",
+                code="invalid_format",
+            )
+        add_keys.append(term.canonical_key())
+    if rem_keys != sorted(rem_keys) or add_keys != sorted(add_keys):
+        raise FormatError(
+            f"{prefix} conflict terms must be sorted by canonical CBOR encoding",
+            code="unsorted_entries",
+        )
+    if set(rem_keys) & set(add_keys):
+        raise FormatError(
+            f"{prefix} removes and adds must be disjoint",
+            code="invalid_format",
+        )
+
+
 @dataclass(frozen=True)
 class TreeEntry:
     """One entry inside an `SRT1` tree or `SRP1` schema 1 directory leaf."""
@@ -351,42 +396,7 @@ class TreeEntry:
             raise FormatError("entry.kind must be an integer", code="invalid_format")
         validate_name(self.name, profile="permissive")
         if self.kind == KIND_CONFLICT:
-            if len(self.adds) < 1:
-                raise FormatError(
-                    "conflict entry requires at least one add term",
-                    code="wrong_arity",
-                )
-            if len(self.removes) + len(self.adds) < 2:
-                raise FormatError(
-                    "conflict entry requires at least two total terms",
-                    code="wrong_arity",
-                )
-            rem_keys: list[bytes] = []
-            for term in self.removes:
-                if not isinstance(term, ConflictTerm):
-                    raise FormatError(
-                        "entry.removes items must be ConflictTerm",
-                        code="invalid_format",
-                    )
-                rem_keys.append(term.canonical_key())
-            add_keys: list[bytes] = []
-            for term in self.adds:
-                if not isinstance(term, ConflictTerm):
-                    raise FormatError(
-                        "entry.adds items must be ConflictTerm",
-                        code="invalid_format",
-                    )
-                add_keys.append(term.canonical_key())
-            if rem_keys != sorted(rem_keys) or add_keys != sorted(add_keys):
-                raise FormatError(
-                    "conflict terms must be sorted by canonical CBOR encoding",
-                    code="unsorted_entries",
-                )
-            if set(rem_keys) & set(add_keys):
-                raise FormatError(
-                    "conflict removes and adds must be disjoint",
-                    code="invalid_format",
-                )
+            validate_conflict_terms(self.removes, self.adds, prefix="entry")
             if self.digest is not None or self.target is not None or self.aliases:
                 raise FormatError(
                     "conflict entry cannot carry digest, target, or aliases",

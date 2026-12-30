@@ -1524,7 +1524,7 @@ def test_ultra_branch_closure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     sc_p = _views._stat_cache_path(ve, sc_dir)
     sc_p.parent.mkdir(parents=True, exist_ok=True)
     sc_p.write_bytes(cbor.encode({"bad": [1, 2]}))
-    assert _views._load_stat_cache(ve, sc_dir) == {}
+    assert _views._load_stat_cache(ve, sc_dir) == ({}, 0)
     ve.close()
 
     # _sweep: empty writers dir, empty refs dir, midx=None, duplicate absent

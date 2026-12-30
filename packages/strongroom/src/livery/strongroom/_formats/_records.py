@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from livery.strongroom import cbor
 from livery.strongroom._digest import Digest
@@ -15,6 +15,7 @@ from livery.strongroom._formats._check import check_digest as _check_digest
 from livery.strongroom._formats._check import check_str as _check_str
 from livery.strongroom._formats._check import check_uint as _check_uint
 from livery.strongroom._formats._check import decode_map as _decode_map
+from livery.strongroom._formats._tree import ConflictTerm, validate_conflict_terms
 
 SubjectKind = Literal["person", "call", "receipt", "code"]
 """Identity slot kind carried by a `Subject` record."""
@@ -345,6 +346,88 @@ class PrunedCut:
 
 
 @dataclass(frozen=True)
+class ViewConflict:
+    """Checkout metadata for an unresolved algebraic `KIND_CONFLICT` entry."""
+
+    removes: tuple[ConflictTerm, ...]
+    adds: tuple[ConflictTerm, ...]
+    marker_digest: bytes | None = None
+
+    def __post_init__(self) -> None:
+        validate_conflict_terms(self.removes, self.adds, prefix="view_conflict")
+        if self.marker_digest is not None:
+            _check_digest(self.marker_digest, "view_conflict.marker_digest")
+
+    def encode_map(self) -> dict[str, cbor.Value]:
+        """Encode conflict metadata as a deterministic CBOR-ready map."""
+        payload: dict[str, cbor.Value] = {
+            "adds": [term.to_cbor_list() for term in self.adds],
+            "removes": [term.to_cbor_list() for term in self.removes],
+        }
+        if self.marker_digest is not None:
+            payload["marker_digest"] = self.marker_digest
+        return payload
+
+    @classmethod
+    def from_map(cls, raw: object, where: str) -> ViewConflict:
+        """Decode and validate a `ViewConflict` from a decoded CBOR map."""
+        if type(raw) is not dict:
+            raise FormatError(f"{where} must be a CBOR map", code="invalid_format")
+        raw_map = cast(dict[str, cbor.Value], raw)
+        required = {"adds", "removes"}
+        allowed = required | {"marker_digest"}
+        keys = set(raw_map)
+        if not required.issubset(keys) or not keys.issubset(allowed):
+            raise FormatError(f"{where} has invalid keys", code="invalid_key")
+        adds_raw = raw_map["adds"]
+        removes_raw = raw_map["removes"]
+        if type(adds_raw) is not list or type(removes_raw) is not list:
+            raise FormatError(
+                f"{where}.adds and {where}.removes must be lists",
+                code="invalid_format",
+            )
+        adds = tuple(ConflictTerm.from_cbor_list(item) for item in adds_raw)
+        removes = tuple(ConflictTerm.from_cbor_list(item) for item in removes_raw)
+        marker_digest = (
+            _check_digest(raw_map["marker_digest"], f"{where}.marker_digest")
+            if "marker_digest" in raw_map
+            else None
+        )
+        return cls(removes=removes, adds=adds, marker_digest=marker_digest)
+
+
+def _check_conflicts_map(conflicts: dict[str, ViewConflict], where: str) -> None:
+    if type(conflicts) is not dict:
+        raise FormatError(f"{where} must be a map", code="invalid_format")
+    for rel_path, vc in conflicts.items():
+        if type(rel_path) is not str or not rel_path:
+            raise FormatError(
+                f"{where} keys must be non-empty relative paths",
+                code="invalid_path",
+            )
+        validate_prefix(rel_path)
+        if not isinstance(vc, ViewConflict):
+            raise FormatError(
+                f"{where}[{rel_path!r}] must be a ViewConflict",
+                code="invalid_format",
+            )
+
+
+def _decode_conflicts_map(raw: cbor.Value, where: str) -> dict[str, ViewConflict]:
+    if type(raw) is not dict:
+        raise FormatError(f"{where} must be a CBOR map", code="invalid_format")
+    out: dict[str, ViewConflict] = {}
+    for k, v in raw.items():
+        if not k:
+            raise FormatError(
+                f"{where} keys must be non-empty relative paths",
+                code="invalid_path",
+            )
+        out[k] = ViewConflict.from_map(v, f"{where}[{k!r}]")
+    return out
+
+
+@dataclass(frozen=True)
 class ViewMarker:
     """Identity marker stored inside a materialised view at `.strongroom-view`."""
 
@@ -353,6 +436,7 @@ class ViewMarker:
     store_id: bytes
     writable: bool
     paths: tuple[str, ...] = ()
+    conflicts: dict[str, ViewConflict] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _check_str(self.view_id, "view_marker.view_id")
@@ -366,6 +450,7 @@ class ViewMarker:
                 "view_marker.writable must be a bool", code="invalid_format"
             )
         _check_sparse_paths(self.paths, "view_marker.paths")
+        _check_conflicts_map(self.conflicts, "view_marker.conflicts")
 
     def encode(self) -> bytes:
         payload: dict[str, cbor.Value] = {
@@ -376,6 +461,10 @@ class ViewMarker:
         }
         if self.paths:
             payload["paths"] = list(self.paths)
+        if self.conflicts:
+            payload["conflicts"] = {
+                k: v.encode_map() for k, v in sorted(self.conflicts.items())
+            }
         return cbor.encode(payload)
 
     @classmethod
@@ -389,7 +478,7 @@ class ViewMarker:
         if type(raw) is not dict:
             raise FormatError("view_marker must be a CBOR map", code="invalid_format")
         required = {"view_id", "root", "store_id", "writable"}
-        allowed = required | {"paths"}
+        allowed = required | {"paths", "conflicts"}
         keys = set(raw)
         if not required.issubset(keys) or not keys.issubset(allowed):
             raise FormatError("view_marker has invalid keys", code="invalid_key")
@@ -408,12 +497,18 @@ class ViewMarker:
             if "paths" in raw
             else ()
         )
+        conflicts = (
+            _decode_conflicts_map(raw["conflicts"], "view_marker.conflicts")
+            if "conflicts" in raw
+            else {}
+        )
         return cls(
             view_id=_check_str(raw["view_id"], "view_marker.view_id"),
             root=_check_digest(raw["root"], "view_marker.root"),
             store_id=store_id,
             writable=writable,
             paths=paths,
+            conflicts=conflicts,
         )
 
 
@@ -435,9 +530,11 @@ class ViewRecord:
     writable: bool
     entries: tuple[ViewEntry, ...] = ()
     paths: tuple[str, ...] = ()
+    conflicts: dict[str, ViewConflict] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _check_sparse_paths(self.paths, "view_record.paths")
+        _check_conflicts_map(self.conflicts, "view_record.conflicts")
 
     def encode(self) -> bytes:
         payload: dict[str, cbor.Value] = {
@@ -449,6 +546,10 @@ class ViewRecord:
         }
         if self.paths:
             payload["paths"] = list(self.paths)
+        if self.conflicts:
+            payload["conflicts"] = {
+                k: v.encode_map() for k, v in sorted(self.conflicts.items())
+            }
         return cbor.encode(payload)
 
     @classmethod
@@ -462,7 +563,7 @@ class ViewRecord:
         if type(raw) is not dict:
             raise FormatError("view record must be a CBOR map", code="invalid_format")
         required = {"id", "at", "tree", "writable", "entries"}
-        allowed = required | {"paths"}
+        allowed = required | {"paths", "conflicts"}
         keys = set(raw)
         if not required.issubset(keys) or not keys.issubset(allowed):
             raise FormatError("view record has invalid keys", code="invalid_key")
@@ -498,6 +599,11 @@ class ViewRecord:
             if "paths" in raw
             else ()
         )
+        conflicts = (
+            _decode_conflicts_map(raw["conflicts"], "view_record.conflicts")
+            if "conflicts" in raw
+            else {}
+        )
         return cls(
             id=vid,
             at=at,
@@ -505,4 +611,5 @@ class ViewRecord:
             writable=writable,
             entries=tuple(entries),
             paths=paths,
+            conflicts=conflicts,
         )

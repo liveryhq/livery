@@ -68,7 +68,7 @@ recompile on domain changes.
   (`ed25519-dalek` or `libcrux-ed25519`). Keeps HTTP/TLS behind a Cargo feature
   (`default = ["http"]`). Implements the complete frozen `layout = 1`
   specification from
-  [20261229-strongroom-pre-rust-plan.md](20261229-strongroom-pre-rust-plan.md)
+  [20261229-strongroom-pre-rust-plan.md](archive/20261229-strongroom-pre-rust-plan.md)
   (including session `WriterLease` concurrency across `sweep` and `compact`,
   algebraic `KIND_CONFLICT` `[removes, adds]` entries, `diff_trees` and
   conflict-preserving 3-way `merge_trees` across `SRT1` and `SRP1`, racy-clean
