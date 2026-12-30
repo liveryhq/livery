@@ -167,10 +167,17 @@ def test_cyclic_and_max_depth_iterative_encode_decode() -> None:
         raw_d = cbor.encode(nested_dict)
         assert cbor.encoded_len(nested_list) == len(raw_l)
         assert cbor.encoded_len(nested_dict) == len(raw_d)
-        assert cbor.decode(raw_l) == nested_list
-        assert cbor.decode(raw_d) == nested_dict
+        cur_l = cbor.decode(raw_l)
+        cur_d = cbor.decode(raw_d)
     finally:
         sys.setrecursionlimit(old_limit)
+    for _ in range(cbor.MAX_DEPTH):
+        assert isinstance(cur_l, list) and len(cur_l) == 1
+        cur_l = cur_l[0]
+        assert isinstance(cur_d, dict) and list(cur_d) == ["a"]
+        cur_d = cur_d["a"]
+    assert cur_l == 1
+    assert cur_d == 1
 
     too_deep_list: Any = 1
     too_deep_dict: Any = 1
