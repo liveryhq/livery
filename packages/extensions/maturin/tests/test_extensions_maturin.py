@@ -375,6 +375,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
     _tasks.maturin_wheels(ctx)
     assert "no maturin members in this release" in capsys.readouterr().out
     assert "CIBW_BUILD" in ctx.env
+    assert "CIBW_SKIP" not in ctx.env
 
     # 2. Pre-existing dist/*.crate + release build + floor proof via one_host_wheel.
     (core_dir / "dist").mkdir()
@@ -681,6 +682,7 @@ def test_build_wheels_build_dist_and_phase_entry(
                 "one_host_wheel": one_host_wheel,
                 "epoch": env.get("SOURCE_DATE_EPOCH"),
                 "path": env.get("PATH"),
+                "env_cibw_skip": env.get("CIBW_SKIP"),
             }
         )
         _write_wheel(
@@ -708,8 +710,10 @@ def test_build_wheels_build_dist_and_phase_entry(
         ),
     )
 
-    # Host build on non-musl skips musllinux; phase build returns dist/.
+    # Host build on non-musl skips musllinux; blank CIBW_SKIP is stripped so
+    # run_wheel_passes applies cibw_skip while explicit overrides survive.
     monkeypatch.setattr(_build, "host_is_musl", lambda: False)
+    monkeypatch.setenv("CIBW_SKIP", "")
     provided: list[tuple[str, Any]] = []
     ctx: Any = SimpleNamespace(
         member=pkg,
@@ -720,6 +724,7 @@ def test_build_wheels_build_dist_and_phase_entry(
     _build.build(ctx)
     assert provided == [("python-distributions", pkg.directory / "dist")]
     assert captured_calls[-1]["cibw_skip"] == "*-musllinux_*"
+    assert captured_calls[-1]["env_cibw_skip"] is None
     assert captured_calls[-1]["epoch"] == "1700000000"
     assert audited == [pkg.directory / "dist"]
 
@@ -730,9 +735,12 @@ def test_build_wheels_build_dist_and_phase_entry(
         "rust_environment",
         lambda _r, **_kw: {"CARGO_HOME": str(tmp_path / "ch")},
     )
+    monkeypatch.setenv("CIBW_SKIP", "pp*")
     _build.build_wheels(pkg, tmp_path, pkg.directory / "dist2", builder="cibuildwheel")
     assert captured_calls[-1]["cibw_skip"] == "*-manylinux_*"
+    assert captured_calls[-1]["env_cibw_skip"] == "pp*"
     assert captured_calls[-1]["path"] == "/custom/bin"
+    monkeypatch.delenv("CIBW_SKIP")
 
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["maturin"]\n'

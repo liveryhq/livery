@@ -245,6 +245,8 @@ def build_wheels(
         if epoch:
             env["SOURCE_DATE_EPOCH"] = str(epoch)
 
+        if not env.get("CIBW_SKIP", "").strip():
+            env.pop("CIBW_SKIP", None)
         if _container.musl_target_configured(root):
             cibw_skip = ""
         elif host_is_musl():
