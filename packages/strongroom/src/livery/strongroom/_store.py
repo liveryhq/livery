@@ -17,7 +17,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any, Final, Literal, cast
+from typing import IO, TYPE_CHECKING, Any, Final, Literal, cast
+
+if TYPE_CHECKING:
+    from livery.strongroom._diff import TreeDiffEntry
+    from livery.strongroom._merge import MergeResult
 
 from livery.strongroom import cbor
 from livery.strongroom._backends._http import HttpTierBackend
@@ -1238,6 +1242,46 @@ class Store:
 
         raw = _raw_digest(tree_digest, self.algorithm.name)
         return _views.prefetch(self.engine, raw, paths=paths)
+
+    def diff_trees(
+        self,
+        old_tree: Digest,
+        new_tree: Digest,
+        *,
+        paths: Sequence[str] | None = None,
+    ) -> tuple[TreeDiffEntry, ...]:
+        """Compute the recursive structural diff from *old_tree* to *new_tree*."""
+        from livery.strongroom._diff import diff_trees as _diff_trees
+
+        old_raw = _raw_digest(old_tree, self.algorithm.name)
+        new_raw = _raw_digest(new_tree, self.algorithm.name)
+        return _diff_trees(self.engine, old_raw, new_raw, paths=paths)
+
+    def merge_trees(
+        self,
+        base_tree: Digest | None,
+        ours_tree: Digest,
+        theirs_tree: Digest,
+        *,
+        text_merge: bool = True,
+    ) -> MergeResult:
+        """Perform a conflict-preserving algebraic 3-way merge of directory trees."""
+        from livery.strongroom._merge import merge_trees as _merge_trees
+
+        base_raw = (
+            _raw_digest(base_tree, self.algorithm.name)
+            if base_tree is not None
+            else None
+        )
+        ours_raw = _raw_digest(ours_tree, self.algorithm.name)
+        theirs_raw = _raw_digest(theirs_tree, self.algorithm.name)
+        return _merge_trees(
+            self.engine,
+            base_raw,
+            ours_raw,
+            theirs_raw,
+            text_merge=text_merge,
+        )
 
 
 __all__ = [

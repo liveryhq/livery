@@ -33,6 +33,7 @@ from livery.strongroom._formats._tree import (
     KIND_BLOB,
     KIND_CONFLICT,
     KIND_TREE,
+    ConflictTerm,
     Tree,
     TreeEntry,
 )
@@ -333,7 +334,17 @@ def test_store_cas_collect_unescape_and_unified_reachable(tmp_path: Path) -> Non
         Tree.of(
             [
                 TreeEntry(
-                    KIND_CONFLICT, "c", candidates=tuple(sorted([leaf_a_b, leaf_b_b]))
+                    KIND_CONFLICT,
+                    "c",
+                    adds=tuple(
+                        sorted(
+                            (
+                                ConflictTerm(KIND_BLOB, 7, leaf_a_b),
+                                ConflictTerm(KIND_BLOB, 6, leaf_b_b),
+                            ),
+                            key=lambda t: t.canonical_key(),
+                        )
+                    ),
                 ),
                 TreeEntry(KIND_TREE, "r", 0, bytes.fromhex(rec_d.encoded)),
                 TreeEntry(KIND_TREE, "a", 0, bytes.fromhex(ann_d.encoded)),

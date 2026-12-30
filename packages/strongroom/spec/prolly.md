@@ -17,7 +17,9 @@ the root digest.
 ## Schemas
 
 - `0`: generic sorted map (`bstr -> any`).
-- `1`: large directory (`name_utf8 -> tree entry tail`).
+- `1`: large directory (`name_utf8 -> tree entry tail`). Algebraic
+  `KIND_CONFLICT` entries encode as `[6, removes, adds]` where each term is a
+  nameless non-conflict entry tail (`[kind, ...]`).
 - `2`: ref namespace (`ref_key_utf8 -> digest | sorted conflict list`).
 - `3`: blob map (`bstr -> 32-byte object digest`).
 
