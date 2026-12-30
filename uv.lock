@@ -1514,7 +1514,7 @@ test = [
 
 [[package]]
 name = "livery-extensions-conan"
-version = "0.3.6"
+version = "0.4.0"
 source = { editable = "packages/extensions/conan" }
 dependencies = [
     { name = "livery-extensions-cpp" },
