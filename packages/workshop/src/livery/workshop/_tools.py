@@ -749,6 +749,16 @@ def current_lock(root: Path) -> Lock | None:
         fail(str(error))
 
 
+def try_current_lock(root: Path) -> tuple[Lock | None, str]:
+    """Read the committed lock, returning ``(None, reason)`` when validation fails."""
+    from livery.footman import Failed
+
+    try:
+        return current_lock(root), ""
+    except Failed as error:
+        return None, str(error)
+
+
 def exclude_newer_setting(root: Path) -> str:
     """Effective toolroom ``exclude-newer`` (falls back to ``[dependencies]``)."""
     explicit = str(
@@ -783,7 +793,9 @@ def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:
     """
     from livery.toolroom import LOCK_FILE, LockError, resolve_lock
 
-    held = current_lock(root)
+    held, invalid = try_current_lock(root)
+    if invalid:
+        return False, invalid
     if held is None:
         return False, f"there is no {LOCK_FILE}"
     listing = catalogue(root, offline=offline)
@@ -840,7 +852,7 @@ def write_lock(
     from livery.toolroom import LockError, resolve_lock
 
     listing = catalogue(root, offline=offline)
-    kept = current_lock(root)
+    kept, _ = try_current_lock(root)
     allowed = host_allowed(root)
     cutoff = exclude_newer.strip() or exclude_newer_setting(root) or None
     glibc = str(tools_table(root / "workshop.toml").get("glibc", "") or "").strip()

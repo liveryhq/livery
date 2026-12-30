@@ -1366,8 +1366,8 @@ def _pre_uv_tool_subset(
         _env_group_specs,
         _norm_dist,
         _req_dist_name,
-        current_lock,
         this_host,
+        try_current_lock,
     )
 
     if not (root / LOCK_FILE).is_file():
@@ -1384,7 +1384,7 @@ def _pre_uv_tool_subset(
             venv_stale = True
     if not venv_stale:
         return requested, False
-    lock = current_lock(root)
+    lock, _ = try_current_lock(root)
     if lock is None:
         return requested, False
     here = lock.on_host(this_host())
