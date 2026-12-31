@@ -926,6 +926,7 @@ def test_ast_module_reach_promotion_merge_and_ini_digest_branches(
         stamp_since=True,
     )
     assert "keep.json" in new_texts
+    assert "\n" not in new_texts["keep.json"]
     assert "stale_c.json" not in new_texts
     assert "20261231T010000Z.c_stale.stale_c.json" in merged_tree
     assert "stale_noc.json" not in merged_tree

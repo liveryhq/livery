@@ -7967,9 +7967,7 @@ def _merge_parts_entries_for_promotion(
                 if isinstance(inc_data, Mapping):
                     stamped = dict(inc_data)
                     stamped["since"] = promoted_since
-                    new_texts[name] = (
-                        json.dumps(stamped, indent=2, sort_keys=True) + "\n"
-                    )
+                    new_texts[name] = json.dumps(stamped, sort_keys=True)
                     new_decoded[name] = stamped
                 else:
                     current_rows[name] = oid
