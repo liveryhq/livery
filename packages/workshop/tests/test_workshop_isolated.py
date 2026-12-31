@@ -1413,3 +1413,199 @@ def test_gitea_isolated_commands_bootstrap_uv_with_and_without_override(
     )
     assert not cmd_gh.startswith("if ! command -v uv")
     assert not ov_gh.startswith("if ! command -v uv")
+
+
+def test_shared_package_name_across_ecosystems_uses_package_path_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Co-released Cargo and Python members sharing a name keep distinct versions."""
+    from livery.workshop import _publish
+    from livery.workshop._packages import Package
+    from livery.workshop._publish import DIST_MANIFEST, isolated_publish_wave
+    from livery.workshop._registries import RegistryTarget
+
+    bare = tmp_path / "origin.git"
+    root = tmp_path / "ws"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "clone", str(bare), str(root)], check=True, capture_output=True
+    )
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "checkout", "-b", "main")
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[registries.python]]\npublish = "https://upload.example/pypi"\n'
+        '[[registries.cargo]]\npublish = "https://upload.example/cargo"\n',
+        encoding="utf-8",
+    )
+    rs_dir = root / "packages" / "rust" / "cbor"
+    rs_dir.mkdir(parents=True)
+    (rs_dir / "Cargo.toml").write_text(
+        '[package]\nname = "acme-cbor"\nversion = "0.3.1"\nedition = "2024"\n',
+        encoding="utf-8",
+    )
+    (rs_dir / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["rust"]\n', encoding="utf-8"
+    )
+    py_dir = root / "packages" / "python" / "cbor"
+    py_dir.mkdir(parents=True)
+    (py_dir / "pyproject.toml").write_text(
+        '[project]\nname = "acme-cbor"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (py_dir / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "feat: add dual cbor packages")
+    base_sha = _git(root, "rev-parse", "HEAD").strip()
+
+    manifest_rel = ".release-manifests/shared-cbor.json"
+    (root / ".release-manifests").mkdir()
+    (root / manifest_rel).write_text(
+        json.dumps(
+            {
+                "mined-at": base_sha,
+                "members": [
+                    {
+                        "dir": "packages/rust/cbor",
+                        "name": "acme-cbor",
+                        "version": "0.3.1",
+                    },
+                    {
+                        "dir": "packages/python/cbor",
+                        "name": "acme-cbor",
+                        "version": "0.1.0",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _git(root, "add", "-A")
+    _git(
+        root,
+        "commit",
+        "-q",
+        "-m",
+        f"chore(release): released 2 packages\n\nChangelog-At: {base_sha}",
+    )
+    release_sha = _git(root, "rev-parse", "HEAD").strip()
+    _git(root, "push", "-q", "origin", "main")
+
+    dist_members: dict[str, dict[str, object]] = {}
+    for rel, ver, fname in (
+        ("packages/rust/cbor", "0.3.1", "acme_cbor-0.3.1.crate"),
+        ("packages/python/cbor", "0.1.0", "acme_cbor-0.1.0-py3-none-any.whl"),
+    ):
+        d = root / rel / "dist"
+        d.mkdir(parents=True)
+        blob = f"{rel}@{ver}".encode()
+        (d / fname).write_bytes(blob)
+        dist_members[rel] = {
+            "name": "acme-cbor",
+            "version": ver,
+            "files": {fname: hashlib.sha256(blob).hexdigest()},
+        }
+    (root / DIST_MANIFEST).write_text(
+        json.dumps({"ref": release_sha, "members": dist_members}),
+        encoding="utf-8",
+    )
+
+    served_cargo: set[str] = {"0.3.0"}
+    served_python: set[str] = set()
+    validated_manifests: list[dict[str, str]] = []
+    uploaded: list[tuple[str, str]] = []
+
+    class _Reg:
+        def __init__(self, store: set[str]) -> None:
+            self._store = store
+
+        def versions(self, name: str) -> tuple[str, ...]:
+            del name
+            return tuple(sorted(self._store))
+
+    class _CargoPub:
+        ecosystem = "cargo"
+
+        def is_publishable(self, _pkg: Package) -> bool:
+            return True
+
+        def registry_for(
+            self, _root: Path, _pkg: Package, _targets: tuple[RegistryTarget, ...]
+        ) -> _Reg:
+            return _Reg(served_cargo)
+
+        def validate_wave(
+            self,
+            _root: Path,
+            _pkgs: tuple[Package, ...],
+            _targets: tuple[RegistryTarget, ...],
+            manifest: dict[str, str],
+        ) -> None:
+            validated_manifests.append(dict(manifest))
+
+        def upload(
+            self,
+            pkg: Package,
+            _root: Path,
+            *,
+            version: str,
+            target: RegistryTarget,
+        ) -> bool:
+            del target
+            uploaded.append((pkg.path, version))
+            served_cargo.add(version)
+            return True
+
+    rs_pub = _CargoPub()
+    monkeypatch.setattr("livery.footman.installed_entry_points", lambda _g=None: ())
+    monkeypatch.setattr(
+        _publish,
+        "_isolated_publisher",
+        lambda pkg: rs_pub if pkg.path == "packages/rust/cbor" else None,
+    )
+
+    def _uv_pub(pkg: Package, **_kw: object) -> bool:
+        uploaded.append((pkg.path, "0.1.0"))
+        served_python.add("0.1.0")
+        return True
+
+    monkeypatch.setattr(_publish, "_uv_publish_dists", _uv_pub)
+    monkeypatch.setattr(
+        "livery.workshop._registries.resolve_registries",
+        lambda _r, kind: (
+            RegistryTarget(
+                kind=kind,
+                url=f"https://upload.example/{kind}",
+                publish_url=f"https://upload.example/{kind}",
+                token="tok",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._registries.registry_kind_spec", lambda _kind: None
+    )
+    outcome = isolated_publish_wave(
+        root,
+        ref=release_sha,
+        index_url="https://upload.example/pypi",
+        token="tok",
+        registry_for=lambda pkg: _Reg(
+            served_cargo if pkg.path == "packages/rust/cbor" else served_python
+        ),
+        probe_poll=0.01,
+        probe_timeout=1.0,
+    )
+    assert validated_manifests == [{"acme-cbor": "0.3.1"}]
+    assert sorted(uploaded) == [
+        ("packages/python/cbor", "0.1.0"),
+        ("packages/rust/cbor", "0.3.1"),
+    ]
+    assert sorted(r.tag for r in outcome.receipts) == [
+        "packages/python/cbor/v0.1.0",
+        "packages/rust/cbor/v0.3.1",
+    ]

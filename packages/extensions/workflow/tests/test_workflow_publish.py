@@ -319,3 +319,83 @@ def test_the_member_pairs_name_each_member_from_its_contract_at_the_ref(
         ("livery-base", "0.3.0"),
         ("nowhere", "0.3.0"),
     ]
+
+
+def test_abandon_keeps_unchanged_members_and_no_prove_skips_legs(
+    train, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from types import SimpleNamespace
+
+    from livery.extensions.workflow import _release, _release_driver
+    from livery.extensions.workflow._release_driver import ReleaseDriver
+
+    root, _registry, _spans = train
+    older = _squash(root, ("base", "left"))
+    # Touch only `left` after the abandoned squash so `base` is kept.
+    (root / "packages" / "left" / "changed.txt").write_text("fix\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "fix(left): patch after died wave")
+    _git(root, "push", "-q", "origin", "main")
+
+    by_name = {p.directory.name: p for p in discover_packages(root)}
+    members = (by_name["base"], by_name["left"])
+    prepared: list[str] = []
+    built: list[str] = []
+    validated: list[str] = []
+
+    def _prep(_r: Path, path: str, _v: str) -> list[str]:
+        prepared.append(path)
+        return []
+
+    fake_repo: object = SimpleNamespace(branch_exists=lambda _b: False)
+
+    monkeypatch.setattr(
+        _release_driver, "require_verified_base", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(_release_driver, "prepare_release", _prep)
+    monkeypatch.setattr(
+        _release, "build_if_served", lambda pkg, _r: built.append(pkg.member)
+    )
+    monkeypatch.setattr(
+        _release_driver,
+        "validate_member",
+        lambda _r, plan, _d: validated.append(plan.package.member),
+    )
+
+    driver = ReleaseDriver(
+        root,
+        fake_repo,  # type: ignore[arg-type]
+        members,
+        armed=False,
+        force_unverified_base=True,
+        abandoned_ref=older,
+        prove=True,
+    )
+    sub = driver.prepare()
+    assert sub is not None
+    assert prepared == ["packages/left"]
+    assert sorted(built) == ["base", "left"]
+    assert validated == ["left"]
+    assert "kept from abandoned wave" in capsys.readouterr().out
+
+    # Switch back to main and verify --no-prove skips both build and validate.
+    _git(root, "checkout", "-q", "main")
+    _git(root, "branch", "-q", "-D", driver.branch)
+    prepared.clear()
+    built.clear()
+    validated.clear()
+    driver_fast = ReleaseDriver(
+        root,
+        fake_repo,  # type: ignore[arg-type]
+        members,
+        armed=False,
+        force_unverified_base=True,
+        abandoned_ref=older,
+        prove=False,
+    )
+    sub_fast = driver_fast.prepare()
+    assert sub_fast is not None
+    assert prepared == ["packages/left"]
+    assert built == []
+    assert validated == []
+    assert "local prove skipped (--no-prove)" in capsys.readouterr().out
