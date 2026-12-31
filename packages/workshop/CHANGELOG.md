@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.24.0] - 2026-12-30
+## [0.24.0] - 2026-12-31
 
 ### Added
 
@@ -20,6 +20,7 @@
 - Gate mixed-repo release wheel matrices and resync after base integration by @willemkokke
 - Treat incompatible toolroom.lock files as stale during re-lock by @willemkokke
 - Harden writer leases, sweep/compact concurrency, view records, and error codes by @willemkokke
+- Key publish waves by package path and skip unchanged legs on abandon by @willemkokke
 
 ### Changed
 
