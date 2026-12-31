@@ -992,8 +992,9 @@ def test_doctor_windows_volume_harness_and_testing_env(
     import os
     import sys
 
-    assert _doctor._volume_filesystem(tmp_path) == ""  # pyright: ignore[reportPrivateUsage]
     with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "linux")
+        assert _doctor._volume_filesystem(tmp_path) == ""  # pyright: ignore[reportPrivateUsage]
         m.setattr(sys, "platform", "win32")
         m.setattr(os, "path", ntpath)
         m.setattr(ctypes, "WinDLL", None, raising=False)
@@ -1853,7 +1854,7 @@ def test_provenance_classify_channels_and_explain(
         m.setattr(_provenance, "workspace_root", lambda: tmp_path)
         assert "workshop.toml" in _provenance._tracked_paths()  # pyright: ignore[reportPrivateUsage]
         with pytest.raises(Failed, match="outside this workspace"):
-            _provenance.explain("/etc/hosts")
+            _provenance.explain(str(tmp_path.parent / "outside_abs.txt"))
         with pytest.raises(Failed, match="outside this workspace"):
             _provenance.explain("../outside.txt")
         _provenance.explain("workshop.toml")
