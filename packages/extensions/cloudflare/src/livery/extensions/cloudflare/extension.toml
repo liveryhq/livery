@@ -57,6 +57,14 @@ doc = "Cache-Control header for mutable and last-uploaded files; \"public, max-a
 types = ["bool"]
 doc = "whether remote keys under prefix absent locally are deleted after new uploads succeed; false when absent"
 
+[destinations.kinds.bucket.fields.allow-root-delete]
+types = ["bool"]
+doc = "explicit opt-in permitting delete-stale = true when prefix is empty; false when absent"
+
+[destinations.kinds.bucket.fields.exclude]
+types = ["strs"]
+doc = "relative path globs or prefixes excluded from bucket uploads"
+
 [destinations.providers.cloudflare-r2]
 kind = "bucket"
 doc = "Cloudflare R2 incremental object sync over Cloudflare REST API v4"

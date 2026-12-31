@@ -28,6 +28,7 @@ import argparse
 import base64
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -40,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from livery.footman import Failed, fail
-from livery.strongroom import FormatError, TierListing
+from livery.strongroom import Digest, FormatError, TierListing, sweep
 from livery.toolroom import (
     DEFAULT_INDEX_KEYS,
     KEYS_FILE,
@@ -54,7 +55,7 @@ from livery.toolroom import (
     sign_document,
     verify_pointer,
 )
-from livery.toolroom_registry._index import DEFAULT_POINTER_TTL_DAYS
+from livery.toolroom_registry._index import DEFAULT_POINTER_TTL_DAYS, open_index
 
 #: Default environment variable carrying the rotating online Ed25519 signing seed.
 DEFAULT_SEED_ENV = "TOOLROOM_SIGNING_SEED"
@@ -136,10 +137,11 @@ def _cloudflare_child_env(env: Mapping[str, str]) -> dict[str, str]:
     return child
 
 
-def _decode_seed(raw: str, *, where: str) -> bytes:
+def decode_seed(raw: str, *, where: str, label: str = "signing") -> bytes:
+    """Decode and validate a 32-byte Ed25519 seed (64-char hex or base64)."""
     cleaned = raw.strip()
     if not cleaned:
-        fail(f"signing seed environment variable {where!r} is unset or empty")
+        fail(f"{label} seed environment variable {where!r} is unset or empty")
     try:
         seed = (
             bytes.fromhex(cleaned)
@@ -151,6 +153,9 @@ def _decode_seed(raw: str, *, where: str) -> bytes:
     if len(seed) != 32:
         fail(f"{where}: Ed25519 seed must decode to 32 bytes, got {len(seed)}")
     return seed
+
+
+_decode_seed = decode_seed
 
 
 def _read_bytes(path: Path, *, label: str) -> bytes:
@@ -188,12 +193,80 @@ def _union_remote_listing(target_dir: Path, index_url: str) -> None:
         remote = TierListing.decode(remote_bytes)
     except (ValueError, FormatError) as error:
         fail(f"{remote_url}: invalid remote listing.cbor ({error})")
+    merged_packs = tuple(sorted(set(local.packs) | set(remote.packs)))
+    merged_sizes = {
+        name: size
+        for name, size in {**remote.pack_sizes, **local.pack_sizes}.items()
+        if name in merged_packs
+    }
     merged = TierListing(
         store_id=local.store_id,
-        packs=tuple(sorted(set(local.packs) | set(remote.packs))),
+        packs=merged_packs,
         loose=tuple(sorted(set(local.loose) | set(remote.loose))),
+        pack_sizes=merged_sizes,
     )
     listing_path.write_bytes(merged.encode())
+
+
+_IDX_MAGIC = b"SRPIDX\x00\x01"
+_IDX_DIGESTS_OFFSET = 16 + 32 + 256 * 4
+
+
+def _pack_idx_digests(idx_bytes: bytes) -> set[bytes]:
+    """Extract raw 32-byte object digests from a Strongroom `.idx` file."""
+    if len(idx_bytes) < _IDX_DIGESTS_OFFSET + 32 or idx_bytes[:8] != _IDX_MAGIC:
+        return set()
+    (count,) = struct.unpack_from(">I", idx_bytes, 12)
+    end = _IDX_DIGESTS_OFFSET + count * 32
+    if end > len(idx_bytes) - 32:
+        return set()
+    return {
+        idx_bytes[_IDX_DIGESTS_OFFSET + i * 32 : _IDX_DIGESTS_OFFSET + (i + 1) * 32]
+        for i in range(count)
+    }
+
+
+def _prune_unreferenced_packs(target_dir: Path, pointer: Mapping[str, Any]) -> None:
+    """Prune unreferenced or superseded packs/loose files and rewrite `listing.cbor`."""
+    if not (target_dir / "strongroom.cbor").is_file():
+        return
+    store = open_index(target_dir)
+    try:
+        raw_roots: list[bytes] = []
+        for entry in pointer.get("tools", {}).values():
+            for field_name in ("core", "surface"):
+                raw_val = entry.get(field_name)
+                if isinstance(raw_val, str):
+                    raw_roots.append(bytes.fromhex(Digest.parse(raw_val).encoded))
+        res = sweep(
+            store.engine,
+            store.ref_engine,
+            grace_ns=0,
+            extra_roots=tuple(raw_roots),
+        )
+        live = res.live_digests
+        pack_dir = target_dir / "objects" / "pack"
+        by_pack: dict[str, set[bytes]] = {}
+        for pack_path in sorted(pack_dir.glob("*.pack")):
+            idx_path = pack_path.with_suffix(".idx")
+            idx_raw = idx_path.read_bytes() if idx_path.is_file() else b""
+            by_pack[pack_path.name] = _pack_idx_digests(idx_raw) & live
+        removed_subset = False
+        for name in sorted(by_pack, key=lambda n: (len(by_pack[n]), n)):
+            others: set[bytes] = set()
+            for other_name, dset in by_pack.items():
+                if other_name != name:
+                    others.update(dset)
+            if by_pack[name] <= others:
+                (pack_dir / name).unlink(missing_ok=True)
+                (pack_dir / name).with_suffix(".idx").unlink(missing_ok=True)
+                del by_pack[name]
+                removed_subset = True
+        if removed_subset:
+            store.engine.rebuild_index()
+        store.write_listing(include_pack_sizes=True)
+    finally:
+        store.close()
 
 
 def _toml_str(value: str) -> str:
@@ -207,6 +280,7 @@ def _render_r2_contract(
     target_dir: Path,
     prefix: str,
     delete_stale: bool,
+    allow_root_delete: bool = False,
 ) -> str:
     lines = [
         "[workspace]",
@@ -224,6 +298,7 @@ def _render_r2_contract(
             'name = "tools-index"',
             f"path = {_toml_str(str(target_dir))}",
             'provider = "cloudflare-r2"',
+            'exclude = ["build.json", "index/*", "refs/*"]',
             'immutable = ["objects/*"]',
             (
                 f'last = ["strongroom.cbor", "listing.cbor",'
@@ -232,6 +307,8 @@ def _render_r2_contract(
             f"delete-stale = {'true' if delete_stale else 'false'}",
         ]
     )
+    if allow_root_delete:
+        lines.append("allow-root-delete = true")
     if prefix:
         lines.append(f"prefix = {_toml_str(prefix)}")
     lines.extend(
@@ -253,6 +330,7 @@ def sign_and_publish_index(
     root_keys: str | Sequence[str] = DEFAULT_INDEX_KEYS,
     seed_env: str = DEFAULT_SEED_ENV,
     delete_stale: bool = False,
+    allow_root_delete: bool = False,
     dry_run: bool = False,
     environ: Mapping[str, str] | None = None,
     api_base: str = "",
@@ -263,6 +341,12 @@ def sign_and_publish_index(
 ) -> PublishOutcome:
     """Sign *index_dir*'s `pointer.cbor`, verify against *root_keys*, and sync to R2."""
     env = dict(os.environ if environ is None else environ)
+    cleaned_prefix = prefix.strip("/")
+    if delete_stale and not cleaned_prefix and not allow_root_delete:
+        fail(
+            "refusing delete-stale with empty prefix without"
+            " --allow-root-delete (or allow-root-delete = true)"
+        )
     target_dir = index_dir.expanduser().resolve()
     pointer_path = target_dir / POINTER
     pointer_raw = _read_bytes(pointer_path, label=POINTER)
@@ -312,10 +396,11 @@ def sign_and_publish_index(
         if keys_bytes is not None and keys_path is not None:
             (target_dir / KEYS_FILE).write_bytes(keys_bytes)
         pointer_path.write_bytes(signed)
-        if not delete_stale and index_url:
+        if delete_stale:
+            _prune_unreferenced_packs(target_dir, pointer)
+        elif index_url:
             _union_remote_listing(target_dir, index_url)
 
-    cleaned_prefix = prefix.strip("/")
     resolved_account = (
         account_id.strip() or (env.get(DEFAULT_CF_ACCOUNT_ENV) or "").strip()
     )
@@ -325,6 +410,7 @@ def sign_and_publish_index(
         target_dir=target_dir,
         prefix=cleaned_prefix,
         delete_stale=delete_stale,
+        allow_root_delete=allow_root_delete,
     )
 
     with tempfile.TemporaryDirectory(prefix="livery-tools-publish-") as tmpdir:
@@ -449,6 +535,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="delete stale R2 keys under prefix after new pointer.cbor is live",
     )
     parser.add_argument(
+        "--allow-root-delete",
+        action="store_true",
+        default=None,
+        help="permit --delete-stale when prefix is empty (bucket root)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="verify signature and plan R2 sync without mutating disk or Cloudflare",
@@ -503,6 +595,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if parsed.delete_stale is not None
             else bool(cfg.get("delete-stale", False))
         )
+        allow_root_delete = (
+            bool(parsed.allow_root_delete)
+            if parsed.allow_root_delete is not None
+            else bool(cfg.get("allow-root-delete", False))
+        )
         sign_and_publish_index(
             index_path,
             bucket=bucket,
@@ -512,6 +609,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             root_keys=root_keys,
             seed_env=parsed.seed_env,
             delete_stale=delete_stale,
+            allow_root_delete=allow_root_delete,
             dry_run=parsed.dry_run,
             api_base=parsed.api_base,
             index_url=index_url,

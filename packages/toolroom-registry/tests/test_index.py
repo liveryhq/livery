@@ -704,3 +704,176 @@ def test_multicomponent_immutability_resolves_version_and_legacy_core_blob(
     baseline = _tasks._git_baseline_ledger(tmp_path, ledger_path)
     assert baseline is not None
     assert baseline[("overlay", "0.69.0", "macos-arm64")].sha256 == expected_digest
+
+
+def test_incremental_core_and_per_tool_surface_packs_and_contract_into(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Core pack excludes surface blobs; modifying 1 of N tools keeps N-1 packs."""
+    from livery.toolroom_registry import _publish_entry, _tasks
+    from toolroom_registry_readings import tools_run
+
+    alpha = history(
+        "alpha",
+        ("1.0.0", "2026-01-01", reading("quiet"), ["Linux"]),
+    )
+    beta = history(
+        "beta",
+        ("1.0.0", "2026-01-02", reading("verbose", "color"), ["Linux"]),
+    )
+    gamma = history(
+        "gamma",
+        ("1.0.0", "2026-01-03", with_flags("check", "fix"), ["Linux", "macOS"]),
+    )
+    dl_only = Record(
+        "delta",
+        description="Download-only tool with no CLI surface observations.",
+        kind="download",
+        hosts=("linux-x64",),
+        layout=Layout(entry_points=("delta",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-04",
+                {"linux-x64": Artifact("https://x/delta.tar.gz", SHA)},
+            ),
+        ),
+    )
+
+    # Direct materialise() covers both surface and download-only records.
+    direct_store = _index.open_index(tmp_path / "direct-store")
+    core_a, surf_a = _index.materialise(direct_store, alpha)
+    core_d, surf_d = _index.materialise(direct_store, dl_only)
+    assert str(core_a).startswith("sha256:") and surf_a is not None
+    assert str(core_d).startswith("sha256:") and surf_d is None
+    direct_store.close()
+
+    rec_v1 = _records(tmp_path / "v1", alpha, beta, gamma, dl_only)
+    idx_v1 = tmp_path / "idx-v1"
+    built1 = _index.build(rec_v1, idx_v1)
+
+    packs1 = {
+        p.name: p.read_bytes()
+        for p in sorted((idx_v1 / "objects" / "pack").glob("*.pack"))
+    }
+    idxs1 = {
+        p.name: p.read_bytes()
+        for p in sorted((idx_v1 / "objects" / "pack").glob("*.idx"))
+    }
+    # 1 compact core pack + 3 per-tool surface packs = 4 packs total.
+    assert len(packs1) == 4
+    assert not (idx_v1 / "objects" / "sha256").exists() or not list(
+        (idx_v1 / "objects" / "sha256").rglob("*")
+    )
+
+    store1 = _index.open_index(idx_v1)
+    pack_digests1 = {
+        pname: _publish_entry._pack_idx_digests(idxs1[pname.replace(".pack", ".idx")])
+        for pname in packs1
+    }
+    core_raw1 = {bytes.fromhex(Digest.parse(d).encoded) for d in built1.tools.values()}
+    core_packs1 = [p for p, dset in pack_digests1.items() if core_raw1 <= dset]
+    assert len(core_packs1) == 1
+    core_pack1 = core_packs1[0]
+
+    all_surf_raw1: set[bytes] = set()
+    for s_digest in built1.surfaces.values():
+        for r in store1.reachable(Digest.parse(s_digest)):
+            all_surf_raw1.add(bytes.fromhex(r.encoded))
+    # Core pack contains zero surface blobs or surface trees.
+    assert not (pack_digests1[core_pack1] & all_surf_raw1)
+    surface_packs1 = set(packs1) - {core_pack1}
+    assert len(surface_packs1) == 3
+    store1.close()
+
+    # Modify 1 of the 3 surface tools (beta) and rebuild into a fresh directory.
+    grown_beta = _surfaces.place(
+        beta,
+        version="1.1.0",
+        date="2026-02-01",
+        surface=reading("verbose", "color", "json"),
+        platforms=["Linux"],
+    )
+    assert grown_beta is not None
+    rec_v2 = _records(tmp_path / "v2", alpha, grown_beta, gamma, dl_only)
+    idx_v2 = tmp_path / "idx-v2"
+    built2 = _index.build(rec_v2, idx_v2)
+
+    packs2 = {
+        p.name: p.read_bytes()
+        for p in sorted((idx_v2 / "objects" / "pack").glob("*.pack"))
+    }
+    idxs2 = {
+        p.name: p.read_bytes()
+        for p in sorted((idx_v2 / "objects" / "pack").glob("*.idx"))
+    }
+    assert len(packs2) == 4
+    shared_surface_packs = surface_packs1 & set(packs2)
+    assert len(shared_surface_packs) == 2
+    for pname in shared_surface_packs:
+        assert packs1[pname] == packs2[pname]
+        iname = pname.replace(".pack", ".idx")
+        assert idxs1[iname] == idxs2[iname]
+    assert built2.surfaces["alpha"] == built1.surfaces["alpha"]
+    assert built2.surfaces["gamma"] == built1.surfaces["gamma"]
+    assert built2.surfaces["beta"] != built1.surfaces["beta"]
+
+    # Also test in-place surface withdrawal and orphan SURFACES ref cleanup.
+    alpha_no_surf = Record(
+        "alpha",
+        kind="download",
+        hosts=("linux-x64",),
+        layout=Layout(entry_points=("alpha",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {"linux-x64": Artifact("https://x/alpha.tar.gz", SHA)},
+            ),
+        ),
+    )
+    alpha_no_surf.save(rec_v1)
+    st_orphan = _index.open_index(idx_v1)
+    st_orphan.set_ref(
+        _index.SURFACES,
+        "orphan_surf",
+        Digest.parse(built1.surfaces["gamma"]),
+        previous=None,
+        by=_index.BY,
+    )
+    st_orphan.close()
+    built_inplace = _index.build(rec_v1, idx_v1, from_genesis=True)
+    assert "alpha" not in built_inplace.surfaces
+    st_after = _index.open_index(idx_v1)
+    assert st_after.ref(_index.SURFACES, "alpha") is None
+    assert st_after.ref(_index.SURFACES, "orphan_surf") is None
+    st_after.close()
+
+    # Honour `[toolroom-publish] index` under `toolroom.index.build --from-contract`.
+    ws = tmp_path / "contract-ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        '[toolroom-publish]\nindex = "custom/out-index"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(_tasks, "project_root", lambda: ws)
+    monkeypatch.setattr(_tasks, "_RECORDS", rec_v2)
+    res_contract = tools_run(["index.build", "--from-contract"])
+    assert res_contract.ok, res_contract.stderr
+    assert (ws / "custom" / "out-index" / _index.POINTER).is_file()
+
+    # Default `[toolroom-publish]` without `index` key falls back to `dist/tools-index`,
+    # and explicit `--into` overrides `[toolroom-publish] index`.
+    (ws / "workshop.toml").write_text("[toolroom-publish]\n", encoding="utf-8")
+    res_default = tools_run(["index.build", "--from-contract"])
+    assert res_default.ok, res_default.stderr
+    assert (ws / "dist" / "tools-index" / _index.POINTER).is_file()
+
+    explicit_out = tmp_path / "explicit-out"
+    res_explicit = tools_run(
+        ["index.build", f"--into={explicit_out}", "--from-contract"]
+    )
+    assert res_explicit.ok, res_explicit.stderr
+    assert (explicit_out / _index.POINTER).is_file()

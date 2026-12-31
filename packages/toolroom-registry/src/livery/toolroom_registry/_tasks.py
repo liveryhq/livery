@@ -3389,8 +3389,8 @@ def index_build(
     from_contract: Annotated[
         bool,
         doc(
-            "read [toolroom-publish] index-url and root-key from root workshop.toml"
-            " when omitted"
+            "read [toolroom-publish] index, index-url, and root-key from root"
+            " workshop.toml when omitted"
         ),
     ] = False,
     root_key: Annotated[
@@ -3421,15 +3421,11 @@ def index_build(
     digest.
     """
     workspace = project_root() or Path(__file__).resolve().parents[5]
-    if into:
-        target = Path(into).expanduser().resolve()
-    elif _RECORDS is not None:
-        target = _RECORDS.parent / "docs" / "tools"
-    else:
-        target = workspace / "docs" / "tools"
+    into_arg = into.strip()
     prev_arg = previous.strip()
     root_key_arg = root_key.strip()
-    if from_contract and (not prev_arg or not root_key_arg):
+    contract_into = ""
+    if from_contract and (not into_arg or not prev_arg or not root_key_arg):
         contract_file = workspace / "workshop.toml"
         if contract_file.is_file():
             import tomllib
@@ -3437,10 +3433,25 @@ def index_build(
             raw_contract = tomllib.loads(contract_file.read_text(encoding="utf-8"))
             pub = raw_contract.get("toolroom-publish")
             if isinstance(pub, dict):
+                if not into_arg:
+                    contract_into = str(pub.get("index") or "").strip()
                 if not prev_arg:
                     prev_arg = str(pub.get("index-url") or "").strip()
                 if not root_key_arg:
                     root_key_arg = str(pub.get("root-key") or "").strip()
+    if into_arg:
+        target = Path(into_arg).expanduser().resolve()
+    elif from_contract:
+        chosen_into = Path(contract_into or "dist/tools-index").expanduser()
+        target = (
+            chosen_into.resolve()
+            if chosen_into.is_absolute()
+            else (workspace / chosen_into).resolve()
+        )
+    elif _RECORDS is not None:
+        target = _RECORDS.parent / "docs" / "tools"
+    else:
+        target = workspace / "docs" / "tools"
     prev_ref: Path | str | None
     if not prev_arg:
         prev_ref = None
@@ -3726,7 +3737,6 @@ def index_delegate(
     and verifies the resulting `keys.cbor` with ``verify_keys_document``
     before writing to *out*.
     """
-    import base64
     import os
     import subprocess
     import tempfile
@@ -3774,20 +3784,13 @@ def index_delegate(
     cleaned_key = root_ssh_key.strip()
     try:
         if root_seed_env:
-            raw_seed = os.environ.get(root_seed_env, "").strip()
-            if not raw_seed:
-                fail(
-                    f"root signing seed environment variable {root_seed_env!r}"
-                    " is unset or empty"
-                )
-            try:
-                seed = (
-                    bytes.fromhex(raw_seed)
-                    if len(raw_seed) == 64
-                    else base64.b64decode(raw_seed, validate=True)
-                )
-            except ValueError as error:
-                fail(f"{root_seed_env}: malformed Ed25519 seed ({error})")
+            from livery.toolroom_registry._publish_entry import decode_seed
+
+            seed = decode_seed(
+                os.environ.get(root_seed_env, ""),
+                where=root_seed_env,
+                label="root signing",
+            )
             resolved_root = encode_public_key(ed25519_public_key(seed))
         elif root_sig:
             if not root_pub:

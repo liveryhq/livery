@@ -176,7 +176,7 @@ follow `notes/20260830-development-workflows.md`.
 
 ### Phase 4: Incremental core + per-tool surface packs and R2 publishing hygiene (`RG11`)
 
-- Status: pending
+- Status: landed
 - Depends on: Phase 3
 - Deliverables:
   - **Compact `core` pack + per-tool `surface` packs:** Update `build_index` in
@@ -199,7 +199,7 @@ follow `notes/20260830-development-workflows.md`.
        packs cleanly when `delete-stale` is enabled.
     4. Deduplicate `_decode_seed` between `_tasks.py` and `_publish_entry.py`.
 - Acceptance:
-  - `fm test --select=livery-toolroom-registry --select=livery-extensions-cloudflare`
+  - [x] `fm test --select=livery-toolroom-registry --select=livery-extensions-cloudflare`
     proves:
     1. Rebuilding the index twice after modifying 1 of N tools keeps the other
        N-1 surface `.pack` digests byte-identical and produces a `core` pack free
@@ -207,7 +207,50 @@ follow `notes/20260830-development-workflows.md`.
     2. `plan_r2_sync` never schedules `index/midx`, `index/verified.log`,
        `refs/*`, or `build.json` for upload and refuses `delete_stale=True` on an
        empty prefix by default.
-  - `fm check` passes.
+  - [x] `fm check` passes.
+
+#### Audit
+
+- **Audit (2026-12-31):**
+  - Updated `open_index` (`_INDEX_PACK_THRESHOLD = 4 MiB`) and `build` in
+    `packages/toolroom-registry/src/livery/toolroom_registry/_index.py` to batch
+    `INDEX` and `SURFACES` ref updates via `set_refs`, seal and compact one
+    `core` pack free of `surface` blobs/trees, and seal one deterministic
+    `<pack_digest>.pack` + `.idx` per tool with observed CLI surfaces (writing
+    `listing.cbor` with `include_pack_sizes=True`).
+  - Excluded local-only Strongroom control files (`build.json`, `index/midx`,
+    `index/verified.log`, `index/seal.lock`, `index/writers/*`, `index/views/*`,
+    `index/pruned/*`, `refs/*`, `.strongroom-view`) and `target.exclude` globs
+    in `packages/extensions/cloudflare/src/livery/extensions/cloudflare/_r2.py`,
+    added `allow-root-delete` / `allow_root_delete` root-bucket deletion opt-in,
+    and refused `delete_stale=True` on empty or missing-entry directories (`ND2`).
+  - Updated `packages/toolroom-registry/src/livery/toolroom_registry/extension.toml`
+    and `_tasks.py:index_build` to honour `[toolroom-publish] index` under
+    `--from-contract`, added dead/superseded subset pack pruning under
+    `delete_stale=True` in `_publish_entry.py` while preserving `delete_stale=False`
+    `listing.cbor` continuity (including `pack_sizes`), and deduplicated
+    `decode_seed` across `_publish_entry.py` and `_tasks.py`.
+  - Measured on all 67 checked-in records (`50` with surfaces, `17` without):
+    - **Before:** `117` `.pack` files (`3,096,368` bytes) + `117` `.idx` files
+      (`269,280` bytes) + `18` loose files (`2,099,048` bytes, including `ty`'s
+      `74,245`-byte core blob); `core`-only pack/idx/loose footprint `928,189`
+      bytes across `66` packs + `1` loose object + `117` `.idx` files; updating
+      `ruff` invalidated `30` of `117` packs (`733,384` pack + `97,744` `.idx` =
+      `831,128` bytes), and updating `abi3audit` invalidated `117` of `117`
+      packs (`3,096,808` pack + `269,448` `.idx` = `3,366,256` bytes).
+    - **After:** `51` `.pack` files (`1` `core` pack of `490,280` bytes + `5,640`
+      `.idx` bytes, plus `50` per-tool `surface` packs totaling `4,381,744`
+      bytes; `4,872,024` total `.pack` bytes, `176,200` total `.idx` bytes, `0`
+      loose files), `4` local-only control files excluded by `plan_r2_sync` on a
+      clean build (`build.json`, `index/midx`, `refs/index`, `refs/surfaces`),
+      and updating 1 of 67 tools (`ruff` or `abi3audit`) keeps `49` of `50`
+      surface `.pack` and `.idx` files 100% byte-identical and re-uploads only
+      `2` packs (`539,288` pack + `10,216` `.idx` = `549,504` bytes for `ruff`;
+      `491,264` pack + `7,136` `.idx` = `498,400` bytes for `abi3audit`).
+  - Evidence: `fm -C=<worktree> test packages/toolroom-registry packages/extensions/cloudflare`
+    passed (`100.0%` coverage on `packages/extensions/cloudflare`, `89.9%` on
+    `packages/toolroom-registry`), and `fm -C=<worktree> check` passed green
+    with all ground-truth contracts intact and zero undeclared temporaries.
 
 ## Temporary, replaced by
 

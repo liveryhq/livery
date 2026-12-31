@@ -73,6 +73,9 @@ class R2Target:
         cache_mutable: ``Cache-Control`` header applied to regular and ``last`` files.
         delete_stale: Whether remote keys under *prefix* absent locally are
             deleted after new uploads succeed.
+        allow_root_delete: Explicit opt-in permitting ``delete_stale`` when
+            *prefix* is empty.
+        exclude: Relative path globs or prefixes excluded from R2 uploads.
         workers: Maximum concurrent upload/delete worker threads (``>= 1``).
         token_env: Optional per-target environment variable override.
         environment: Optional deployment environment override.
@@ -87,6 +90,8 @@ class R2Target:
     cache_immutable: str = DEFAULT_CACHE_IMMUTABLE
     cache_mutable: str = DEFAULT_CACHE_MUTABLE
     delete_stale: bool = False
+    allow_root_delete: bool = False
+    exclude: tuple[str, ...] = ()
     workers: int = DEFAULT_R2_WORKERS
     token_env: str = ""
     environment: str = DEFAULT_ENVIRONMENT
@@ -231,6 +236,7 @@ def _parse_r2_destinations(raw: object, *, default_env: str) -> tuple[R2Target, 
             prefix = _clean_rel_path(raw_prefix, where=f"{where}.prefix")
 
         immutable = _string_list(entry.get("immutable"), where=f"{where}.immutable")
+        exclude = _string_list(entry.get("exclude"), where=f"{where}.exclude")
         last_raw = _string_list(entry.get("last"), where=f"{where}.last")
         last = tuple(_clean_rel_path(item, where=f"{where}.last") for item in last_raw)
 
@@ -243,6 +249,14 @@ def _parse_r2_destinations(raw: object, *, default_env: str) -> tuple[R2Target, 
         delete_stale_raw = entry.get("delete-stale", False)
         if not isinstance(delete_stale_raw, bool):
             fail(f"{where}.delete-stale: expected a boolean")
+        allow_root_delete_raw = entry.get("allow-root-delete", False)
+        if not isinstance(allow_root_delete_raw, bool):
+            fail(f"{where}.allow-root-delete: expected a boolean")
+        if delete_stale_raw and not prefix and not allow_root_delete_raw:
+            fail(
+                f"{where}: refusing delete-stale = true with empty prefix"
+                " without allow-root-delete = true"
+            )
         workers_raw = opts.get("workers", DEFAULT_R2_WORKERS)
         if (
             isinstance(workers_raw, bool)
@@ -263,6 +277,8 @@ def _parse_r2_destinations(raw: object, *, default_env: str) -> tuple[R2Target, 
                 cache_immutable=cache_immutable,
                 cache_mutable=cache_mutable,
                 delete_stale=delete_stale_raw,
+                allow_root_delete=allow_root_delete_raw,
+                exclude=exclude,
                 workers=workers_raw,
                 token_env=token_env,
                 environment=environment,

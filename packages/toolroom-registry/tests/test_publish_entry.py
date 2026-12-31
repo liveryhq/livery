@@ -163,6 +163,19 @@ def _fake_r2_and_public_server(state: _FakeR2Bucket) -> Iterator[tuple[str, str]
             state.put_order.append(key)
             self._send_json(200, {"success": True, "result": {"key": key}})
 
+        def do_DELETE(self) -> None:
+            if self.headers.get("Authorization") != f"Bearer {state.token}":
+                self._send_json(
+                    401, {"success": False, "errors": [{"message": "unauthorized"}]}
+                )
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            rest = parsed.path.removeprefix(f"/accounts/{state.account_id}/r2/buckets/")
+            _bucket, _, key_part = rest.partition("/objects/")
+            key = urllib.parse.unquote(key_part)
+            state.objects.pop(key, None)
+            self._send_json(200, {"success": True, "result": None})
+
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -211,6 +224,9 @@ def test_index_keygen_and_delegate_refusals_and_modes(
     monkeypatch.setenv("BAD_ROOT_SEED", "not-base64!!!")
     with pytest.raises(Failed, match="malformed Ed25519 seed"):
         _tasks.index_delegate(public_key=ci_pub, root_seed_env="BAD_ROOT_SEED")
+    monkeypatch.setenv("SHORT_ROOT_SEED", base64.b64encode(b"short").decode("ascii"))
+    with pytest.raises(Failed, match="must decode to 32 bytes"):
+        _tasks.index_delegate(public_key=ci_pub, root_seed_env="SHORT_ROOT_SEED")
     with pytest.raises(Failed, match="--root-sig requires --root-pub"):
         _tasks.index_delegate(public_key=ci_pub, root_sig=str(tmp_path / "x.sig"))
     with pytest.raises(Failed, match="signature file not found"):
@@ -599,6 +615,16 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         assert "published (tools-livery-sh)" in capsys.readouterr().out
         assert state.put_order[-2:] == [KEYS_FILE, POINTER]
         assert any(k.startswith("objects/") for k in state.put_order[:-2])
+        # Local-only Strongroom control files and build.json are never uploaded to R2.
+        for forbidden_key in (
+            "build.json",
+            "index/midx",
+            "index/verified.log",
+            "index/seal.lock",
+            "refs/index",
+            "refs/surfaces",
+        ):
+            assert forbidden_key not in state.objects
         assert state.objects[POINTER][2] == "public, max-age=60"
         obj_key = next(k for k in state.objects if k.startswith("objects/"))
         assert state.objects[obj_key][2] == "public, max-age=31536000, immutable"
@@ -1442,15 +1468,26 @@ def test_sign_and_publish_unions_remote_listing(
         assert uploaded_listings == []
         assert (idx_500 / "listing.cbor").read_bytes() == local_listing.encode()
 
-        # 4. delete_stale=True -> skips fetching remote listing.cbor.
+        # 4. delete_stale=True refuses empty prefix by default, succeeds with prefix
+        #    (or allow_root_delete=True), and skips fetching remote listing.cbor.
         response_mode["status"] = 500
         idx_stale = _make_index("idx-stale")
         current_target["path"] = idx_stale
         seen_paths.clear()
         uploaded_listings.clear()
+        with pytest.raises(Failed, match="refusing delete-stale with empty prefix"):
+            _publish_entry.sign_and_publish_index(
+                idx_stale,
+                bucket="tools-bucket",
+                root_keys=pub,
+                index_url=index_url,
+                delete_stale=True,
+                environ=env,
+            )
         _publish_entry.sign_and_publish_index(
             idx_stale,
             bucket="tools-bucket",
+            prefix="idx",
             root_keys=pub,
             index_url=index_url,
             delete_stale=True,
@@ -1463,3 +1500,131 @@ def test_sign_and_publish_unions_remote_listing(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_delete_stale_prunes_unreferenced_and_superseded_packs_and_allow_root_delete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`delete_stale=True` prunes historical/subset packs and enforces root opt-in."""
+    import struct
+
+    seed, pub = generate_keypair()
+
+    # Edge cases on _pack_idx_digests (short / bad magic / truncated count).
+    assert _publish_entry._pack_idx_digests(b"short") == set()
+    bad_count = (
+        b"SRPIDX\x00\x01\x00\x00\x00\x00"
+        + struct.pack(">I", 99)
+        + b"\x00" * (32 + 256 * 4 + 64)
+    )
+    assert _publish_entry._pack_idx_digests(bad_count) == set()
+
+    from toolroom_registry_readings import history, reading
+
+    rec_dir = tmp_path / "records"
+    history(
+        "alpha",
+        ("1.0.0", "2026-01-01", reading("alpha_flag"), ["Linux"]),
+    ).save(rec_dir)
+    history(
+        "beta",
+        ("1.0.0", "2026-01-01", reading("beta_flag"), ["Linux"]),
+    ).save(rec_dir)
+
+    idx_dir = tmp_path / "index"
+    _index.build(rec_dir, idx_dir)
+    initial_packs = {p.name for p in (idx_dir / "objects" / "pack").glob("*.pack")}
+    assert len(initial_packs) == 3  # 1 core + 2 surface packs
+
+    state = _FakeR2Bucket()
+    with _fake_r2_and_public_server(state) as (api_base, public_url):
+        monkeypatch.setenv("TOOLROOM_SIGNING_SEED", seed.hex())
+        monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", state.account_id)
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", state.token)
+
+        # Publish v1 under prefix "v1" with delete_stale=True (clean single-build path).
+        _publish_entry.sign_and_publish_index(
+            idx_dir,
+            bucket="tools-livery-sh",
+            prefix="v1",
+            root_keys=pub,
+            delete_stale=True,
+            api_base=api_base,
+        )
+        r2_packs_v1 = {
+            k.rsplit("/", 1)[-1]
+            for k in state.objects
+            if k.startswith("v1/objects/pack/") and k.endswith(".pack")
+        }
+        assert r2_packs_v1 == initial_packs
+
+        # Update beta in-place (creating a superseded beta v1 subset pack in idx_dir)
+        # and drop alpha (creating a completely unreferenced alpha pack in idx_dir).
+        (rec_dir / "alpha.jsonl").unlink()
+        history(
+            "beta",
+            ("1.0.0", "2026-01-01", reading("beta_flag"), ["Linux"]),
+            ("1.1.0", "2026-02-01", reading("beta_flag", "gamma_flag"), ["Linux"]),
+        ).save(rec_dir)
+        _index.build(rec_dir, idx_dir)
+        pre_prune_packs = {
+            p.name for p in (idx_dir / "objects" / "pack").glob("*.pack")
+        }
+        assert len(pre_prune_packs) > 2
+
+        # Publish v2 with delete_stale=True -> prunes both alpha's dead pack and beta's
+        # superseded v1 subset pack locally, in listing.cbor, and on R2!
+        _publish_entry.sign_and_publish_index(
+            idx_dir,
+            bucket="tools-livery-sh",
+            prefix="v1",
+            root_keys=pub,
+            delete_stale=True,
+            api_base=api_base,
+        )
+        post_prune_packs = {
+            p.name for p in (idx_dir / "objects" / "pack").glob("*.pack")
+        }
+        assert post_prune_packs < pre_prune_packs
+        live_listing = TierListing.decode(state.objects["v1/listing.cbor"][0])
+        assert set(live_listing.packs) == post_prune_packs
+        r2_packs_v2 = {
+            k.rsplit("/", 1)[-1]
+            for k in state.objects
+            if k.startswith("v1/objects/pack/") and k.endswith(".pack")
+        }
+        assert r2_packs_v2 == post_prune_packs
+
+        # Consumer verifies and reads the pruned index cleanly over HTTP.
+        cat = Catalogue.of_index(
+            f"{public_url}/v1",
+            home=Home(tmp_path / "consumer-home"),
+            index_key=pub,
+        )
+        assert list(cat.tools) == ["beta"]
+        assert cat.observation("beta", "1.0.0").help == "A demo tool."
+        assert "gamma_flag" in dict(
+            cat.observation("beta", "1.1.0").verbs[""]["options"]
+        )
+
+        # CLI --delete-stale at bucket root succeeds when --allow-root-delete is passed.
+        assert (
+            _publish_entry.main(
+                [
+                    "--root",
+                    str(tmp_path),
+                    "--index",
+                    str(idx_dir),
+                    "--bucket",
+                    "tools-livery-sh",
+                    "--root-key",
+                    pub,
+                    "--delete-stale",
+                    "--allow-root-delete",
+                    "--api-base",
+                    api_base,
+                ]
+            )
+            == 0
+        )
