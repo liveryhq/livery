@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -125,6 +126,9 @@ def test_step_waits_for_database_and_passes_extra_args_and_refuses_findings(
         return orig_answer(subject, query)  # type: ignore[arg-type]
 
     monkeypatch.setattr(queries_mod, "answer", fake_answer)
+    # A run installs only the tools its change needs, so clang-tidy may be absent.
+    # Report it as found on every machine: the answers below then stand in for it.
+    monkeypatch.setattr(shutil, "which", lambda name, **_kwargs: name)
     source = package.directory / "src" / "native.cpp"
 
     with tool_answers({("clang-tidy",): Result(0)}) as calls:
