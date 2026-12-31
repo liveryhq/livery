@@ -242,6 +242,7 @@ def test_clippy_check_and_fix_unit_paths_and_refusals(
         calls.append(list(argv))
         return SimpleNamespace(code=0, stdout="", stderr="")
 
+    monkeypatch.setenv("CXX", "c++")
     monkeypatch.setattr(footman, "run", fake_run)
 
     record.run(
