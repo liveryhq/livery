@@ -2562,22 +2562,26 @@ fn views_lockstep_cursor_filters_quarantine_aliases_conflicts_and_sparse() {
         "unknown_algorithm"
     );
 
-    // Read-only permissive view + parallel worker error propagation.
-    let v_ro_path = tmp.path().join("v-ro");
-    let (v_ro, _) = store
-        .view(
-            rich_tree,
-            &v_ro_path,
-            &ViewOptions {
-                writable: false,
-                profile: Some(Profile::Permissive),
-                max_workers: 1,
-                ..ViewOptions::default()
-            },
-        )
-        .unwrap();
-    assert!(v_ro.status(&mut StatusOptions::new()).unwrap().is_clean());
+    // Read-only permissive view. Its tree has `:` in names, which Windows cannot store.
+    #[cfg(unix)]
+    {
+        let v_ro_path = tmp.path().join("v-ro");
+        let (v_ro, _) = store
+            .view(
+                rich_tree,
+                &v_ro_path,
+                &ViewOptions {
+                    writable: false,
+                    profile: Some(Profile::Permissive),
+                    max_workers: 1,
+                    ..ViewOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(v_ro.status(&mut StatusOptions::new()).unwrap().is_clean());
+    }
 
+    // Parallel worker error propagation.
     let mut missing_entries = vec![TreeEntry::blob("a-missing", 10, [0xA0; 32]).unwrap()];
     for i in 1..25u8 {
         missing_entries.push(TreeEntry::blob(format!("m-{i:03}"), 12, small_b).unwrap());
@@ -2598,7 +2602,6 @@ fn views_lockstep_cursor_filters_quarantine_aliases_conflicts_and_sparse() {
             )
             .is_err()
     );
-
     // Symlink loop & symlink escape refusals.
     let loop_tree = put_one(
         &store,

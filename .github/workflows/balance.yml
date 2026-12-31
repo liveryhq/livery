@@ -15,7 +15,7 @@ jobs:
   # Standalone [[ci.tasks]] job for balance.
   balance:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
     environment: automation

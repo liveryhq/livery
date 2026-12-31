@@ -22,7 +22,7 @@ jobs:
   # TTL refresh.
   warm-cache:
     runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:

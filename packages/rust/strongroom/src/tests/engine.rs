@@ -4318,7 +4318,12 @@ fn midx_random_access_log_recovery_and_streaming_fold_refusals() {
             .err()
             .unwrap()
             .code(),
-        "io"
+        // Windows reports a path below a regular file as absent.
+        if cfg!(windows) {
+            "object_missing"
+        } else {
+            "io"
+        }
     );
     let ra_file = RandomAccess::open_path(&small_file).unwrap();
     ra_file.read_exact_at(0, &mut []).unwrap();
@@ -5258,10 +5263,15 @@ fn pack_range_reader_seal_tombstones_and_scrub_corruption_attribution() {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(
-            lstat_optional(&file_p.join("child")).unwrap_err().code(),
-            "io"
-        );
+        // Windows reports a path below a regular file as absent.
+        if cfg!(windows) {
+            assert!(lstat_optional(&file_p.join("child")).unwrap().is_none());
+        } else {
+            assert_eq!(
+                lstat_optional(&file_p.join("child")).unwrap_err().code(),
+                "io"
+            );
+        }
         assert!(
             read_dir_optional(&opt_tmp.path().join("absent"))
                 .unwrap()

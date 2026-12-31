@@ -885,7 +885,6 @@ fn chmod_view_file(dst: &Path, executable: bool, writable: bool) -> Result<()> {
 #[cfg(not(unix))]
 fn chmod_view_file(dst: &Path, _executable: bool, writable: bool) -> Result<()> {
     let mut perms = map_io(fs::metadata(dst), "stat_chmod", dst)?.permissions();
-    #[expect(clippy::permissions_set_readonly_false)]
     perms.set_readonly(!writable);
     map_io(fs::set_permissions(dst, perms), "chmod", dst)
 }
@@ -950,21 +949,23 @@ fn stat_entry_matches(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos() as i128)
         .unwrap_or(0);
-    if meta.len() != cached.size
-        || executable != cached.executable
-        || mtime_ns != cached.mtime_ns
-        || mtime_ns >= i128::from(synced_at_ns)
-    {
-        return false;
-    }
-    #[cfg(unix)]
-    if cached.ino != 0 {
-        use std::os::unix::fs::MetadataExt;
-        let ctime_ns = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
-        if ctime_ns != cached.ctime_ns || meta.ino() != cached.ino {
-            return false;
-        }
-    }
+    meta.len() == cached.size
+        && executable == cached.executable
+        && mtime_ns == cached.mtime_ns
+        && mtime_ns < i128::from(synced_at_ns)
+        && inode_entry_matches(meta, cached)
+}
+
+#[cfg(unix)]
+fn inode_entry_matches(meta: &fs::Metadata, cached: &StatCacheEntry) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let ctime_ns = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
+    cached.ino == 0 || (ctime_ns == cached.ctime_ns && meta.ino() == cached.ino)
+}
+
+/// The standard library exposes no inode or change time here, so size and mtime decide.
+#[cfg(not(unix))]
+fn inode_entry_matches(_meta: &fs::Metadata, _cached: &StatCacheEntry) -> bool {
     true
 }
 
