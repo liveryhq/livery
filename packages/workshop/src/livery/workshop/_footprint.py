@@ -304,12 +304,21 @@ class Footprint:
     fallback_fingerprint: str = ""
     pieces: Mapping[tuple[str, str], str] = field(default_factory=dict)
     writes: tuple[str, ...] = ()
+    env_keys: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.dists, Mapping):
+            object.__setattr__(
+                self,
+                "dists",
+                {str(name): "" for name in sorted(self.dists)},
+            )
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a canonical JSON-compatible v1-compatible dictionary.
 
-        Omits ``pieces`` and ``writes`` when empty so existing v1 fingerprints
-        stay byte-identical.
+        Omits ``pieces``, ``writes``, and ``env-keys`` when empty so existing
+        v1 dictionaries stay compatible.
         """
         out: dict[str, Any] = {
             "absent": sorted(self.absent),
@@ -332,6 +341,8 @@ class Footprint:
             ]
         if self.writes:
             out["writes"] = sorted(self.writes)
+        if self.env_keys:
+            out["env-keys"] = sorted(self.env_keys)
         return out
 
     @classmethod
@@ -345,11 +356,20 @@ class Footprint:
         raw_tool_versions = data.get("native-tool-versions")
         raw_pieces = data.get("pieces")
         raw_writes = data.get("writes")
+        raw_env_keys = data.get("env-keys")
+        if raw_env_keys is None:
+            raw_env_keys = data.get("env_keys")
         parsed_pieces: dict[tuple[str, str], str] = {}
         if isinstance(raw_pieces, list):
             for item in raw_pieces:
                 if isinstance(item, list) and len(item) == 3:
                     parsed_pieces[(str(item[0]), str(item[1]))] = str(item[2])
+        if isinstance(raw_dists, Mapping):
+            parsed_dists = {str(k): str(v) for k, v in raw_dists.items()}
+        elif isinstance(raw_dists, list):
+            parsed_dists = {str(item): "" for item in sorted(raw_dists)}
+        else:
+            parsed_dists = {}
         return cls(
             files={str(k): str(v) for k, v in raw_files.items()}
             if isinstance(raw_files, Mapping)
@@ -360,9 +380,7 @@ class Footprint:
             dirs={str(k): str(v) for k, v in raw_dirs.items()}
             if isinstance(raw_dirs, Mapping)
             else {},
-            dists={str(k): str(v) for k, v in raw_dists.items()}
-            if isinstance(raw_dists, Mapping)
-            else {},
+            dists=parsed_dists,
             native_tools=tuple(sorted(str(item) for item in raw_tools))
             if isinstance(raw_tools, list)
             else (),
@@ -374,6 +392,9 @@ class Footprint:
             pieces=parsed_pieces,
             writes=tuple(sorted(str(item) for item in raw_writes))
             if isinstance(raw_writes, list)
+            else (),
+            env_keys=tuple(sorted(str(item) for item in raw_env_keys))
+            if isinstance(raw_env_keys, list)
             else (),
         )
 
@@ -403,22 +424,46 @@ class Footprint:
         return decoded[""]
 
     def fingerprint(self) -> str:
-        """Deterministic SHA-256 hex digest of this footprint.
+        """Deterministic SHA-256 hex digest (`input_fp`) of this footprint.
 
-        Unrecorded footprints key on ``unrecorded`` and
+        Version strings live in `HermeticDescriptor` (`hermetic_fp`) rather
+        than per-item footprints, so `input_fp` hashes only the touched
+        distribution, tool, and env key names alongside file/piece/dir/absent
+        digests. Unrecorded footprints key on ``unrecorded`` and
         ``fallback-fingerprint`` alone, ignoring partial fields captured before
         observation was lost.
         """
-        payload: dict[str, Any] = (
-            {
+        if self.unrecorded:
+            payload: dict[str, Any] = {
                 "fallback-fingerprint": self.fallback_fingerprint,
                 "unrecorded": True,
             }
-            if self.unrecorded
-            else self.to_dict()
-        )
+        else:
+            payload = {
+                "absent": sorted(self.absent),
+                "dirs": dict(sorted(self.dirs.items())),
+                "dists": sorted(self.dists),
+                "files": dict(sorted(self.files.items())),
+                "native-tools": sorted(self.native_tools),
+                "unrecorded": False,
+            }
+            if self.fallback_fingerprint:
+                payload["fallback-fingerprint"] = self.fallback_fingerprint
+            if self.pieces:
+                payload["pieces"] = [
+                    [path, piece, digest]
+                    for (path, piece), digest in sorted(self.pieces.items())
+                ]
+            if self.writes:
+                payload["writes"] = sorted(self.writes)
+            if self.env_keys:
+                payload["env-keys"] = sorted(self.env_keys)
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def input_fp_bytes(self) -> bytes:
+        """Return `fingerprint()` as raw 32-byte `bstr(32)`."""
+        return bytes.fromhex(self.fingerprint())
 
 
 #: Compatibility alias for callers still naming `ItemReadSet`.
@@ -484,6 +529,8 @@ def encode_footprints_v2(
             ]
         if fp.writes:
             entry["w"] = [paths.intern(path) for path in sorted(fp.writes)]
+        if fp.env_keys:
+            entry["ek"] = sorted(fp.env_keys)
         entries[key] = entry
 
     return {
@@ -532,6 +579,7 @@ def decode_footprints_v2(data: Mapping[str, Any]) -> dict[str, Footprint]:
             for p, n, d in entry.get("p", ())
         }
         writes = tuple(sorted(paths[int(p)] for p in entry.get("w", ())))
+        env_keys = tuple(sorted(str(k) for k in entry.get("ek", ())))
         out[str(key)] = Footprint(
             files=files,
             absent=absent,
@@ -543,12 +591,201 @@ def decode_footprints_v2(data: Mapping[str, Any]) -> dict[str, Footprint]:
             fallback_fingerprint=fallback_fp,
             pieces=pieces,
             writes=writes,
+            env_keys=env_keys,
         )
     return out
 
 
-def decode_footprint_blob(data: Mapping[str, Any]) -> Footprint:
-    """Decode either a v1 `to_dict()` blob or a compact v2 single-footprint blob."""
+_SENTINEL_MISSING_DIGEST = b"missing"
+_SENTINEL_UNREADABLE_DIGEST = b"unreadable"
+
+
+def _encode_digest_bstr(hex_or_tag: str) -> bytes | str:
+    """Encode a 64-hex SHA-256 digest as raw `bstr(32)`, or a sentinel tag as `tstr`."""
+    if len(hex_or_tag) == 64:
+        try:
+            return bytes.fromhex(hex_or_tag)
+        except ValueError:
+            pass
+    return hex_or_tag
+
+
+def _decode_digest_bstr(raw: object) -> str:
+    """Decode a CBOR digest `bstr(32)` (or sentinel `tstr`/`bstr`) back into `str`."""
+    if isinstance(raw, str):
+        return raw
+    if not isinstance(raw, bytes):
+        raise ValueError(
+            f"footprint CBOR digest must be bstr or tstr, got {type(raw).__name__}"
+        )
+    if raw == _SENTINEL_MISSING_DIGEST:
+        return "missing"
+    if raw == _SENTINEL_UNREADABLE_DIGEST:
+        return "unreadable"
+    if len(raw) != 32:
+        raise ValueError(f"footprint CBOR digest must be 32 bytes, got {len(raw)}")
+    return raw.hex()
+
+
+def _intern_digest(
+    value: bytes | str, items: list[bytes | str], index: dict[bytes | str, int]
+) -> int:
+    existing = index.get(value)
+    if existing is not None:
+        return existing
+    idx = len(items)
+    items.append(value)
+    index[value] = idx
+    return idx
+
+
+def encode_footprint_cbor(fp: Footprint) -> bytes:
+    """Encode *fp* as deterministic `Footprint` v2 CBOR (`reads/<hex>.cbor`).
+
+    Stores raw 32-byte `bstr(32)` SHA-256 digests and sorted `dists`,
+    `native_tools`, and `env_keys` name lists without version strings.
+    """
+    from livery.strongroom import cbor
+
+    paths = PathTable()
+    digests: list[bytes | str] = []
+    digest_ids: dict[bytes | str, int] = {}
+    doc: dict[str, Any] = {"schema": FOOTPRINT_V2_SCHEMA}
+    if fp.files:
+        doc["files"] = [
+            [
+                paths.intern(path),
+                _intern_digest(_encode_digest_bstr(digest), digests, digest_ids),
+            ]
+            for path, digest in sorted(fp.files.items())
+        ]
+    if fp.absent:
+        doc["absent"] = [paths.intern(path) for path in sorted(fp.absent)]
+    if fp.dirs:
+        doc["dirs"] = [
+            [
+                paths.intern(path),
+                _intern_digest(_encode_digest_bstr(digest), digests, digest_ids),
+            ]
+            for path, digest in sorted(fp.dirs.items())
+        ]
+    if fp.pieces:
+        doc["pieces"] = [
+            [
+                paths.intern(path),
+                piece,
+                _intern_digest(_encode_digest_bstr(digest), digests, digest_ids),
+            ]
+            for (path, piece), digest in sorted(fp.pieces.items())
+        ]
+    if fp.dists:
+        doc["dists"] = sorted(fp.dists)
+    if fp.native_tools:
+        doc["native_tools"] = sorted(fp.native_tools)
+    if fp.env_keys:
+        doc["env_keys"] = sorted(fp.env_keys)
+    if fp.unrecorded:
+        doc["unrecorded"] = True
+    if fp.fallback_fingerprint:
+        doc["fallback_fp"] = _encode_digest_bstr(fp.fallback_fingerprint)
+    if fp.writes:
+        doc["writes"] = [paths.intern(path) for path in sorted(fp.writes)]
+    path_list = paths.to_list()
+    if path_list:
+        doc["paths"] = path_list
+    if digests:
+        doc["digests"] = digests
+    return cbor.encode(doc)
+
+
+def decode_footprint_cbor(raw: bytes) -> Footprint:
+    """Decode `Footprint` v2 CBOR bytes produced by `encode_footprint_cbor`."""
+    from livery.strongroom import cbor
+
+    decoded = cbor.decode(raw)
+    if not isinstance(decoded, dict):
+        raise ValueError("footprint CBOR root must be a map")
+    schema = decoded.get("schema")
+    if schema != FOOTPRINT_V2_SCHEMA:
+        raise ValueError(
+            f"unsupported footprint CBOR schema {schema!r};"
+            f" expected {FOOTPRINT_V2_SCHEMA}"
+        )
+    raw_paths = decoded.get("paths", ())
+    raw_digests = decoded.get("digests", ())
+    if not isinstance(raw_paths, (list, tuple)) or not isinstance(
+        raw_digests, (list, tuple)
+    ):
+        raise ValueError("footprint CBOR paths/digests must be lists")
+    paths = [str(p) for p in raw_paths]
+    digests = [_decode_digest_bstr(d) for d in raw_digests]
+    raw_files = decoded.get("files", ())
+    files = (
+        {paths[int(p)]: digests[int(d)] for p, d in raw_files}
+        if isinstance(raw_files, list)
+        else {}
+    )
+    raw_absent = decoded.get("absent", ())
+    absent = (
+        tuple(sorted(paths[int(p)] for p in raw_absent))
+        if isinstance(raw_absent, list)
+        else ()
+    )
+    raw_dirs = decoded.get("dirs", ())
+    dirs = (
+        {paths[int(p)]: digests[int(d)] for p, d in raw_dirs}
+        if isinstance(raw_dirs, list)
+        else {}
+    )
+    raw_pieces = decoded.get("pieces", ())
+    pieces = (
+        {(paths[int(p)], str(piece)): digests[int(d)] for p, piece, d in raw_pieces}
+        if isinstance(raw_pieces, list)
+        else {}
+    )
+    raw_dists = decoded.get("dists", ())
+    dists = (
+        dict.fromkeys(sorted(str(x) for x in raw_dists), "")
+        if isinstance(raw_dists, list)
+        else {}
+    )
+    raw_tools = decoded.get("native_tools", ())
+    tools = (
+        tuple(sorted(str(x) for x in raw_tools)) if isinstance(raw_tools, list) else ()
+    )
+    raw_env_keys = decoded.get("env_keys", ())
+    env_keys = (
+        tuple(sorted(str(x) for x in raw_env_keys))
+        if isinstance(raw_env_keys, list)
+        else ()
+    )
+    unrecorded = bool(decoded.get("unrecorded", False))
+    raw_ff = decoded.get("fallback_fp")
+    fallback_fp = _decode_digest_bstr(raw_ff) if raw_ff is not None else ""
+    raw_writes = decoded.get("writes", ())
+    writes = (
+        tuple(sorted(paths[int(p)] for p in raw_writes))
+        if isinstance(raw_writes, list)
+        else ()
+    )
+    return Footprint(
+        files=files,
+        absent=absent,
+        dirs=dirs,
+        dists=dists,
+        native_tools=tools,
+        unrecorded=unrecorded,
+        fallback_fingerprint=fallback_fp,
+        pieces=pieces,
+        writes=writes,
+        env_keys=env_keys,
+    )
+
+
+def decode_footprint_blob(data: bytes | Mapping[str, Any]) -> Footprint:
+    """Decode a CBOR `Footprint` v2 blob, v1 `to_dict()`, or compact v2 dict."""
+    if isinstance(data, bytes):
+        return decode_footprint_cbor(data)
     if data.get("schema") == FOOTPRINT_V2_SCHEMA and "entry" in data:
         return Footprint.from_compact_dict(data)
     return Footprint.from_dict(data)
@@ -762,13 +999,14 @@ def footprint_matches_cached(
     tool_versions_loader: Callable[[Path], Mapping[str, str]] | None = None,
     tool_lookup: Callable[[str, Mapping[str, str]], str] | None = None,
     check_missing_dists: bool = True,
+    check_hermetic: bool = True,
     unrecorded_check: Callable[[Footprint], tuple[bool, str]] | None = None,
 ) -> tuple[bool, str]:
     """Check whether *footprint* still matches *root* on disk.
 
     Returns ``(True, "")`` when every recorded file, piece, absent path,
-    directory listing, distribution version, and native tool version matches;
-    otherwise returns ``(False, first_mismatch)``.
+    directory listing, and (when *check_hermetic* is ``True``) distribution and
+    native tool version matches; otherwise returns ``(False, first_mismatch)``.
     """
     if footprint.unrecorded:
         if unrecorded_check is not None:
@@ -801,7 +1039,9 @@ def footprint_matches_cached(
             dir_cache[dir_path] = actual_dir
         if actual_dir != expected:
             return False, dir_path
-    if footprint.dists:
+    if not check_hermetic:
+        return True, ""
+    if footprint.dists and any(footprint.dists.values()):
         versions = (
             installed_dists
             if installed_dists is not None
@@ -810,6 +1050,8 @@ def footprint_matches_cached(
             )
         )
         for dist, expected in sorted(footprint.dists.items()):
+            if not expected:
+                continue
             actual_ver = versions.get(dist, "")
             if not actual_ver and not check_missing_dists:
                 continue

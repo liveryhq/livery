@@ -440,3 +440,169 @@ def test_a_row_written_with_carriage_returns_reads_back_as_written(
     assert spawned["git"] == 0, spawned
     rows = git.Series("legacy", local=True, ci_only=False, schema=2).rows(_store(work))
     assert [row.data["x"] for row in rows.rows] == [2, 1]
+
+
+def test_binary_series_decoders_binary_put_and_ref_merge_validation(
+    repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    _, work = repos
+    st = _store(work)
+    not_repo = _store(tmp_path / "not-a-git-repo")
+
+    def _decode_row(raw: bytes) -> dict[str, object]:
+        if raw == b"bad":
+            raise ValueError("corrupt")
+        return json.loads(raw.decode("utf-8"))  # type: ignore[no-any-return]
+
+    def _decode_blob(name: str, raw: bytes) -> str:
+        if name.endswith("fail.bin"):
+            raise ValueError("corrupt blob")
+        return raw.decode("utf-8")
+
+    bin_series = git.Series(
+        "bin-rows",
+        local=True,
+        ci_only=False,
+        schema=2,
+        blobs=("blobs/", "extra/"),
+        decode_row=_decode_row,
+        decode_blob=_decode_blob,
+    )
+    raw_blob_series = git.Series(
+        "bin-raw-blobs",
+        local=True,
+        ci_only=False,
+        schema=2,
+        blobs="blobs/",
+        decode_row=_decode_row,
+    )
+
+    # Absent ref & failed transport on decode_row / decode_blob paths.
+    assert bin_series.rows(st) == git.Rows(())
+    assert bin_series.row(st, "missing.cbor") == (None, "")
+    assert bin_series.file(st, "blobs/missing.bin") == (None, "")
+
+    failed_rows = bin_series.rows(not_repo)
+    assert (
+        failed_rows.failed and "bin-rows series could not be read" in failed_rows.reason
+    )
+    assert "bin-rows series could not be read" in bin_series.row(not_repo, "a")[1]
+    assert "bin-rows series could not be read" in bin_series.file(not_repo, "a")[1]
+
+    # Binary put: failed read refusal, window trimming, remove, and valid rows/blobs.
+    assert "its current state could not be read" in git.put(
+        not_repo, bin_series.ref, {"a": b"1"}, message="fail"
+    )
+    win_ref = git.LOCAL_NAMESPACE + "bin-win"
+    assert (
+        git.put(
+            st,
+            win_ref,
+            {"a": b"\x80\x01", "b": b"\x80\x02", "c": b"\x80\x03"},
+            message="win",
+            window=2,
+        )
+        == ""
+    )
+    assert (
+        git.put(
+            st,
+            win_ref,
+            {"d": b"\x80\x04"},
+            message="win2",
+            window=2,
+            remove=("b",),
+        )
+        == ""
+    )
+    win_read = git.read_bytes(st, win_ref)
+    assert win_read.files == {"c": b"\x80\x03", "d": b"\x80\x04"}
+
+    # Populate valid row, wrong-schema row, unschemed row, corrupt row, and blobs.
+    assert (
+        git.put(
+            st,
+            bin_series.ref,
+            {
+                "ok.bin": b'{"schema": 2, "when": "2026-12-30T00:00:00Z", "v": 7}',
+                "old.bin": b'{"schema": 1}',
+                "none.bin": b'{"v": 0}',
+                "corrupt.bin": b"bad",
+                "blobs/good.bin": b"hello",
+                "extra/fail.bin": b"\xff\xfe",
+            },
+            message="seed bin",
+        )
+        == ""
+    )
+    listed = bin_series.rows(st)
+    assert [r.name for r in listed.rows] == ["ok.bin"]
+    assert len(listed.skipped) == 3
+    assert listed.blobs == {"blobs/good.bin": "hello"}
+    assert listed.blob_bytes["extra/fail.bin"] == b"\xff\xfe"
+
+    # Series.row & Series.file on decode_row / decode_blob.
+    got_ok, why_ok = bin_series.row(st, "ok.bin")
+    assert why_ok == "" and got_ok is not None and got_ok.data["v"] == 7
+    assert bin_series.row(st, "absent.bin") == (None, "")
+    assert "does not parse" in bin_series.row(st, "corrupt.bin")[1]
+    assert "schema 1" in bin_series.row(st, "old.bin")[1]
+    assert "schema none" in bin_series.row(st, "none.bin")[1]
+
+    assert bin_series.file(st, "blobs/good.bin") == ("hello", "")
+    assert bin_series.file(st, "blobs/absent.bin") == (None, "")
+    assert "corrupt blob" in bin_series.file(st, "extra/fail.bin")[1]
+    assert (
+        git.put(st, bin_series.ref, {"blobs/text.txt": "hi"}, message="text on bin")
+        == ""
+    )
+    assert bin_series.file(st, "blobs/text.txt") == ("hi", "")
+
+    # Series with decode_row and decode_blob=None falls back to UTF-8 on text blobs.
+    assert (
+        git.put(
+            st,
+            raw_blob_series.ref,
+            {
+                "ok.bin": b'{"schema": 2, "v": 1}',
+                "blobs/utf8.bin": b"plain",
+                "blobs/raw.bin": b"\xff\xfe",
+            },
+            message="raw blobs",
+        )
+        == ""
+    )
+    raw_listed = raw_blob_series.rows(st)
+    assert raw_listed.blobs == {"blobs/utf8.bin": "plain"}
+    assert raw_listed.blob_bytes["blobs/raw.bin"] == b"\xff\xfe"
+
+    # RefMerge requires merge or merge_bytes.
+    with pytest.raises(ValueError, match="requires merge or merge_bytes"):
+        git.merge_refs(
+            st,
+            [git.RefMerge(source="", target=win_ref, message="invalid")],
+        )
+
+    # RefMerge with merge_bytes merges binary blobs cleanly.
+    merged_bin_ref = f"{git.LOCAL_NAMESPACE}merged-bin"
+    assert (
+        git.merge_refs(
+            st,
+            [
+                git.RefMerge(
+                    source=win_ref,
+                    target=merged_bin_ref,
+                    message="merge bin",
+                    merge_bytes=lambda dst, src, read_blob: (
+                        dict(dst),
+                        {k: read_blob(oid) + b"!" for k, oid in src.items()},
+                    ),
+                )
+            ],
+        )
+        == ""
+    )
+    assert git.read_bytes(st, merged_bin_ref).files == {
+        "c": b"\x80\x03!",
+        "d": b"\x80\x04!",
+    }

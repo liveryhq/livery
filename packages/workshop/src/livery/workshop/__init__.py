@@ -250,6 +250,8 @@ if TYPE_CHECKING:
     from livery.workshop._diagnostics import DIAGNOSTICS_SERIES as DIAGNOSTICS_SERIES
     from livery.workshop._diagnostics import record_diagnostic as record_diagnostic
     from livery.workshop._env_tasks import START_PATH_VARIABLE as START_PATH_VARIABLE
+    from livery.workshop._env_tasks import hermetic_step_env as hermetic_step_env
+    from livery.workshop._env_tasks import test_item_env as test_item_env
     from livery.workshop._examples import is_example as is_example
     from livery.workshop._extensions import (
         HIDDEN_DISTS_VARIABLE as HIDDEN_DISTS_VARIABLE,
@@ -264,8 +266,14 @@ if TYPE_CHECKING:
     from livery.workshop._footprint import Footprint as Footprint
     from livery.workshop._footprint import ItemReadSet as ItemReadSet
     from livery.workshop._footprint import PieceDigester as PieceDigester
+    from livery.workshop._footprint import (
+        decode_footprint_cbor as decode_footprint_cbor,
+    )
     from livery.workshop._footprint import digest_piece as digest_piece
     from livery.workshop._footprint import dir_listing_digest as dir_listing_digest
+    from livery.workshop._footprint import (
+        encode_footprint_cbor as encode_footprint_cbor,
+    )
     from livery.workshop._footprint import footprint_matches as footprint_matches
     from livery.workshop._footprint import inside as inside
     from livery.workshop._footprint import json_section_digest as json_section_digest
@@ -372,6 +380,7 @@ if TYPE_CHECKING:
     from livery.workshop._packages import sparse_head_blobs as sparse_head_blobs
     from livery.workshop._packages import workspace_suite as workspace_suite
     from livery.workshop._phases import PhaseContext as PhaseContext
+    from livery.workshop._phases import active_step_env as active_step_env
     from livery.workshop._phases import mark_unit_skipped as mark_unit_skipped
     from livery.workshop._phases import (
         record_target_verdicts as record_target_verdicts,
@@ -383,11 +392,15 @@ if TYPE_CHECKING:
     from livery.workshop._prose import HUMAN as HUMAN
     from livery.workshop._prose import Prose as Prose
     from livery.workshop._prose import guidance as guidance
+    from livery.workshop._proved import HERMETIC_RING_LIMIT as HERMETIC_RING_LIMIT
+    from livery.workshop._proved import HERMETIC_SCHEMA as HERMETIC_SCHEMA
     from livery.workshop._proved import PROVED_FAMILY as PROVED_FAMILY
     from livery.workshop._proved import QUEUE_BATCHES as QUEUE_BATCHES
     from livery.workshop._proved import QUEUE_BRANCH_PREFIX as QUEUE_BRANCH_PREFIX
     from livery.workshop._proved import TREES as TREES
     from livery.workshop._proved import BatchProvenance as BatchProvenance
+    from livery.workshop._proved import HermeticDescriptor as HermeticDescriptor
+    from livery.workshop._proved import HermeticToolInfo as HermeticToolInfo
     from livery.workshop._proved import ItemSelection as ItemSelection
     from livery.workshop._proved import ProvedTree as ProvedTree
     from livery.workshop._proved import (
@@ -395,8 +408,16 @@ if TYPE_CHECKING:
     )
     from livery.workshop._proved import base_proved as base_proved
     from livery.workshop._proved import detect_item_escapes as detect_item_escapes
+    from livery.workshop._proved import (
+        diff_hermetic_descriptors as diff_hermetic_descriptors,
+    )
+    from livery.workshop._proved import (
+        explain_item_hermetic_diffs as explain_item_hermetic_diffs,
+    )
     from livery.workshop._proved import flaky_failing_units as flaky_failing_units
     from livery.workshop._proved import head_tree_id as head_tree_id
+    from livery.workshop._proved import hermetic_blob_name as hermetic_blob_name
+    from livery.workshop._proved import hermetic_matches as hermetic_matches
     from livery.workshop._proved import is_queue_branch as is_queue_branch
     from livery.workshop._proved import (
         is_superseded_batch_member as is_superseded_batch_member,
@@ -645,6 +666,8 @@ __all__ = [
     "EXIT_TIMEOUT",
     "EXIT_UNREACHABLE",
     "GOVERNED_PATHS",
+    "HERMETIC_RING_LIMIT",
+    "HERMETIC_SCHEMA",
     "HIDDEN_DISTS_VARIABLE",
     "HUMAN",
     "JOB_BUILT_MEMBERS",
@@ -693,6 +716,8 @@ __all__ = [
     "FollowTimedOut",
     "Footprint",
     "ForgeUnreachable",
+    "HermeticDescriptor",
+    "HermeticToolInfo",
     "ItemReadSet",
     "ItemSelection",
     "JobWatch",
@@ -730,6 +755,7 @@ __all__ = [
     "__version__",
     "active_degraded_runners",
     "active_escaped_packages",
+    "active_step_env",
     "admin_repository",
     "allowed_runners",
     "answer",
@@ -758,6 +784,7 @@ __all__ = [
     "contract_config",
     "contributions_for",
     "current_version",
+    "decode_footprint_cbor",
     "dependencies_closure",
     "dependencies_cooldown",
     "dependencies_exclude_newer_allow",
@@ -765,6 +792,7 @@ __all__ = [
     "deployed_tool",
     "derive_version",
     "detect_item_escapes",
+    "diff_hermetic_descriptors",
     "digest_piece",
     "dir_listing_digest",
     "discover_packages",
@@ -773,8 +801,10 @@ __all__ = [
     "drop_chain",
     "drop_run",
     "effective_package_contract",
+    "encode_footprint_cbor",
     "ensure_fresh_desk_mirror",
     "event_payload",
+    "explain_item_hermetic_diffs",
     "explain_privileged_diff",
     "extension_governance",
     "extension_set",
@@ -800,6 +830,9 @@ __all__ = [
     "guidance",
     "has_isolated_test",
     "head_tree_id",
+    "hermetic_blob_name",
+    "hermetic_matches",
+    "hermetic_step_env",
     "holds_runtime_language",
     "index_target",
     "inside",
@@ -939,6 +972,7 @@ __all__ = [
     "store_lines",
     "suite_runs_on_leg",
     "targeted_optional_runners",
+    "test_item_env",
     "tested",
     "testing",
     "this_forge",
@@ -1000,9 +1034,13 @@ _EXPORTS: dict[str, str] = {
     "FollowTimedOut": "livery.workshop._verdict",
     "ForgeUnreachable": "livery.workshop._verdict",
     "GOVERNED_PATHS": "livery.workshop._governance",
+    "HERMETIC_RING_LIMIT": "livery.workshop._proved",
+    "HERMETIC_SCHEMA": "livery.workshop._proved",
     "HUMAN": "livery.workshop._prose",
     "Footprint": "livery.workshop._footprint",
     "HIDDEN_DISTS_VARIABLE": "livery.workshop._extensions",
+    "HermeticDescriptor": "livery.workshop._proved",
+    "HermeticToolInfo": "livery.workshop._proved",
     "ItemReadSet": "livery.workshop._footprint",
     "ManifestEdge": "livery.workshop._graph",
     "ManifestIdentity": "livery.workshop._queries",
@@ -1067,6 +1105,7 @@ _EXPORTS: dict[str, str] = {
     "active_degraded_runners": "livery.workshop._degrade",
     "is_degradable_run": "livery.workshop._degrade",
     "active_escaped_packages": "livery.workshop._proved",
+    "active_step_env": "livery.workshop._phases",
     "admin_repository": "livery.workshop._forge_lane",
     "allowed_runners": "livery.workshop._runners",
     "answer": "livery.workshop._queries",
@@ -1099,8 +1138,11 @@ _EXPORTS: dict[str, str] = {
     "deploy_destinations": "livery.workshop._destinations",
     "deployed_tool": "livery.workshop._tools",
     "derive_version": "livery.workshop._versions",
+    "decode_footprint_cbor": "livery.workshop._footprint",
     "detect_item_escapes": "livery.workshop._proved",
+    "diff_hermetic_descriptors": "livery.workshop._proved",
     "digest_piece": "livery.workshop._footprint",
+    "encode_footprint_cbor": "livery.workshop._footprint",
     "footprint_matches": "livery.workshop._footprint",
     "inside": "livery.workshop._footprint",
     "json_section_digest": "livery.workshop._footprint",
@@ -1125,6 +1167,7 @@ _EXPORTS: dict[str, str] = {
     "drop_run": "livery.workshop._traces",
     "ensure_fresh_desk_mirror": "livery.workshop._sync",
     "event_payload": "livery.workshop._ci_context",
+    "explain_item_hermetic_diffs": "livery.workshop._proved",
     "explain_privileged_diff": "livery.workshop._governance",
     "extension_governance": "livery.workshop._governance",
     "extension_set": "livery.workshop._composition",
@@ -1149,6 +1192,9 @@ _EXPORTS: dict[str, str] = {
     "guidance": "livery.workshop._prose",
     "has_isolated_test": "livery.workshop._lifecycle",
     "head_tree_id": "livery.workshop._proved",
+    "hermetic_blob_name": "livery.workshop._proved",
+    "hermetic_matches": "livery.workshop._proved",
+    "hermetic_step_env": "livery.workshop._env_tasks",
     "holds_runtime_language": "livery.workshop._packages",
     "index_target": "livery.workshop._publish",
     "installed_declaration": "livery.workshop._extensions",
@@ -1284,6 +1330,7 @@ _EXPORTS: dict[str, str] = {
     "store_lines": "livery.workshop._sync",
     "suite_runs_on_leg": "livery.workshop._runners",
     "targeted_optional_runners": "livery.workshop._runners",
+    "test_item_env": "livery.workshop._env_tasks",
     "tested": "livery.workshop._steps",
     "this_forge": "livery.workshop._forge_lane",
     "this_repository": "livery.workshop._forge_lane",

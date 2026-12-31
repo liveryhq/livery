@@ -47,6 +47,8 @@ from typing import TYPE_CHECKING
 from livery.footman import fail
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from livery.workshop._packages import Package
     from livery.workshop._phases import PhaseContext
     from livery.workshop._steps import StepRecord
@@ -620,6 +622,8 @@ def _step_toolroom_environment(
     tool: str,
     record: StepRecord | None,
     packages: tuple[Package, ...],
+    *,
+    base_env: Mapping[str, str] | None = None,
 ) -> tuple[Path | None, dict[str, str], str]:
     """Resolve *tool* on the step's hermetic toolroom `PATH` and record its receipt."""
     from livery.toolroom import EnvError, Requirement
@@ -672,7 +676,12 @@ def _step_toolroom_environment(
                 path_dirs.append(bdir)
 
     if path_dirs:
-        base_path = extra_env.get("PATH") or os.environ.get("PATH", "")
+        fallback_path = (
+            base_env.get("PATH", "")
+            if base_env is not None
+            else os.environ.get("PATH", "")
+        )
+        base_path = extra_env.get("PATH") or fallback_path
         existing = [part for part in base_path.split(os.pathsep) if part]
         merged_parts = [
             *path_dirs,
@@ -706,14 +715,26 @@ def run_tool(
     import livery.footman as footman
     import livery.tools as tools
     from livery.footman import RunFailed
+    from livery.workshop._phases import active_step_env
     from livery.workshop._tools import deployed_tool
 
+    found_host = footman.host()
+    in_task = found_host is not None and found_host.in_task
+    step_env = active_step_env()
+    base_env: Mapping[str, str] = (
+        step_env
+        if step_env is not None
+        else (footman.current().env if in_task else os.environ)
+    )
+
     resolved_exe, toolroom_env, matched_tool = _step_toolroom_environment(
-        ctx.root, tool, record, packages
+        ctx.root, tool, record, packages, base_env=base_env
     )
     merged_custom_env: dict[str, str] = {}
     if toolroom_env or env:
-        merged_custom_env = {**os.environ, **toolroom_env, **env}
+        merged_custom_env = {**base_env, **toolroom_env, **env}
+    elif step_env is not None and not in_task:
+        merged_custom_env = dict(step_env)
 
     handle = getattr(tools, tool)
     if not isinstance(handle, tools.Tool):
@@ -736,15 +757,15 @@ def run_tool(
     exe_name = handle.argv()[0]
     if exe_name != tool and resolved_exe is None:
         resolved_exe, extra_exe_env, matched_exe = _step_toolroom_environment(
-            ctx.root, exe_name, record, packages
+            ctx.root, exe_name, record, packages, base_env=base_env
         )
         if matched_exe:
             matched_tool = matched_exe
         if extra_exe_env:
-            merged_custom_env = {**os.environ, **extra_exe_env, **env}
+            merged_custom_env = {**base_env, **extra_exe_env, **env}
 
     if resolved_exe is None:
-        search_path = merged_custom_env.get("PATH") or os.environ.get("PATH")
+        search_path = merged_custom_env.get("PATH") or base_env.get("PATH")
         if shutil.which(exe_name, path=search_path) is not None:
             opt_cwd: Path | None = cwd if cwd != Path.cwd() else None
             opt_env: dict[str, str] | None = merged_custom_env or None

@@ -120,6 +120,8 @@ class Package:
         test_reads: Extra paths or globs declared under ``[tests] reads``
             that tests read outside the Python observer hook (package-relative,
             or workspace-root-relative when prefixed with ``//``).
+        test_env: Declared environment variable names under ``[tests] env``
+            opted into passing into per-item test subprocesses.
         test_selection: Per-item test selection mode declared under
             ``[tests] selection`` (``off``, ``shadow``, or ``on``; default
             ``shadow``).
@@ -147,6 +149,7 @@ class Package:
     )
     extensions: tuple[str, ...] = ()
     test_reads: tuple[str, ...] = ()
+    test_env: tuple[str, ...] = ()
     test_selection: str = "shadow"
     platform_neutral: bool | None = None
     runners: tuple[str, ...] = ()
@@ -417,6 +420,7 @@ def workspace_suite(root: Path) -> Package | None:
         return None
     tests_table = _root_tests_table(root)
     test_reads = _validate_test_reads(WORKSPACE_TESTS, tests_table.get("reads"))
+    test_env = _validate_test_env(WORKSPACE_TESTS, tests_table.get("env"))
     test_selection = _validate_test_selection(
         WORKSPACE_TESTS, tests_table.get("selection")
     )
@@ -426,6 +430,7 @@ def workspace_suite(root: Path) -> Package | None:
         name="workspace-tests",
         depends=(),
         test_reads=test_reads,
+        test_env=test_env,
         test_selection=test_selection,
     )
 
@@ -1666,6 +1671,27 @@ def _validate_test_reads(member: str, entries: object) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
+def _validate_test_env(member: str, entries: object) -> tuple[str, ...]:
+    """Validate and deduplicate ``[tests] env`` variable names for *member*."""
+    if entries is None:
+        return ()
+    if not isinstance(entries, list):
+        raise ValueError(
+            f"{member}: [tests] env must be a list of environment variable names"
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in entries:
+        if not isinstance(raw, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", raw):
+            raise ValueError(
+                f"{member}: [tests] env contains invalid variable name {raw!r}"
+            )
+        if raw not in seen:
+            seen.add(raw)
+            cleaned.append(raw)
+    return tuple(cleaned)
+
+
 def _validate_runner_names(where: str, value: object) -> tuple[str, ...]:
     """Validate a non-empty deduplicated list of logical runner names."""
     if not isinstance(value, list) or not value:
@@ -1793,6 +1819,7 @@ def _package_from_contract(
     own_tests_table = contract.get("tests") or {}
     eff_tests_table = policy.get("tests") or {}
     test_reads = _validate_test_reads(member, own_tests_table.get("reads"))
+    test_env = _validate_test_env(member, eff_tests_table.get("env"))
     test_selection = _validate_test_selection(
         member, eff_tests_table.get("selection"), default=root_selection
     )
@@ -1813,6 +1840,7 @@ def _package_from_contract(
         step_options=tuple(options),
         extensions=tuple(str(name) for name in contract.get("extensions", ())),
         test_reads=test_reads,
+        test_env=test_env,
         test_selection=test_selection,
         platform_neutral=platform_neutral,
         runners=pkg_runners,

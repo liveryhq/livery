@@ -3421,13 +3421,16 @@ _BASH_HINTS = (
 
 
 def _find_exe(name: str, hints: tuple[str, ...] = ()) -> str | None:
-    """A concrete path for *name*: a known *hints* location first, then PATH."""
+    """A concrete path for *name*: PATH first, then a known *hints* fallback."""
     import shutil
 
+    found = shutil.which(name)
+    if found is not None:
+        return found
     for hint in hints:
         if os.path.isfile(hint):
             return hint
-    return shutil.which(name)
+    return None
 
 
 def _resolve_shell(kind: bool | str, policy: str = "posix") -> list[str]:

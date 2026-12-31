@@ -498,7 +498,7 @@ def test_sweep_proved_store_prunes_orphan_reads_and_expired_kept_parts(
     assert any("dropped 2 unreferenced read-set blob(s)" in ln for ln in lines)
     assert any("dropped 3 expired kept part(s)" in ln for ln in lines)
 
-    after_proved = git.read(store, proved_ref)
+    after_proved = git.read_bytes(store, proved_ref)
     assert after_proved.files is not None
     assert _proved.read_set_blob_name(live_digest) in after_proved.files
     assert "reads/dead0001.json" not in after_proved.files
@@ -576,7 +576,7 @@ def test_sweep_proved_store_prunes_deleted_local_test_items(tmp_path: Path) -> N
     assert any("dropped 1 deleted test item row(s)" in ln for ln in lines)
     assert any("dropped 1 unreferenced read-set blob(s)" in ln for ln in lines)
 
-    after = git.read(store, _proved.LOCAL.ref)
+    after = git.read_bytes(store, _proved.LOCAL.ref)
     assert after.files is not None
     assert _proved.read_set_blob_name(live_rs.fingerprint()) in after.files
     assert _proved.read_set_blob_name(dead_rs.fingerprint()) not in after.files
@@ -1718,7 +1718,7 @@ def test_promote_batch_tree_carries_forward_member_extra_bases_rows_and_parts(
     # proved/main/<leg> has item-a (with blob), item-b (with blob), and item-both
     # led by the batch tip's newer row.
     main_ref = _proved.FAMILY.series(_proved.MAIN, leg_slug).ref
-    main_raw = git.read(store, main_ref)
+    main_raw = git.read_bytes(store, main_ref)
     assert main_raw.files is not None
     assert _proved.read_set_blob_name(rs_a.fingerprint()) in main_raw.files
     assert _proved.read_set_blob_name(rs_b.fingerprint()) in main_raw.files
@@ -1845,7 +1845,7 @@ def test_promote_batch_tree_ignores_missing_or_deleted_member_refs(
     assert promo_why == ""
 
     main_ref = _proved.FAMILY.series(_proved.MAIN, leg_slug).ref
-    main_raw = git.read(store, main_ref)
+    main_raw = git.read_bytes(store, main_ref)
     assert main_raw.files is not None
     assert _proved.read_set_blob_name(rs_b.fingerprint()) in main_raw.files
 

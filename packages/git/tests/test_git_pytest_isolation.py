@@ -58,6 +58,18 @@ def test_an_outer_global_config_is_kept_and_nothing_is_left_to_remove(
     assert os.environ["GIT_CONFIG_GLOBAL"] == str(outer)
 
 
+def test_a_null_device_global_config_pin_is_replaced_and_restored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    config = cast("pytest.Config", _Config())
+    _pytest_isolation.pytest_configure(config)
+    gitconfig = Path(os.environ["GIT_CONFIG_GLOBAL"])
+    assert gitconfig.is_file()
+    _pytest_isolation.pytest_unconfigure(config)
+    assert os.environ["GIT_CONFIG_GLOBAL"] == os.devnull
+
+
 def test_the_session_s_config_lives_in_the_temporary_folder_and_goes_at_its_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

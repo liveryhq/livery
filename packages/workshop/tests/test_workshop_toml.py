@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,12 @@ from livery.workshop import (
     parse_toml_text,
     read_toml_section,
 )
-from livery.workshop._toml import _MAX_CACHE_ENTRIES, _TOML_CACHE, extract_dotted_toml
+from livery.workshop._toml import (
+    _MAX_CACHE_ENTRIES,
+    _RACY_MTIME_WINDOW_NS,
+    _TOML_CACHE,
+    extract_dotted_toml,
+)
 
 
 def test_extract_dotted_toml_resolves_nested_and_quoted_dotted_keys() -> None:
@@ -165,7 +171,7 @@ def test_open_toml_cache_hits_invalidates_on_edit_and_evicts(
 
     clear_toml_cache()
     for idx in range(_MAX_CACHE_ENTRIES):
-        _TOML_CACHE[(f"/synthetic/{idx}.toml", 1, idx, idx)] = {}
+        _TOML_CACHE[(f"/synthetic/{idx}.toml", 1, idx)] = (False, b"", {})
     assert len(_TOML_CACHE) == _MAX_CACHE_ENTRIES
     fresh = tmp_path / "fresh.toml"
     fresh.write_text("x = 1\n", encoding="utf-8")
@@ -179,6 +185,77 @@ def test_open_toml_cache_hits_invalidates_on_edit_and_evicts(
 
     monkeypatch.setattr(Path, "read_text", _custom_read)
     assert open_toml(fresh)["x"] == 1
+
+
+def test_open_toml_latched_racy_mtime_guard_prevents_stale_same_tick_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Latched 50ms racy-mtime guard catches same-tick overwrites after preemption."""
+    clear_toml_cache()
+    target = tmp_path / "workshop.toml"
+    v1 = '[project]\nname = "alpha"\n'
+    v2 = '[project]\nname = "bravo"\n'
+    assert len(v1.encode("utf-8")) == len(v2.encode("utf-8"))
+
+    tick_ns = 1_700_000_000_000_000_000
+    clock_ns = tick_ns + 5_000_000  # +5ms (< 50ms racy window)
+    monkeypatch.setattr(time, "time_ns", lambda: clock_ns)
+
+    parse_calls = 0
+    real_loads = tomllib.loads
+
+    def _counting_loads(text: str) -> dict[str, Any]:
+        nonlocal parse_calls
+        parse_calls += 1
+        return real_loads(text)
+
+    monkeypatch.setattr(tomllib, "loads", _counting_loads)
+
+    target.write_bytes(v1.encode("utf-8"))
+    os.utime(target, ns=(tick_ns, tick_ns))
+
+    # Initial read within 50ms of mtime latches cached_racy = True.
+    assert read_toml_section(target, "project.name") == "alpha"
+    assert parse_calls == 1
+    st = target.stat()
+    key = (os.path.realpath(target), st.st_size, st.st_mtime_ns)
+    assert _TOML_CACHE[key][0] is True
+
+    # Same-tick read with unchanged bytes verifies bytes without calling tomllib.loads
+    # and keeps cached_racy = True while still inside the 50ms window.
+    clock_ns = tick_ns + 10_000_000  # +10ms (< 50ms)
+    assert read_toml_section(target, "project.name") == "alpha"
+    assert parse_calls == 1
+    assert _TOML_CACHE[key][0] is True
+
+    # Same-tick, same-size overwrite happens before the kernel clock advances,
+    # followed by >50ms worker preemption (clock jumps to +200ms).
+    target.write_bytes(v2.encode("utf-8"))
+    os.utime(target, ns=(tick_ns, tick_ns))
+    clock_ns = tick_ns + _RACY_MTIME_WINDOW_NS + 150_000_000  # +200ms (> 50ms)
+
+    # Because cached_racy was latched True on entry creation, open_toml re-reads
+    # bytes, detects the overwrite, re-parses v2, and unlatches cached_racy to False.
+    assert read_toml_section(target, "project.name") == "bravo"
+    assert parse_calls == 2
+    assert _TOML_CACHE[key][0] is False
+
+    # Subsequent reads hit the unlatched entry with zero file opens or parses.
+    assert read_toml_section(target, "project.name") == "bravo"
+    assert parse_calls == 2
+
+    # Unchanged racy entry also upgrades cached_racy -> False without re-parsing
+    # once wall clock advances past the 50ms window.
+    clear_toml_cache()
+    clock_ns = tick_ns + 2_000_000  # +2ms (< 50ms)
+    assert read_toml_section(target, "project.name") == "bravo"
+    assert parse_calls == 3
+    assert _TOML_CACHE[key][0] is True
+
+    clock_ns = tick_ns + _RACY_MTIME_WINDOW_NS + 10_000_000  # +60ms (> 50ms)
+    assert read_toml_section(target, "project.name") == "bravo"
+    assert parse_calls == 3
+    assert _TOML_CACHE[key][0] is False
 
 
 def test_lower_layer_footman_and_toolroom_piece_audit_brackets(tmp_path: Path) -> None:

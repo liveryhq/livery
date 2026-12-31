@@ -13,6 +13,7 @@ carries an availability gate: they must run on a cold checkout.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -38,15 +39,49 @@ from livery.workshop._envfile import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, MutableMapping
+    from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
 
     from livery.workshop._declaration import DeclaredVariable
     from livery.workshop._packages import Package
+    from livery.workshop._steps import StepRecord
     from livery.workshop._tools import ToolReceipt
 
 #: Names never emitted for an agent: the PATH family is composed per
 #: shell, not copied between sessions.
 NEVER_AGENT = ("PATH",)
+
+#: Ambient override environment variables scrubbed from `VERDICT_PHASES` and
+#: isolated test item subprocesses.
+SCRUBBED_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "CFLAGS",
+        "CXXFLAGS",
+        "LDFLAGS",
+        "MYPYPATH",
+        "NODE_OPTIONS",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONWARNINGS",
+        "RUSTFLAGS",
+    }
+)
+
+#: Ambient override variable prefixes scrubbed from `VERDICT_PHASES`.
+SCRUBBED_ENV_PREFIXES: tuple[str, ...] = (
+    "CARGO_BUILD_",
+    "CMAKE_",
+    "NPM_CONFIG_",
+    "RUFF_",
+)
+
+#: Deterministic locale, timezone, and git configuration pinned in `VERDICT_PHASES`.
+PINNED_VERDICT_ENV: tuple[tuple[str, str], ...] = (
+    ("GIT_CONFIG_GLOBAL", os.devnull),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("LANG", "C.UTF-8"),
+    ("LC_ALL", "C.UTF-8"),
+    ("TZ", "UTC"),
+)
 
 env = group("env", help="The environment: enter, show, set, verify")
 
@@ -464,6 +499,198 @@ def venv_bin(root: Path) -> Path:
     return scripts_dir(root / ".venv")
 
 
+def _is_scrubbed_env_name(name: str) -> bool:
+    """Whether *name* is an ambient override variable scrubbed in verdict steps."""
+    upper = name.upper()
+    return upper in SCRUBBED_ENV_NAMES or upper.startswith(SCRUBBED_ENV_PREFIXES)
+
+
+def _isolated_path_entries(
+    root: Path, base_env: Mapping[str, str]
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Return ``(deduped_isolated_paths, tool_env)`` for *root*."""
+    from livery.toolroom import EnvError, host_key, system_base_paths
+
+    try:
+        tool_paths, tool_env = _receipts_emission(root)
+    except (EnvError, ValueError):
+        tool_paths, tool_env = (), {}
+    fallback_paths: list[str] = []
+    need_venv_fallback = not (root / ".venv").is_dir()
+    need_toolroom_fallback = not tool_paths and not (root / ".toolroom").is_dir()
+    if need_venv_fallback or need_toolroom_fallback:
+        import sys
+
+        if need_venv_fallback:
+            fallback_paths.append(str(Path(sys.executable).parent))
+        if need_toolroom_fallback:
+            host_ws = Path(sys.prefix).resolve().parent
+            if (host_ws / ".toolroom").is_dir():
+                try:
+                    host_tool_paths, host_tool_env = _receipts_emission(host_ws)
+                except (EnvError, ValueError):
+                    host_tool_paths, host_tool_env = (), {}
+                fallback_paths.extend(host_tool_paths)
+                for k, v in host_tool_env.items():
+                    tool_env.setdefault(k, v)
+    git_posix_paths: list[str] = []
+    if os.name == "nt":
+        prog_files = base_env.get("ProgramFiles") or r"C:\Program Files"
+        win_git_dirs: list[Path] = []
+        for tp in (*tool_paths, *fallback_paths):
+            tp_path = Path(tp)
+            if tp_path.name.lower() in ("cmd", "bin"):
+                git_root = tp_path.parent
+                win_git_dirs.extend((git_root / "bin", git_root / "usr" / "bin"))
+        win_git_dirs.extend(
+            (
+                Path(prog_files) / "Git" / "bin",
+                Path(prog_files) / "Git" / "usr" / "bin",
+            )
+        )
+        for cand in win_git_dirs:
+            if cand.is_dir():
+                git_posix_paths.append(str(cand))
+    sys_paths = system_base_paths(host_key(), base_env)
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for entry in (
+        str(venv_bin(root)),
+        *tool_paths,
+        *fallback_paths,
+        *git_posix_paths,
+        *sys_paths,
+    ):
+        if not entry:
+            continue
+        norm = os.path.normcase(entry)
+        if norm not in seen:
+            seen.add(norm)
+            deduped.append(entry)
+    return tuple(deduped), dict(tool_env)
+
+
+def hermetic_step_env(
+    root: Path,
+    base_env: Mapping[str, str] | None = None,
+    *,
+    record: StepRecord | None = None,
+) -> dict[str, str]:
+    """Build the isolated, allowlisted environment for a step in `VERDICT_PHASES`.
+
+    Sets ``PATH`` strictly to ``[venv_bin(root), *toolroom_paths, *system_base_paths]``,
+    scrubs ambient override variables (`SCRUBBED_ENV_NAMES` and
+    `SCRUBBED_ENV_PREFIXES`), re-applies workspace-declared extension variables
+    and step ``words.env`` overrides, and pins `PINNED_VERDICT_ENV`.
+    """
+    from livery.footman import Failed
+    from livery.workshop._declaration import DeclarationError
+    from livery.workshop._variables import job_place, placed, workspace_variables
+
+    raw = dict(os.environ) if base_env is None else dict(base_env)
+    out = {key: val for key, val in raw.items() if not _is_scrubbed_env_name(key)}
+    isolated_paths, tool_env = _isolated_path_entries(root, raw)
+    out["PATH"] = os.pathsep.join(isolated_paths)
+    out["VIRTUAL_ENV"] = str(root / ".venv")
+    out.update(tool_env)
+    if (root / "workshop.toml").is_file():
+        try:
+            variables = workspace_variables(root)
+        except (DeclarationError, Failed, OSError, ValueError):
+            variables = ()
+        if variables:
+            out.update(
+                placed(
+                    variables,
+                    job_place(out),
+                    out,
+                    forming=True,
+                    runner_cache=True,
+                )
+            )
+    if record is not None and record.words is not None and record.words.env:
+        for key, value in record.words.env:
+            out[key] = value
+    for key, value in PINNED_VERDICT_ENV:
+        out[key] = value
+    return out
+
+
+def test_item_env(
+    root: Path,
+    base_env: Mapping[str, str] | None = None,
+    *,
+    declared_env: Collection[str] = (),
+    pkg_dir: Path | None = None,
+) -> dict[str, str]:
+    """Build a per-item test env omitting `.repo.env.local` and `.repo.shared.env`.
+
+    Starts from `hermetic_step_env` and removes keys originating in
+    ``.repo.env.local`` or ``.repo.shared.env`` unless explicitly opted in via
+    *declared_env* (from ``[tests] env`` on ``workshop.toml``). Keys listed in
+    *declared_env* that appear in the workspace env cascade are resolved and
+    populated when not already present.
+    """
+    raw = dict(os.environ) if base_env is None else dict(base_env)
+    out = hermetic_step_env(root, raw)
+    # Remove GIT_CONFIG_GLOBAL so pytest's `livery-git-isolation` plugin installs
+    # its per-session gitconfig (tester identity + empty templateDir), while
+    # `_run_one_item` isolates HOME / USERPROFILE / XDG_CONFIG_HOME to scratch.
+    out.pop("GIT_CONFIG_GLOBAL", None)
+    allowed = frozenset(declared_env)
+    allowed_upper = (
+        frozenset(k.upper() for k in allowed) if os.name == "nt" else allowed
+    )
+    candidate_files: list[Path] = [
+        root / ".repo.env.local",
+        root / ".repo.shared.env",
+    ]
+    if pkg_dir is not None and pkg_dir != root:
+        candidate_files.append(pkg_dir / ".repo.env.local")
+    shared_override = raw.get("WORKSHOP_SHARED_ENV_FILE", "").strip()
+    if shared_override:
+        candidate_files.append(Path(shared_override))
+    with contextlib.suppress(Exception):
+        candidate_files.append(_shared_dir() / ".repo.shared.env")
+    private_keys: set[str] = set()
+    for env_path in candidate_files:
+        try:
+            private_keys.update(parse_env_file(env_path))
+        except OSError:
+            continue
+    for key in list(out):
+        probe = key.upper() if os.name == "nt" else key
+        matched_private = (
+            any(pk.upper() == probe for pk in private_keys)
+            if os.name == "nt"
+            else (key in private_keys)
+        )
+        if matched_private and probe not in allowed_upper:
+            del out[key]
+    if allowed:
+        try:
+            stack = load_cascade(root, pkg_dir or root, environ=raw)
+            managed = stack.managed()
+        except OSError:
+            managed = {}
+        for key in sorted(allowed):
+            if not out.get(key) and managed.get(key):
+                out[key] = managed[key]
+    return out
+
+
+def isolated_delta(root: Path, environ: Mapping[str, str] | None = None) -> EnvDelta:
+    """The isolated verdict environment delta for ``fm env.emit --isolated``."""
+    raw = dict(os.environ) if environ is None else dict(environ)
+    paths, tool_env = _isolated_path_entries(root, raw)
+    values: dict[str, str] = {
+        "VIRTUAL_ENV": str(root / ".venv"),
+        **tool_env,
+        **dict(PINNED_VERDICT_ENV),
+    }
+    return EnvDelta(values=values, paths=paths)
+
+
 def workspace_delta(
     root: Path, cwd: Path, environ: dict[str, str] | None = None
 ) -> EnvDelta:
@@ -532,14 +759,27 @@ def _check_emittable(name: str, value: str) -> None:
         )
 
 
-def emit_lines(delta: EnvDelta, dialect: str) -> list[str]:
+def emit_lines(
+    delta: EnvDelta,
+    dialect: str,
+    *,
+    replace_path: bool = False,
+    unset: Sequence[str] = (),
+) -> list[str]:
     """Serialise *delta* for *dialect* (``posix`` or ``pwsh``).
 
-    One export per variable, then exactly one PATH prepend. A value
-    or name that cannot be spelled safely is refused: only the value
-    side is quoted, and ``export A B=1`` exports ``A``.
+    One export per variable, then one ``PATH`` prepend (or full replacement
+    when *replace_path* is ``True``). Any variable names in *unset* are
+    removed before exports. A value or name that cannot be spelled safely is
+    refused: only the value side is quoted, and ``export A B=1`` exports ``A``.
     """
     lines: list[str] = []
+    for name in sorted(dict.fromkeys(unset)):
+        _check_emittable(name, "")
+        if dialect == "pwsh":
+            lines.append(f"Remove-Item Env:{name} -ErrorAction SilentlyContinue")
+        else:
+            lines.append(f"unset {name}")
     for name in sorted(delta.values):
         value = delta.values[name]
         _check_emittable(name, value)
@@ -553,12 +793,18 @@ def emit_lines(delta: EnvDelta, dialect: str) -> list[str]:
             _check_emittable("PATH", entry)
         if dialect == "pwsh":
             joined = ";".join(entry.replace("'", "''") for entry in delta.paths)
-            lines.append(f"$env:PATH = '{joined};' + $env:PATH")
+            if replace_path:
+                lines.append(f"$env:PATH = '{joined}'")
+            else:
+                lines.append(f"$env:PATH = '{joined};' + $env:PATH")
         else:
             joined = ":".join(
                 _posix_quote(_posix_path_entry(entry)) for entry in delta.paths
             )
-            lines.append(f'export PATH={joined}:"$PATH"')
+            if replace_path:
+                lines.append(f"export PATH={joined}")
+            else:
+                lines.append(f'export PATH={joined}:"$PATH"')
     return lines
 
 
@@ -773,12 +1019,19 @@ def env_emit(
     github: Annotated[
         bool, doc("persist into GITHUB_ENV/GITHUB_PATH (Actions only)")
     ] = False,
+    isolated: Annotated[
+        bool,
+        doc("hermetic verdict environment: isolated PATH and allowlisted variables"),
+    ] = False,
 ) -> Stdout[str]:
     """Emit the environment for evaluation by a shell.
 
     Bare: the entered-shell emission plus the interactive completion
-    hook. ``--agent``: the membership selection for an agent session
-    (evaluated by its env file, so no completion hook). ``--github``
+    hook. ``--isolated``: the hermetic verdict emission replacing ``PATH``
+    with ``[venv_bin, *toolroom_paths, *system_base_paths]``, scrubbing
+    ambient override variables, and pinning locale, ``TZ=UTC``, and git
+    config isolation. ``--agent``: the membership selection for an agent
+    session (evaluated by its env file, so no completion hook). ``--github``
     writes the runner's env files, and on a Windows leg points
     ``TEMP`` and ``TMP`` under the runner's temp when the contract's
     ``[ci] windows-temp`` says ``runner``, the default of a
@@ -788,8 +1041,19 @@ def env_emit(
     """
     import sys
 
+    if isolated and (agent or github):
+        fail("--isolated cannot be combined with --agent or --github")
     root, cwd = _workspace()
     dialect = target or ("pwsh" if sys.platform == "win32" else "posix")
+    if isolated:
+        seen = dict(os.environ)
+        delta = isolated_delta(root, seen)
+        to_unset = sorted(
+            set(SCRUBBED_ENV_NAMES) | {k for k in seen if _is_scrubbed_env_name(k)}
+        )
+        return "\n".join(
+            emit_lines(delta, dialect, replace_path=True, unset=tuple(to_unset))
+        )
     if github:
         from livery.workshop._variables import workspace_variables
 

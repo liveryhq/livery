@@ -47,7 +47,9 @@ from livery.workshop._footprint import (
 from livery.workshop._footprint import (
     PieceDigester,
     decode_footprint_blob,
+    decode_footprint_cbor,
     digest_piece,
+    encode_footprint_cbor,
     workspace_piece_digesters,
 )
 from livery.workshop._footprint import (
@@ -90,8 +92,17 @@ if TYPE_CHECKING:
     from livery.workshop._queries import ProvedPartsValidRows
     from livery.workshop._steps import StepRecord
 
-#: Row schema version for the proved family and local desk series.
-SCHEMA = 1
+#: Row schema version for the proved family and local desk series (CBOR UnitRow).
+SCHEMA = 2
+
+#: Row schema version for JSON state-store series (trees, measures, escapes, diffs).
+SERIES_SCHEMA = 1
+
+#: Schema version for deterministic CBOR `HermeticDescriptor` records.
+HERMETIC_SCHEMA = 1
+
+#: Maximum recent `HermeticDescriptor` records retained per proved ref / store.
+HERMETIC_RING_LIMIT = 100
 
 #: How many newest distinct read-sets (fingerprints) each unit keeps per
 #: platform on a ref. Bounds the record by unit count while letting a
@@ -270,6 +281,12 @@ def current_platform(
 #: Blob directory holding deduplicated per-item read-sets on a proved ref.
 READS_PREFIX = "reads/"
 
+#: Blob directory holding bounded `HermeticDescriptor` records on a proved ref.
+HERMETIC_PREFIX = "hermetic/"
+
+#: MRU ring index blob tracking the newest `HERMETIC_RING_LIMIT` `hermetic_fp` digests.
+HERMETIC_RING_BLOB = "hermetic/_ring.cbor"
+
 #: Valid values for root ``[tests] unrecorded-fallback``.
 UNRECORDED_FALLBACK_MODES: tuple[str, ...] = ("closure", "tree", "never")
 
@@ -301,7 +318,13 @@ _FALLBACK_ROOT_IGNORED: frozenset[str] = frozenset(
 
 def read_set_blob_name(digest: str) -> str:
     """Content-addressed blob path on a proved ref for read-set *digest*."""
-    return f"{READS_PREFIX}{digest}.json"
+    return f"{READS_PREFIX}{digest}.cbor"
+
+
+def hermetic_blob_name(fp: bytes | str) -> str:
+    """Content-addressed blob path on a proved ref for `HermeticDescriptor` *fp*."""
+    hex_fp = fp.hex() if isinstance(fp, bytes) else fp
+    return f"{HERMETIC_PREFIX}{hex_fp}.cbor"
 
 
 def unrecorded_fallback_mode(root: Path) -> str:
@@ -925,6 +948,7 @@ def _item_read_set_matches_cached(
     installed_dists: Mapping[str, str] | None = None,
     tool_versions: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
+    check_hermetic: bool = True,
     item: str = "",
     unrecorded_fallback: str | None = None,
     packages: Sequence[Package] | None = None,
@@ -980,6 +1004,7 @@ def _item_read_set_matches_cached(
         tool_versions_loader=_read_toolroom_versions,
         tool_lookup=_tool_lookup,
         check_missing_dists=check_missing_dists,
+        check_hermetic=check_hermetic,
         unrecorded_check=_unrecorded,
     )
 
@@ -996,39 +1021,851 @@ def _installed_distributions() -> dict[str, str]:
     return out
 
 
+_ZERO_FP32 = b"\x00" * 32
+_TRIGGERS_TABLE: tuple[str, ...] = (
+    "pull-request",
+    "",
+    "gate",
+    "merge",
+    "audit",
+    "nightly",
+    "scheduled",
+)
+
+
+def _normalize_utc_stamp(value: str) -> str:
+    """Normalize an ISO-8601 timestamp to 20-byte ASCII UTC ``YYYY-MM-DDTHH:MM:SSZ``."""
+    clean = value.strip()
+    if not clean:
+        return ""
+    if (
+        len(clean) == 20
+        and clean[4] == "-"
+        and clean[7] == "-"
+        and clean[10] == "T"
+        and clean[13] == ":"
+        and clean[16] == ":"
+        and clean[19] == "Z"
+    ):
+        return clean
+    try:
+        dt = datetime.fromisoformat(clean.replace("Z", "+00:00"))
+    except ValueError:
+        return clean
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _stamp_epoch_seconds(stamp: str) -> int:
+    """Epoch seconds for a 20-byte UTC timestamp string, or 0 if empty/malformed."""
+    if not stamp:
+        return 0
+    try:
+        dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return int(dt.timestamp())
+
+
+def _epoch_seconds_stamp(epoch_s: int) -> str:
+    """Format *epoch_s* as 20-byte ASCII UTC ``YYYY-MM-DDTHH:MM:SSZ``."""
+    return datetime.fromtimestamp(epoch_s, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _normalize_fp_bytes(value: bytes | str, *, allow_empty: bool = False) -> bytes:
+    """Normalize a 32-byte digest or 64-hex string into raw `bstr(32)`."""
+    if isinstance(value, bytes):
+        if not value:
+            return b"" if allow_empty else _ZERO_FP32
+        if len(value) == 32:
+            return value
+        return hashlib.sha256(value).digest()
+    clean = value.strip()
+    if not clean:
+        return b"" if allow_empty else _ZERO_FP32
+    if len(clean) == 64:
+        try:
+            return bytes.fromhex(clean)
+        except ValueError:
+            pass
+    return hashlib.sha256(clean.encode("utf-8")).digest()
+
+
+def _normalize_sha_bytes(value: bytes | str) -> bytes:
+    """Normalize a 20-byte SHA or 40-hex string into raw `bstr(20)` (or ``b""``)."""
+    if isinstance(value, bytes):
+        if not value:
+            return b""
+        if len(value) == 20:
+            return value
+        return hashlib.sha1(value).digest()
+    clean = value.strip()
+    if not clean:
+        return b""
+    if len(clean) == 40:
+        try:
+            return bytes.fromhex(clean)
+        except ValueError:
+            pass
+    return hashlib.sha1(clean.encode("utf-8")).digest()
+
+
 @dataclass(frozen=True)
+class HermeticToolInfo:
+    """One resolved tool record inside a `HermeticDescriptor`."""
+
+    version: str
+    answered: str = ""
+    digest: str = ""
+
+    @property
+    def token(self) -> str:
+        """Comparable version/digest/answered token for invalidation checks."""
+        parts: list[str] = []
+        if self.version:
+            parts.append(self.version)
+        if self.digest and self.digest not in self.version:
+            parts.append(self.digest)
+        if self.answered:
+            parts.append(f"answered={self.answered}")
+        return ":".join(parts)
+
+    def to_cbor_map(self) -> dict[str, Any]:
+        """Serialize as a compact deterministic CBOR map."""
+        out: dict[str, Any] = {"version": self.version}
+        if self.answered:
+            out["answered"] = self.answered
+        if self.digest:
+            out["digest"] = self.digest
+        return out
+
+    @classmethod
+    def from_cbor_map(cls, data: Mapping[str, Any]) -> HermeticToolInfo:
+        """Deserialize from a decoded CBOR map."""
+        return cls(
+            version=str(data.get("version", "")),
+            answered=str(data.get("answered", "")),
+            digest=str(data.get("digest", "")),
+        )
+
+
+def _detect_libc(plat: Platform) -> str:
+    """Detect host libc tag when *plat* matches the running OS family."""
+    if plat.os_family != "linux" or sys.platform != "linux":
+        return ""
+    if hasattr(os, "confstr"):
+        with contextlib.suppress(ValueError, OSError):
+            val = os.confstr("CS_GNU_LIBC_VERSION")
+            if val:
+                return val.strip()
+    lib, ver = _platform.libc_ver()
+    return f"{lib} {ver}".strip() if (lib or ver) else ""
+
+
+def _read_min_glibc(root: Path | None) -> str:
+    """Read optional configured minimum glibc floor from root ``workshop.toml``."""
+    if root is None:
+        return ""
+    contract = root / "workshop.toml"
+    if not contract.is_file():
+        return ""
+    with contextlib.suppress(OSError, TOMLDecodeError, UnicodeDecodeError):
+        val = read_toml_section(contract, "toolchain.python.min-glibc")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _read_hermetic_tools(
+    root: Path | None,
+    *,
+    tool_versions: Mapping[str, str] | None = None,
+) -> tuple[bytes, dict[str, HermeticToolInfo]]:
+    """Return ``(toolroom_fp_bstr32, {tool_name: HermeticToolInfo})`` for *root*."""
+    if tool_versions is not None:
+        parsed_override: dict[str, HermeticToolInfo] = {
+            name: HermeticToolInfo(version=raw_tok)
+            for name, raw_tok in sorted(tool_versions.items())
+        }
+        joined_override = "\n".join(
+            f"{k}={v.token}" for k, v in sorted(parsed_override.items())
+        )
+        fp_override = hashlib.sha256(joined_override.encode("utf-8")).digest()
+        return fp_override, parsed_override
+
+    if root is None:
+        return _ZERO_FP32, {}
+
+    tools_out: dict[str, HermeticToolInfo] = {}
+    lock = root / "toolroom.lock"
+    if lock.is_file():
+        try:
+            tools_table = read_toml_section(lock, "tools")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            tools_table = None
+        if isinstance(tools_table, Mapping):
+            for name, entry in sorted(tools_table.items()):
+                if not isinstance(entry, Mapping):
+                    continue
+                version = str(entry.get("version", ""))
+                graph = entry.get("graph")
+                digest = (
+                    str(graph.get("digest", "")) if isinstance(graph, Mapping) else ""
+                )
+                tools_out[str(name)] = HermeticToolInfo(version=version, digest=digest)
+
+    toolroom_fp = _ZERO_FP32
+    with contextlib.suppress(Exception):
+        from livery.toolroom import Env
+
+        tenv = Env.for_project(root)
+        raw_fp = tenv.fingerprint()
+        if isinstance(raw_fp, bytes) and len(raw_fp) == 32:
+            toolroom_fp = raw_fp
+        elif isinstance(raw_fp, str) and raw_fp:
+            toolroom_fp = _normalize_fp_bytes(raw_fp)
+        for r_name, receipt in sorted(tenv.receipts().items()):
+            prev = tools_out.get(r_name)
+            r_ver: object = getattr(receipt, "version", None)
+            ver = (prev.version if prev and prev.version else "") or (
+                r_ver if isinstance(r_ver, str) else ""
+            )
+            r_dig: object = getattr(receipt, "digest", None)
+            dig = (prev.digest if prev and prev.digest else "") or (
+                r_dig if isinstance(r_dig, str) else ""
+            )
+            r_ans: object = getattr(receipt, "answered", None)
+            ans = r_ans if isinstance(r_ans, str) else ""
+            if ver or dig or ans:
+                tools_out[r_name] = HermeticToolInfo(
+                    version=ver, answered=ans, digest=dig
+                )
+    if toolroom_fp == _ZERO_FP32 and tools_out:
+        toolroom_fp = hashlib.sha256(
+            "\n".join(f"{k}={v.token}" for k, v in sorted(tools_out.items())).encode(
+                "utf-8"
+            )
+        ).digest()
+    return toolroom_fp, tools_out
+
+
+@dataclass(frozen=True)
+class HermeticDescriptor:
+    """Shared execution-environment descriptor referenced by `hermetic_fp`."""
+
+    platform: Platform
+    libc: str = ""
+    min_glibc: str = ""
+    toolroom_fp: bytes = _ZERO_FP32
+    tools: Mapping[str, HermeticToolInfo] = field(default_factory=dict)
+    dists: Mapping[str, str] = field(default_factory=dict)
+    env: Mapping[str, str] = field(default_factory=dict)
+    _cached_cbor: bytes = field(default=b"", init=False, repr=False, compare=False)
+    _cached_fp: bytes = field(default=b"", init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        norm_tfp = _normalize_fp_bytes(self.toolroom_fp)
+        object.__setattr__(self, "toolroom_fp", norm_tfp)
+        object.__setattr__(
+            self,
+            "tools",
+            {k: self.tools[k] for k in sorted(self.tools)},
+        )
+        object.__setattr__(
+            self,
+            "dists",
+            {_norm_dist_name(k): v for k, v in sorted(self.dists.items())},
+        )
+        object.__setattr__(
+            self,
+            "env",
+            dict(sorted(self.env.items())),
+        )
+
+    def encode_cbor(self) -> bytes:
+        """Encode as canonical deterministic CBOR (`schema = 1`)."""
+        if self._cached_cbor:
+            return self._cached_cbor
+        from livery.strongroom import cbor
+
+        doc: dict[str, Any] = {
+            "schema": HERMETIC_SCHEMA,
+            "platform": {
+                "os": self.platform.os,
+                "image": self.platform.image,
+                "libc": self.libc,
+                "min_glibc": self.min_glibc,
+                "runtimes": [[k, v] for k, v in self.platform.runtimes],
+            },
+            "toolroom_fp": self.toolroom_fp,
+            "tools": {k: self.tools[k].to_cbor_map() for k in sorted(self.tools)},
+            "dists": {k: self.dists[k] for k in sorted(self.dists)},
+            "env": {k: self.env[k] for k in sorted(self.env)},
+        }
+        encoded = cbor.encode(doc)
+        object.__setattr__(self, "_cached_cbor", encoded)
+        return encoded
+
+    @property
+    def hermetic_fp(self) -> bytes:
+        """Raw 32-byte `bstr(32)` SHA-256 digest of `encode_cbor()`."""
+        if self._cached_fp:
+            return self._cached_fp
+        digest = hashlib.sha256(self.encode_cbor()).digest()
+        object.__setattr__(self, "_cached_fp", digest)
+        return digest
+
+    @property
+    def hermetic_fp_hex(self) -> str:
+        """64-character lowercase hex string of `hermetic_fp`."""
+        return self.hermetic_fp.hex()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary (`snake_case` keys)."""
+        return {
+            "schema": HERMETIC_SCHEMA,
+            "hermetic_fp": self.hermetic_fp_hex,
+            "platform": {
+                "os": self.platform.os,
+                "image": self.platform.image,
+                "libc": self.libc,
+                "min_glibc": self.min_glibc,
+                "runtimes": [[k, v] for k, v in self.platform.runtimes],
+            },
+            "toolroom_fp": self.toolroom_fp.hex(),
+            "tools": {k: self.tools[k].to_cbor_map() for k in sorted(self.tools)},
+            "dists": dict(self.dists),
+            "env": dict(self.env),
+        }
+
+    @classmethod
+    def decode_cbor(cls, raw: bytes) -> HermeticDescriptor:
+        """Decode deterministic CBOR bytes produced by `encode_cbor`."""
+        from livery.strongroom import cbor
+
+        decoded = cbor.decode(raw)
+        if not isinstance(decoded, dict):
+            raise ValueError("HermeticDescriptor CBOR root must be a map")
+        schema = decoded.get("schema")
+        if schema != HERMETIC_SCHEMA:
+            raise ValueError(
+                f"unsupported HermeticDescriptor schema {schema!r};"
+                f" expected {HERMETIC_SCHEMA}"
+            )
+        raw_plat = decoded.get("platform")
+        if not isinstance(raw_plat, Mapping):
+            raise ValueError("HermeticDescriptor platform must be a map")
+        raw_runtimes = raw_plat.get("runtimes", ())
+        runtimes: list[tuple[str, str]] = []
+        if isinstance(raw_runtimes, list):
+            for pair in raw_runtimes:
+                if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                    runtimes.append((str(pair[0]), str(pair[1])))
+        plat = Platform(
+            os=str(raw_plat.get("os", "")),
+            image=str(raw_plat.get("image", "")),
+            runtimes=runtimes,
+        )
+        raw_tfp = decoded.get("toolroom_fp")
+        if not isinstance(raw_tfp, bytes) or len(raw_tfp) != 32:
+            raise ValueError("HermeticDescriptor toolroom_fp must be bstr(32)")
+        raw_tools = decoded.get("tools", {})
+        tools: dict[str, HermeticToolInfo] = {}
+        if isinstance(raw_tools, Mapping):
+            for k, v in raw_tools.items():
+                if isinstance(v, Mapping):
+                    tools[str(k)] = HermeticToolInfo.from_cbor_map(v)
+        raw_dists = decoded.get("dists", {})
+        dists = (
+            {str(k): str(v) for k, v in raw_dists.items()}
+            if isinstance(raw_dists, Mapping)
+            else {}
+        )
+        raw_env = decoded.get("env", {})
+        env_map = (
+            {str(k): str(v) for k, v in raw_env.items()}
+            if isinstance(raw_env, Mapping)
+            else {}
+        )
+        inst = cls(
+            platform=plat,
+            libc=str(raw_plat.get("libc", "")),
+            min_glibc=str(raw_plat.get("min_glibc", "")),
+            toolroom_fp=raw_tfp,
+            tools=tools,
+            dists=dists,
+            env=env_map,
+        )
+        object.__setattr__(inst, "_cached_cbor", raw)
+        object.__setattr__(inst, "_cached_fp", hashlib.sha256(raw).digest())
+        return inst
+
+    @classmethod
+    def capture(
+        cls,
+        root: Path | None = None,
+        *,
+        platform: Platform | None = None,
+        installed_dists: Mapping[str, str] | None = None,
+        tool_versions: Mapping[str, str] | None = None,
+        env: Mapping[str, str] | None = None,
+        declared_env_keys: Collection[str] = (),
+    ) -> HermeticDescriptor:
+        """Capture the current execution environment as a `HermeticDescriptor`."""
+        from livery.workshop._env_tasks import PINNED_VERDICT_ENV
+        from livery.workshop._envfile import parse_env_file
+
+        plat = current_platform() if platform is None else platform
+        dists = (
+            _installed_distributions()
+            if installed_dists is None
+            else dict(installed_dists)
+        )
+        toolroom_fp, tools_map = _read_hermetic_tools(root, tool_versions=tool_versions)
+        captured_env: dict[str, str] = dict(PINNED_VERDICT_ENV)
+        all_declared_keys: set[str] = set(declared_env_keys)
+        if root is not None and (root / "workshop.toml").is_file():
+            with contextlib.suppress(OSError, TOMLDecodeError, UnicodeDecodeError):
+                root_test_env = read_toml_section(root / "workshop.toml", "tests.env")
+                if isinstance(root_test_env, list):
+                    for ek in root_test_env:
+                        if isinstance(ek, str) and ek.strip():
+                            all_declared_keys.add(ek.strip())
+                subtrees_tbl = read_toml_section(root / "workshop.toml", "subtrees")
+                if isinstance(subtrees_tbl, Mapping):
+                    for sub_cfg in subtrees_tbl.values():
+                        if isinstance(sub_cfg, Mapping):
+                            sub_tests = sub_cfg.get("tests")
+                            if isinstance(sub_tests, Mapping):
+                                sub_env = sub_tests.get("env")
+                                if isinstance(sub_env, list):
+                                    for ek in sub_env:
+                                        if isinstance(ek, str) and ek.strip():
+                                            all_declared_keys.add(ek.strip())
+        if env is not None and not all_declared_keys:
+            captured_env.update(dict(env.items()))
+        elif all_declared_keys:
+            src_env = os.environ if env is None else env
+            fallback_env: dict[str, str] | None = None
+            for key in sorted(all_declared_keys):
+                if key in src_env:
+                    captured_env[key] = src_env[key]
+                elif env is None and root is not None:
+                    if fallback_env is None:
+                        fallback_env = {}
+                        for env_name in (".repo.env", ".repo.env.local"):
+                            with contextlib.suppress(OSError):
+                                fallback_env.update(parse_env_file(root / env_name))
+                    if key in fallback_env:
+                        captured_env[key] = fallback_env[key]
+        return cls(
+            platform=plat,
+            libc=_detect_libc(plat),
+            min_glibc=_read_min_glibc(root),
+            toolroom_fp=toolroom_fp,
+            tools=tools_map,
+            dists=dists,
+            env=captured_env,
+        )
+
+
+def _lookup_hermetic_tool_token(
+    name: str,
+    tools: Mapping[str, HermeticToolInfo],
+    aliases: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve executable basename *name* against *tools* in a `HermeticDescriptor`."""
+    tokens = {k: info.token for k, info in tools.items()}
+    return _lookup_tool_version(name, tokens, aliases)
+
+
+def diff_hermetic_descriptors(
+    recorded: HermeticDescriptor,
+    current: HermeticDescriptor,
+    *,
+    touched_dists: Collection[str] | None = None,
+    touched_tools: Collection[str] | None = None,
+    touched_env_keys: Collection[str] | None = None,
+    tool_aliases: Mapping[str, str] | None = None,
+    exact_image: bool = True,
+    ignore_os: bool = False,
+) -> tuple[str, ...]:
+    """Return human-readable invalidation diff lines between two descriptors."""
+    diffs: list[str] = []
+    if not ignore_os and recorded.platform.os_family != current.platform.os_family:
+        diffs.append(f"platform.os: {recorded.platform.os} -> {current.platform.os}")
+    if exact_image:
+        if recorded.platform.image != current.platform.image:
+            diffs.append(
+                f"platform.image: {recorded.platform.image} -> {current.platform.image}"
+            )
+        if recorded.libc != current.libc:
+            diffs.append(f"platform.libc: {recorded.libc} -> {current.libc}")
+        if recorded.min_glibc != current.min_glibc:
+            diffs.append(
+                f"platform.min_glibc: {recorded.min_glibc} -> {current.min_glibc}"
+            )
+    rec_rt = dict(recorded.platform.runtimes)
+    cur_rt = dict(current.platform.runtimes)
+    for rt_name in sorted(set(rec_rt) | set(cur_rt)):
+        old_rt = rec_rt.get(rt_name, "")
+        new_rt = cur_rt.get(rt_name, "")
+        if exact_image:
+            rt_mismatch = old_rt != new_rt
+        else:
+            rt_mismatch = bool(old_rt) != bool(new_rt) or (
+                bool(old_rt)
+                and recorded.platform.runtime_minor(rt_name)
+                != current.platform.runtime_minor(rt_name)
+            )
+        if rt_mismatch:
+            diffs.append(
+                f"platform.runtime.{rt_name}: {old_rt or '(absent)'}"
+                f" -> {new_rt or '(absent)'}"
+            )
+    tool_keys = (
+        sorted(set(touched_tools))
+        if touched_tools is not None
+        else sorted(set(recorded.tools) | set(current.tools))
+    )
+    for tool in tool_keys:
+        old_tok = _lookup_hermetic_tool_token(tool, recorded.tools, tool_aliases)
+        new_tok = _lookup_hermetic_tool_token(tool, current.tools, tool_aliases)
+        if old_tok != new_tok:
+            diffs.append(
+                f"tool:{tool}: {old_tok or '(unlocked)'} -> {new_tok or '(unlocked)'}"
+            )
+    dist_keys = (
+        sorted({_norm_dist_name(d) for d in touched_dists})
+        if touched_dists is not None
+        else sorted(set(recorded.dists) | set(current.dists))
+    )
+    for dist in dist_keys:
+        old_ver = recorded.dists.get(dist, "")
+        new_ver = current.dists.get(dist, "")
+        if old_ver != new_ver:
+            diffs.append(
+                f"dist:{dist}: {old_ver or '(absent)'} -> {new_ver or '(absent)'}"
+            )
+    env_keys = (
+        sorted(set(touched_env_keys))
+        if touched_env_keys is not None
+        else sorted(set(recorded.env) | set(current.env))
+    )
+    for ek in env_keys:
+        old_val = recorded.env.get(ek, "")
+        new_val = current.env.get(ek, "")
+        if old_val != new_val:
+            diffs.append(f"env:{ek}: {old_val!r} -> {new_val!r}")
+    return tuple(diffs)
+
+
+def hermetic_matches(
+    entry_hermetic_fp: bytes,
+    current_desc: HermeticDescriptor,
+    *,
+    descriptor_loader: Callable[[bytes], HermeticDescriptor | None],
+    exact_image: bool,
+    ignore_os: bool = False,
+    touched_dists: Collection[str] | None = None,
+    touched_tools: Collection[str] | None = None,
+    touched_env_keys: Collection[str] | None = None,
+    check_missing_dists: bool = True,
+    tool_aliases: Mapping[str, str] | None = None,
+    memo: dict[bytes, HermeticDescriptor | None] | None = None,
+    pair_memo: dict[Any, tuple[bool, str]] | None = None,
+) -> tuple[bool, str]:
+    """Two-tier `(entry_hermetic_fp, current_desc)` compatibility evaluator.
+
+    Tier 1 (warm fast path): returns ``(True, "")`` immediately in ``O(1)`` when
+    ``entry_hermetic_fp == current_desc.hermetic_fp`` without reading or decoding
+    any `HermeticDescriptor`.
+
+    Tier 2 (cross-tier path): decodes the recorded `HermeticDescriptor` once per
+    distinct ``entry_hermetic_fp`` (memoized across units/items), fails closed
+    when evicted past the 100-entry ring, checks `Platform.matches`, and verifies
+    only the `dists`, `native_tools`, and `env_keys` touched by the unit/item.
+    """
+    if entry_hermetic_fp == current_desc.hermetic_fp:
+        return True, ""
+
+    d_key = (
+        frozenset(_norm_dist_name(d) for d in touched_dists)
+        if touched_dists is not None
+        else None
+    )
+    t_key = frozenset(touched_tools) if touched_tools is not None else None
+    e_key = frozenset(touched_env_keys) if touched_env_keys is not None else None
+    p_key = (
+        entry_hermetic_fp,
+        current_desc.hermetic_fp,
+        exact_image,
+        ignore_os,
+        check_missing_dists,
+        d_key,
+        t_key,
+        e_key,
+    )
+    if pair_memo is not None and p_key in pair_memo:
+        return pair_memo[p_key]
+
+    if memo is not None and entry_hermetic_fp in memo:
+        recorded_desc = memo[entry_hermetic_fp]
+    else:
+        recorded_desc = descriptor_loader(entry_hermetic_fp)
+        if memo is not None:
+            memo[entry_hermetic_fp] = recorded_desc
+
+    if recorded_desc is None:
+        res = (False, "hermetic descriptor evicted")
+        if pair_memo is not None:
+            pair_memo[p_key] = res
+        return res
+
+    if not recorded_desc.platform.matches(
+        current_desc.platform, exact_image=exact_image, ignore_os=ignore_os
+    ):
+        res = (False, "platform differs")
+        if pair_memo is not None:
+            pair_memo[p_key] = res
+        return res
+
+    if touched_dists:
+        for raw_dist in sorted(touched_dists):
+            norm_dist = _norm_dist_name(raw_dist)
+            expected_ver = recorded_desc.dists.get(norm_dist, "")
+            if not expected_ver:
+                continue
+            actual_ver = current_desc.dists.get(norm_dist, "")
+            if not actual_ver and not check_missing_dists:
+                continue
+            if actual_ver != expected_ver:
+                res = (False, f"dist:{raw_dist}")
+                if pair_memo is not None:
+                    pair_memo[p_key] = res
+                return res
+
+    if touched_tools:
+        for tool in sorted(touched_tools):
+            expected_tok = _lookup_hermetic_tool_token(
+                tool, recorded_desc.tools, tool_aliases
+            )
+            actual_tok = _lookup_hermetic_tool_token(
+                tool, current_desc.tools, tool_aliases
+            )
+            if expected_tok != actual_tok:
+                res = (False, f"tool:{tool}")
+                if pair_memo is not None:
+                    pair_memo[p_key] = res
+                return res
+
+    if touched_env_keys:
+        for ek in sorted(touched_env_keys):
+            if recorded_desc.env.get(ek, "") != current_desc.env.get(ek, ""):
+                res = (False, f"env:{ek}")
+                if pair_memo is not None:
+                    pair_memo[p_key] = res
+                return res
+
+    res = (True, "")
+    if pair_memo is not None:
+        pair_memo[p_key] = res
+    return res
+
+
+def _decode_hermetic_ring_cbor(raw: bytes | None) -> list[bytes]:
+    """Decode ``hermetic/_ring.cbor`` MRU list of `bstr(32)` `hermetic_fp`s."""
+    if not raw:
+        return []
+    from livery.strongroom import cbor
+
+    with contextlib.suppress(Exception):
+        loaded = cbor.decode(raw)
+        if isinstance(loaded, list):
+            return [
+                item for item in loaded if isinstance(item, bytes) and len(item) == 32
+            ]
+    return []
+
+
+def _update_hermetic_ring(
+    existing_ring_bytes: bytes | None,
+    touched_fps: Sequence[bytes],
+    *,
+    existing_blob_names: Iterable[str] = (),
+    limit: int = HERMETIC_RING_LIMIT,
+) -> tuple[list[bytes], bytes]:
+    """Prepend *touched_fps* (newest last -> first in MRU) capped at *limit*."""
+    from livery.strongroom import cbor
+
+    prev = _decode_hermetic_ring_cbor(existing_ring_bytes)
+    if not prev:
+        for bname in sorted(existing_blob_names):
+            if bname.startswith(HERMETIC_PREFIX) and bname != HERMETIC_RING_BLOB:
+                hex_part = bname.removeprefix(HERMETIC_PREFIX).removesuffix(".cbor")
+                if len(hex_part) == 64:
+                    with contextlib.suppress(ValueError):
+                        prev.append(bytes.fromhex(hex_part))
+    ordered: list[bytes] = []
+    seen: set[bytes] = set()
+    for hfp in (*reversed(touched_fps), *prev):
+        if len(hfp) == 32 and hfp not in seen:
+            seen.add(hfp)
+            ordered.append(hfp)
+            if len(ordered) >= limit:
+                break
+    return ordered, cbor.encode(ordered)
+
+
+def _encode_cbor_unit_id(step: str, target: str, canonical_unit: str) -> Any:
+    """Losslessly compress `step@packages/...` unit identifiers without tool names."""
+    if not step or not target or canonical_unit != f"{step}@{target}":
+        return canonical_unit
+    if target.startswith("packages/"):
+        rem = target[len("packages/") :]
+        if "/tests/test_" in rem and rem.endswith(".py"):
+            pkg_part, _, stem_py = rem.partition("/tests/test_")
+            stem = stem_py[:-3]
+            pkg_leaf = pkg_part.rsplit("/", 1)[-1].replace("-", "_")
+            if stem.startswith(f"{pkg_leaf}_"):
+                return [1, step, pkg_part, stem[len(pkg_leaf) + 1 :]]
+            return [0, step, pkg_part, stem]
+        return [2, step, rem]
+    return [3, step, target]
+
+
+def _decode_cbor_unit_id(
+    raw_unit: Any, *, fallback_step: str = "", fallback_target: str = ""
+) -> tuple[str, str, str]:
+    """Decode `raw_unit` from `_encode_cbor_unit_id` into `(unit, step, target)`."""
+    if isinstance(raw_unit, list) and len(raw_unit) >= 3:
+        tag = raw_unit[0]
+        step_str = str(raw_unit[1])
+        if tag == 0 and len(raw_unit) == 4:
+            target_str = f"packages/{raw_unit[2]}/tests/test_{raw_unit[3]}.py"
+        elif tag == 1 and len(raw_unit) == 4:
+            pkg_leaf = str(raw_unit[2]).rsplit("/", 1)[-1].replace("-", "_")
+            target_str = (
+                f"packages/{raw_unit[2]}/tests/test_{pkg_leaf}_{raw_unit[3]}.py"
+            )
+        elif tag == 2 and len(raw_unit) == 3:
+            target_str = f"packages/{raw_unit[2]}"
+        else:
+            target_str = str(raw_unit[2])
+        return f"{step_str}@{target_str}", step_str, target_str
+    unit_str = str(raw_unit)
+    step_str, sep, target_str = unit_str.partition("@")
+    if not sep:
+        step_str = fallback_step
+        target_str = fallback_target
+    return unit_str, step_str, target_str
+
+
+@dataclass(frozen=True, init=False)
 class ReadSetEntry:
-    """One fingerprint's verdict history on a unit row.
+    """One `(input_fp, hermetic_fp)` pair's verdict history on a unit row.
 
     Attributes:
-        fingerprint: SHA-256 hex digest of what the unit read.
-        verdict: Latest verdict observed for this fingerprint.
+        input_fp: Raw 32-byte `bstr(32)` SHA-256 digest of what the unit read.
+        hermetic_fp: Raw 32-byte `bstr(32)` SHA-256 digest of `HermeticDescriptor`.
+        verdict: Latest verdict observed for this pair.
         counts: Cumulative counts per verdict in `VERDICTS`.
+        sha: Raw 20-byte `bstr(20)` commit SHA (or ``b""`` when unreported).
         run: Forge run identifier that last wrote this entry.
-        sha: Commit SHA of the run.
         branch: Branch name of the run.
         attempt: Run attempt string (empty when unreported).
         trigger: CI point / trigger name (e.g. ``gate``, ``nightly``).
-        when: ISO 8601 UTC timestamp of the latest observation.
-        platform: Execution platform that produced this entry.
-        read_set: SHA-256 digest naming the ``reads/<digest>.json`` blob.
-        since: ISO 8601 UTC timestamp of the first observation for this
-            fingerprint and platform. Preserved across merges so bounded reads
-            match every shard to the same snapshot.
+        when: 20-byte ASCII UTC timestamp (``YYYY-MM-DDTHH:MM:SSZ``) of latest run.
+        since: 20-byte ASCII UTC timestamp of first observation for this pair.
+        read_set: SHA-256 hex digest naming the ``reads/<digest>.cbor`` blob.
     """
 
-    fingerprint: str
+    input_fp: bytes
+    hermetic_fp: bytes
     verdict: str
     counts: Mapping[str, int]
-    run: str = ""
-    sha: str = ""
-    branch: str = ""
-    attempt: str = ""
-    trigger: str = ""
-    when: str = ""
-    platform: Platform | None = None
-    read_set: str = ""
-    since: str = ""
+    sha: str
+    run: str
+    branch: str
+    attempt: str
+    trigger: str
+    when: str
+    since: str
+    read_set: str
+    _bound_descriptor: HermeticDescriptor | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def __init__(
+        self,
+        input_fp: bytes | str = b"",
+        hermetic_fp: bytes | str = b"",
+        verdict: str = GREEN,
+        counts: Mapping[str, int] | None = None,
+        *,
+        fingerprint: bytes | str = "",
+        run: str = "",
+        sha: bytes | str = "",
+        branch: str = "",
+        attempt: str = "",
+        trigger: str = "",
+        when: str = "",
+        since: str = "",
+        read_set: str = "",
+        platform: Platform | None = None,
+    ) -> None:
+        raw_in = input_fp if input_fp else fingerprint
+        norm_in = _normalize_fp_bytes(raw_in, allow_empty=True)
+        bound_desc: HermeticDescriptor | None = None
+        if not hermetic_fp and platform is not None:
+            bound_desc = HermeticDescriptor(platform=platform)
+            norm_h = bound_desc.hermetic_fp
+        else:
+            norm_h = _normalize_fp_bytes(hermetic_fp, allow_empty=False)
+        norm_counts = (
+            {v: counts.get(v, 0) for v in VERDICTS}
+            if counts is not None
+            else {v: (1 if v == verdict else 0) for v in VERDICTS}
+        )
+        norm_sha = (sha.hex() if sha else "") if isinstance(sha, bytes) else sha.strip()
+        norm_when = _normalize_utc_stamp(when)
+        norm_since = _normalize_utc_stamp(since) or norm_when
+        object.__setattr__(self, "input_fp", norm_in)
+        object.__setattr__(self, "hermetic_fp", norm_h)
+        object.__setattr__(self, "verdict", verdict)
+        object.__setattr__(self, "counts", norm_counts)
+        object.__setattr__(self, "sha", norm_sha)
+        object.__setattr__(self, "run", run)
+        object.__setattr__(self, "branch", branch)
+        object.__setattr__(self, "attempt", attempt)
+        object.__setattr__(self, "trigger", trigger)
+        object.__setattr__(self, "when", norm_when)
+        object.__setattr__(self, "since", norm_since)
+        object.__setattr__(self, "read_set", read_set)
+        object.__setattr__(self, "_bound_descriptor", bound_desc)
+
+    @property
+    def fingerprint(self) -> str:
+        """64-hex SHA-256 string of `input_fp` (or empty when unset)."""
+        return self.input_fp.hex() if self.input_fp else ""
+
+    @property
+    def hermetic_fp_hex(self) -> str:
+        """64-hex SHA-256 string of `hermetic_fp`."""
+        return self.hermetic_fp.hex()
+
+    @property
+    def sha_bytes(self) -> bytes:
+        """Raw 20-byte `bstr(20)` commit SHA (or ``b""`` when unset)."""
+        return _normalize_sha_bytes(self.sha)
+
+    @property
+    def sha_hex(self) -> str:
+        """40-hex commit SHA string of `sha` (or empty when unset)."""
+        return self.sha
 
     @property
     def flaky(self) -> bool:
@@ -1036,22 +1873,25 @@ class ReadSetEntry:
         return self.counts.get(GREEN, 0) > 0 and self.counts.get(RED, 0) > 0
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize as a JSON-compatible dictionary."""
+        """Serialize as a JSON-compatible dictionary (`snake_case` keys)."""
         out: dict[str, Any] = {
             "attempt": self.attempt,
             "branch": self.branch,
             "counts": {v: self.counts.get(v, 0) for v in VERDICTS},
             "fingerprint": self.fingerprint,
+            "hermetic_fp": self.hermetic_fp_hex,
+            "input_fp": self.fingerprint,
             "run": self.run,
-            "sha": self.sha,
+            "sha": self.sha_hex,
             "trigger": self.trigger,
             "verdict": self.verdict,
             "when": self.when,
         }
-        if self.platform is not None:
-            out["platform"] = self.platform.to_dict()
+        if self._bound_descriptor is not None:
+            out["platform"] = self._bound_descriptor.platform.to_dict()
+            out.pop("hermetic_fp", None)
         if self.read_set:
-            out["read-set"] = self.read_set
+            out["read_set"] = self.read_set
         if self.since:
             out["since"] = self.since
         return out
@@ -1060,12 +1900,15 @@ class ReadSetEntry:
     def from_dict(
         cls, data: Mapping[str, Any], *, default_platform: Platform | None = None
     ) -> ReadSetEntry:
-        """Deserialize one entry from a unit row's ``entries`` list."""
+        """Deserialize one entry from a JSON-rendered or legacy v1 row dictionary."""
         raw_counts = data.get("counts")
         counts = {
-            v: int(raw_counts.get(v, 0)) if isinstance(raw_counts, dict) else 0
+            v: int(raw_counts.get(v, 0)) if isinstance(raw_counts, Mapping) else 0
             for v in VERDICTS
         }
+        raw_fp = data.get("input_fp") or data.get("fingerprint", "")
+        raw_hfp = data.get("hermetic_fp", "")
+        raw_rs = data.get("read_set") or data.get("read-set", "")
         raw_plat = data.get("platform")
         plat = (
             Platform.from_dict(raw_plat)
@@ -1073,7 +1916,8 @@ class ReadSetEntry:
             else default_platform
         )
         return cls(
-            fingerprint=str(data.get("fingerprint", "")),
+            input_fp=raw_fp if isinstance(raw_fp, (bytes, str)) else str(raw_fp),
+            hermetic_fp=raw_hfp if isinstance(raw_hfp, (bytes, str)) else str(raw_hfp),
             verdict=str(data.get("verdict", "")),
             counts=counts,
             run=str(data.get("run", "")),
@@ -1082,71 +1926,542 @@ class ReadSetEntry:
             attempt=str(data.get("attempt", "")),
             trigger=str(data.get("trigger", "")),
             when=str(data.get("when", "")),
-            platform=plat,
-            read_set=str(data.get("read-set", "")),
+            read_set=str(raw_rs),
             since=str(data.get("since", "") or ""),
+            platform=plat if not raw_hfp else None,
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class UnitRow:
-    """One unit's stored row on a proved ref, holding its newest read-sets.
+    """One unit's compact CBOR row on a proved ref (`schema = 2`).
 
     Attributes:
         unit: Canonical unit identifier (``<step>@<target>``).
         step: Step name (``lint.ruff``, ``drift.check``).
-        target: Target unit path (``.`` for workspace, or package path).
-        platform: Execution platform that produced the row.
-        entries: Newest distinct read-set entries, newest first.
+        target: Target unit path (``.`` for workspace, or package/item path).
+        entries: Newest distinct `(input_fp, hermetic_fp)` entries, newest first.
     """
 
     unit: str
     step: str
     target: str
-    platform: Platform
     entries: tuple[ReadSetEntry, ...]
+    _descriptors: Mapping[bytes, HermeticDescriptor] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+    _descriptor_loader: Callable[[bytes], HermeticDescriptor | None] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def __init__(
+        self,
+        unit: str,
+        step: str = "",
+        target: str = "",
+        entries_or_platform: Sequence[ReadSetEntry] | Platform = (),
+        legacy_entries: Sequence[ReadSetEntry] | None = None,
+        *,
+        entries: Sequence[ReadSetEntry] | None = None,
+        platform: Platform | None = None,
+        descriptors: Mapping[bytes, HermeticDescriptor] | None = None,
+        descriptor_loader: Callable[[bytes], HermeticDescriptor | None] | None = None,
+        _descriptors: Mapping[bytes, HermeticDescriptor] | None = None,
+        _descriptor_loader: Callable[[bytes], HermeticDescriptor | None] | None = None,
+    ) -> None:
+        if isinstance(entries_or_platform, Platform):
+            eff_platform: Platform | None = (
+                platform if platform is not None else entries_or_platform
+            )
+            raw_entries: Sequence[ReadSetEntry] = (
+                entries
+                if entries is not None
+                else (legacy_entries if legacy_entries is not None else ())
+            )
+        else:
+            eff_platform = platform
+            raw_entries = entries if entries is not None else entries_or_platform
+        if unit and (not step or not target):
+            s_part, sep, t_part = unit.partition("@")
+            if sep:
+                step = step or s_part
+                target = target or t_part
+        desc_map: dict[bytes, HermeticDescriptor] = {}
+        if _descriptors:
+            desc_map.update(_descriptors)
+        if descriptors:
+            desc_map.update(descriptors)
+        fallback_desc: HermeticDescriptor | None = None
+        if eff_platform is not None and (
+            eff_platform.os or eff_platform.image or eff_platform.runtimes
+        ):
+            fallback_desc = HermeticDescriptor(platform=eff_platform)
+            desc_map.setdefault(fallback_desc.hermetic_fp, fallback_desc)
+        normalized_entries: list[ReadSetEntry] = []
+        for entry in raw_entries:
+            if entry._bound_descriptor is not None:
+                desc_map.setdefault(entry.hermetic_fp, entry._bound_descriptor)
+                normalized_entries.append(entry)
+            elif entry.hermetic_fp == _ZERO_FP32 and fallback_desc is not None:
+                normalized_entries.append(
+                    ReadSetEntry(
+                        input_fp=entry.input_fp,
+                        hermetic_fp=fallback_desc.hermetic_fp,
+                        verdict=entry.verdict,
+                        counts=entry.counts,
+                        run=entry.run,
+                        sha=entry.sha,
+                        branch=entry.branch,
+                        attempt=entry.attempt,
+                        trigger=entry.trigger,
+                        when=entry.when,
+                        since=entry.since,
+                        read_set=entry.read_set,
+                    )
+                )
+            else:
+                normalized_entries.append(entry)
+        loader = (
+            descriptor_loader if descriptor_loader is not None else _descriptor_loader
+        )
+        object.__setattr__(self, "unit", unit)
+        object.__setattr__(self, "step", step)
+        object.__setattr__(self, "target", target)
+        object.__setattr__(self, "entries", tuple(normalized_entries))
+        object.__setattr__(self, "_descriptors", desc_map)
+        object.__setattr__(self, "_descriptor_loader", loader)
+
+    def with_descriptors(
+        self,
+        *,
+        descriptors: Mapping[bytes, HermeticDescriptor] | None = None,
+        descriptor_loader: Callable[[bytes], HermeticDescriptor | None] | None = None,
+    ) -> UnitRow:
+        """Return a copy with merged *descriptors* and/or *descriptor_loader*."""
+        merged = dict(self._descriptors)
+        if descriptors:
+            merged.update(descriptors)
+        return UnitRow(
+            unit=self.unit,
+            step=self.step,
+            target=self.target,
+            entries=self.entries,
+            descriptors=merged,
+            descriptor_loader=(
+                descriptor_loader
+                if descriptor_loader is not None
+                else self._descriptor_loader
+            ),
+        )
 
     @property
     def latest(self) -> ReadSetEntry | None:
         """The most recent read-set entry, or ``None`` if empty."""
         return self.entries[0] if self.entries else None
 
+    def resolve_descriptor(self, hermetic_fp: bytes) -> HermeticDescriptor | None:
+        """Resolve *hermetic_fp* from bound descriptors or lazy store loader."""
+        found = self._descriptors.get(hermetic_fp)
+        if found is not None:
+            return found
+        if self._descriptor_loader is not None:
+            return self._descriptor_loader(hermetic_fp)
+        return None
+
+    def encode_cbor(self) -> bytes:
+        """Encode as compact deterministic CBOR (`schema = 2`, <=250B for 3 rows)."""
+        from livery.strongroom import cbor
+
+        canonical_unit = self.unit or unit_id(self.step, self.target)
+        base_when = self.entries[0].when if self.entries else ""
+        base_t = _stamp_epoch_seconds(base_when) if base_when else 0
+        hfps: list[bytes] = []
+        hfp_idx: dict[bytes, int] = {}
+        runs: list[tuple[bytes, int | str, int | str, int | str]] = []
+        run_idx: dict[tuple[bytes, int | str, int | str, int | str], int] = {}
+        default_has_rs = canonical_unit.startswith("test.")
+        enc_entries: list[Any] = []
+
+        for entry in self.entries:
+            h_b = entry.hermetic_fp if len(entry.hermetic_fp) == 32 else _ZERO_FP32
+            if h_b not in hfp_idx:
+                hfp_idx[h_b] = len(hfps)
+                hfps.append(h_b)
+            b_tag: int | str = (
+                0 if not entry.branch else (1 if entry.branch == MAIN else entry.branch)
+            )
+            tr_tag: int | str = (
+                _TRIGGERS_TABLE.index(entry.trigger)
+                if entry.trigger in _TRIGGERS_TABLE
+                else entry.trigger
+            )
+            r_tag: int | str = (
+                int(entry.run) if entry.run.isdigit() else (entry.run or 0)
+            )
+            rk = (entry.sha_bytes, r_tag, b_tag, tr_tag)
+            if rk not in run_idx:
+                run_idx[rk] = len(runs)
+                runs.append(rk)
+
+        total_runs = len(runs)
+        for e_idx, entry in enumerate(self.entries):
+            in_b = entry.input_fp if len(entry.input_fp) == 32 else _ZERO_FP32
+            h_b = entry.hermetic_fp if len(entry.hermetic_fp) == 32 else _ZERO_FP32
+            hi = hfp_idx[h_b]
+            b_tag = (
+                0 if not entry.branch else (1 if entry.branch == MAIN else entry.branch)
+            )
+            tr_tag = (
+                _TRIGGERS_TABLE.index(entry.trigger)
+                if entry.trigger in _TRIGGERS_TABLE
+                else entry.trigger
+            )
+            r_tag = int(entry.run) if entry.run.isdigit() else (entry.run or 0)
+            ri = run_idx[(entry.sha_bytes, r_tag, b_tag, tr_tag)]
+            default_ri = min(e_idx, total_runs - 1) if total_runs else 0
+            ri_val = 0 if ri == default_ri else (ri + 1)
+
+            dt_w: int | str = 0
+            if entry.when:
+                if base_t:
+                    dt_w = base_t - _stamp_epoch_seconds(entry.when)
+                else:
+                    dt_w = entry.when
+            dt_s: int | str = 0
+            if entry.since and entry.since != entry.when:
+                if base_t and isinstance(dt_w, int):
+                    dt_s = (base_t - _stamp_epoch_seconds(entry.since)) - dt_w
+                else:
+                    dt_s = entry.since
+
+            cnt_list = [entry.counts.get(v, 0) for v in VERDICTS]
+            cnt_val: int | list[int] = (
+                0 if (cnt_list == [1, 0, 0, 0] and entry.verdict == GREEN) else cnt_list
+            )
+            v_val: int | str = (
+                VERDICTS.index(entry.verdict)
+                if entry.verdict in VERDICTS
+                else entry.verdict
+            )
+
+            expected_rs = in_b.hex() if default_has_rs else ""
+            if entry.read_set == expected_rs:
+                rs_val: int | bytes | str = 0
+            elif not entry.read_set:
+                rs_val = 1
+            elif entry.read_set == in_b.hex():
+                rs_val = 2
+            elif len(entry.read_set) == 64:
+                try:
+                    rs_val = bytes.fromhex(entry.read_set)
+                except ValueError:
+                    rs_val = entry.read_set
+            else:
+                rs_val = entry.read_set
+
+            row_e: list[Any] = [
+                in_b,
+                dt_w,
+                hi,
+                ri_val,
+                cnt_val,
+                v_val,
+                dt_s,
+                rs_val,
+                entry.attempt,
+            ]
+            while len(row_e) > 1 and row_e[-1] in (0, ""):
+                row_e.pop()
+            enc_entries.append(row_e[0] if len(row_e) == 1 else row_e)
+
+        trimmed_runs: list[list[Any]] = []
+        for rk_item in runs:
+            lst = list(rk_item)
+            while lst and lst[-1] in (b"", 0, ""):
+                lst.pop()
+            trimmed_runs.append(lst)
+
+        doc: dict[str, Any] = {
+            "schema": SCHEMA,
+            "u": _encode_cbor_unit_id(self.step, self.target, canonical_unit),
+            "rows": enc_entries,
+        }
+        if base_when:
+            doc["w"] = base_when
+        if len(hfps) == 1:
+            doc["hfp"] = hfps[0]
+        elif hfps:
+            doc["hfp"] = hfps
+        if len(trimmed_runs) == 1:
+            if trimmed_runs[0]:
+                doc["c"] = trimmed_runs[0]
+        elif any(trimmed_runs):
+            doc["cs"] = trimmed_runs
+        return cbor.encode(doc)
+
+    @classmethod
+    def decode_cbor(
+        cls,
+        raw: bytes,
+        *,
+        descriptors: Mapping[bytes, HermeticDescriptor] | None = None,
+        descriptor_loader: Callable[[bytes], HermeticDescriptor | None] | None = None,
+    ) -> UnitRow:
+        """Decode compact deterministic CBOR bytes produced by `encode_cbor`."""
+        from livery.strongroom import cbor
+
+        decoded = cbor.decode(raw)
+        if not isinstance(decoded, dict):
+            raise ValueError("UnitRow CBOR root must be a map")
+        schema = decoded.get("schema")
+        if schema != SCHEMA:
+            raise ValueError(
+                f"unsupported UnitRow schema {schema!r}; expected {SCHEMA}"
+            )
+        raw_unit = decoded.get("u", decoded.get("unit", ""))
+        unit_str, step_str, target_str = _decode_cbor_unit_id(
+            raw_unit,
+            fallback_step=str(decoded.get("step", "")),
+            fallback_target=str(decoded.get("target", "")),
+        )
+
+        base_when = str(decoded.get("w", decoded.get("when", "")))
+        base_t = _stamp_epoch_seconds(base_when) if base_when else 0
+
+        raw_hfp = decoded.get("hfp")
+        if isinstance(raw_hfp, bytes):
+            hfps = [raw_hfp]
+        elif isinstance(raw_hfp, list):
+            hfps = [h for h in raw_hfp if isinstance(h, bytes) and len(h) == 32]
+        else:
+            hfps = [_ZERO_FP32]
+
+        raw_c = decoded.get("c", decoded.get("ctx"))
+        raw_cs = decoded.get("cs", decoded.get("ctxs"))
+        if isinstance(raw_c, list):
+            runs_list: list[list[Any]] = [raw_c]
+        elif isinstance(raw_cs, list):
+            runs_list = [r if isinstance(r, list) else [] for r in raw_cs]
+        else:
+            runs_list = [[]]
+
+        default_has_rs = unit_str.startswith("test.")
+        raw_rows = decoded.get("rows", ())
+        total_runs = len(runs_list)
+        entries: list[ReadSetEntry] = []
+        if isinstance(raw_rows, list):
+            for e_idx, item in enumerate(raw_rows):
+                arr = [item] if isinstance(item, bytes) else list(item)
+                in_b = arr[0]
+                if not isinstance(in_b, bytes) or len(in_b) != 32:
+                    raise ValueError("UnitRow entry input_fp must be bstr(32)")
+                dt_w = arr[1] if len(arr) > 1 else 0
+                hi = int(arr[2]) if len(arr) > 2 else 0
+                ri_raw = int(arr[3]) if len(arr) > 3 else 0
+                default_ri = min(e_idx, total_runs - 1) if total_runs else 0
+                ri = default_ri if ri_raw == 0 else (ri_raw - 1)
+                cnt_raw = arr[4] if len(arr) > 4 else 0
+                v_raw = arr[5] if len(arr) > 5 else 0
+                dt_s = arr[6] if len(arr) > 6 else 0
+                rs_raw = arr[7] if len(arr) > 7 else 0
+                attempt_str = str(arr[8]) if len(arr) > 8 else ""
+
+                h_b = hfps[hi] if 0 <= hi < len(hfps) else _ZERO_FP32
+                run_ctx = runs_list[ri] if 0 <= ri < len(runs_list) else []
+                sha_b = (
+                    run_ctx[0]
+                    if len(run_ctx) > 0 and isinstance(run_ctx[0], bytes)
+                    else b""
+                )
+                r_raw = run_ctx[1] if len(run_ctx) > 1 else 0
+                run_str = "" if r_raw in (0, "") else str(r_raw)
+                b_raw = run_ctx[2] if len(run_ctx) > 2 else 0
+                branch_str = "" if b_raw == 0 else (MAIN if b_raw == 1 else str(b_raw))
+                tr_raw = run_ctx[3] if len(run_ctx) > 3 else 0
+                trigger_str = (
+                    _TRIGGERS_TABLE[tr_raw]
+                    if isinstance(tr_raw, int) and 0 <= tr_raw < len(_TRIGGERS_TABLE)
+                    else str(tr_raw)
+                )
+
+                if isinstance(dt_w, str):
+                    when_str = dt_w
+                elif base_t and isinstance(dt_w, int):
+                    when_str = _epoch_seconds_stamp(base_t - dt_w)
+                else:
+                    when_str = base_when
+
+                if isinstance(dt_s, str):
+                    since_str = dt_s
+                elif dt_s == 0:
+                    since_str = when_str
+                elif base_t and isinstance(dt_w, int) and isinstance(dt_s, int):
+                    since_str = _epoch_seconds_stamp(base_t - dt_w - dt_s)
+                else:
+                    since_str = when_str
+
+                verdict_str = (
+                    VERDICTS[v_raw]
+                    if isinstance(v_raw, int) and 0 <= v_raw < len(VERDICTS)
+                    else str(v_raw)
+                )
+                if cnt_raw == 0:
+                    counts_map = {v: (1 if v == verdict_str else 0) for v in VERDICTS}
+                elif isinstance(cnt_raw, list) and len(cnt_raw) == 4:
+                    counts_map = {VERDICTS[idx]: int(cnt_raw[idx]) for idx in range(4)}
+                else:
+                    counts_map = {v: (1 if v == verdict_str else 0) for v in VERDICTS}
+
+                if rs_raw == 0:
+                    rs_str = in_b.hex() if default_has_rs else ""
+                elif rs_raw == 1:
+                    rs_str = ""
+                elif rs_raw == 2:
+                    rs_str = in_b.hex()
+                elif isinstance(rs_raw, bytes):
+                    rs_str = rs_raw.hex()
+                else:
+                    rs_str = str(rs_raw)
+
+                entries.append(
+                    ReadSetEntry(
+                        input_fp=in_b,
+                        hermetic_fp=h_b,
+                        verdict=verdict_str,
+                        counts=counts_map,
+                        sha=sha_b,
+                        run=run_str,
+                        branch=branch_str,
+                        attempt=attempt_str,
+                        trigger=trigger_str,
+                        when=when_str,
+                        since=since_str,
+                        read_set=rs_str,
+                    )
+                )
+
+        return cls(
+            unit=unit_str,
+            step=step_str,
+            target=target_str,
+            entries=tuple(entries),
+            _descriptors=descriptors if descriptors is not None else {},
+            _descriptor_loader=descriptor_loader,
+        )
+
     def to_dict(self) -> dict[str, Any]:
-        """Serialize as a JSON-compatible dictionary (without store stamp)."""
+        """Serialize as a JSON-compatible dictionary (`snake_case` keys)."""
         return {
             "entries": [entry.to_dict() for entry in self.entries],
-            "platform": self.platform.to_dict(),
             "step": self.step,
             "target": self.target,
             "unit": self.unit,
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> UnitRow:
-        """Deserialize from a store row's data mapping."""
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        descriptors: Mapping[bytes, HermeticDescriptor] | None = None,
+        descriptor_loader: Callable[[bytes], HermeticDescriptor | None] | None = None,
+    ) -> UnitRow:
+        """Deserialize from a JSON-rendered or legacy v1 unit row dictionary."""
         raw_platform = data.get("platform")
-        plat = (
+        legacy_plat = (
             Platform.from_dict(raw_platform)
             if isinstance(raw_platform, Mapping)
-            else Platform("", "", "")
+            else None
         )
         raw_entries = data.get("entries")
         entries = (
             tuple(
-                ReadSetEntry.from_dict(item, default_platform=plat)
+                ReadSetEntry.from_dict(item, default_platform=legacy_plat)
                 for item in raw_entries
                 if isinstance(item, Mapping)
             )
             if isinstance(raw_entries, list)
             else ()
         )
+        unit_str = str(data.get("unit", ""))
+        step_str = str(data.get("step", ""))
+        target_str = str(data.get("target", ""))
+        if unit_str and (not step_str or not target_str):
+            s_part, sep, t_part = unit_str.partition("@")
+            if sep:
+                step_str = step_str or s_part
+                target_str = target_str or t_part
         return cls(
-            unit=str(data.get("unit", "")),
-            step=str(data.get("step", "")),
-            target=str(data.get("target", "")),
-            platform=plat,
+            unit=unit_str,
+            step=step_str,
+            target=target_str,
             entries=entries,
+            platform=legacy_plat,
+            descriptors=descriptors,
+            descriptor_loader=descriptor_loader,
         )
+
+
+def _decode_any_unit_row(
+    raw: bytes,
+    *,
+    descriptors: Mapping[bytes, HermeticDescriptor] | None = None,
+    descriptor_loader: Callable[[bytes], HermeticDescriptor | None] | None = None,
+) -> UnitRow:
+    """Decode either a CBOR `UnitRow` (`schema = 2`) or a legacy JSON `UnitRow`."""
+    stripped = raw.lstrip()
+    if stripped.startswith(b"{"):
+        loaded = json.loads(raw.decode("utf-8"))
+        if not isinstance(loaded, Mapping):
+            raise ValueError("legacy JSON UnitRow must be an object")
+        seen_schema = loaded.get("schema")
+        if seen_schema not in (None, SERIES_SCHEMA, SCHEMA):
+            raise ValueError(f"unsupported legacy JSON UnitRow schema {seen_schema!r}")
+        return UnitRow.from_dict(
+            loaded,
+            descriptors=descriptors,
+            descriptor_loader=descriptor_loader,
+        )
+    return UnitRow.decode_cbor(
+        raw,
+        descriptors=descriptors,
+        descriptor_loader=descriptor_loader,
+    )
+
+
+def _decode_any_footprint_blob(raw: bytes | str) -> Footprint:
+    """Decode either a `Footprint` v2 CBOR blob or a legacy JSON footprint blob."""
+    if isinstance(raw, str):
+        parsed = json.loads(raw)
+        if not isinstance(parsed, Mapping):
+            raise ValueError("footprint JSON root must be an object")
+        return decode_footprint_blob(parsed)
+    stripped = raw.lstrip()
+    if stripped.startswith(b"{"):
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, Mapping):
+            raise ValueError("footprint JSON root must be an object")
+        return decode_footprint_blob(parsed)
+    return decode_footprint_cbor(raw)
+
+
+def _decode_unit_row_for_series(raw: bytes) -> dict[str, Any]:
+    """Decode a CBOR or legacy JSON `UnitRow` blob into a `git.Row.data` dict."""
+    row = _decode_any_unit_row(raw)
+    stamp = row.latest.when if row.latest is not None else ""
+    return {**row.to_dict(), "schema": SCHEMA, "when": stamp}
+
+
+def _decode_blob_for_series(name: str, raw: bytes) -> str:
+    """Decode a CBOR or legacy JSON ``reads/*`` or ``hermetic/*`` blob to JSON."""
+    if name == HERMETIC_RING_BLOB:
+        ring = _decode_hermetic_ring_cbor(raw)
+        return json.dumps([fp.hex() for fp in ring])
+    if name.startswith(HERMETIC_PREFIX):
+        return json.dumps(HermeticDescriptor.decode_cbor(raw).to_dict(), sort_keys=True)
+    if name.endswith(".json") or raw.lstrip().startswith(b"{"):
+        return raw.decode("utf-8")
+    return json.dumps(decode_footprint_cbor(raw).to_dict(), sort_keys=True)
 
 
 @dataclass(frozen=True)
@@ -1179,6 +2494,7 @@ class Observation:
     trigger: str = ""
     when: str = ""
     read_set: ItemReadSet | None = None
+    hermetic_descriptor: HermeticDescriptor | None = None
 
     def __post_init__(self) -> None:
         if self.verdict not in VERDICTS:
@@ -1203,6 +2519,8 @@ class Observation:
         }
         if self.read_set is not None:
             out["read_set"] = self.read_set.to_dict()
+        if self.hermetic_descriptor is not None:
+            out["hermetic_cbor_hex"] = self.hermetic_descriptor.encode_cbor().hex()
         return out
 
     @classmethod
@@ -1218,6 +2536,11 @@ class Observation:
         read_set = (
             ItemReadSet.from_dict(raw_rs) if isinstance(raw_rs, Mapping) else None
         )
+        raw_hcbor = data.get("hermetic_cbor_hex")
+        hdesc: HermeticDescriptor | None = None
+        if isinstance(raw_hcbor, str) and raw_hcbor:
+            with contextlib.suppress(ValueError):
+                hdesc = HermeticDescriptor.decode_cbor(bytes.fromhex(raw_hcbor))
         return cls(
             step=str(data.get("step", "")),
             target=str(data.get("target", "")),
@@ -1231,6 +2554,7 @@ class Observation:
             trigger=str(data.get("trigger", "")),
             when=str(data.get("when", "")),
             read_set=read_set,
+            hermetic_descriptor=hdesc,
         )
 
 
@@ -1253,8 +2577,8 @@ def unit_id(step: str, target: str) -> str:
 
 
 def row_name(step: str, target: str) -> str:
-    """Stable ref-safe filename for one unit's row file on a proved ref."""
-    return f"{git.slug(step)}--{git.slug(target)}.json"
+    """Stable ref-safe filename for one unit's CBOR row file on a proved ref."""
+    return f"{git.slug(step)}--{git.slug(target)}.cbor"
 
 
 def _branches(root: Path) -> list[str] | None:
@@ -1472,7 +2796,10 @@ FAMILY: git.Keyed = git.Keyed(
     schema=SCHEMA,
     current=current_keys,
     linger=timedelta(days=1),
-    blobs=READS_PREFIX,
+    holds_rows=False,
+    blobs=(READS_PREFIX, HERMETIC_PREFIX),
+    decode_row=_decode_unit_row_for_series,
+    decode_blob=_decode_blob_for_series,
 )
 
 #: The local desk series: rows written locally on a machine, never pushed.
@@ -1482,7 +2809,9 @@ LOCAL: git.Series = git.Series(
     ci_only=False,
     local=True,
     schema=SCHEMA,
-    blobs=READS_PREFIX,
+    blobs=(READS_PREFIX, HERMETIC_PREFIX),
+    decode_row=_decode_unit_row_for_series,
+    decode_blob=_decode_blob_for_series,
 )
 
 #: Shadow comparison series: one compact row per CI leg recording where the
@@ -1490,7 +2819,7 @@ LOCAL: git.Series = git.Series(
 SHADOW_DIFFS: git.Series = git.Series(
     "proved/differences",
     window=400,
-    schema=SCHEMA,
+    schema=SERIES_SCHEMA,
 )
 
 #: Measure series: compact per-leg rows recording operational measures such as
@@ -1498,7 +2827,7 @@ SHADOW_DIFFS: git.Series = git.Series(
 MEASURES: git.Series = git.Series(
     "measures",
     window=400,
-    schema=SCHEMA,
+    schema=SERIES_SCHEMA,
 )
 
 #: Escape audit series: rows written when a scheduled full run catches a test
@@ -1506,7 +2835,7 @@ MEASURES: git.Series = git.Series(
 ESCAPES: git.Series = git.Series(
     "proved/escapes",
     window=400,
-    schema=SCHEMA,
+    schema=SERIES_SCHEMA,
 )
 
 #: Proved-tree series: one row per git tree SHA proved green across a run's
@@ -1515,7 +2844,7 @@ ESCAPES: git.Series = git.Series(
 TREES: git.Series = git.Series(
     "proved/trees",
     window=600,
-    schema=SCHEMA,
+    schema=SERIES_SCHEMA,
 )
 
 #: Prefix of synthetic merge-queue branches that carry batch provenance.
@@ -1529,7 +2858,7 @@ QUEUE_BATCHES: git.Series = git.Series(
     "queue/batches",
     window=200,
     ci_only=False,
-    schema=SCHEMA,
+    schema=SERIES_SCHEMA,
 )
 
 #: Local escape audit series for desk / loop runs, never pushed.
@@ -1538,7 +2867,7 @@ LOCAL_ESCAPES: git.Series = git.Series(
     window=200,
     ci_only=False,
     local=True,
-    schema=SCHEMA,
+    schema=SERIES_SCHEMA,
 )
 
 #: Bounded family prefix mirrored into checkouts by ``fm sync`` and ``fm start``
@@ -1867,24 +3196,29 @@ def _merge_entries(
     *,
     keep: int = KEEP_READ_SETS,
 ) -> tuple[ReadSetEntry, ...]:
-    """Merge entries by ``(fingerprint, platform)``, keeping decisive verdicts.
+    """Merge entries by ``(input_fp, hermetic_fp)``, keeping decisive verdicts.
 
     A later ``skipped`` or ``unfinished`` observation increments its count
     without downgrading an already-observed ``green`` or ``red`` verdict
-    for the same fingerprint and platform.
+    for the same ``(input_fp, hermetic_fp)`` pair.
     """
-    by_key: dict[tuple[str, Platform | None], ReadSetEntry] = {}
-    for entry in (*left, *right):
-        key = (entry.fingerprint, entry.platform)
+    by_key: dict[tuple[bytes, bytes], ReadSetEntry] = {}
+    seq_by_key: dict[tuple[bytes, bytes], int] = {}
+    chronological = (*reversed(left), *reversed(right))
+    for seq, entry in enumerate(chronological):
+        key = (entry.input_fp, entry.hermetic_fp)
         existing = by_key.get(key)
         if existing is None:
             by_key[key] = entry
+            seq_by_key[key] = seq
             continue
         same_obs = (
             bool(entry.run)
             and entry.run == existing.run
             and entry.attempt == existing.attempt
             and entry.when == existing.when
+            and entry.verdict == existing.verdict
+            and dict(entry.counts) == dict(existing.counts)
         )
         merged_counts = {
             v: (
@@ -1896,12 +3230,11 @@ def _merge_entries(
         }
         newer, older = (
             (entry, existing)
-            if (entry.when, entry.run, entry.attempt)
-            >= (existing.when, existing.run, existing.attempt)
+            if (entry.when, seq) >= (existing.when, seq_by_key[key])
             else (existing, entry)
         )
         # Never let a later skipped/unfinished observation overwrite an
-        # existing green or red proof for the same fingerprint.
+        # existing green or red proof for the same fingerprint pair.
         chosen = (
             older
             if newer.verdict not in _DECISIVE and older.verdict in _DECISIVE
@@ -1912,8 +3245,11 @@ def _merge_entries(
             for ts in (existing.since or existing.when, entry.since or entry.when)
             if ts
         ]
+        if entry.when >= existing.when:
+            seq_by_key[key] = seq
         by_key[key] = ReadSetEntry(
-            fingerprint=entry.fingerprint,
+            input_fp=entry.input_fp,
+            hermetic_fp=entry.hermetic_fp,
             verdict=chosen.verdict,
             counts=merged_counts,
             run=chosen.run,
@@ -1922,16 +3258,34 @@ def _merge_entries(
             attempt=chosen.attempt,
             trigger=chosen.trigger,
             when=max(existing.when, entry.when),
-            platform=entry.platform or existing.platform,
             read_set=chosen.read_set or existing.read_set or entry.read_set,
             since=min(first_candidates) if first_candidates else "",
         )
     ordered = sorted(
-        by_key.values(),
-        key=lambda e: (e.when, e.run, e.fingerprint),
+        by_key.items(),
+        key=lambda kv: (kv[1].when, seq_by_key[kv[0]], kv[1].run, kv[1].fingerprint),
         reverse=True,
     )
-    return tuple(ordered[: max(1, keep)])
+    return tuple(item[1] for item in ordered[: max(1, keep)])
+
+
+def merge_unit_rows(
+    old_row: UnitRow,
+    new_row: UnitRow,
+    *,
+    keep: int = KEEP_READ_SETS,
+) -> UnitRow:
+    """Combine *old_row* and *new_row* keeping the newest *keep* entries."""
+    entries = _merge_entries(old_row.entries, new_row.entries, keep=keep)
+    merged_descs = {**old_row._descriptors, **new_row._descriptors}
+    return UnitRow(
+        unit=new_row.unit or old_row.unit,
+        step=new_row.step or old_row.step,
+        target=new_row.target or old_row.target,
+        entries=entries,
+        descriptors=merged_descs,
+        descriptor_loader=new_row._descriptor_loader or old_row._descriptor_loader,
+    )
 
 
 def merge_unit_files(
@@ -1940,16 +3294,10 @@ def merge_unit_files(
     *,
     keep: int = KEEP_READ_SETS,
 ) -> dict[str, str]:
-    """Combine *existing* and *incoming* proved unit files for CAS retry.
-
-    Files present in only one side stand as-is. When both sides write
-    the same unit file, their read-set entries merge by fingerprint,
-    accumulating verdict counts across concurrent writers and retaining
-    the newest *keep* distinct fingerprints.
-    """
+    """Combine *existing* and *incoming* JSON-rendered unit files for CAS retry."""
     merged = dict(existing)
     for name, raw_new in incoming.items():
-        if name.startswith(READS_PREFIX) or name not in merged:
+        if _is_non_row_blob(name) or name not in merged:
             merged[name] = raw_new
             continue
         try:
@@ -1963,14 +3311,7 @@ def merge_unit_files(
             continue
         old_row = UnitRow.from_dict(old_data)
         new_row = UnitRow.from_dict(new_data)
-        entries = _merge_entries(old_row.entries, new_row.entries, keep=keep)
-        combined = UnitRow(
-            unit=new_row.unit or old_row.unit,
-            step=new_row.step or old_row.step,
-            target=new_row.target or old_row.target,
-            platform=new_row.platform if new_row.platform.os else old_row.platform,
-            entries=entries,
-        )
+        combined = merge_unit_rows(old_row, new_row, keep=keep)
         stamp = max(str(old_data.get("when", "")), str(new_data.get("when", "")))
         merged[name] = json.dumps(
             {**combined.to_dict(), "schema": SCHEMA, "when": stamp},
@@ -1979,20 +3320,112 @@ def merge_unit_files(
     return merged
 
 
-def _rows_from_observations(
-    observations: Sequence[Observation], *, keep: int = KEEP_READ_SETS
-) -> dict[str, dict[str, Any]]:
-    """Group *observations* by unit filename into row payloads."""
-    base_time = datetime.now(UTC)
+def _is_non_row_blob(name: str) -> bool:
+    """Whether *name* on a proved ref is a `reads/` or `hermetic/` blob."""
+    return name.startswith((READS_PREFIX, HERMETIC_PREFIX))
+
+
+def _legacy_json_row_name(cbor_row_name: str) -> str:
+    """Return the legacy ``.json`` filename corresponding to *cbor_row_name*."""
+    if cbor_row_name.endswith(".cbor"):
+        return f"{cbor_row_name.removesuffix('.cbor')}.json"
+    return cbor_row_name
+
+
+def _canonical_cbor_row_name(any_row_name: str) -> str:
+    """Normalize a ``.json`` or ``.cbor`` unit row filename to ``.cbor``."""
+    if any_row_name.endswith(".json"):
+        return f"{any_row_name.removesuffix('.json')}.cbor"
+    return any_row_name
+
+
+def _build_observations_bundle(
+    root: Path | None,
+    observations: Sequence[Observation],
+    *,
+    keep: int = KEEP_READ_SETS,
+) -> tuple[dict[str, UnitRow], dict[bytes, HermeticDescriptor], list[bytes]]:
+    """Group *observations* into `(rows_by_fname, descriptors_by_fp, touched_hfps)`."""
+    base_time = datetime.now(UTC).replace(microsecond=0)
+    captured_by_plat: dict[Platform, HermeticDescriptor] = {}
+    descriptors_by_fp: dict[bytes, HermeticDescriptor] = {}
+    touched_hfps: list[bytes] = []
     grouped: dict[str, UnitRow] = {}
-    for idx, obs in enumerate(observations):
+
+    for obs in observations:
+        desc = obs.hermetic_descriptor
+        if desc is None:
+            base_desc = captured_by_plat.get(obs.platform)
+            if base_desc is None:
+                all_env_keys = {
+                    ek
+                    for item_obs in observations
+                    if item_obs.read_set is not None
+                    and not item_obs.read_set.unrecorded
+                    for ek in item_obs.read_set.env_keys
+                }
+                base_desc = HermeticDescriptor.capture(
+                    root,
+                    platform=obs.platform,
+                    declared_env_keys=all_env_keys,
+                )
+                captured_by_plat[obs.platform] = base_desc
+            rs = obs.read_set
+            use_rs = rs is not None and not rs.unrecorded
+            extra_dists = (
+                {
+                    norm_k: v
+                    for k, v in rs.dists.items()
+                    if v and base_desc.dists.get(norm_k := _norm_dist_name(k)) != v
+                }
+                if use_rs and rs is not None
+                else {}
+            )
+            aliases = (
+                _receipt_tool_aliases(root)
+                if (
+                    root is not None
+                    and use_rs
+                    and rs is not None
+                    and rs.native_tool_versions
+                )
+                else {}
+            )
+            extra_tools = (
+                {
+                    k: HermeticToolInfo(version=v)
+                    for k, v in rs.native_tool_versions.items()
+                    if v
+                    and _lookup_hermetic_tool_token(k, base_desc.tools, aliases) != v
+                }
+                if use_rs and rs is not None and rs.native_tool_versions
+                else {}
+            )
+            if extra_dists or extra_tools:
+                desc = HermeticDescriptor(
+                    platform=base_desc.platform,
+                    libc=base_desc.libc,
+                    min_glibc=base_desc.min_glibc,
+                    toolroom_fp=base_desc.toolroom_fp,
+                    tools={**base_desc.tools, **extra_tools},
+                    dists={**base_desc.dists, **extra_dists},
+                    env=base_desc.env,
+                )
+            else:
+                desc = base_desc
+
+        hfp = desc.hermetic_fp
+        descriptors_by_fp[hfp] = desc
+        touched_hfps.append(hfp)
+
         fname = row_name(obs.step, obs.target)
-        when = obs.when or (base_time + timedelta(microseconds=idx)).isoformat(
-            timespec="microseconds"
+        when = _normalize_utc_stamp(obs.when) or base_time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
         )
         counts = {v: (1 if v == obs.verdict else 0) for v in VERDICTS}
         entry = ReadSetEntry(
-            fingerprint=obs.fingerprint,
+            input_fp=obs.fingerprint,
+            hermetic_fp=hfp,
             verdict=obs.verdict,
             counts=counts,
             run=obs.run,
@@ -2001,7 +3434,6 @@ def _rows_from_observations(
             attempt=obs.attempt,
             trigger=obs.trigger,
             when=when,
-            platform=obs.platform,
             read_set=obs.read_set.fingerprint() if obs.read_set is not None else "",
             since=when,
         )
@@ -2011,17 +3443,30 @@ def _rows_from_observations(
                 unit=unit_id(obs.step, obs.target),
                 step=obs.step,
                 target=obs.target,
-                platform=obs.platform,
                 entries=(entry,),
+                descriptors={hfp: desc},
             )
         else:
             grouped[fname] = UnitRow(
                 unit=held.unit,
                 step=held.step,
                 target=held.target,
-                platform=obs.platform,
                 entries=_merge_entries(held.entries, (entry,), keep=keep),
+                descriptors={**held._descriptors, hfp: desc},
             )
+    return grouped, descriptors_by_fp, touched_hfps
+
+
+def _rows_from_observations(
+    observations: Sequence[Observation],
+    *,
+    keep: int = KEEP_READ_SETS,
+    root: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Group *observations* by unit filename into JSON-compatible row dictionaries."""
+    grouped, _descs, _touched = _build_observations_bundle(
+        root, observations, keep=keep
+    )
     return {name: row.to_dict() for name, row in grouped.items()}
 
 
@@ -2035,7 +3480,7 @@ def write_observations(
     keep: int = KEEP_READ_SETS,
     store: git.StateStore | None = None,
 ) -> str:
-    """Write *observations* to the proved store preserving untouched blob OIDs."""
+    """Write *observations* to the proved store as CBOR preserving untouched OIDs."""
     if not observations:
         return ""
     if local and store is None:
@@ -2046,67 +3491,114 @@ def write_observations(
 
     target_store = state_store(root) if store is None else store
     series = LOCAL if local else FAMILY.series(base, leg)
-    rows = _rows_from_observations(observations, keep=keep)
-    blobs: dict[str, str] = {}
+    grouped_rows, descriptors_by_fp, touched_hfps = _build_observations_bundle(
+        root, observations, keep=keep
+    )
+    read_blobs: dict[str, bytes] = {}
+    legacy_read_jsons: set[str] = set()
     for obs in observations:
         if obs.read_set is not None:
             digest = obs.read_set.fingerprint()
-            blobs[read_set_blob_name(digest)] = json.dumps(
-                obs.read_set.to_dict(), sort_keys=True
-            )
-
-    stamp = datetime.now(UTC).isoformat(timespec="microseconds")
-    incoming_rows = {
-        name: json.dumps(
-            {**row, "schema": series.schema, "when": stamp}, sort_keys=True
-        )
-        for name, row in rows.items()
+            read_blobs[read_set_blob_name(digest)] = encode_footprint_cbor(obs.read_set)
+            legacy_read_jsons.add(f"{READS_PREFIX}{digest}.json")
+    desc_blobs: dict[bytes, bytes] = {
+        hfp: desc.encode_cbor() for hfp, desc in descriptors_by_fp.items()
     }
 
-    def _merge_obs(
+    def _merge_obs_bytes(
         existing: dict[str, bytes],
         _incoming: dict[str, bytes],
-        read_text: Callable[[bytes], str],
-    ) -> tuple[dict[str, bytes], dict[str, str]]:
+        read_blob: Callable[[bytes], bytes],
+    ) -> tuple[dict[str, bytes], Mapping[str, bytes | str]]:
         kept = dict(existing)
-        new_texts: dict[str, str] = {}
-        for name, raw_new in incoming_rows.items():
+        new_files: dict[str, bytes | str] = {}
+
+        for name, new_row in grouped_rows.items():
+            legacy_name = _legacy_json_row_name(name)
             ex_oid = kept.get(name)
+            if ex_oid is None and legacy_name != name and legacy_name in kept:
+                ex_oid = kept.pop(legacy_name)
+            elif legacy_name != name:
+                kept.pop(legacy_name, None)
             if ex_oid is None:
-                new_texts[name] = raw_new
+                new_files[name] = new_row.encode_cbor()
                 continue
-            merged = merge_unit_files(
-                {name: read_text(ex_oid)},
-                {name: raw_new},
-                keep=keep,
-            )
-            new_texts[name] = merged[name]
-        for name, blob_text in blobs.items():
+            try:
+                old_row = _decode_any_unit_row(read_blob(ex_oid))
+                combined = merge_unit_rows(old_row, new_row, keep=keep)
+            except (ValueError, TypeError):
+                combined = new_row
+            new_files[name] = combined.encode_cbor()
+
+        for legacy_read in legacy_read_jsons:
+            kept.pop(legacy_read, None)
+        for name, blob_bytes in read_blobs.items():
             if name not in kept:
-                new_texts[name] = blob_text
+                new_files[name] = blob_bytes
+
+        existing_h_blobs = [
+            k for k in kept if k.startswith(HERMETIC_PREFIX) and k != HERMETIC_RING_BLOB
+        ]
+        missing_h_fps = [
+            hfp for hfp in desc_blobs if hermetic_blob_name(hfp) not in kept
+        ]
+        if (
+            not missing_h_fps
+            and len(existing_h_blobs) <= 1
+            and HERMETIC_RING_BLOB in kept
+        ):
+            pass
+        else:
+            existing_ring_raw = (
+                read_blob(kept[HERMETIC_RING_BLOB])
+                if HERMETIC_RING_BLOB in kept
+                else None
+            )
+            ring_fps, ring_cbor = _update_hermetic_ring(
+                existing_ring_raw,
+                touched_hfps,
+                existing_blob_names=kept.keys(),
+                limit=HERMETIC_RING_LIMIT,
+            )
+            new_files[HERMETIC_RING_BLOB] = ring_cbor
+            allowed_hermetic_blobs = {hermetic_blob_name(hfp) for hfp in ring_fps}
+            allowed_hermetic_blobs.add(HERMETIC_RING_BLOB)
+            for hfp, h_cbor in desc_blobs.items():
+                h_name = hermetic_blob_name(hfp)
+                if h_name in allowed_hermetic_blobs and h_name not in kept:
+                    new_files[h_name] = h_cbor
+            for k_name in [
+                k
+                for k in kept
+                if k.startswith(HERMETIC_PREFIX) and k not in allowed_hermetic_blobs
+            ]:
+                del kept[k_name]
+
         if local and sum(1 for k in kept if k.startswith(READS_PREFIX)) > 1800:
-            referenced: set[str] = set(blobs)
-            for row_name in set(kept) | set(new_texts):
-                if row_name.startswith(READS_PREFIX):
+            referenced: set[str] = set(read_blobs)
+            for r_name in set(kept) | set(new_files):
+                if _is_non_row_blob(r_name):
                     continue
-                raw_row = (
-                    new_texts[row_name]
-                    if row_name in new_texts
-                    else read_text(kept[row_name])
+                raw_val = (
+                    new_files[r_name]
+                    if r_name in new_files
+                    else read_blob(kept[r_name])
                 )
+                raw_b = raw_val.encode("utf-8") if isinstance(raw_val, str) else raw_val
                 try:
-                    parsed = UnitRow.from_dict(json.loads(raw_row))
+                    parsed = _decode_any_unit_row(raw_b)
                 except (ValueError, TypeError):
                     continue
                 for entry in parsed.entries:
                     if entry.read_set:
                         referenced.add(read_set_blob_name(entry.read_set))
+                        referenced.add(f"{READS_PREFIX}{entry.read_set}.json")
             kept = {
                 k: v
                 for k, v in kept.items()
                 if not k.startswith(READS_PREFIX) or k in referenced
             }
-        return kept, new_texts
+        return kept, new_files
 
     return git.merge_refs(
         target_store,
@@ -2114,8 +3606,8 @@ def write_observations(
             git.RefMerge(
                 source="",
                 target=series.ref,
-                message=f"proved: {len(rows)} unit(s)",
-                merge=_merge_obs,
+                message=f"proved: {len(grouped_rows)} unit(s)",
+                merge_bytes=_merge_obs_bytes,
             )
         ],
         ci_only=series.ci_only,
@@ -2181,6 +3673,99 @@ def spool_proved_observations(
     leave_leg_file(root, PROVED_SHARDED_FILE, payload)
 
 
+def _series_descriptor_loader(
+    store: git.StateStore,
+    ref: str,
+    *,
+    preloaded: Mapping[bytes, HermeticDescriptor | None] | None = None,
+) -> Callable[[bytes], HermeticDescriptor | None]:
+    """Return a memoized lazy `HermeticDescriptor` loader for *ref* on *store*."""
+    cache: dict[bytes, HermeticDescriptor | None] = dict(preloaded) if preloaded else {}
+
+    def _load(hfp: bytes) -> HermeticDescriptor | None:
+        if hfp in cache:
+            return cache[hfp]
+        bname = hermetic_blob_name(hfp)
+        found = git.read_bytes(store, ref, only=bname.__eq__)
+        raw_h = (found.files or {}).get(bname) if not found.failed else None
+        decoded: HermeticDescriptor | None = None
+        if raw_h is not None:
+            with contextlib.suppress(Exception):
+                decoded = HermeticDescriptor.decode_cbor(raw_h)
+        cache[hfp] = decoded
+        return decoded
+
+    return _load
+
+
+def _lookup_footprint_in_rows(found: git.Rows, digest: str) -> ItemReadSet | None:
+    """Decode `reads/<digest>.cbor` (or legacy `reads/<digest>.json`) from *found*."""
+    cbor_name = read_set_blob_name(digest)
+    legacy_name = f"{READS_PREFIX}{digest}.json"
+    for bname in (cbor_name, legacy_name):
+        raw_b = found.blob_bytes.get(bname)
+        if raw_b is not None:
+            with contextlib.suppress(Exception):
+                return _decode_any_footprint_blob(raw_b)
+        text = found.blobs.get(bname)
+        if text is not None:
+            with contextlib.suppress(Exception):
+                return _decode_any_footprint_blob(text)
+    return None
+
+
+def _extract_descriptors_from_rows(
+    found: git.Rows,
+) -> dict[bytes, HermeticDescriptor]:
+    """Decode all `hermetic/<hex>.cbor` descriptors present in *found.blob_bytes*."""
+    descs: dict[bytes, HermeticDescriptor] = {}
+    for bname, raw_b in found.blob_bytes.items():
+        if bname.startswith(HERMETIC_PREFIX) and bname != HERMETIC_RING_BLOB:
+            with contextlib.suppress(Exception):
+                desc = HermeticDescriptor.decode_cbor(raw_b)
+                descs[desc.hermetic_fp] = desc
+    return descs
+
+
+def explain_item_hermetic_diffs(
+    root: Path,
+    unit_row: UnitRow,
+    entry: ReadSetEntry,
+    read_set: ItemReadSet | None = None,
+    *,
+    current_descriptor: HermeticDescriptor | None = None,
+    exact_image: bool = False,
+    ignore_os: bool = False,
+) -> tuple[str, ...]:
+    """Explain any `HermeticDescriptor` mismatches for *entry* against *root*."""
+    use_rs = read_set is not None and not read_set.unrecorded
+    cur = (
+        current_descriptor
+        if current_descriptor is not None
+        else HermeticDescriptor.capture(
+            root,
+            declared_env_keys=(
+                read_set.env_keys if use_rs and read_set is not None else ()
+            ),
+        )
+    )
+    if entry.hermetic_fp == cur.hermetic_fp:
+        return ()
+    rec = unit_row.resolve_descriptor(entry.hermetic_fp)
+    if rec is None:
+        return ("hermetic descriptor evicted",)
+    return diff_hermetic_descriptors(
+        rec,
+        cur,
+        touched_dists=read_set.dists if use_rs and read_set is not None else (),
+        touched_tools=read_set.native_tools if use_rs and read_set is not None else (),
+        touched_env_keys=read_set.env_keys if use_rs and read_set is not None else (),
+        tool_aliases=_receipt_tool_aliases(root),
+        exact_image=exact_image,
+        ignore_os=ignore_os,
+    )
+
+
 def record_item_observations(
     root: Path,
     step: str,
@@ -2211,22 +3796,33 @@ def record_item_observations(
         (run.head_ref or run.ref.removeprefix("refs/heads/")) if run is not None else ""
     )
     trigger = os.environ.get(TRIGGER_VARIABLE, "pull-request")
-    observations = [
-        Observation(
-            step=step,
-            target=item,
-            verdict=verdict,
-            fingerprint=read_set.fingerprint(),
-            platform=plat,
-            run=run.run_id if run is not None else "",
-            sha=run.head_sha if run is not None else "",
-            branch=branch,
-            attempt=run.attempt if run is not None else "",
-            trigger=trigger,
-            read_set=read_set,
+    declared_env_keys = {
+        ek for _item, _verdict, rs in results if not rs.unrecorded for ek in rs.env_keys
+    }
+    base_desc = HermeticDescriptor.capture(
+        root, platform=plat, declared_env_keys=declared_env_keys
+    )
+    observations: list[Observation] = []
+    for item, verdict, read_set in results:
+        has_inline_vers = not read_set.unrecorded and (
+            any(read_set.dists.values()) or bool(read_set.native_tool_versions)
         )
-        for item, verdict, read_set in results
-    ]
+        observations.append(
+            Observation(
+                step=step,
+                target=item,
+                verdict=verdict,
+                fingerprint=read_set.fingerprint(),
+                platform=plat,
+                run=run.run_id if run is not None else "",
+                sha=run.head_sha if run is not None else "",
+                branch=branch,
+                attempt=run.attempt if run is not None else "",
+                trigger=trigger,
+                read_set=read_set,
+                hermetic_descriptor=None if has_inline_vers else base_desc,
+            )
+        )
     if local or run is None:
         return write_observations(root, observations, local=True, store=store)
     if store is None and trigger in ("pull-request", "merge", "audit"):
@@ -2268,21 +3864,17 @@ def item_read_details(
         found = series.rows(target_store)
         if found.failed:
             return found.reason
+        descs = _extract_descriptors_from_rows(found)
         for raw in found.rows:
-            unit_row = UnitRow.from_dict(raw.data)
+            unit_row = UnitRow.from_dict(raw.data, descriptors=descs)
             if unit_row.target != normalized and unit_row.unit != normalized:
                 continue
             for entry in unit_row.entries:
-                decoded: ItemReadSet | None = None
-                if entry.read_set:
-                    text = found.blobs.get(read_set_blob_name(entry.read_set))
-                    if text is not None:
-                        try:
-                            blob_data = json.loads(text)
-                        except ValueError:
-                            blob_data = None
-                        if isinstance(blob_data, Mapping):
-                            decoded = ItemReadSet.from_dict(blob_data)
+                decoded = (
+                    _lookup_footprint_in_rows(found, entry.read_set)
+                    if entry.read_set
+                    else None
+                )
                 matched.append((base, leg, unit_row, entry, decoded))
         return ""
 
@@ -2298,7 +3890,8 @@ def item_read_details(
     if not matched and store is None:
         from livery.workshop._local_strongroom import ProofStore
 
-        local_rows, local_blobs = ProofStore.for_checkout(root).read_rows_with_blobs()
+        proof_store = ProofStore.for_checkout(root)
+        local_rows, local_blobs = proof_store.read_rows_with_blobs()
         for unit_row in local_rows:
             if unit_row.target != normalized and unit_row.unit != normalized:
                 continue
@@ -2307,12 +3900,8 @@ def item_read_details(
                 if entry.read_set:
                     text = local_blobs.get(read_set_blob_name(entry.read_set))
                     if text is not None:
-                        try:
-                            blob_data = json.loads(text)
-                        except ValueError:
-                            blob_data = None
-                        if isinstance(blob_data, Mapping):
-                            decoded = ItemReadSet.from_dict(blob_data)
+                        with contextlib.suppress(Exception):
+                            decoded = _decode_any_footprint_blob(text)
                 matched.append(("local", "local", unit_row, entry, decoded))
     matched.sort(key=lambda rec: (rec[3].when, rec[0], rec[1]), reverse=True)
     return tuple(matched), ""
@@ -2336,12 +3925,11 @@ def read_unit_rows(
 
     target_store = state_store(root) if store is None else store
     series = LOCAL if local else FAMILY.series(base, leg)
-    found = series.rows(
-        target_store, only=lambda name: not name.startswith(READS_PREFIX)
-    )
+    found = series.rows(target_store, only=lambda name: not _is_non_row_blob(name))
     if found.failed:
         return (), found.reason
-    out = [UnitRow.from_dict(row.data) for row in found.rows]
+    loader = _series_descriptor_loader(target_store, series.ref)
+    out = [UnitRow.from_dict(row.data, descriptor_loader=loader) for row in found.rows]
     if local:
         from livery.strongroom import MANIFEST_NAME
         from livery.workshop._local_strongroom import (
@@ -2502,7 +4090,7 @@ def collect_flaky_records(
     def _scan_series(base: str, leg_name: str, series: git.Series) -> str:
         found = series.rows(
             target_store,
-            only=lambda name: not name.startswith(READS_PREFIX),
+            only=lambda name: not _is_non_row_blob(name),
         )
         if found.failed:
             return found.reason
@@ -2531,22 +4119,22 @@ def collect_flaky_records(
         for bucket in flaky_buckets:
             if not bucket.read_set:
                 continue
-            blob_name = read_set_blob_name(bucket.read_set)
+            cbor_blob = read_set_blob_name(bucket.read_set)
+            legacy_blob = f"{READS_PREFIX}{bucket.read_set}.json"
             for series in bucket.blob_series:
                 cache_key = (series.ref, bucket.read_set)
                 if cache_key in blob_cache:
                     if blob_cache[cache_key] is not None:
                         break
                     continue
-                text, why = series.file(target_store, blob_name)
                 decoded: ItemReadSet | None = None
-                if not why and text is not None:
-                    try:
-                        blob_data = json.loads(text)
-                    except ValueError:
-                        blob_data = None
-                    if isinstance(blob_data, Mapping):
-                        decoded = ItemReadSet.from_dict(blob_data)
+                for bname in (cbor_blob, legacy_blob):
+                    text, why = series.file(target_store, bname)
+                    if not why and text is not None:
+                        with contextlib.suppress(Exception):
+                            decoded = _decode_any_footprint_blob(text)
+                        if decoded is not None:
+                            break
                 blob_cache[cache_key] = decoded
                 if decoded is not None:
                     break
@@ -2715,11 +4303,12 @@ def flaky_units(
     matched: list[tuple[str, str, UnitRow, ReadSetEntry]] = []
 
     def _scan(base: str, leg: str, series: git.Series) -> str:
-        found = series.rows(target_store)
+        found = series.rows(target_store, only=lambda name: not _is_non_row_blob(name))
         if found.failed:
             return found.reason
+        loader = _series_descriptor_loader(target_store, series.ref)
         for raw in found.rows:
-            unit_row = UnitRow.from_dict(raw.data)
+            unit_row = UnitRow.from_dict(raw.data, descriptor_loader=loader)
             for entry in unit_row.entries:
                 if entry.flaky:
                     matched.append((base, leg, unit_row, entry))
@@ -2821,7 +4410,7 @@ def flaky_failing_units(
             for base_key, leg_key_name in dict.fromkeys(keys):
                 found = FAMILY.at(base_key, leg_key_name).rows(
                     target_store,
-                    only=lambda name: not name.startswith(READS_PREFIX),
+                    only=lambda name: not _is_non_row_blob(name),
                 )
                 if found.failed:
                     return ()
@@ -2888,11 +4477,13 @@ def rows_for_run(
         return (), "proved: keys could not be listed"
     matched: list[tuple[str, str, UnitRow, ReadSetEntry]] = []
     for base, leg in keys:
-        found = FAMILY.at(base, leg).rows(target_store)
+        series = FAMILY.at(base, leg)
+        found = series.rows(target_store, only=lambda name: not _is_non_row_blob(name))
         if found.failed:
             return (), found.reason
+        loader = _series_descriptor_loader(target_store, series.ref)
         for raw in found.rows:
-            unit_row = UnitRow.from_dict(raw.data)
+            unit_row = UnitRow.from_dict(raw.data, descriptor_loader=loader)
             for entry in unit_row.entries:
                 if entry.run == run_id:
                     matched.append((base, leg, unit_row, entry))
@@ -2971,9 +4562,66 @@ class ShadowReport:
         return lines
 
 
-def _entry_platform(entry: ReadSetEntry, row: UnitRow) -> Platform:
-    """Platform carried by *entry*, falling back to its containing *row*."""
-    return entry.platform if entry.platform is not None else row.platform
+def _read_series_rows_with_descriptors(
+    store: git.StateStore,
+    series: git.Series,
+    *,
+    current_hfp: bytes,
+) -> tuple[list[UnitRow], str]:
+    """Read unit rows from *series* and load only unmatched `hermetic/*.cbor`."""
+    found = series.rows(store, only=lambda name: not _is_non_row_blob(name))
+    if found.failed:
+        return [], found.reason
+    parsed_rows = [UnitRow.from_dict(raw.data) for raw in found.rows]
+    unmatched_blobs: dict[str, bytes] = {}
+    for row in parsed_rows:
+        for entry in row.entries:
+            if (
+                entry.hermetic_fp != current_hfp
+                and entry.hermetic_fp not in row._descriptors
+            ):
+                unmatched_blobs[hermetic_blob_name(entry.hermetic_fp)] = (
+                    entry.hermetic_fp
+                )
+    preloaded: dict[bytes, HermeticDescriptor | None] = {}
+    if unmatched_blobs:
+        h_found = git.read_bytes(store, series.ref, only=unmatched_blobs.__contains__)
+        if not h_found.failed and h_found.files is not None:
+            for bname, hfp in unmatched_blobs.items():
+                raw_h = h_found.files.get(bname)
+                if raw_h is not None:
+                    with contextlib.suppress(Exception):
+                        preloaded[hfp] = HermeticDescriptor.decode_cbor(raw_h)
+                else:
+                    preloaded[hfp] = None
+    loader = _series_descriptor_loader(store, series.ref, preloaded=preloaded)
+    bound_descs = {k: v for k, v in preloaded.items() if v is not None}
+    return [
+        row.with_descriptors(descriptors=bound_descs, descriptor_loader=loader)
+        for row in parsed_rows
+    ], ""
+
+
+def _row_has_compatible_entry(
+    row: UnitRow,
+    platform: Platform,
+    *,
+    current_hfp: bytes,
+    exact_image: bool,
+    ignore_os: bool = False,
+) -> bool:
+    """Whether *row* holds at least one platform-compatible (or evicted) entry."""
+    for entry in row.entries:
+        if entry.hermetic_fp == current_hfp:
+            return True
+        rec_desc = row.resolve_descriptor(entry.hermetic_fp)
+        if rec_desc is None:
+            return True
+        if rec_desc.platform.matches(
+            platform, exact_image=exact_image, ignore_os=ignore_os
+        ):
+            return True
+    return False
 
 
 def is_proved_unit(
@@ -2982,16 +4630,25 @@ def is_proved_unit(
     platform: Platform,
     *,
     exact_image: bool,
+    ignore_os: bool = False,
+    current_descriptor: HermeticDescriptor | None = None,
 ) -> tuple[bool, str]:
     """Whether *row* proves *fingerprint* on *platform*, and the reason.
 
-    Refuses absence, platform mismatch, fingerprint mismatch, flaky units
-    (both green and red observed for the same fingerprint), and any
-    non-green verdict (``skipped``, ``red``, ``unfinished``).
+    Refuses absence, platform mismatch, evicted unmatched descriptors,
+    fingerprint mismatch, flaky units (both green and red observed for the
+    same fingerprint), and any non-green verdict.
     """
     if row is None:
         return False, "no row"
-    return is_proved_from_rows((row,), fingerprint, platform, exact_image=exact_image)
+    return is_proved_from_rows(
+        (row,),
+        fingerprint,
+        platform,
+        exact_image=exact_image,
+        ignore_os=ignore_os,
+        current_descriptor=current_descriptor,
+    )
 
 
 def is_proved_from_rows(
@@ -3001,27 +4658,49 @@ def is_proved_from_rows(
     *,
     exact_image: bool,
     ignore_os: bool = False,
+    current_descriptor: HermeticDescriptor | None = None,
+    touched_dists: Collection[str] | None = None,
+    touched_tools: Collection[str] | None = None,
+    touched_env_keys: Collection[str] | None = None,
+    descriptor_memo: dict[bytes, HermeticDescriptor | None] | None = None,
+    pair_memo: dict[Any, tuple[bool, str]] | None = None,
 ) -> tuple[bool, str]:
-    """Whether candidate *rows* for one unit prove *fingerprint* on *platform*.
-
-    Matches each entry's own platform (falling back to the row's platform),
-    and combines verdict counts across all matching entries for the same
-    fingerprint so a red on one ref and a green on another still surface
-    as flaky, while a later ``skipped`` observation never erases an
-    existing green proof.
-    """
+    """Whether candidate *rows* for one unit prove *fingerprint* on *platform*."""
     if not rows:
         return False, "no row"
-    platform_entries = [
-        entry
-        for row in rows
-        for entry in row.entries
-        if _entry_platform(entry, row).matches(
-            platform, exact_image=exact_image, ignore_os=ignore_os
-        )
-    ]
+    cur_desc = (
+        current_descriptor
+        if current_descriptor is not None
+        else HermeticDescriptor(platform=platform)
+    )
+    platform_entries: list[ReadSetEntry] = []
+    first_hermetic_reason = ""
+    saw_evicted = False
+    for row in rows:
+        for entry in row.entries:
+            h_ok, h_reason = hermetic_matches(
+                entry.hermetic_fp,
+                cur_desc,
+                descriptor_loader=row.resolve_descriptor,
+                exact_image=exact_image,
+                ignore_os=ignore_os,
+                touched_dists=touched_dists,
+                touched_tools=touched_tools,
+                touched_env_keys=touched_env_keys,
+                memo=descriptor_memo,
+                pair_memo=pair_memo,
+            )
+            if h_ok:
+                platform_entries.append(entry)
+            else:
+                if h_reason == "hermetic descriptor evicted":
+                    saw_evicted = True
+                elif not first_hermetic_reason:
+                    first_hermetic_reason = h_reason
     if not platform_entries:
-        return False, "platform differs"
+        if saw_evicted and not first_hermetic_reason:
+            return False, "hermetic descriptor evicted"
+        return False, first_hermetic_reason or "platform differs"
     matching_entries = [
         entry for entry in platform_entries if entry.fingerprint == fingerprint
     ]
@@ -3046,18 +4725,12 @@ def lookup_proved_rows(
     store: git.StateStore | None = None,
     extra_bases: Sequence[str] = (),
 ) -> tuple[dict[str, list[UnitRow]], str]:
-    """Load candidate proved unit rows for *run* (CI) or offline mirror (desk).
-
-    In CI, fetches the branch's leg ref (when not on main), any *extra_bases*
-    (including member and parent bases from `BatchProvenance` on synthetic
-    ``livery-queue/*`` branches), and main's leg ref in one snapshot. On a
-    desk, reads local ``proved-local`` rows and every mirrored ``proved/main/*``
-    ref without touching origin.
-    """
+    """Load candidate proved unit rows for *run* (CI) or offline mirror (desk)."""
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
     grouped: dict[str, list[UnitRow]] = {}
+    cur_desc = HermeticDescriptor.capture(root, platform=platform)
 
     def _collect(rows: Sequence[UnitRow]) -> None:
         for row in rows:
@@ -3079,7 +4752,11 @@ def lookup_proved_rows(
         prefixes = tuple(f"{FAMILY.name}/{b}/{lg}" for b, lg in targets)
         with git.remote_snapshot(target_store, fetch=prefixes):
             for b, lg in targets:
-                rows, reason = read_unit_rows(root, base=b, leg=lg, store=target_store)
+                rows, reason = _read_series_rows_with_descriptors(
+                    target_store,
+                    FAMILY.series(b, lg),
+                    current_hfp=cur_desc.hermetic_fp,
+                )
                 if reason:
                     return grouped, reason
                 _collect(rows)
@@ -3100,17 +4777,20 @@ def lookup_proved_rows(
         if main_keys is None:
             return None, ""
         for key in main_keys:
-            found = FAMILY.at(*key).rows(
-                target_store, only=lambda name: not name.startswith(READS_PREFIX)
+            rows, reason = _read_series_rows_with_descriptors(
+                target_store,
+                FAMILY.at(*key),
+                current_hfp=cur_desc.hermetic_fp,
             )
-            if found.failed:
-                return main_keys, found.reason
-            for raw in found.rows:
-                row = UnitRow.from_dict(raw.data)
-                if any(
-                    _entry_platform(entry, row).matches(platform, exact_image=False)
-                    for entry in row.entries
-                ) or row.platform.matches(platform, exact_image=False):
+            if reason:
+                return main_keys, reason
+            for row in rows:
+                if _row_has_compatible_entry(
+                    row,
+                    platform,
+                    current_hfp=cur_desc.hermetic_fp,
+                    exact_image=False,
+                ):
                     grouped.setdefault(row.unit, []).append(row)
         return main_keys, ""
 
@@ -3144,21 +4824,10 @@ def lookup_proved_rows_for_decision(
     dict[str, list[tuple[str, UnitRow]]],
     str,
 ]:
-    """Load primary proved rows plus local or lingering branch rows for decision.
-
-    Returns ``(primary_rows_by_unit, branch_rows_by_unit, reason)``.
-    On a local desk (``run is None``), ``primary_rows_by_unit`` holds mirrored
-    ``proved/main/*`` rows and ``branch_rows_by_unit`` carries ``proved-local``
-    rows under ``LOCAL.name`` so a clean local green proof can override a
-    historical flaky flag from ``main``. On PR branches and synthetic queue
-    branches, ``branch_rows_by_unit`` is empty (and queue branches load
-    member/parent proofs via *extra_bases* / `BatchProvenance`). On a ``main``
-    CI run, lingering ``proved/<branch>/<leg>`` refs for the same platform leg
-    are loaded into ``branch_rows_by_unit`` so main's run can reuse and copy a
-    branch's proved rows without re-executing unchanged units.
-    """
+    """Load primary proved rows plus local or lingering branch rows for decision."""
     from livery.workshop._ci_context import state_store
 
+    cur_desc = HermeticDescriptor.capture(root, platform=platform)
     if run is None:
         target_store = state_store(root) if store is None else store
         primary: dict[str, list[UnitRow]] = {}
@@ -3179,21 +4848,21 @@ def lookup_proved_rows_for_decision(
             if main_keys is None:
                 return None, ""
             for key in main_keys:
-                found = FAMILY.at(*key).rows(
-                    target_store, only=lambda name: not name.startswith(READS_PREFIX)
+                rows, reason = _read_series_rows_with_descriptors(
+                    target_store,
+                    FAMILY.at(*key),
+                    current_hfp=cur_desc.hermetic_fp,
                 )
-                if found.failed:
-                    return main_keys, found.reason
-                for raw in found.rows:
-                    row = UnitRow.from_dict(raw.data)
+                if reason:
+                    return main_keys, reason
+                for row in rows:
                     ignore_os = row.step in pi_steps
-                    if any(
-                        _entry_platform(entry, row).matches(
-                            platform, exact_image=False, ignore_os=ignore_os
-                        )
-                        for entry in row.entries
-                    ) or row.platform.matches(
-                        platform, exact_image=False, ignore_os=ignore_os
+                    if _row_has_compatible_entry(
+                        row,
+                        platform,
+                        current_hfp=cur_desc.hermetic_fp,
+                        exact_image=False,
+                        ignore_os=ignore_os,
                     ):
                         primary.setdefault(row.unit, []).append(row)
             return main_keys, ""
@@ -3224,7 +4893,11 @@ def lookup_proved_rows_for_decision(
     primary = {}
     branch_rows = {}
     with git.remote_snapshot(target_store):
-        main_rows, why = read_unit_rows(root, base=MAIN, leg=leg, store=target_store)
+        main_rows, why = _read_series_rows_with_descriptors(
+            target_store,
+            FAMILY.series(MAIN, leg),
+            current_hfp=cur_desc.hermetic_fp,
+        )
         if why:
             return primary, branch_rows, why
         for row in main_rows:
@@ -3234,8 +4907,10 @@ def lookup_proved_rows_for_decision(
             return primary, branch_rows, ""
         branch_bases = sorted(b for b, lg in keys if lg == leg and b != MAIN)
         for base_key in branch_bases:
-            rows, b_why = read_unit_rows(
-                root, base=base_key, leg=leg, store=target_store
+            rows, b_why = _read_series_rows_with_descriptors(
+                target_store,
+                FAMILY.series(base_key, leg),
+                current_hfp=cur_desc.hermetic_fp,
             )
             if b_why:
                 continue
@@ -3284,6 +4959,10 @@ def decide_units(
     matched_branches: set[str] = set()
     branches = branch_rows or {}
 
+    cur_desc = HermeticDescriptor.capture(ctx.root, platform=platform)
+    desc_memo: dict[bytes, HermeticDescriptor | None] = {}
+    pair_memo: dict[Any, tuple[bool, str]] = {}
+
     for record, target in candidate_units:
         unit = unit_id(record.name, target)
         fp = step_fingerprint(record, ctx, target, cache=cache)
@@ -3312,6 +4991,9 @@ def decide_units(
                 platform,
                 exact_image=False,
                 ignore_os=ignore_os,
+                current_descriptor=cur_desc,
+                descriptor_memo=desc_memo,
+                pair_memo=pair_memo,
             )
             if l_ok:
                 proved_ids.add(unit)
@@ -3325,6 +5007,9 @@ def decide_units(
             platform,
             exact_image=exact_image,
             ignore_os=ignore_os,
+            current_descriptor=cur_desc,
+            descriptor_memo=desc_memo,
+            pair_memo=pair_memo,
         )
         if ok:
             proved_ids.add(unit)
@@ -3337,6 +5022,9 @@ def decide_units(
                 platform,
                 exact_image=exact_image,
                 ignore_os=ignore_os,
+                current_descriptor=cur_desc,
+                descriptor_memo=desc_memo,
+                pair_memo=pair_memo,
             )
             if b_ok:
                 best: tuple[str, UnitRow, ReadSetEntry] | None = None
@@ -3344,11 +5032,16 @@ def decide_units(
                     for entry in row.entries:
                         if entry.fingerprint != fp:
                             continue
-                        if not _entry_platform(entry, row).matches(
-                            platform,
+                        h_ok, _h_reason = hermetic_matches(
+                            entry.hermetic_fp,
+                            cur_desc,
+                            descriptor_loader=row.resolve_descriptor,
                             exact_image=exact_image,
                             ignore_os=ignore_os,
-                        ):
+                            memo=desc_memo,
+                            pair_memo=pair_memo,
+                        )
+                        if not h_ok:
                             continue
                         if entry.counts.get(GREEN, 0) <= 0:
                             continue
@@ -3357,19 +5050,27 @@ def decide_units(
                 if best is not None:
                     base_key, row, entry = best
                     matched_branches.add(base_key)
+                    rec_desc = (
+                        cur_desc
+                        if entry.hermetic_fp == cur_desc.hermetic_fp
+                        else row.resolve_descriptor(entry.hermetic_fp)
+                    )
                     copied.append(
                         Observation(
                             step=record.name,
                             target=target,
                             verdict=GREEN,
                             fingerprint=fp,
-                            platform=_entry_platform(entry, row),
+                            platform=(
+                                rec_desc.platform if rec_desc is not None else platform
+                            ),
                             run=entry.run,
                             sha=entry.sha,
                             branch=entry.branch or base_key,
                             attempt=entry.attempt,
                             trigger=entry.trigger,
                             when=entry.when,
+                            hermetic_descriptor=rec_desc,
                         )
                     )
                     proved_ids.add(unit)
@@ -3411,32 +5112,32 @@ def copy_branch_rows_to_main(
                 found = series.rows(target_store)
                 if found.failed:
                     continue
+                descs = _extract_descriptors_from_rows(found)
                 blob_cache: dict[str, ItemReadSet | None] = {}
                 for raw in found.rows:
-                    row = UnitRow.from_dict(raw.data)
+                    row = UnitRow.from_dict(raw.data, descriptors=descs)
                     for entry in row.entries:
                         if not entry.read_set:
                             continue
                         if entry.counts.get(GREEN, 0) <= 0 or entry.flaky:
                             continue
-                        entry_plat = _entry_platform(entry, row)
-                        if platform is not None and not entry_plat.matches(
-                            platform, exact_image=exact_image
+                        rec_desc = row.resolve_descriptor(entry.hermetic_fp)
+                        if platform is not None and (
+                            rec_desc is None
+                            or not rec_desc.platform.matches(
+                                platform, exact_image=exact_image
+                            )
                         ):
                             continue
+                        entry_plat = (
+                            rec_desc.platform
+                            if rec_desc is not None
+                            else (platform or current_platform())
+                        )
                         if entry.read_set not in blob_cache:
-                            text, why = series.file(
-                                target_store, read_set_blob_name(entry.read_set)
+                            blob_cache[entry.read_set] = _lookup_footprint_in_rows(
+                                found, entry.read_set
                             )
-                            decoded: ItemReadSet | None = None
-                            if not why and text is not None:
-                                try:
-                                    blob_data = json.loads(text)
-                                except ValueError:
-                                    blob_data = None
-                                if isinstance(blob_data, Mapping):
-                                    decoded = ItemReadSet.from_dict(blob_data)
-                            blob_cache[entry.read_set] = decoded
                         read_set = blob_cache[entry.read_set]
                         if read_set is None:
                             continue
@@ -3454,6 +5155,7 @@ def copy_branch_rows_to_main(
                                 trigger=entry.trigger,
                                 when=entry.when,
                                 read_set=read_set,
+                                hermetic_descriptor=rec_desc,
                             )
                         )
         return write_observations(root, all_obs, base=MAIN, leg=leg, store=target_store)
@@ -3475,6 +5177,9 @@ def evaluate_shadow(
         if fp_cache is not None
         else FingerprintContext.for_root(ctx.root, ctx.packages)
     )
+    cur_desc = HermeticDescriptor.capture(ctx.root, platform=platform)
+    desc_memo: dict[bytes, HermeticDescriptor | None] = {}
+    pair_memo: dict[Any, tuple[bool, str]] = {}
     diffs: list[ShadowDiff] = []
     would_skip = 0
     today_skip = 0
@@ -3486,6 +5191,9 @@ def evaluate_shadow(
             fp,
             platform,
             exact_image=exact_image,
+            current_descriptor=cur_desc,
+            descriptor_memo=desc_memo,
+            pair_memo=pair_memo,
         )
         proved_action = "skip" if proved else "run"
         today_action = "run" if unit in today_running else "skip"
@@ -3710,7 +5418,10 @@ def _candidate_row_names(target_units: frozenset[str]) -> frozenset[str]:
     for uid in target_units:
         step, sep, target = uid.partition("@")
         if sep:
-            names.add(row_name(step, target))
+            cbor_rn = row_name(step, target)
+            names.add(cbor_rn)
+            names.add(_legacy_json_row_name(cbor_rn))
+        names.add(f"{git.slug(uid)}.cbor")
         names.add(f"{git.slug(uid)}.json")
     return frozenset(names)
 
@@ -3746,15 +5457,16 @@ def lookup_proved_item_rows(
     bases: Sequence[str] | None = None,
     extra_bases: Sequence[str] = (),
     before: datetime | None = None,
+    current_descriptor: HermeticDescriptor | None = None,
 ) -> tuple[dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]], str]:
     """Load candidate proved rows and decoded read-set blobs for *target_units*.
 
     Uses a two-pass ``only=`` read per ref: pass 1 reads only the candidate
-    unit row files matching *target_units* (skipping all ``reads/`` blobs and
-    unrelated unit rows), and pass 2 reads only the ``reads/<digest>.json``
+    unit row files matching *target_units* (skipping all ``reads/`` and
+    ``hermetic/`` blobs), resolves any unmatched ``hermetic/<hex>.cbor``
+    descriptors (zero reads when ``entry.hermetic_fp == current_hermetic_fp``),
+    and pass 2 reads only the ``reads/<digest>.cbor`` (or legacy ``.json``)
     blobs referenced by platform-matching entries of those matched unit rows.
-    When *before* is given, retains only entries first observed strictly before
-    *before* so shards of a split leg evaluate one consistent snapshot.
     """
     from livery.workshop._ci_context import state_store
 
@@ -3764,13 +5476,18 @@ def lookup_proved_item_rows(
     grouped: dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]] = {}
     wanted_rows = _candidate_row_names(target_units)
     bound = _normalize_bound(before)
+    cur_desc = (
+        current_descriptor
+        if current_descriptor is not None
+        else HermeticDescriptor.capture(root, platform=platform)
+    )
+    cur_hfp = cur_desc.hermetic_fp
 
     def _load_series(series: git.Series, *, filter_platform: bool) -> str:
         found = series.rows(target_store, only=wanted_rows.__contains__)
         if found.failed:
             return found.reason
-        matched_rows: list[UnitRow] = []
-        needed_blobs: set[str] = set()
+        rows_pre: list[UnitRow] = []
         for raw in found.rows:
             row = UnitRow.from_dict(raw.data)
             if row.unit not in target_units:
@@ -3780,20 +5497,63 @@ def lookup_proved_item_rows(
                 if not eligible:
                     continue
                 row = replace(row, entries=eligible)
-            if filter_platform and not (
-                any(
-                    _entry_platform(entry, row).matches(platform, exact_image=False)
-                    for entry in row.entries
-                )
-                or row.platform.matches(platform, exact_image=False)
+            rows_pre.append(row)
+        if not rows_pre:
+            return ""
+
+        unmatched_hfp_blobs: dict[str, bytes] = {}
+        for row in rows_pre:
+            for entry in row.entries:
+                if (
+                    entry.hermetic_fp != cur_hfp
+                    and entry.hermetic_fp not in row._descriptors
+                ):
+                    unmatched_hfp_blobs[hermetic_blob_name(entry.hermetic_fp)] = (
+                        entry.hermetic_fp
+                    )
+        preloaded_descs: dict[bytes, HermeticDescriptor | None] = {}
+        if unmatched_hfp_blobs:
+            h_found = git.read_bytes(
+                target_store, series.ref, only=unmatched_hfp_blobs.__contains__
+            )
+            if h_found.failed:
+                return h_found.reason
+            for bname, hfp in unmatched_hfp_blobs.items():
+                raw_h = (h_found.files or {}).get(bname)
+                if raw_h is not None:
+                    with contextlib.suppress(Exception):
+                        preloaded_descs[hfp] = HermeticDescriptor.decode_cbor(raw_h)
+                else:
+                    preloaded_descs[hfp] = None
+
+        loader = _series_descriptor_loader(
+            target_store, series.ref, preloaded=preloaded_descs
+        )
+        bound_descs = {k: v for k, v in preloaded_descs.items() if v is not None}
+
+        def _entry_plat_ok(row_obj: UnitRow, entry_obj: ReadSetEntry) -> bool:
+            if entry_obj.hermetic_fp == cur_hfp:
+                return True
+            rec_d = row_obj.resolve_descriptor(entry_obj.hermetic_fp)
+            if rec_d is None:
+                return True
+            return rec_d.platform.matches(platform, exact_image=False)
+
+        matched_rows: list[UnitRow] = []
+        needed_blobs: set[str] = set()
+        for raw_row in rows_pre:
+            row = raw_row.with_descriptors(
+                descriptors=bound_descs, descriptor_loader=loader
+            )
+            if filter_platform and not any(
+                _entry_plat_ok(row, entry) for entry in row.entries
             ):
                 continue
             matched_rows.append(row)
             for entry in row.entries:
-                if entry.read_set and _entry_platform(entry, row).matches(
-                    platform, exact_image=False
-                ):
+                if entry.read_set and _entry_plat_ok(row, entry):
                     needed_blobs.add(read_set_blob_name(entry.read_set))
+                    needed_blobs.add(f"{READS_PREFIX}{entry.read_set}.json")
         if not matched_rows:
             return ""
         blob_cache: dict[str, ItemReadSet | None] = {}
@@ -3801,16 +5561,15 @@ def lookup_proved_item_rows(
             blobs_found = series.rows(target_store, only=needed_blobs.__contains__)
             if blobs_found.failed:
                 return blobs_found.reason
-            for blob_path, text in blobs_found.blobs.items():
-                digest = blob_path.removeprefix(READS_PREFIX).removesuffix(".json")
-                decoded: ItemReadSet | None = None
-                try:
-                    blob_data = json.loads(text)
-                except ValueError:
-                    blob_data = None
-                if isinstance(blob_data, Mapping):
-                    decoded = ItemReadSet.from_dict(blob_data)
-                blob_cache[digest] = decoded
+            seen_digests = {
+                bpath.removeprefix(READS_PREFIX)
+                .removesuffix(".cbor")
+                .removesuffix(".json")
+                for bpath in (*blobs_found.blob_bytes, *blobs_found.blobs)
+                if bpath.startswith(READS_PREFIX)
+            }
+            for digest in seen_digests:
+                blob_cache[digest] = _lookup_footprint_in_rows(blobs_found, digest)
         for row in matched_rows:
             decoded_map: dict[str, ItemReadSet] = {}
             for entry in row.entries:
@@ -3855,10 +5614,23 @@ def lookup_proved_item_rows(
                     return grouped, why
         return grouped, ""
 
+    if store is None:
+        from livery.strongroom import MANIFEST_NAME
+        from livery.workshop._local_strongroom import (
+            ProofStore,
+            resolve_local_strongroom,
+        )
+
+        pool_dir, _slug = resolve_local_strongroom(root)
+        if (pool_dir / MANIFEST_NAME).is_file():
+            ps = ProofStore.for_checkout(root)
+            for uid, pairs in ps.lookup_item_rows(target_units, before=bound).items():
+                grouped.setdefault(uid, []).extend(pairs)
+
     _load_series(LOCAL, filter_platform=False)
     main_keys = FAMILY.listed(target_store, MAIN)
     if main_keys is None:
-        return grouped, "proved mirror unavailable"
+        return grouped, ("proved mirror unavailable" if not grouped else "")
     for key in main_keys:
         why = _load_series(FAMILY.at(*key), filter_platform=True)
         if why:
@@ -3885,32 +5657,112 @@ def _check_item_proved(
     workspace_files: Sequence[str] | None = None,
     fallback_cache: dict[str, str] | None = None,
     before: datetime | None = None,
+    current_descriptor: HermeticDescriptor | None = None,
+    descriptor_memo: dict[bytes, HermeticDescriptor | None] | None = None,
+    pair_memo: dict[Any, tuple[bool, str]] | None = None,
+    tool_aliases: Mapping[str, str] | None = None,
 ) -> tuple[bool, str, str]:
     """Check *candidates* for a test item; returns ``(proved, reason, fingerprint)``."""
     if not candidates:
         return False, "no row", ""
     bound = _normalize_bound(before)
-    matched_entries: list[tuple[ReadSetEntry, ItemReadSet | None]] = []
+    cur_desc = (
+        current_descriptor
+        if current_descriptor is not None
+        else HermeticDescriptor.capture(
+            root,
+            platform=platform,
+            installed_dists=installed_dists,
+            tool_versions=tool_versions,
+            declared_env_keys={
+                ek
+                for _row, rs_map in candidates
+                for rs in rs_map.values()
+                if not rs.unrecorded
+                for ek in rs.env_keys
+            },
+        )
+    )
+    cur_hfp = cur_desc.hermetic_fp
+    desc_cache = {} if descriptor_memo is None else descriptor_memo
+    pair_cache = {} if pair_memo is None else pair_memo
+    resolved_aliases: Mapping[str, str] | None = tool_aliases
+
+    matched_entries: list[tuple[ReadSetEntry, ItemReadSet | None, bool]] = []
+    saw_evicted = False
+    saw_green_hermetic_mismatch = False
+    first_hermetic_mismatch = ""
+    unmatched_non_green: list[ReadSetEntry] = []
+
     for row, read_sets in candidates:
         for entry in row.entries:
             if bound is not None and not _entry_before(entry, bound):
                 continue
-            if _entry_platform(entry, row).matches(platform, exact_image=exact_image):
-                rs = read_sets.get(entry.read_set) if entry.read_set else None
-                matched_entries.append((entry, rs))
+            rs = read_sets.get(entry.read_set) if entry.read_set else None
+            if entry._bound_descriptor is not None:
+                if entry._bound_descriptor.platform.matches(
+                    platform, exact_image=exact_image
+                ):
+                    matched_entries.append((entry, rs, True))
+                continue
+            if entry.hermetic_fp == cur_hfp:
+                matched_entries.append((entry, rs, False))
+                continue
+            if entry.hermetic_fp in desc_cache:
+                rec_desc = desc_cache[entry.hermetic_fp]
+            else:
+                rec_desc = row.resolve_descriptor(entry.hermetic_fp)
+                desc_cache[entry.hermetic_fp] = rec_desc
+            if rec_desc is None:
+                saw_evicted = True
+                continue
+            if not rec_desc.platform.matches(platform, exact_image=exact_image):
+                continue
+            if rs is not None and not rs.unrecorded:
+                if resolved_aliases is None and rs.native_tools:
+                    resolved_aliases = _receipt_tool_aliases(root)
+                h_ok, h_reason = hermetic_matches(
+                    entry.hermetic_fp,
+                    cur_desc,
+                    descriptor_loader=row.resolve_descriptor,
+                    exact_image=exact_image,
+                    touched_dists=tuple(rs.dists),
+                    touched_tools=rs.native_tools,
+                    touched_env_keys=rs.env_keys,
+                    check_missing_dists=check_missing_dists,
+                    tool_aliases=resolved_aliases,
+                    memo=desc_cache,
+                    pair_memo=pair_cache,
+                )
+                if not h_ok:
+                    if entry.counts.get(GREEN, 0) > 0:
+                        saw_green_hermetic_mismatch = True
+                        first_hermetic_mismatch = first_hermetic_mismatch or h_reason
+                    else:
+                        unmatched_non_green.append(entry)
+                    continue
+            matched_entries.append((entry, rs, False))
+
     if not matched_entries:
+        if saw_green_hermetic_mismatch:
+            return False, first_hermetic_mismatch or "changed", ""
+        if unmatched_non_green:
+            latest_ng = max(unmatched_non_green, key=lambda e: e.when)
+            return False, f"verdict is {latest_ng.verdict}", ""
+        if saw_evicted:
+            return False, "hermetic descriptor evicted", ""
         return False, "platform differs", ""
 
-    by_fp: dict[str, list[tuple[ReadSetEntry, ItemReadSet | None]]] = {}
-    for entry, rs in matched_entries:
-        by_fp.setdefault(entry.fingerprint, []).append((entry, rs))
+    by_fp: dict[str, list[tuple[ReadSetEntry, ItemReadSet | None, bool]]] = {}
+    for entry, rs, check_inline_h in matched_entries:
+        by_fp.setdefault(entry.fingerprint, []).append((entry, rs, check_inline_h))
 
     ordered_fps = sorted(
         by_fp.items(),
         key=lambda pair: (
             max(
                 ((e.since or e.when) if bound is not None else e.when)
-                for e, _ in pair[1]
+                for e, _, _ in pair[1]
             ),
             pair[0],
         ),
@@ -3919,14 +5771,15 @@ def _check_item_proved(
     f_cache = {} if file_cache is None else file_cache
     d_cache = {} if dir_cache is None else dir_cache
     first_reason = ""
-    saw_green = False
+    saw_green = saw_green_hermetic_mismatch
     matched_green_fp = ""
     matched_red = False
     for fp, group in ordered_fps:
         counts = {
-            v: sum(entry.counts.get(v, 0) for entry, _ in group) for v in VERDICTS
+            v: sum(entry.counts.get(v, 0) for entry, _, _ in group) for v in VERDICTS
         }
-        read_set = next((rs for _, rs in group if rs is not None), None)
+        read_set = next((rs for _, rs, _ in group if rs is not None), None)
+        need_inline_h = any(chk for _, _, chk in group)
         if counts[GREEN] > 0:
             saw_green = True
         if counts[GREEN] > 0 and counts[RED] > 0:
@@ -3938,9 +5791,12 @@ def _check_item_proved(
                     root,
                     file_cache=f_cache,
                     dir_cache=d_cache,
+                    piece_cache=piece_cache,
+                    digesters=digesters,
                     installed_dists=installed_dists,
                     tool_versions=tool_versions,
                     check_missing_dists=check_missing_dists,
+                    check_hermetic=need_inline_h,
                     item=item,
                     unrecorded_fallback=unrecorded_fallback,
                     packages=packages,
@@ -3958,9 +5814,12 @@ def _check_item_proved(
                     root,
                     file_cache=f_cache,
                     dir_cache=d_cache,
+                    piece_cache=piece_cache,
+                    digesters=digesters,
                     installed_dists=installed_dists,
                     tool_versions=tool_versions,
                     check_missing_dists=check_missing_dists,
+                    check_hermetic=need_inline_h,
                     item=item,
                     unrecorded_fallback=unrecorded_fallback,
                     packages=packages,
@@ -3985,6 +5844,7 @@ def _check_item_proved(
             installed_dists=installed_dists,
             tool_versions=tool_versions,
             check_missing_dists=check_missing_dists,
+            check_hermetic=need_inline_h,
             item=item,
             unrecorded_fallback=unrecorded_fallback,
             packages=packages,
@@ -4002,9 +5862,9 @@ def _check_item_proved(
     if matched_green_fp:
         return True, "proved", matched_green_fp
     if not saw_green:
-        latest = max((entry for entry, _ in matched_entries), key=lambda e: e.when)
+        latest = max((entry for entry, _, _ in matched_entries), key=lambda e: e.when)
         return False, f"verdict is {latest.verdict}", ""
-    return False, first_reason or "changed", ""
+    return False, first_reason or first_hermetic_mismatch or "changed", ""
 
 
 def is_item_proved(
@@ -4141,6 +6001,14 @@ def shadow_select_items(
         else exact_image
     )
     target_units = frozenset(unit_id(step, item) for item in normalized)
+    dists_memo = (
+        _installed_distributions() if installed_dists is None else installed_dists
+    )
+    cur_desc = HermeticDescriptor.capture(
+        root,
+        platform=plat,
+        installed_dists=dists_memo,
+    )
     rows_by_unit, why = lookup_proved_item_rows(
         root,
         target_units,
@@ -4150,6 +6018,7 @@ def shadow_select_items(
         bases=bases,
         extra_bases=extra_bases,
         before=before,
+        current_descriptor=cur_desc,
     )
     if why:
         return (
@@ -4160,9 +6029,27 @@ def shadow_select_items(
             ),
             why,
         )
+    extra_env_keys = {
+        ek
+        for cands in rows_by_unit.values()
+        for _row, rs_map in cands
+        for rs in rs_map.values()
+        if not rs.unrecorded
+        for ek in rs.env_keys
+        if ek not in cur_desc.env
+    }
+    if extra_env_keys:
+        cur_desc = HermeticDescriptor.capture(
+            root,
+            platform=plat,
+            installed_dists=dists_memo,
+            declared_env_keys=extra_env_keys,
+        )
     files_memo = {} if file_cache is None else file_cache
     dirs_memo = {} if dir_cache is None else dir_cache
     pieces_memo: dict[tuple[str, str], str] = {}
+    desc_memo: dict[bytes, HermeticDescriptor | None] = {}
+    pair_memo: dict[Any, tuple[bool, str]] = {}
     has_pieces = any(
         bool(rs.pieces)
         for cands in rows_by_unit.values()
@@ -4172,10 +6059,13 @@ def shadow_select_items(
     digesters_memo: Mapping[str, PieceDigester] = (
         workspace_piece_digesters(root) if has_pieces else {}
     )
-    dists_memo = (
-        _installed_distributions() if installed_dists is None else installed_dists
+    has_legacy_bound = any(
+        e._bound_descriptor is not None
+        for cands in rows_by_unit.values()
+        for r, _rs_map in cands
+        for e in r.entries
     )
-    tools_memo = _read_toolroom_versions(root)
+    tools_memo = _read_toolroom_versions(root) if has_legacy_bound else None
     fallback_mode = (
         unrecorded_fallback_mode(root)
         if unrecorded_fallback is None
@@ -4233,6 +6123,9 @@ def shadow_select_items(
             workspace_files=ws_files_memo,
             fallback_cache=fallback_memo,
             before=before,
+            current_descriptor=cur_desc,
+            descriptor_memo=desc_memo,
+            pair_memo=pair_memo,
         )
         reasons[item] = reason
         if proved:
@@ -4772,24 +6665,44 @@ def active_escaped_packages(
 
 
 def _read_toolroom_versions(root: Path) -> dict[str, str]:
-    """Pinned tool versions (and graph digests) from ``toolroom.lock``."""
-    lock = root / "toolroom.lock"
-    if not lock.is_file():
-        return {}
-    try:
-        tools_table = read_toml_section(lock, "tools")
-    except (OSError, TOMLDecodeError, UnicodeDecodeError):
-        return {}
-    if not isinstance(tools_table, dict):
-        return {}
+    """Pinned tool versions (with graph digests and system/host receipt answers)."""
     out: dict[str, str] = {}
-    for name, entry in tools_table.items():
-        if not isinstance(entry, dict):
-            continue
-        version = str(entry.get("version", ""))
-        graph = entry.get("graph")
-        digest = str(graph.get("digest", "")) if isinstance(graph, dict) else ""
-        out[str(name)] = f"{version}:{digest}" if digest else version
+    lock = root / "toolroom.lock"
+    if lock.is_file():
+        try:
+            tools_table = read_toml_section(lock, "tools")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            tools_table = None
+        if isinstance(tools_table, Mapping):
+            for name, entry in tools_table.items():
+                if not isinstance(entry, Mapping):
+                    continue
+                version = str(entry.get("version", ""))
+                graph = entry.get("graph")
+                digest = (
+                    str(graph.get("digest", "")) if isinstance(graph, Mapping) else ""
+                )
+                out[str(name)] = f"{version}:{digest}" if digest else version
+    with contextlib.suppress(Exception):
+        from livery.toolroom import Env
+
+        receipts = Env.for_project(root).receipts()
+        for r_name, receipt in receipts.items():
+            parts: list[str] = []
+            r_ver: object = getattr(receipt, "version", None)
+            base_val = out.get(r_name, "") or (r_ver if isinstance(r_ver, str) else "")
+            if base_val:
+                parts.append(base_val)
+            r_dig: object = getattr(receipt, "digest", None)
+            r_digest = r_dig if isinstance(r_dig, str) else ""
+            if r_digest and r_digest not in base_val:
+                parts.append(r_digest)
+            r_ans: object = getattr(receipt, "answered", None)
+            answered = r_ans if isinstance(r_ans, str) else ""
+            if answered:
+                parts.append(f"answered={answered}")
+            if parts:
+                out[r_name] = ":".join(parts)
     return out
 
 
@@ -5309,6 +7222,9 @@ class FingerprintContext:
     _step_provider_reach_cache: dict[
         tuple[str, tuple[str, ...]], tuple[str, frozenset[str]]
     ] = field(default_factory=dict, repr=False)
+    _extension_static_env: dict[str, tuple[tuple[str, str], ...]] = field(
+        default_factory=dict, repr=False
+    )
 
     @classmethod
     def for_root(cls, root: Path, packages: tuple[Package, ...]) -> FingerprintContext:
@@ -6081,6 +7997,25 @@ class FingerprintContext:
         self._extension_tools[extension] = tools
         return tools
 
+    def extension_static_env(self, extension: str) -> tuple[tuple[str, str], ...]:
+        """Sorted non-``{place}`` `[env.*]` pairs declared by *extension*."""
+        if not extension:
+            return ()
+        cached = self._extension_static_env.get(extension)
+        if cached is not None:
+            return cached
+        from livery.workshop._extensions import installed_declaration
+
+        decl = installed_declaration(extension)
+        if decl is None or not decl.env:
+            pairs: tuple[tuple[str, str], ...] = ()
+        else:
+            pairs = tuple(
+                sorted((var.name, var.value) for var in decl.env if not var.placed)
+            )
+        self._extension_static_env[extension] = pairs
+        return pairs
+
     def is_item_step(self, step_name: str) -> bool:
         """Whether *step_name* selects per-item via recorded `ItemReadSet`s."""
         if self._item_steps is None:
@@ -6219,7 +8154,7 @@ class FingerprintContext:
             for path in self.files:
                 if path.startswith(pkg_prefixes) or path.startswith(ws_tests_prefix):
                     continue
-                if path in ("toolroom.lock", "tasks.py"):
+                if path in ("toolroom.lock", "tasks.py", ".repo.env"):
                     continue
                 if is_prose(path) or is_site(path) or reaches_no_package(path):
                     continue
@@ -6445,6 +8380,10 @@ def step_fingerprint(
     for tool_name in tool_names:
         feed(f"tool:{tool_name}", fp_cache.tool_version(tool_name))
 
+    if record.words is not None and record.words.env:
+        for env_key, env_val in sorted(record.words.env):
+            feed(f"words-env:{env_key}", env_val)
+
     # Root ``[toolchain.<ext>]`` settings and per-package ``[<ext>]`` overrides
     # across the transitive ``requires`` closure of governing extensions (so
     # changing e.g. ``[toolchain.rust] rust-version`` invalidates every rust,
@@ -6456,6 +8395,8 @@ def step_fingerprint(
         tc_dig = fp_cache.toolchain_digest(ext)
         if tc_dig:
             feed(f"toolchain:{ext}", tc_dig)
+        for env_key, env_val in fp_cache.extension_static_env(ext):
+            feed(f"ext-env:{ext}:{env_key}", env_val)
     if package is not None and tc_exts:
         from livery.footman import Failed
         from livery.workshop._contract import effective_package_contract
@@ -6925,33 +8866,23 @@ def affected_recorded_items(
             blob_key = entry.read_set
             matched = blob_hits.get(blob_key)
             if matched is None:
-                text = found.blobs.get(read_set_blob_name(blob_key))
-                if text is None:
+                rs = _lookup_footprint_in_rows(found, blob_key)
+                if rs is None:
                     matched = False
                 else:
-                    try:
-                        blob_data = json.loads(text)
-                    except ValueError:
-                        blob_data = None
-                    if isinstance(blob_data, Mapping):
-                        rs = decode_footprint_blob(blob_data)
-                        matched = bool(changed_set & set(rs.files)) or bool(
-                            changed_set & set(rs.absent)
+                    matched = bool(changed_set & set(rs.files)) or bool(
+                        changed_set & set(rs.absent)
+                    )
+                    if not matched and rs.pieces:
+                        matched = any(
+                            p_path in changed_set
+                            and _piece_digest(p_path, p_name) != expected
+                            for (p_path, p_name), expected in rs.pieces.items()
                         )
-                        if not matched and rs.pieces:
-                            matched = any(
-                                p_path in changed_set
-                                and _piece_digest(p_path, p_name) != expected
-                                for (p_path, p_name), expected in rs.pieces.items()
-                            )
-                        if not matched and rs.dirs:
-                            overlap = changed_ancestors & set(rs.dirs)
-                            if overlap:
-                                matched = any(
-                                    _dir_digest(d) != rs.dirs[d] for d in overlap
-                                )
-                    else:
-                        matched = False
+                    if not matched and rs.dirs:
+                        overlap = changed_ancestors & set(rs.dirs)
+                        if overlap:
+                            matched = any(_dir_digest(d) != rs.dirs[d] for d in overlap)
                 blob_hits[blob_key] = matched
             if matched:
                 hits.setdefault(row.step, set()).add(row.target)
@@ -8102,14 +10033,13 @@ def sweep_proved_store(
         prune_missing_items: bool = False,
         prune_selection_off: bool = False,
     ) -> git.RefMerge | None:
-        found = series.rows(
-            target_store, only=lambda name: not name.startswith(READS_PREFIX)
-        )
+        found = series.rows(target_store, only=lambda name: not _is_non_row_blob(name))
         if found.failed or found.skipped:
             return None
         dead_rows: set[str] = set()
         off_rows: set[str] = set()
         referenced: set[str] = set()
+        referenced_hfps: list[bytes] = []
         for raw in found.rows:
             row = UnitRow.from_dict(raw.data)
             item_rel = row.unit.partition("@")[2] if row.unit else ""
@@ -8129,13 +10059,47 @@ def sweep_proved_store(
             for entry in row.entries:
                 if entry.read_set:
                     referenced.add(read_set_blob_name(entry.read_set))
+                    referenced.add(f"{READS_PREFIX}{entry.read_set}.json")
+                if len(entry.hermetic_fp) == 32:
+                    referenced_hfps.append(entry.hermetic_fp)
         orphans = frozenset(
             name
             for name in found.unread
             if name.startswith(READS_PREFIX) and name not in referenced
         )
-        drop = frozenset(dead_rows) | frozenset(off_rows) | orphans
-        if not drop:
+        hermetic_blobs = tuple(
+            name
+            for name in found.unread
+            if name.startswith(HERMETIC_PREFIX) and name != HERMETIC_RING_BLOB
+        )
+        evicted_hermetic: set[str] = set()
+        updated_ring_cbor: bytes | None = None
+        if len(hermetic_blobs) > HERMETIC_RING_LIMIT:
+            ring_read = git.read_bytes(
+                target_store, series.ref, only=HERMETIC_RING_BLOB.__eq__
+            )
+            ring_raw = (
+                (ring_read.files or {}).get(HERMETIC_RING_BLOB)
+                if not ring_read.failed
+                else None
+            )
+            kept_hfps, updated_ring_cbor = _update_hermetic_ring(
+                ring_raw,
+                referenced_hfps,
+                existing_blob_names=hermetic_blobs,
+                limit=HERMETIC_RING_LIMIT,
+            )
+            allowed_h_names = {hermetic_blob_name(hfp) for hfp in kept_hfps}
+            evicted_hermetic = {
+                name for name in hermetic_blobs if name not in allowed_h_names
+            }
+        drop = (
+            frozenset(dead_rows)
+            | frozenset(off_rows)
+            | orphans
+            | frozenset(evicted_hermetic)
+        )
+        if not drop and updated_ring_cbor is None:
             return None
         if dead_rows:
             lines.append(
@@ -8149,6 +10113,23 @@ def sweep_proved_store(
             lines.append(
                 f"  {series.ref}: {verb} {len(orphans)} unreferenced read-set blob(s)"
             )
+        if evicted_hermetic:
+            lines.append(
+                f"  {series.ref}: {verb} {len(evicted_hermetic)}"
+                " excess hermetic descriptor(s)"
+            )
+
+        def _rewrite_proved_bytes(
+            existing: dict[str, bytes],
+            _incoming: dict[str, bytes],
+            _read_blob: Callable[[bytes], bytes],
+        ) -> tuple[dict[str, bytes], Mapping[str, bytes | str]]:
+            out = {k: v for k, v in existing.items() if k not in drop}
+            new_b: dict[str, bytes | str] = {}
+            if updated_ring_cbor is not None:
+                new_b[HERMETIC_RING_BLOB] = updated_ring_cbor
+            return out, new_b
+
         return git.RefMerge(
             source=series.ref,
             target=series.ref,
@@ -8156,7 +10137,7 @@ def sweep_proved_store(
                 f"proved: prune {len(dead_rows) + len(off_rows)} dead row(s) and"
                 f" {len(orphans)} unreferenced read-set(s)"
             ),
-            merge=_make_rewrite(drop),
+            merge_bytes=_rewrite_proved_bytes,
         )
 
     if store is None:
@@ -8478,25 +10459,80 @@ def sweep_proved_store(
 def _merge_unit_entries_for_promotion(
     existing: dict[str, bytes],
     incoming: dict[str, bytes],
-    read_text: Callable[[bytes], str],
+    read_blob: Callable[[bytes], bytes],
     *,
     keep: int = KEEP_READ_SETS,
-) -> tuple[dict[str, bytes], dict[str, str]]:
+) -> tuple[dict[str, bytes], Mapping[str, bytes | str]]:
     """Merge branch ``proved`` unit entries onto ``main`` by blob OID."""
     kept = dict(existing)
-    new_texts: dict[str, str] = {}
+    new_files: dict[str, bytes | str] = {}
+    incoming_h_oids: dict[str, bytes] = {}
     for name, in_oid in incoming.items():
-        ex_oid = kept.get(name)
-        if name.startswith(READS_PREFIX) or ex_oid is None or ex_oid == in_oid:
+        if name == HERMETIC_RING_BLOB:
+            continue
+        if name.startswith(HERMETIC_PREFIX):
+            incoming_h_oids[name] = in_oid
+            continue
+        if name.startswith(READS_PREFIX):
             kept[name] = in_oid
             continue
-        merged = merge_unit_files(
-            {name: read_text(ex_oid)},
-            {name: read_text(in_oid)},
-            keep=keep,
+        cbor_name = _canonical_cbor_row_name(name)
+        legacy_name = _legacy_json_row_name(cbor_name)
+        ex_oid = kept.get(cbor_name)
+        if ex_oid is None and legacy_name != cbor_name and legacy_name in kept:
+            ex_oid = kept.pop(legacy_name)
+        elif legacy_name != cbor_name:
+            kept.pop(legacy_name, None)
+        if ex_oid is None:
+            if name == cbor_name:
+                kept[cbor_name] = in_oid
+            else:
+                new_files[cbor_name] = _decode_any_unit_row(
+                    read_blob(in_oid)
+                ).encode_cbor()
+            continue
+        if ex_oid == in_oid and name == cbor_name:
+            kept[cbor_name] = in_oid
+            continue
+        old_row = _decode_any_unit_row(read_blob(ex_oid))
+        inc_row = _decode_any_unit_row(read_blob(in_oid))
+        new_files[cbor_name] = merge_unit_rows(
+            old_row, inc_row, keep=keep
+        ).encode_cbor()
+
+    if incoming_h_oids or HERMETIC_RING_BLOB in incoming:
+        ex_ring_raw = (
+            read_blob(kept[HERMETIC_RING_BLOB]) if HERMETIC_RING_BLOB in kept else None
         )
-        new_texts[name] = merged[name]
-    return kept, new_texts
+        in_ring_raw = (
+            read_blob(incoming[HERMETIC_RING_BLOB])
+            if HERMETIC_RING_BLOB in incoming
+            else None
+        )
+        inc_fps = _decode_hermetic_ring_cbor(in_ring_raw)
+        if not inc_fps:
+            for h_name in sorted(incoming_h_oids):
+                hex_part = h_name.removeprefix(HERMETIC_PREFIX).removesuffix(".cbor")
+                if len(hex_part) == 64:
+                    with contextlib.suppress(ValueError):
+                        inc_fps.append(bytes.fromhex(hex_part))
+        ring_fps, ring_cbor = _update_hermetic_ring(
+            ex_ring_raw,
+            tuple(reversed(inc_fps)),
+            existing_blob_names=kept.keys(),
+            limit=HERMETIC_RING_LIMIT,
+        )
+        new_files[HERMETIC_RING_BLOB] = ring_cbor
+        allowed_h = {hermetic_blob_name(hfp) for hfp in ring_fps}
+        allowed_h.add(HERMETIC_RING_BLOB)
+        for h_name, in_h_oid in incoming_h_oids.items():
+            if h_name in allowed_h and h_name not in kept:
+                kept[h_name] = in_h_oid
+        for k_name in [
+            k for k in kept if k.startswith(HERMETIC_PREFIX) and k not in allowed_h
+        ]:
+            del kept[k_name]
+    return kept, new_files
 
 
 def promote_proved_tree_to_main(
@@ -8558,10 +10594,10 @@ def promote_proved_tree_to_main(
     def _merge_units(
         existing: dict[str, bytes],
         incoming: dict[str, bytes],
-        read_text: Callable[[bytes], str],
-    ) -> tuple[dict[str, bytes], dict[str, str]]:
+        read_blob: Callable[[bytes], bytes],
+    ) -> tuple[dict[str, bytes], Mapping[str, bytes | str]]:
         return _merge_unit_entries_for_promotion(
-            existing, incoming, read_text, keep=KEEP_READ_SETS
+            existing, incoming, read_blob, keep=KEEP_READ_SETS
         )
 
     def _make_parts_merger(
@@ -8670,7 +10706,7 @@ def promote_proved_tree_to_main(
                             f"proved: promote {src_slug} ({proved_tree.tree[:12]})"
                             f" to main on {leg_slug}"
                         ),
-                        merge=_merge_units,
+                        merge_bytes=_merge_units,
                     )
                     for leg_slug in promote_legs
                 ]

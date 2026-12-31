@@ -48,7 +48,7 @@ Depends on: none
 
 ### Phase 2: Hermetic verdict execution (`--isolated` `PATH`, allowlisted `env`, `$HOME` scratch sandbox, and strict `native_tools`)
 
-Status: pending
+Status: landed
 Depends on: `notes/20261229-toolroom-architecture-and-spec-freeze-plan.md`
 
 #### Deliverables
@@ -64,16 +64,19 @@ Depends on: `notes/20261229-toolroom-architecture-and-spec-freeze-plan.md`
   - Include `receipt.answered` (or deployment/graph `digest`) from `Env.for_project(root).receipts()` in tool version resolution for `system` and `host` tools.
 
 #### Acceptance
-- [ ] `fm check` passes green across all packages under isolated `PATH`, scrubbed `env`, and `$HOME` scratch sandboxing.
-- [ ] `fm test packages/extensions/pytest packages/workshop` passes negative hermeticity tests proving: a decoy executable on outer `PATH` is unreachable; a poisoned `~/.gitconfig` in outer `HOME` is ignored; ambient `PYTHONPATH`, `TZ`, and `.repo.env.local` values do not leak into unit test items; and spawning an undeclared host binary fails red with a hermeticity diagnostic.
-- [ ] `fm layering.graph` passes green.
-- [ ] `fm docs.build` passes green.
+- [x] `fm check` passes green across all packages under isolated `PATH`, scrubbed `env`, and `$HOME` scratch sandboxing.
+- [x] `fm test packages/extensions/pytest packages/workshop` passes negative hermeticity tests proving: a decoy executable on outer `PATH` is unreachable; a poisoned `~/.gitconfig` in outer `HOME` is ignored; ambient `PYTHONPATH`, `TZ`, and `.repo.env.local` values do not leak into unit test items; and spawning an undeclared host binary fails red with a hermeticity diagnostic.
+- [x] `fm layering.graph` passes green.
+- [x] `fm docs.build` passes green.
+
+#### Audit
+- **2026-12-31:** Verified `fm -C=<worktree> check` passed green across all packages under isolated `PATH`, scrubbed ambient overrides, pinned `LC_ALL=C.UTF-8` / `LANG=C.UTF-8` / `TZ=UTC` / `GIT_CONFIG_NOSYSTEM=1` / `GIT_CONFIG_GLOBAL=/dev/null`, per-item `$HOME` / `$XDG_*` scratch sandboxing, and strict `native_tools` reach verification; `fm -C=<worktree> test packages/extensions/pytest packages/workshop` passed all negative hermeticity tests (`test_pytest_hermetic.py` and `test_workshop_hermetic_cbor.py`); `fm -C=<worktree> layering.graph` passed green; and `fm -C=<worktree> docs.build` built 927 pages with zero issues.
 
 ---
 
 ### Phase 3: Compact CBOR `UnitRow`, `(input_fp, hermetic_fp)` split, and bounded 100-entry `HermeticDescriptor` ring
 
-Status: pending
+Status: landed
 Depends on: Phase 2
 
 #### Deliverables
@@ -89,9 +92,12 @@ Depends on: Phase 2
   - Extend `item_read_details` / `fm ci.narrowing` diff explanations to diff two `HermeticDescriptor` blobs and report the specific tool, distribution, env variable, or platform field that caused a miss.
 
 #### Acceptance
-- [ ] `fm check` passes green.
-- [ ] `fm test packages/workshop` passes unit tests proving: a 3-entry CBOR `UnitRow` encodes in `<= 250` bytes; warm matching with `entry.hermetic_fp == current_hermetic_fp` performs zero `HermeticDescriptor` reads; cross-tier CI-to-desk matching succeeds across runner image and Python patch differences when touched `dists` and `tools` match; bumping an untouched distribution in `.venv` changes `hermetic_fp` while still matching items whose `Footprint.dists` excluded that distribution; and an evicted unmatched `hermetic_fp` (>100 descriptors) fails closed and re-runs.
-- [ ] `fm docs.build` passes green.
+- [x] `fm check` passes green.
+- [x] `fm test packages/workshop` passes unit tests proving: a 3-entry CBOR `UnitRow` encodes in `<= 250` bytes; warm matching with `entry.hermetic_fp == current_hermetic_fp` performs zero `HermeticDescriptor` reads; cross-tier CI-to-desk matching succeeds across runner image and Python patch differences when touched `dists` and `tools` match; bumping an untouched distribution in `.venv` changes `hermetic_fp` while still matching items whose `Footprint.dists` excluded that distribution; and an evicted unmatched `hermetic_fp` (>100 descriptors) fails closed and re-runs.
+- [x] `fm docs.build` passes green.
+
+#### Audit
+- **2026-12-31:** Verified `fm -C=<worktree> check` passed green, `fm -C=<worktree> test packages/workshop packages/git packages/footman packages/extensions/pytest packages/extensions/python` passed all CBOR `UnitRow`, `Footprint` v2, `HermeticDescriptor` 100-entry ring, warm fast-path, cross-tier CI-to-desk matching, dual-read `.cbor`/`.json` migration, and diagnostic diff tests (with a 3-entry CBOR `UnitRow` encoding in `245` bytes, `<= 250` bytes), and `fm -C=<worktree> docs.build` built 927 pages with zero issues.
 
 ---
 

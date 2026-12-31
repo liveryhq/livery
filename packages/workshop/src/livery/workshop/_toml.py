@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import tomllib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -26,11 +27,15 @@ from typing import Any
 #: Maximum number of parsed TOML documents retained in the per-process cache.
 _MAX_CACHE_ENTRIES = 2048
 
+#: Racy-mtime window (50 ms in nanoseconds) matching Git's racy-git threshold.
+_RACY_MTIME_WINDOW_NS = 50_000_000
+
 #: Original unpatched ``Path.read_text`` used to detect test monkeypatches.
 _ORIG_PATH_READ_TEXT = Path.read_text
 
-#: Per-process parsed TOML cache keyed by ``(realpath, size, mtime_ns, ctime_ns)``.
-_TOML_CACHE: dict[tuple[str, int, int, int], dict[str, Any]] = {}
+#: Per-process parsed TOML cache keyed by ``(realpath, size, mtime_ns)`` and
+#: storing ``(is_racy, raw_bytes, parsed_dict)``.
+_TOML_CACHE: dict[tuple[str, int, int], tuple[bool, bytes, dict[str, Any]]] = {}
 
 
 def _clone_toml_value(value: Any) -> Any:
@@ -204,20 +209,35 @@ def open_toml(path: str | os.PathLike[str]) -> TomlView:
             sys.audit("livery.piece.end", resolved)
         return TomlView(data, resolved_path=resolved)
     st = os.stat(resolved)
-    key = (resolved, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    key = (resolved, st.st_size, st.st_mtime_ns)
     sys.audit("livery.piece.begin", resolved)
     try:
-        cached = _TOML_CACHE.get(key)
-        if cached is None:
+        entry = _TOML_CACHE.get(key)
+        if entry is None:
+            read_started_ns = time.time_ns()
             with open(resolved, "rb") as handle:
                 raw = handle.read()
-            cached = tomllib.loads(raw.decode("utf-8"))
+            parsed = tomllib.loads(raw.decode("utf-8"))
+            is_racy = (read_started_ns - st.st_mtime_ns) < _RACY_MTIME_WINDOW_NS
             if len(_TOML_CACHE) >= _MAX_CACHE_ENTRIES:
                 _TOML_CACHE.clear()
-            _TOML_CACHE[key] = cached
+            _TOML_CACHE[key] = (is_racy, raw, parsed)
+        else:
+            cached_racy, cached_raw, parsed = entry
+            if cached_racy:
+                read_started_ns = time.time_ns()
+                with open(resolved, "rb") as handle:
+                    raw = handle.read()
+                still_racy = (read_started_ns - st.st_mtime_ns) < _RACY_MTIME_WINDOW_NS
+                if raw == cached_raw:
+                    if not still_racy:
+                        _TOML_CACHE[key] = (False, cached_raw, parsed)
+                else:
+                    parsed = tomllib.loads(raw.decode("utf-8"))
+                    _TOML_CACHE[key] = (still_racy, raw, parsed)
     finally:
         sys.audit("livery.piece.end", resolved)
-    return TomlView(cached, resolved_path=resolved)
+    return TomlView(parsed, resolved_path=resolved)
 
 
 def read_toml_section(

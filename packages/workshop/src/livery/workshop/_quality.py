@@ -337,6 +337,7 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
     try:
         fp_cache = _proved.FingerprintContext.for_root(ctx.root, ctx.packages)
         plat = _proved.current_platform(run.leg if run is not None else "")
+        hdesc = _proved.HermeticDescriptor.capture(ctx.root, platform=plat)
         branch = (
             (run.head_ref or run.ref.removeprefix("refs/heads/"))
             if run is not None
@@ -359,6 +360,7 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
                 branch=branch,
                 attempt=run.attempt if run is not None else "",
                 trigger=trigger,
+                hermetic_descriptor=hdesc,
             )
             # On a sharded CI leg, shardable steps (e.g. test steps) run only a
             # slice of each unit on each shard. Writing a green whole-unit row

@@ -344,6 +344,12 @@ def _show_proved_escapes_data(root: Path, *, limit: int) -> tuple[list[str], obj
     return lines, payload
 
 
+def _entry_platform_dict(unit_row: Any, entry: Any) -> dict[str, str]:
+    """Resolve platform dictionary for *entry* from *unit_row*'s descriptors."""
+    desc = unit_row.resolve_descriptor(entry.hermetic_fp)
+    return desc.platform.to_dict() if desc is not None else {}
+
+
 def _show_proved_flaky_data(root: Path, *, limit: int) -> tuple[list[str], object]:
     """Format flagged flaky unit entries across proved refs."""
     from livery.workshop._proved import GREEN, RED, flaky_units
@@ -356,7 +362,7 @@ def _show_proved_flaky_data(root: Path, *, limit: int) -> tuple[list[str], objec
         {
             "base": base,
             "leg": leg,
-            "platform": unit_row.platform.to_dict(),
+            "platform": _entry_platform_dict(unit_row, entry),
             "step": unit_row.step,
             "target": unit_row.target,
             "unit": unit_row.unit,
@@ -381,34 +387,60 @@ def _show_proved_item_data(
     root: Path, item_path: str, *, limit: int
 ) -> tuple[list[str], object]:
     """Format recorded reads for one test *item_path* across proved refs."""
-    from livery.workshop._proved import item_read_details
+    from livery.workshop._proved import (
+        HermeticDescriptor,
+        explain_item_hermetic_diffs,
+        item_read_details,
+    )
 
     matched, why = item_read_details(root, item_path)
     if why:
         fail(why)
     selected = matched[:limit] if limit else matched
+    cur_desc = HermeticDescriptor.capture(root) if selected else None
+    diffs_per_row: list[tuple[str, ...]] = [
+        explain_item_hermetic_diffs(
+            root,
+            unit_row,
+            entry,
+            decoded,
+            current_descriptor=cur_desc,
+            exact_image=False,
+        )
+        for _base, _leg, unit_row, entry, decoded in selected
+    ]
     payload = [
         {
             "base": base,
+            "hermetic_diffs": list(h_diffs),
             "leg": leg,
-            "platform": unit_row.platform.to_dict(),
+            "platform": _entry_platform_dict(unit_row, entry),
             "reads": decoded.to_dict() if decoded is not None else None,
             "step": unit_row.step,
             "target": unit_row.target,
             "unit": unit_row.unit,
             **entry.to_dict(),
         }
-        for base, leg, unit_row, entry, decoded in selected
+        for (base, leg, unit_row, entry, decoded), h_diffs in zip(
+            selected, diffs_per_row, strict=True
+        )
     ]
     if not selected:
         return [f"  proved: no rows for item {item_path}"], payload
     lines = [f"  proved (item {item_path}): {len(selected)} record(s)"]
-    for base, leg, unit_row, entry, decoded in selected:
+    for (base, leg, unit_row, entry, decoded), h_diffs in zip(
+        selected, diffs_per_row, strict=True
+    ):
         flaky = " [flaky]" if entry.flaky else ""
         lines.append(
             f"  {unit_row.unit}  [{base}/{leg}]  {entry.verdict}{flaky}"
-            f"  fp={entry.fingerprint[:12]}  {entry.when or '(unstamped)'}"
+            f"  fp={entry.fingerprint[:12]}  hfp={entry.hermetic_fp.hex()[:12]}"
+            f"  {entry.when or '(unstamped)'}"
         )
+        if h_diffs:
+            lines.append(f"    hermetic-diff ({len(h_diffs)}):")
+            for d_line in h_diffs:
+                lines.append(f"      {d_line}")
         if decoded is None:
             lines.append("    reads: (none recorded)")
             continue
@@ -417,6 +449,10 @@ def _show_proved_item_data(
         lines.append(f"    files ({len(decoded.files)}):")
         for path in sorted(decoded.files):
             lines.append(f"      {path}")
+        if decoded.pieces:
+            lines.append(f"    pieces ({len(decoded.pieces)}):")
+            for p_path, p_name in sorted(decoded.pieces):
+                lines.append(f"      {p_path}#{p_name}")
         if decoded.absent:
             lines.append(f"    absent ({len(decoded.absent)}):")
             for path in decoded.absent:
@@ -426,11 +462,17 @@ def _show_proved_item_data(
             for path in sorted(decoded.dirs):
                 lines.append(f"      {path}")
         if decoded.dists:
+            rec_desc = unit_row.resolve_descriptor(entry.hermetic_fp)
             lines.append(f"    dists ({len(decoded.dists)}):")
-            for dist, ver in sorted(decoded.dists.items()):
-                lines.append(f"      {dist}=={ver}")
+            for dist, inline_ver in sorted(decoded.dists.items()):
+                ver = inline_ver or (
+                    rec_desc.dists.get(dist, "") if rec_desc is not None else ""
+                )
+                lines.append(f"      {dist}=={ver}" if ver else f"      {dist}")
         if decoded.native_tools:
             lines.append(f"    native-tools: {', '.join(decoded.native_tools)}")
+        if decoded.env_keys:
+            lines.append(f"    env-keys: {', '.join(decoded.env_keys)}")
     return lines, payload
 
 
@@ -531,7 +573,7 @@ def _show_proved_run_data(
         {
             "base": base,
             "leg": leg,
-            "platform": unit_row.platform.to_dict(),
+            "platform": _entry_platform_dict(unit_row, entry),
             "step": unit_row.step,
             "target": unit_row.target,
             "unit": unit_row.unit,

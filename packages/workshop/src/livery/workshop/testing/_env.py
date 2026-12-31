@@ -64,6 +64,7 @@ def materialise_test_env(
         sources_from_table,
     )
     from livery.workshop._tools import (
+        PINNED_TOOLS,
         bin_dir,
         current_lock,
         this_host,
@@ -84,13 +85,17 @@ def materialise_test_env(
             src_lock_file.read_text(encoding="utf-8"), encoding="utf-8"
         )
     host = this_host()
-    wanted = names or tuple(
-        name for name in src_lock.tools if name in src_lock.on_host(host)
-    )
     try:
         src_receipts = tool_receipts(source_root)
     except (EnvError, ValueError):
         src_receipts = {}
+    if names:
+        pinned_available = tuple(p for p in PINNED_TOOLS if p in src_receipts)
+        wanted = tuple(dict.fromkeys((*pinned_available, *names)))
+    else:
+        wanted = tuple(
+            name for name in src_lock.tools if name in src_lock.on_host(host)
+        )
 
     dst_env = tool_env(dummy_root)
     dst_receipts = dst_env.receipts()
