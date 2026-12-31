@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from importlib.metadata import distribution
 from pathlib import Path
 from types import SimpleNamespace
@@ -218,6 +219,47 @@ def test_kani_check_skips_windows_empty_and_proofless_packages(
     monkeypatch.setattr(_steps, "_ci_run", lambda: non_linux_ci)
     monkeypatch.setattr(_steps, "_on_linux", lambda: False)
     _steps.kani_check(PhaseContext(root=root, packages=(pkg_plain,)))
+
+
+def test_in_ci_false_skips_the_proofs_in_ci_and_not_on_a_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+) -> None:
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["kani"]\n', encoding="utf-8"
+    )
+    proof = "#[cfg(kani)]\n#[kani::proof]\nfn proves() {}\n"
+    default = _rust_member(root, "default-rs", source=proof)
+    off = dataclasses.replace(
+        _rust_member(root, "off-rs", source=proof),
+        step_options=(("phases.lint.kani", (("in-ci", False),)),),
+    )
+    proved: list[tuple[str, ...]] = []
+
+    def record(packages: Sequence[Package]) -> tuple[str, ...]:
+        proved.append(tuple(package.name for package in packages))
+        return ()
+
+    monkeypatch.setattr(_steps, "_crates_with_proofs", record)
+    monkeypatch.setattr(_steps, "_on_windows", lambda: False)
+    monkeypatch.setattr(_steps, "_on_linux", lambda: True)
+    in_ci = RunContext(
+        forge="github",
+        run_id="1",
+        event="pull_request",
+        ref="refs/pull/1/merge",
+        head_sha="abc",
+    )
+    monkeypatch.setattr(_steps, "_ci_run", lambda: in_ci)
+    _steps.kani_check(PhaseContext(root=root, packages=(off,)))
+    assert proved == []
+    _steps.kani_check(PhaseContext(root=root, packages=(default, off)))
+    assert proved == [("default-rs",)]
+
+    monkeypatch.setattr(_steps, "_ci_run", lambda: None)
+    _steps.kani_check(PhaseContext(root=root, packages=(off,)))
+    assert proved[1:] == [("off-rs",)]
 
 
 def test_kani_check_command_env_and_refusals(

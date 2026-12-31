@@ -14,6 +14,11 @@ main = "livery.extensions.kani._steps:kani_check"
 extensions = ["rust"]
 tools = ["kani@!windows"]
 
+[phases.lint.kani.options.in-ci]
+type = "bool"
+default = true
+doc = "run the proofs in CI as well as on a machine"
+
 [phases.lint.kani.inputs]
 reads = [
     { category = "configuration", suffixes = [".toml", ".lock"] },

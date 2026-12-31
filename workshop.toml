@@ -100,6 +100,10 @@ enabled = true
 [phases.typecheck.ty]
 check-tests = false
 
+# The proofs take about 21 minutes of a CI job; run `fm lint.kani` on a machine.
+[phases.lint.kani]
+in-ci = false
+
 [phases.typecheck.pyrefly]
 check-tests = false
 
@@ -172,8 +176,6 @@ approvals = 0
 prove = ["head"]
 
 [ci]
-# A Cargo.lock change proves every Rust crate with Kani in one job, about 21 minutes.
-timeout-minutes = 45
 # Every tier-1 platform gates. The windows-latest leg is the
 # slowest; `[ci] windows-temp` keeps its files on the runner's
 # working drive (the gate measured at 486 s there against 576 s on

@@ -19,7 +19,7 @@ jobs:
   # Plan narrowed PR legs, per-leg tool subsets, and ephemeral plan-meta.
   plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: plan
     if: needs.plan.outputs.run_static == 'true' || needs.plan.outputs.run_docs == 'true'
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -145,7 +145,7 @@ jobs:
     runs-on: ${{ matrix.runs_on }}
     needs: plan
     if: needs.plan.outputs.run_test == 'true'
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -227,7 +227,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [plan, static, test]
     if: always()
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: write
     env:

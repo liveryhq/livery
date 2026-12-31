@@ -45,7 +45,7 @@ jobs:
     runs-on: ${{ matrix.runs_on }}
     needs: check-head
     if: github.event_name == 'workflow_dispatch' || needs.check-head.outputs.changed == 'true'
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -128,7 +128,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [check-head, suite]
     if: always() && (github.event_name == 'workflow_dispatch' || needs.check-head.outputs.changed == 'true')
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: write
     env:

@@ -15,6 +15,7 @@ from livery.workshop import (
     deployed_tool,
     mark_unit_skipped,
     scoped_packages,
+    step_option,
 )
 
 if TYPE_CHECKING:
@@ -220,6 +221,8 @@ def kani_check(ctx: PhaseContext) -> None:
         mark_unit_skipped()
         return
     scoped = scoped_packages(ctx, "lint.kani")
+    if run is not None:
+        scoped = tuple(p for p in scoped if step_option("lint.kani", p, "in-ci"))
     if not scoped:
         mark_unit_skipped()
         return
