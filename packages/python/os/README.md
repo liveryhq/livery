@@ -14,12 +14,14 @@ import livery.os as los
 
 root = Path("/tmp/livery-os-demo")
 with los.LockFile(root / "repo.lock"):
+    ts = los.UtcTimestamp.now()
     los.atomic_write(root / "blob.bin", b"header-payload", durability="os")
     los.seal_readonly(root / "blob.bin")
-    rung = los.clone_file(root / "blob.bin", root / "view" / "blob.bin", writable=False)
+    rung = los.clone_file(root / "blob.bin", root / "view" / "blob.bin", mode="readonly")
 
     with los.open_readonly_shared(root / "view" / "blob.bin") as sf:
         assert sf.read_exact_at(7, 7) == b"payload"
+        assert len(str(ts)) == los.UtcTimestamp.LEN
 
 los.remove_sealed_all(root)
 ```

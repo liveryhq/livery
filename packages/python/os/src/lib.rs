@@ -13,32 +13,15 @@ mod handles;
 
 use std::path::PathBuf;
 
-use livery_os::{CloneOptions, Host};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
 use crate::buffer::extract_bytes;
-use crate::error::{map_os, parse_durability, parse_pid_u32, to_py_path};
-use crate::handles::{PyAtomicDir, PyAtomicFile, PyCloneCache, PyHost, PyLockFile, PySharedFile};
-
-fn build_clone_options(
-    writable: bool,
-    allow_clone: Option<bool>,
-    allow_hardlink: Option<bool>,
-    allow_copy: Option<bool>,
-) -> CloneOptions {
-    let mut opts = CloneOptions::for_writable(writable);
-    if let Some(v) = allow_clone {
-        opts.allow_clone = v;
-    }
-    if let Some(v) = allow_hardlink {
-        opts.allow_hardlink = v;
-    }
-    if let Some(v) = allow_copy {
-        opts.allow_copy = v;
-    }
-    opts
-}
+use crate::error::{
+    map_os, parse_clone_mode, parse_dir_kind, parse_dir_layout, parse_durability, parse_pid_u32,
+    to_py_path,
+};
+use crate::handles::{PyAtomicDir, PyAtomicFile, PyHost, PyLockFile, PySharedFile, PyUtcTimestamp};
 
 /// Open `path` read-only with full concurrent read, write, and delete sharing.
 #[pyfunction]
@@ -99,53 +82,21 @@ fn unlink_retry(py: Python<'_>, path: PathBuf) -> PyResult<bool> {
     map_os(py, py.detach(|| livery_os::unlink_retry(&path)))
 }
 
-/// Materialise file `src` at `dst` using the cheapest allowed rung (`"clone"`, `"hardlink"`, or `"copy"`).
+/// Materialise file `src` at `dst` using the cheapest rung permitted by `mode`.
 #[pyfunction]
-#[pyo3(signature = (src, dst, *, writable = true, allow_clone = None, allow_hardlink = None, allow_copy = None, cache = None))]
-#[expect(clippy::too_many_arguments)]
-fn clone_file(
-    py: Python<'_>,
-    src: PathBuf,
-    dst: PathBuf,
-    writable: bool,
-    allow_clone: Option<bool>,
-    allow_hardlink: Option<bool>,
-    allow_copy: Option<bool>,
-    cache: Option<&Bound<'_, PyCloneCache>>,
-) -> PyResult<&'static str> {
-    let opts = build_clone_options(writable, allow_clone, allow_hardlink, allow_copy);
-    let res = match cache {
-        Some(c) => {
-            let cache_ref = c.get();
-            py.detach(|| livery_os::clone_file_with_cache(&src, &dst, opts, &cache_ref.inner))
-        }
-        None => py.detach(|| livery_os::clone_file(&src, &dst, opts)),
-    };
+#[pyo3(signature = (src, dst, *, mode = "writable"))]
+fn clone_file(py: Python<'_>, src: PathBuf, dst: PathBuf, mode: &str) -> PyResult<&'static str> {
+    let parsed = parse_clone_mode(mode)?;
+    let res = py.detach(|| livery_os::clone_file(&src, &dst, parsed));
     Ok(map_os(py, res)?.as_str())
 }
 
-/// Materialise a file or directory tree `src` at `dst` using the cheapest allowed rung.
+/// Materialise a file or directory tree `src` at `dst` using the cheapest rung permitted by `mode`.
 #[pyfunction]
-#[pyo3(signature = (src, dst, *, writable = true, allow_clone = None, allow_hardlink = None, allow_copy = None, cache = None))]
-#[expect(clippy::too_many_arguments)]
-fn clone_tree(
-    py: Python<'_>,
-    src: PathBuf,
-    dst: PathBuf,
-    writable: bool,
-    allow_clone: Option<bool>,
-    allow_hardlink: Option<bool>,
-    allow_copy: Option<bool>,
-    cache: Option<&Bound<'_, PyCloneCache>>,
-) -> PyResult<&'static str> {
-    let opts = build_clone_options(writable, allow_clone, allow_hardlink, allow_copy);
-    let res = match cache {
-        Some(c) => {
-            let cache_ref = c.get();
-            py.detach(|| livery_os::clone_tree_with_cache(&src, &dst, opts, &cache_ref.inner))
-        }
-        None => py.detach(|| livery_os::clone_tree(&src, &dst, opts)),
-    };
+#[pyo3(signature = (src, dst, *, mode = "writable"))]
+fn clone_tree(py: Python<'_>, src: PathBuf, dst: PathBuf, mode: &str) -> PyResult<&'static str> {
+    let parsed = parse_clone_mode(mode)?;
+    let res = py.detach(|| livery_os::clone_tree(&src, &dst, parsed));
     Ok(map_os(py, res)?.as_str())
 }
 
@@ -175,66 +126,20 @@ fn process_start_time(py: Python<'_>, pid: i64) -> PyResult<Option<u64>> {
     Ok(py.detach(|| livery_os::process_start_time(raw)))
 }
 
-/// Detect and return the canonical Livery host key for the running machine.
+/// Resolve a user data, cache, or configuration directory under `"platform"` or `"xdg"` layout.
 #[pyfunction]
-#[pyo3(signature = (*, env_prefix = None))]
-fn current_host(py: Python<'_>, env_prefix: Option<&str>) -> PyResult<&'static str> {
-    let host = map_os(py, py.detach(|| Host::detect_with_override(env_prefix)))?;
-    Ok(host.as_str())
-}
-
-/// Resolve a platform-native application data directory honoring `<PREFIX>_DATA_DIR` first.
-#[pyfunction]
-fn resolve_platform_data_dir<'py>(
+fn user_dir<'py>(
     py: Python<'py>,
+    kind: &str,
+    layout: &str,
     env_prefix: &str,
     app_name: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let dk = parse_dir_kind(kind)?;
+    let dl = parse_dir_layout(layout)?;
     map_os(
         py,
-        py.detach(|| livery_os::resolve_platform_data_dir(env_prefix, app_name)),
-    )
-    .and_then(|resolved| to_py_path(py, &resolved))
-}
-
-/// Resolve an XDG data directory honoring `<PREFIX>_DATA_DIR` and `$XDG_DATA_HOME`.
-#[pyfunction]
-fn resolve_xdg_data_dir<'py>(
-    py: Python<'py>,
-    env_prefix: &str,
-    app_name: &str,
-) -> PyResult<Bound<'py, PyAny>> {
-    map_os(
-        py,
-        py.detach(|| livery_os::resolve_xdg_data_dir(env_prefix, app_name)),
-    )
-    .and_then(|resolved| to_py_path(py, &resolved))
-}
-
-/// Resolve an XDG cache directory honoring `<PREFIX>_CACHE_DIR` and `$XDG_CACHE_HOME`.
-#[pyfunction]
-fn resolve_xdg_cache_dir<'py>(
-    py: Python<'py>,
-    env_prefix: &str,
-    app_name: &str,
-) -> PyResult<Bound<'py, PyAny>> {
-    map_os(
-        py,
-        py.detach(|| livery_os::resolve_xdg_cache_dir(env_prefix, app_name)),
-    )
-    .and_then(|resolved| to_py_path(py, &resolved))
-}
-
-/// Resolve an XDG config directory honoring `<PREFIX>_CONFIG_DIR` and `$XDG_CONFIG_HOME`.
-#[pyfunction]
-fn resolve_xdg_config_dir<'py>(
-    py: Python<'py>,
-    env_prefix: &str,
-    app_name: &str,
-) -> PyResult<Bound<'py, PyAny>> {
-    map_os(
-        py,
-        py.detach(|| livery_os::resolve_xdg_config_dir(env_prefix, app_name)),
+        py.detach(|| livery_os::user_dir(dk, dl, env_prefix, app_name)),
     )
     .and_then(|resolved| to_py_path(py, &resolved))
 }
@@ -254,15 +159,13 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add("ALL_HOSTS", all_hosts)?;
     m.add("DEFAULT_HOSTS", default_hosts)?;
-    m.add("MAX_LOCK_TOKEN_LEN", livery_os::MAX_LOCK_TOKEN_LEN)?;
-    m.add("REFS_MAX_CHUNK_BYTES", livery_os::REFS_MAX_CHUNK_BYTES)?;
 
     m.add_class::<PySharedFile>()?;
     m.add_class::<PyAtomicFile>()?;
     m.add_class::<PyAtomicDir>()?;
-    m.add_class::<PyCloneCache>()?;
     m.add_class::<PyLockFile>()?;
     m.add_class::<PyHost>()?;
+    m.add_class::<PyUtcTimestamp>()?;
 
     m.add_function(wrap_pyfunction!(open_readonly_shared, m)?)?;
     m.add_function(wrap_pyfunction!(atomic_write, m)?)?;
@@ -276,11 +179,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(remove_sealed_all, m)?)?;
     m.add_function(wrap_pyfunction!(process_alive, m)?)?;
     m.add_function(wrap_pyfunction!(process_start_time, m)?)?;
-    m.add_function(wrap_pyfunction!(current_host, m)?)?;
-    m.add_function(wrap_pyfunction!(resolve_platform_data_dir, m)?)?;
-    m.add_function(wrap_pyfunction!(resolve_xdg_data_dir, m)?)?;
-    m.add_function(wrap_pyfunction!(resolve_xdg_cache_dir, m)?)?;
-    m.add_function(wrap_pyfunction!(resolve_xdg_config_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(user_dir, m)?)?;
     m.add_function(wrap_pyfunction!(set_background_qos, m)?)?;
     Ok(())
 }

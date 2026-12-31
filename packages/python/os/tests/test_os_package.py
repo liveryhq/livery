@@ -18,8 +18,9 @@ def test_version_and_constants() -> None:
     assert los.__version__ == importlib.metadata.version("livery-os")
     assert len(los.ALL_HOSTS) == 8
     assert len(los.DEFAULT_HOSTS) == 6
-    assert los.MAX_LOCK_TOKEN_LEN == 256
-    assert los.REFS_MAX_CHUNK_BYTES == 1 << 30
+    assert los.UtcTimestamp.LEN == 20
+    assert los.UtcTimestamp.MIN_UNIX_SECS == -62_167_219_200
+    assert los.UtcTimestamp.MAX_UNIX_SECS == 253_402_300_799
     assert issubclass(los.OsError, OSError)
 
 
@@ -27,12 +28,12 @@ def test_public_surface_is_pinned() -> None:
     assert set(los.__all__) == {
         "ALL_HOSTS",
         "DEFAULT_HOSTS",
-        "MAX_LOCK_TOKEN_LEN",
-        "REFS_MAX_CHUNK_BYTES",
         "ArchName",
         "AtomicDir",
         "AtomicFile",
-        "CloneCache",
+        "CloneMode",
+        "DirKind",
+        "DirLayout",
         "Durability",
         "ErrorCode",
         "Host",
@@ -45,28 +46,42 @@ def test_public_surface_is_pinned() -> None:
         "PlatformName",
         "ReadableBuffer",
         "SharedFile",
-        "WriteableBuffer",
+        "UtcTimestamp",
+        "WritableBuffer",
         "atomic_write",
         "atomic_write_if_absent",
         "clone_file",
         "clone_tree",
-        "current_host",
         "open_readonly_shared",
         "process_alive",
         "process_start_time",
         "read_bytes_retry",
         "remove_sealed_all",
         "replace_atomic",
+        "seal_readonly",
+        "set_background_qos",
+        "unlink_retry",
+        "user_dir",
+    }
+    for name in los.__all__:
+        assert hasattr(los, name), name
+    for removed in (
+        "CloneCache",
+        "MAX_LOCK_TOKEN_LEN",
+        "MAX_UNIX_SECS",
+        "MIN_UNIX_SECS",
+        "REFS_MAX_CHUNK_BYTES",
+        "UTC_TIMESTAMP_LEN",
+        "WriteableBuffer",
+        "current_host",
         "resolve_platform_data_dir",
         "resolve_xdg_cache_dir",
         "resolve_xdg_config_dir",
         "resolve_xdg_data_dir",
-        "seal_readonly",
-        "set_background_qos",
-        "unlink_retry",
-    }
-    for name in los.__all__:
-        assert hasattr(los, name), name
+        "utc_now",
+        "validate_utc_timestamp",
+    ):
+        assert not hasattr(los, removed), removed
     modules = sorted(p.stem for p in SOURCE.glob("*.py") if p.stem != "__init__")
     assert all(name.startswith("_") for name in modules), modules
 

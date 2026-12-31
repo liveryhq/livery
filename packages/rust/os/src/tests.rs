@@ -6,33 +6,51 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(unix)]
+use crate::atomic::sys_posix_fsync_fd;
 use crate::atomic::{
-    create_unique_staging, effective_parent, finish_dir_commit_new, finish_fullfsync_rc,
-    finish_unlink_result, is_already_exists_link_err, is_windows_transient_io_err,
-    publish_hardlink_if_absent, replace_existing_via_backup, retry_transient_io, sleep_micros,
-    sync_parent_dir, validate_target_name,
+    MAX_FILENAME_BYTES, create_unique_staging, effective_parent, finish_claim_and_rename,
+    finish_dir_commit_new, finish_dir_fsync_result, finish_fullfsync_rc, finish_linux_renameat2,
+    finish_noreplace_dir_rename, finish_noreplace_publish, finish_unlink_result,
+    format_staging_filename, is_already_exists_link_err, is_hardlink_unsupported_err,
+    is_noreplace_unsupported_err, is_windows_transient_io_err, is_windows_transient_lock_code,
+    next_retry_delay_us, publish_claim_and_rename_if_absent, publish_hardlink_if_absent,
+    publish_if_absent, replace_existing_via_backup, retry_delay_us, retry_transient_io,
+    sleep_micros, sync_parent_dir, sync_tree_contents, truncate_utf8_bound, validate_target_name,
+    win32_verbatim_wide,
 };
+#[cfg(windows)]
+use crate::clone::query_volume_cluster_size;
 use crate::clone::{
-    bytes_to_cstring, check_zero_syscall, cleanup_created_cow_dst, duplicate_extents_chunks,
-    ensure_copy_created, finish_cow_attempt, finish_hardlink_result,
-    is_posix_cow_unsupported_errno, is_windows_cow_unsupported_code,
+    CloneCache, PrivateDirClone, align_up_cluster, apply_cloned_file_permissions, bytes_to_cstring,
+    check_zero_syscall, cleanup_created_cow_dst, clone_file_with_cache, clone_tree_with_cache,
+    cluster_size_from_win32, duplicate_extents_chunks, ensure_copy_created, finish_cow_attempt,
+    finish_hardlink_result, is_posix_cow_unsupported_errno, is_windows_cow_unsupported_code,
+    materialise_file_in_private_dir, resolve_nonexistent_path, resolve_nonexistent_path_with,
+    stage_and_publish_cow_file,
 };
 use crate::error::map_io_pair;
 use crate::host::{
-    detect_host_with, env_var_opt, expand_tilde_with, loader_path_exists,
-    resolve_platform_data_dir_with, resolve_xdg_dir_with,
+    detect_host_with, env_var_opt, expand_tilde_with, loader_path_exists, user_dir_with,
 };
 use crate::io::{read_exact_at_with, retry_interrupted};
 use crate::lock::{
-    acquire_lock_with_probes, classify_lock_link_result, classify_posix_kill,
-    classify_win_exit_code, classify_win_open_null, decode_lock_record_slice,
-    encode_lock_record_slice, finalize_broken_lock, finish_win_times, is_lock_breakable,
-    parse_linux_proc_stat_bytes, parse_u64_decimal, release_if_owner, try_break_stale_lock,
-    try_recover_contended_lock, validate_lock_token,
+    MAX_LOCK_TOKEN_LEN, acquire_kernel_lock_with, classify_lock_lstat,
+    classify_macos_bsdinfo_status, classify_posix_kill, classify_try_lock_err,
+    classify_win_exit_code, classify_win_open_null, compute_lock_sleep, decode_lock_record_slice,
+    encode_lock_record_slice, finish_win_times, is_windows_sharing_violation_err,
+    live_start_from_linux_proc_stat, locked_file_matches_path, macos_start_time_from_bsdinfo,
+    open_lock_file_once, parse_linux_proc_stat_bytes, parse_linux_proc_stat_start_time,
+    parse_u64_decimal, valid_posix_pid, validate_lock_token,
 };
 use crate::qos::{check_errno_return, combine_linux_qos, finish_qos_result};
 use crate::seal::{
     TeardownFrame, classify_optional_lstat, finish_rmdir_result, process_teardown_child,
+    sealed_posix_file_mode, unsealed_posix_dir_mode,
+};
+use crate::time::{
+    MAX_UNIX_SECS, MIN_UNIX_SECS, UTC_TIMESTAMP_LEN, days_in_month, is_leap_year,
+    system_time_delta_to_unix_secs,
 };
 use crate::*;
 
@@ -137,14 +155,6 @@ fn os_error_codes_sources_and_display_cover_every_variant() {
             "already exists",
         ),
         (
-            OsError::NoAllowedRung {
-                src: PathBuf::from("a"),
-                dst: PathBuf::from("b"),
-            },
-            "no_allowed_rung",
-            "no allowed materialisation rung",
-        ),
-        (
             OsError::LockTimeout {
                 path: PathBuf::from("x.lock"),
                 waited: Duration::from_millis(50),
@@ -168,6 +178,14 @@ fn os_error_codes_sources_and_display_cover_every_variant() {
             OsError::MissingHomeDir { var: "HOME" },
             "missing_home_dir",
             "HOME is unset",
+        ),
+        (
+            OsError::InvalidTimestamp {
+                value: "bad".to_owned(),
+                reason: "wrong length",
+            },
+            "invalid_timestamp",
+            "invalid UTC timestamp",
         ),
     ];
 
@@ -343,8 +361,14 @@ fn atomic_file_durability_if_absent_drop_and_helpers() {
 
     let mut closed_af = AtomicFile::new(dir.path().join("closed.bin"), Durability::Os).unwrap();
     let open_handle = closed_af.file.take().unwrap();
-    finish_fullfsync_rc(0, &open_handle).unwrap();
-    finish_fullfsync_rc(-1, &open_handle).unwrap();
+    finish_fullfsync_rc(0, || Ok(())).unwrap();
+    finish_fullfsync_rc(-1, || open_handle.sync_all()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        sys_posix_fsync_fd(open_handle.as_raw_fd()).unwrap();
+        assert!(sys_posix_fsync_fd(-1).is_err());
+    }
     drop(open_handle);
     assert!(closed_af.write(b"x").is_err());
     assert!(closed_af.flush().is_err());
@@ -423,6 +447,202 @@ fn atomic_file_durability_if_absent_drop_and_helpers() {
     assert_eq!(rep_fail.code(), "io_pair");
 
     sync_parent_dir(&race_target, Durability::Os).unwrap();
+    sync_tree_contents(dir.path(), Durability::Os).unwrap();
+
+    // UTF-8 boundary truncation and 255-byte filename staging invariants.
+    assert_eq!(truncate_utf8_bound(b"hello", 10), 5);
+    assert_eq!(truncate_utf8_bound(b"hello", 0), 0);
+    let crabs = "🦀".repeat(64);
+    let b1 = truncate_utf8_bound(crabs.as_bytes(), 5);
+    assert_eq!(b1, 4);
+    assert!(core::str::from_utf8(&crabs.as_bytes()[..b1]).is_ok());
+    let staged_name = format_staging_filename(&crabs, 99999, 0xdead_beef, "cow.part");
+    assert!(staged_name.len() <= MAX_FILENAME_BYTES);
+
+    let name_255 = "x".repeat(MAX_FILENAME_BYTES);
+    let path_255 = dir.path().join(&name_255);
+    assert!(atomic_write_if_absent(&path_255, b"long-1", Durability::Os).unwrap());
+    assert!(!atomic_write_if_absent(&path_255, b"long-2", Durability::Os).unwrap());
+    atomic_write(&path_255, b"long-3", Durability::Os).unwrap();
+    assert_eq!(read_bytes_retry(&path_255).unwrap(), b"long-3");
+
+    // Win32 extended-length verbatim path encoding (`\\?\` and `\\?\UNC\`) for > 260-char paths.
+    let to_u16_nul = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    assert_eq!(
+        win32_verbatim_wide(&"C:\\dir\\file.txt".encode_utf16().collect::<Vec<_>>()),
+        to_u16_nul("\\\\?\\C:\\dir\\file.txt")
+    );
+    assert_eq!(
+        win32_verbatim_wide(&"\\\\srv\\share\\f.txt".encode_utf16().collect::<Vec<_>>()),
+        to_u16_nul("\\\\?\\UNC\\srv\\share\\f.txt")
+    );
+    assert_eq!(
+        win32_verbatim_wide(&"\\\\?\\C:\\already".encode_utf16().collect::<Vec<_>>()),
+        to_u16_nul("\\\\?\\C:\\already")
+    );
+    assert_eq!(
+        win32_verbatim_wide(&"\\\\.\\pipe\\foo".encode_utf16().collect::<Vec<_>>()),
+        to_u16_nul("\\\\.\\pipe\\foo")
+    );
+    finish_linux_renameat2(0, io::Error::other("ignored"), 22).unwrap();
+    assert_eq!(
+        finish_linux_renameat2(-1, io::Error::from_raw_os_error(22), 22)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        finish_linux_renameat2(-1, io::Error::from_raw_os_error(17), 22)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(17)
+    );
+
+    // Permission preservation across `AtomicFile` and `atomic_write` (`0o600` and `0o400`).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let secret = dir.path().join("secret.key");
+        fs::write(&secret, b"v1").unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut af_sec = AtomicFile::new(&secret, Durability::Os).unwrap();
+        assert_eq!(
+            fs::metadata(af_sec.staging_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        af_sec.write_all(b"v2").unwrap();
+        af_sec.commit().unwrap();
+        assert_eq!(
+            fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o400)).unwrap();
+        atomic_write(&secret, b"v3", Durability::Os).unwrap();
+        assert_eq!(
+            fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+    }
+
+    // `publish_if_absent`, `finish_noreplace_publish`, `finish_claim_and_rename`, and
+    // `finish_dir_fsync_result` (including non-hardlink ExFAT fallback).
+    finish_dir_fsync_result(dir.path(), Ok(())).unwrap();
+    finish_dir_fsync_result(
+        dir.path(),
+        Err(io::Error::from(io::ErrorKind::InvalidInput)),
+    )
+    .unwrap();
+    finish_dir_fsync_result(dir.path(), Err(io::Error::from_raw_os_error(45))).unwrap();
+    assert_eq!(
+        finish_dir_fsync_result(dir.path(), Err(io::Error::other("eio")))
+            .unwrap_err()
+            .code(),
+        "io"
+    );
+
+    assert!(!publish_if_absent(&race_target, &race_target).unwrap());
+    assert!(publish_hardlink_if_absent(&race_target, &race_target).is_ok_and(|v| !v));
+    let hl_stage = dir.path().join("hl-stage.part");
+    let hl_dst = dir.path().join("hl-dst.bin");
+    fs::write(&hl_stage, b"hl-ok").unwrap();
+    assert!(publish_hardlink_if_absent(&hl_stage, &hl_dst).unwrap());
+    let _ = unlink_retry(&hl_stage);
+
+    let claim_stage = dir.path().join("claim-stage.part");
+    let claim_dst = dir.path().join("claim-dst.bin");
+    fs::write(&claim_stage, b"claimed-payload").unwrap();
+    assert!(publish_claim_and_rename_if_absent(&claim_stage, &claim_dst).unwrap());
+    assert_eq!(fs::read(&claim_dst).unwrap(), b"claimed-payload");
+    assert!(!publish_claim_and_rename_if_absent(&claim_dst, &claim_dst).unwrap());
+
+    assert!(is_hardlink_unsupported_err(
+        &io::Error::from_raw_os_error(45),
+        &dir.path().join("absent-hl"),
+    ));
+    assert!(is_hardlink_unsupported_err(
+        &io::Error::new(io::ErrorKind::PermissionDenied, "vfat-eperm"),
+        &dir.path().join("absent-hl"),
+    ));
+    assert!(!is_hardlink_unsupported_err(
+        &io::Error::new(io::ErrorKind::PermissionDenied, "exists"),
+        &claim_dst,
+    ));
+
+    fn ok_unit() -> io::Result<()> {
+        Ok(())
+    }
+    fn ok_bool() -> Result<bool> {
+        Ok(true)
+    }
+
+    let ok_claim = dir.path().join("ok-claim.bin");
+    assert!(finish_claim_and_rename(Ok(()), Path::new("s"), &ok_claim, ok_unit).unwrap());
+
+    let rollback_claim = dir.path().join("rollback-claim.bin");
+    fs::write(&rollback_claim, b"").unwrap();
+    assert_eq!(
+        finish_claim_and_rename(Ok(()), Path::new("s"), &rollback_claim, || {
+            Err(io::Error::other("rename-failed"))
+        })
+        .unwrap_err()
+        .code(),
+        "io_pair"
+    );
+    assert!(!rollback_claim.exists());
+    assert_eq!(
+        finish_claim_and_rename(
+            Err(io::Error::other("open-failed")),
+            Path::new("s"),
+            &dir.path().join("absent-claim"),
+            ok_unit,
+        )
+        .unwrap_err()
+        .code(),
+        "io_pair"
+    );
+
+    assert!(is_noreplace_unsupported_err(&io::Error::from(
+        io::ErrorKind::Unsupported
+    )));
+    assert!(is_noreplace_unsupported_err(&io::Error::from_raw_os_error(
+        45
+    )));
+    assert!(!is_noreplace_unsupported_err(&io::Error::other("other")));
+    assert!(finish_noreplace_publish(Ok(()), Path::new("s"), Path::new("t"), ok_bool).unwrap());
+    assert!(
+        !finish_noreplace_publish(
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, "dup")),
+            Path::new("s"),
+            &race_target,
+            ok_bool,
+        )
+        .unwrap()
+    );
+    assert!(
+        finish_noreplace_publish(
+            Err(io::Error::from(io::ErrorKind::Unsupported)),
+            Path::new("s"),
+            Path::new("t"),
+            ok_bool,
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        finish_noreplace_publish(
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "ro")),
+            Path::new("s"),
+            &dir.path().join("absent-publish-dst"),
+            ok_bool,
+        )
+        .unwrap_err()
+        .code(),
+        "io_pair"
+    );
 }
 
 #[test]
@@ -440,9 +660,25 @@ fn atomic_dir_commit_new_replace_backup_rollback_and_drop() {
     assert!(!dropped_stage.exists());
 
     let ad1 = AtomicDir::new(&view, Durability::Full).unwrap();
+    fs::create_dir_all(ad1.staging_path().join("nested")).unwrap();
     fs::write(ad1.staging_path().join("v.txt"), b"1.0").unwrap();
+    fs::write(ad1.staging_path().join("nested").join("child.txt"), b"ok").unwrap();
+    let _ = create_test_file_symlink(Path::new("v.txt"), &ad1.staging_path().join("v-link"));
     ad1.commit_new().unwrap();
     assert_eq!(fs::read(view.join("v.txt")).unwrap(), b"1.0");
+
+    fn ok_dir_unit() -> io::Result<()> {
+        Ok(())
+    }
+    assert!(finish_noreplace_dir_rename(Ok(()), ok_dir_unit).is_ok());
+    assert!(
+        finish_noreplace_dir_rename(
+            Err(io::Error::from(io::ErrorKind::Unsupported)),
+            ok_dir_unit
+        )
+        .is_ok()
+    );
+    assert!(finish_noreplace_dir_rename(Err(io::Error::other("io")), ok_dir_unit).is_err());
 
     let ad_dup = AtomicDir::new(&view, Durability::Os).unwrap();
     let dup_err = ad_dup.commit_new().unwrap_err();
@@ -581,8 +817,7 @@ fn host_classification_detection_and_directory_resolution() {
         "unsupported_host"
     );
 
-    let live = current_host().unwrap();
-    assert_eq!(Host::detect().unwrap(), live);
+    let live = Host::detect().unwrap();
     assert!(ALL_HOSTS.contains(&live));
     assert_eq!(
         Host::detect_with_override(Some("LIVERY_OS_UNSET_TEST_PREFIX")).unwrap(),
@@ -617,6 +852,12 @@ fn host_classification_detection_and_directory_resolution() {
     let mac = detect_host_with(Some("   "), "macos", "aarch64", |_| None, |_| false).unwrap();
     assert_eq!(mac, Host::MacosArm64);
 
+    assert_eq!(DirKind::Data.to_string(), "data");
+    assert_eq!(DirKind::Cache.to_string(), "cache");
+    assert_eq!(DirKind::Config.to_string(), "config");
+    assert_eq!(DirLayout::Platform.to_string(), "platform");
+    assert_eq!(DirLayout::Xdg.to_string(), "xdg");
+
     assert_eq!(
         expand_tilde_with("~", Some(Path::new("/Users/alice"))),
         PathBuf::from("/Users/alice")
@@ -627,40 +868,95 @@ fn host_classification_detection_and_directory_resolution() {
     );
     assert_eq!(expand_tilde_with("~", None), PathBuf::from("~"));
 
-    let over = resolve_platform_data_dir_with(Platform::Macos, "toolroom", "toolroom", |k| {
-        [("HOME", "/Users/alice"), ("TOOLROOM_DATA_DIR", "~/tr-data")]
-            .into_iter()
-            .find(|(name, _)| *name == k)
-            .map(|(_, val)| val.to_owned())
-    })
+    let over = user_dir_with(
+        Platform::Macos,
+        DirKind::Data,
+        DirLayout::Platform,
+        "toolroom",
+        "toolroom",
+        |k| {
+            [("HOME", "/Users/alice"), ("TOOLROOM_DATA_DIR", "~/tr-data")]
+                .into_iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, val)| val.to_owned())
+        },
+    )
     .unwrap();
     assert_eq!(over, PathBuf::from("/Users/alice/tr-data"));
 
-    let mac_def = resolve_platform_data_dir_with(Platform::Macos, "toolroom", "toolroom", |k| {
-        (k == "HOME").then(|| "/Users/alice".to_owned())
-    })
+    let mac_data = user_dir_with(
+        Platform::Macos,
+        DirKind::Data,
+        DirLayout::Platform,
+        "toolroom",
+        "toolroom",
+        |k| (k == "HOME").then(|| "/Users/alice".to_owned()),
+    )
     .unwrap();
     assert_eq!(
-        mac_def,
+        mac_data,
         PathBuf::from("/Users/alice")
             .join("Library")
             .join("Application Support")
             .join("toolroom")
     );
 
-    let win_local =
-        resolve_platform_data_dir_with(Platform::Windows, "toolroom", "toolroom", |k| {
-            (k == "LOCALAPPDATA").then(|| "C:\\Users\\alice\\AppData\\Local".to_owned())
-        })
-        .unwrap();
+    let mac_cache = user_dir_with(
+        Platform::Macos,
+        DirKind::Cache,
+        DirLayout::Platform,
+        "",
+        "toolroom",
+        |k| (k == "HOME").then(|| "/Users/alice".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(
+        mac_cache,
+        PathBuf::from("/Users/alice")
+            .join("Library")
+            .join("Caches")
+            .join("toolroom")
+    );
+
+    let mac_cfg = user_dir_with(
+        Platform::Macos,
+        DirKind::Config,
+        DirLayout::Platform,
+        "",
+        "toolroom",
+        |k| (k == "HOME").then(|| "/Users/alice".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(
+        mac_cfg,
+        PathBuf::from("/Users/alice")
+            .join("Library")
+            .join("Application Support")
+            .join("toolroom")
+    );
+
+    let win_local = user_dir_with(
+        Platform::Windows,
+        DirKind::Data,
+        DirLayout::Platform,
+        "toolroom",
+        "toolroom",
+        |k| (k == "LOCALAPPDATA").then(|| "C:\\Users\\alice\\AppData\\Local".to_owned()),
+    )
+    .unwrap();
     assert_eq!(
         win_local,
         PathBuf::from("C:\\Users\\alice\\AppData\\Local").join("toolroom")
     );
 
-    let win_profile = resolve_platform_data_dir_with(Platform::Windows, "", "toolroom", |k| {
-        (k == "USERPROFILE").then(|| "C:\\Users\\alice".to_owned())
-    })
+    let win_profile = user_dir_with(
+        Platform::Windows,
+        DirKind::Data,
+        DirLayout::Platform,
+        "",
+        "toolroom",
+        |k| (k == "USERPROFILE").then(|| "C:\\Users\\alice".to_owned()),
+    )
     .unwrap();
     assert_eq!(
         win_profile,
@@ -670,21 +966,98 @@ fn host_classification_detection_and_directory_resolution() {
             .join("toolroom")
     );
 
-    let lin_xdg = resolve_platform_data_dir_with(Platform::Linux, "toolroom", "toolroom", |k| {
-        if k == "HOME" {
-            Some("/home/alice".to_owned())
-        } else if k == "XDG_DATA_HOME" {
-            Some("~/xdg".to_owned())
-        } else {
-            None
-        }
-    })
+    let win_cache_env = user_dir_with(
+        Platform::Windows,
+        DirKind::Cache,
+        DirLayout::Platform,
+        "",
+        "toolroom",
+        |k| (k == "LOCALAPPDATA").then(|| "C:\\Users\\alice\\AppData\\Local".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(
+        win_cache_env,
+        PathBuf::from("C:\\Users\\alice\\AppData\\Local")
+            .join("toolroom")
+            .join("Cache")
+    );
+
+    let win_cache_home = user_dir_with(
+        Platform::Windows,
+        DirKind::Cache,
+        DirLayout::Platform,
+        "",
+        "toolroom",
+        |k| (k == "USERPROFILE").then(|| "C:\\Users\\alice".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(
+        win_cache_home,
+        PathBuf::from("C:\\Users\\alice")
+            .join("AppData")
+            .join("Local")
+            .join("toolroom")
+            .join("Cache")
+    );
+
+    let win_cfg_env = user_dir_with(
+        Platform::Windows,
+        DirKind::Config,
+        DirLayout::Platform,
+        "",
+        "toolroom",
+        |k| (k == "APPDATA").then(|| "C:\\Users\\alice\\AppData\\Roaming".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(
+        win_cfg_env,
+        PathBuf::from("C:\\Users\\alice\\AppData\\Roaming").join("toolroom")
+    );
+
+    let win_cfg_home = user_dir_with(
+        Platform::Windows,
+        DirKind::Config,
+        DirLayout::Platform,
+        "",
+        "toolroom",
+        |k| (k == "USERPROFILE").then(|| "C:\\Users\\alice".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(
+        win_cfg_home,
+        PathBuf::from("C:\\Users\\alice")
+            .join("AppData")
+            .join("Roaming")
+            .join("toolroom")
+    );
+
+    let lin_xdg = user_dir_with(
+        Platform::Linux,
+        DirKind::Data,
+        DirLayout::Platform,
+        "toolroom",
+        "toolroom",
+        |k| {
+            if k == "HOME" {
+                Some("/home/alice".to_owned())
+            } else if k == "XDG_DATA_HOME" {
+                Some("~/xdg".to_owned())
+            } else {
+                None
+            }
+        },
+    )
     .unwrap();
     assert_eq!(lin_xdg, PathBuf::from("/home/alice/xdg").join("toolroom"));
 
-    let lin_def = resolve_platform_data_dir_with(Platform::Linux, "toolroom", "toolroom", |k| {
-        (k == "HOME").then(|| "/home/alice".to_owned())
-    })
+    let lin_def = user_dir_with(
+        Platform::Linux,
+        DirKind::Data,
+        DirLayout::Platform,
+        "toolroom",
+        "toolroom",
+        |k| (k == "HOME").then(|| "/home/alice".to_owned()),
+    )
     .unwrap();
     assert_eq!(
         lin_def,
@@ -694,55 +1067,55 @@ fn host_classification_detection_and_directory_resolution() {
             .join("toolroom")
     );
 
-    assert_eq!(
-        resolve_platform_data_dir_with(Platform::Linux, "toolroom", "toolroom", |_| None)
+    for (plat, kind) in [
+        (Platform::Linux, DirKind::Data),
+        (Platform::Macos, DirKind::Data),
+        (Platform::Windows, DirKind::Data),
+        (Platform::Windows, DirKind::Cache),
+        (Platform::Windows, DirKind::Config),
+    ] {
+        assert_eq!(
+            user_dir_with(
+                plat,
+                kind,
+                DirLayout::Platform,
+                "toolroom",
+                "toolroom",
+                |_| None
+            )
             .unwrap_err()
             .code(),
-        "missing_home_dir"
-    );
-    assert_eq!(
-        resolve_platform_data_dir_with(Platform::Macos, "toolroom", "toolroom", |_| None)
-            .unwrap_err()
-            .code(),
-        "missing_home_dir"
-    );
-    assert_eq!(
-        resolve_platform_data_dir_with(Platform::Windows, "toolroom", "toolroom", |_| None)
-            .unwrap_err()
-            .code(),
-        "missing_home_dir"
-    );
+            "missing_home_dir"
+        );
+    }
 
-    let xdg_override = resolve_xdg_dir_with(
+    let xdg_override = user_dir_with(
         Platform::Macos,
+        DirKind::Data,
+        DirLayout::Xdg,
         "footman",
-        "DATA_DIR",
-        "XDG_DATA_HOME",
-        &[".local", "share"],
         "footman",
         |k| (k == "FOOTMAN_DATA_DIR").then(|| "/opt/fm-data".to_owned()),
     )
     .unwrap();
     assert_eq!(xdg_override, PathBuf::from("/opt/fm-data"));
 
-    let xdg_env = resolve_xdg_dir_with(
+    let xdg_env = user_dir_with(
         Platform::Windows,
+        DirKind::Cache,
+        DirLayout::Xdg,
         "footman",
-        "CACHE_DIR",
-        "XDG_CACHE_HOME",
-        &[".cache"],
         "footman",
         |k| (k == "XDG_CACHE_HOME").then(|| "/tmp/xdg-cache".to_owned()),
     )
     .unwrap();
     assert_eq!(xdg_env, PathBuf::from("/tmp/xdg-cache").join("footman"));
 
-    let xdg_default = resolve_xdg_dir_with(
+    let xdg_default = user_dir_with(
         Platform::Macos,
+        DirKind::Config,
+        DirLayout::Xdg,
         "",
-        "CONFIG_DIR",
-        "XDG_CONFIG_HOME",
-        &[".config"],
         "footman",
         |k| (k == "HOME").then(|| "/Users/alice".to_owned()),
     )
@@ -755,12 +1128,11 @@ fn host_classification_detection_and_directory_resolution() {
     );
 
     assert_eq!(
-        resolve_xdg_dir_with(
+        user_dir_with(
             Platform::Windows,
+            DirKind::Data,
+            DirLayout::Xdg,
             "footman",
-            "DATA_DIR",
-            "XDG_DATA_HOME",
-            &[".local", "share"],
             "footman",
             |_| Some("   ".to_owned()),
         )
@@ -769,12 +1141,11 @@ fn host_classification_detection_and_directory_resolution() {
         "missing_home_dir"
     );
     assert_eq!(
-        resolve_xdg_dir_with(
+        user_dir_with(
             Platform::Linux,
+            DirKind::Data,
+            DirLayout::Xdg,
             "footman",
-            "DATA_DIR",
-            "XDG_DATA_HOME",
-            &[".local", "share"],
             "footman",
             |_| None,
         )
@@ -783,10 +1154,18 @@ fn host_classification_detection_and_directory_resolution() {
         "missing_home_dir"
     );
 
-    let _ = resolve_platform_data_dir("LIVERY_OS_UNSET_TEST_PREFIX", "livery");
-    let _ = resolve_xdg_data_dir("LIVERY_OS_UNSET_TEST_PREFIX", "livery");
-    let _ = resolve_xdg_cache_dir("LIVERY_OS_UNSET_TEST_PREFIX", "livery");
-    let _ = resolve_xdg_config_dir("LIVERY_OS_UNSET_TEST_PREFIX", "livery");
+    let _ = user_dir(
+        DirKind::Data,
+        DirLayout::Platform,
+        "LIVERY_OS_UNSET_TEST_PREFIX",
+        "livery",
+    );
+    let _ = user_dir(
+        DirKind::Cache,
+        DirLayout::Xdg,
+        "LIVERY_OS_UNSET_TEST_PREFIX",
+        "livery",
+    );
 }
 
 #[test]
@@ -1074,37 +1453,33 @@ fn four_tier_clone_file_clone_tree_and_capability_cache() {
     assert_eq!(MadeRung::Hardlink.to_string(), "hardlink");
     assert_eq!(MadeRung::Copy.to_string(), "copy");
 
-    assert_eq!(CloneOptions::default(), CloneOptions::WRITABLE);
-    assert_eq!(CloneOptions::for_writable(true), CloneOptions::WRITABLE);
-    assert_eq!(CloneOptions::for_writable(false), CloneOptions::READONLY);
+    assert_eq!(CloneMode::default(), CloneMode::Writable);
+    assert_eq!(CloneMode::ReadOnly.as_str(), "readonly");
     assert_eq!(
-        CloneOptions::READONLY.cheapest_enabled(),
-        Some(MadeRung::Clone)
+        CloneMode::ReadOnlyExecutable.as_str(),
+        "readonly_executable"
     );
+    assert_eq!(CloneMode::Writable.as_str(), "writable");
+    assert_eq!(CloneMode::ReadOnly.to_string(), "readonly");
     assert_eq!(
-        CloneOptions {
-            allow_clone: false,
-            allow_hardlink: true,
-            allow_copy: true,
-        }
-        .cheapest_enabled(),
-        Some(MadeRung::Hardlink)
+        CloneMode::ReadOnlyExecutable.to_string(),
+        "readonly_executable"
     );
+    assert_eq!(CloneMode::Writable.to_string(), "writable");
+
+    assert!(CloneMode::ReadOnly.allows_hardlink_on(false));
+    assert!(CloneMode::ReadOnly.allows_hardlink_on(true));
+    assert!(!CloneMode::ReadOnlyExecutable.allows_hardlink_on(false));
+    assert!(CloneMode::ReadOnlyExecutable.allows_hardlink_on(true));
+    assert!(!CloneMode::Writable.allows_hardlink_on(false));
+    assert!(!CloneMode::Writable.allows_hardlink_on(true));
     assert_eq!(
-        CloneOptions {
-            allow_clone: false,
-            allow_hardlink: false,
-            allow_copy: true,
-        }
-        .cheapest_enabled(),
-        Some(MadeRung::Copy)
+        CloneMode::ReadOnlyExecutable.allows_hardlink(),
+        cfg!(windows)
     );
-    let none_opts = CloneOptions {
-        allow_clone: false,
-        allow_hardlink: false,
-        allow_copy: false,
-    };
-    assert_eq!(none_opts.cheapest_enabled(), None);
+    assert!(CloneMode::Writable.is_writable());
+    assert!(!CloneMode::ReadOnly.is_writable());
+    assert!(!CloneMode::ReadOnlyExecutable.is_writable());
 
     // `CloneCache` sentinel `0`, duplicate insertion, probe-window saturation, and eviction.
     let cache = CloneCache::default();
@@ -1161,6 +1536,10 @@ fn four_tier_clone_file_clone_tree_and_capability_cache() {
     assert_eq!(run_dup(8192), (vec![8192], vec![(0, 8192)]));
 
     assert!(!is_posix_cow_unsupported_errno(None));
+    #[cfg(target_os = "macos")]
+    assert!(!is_posix_cow_unsupported_errno(Some(libc::EINVAL)));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    assert!(is_posix_cow_unsupported_errno(Some(libc::EINVAL)));
     #[cfg(unix)]
     assert!(is_posix_cow_unsupported_errno(Some(libc::EXDEV)));
     #[cfg(not(unix))]
@@ -1262,97 +1641,70 @@ fn four_tier_clone_file_clone_tree_and_capability_cache() {
     fs::write(&src_blob, &large_payload).unwrap();
 
     let dst_auto = dir.path().join("out").join("auto.bin");
-    let rung_auto = clone_file(&src_blob, &dst_auto, CloneOptions::READONLY).unwrap();
+    let rung_auto = clone_file(&src_blob, &dst_auto, CloneMode::ReadOnly).unwrap();
     assert!(matches!(
         rung_auto,
         MadeRung::Clone | MadeRung::Hardlink | MadeRung::Copy
     ));
     assert_eq!(fs::read(&dst_auto).unwrap(), large_payload);
 
-    // Existing destination and disabled-options rejection.
     assert_eq!(
-        clone_file(&src_blob, &dst_auto, CloneOptions::READONLY)
+        clone_file(&src_blob, &dst_auto, CloneMode::ReadOnly)
             .unwrap_err()
             .code(),
         "destination_exists"
     );
-    assert_eq!(
-        clone_file(&src_blob, dir.path().join("never.bin"), none_opts)
-            .unwrap_err()
-            .code(),
-        "no_allowed_rung"
-    );
 
-    // Explicit `Hardlink` rung (`allow_clone = false`).
+    let clean_cache = CloneCache::new();
+
+    // Explicit `Hardlink` rung (`try_clone = false` + `CloneMode::ReadOnly`).
     let dst_hl = dir.path().join("hardlink.bin");
-    let rung_hl = clone_file(
-        &src_blob,
-        &dst_hl,
-        CloneOptions {
-            allow_clone: false,
-            allow_hardlink: true,
-            allow_copy: true,
-        },
-    )
-    .unwrap();
+    let rung_hl =
+        clone_file_with_cache(&src_blob, &dst_hl, CloneMode::ReadOnly, false, &clean_cache)
+            .unwrap();
     assert_eq!(rung_hl, MadeRung::Hardlink);
     assert_eq!(fs::read(&dst_hl).unwrap(), large_payload);
 
-    // Explicit `Copy` rung (`allow_clone = false, allow_hardlink = false`), verifying
+    // Explicit `Copy` rung (`try_clone = false` + `CloneMode::Writable`), verifying
     // mutations to destination never corrupt `src_blob`.
     let dst_cp = dir.path().join("copy.bin");
-    let rung_cp = clone_file(
-        &src_blob,
-        &dst_cp,
-        CloneOptions {
-            allow_clone: false,
-            allow_hardlink: false,
-            allow_copy: true,
-        },
-    )
-    .unwrap();
+    let rung_cp =
+        clone_file_with_cache(&src_blob, &dst_cp, CloneMode::Writable, false, &clean_cache)
+            .unwrap();
     assert_eq!(rung_cp, MadeRung::Copy);
     assert_eq!(fs::read(&dst_cp).unwrap(), large_payload);
     fs::write(&dst_cp, b"mutated").unwrap();
     assert_eq!(fs::read(&src_blob).unwrap().len(), large_payload.len());
 
-    // Pre-populated `CloneCache` skipping CoW when only `allow_clone` is enabled -> `NoAllowedRung`.
+    // Pre-populated `CloneCache` skipping CoW and degrading cleanly to `Hardlink` / `Copy`.
     let poison_cache = CloneCache::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         poison_cache.mark_unsupported(fs::metadata(&src_blob).unwrap().dev());
     }
-    let only_clone = CloneOptions {
-        allow_clone: true,
-        allow_hardlink: false,
-        allow_copy: false,
-    };
-    let res_only_clone = clone_file_with_cache(
+    let poisoned_dst = dir.path().join("poisoned-fallback.bin");
+    let poisoned_rung = clone_file_with_cache(
         &src_blob,
-        &dir.path().join("only-clone.bin"),
-        only_clone,
+        &poisoned_dst,
+        CloneMode::Writable,
+        true,
         &poison_cache,
-    );
-    assert_eq!(res_only_clone.unwrap_err().code(), "no_allowed_rung");
+    )
+    .unwrap();
+    assert_eq!(poisoned_rung, MadeRung::Copy);
 
     // `clone_tree`: single-file delegation, whole-tree CoW, staged tree walk with nested
     // subdirs + symlinks + empty directory, and error cases.
     let single_dst = dir.path().join("tree-single.bin");
-    let _ = clone_tree(&src_blob, &single_dst, CloneOptions::WRITABLE).unwrap();
+    let _ = clone_tree(&src_blob, &single_dst, CloneMode::Writable).unwrap();
     assert_eq!(fs::read(&single_dst).unwrap(), large_payload);
 
     assert_eq!(
-        clone_tree(&src_blob, &single_dst, CloneOptions::WRITABLE)
+        clone_tree(&src_blob, &single_dst, CloneMode::Writable)
             .unwrap_err()
             .code(),
         "destination_exists"
-    );
-    assert_eq!(
-        clone_tree(&src_blob, dir.path().join("tree-none"), none_opts)
-            .unwrap_err()
-            .code(),
-        "no_allowed_rung"
     );
 
     let src_tree = dir.path().join("pkg-src");
@@ -1364,23 +1716,26 @@ fn four_tier_clone_file_clone_tree_and_capability_cache() {
     let _ = create_test_dir_symlink(Path::new("bin"), &src_tree.join("bin-link"));
 
     let tree_auto = dir.path().join("pkg-auto");
-    let tree_rung = clone_tree(&src_tree, &tree_auto, CloneOptions::WRITABLE).unwrap();
+    let tree_rung = clone_tree(&src_tree, &tree_auto, CloneMode::Writable).unwrap();
     assert!(matches!(tree_rung, MadeRung::Clone | MadeRung::Copy));
     assert_eq!(
         fs::read(tree_auto.join("bin").join("app")).unwrap(),
         b"binary-1"
     );
 
+    let tree_ro = dir.path().join("pkg-ro-cow");
+    let _ = clone_tree(&src_tree, &tree_ro, CloneMode::ReadOnly).unwrap();
+    let tree_ro_exec = dir.path().join("pkg-ro-exec-cow");
+    let _ = clone_tree(&src_tree, &tree_ro_exec, CloneMode::ReadOnlyExecutable).unwrap();
+
     // Force the staged `AtomicDir` tree walk on every OS (including macOS APFS).
     let tree_staged = dir.path().join("pkg-staged");
-    let staged_rung = clone_tree(
+    let staged_rung = clone_tree_with_cache(
         &src_tree,
         &tree_staged,
-        CloneOptions {
-            allow_clone: false,
-            allow_hardlink: false,
-            allow_copy: true,
-        },
+        CloneMode::Writable,
+        false,
+        &clean_cache,
     )
     .unwrap();
     assert_eq!(staged_rung, MadeRung::Copy);
@@ -1393,18 +1748,325 @@ fn four_tier_clone_file_clone_tree_and_capability_cache() {
     let empty_src = dir.path().join("empty-root");
     fs::create_dir_all(&empty_src).unwrap();
     let empty_dst = dir.path().join("empty-cloned");
-    let empty_rung = clone_tree(
+    let empty_rung = clone_tree_with_cache(
         &empty_src,
         &empty_dst,
-        CloneOptions {
-            allow_clone: false,
-            allow_hardlink: true,
-            allow_copy: true,
+        CloneMode::ReadOnly,
+        false,
+        &clean_cache,
+    )
+    .unwrap();
+    assert_eq!(empty_rung, MadeRung::Copy);
+    assert!(empty_dst.is_dir());
+
+    // Symlink source consistency across all three rungs (`Clone`, `Hardlink`, `Copy`).
+    #[cfg(unix)]
+    {
+        let link_src = dir.path().join("blob-symlink.bin");
+        std::os::unix::fs::symlink(&src_blob, &link_src).unwrap();
+        for (idx, (mode, try_cow)) in [
+            (CloneMode::ReadOnly, true),
+            (CloneMode::ReadOnly, false),
+            (CloneMode::Writable, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let out = dir.path().join(format!("from-symlink-{idx}.bin"));
+            let _ = clone_file_with_cache(&link_src, &out, mode, try_cow, &clean_cache).unwrap();
+            assert!(!fs::symlink_metadata(&out).unwrap().file_type().is_symlink());
+            assert_eq!(fs::read(&out).unwrap(), large_payload);
+        }
+    }
+
+    // `CloneMode::Writable` and `CloneMode::ReadOnlyExecutable` on a sealed `0o444` file.
+    let sealed_file = dir.path().join("sealed-source.bin");
+    fs::write(&sealed_file, b"immutable-v1").unwrap();
+    seal_readonly(&sealed_file).unwrap();
+
+    let ro_exec_cow = dir.path().join("ro-exec-cow.bin");
+    let _ = clone_file(&sealed_file, &ro_exec_cow, CloneMode::ReadOnlyExecutable).unwrap();
+    let ro_exec_walk = dir.path().join("ro-exec-walk.bin");
+    let exec_walk_rung = clone_file_with_cache(
+        &sealed_file,
+        &ro_exec_walk,
+        CloneMode::ReadOnlyExecutable,
+        false,
+        &clean_cache,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // On Unix, `ReadOnlyExecutable` skips hardlinks, sets `0o555`, and leaves the
+        // shared `0o444` store object untouched.
+        assert_eq!(exec_walk_rung, MadeRung::Copy);
+        assert_eq!(
+            fs::metadata(&ro_exec_cow).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        assert_eq!(
+            fs::metadata(&ro_exec_walk).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        assert_eq!(
+            fs::metadata(&sealed_file).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+    }
+    #[cfg(windows)]
+    assert_eq!(exec_walk_rung, MadeRung::Hardlink);
+
+    let writable_cow = dir.path().join("writable-from-sealed-cow.bin");
+    let _ = clone_file(&sealed_file, &writable_cow, CloneMode::Writable).unwrap();
+    fs::write(&writable_cow, b"mutated-cow").unwrap();
+    assert_eq!(fs::read(&sealed_file).unwrap(), b"immutable-v1");
+
+    let writable_cp = dir.path().join("writable-from-sealed-cp.bin");
+    let _ = clone_file_with_cache(
+        &sealed_file,
+        &writable_cp,
+        CloneMode::Writable,
+        false,
+        &clean_cache,
+    )
+    .unwrap();
+    fs::write(&writable_cp, b"mutated-cp").unwrap();
+
+    let sealed_meta = fs::metadata(&sealed_file).unwrap();
+    apply_cloned_file_permissions(&writable_cp, &sealed_meta, CloneMode::ReadOnly, false).unwrap();
+    apply_cloned_file_permissions(&writable_cp, &sealed_meta, CloneMode::Writable, false).unwrap();
+
+    // `0o700` directory mode preservation across both whole-tree CoW and staged tree walk,
+    // plus unsealing a sealed tree cloned with `CloneMode::Writable`.
+    let priv_tree = dir.path().join("priv-tree");
+    fs::create_dir_all(priv_tree.join("sub")).unwrap();
+    fs::write(priv_tree.join("sub").join("data.txt"), b"priv").unwrap();
+    let _ = create_test_file_symlink(Path::new("data.txt"), &priv_tree.join("sub").join("ln"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&priv_tree, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(priv_tree.join("sub"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let priv_cow = dir.path().join("priv-cow");
+    let _ = clone_tree(&priv_tree, &priv_cow, CloneMode::Writable).unwrap();
+    let priv_walk = dir.path().join("priv-walk");
+    let _ = clone_tree_with_cache(
+        &priv_tree,
+        &priv_walk,
+        CloneMode::ReadOnly,
+        false,
+        &clean_cache,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&priv_cow).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&priv_walk).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    seal_readonly(&priv_tree).unwrap();
+    let unsealed_cow = dir.path().join("unsealed-from-sealed-tree");
+    let _ = clone_tree(&priv_tree, &unsealed_cow, CloneMode::Writable).unwrap();
+    fs::write(
+        unsealed_cow.join("sub").join("data.txt"),
+        b"writable-after-tree-clone",
+    )
+    .unwrap();
+    let readonly_walk = dir.path().join("readonly-walk-from-sealed");
+    let _ = clone_tree_with_cache(
+        &priv_tree,
+        &readonly_walk,
+        CloneMode::ReadOnly,
+        false,
+        &clean_cache,
+    )
+    .unwrap();
+
+    // `clone_tree` into itself fails with `invalid_path` without recursing or poisoning `CloneCache`.
+    let self_clone_cache = CloneCache::new();
+    let self_err = clone_tree_with_cache(
+        &src_tree,
+        &src_tree.join("inside").join("sub"),
+        CloneMode::Writable,
+        true,
+        &self_clone_cache,
+    )
+    .unwrap_err();
+    assert_eq!(self_err.code(), "invalid_path");
+    assert!(!src_tree.join("inside").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert!(!self_clone_cache.is_unsupported(fs::metadata(&src_tree).unwrap().dev()));
+    }
+
+    // `resolve_nonexistent_path` relative, `.`, `..`, and root fallback branches.
+    let rel_resolved = resolve_nonexistent_path(Path::new("./rel-a/../rel-b/leaf")).unwrap();
+    assert!(rel_resolved.ends_with(Path::new("rel-b").join("leaf")));
+    let root_fb = resolve_nonexistent_path_with(
+        Path::new("rel/./x/../y"),
+        || Ok(PathBuf::from("/virtual-root")),
+        |_| Err(io::Error::new(io::ErrorKind::NotFound, "none")),
+    )
+    .unwrap();
+    assert_eq!(root_fb, PathBuf::from("/virtual-root/rel/y"));
+
+    // Direct coverage of `materialise_file_in_private_dir` across all 3 rungs.
+    let blob_meta = fs::metadata(&src_blob).unwrap();
+    #[cfg(unix)]
+    let blob_dev = {
+        use std::os::unix::fs::MetadataExt;
+        Some(blob_meta.dev())
+    };
+    #[cfg(not(unix))]
+    let blob_dev = None;
+    let priv_stage = dir.path().join("private-fastpath");
+    fs::create_dir_all(&priv_stage).unwrap();
+    let _ = materialise_file_in_private_dir(
+        &src_blob,
+        &priv_stage.join("f-clone"),
+        &blob_meta,
+        &PrivateDirClone {
+            mode: CloneMode::ReadOnly,
+            try_clone: true,
+            src_dev: blob_dev,
+            same_dev: true,
+            cache: &clean_cache,
         },
     )
     .unwrap();
-    assert_eq!(empty_rung, MadeRung::Hardlink);
-    assert!(empty_dst.is_dir());
+    assert_eq!(
+        materialise_file_in_private_dir(
+            &src_blob,
+            &priv_stage.join("f-hl"),
+            &blob_meta,
+            &PrivateDirClone {
+                mode: CloneMode::ReadOnly,
+                try_clone: false,
+                src_dev: blob_dev,
+                same_dev: true,
+                cache: &clean_cache,
+            },
+        )
+        .unwrap(),
+        MadeRung::Hardlink
+    );
+    assert_eq!(
+        materialise_file_in_private_dir(
+            &src_blob,
+            &priv_stage.join("f-cp"),
+            &blob_meta,
+            &PrivateDirClone {
+                mode: CloneMode::Writable,
+                try_clone: false,
+                src_dev: blob_dev,
+                same_dev: true,
+                cache: &clean_cache,
+            },
+        )
+        .unwrap(),
+        MadeRung::Copy
+    );
+
+    // Direct coverage of `cluster_size_from_win32` and `stage_and_publish_cow_file`.
+    assert_eq!(cluster_size_from_win32(0, 1, 8, 512), 4096);
+    assert_eq!(cluster_size_from_win32(1, 0, 8, 512), 4096);
+    assert_eq!(cluster_size_from_win32(1, 1, 0, 512), 4096);
+    assert_eq!(cluster_size_from_win32(1, 1, 3, 512), 4096);
+    assert_eq!(cluster_size_from_win32(1, 1, 128, 512), 65_536);
+    #[cfg(windows)]
+    assert_eq!(
+        query_volume_cluster_size(Path::new("\\\\?\\InvalidVolume:\\nope")),
+        4096
+    );
+
+    let stage_cache = CloneCache::new();
+    let cow_ok_dst = dir.path().join("staged-cow-ok.bin");
+    assert!(
+        stage_and_publish_cow_file(
+            &cow_ok_dst,
+            &sealed_meta,
+            CloneMode::Writable,
+            Some(77),
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |_st, mut f| f.write_all(b"cow-staged"),
+        )
+        .unwrap()
+    );
+    assert_eq!(fs::read(&cow_ok_dst).unwrap(), b"cow-staged");
+
+    let cow_unsup_dst = dir.path().join("staged-cow-unsup.bin");
+    assert!(
+        !stage_and_publish_cow_file(
+            &cow_unsup_dst,
+            &sealed_meta,
+            CloneMode::ReadOnly,
+            Some(88),
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |_st, _f| Err(io::Error::from_raw_os_error(1)),
+        )
+        .unwrap()
+    );
+    assert!(stage_cache.is_unsupported(88));
+
+    let cow_chmod_fail_dst = dir.path().join("staged-cow-chmod-fail.bin");
+    assert_eq!(
+        stage_and_publish_cow_file(
+            &cow_chmod_fail_dst,
+            &sealed_meta,
+            CloneMode::Writable,
+            Some(99),
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |st, f| {
+                drop(f);
+                fs::remove_file(st)?;
+                Ok(())
+            },
+        )
+        .unwrap_err()
+        .code(),
+        "io"
+    );
+    assert_eq!(
+        stage_and_publish_cow_file(
+            Path::new("/"),
+            &sealed_meta,
+            CloneMode::ReadOnly,
+            None,
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |_st, _f| Ok(()),
+        )
+        .unwrap_err()
+        .code(),
+        "invalid_path"
+    );
+    assert_eq!(
+        stage_and_publish_cow_file(
+            &dir.path().join("missing-cow-parent").join("leaf.bin"),
+            &sealed_meta,
+            CloneMode::ReadOnly,
+            None,
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |_st, _f| Ok(()),
+        )
+        .unwrap_err()
+        .code(),
+        "io"
+    );
 }
 
 #[test]
@@ -1430,6 +2092,14 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
     let evil_stat =
         "42 (we (ir) d ) name) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 554433\r\n";
     assert_eq!(
+        live_start_from_linux_proc_stat(normal_stat.as_bytes()),
+        Some(778_899)
+    );
+    assert_eq!(live_start_from_linux_proc_stat(evil_stat.as_bytes()), None);
+    let dead_stat = "42 (dead) X 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 554433\n";
+    assert_eq!(live_start_from_linux_proc_stat(dead_stat.as_bytes()), None);
+    assert_eq!(live_start_from_linux_proc_stat(b"malformed"), None);
+    assert_eq!(
         parse_linux_proc_stat_bytes(evil_stat.as_bytes()),
         Some((b'Z', 554_433))
     );
@@ -1450,11 +2120,21 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
         assert_eq!(parse_linux_proc_stat_start_time(bad), None);
     }
 
-    // Platform liveness classification helpers.
+    // Platform liveness classification helpers (including macOS zombie `SZOMB = 5` & `0`-byte return).
     assert!(classify_posix_kill(0, None, 1, false));
     assert!(!classify_posix_kill(0, None, 1, true));
     assert!(classify_posix_kill(-1, Some(1), 1, false));
     assert!(!classify_posix_kill(-1, Some(3), 1, false));
+    assert!(classify_macos_bsdinfo_status(Ok(2), 1));
+    assert!(!classify_macos_bsdinfo_status(Ok(5), 1));
+    assert!(classify_macos_bsdinfo_status(Err(Some(1)), 1));
+    assert!(!classify_macos_bsdinfo_status(Err(Some(3)), 1));
+    assert!(!classify_macos_bsdinfo_status(Err(None), 1));
+    assert_eq!(macos_start_time_from_bsdinfo(5, 100, 200), None);
+    assert_eq!(
+        macos_start_time_from_bsdinfo(2, 100, 200),
+        Some(100_000_200)
+    );
     assert!(classify_win_open_null(Some(5)));
     assert!(!classify_win_open_null(Some(87)));
     assert!(!classify_win_open_null(None));
@@ -1467,7 +2147,7 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
     );
     assert_eq!(finish_win_times(0, 1, 1), None);
 
-    // Live process probes for `0`, self, nonexistent PID, and a spawned child before/after exit.
+    // Live process probes for `0`, self, nonexistent PID, and a real exited-but-unreaped child.
     assert!(!process_alive(0));
     assert_eq!(process_start_time(0), None);
     let me = std::process::id();
@@ -1476,6 +2156,24 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
     assert!(my_start.is_some());
     assert!(!process_alive(999_999_999));
     assert_eq!(process_start_time(999_999_999), None);
+
+    #[cfg(unix)]
+    {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let cpid = child.id();
+        let wait_start = std::time::Instant::now();
+        while process_alive(cpid) && wait_start.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Before `child.wait()`, `child` is an unreaped zombie; `process_alive` must be `false`.
+        assert!(!process_alive(cpid));
+        assert_eq!(process_start_time(cpid), None);
+        let _ = child.wait().unwrap();
+        assert!(!process_alive(cpid));
+    }
 
     // `LIVERY-LOCK-1` encoding, buffer overflow checks, and malformed decoding checks.
     let mut small = [0u8; 8];
@@ -1508,6 +2206,7 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
 
     for bad_lock in [
         &b"WRONG\n"[..],
+        &b"WRONG-HEADER-14BYTES\n"[..],
         &b"LIVERY-LOCK-1\nno-newline"[..],
         &b"LIVERY-LOCK-1\npid=0\nstart=none\nat_ms=1\ntoken_len=1\ntoken=a\n"[..],
         &b"LIVERY-LOCK-1\npid=1\nstart=bad\nat_ms=1\ntoken_len=1\ntoken=a\n"[..],
@@ -1532,13 +2231,12 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
         "invalid_lock_token"
     );
 
-    // Live `LockFile` acquire, contention timeout, dead-PID break, PID-reuse break,
-    // stale-age break, and stolen-lock token-verified release (`#1200`).
+    // Live kernel `LockFile` acquire, contention timeout, `Duration::MAX` overflow safety,
+    // unreadable/directory/symlink fast failure, and post-open inode-unlink race recovery.
     let dir = TempDir::new("lock");
     let lock_path = dir.path().join("locks").join("store.lock");
     let fast_opts = LockOptions {
         timeout: Duration::from_millis(25),
-        stale_after: None,
         initial_backoff: Duration::from_millis(2),
         max_backoff: Duration::from_millis(8),
     };
@@ -1546,152 +2244,407 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
     let guard = LockFile::acquire(&lock_path, &LockOptions::default()).unwrap();
     assert_eq!(guard.path(), lock_path.as_path());
     assert_eq!(guard.token().len(), 32);
+    let expected_token = guard.token().to_vec();
 
-    // Contention against our live lock times out cleanly with `LockTimeout`.
+    // Contention against our live lock times out cleanly with `LockTimeout` (including zero timeout).
+    let zero_opts = LockOptions {
+        timeout: Duration::ZERO,
+        initial_backoff: Duration::from_millis(1),
+        max_backoff: Duration::from_millis(2),
+    };
+    assert_eq!(
+        LockFile::acquire_with_token(&lock_path, b"zero", &zero_opts)
+            .unwrap_err()
+            .code(),
+        "lock_timeout"
+    );
     let timeout_err =
         LockFile::acquire_with_token(&lock_path, b"contender", &fast_opts).unwrap_err();
     assert_eq!(timeout_err.code(), "lock_timeout");
     assert!(guard.release().unwrap());
-    assert!(!lock_path.exists());
-
-    // Dropping an unreleased `LockFile` unlinks it automatically.
-    {
-        let auto_guard =
-            LockFile::acquire_with_token(&lock_path, b"drop-owner", &fast_opts).unwrap();
-        assert_eq!(auto_guard.token(), b"drop-owner");
-        assert!(lock_path.is_file());
-    }
-    assert!(!lock_path.exists());
-
-    // Dead-PID recovery: write a lock record owned by dead PID `999_999_999`.
-    let dead_len =
-        encode_lock_record_slice(999_999_999, Some(111), 500, b"dead", &mut buf).unwrap();
-    fs::write(&lock_path, &buf[..dead_len]).unwrap();
-    let recovered_dead = LockFile::acquire_with_token(&lock_path, b"new-1", &fast_opts).unwrap();
-    assert_eq!(recovered_dead.token(), b"new-1");
-    assert!(recovered_dead.release().unwrap());
-
-    // PID-reuse recovery: PID appears alive, but `process_start_time` changed!
-    let reused_len =
-        encode_lock_record_slice(me, Some(12_345), 500, b"old-incarnation", &mut buf).unwrap();
-    fs::write(&lock_path, &buf[..reused_len]).unwrap();
-    let recovered_reuse = acquire_lock_with_probes(
-        &lock_path,
-        b"new-incarnation",
-        &fast_opts,
-        |_| true,
-        |_| Some(99_999),
-    )
-    .unwrap();
-    assert_eq!(recovered_reuse.token(), b"new-incarnation");
-
-    // Stolen lock: overwrite `lock_path` with another owner's token and verify
-    // `recovered_reuse.release()` returns `Ok(false)` WITHOUT unlinking the thief's lock!
-    let thief_len = encode_lock_record_slice(me, my_start, 999, b"thief-token", &mut buf).unwrap();
-    atomic_write(&lock_path, &buf[..thief_len], Durability::Os).unwrap();
-    assert!(!recovered_reuse.release().unwrap());
+    // Kernel lockfile inode stays in place after `release()` with the diagnostic owner record
+    // readable on every OS (including Windows, where `File::try_lock` holds a mandatory
+    // byte-range lock until `release()`).
     assert!(lock_path.is_file());
+    let diag = fs::read(&lock_path).unwrap();
+    let parsed_diag = decode_lock_record_slice(&diag).unwrap();
+    assert_eq!(parsed_diag.pid, me);
+    assert_eq!(parsed_diag.token, expected_token.as_slice());
 
-    // Stale-timeout recovery on an old lockfile AND on a corrupt lockfile.
-    let stale_opts = LockOptions {
-        timeout: Duration::from_millis(30),
-        stale_after: Some(Duration::from_millis(1)),
-        initial_backoff: Duration::from_millis(1),
-        max_backoff: Duration::from_millis(4),
-    };
-    let old_len = encode_lock_record_slice(me, my_start, 1, b"ancient", &mut buf).unwrap();
-    atomic_write(&lock_path, &buf[..old_len], Durability::Os).unwrap();
-    let recovered_stale =
-        LockFile::acquire_with_token(&lock_path, b"fresh-owner", &stale_opts).unwrap();
-    assert!(recovered_stale.release().unwrap());
-
-    // `is_lock_breakable` and race-helper branches.
-    assert!(is_lock_breakable(
-        b"corrupt",
-        Some(Duration::from_secs(10)),
-        Some(Duration::from_secs(1)),
-        100,
-        |_| true,
-        |_| None,
-    ));
-    assert!(!is_lock_breakable(
-        b"corrupt",
-        None,
-        None,
-        100,
-        |_| true,
-        |_| None,
-    ));
-
-    assert!(classify_lock_link_result(Ok(()), Path::new("t"), &lock_path).unwrap());
-    assert!(
-        !classify_lock_link_result(
-            Err(io::Error::new(io::ErrorKind::AlreadyExists, "taken")),
-            Path::new("t"),
+    // Dropping an unreleased `LockFile` unlocks its kernel lock automatically so the next
+    // holder acquires immediately, and `Duration::MAX` timeout never panics.
+    {
+        let auto_guard = LockFile::acquire_with_token(
             &lock_path,
+            b"drop-owner",
+            &LockOptions {
+                timeout: Duration::MAX,
+                initial_backoff: Duration::from_millis(1),
+                max_backoff: Duration::from_millis(5),
+            },
         )
-        .unwrap()
-    );
+        .unwrap();
+        assert_eq!(auto_guard.token(), b"drop-owner");
+    }
+    let after_drop = LockFile::acquire_with_token(&lock_path, b"after-drop", &zero_opts).unwrap();
+    assert!(after_drop.release().unwrap());
+
+    // Directory, mode-000 file, and symlink at `lock_path` fail immediately without spinning.
+    let dir_lock = dir.path().join("is-a-directory.lock");
+    fs::create_dir_all(&dir_lock).unwrap();
+    let started_dir = std::time::Instant::now();
     assert_eq!(
-        classify_lock_link_result(
-            Err(io::Error::other("xdev")),
-            Path::new("t"),
-            &dir.path().join("absent.lock"),
+        LockFile::acquire(&dir_lock, &LockOptions::default())
+            .unwrap_err()
+            .code(),
+        "io"
+    );
+    assert!(started_dir.elapsed() < Duration::from_millis(500));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode0_lock = dir.path().join("mode-000.lock");
+        fs::write(&mode0_lock, b"").unwrap();
+        fs::set_permissions(&mode0_lock, fs::Permissions::from_mode(0o000)).unwrap();
+        let started_m0 = std::time::Instant::now();
+        assert_eq!(
+            LockFile::acquire(&mode0_lock, &LockOptions::default())
+                .unwrap_err()
+                .code(),
+            "io"
+        );
+        assert!(started_m0.elapsed() < Duration::from_millis(500));
+        fs::set_permissions(&mode0_lock, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let sym_lock = dir.path().join("symlink.lock");
+        std::os::unix::fs::symlink(&lock_path, &sym_lock).unwrap();
+        assert_eq!(
+            LockFile::acquire(&sym_lock, &fast_opts).unwrap_err().code(),
+            "io"
+        );
+    }
+
+    // `compute_lock_sleep`, `classify_try_lock_err`, `locked_file_matches_path`, and
+    // real post-open inode-unlink race recovery (both retry-and-succeed and deadline-expired).
+    let now = std::time::Instant::now();
+    assert_eq!(
+        compute_lock_sleep(now, None, Duration::ZERO, 0, 1000, 5000),
+        Err(Duration::ZERO)
+    );
+    assert!(compute_lock_sleep(now, None, Duration::MAX, 0, 1000, 5000).is_ok());
+    assert!(
+        compute_lock_sleep(
+            now,
+            Some(now + Duration::from_secs(5)),
+            Duration::from_secs(5),
+            0,
+            1000,
+            5000,
+        )
+        .is_ok()
+    );
+    assert!(compute_lock_sleep(now, Some(now), Duration::from_millis(10), 0, 1000, 5000).is_err());
+
+    assert!(is_windows_sharing_violation_err(
+        &io::Error::from_raw_os_error(32)
+    ));
+    assert!(is_windows_sharing_violation_err(
+        &io::Error::from_raw_os_error(33)
+    ));
+    assert!(!is_windows_sharing_violation_err(
+        &io::Error::from_raw_os_error(5)
+    ));
+    assert!(!is_windows_sharing_violation_err(&io::Error::other("perm")));
+
+    classify_try_lock_err(fs::TryLockError::WouldBlock, &lock_path).unwrap();
+    assert_eq!(
+        classify_try_lock_err(
+            fs::TryLockError::Error(io::Error::other("lock-io")),
+            &lock_path,
         )
         .unwrap_err()
         .code(),
-        "io_pair"
+        "io"
     );
 
-    let missing_lock = dir.path().join("vanished.lock");
-    assert!(try_recover_contended_lock(
-        &missing_lock,
-        dir.path(),
-        "vanished.lock",
-        None,
-        0,
-        |_| true,
-        |_| None,
-    ));
-    assert!(try_break_stale_lock(
-        &missing_lock,
-        dir.path(),
-        "vanished.lock",
-        b"anything",
-    ));
+    let probe_path = dir.path().join("inode-probe.lock");
+    let probe_file = open_lock_file_once(&probe_path).unwrap();
+    assert!(locked_file_matches_path(&probe_file, &probe_path).unwrap());
+    fs::remove_file(&probe_path).unwrap();
+    assert!(!locked_file_matches_path(&probe_file, &probe_path).unwrap());
+    assert_eq!(
+        locked_file_matches_path(&probe_file, Path::new("invalid\0lock"))
+            .unwrap_err()
+            .code(),
+        "io"
+    );
+    assert!(
+        classify_lock_lstat(
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "del")),
+            &probe_path,
+            true,
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        classify_lock_lstat(
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+            &probe_path,
+            false,
+        )
+        .unwrap_err()
+        .code(),
+        "io"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let blocked_dir = dir.path().join("blocked-lstat-dir");
+        fs::create_dir_all(&blocked_dir).unwrap();
+        let inside = blocked_dir.join("inner.lock");
+        fs::write(&inside, b"").unwrap();
+        fs::set_permissions(&blocked_dir, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            locked_file_matches_path(&probe_file, &inside)
+                .unwrap_err()
+                .code(),
+            "io"
+        );
+        fs::set_permissions(&blocked_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    drop(probe_file);
 
-    fs::write(&lock_path, b"actual-bytes").unwrap();
-    assert!(!try_break_stale_lock(
-        &lock_path,
-        dir.path(),
-        "store.lock",
-        b"different-expected",
-    ));
-    assert!(!try_break_stale_lock(
-        &lock_path,
-        &dir.path().join("missing-break-parent"),
-        "store.lock",
-        b"actual-bytes",
-    ));
-    let _ = unlink_retry(&lock_path).unwrap();
+    let race_lock = dir.path().join("race-unlink.lock");
+    let mut open_calls = 0usize;
+    let raced_guard = acquire_kernel_lock_with(&race_lock, b"raced", &fast_opts, |p| {
+        open_calls += 1;
+        let f = open_lock_file_once(p)?;
+        if open_calls == 1 {
+            let _ = fs::remove_file(p);
+        }
+        Ok(f)
+    })
+    .unwrap();
+    assert_eq!(open_calls, 2);
+    assert!(raced_guard.release().unwrap());
 
-    // `finalize_broken_lock` race restoration when moved bytes changed mid-break.
-    let break_file = dir.path().join("moved.lock.break");
-    let restore_target = dir.path().join("restored.lock");
-    fs::write(&break_file, b"new-owner-payload").unwrap();
-    assert!(!finalize_broken_lock(
-        &break_file,
-        &restore_target,
-        b"stale-payload",
-    ));
-    assert!(!break_file.exists());
-    assert_eq!(fs::read(&restore_target).unwrap(), b"new-owner-payload");
+    let race_timeout_err = acquire_kernel_lock_with(&race_lock, b"expired", &zero_opts, |p| {
+        let f = open_lock_file_once(p)?;
+        let _ = fs::remove_file(p);
+        Ok(f)
+    })
+    .unwrap_err();
+    assert_eq!(race_timeout_err.code(), "lock_timeout");
+}
 
-    // `release_if_owner` on missing file, corrupt file, and directory I/O error.
-    assert!(!release_if_owner(&missing_lock, b"tok").unwrap());
-    fs::write(&restore_target, b"not-a-valid-header").unwrap();
-    assert!(!release_if_owner(&restore_target, b"tok").unwrap());
-    let dir_as_lock = dir.path().join("dir-not-lock");
-    fs::create_dir_all(&dir_as_lock).unwrap();
-    assert!(release_if_owner(&dir_as_lock, b"tok").is_err());
+#[test]
+fn utc_timestamp_golden_vectors_calendar_system_time_and_refusals() {
+    use std::collections::HashSet;
+
+    assert!(is_leap_year(0));
+    assert!(is_leap_year(2000));
+    assert!(is_leap_year(2024));
+    assert!(!is_leap_year(1900));
+    assert!(!is_leap_year(2026));
+    assert_eq!(days_in_month(2000, 2), 29);
+    assert_eq!(days_in_month(1900, 2), 28);
+    assert_eq!(days_in_month(2026, 4), 30);
+    assert_eq!(days_in_month(2026, 12), 31);
+    assert_eq!(days_in_month(2026, 0), 0);
+    assert_eq!(days_in_month(2026, 13), 0);
+
+    let valid = [
+        ("0000-01-01T00:00:00Z", MIN_UNIX_SECS, (0, 1, 1, 0, 0, 0)),
+        (
+            "0000-02-29T12:34:56Z",
+            -62_162_076_304,
+            (0, 2, 29, 12, 34, 56),
+        ),
+        ("1969-12-31T23:59:59Z", -1, (1969, 12, 31, 23, 59, 59)),
+        ("1970-01-01T00:00:00Z", 0, (1970, 1, 1, 0, 0, 0)),
+        (
+            "2000-02-29T23:59:59Z",
+            951_868_799,
+            (2000, 2, 29, 23, 59, 59),
+        ),
+        (
+            "2026-12-30T18:16:12Z",
+            1_798_654_572,
+            (2026, 12, 30, 18, 16, 12),
+        ),
+        (
+            "9999-12-31T23:59:59Z",
+            MAX_UNIX_SECS,
+            (9999, 12, 31, 23, 59, 59),
+        ),
+    ];
+
+    let mut parsed_list = Vec::new();
+    let mut set = HashSet::new();
+    for (text, secs, (y, m, d, hh, mm, ss)) in valid {
+        let ts = UtcTimestamp::parse(text).unwrap();
+        assert_eq!(ts, text.parse::<UtcTimestamp>().unwrap());
+        assert_eq!(ts, UtcTimestamp::from_bytes(text.as_bytes()).unwrap());
+        assert_eq!(ts, UtcTimestamp::from_unix_secs(secs).unwrap());
+        assert_eq!(ts.to_unix_secs(), secs);
+        assert_eq!((ts.year(), ts.month(), ts.day()), (y, m, d));
+        assert_eq!((ts.hour(), ts.minute(), ts.second()), (hh, mm, ss));
+        assert_eq!(ts.as_str(), text);
+        assert_eq!(ts.to_string(), text);
+        assert_eq!(format!("{ts:?}"), format!("UtcTimestamp({text:?})"));
+        assert_eq!(ts.as_bytes().as_slice(), text.as_bytes());
+        assert_eq!(&ts.into_bytes(), text.as_bytes());
+        let s_ref: &str = ts.as_ref();
+        let b_ref: &[u8] = ts.as_ref();
+        let borrowed: &str = std::borrow::Borrow::borrow(&ts);
+        assert_eq!(s_ref, text);
+        assert_eq!(b_ref, text.as_bytes());
+        assert_eq!(borrowed, text);
+        set.insert(ts);
+        parsed_list.push(ts);
+    }
+    assert_eq!(set.len(), valid.len());
+    for pair in parsed_list.windows(2) {
+        assert!(pair[0] < pair[1]);
+        assert!(pair[0].to_unix_secs() < pair[1].to_unix_secs());
+    }
+
+    // `SystemTime` conversion across epoch, post-1970 subseconds, and pre-1970 subsecond floor.
+    let st_post = std::time::UNIX_EPOCH + Duration::from_nanos(999_999_999);
+    assert_eq!(
+        UtcTimestamp::from_system_time(st_post).unwrap(),
+        UtcTimestamp::UNIX_EPOCH
+    );
+    // Windows `SystemTime` has 100ns (`FILETIME`) tick resolution, so test 100ns on
+    // `SystemTime` and 1ns directly on `system_time_delta_to_unix_secs`.
+    let st_pre_1tick = std::time::UNIX_EPOCH - Duration::from_nanos(100);
+    assert_eq!(
+        UtcTimestamp::from_system_time(st_pre_1tick)
+            .unwrap()
+            .as_str(),
+        "1969-12-31T23:59:59Z"
+    );
+    assert_eq!(
+        system_time_delta_to_unix_secs(Err(Duration::from_nanos(1))).unwrap(),
+        -1
+    );
+    let st_pre_exact = std::time::UNIX_EPOCH - Duration::from_secs(1);
+    assert_eq!(
+        UtcTimestamp::from_system_time(st_pre_exact)
+            .unwrap()
+            .as_str(),
+        "1969-12-31T23:59:59Z"
+    );
+    assert_eq!(
+        system_time_delta_to_unix_secs(Ok(Duration::from_secs(u64::MAX)))
+            .unwrap_err()
+            .code(),
+        "invalid_timestamp"
+    );
+    assert_eq!(
+        system_time_delta_to_unix_secs(Err(Duration::new(u64::MAX, 1)))
+            .unwrap_err()
+            .code(),
+        "invalid_timestamp"
+    );
+
+    let live_now = UtcTimestamp::now().unwrap();
+    assert_eq!(live_now.as_str().len(), UtcTimestamp::LEN);
+    assert_eq!(UtcTimestamp::MIN_UNIX_SECS, MIN_UNIX_SECS);
+    assert_eq!(UtcTimestamp::MAX_UNIX_SECS, MAX_UNIX_SECS);
+    assert_eq!(UtcTimestamp::LEN, UTC_TIMESTAMP_LEN);
+    assert_eq!(
+        UtcTimestamp::UNIX_EPOCH
+            .checked_add_secs(3661)
+            .unwrap()
+            .as_str(),
+        "1970-01-01T01:01:01Z"
+    );
+    assert_eq!(
+        UtcTimestamp::UNIX_EPOCH
+            .checked_add_secs(-1)
+            .unwrap()
+            .as_str(),
+        "1969-12-31T23:59:59Z"
+    );
+
+    // Golden refusal vectors.
+    for bad in [
+        "",
+        "2026-12-29T00:00:00.123Z",
+        "2026-12-29T00:00:00+00:00",
+        "2026-12-29T00:00:00-00:00",
+        "2026-12-29T00:00:00z",
+        "2026-12-29t00:00:00Z",
+        "2026-12-29T00:00:00Z\n",
+        "\u{0662}\u{0660}\u{0662}\u{0666}-12-29T00:00:00Z",
+        "2026/12-29T00:00:00Z",
+        "2026-12/29T00:00:00Z",
+        "2026-12-29T00-00:00Z",
+        "2026-12-29T00:00-00Z",
+        "1900-02-29T00:00:00Z",
+        "2026-02-29T00:00:00Z",
+        "2026-04-31T00:00:00Z",
+        "2026-06-31T00:00:00Z",
+        "2026-09-31T00:00:00Z",
+        "2026-11-31T00:00:00Z",
+        "2026-00-15T00:00:00Z",
+        "2026-13-15T00:00:00Z",
+        "2026-01-00T00:00:00Z",
+        "2026-01-32T00:00:00Z",
+        "2026-12-29T24:00:00Z",
+        "2026-12-29T23:60:00Z",
+        "2026-12-29T23:59:60Z",
+        "/026-12-29T00:00:00Z",
+        "2026-:2-29T00:00:00Z",
+    ] {
+        assert_eq!(
+            UtcTimestamp::parse(bad).unwrap_err().code(),
+            "invalid_timestamp"
+        );
+    }
+    // Every digit slot rejected when replaced with non-digits (`/` < `'0'` and `:` > `'9'`).
+    let template = *b"2026-12-29T13:45:59Z";
+    for pos in [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18] {
+        for bad_byte in *b"/:" {
+            let mut mutated = template;
+            mutated[pos] = bad_byte;
+            assert!(UtcTimestamp::parse_bytes_const(&mutated).is_err());
+        }
+    }
+    assert_eq!(
+        UtcTimestamp::from_bytes(b"\xff\xff\xff\xff-12-29T00:00:00Z")
+            .unwrap_err()
+            .code(),
+        "invalid_timestamp"
+    );
+    assert_eq!(
+        UtcTimestamp::from_unix_secs(MIN_UNIX_SECS - 1)
+            .unwrap_err()
+            .code(),
+        "invalid_timestamp"
+    );
+    assert_eq!(
+        UtcTimestamp::from_unix_secs(MAX_UNIX_SECS + 1)
+            .unwrap_err()
+            .code(),
+        "invalid_timestamp"
+    );
+    assert_eq!(
+        UtcTimestamp::MAX.checked_add_secs(1).unwrap_err().code(),
+        "invalid_timestamp"
+    );
+    assert_eq!(
+        UtcTimestamp::MAX
+            .checked_add_secs(i64::MAX)
+            .unwrap_err()
+            .code(),
+        "invalid_timestamp"
+    );
+    assert_eq!(
+        UtcTimestamp::MIN.checked_add_secs(-1).unwrap_err().code(),
+        "invalid_timestamp"
+    );
 }

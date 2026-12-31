@@ -13,14 +13,11 @@ use std::time::Duration;
 use crate::error::{OsError, Result, map_io, map_io_pair};
 use crate::io::open_readonly_shared;
 
-/// Default retry attempt count for transient Windows sharing and antivirus locks.
-pub const DEFAULT_RETRY_ATTEMPTS: u32 = 60;
-
-/// Default initial retry backoff delay in microseconds (`2 ms`).
-pub const DEFAULT_RETRY_BASE_US: u64 = 2_000;
-
-/// Default maximum retry backoff delay in microseconds (`50 ms`).
-pub const DEFAULT_RETRY_MAX_US: u64 = 50_000;
+#[cfg(windows)]
+const DEFAULT_RETRY_ATTEMPTS: u32 = 60;
+pub(crate) const DEFAULT_RETRY_BASE_US: u64 = 2_000;
+pub(crate) const DEFAULT_RETRY_MAX_US: u64 = 50_000;
+pub(crate) const MAX_FILENAME_BYTES: usize = 255;
 
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -30,14 +27,15 @@ pub enum Durability {
     /// OS page-cache visibility only; skips file and parent-directory `fsync`.
     #[default]
     Os,
-    /// Flushes file data and metadata to stable media (`F_FULLFSYNC` on macOS with
-    /// `fsync` fallback, `sync_all` elsewhere) and syncs the parent directory on Unix.
+    /// Flushes file data and metadata to stable media (`F_FULLFSYNC` on macOS with plain
+    /// `fsync` fallback, `sync_all` elsewhere) and syncs staged directory contents and
+    /// parent directories.
     Full,
 }
 
 /// Compute one `1.5x` exponential backoff step from `cur` clamped to `max_us`.
 #[inline]
-pub const fn next_retry_delay_us(cur: u64, max_us: u64) -> u64 {
+pub(crate) const fn next_retry_delay_us(cur: u64, max_us: u64) -> u64 {
     if cur >= max_us {
         return max_us;
     }
@@ -54,7 +52,7 @@ pub const fn next_retry_delay_us(cur: u64, max_us: u64) -> u64 {
 /// Otherwise starts at `base_us` on `attempt == 0` and multiplies by `1.5` per attempt
 /// until reaching `max_us` (terminating in at most 112 steps for any `u32` attempt).
 #[inline]
-pub const fn retry_delay_us(attempt: u32, base_us: u64, max_us: u64) -> u64 {
+pub(crate) const fn retry_delay_us(attempt: u32, base_us: u64, max_us: u64) -> u64 {
     if base_us == 0 {
         return 0;
     }
@@ -70,11 +68,27 @@ pub const fn retry_delay_us(attempt: u32, base_us: u64, max_us: u64) -> u64 {
     cur
 }
 
+/// Return the largest UTF-8 code-point boundary `<= max_bytes` inside `bytes`.
+///
+/// Assumes `bytes` is valid UTF-8 (any continuation byte satisfies `(b & 0xc0) == 0x80`).
+#[inline]
+pub(crate) const fn truncate_utf8_bound(bytes: &[u8], max_bytes: usize) -> usize {
+    if bytes.len() <= max_bytes {
+        return bytes.len();
+    }
+    let mut end = max_bytes;
+    while end > 0 && (bytes[end] & 0b1100_0000) == 0b1000_0000 {
+        end -= 1;
+    }
+    end
+}
+
 /// Return `true` when a raw Windows OS error code represents a transient sharing or
 /// antivirus/indexer lock (`ERROR_ACCESS_DENIED = 5`, `ERROR_SHARING_VIOLATION = 32`,
 /// `ERROR_LOCK_VIOLATION = 33`).
+#[cfg(any(windows, test))]
 #[inline]
-pub const fn is_windows_transient_lock_code(raw_os_error: i32) -> bool {
+pub(crate) const fn is_windows_transient_lock_code(raw_os_error: i32) -> bool {
     matches!(raw_os_error, 5 | 32 | 33)
 }
 
@@ -135,41 +149,131 @@ pub fn sync_file(file: &File, durability: Durability) -> Result<()> {
     map_io(sys_full_sync(file), "sync_file", Path::new("<file>"))
 }
 
-pub(crate) fn finish_fullfsync_rc(rc: i32, file: &File) -> io::Result<()> {
-    if rc == 0 { Ok(()) } else { file.sync_all() }
+pub(crate) fn finish_fullfsync_rc(
+    rc: i32,
+    fallback: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if rc == 0 { Ok(()) } else { fallback() }
+}
+
+#[cfg(unix)]
+pub(crate) fn sys_posix_fsync_fd(fd: std::os::fd::RawFd) -> io::Result<()> {
+    // SAFETY: `fd` is passed to POSIX `fsync`, which validates the descriptor in the kernel
+    // and flushes buffered kernel data without dereferencing user pointers.
+    #[expect(unsafe_code)]
+    let rc = unsafe { libc::fsync(fd) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn sys_full_sync(file: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    // SAFETY: `file.as_raw_fd()` is a valid open file descriptor for the lifetime of
-    // `file`, and `F_FULLFSYNC` takes no pointer argument (`0`).
+    let fd = file.as_raw_fd();
+    // SAFETY: `fd` is a valid open file descriptor for the lifetime of `file`, and
+    // `F_FULLFSYNC` takes no pointer argument (`0`).
     #[expect(unsafe_code)]
-    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC, 0) };
-    finish_fullfsync_rc(rc, file)
+    let rc = unsafe { libc::fcntl(fd, libc::F_FULLFSYNC, 0) };
+    // Fall back to plain `libc::fsync` rather than `file.sync_all()` because on macOS
+    // `std::fs::File::sync_all` itself calls `fcntl(F_FULLFSYNC)`.
+    finish_fullfsync_rc(rc, || sys_posix_fsync_fd(fd))
 }
 
 #[cfg(not(target_os = "macos"))]
 fn sys_full_sync(file: &File) -> io::Result<()> {
-    finish_fullfsync_rc(-1, file)
+    finish_fullfsync_rc(-1, || file.sync_all())
 }
 
 pub(crate) fn sync_parent_dir(target: &Path, durability: Durability) -> Result<()> {
     if durability == Durability::Os {
         return Ok(());
     }
-    sys_sync_parent_dir(target)
+    sync_dir_path(effective_parent(target))
+}
+
+pub(crate) fn sync_dir_path(dir_path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = map_io(File::open(dir_path), "open_dir_for_sync", dir_path)?;
+        let res = sys_posix_fsync_fd(std::os::fd::AsRawFd::as_raw_fd(&dir));
+        finish_dir_fsync_result(dir_path, res)?;
+    }
+    #[cfg(windows)]
+    {
+        let _ = dir_path;
+    }
+    Ok(())
+}
+
+#[cfg(any(unix, test))]
+pub(crate) fn finish_dir_fsync_result(dir_path: &Path, res: io::Result<()>) -> Result<()> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(err)
+            if is_noreplace_unsupported_err(&err) || err.kind() == io::ErrorKind::InvalidInput =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(OsError::io("sync_dir", dir_path, err)),
+    }
+}
+
+/// Recursively flush all regular files (and directories on Unix) inside `root` when
+/// `durability` is [`Durability::Full`], without following symlinks.
+pub(crate) fn sync_tree_contents(root: &Path, durability: Durability) -> Result<()> {
+    if durability == Durability::Os {
+        return Ok(());
+    }
+    let mut stack = vec![root.to_path_buf()];
+    let mut dirs = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let iter = map_io(fs::read_dir(&dir), "sync_tree::read_dir", &dir)?;
+        dirs.push(dir.clone());
+        for entry_res in iter {
+            let entry = map_io(entry_res, "sync_tree::entry", &dir)?;
+            let child = entry.path();
+            let meta = map_io(fs::symlink_metadata(&child), "sync_tree::lstat", &child)?;
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(child);
+            } else {
+                sync_existing_file(&child)?;
+            }
+        }
+    }
+    #[cfg(unix)]
+    for dir in dirs.iter().rev() {
+        sync_dir_path(dir)?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
-fn sys_sync_parent_dir(target: &Path) -> Result<()> {
-    let parent = effective_parent(target);
-    let dir = map_io(File::open(parent), "open_parent_dir", parent)?;
-    map_io(dir.sync_all(), "sync_parent_dir", parent)
+fn sync_existing_file(path: &Path) -> Result<()> {
+    let file = open_readonly_shared(path)?;
+    sync_file(&file, Durability::Full)
 }
 
 #[cfg(windows)]
-fn sys_sync_parent_dir(_target: &Path) -> Result<()> {
+fn sync_existing_file(path: &Path) -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    if let Ok(file) = OpenOptions::new()
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(path)
+    {
+        sync_file(&file, Durability::Full)?;
+    }
     Ok(())
 }
 
@@ -191,10 +295,19 @@ pub(crate) fn validate_target_name<'a>(op: &'static str, target: &'a Path) -> Re
     Ok(name.to_str().unwrap_or("target"))
 }
 
+/// Format a sibling staging filename guaranteed not to exceed [`MAX_FILENAME_BYTES`] (`255`).
+pub(crate) fn format_staging_filename(leaf: &str, pid: u32, seq: u64, suffix: &str) -> String {
+    let tail = format!(".{pid}.{seq:x}.{suffix}");
+    let max_leaf = MAX_FILENAME_BYTES.saturating_sub(1 + tail.len());
+    let bound = truncate_utf8_bound(leaf.as_bytes(), max_leaf);
+    let prefix = &leaf[..bound];
+    format!(".{prefix}{tail}")
+}
+
 pub(crate) fn next_staging_path(parent: &Path, leaf: &str, suffix: &str) -> PathBuf {
     let pid = std::process::id();
     let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!(".{leaf}.{pid}.{seq:x}.{suffix}"))
+    parent.join(format_staging_filename(leaf, pid, seq, suffix))
 }
 
 pub(crate) fn create_unique_staging<T>(
@@ -258,8 +371,9 @@ pub fn read_bytes_retry(path: impl AsRef<Path>) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Write `bytes` to a same-filesystem sibling `.part` file, flush according to
-/// `durability`, and atomically replace `path`.
+/// Write `bytes` to a same-filesystem sibling `.part` file, preserving existing regular
+/// file permissions when `path` already exists, flush according to `durability`, and
+/// atomically replace `path`.
 pub fn atomic_write(path: impl AsRef<Path>, bytes: &[u8], durability: Durability) -> Result<()> {
     let mut staged = AtomicFile::new(path, durability)?;
     let staging_path = staged.staging_path().to_path_buf();
@@ -269,16 +383,18 @@ pub fn atomic_write(path: impl AsRef<Path>, bytes: &[u8], durability: Durability
 
 /// Write `bytes` to `path` atomically only when `path` does not already exist.
 ///
-/// Uses `hard_link` from a synced sibling `.part` file so an existing `path` is never
-/// overwritten. Returns `Ok(true)` if `path` was created and `Ok(false)` if `path`
-/// already existed.
+/// Uses native atomic non-overwriting rename (`renamex_np(..., RENAME_EXCL)` on macOS,
+/// `renameat2(..., RENAME_NOREPLACE)` on Linux, `MoveFileExW(..., 0)` on Windows, with
+/// `hard_link` fallback) so filesystems without hardlinks (such as exFAT and FAT32) work
+/// out of the box and an existing `path` is never overwritten. Returns `Ok(true)` if
+/// `path` was created and `Ok(false)` if `path` already existed.
 pub fn atomic_write_if_absent(
     path: impl AsRef<Path>,
     bytes: &[u8],
     durability: Durability,
 ) -> Result<bool> {
     let target = path.as_ref();
-    if target.is_file() {
+    if fs::symlink_metadata(target).is_ok() {
         return Ok(false);
     }
     let mut staged = AtomicFile::new(target, durability)?;
@@ -298,6 +414,7 @@ pub struct AtomicFile {
     target: PathBuf,
     staging: PathBuf,
     pub(crate) file: Option<File>,
+    existing_perms: Option<fs::Permissions>,
     durability: Durability,
     committed: bool,
 }
@@ -305,21 +422,24 @@ pub struct AtomicFile {
 impl AtomicFile {
     /// Create a new exclusively opened sibling `.part` staging file in `target`'s parent
     /// directory (creating missing parent directories first).
+    ///
+    /// When `target` already exists as a regular file, its permission bits (for example
+    /// `0o600` credential files) are preserved on the staged replacement.
     pub fn new(target: impl AsRef<Path>, durability: Durability) -> Result<Self> {
         let target = target.as_ref().to_path_buf();
         let leaf = validate_target_name("AtomicFile::new", &target)?.to_owned();
         let parent = effective_parent(&target).to_path_buf();
         map_io(fs::create_dir_all(&parent), "create_dir_all", &parent)?;
 
+        let existing_perms = fs::symlink_metadata(&target)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.permissions());
+
         let staged_res = create_unique_staging(
             "AtomicFile::new",
             || next_staging_path(&parent, &leaf, "part"),
-            |candidate| {
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(candidate)
-            },
+            |candidate| open_new_staging_file(candidate, existing_perms.as_ref()),
         );
         let (staging, file) = staged_res?;
 
@@ -327,6 +447,7 @@ impl AtomicFile {
             target,
             staging,
             file: Some(file),
+            existing_perms,
             durability,
             committed: false,
         })
@@ -347,6 +468,9 @@ impl AtomicFile {
     /// Flush according to the configured [`Durability`], close the handle, and
     /// atomically replace [`target_path`](Self::target_path).
     pub fn commit(mut self) -> Result<()> {
+        if let Some(ref perms) = self.existing_perms {
+            apply_existing_file_perms(&self.staging, perms.clone())?;
+        }
         if let Some(ref file) = self.file {
             sync_file(file, self.durability)?;
         }
@@ -357,7 +481,7 @@ impl AtomicFile {
         Ok(())
     }
 
-    /// Flush, close, and publish via `hard_link` only if [`target_path`](Self::target_path)
+    /// Flush, close, and publish atomically only if [`target_path`](Self::target_path)
     /// does not already exist.
     ///
     /// Returns `Ok(true)` if published or `Ok(false)` if the destination already existed.
@@ -366,7 +490,7 @@ impl AtomicFile {
             sync_file(file, self.durability)?;
         }
         self.file = None;
-        let res = publish_hardlink_if_absent(&self.staging, &self.target);
+        let res = publish_if_absent(&self.staging, &self.target);
         let _ = unlink_retry(&self.staging);
         self.committed = true;
         let created = res?;
@@ -377,20 +501,239 @@ impl AtomicFile {
     }
 }
 
+#[cfg(unix)]
+fn open_new_staging_file(
+    candidate: &Path,
+    existing_perms: Option<&fs::Permissions>,
+) -> io::Result<File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    if let Some(perms) = existing_perms {
+        // Ensure owner-write while staging without widening restrictive group/other bits
+        // (`0o600` stays `0o600` from creation; `0o400` stages at `0o600` and restores
+        // `0o400` in `commit`).
+        opts.mode((perms.mode() & 0o7777) | 0o200);
+    }
+    opts.open(candidate)
+}
+
+#[cfg(windows)]
+fn open_new_staging_file(
+    candidate: &Path,
+    _existing_perms: Option<&fs::Permissions>,
+) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(candidate)
+}
+
+fn apply_existing_file_perms(staging: &Path, perms: fs::Permissions) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let exact = fs::Permissions::from_mode(perms.mode() & 0o7777);
+        map_io(
+            fs::set_permissions(staging, exact),
+            "AtomicFile::chmod",
+            staging,
+        )?;
+    }
+    #[cfg(windows)]
+    {
+        let _ = (staging, perms);
+    }
+    Ok(())
+}
+
+/// Publish `staging` to `target` without overwriting an existing `target`.
+///
+/// Tries native no-overwrite rename first (`renamex_np(RENAME_EXCL)` on macOS,
+/// `renameat2(RENAME_NOREPLACE)` on Linux, `MoveFileExW(..., 0)` on Windows), falling back
+/// to `hard_link` only if the kernel reports no-overwrite rename as unsupported.
+pub(crate) fn publish_if_absent(staging: &Path, target: &Path) -> Result<bool> {
+    if fs::symlink_metadata(target).is_ok() {
+        return Ok(false);
+    }
+    let rename_res = sys_rename_noreplace(staging, target);
+    finish_noreplace_publish(rename_res, staging, target, || {
+        publish_hardlink_if_absent(staging, target)
+    })
+}
+
+pub(crate) fn finish_noreplace_publish(
+    res: io::Result<()>,
+    staging: &Path,
+    target: &Path,
+    fallback: impl FnOnce() -> Result<bool>,
+) -> Result<bool> {
+    match res {
+        Ok(()) => Ok(true),
+        Err(err) if is_already_exists_link_err(&err, target) => Ok(false),
+        Err(err) if is_noreplace_unsupported_err(&err) => fallback(),
+        Err(err) => Err(OsError::io_pair("rename_noreplace", staging, target, err)),
+    }
+}
+
+pub(crate) fn is_noreplace_unsupported_err(err: &io::Error) -> bool {
+    matches!(err.kind(), io::ErrorKind::Unsupported)
+        || matches!(err.raw_os_error(), Some(38 | 45 | 95))
+}
+
+#[cfg(target_os = "macos")]
+fn sys_rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let src_c = crate::clone::bytes_to_cstring(src.as_os_str().as_bytes())?;
+    let dst_c = crate::clone::bytes_to_cstring(dst.as_os_str().as_bytes())?;
+    // SAFETY: `src_c` and `dst_c` are valid NUL-terminated C strings that outlive the
+    // `renamex_np` syscall, and `RENAME_EXCL` refuses to overwrite an existing target.
+    #[expect(unsafe_code)]
+    let rc = unsafe { libc::renamex_np(src_c.as_ptr(), dst_c.as_ptr(), libc::RENAME_EXCL) };
+    crate::clone::check_zero_syscall(rc, io::Error::last_os_error())
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn finish_linux_renameat2(rc: i64, err: io::Error, einval: i32) -> io::Result<()> {
+    let rc_i32 = if rc == 0 { 0 } else { -1 };
+    if rc_i32 != 0 && err.raw_os_error() == Some(einval) {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    crate::clone::check_zero_syscall(rc_i32, err)
+}
+
+#[cfg(target_os = "linux")]
+fn sys_rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let src_c = crate::clone::bytes_to_cstring(src.as_os_str().as_bytes())?;
+    let dst_c = crate::clone::bytes_to_cstring(dst.as_os_str().as_bytes())?;
+    // SAFETY: `src_c` and `dst_c` are valid NUL-terminated C strings and `SYS_renameat2`
+    // with `AT_FDCWD` and `RENAME_NOREPLACE` atomically publishes without overwriting.
+    #[expect(unsafe_code)]
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            src_c.as_ptr(),
+            libc::AT_FDCWD,
+            dst_c.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    finish_linux_renameat2(rc, io::Error::last_os_error(), libc::EINVAL)
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn sys_rename_noreplace(_src: &Path, _dst: &Path) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// Prefix an absolute UTF-16 Windows path with `\\?\` (or `\\?\UNC\` for `\\server\share`)
+/// so raw Win32 calls such as `MoveFileExW` and `GetVolumePathNameW` bypass the legacy
+/// 260-character `MAX_PATH` ceiling. Returns a NUL-terminated UTF-16 buffer.
+#[cfg(any(windows, test))]
+pub(crate) fn win32_verbatim_wide(abs_wide: &[u16]) -> Vec<u16> {
+    const BSLASH: u16 = b'\\' as u16;
+    const QMARK: u16 = b'?' as u16;
+    const DOT: u16 = b'.' as u16;
+
+    let mut out = Vec::with_capacity(abs_wide.len() + 9);
+    if abs_wide.starts_with(&[BSLASH, BSLASH, QMARK, BSLASH])
+        || abs_wide.starts_with(&[BSLASH, BSLASH, DOT, BSLASH])
+    {
+        out.extend_from_slice(abs_wide);
+    } else if let Some(unc_tail) = abs_wide.strip_prefix(&[BSLASH, BSLASH]) {
+        out.extend_from_slice(&[
+            BSLASH,
+            BSLASH,
+            QMARK,
+            BSLASH,
+            b'U' as u16,
+            b'N' as u16,
+            b'C' as u16,
+            BSLASH,
+        ]);
+        out.extend_from_slice(unc_tail);
+    } else {
+        out.extend_from_slice(&[BSLASH, BSLASH, QMARK, BSLASH]);
+        out.extend_from_slice(abs_wide);
+    }
+    out.push(0);
+    out
+}
+
+#[cfg(windows)]
+pub(crate) fn encode_win32_verbatim_path(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let abs = std::path::absolute(path)?;
+    let raw: Vec<u16> = abs.as_os_str().encode_wide().collect();
+    Ok(win32_verbatim_wide(&raw))
+}
+
+#[cfg(windows)]
+fn sys_rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let src_w = encode_win32_verbatim_path(src)?;
+    let dst_w = encode_win32_verbatim_path(dst)?;
+    run_platform_retry(|| {
+        // SAFETY: `src_w` and `dst_w` are NUL-terminated UTF-16 buffers outliving the call,
+        // and `dwFlags = 0` omits `MOVEFILE_REPLACE_EXISTING` so existing targets fail
+        // with `ERROR_ALREADY_EXISTS` / `ERROR_FILE_EXISTS` (`ErrorKind::AlreadyExists`).
+        #[expect(unsafe_code)]
+        let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), 0) };
+        crate::qos::check_win_bool(ok, io::Error::last_os_error())
+    })
+}
+
 pub(crate) fn publish_hardlink_if_absent(staging: &Path, target: &Path) -> Result<bool> {
-    if target.is_file() {
+    if fs::symlink_metadata(target).is_ok() {
         return Ok(false);
     }
     match fs::hard_link(staging, target) {
         Ok(()) => Ok(true),
         Err(err) if is_already_exists_link_err(&err, target) => Ok(false),
+        Err(err) if is_hardlink_unsupported_err(&err, target) => {
+            publish_claim_and_rename_if_absent(staging, target)
+        }
         Err(err) => Err(OsError::io_pair("hard_link", staging, target, err)),
+    }
+}
+
+pub(crate) fn is_hardlink_unsupported_err(err: &io::Error, target: &Path) -> bool {
+    is_noreplace_unsupported_err(err)
+        || (err.kind() == io::ErrorKind::PermissionDenied && fs::symlink_metadata(target).is_err())
+}
+
+pub(crate) fn publish_claim_and_rename_if_absent(staging: &Path, target: &Path) -> Result<bool> {
+    let claim = OpenOptions::new().write(true).create_new(true).open(target);
+    finish_claim_and_rename(claim.map(drop), staging, target, || {
+        run_platform_retry(|| fs::rename(staging, target))
+    })
+}
+
+pub(crate) fn finish_claim_and_rename(
+    claim_res: io::Result<()>,
+    staging: &Path,
+    target: &Path,
+    rename_fn: impl FnOnce() -> io::Result<()>,
+) -> Result<bool> {
+    match claim_res {
+        Ok(()) => match rename_fn() {
+            Ok(()) => Ok(true),
+            Err(err) => {
+                let _ = unlink_retry(target);
+                Err(OsError::io_pair("claim_rename", staging, target, err))
+            }
+        },
+        Err(err) if is_already_exists_link_err(&err, target) => Ok(false),
+        Err(err) => Err(OsError::io_pair("claim_create_new", staging, target, err)),
     }
 }
 
 pub(crate) fn is_already_exists_link_err(err: &io::Error, target: &Path) -> bool {
     err.kind() == io::ErrorKind::AlreadyExists
-        || (err.kind() == io::ErrorKind::PermissionDenied && target.is_file())
+        || (err.kind() == io::ErrorKind::PermissionDenied && fs::symlink_metadata(target).is_ok())
 }
 
 impl Write for AtomicFile {
@@ -472,7 +815,11 @@ impl AtomicDir {
                 path: self.target.clone(),
             });
         }
-        let rename_res = run_platform_retry(|| fs::rename(&self.staging, &self.target));
+        sync_tree_contents(&self.staging, self.durability)?;
+        let rename_res =
+            finish_noreplace_dir_rename(sys_rename_noreplace(&self.staging, &self.target), || {
+                run_platform_retry(|| fs::rename(&self.staging, &self.target))
+            });
         finish_dir_commit_new(&self.staging, &self.target, rename_res)?;
         self.committed = true;
         sync_parent_dir(&self.target, self.durability)?;
@@ -486,6 +833,7 @@ impl AtomicDir {
     /// path, moves the staging directory into place, removes the backup, and restores the
     /// backup if placing the staging directory fails.
     pub fn commit_replace(mut self) -> Result<()> {
+        sync_tree_contents(&self.staging, self.durability)?;
         if fs::symlink_metadata(&self.target).is_err() {
             let rename_res = run_platform_retry(|| fs::rename(&self.staging, &self.target));
             map_io_pair(
@@ -510,6 +858,17 @@ impl AtomicDir {
         let _ = crate::seal::remove_sealed_all(&backup);
         sync_parent_dir(&self.target, self.durability)?;
         Ok(())
+    }
+}
+
+pub(crate) fn finish_noreplace_dir_rename(
+    res: io::Result<()>,
+    fallback: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(err) if is_noreplace_unsupported_err(&err) => fallback(),
+        Err(err) => Err(err),
     }
 }
 

@@ -4,33 +4,33 @@
 //! [`clone_file`] and [`clone_tree`] walk four tiers from cheapest to universal:
 //! 1. macOS APFS `clonefile` (single file and whole directory).
 //! 2. Linux `ioctl(FICLONE)` (`btrfs`, `XFS`, `bcachefs`) and Windows ReFS
-//!    `FSCTL_DUPLICATE_EXTENTS_TO_FILE`.
+//!    `FSCTL_DUPLICATE_EXTENTS_TO_FILE` (queried dynamically for volume cluster size and
+//!    staged via sibling `.part` files).
 //! 3. Hardlink (`std::fs::hard_link`) to sealed read-only store blobs when permitted by
-//!    [`CloneOptions::allow_hardlink`].
-//! 4. Staged buffered byte copy.
-//!
-//! Unsupported CoW filesystems (`ENOTSUP`, `EOPNOTSUPP`, `EINVAL`, `ENOSYS`, `EXDEV`,
-//! Windows `ERROR_INVALID_FUNCTION` / `ERROR_NOT_SUPPORTED`) are cached per mount device
-//! ID in [`CloneCache`] so unsupported volumes probe once rather than failing a syscall
-//! per file.
+//!    [`CloneMode`].
+//! 4. Staged buffered byte copy (or direct copy inside an already-private [`AtomicDir`]).
 
 use std::fmt;
-use std::fs;
-#[cfg(any(target_os = "linux", windows))]
-use std::fs::{File, OpenOptions};
+#[cfg(any(target_os = "linux", windows, test))]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::atomic::{AtomicDir, AtomicFile, Durability, effective_parent};
+#[cfg(any(target_os = "linux", windows, test))]
+use crate::atomic::{
+    create_unique_staging, next_staging_path, publish_if_absent, unlink_retry, validate_target_name,
+};
 use crate::error::{OsError, Result, map_io, map_io_pair};
 use crate::io::open_readonly_shared;
 
 const CACHE_SLOTS: usize = 64;
 const PROBE_WINDOW: usize = 4;
 const COPY_BUF_LEN: usize = 64 * 1024;
-/// Maximum byte span passed in a single ReFS `FSCTL_DUPLICATE_EXTENTS_TO_FILE` request (`1 GiB`).
-pub const REFS_MAX_CHUNK_BYTES: u64 = 1 << 30;
+#[cfg(windows)]
+const REFS_MAX_CHUNK_BYTES: u64 = 1 << 30;
 
 static GLOBAL_CLONE_CACHE: CloneCache = CloneCache::new();
 
@@ -64,60 +64,58 @@ impl fmt::Display for MadeRung {
     }
 }
 
-/// Allowed materialisation rungs for [`clone_file`] and [`clone_tree`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct CloneOptions {
-    /// Permit Tier 1/2 copy-on-write cloning.
-    pub allow_clone: bool,
-    /// Permit Tier 3 hardlinking (must be `false` when the destination will be mutated).
-    pub allow_hardlink: bool,
-    /// Permit Tier 4 buffered byte copying.
-    pub allow_copy: bool,
+/// Materialisation sharing and permission mode for [`clone_file`] and [`clone_tree`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CloneMode {
+    /// Immutable destination (`0o444` / `0o555` or source read-only): tries copy-on-write
+    /// clone, then `hard_link`, then buffered byte copy.
+    ReadOnly,
+    /// Read-only executable destination (`0o555` on Unix, read-only on Windows): tries
+    /// copy-on-write clone, permits `hard_link` strictly on Windows (where executable
+    /// status does not mutate a shared POSIX inode), and falls back to buffered byte copy.
+    ReadOnlyExecutable,
+    /// Mutable destination: tries copy-on-write clone then buffered byte copy (never
+    /// `hard_link`) and ensures owner-write permissions (`0o644` / `0o755` on Unix,
+    /// cleared `FILE_ATTRIBUTE_READONLY` on Windows).
+    #[default]
+    Writable,
 }
 
-impl CloneOptions {
-    /// Rung policy for immutable/sealed destinations (`Clone`, `Hardlink`, `Copy`).
-    pub const READONLY: Self = Self {
-        allow_clone: true,
-        allow_hardlink: true,
-        allow_copy: true,
-    };
-
-    /// Rung policy for mutable destinations (`Clone`, `Copy`; skips `Hardlink`).
-    pub const WRITABLE: Self = Self {
-        allow_clone: true,
-        allow_hardlink: false,
-        allow_copy: true,
-    };
-
-    /// Select [`Self::WRITABLE`] when `writable` is `true` and [`Self::READONLY`] otherwise.
+impl CloneMode {
+    /// Return the canonical lowercase mode name (`"readonly"`, `"readonly_executable"`, or
+    /// `"writable"`).
     #[inline]
-    pub const fn for_writable(writable: bool) -> Self {
-        if writable {
-            Self::WRITABLE
-        } else {
-            Self::READONLY
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "readonly",
+            Self::ReadOnlyExecutable => "readonly_executable",
+            Self::Writable => "writable",
         }
     }
 
-    /// Return the cheapest rung enabled in this option set, or `None` if all are disabled.
     #[inline]
-    pub const fn cheapest_enabled(self) -> Option<MadeRung> {
-        if self.allow_clone {
-            Some(MadeRung::Clone)
-        } else if self.allow_hardlink {
-            Some(MadeRung::Hardlink)
-        } else if self.allow_copy {
-            Some(MadeRung::Copy)
-        } else {
-            None
+    pub(crate) const fn allows_hardlink_on(self, is_windows: bool) -> bool {
+        match self {
+            Self::ReadOnly => true,
+            Self::ReadOnlyExecutable => is_windows,
+            Self::Writable => false,
         }
+    }
+
+    #[inline]
+    pub(crate) const fn allows_hardlink(self) -> bool {
+        self.allows_hardlink_on(cfg!(windows))
+    }
+
+    #[inline]
+    pub(crate) const fn is_writable(self) -> bool {
+        matches!(self, Self::Writable)
     }
 }
 
-impl Default for CloneOptions {
-    fn default() -> Self {
-        Self::WRITABLE
+impl fmt::Display for CloneMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -131,23 +129,21 @@ const fn splitmix64(mut x: u64) -> u64 {
 
 /// Lock-free fixed-size cache recording mount device IDs that do not support CoW cloning.
 #[derive(Debug)]
-pub struct CloneCache {
+pub(crate) struct CloneCache {
     zero_unsupported: AtomicBool,
     slots: [AtomicU64; CACHE_SLOTS],
 }
 
 impl CloneCache {
-    /// Create an empty `const`-initializable CoW capability cache.
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             zero_unsupported: AtomicBool::new(false),
             slots: [const { AtomicU64::new(0) }; CACHE_SLOTS],
         }
     }
 
-    /// Return `true` if `dev_id` was previously marked as not supporting CoW cloning.
     #[inline]
-    pub fn is_unsupported(&self, dev_id: u64) -> bool {
+    pub(crate) fn is_unsupported(&self, dev_id: u64) -> bool {
         let base = (splitmix64(dev_id) as usize) & (CACHE_SLOTS - 1);
         self.is_unsupported_at(dev_id, base)
     }
@@ -172,9 +168,8 @@ impl CloneCache {
         false
     }
 
-    /// Record that mount `dev_id` does not support CoW cloning.
     #[inline]
-    pub fn mark_unsupported(&self, dev_id: u64) {
+    pub(crate) fn mark_unsupported(&self, dev_id: u64) {
         let base = (splitmix64(dev_id) as usize) & (CACHE_SLOTS - 1);
         self.mark_unsupported_at(dev_id, base);
     }
@@ -205,10 +200,9 @@ impl Default for CloneCache {
     }
 }
 
-/// Round `len` up to the next multiple of power-of-two `cluster_size` (saturating at
-/// `i64::MAX as u64` for Win32 `LONGLONG` extent offsets).
+#[cfg(any(windows, test))]
 #[inline]
-pub const fn align_up_cluster(len: u64, cluster_size: u64) -> u64 {
+pub(crate) const fn align_up_cluster(len: u64, cluster_size: u64) -> u64 {
     let cluster = if cluster_size == 0 || !cluster_size.is_power_of_two() {
         4096
     } else {
@@ -254,10 +248,22 @@ pub(crate) fn duplicate_extents_chunks(
     Ok(())
 }
 
+/// Classify POSIX `errno` values that indicate filesystem-wide lack of CoW support.
+///
+/// Note that on macOS `clonefile(2)`, `EINVAL` means invalid path/flag arguments (such as
+/// cloning a directory into itself) rather than an unsupported volume, so `EINVAL` is
+/// treated as unsupported strictly on Linux `ioctl(FICLONE)`.
 #[cfg(any(unix, test))]
 pub(crate) fn is_posix_cow_unsupported_errno(raw: Option<i32>) -> bool {
     match raw {
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
+        Some(code) => {
+            code == libc::ENOTSUP
+                || code == libc::EOPNOTSUPP
+                || code == libc::ENOSYS
+                || code == libc::EXDEV
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
         Some(code) => {
             code == libc::ENOTSUP
                 || code == libc::EOPNOTSUPP
@@ -266,7 +272,7 @@ pub(crate) fn is_posix_cow_unsupported_errno(raw: Option<i32>) -> bool {
                 || code == libc::EXDEV
         }
         #[cfg(not(unix))]
-        Some(code) => matches!(code, 18 | 22 | 38 | 45 | 95),
+        Some(code) => matches!(code, 18 | 38 | 45 | 95),
         None => false,
     }
 }
@@ -276,23 +282,25 @@ pub(crate) const fn is_windows_cow_unsupported_code(raw: Option<i32>) -> bool {
     matches!(raw, Some(1 | 17 | 50 | 87))
 }
 
-/// Materialise `src` at `dst` using the cheapest allowed rung in `options`.
+/// Materialise `src` at `dst` using the cheapest rung permitted by `mode`.
 ///
-/// Refuses with [`OsError::DestinationExists`] if `dst` already exists, and returns the
-/// [`MadeRung`] achieved (`Clone`, `Hardlink`, or `Copy`).
+/// Follows `src` if `src` is a symlink so all three rungs (`Clone`, `Hardlink`, `Copy`)
+/// produce the target regular file consistently. Refuses with
+/// [`OsError::DestinationExists`] if `dst` already exists, and returns the [`MadeRung`]
+/// achieved.
 pub fn clone_file(
     src: impl AsRef<Path>,
     dst: impl AsRef<Path>,
-    options: CloneOptions,
+    mode: CloneMode,
 ) -> Result<MadeRung> {
-    clone_file_with_cache(src.as_ref(), dst.as_ref(), options, &GLOBAL_CLONE_CACHE)
+    clone_file_with_cache(src.as_ref(), dst.as_ref(), mode, true, &GLOBAL_CLONE_CACHE)
 }
 
-/// Materialise `src` at `dst` using an explicit [`CloneCache`] instance.
-pub fn clone_file_with_cache(
+pub(crate) fn clone_file_with_cache(
     src: &Path,
     dst: &Path,
-    options: CloneOptions,
+    mode: CloneMode,
+    try_clone: bool,
     cache: &CloneCache,
 ) -> Result<MadeRung> {
     if fs::symlink_metadata(dst).is_ok() {
@@ -300,14 +308,21 @@ pub fn clone_file_with_cache(
             path: dst.to_path_buf(),
         });
     }
-    if options.cheapest_enabled().is_none() {
-        return Err(OsError::NoAllowedRung {
-            src: src.to_path_buf(),
-            dst: dst.to_path_buf(),
-        });
-    }
 
-    let src_meta = map_io(fs::metadata(src), "clone_file::stat", src)?;
+    let lmeta = map_io(fs::symlink_metadata(src), "clone_file::lstat", src)?;
+    let resolved_buf;
+    let (effective_src, src_meta) = if lmeta.file_type().is_symlink() {
+        resolved_buf = map_io(fs::canonicalize(src), "clone_file::canonicalize", src)?;
+        let target_meta = map_io(
+            fs::metadata(&resolved_buf),
+            "clone_file::stat",
+            &resolved_buf,
+        )?;
+        (resolved_buf.as_path(), target_meta)
+    } else {
+        (src, lmeta)
+    };
+
     let dst_parent = effective_parent(dst);
     map_io(
         fs::create_dir_all(dst_parent),
@@ -317,27 +332,60 @@ pub fn clone_file_with_cache(
 
     let (src_dev, same_dev) = probe_same_device(&src_meta, dst_parent);
 
-    if options.allow_clone
+    if try_clone
         && same_dev
         && !src_dev.is_some_and(|d| cache.is_unsupported(d))
-        && try_platform_clone_file(src, dst, &src_meta, src_dev, cache)?
+        && try_platform_clone_file(effective_src, dst, &src_meta, mode, src_dev, cache)?
     {
         return Ok(MadeRung::Clone);
     }
 
-    if options.allow_hardlink && same_dev && try_hardlink_rung(src, dst)? {
+    if mode.allows_hardlink() && same_dev && try_hardlink_rung(effective_src, dst)? {
         return Ok(MadeRung::Hardlink);
     }
 
-    if options.allow_copy {
-        copy_file_staged(src, dst, &src_meta)?;
-        return Ok(MadeRung::Copy);
-    }
+    copy_file_staged(effective_src, dst, &src_meta, mode)?;
+    Ok(MadeRung::Copy)
+}
 
-    Err(OsError::NoAllowedRung {
-        src: src.to_path_buf(),
-        dst: dst.to_path_buf(),
-    })
+pub(crate) fn apply_cloned_file_permissions(
+    path: &Path,
+    src_meta: &fs::Metadata,
+    mode: CloneMode,
+    already_preserved: bool,
+) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let raw_mode = src_meta.permissions().mode() & 0o7777;
+        let desired = match mode {
+            CloneMode::ReadOnly => raw_mode,
+            CloneMode::ReadOnlyExecutable => (raw_mode & !0o222) | 0o555,
+            CloneMode::Writable => raw_mode | 0o200,
+        };
+        if !already_preserved || desired != raw_mode {
+            map_io(
+                fs::set_permissions(path, fs::Permissions::from_mode(desired)),
+                "clone_file::chmod",
+                path,
+            )?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = already_preserved;
+        let mut perms = src_meta.permissions();
+        if mode.is_writable() {
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                map_io(fs::set_permissions(path, perms), "clone_file::chmod", path)?;
+            }
+        } else if perms.readonly() {
+            map_io(fs::set_permissions(path, perms), "clone_file::chmod", path)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -385,20 +433,25 @@ pub(crate) fn check_zero_syscall(rc: i32, last_err: io::Error) -> io::Result<()>
 fn try_platform_clone_file(
     src: &Path,
     dst: &Path,
-    _src_meta: &fs::Metadata,
+    src_meta: &fs::Metadata,
+    mode: CloneMode,
     src_dev: Option<u64>,
     cache: &CloneCache,
 ) -> Result<bool> {
-    finish_cow_attempt(
+    let cloned = finish_cow_attempt(
         sys_clonefile_macos(src, dst),
         dst,
         src_dev,
         is_posix_cow_unsupported_errno,
         cache,
-    )
+    )?;
+    if cloned {
+        apply_cloned_file_permissions(dst, src_meta, mode, true)?;
+    }
+    Ok(cloned)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(unix, test))]
 pub(crate) fn bytes_to_cstring(bytes: &[u8]) -> io::Result<std::ffi::CString> {
     match std::ffi::CString::new(bytes) {
         Ok(c) => Ok(c),
@@ -420,25 +473,67 @@ fn sys_clonefile_macos(src: &Path, dst: &Path) -> io::Result<()> {
     check_zero_syscall(rc, io::Error::last_os_error())
 }
 
+#[cfg(any(target_os = "linux", windows, test))]
+fn open_cow_staging_file(candidate: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(candidate)
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) fn stage_and_publish_cow_file(
+    dst: &Path,
+    src_meta: &fs::Metadata,
+    mode: CloneMode,
+    dev_id: Option<u64>,
+    is_unsupported: fn(Option<i32>) -> bool,
+    cache: &CloneCache,
+    clone_into_staging: impl FnOnce(&Path, File) -> io::Result<()>,
+) -> Result<bool> {
+    let leaf = validate_target_name("clone_file::cow", dst)?;
+    let parent = effective_parent(dst);
+    let (staging, dst_file) = create_unique_staging(
+        "clone_file::cow_stage",
+        || next_staging_path(parent, leaf, "cow.part"),
+        open_cow_staging_file,
+    )?;
+    let clone_res = clone_into_staging(&staging, dst_file);
+    let cleaned = cleanup_created_cow_dst(clone_res, &staging, None);
+    let cloned = finish_cow_attempt(cleaned, dst, dev_id, is_unsupported, cache)?;
+    if !cloned {
+        return Ok(false);
+    }
+    if let Err(err) = apply_cloned_file_permissions(&staging, src_meta, mode, false) {
+        let _ = unlink_retry(&staging);
+        return Err(err);
+    }
+    let published = publish_if_absent(&staging, dst);
+    let _ = unlink_retry(&staging);
+    ensure_copy_created(published?, dst)?;
+    Ok(true)
+}
+
 #[cfg(target_os = "linux")]
 fn try_platform_clone_file(
     src: &Path,
     dst: &Path,
     src_meta: &fs::Metadata,
+    mode: CloneMode,
     src_dev: Option<u64>,
     cache: &CloneCache,
 ) -> Result<bool> {
     let src_file = open_readonly_shared(src)?;
-    let cow_res = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dst)
-        .and_then(|dst_file| {
-            let ioctl_res = sys_ficlone_linux(&src_file, &dst_file);
-            drop(dst_file);
-            cleanup_created_cow_dst(ioctl_res, dst, Some(src_meta.permissions()))
-        });
-    finish_cow_attempt(cow_res, dst, src_dev, is_posix_cow_unsupported_errno, cache)
+    stage_and_publish_cow_file(
+        dst,
+        src_meta,
+        mode,
+        src_dev,
+        is_posix_cow_unsupported_errno,
+        cache,
+        |_staging, dst_file| sys_ficlone_linux(&src_file, &dst_file),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -465,7 +560,7 @@ pub(crate) fn cleanup_created_cow_dst(
             Ok(())
         }
         Err(err) => {
-            let _ = crate::atomic::unlink_retry(dst);
+            let _ = unlink_retry(dst);
             Err(err)
         }
     }
@@ -496,11 +591,64 @@ fn volume_serial_of_handle(file: &File) -> Option<u64> {
     (ok != 0).then(|| u64::from(serial))
 }
 
+#[cfg(any(windows, test))]
+pub(crate) const fn cluster_size_from_win32(
+    root_ok: i32,
+    space_ok: i32,
+    sectors_per_cluster: u32,
+    bytes_per_sector: u32,
+) -> u64 {
+    if root_ok == 0 || space_ok == 0 {
+        return 4096;
+    }
+    let cluster = (sectors_per_cluster as u64).saturating_mul(bytes_per_sector as u64);
+    if cluster == 0 || !cluster.is_power_of_two() {
+        4096
+    } else {
+        cluster
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn query_volume_cluster_size(path: &Path) -> u64 {
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
+
+    let wide = crate::atomic::encode_win32_verbatim_path(path).unwrap_or_else(|_| vec![0]);
+    let mut root_buf = vec![0u16; wide.len() + 16];
+    // SAFETY: `wide` is NUL-terminated UTF-16 and `root_buf` is writable UTF-16 storage
+    // of length `root_buf.len()`.
+    #[expect(unsafe_code)]
+    let root_ok =
+        unsafe { GetVolumePathNameW(wide.as_ptr(), root_buf.as_mut_ptr(), root_buf.len() as u32) };
+    let mut sectors_per_cluster = 0u32;
+    let mut bytes_per_sector = 0u32;
+    let mut free_clusters = 0u32;
+    let mut total_clusters = 0u32;
+    let space_ok = if root_ok != 0 {
+        // SAFETY: `root_buf` was populated with a NUL-terminated volume root path when
+        // `root_ok != 0`, and all four output `u32` pointers reference initialized stack storage.
+        #[expect(unsafe_code)]
+        unsafe {
+            GetDiskFreeSpaceW(
+                root_buf.as_ptr(),
+                &raw mut sectors_per_cluster,
+                &raw mut bytes_per_sector,
+                &raw mut free_clusters,
+                &raw mut total_clusters,
+            )
+        }
+    } else {
+        0
+    };
+    cluster_size_from_win32(root_ok, space_ok, sectors_per_cluster, bytes_per_sector)
+}
+
 #[cfg(windows)]
 fn try_platform_clone_file(
     src: &Path,
     dst: &Path,
     src_meta: &fs::Metadata,
+    mode: CloneMode,
     _src_dev: Option<u64>,
     cache: &CloneCache,
 ) -> Result<bool> {
@@ -517,18 +665,20 @@ fn try_platform_clone_file(
         return Ok(false);
     }
 
+    let cluster_size = query_volume_cluster_size(src);
     let src_handle = src_file.as_raw_handle();
-    // ReFS supports 4 KiB and 64 KiB clusters; aligning up to 64 KiB satisfies both.
-    let cow_res = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(dst)
-        .and_then(|dst_file| {
+    stage_and_publish_cow_file(
+        dst,
+        src_meta,
+        mode,
+        vol,
+        is_windows_cow_unsupported_code,
+        cache,
+        |_staging, dst_file| {
             let dst_handle = dst_file.as_raw_handle();
-            let clone_res = duplicate_extents_chunks(
+            duplicate_extents_chunks(
                 src_meta.len(),
-                64 * 1024,
+                cluster_size,
                 REFS_MAX_CHUNK_BYTES,
                 |len| dst_file.set_len(len),
                 |off, count| {
@@ -539,9 +689,9 @@ fn try_platform_clone_file(
                         ByteCount: count,
                     };
                     let mut returned = 0u32;
-                    // SAFETY: `dst_handle` and `src_handle` remain open for the call, `req`
-                    // and `returned` are valid stack structs with exact byte sizes, and no
-                    // output buffer or `OVERLAPPED` structure is used.
+                    // SAFETY: `dst_handle` and `src_handle` remain open for the call, `req` and
+                    // `returned` are valid stack structs with exact byte sizes, and no output
+                    // buffer or `OVERLAPPED` structure is used.
                     #[expect(unsafe_code)]
                     let ok = unsafe {
                         DeviceIoControl(
@@ -557,11 +707,9 @@ fn try_platform_clone_file(
                     };
                     crate::qos::check_win_bool(ok, io::Error::last_os_error())
                 },
-            );
-            drop(dst_file);
-            cleanup_created_cow_dst(clone_res, dst, None)
-        });
-    finish_cow_attempt(cow_res, dst, vol, is_windows_cow_unsupported_code, cache)
+            )
+        },
+    )
 }
 
 pub(crate) fn try_hardlink_rung(src: &Path, dst: &Path) -> Result<bool> {
@@ -578,35 +726,75 @@ pub(crate) fn finish_hardlink_result(dst: &Path, res: io::Result<()>) -> Result<
     }
 }
 
-fn copy_file_staged(src: &Path, dst: &Path, src_meta: &fs::Metadata) -> Result<()> {
+fn copy_file_bytes_into(src: &Path, mut writer: impl Write, dst_label: &Path) -> Result<()> {
     let mut reader = open_readonly_shared(src)?;
-    let mut staged = AtomicFile::new(dst, Durability::Os)?;
-    let staging_path = staged.staging_path().to_path_buf();
     let mut buf = [0u8; COPY_BUF_LEN];
     loop {
         let n = map_io(reader.read(&mut buf), "clone_file::read", src)?;
         if n == 0 {
             break;
         }
-        map_io(
-            staged.write_all(&buf[..n]),
-            "clone_file::write",
-            &staging_path,
-        )?;
+        map_io(writer.write_all(&buf[..n]), "clone_file::write", dst_label)?;
     }
-    #[cfg(unix)]
-    {
-        map_io(
-            fs::set_permissions(&staging_path, src_meta.permissions()),
-            "clone_file::chmod",
-            &staging_path,
-        )?;
-    }
-    #[cfg(not(unix))]
-    let _ = src_meta;
+    Ok(())
+}
 
+fn copy_file_staged(
+    src: &Path,
+    dst: &Path,
+    src_meta: &fs::Metadata,
+    mode: CloneMode,
+) -> Result<()> {
+    let mut staged = AtomicFile::new(dst, Durability::Os)?;
+    let staging_path = staged.staging_path().to_path_buf();
+    copy_file_bytes_into(src, &mut staged, &staging_path)?;
+    apply_cloned_file_permissions(&staging_path, src_meta, mode, false)?;
     let created = staged.commit_if_absent()?;
     ensure_copy_created(created, dst)
+}
+
+pub(crate) struct PrivateDirClone<'a> {
+    pub(crate) mode: CloneMode,
+    pub(crate) try_clone: bool,
+    pub(crate) src_dev: Option<u64>,
+    pub(crate) same_dev: bool,
+    pub(crate) cache: &'a CloneCache,
+}
+
+/// Fast-path file materialisation inside an already-private [`AtomicDir`].
+pub(crate) fn materialise_file_in_private_dir(
+    src: &Path,
+    dst: &Path,
+    src_meta: &fs::Metadata,
+    ctx: &PrivateDirClone<'_>,
+) -> Result<MadeRung> {
+    if ctx.try_clone
+        && ctx.same_dev
+        && !ctx.src_dev.is_some_and(|d| ctx.cache.is_unsupported(d))
+        && try_platform_clone_file(src, dst, src_meta, ctx.mode, ctx.src_dev, ctx.cache)?
+    {
+        return Ok(MadeRung::Clone);
+    }
+
+    if ctx.mode.allows_hardlink() && ctx.same_dev && try_hardlink_rung(src, dst)? {
+        return Ok(MadeRung::Hardlink);
+    }
+
+    // Inside an already-private `AtomicDir`, use `create(true).truncate(true)` rather than
+    // `create_new(true)` because macOS ExFAT/FAT32/SMB VFS drivers synthesize AppleDouble
+    // `._<name>` sidecars when `<name>` is written/chmodded before `readdir` visits `._<name>`.
+    let out = map_io(
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(dst),
+        "clone_tree::create_file",
+        dst,
+    )?;
+    copy_file_bytes_into(src, out, dst)?;
+    apply_cloned_file_permissions(dst, src_meta, ctx.mode, false)?;
+    Ok(MadeRung::Copy)
 }
 
 pub(crate) fn ensure_copy_created(created: bool, dst: &Path) -> Result<()> {
@@ -619,27 +807,168 @@ pub(crate) fn ensure_copy_created(created: bool, dst: &Path) -> Result<()> {
     }
 }
 
-/// Materialise a file or whole directory tree `src` at `dst` using the cheapest allowed
-/// rung in `options`.
+/// Resolve `dst` against its deepest existing ancestor without creating directories on
+/// disk, so we can detect `dst` inside `src` before `create_dir_all` mutates `src`.
+pub(crate) fn resolve_nonexistent_path(path: &Path) -> Result<PathBuf> {
+    resolve_nonexistent_path_with(path, std::env::current_dir, |p| fs::canonicalize(p))
+}
+
+pub(crate) fn resolve_nonexistent_path_with(
+    path: &Path,
+    current_dir_fn: impl FnOnce() -> io::Result<PathBuf>,
+    canonicalize_fn: impl Fn(&Path) -> io::Result<PathBuf>,
+) -> Result<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        map_io(current_dir_fn(), "clone_tree::current_dir", path)?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::ParentDir => {
+                let _ = normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = normalized.as_path();
+    loop {
+        if let Ok(canon) = canonicalize_fn(cursor) {
+            let mut out = canon;
+            for part in tail.iter().rev() {
+                out.push(part);
+            }
+            return Ok(out);
+        }
+        let Some(name) = cursor.file_name() else {
+            return Ok(normalized);
+        };
+        tail.push(name.to_os_string());
+        cursor = effective_parent(cursor);
+    }
+}
+
+fn ensure_dst_not_inside_src(src: &Path, dst: &Path) -> Result<()> {
+    let src_canon = map_io(fs::canonicalize(src), "clone_tree::canonicalize_src", src)?;
+    let dst_resolved = resolve_nonexistent_path(dst)?;
+    if dst_resolved.starts_with(&src_canon) {
+        return Err(OsError::InvalidPath {
+            op: "clone_tree",
+            path: dst.to_path_buf(),
+            reason: "destination path lies inside source directory",
+        });
+    }
+    Ok(())
+}
+
+fn apply_tree_dir_permissions(
+    dir_path: &Path,
+    src_perms: &fs::Permissions,
+    ensure_writable: bool,
+) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let raw_mode = src_perms.mode() & 0o7777;
+        let desired = if ensure_writable {
+            raw_mode | 0o700
+        } else {
+            raw_mode
+        };
+        map_io(
+            fs::set_permissions(dir_path, fs::Permissions::from_mode(desired)),
+            "clone_tree::chmod_dir",
+            dir_path,
+        )?;
+    }
+    #[cfg(windows)]
+    {
+        let mut perms = src_perms.clone();
+        if ensure_writable {
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                map_io(
+                    fs::set_permissions(dir_path, perms),
+                    "clone_tree::chmod_dir",
+                    dir_path,
+                )?;
+            }
+        } else if perms.readonly() {
+            map_io(
+                fs::set_permissions(dir_path, perms),
+                "clone_tree::chmod_dir",
+                dir_path,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn apply_cloned_tree_mode(root: &Path, mode: CloneMode) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if mode == CloneMode::ReadOnly {
+        return Ok(());
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if mode.is_writable() {
+            let dir_meta = map_io(fs::symlink_metadata(&dir), "clone_tree::lstat", &dir)?;
+            let dir_mode = dir_meta.permissions().mode() & 0o7777;
+            if (dir_mode & 0o700) != 0o700 {
+                map_io(
+                    fs::set_permissions(&dir, fs::Permissions::from_mode(dir_mode | 0o700)),
+                    "clone_tree::unseal_dir",
+                    &dir,
+                )?;
+            }
+        }
+        let iter = map_io(fs::read_dir(&dir), "clone_tree::read_dir", &dir)?;
+        for entry_res in iter {
+            let entry = map_io(entry_res, "clone_tree::entry", &dir)?;
+            let child = entry.path();
+            let meta = map_io(
+                fs::symlink_metadata(&child),
+                "clone_tree::child_lstat",
+                &child,
+            )?;
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(child);
+            } else {
+                apply_cloned_file_permissions(&child, &meta, mode, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Materialise a file or whole directory tree `src` at `dst` using the cheapest rung
+/// permitted by `mode`.
 ///
-/// On macOS APFS with `options.allow_clone`, clones the entire directory tree in one
-/// `clonefile` syscall. Otherwise builds the tree inside a sibling [`AtomicDir`],
-/// preserving symlinks without following them and cloning each regular file through
-/// [`clone_file`], then atomically publishes into `dst`. Returns the highest-cost
+/// Refuses with [`OsError::InvalidPath`] if `dst` lies inside `src` and
+/// [`OsError::DestinationExists`] if `dst` already exists. Returns the highest-cost
 /// [`MadeRung`] used across the tree.
 pub fn clone_tree(
     src: impl AsRef<Path>,
     dst: impl AsRef<Path>,
-    options: CloneOptions,
+    mode: CloneMode,
 ) -> Result<MadeRung> {
-    clone_tree_with_cache(src.as_ref(), dst.as_ref(), options, &GLOBAL_CLONE_CACHE)
+    clone_tree_with_cache(src.as_ref(), dst.as_ref(), mode, true, &GLOBAL_CLONE_CACHE)
 }
 
-/// Materialise `src` at `dst` using an explicit [`CloneCache`] instance.
-pub fn clone_tree_with_cache(
+pub(crate) fn clone_tree_with_cache(
     src: &Path,
     dst: &Path,
-    options: CloneOptions,
+    mode: CloneMode,
+    try_clone: bool,
     cache: &CloneCache,
 ) -> Result<MadeRung> {
     if fs::symlink_metadata(dst).is_ok() {
@@ -647,17 +976,13 @@ pub fn clone_tree_with_cache(
             path: dst.to_path_buf(),
         });
     }
-    let Some(empty_rung) = options.cheapest_enabled() else {
-        return Err(OsError::NoAllowedRung {
-            src: src.to_path_buf(),
-            dst: dst.to_path_buf(),
-        });
-    };
 
     let src_meta = map_io(fs::symlink_metadata(src), "clone_tree::lstat", src)?;
     if !src_meta.is_dir() {
-        return clone_file_with_cache(src, dst, options, cache);
+        return clone_file_with_cache(src, dst, mode, try_clone, cache);
     }
+
+    ensure_dst_not_inside_src(src, dst)?;
 
     let dst_parent = effective_parent(dst);
     map_io(
@@ -666,10 +991,12 @@ pub fn clone_tree_with_cache(
         dst_parent,
     )?;
 
+    let ensure_writable = mode.is_writable();
+    let (src_dev, same_dev) = probe_same_device(&src_meta, dst_parent);
+
     #[cfg(target_os = "macos")]
     {
-        let (src_dev, same_dev) = probe_same_device(&src_meta, dst_parent);
-        if options.allow_clone
+        if try_clone
             && same_dev
             && !src_dev.is_some_and(|d| cache.is_unsupported(d))
             && finish_cow_attempt(
@@ -680,14 +1007,25 @@ pub fn clone_tree_with_cache(
                 cache,
             )?
         {
+            apply_cloned_tree_mode(dst, mode)?;
             return Ok(MadeRung::Clone);
         }
     }
 
     let staged = AtomicDir::new(dst, Durability::Os)?;
+    let mut dirs_to_mode: Vec<(PathBuf, fs::Permissions)> =
+        vec![(staged.staging_path().to_path_buf(), src_meta.permissions())];
     let mut stack: Vec<(PathBuf, PathBuf)> =
         vec![(src.to_path_buf(), staged.staging_path().to_path_buf())];
     let mut worst: Option<MadeRung> = None;
+
+    let walk_ctx = PrivateDirClone {
+        mode,
+        try_clone,
+        src_dev,
+        same_dev,
+        cache,
+    };
 
     while let Some((src_dir, dst_dir)) = stack.pop() {
         let iter = map_io(fs::read_dir(&src_dir), "clone_tree::read_dir", &src_dir)?;
@@ -709,9 +1047,15 @@ pub fn clone_tree_with_cache(
                     "clone_tree::mkdir_child",
                     &dst_child,
                 )?;
+                dirs_to_mode.push((dst_child.clone(), child_meta.permissions()));
                 stack.push((src_child, dst_child));
             } else {
-                let rung = clone_file_with_cache(&src_child, &dst_child, options, cache)?;
+                let rung = materialise_file_in_private_dir(
+                    &src_child,
+                    &dst_child,
+                    &child_meta,
+                    &walk_ctx,
+                )?;
                 worst = Some(match worst {
                     Some(prev) if prev >= rung => prev,
                     _ => rung,
@@ -720,8 +1064,12 @@ pub fn clone_tree_with_cache(
         }
     }
 
+    for (dir_path, perms) in dirs_to_mode.iter().rev() {
+        apply_tree_dir_permissions(dir_path, perms, ensure_writable)?;
+    }
+
     staged.commit_new()?;
-    Ok(worst.unwrap_or(empty_rung))
+    Ok(worst.unwrap_or(MadeRung::Copy))
 }
 
 #[cfg(unix)]

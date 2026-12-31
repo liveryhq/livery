@@ -5,9 +5,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use livery_os::{AtomicDir, AtomicFile, CloneCache, Host, LockFile, LockOptions};
+use livery_os::{AtomicDir, AtomicFile, Host, LockFile, LockOptions, UtcTimestamp};
 use pyo3::basic::CompareOp;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes};
 
@@ -364,6 +364,21 @@ impl PyAtomicDir {
             .is_none()
     }
 
+    fn commit(&self, py: Python<'_>) -> PyResult<()> {
+        let taken = self.take_open()?;
+        let replace = self.replace;
+        map_os(
+            py,
+            py.detach(|| {
+                if replace {
+                    taken.commit_replace()
+                } else {
+                    taken.commit_new()
+                }
+            }),
+        )
+    }
+
     fn commit_new(&self, py: Python<'_>) -> PyResult<()> {
         let taken = self.take_open()?;
         map_os(py, py.detach(|| taken.commit_new()))
@@ -432,38 +447,7 @@ impl PyAtomicDir {
     }
 }
 
-/// Lock-free per-mount capability cache recording device IDs without CoW support.
-#[pyclass(name = "CloneCache", module = "livery.os", frozen)]
-pub(crate) struct PyCloneCache {
-    pub(crate) inner: CloneCache,
-}
-
-#[pymethods]
-impl PyCloneCache {
-    #[new]
-    fn new() -> Self {
-        Self {
-            inner: CloneCache::new(),
-        }
-    }
-
-    fn is_unsupported(&self, dev_id: i128) -> PyResult<bool> {
-        let id = parse_non_negative_u64(dev_id, "dev_id")?;
-        Ok(self.inner.is_unsupported(id))
-    }
-
-    fn mark_unsupported(&self, dev_id: i128) -> PyResult<()> {
-        let id = parse_non_negative_u64(dev_id, "dev_id")?;
-        self.inner.mark_unsupported(id);
-        Ok(())
-    }
-
-    fn __repr__(&self) -> &'static str {
-        "CloneCache()"
-    }
-}
-
-/// Cross-process token-verified lockfile with PID-reuse-safe dead-holder recovery.
+/// Kernel-backed cross-process lockfile (`std::fs::File::try_lock`).
 #[pyclass(name = "LockFile", module = "livery.os", frozen)]
 pub(crate) struct PyLockFile {
     path: PathBuf,
@@ -477,16 +461,11 @@ impl PyLockFile {
         path: PathBuf,
         token: Option<&Bound<'_, PyAny>>,
         timeout: f64,
-        stale_after: Option<f64>,
         initial_backoff: f64,
         max_backoff: f64,
     ) -> PyResult<Self> {
         let opts = LockOptions {
             timeout: parse_duration_secs(timeout, "timeout")?,
-            stale_after: match stale_after {
-                Some(s) => Some(parse_duration_secs(s, "stale_after")?),
-                None => None,
-            },
             initial_backoff: parse_duration_secs(initial_backoff, "initial_backoff")?,
             max_backoff: parse_duration_secs(max_backoff, "max_backoff")?,
         };
@@ -516,47 +495,29 @@ impl PyLockFile {
 #[pymethods]
 impl PyLockFile {
     #[new]
-    #[pyo3(signature = (path, *, token = None, timeout = 5.0, stale_after = 30.0, initial_backoff = 0.002, max_backoff = 0.05))]
+    #[pyo3(signature = (path, *, token = None, timeout = 5.0, initial_backoff = 0.002, max_backoff = 0.05))]
     fn new(
         py: Python<'_>,
         path: PathBuf,
         token: Option<&Bound<'_, PyAny>>,
         timeout: f64,
-        stale_after: Option<f64>,
         initial_backoff: f64,
         max_backoff: f64,
     ) -> PyResult<Self> {
-        Self::acquire_impl(
-            py,
-            path,
-            token,
-            timeout,
-            stale_after,
-            initial_backoff,
-            max_backoff,
-        )
+        Self::acquire_impl(py, path, token, timeout, initial_backoff, max_backoff)
     }
 
     #[staticmethod]
-    #[pyo3(signature = (path, *, token = None, timeout = 5.0, stale_after = 30.0, initial_backoff = 0.002, max_backoff = 0.05))]
+    #[pyo3(signature = (path, *, token = None, timeout = 5.0, initial_backoff = 0.002, max_backoff = 0.05))]
     fn acquire(
         py: Python<'_>,
         path: PathBuf,
         token: Option<&Bound<'_, PyAny>>,
         timeout: f64,
-        stale_after: Option<f64>,
         initial_backoff: f64,
         max_backoff: f64,
     ) -> PyResult<Self> {
-        Self::acquire_impl(
-            py,
-            path,
-            token,
-            timeout,
-            stale_after,
-            initial_backoff,
-            max_backoff,
-        )
+        Self::acquire_impl(py, path, token, timeout, initial_backoff, max_backoff)
     }
 
     #[getter]
@@ -640,21 +601,16 @@ impl PyHost {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (os_name, arch_name, *, linux_libc = None))]
+    #[pyo3(signature = (platform, arch, *, linux_libc = None))]
     fn from_parts(
         py: Python<'_>,
-        os_name: &str,
-        arch_name: &str,
+        platform: &str,
+        arch: &str,
         linux_libc: Option<&str>,
     ) -> PyResult<Self> {
         let libc = parse_linux_libc(linux_libc)?;
-        let inner = map_os(py, Host::from_parts(os_name, arch_name, libc))?;
+        let inner = map_os(py, Host::from_parts(platform, arch, libc))?;
         Ok(Self { inner })
-    }
-
-    #[getter]
-    fn key(&self) -> &'static str {
-        self.inner.as_str()
     }
 
     #[getter]
@@ -704,5 +660,121 @@ impl PyHost {
             CompareOp::Ne => PyBool::new(py, !eq).to_owned().into_any().unbind(),
             _ => py.NotImplemented(),
         }
+    }
+}
+
+/// Canonical 20-byte ASCII RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+#[pyclass(name = "UtcTimestamp", module = "livery.os", frozen, eq, ord, hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PyUtcTimestamp {
+    pub(crate) inner: UtcTimestamp,
+}
+
+#[pymethods]
+impl PyUtcTimestamp {
+    #[classattr]
+    const LEN: usize = UtcTimestamp::LEN;
+
+    #[classattr]
+    const MIN_UNIX_SECS: i64 = UtcTimestamp::MIN_UNIX_SECS;
+
+    #[classattr]
+    const MAX_UNIX_SECS: i64 = UtcTimestamp::MAX_UNIX_SECS;
+
+    #[new]
+    fn new(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Self::parse(py, value)
+    }
+
+    #[staticmethod]
+    fn parse(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if let Ok(s) = value.extract::<&str>() {
+            let inner = map_os(py, UtcTimestamp::parse(s))?;
+            return Ok(Self { inner });
+        }
+        let bytes = extract_bytes(py, value)
+            .map_err(|_| PyTypeError::new_err("expected str or bytes-like buffer"))?;
+        let inner = map_os(py, UtcTimestamp::from_bytes(bytes.as_slice()))?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    fn from_bytes(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let bytes = extract_bytes(py, data)?;
+        let inner = map_os(py, UtcTimestamp::from_bytes(bytes.as_slice()))?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    fn now(py: Python<'_>) -> PyResult<Self> {
+        let inner = map_os(py, UtcTimestamp::now())?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    fn from_unix_secs(py: Python<'_>, secs: i64) -> PyResult<Self> {
+        let inner = map_os(py, UtcTimestamp::from_unix_secs(secs))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn year(&self) -> u16 {
+        self.inner.year()
+    }
+
+    #[getter]
+    fn month(&self) -> u8 {
+        self.inner.month()
+    }
+
+    #[getter]
+    fn day(&self) -> u8 {
+        self.inner.day()
+    }
+
+    #[getter]
+    fn hour(&self) -> u8 {
+        self.inner.hour()
+    }
+
+    #[getter]
+    fn minute(&self) -> u8 {
+        self.inner.minute()
+    }
+
+    #[getter]
+    fn second(&self) -> u8 {
+        self.inner.second()
+    }
+
+    #[getter]
+    fn unix_secs(&self) -> i64 {
+        self.inner.to_unix_secs()
+    }
+
+    fn add_secs(&self, py: Python<'_>, delta_secs: i64) -> PyResult<Self> {
+        let inner = map_os(py, self.inner.checked_add_secs(delta_secs))?;
+        Ok(Self { inner })
+    }
+
+    fn __str__(&self) -> &str {
+        self.inner.as_str()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("UtcTimestamp('{}')", self.inner.as_str())
+    }
+
+    fn __bytes__<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.as_bytes())
+    }
+
+    fn __int__(&self) -> i64 {
+        self.inner.to_unix_secs()
+    }
+
+    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<(Bound<'py, PyAny>, (String,))> {
+        let cls = py.import("livery.os")?.getattr("UtcTimestamp")?;
+        Ok((cls, (self.inner.as_str().to_owned(),)))
     }
 }

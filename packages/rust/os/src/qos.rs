@@ -4,15 +4,7 @@ use std::io;
 
 use crate::error::{Result, map_io};
 
-/// Lower priority for background maintenance, compaction, or watch worker threads.
-///
-/// Platform behavior:
-/// - **macOS:** `pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0)` on the calling
-///   thread.
-/// - **Linux:** `setpriority(PRIO_PROCESS, 0, 10)` (`nice = 10`) paired with best-effort
-///   `ioprio_set` (`IOPRIO_CLASS_BE`, level `7`) on the calling thread (`TID`).
-/// - **Windows:** `SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)`.
-pub fn set_background_qos() -> Result<()> {
+pub(crate) fn apply_background_qos() -> Result<()> {
     finish_qos_result(sys_set_background_qos())
 }
 

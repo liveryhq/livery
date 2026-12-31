@@ -12,19 +12,28 @@ ErrorCode: TypeAlias = Literal[
     "offset_overflow",
     "invalid_path",
     "destination_exists",
-    "no_allowed_rung",
     "lock_timeout",
     "invalid_lock_token",
     "unsupported_host",
     "missing_home_dir",
+    "invalid_timestamp",
 ]
 """Closed snake_case error code shared 1:1 with Rust ``livery_os::OsError``."""
 
 Durability: TypeAlias = Literal["os", "full"]
 """Storage durability policy applied before atomic publication."""
 
+CloneMode: TypeAlias = Literal["readonly", "readonly_executable", "writable"]
+"""Sharing and permission policy passed to ``clone_file`` and ``clone_tree``."""
+
 MadeRung: TypeAlias = Literal["clone", "hardlink", "copy"]
 """Materialisation rung achieved by ``clone_file`` or ``clone_tree``."""
+
+DirKind: TypeAlias = Literal["data", "cache", "config"]
+"""User directory category passed to ``user_dir``."""
+
+DirLayout: TypeAlias = Literal["platform", "xdg"]
+"""User directory layout convention passed to ``user_dir``."""
 
 HostKey: TypeAlias = Literal[
     "linux-arm64",
@@ -53,7 +62,7 @@ PathLike: TypeAlias = str | os.PathLike[str]
 ReadableBuffer: TypeAlias = "bytes | bytearray | memoryview[int]"
 """Read-only byte buffer accepted by writers and lock tokens."""
 
-WriteableBuffer: TypeAlias = "bytearray | memoryview[int]"
+WritableBuffer: TypeAlias = "bytearray | memoryview[int]"
 """Mutable byte buffer accepted by ``SharedFile.read_into_at``."""
 
 

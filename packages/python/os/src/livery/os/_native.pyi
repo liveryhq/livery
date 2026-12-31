@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import TracebackType
-from typing import final
+from typing import ClassVar, final
 
 from livery.os._errors import (
     ArchName,
+    CloneMode,
+    DirKind,
+    DirLayout,
     Durability,
     HostKey,
     LinuxLibcName,
@@ -15,38 +18,32 @@ from livery.os._errors import (
     PathLike,
     PlatformName,
     ReadableBuffer,
-    WriteableBuffer,
+    WritableBuffer,
 )
 
 __all__ = [
     "ALL_HOSTS",
     "DEFAULT_HOSTS",
-    "MAX_LOCK_TOKEN_LEN",
-    "REFS_MAX_CHUNK_BYTES",
     "AtomicDir",
     "AtomicFile",
-    "CloneCache",
     "Host",
     "LockFile",
     "SharedFile",
+    "UtcTimestamp",
     "atomic_write",
     "atomic_write_if_absent",
     "clone_file",
     "clone_tree",
-    "current_host",
     "open_readonly_shared",
     "process_alive",
     "process_start_time",
     "read_bytes_retry",
     "remove_sealed_all",
     "replace_atomic",
-    "resolve_platform_data_dir",
-    "resolve_xdg_cache_dir",
-    "resolve_xdg_config_dir",
-    "resolve_xdg_data_dir",
     "seal_readonly",
     "set_background_qos",
     "unlink_retry",
+    "user_dir",
 ]
 
 ALL_HOSTS: tuple[HostKey, ...]
@@ -54,12 +51,6 @@ ALL_HOSTS: tuple[HostKey, ...]
 
 DEFAULT_HOSTS: tuple[HostKey, ...]
 """Default six non-musl Livery host identifiers."""
-
-MAX_LOCK_TOKEN_LEN: int
-"""Maximum byte length of a ``LockFile`` owner token (256)."""
-
-REFS_MAX_CHUNK_BYTES: int
-"""Maximum byte span per ReFS ``FSCTL_DUPLICATE_EXTENTS_TO_FILE`` chunk (1 GiB)."""
 
 @final
 class SharedFile:
@@ -87,11 +78,11 @@ class SharedFile:
         """Read *size* bytes starting at *offset*, raising ``OsError`` on short read."""
         ...
 
-    def read_into_at(self, offset: int, buffer: WriteableBuffer) -> int:
+    def read_into_at(self, offset: int, buffer: WritableBuffer) -> int:
         """Read bytes at *offset* into mutable *buffer*, returning byte count."""
         ...
 
-    def read_exact_into_at(self, offset: int, buffer: WriteableBuffer) -> None:
+    def read_exact_into_at(self, offset: int, buffer: WritableBuffer) -> None:
         """Fill mutable *buffer* at *offset*, raising ``OsError`` on short read."""
         ...
 
@@ -205,6 +196,10 @@ class AtomicDir:
         """Whether the staging directory has already been committed or aborted."""
         ...
 
+    def commit(self) -> None:
+        """Publish into ``target_path`` according to ``replace``."""
+        ...
+
     def commit_new(self) -> None:
         """Publish into ``target_path``, raising ``OsError`` if it already exists."""
         ...
@@ -235,28 +230,8 @@ class AtomicDir:
         ...
 
 @final
-class CloneCache:
-    """Lock-free per-mount capability cache recording device IDs without CoW support."""
-
-    def __init__(self) -> None:
-        """Create an empty CoW capability cache."""
-        ...
-
-    def is_unsupported(self, dev_id: int) -> bool:
-        """Return whether mount *dev_id* is marked as not supporting CoW cloning."""
-        ...
-
-    def mark_unsupported(self, dev_id: int) -> None:
-        """Record that mount *dev_id* does not support CoW cloning."""
-        ...
-
-    def __repr__(self) -> str:
-        """Return ``'CloneCache()'``."""
-        ...
-
-@final
 class LockFile:
-    """Cross-process token lockfile with PID-reuse-safe dead-holder recovery."""
+    """Kernel-backed cross-process exclusive lockfile."""
 
     def __new__(
         cls,
@@ -264,11 +239,10 @@ class LockFile:
         *,
         token: ReadableBuffer | None = None,
         timeout: float = 5.0,
-        stale_after: float | None = 30.0,
         initial_backoff: float = 0.002,
         max_backoff: float = 0.05,
     ) -> LockFile:
-        """Acquire *path* atomically, recovering abandoned or stale holders."""
+        """Acquire an exclusive OS kernel file lock on *path*."""
         ...
 
     @staticmethod
@@ -277,11 +251,10 @@ class LockFile:
         *,
         token: ReadableBuffer | None = None,
         timeout: float = 5.0,
-        stale_after: float | None = 30.0,
         initial_backoff: float = 0.002,
         max_backoff: float = 0.05,
     ) -> LockFile:
-        """Acquire *path* atomically, recovering abandoned or stale holders."""
+        """Acquire an exclusive OS kernel file lock on *path*."""
         ...
 
     @property
@@ -340,17 +313,12 @@ class Host:
 
     @staticmethod
     def from_parts(
-        os_name: str,
-        arch_name: str,
+        platform: str,
+        arch: str,
         *,
         linux_libc: LinuxLibcName | None = None,
     ) -> Host:
-        """Classify raw OS, architecture, and optional Linux libc names."""
-        ...
-
-    @property
-    def key(self) -> HostKey:
-        """Canonical host key (for example ``'macos-arm64'``)."""
+        """Classify raw platform, architecture, and optional Linux libc names."""
         ...
 
     @property
@@ -373,7 +341,7 @@ class Host:
         """Whether this host targets musl Linux."""
         ...
 
-    def __str__(self) -> str:
+    def __str__(self) -> HostKey:
         """Return the canonical host key."""
         ...
 
@@ -391,6 +359,130 @@ class Host:
 
     def __ne__(self, value: object, /) -> bool:
         """Compare inequality with another ``Host``."""
+        ...
+
+@final
+class UtcTimestamp:
+    """Canonical 20-byte ASCII RFC 3339 UTC timestamp (``YYYY-MM-DDTHH:MM:SSZ``)."""
+
+    LEN: ClassVar[int]
+    """Exact byte length of a canonical ``YYYY-MM-DDTHH:MM:SSZ`` UTC timestamp (20)."""
+
+    MIN_UNIX_SECS: ClassVar[int]
+    """Minimum representable Unix epoch timestamp (``0000-01-01T00:00:00Z``)."""
+
+    MAX_UNIX_SECS: ClassVar[int]
+    """Maximum representable Unix epoch timestamp (``9999-12-31T23:59:59Z``)."""
+
+    def __new__(cls, value: str | ReadableBuffer) -> UtcTimestamp:
+        """Validate 20-byte ``YYYY-MM-DDTHH:MM:SSZ`` UTC timestamp *value*."""
+        ...
+
+    @staticmethod
+    def parse(value: str | ReadableBuffer) -> UtcTimestamp:
+        """Validate *value* (``str`` or UTF-8 bytes) as a 20-byte UTC timestamp."""
+        ...
+
+    @staticmethod
+    def from_bytes(data: ReadableBuffer) -> UtcTimestamp:
+        """Validate raw bytes *data* as a 20-byte ASCII UTC timestamp."""
+        ...
+
+    @staticmethod
+    def now() -> UtcTimestamp:
+        """Return the current wall-clock UTC time as a 20-byte ``UtcTimestamp``."""
+        ...
+
+    @staticmethod
+    def from_unix_secs(secs: int) -> UtcTimestamp:
+        """Construct a ``UtcTimestamp`` from Unix epoch seconds."""
+        ...
+
+    @property
+    def year(self) -> int:
+        """4-digit proleptic Gregorian year (``0..=9999``)."""
+        ...
+
+    @property
+    def month(self) -> int:
+        """1-indexed month (``1..=12``)."""
+        ...
+
+    @property
+    def day(self) -> int:
+        """1-indexed day of month (``1..=31``)."""
+        ...
+
+    @property
+    def hour(self) -> int:
+        """UTC hour (``0..=23``)."""
+        ...
+
+    @property
+    def minute(self) -> int:
+        """UTC minute (``0..=59``)."""
+        ...
+
+    @property
+    def second(self) -> int:
+        """UTC second (``0..=59``)."""
+        ...
+
+    @property
+    def unix_secs(self) -> int:
+        """Unix epoch seconds corresponding to this UTC timestamp."""
+        ...
+
+    def add_secs(self, delta_secs: int) -> UtcTimestamp:
+        """Return a new ``UtcTimestamp`` offset by *delta_secs*."""
+        ...
+
+    def __str__(self) -> str:
+        """Return the 20-character ``YYYY-MM-DDTHH:MM:SSZ`` string."""
+        ...
+
+    def __repr__(self) -> str:
+        """Return ``UtcTimestamp('YYYY-MM-DDTHH:MM:SSZ')``."""
+        ...
+
+    def __bytes__(self) -> bytes:
+        """Return the 20-byte ASCII representation."""
+        ...
+
+    def __int__(self) -> int:
+        """Return Unix epoch seconds."""
+        ...
+
+    def __hash__(self) -> int:
+        """Hash the canonical 20-byte timestamp."""
+        ...
+
+    def __eq__(self, other: object, /) -> bool:
+        """Compare equality with another ``UtcTimestamp``."""
+        ...
+
+    def __ne__(self, other: object, /) -> bool:
+        """Compare inequality with another ``UtcTimestamp``."""
+        ...
+
+    def __lt__(self, other: UtcTimestamp, /) -> bool:
+        """Compare chronological ``<`` ordering with another ``UtcTimestamp``."""
+        ...
+
+    def __le__(self, other: UtcTimestamp, /) -> bool:
+        """Compare chronological ``<=`` ordering with another ``UtcTimestamp``."""
+        ...
+
+    def __gt__(self, other: UtcTimestamp, /) -> bool:
+        """Compare chronological ``>`` ordering with another ``UtcTimestamp``."""
+        ...
+
+    def __ge__(self, other: UtcTimestamp, /) -> bool:
+        """Compare chronological ``>=`` ordering with another ``UtcTimestamp``."""
+        ...
+
+    def __reduce__(self) -> tuple[object, tuple[str]]:
+        """Serialize ``UtcTimestamp`` across ``pickle`` round-trips."""
         ...
 
 def open_readonly_shared(path: PathLike) -> SharedFile:
@@ -431,26 +523,18 @@ def clone_file(
     src: PathLike,
     dst: PathLike,
     *,
-    writable: bool = True,
-    allow_clone: bool | None = None,
-    allow_hardlink: bool | None = None,
-    allow_copy: bool | None = None,
-    cache: CloneCache | None = None,
+    mode: CloneMode = "writable",
 ) -> MadeRung:
-    """Materialise file *src* at *dst* using the cheapest allowed rung."""
+    """Materialise file *src* at *dst* using the cheapest rung permitted by *mode*."""
     ...
 
 def clone_tree(
     src: PathLike,
     dst: PathLike,
     *,
-    writable: bool = True,
-    allow_clone: bool | None = None,
-    allow_hardlink: bool | None = None,
-    allow_copy: bool | None = None,
-    cache: CloneCache | None = None,
+    mode: CloneMode = "writable",
 ) -> MadeRung:
-    """Materialise file or tree *src* at *dst* using the cheapest allowed rung."""
+    """Materialise tree *src* at *dst* using the cheapest rung permitted by *mode*."""
     ...
 
 def seal_readonly(path: PathLike) -> None:
@@ -469,24 +553,13 @@ def process_start_time(pid: int) -> int | None:
     """Return an incarnation-specific start timestamp for *pid*, or ``None``."""
     ...
 
-def current_host(*, env_prefix: str | None = None) -> HostKey:
-    """Detect and return the canonical Livery host key for the running machine."""
-    ...
-
-def resolve_platform_data_dir(env_prefix: str, app_name: str) -> Path:
-    """Resolve a platform-native data directory honoring ``<PREFIX>_DATA_DIR``."""
-    ...
-
-def resolve_xdg_data_dir(env_prefix: str, app_name: str) -> Path:
-    """Resolve an XDG data directory honoring ``<PREFIX>_DATA_DIR``."""
-    ...
-
-def resolve_xdg_cache_dir(env_prefix: str, app_name: str) -> Path:
-    """Resolve an XDG cache directory honoring ``<PREFIX>_CACHE_DIR``."""
-    ...
-
-def resolve_xdg_config_dir(env_prefix: str, app_name: str) -> Path:
-    """Resolve an XDG config directory honoring ``<PREFIX>_CONFIG_DIR``."""
+def user_dir(
+    kind: DirKind,
+    layout: DirLayout,
+    env_prefix: str,
+    app_name: str,
+) -> Path:
+    """Resolve a user data, cache, or config directory under *layout*."""
     ...
 
 def set_background_qos() -> None:

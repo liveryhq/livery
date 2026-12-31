@@ -1,41 +1,38 @@
-//! Cross-process token lockfiles and PID-reuse-safe process liveness (`#1200`).
+//! Kernel-backed cross-process lockfiles and PID-reuse-safe process liveness (`#1200`).
 //!
 //! - [`process_alive`] and [`process_start_time`] probe process liveness paired with an
-//!   incarnation-specific start timestamp across macOS (`proc_pidinfo` `PROC_PIDTBSDINFO`),
-//!   Linux (`/proc/<pid>/stat` field 22 `starttime` after the last `')'`), and Windows
-//!   (`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetExitCodeProcess` +
-//!   `GetProcessTimes`).
-//! - [`LockFile`] acquires a lock atomically via sibling temp-file + `hard_link`, embeds
-//!   `(pid, process_start_time, at_ms, token)` in a self-contained `LIVERY-LOCK-1` record,
-//!   recovers locks abandoned by dead or PID-reused processes (or past `stale_after`)
-//!   with compare-and-break safety, and verifies the owner token before unlinking on
-//!   [`LockFile::release`] or [`Drop`].
+//!   incarnation-specific start timestamp across macOS (`proc_pidinfo` `PROC_PIDTBSDINFO`
+//!   detecting unreaped zombies), Linux (`/proc/<pid>/stat` field 22 `starttime` after the
+//!   last `')'`), and Windows (`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` +
+//!   `GetExitCodeProcess` + `GetProcessTimes`).
+//! - [`LockFile`] acquires an OS kernel exclusive file lock (`std::fs::File::try_lock`:
+//!   `flock` on Unix, `LockFileEx` on Windows), verifies inode identity on Unix so
+//!   concurrent directory unlinks cannot split the lock across two inodes, writes a
+//!   diagnostic `LIVERY-LOCK-1` owner record (`pid`, `start`, `at_ms`, `token`), and
+//!   keeps the lockfile inode in place on [`LockFile::release`] or [`Drop`]. Because the
+//!   kernel releases the lock automatically when the file descriptor closes, crashed or
+//!   `SIGKILL`ed processes never wedge the lock and live long-running owners never lose
+//!   their lock.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::atomic::{
-    create_unique_staging, effective_parent, is_already_exists_link_err, next_staging_path,
-    read_bytes_retry, retry_delay_us, run_platform_retry, unlink_retry, validate_target_name,
-};
+use crate::atomic::{effective_parent, retry_delay_us, validate_target_name};
 use crate::error::{OsError, Result, map_io};
 
-/// Maximum length in bytes of a [`LockFile`] owner token.
-pub const MAX_LOCK_TOKEN_LEN: usize = 256;
+pub(crate) const MAX_LOCK_TOKEN_LEN: usize = 256;
 
 const LOCK_HEADER_MAGIC: &[u8] = b"LIVERY-LOCK-1\n";
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Convert a `u32` PID into a strictly positive POSIX `pid_t` (`1..=i32::MAX`).
-///
-/// Rejecting `0` and values above `i32::MAX` ensures callers never pass `0` or negative
-/// process-group IDs to `libc::kill`.
+#[cfg(any(unix, test, kani))]
 #[inline]
-pub const fn valid_posix_pid(pid: u32) -> Option<i32> {
+pub(crate) const fn valid_posix_pid(pid: u32) -> Option<i32> {
     if pid == 0 || pid > (i32::MAX as u32) {
         None
     } else {
@@ -43,14 +40,12 @@ pub const fn valid_posix_pid(pid: u32) -> Option<i32> {
     }
 }
 
-/// Parse field 22 (`starttime` in clock ticks since boot) from Linux `/proc/<pid>/stat`
-/// bytes strictly after the last `')'` of the `(comm)` field.
-///
-/// Handles executable names containing arbitrary spaces, digits, and nested parentheses.
-pub fn parse_linux_proc_stat_start_time(stat: &str) -> Option<u64> {
+#[cfg(test)]
+pub(crate) fn parse_linux_proc_stat_start_time(stat: &str) -> Option<u64> {
     parse_linux_proc_stat_bytes(stat.as_bytes()).map(|(_, start)| start)
 }
 
+#[cfg(any(target_os = "linux", test, kani))]
 pub(crate) fn parse_linux_proc_stat_bytes(bytes: &[u8]) -> Option<(u8, u64)> {
     let mut open_idx = None;
     let mut i = 0usize;
@@ -123,6 +118,7 @@ pub(crate) fn parse_linux_proc_stat_bytes(bytes: &[u8]) -> Option<(u8, u64)> {
     Some((state_byte, starttime))
 }
 
+#[cfg(any(target_os = "linux", test, kani))]
 #[inline]
 pub(crate) const fn parse_u64_decimal(bytes: &[u8]) -> Option<u64> {
     if bytes.is_empty() {
@@ -209,7 +205,7 @@ impl<'a> SliceWriter<'a> {
     }
 }
 
-/// Encode a `LIVERY-LOCK-1` record into `out`, returning the number of bytes written.
+/// Encode a `LIVERY-LOCK-1` diagnostic record into `out`, returning the byte count.
 pub(crate) fn encode_lock_record_slice(
     pid: u32,
     start_time: Option<u64>,
@@ -239,6 +235,7 @@ pub(crate) fn encode_lock_record_slice(
     w.finish()
 }
 
+#[cfg(any(test, kani))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DecodedLockRecord<'a> {
     pub pid: u32,
@@ -247,6 +244,7 @@ pub(crate) struct DecodedLockRecord<'a> {
     pub token: &'a [u8],
 }
 
+#[cfg(any(test, kani))]
 fn strip_prefix_bytes<'a>(input: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     if input.len() < prefix.len() {
         return None;
@@ -261,6 +259,7 @@ fn strip_prefix_bytes<'a>(input: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     Some(&input[prefix.len()..])
 }
 
+#[cfg(any(test, kani))]
 fn split_line_bytes(input: &[u8]) -> Option<(&[u8], &[u8])> {
     let mut i = 0usize;
     while i < input.len() {
@@ -273,6 +272,7 @@ fn split_line_bytes(input: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 /// Decode a `LIVERY-LOCK-1` record from `raw` with zero heap allocations.
+#[cfg(any(test, kani))]
 pub(crate) fn decode_lock_record_slice(raw: &[u8]) -> Option<DecodedLockRecord<'_>> {
     let rest = strip_prefix_bytes(raw, LOCK_HEADER_MAGIC)?;
 
@@ -321,7 +321,8 @@ pub(crate) fn decode_lock_record_slice(raw: &[u8]) -> Option<DecodedLockRecord<'
     })
 }
 
-/// Return `true` if the OS process `pid` currently exists and has not terminated.
+/// Return `true` if the OS process `pid` currently exists and has not terminated (nor
+/// become an unreaped zombie).
 ///
 /// Returns `false` for `pid == 0`.
 pub fn process_alive(pid: u32) -> bool {
@@ -352,6 +353,38 @@ pub(crate) fn classify_posix_kill(
     }
 }
 
+/// Classify macOS `proc_pidinfo(PROC_PIDTBSDINFO)` result after `kill(pid, 0) == 0`.
+///
+/// On XNU, `proc_pidinfo(PROC_PIDTBSDINFO)` returns `0` bytes (`None`) for unreaped
+/// zombie (`SZOMB`) processes while `kill(pid, 0)` still returns `0`; only `EPERM` from
+/// `proc_pidinfo` means a live process we lack permission to inspect.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const fn classify_macos_bsdinfo_status(
+    status_or_err: std::result::Result<u32, Option<i32>>,
+    eperm: i32,
+) -> bool {
+    const SZOMB: u32 = 5;
+    match status_or_err {
+        Ok(status) => status != SZOMB,
+        Err(Some(code)) => code == eperm,
+        Err(None) => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const fn macos_start_time_from_bsdinfo(
+    status: u32,
+    tvsec: u64,
+    tvusec: u64,
+) -> Option<u64> {
+    const SZOMB: u32 = 5;
+    if status == SZOMB {
+        None
+    } else {
+        Some(tvsec.saturating_mul(1_000_000).saturating_add(tvusec))
+    }
+}
+
 #[cfg(any(windows, test))]
 pub(crate) const fn classify_win_open_null(raw_err: Option<i32>) -> bool {
     matches!(raw_err, Some(5))
@@ -372,7 +405,7 @@ pub(crate) const fn finish_win_times(ok: i32, low: u32, high: u32) -> Option<u64
 }
 
 #[cfg(target_os = "macos")]
-fn macos_bsdinfo(raw_pid: i32) -> Option<libc::proc_bsdinfo> {
+fn macos_bsdinfo(raw_pid: i32) -> std::result::Result<libc::proc_bsdinfo, Option<i32>> {
     use std::mem::MaybeUninit;
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let expected = size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -390,35 +423,33 @@ fn macos_bsdinfo(raw_pid: i32) -> Option<libc::proc_bsdinfo> {
     if got == expected {
         // SAFETY: `proc_pidinfo` returned `expected`, confirming `info` was populated.
         #[expect(unsafe_code)]
-        Some(unsafe { info.assume_init() })
+        Ok(unsafe { info.assume_init() })
     } else {
-        None
+        Err(io::Error::last_os_error().raw_os_error())
     }
 }
 
 #[cfg(target_os = "macos")]
 fn sys_process_alive(pid: u32) -> bool {
-    const SZOMB: u32 = 5;
     let Some(raw_pid) = valid_posix_pid(pid) else {
         return false;
     };
     // SAFETY: `raw_pid >= 1` and signal `0` performs an existence check without sending a signal.
     #[expect(unsafe_code)]
     let rc = unsafe { libc::kill(raw_pid, 0) };
-    let errno = io::Error::last_os_error().raw_os_error();
-    let is_zombie = rc == 0 && macos_bsdinfo(raw_pid).is_some_and(|b| b.pbi_status == SZOMB);
-    classify_posix_kill(rc, errno, libc::EPERM, is_zombie)
+    if rc != 0 {
+        let errno = io::Error::last_os_error().raw_os_error();
+        return classify_posix_kill(rc, errno, libc::EPERM, false);
+    }
+    let bsd = macos_bsdinfo(raw_pid).map(|b| b.pbi_status);
+    classify_macos_bsdinfo_status(bsd, libc::EPERM)
 }
 
 #[cfg(target_os = "macos")]
 fn sys_process_start_time(pid: u32) -> Option<u64> {
     let raw_pid = valid_posix_pid(pid)?;
-    let info = macos_bsdinfo(raw_pid)?;
-    Some(
-        info.pbi_start_tvsec
-            .saturating_mul(1_000_000)
-            .saturating_add(info.pbi_start_tvusec),
-    )
+    let info = macos_bsdinfo(raw_pid).ok()?;
+    macos_start_time_from_bsdinfo(info.pbi_status, info.pbi_start_tvsec, info.pbi_start_tvusec)
 }
 
 #[cfg(target_os = "linux")]
@@ -438,11 +469,21 @@ fn sys_process_alive(pid: u32) -> bool {
     classify_posix_kill(rc, errno, libc::EPERM, is_zombie)
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn live_start_from_linux_proc_stat(bytes: &[u8]) -> Option<u64> {
+    let (state, start) = parse_linux_proc_stat_bytes(bytes)?;
+    if state == b'Z' || state == b'X' {
+        None
+    } else {
+        Some(start)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn sys_process_start_time(pid: u32) -> Option<u64> {
     let _ = valid_posix_pid(pid)?;
     let raw = fs::read(format!("/proc/{pid}/stat")).ok()?;
-    parse_linux_proc_stat_bytes(&raw).map(|(_, start)| start)
+    live_start_from_linux_proc_stat(&raw)
 }
 
 #[cfg(windows)]
@@ -528,11 +569,8 @@ fn sys_process_start_time(pid: u32) -> Option<u64> {
 /// Configuration for [`LockFile::acquire`] and [`LockFile::acquire_with_token`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockOptions {
-    /// Maximum time to wait for a contended live lock before returning [`OsError::LockTimeout`].
+    /// Maximum time to wait for a contended lock before returning [`OsError::LockTimeout`].
     pub timeout: Duration,
-    /// Optional age threshold after which an unrefreshed lockfile may be recovered even if
-    /// its PID still appears alive (`None` disables age-based breaking).
-    pub stale_after: Option<Duration>,
     /// Initial retry sleep duration on contention.
     pub initial_backoff: Duration,
     /// Maximum retry sleep duration on contention.
@@ -543,22 +581,23 @@ impl Default for LockOptions {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(5),
-            stale_after: Some(Duration::from_secs(30)),
             initial_backoff: Duration::from_millis(2),
             max_backoff: Duration::from_millis(50),
         }
     }
 }
 
-/// Cross-process token-verified lockfile acquired via temp-file + `hard_link`.
+/// Kernel-backed cross-process lockfile acquired via [`std::fs::File::try_lock`].
 ///
-/// Releases the lockfile on [`LockFile::release`] or [`Drop`] strictly when the on-disk
-/// record still carries this guard's owner token.
+/// Holds the open locked OS file descriptor until [`LockFile::release`] or [`Drop`],
+/// keeping the lockfile inode in place (never unlinking it) so concurrent waiters cannot
+/// lock split inodes, and automatically releasing the lock if the owning process crashes
+/// or receives `SIGKILL`.
 #[derive(Debug)]
 pub struct LockFile {
     path: PathBuf,
     token: Vec<u8>,
-    released: bool,
+    file: Option<File>,
 }
 
 impl LockFile {
@@ -569,18 +608,14 @@ impl LockFile {
     }
 
     /// Acquire `path` using explicit caller-supplied owner `token` bytes (`1..=256` bytes).
+    ///
+    /// Returns [`OsError::InvalidLockToken`] when `token` is empty or exceeds `256` bytes.
     pub fn acquire_with_token(
         path: impl AsRef<Path>,
         token: &[u8],
         options: &LockOptions,
     ) -> Result<Self> {
-        acquire_lock_with_probes(
-            path.as_ref(),
-            token,
-            options,
-            process_alive,
-            process_start_time,
-        )
+        acquire_kernel_lock(path.as_ref(), token, options)
     }
 
     /// Return the locked file path.
@@ -595,20 +630,22 @@ impl LockFile {
         &self.token
     }
 
-    /// Explicitly release the lockfile if it still holds this guard's owner token.
+    /// Explicitly unlock and close the held kernel lock handle without unlinking the file.
     ///
-    /// Returns `Ok(true)` if the lockfile was unlinked by this guard and `Ok(false)` if
-    /// the lockfile was already absent or owned by a different token.
+    /// Returns `Ok(true)` once the kernel lock has been released.
     pub fn release(mut self) -> Result<bool> {
-        self.released = true;
-        release_if_owner(&self.path, &self.token)
+        let file = self.file.take().expect("active LockFile holds open handle");
+        map_io(file.unlock(), "LockFile::unlock", &self.path)?;
+        drop(file);
+        Ok(true)
     }
 }
 
 impl Drop for LockFile {
     fn drop(&mut self) {
-        if !self.released {
-            let _ = release_if_owner(&self.path, &self.token);
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+            drop(file);
         }
     }
 }
@@ -663,202 +700,197 @@ pub(crate) fn validate_lock_token(token: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn is_lock_breakable(
-    raw: &[u8],
-    file_age: Option<Duration>,
-    stale_after: Option<Duration>,
-    now_ms: u64,
-    alive_fn: impl Fn(u32) -> bool,
-    start_fn: impl Fn(u32) -> Option<u64>,
-) -> bool {
-    let Some(rec) = decode_lock_record_slice(raw) else {
-        return match (stale_after, file_age) {
-            (Some(limit), Some(age)) => age > limit,
-            _ => false,
-        };
-    };
-
-    if !alive_fn(rec.pid) {
-        return true;
-    }
-    if let (Some(recorded_start), Some(actual_start)) = (rec.start_time, start_fn(rec.pid))
-        && recorded_start != actual_start
-    {
-        return true;
-    }
-    stale_after.is_some_and(|limit| now_ms.saturating_sub(rec.at_ms) > (limit.as_millis() as u64))
+#[cfg(unix)]
+pub(crate) fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Reject symlinks (`O_NOFOLLOW`) so locking never traverses a symlink at `lock_path`.
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(lock_path)
 }
 
-pub(crate) fn acquire_lock_with_probes(
+#[cfg(any(windows, test))]
+pub(crate) fn is_windows_sharing_violation_err(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(32 | 33))
+}
+
+#[cfg(windows)]
+pub(crate) fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    crate::atomic::retry_transient_io(
+        6,
+        is_windows_sharing_violation_err,
+        crate::atomic::sleep_micros,
+        || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .open(lock_path)
+        },
+    )
+}
+
+pub(crate) fn classify_lock_lstat(
+    res: io::Result<fs::Metadata>,
+    lock_path: &Path,
+    permission_denied_is_absent: bool,
+) -> Result<Option<fs::Metadata>> {
+    match res {
+        Ok(pmeta) => Ok(Some(pmeta)),
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                || (permission_denied_is_absent
+                    && err.kind() == io::ErrorKind::PermissionDenied) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(OsError::io("LockFile::lstat", lock_path, err)),
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn locked_file_matches_path(file: &File, lock_path: &Path) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let fmeta = map_io(file.metadata(), "LockFile::fstat", lock_path)?;
+    match classify_lock_lstat(fs::symlink_metadata(lock_path), lock_path, false)? {
+        Some(pmeta) => Ok(!pmeta.file_type().is_symlink()
+            && fmeta.dev() == pmeta.dev()
+            && fmeta.ino() == pmeta.ino()),
+        None => Ok(false),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn locked_file_matches_path(_file: &File, lock_path: &Path) -> Result<bool> {
+    match classify_lock_lstat(fs::symlink_metadata(lock_path), lock_path, true)? {
+        Some(pmeta) => Ok(!pmeta.file_type().is_symlink()),
+        None => Ok(false),
+    }
+}
+
+fn write_diagnostic_owner_record(file: &mut File, token: &[u8]) {
+    let my_pid = std::process::id();
+    let my_start = process_start_time(my_pid);
+    let now_ms = current_epoch_ms();
+    let mut frame_buf = [0u8; 512];
+    let frame_len = encode_lock_record_slice(my_pid, my_start, now_ms, token, &mut frame_buf)
+        .expect("validated token and 512-byte buffer always fit LIVERY-LOCK-1");
+    let _ = file.set_len(0);
+    let _ = file.seek(SeekFrom::Start(0));
+    let _ = file.write_all(&frame_buf[..frame_len]);
+    let _ = file.flush();
+}
+
+pub(crate) fn compute_lock_sleep(
+    started: Instant,
+    deadline: Option<Instant>,
+    timeout: Duration,
+    attempt: u32,
+    base_us: u64,
+    max_us: u64,
+) -> std::result::Result<Duration, Duration> {
+    if timeout.is_zero() {
+        return Err(Duration::ZERO);
+    }
+    let now = Instant::now();
+    let raw_delay = Duration::from_micros(retry_delay_us(attempt, base_us, max_us));
+    match deadline {
+        Some(dl) => {
+            if now >= dl {
+                Err(now.saturating_duration_since(started).min(timeout))
+            } else {
+                Ok(raw_delay.min(dl - now))
+            }
+        }
+        None => Ok(raw_delay),
+    }
+}
+
+pub(crate) fn classify_try_lock_err(err: TryLockError, lock_path: &Path) -> Result<()> {
+    match err {
+        TryLockError::WouldBlock => Ok(()),
+        TryLockError::Error(io_err) => Err(OsError::io("LockFile::try_lock", lock_path, io_err)),
+    }
+}
+
+fn acquire_kernel_lock(lock_path: &Path, token: &[u8], options: &LockOptions) -> Result<LockFile> {
+    acquire_kernel_lock_with(lock_path, token, options, open_lock_file_once)
+}
+
+pub(crate) fn acquire_kernel_lock_with(
     lock_path: &Path,
     token: &[u8],
     options: &LockOptions,
-    alive_fn: impl Fn(u32) -> bool,
-    start_fn: impl Fn(u32) -> Option<u64>,
+    mut open_fn: impl FnMut(&Path) -> io::Result<File>,
 ) -> Result<LockFile> {
     validate_lock_token(token)?;
-    let leaf = validate_target_name("LockFile::acquire", lock_path)?.to_owned();
-    let parent = effective_parent(lock_path).to_path_buf();
-    map_io(fs::create_dir_all(&parent), "LockFile::mkdir", &parent)?;
-
-    let my_pid = std::process::id();
-    let my_start = start_fn(my_pid);
-    let mut frame_buf = [0u8; 512];
+    let _ = validate_target_name("LockFile::acquire", lock_path)?;
+    let parent = effective_parent(lock_path);
+    map_io(fs::create_dir_all(parent), "LockFile::mkdir", parent)?;
 
     let started = Instant::now();
-    let deadline = started + options.timeout;
-    let base_us = options.initial_backoff.as_micros() as u64;
-    let max_us = options.max_backoff.as_micros() as u64;
+    let deadline = started.checked_add(options.timeout);
+    let base_us = u64::try_from(options.initial_backoff.as_micros()).unwrap_or(u64::MAX);
+    let max_us = u64::try_from(options.max_backoff.as_micros()).unwrap_or(u64::MAX);
     let mut attempt = 0u32;
 
     loop {
-        let now_ms = current_epoch_ms();
-        let frame_len = encode_lock_record_slice(my_pid, my_start, now_ms, token, &mut frame_buf)
-            .expect("validated pid and token fit in 512-byte lock buffer");
-        let payload = &frame_buf[..frame_len];
-
-        let staged_res = create_unique_staging(
-            "LockFile::stage",
-            || next_staging_path(&parent, &leaf, "lock.tmp"),
-            |candidate| write_new_staging_file(candidate, payload),
-        );
-        let (tmp_path, ()) = staged_res?;
-
-        let link_res = fs::hard_link(&tmp_path, lock_path);
-        let _ = unlink_retry(&tmp_path);
-        if classify_lock_link_result(link_res, &tmp_path, lock_path)? {
-            return Ok(LockFile {
-                path: lock_path.to_path_buf(),
-                token: token.to_vec(),
-                released: false,
-            });
+        let mut file = map_io(open_fn(lock_path), "LockFile::open", lock_path)?;
+        match file.try_lock() {
+            Ok(()) => {
+                if !locked_file_matches_path(&file, lock_path)? {
+                    drop(file);
+                    if let Some(dl) = deadline
+                        && Instant::now() >= dl
+                    {
+                        return Err(OsError::LockTimeout {
+                            path: lock_path.to_path_buf(),
+                            waited: options.timeout,
+                        });
+                    }
+                    continue;
+                }
+                write_diagnostic_owner_record(&mut file, token);
+                return Ok(LockFile {
+                    path: lock_path.to_path_buf(),
+                    token: token.to_vec(),
+                    file: Some(file),
+                });
+            }
+            Err(try_err) => {
+                drop(file);
+                classify_try_lock_err(try_err, lock_path)?;
+            }
         }
 
-        if try_recover_contended_lock(
-            lock_path,
-            &parent,
-            &leaf,
-            options.stale_after,
-            now_ms,
-            &alive_fn,
-            &start_fn,
+        let sleep_dur = match compute_lock_sleep(
+            started,
+            deadline,
+            options.timeout,
+            attempt,
+            base_us,
+            max_us,
         ) {
-            continue;
-        }
-
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(OsError::LockTimeout {
-                path: lock_path.to_path_buf(),
-                waited: options.timeout,
-            });
-        }
-        let rem = deadline - now;
-        let sleep_dur = Duration::from_micros(retry_delay_us(attempt, base_us, max_us)).min(rem);
+            Ok(dur) => dur,
+            Err(waited) => {
+                return Err(OsError::LockTimeout {
+                    path: lock_path.to_path_buf(),
+                    waited,
+                });
+            }
+        };
         thread::sleep(sleep_dur);
         attempt = attempt.saturating_add(1);
     }
-}
-
-fn write_new_staging_file(candidate: &Path, payload: &[u8]) -> io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(candidate)?;
-    f.write_all(payload)
-}
-
-pub(crate) fn classify_lock_link_result(
-    res: io::Result<()>,
-    tmp_path: &Path,
-    lock_path: &Path,
-) -> Result<bool> {
-    match res {
-        Ok(()) => Ok(true),
-        Err(err) if is_already_exists_link_err(&err, lock_path) => Ok(false),
-        Err(err) => Err(OsError::io_pair(
-            "LockFile::hard_link",
-            tmp_path,
-            lock_path,
-            err,
-        )),
-    }
-}
-
-pub(crate) fn try_recover_contended_lock(
-    lock_path: &Path,
-    parent: &Path,
-    leaf: &str,
-    stale_after: Option<Duration>,
-    now_ms: u64,
-    alive_fn: impl Fn(u32) -> bool,
-    start_fn: impl Fn(u32) -> Option<u64>,
-) -> bool {
-    let Ok(existing_raw) = read_bytes_retry(lock_path) else {
-        return true;
-    };
-    let file_age = fs::metadata(lock_path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|mtime| SystemTime::now().duration_since(mtime).ok());
-    is_lock_breakable(
-        &existing_raw,
-        file_age,
-        stale_after,
-        now_ms,
-        alive_fn,
-        start_fn,
-    ) && try_break_stale_lock(lock_path, parent, leaf, &existing_raw)
-}
-
-pub(crate) fn try_break_stale_lock(
-    lock_path: &Path,
-    parent: &Path,
-    leaf: &str,
-    expected_raw: &[u8],
-) -> bool {
-    let Ok(recheck) = read_bytes_retry(lock_path) else {
-        return true;
-    };
-    if recheck != expected_raw {
-        return false;
-    }
-    let break_path = next_staging_path(parent, leaf, "lock.break");
-    if run_platform_retry(|| fs::rename(lock_path, &break_path)).is_err() {
-        return false;
-    }
-    finalize_broken_lock(&break_path, lock_path, expected_raw)
-}
-
-pub(crate) fn finalize_broken_lock(
-    break_path: &Path,
-    lock_path: &Path,
-    expected_raw: &[u8],
-) -> bool {
-    let broke_expected = match read_bytes_retry(break_path) {
-        Ok(moved_raw) if moved_raw != expected_raw => {
-            let _ = fs::hard_link(break_path, lock_path);
-            false
-        }
-        _ => true,
-    };
-    let _ = unlink_retry(break_path);
-    broke_expected
-}
-
-pub(crate) fn release_if_owner(lock_path: &Path, owner_token: &[u8]) -> Result<bool> {
-    let raw = match read_bytes_retry(lock_path) {
-        Ok(bytes) => bytes,
-        Err(OsError::Io { ref source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            return Ok(false);
-        }
-        Err(err) => return Err(err),
-    };
-    let Some(rec) = decode_lock_record_slice(&raw) else {
-        return Ok(false);
-    };
-    if rec.token != owner_token {
-        return Ok(false);
-    }
-    unlink_retry(lock_path)
 }
