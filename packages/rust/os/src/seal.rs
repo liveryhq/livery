@@ -1,4 +1,4 @@
-//! Sealed read-only files and directories plus permission-restoring teardown (`#2429`).
+//! Sealed read-only files and directories plus permission-restoring teardown.
 //!
 //! [`seal_readonly`] seals regular files to `0o444` (or `0o555` when executable) and
 //! directories bottom-up to `0o555` on POSIX, and sets `FILE_ATTRIBUTE_READONLY` on

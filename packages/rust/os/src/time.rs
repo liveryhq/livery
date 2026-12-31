@@ -73,7 +73,7 @@ const fn parse_ascii_digit(byte: u8) -> Option<u8> {
 pub struct UtcTimestamp([u8; UTC_TIMESTAMP_LEN]);
 
 impl UtcTimestamp {
-    /// Exact byte length of a canonical Livery UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+    /// Exact byte length of a timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
     pub const LEN: usize = UTC_TIMESTAMP_LEN;
 
     /// Minimum representable Unix epoch timestamp (`0000-01-01T00:00:00Z`).

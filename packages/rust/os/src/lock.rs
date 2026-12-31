@@ -1,4 +1,4 @@
-//! Kernel-backed cross-process lockfiles and PID-reuse-safe process liveness (`#1200`).
+//! Kernel-backed cross-process lockfiles and PID-reuse-safe process liveness.
 //!
 //! - [`process_alive`] and [`process_start_time`] probe process liveness paired with an
 //!   incarnation-specific start timestamp across macOS (`proc_pidinfo` `PROC_PIDTBSDINFO`
@@ -7,9 +7,10 @@
 //!   `GetExitCodeProcess` + `GetProcessTimes`).
 //! - [`LockFile`] acquires an OS kernel exclusive file lock (`std::fs::File::try_lock`:
 //!   `flock` on Unix, `LockFileEx` on Windows), verifies inode identity on Unix so
-//!   concurrent directory unlinks cannot split the lock across two inodes, writes a
-//!   diagnostic `LIVERY-LOCK-1` owner record (`pid`, `start`, `at_ms`, `token`), and
-//!   keeps the lockfile inode in place on [`LockFile::release`] or [`Drop`]. Because the
+//!   concurrent directory unlinks cannot split the lock across two inodes, writes an
+//!   owner record into the file for people inspecting it (a `LIVERY-LOCK-1` line, then
+//!   `pid`, `start`, `at_ms` and `token`), and keeps the lockfile inode in place on
+//!   [`LockFile::release`] or [`Drop`]. Because the
 //!   kernel releases the lock automatically when the file descriptor closes, crashed or
 //!   `SIGKILL`ed processes never wedge the lock and live long-running owners never lose
 //!   their lock.
