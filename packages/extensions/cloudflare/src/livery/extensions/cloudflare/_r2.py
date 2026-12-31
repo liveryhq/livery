@@ -43,6 +43,23 @@ _CONTENT_TYPES: dict[str, str] = {
 #: Well-known extensionless text filenames.
 _TEXT_NAMES = frozenset({"LICENSE", "README", "THIRD-PARTY-LICENSES"})
 
+#: Local-only Strongroom control and build-fingerprint files never uploaded to R2.
+_STRONGROOM_CONTROL_EXACT: frozenset[str] = frozenset(
+    {
+        ".strongroom-view",
+        "build.json",
+        "index/midx",
+        "index/seal.lock",
+        "index/verified.log",
+    }
+)
+_STRONGROOM_CONTROL_PREFIXES: tuple[str, ...] = (
+    "index/pruned/",
+    "index/views/",
+    "index/writers/",
+    "refs/",
+)
+
 
 @dataclass(frozen=True)
 class R2UploadItem:
@@ -122,7 +139,7 @@ def _remote_key(prefix: str, rel_posix: str) -> str:
     return f"{prefix}/{rel_posix}" if prefix else rel_posix
 
 
-def _is_immutable(rel_posix: str, patterns: tuple[str, ...]) -> bool:
+def _matches_patterns(rel_posix: str, patterns: tuple[str, ...]) -> bool:
     for pattern in patterns:
         cleaned = pattern.replace("\\", "/")
         if cleaned.endswith("/") and rel_posix.startswith(cleaned):
@@ -132,24 +149,33 @@ def _is_immutable(rel_posix: str, patterns: tuple[str, ...]) -> bool:
     return False
 
 
-def plan_r2_sync(
+def _is_excluded(rel_posix: str, patterns: tuple[str, ...]) -> bool:
+    if rel_posix in _STRONGROOM_CONTROL_EXACT:
+        return True
+    if rel_posix.startswith(_STRONGROOM_CONTROL_PREFIXES):
+        return True
+    return _matches_patterns(rel_posix, patterns)
+
+
+def _collect_uploadable_files(
     directory: Path,
     target: R2Target,
     *,
-    remote_keys: Iterable[str],
-) -> R2SyncPlan:
-    """Compute a deterministic `R2SyncPlan` for *directory* against *remote_keys*.
-
-    Immutable objects already present in *remote_keys* are skipped. Files named
-    in ``target.last`` are scheduled strictly last in their declared order so
-    pointer updates only happen after every content object is in place.
-    """
+    allow_root_delete: bool,
+) -> dict[str, Path]:
     if not directory.is_dir():
         raise CloudflareError(
             f"R2 target {target.name!r}: source directory does not exist: {directory}"
         )
-
-    existing = set(remote_keys)
+    if (
+        target.delete_stale
+        and not target.prefix
+        and not (target.allow_root_delete or allow_root_delete)
+    ):
+        raise CloudflareError(
+            f"R2 target {target.name!r}: refusing delete_stale with empty prefix"
+            " without allow_root_delete"
+        )
     local_files: dict[str, Path] = {}
     for entry in sorted(
         directory.rglob("*"),
@@ -157,7 +183,46 @@ def plan_r2_sync(
     ):
         if entry.is_file():
             rel = entry.relative_to(directory).as_posix()
+            if _is_excluded(rel, target.exclude):
+                continue
             local_files[rel] = entry
+    if target.delete_stale and not local_files:
+        raise CloudflareError(
+            f"R2 target {target.name!r}: refusing delete_stale with empty source"
+            f" directory: {directory}"
+        )
+    if (
+        target.delete_stale
+        and target.last
+        and not any(rel in local_files for rel in target.last)
+    ):
+        raise CloudflareError(
+            f"R2 target {target.name!r}: refusing delete_stale when all declared"
+            f" last entry artifacts are missing: {directory}"
+        )
+    return local_files
+
+
+def plan_r2_sync(
+    directory: Path,
+    target: R2Target,
+    *,
+    remote_keys: Iterable[str],
+    allow_root_delete: bool = False,
+) -> R2SyncPlan:
+    """Compute a deterministic `R2SyncPlan` for *directory* against *remote_keys*.
+
+    Local-only Strongroom control files (`index/midx`, `index/verified.log`,
+    `index/seal.lock`, `index/writers/*`, `refs/*`, `build.json`) and any paths
+    matching ``target.exclude`` are omitted from uploads. Immutable objects
+    already present in *remote_keys* are skipped. Files named in ``target.last``
+    are scheduled strictly last in their declared order so pointer updates only
+    happen after every content object is in place.
+    """
+    local_files = _collect_uploadable_files(
+        directory, target, allow_root_delete=allow_root_delete
+    )
+    existing = set(remote_keys)
 
     last_set = set(target.last)
     skipped: list[str] = []
@@ -169,7 +234,7 @@ def plan_r2_sync(
         local_remote_keys.add(key)
         if rel in last_set:
             continue
-        if _is_immutable(rel, target.immutable):
+        if _matches_patterns(rel, target.immutable):
             if key in existing:
                 skipped.append(key)
                 continue
@@ -263,10 +328,12 @@ def sync_r2_directory(
     *,
     dry_run: bool = False,
     max_workers: int | None = None,
+    allow_root_delete: bool = False,
 ) -> R2SyncResult:
     """Sync *directory* to Cloudflare R2 according to *target*.
 
-    Lists remote keys under ``target.prefix``, skips already-present immutable
+    Validates directory and ``delete_stale`` safety guards up front, lists
+    remote keys under ``target.prefix``, skips already-present immutable
     objects, uploads all regular and new immutable files concurrently (bounded
     by *max_workers* or ``target.workers``), and only uploads ``target.last``
     files sequentially in declared order after every prior upload succeeds. Any
@@ -276,9 +343,15 @@ def sync_r2_directory(
     workers = target.workers if max_workers is None else max_workers
     if workers < 1:
         raise CloudflareError("R2 sync max_workers must be >= 1")
+    _collect_uploadable_files(directory, target, allow_root_delete=allow_root_delete)
     list_prefix = f"{target.prefix}/" if target.prefix else ""
     remote = client.list_r2_objects(target.bucket, prefix=list_prefix)
-    plan = plan_r2_sync(directory, target, remote_keys=(obj.key for obj in remote))
+    plan = plan_r2_sync(
+        directory,
+        target,
+        remote_keys=(obj.key for obj in remote),
+        allow_root_delete=allow_root_delete,
+    )
     planned_uploads = len(plan.upload_regular) + len(plan.upload_last)
     planned_deletes = len(plan.delete_stale)
     if dry_run:

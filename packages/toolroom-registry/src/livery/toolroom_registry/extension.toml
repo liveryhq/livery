@@ -42,6 +42,10 @@ doc = "Toolroom index publishing settings for the generated tools-publish CI tri
 types = ["str"]
 doc = "Cloudflare account ID hosting the index R2 bucket; falls back to CLOUDFLARE_ACCOUNT_ID at runtime when absent"
 
+[contract.root.toolroom-publish.allow-root-delete]
+types = ["bool"]
+doc = "explicit opt-in permitting delete-stale = true when prefix is empty; false when absent"
+
 [contract.root.toolroom-publish.bucket]
 types = ["str"]
 doc = "target Cloudflare R2 bucket name holding the published toolroom index"
@@ -124,7 +128,7 @@ publishes = "tools-index"
 paths = ["dist/tools-index"]
 retention-days = 1
 entries = [
-    "toolroom.index.build --into=dist/tools-index --from-contract",
+    "toolroom.index.build --from-contract",
 ]
 note = "Build the unsigned strongroom index and verify digest immutability against the live pointer."
 

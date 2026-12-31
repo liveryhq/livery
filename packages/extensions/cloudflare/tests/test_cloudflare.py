@@ -374,6 +374,59 @@ def test_contract_refusals_and_parsing(tmp_path: Path) -> None:
                 }
             }
         )
+    with pytest.raises(Failed, match="expected a boolean"):
+        parse_cloudflare_config(
+            {
+                "destinations": {
+                    "bucket": [
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d",
+                            "allow-root-delete": "yes",
+                            "options": {"bucket": "b"},
+                        }
+                    ]
+                }
+            }
+        )
+    with pytest.raises(
+        Failed,
+        match=(
+            "refusing delete-stale = true with empty prefix without allow-root-delete"
+        ),
+    ):
+        parse_cloudflare_config(
+            {
+                "destinations": {
+                    "bucket": [
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d",
+                            "delete-stale": True,
+                            "options": {"bucket": "b"},
+                        }
+                    ]
+                }
+            }
+        )
+    opted_in_root = parse_cloudflare_config(
+        {
+            "destinations": {
+                "bucket": [
+                    {
+                        "provider": "cloudflare-r2",
+                        "path": "d",
+                        "delete-stale": True,
+                        "allow-root-delete": True,
+                        "exclude": ["drafts/", "*.tmp"],
+                        "options": {"bucket": "b"},
+                    }
+                ]
+            }
+        }
+    )
+    assert opted_in_root.r2[0].allow_root_delete is True
+    assert opted_in_root.r2[0].exclude == ("drafts/", "*.tmp")
 
     # Disabled and foreign-provider targets are skipped cleanly.
     skipped_cfg = parse_cloudflare_config(
@@ -775,8 +828,9 @@ def test_r2_sync_ordering_incremental_skip_and_atomic_abort(tmp_path: Path) -> N
         assert "other/keep.json" in state.objects
         assert "v1/stale.json" not in state.objects
 
-        # Verify plan_r2_sync also handles stale filtering when prefix is set
-        # and extra keys outside prefix are passed directly.
+        # Verify plan_r2_sync refuses delete_stale with empty prefix by default,
+        # accepts explicit allow_root_delete opt-in, excludes Strongroom control
+        # files, and aborts delete_stale on empty/incomplete local directories.
         no_prefix_target = R2Target(
             name="root", bucket="b", path="index", delete_stale=True
         )
@@ -784,8 +838,91 @@ def test_r2_sync_ordering_incremental_skip_and_atomic_abort(tmp_path: Path) -> N
             src, target, remote_keys=("other/keep.json", "v1/stale.json")
         )
         assert plan_other.delete_stale == ("v1/stale.json",)
-        plan_root = plan_r2_sync(src, no_prefix_target, remote_keys=("old.txt",))
+        with pytest.raises(
+            CloudflareError,
+            match="refusing delete_stale with empty prefix without allow_root_delete",
+        ):
+            plan_r2_sync(src, no_prefix_target, remote_keys=("old.txt",))
+        plan_root = plan_r2_sync(
+            src,
+            no_prefix_target,
+            remote_keys=("old.txt",),
+            allow_root_delete=True,
+        )
         assert plan_root.delete_stale == ("old.txt",)
+
+        # Strongroom local-only control files and target.exclude globs never upload.
+        sr_dir = tmp_path / "sr-control"
+        (sr_dir / "objects" / "pack").mkdir(parents=True)
+        (sr_dir / "index" / "writers").mkdir(parents=True)
+        (sr_dir / "index" / "views").mkdir(parents=True)
+        (sr_dir / "index" / "pruned").mkdir(parents=True)
+        (sr_dir / "refs").mkdir(parents=True)
+        (sr_dir / "drafts").mkdir(parents=True)
+        (sr_dir / "strongroom.cbor").write_bytes(b"\xa0")
+        (sr_dir / "listing.cbor").write_bytes(b"\xa0")
+        (sr_dir / "pointer.cbor").write_bytes(b"\x82\x40\x80")
+        (sr_dir / "objects" / "pack" / "a.pack").write_bytes(b"pack")
+        (sr_dir / "build.json").write_text("{}", "utf-8")
+        (sr_dir / ".strongroom-view").write_bytes(b"view")
+        (sr_dir / "index" / "midx").write_bytes(b"midx")
+        (sr_dir / "index" / "verified.log").write_bytes(b"vlog")
+        (sr_dir / "index" / "seal.lock").write_bytes(b"lock")
+        (sr_dir / "index" / "writers" / "w1.cbor").write_bytes(b"lease")
+        (sr_dir / "index" / "views" / "v1.cbor").write_bytes(b"vrec")
+        (sr_dir / "index" / "pruned" / "p1.cbor").write_bytes(b"cut")
+        (sr_dir / "refs" / "index").write_bytes(b"0" * 32)
+        (sr_dir / "refs" / "surfaces").write_bytes(b"1" * 32)
+        (sr_dir / "drafts" / "note.md").write_text("skip", "utf-8")
+        (sr_dir / "scratch.tmp").write_text("skip", "utf-8")
+        sr_target = R2Target(
+            name="sr",
+            bucket="b",
+            path="sr-control",
+            prefix="idx",
+            immutable=("objects/*",),
+            last=("strongroom.cbor", "listing.cbor", "pointer.cbor"),
+            exclude=("drafts/", "*.tmp"),
+            delete_stale=True,
+        )
+        sr_plan = plan_r2_sync(
+            sr_dir,
+            sr_target,
+            remote_keys=("idx/index/midx", "idx/refs/index", "idx/build.json"),
+        )
+        sr_uploaded = [
+            item.key for item in (*sr_plan.upload_regular, *sr_plan.upload_last)
+        ]
+        assert sr_uploaded == [
+            "idx/objects/pack/a.pack",
+            "idx/strongroom.cbor",
+            "idx/listing.cbor",
+            "idx/pointer.cbor",
+        ]
+        assert sr_plan.delete_stale == (
+            "idx/build.json",
+            "idx/index/midx",
+            "idx/refs/index",
+        )
+
+        # Empty local directory (or control-files-only directory) aborts delete_stale.
+        empty_src = tmp_path / "empty-src"
+        empty_src.mkdir()
+        (empty_src / "build.json").write_text("{}", "utf-8")
+        with pytest.raises(
+            CloudflareError, match="refusing delete_stale with empty source directory"
+        ):
+            plan_r2_sync(empty_src, sr_target, remote_keys=("idx/pointer.cbor",))
+
+        # Missing all declared `last` entry artifacts aborts delete_stale.
+        missing_last_src = tmp_path / "missing-last"
+        (missing_last_src / "objects").mkdir(parents=True)
+        (missing_last_src / "objects" / "orphan.bin").write_bytes(b"x")
+        with pytest.raises(
+            CloudflareError,
+            match="refusing delete_stale when all declared last entry artifacts",
+        ):
+            plan_r2_sync(missing_last_src, sr_target, remote_keys=())
 
 
 def test_entry_cli_and_tasks_end_to_end(
@@ -1097,6 +1234,7 @@ def test_r2_concurrency_keep_alive_and_transient_retries(
         immutable=("objects/*",),
         last=("keys.json", "pointer.json"),
         delete_stale=True,
+        allow_root_delete=True,
         workers=6,
     )
     state = _FakeR2State(

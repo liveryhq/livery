@@ -492,11 +492,17 @@ def record_digest(path: Path) -> Digest:
     return digest_of(f"{path.name}\0".encode() + path.read_bytes() + b"\0")
 
 
+#: Pack threshold (4 MiB) keeping all metadata CBOR core and surface blobs inside
+#: deterministic `.pack` files instead of spilling >64 KiB blobs into loose storage.
+_INDEX_PACK_THRESHOLD = 4 * 1024 * 1024
+
+
 def open_index(into: Path) -> Store:
     """The index store at *into*, created on first use.
 
     Uses `min_savings_pct=100` so packed CBOR objects stay `ENCODING_PLAIN`
-    for zero-dependency browser HTTP `Range` reads in `tools-site`.
+    for zero-dependency browser HTTP `Range` reads in `tools-site`, and
+    `_INDEX_PACK_THRESHOLD` so large CBOR tool cores and surfaces pack cleanly.
 
     Raises:
         ManifestError: when *into* holds a store of another layout.
@@ -507,7 +513,10 @@ def open_index(into: Path) -> Store:
         Namespace(INDEX, "volatile", merge="lww", history="none"),
         Namespace(SURFACES, "volatile", merge="lww", history="none"),
     )
-    policy = StoragePolicy(min_savings_pct=100)
+    policy = StoragePolicy(
+        pack_threshold=_INDEX_PACK_THRESHOLD,
+        min_savings_pct=100,
+    )
     if (into / "strongroom.cbor").is_file():
         return Store.open(
             into,
@@ -863,7 +872,7 @@ def build(
         answer = _standing(into)
         if answer is not None:
             return answer
-    loaded = load_records(records)
+    loaded = sorted(load_records(records), key=lambda r: r.name)
     digests = {
         record.name: str(record_digest(records / f"{record.name}{RECORD_SUFFIX}"))
         for record in loaded
@@ -900,11 +909,16 @@ def build(
     if ledger is not None or ledger_path.is_file():
         _check_ledger_immutability(loaded, ledger_path)
 
+    pack_dir = into / "objects" / "pack"
+    had_existing_packs = pack_dir.is_dir() and any(pack_dir.glob("*.pack"))
     store = open_index(into)
     tools: dict[str, str] = {}
     surfaces: dict[str, str] = {}
     rebuilt: list[str] = []
     reused: list[str] = []
+    index_ref_updates: dict[str, tuple[Digest | None, Digest | None]] = {}
+    surface_ref_updates: dict[str, tuple[Digest | None, Digest | None]] = {}
+    pending_surfaces: list[tuple[str, tuple[bytes, ...]]] = []
     for record in loaded:
         current = store.ref(INDEX, record.name)
         current_surface = store.ref(SURFACES, record.name)
@@ -932,17 +946,17 @@ def build(
         else:
             core = materialise_core(store, record)
             if current != core:
-                store.set_ref(INDEX, record.name, core, previous=current, by=BY)
+                index_ref_updates[record.name] = (core, current)
             tools[record.name] = str(core)
-            surface = materialise_surface(store, record)
-            if surface is not None:
-                if current_surface != surface:
-                    store.set_ref(
-                        SURFACES, record.name, surface, previous=current_surface, by=BY
-                    )
-                surfaces[record.name] = str(surface)
+            encoded_surface = _encode_surface(record, algorithm=store.algorithm.name)
+            if encoded_surface is not None:
+                surface_digest, surface_chunks = encoded_surface
+                if current_surface != surface_digest:
+                    surface_ref_updates[record.name] = (surface_digest, current_surface)
+                surfaces[record.name] = str(surface_digest)
+                pending_surfaces.append((record.name, surface_chunks))
             elif current_surface is not None:
-                store.drop_ref(SURFACES, record.name, previous=current_surface)
+                surface_ref_updates[record.name] = (None, current_surface)
             rebuilt.append(record.name)
     dropped: list[str] = []
     named = {record.name for record in loaded}
@@ -951,16 +965,30 @@ def build(
             continue
         current = store.ref(INDEX, stale)
         if current is not None:
-            store.drop_ref(INDEX, stale, previous=current)
+            index_ref_updates[stale] = (None, current)
         stale_surface = store.ref(SURFACES, stale)
         if stale_surface is not None:
-            store.drop_ref(SURFACES, stale, previous=stale_surface)
+            surface_ref_updates[stale] = (None, stale_surface)
         dropped.append(stale)
     for stale in store.refs(SURFACES):
-        if stale not in named:
+        if stale not in named and stale not in surface_ref_updates:
             stale_surface = store.ref(SURFACES, stale)
             if stale_surface is not None:
-                store.drop_ref(SURFACES, stale, previous=stale_surface)
+                surface_ref_updates[stale] = (None, stale_surface)
+
+    # Seal all core blobs (and batched namespace refs) into one compact core pack
+    # before landing each tool's surface blobs into its own deterministic pack.
+    _apply_ref_updates(store, INDEX, index_ref_updates)
+    _apply_ref_updates(store, SURFACES, surface_ref_updates)
+    store.seal()
+    if not had_existing_packs:
+        store.compact(grace_ns=0)
+
+    for _tool_name, surface_chunks in pending_surfaces:
+        for chunk in surface_chunks:
+            store.put(chunk)
+        store.seal()
+
     pointer_tools: dict[str, dict[str, str]] = {}
     for record in loaded:
         entry: dict[str, str] = {
@@ -1006,7 +1034,7 @@ def build(
         json.dumps(built_from, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     store.seal()
-    store.write_listing()
+    store.write_listing(include_pack_sizes=True)
     return Built(
         str(into), tools, tuple(rebuilt), tuple(reused), tuple(dropped), surfaces
     )
@@ -1117,34 +1145,101 @@ def _compact_verbs(verbs: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def materialise_surface(store: Store, record: Record) -> Digest | None:
-    """Land *record*'s CLI surfaces as a separate tree, or `None` if unread."""
+def _apply_ref_updates(
+    store: Store,
+    namespace: str,
+    updates: Mapping[str, tuple[Digest | None, Digest | None]],
+) -> None:
+    """Atomically apply a batch of ref updates and metadata rows to *namespace*."""
+    from livery.strongroom import cbor
+
+    if not updates:
+        return
+    raw_updates: dict[str, bytes | None] = {}
+    meta_updates: dict[str, cbor.Value | None] = {}
+    stamp = store.clock()
+    for name, (target, previous) in updates.items():
+        if target is None:
+            raw_updates[name] = None
+            meta_updates[name] = None
+            continue
+        target_raw = bytes.fromhex(target.encoded)
+        raw_updates[name] = target_raw
+        row: list[cbor.Value] = [target_raw, BY.kind, BY.value, stamp]
+        if previous is not None:
+            row.append({})
+            row.append(bytes.fromhex(previous.encoded))
+        meta_updates[name] = row
+    store.ref_engine.set_refs(namespace, raw_updates, meta_updates=meta_updates)
+
+
+def _encode_surface(
+    record: Record, *, algorithm: str = "sha256"
+) -> tuple[Digest, tuple[bytes, ...]] | None:
+    """Encode *record*'s CLI surface tree and leaf blobs in deterministic order."""
+    from livery.strongroom import Entry, Tree, cbor, digest_of
     from livery.toolroom import observations
 
     seen = observations(record)
     if not seen:
         return None
+    chunks: list[bytes] = []
     entries: list[Entry] = []
     for found in seen:
-        version_entries = [
-            _blob(
-                store,
-                "observation",
-                {
-                    "date": found.date,
-                    "help": found.help,
-                    "platforms": list(found.platforms),
-                    "extractor": found.extractor,
-                    "absent": {
-                        verb: {option: list(who) for option, who in options.items()}
-                        for verb, options in found.absent.items()
-                    },
+        obs_bytes = cbor.encode(
+            {
+                "date": found.date,
+                "help": found.help,
+                "platforms": list(found.platforms),
+                "extractor": found.extractor,
+                "absent": {
+                    verb: {option: list(who) for option, who in options.items()}
+                    for verb, options in found.absent.items()
                 },
-            ),
-            _blob(store, "surface", _compact_verbs(found.verbs)),
-        ]
-        entries.append(_tree(store, found.version, version_entries))
-    return _tree(store, f"{record.name}.surface", entries).digest
+            }
+        )
+        obs_entry = Entry(
+            "observation",
+            "blob",
+            digest_of(obs_bytes, algorithm=algorithm),
+            len(obs_bytes),
+        )
+        chunks.append(obs_bytes)
+
+        surf_bytes = cbor.encode(_compact_verbs(found.verbs))
+        surf_entry = Entry(
+            "surface",
+            "blob",
+            digest_of(surf_bytes, algorithm=algorithm),
+            len(surf_bytes),
+        )
+        chunks.append(surf_bytes)
+
+        ver_bytes = Tree.of((obs_entry, surf_entry)).encode()
+        ver_entry = Entry(
+            found.version,
+            "tree",
+            digest_of(ver_bytes, algorithm=algorithm),
+            len(ver_bytes),
+        )
+        chunks.append(ver_bytes)
+        entries.append(ver_entry)
+
+    root_bytes = Tree.of(entries).encode()
+    root_digest = digest_of(root_bytes, algorithm=algorithm)
+    chunks.append(root_bytes)
+    return root_digest, tuple(chunks)
+
+
+def materialise_surface(store: Store, record: Record) -> Digest | None:
+    """Land *record*'s CLI surfaces as a separate tree, or `None` if unread."""
+    encoded = _encode_surface(record, algorithm=store.algorithm.name)
+    if encoded is None:
+        return None
+    root_digest, chunks = encoded
+    for chunk in chunks:
+        store.put(chunk)
+    return root_digest
 
 
 def materialise(store: Store, record: Record) -> tuple[Digest, Digest | None]:
@@ -1156,17 +1251,3 @@ def _deployment(record: Record, version: str, host: str) -> dict[str, Any]:
     from livery.toolroom import resolve
 
     return resolve(record, version, host).to_json()
-
-
-def _blob(store: Store, name: str, value: Any) -> Entry:
-    from livery.strongroom import Entry, cbor
-
-    data = cbor.encode(value)
-    return Entry(name, "blob", store.put(data), len(data))
-
-
-def _tree(store: Store, name: str, entries: Iterable[Entry]) -> Entry:
-    from livery.strongroom import Entry, Tree
-
-    data = Tree.of(entries).encode()
-    return Entry(name, "tree", store.put(data), len(data))
