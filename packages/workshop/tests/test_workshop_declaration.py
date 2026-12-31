@@ -1367,3 +1367,35 @@ reads-as = "CUSTOM_ID_TOKEN"
             package,
             '[[for.queue.governance.labels]]\nname = "ci:queued"\ncolor = "bad"\n',
         )
+
+
+def test_same_tick_same_size_declaration_rewrite_never_returns_stale_stat_cache(
+    package: Path,
+) -> None:
+    import os
+    import time
+
+    from livery.workshop import _declaration
+
+    decl_file = package / "extension.toml"
+    now_ns = time.time_ns()
+    decl_file.write_text(
+        '[ci.jobs.pull-request.acme]\nentries = ["acme.biuld"]\n', encoding="utf-8"
+    )
+    os.utime(decl_file, ns=(now_ns, now_ns))
+    first = _declaration.read("acme", "acme_declared")
+    assert first is not None
+    assert first.additions.jobs[0].entries[0].task == "acme.biuld"
+    # Repeat read within the 50 ms racy window hits the text-verified cache.
+    again = _declaration.read("acme", "acme_declared")
+    assert again is first
+
+    # Same byte size (53 B) and identical st_mtime_ns within the clock tick
+    # must observe the rewritten text rather than returning the stale entry.
+    decl_file.write_text(
+        '[ci.jobs.pull-request.acme]\nentries = ["acme.build"]\n', encoding="utf-8"
+    )
+    os.utime(decl_file, ns=(now_ns, now_ns))
+    second = _declaration.read("acme", "acme_declared")
+    assert second is not None
+    assert second.additions.jobs[0].entries[0].task == "acme.build"

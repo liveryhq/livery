@@ -85,6 +85,7 @@ import os
 import re
 import stat
 import sys
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1124,6 +1125,10 @@ def composition_meta(extension: str, package: str) -> CompositionMeta | None:
     return result
 
 
+#: Filesystem clock-tick guard (50 ms > 3x Windows 15.625 ms tick): mtimes
+#: fresher than this window verify text equality before trusting stat hits.
+_RACY_MTIME_WINDOW_NS = 50_000_000
+
 _STAT_READ_CACHE: dict[
     tuple[
         str,
@@ -1134,7 +1139,7 @@ _STAT_READ_CACHE: dict[
         tuple[int, str],
         frozenset[str] | None,
     ],
-    Declaration,
+    tuple[str, Declaration],
 ] = {}
 
 
@@ -1185,6 +1190,7 @@ def read(
         ]
         | None
     ) = None
+    text: str | None = None
     if ships_token is not None:
         stat_key = (
             extension,
@@ -1197,9 +1203,15 @@ def read(
         )
         cached = _STAT_READ_CACHE.get(stat_key)
         if cached is not None:
-            return cached
+            cached_text, cached_decl = cached
+            if (time.time_ns() - st.st_mtime_ns) >= _RACY_MTIME_WINDOW_NS:
+                return cached_decl
+            text = path.read_text("utf-8")
+            if text == cached_text:
+                return cached_decl
 
-    text = path.read_text("utf-8")
+    if text is None:
+        text = path.read_text("utf-8")
     readable = frozenset(
         str(target)
         for target in _parsed(path, text).get("for", {})
@@ -1214,7 +1226,7 @@ def read(
     if stat_key is not None:
         if within is None and not _CACHE:
             _CACHE[key] = found
-        _STAT_READ_CACHE[stat_key] = found
+        _STAT_READ_CACHE[stat_key] = (text, found)
     return found
 
 
