@@ -225,6 +225,26 @@ fi
 if [ -n "$_cache_base" ] \
     || { [ "${1:-}" = github ] && [ -n "${RUNNER_TEMP:-}" ]; }; then
     export UV_CACHE_DIR __DATA_DIR_VAR__
+    case "${RUNNER_OS:-}:${OSTYPE:-}:${OS:-}" in
+        Windows:*|*:msys*|*:cygwin*|*:win32*|*:*Windows_NT*)
+            _win_base="${_cache_base:-${RUNNER_TEMP:-}}"
+            if [ -n "$_win_base" ]; then
+__WIN_TEMP__                if command -v fsutil >/dev/null 2>&1; then
+                    _win_drv=""
+                    case "$_win_base" in
+                        [A-Za-z]:*) _win_drv="${_win_base%%[:\\/]*}:" ;;
+                        /[A-Za-z]/*)
+                            _win_drv="${_win_base#/}"
+                            _win_drv="${_win_drv%%/*}:"
+                            ;;
+                    esac
+                    if [ -n "$_win_drv" ]; then
+                        fsutil devdrv trust /f "$_win_drv" >/dev/null 2>&1 || true
+                    fi
+                fi
+            fi
+            ;;
+    esac
 fi
 if [ "${WORKSHOP_SYNC_TOOLS+set}" = set ]; then
     if [ "$WORKSHOP_SYNC_TOOLS" = "*" ]; then
@@ -323,17 +343,31 @@ def entry_script(root: Path) -> str:
             both.
     """
     from livery.footman import directory_variable
+    from livery.workshop._env_tasks import windows_temp_policy
     from livery.workshop._variables import workspace_variables
 
     pin = locked_uv_version(root)
     skipped = " ".join(f"--no-install-package {name}" for name in native_members(root))
     variables = workspace_variables(root)
+    win_temp_enabled = (
+        not (root / "workshop.toml").is_file() or windows_temp_policy(root) != "system"
+    )
+    win_temp_lines = (
+        '                mkdir -p "$_win_base/tmp"\n'
+        '                TMP="$_win_base/tmp"\n'
+        '                TEMP="$_win_base/tmp"\n'
+        '                TMPDIR="$_win_base/tmp"\n'
+        "                export TMP TEMP TMPDIR\n"
+        if win_temp_enabled
+        else ""
+    )
     return (
         _SCRIPT.replace("__PROG__", footman.prog())
         .replace("__INSTALLER__", installer_url(pin))
         .replace("__DATA_DIR_VAR__", directory_variable("DATA_DIR"))
         .replace("__UV_PIN__", pin)
         .replace("__NATIVE_SKIP__", skipped)
+        .replace("__WIN_TEMP__", win_temp_lines)
         .replace("__GITHUB_PLACE__", _job_place("github", variables))
         # A shell branch takes no empty body: one that places nothing
         # does nothing.

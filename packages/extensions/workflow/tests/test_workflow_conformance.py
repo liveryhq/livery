@@ -34,7 +34,6 @@ from livery import git
 from livery.footman import _registry as registry
 from livery.forge.testing import FakeForge
 from livery.workshop import (
-    CHANGE_SEND,
     ChangeRequest,
     ChangeResult,
     Package,
@@ -45,12 +44,15 @@ from livery.workshop import (
     latest_released,
     order_topologically,
     release_tag,
-    send_change,
     stamp_package,
 )
 from livery.workshop import _extensions as extensions
 from livery.workshop import _steps as steps
 from livery.workshop import _triggers as points
+from livery.workshop._queries import (
+    CHANGE_SEND,
+    send_change,
+)
 
 
 def _git(cwd: Path, *args: str) -> str:

@@ -16,9 +16,9 @@ from livery.workshop import (
     PhaseContext,
     RunContext,
     Shard,
-    TestRoute,
 )
 from livery.workshop import _steps as registry
+from livery.workshop._packages import TestRoute
 
 Call = tuple[tuple[str, ...], dict[str, object]]
 

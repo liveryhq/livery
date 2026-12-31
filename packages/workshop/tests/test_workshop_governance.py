@@ -1721,7 +1721,7 @@ def test_explain_privileged_diff_reports_exact_boundaries_without_owners(
     assert "`toolroom.lock`" in joined
 
     # Banner rendering & idempotent apply/strip round-trip.
-    from livery.workshop import strip_security_warning_banner
+    from livery.workshop._governance import strip_security_warning_banner
 
     banner = render_security_warning_banner(reasons)
     assert banner.startswith(SECURITY_WARNING_MARKER)

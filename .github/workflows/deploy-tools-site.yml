@@ -42,6 +42,7 @@ jobs:
   # Build packages/tools-site for destination target tools-site.
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -95,6 +96,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     needs: build
+    timeout-minutes: 30
     permissions:
       contents: write
     environment: tools-publish

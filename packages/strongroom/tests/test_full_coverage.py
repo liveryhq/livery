@@ -1662,9 +1662,11 @@ def test_final_100_percent_push(
 
     # _views: _materialize_blob fallback when all rungs fail once;
     # view() cleanup when stage already removed; verify_annotations skipping FIFO.
-    ve = ObjectEngine.create(tmp_path / "ve_p")
+    ve = ObjectEngine.create(
+        tmp_path / "ve_p",
+        policy=StoragePolicy(pack_threshold=4),
+    )
     vb = ve.put(b"mat-blob")
-    ve.seal()
     orig_clone = _rungs.CLONE
     orig_copy = _rungs.copy
     copy_calls = 0

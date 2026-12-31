@@ -1530,7 +1530,7 @@ absence.
   Windows leg into `test-windows-latest-3.14-1of4` to `4of4` and
   leaving every other runner one leg; `[ci] shards-max` caps
   every count, 4 when absent. The key holds the counts the test legs'
-  shard list is derived from: `livery.workshop.check_shards` names the
+  shard list is derived from: `livery.workshop._triggers.check_shards` names the
   gate's shard legs, and a key that names a runner the runner lists do not
   hold, a count below 1 or above the cap, or one that is not a whole
   number, refuses naming the key and the runner. A shard's label is

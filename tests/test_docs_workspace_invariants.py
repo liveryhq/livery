@@ -132,6 +132,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "website": "website",
         "workshop": "workshop",
         "workshop-e2e": "workshop.e2e",
+        "workshop-sdk": "workshop.sdk",
         "extensions/agents": "workshop.extensions.agents",
         "extensions/astro": "workshop.extensions.astro",
         "extensions/basedpyright": "workshop.extensions.basedpyright",

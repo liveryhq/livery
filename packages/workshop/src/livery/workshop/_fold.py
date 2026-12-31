@@ -1,7 +1,7 @@
 """The gate job's fold: a platform's shards become one check leg on the run's refs.
 
 A platform's check leg may run as several shards, each on a runner of
-its own, each leaving a per-run ref of its own ([livery.workshop.RUNS][])
+its own, each leaving a per-run ref of its own ([livery.workshop._metrics.RUNS][])
 with its timing row and the files its entries left. Every reader after
 the gate job's first entries, the coverage union, the verified stamp
 and the speed marks, reads one leg per platform, keyed by the platform
@@ -214,7 +214,7 @@ def expected_shards(root: Path, run: RunContext) -> dict[str, tuple[str, ...]]:
 
     Reads the run's planned shard counts (``plan/<run_id>`` written by
     ``fm ci.plan``) when present; otherwise falls back to ``[ci] shards``
-    ([livery.workshop.check_shards][]). A platform of one shard is left
+    ([livery.workshop._triggers.check_shards][]). A platform of one shard is left
     out. Empty without a root contract, as a test workspace may be.
     """
     from livery.workshop._shard import read_shard_plan

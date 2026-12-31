@@ -200,3 +200,29 @@ def test_uv_cache_dir_and_prune_fall_back_to_bootstrapped_uv(
     assert _doctor.uv_cache_dir() == tmp_path / "ok-cache"
     _doctor.prune_uv_cache()
     assert ["tools.uv", "cache", "prune"] in seen
+
+
+def test_windows_volume_findings_advise_refs_dev_drive_without_failing_doctor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path, monkeypatch)
+    # Off Windows, no volume findings are emitted.
+    assert _doctor.windows_volume_findings(root, platform="linux") == []
+
+    def _fake_fs(path: Path) -> str:
+        return "ReFS" if "refs" in str(path) else "NTFS"
+
+    monkeypatch.setattr(_doctor, "_volume_filesystem", _fake_fs)
+    refs_temp = tmp_path / "refs-temp"
+    findings = _doctor.windows_volume_findings(
+        root,
+        platform="win32",
+        environ={"RUNNER_TEMP": str(refs_temp)},
+    )
+    assert len(findings) == 2
+    assert all(f.found == "" for f in findings)
+    assert (
+        "NTFS" in findings[0].what
+        and "Format-Volume -FileSystem ReFS -DevDrive" in findings[0].what
+    )
+    assert "is ReFS" in findings[1].what

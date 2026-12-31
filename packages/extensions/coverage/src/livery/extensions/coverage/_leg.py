@@ -789,9 +789,9 @@ def _missing_states(
         if record.failed:
             states.append(f"{base}'s record could not be read ({record.reason})")
             continue
-        row = record.units.get(path)
-        if row is not None and row.closure == key:
+        if record.at(path, key) is not None:
             return None
+        row = record.units.get(path)
         states.append(
             f"{base}'s record holds it at closure {row.closure[:12]}, not {key[:12]}"
             if row is not None

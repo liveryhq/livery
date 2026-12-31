@@ -1529,7 +1529,11 @@ def test_routed_test_ignores_and_verify_skip_other_runner_tests(
     import livery.footman
     from livery.extensions.python import _verify
     from livery.extensions.python._backend import _routed_test_ignores
-    from livery.workshop import LOCAL_RUNNER_VARIABLE, Package, TestRoute
+    from livery.workshop import (
+        LOCAL_RUNNER_VARIABLE,
+        Package,
+    )
+    from livery.workshop._packages import TestRoute
 
     root = tmp_path / "ws"
     pkg_dir = root / "packages" / "core"

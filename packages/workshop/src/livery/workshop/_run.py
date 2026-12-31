@@ -2,7 +2,7 @@
 
 ``fm run <package>[:<executable>] -- <arguments>`` names a package and
 one of the executables its extensions answer under ``executables``
-([livery.workshop.EXECUTABLES][]). It first builds the package's
+([livery.workshop._queries.EXECUTABLES][]). It first builds the package's
 dependency closure, dependencies first, each member through the steps
 its set adds to the ``build`` phase's tree side, in the ``debug``
 configuration, and skips each member whose files and dependencies are

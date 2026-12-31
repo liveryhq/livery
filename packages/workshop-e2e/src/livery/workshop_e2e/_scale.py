@@ -226,11 +226,11 @@ def generate(root: Path, counts: dict[str, int]) -> list[tuple[str, str]]:
     project is rendered once and the result committed. Locking and
     installing are left to the first `fm sync`.
     """
-    from livery.workshop import (
+    from livery.workshop import discover_packages
+    from livery.workshop.testing.harness import (
         apply_project,
         chain_needs,
         declare_edge,
-        discover_packages,
         list_in_root,
         render_member,
         template_chain,
@@ -305,7 +305,8 @@ def _environment(root: Path) -> dict[str, str]:
     Raises:
         Failed: when two of the extensions declare one variable.
     """
-    from livery.workshop import placed, workspace_variables
+    from livery.workshop import workspace_variables
+    from livery.workshop.testing.harness import placed
 
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
     env.update(placed(workspace_variables(root), str(root.parent), env, forming=True))
@@ -412,7 +413,8 @@ def record(root: Path, job_row: dict[str, Any], *, sha: str) -> str:
     from livery.git import remote_snapshot
     from livery.workshop import METRICS_SERIES as SERIES
     from livery.workshop import ci_run as run_context
-    from livery.workshop import run_file, state_store
+    from livery.workshop import state_store
+    from livery.workshop.testing.harness import run_file
 
     run = run_context()
     if run is None:

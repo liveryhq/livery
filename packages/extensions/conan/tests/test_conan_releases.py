@@ -93,7 +93,10 @@ def _seal(
     repository: Repository, tag: str, version: str, assets: dict[str, bytes]
 ) -> None:
     """Upload *assets* and seal *tag* with a bound release manifest."""
-    from livery.workshop import RELEASE_MANIFEST_ASSET, build_release_manifest
+    from livery.workshop._release_store import (
+        RELEASE_MANIFEST_ASSET,
+        build_release_manifest,
+    )
 
     for name, data in assets.items():
         repository.release.upload_asset(tag, name, data)
@@ -208,7 +211,7 @@ def test_a_matching_digest_passes() -> None:
 def test_a_cache_whose_bytes_changed_under_the_tag_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop import RELEASE_MANIFEST_ASSET
+    from livery.workshop._release_store import RELEASE_MANIFEST_ASSET
 
     root = _workspace(tmp_path)
     fake, repository = _forge(monkeypatch)
@@ -245,7 +248,7 @@ def test_the_publish_creates_the_release_and_attaches_every_host_once(
     assert release is not None
     assert release.body == "- the area function"
     assets = repository.release.assets(tag)
-    from livery.workshop import RELEASE_MANIFEST_ASSET
+    from livery.workshop._release_store import RELEASE_MANIFEST_ASSET
 
     assert sorted(asset.name for asset in assets) == sorted(
         [
@@ -381,7 +384,10 @@ def test_restore_from_foreign_conan_release_repository(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """restore_from_releases resolves foreign repository entries cleanly."""
-    from livery.workshop import RELEASE_MANIFEST_ASSET, build_release_manifest
+    from livery.workshop._release_store import (
+        RELEASE_MANIFEST_ASSET,
+        build_release_manifest,
+    )
 
     root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(

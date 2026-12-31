@@ -2,7 +2,7 @@
 
 A directory under ``packages/`` is a package exactly when it carries a
 ``workshop.toml``; everything the workshop knows about a package it
-learns there. livery.workshop.verify_workspace is the layering lint:
+learns there. livery.workshop._packages.verify_workspace is the layering lint:
 contracts present, declared edges agreeing with the native manifests
 in both directions, the graph acyclic, the base importing no
 extension, and each reference to a sibling declared as an edge.

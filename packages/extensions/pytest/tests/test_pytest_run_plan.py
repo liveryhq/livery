@@ -13,14 +13,16 @@ from livery.extensions.pytest import _runner as pytest_runner
 from livery.extensions.pytest import _slice as pytest_slice
 from livery.workshop import (
     ItemSelection,
-    LegPlan,
     RunContext,
-    RunPlan,
     discover_packages,
     head_tree_id,
 )
 from livery.workshop._phases import PhaseContext
-from livery.workshop._plan import write_run_plan
+from livery.workshop._plan import (
+    LegPlan,
+    RunPlan,
+    write_run_plan,
+)
 
 
 def test_pytest_shard_consumes_run_plan_without_refetching_refs(
@@ -221,3 +223,100 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
         )
         == []
     )
+
+
+def test_pytest_per_item_timeout_and_as_completed_streaming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hung item fails fast with exit 124 and workers stream via as_completed."""
+    import subprocess
+
+    from livery.footman import Failed
+
+    work = tmp_path / "work"
+    pkg = work / "packages" / "alpha"
+    (pkg / "src").mkdir(parents=True)
+    (pkg / "tests").mkdir(parents=True)
+    (work / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n\n[tests]\nitem-timeout = 42\n',
+        encoding="utf-8",
+    )
+    (pkg / "workshop.toml").write_text('name = "demo-alpha"\n', encoding="utf-8")
+    (pkg / "tests" / "test_hang.py").write_text(
+        "def test_h(): pass\n", encoding="utf-8"
+    )
+    (pkg / "tests" / "test_fast.py").write_text(
+        "def test_f(): pass\n", encoding="utf-8"
+    )
+
+    pkgs = discover_packages(work)
+    assert pytest_runner._resolve_item_timeout(work, None, {}) == 42
+    assert pytest_runner._resolve_item_timeout(work, pkgs[0], {}) == 42
+    (pkg / "workshop.toml").write_text(
+        'name = "demo-alpha"\n[tests]\nitem-timeout = 19\n', encoding="utf-8"
+    )
+    assert pytest_runner._resolve_item_timeout(work, pkgs[0], {}) == 19
+    (pkg / "workshop.toml").write_text(
+        'name = "demo-alpha"\n[tests]\nitem-timeout = 0\n', encoding="utf-8"
+    )
+    with pytest.raises(Failed, match="item-timeout"):
+        pytest_runner._resolve_item_timeout(work, pkgs[0], {})
+    (pkg / "workshop.toml").write_text('name = "demo-alpha"\n', encoding="utf-8")
+    (work / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n\n[tests]\nitem-timeout = 0\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(Failed, match="item-timeout"):
+        pytest_runner._resolve_item_timeout(work, None, {})
+    (work / "workshop.toml").write_text("not = [valid\n", encoding="utf-8")
+    assert (
+        pytest_runner._resolve_item_timeout(work, None, {})
+        == pytest_runner.DEFAULT_ITEM_TIMEOUT
+    )
+    assert (
+        pytest_runner._resolve_item_timeout(tmp_path / "no_ws", None, {})
+        == pytest_runner.DEFAULT_ITEM_TIMEOUT
+    )
+    (work / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n\n[tests]\nitem-timeout = 42\n',
+        encoding="utf-8",
+    )
+    assert (
+        pytest_runner._resolve_item_timeout(
+            work, pkgs[0], {"WORKSHOP_PYTEST_ITEM_TIMEOUT": "7"}
+        )
+        == 7
+    )
+    for bad in ("0", "-3", "abc"):
+        with pytest.raises(Failed, match="WORKSHOP_PYTEST_ITEM_TIMEOUT"):
+            pytest_runner._resolve_item_timeout(
+                work, pkgs[0], {"WORKSHOP_PYTEST_ITEM_TIMEOUT": bad}
+            )
+
+    def _fake_subproc_run(cmd: list[str], **kwargs: Any) -> Any:
+        item = cmd[-1]
+        assert kwargs.get("timeout") == 5
+        if item.endswith("test_hang.py"):
+            raise subprocess.TimeoutExpired(
+                cmd=cmd, timeout=5, output="partial", stderr=""
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="1 passed\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_subproc_run)
+    monkeypatch.setenv("WORKSHOP_PYTEST_ITEM_TIMEOUT", "5")
+    outcomes = pytest_runner.run_items(
+        work,
+        ("packages/alpha/tests/test_hang.py", "packages/alpha/tests/test_fast.py"),
+        max_workers=2,
+        select=False,
+        shadow=False,
+        record=False,
+    )
+    assert len(outcomes) == 2
+    by_item = {o.item: o for o in outcomes}
+    hang_out = by_item["packages/alpha/tests/test_hang.py"]
+    fast_out = by_item["packages/alpha/tests/test_fast.py"]
+    assert hang_out.verdict == "red"
+    assert hang_out.code == pytest_runner.EXIT_ITEM_TIMEOUT
+    assert "pytest item timed out after 5s" in hang_out.stderr
+    assert fast_out.verdict == "green"

@@ -30,7 +30,7 @@ _CONAN_SETUP_LOCK = threading.Lock()
 
 
 class ConanIsolatedPublisher:
-    """``livery.workshop.IsolatedPublisher`` implementation for Conan packages."""
+    """``IsolatedPublisher`` implementation for Conan packages."""
 
     ecosystem: str = "conan"
 

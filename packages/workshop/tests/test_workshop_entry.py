@@ -1128,3 +1128,60 @@ def test_entry_propagates_env_emit_failure_and_guards_empty_runner_temp(
     assert all(
         "UV_CACHE_DIR=/uv-cache" not in line for line in calls.read_text().splitlines()
     )
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash on this machine")
+def test_entry_windows_github_exports_refs_temp_and_conan_home(
+    tmp_path: Path,
+) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("conan")
+    from livery.workshop._entry import entry_script
+
+    root, bin_dir, env = _script_home(tmp_path)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["conan", "cpp"]\n'
+        '[forge]\nkind = "github"\n',
+        encoding="utf-8",
+    )
+    (root / "setup.sh").write_text(entry_script(root), encoding="utf-8")
+    runner_temp = tmp_path / "refs-temp"
+    runner_temp.mkdir()
+    gh_env = tmp_path / "github_env"
+    gh_env.write_text("", encoding="utf-8")
+    captured = tmp_path / "captured-env"
+    fsutil_calls = tmp_path / "fsutil-calls"
+    _uv_stub(
+        bin_dir / "fsutil",
+        f'#!/bin/sh\necho "$@" >> "{fsutil_calls}"\nexit 1\n',
+    )
+    _uv_stub(
+        bin_dir / "uv",
+        "#!/bin/sh\n"
+        'echo "TMP=${TMP:-} TEMP=${TEMP:-} TMPDIR=${TMPDIR:-}'
+        f' CONAN_HOME=${{CONAN_HOME:-}}" >> "{captured}"\n'
+        'case "$*" in *"env.emit"*) echo ":"; exit 0 ;; esac\n'
+        f'mkdir -p "{root}/.venv"\nexit 0\n',
+    )
+    win_env = {
+        **env,
+        "RUNNER_OS": "Windows",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_ENV": str(gh_env),
+    }
+    win_env.pop("CONAN_HOME", None)
+    done = subprocess.run(
+        [str(BASH), "setup.sh", "github"],
+        cwd=root,
+        env=win_env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert (runner_temp / "tmp").is_dir()
+    first_call = captured.read_text(encoding="utf-8").splitlines()[0]
+    assert f"TMP={runner_temp / 'tmp'}" in first_call
+    assert f"TEMP={runner_temp / 'tmp'}" in first_call
+    assert f"TMPDIR={runner_temp / 'tmp'}" in first_call
+    assert f"CONAN_HOME={runner_temp / 'conan'}" in first_call

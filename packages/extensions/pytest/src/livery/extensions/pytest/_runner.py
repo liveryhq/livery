@@ -26,7 +26,7 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -72,6 +72,7 @@ from livery.workshop import (
     digest_piece,
     dir_listing_digest,
     discover_packages,
+    effective_package_contract,
     head_tree_id,
     inside,
     item_selection_disabled,
@@ -113,6 +114,15 @@ PROFILE_DIR_VARIABLE = "FM_PROFILE_DIR"
 
 #: Environment variable capping parallel test workers (both per-item and xdist).
 WORKERS_VARIABLE = "LIVERY_TEST_WORKERS"
+
+#: Environment variable overriding per-item pytest subprocess timeout in seconds.
+ITEM_TIMEOUT_VARIABLE = "WORKSHOP_PYTEST_ITEM_TIMEOUT"
+
+#: Default per-item pytest subprocess timeout in seconds (5 minutes).
+DEFAULT_ITEM_TIMEOUT = 300
+
+#: Exit code assigned when an isolated pytest item subprocess exceeds its timeout.
+EXIT_ITEM_TIMEOUT = 124
 
 #: BLAS / OpenMP thread-count environment variables pinned to ``1`` in test
 #: subprocesses unless the caller explicitly set a value, preventing
@@ -926,6 +936,60 @@ def _merge_extra_reads(
     )
 
 
+def _resolve_item_timeout(
+    root: Path,
+    package: Package | None,
+    environ: Mapping[str, str],
+) -> int:
+    """Resolve the per-item subprocess timeout in seconds for *package* under *root*."""
+    raw_env = environ.get(ITEM_TIMEOUT_VARIABLE, "").strip()
+    if raw_env:
+        try:
+            parsed = int(raw_env)
+        except ValueError:
+            fail(
+                f"{ITEM_TIMEOUT_VARIABLE}={raw_env!r}; use a positive integer (seconds)"
+            )
+        if parsed < 1:
+            fail(
+                f"{ITEM_TIMEOUT_VARIABLE}={raw_env!r}; use a positive integer (seconds)"
+            )
+        return parsed
+    if (root / "workshop.toml").is_file():
+        if package is not None and package.path != WORKSPACE_TESTS:
+            pkg_cfg = effective_package_contract(root, package)
+            pkg_tests = pkg_cfg.get("tests") or {}
+            raw_pkg = pkg_tests.get("item-timeout")
+            if raw_pkg is not None:
+                if (
+                    isinstance(raw_pkg, bool)
+                    or not isinstance(raw_pkg, int)
+                    or raw_pkg < 1
+                ):
+                    fail(
+                        f"{package.path}: [tests] item-timeout is {raw_pkg!r};"
+                        " use a positive integer (seconds)"
+                    )
+                return raw_pkg
+        try:
+            root_cfg = tomllib.loads((root / "workshop.toml").read_text("utf-8"))
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            root_cfg = {}
+        raw_root = (root_cfg.get("tests") or {}).get("item-timeout")
+        if raw_root is not None:
+            if (
+                isinstance(raw_root, bool)
+                or not isinstance(raw_root, int)
+                or raw_root < 1
+            ):
+                fail(
+                    f"[tests] item-timeout is {raw_root!r};"
+                    " use a positive integer (seconds)"
+                )
+            return raw_root
+    return DEFAULT_ITEM_TIMEOUT
+
+
 def _package_for_item(item: str, packages: Sequence[Package]) -> Package | None:
     """The owning package for *item*, by longest matching package path prefix."""
     norm = _normalize_relpath(item)
@@ -963,6 +1027,7 @@ def _run_one_item(
     hash_seed: str | None = None,
     coverage_file: Path | None = None,
     resolved_root: str = "",
+    item_timeout: int | None = None,
 ) -> ItemOutcome:
     """Execute one *item* in an isolated pytest subprocess with observer armed."""
     item_scratch.mkdir(parents=True, exist_ok=True)
@@ -1018,25 +1083,53 @@ def _run_one_item(
     ]
     if on_start is not None:
         on_start(item)
-    started = time.monotonic()
-    completed = subprocess.run(
-        cmd,
-        cwd=root,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    timeout_secs = (
+        item_timeout
+        if item_timeout is not None
+        else _resolve_item_timeout(root, package, base_env)
     )
+    started = time.monotonic()
+    timed_out = False
+    try:
+        completed = subprocess.run(
+            cmd,
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_secs,
+        )
+        retcode = completed.returncode
+        out_text = completed.stdout
+        err_text = completed.stderr
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        retcode = EXIT_ITEM_TIMEOUT
+        out_text = (
+            exc.stdout.decode("utf-8", errors="replace")
+            if isinstance(exc.stdout, bytes)
+            else (exc.stdout or "")
+        )
+        raw_err = (
+            exc.stderr.decode("utf-8", errors="replace")
+            if isinstance(exc.stderr, bytes)
+            else (exc.stderr or "")
+        )
+        prefix = "\n" if raw_err and not raw_err.endswith("\n") else ""
+        err_text = (
+            f"{raw_err}{prefix}pytest item timed out after {timeout_secs}s: {item}\n"
+        )
     elapsed = time.monotonic() - started
 
-    if completed.returncode == EXIT_NO_TESTS:
+    if not timed_out and retcode == EXIT_NO_TESTS:
         return ItemOutcome(
             item=item,
-            code=completed.returncode,
+            code=retcode,
             collected=False,
             verdict="skipped",
-            stdout=completed.stdout,
-            stderr=completed.stderr,
+            stdout=out_text,
+            stderr=err_text,
             read_set=None,
             duration=elapsed,
         )
@@ -1053,9 +1146,9 @@ def _run_one_item(
         fallback_mode=fallback_mode,
         fallback_cache=fallback_cache,
     )
-    verdict = "green" if completed.returncode == 0 else "red"
-    code = completed.returncode
-    stderr = completed.stderr
+    verdict = "green" if (not timed_out and retcode == 0) else "red"
+    code = retcode
+    stderr = err_text
     diagnostics: list[str] = []
     if read_set.writes:
         listed = "\n".join(f"  - {path}" for path in read_set.writes)
@@ -1095,13 +1188,13 @@ def _run_one_item(
         code = code or 1
         prefix = "\n" if stderr and not stderr.endswith("\n") else ""
         stderr = f"{stderr}{prefix}" + "\n".join(diagnostics) + "\n"
-    deselected = bool(_DESELECTED_RE.search(completed.stdout))
+    deselected = bool(_DESELECTED_RE.search(out_text))
     return ItemOutcome(
         item=item,
         code=code,
         collected=True,
         verdict=verdict,
-        stdout=completed.stdout,
+        stdout=out_text,
         stderr=stderr,
         read_set=read_set,
         duration=elapsed,
@@ -1512,11 +1605,14 @@ def run_items(
                     slots.put(slot)
 
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [
-                    (idx, pool.submit(_run_slotted, idx, item, rep, seed))
+                future_to_idx: dict[
+                    Future[tuple[int, int, ItemOutcome, Path | None]], int
+                ] = {
+                    pool.submit(_run_slotted, idx, item, rep, seed): idx
                     for idx, item, rep, seed in jobs
-                ]
-                for idx, future in futures:
+                }
+                for future in as_completed(future_to_idx):
+                    idx = future_to_idx[future]
                     slot, rep, outcome, item_profile = future.result()
                     runs_by_index.setdefault(idx, []).append((rep, outcome))
                     if item_profile is not None:

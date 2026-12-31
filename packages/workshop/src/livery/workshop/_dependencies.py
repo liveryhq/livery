@@ -33,6 +33,7 @@ CORE_ECOSYSTEM_DISTS: tuple[str, ...] = (
     "livery-toolroom-registry",
     "livery-tools",
     "livery-workshop",
+    "livery-workshop-sdk",
 )
 
 _GLOB_CHARS = frozenset("*?[")

@@ -274,8 +274,12 @@ def main_check_policy(root: Path) -> MainCheckPolicy:
     return "never" if has_queue else "if-unproved"
 
 
+#: Default CI job timeout in minutes when ``[ci] timeout-minutes`` is unset.
+DEFAULT_CI_TIMEOUT_MINUTES = 30
+
+
 def ci_timeout_minutes(root: Path) -> int | None:
-    """Resolve optional ``[ci] timeout-minutes`` for *root*, or ``None`` when absent.
+    """Resolve ``[ci] timeout-minutes`` for *root* (default ``30``), or ``None``.
 
     Raises:
         Failed: When ``[ci] timeout-minutes`` is set to a non-integer or a
@@ -288,7 +292,7 @@ def ci_timeout_minutes(root: Path) -> int | None:
     ci = contract.get("ci") or {}
     raw = ci.get("timeout-minutes")
     if raw is None:
-        return None
+        return DEFAULT_CI_TIMEOUT_MINUTES
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
         fail(f"[ci] timeout-minutes is {raw!r}; use a positive integer (minutes)")
     return raw
@@ -3793,7 +3797,7 @@ def sharded_legs(root: Path) -> list[str]:
     """The platform legs the contract splits into shards, on any event.
 
     Each platform leg once, in matrix order: one ``[ci] shards`` gives
-    above one ([livery.workshop.check_shards][]). Empty without a root
+    above one ([livery.workshop._triggers.check_shards][]). Empty without a root
     contract. The task fails as `check_shards` fails, naming the key and
     the runner.
     """

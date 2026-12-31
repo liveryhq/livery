@@ -17,8 +17,8 @@ from livery.extensions.pytest import _observer, _runner
 from livery.workshop import (
     ItemReadSet,
     _proved,
-    item_read_set_matches,
 )
+from livery.workshop._proved import item_read_set_matches
 
 # --- 1. Refusal / fallback: child that lost the hook -------------------------
 

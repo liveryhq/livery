@@ -75,6 +75,7 @@ test = [
     "livery-extensions-cpp",
     "livery-extensions-docs",
     "livery-extensions-issues",
+    "livery-extensions-kani",
     "livery-extensions-maturin",
     "livery-extensions-mkdocstrings",
     "livery-extensions-mypy",

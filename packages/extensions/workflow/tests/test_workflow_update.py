@@ -85,7 +85,7 @@ def _fake_pair(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[FakeForge, 
 @pytest.fixture(autouse=True)
 def _no_toolchain(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep uv and the gate out of the toy instance; tests override."""
-    from livery.workshop import apply_project
+    from livery.workshop._templates import apply_project
 
     monkeypatch.setattr(
         "livery.extensions.workflow._update_driver.run_uv", lambda *args, root: None
@@ -438,7 +438,7 @@ def test_apply_project_runs_in_fresh_venv_subprocess_not_in_process(
     def _boom(_root: Path) -> list[str]:
         raise AssertionError("in-process apply_project must not be called")
 
-    monkeypatch.setattr("livery.workshop.apply_project", _boom)
+    monkeypatch.setattr("livery.workshop._templates.apply_project", _boom)
     monkeypatch.setattr(
         "livery.extensions.workflow._update_driver.tools",
         SimpleNamespace(uv=SimpleNamespace(opts=_fake_uv_opts)),

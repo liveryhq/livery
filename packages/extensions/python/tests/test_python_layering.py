@@ -16,7 +16,8 @@ import pytest
 
 from extensions_python_workspace import skip_unless_installed
 from livery.extensions.python import _backend as _python
-from livery.workshop import Package, verify_workspace
+from livery.workshop import Package
+from livery.workshop._packages import verify_workspace
 
 _FAILURES = (BaseException,)
 

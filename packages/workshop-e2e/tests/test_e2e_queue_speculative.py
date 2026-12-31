@@ -36,10 +36,10 @@ from livery.workshop import (
     ProvedTree,
     read_batch_provenance,
     read_proved_tree,
-    stamp_batch_proved_trees,
     state_store,
     write_batch_provenance,
 )
+from livery.workshop._proved import stamp_batch_proved_trees
 from livery.workshop_e2e import _e2e, _e2e_rows
 
 

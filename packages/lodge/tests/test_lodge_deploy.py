@@ -30,16 +30,18 @@ from livery.lodge._preview import (
 )
 from livery.lodge._runners import parse_runners
 from livery.workshop import (
-    LOCAL_FOLDER_PROVIDER,
     DeployResult,
+    ResolvedDestination,
+    deploy_destinations,
+    resolve_destinations,
+)
+from livery.workshop._destinations import (
+    LOCAL_FOLDER_PROVIDER,
     DestinationFieldSpec,
     DestinationKindSpec,
     DestinationProviderSpec,
-    ResolvedDestination,
-    deploy_destinations,
     register_destination_kind,
     register_destination_provider,
-    resolve_destinations,
 )
 from livery.workshop._forge_config import CACHE_DIR_ENV
 

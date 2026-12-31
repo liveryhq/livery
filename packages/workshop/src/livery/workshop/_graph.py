@@ -1690,6 +1690,225 @@ class Scope:
     examples: tuple[str, ...] = ()
     interface_packages: tuple[Package, ...] | None = None
     test_dependents: frozenset[str] = frozenset()
+    widen_extensions: frozenset[str] = frozenset()
+    widen_tools: frozenset[str] = frozenset()
+
+
+#: Global workspace bootstrap / manifest files never narrowed per extension.
+_GLOBAL_ROOT_FILES: frozenset[str] = frozenset(
+    {
+        "workshop.toml",
+        LOCK,
+        "toolroom.lock",
+        "setup.sh",
+        ".gitignore",
+        ".gitattributes",
+        ".gitlab-ci.yml",
+        ".github/workflows/ci.yml",
+        ".gitea/workflows/ci.yml",
+        "tasks.py",
+        "conftest.py",
+    }
+)
+
+
+def root_fragment_owners(
+    root: Path | None, packages: Sequence[Package] = ()
+) -> dict[str, frozenset[str]]:
+    """Map extension-rendered root fragment paths to their owning extensions."""
+    import contextlib
+
+    from livery.workshop._composition import closure
+    from livery.workshop._extensions import (
+        SELF,
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        extension_content,
+        installed_extensions,
+        root_set,
+    )
+    from livery.workshop._queries import WORKSPACE_LOCKS, answer
+    from livery.workshop._shipped_files import FOR_CONTENT, ROOT_CONTENT, TEMPLATE
+
+    excluded = set(_GLOBAL_ROOT_FILES)
+    if root is not None and (root / "workshop.toml").is_file():
+        with contextlib.suppress(Exception):
+            for lock_spec in answer(root, WORKSPACE_LOCKS):
+                excluded.add(lock_spec.lock_file)
+                excluded.add(lock_spec.manifest_name)
+
+    owners: dict[str, set[str]] = {}
+    seeds: set[str] = set(installed_extensions())
+    if root is not None and (root / "workshop.toml").is_file():
+        with contextlib.suppress(ValueError, OSError):
+            seeds.update(root_set(root))
+    for pkg in packages:
+        seeds.update(pkg.extensions)
+    exts = closure(sorted(seeds), _requires_lookup()) if seeds else ()
+    for ext in exts:
+        if ext == SELF:
+            continue
+        meta = _installed_meta(ext)
+        once_targets: set[str] = set()
+        if meta is not None:
+            for out in meta.fragments:
+                rel = out.target.strip().lstrip("/")
+                if out.once and rel:
+                    once_targets.add(rel)
+                if (
+                    rel
+                    and not out.local
+                    and not out.once
+                    and not rel.endswith("/")
+                    and not rel.startswith("package/")
+                    and rel not in excluded
+                ):
+                    owners.setdefault(rel, set()).add(ext)
+            for target_ext, t_outs in meta.target_fragments.items():
+                for out in t_outs:
+                    rel = out.target.strip().lstrip("/")
+                    if out.once and rel:
+                        once_targets.add(rel)
+                    if (
+                        rel
+                        and not out.local
+                        and not out.once
+                        and not rel.endswith("/")
+                        and not rel.startswith("package/")
+                        and rel not in excluded
+                    ):
+                        owners.setdefault(rel, set()).update((ext, target_ext))
+        content_dir = extension_content(ext)
+        if content_dir is None:
+            continue
+        root_dir = content_dir / ROOT_CONTENT
+        if root_dir.is_dir():
+            for candidate in sorted(root_dir.rglob("*"), key=lambda p: p.as_posix()):
+                if candidate.is_file():
+                    rel = candidate.relative_to(root_dir).as_posix()
+                    if rel.endswith(TEMPLATE):
+                        rel = rel[: -len(TEMPLATE)]
+                    if (
+                        rel not in excluded
+                        and rel not in once_targets
+                        and not rel.startswith(
+                            (".github/workflows/", ".gitea/workflows/")
+                        )
+                    ):
+                        owners.setdefault(rel, set()).add(ext)
+        for_dir = content_dir / FOR_CONTENT
+        if for_dir.is_dir():
+            for target_dir in sorted(for_dir.iterdir(), key=lambda p: p.as_posix()):
+                target_root = target_dir / ROOT_CONTENT
+                if not target_root.is_dir():
+                    continue
+                for candidate in sorted(
+                    target_root.rglob("*"), key=lambda p: p.as_posix()
+                ):
+                    if candidate.is_file():
+                        rel = candidate.relative_to(target_root).as_posix()
+                        if rel.endswith(TEMPLATE):
+                            rel = rel[: -len(TEMPLATE)]
+                        if (
+                            rel not in excluded
+                            and rel not in once_targets
+                            and not rel.startswith(
+                                (".github/workflows/", ".gitea/workflows/")
+                            )
+                        ):
+                            owners.setdefault(rel, set()).update((ext, target_dir.name))
+    return {rel: frozenset(names) for rel, names in owners.items()}
+
+
+def toolroom_lock_changed_tools(
+    old_text: str | None, new_text: str
+) -> frozenset[str] | None:
+    """Return changed ``[tools.<name>]`` keys between *old_text* and *new_text*.
+
+    When *old_text* is ``None`` (no diff base given), returns all locked tool
+    names in *new_text* (or ``frozenset({"*"})`` if empty) so only tool-using
+    steps widen without blowing up package scope to ``None``. Returns ``None``
+    only when *new_text* (or *old_text* when provided) is malformed TOML.
+    """
+    try:
+        new_data = tomllib.loads(new_text) if new_text.strip() else {}
+    except tomllib.TOMLDecodeError:
+        return None
+    if not isinstance(new_data, Mapping):
+        return None
+    raw_new_tools = new_data.get("tools")
+    new_tools = raw_new_tools if isinstance(raw_new_tools, Mapping) else {}
+    if old_text is None:
+        names = frozenset(str(k) for k in new_tools)
+        return names if names else frozenset({"*"})
+    try:
+        old_data = tomllib.loads(old_text) if old_text.strip() else {}
+    except tomllib.TOMLDecodeError:
+        return None
+    if not isinstance(old_data, Mapping):
+        return None
+    raw_old_tools = old_data.get("tools")
+    old_tools = raw_old_tools if isinstance(raw_old_tools, Mapping) else {}
+    old_top = {k: v for k, v in old_data.items() if k != "tools"}
+    new_top = {k: v for k, v in new_data.items() if k != "tools"}
+    all_names = {str(k) for k in old_tools} | {str(k) for k in new_tools}
+    if old_top != new_top:
+        return frozenset(all_names) if all_names else frozenset({"*"})
+    changed = frozenset(
+        name for name in all_names if old_tools.get(name) != new_tools.get(name)
+    )
+    return changed
+
+
+def step_widened_by_scope(root: Path, record: Any, scope: Scope | None) -> bool:
+    """Whether *record* is widened by per-step root attribution on *scope*."""
+    if scope is None:
+        return True
+    if not scope.widen_extensions and not scope.widen_tools:
+        return False
+    from livery.toolroom import Requirement
+    from livery.workshop._composition import closure
+    from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        extension_tools,
+    )
+    from livery.workshop._steps import BASE_EXTENSION
+
+    ext = str(getattr(record, "extension", "") or "")
+    if scope.widen_extensions and ext and ext != BASE_EXTENSION:
+        ext_closure = frozenset(closure((ext,), _requires_lookup()))
+        if ext_closure & scope.widen_extensions:
+            return True
+    if scope.widen_tools:
+        raw_tools: list[str] = list(getattr(record, "tools", ()) or ())
+        if ext and ext != BASE_EXTENSION:
+            ws_tools: Mapping[str, tuple[str, ...]] = {}
+            if (root / "workshop.toml").is_file():
+                try:
+                    ws_tools = extension_tools(root)
+                except Exception:
+                    ws_tools = {}
+            ext_reqs = ws_tools.get(ext)
+            if ext_reqs is None:
+                meta = _installed_meta(ext)
+                ext_reqs = meta.tools if meta is not None else ()
+            raw_tools.extend(ext_reqs)
+        if not raw_tools:
+            return False
+        if "*" in scope.widen_tools:
+            return True
+        parsed_names = {
+            Requirement.parse(req, site=f"step {getattr(record, 'name', '')}").name
+            for req in raw_tools
+        }
+        expanded_widen = set(scope.widen_tools)
+        for name in tuple(expanded_widen):
+            expanded_widen.add(name.replace("_", "-"))
+            expanded_widen.add(name.replace("-", "_"))
+        if parsed_names & expanded_widen:
+            return True
+    return False
 
 
 def docs_page(packages: tuple[Package, ...], path: str) -> Package | None:
@@ -1783,12 +2002,17 @@ def affected_from_paths(
             outside.append(path)
     attributed_seeds: set[str] = set()
     widened_seeds: set[str] = set()
+    widen_extensions: set[str] = set()
+    widen_tools: set[str] = set()
     if outside:
-        attributed = _attribute(root, packages, outside, before=before)
-        if attributed is None:
+        attributed_res = _attribute(root, packages, outside, before=before)
+        if attributed_res is None:
             return None
-        attributed_seeds = set(attributed)
-        seeds |= attributed
+        attr_pkgs, attr_exts, attr_tools = attributed_res
+        attributed_seeds = set(attr_pkgs)
+        seeds |= attr_pkgs
+        widen_extensions |= attr_exts
+        widen_tools |= attr_tools
     if inside:
         widened = _reached(root, packages, paths, before=before)
         if widened is None:
@@ -1960,6 +2184,8 @@ def affected_from_paths(
             alone,
             interface_packages,
             one_hop_test_dependents,
+            frozenset(widen_extensions),
+            frozenset(widen_tools),
         )
     unit = workspace_suite(root)
     if unit is None:
@@ -1974,6 +2200,8 @@ def affected_from_paths(
         alone,
         final_iface,
         one_hop_test_dependents,
+        frozenset(widen_extensions),
+        frozenset(widen_tools),
     )
 
 
@@ -1983,18 +2211,72 @@ def _attribute(
     paths: list[str],
     *,
     before: str | Callable[[], str],
-) -> set[str] | None:
-    """The packages the changes to *paths*, all outside every package, are about.
+) -> tuple[set[str], set[str], set[str]] | None:
+    """Attribute root-outside *paths* to ``(packages, widen_extensions, widen_tools)``.
 
     None means everything, and the first path that forces it is
-    named: without *before* there is nothing to compare with, and a
-    change the package set does not explain configures every gate.
+    named: without *before* there is nothing to compare with for
+    unowned root files, and a change the package set or per-step
+    config/tool attribution does not explain configures every gate.
     """
     from livery.workshop._queries import WORKSPACE_LOCKS, WorkspaceLock, answer
 
-    point = before if isinstance(before, str) else before()
-    if root is None or not point:
+    if root is None:
         print(f"  {paths[0]}: outside the packages; everything runs")
+        return None
+    frag_owners = root_fragment_owners(root, packages)
+    widen_exts: set[str] = set()
+    widen_tools: set[str] = set()
+    remaining: list[str] = []
+    point_resolved = False
+    point = ""
+
+    def _get_point() -> str:
+        nonlocal point, point_resolved
+        if not point_resolved:
+            point = before if isinstance(before, str) else before()
+            point_resolved = True
+        return point
+
+    for raw_path in paths:
+        norm = raw_path.strip().replace("\\", "/").lstrip("/")
+        if norm == "toolroom.lock":
+            target = root / norm
+            try:
+                new_text = (
+                    target.read_bytes().decode("utf-8") if target.is_file() else ""
+                )
+            except UnicodeDecodeError:
+                print(
+                    f"  {raw_path}: non-UTF-8 file outside the packages;"
+                    " everything runs"
+                )
+                return None
+            pt = _get_point()
+            old_text: str | None = None
+            if pt:
+                try:
+                    old_text = git.file_at(root, pt, norm)
+                except (git.GitError, UnicodeDecodeError):
+                    old_text = None
+            changed_tools = toolroom_lock_changed_tools(old_text, new_text)
+            if changed_tools is None:
+                print(f"  {raw_path}: malformed toolroom.lock; everything runs")
+                return None
+            widen_tools.update(changed_tools)
+            continue
+        owners = frag_owners.get(norm)
+        if owners:
+            widen_exts.update(owners)
+            continue
+        remaining.append(raw_path)
+
+    if not remaining:
+        return set(), widen_exts, widen_tools
+
+    pt = _get_point()
+    if not pt:
+        print(f"  {remaining[0]}: outside the packages; everything runs")
         return None
     ext_locks: dict[str, WorkspaceLock] = {}
     if (root / "workshop.toml").is_file():
@@ -2002,13 +2284,13 @@ def _attribute(
             ext_locks = {h.lock_file: h for h in answer(root, WORKSPACE_LOCKS)}
         except Exception:
             ext_locks = {}
-    delta = package_delta(root, point, packages)
+    delta = package_delta(root, pt, packages)
     seeds = {package.path for package in delta.added}
-    for path in paths:
+    for path in remaining:
         if delta.holds(path):
             continue  # a removed package's own files: nothing depends on it now
         try:
-            old = git.file_at(root, point, path)
+            old = git.file_at(root, pt, path)
             target = root / path
             new = target.read_bytes().decode("utf-8") if target.is_file() else ""
         except UnicodeDecodeError:
@@ -2045,7 +2327,7 @@ def _attribute(
             print(f"  {path}: outside the packages; everything runs")
             return None
         print(f"  {path}: names only the packages added or removed")
-    return seeds
+    return seeds, widen_exts, widen_tools
 
 
 def _reached(

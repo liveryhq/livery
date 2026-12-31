@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import stat
+import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -283,3 +287,200 @@ def test_hardlink_mode_isolation_path_nested_and_cache_recovery(
     drop_view(rw_dest, rw_rep.view_id)
     loose_eng.close()
     eng.close()
+
+
+def test_packed_view_skips_extracted_and_windows_refs_clone_and_hardlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. view() decompresses packed blobs directly without populating index/extracted/.
+    packed_eng = ObjectEngine.create(tmp_path / "packed_store")
+    packed_adapter = EngineBlockStore(packed_eng)
+    blob_bytes = b"#!/bin/sh\necho direct-unpack\n"
+    blob_d = packed_eng.put(blob_bytes)
+    _, packed_tree = write_directory(
+        packed_adapter,
+        [
+            TreeEntry(KIND_BLOB, "plain.txt", len(blob_bytes), blob_d),
+            TreeEntry(KIND_EXECUTABLE, "tool.exe", len(blob_bytes), blob_d),
+        ],
+    )
+    packed_eng.seal()
+    packed_view = tmp_path / "packed_view"
+    packed_rep = view(packed_eng, packed_tree, packed_view, writable=False)
+    assert not packed_eng._extracted_dir.exists()
+    assert dict(packed_rep.rungs) == {"plain.txt": "copy", "tool.exe": "copy"}
+    assert (packed_view / "tool.exe").read_bytes() == blob_bytes
+    drop_view(packed_view, packed_rep.view_id)
+    packed_eng.close()
+
+    # 2. On Windows (os.name == "nt"), read-only loose executables use clone or
+    # hardlink (never copy) while POSIX skips hardlink to protect loose inode modes.
+    loose_eng = ObjectEngine.create(
+        tmp_path / "win_loose",
+        policy=ObjectEngine.create(tmp_path / "pol_ref").policy.__class__(
+            pack_threshold=8
+        ),
+    )
+    loose_d = loose_eng.put(blob_bytes)
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(
+        _rungs,
+        "CLONE",
+        lambda _s, _d: (_ for _ in ()).throw(_rungs.RungUnavailable(0, "ntfs")),
+    )
+    hardlinked: list[Path] = []
+    real_link = os.link
+
+    def _track_hardlink(src: Path, dst: Path) -> None:
+        hardlinked.append(dst)
+        real_link(src, dst)
+
+    monkeypatch.setattr(_rungs, "hardlink", _track_hardlink)
+    win_exec_dest = tmp_path / "win_tool.exe"
+    from livery.strongroom._views import _materialize_blob
+
+    made_hl = _materialize_blob(
+        loose_eng, loose_d, win_exec_dest, executable=True, writable=False
+    )
+    assert made_hl == "hardlink"
+    assert hardlinked == [win_exec_dest]
+    assert win_exec_dest.read_bytes() == blob_bytes
+
+    win_clone_dest = tmp_path / "win_clone_tool.exe"
+    monkeypatch.setattr(
+        _rungs, "CLONE", lambda src, dst: dst.write_bytes(src.read_bytes())
+    )
+    made_clone = _materialize_blob(
+        loose_eng, loose_d, win_clone_dest, executable=True, writable=False
+    )
+    assert made_clone == "clone"
+    assert win_clone_dest.read_bytes() == blob_bytes
+    loose_eng.close()
+
+    # 3. clone_windows: off-Windows refusals + mocked Win32 kernel32 ReFS ioctl seam.
+    if sys.platform != "win32":
+        monkeypatch.setattr(_rungs, "_WINDOWS_KERNEL32", None)
+        with pytest.raises(_rungs.RungUnavailable):
+            _rungs._windows_kernel32()
+        with pytest.raises(_rungs.RungUnavailable):
+            _rungs._windows_get_osfhandle(0)
+        monkeypatch.delattr(ctypes, "get_last_error", raising=False)
+        assert _rungs._windows_last_error() == 0
+
+    fd_by_handle: dict[int, int] = {}
+
+    def _fake_get_osfhandle(fd: int) -> int:
+        handle = fd + 1000
+        fd_by_handle[handle] = fd
+        return handle
+
+    monkeypatch.setitem(
+        sys.modules, "msvcrt", SimpleNamespace(get_osfhandle=_fake_get_osfhandle)
+    )
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 50, raising=False)
+
+    ioctl_calls: list[tuple[int, int, int]] = []
+    disk_free_ok = True
+    ioctl_ok = True
+
+    class _FakeKernel32:
+        def GetDiskFreeSpaceW(
+            self,
+            _root: object,
+            spc_ptr: Any,
+            bps_ptr: Any,
+            _free: object,
+            _tot: object,
+        ) -> int:
+            if not disk_free_ok:
+                return 0
+            ctypes.cast(spc_ptr, ctypes.POINTER(ctypes.c_ulong)).contents.value = 8
+            ctypes.cast(bps_ptr, ctypes.POINTER(ctypes.c_ulong)).contents.value = 512
+            return 1
+
+        def DeviceIoControl(
+            self,
+            dst_h: ctypes.c_void_p,
+            code: ctypes.c_ulong,
+            in_buf: Any,
+            in_size: ctypes.c_ulong,
+            _out_buf: object,
+            _out_size: ctypes.c_ulong,
+            ret_ptr: Any,
+            _overlapped: object,
+        ) -> int:
+            assert code.value == _rungs._FSCTL_DUPLICATE_EXTENTS_TO_FILE
+            assert in_size.value == ctypes.sizeof(_rungs._DuplicateExtentsData)
+            if not ioctl_ok:
+                return 0
+            req = ctypes.cast(
+                in_buf, ctypes.POINTER(_rungs._DuplicateExtentsData)
+            ).contents
+            src_h_val = int(req.FileHandle or 0)
+            dst_h_val = int(dst_h.value or 0)
+            src_off = int(req.SourceFileOffset)
+            dst_off = int(req.TargetFileOffset)
+            byte_cnt = int(req.ByteCount)
+            ioctl_calls.append((src_off, dst_off, byte_cnt))
+            if byte_cnt > 0:
+                src_fd = fd_by_handle[src_h_val]
+                dst_fd = fd_by_handle[dst_h_val]
+                os.lseek(src_fd, src_off, os.SEEK_SET)
+                raw = os.read(src_fd, byte_cnt)
+                padded = raw + b"\x00" * (byte_cnt - len(raw))
+                os.lseek(dst_fd, dst_off, os.SEEK_SET)
+                os.write(dst_fd, padded)
+            ctypes.cast(ret_ptr, ctypes.POINTER(ctypes.c_ulong)).contents.value = 0
+            return 1
+
+    monkeypatch.setattr(_rungs, "_WINDOWS_KERNEL32", None)
+    monkeypatch.setattr(
+        ctypes, "WinDLL", lambda _name, **_kw: _FakeKernel32(), raising=False
+    )
+    assert isinstance(_rungs._windows_kernel32(), _FakeKernel32)
+    assert isinstance(_rungs._windows_kernel32(), _FakeKernel32)
+
+    # Multi-chunk unaligned ReFS clone (chunk=4096, size=5000 -> 2 chunks -> truncated).
+    monkeypatch.setattr(_rungs, "_WINDOWS_CLONE_CHUNK", 4096)
+    src_unaligned = tmp_path / "src_unaligned.bin"
+    payload_5k = (b"0123456789abcdef" * 313)[:5000]
+    src_unaligned.write_bytes(payload_5k)
+    dst_unaligned = tmp_path / "dst_unaligned.bin"
+    _rungs.clone_windows(src_unaligned, dst_unaligned)
+    assert dst_unaligned.read_bytes() == payload_5k
+    assert ioctl_calls == [(0, 0, 4096), (4096, 4096, 4096)]
+
+    # Exact-aligned and 0-byte files + cluster fallback when GetDiskFreeSpaceW fails.
+    disk_free_ok = False
+    src_aligned = tmp_path / "src_aligned.bin"
+    src_aligned.write_bytes(b"x" * 4096)
+    dst_aligned = tmp_path / "dst_aligned.bin"
+    _rungs.clone_windows(src_aligned, dst_aligned)
+    assert dst_aligned.read_bytes() == b"x" * 4096
+
+    src_empty = tmp_path / "src_empty.bin"
+    src_empty.write_bytes(b"")
+    dst_empty = tmp_path / "dst_empty.bin"
+    _rungs.clone_windows(src_empty, dst_empty)
+    assert dst_empty.read_bytes() == b""
+
+    # Non-ReFS volume (DeviceIoControl == 0) cleans up dest and raises RungUnavailable.
+    ioctl_ok = False
+    dst_ntfs = tmp_path / "dst_ntfs.bin"
+    with pytest.raises(_rungs.RungUnavailable) as ntfs_exc:
+        _rungs.clone_windows(src_aligned, dst_ntfs)
+    assert "winerror 50" in str(ntfs_exc.value)
+    assert not dst_ntfs.exists()
+
+    # Low-level OSError inside clone_windows cleans up dest and raises RungUnavailable.
+    ioctl_ok = True
+    monkeypatch.setattr(
+        _rungs,
+        "_windows_get_osfhandle",
+        lambda _fd: (_ for _ in ()).throw(OSError(13, "denied")),
+    )
+    dst_oserr = tmp_path / "dst_oserr.bin"
+    with pytest.raises(_rungs.RungUnavailable) as oserr_exc:
+        _rungs.clone_windows(src_aligned, dst_oserr)
+    assert "denied" in str(oserr_exc.value)
+    assert not dst_oserr.exists()

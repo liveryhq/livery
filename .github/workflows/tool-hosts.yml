@@ -17,6 +17,7 @@ jobs:
   tool-hosts:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:

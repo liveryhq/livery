@@ -190,10 +190,10 @@ def test_publish_wheels_oidc_flag_and_releases_store_upload(
     )
     from livery.extensions.python import _answers as py_answers
     from livery.workshop import (
-        RELEASE_MANIFEST_ASSET,
         CompositeRegistry,
         ReleaseRegistry,
     )
+    from livery.workshop._release_store import RELEASE_MANIFEST_ASSET
 
     release = repo.release.get("packages/demo/v0.1.0")
     assert release is not None

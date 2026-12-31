@@ -12,8 +12,6 @@ from livery import git
 from livery.ci import backend as ci_host
 from livery.footman import Failed
 from livery.workshop import (
-    DEFAULT_PLATFORM_RUNNERS,
-    RUNNER_VARIABLE,
     RunContext,
     _ci_generate,
     _forge_config,
@@ -25,18 +23,22 @@ from livery.workshop import (
     _steps,
     _triggers,
     discover_packages,
-    effective_package_runners,
     filter_packages_for_leg,
     optional_runners,
-    package_runs_on_leg,
-    platform_runners,
-    resolve_runner_labels,
     runner_of_leg,
     state_store,
     suite_runs_on_leg,
 )
 from livery.workshop._ci_context import run_context
 from livery.workshop._phases import PhaseContext
+from livery.workshop._runners import (
+    DEFAULT_PLATFORM_RUNNERS,
+    RUNNER_VARIABLE,
+    effective_package_runners,
+    package_runs_on_leg,
+    platform_runners,
+    resolve_runner_labels,
+)
 from livery.workshop._steps import PACKAGE, StepRecord, register_step
 
 

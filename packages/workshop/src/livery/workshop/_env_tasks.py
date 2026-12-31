@@ -419,7 +419,7 @@ def with_runner_temp(
     *,
     platform: str = "",
 ) -> tuple[EnvDelta, str]:
-    """*delta* with ``TEMP`` and ``TMP`` under the runner's temp on a Windows leg.
+    """*delta* with ``TEMP``, ``TMP``, ``TMPDIR`` under the runner's temp on Windows.
 
     The tests' files and the environments they build with uv then
     share the working drive with the uv cache, which the runner keeps
@@ -430,16 +430,24 @@ def with_runner_temp(
     """
     import sys
 
+    from livery.workshop._variables import RUNNER_CACHE_VAR
+
     if (platform or sys.platform) != "win32":
         return delta, ""
     if windows_temp_policy(root) == "system":
         return delta, "TEMP: the system temp stays ([ci] windows-temp = system)"
-    runner_temp = environ.get("RUNNER_TEMP", "")
+    cache_root = environ.get(RUNNER_CACHE_VAR, "").strip().rstrip("/\\")
+    runner_temp = cache_root or environ.get("RUNNER_TEMP", "")
     if not runner_temp:
         return delta, "TEMP: the runner names no RUNNER_TEMP; the system temp stays"
     target = Path(runner_temp) / "tmp"
     target.mkdir(parents=True, exist_ok=True)
-    values = {**delta.values, "TEMP": str(target), "TMP": str(target)}
+    values = {
+        **delta.values,
+        "TEMP": str(target),
+        "TMP": str(target),
+        "TMPDIR": str(target),
+    }
     return EnvDelta(values=values, paths=delta.paths), (
         f"TEMP: {target} (the runner's working drive, beside the uv cache)"
     )

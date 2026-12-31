@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop import extension_names, workspace_root
-from livery.workshop._extensions import mount_extensions
+from livery.workshop import workspace_root
+from livery.workshop._extensions import extension_names, mount_extensions
 from workshop_installed import skip_unless_installed
 
 # The refusals first.

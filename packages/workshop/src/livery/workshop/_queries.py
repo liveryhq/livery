@@ -495,7 +495,7 @@ class BalanceProposer(Protocol):
     """Propose CI tuning changes for ``fm ci.balance``.
 
     Extensions answer ``ci.balance.proposals`` with callables returning zero
-    or more [livery.workshop.Proposal][] records from *root* and the newest-first
+    or more ``Proposal`` records from *root* and the newest-first
     metrics *rows*.
     """
 
@@ -867,7 +867,7 @@ PACKAGE_IDENTITY: Query[ManifestIdentity | None] = Query("package.identity")
 def send_change(root: Path, request: ChangeRequest) -> ChangeResult:
     """Send *request* through the active workflow's ``change.send`` seam.
 
-    Asks the workspace's listed extensions for [livery.workshop.CHANGE_SEND][].
+    Asks the workspace's listed extensions for [livery.workshop._queries.CHANGE_SEND][].
     Refuses cleanly when no extension answers it, naming the seam so a caller
     or custom workflow knows what to register.
     """

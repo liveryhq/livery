@@ -28,20 +28,22 @@ from typing import TYPE_CHECKING, Any
 from livery import git
 from livery.footman import fail
 from livery.workshop import (
-    DURATIONS,
     METRICS_SERIES,
     ONE,
     PROVED_FAMILY,
-    ReadSetEntry,
-    forge_shard_row,
     platform_leg,
-    rows_for_run,
-    run_file,
-    shard_of,
     state_store,
     verified_branch,
 )
-from livery.workshop import (
+from livery.workshop.testing.harness import (
+    DURATIONS,
+    ReadSetEntry,
+    forge_shard_row,
+    rows_for_run,
+    run_file,
+    shard_of,
+)
+from livery.workshop.testing.harness import (
     UnitRow as ProvedUnitRow,
 )
 

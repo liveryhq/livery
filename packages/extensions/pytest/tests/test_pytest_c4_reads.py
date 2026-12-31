@@ -12,9 +12,9 @@ from livery.extensions.pytest import _observer, _runner
 from livery.workshop import (
     ItemReadSet,
     Package,
-    item_read_set_matches,
     shadow_select_items,
 )
+from livery.workshop._proved import item_read_set_matches
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test",

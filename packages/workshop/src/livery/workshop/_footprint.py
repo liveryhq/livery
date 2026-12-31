@@ -41,6 +41,7 @@ _IGNORED_ENTRIES: frozenset[str] = frozenset(
         "build",
         "site",
         "node_modules",
+        "target",
     }
 )
 
@@ -637,7 +638,9 @@ def tracked_repo_paths(root: Path) -> tuple[frozenset[str], frozenset[str]]:
     return tracked_files, tracked_dirs
 
 
-def _gitignore_dir_names(root: Path) -> frozenset[str]:
+def _gitignore_dir_names(
+    root: Path, *, include_root_anchored: bool = False
+) -> frozenset[str]:
     """Simple directory-name patterns declared in *root*'s ``.gitignore``."""
     gitignore = root / ".gitignore"
     if not gitignore.is_file():
@@ -650,6 +653,16 @@ def _gitignore_dir_names(root: Path) -> frozenset[str]:
     for raw in lines:
         line = raw.strip()
         if not line or line.startswith(("#", "!")) or not line.endswith("/"):
+            continue
+        if line.startswith("/"):
+            if include_root_anchored:
+                anchored = line[1:].rstrip("/")
+                if (
+                    anchored
+                    and "/" not in anchored
+                    and not any(ch in anchored for ch in "*?[")
+                ):
+                    names.add(anchored)
             continue
         body = line.rstrip("/")
         if "/" not in body and not any(ch in body for ch in "*?["):
@@ -683,7 +696,7 @@ def dir_listing_digest(
         tracked_dirs = _ancestor_dirs(tracked_files)
     else:
         tracked_files, tracked_dirs = tracked_repo_paths(root)
-    extra_ignored = _gitignore_dir_names(root)
+    extra_ignored = _gitignore_dir_names(root, include_root_anchored=(not norm_rel))
     try:
         names: list[str] = []
         for entry in target.iterdir():

@@ -478,7 +478,7 @@ def test_stale_only_file_fails_on_normal_pr_and_warns_under_ci_degrade(
             'python-versions = ["3.14"]\n'
         ),
     )
-    from livery.workshop import write_plan_meta
+    from livery.workshop._shard import write_plan_meta
 
     write_plan_meta(work, "2", {"test-ubuntu-latest-3.14": 1})
     app = _make_python_pkg(work, "app", extra_toml="[coverage]\nfloor = 50\n")

@@ -1,0 +1,5 @@
+[docs]
+name = "workshop.sdk"
+
+[tests]
+selection = "on"

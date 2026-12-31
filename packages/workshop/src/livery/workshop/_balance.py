@@ -2157,7 +2157,7 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
     the day's branch, ``chore/balance-<date>``, before anything in the
     checkout changes. Then, from a clean tree, the change is delivered
     through the workspace's ``change.send`` seam
-    ([livery.workshop.send_change][]), applying every due proposal and
+    ([livery.workshop._queries.send_change][]), applying every due proposal and
     running ``sync_checkout`` if any proposal sets ``needs_sync``, and
     the checkout returns to where it was. *on* is the day, today when None; *cap* is
     ``--max``.

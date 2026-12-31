@@ -24,6 +24,7 @@ jobs:
   # filters.
   govern:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}
     steps:

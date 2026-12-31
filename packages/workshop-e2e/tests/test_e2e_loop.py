@@ -2419,7 +2419,7 @@ def test_prove_audit_refuses_bad_jobs_missing_stamp_or_task_then_passes(
     )
     monkeypatch.setattr(_e2e, "_dev_forge", lambda kind: (fake, "tok"))
     monkeypatch.setattr(
-        "livery.workshop.trigger_runs",
+        "livery.workshop._ci_tasks.trigger_runs",
         lambda r, trigger, limit=1: (audit_run,) if trigger == "audit" else (),
     )
 

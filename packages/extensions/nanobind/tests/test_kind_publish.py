@@ -387,7 +387,7 @@ def test_a_releases_target_tags_before_it_uploads_and_a_rerun_finishes_it(
         "packages/geometry/v0.3.0",
         "packages/ext/v0.3.0",
     ]
-    from livery.workshop import RELEASE_MANIFEST_ASSET
+    from livery.workshop._release_store import RELEASE_MANIFEST_ASSET
 
     attached = [asset.name for asset in repository.release.assets(tag)]
     assert attached == [

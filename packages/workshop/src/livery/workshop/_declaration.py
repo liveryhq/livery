@@ -83,6 +83,7 @@ import importlib.util
 import keyword
 import os
 import re
+import stat
 import sys
 import tomllib
 from dataclasses import dataclass, field
@@ -564,6 +565,17 @@ class Declaration:
 
 
 _LOCATED: dict[tuple[str, tuple[str, ...]], Path] = {}
+_SYS_PATH_SNAPSHOT: tuple[list[str], tuple[str, ...]] | None = None
+
+
+def _sys_path_tuple() -> tuple[str, ...]:
+    global _SYS_PATH_SNAPSHOT
+    cur = sys.path
+    if _SYS_PATH_SNAPSHOT is not None and _SYS_PATH_SNAPSHOT[0] == cur:
+        return _SYS_PATH_SNAPSHOT[1]
+    snap = tuple(cur)
+    _SYS_PATH_SNAPSHOT = (list(cur), snap)
+    return snap
 
 
 def directory(package: str) -> Path | None:
@@ -574,7 +586,7 @@ def directory(package: str) -> Path | None:
     import path, since a mount asks for each extension's several times;
     an absence is never kept, so a package installed later is found.
     """
-    key = (package, tuple(sys.path))
+    key = (package, _sys_path_tuple())
     if key in _LOCATED:
         return _LOCATED[key]
     found = _locate(package)
@@ -1093,6 +1105,20 @@ def composition_meta(extension: str, package: str) -> CompositionMeta | None:
     return result
 
 
+_STAT_READ_CACHE: dict[
+    tuple[
+        str,
+        str,
+        Path,
+        int,
+        int,
+        tuple[int, str],
+        frozenset[str] | None,
+    ],
+    Declaration,
+] = {}
+
+
 def read(
     extension: str,
     package: str,
@@ -1111,11 +1137,49 @@ def read(
         DeclarationError: when the file does not parse, a key is unknown
             or of the wrong type, or a reference does not resolve.
     """
-    from livery.workshop._extensions import ships_declaration
+    from livery.workshop._extensions import _ships_cache_token, ships_declaration
 
-    path = declaration_file(package)
-    if path is None:
+    if not _CACHE and _STAT_READ_CACHE:
+        _STAT_READ_CACHE.clear()
+
+    found_dir = directory(package)
+    if found_dir is None:
         return None
+    path = found_dir / FILE
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+
+    ships_token = _ships_cache_token()
+    stat_key: (
+        tuple[
+            str,
+            str,
+            Path,
+            int,
+            int,
+            tuple[int, str],
+            frozenset[str] | None,
+        ]
+        | None
+    ) = None
+    if ships_token is not None:
+        stat_key = (
+            extension,
+            package,
+            path,
+            st.st_mtime_ns,
+            st.st_size,
+            ships_token,
+            within,
+        )
+        cached = _STAT_READ_CACHE.get(stat_key)
+        if cached is not None:
+            return cached
+
     text = path.read_text("utf-8")
     readable = frozenset(
         str(target)
@@ -1124,9 +1188,14 @@ def read(
     )
     key = (extension, package, path, text, readable)
     found = _CACHE.get(key)
-    if found is None:
+    if found is None or within is not None:
         found = _read(extension, package, path, text, readable, within=within)
-        _CACHE[key] = found
+        if within is None:
+            _CACHE[key] = found
+    if stat_key is not None:
+        if within is None and not _CACHE:
+            _CACHE[key] = found
+        _STAT_READ_CACHE[stat_key] = found
     return found
 
 

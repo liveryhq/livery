@@ -13,7 +13,6 @@ from livery.footman import Failed
 from livery.workshop import (
     LOCAL_RUNNER_VARIABLE,
     RunContext,
-    TestRoute,
     _governance,
     _packages,
     _phases,
@@ -25,10 +24,13 @@ from livery.workshop import (
     filter_test_files_for_leg,
     match_route_path,
     package_all_runners,
-    package_runs_test_routes_only_on_leg,
-    package_test_route_runners,
     state_store,
     targeted_optional_runners,
+)
+from livery.workshop._packages import TestRoute
+from livery.workshop._runners import (
+    package_runs_test_routes_only_on_leg,
+    package_test_route_runners,
     test_file_route,
     test_file_runners,
     test_file_runs_on_leg,

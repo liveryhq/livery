@@ -10,20 +10,26 @@ import pytest
 
 from livery import git
 from livery.workshop import (
-    PACKAGE_DETECT,
-    PACKAGE_IDENTITY,
     ManifestIdentity,
     Package,
     discover_packages,
-    is_package_materialized,
     package_directories,
     package_file_bytes,
-    package_identity_problems,
 )
 from livery.workshop._declaration import Declaration, DeclarationError, _parse_manifests
-from livery.workshop._packages import is_group, sparse_head_packages
-from livery.workshop._queries import QueryError, by_extension, combine_identity
-from livery.workshop._sparse import materialized_packages
+from livery.workshop._packages import (
+    is_group,
+    package_identity_problems,
+    sparse_head_packages,
+)
+from livery.workshop._queries import (
+    PACKAGE_DETECT,
+    PACKAGE_IDENTITY,
+    QueryError,
+    by_extension,
+    combine_identity,
+)
+from livery.workshop._sparse import is_package_materialized, materialized_packages
 from workshop_installed import skip_unless_installed
 
 

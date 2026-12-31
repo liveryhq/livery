@@ -99,12 +99,12 @@ def test_the_surface_is_declared() -> None:
             n,
         ),
     )
-    assert "CHANGE_SEND" in workshop_module.__all__
-    assert "SYNC_BRANCH_HOOK" in workshop_module.__all__
-    assert "send_change" in workshop_module.__all__
+    assert "CHANGE_SEND" not in workshop_module.__all__
+    assert "SYNC_BRANCH_HOOK" not in workshop_module.__all__
+    assert "send_change" not in workshop_module.__all__
     assert "follow" in workshop_module.__all__
     assert "main_check_policy" in workshop_module.__all__
-    assert "trigger_runs" in workshop_module.__all__
+    assert "trigger_runs" not in workshop_module.__all__
     assert "POINT_VARIABLE" not in workshop_module.__all__
     assert "point_runs" not in workshop_module.__all__
     assert "RELEASE_MANIFEST" not in workshop_module.__all__

@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from livery.extensions.pytest import _observer, _runner
-from livery.workshop import dir_listing_digest, item_read_set_matches
+from livery.workshop import dir_listing_digest
+from livery.workshop._proved import item_read_set_matches
 
 _GIT_ENV = {
     "GIT_AUTHOR_NAME": "Test",
