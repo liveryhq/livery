@@ -93,3 +93,25 @@ def test_prepare_and_prune_conan_cache_handle_missing_tool_and_no_creds(
         ("cache", "clean", "*", "-b", "-s", "-d"),
         ("cache", "clean", "*", "-b", "-s", "-d"),
     ]
+
+
+def test_conan_home_places_under_runner_temp_on_ci(tmp_path: Path) -> None:
+    from livery.workshop._env_tasks import runner_placements
+
+    decl = installed_declaration("conan")
+    assert decl is not None
+    conan_vars = [v for v in decl.env if v.name == "CONAN_HOME"]
+    assert len(conan_vars) == 1
+    assert conan_vars[0].value == "{place}/conan"
+    assert conan_vars[0].always is True
+    runner_temp = tmp_path / "d_refs_temp"
+    runner_temp.mkdir()
+    placed = runner_placements(
+        {
+            "GITHUB_ACTIONS": "true",
+            "RUNNER_TEMP": str(runner_temp),
+            "CONAN_HOME": r"C:\Users\runneradmin\.conan2",
+        },
+        conan_vars,
+    )
+    assert placed["CONAN_HOME"] == f"{runner_temp}/conan"

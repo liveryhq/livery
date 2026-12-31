@@ -396,9 +396,20 @@ def test_a_windows_leg_moves_temp_under_the_runners_temp_and_says_when_not(
     )
     target = runner_temp / "tmp"
     assert target.is_dir()
-    assert moved.values == {"PLAIN": "1", "TEMP": str(target), "TMP": str(target)}
+    assert moved.values == {
+        "PLAIN": "1",
+        "TEMP": str(target),
+        "TMP": str(target),
+        "TMPDIR": str(target),
+    }
     assert moved.paths == delta.paths
     assert note == f"TEMP: {target} (the runner's working drive, beside the uv cache)"
+    # Persistent runner cache root takes precedence when RUNNER_TEMP is unset.
+    cache_dir = tmp_path / "_runner_cache"
+    moved_cache, _ = with_runner_temp(
+        delta, root, {"WORKSHOP_RUNNER_CACHE_DIR": str(cache_dir)}, platform="win32"
+    )
+    assert moved_cache.values["TMPDIR"] == str(cache_dir / "tmp")
 
 
 def test_the_github_emission_persists_the_moved_temp(
@@ -424,6 +435,7 @@ def test_the_github_emission_persists_the_moved_temp(
     lines = env_file.read_text().splitlines()
     assert f"TEMP={runner_temp / 'tmp'}" in lines
     assert f"TMP={runner_temp / 'tmp'}" in lines
+    assert f"TMPDIR={runner_temp / 'tmp'}" in lines
     assert "TEMP:" in out and "the runner's working drive" in out
 
 

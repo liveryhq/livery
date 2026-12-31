@@ -1020,7 +1020,7 @@ def test_the_record_keeps_one_file_s_fixed_facts_once_and_drops_what_no_row_name
     assert held.units == {"packages/base": moved} and held.kept == ()
     assert _facts_files(work) == list(held.held_facts) != [kept_facts]
     # The janitor counts the rows alone.
-    from livery.workshop import PROVED_PARTS
+    from livery.workshop._proved import PROVED_PARTS
 
     lines = git.sweep(state_store(work), (PROVED_PARTS,), remote=True)
     assert f"  {coverage_record.record_ref(LEG)}: 1 row(s), within its bounds" in lines
@@ -1395,7 +1395,7 @@ def test_the_current_keys_are_main_and_every_branch_with_every_check_leg_or_none
 def test_the_janitor_drops_a_closure_keyed_ref_and_keeps_the_record_and_the_marks(
     work: Path,
 ) -> None:
-    from livery.workshop import PROVED_PARTS
+    from livery.workshop._proved import PROVED_PARTS
 
     # A ref of a key shape the proved-parts family no longer produces is an
     # orphan under the current keys; the marks series beside it is untouched.

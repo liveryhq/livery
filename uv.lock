@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -347,7 +347,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
+    { name = "pycparser", marker = "(python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -1014,7 +1014,7 @@ name = "librt"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mypy-extensions" },
+    { name = "mypy-extensions", marker = "python_full_version < '3.15' or platform_python_implementation != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ed/82/9b31a8cd0fe33fde43132f43d2dab766976afc0d3d0763ea6082c4385b22/librt-0.17.0.tar.gz", hash = "sha256:fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b", size = 240190, upload-time = "2026-11-19T14:10:49.327Z" }
 wheels = [
@@ -1132,7 +1132,6 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
-default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
@@ -2029,19 +2028,19 @@ version = "0.6.3"
 source = { editable = "packages/extensions/pyrefly" }
 dependencies = [
     { name = "livery-tools" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
 test = [
     { name = "livery-footman" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -2159,7 +2158,6 @@ version = "0.6.3"
 source = { editable = "packages/extensions/ruff" }
 dependencies = [
     { name = "livery-tools" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
@@ -2167,6 +2165,7 @@ test = [
     { name = "livery-extensions-astro" },
     { name = "livery-extensions-python" },
     { name = "livery-footman" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
@@ -2175,7 +2174,7 @@ requires-dist = [
     { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -2185,19 +2184,19 @@ version = "0.2.0"
 source = { editable = "packages/extensions/rumdl" }
 dependencies = [
     { name = "livery-tools" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
 test = [
     { name = "livery-footman" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -2324,19 +2323,19 @@ version = "0.6.3"
 source = { editable = "packages/extensions/ty" }
 dependencies = [
     { name = "livery-tools" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
 test = [
     { name = "livery-footman" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -2346,19 +2345,19 @@ version = "0.1.3"
 source = { editable = "packages/extensions/typos" }
 dependencies = [
     { name = "livery-tools" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
 test = [
     { name = "livery-footman" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -2655,6 +2654,7 @@ test = [
     { name = "livery-extensions-cpp" },
     { name = "livery-extensions-docs" },
     { name = "livery-extensions-issues" },
+    { name = "livery-extensions-kani" },
     { name = "livery-extensions-maturin" },
     { name = "livery-extensions-mkdocstrings" },
     { name = "livery-extensions-mypy" },
@@ -2708,6 +2708,7 @@ test = [
     { name = "livery-extensions-cpp", editable = "packages/extensions/cpp" },
     { name = "livery-extensions-docs", editable = "packages/extensions/docs" },
     { name = "livery-extensions-issues", editable = "packages/extensions/issues" },
+    { name = "livery-extensions-kani", editable = "packages/extensions/kani" },
     { name = "livery-extensions-maturin", editable = "packages/extensions/maturin" },
     { name = "livery-extensions-mkdocstrings", editable = "packages/extensions/mkdocstrings" },
     { name = "livery-extensions-mypy", editable = "packages/extensions/mypy" },

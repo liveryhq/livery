@@ -17,9 +17,12 @@ footman's own first.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import subprocess
+import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -213,6 +216,81 @@ def host(**facts: Any) -> list[Finding]:
         # Information, not a fault: an extension a wheel ships that this
         # workspace has no use for is the common case.
         findings.append(Finding(unlisted(module, dist)))
+    findings.extend(windows_volume_findings(root))
+    return findings
+
+
+def _volume_filesystem(path: Path) -> str:
+    """Return the Windows volume filesystem name (``ReFS``, ``NTFS``), or ``""``."""
+    if sys.platform != "win32":
+        return ""
+    raw = str(path)
+    drive = os.path.splitdrive(raw)[0]
+    if not drive:
+        try:
+            drive = os.path.splitdrive(str(path.resolve()))[0]
+        except OSError:
+            return ""
+    if not drive:
+        return ""
+    root_dir = f"{drive}\\"
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if win_dll is None:
+        return ""
+    kernel32 = win_dll("kernel32", use_last_error=True)
+    fs_buf = ctypes.create_unicode_buffer(64)
+    ok = kernel32.GetVolumeInformationW(
+        ctypes.c_wchar_p(root_dir),
+        None,
+        0,
+        None,
+        None,
+        None,
+        fs_buf,
+        len(fs_buf),
+    )
+    return str(fs_buf.value).strip() if ok else ""
+
+
+def windows_volume_findings(
+    root: Path,
+    *,
+    platform: str = "",
+    environ: Mapping[str, str] | None = None,
+) -> list[Finding]:
+    """Advisory Windows ReFS / Dev Drive findings for *root* and cache volumes."""
+    if (platform or sys.platform) != "win32":
+        return []
+    import livery.footman as footman
+    from livery.workshop._variables import RUNNER_CACHE_VAR
+
+    seen_env = os.environ if environ is None else environ
+    cache_raw = (
+        seen_env.get(RUNNER_CACHE_VAR, "").strip()
+        or seen_env.get("RUNNER_TEMP", "").strip()
+        or seen_env.get("UV_CACHE_DIR", "").strip()
+    )
+    cache_path = Path(cache_raw) if cache_raw else footman.data_dir()
+    probes = (("checkout", root), ("cache/temp", cache_path))
+    findings: list[Finding] = []
+    for label, target in probes:
+        fs_name = _volume_filesystem(target)
+        if not fs_name:
+            continue
+        drive = os.path.splitdrive(str(target))[0] or str(target)
+        if fs_name.upper() == "REFS":
+            findings.append(
+                Finding(f"windows storage: {label} volume ({drive}) is ReFS")
+            )
+        else:
+            findings.append(
+                Finding(
+                    f"windows storage: {label} volume ({drive}) is {fs_name};"
+                    " placing checkouts and caches on a ReFS Dev Drive"
+                    " (Format-Volume -FileSystem ReFS -DevDrive) enables"
+                    " Strongroom block-cloning and reduces Defender scan overhead"
+                )
+            )
     return findings
 
 

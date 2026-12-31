@@ -4,3 +4,4 @@ requires = ["rust", "abi3audit", "llvm_tools"]
 
 [tests]
 selection = "on"
+item-timeout = 600

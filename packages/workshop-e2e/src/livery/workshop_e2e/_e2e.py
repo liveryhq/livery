@@ -40,7 +40,6 @@ from livery import git
 from livery.footman import fail
 from livery.forge import ForgeError
 from livery.workshop import (
-    LOOP,
     PROVED_FAMILY,
     FollowTimedOut,
     ForgeUnreachable,
@@ -48,6 +47,7 @@ from livery.workshop import (
     follow,
     state_store,
 )
+from livery.workshop.testing.harness import LOOP
 from livery.workshop_e2e._e2e_rows import (
     COVERAGE_RECORD,
     RunFacts,
@@ -224,11 +224,13 @@ def dev_members(root: Path, extensions: Sequence[str] | None = None) -> tuple[st
         Failed: when *root* has no workshop member to eat.
     """
     from livery.workshop import (
+        discover_packages,
+        listing,
+    )
+    from livery.workshop.testing.harness import (
         SELF,
         birth_extensions,
-        discover_packages,
         distribution_of,
-        listing,
     )
 
     by_path = {package.path: package for package in discover_packages(root)}
@@ -422,7 +424,10 @@ def place_variables(
     """Resolve extension-declared ``{place}`` variables under *directory*."""
     if not extensions:
         return {}
-    from livery.workshop import declared_variables, placed
+    from livery.workshop.testing.harness import (
+        declared_variables,
+        placed,
+    )
 
     return placed(declared_variables(extensions), str(directory), environ, forming=True)
 
@@ -510,7 +515,8 @@ def enter_environment(
             require_signin_view=False,
         )
         _enter_host(place)
-    from livery.workshop import closure, installed_declaration
+    from livery.workshop import installed_declaration
+    from livery.workshop.testing.harness import closure
 
     held = closure(extensions, installed_declaration)
     variables = place_variables(place.directory, held, os.environ)
@@ -534,7 +540,7 @@ def _dev_forge(kind: str) -> tuple[Forge, str]:
             f"the local {kind}'s credentials are not in the environment."
             f" Run `{_lodge_up_hint(kind)}` to start and seed a lodge"
         )
-    from livery.workshop import connect_forge as _connect
+    from livery.workshop.testing.harness import connect_forge as _connect
 
     return _connect(kind, url, token), token
 
@@ -800,11 +806,8 @@ class LoopMember:
         whatever the driving checkout's lists hold: the loop's
         workspace, not the driver's, creates the member.
         """
-        from livery.workshop import (
-            available_templates,
-            canonical,
-            installed_declaration,
-        )
+        from livery.workshop import installed_declaration
+        from livery.workshop.testing.harness import available_templates, canonical
 
         declared = available_templates()[self.template]
         return canonical(declared.extensions, installed_declaration)
@@ -816,13 +819,17 @@ class LoopMember:
         ``extensions`` and the extension declaring it, since a creation
         installs nothing.
         """
-        from livery.workshop import chain_needs, template_chain
+        from livery.workshop.testing.harness import (
+            chain_needs,
+            template_chain,
+        )
 
         return chain_needs(template_chain(self.template))
 
     def holds(self) -> tuple[str, ...]:
         """The extensions the member's set holds: its list and what it requires."""
-        from livery.workshop import closure, installed_declaration
+        from livery.workshop import installed_declaration
+        from livery.workshop.testing.harness import closure
 
         return closure(self.listed(), installed_declaration)
 
@@ -1743,7 +1750,7 @@ def _eat_dev_wheels(
     under test declares off. Idempotent: an already-wired workspace
     pushes nothing.
     """
-    from livery.workshop import SETUP_BRANCH as _SETUP_BRANCH
+    from livery.workshop.testing.harness import SETUP_BRANCH as _SETUP_BRANCH
 
     # main is protected by the birth's own assertion, so the wiring
     # rides the setup branch and its pull request proves the gate.
@@ -2068,7 +2075,7 @@ def judge_runs(
     cancellation nobody took over stays red rather than quietly
     passing.
     """
-    from livery.workshop import successor
+    from livery.workshop.testing.harness import successor
 
     lines: list[str] = []
     failed: list[str] = []
@@ -2435,7 +2442,7 @@ def steps_declared_off(name: str) -> tuple[str, ...]:
     An extension pass turns each on in the newborn's root contract, so
     every step of the extension under test registers and runs.
     """
-    from livery.workshop import declaration
+    from livery.workshop.testing.harness import declaration
 
     found = declaration(name)
     if found is None:
@@ -2459,7 +2466,11 @@ def extension_under_test(name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         Failed: when no installed distribution declares *name*, naming
             the installed ones; when *name* registers no step.
     """
-    from livery.workshop import canonical_extensions, declaration, installed_extensions
+    from livery.workshop.testing.harness import (
+        canonical_extensions,
+        declaration,
+        installed_extensions,
+    )
 
     found = declaration(name)
     if found is None:
@@ -3008,7 +3019,7 @@ def _prove_verified_skip(root: Path, kind: str) -> None:
     head = git.head_sha(root)
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
-    from livery.workshop import SETUP_BRANCH as _SETUP_BRANCH
+    from livery.workshop.testing.harness import SETUP_BRANCH as _SETUP_BRANCH
 
     run, jobs = _completed_run(repo, head, event="push")
     facts = run_facts(root, run.id)
@@ -3410,7 +3421,7 @@ def _prove_audit(root: Path, kind: str) -> None:
             f"the loop's `{footman.prog()} ci.status --trigger=audit` did not"
             " read the dispatched run green"
         )
-    from livery.workshop import trigger_runs
+    from livery.workshop.testing.harness import trigger_runs
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
@@ -3480,7 +3491,7 @@ def _prove_dispatched_gate(root: Path, kind: str) -> None:
             f"the loop's `{footman.prog()} ci.status --trigger=pull-request` did not"
             " read the dispatched run green"
         )
-    from livery.workshop import trigger_runs
+    from livery.workshop.testing.harness import trigger_runs
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
@@ -3524,7 +3535,7 @@ def _prove_contributed_trigger(root: Path, kind: str) -> None:
             f"the loop's `{footman.prog()} ci.status --trigger={CONTRIBUTED_TRIGGER}`"
             " did not read the dispatched run green"
         )
-    from livery.workshop import trigger_runs
+    from livery.workshop.testing.harness import trigger_runs
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
@@ -4758,7 +4769,7 @@ def _release_act(root: Path, kind: str, *, with_queue: bool = False) -> None:
                 break
             # The wave's red run, readable here and nowhere else once a
             # hosted job's forge is gone.
-            from livery.workshop import trigger_runs
+            from livery.workshop.testing.harness import trigger_runs
 
             for run in trigger_runs(repo, "release", root, limit=3):
                 if run.conclusion == "failure":
@@ -4798,7 +4809,7 @@ def _release_act(root: Path, kind: str, *, with_queue: bool = False) -> None:
         _watch_latest(kind, "release.yml")
     # The wave triggers directly on push to main (paths: .release-manifests/**)
     # or via workflow_dispatch (queue / workflow.release.dispatch).
-    from livery.workshop import trigger_runs
+    from livery.workshop.testing.harness import trigger_runs
 
     wave = trigger_runs(repo, "release", root, limit=1)[0]
     if wave.event not in ("push", "workflow_dispatch"):
@@ -4944,8 +4955,8 @@ def _merge_setup(kind: str, sha: str) -> None:
     skip.
     """
     from livery.forge import classify_merge_refusal
-    from livery.workshop import SETUP_BRANCH as _SETUP_BRANCH
     from livery.workshop import Pending, follow
+    from livery.workshop.testing.harness import SETUP_BRANCH as _SETUP_BRANCH
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
@@ -5173,7 +5184,7 @@ def _born(pass_: Pass) -> None:
         queue_mode=pass_.queue_mode,
     )
     print(f"  watching {sha[:12]} on the runner")
-    from livery.workshop import SETUP_BRANCH as _SETUP_BRANCH
+    from livery.workshop.testing.harness import SETUP_BRANCH as _SETUP_BRANCH
 
     _watch(forge, pass_.url, sha, branch=_SETUP_BRANCH)
     print("  green: the loop's gate ran on the real runner")
@@ -5195,14 +5206,15 @@ def _born(pass_: Pass) -> None:
 
 def _stack_of(pass_: Pass) -> tuple[str, ...]:
     """The extensions *pass_*'s birth lists: its own stack, else the stock list."""
-    from livery.workshop import SELF, birth_extensions
+    from livery.workshop.testing.harness import SELF, birth_extensions
 
     return pass_.stack or tuple(birth_extensions([SELF]))
 
 
 def _set_of(names: tuple[str, ...]) -> frozenset[str]:
     """*names* and every extension they require: the set a list of them names."""
-    from livery.workshop import closure, installed_declaration
+    from livery.workshop import installed_declaration
+    from livery.workshop.testing.harness import closure
 
     return frozenset(closure(names, installed_declaration))
 
@@ -5226,11 +5238,11 @@ def loop_stack() -> tuple[str, ...]:
     own. A stock entry no installed distribution declares requires
     nothing and stays.
     """
-    from livery.workshop import (
+    from livery.workshop import installed_declaration
+    from livery.workshop.testing.harness import (
         SELF,
         birth_extensions,
         canonical_extensions,
-        installed_declaration,
     )
 
     def builds_the_site(name: str, seen: frozenset[str]) -> bool:
@@ -5255,7 +5267,7 @@ def loop_stack() -> tuple[str, ...]:
 
 def queue_stack(stack: Sequence[str]) -> tuple[str, ...]:
     """*stack* with the ``queue`` extension added in canonical order."""
-    from livery.workshop import canonical_extensions
+    from livery.workshop.testing.harness import canonical_extensions
 
     return tuple(canonical_extensions([*stack, QUEUE_EXTENSION]))
 
@@ -5266,7 +5278,7 @@ def _listed_extensions(root: Path) -> frozenset[str]:
     Empty with no contract. The set, not the list, so an extension
     another one requires counts whether the list writes it or not.
     """
-    from livery.workshop import root_set
+    from livery.workshop.testing.harness import root_set
 
     if not (root / "workshop.toml").is_file():
         return frozenset()

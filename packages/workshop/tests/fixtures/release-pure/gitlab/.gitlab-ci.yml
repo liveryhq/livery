@@ -50,6 +50,7 @@ stages: [plan, check, govern, warm, audit, verdict, build, release]
 plan:
   stage: plan
   image: "ghcr.io/astral-sh/uv:python3.14-trixie"
+  timeout: 30m
   interruptible: true
   resource_group: "ci-$CI_MERGE_REQUEST_IID"
   variables:
@@ -106,6 +107,7 @@ ci-child:
 govern:
   stage: govern
   image: "ghcr.io/astral-sh/uv:python3.14-trixie"
+  timeout: 30m
   resource_group: govern
   variables:
     GIT_DEPTH: 2
@@ -127,6 +129,7 @@ govern:
 warm-cache:
   stage: warm
   image: "ghcr.io/astral-sh/uv:python3.14-trixie"
+  timeout: 30m
   interruptible: true
   resource_group: warm-cache
   cache:
@@ -166,6 +169,7 @@ warm-cache:
 suite:
   stage: audit
   image: "python:$python"
+  timeout: 30m
   interruptible: true
   resource_group: audit
   parallel:
@@ -218,6 +222,7 @@ suite:
 audit-verdict:
   stage: verdict
   image: "ghcr.io/astral-sh/uv:python3.14-trixie"
+  timeout: 30m
   interruptible: true
   resource_group: audit
   needs: [suite]
@@ -243,6 +248,7 @@ audit-verdict:
 maintenance:
   stage: release
   image: "ghcr.io/astral-sh/uv:python3.14-trixie"
+  timeout: 30m
   resource_group: maintenance
   variables:
     GIT_DEPTH: 0
@@ -274,6 +280,7 @@ maintenance:
 build:
   stage: build
   image: "ghcr.io/astral-sh/uv:python3.14-trixie"
+  timeout: 30m
   interruptible: true
   resource_group: release
   variables:
@@ -326,6 +333,7 @@ build:
 publish:
   stage: release
   image: "ghcr.io/astral-sh/uv:python3.14-trixie"
+  timeout: 30m
   resource_group: release
   needs: [build]
   variables:

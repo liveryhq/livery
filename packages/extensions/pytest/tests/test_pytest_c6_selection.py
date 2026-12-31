@@ -417,7 +417,8 @@ def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_sele
 ) -> None:
     """Metered run_items isolates COVERAGE_FILE per item and logs ran items."""
     from livery.extensions.pytest import _coverage
-    from livery.workshop import NO_SELECT_VARIABLE, read_ran_items
+    from livery.workshop import read_ran_items
+    from livery.workshop._proved import NO_SELECT_VARIABLE
 
     repo = _clone_workspace(tmp_path)
     (repo / "packages" / "demo" / "tests").mkdir(parents=True)

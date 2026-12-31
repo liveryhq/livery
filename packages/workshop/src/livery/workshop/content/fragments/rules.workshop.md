@@ -75,7 +75,7 @@ branch that conflicts with `origin/main`.
 ## Layering
 
 Dependencies point only downward; the workspace's layering lint
-(`livery.workshop.verify_workspace`) enforces the contract graph. The
+(`livery.workshop._packages.verify_workspace`) enforces the contract graph. The
 importable namespace is PEP 420: **never create a namespace-level
 `__init__.py`**.
 

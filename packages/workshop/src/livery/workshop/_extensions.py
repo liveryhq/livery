@@ -102,20 +102,26 @@ HIDDEN_DISTS_VARIABLE = "LIVERY_HIDDEN_WORKSPACE_DISTS"
 _DECLARED_CACHE: tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint]] | None = None
 
 
-def _declared() -> dict[str, EntryPoint]:
-    """Every installed extension's entry point, by name."""
+def _ensure_declared() -> tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint]]:
+    """Populate and return the cached entry-point scan tuple without copying."""
     global _DECLARED_CACHE
     from livery.footman import installed_entry_points
 
-    raw_points = tuple(installed_entry_points(GROUP))
+    raw_points = installed_entry_points(GROUP)
+    pts = raw_points if isinstance(raw_points, tuple) else tuple(raw_points)
     raw_hidden = os.environ.get(HIDDEN_DISTS_VARIABLE, "").strip()
     if (
         _DECLARED_CACHE is not None
-        and len(_DECLARED_CACHE[0]) == len(raw_points)
-        and all(a is b for a, b in zip(_DECLARED_CACHE[0], raw_points, strict=True))
         and _DECLARED_CACHE[1] == raw_hidden
+        and (
+            _DECLARED_CACHE[0] is pts
+            or (
+                len(_DECLARED_CACHE[0]) == len(pts)
+                and all(a is b for a, b in zip(_DECLARED_CACHE[0], pts, strict=True))
+            )
+        )
     ):
-        return dict(_DECLARED_CACHE[2])
+        return _DECLARED_CACHE
     hidden = (
         frozenset(
             normal_name(token.strip())
@@ -126,14 +132,19 @@ def _declared() -> dict[str, EntryPoint]:
         else frozenset()
     )
     entries: dict[str, EntryPoint] = {}
-    for entry in raw_points:
+    for entry in pts:
         if hidden and entry.dist is not None:
             dist_name = entry.dist.name
             if dist_name and normal_name(dist_name) in hidden:
                 continue
         entries[entry.name] = entry
-    _DECLARED_CACHE = (raw_points, raw_hidden, entries)
-    return dict(entries)
+    _DECLARED_CACHE = (pts, raw_hidden, entries)
+    return _DECLARED_CACHE
+
+
+def _declared() -> dict[str, EntryPoint]:
+    """Every installed extension's entry point, by name."""
+    return dict(_ensure_declared()[2])
 
 
 def installed_extensions() -> tuple[str, ...]:
@@ -222,6 +233,17 @@ def ships_declaration(extension: str) -> bool:
         entry is not None
         and declaration_file(entry.value.partition(":")[0]) is not None
     )
+
+
+_SHIPS_DECLARATION = ships_declaration
+
+
+def _ships_cache_token() -> tuple[int, str] | None:
+    """Fast token identifying the active entry-point set when unpatched, else None."""
+    if ships_declaration is not _SHIPS_DECLARATION:
+        return None
+    cached = _ensure_declared()
+    return (id(cached[0]), cached[1])
 
 
 def ships_elsewhere(target: str, distribution: str) -> bool:

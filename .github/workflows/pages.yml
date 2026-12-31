@@ -12,49 +12,10 @@ on:
       - "docs/**"
       - "README.md"
       - "overrides/**"
-      - "packages/ci/docs/**"
-      - "packages/ci/src/**"
-      - "packages/ci/README.md"
-      - "packages/ci/workshop.toml"
-      - "packages/extensions-site/docs/**"
-      - "packages/extensions-site/src/**"
-      - "packages/extensions-site/README.md"
-      - "packages/extensions-site/workshop.toml"
-      - "packages/extensions/**"
-      - "packages/footman/docs/**"
-      - "packages/footman/src/**"
-      - "packages/footman/README.md"
-      - "packages/footman/workshop.toml"
-      - "packages/forge/docs/**"
-      - "packages/forge/src/**"
-      - "packages/forge/README.md"
-      - "packages/forge/workshop.toml"
-      - "packages/git/docs/**"
-      - "packages/git/src/**"
-      - "packages/git/README.md"
-      - "packages/git/workshop.toml"
-      - "packages/lodge/docs/**"
-      - "packages/lodge/src/**"
-      - "packages/lodge/README.md"
-      - "packages/lodge/workshop.toml"
-      - "packages/python/cbor/**"
-      - "packages/python/os/**"
-      - "packages/rust/cbor/**"
-      - "packages/rust/os/**"
-      - "packages/strongroom/docs/**"
-      - "packages/strongroom/src/**"
-      - "packages/strongroom/README.md"
-      - "packages/strongroom/workshop.toml"
-      - "packages/toolroom/docs/**"
-      - "packages/toolroom/src/**"
-      - "packages/toolroom/README.md"
-      - "packages/toolroom/workshop.toml"
-      - "packages/toolroom-registry/**"
-      - "packages/tools/**"
-      - "packages/tools-site/**"
-      - "packages/website/**"
-      - "packages/workshop/**"
-      - "packages/workshop-e2e/**"
+      - "packages/**/docs/**"
+      - "packages/**/src/**"
+      - "packages/**/README.md"
+      - "packages/**/workshop.toml"
   workflow_dispatch:
 
 concurrency:
@@ -65,6 +26,7 @@ jobs:
   # Build site for destination target docs.
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -82,26 +44,15 @@ jobs:
         if: env.WORKSHOP_RUNNER_CACHE_DIR == ''
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-67a7deaa0459aef9
+          key: uv-${{ runner.os }}-${{ runner.arch }}-903688242cb6dd86
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
-      - name: "Cache toolroom"
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: env.WORKSHOP_RUNNER_CACHE_DIR == ''
-        with:
-          path: |
-            ${{ runner.temp }}/footman/toolroom/store
-            ${{ runner.temp }}/footman/toolroom/uv
-            ${{ runner.temp }}/footman/toolroom/npm
-            ${{ runner.temp }}/footman/toolroom/dotnet
-            ${{ runner.temp }}/footman/toolroom/graphs
-            ${{ runner.temp }}/footman/toolroom/indexes
-          key: toolroom-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: toolroom-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: "Enter the workspace"
         shell: bash
         env:
           WORKSHOP_UV_VERSION: 0.13.12
           UV_PYTHON: 3.14
+          WORKSHOP_SKIP_TOOLS: 1
+          WORKSHOP_SKIP_NATIVE_SYNC: 1
         run: "bash setup.sh github"
       - name: "Compute docs input digest"
         id: digest
@@ -113,8 +64,30 @@ jobs:
         with:
           path: site
           key: site-${{ runner.os }}-${{ runner.arch }}-${{ steps.digest.outputs.digest }}
+      - name: "Cache toolroom"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.WORKSHOP_RUNNER_CACHE_DIR == '' && steps.site_cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: toolroom-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: toolroom-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: "Sync workspace tools"
+        if: steps.site_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          unset WORKSHOP_SKIP_TOOLS WORKSHOP_SKIP_NATIVE_SYNC
+          if [ -n "${GITHUB_ENV:-}" ]; then printf 'WORKSHOP_SKIP_TOOLS=\nWORKSHOP_SKIP_NATIVE_SYNC=\n' >> "$GITHUB_ENV"; fi
+          fm sync --locked
+          fm env.emit posix --github >/dev/null
       - name: "Restore docs build cache"
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.site_cache.outputs.cache-hit != 'true'
         with:
           path: .workshop/.cache/zensical
           key: docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-${{ github.sha }}
@@ -143,6 +116,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     needs: build
+    timeout-minutes: 30
     permissions:
       contents: read
       pages: write

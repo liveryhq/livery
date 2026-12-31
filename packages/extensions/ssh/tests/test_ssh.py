@@ -37,13 +37,13 @@ from livery.extensions.ssh import _tasks as tasks_mod
 from livery.footman import Failed
 from livery.footman import _registry as registry
 from livery.workshop import (
-    LOCAL_FOLDER_PROVIDER,
     ResolvedDestination,
     deploy_destinations,
     resolve_destinations,
 )
 from livery.workshop._ci_generate import generate
 from livery.workshop._credentials import all_credentials
+from livery.workshop._destinations import LOCAL_FOLDER_PROVIDER
 from livery.workshop._extensions import mount_extensions
 from livery.workshop._forge_config import CACHE_DIR_ENV
 from livery.workshop._governance import extension_governance

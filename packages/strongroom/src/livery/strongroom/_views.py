@@ -231,8 +231,12 @@ def _materialize_blob(
     writable: bool,
 ) -> _rungs.MadeRung:
     info = engine.stat(digest)
-    src_path = path(engine, digest, executable=executable)
     is_loose = info.location == "loose"
+    if not is_loose:
+        dest.write_bytes(engine.get(digest))
+        _chmod_file(dest, executable=executable, writable=writable)
+        return "copy"
+    src_path = engine._loose_path(digest)
 
     rung: _rungs.MadeRung | None = None
     rung_table: tuple[tuple[_rungs.MadeRung, Callable[[Path, Path], None]], ...] = (
@@ -241,7 +245,9 @@ def _materialize_blob(
         ("copy", _rungs.copy),
     )
     for rung_name, rung_fn in rung_table:
-        if rung_fn is _rungs.hardlink and (writable or (is_loose and executable)):
+        if rung_fn is _rungs.hardlink and (
+            writable or (os.name == "posix" and is_loose and executable)
+        ):
             continue
         try:
             rung_fn(src_path, dest)

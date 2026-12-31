@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop import discover_packages, verify_workspace
-from livery.workshop._packages import RULES, Package, write_edges
+from livery.workshop import discover_packages
+from livery.workshop._packages import RULES, Package, verify_workspace, write_edges
 from workshop_installed import skip_unless_installed
 
 _FAILURES = (BaseException,)

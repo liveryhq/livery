@@ -175,9 +175,9 @@ def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
     from livery.extensions.coverage import _record as coverage_record
     from livery.workshop import (
         BatchProvenance,
-        stamp_batch_proved_trees,
         write_batch_provenance,
     )
+    from livery.workshop._proved import stamp_batch_proved_trees
 
     work, store = _make_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
@@ -1160,7 +1160,7 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         '[tests]\nselection = "off"\n',
         encoding="utf-8",
     )
-    from livery.workshop import write_plan_meta
+    from livery.workshop._shard import write_plan_meta
 
     write_plan_meta(work, pr_run.run_id, {ubu_leg: 1})
     pkgs_off = discover_packages(work)

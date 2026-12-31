@@ -164,11 +164,11 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
     from livery.extensions.coverage import _floors, _marks, _record, _union
     from livery.footman import Failed
     from livery.workshop import (
-        DegradedRunner,
-        NarrowedPlan,
         Package,
         RunContext,
     )
+    from livery.workshop._degrade import DegradedRunner
+    from livery.workshop._shard import NarrowedPlan
 
     root = tmp_path / "ws"
     (root / ".workshop" / "run-legs" / "static").mkdir(parents=True)

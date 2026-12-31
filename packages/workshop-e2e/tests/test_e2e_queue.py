@@ -990,7 +990,8 @@ def test_release_act_with_queue_lands_urgent_ahead_of_normal_pr(
     wave_event = "push" if kind == "gitea" else "workflow_dispatch"
     wave_run = Run(77, "release.yml", "f" * 40, wave_event, "completed", "success")
     monkeypatch.setattr(
-        "livery.workshop.trigger_runs", lambda r, point, root, limit=1: (wave_run,)
+        "livery.workshop._ci_tasks.trigger_runs",
+        lambda r, point, root, limit=1: (wave_run,),
     )
     monkeypatch.setattr(_e2e, "_require_prebuilt", lambda r, w, dist: None)
     monkeypatch.setattr(_e2e, "_serving_probe", lambda root: lambda name: ("0.1.0",))
@@ -1221,9 +1222,9 @@ def test_queue_batched_assertions_refuse_leaked_branch_bad_stamps_and_skip_ci(
     from livery.workshop import (
         QUEUE_BRANCH_PREFIX,
         ProvedTree,
-        stamp_batch_proved_trees,
         state_store,
     )
+    from livery.workshop._proved import stamp_batch_proved_trees
 
     origin, work = _init_origin_and_clone(tmp_path)
     base_sha = git.head_sha(work)
@@ -1381,8 +1382,8 @@ def test_prove_queue_batched_end_to_end_preempts_bisects_stamps_and_skips_main_c
     from livery.workshop import (
         QUEUE_BRANCH_PREFIX,
         read_batch_provenance,
-        stamp_batch_proved_trees,
     )
+    from livery.workshop._proved import stamp_batch_proved_trees
 
     origin, work = _init_origin_and_clone(tmp_path)
     # Configure batched mode with 0s settle window on the seeded workspace.

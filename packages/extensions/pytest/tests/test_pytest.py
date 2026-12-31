@@ -29,14 +29,13 @@ from livery.workshop import (
     Query,
     RunContext,
     Shard,
-    ShardMarker,
     answer,
     files_digest,
     partition,
     read_shard,
 )
 from livery.workshop import _steps as registry
-from livery.workshop._shard import ONE
+from livery.workshop._shard import ONE, ShardMarker
 
 if TYPE_CHECKING:
     from livery.workshop._composition import Lookup

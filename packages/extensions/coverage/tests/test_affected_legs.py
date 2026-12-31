@@ -107,23 +107,43 @@ def _measured(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
 def test_a_leg_skips_a_suite_on_a_current_row_and_never_on_a_kept_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # A kept row lives a day from the write that kept it. A leg that
-    # skipped on one could outlast it before the run's union reads, so a
-    # leg reads the current rows alone and the union finds the rest.
+    # A matching kept row at the unit's current closure satisfies _missing_states
+    # via Record.at so concurrent promotions do not force a second pytest pass,
+    # whereas a kept row at a different closure still misses and runs the suite.
     root = _root(tmp_path, "affected-legs = true\n")
     x, y = _member(root, "x"), _member(root, "y")
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
-    unit = coverage_record.Unit("packages/y", "k" * 64, "5", "a" * 40, ())
-    kept = coverage_record.Kept(
+    matching_unit = coverage_record.Unit("packages/y", "k" * 64, "5", "a" * 40, ())
+    matching_kept = coverage_record.Kept(
         coverage_record.kept_name(
             "packages/y", "k" * 64, datetime(2026, 10, 1, 2, 5, tzinfo=UTC)
         ),
-        unit,
+        matching_unit,
     )
     monkeypatch.setattr(
         coverage_record,
         "recorded",
-        lambda root, *, leg, base="main": coverage_record.Record({}, kept=(kept,)),
+        lambda root, *, leg, base="main": coverage_record.Record(
+            {}, kept=(matching_kept,)
+        ),
+    )
+    assert coverage_leg.with_unstored_suites(
+        root, _run("pull_request", "main"), (x, y), (x,)
+    ) == (x,)
+
+    stale_unit = coverage_record.Unit("packages/y", "m" * 64, "5", "a" * 40, ())
+    stale_kept = coverage_record.Kept(
+        coverage_record.kept_name(
+            "packages/y", "m" * 64, datetime(2026, 10, 1, 2, 5, tzinfo=UTC)
+        ),
+        stale_unit,
+    )
+    monkeypatch.setattr(
+        coverage_record,
+        "recorded",
+        lambda root, *, leg, base="main": coverage_record.Record(
+            {}, kept=(stale_kept,)
+        ),
     )
     widened = coverage_leg.with_unstored_suites(
         root, _run("pull_request", "main"), (x, y), (x,)

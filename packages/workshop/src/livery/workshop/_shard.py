@@ -7,7 +7,7 @@ end of the leg's label, ``check-<os>-<python>-2of4``;
 the label without it is the platform leg, the key every record below
 the gate job's fold is kept by. [livery.workshop.Shard][] parses and
 spells one, [livery.workshop.platform_leg][] and
-[livery.workshop.shard_of][] split a label.
+[livery.workshop._shard.shard_of][] split a label.
 
 The share is a function of its inputs: [livery.workshop.partition][]
 packs the items longest first into the shard with the least summed
@@ -16,7 +16,7 @@ a run computes the same partition from the same set, the same
 durations and the same head, and every item lands in exactly one
 shard. The durations and the head are the medians
 [livery.workshop.read_durations][] takes over the newest rows of the
-platform leg's series in the [livery.workshop.DURATIONS][] family,
+platform leg's series in the [livery.workshop._shard.DURATIONS][] family,
 bounded by the checkout's committer time
 ([livery.workshop.checkout_time][]) so a row written while the run is
 in flight reaches no shard. A shard leaves what it partitioned in

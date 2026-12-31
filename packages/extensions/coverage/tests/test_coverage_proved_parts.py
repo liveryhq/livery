@@ -1276,7 +1276,8 @@ def test_top_up_disables_item_selection_during_measurement_and_restores_env(
     """top_up disables item selection via run_phase_over without mutating os.environ."""
     import os
 
-    from livery.workshop import NO_SELECT_VARIABLE, item_selection_disabled
+    from livery.workshop import item_selection_disabled
+    from livery.workshop._proved import NO_SELECT_VARIABLE
 
     packages = _packages(work)
     run = _ci_context.RunContext("gitea", "9101", "push", "refs/heads/main", leg=UBUNTU)
@@ -2195,3 +2196,127 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     }
     folded = coverage_record.fold_leg([shard_one, shard_two])
     assert folded["item-keys"] == {py_item: "f" * 64, "tests": ""}
+
+
+def test_missing_states_hits_kept_ring_and_promotion_stamps_since(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_missing_states hits record.kept via record.at, and promotion stamps since."""
+    from datetime import UTC, datetime, timedelta
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+
+    t_branch = datetime(2026, 12, 30, 10, 0, 0, tzinfo=UTC)
+    t_checkout = datetime(2026, 12, 30, 10, 5, 0, tzinfo=UTC)
+    t_promote = datetime(2026, 12, 30, 10, 7, 0, tzinfo=UTC)
+    t_old_main = datetime(2026, 12, 30, 9, 0, 0, tzinfo=UTC)
+
+    unit_path = "packages/base"
+    old_key = "a" * 64
+    new_key = "b" * 64
+
+    # 1. Seed main at t_old_main with closure old_key.
+    main_run = _ci_context.RunContext(
+        "github", "100", "push", "refs/heads/main", "1" * 40, leg=UBUNTU
+    )
+    old_unit = coverage_record.Unit(
+        path=unit_path,
+        closure=old_key,
+        run="100",
+        sha="1" * 40,
+        parts=(),
+        facts={},
+        since=t_old_main.isoformat(),
+    )
+    assert (
+        coverage_record.put_record(
+            work,
+            main_run,
+            leg=UBUNTU,
+            base="main",
+            fresh={unit_path: old_unit},
+            now=t_old_main,
+        )
+        == ""
+    )
+
+    # 2. Seed PR branch at t_branch (< t_checkout) with closure new_key.
+    pr_run = _ci_context.RunContext(
+        "github",
+        "101",
+        "pull_request",
+        "refs/pull/7/merge",
+        "2" * 40,
+        "main",
+        leg=UBUNTU,
+        head_ref="feat/pr",
+    )
+    pr_unit = coverage_record.Unit(
+        path=unit_path,
+        closure=new_key,
+        run="101",
+        sha="2" * 40,
+        parts=(),
+        facts={},
+        since=t_branch.isoformat(),
+    )
+    assert (
+        coverage_record.put_record(
+            work,
+            pr_run,
+            leg=UBUNTU,
+            base="feat/pr",
+            fresh={unit_path: pr_unit},
+            now=t_branch,
+        )
+        == ""
+    )
+
+    # 3. Promote feat-pr onto main at t_promote (> t_checkout).
+    store = _ci_context.state_store(work)
+    main_ref = coverage_record.record_series(UBUNTU, "main").ref
+    pr_ref = coverage_record.record_series(UBUNTU, "feat/pr").ref
+    stamp = t_promote.strftime("%Y%m%dT%H%M%SZ")
+    err = git.merge_refs(
+        store,
+        [
+            git.RefMerge(
+                source=pr_ref,
+                target=main_ref,
+                message="promote feat-pr",
+                merge=lambda ex, inc, rd: _proved._merge_parts_entries_for_promotion(
+                    ex, inc, rd, stamp=stamp, now=t_promote, stamp_since=True
+                ),
+            )
+        ],
+    )
+    assert err == ""
+
+    # Unbounded read sees new_key in current units AND hits old_key in kept ring!
+    latest_rec = coverage_record.recorded(work, leg=UBUNTU, base="main")
+    assert latest_rec.units[unit_path].closure == new_key
+    assert (
+        coverage_leg._missing_states(
+            {"main": latest_rec}, ("main",), unit_path, old_key
+        )
+        is None
+    )
+
+    # Checkout-bounded read at t_checkout ignores the mid-run promotion (even though
+    # pr_unit was originally measured at t_branch < t_checkout) and restores old_key!
+    bounded_rec = coverage_record.recorded(
+        work, leg=UBUNTU, base="main", before=t_checkout
+    )
+    assert bounded_rec.units[unit_path].closure == old_key
+    assert (
+        coverage_record.recorded(
+            work,
+            leg=UBUNTU,
+            base="main",
+            before=t_promote + timedelta(seconds=1),
+        )
+        .units[unit_path]
+        .closure
+        == new_key
+    )

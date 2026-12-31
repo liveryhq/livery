@@ -194,7 +194,8 @@ def test_every_contract_of_this_repository_loads() -> None:
 
 
 def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
-    from livery.workshop import extension_names, workspace_root
+    from livery.workshop import workspace_root
+    from livery.workshop._extensions import extension_names
 
     assert workspace_root(ROOT / "packages") == ROOT
     assert extension_names(ROOT) == (

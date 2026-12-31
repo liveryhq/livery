@@ -22,6 +22,7 @@ jobs:
   # clock.
   maintenance:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       actions: write
@@ -44,7 +45,7 @@ jobs:
         if: env.WORKSHOP_RUNNER_CACHE_DIR == ''
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-67a7deaa0459aef9
+          key: uv-${{ runner.os }}-${{ runner.arch }}-903688242cb6dd86
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: "Enter the workspace"
         shell: bash

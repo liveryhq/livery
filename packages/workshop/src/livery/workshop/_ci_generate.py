@@ -1936,11 +1936,14 @@ def _destination_watch_paths(
         if is_docs:
             paths.extend(["docs/**", "README.md", "overrides/**"])
             if graph is not None and graph.packages:
-                for pkg in graph.packages:
-                    paths.append(f"{pkg.path}/docs/**")
-                    paths.append(f"{pkg.path}/src/**")
-                    paths.append(f"{pkg.path}/README.md")
-                    paths.append(f"{pkg.path}/workshop.toml")
+                for pkg_root in package_roots(root):
+                    norm_root = pkg_root.strip().replace("\\", "/").strip("/")
+                    if not norm_root:
+                        continue
+                    paths.append(f"{norm_root}/**/docs/**")
+                    paths.append(f"{norm_root}/**/src/**")
+                    paths.append(f"{norm_root}/**/README.md")
+                    paths.append(f"{norm_root}/**/workshop.toml")
         elif norm or dest.build_task:
             owner = _owner_buildable_package(root, norm) if norm else ""
             if not owner and dest.build_task and pkgs:
@@ -3904,25 +3907,25 @@ def _compile_destination_workflow(
         apt = _install_apt_step(_installs(facts, trigger, job), host_kind=host_kind)
         if apt is not None:
             steps.append(apt)
-        steps.extend(
-            _standard_cache_steps(
-                host_kind,
-                facts=facts,
-                tool_mode=tool_mode,
-                tool_subset=tool_subset,
-                tool_subset_hash=tool_hash,
-            )
+        fast_docs_preflight = is_docs_dest and host_kind != "gitea-actions"
+        cache_steps = _standard_cache_steps(
+            host_kind,
+            facts=facts,
+            tool_mode="none" if fast_docs_preflight else tool_mode,
+            tool_subset=() if fast_docs_preflight else tool_subset,
+            tool_subset_hash="" if fast_docs_preflight else tool_hash,
         )
+        steps.extend(cache_steps)
         steps.append(
             _setup_step(
                 facts,
                 python_expr=gate_py[-1],
-                tool_mode=tool_mode,
-                tool_subset=tool_subset,
-                skip_native_sync=skip_native,
+                tool_mode="none" if fast_docs_preflight else tool_mode,
+                tool_subset=() if fast_docs_preflight else tool_subset,
+                skip_native_sync=True if fast_docs_preflight else skip_native,
             )
         )
-        if is_docs_dest and host_kind != "gitea-actions":
+        if fast_docs_preflight:
             steps.append(
                 StepSpec(
                     name="Compute docs input digest",
@@ -3950,6 +3953,67 @@ def _compile_destination_workflow(
                     name="Restore built site cache",
                 )
             )
+            miss_cond = Ne(StepOutputRef("site_cache", "cache-hit"), "true")
+            if tool_mode != "none":
+                deferred_caches = [
+                    step
+                    for step in _standard_cache_steps(
+                        host_kind,
+                        facts=facts,
+                        tool_mode=tool_mode,
+                        tool_subset=tool_subset,
+                        tool_subset_hash=tool_hash,
+                    )
+                    if isinstance(step, CacheSpec) and step.name == "Cache toolroom"
+                ]
+                for cache_step in deferred_caches:
+                    cond = (
+                        And((cache_step.condition, miss_cond))
+                        if cache_step.condition is not None
+                        else miss_cond
+                    )
+                    steps.append(
+                        CacheSpec(
+                            paths=cache_step.paths,
+                            key=cache_step.key,
+                            restore_keys=cache_step.restore_keys,
+                            mode=cache_step.mode,
+                            key_files=cache_step.key_files,
+                            name=cache_step.name,
+                            condition=cond,
+                        )
+                    )
+            sync_tools_arg = (
+                f" --tools={','.join(tool_subset)}"
+                if tool_mode == "subset" and tool_subset
+                else ""
+            )
+            emit_cmd = (
+                f"{prog} env.emit posix --github >/dev/null"
+                if host_kind == "github-actions"
+                else f'eval "$({prog} env.emit posix)"'
+            )
+            clear_gh_env = (
+                'if [ -n "${GITHUB_ENV:-}" ]; then'
+                " printf 'WORKSHOP_SKIP_TOOLS=\\nWORKSHOP_SKIP_NATIVE_SYNC=\\n' >> \"$GITHUB_ENV\";"
+                " fi\n"
+                if host_kind == "github-actions"
+                else ""
+            )
+            if tool_mode != "none" or not skip_native:
+                steps.append(
+                    StepSpec(
+                        name="Sync workspace tools",
+                        condition=miss_cond,
+                        run=(
+                            "unset WORKSHOP_SKIP_TOOLS WORKSHOP_SKIP_NATIVE_SYNC\n"
+                            f"{clear_gh_env}"
+                            f"{prog} sync --locked{sync_tools_arg}\n"
+                            f"{emit_cmd}"
+                        ),
+                        shell="bash",
+                    )
+                )
             if job.cache_dir:
                 docs_key = FormatExpr(
                     (
@@ -3980,6 +4044,7 @@ def _compile_destination_workflow(
                         key=docs_key,
                         restore_keys=(docs_restore,),
                         mode="restore",
+                        condition=miss_cond,
                         name="Restore docs build cache",
                     )
                 )
@@ -3990,7 +4055,6 @@ def _compile_destination_workflow(
                     shell="bash",
                 )
             )
-            miss_cond = Ne(StepOutputRef("site_cache", "cache-hit"), "true")
             steps.append(
                 CacheSpec(
                     paths=(out_path,),

@@ -37,7 +37,7 @@ _CRATES_IO_BOOTSTRAP_HELP = (
 
 
 class CargoIsolatedPublisher:
-    """``livery.workshop.IsolatedPublisher`` implementation for Cargo crates."""
+    """``IsolatedPublisher`` implementation for Cargo crates."""
 
     ecosystem: str = _answers.ECOSYSTEM
 

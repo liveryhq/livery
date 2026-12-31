@@ -16,22 +16,24 @@ from livery.forge import Asset, Repository
 from livery.forge.testing import FakeForge
 from livery.strongroom import digest_of
 from livery.workshop import (
-    RELEASE_MANIFEST_ASSET,
     CompositeRegistry,
     Package,
     RegistryTarget,
     ReleaseRegistry,
-    build_release_manifest,
-    parse_release_manifest,
     restore_release_assets,
     upload_release_assets,
-    verify_asset_digest,
 )
 from livery.workshop._publish import (
     DIST_MANIFEST,
     isolated_publish_release,
     publish_release,
     release_manifest_path,
+)
+from livery.workshop._release_store import (
+    RELEASE_MANIFEST_ASSET,
+    build_release_manifest,
+    parse_release_manifest,
+    verify_asset_digest,
 )
 
 if TYPE_CHECKING:
@@ -791,7 +793,7 @@ def test_signature_by_unnamed_signer_or_wrong_principal_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Unnamed signers, wrong principals, wrong namespaces, and forged signers."""
-    from livery.workshop import (
+    from livery.workshop._release_store import (
         SSH_SIG_ASSET,
         sign_manifest_ssh,
         verify_manifest_ssh,
@@ -1113,7 +1115,7 @@ def test_ssh_signing_roundtrip_verifies_via_ssh_keygen_and_redacts_key(
 ) -> None:
     """SSH signing roundtrip: upload order, rerun, mismatch refusal, redaction."""
     from livery.footman import Secret
-    from livery.workshop import (
+    from livery.workshop._release_store import (
         RELEASE_SIGNING_KEY_ENV,
         SSH_SIG_ASSET,
         sign_manifest_ssh,
@@ -1216,8 +1218,9 @@ def test_phase2_contract_keys_and_ci_security_wiring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Registry verify-* keys validate strictly; CI and security wire signing key."""
-    from livery.workshop import RELEASE_SIGNING_KEY_ENV, resolve_registries
+    from livery.workshop import resolve_registries
     from livery.workshop._ci_generate import generate as render_workflows
+    from livery.workshop._release_store import RELEASE_SIGNING_KEY_ENV
     from livery.workshop._security import (
         declared_privileged_secrets,
         secret_environment_map,
@@ -1583,9 +1586,9 @@ def test_sigstore_bundle_from_wrong_workflow_or_issuer_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Wrong workflow, wrong OIDC issuer, wrong root, or tampered manifest refuses."""
-    from livery.workshop import (
+    from livery.workshop import _release_store
+    from livery.workshop._release_store import (
         SIGSTORE_BUNDLE_ASSET,
-        _release_store,
         sign_manifest_sigstore,
         verify_manifest_sigstore,
     )
@@ -1686,7 +1689,7 @@ def test_ssh_signature_does_not_satisfy_sigstore_policy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An SSH-only signed release refuses under verify-scheme = 'sigstore'."""
-    from livery.workshop import SSH_SIG_ASSET
+    from livery.workshop._release_store import SSH_SIG_ASSET
 
     _install_offline_sigstore_stub(monkeypatch)
     trusted_key, _trusted_pub = _generate_ssh_keypair(tmp_path, "downgrade")
@@ -1735,8 +1738,8 @@ def test_missing_sigstore_extra_refuses_naming_extra(
     """Missing sigstore extra refuses naming livery-workshop[sigstore]."""
     import importlib
 
-    from livery.workshop import (
-        resolve_registries,
+    from livery.workshop import resolve_registries
+    from livery.workshop._release_store import (
         sign_manifest_sigstore,
         verify_manifest_sigstore,
     )
@@ -1816,7 +1819,10 @@ def test_sigstore_bundle_verifies_offline_against_pinned_root(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Keyless Sigstore upload + offline verification against pinned trust root."""
-    from livery.workshop import SIGSTORE_BUNDLE_ASSET, SSH_SIG_ASSET
+    from livery.workshop._release_store import (
+        SIGSTORE_BUNDLE_ASSET,
+        SSH_SIG_ASSET,
+    )
 
     calls = _install_offline_sigstore_stub(monkeypatch)
     trusted_key, _trusted_pub = _generate_ssh_keypair(tmp_path, "both")

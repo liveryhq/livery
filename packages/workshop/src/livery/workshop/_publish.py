@@ -314,7 +314,7 @@ def changelog_at(message: str) -> str:
 
 
 # Temporary, replaced by: kept alongside legacy `Mined-At:` read support so
-# callers importing `livery.workshop.mined_at` keep working until legacy
+# callers importing `livery.workshop._publish.mined_at` keep working until legacy
 # `Mined-At:` support is retired (notes/20261207-queue-operations-and-loop-plan.md).
 mined_at = changelog_at
 

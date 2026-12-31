@@ -472,8 +472,21 @@ def unrecorded_fallback_fingerprint(
 
     selected_paths: set[str] = set(_FALLBACK_ROOT_PINS)
     if effective_mode == "closure" and owner is not None:
+        from livery.workshop._composition import extension_set
+        from livery.workshop._graph import root_fragment_owners
+        from livery.workshop._steps import steps_by_name
+
         own_prefix = owner.path + "/"
         dep_prefixes = tuple(dep.path + "/" for dep in _transitive_depends(pkgs, owner))
+        frag_owners = root_fragment_owners(root, pkgs)
+        test_step_exts = {
+            rec.extension
+            for rec in steps_by_name().values()
+            if rec.phase == "test" and rec.extension
+        }
+        relevant_root_exts = frozenset(
+            {"coverage", *extension_set(owner), *test_step_exts}
+        )
         for rel in all_files:
             if (
                 "/" not in rel
@@ -482,6 +495,9 @@ def unrecorded_fallback_fingerprint(
                     rel.endswith(_FALLBACK_ROOT_CONFIG_SUFFIXES) or rel.startswith(".")
                 )
             ):
+                owners = frag_owners.get(rel)
+                if owners and not (owners & relevant_root_exts):
+                    continue
                 selected_paths.add(rel)
                 continue
             if rel.startswith(own_prefix):
@@ -501,7 +517,10 @@ def unrecorded_fallback_fingerprint(
 
     parts: list[str] = [f"mode={effective_mode}"]
     if effective_mode == "closure" and owner is not None:
+        own_prefix = owner.path + "/"
         deps = _transitive_depends(pkgs, owner)
+        dep_prefixes = tuple(dep.path + "/" for dep in deps)
+        digesters = workspace_piece_digesters(root)
         closure_pkgs = (owner, *deps)
         closure_paths = frozenset(p.path for p in closure_pkgs)
         closure_names = frozenset(
@@ -526,6 +545,13 @@ def unrecorded_fallback_fingerprint(
                     closure_paths=closure_paths,
                     all_package_paths=all_package_paths,
                 )
+            elif not rel.startswith(own_prefix) and rel.startswith(dep_prefixes):
+                iface_key = f"iface:{rel}"
+                cached = f_cache.get(iface_key)
+                if cached is None:
+                    cached = digest_piece(root, rel, "interface", digesters=digesters)
+                    f_cache[iface_key] = cached
+                digest = cached
             else:
                 cached = f_cache.get(rel)
                 if cached is None:
@@ -546,6 +572,231 @@ def unrecorded_fallback_fingerprint(
     if fallback_cache is not None:
         fallback_cache[cache_key] = result
     return result
+
+
+_UV_LOCK_PARSED_CACHE: dict[tuple[Path, int, int], dict[str, Any]] = {}
+
+
+def _version_tuple(raw: str) -> tuple[int, ...] | None:
+    """Parse a dotted numeric version string into a tuple of ints, or None."""
+    parts = raw.strip().split(".")
+    if not parts or not all(p.isdigit() for p in parts):
+        return None
+    nums = [int(p) for p in parts]
+    while len(nums) > 1 and nums[-1] == 0:
+        nums.pop()
+    return tuple(nums)
+
+
+def _eval_pep508_marker(marker: str, env: Mapping[str, str]) -> bool:
+    """Evaluate a PEP 508 environment *marker* string against *env*."""
+    import ast as _ast
+
+    if not marker.strip():
+        return True
+    try:
+        parsed = _ast.parse(marker, mode="eval")
+    except SyntaxError:
+        return True
+
+    def _val(expr: _ast.AST) -> str:
+        if isinstance(expr, _ast.Constant) and isinstance(expr.value, str):
+            return expr.value
+        if isinstance(expr, _ast.Name):
+            return env.get(expr.id, "")
+        raise ValueError("unsupported marker operand")
+
+    def _cmp_one(op: _ast.cmpop, lhs: str, rhs: str, *, ver_cmp: bool) -> bool:
+        if isinstance(op, _ast.In):
+            return lhs in rhs
+        if isinstance(op, _ast.NotIn):
+            return lhs not in rhs
+        if ver_cmp:
+            lv = _version_tuple(lhs)
+            rv = _version_tuple(rhs)
+            if lv is not None and rv is not None:
+                if isinstance(op, _ast.Eq):
+                    return lv == rv
+                if isinstance(op, _ast.NotEq):
+                    return lv != rv
+                if isinstance(op, _ast.Lt):
+                    return lv < rv
+                if isinstance(op, _ast.LtE):
+                    return lv <= rv
+                if isinstance(op, _ast.Gt):
+                    return lv > rv
+                if isinstance(op, _ast.GtE):
+                    return lv >= rv
+        if isinstance(op, _ast.Eq):
+            return lhs == rhs
+        if isinstance(op, _ast.NotEq):
+            return lhs != rhs
+        if isinstance(op, _ast.Lt):
+            return lhs < rhs
+        if isinstance(op, _ast.LtE):
+            return lhs <= rhs
+        if isinstance(op, _ast.Gt):
+            return lhs > rhs
+        if isinstance(op, _ast.GtE):
+            return lhs >= rhs
+        raise ValueError("unsupported marker operator")
+
+    def _eval(expr: _ast.AST) -> bool:
+        if isinstance(expr, _ast.Expression):
+            return _eval(expr.body)
+        if isinstance(expr, _ast.BoolOp):
+            if isinstance(expr.op, _ast.And):
+                return all(_eval(v) for v in expr.values)
+            if isinstance(expr.op, _ast.Or):
+                return any(_eval(v) for v in expr.values)
+            raise ValueError("unsupported bool op")
+        if isinstance(expr, _ast.UnaryOp) and isinstance(expr.op, _ast.Not):
+            return not _eval(expr.operand)
+        if isinstance(expr, _ast.Compare):
+            cur_expr = expr.left
+            cur = _val(cur_expr)
+            for op, right_expr in zip(expr.ops, expr.comparators, strict=True):
+                rhs = _val(right_expr)
+                ver_cmp = (
+                    isinstance(cur_expr, _ast.Name) and "version" in cur_expr.id
+                ) or (isinstance(right_expr, _ast.Name) and "version" in right_expr.id)
+                if not _cmp_one(op, cur, rhs, ver_cmp=ver_cmp):
+                    return False
+                cur_expr = right_expr
+                cur = rhs
+            return True
+        raise ValueError("unsupported marker item")
+
+    try:
+        return _eval(parsed)
+    except ValueError:
+        return True
+
+
+def _marker_env_for_platform(platform: Platform) -> dict[str, str]:
+    """Build a PEP 508 environment dict for target *platform*."""
+    fam = platform.os_family
+    raw_os = platform.os.lower()
+    is_arm = "arm" in raw_os or "aarch64" in raw_os or fam == "macos"
+    if fam == "windows":
+        sys_plat = "win32"
+        os_name = "nt"
+        plat_sys = "Windows"
+        machine = "ARM64" if "arm" in raw_os else "AMD64"
+    elif fam == "macos":
+        sys_plat = "darwin"
+        os_name = "posix"
+        plat_sys = "Darwin"
+        machine = "arm64" if is_arm else "x86_64"
+    else:
+        sys_plat = "linux"
+        os_name = "posix"
+        plat_sys = "Linux"
+        machine = "aarch64" if "arm" in raw_os or "aarch64" in raw_os else "x86_64"
+    minor = (
+        platform.python_minor or f"{sys.version_info.major}.{sys.version_info.minor}"
+    )
+    full_ver = platform.python if platform.python.count(".") >= 2 else f"{minor}.0"
+    return {
+        "os_name": os_name,
+        "sys_platform": sys_plat,
+        "platform_system": plat_sys,
+        "platform_machine": machine,
+        "python_version": minor,
+        "python_full_version": full_ver,
+        "implementation_name": "cpython",
+        "platform_python_implementation": "CPython",
+    }
+
+
+def uv_lock_distributions_for_platform(
+    root: Path, platform: Platform
+) -> dict[str, str] | None:
+    """Derive active ``{dist_name: version}`` from ``uv.lock`` markers for *platform*.
+
+    Returns ``None`` when ``root / "uv.lock"`` is absent or malformed so callers
+    can fall back to host metadata in synthetic workspaces without a lockfile.
+    """
+    from collections import deque
+
+    lock_path = root / "uv.lock"
+    try:
+        st = lock_path.stat()
+    except OSError:
+        return None
+    cache_key = (lock_path, st.st_mtime_ns, st.st_size)
+    data = _UV_LOCK_PARSED_CACHE.get(cache_key)
+    if data is None:
+        try:
+            loaded = tomllib.loads(lock_path.read_text("utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            return None
+        if not isinstance(loaded, dict):
+            return None
+        if len(_UV_LOCK_PARSED_CACHE) >= 8:
+            _UV_LOCK_PARSED_CACHE.clear()
+        _UV_LOCK_PARSED_CACHE[cache_key] = loaded
+        data = loaded
+    raw_pkgs = data.get("package")
+    if not isinstance(raw_pkgs, list) or not raw_pkgs:
+        return None
+    env = _marker_env_for_platform(platform)
+    by_name: dict[str, list[Mapping[str, Any]]] = {}
+    roots: list[Mapping[str, Any]] = []
+    for entry in raw_pkgs:
+        if not isinstance(entry, Mapping):
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        pkg_marker = entry.get("marker")
+        if isinstance(pkg_marker, str) and not _eval_pep508_marker(pkg_marker, env):
+            continue
+        norm = _norm_dist_name(name)
+        by_name.setdefault(norm, []).append(entry)
+        src = entry.get("source")
+        if isinstance(src, Mapping) and (
+            "virtual" in src or "editable" in src or "directory" in src
+        ):
+            roots.append(entry)
+    if not roots:
+        roots = [e for entries in by_name.values() for e in entries]
+    seen_ids: set[int] = set()
+    queue_entries: deque[Mapping[str, Any]] = deque()
+    resolved: dict[str, str] = {}
+    for root_entry in roots:
+        seen_ids.add(id(root_entry))
+        queue_entries.append(root_entry)
+    while queue_entries:
+        cur = queue_entries.popleft()
+        cname = _norm_dist_name(str(cur.get("name", "")))
+        cver = str(cur.get("version", "") or "")
+        if cname and cver:
+            resolved.setdefault(cname, cver)
+        dep_items: list[Any] = []
+        raw_deps = cur.get("dependencies")
+        if isinstance(raw_deps, list):
+            dep_items.extend(raw_deps)
+        for sec in ("optional-dependencies", "dev-dependencies"):
+            sec_map = cur.get(sec)
+            if isinstance(sec_map, Mapping):
+                for grp in sec_map.values():
+                    if isinstance(grp, list):
+                        dep_items.extend(grp)
+        for dep in dep_items:
+            if not isinstance(dep, Mapping):
+                continue
+            dname = dep.get("name")
+            if not isinstance(dname, str) or not dname:
+                continue
+            dmarker = dep.get("marker")
+            if isinstance(dmarker, str) and not _eval_pep508_marker(dmarker, env):
+                continue
+            for target_entry in by_name.get(_norm_dist_name(dname), ()):
+                if id(target_entry) not in seen_ids:
+                    seen_ids.add(id(target_entry))
+                    queue_entries.append(target_entry)
+    return resolved
 
 
 def _receipt_tool_aliases(root: Path) -> dict[str, str]:
@@ -5050,6 +5301,17 @@ class FingerprintContext:
     _dep_interface_feed_bytes: dict[str, bytes] = field(
         default_factory=dict, repr=False
     )
+    _module_index_loaded: bool = field(default=False, repr=False)
+    _module_to_file: dict[str, str] = field(default_factory=dict, repr=False)
+    _init_lazy_exports: dict[str, dict[str, str]] = field(
+        default_factory=dict, repr=False
+    )
+    _module_direct_imports: dict[str, tuple[str, ...]] = field(
+        default_factory=dict, repr=False
+    )
+    _step_provider_reach_cache: dict[
+        tuple[str, tuple[str, ...]], tuple[str, frozenset[str]]
+    ] = field(default_factory=dict, repr=False)
 
     @classmethod
     def for_root(cls, root: Path, packages: tuple[Package, ...]) -> FingerprintContext:
@@ -5463,21 +5725,339 @@ class FingerprintContext:
             self._runtime_dep_paths[target] = found
         return found
 
-    def provider_code_digest(self, provider: str) -> str:
-        """Cached SHA-256 over *provider* ``src/`` and its runtime dep closure."""
-        cached = self._provider_digests.get(provider)
+    def _ensure_module_index(self) -> None:
+        """Index ``module_name -> rel_path`` and lazy ``_EXPORTS`` across packages."""
+        if self._module_index_loaded:
+            return
+        import ast as _ast
+
+        self._module_index_loaded = True
+        for pkg in self.packages:
+            src_prefix = f"{pkg.path}/src/"
+            for rel in self.files_under(pkg.path):
+                if not rel.startswith(src_prefix) or not rel.endswith(".py"):
+                    continue
+                inner = rel[len(src_prefix) :]
+                if inner == "__init__.py":
+                    continue
+                if inner.endswith("/__init__.py"):
+                    mod = inner[: -len("/__init__.py")].replace("/", ".")
+                    full_path = self.root / rel
+                    try:
+                        tree = _ast.parse(full_path.read_text("utf-8"))
+                    except (OSError, UnicodeDecodeError, SyntaxError):
+                        tree = None
+                    if tree is not None:
+                        for stmt_item in tree.body:
+                            val_expr: _ast.AST | None = None
+                            if (
+                                isinstance(stmt_item, _ast.AnnAssign)
+                                and isinstance(stmt_item.target, _ast.Name)
+                                and stmt_item.target.id == "_EXPORTS"
+                            ) or (
+                                isinstance(stmt_item, _ast.Assign)
+                                and any(
+                                    isinstance(t, _ast.Name) and t.id == "_EXPORTS"
+                                    for t in stmt_item.targets
+                                )
+                            ):
+                                val_expr = stmt_item.value
+                            if val_expr is not None:
+                                try:
+                                    lit = _ast.literal_eval(val_expr)
+                                except (ValueError, SyntaxError):
+                                    lit = None
+                                if isinstance(lit, Mapping):
+                                    self._init_lazy_exports[mod] = {
+                                        str(k): str(v) for k, v in lit.items()
+                                    }
+                else:
+                    mod = inner[:-3].replace("/", ".")
+                self._module_to_file[mod] = rel
+
+    def _direct_module_imports(self, mod: str) -> tuple[str, ...]:
+        """Direct workspace module imports from *mod*, resolving lazy ``_EXPORTS``."""
+        cached = self._module_direct_imports.get(mod)
         if cached is not None:
             return cached
+        import ast as _ast
+
+        rel = self._module_to_file.get(mod)
+        if rel is None:
+            self._module_direct_imports[mod] = ()
+            return ()
+        try:
+            tree = _ast.parse((self.root / rel).read_text("utf-8"))
+        except (OSError, UnicodeDecodeError, SyntaxError):
+            self._module_direct_imports[mod] = ()
+            return ()
+        is_init = rel.endswith("/__init__.py")
+        pkg_parts = mod.split(".") if is_init else mod.split(".")[:-1]
+        next_mods: set[str] = set()
+        lazy_aliases: dict[str, str] = {}
+
+        def _add_nearest(dotted: str) -> None:
+            cur = dotted
+            while cur:
+                if cur in self._module_to_file:
+                    next_mods.add(cur)
+                    return
+                cur = cur.rpartition(".")[0]
+
+        def _walk_stmts(stmts: Sequence[_ast.stmt]) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, _ast.If):
+                    test = stmt.test
+                    is_tc = (
+                        isinstance(test, _ast.Name) and test.id == "TYPE_CHECKING"
+                    ) or (
+                        isinstance(test, _ast.Attribute)
+                        and test.attr == "TYPE_CHECKING"
+                    )
+                    if is_tc:
+                        _walk_stmts(stmt.orelse)
+                        continue
+                for attr_name in ("body", "orelse", "finalbody"):
+                    sub = getattr(stmt, attr_name, None)
+                    if isinstance(sub, list):
+                        _walk_stmts(sub)
+                handlers = getattr(stmt, "handlers", None)
+                if isinstance(handlers, list):
+                    for h in handlers:
+                        _walk_stmts(h.body)
+                if isinstance(stmt, _ast.Import):
+                    for alias in stmt.names:
+                        if alias.name in self._init_lazy_exports:
+                            bind = alias.asname or alias.name.rsplit(".", 1)[-1]
+                            lazy_aliases[bind] = alias.name
+                            if alias.name in self._module_to_file:
+                                next_mods.add(alias.name)
+                        else:
+                            _add_nearest(alias.name)
+                elif isinstance(stmt, _ast.ImportFrom):
+                    base = stmt.module or ""
+                    if stmt.level > 0:
+                        up = max(0, len(pkg_parts) - (stmt.level - 1))
+                        prefix = ".".join(pkg_parts[:up])
+                        base = (
+                            f"{prefix}.{base}"
+                            if (prefix and base)
+                            else (prefix or base)
+                        )
+                    exps = self._init_lazy_exports.get(base)
+                    for alias in stmt.names:
+                        if alias.name == "*":
+                            _add_nearest(base)
+                            if exps:
+                                for target_mod in exps.values():
+                                    _add_nearest(target_mod)
+                            continue
+                        sub = f"{base}.{alias.name}" if base else alias.name
+                        if sub in self._init_lazy_exports:
+                            lazy_aliases[alias.asname or alias.name] = sub
+                            if sub in self._module_to_file:
+                                next_mods.add(sub)
+                            continue
+                        if exps and alias.name in exps:
+                            _add_nearest(exps[alias.name])
+                            if base in self._module_to_file:
+                                next_mods.add(base)
+                            continue
+                        if sub in self._module_to_file:
+                            next_mods.add(sub)
+                        else:
+                            _add_nearest(base)
+
+        _walk_stmts(tree.body)
+        if lazy_aliases:
+            for ast_elem in _ast.walk(tree):
+                if (
+                    isinstance(ast_elem, _ast.Attribute)
+                    and isinstance(ast_elem.value, _ast.Name)
+                    and ast_elem.value.id in lazy_aliases
+                ):
+                    target_pkg = lazy_aliases[ast_elem.value.id]
+                    tmod = self._init_lazy_exports[target_pkg].get(ast_elem.attr)
+                    if tmod:
+                        _add_nearest(tmod)
+                    else:
+                        sub = f"{target_pkg}.{ast_elem.attr}"
+                        if sub in self._module_to_file:
+                            next_mods.add(sub)
+        result = tuple(sorted(next_mods))
+        self._module_direct_imports[mod] = result
+        return result
+
+    def _reachable_files_from_modules(
+        self, seed_modules: Iterable[str]
+    ) -> frozenset[str]:
+        """Transitive workspace ``src/`` ``.py`` files reachable from *seed_modules*."""
+        self._ensure_module_index()
+        seen_mods: set[str] = set()
+        frontier = [m for m in seed_modules if m in self._module_to_file]
+        while frontier:
+            cur = frontier.pop()
+            if cur in seen_mods:
+                continue
+            seen_mods.add(cur)
+            parts = cur.split(".")
+            for idx in range(1, len(parts)):
+                parent_mod = ".".join(parts[:idx])
+                if (
+                    parent_mod in self._module_to_file
+                    and parent_mod not in seen_mods
+                    and parent_mod not in self._init_lazy_exports
+                ):
+                    frontier.append(parent_mod)
+            for nxt in self._direct_module_imports(cur):
+                if nxt not in seen_mods:
+                    frontier.append(nxt)
+        return frozenset(self._module_to_file[m] for m in seen_mods)
+
+    def provider_code_digest(
+        self,
+        provider: str,
+        *,
+        seed_modules: Sequence[str] = (),
+    ) -> str:
+        """Cached SHA-256 over *provider* ``src/`` (narrowed by *seed_modules*)."""
+        if not seed_modules:
+            cached = self._provider_digests.get(provider)
+            if cached is not None:
+                return cached
+            hasher = hashlib.sha256()
+            closure = sorted({provider, *self.runtime_dependency_paths(provider)})
+            for pkg_path in closure:
+                prefix = f"{pkg_path}/src/"
+                for path in self.files_under(pkg_path):
+                    if path.startswith(prefix):
+                        hasher.update(f"{path}:{self.digest(path)}\n".encode())
+            digest = hasher.hexdigest()
+            self._provider_digests[provider] = digest
+            return digest
+
+        self._ensure_module_index()
+        provider_prefix = f"{provider}/src/"
+        matched_seeds = [
+            m
+            for m in seed_modules
+            if self._module_to_file.get(m, "").startswith(provider_prefix)
+        ]
+        if not matched_seeds:
+            return self.provider_code_digest(provider)
+        reached = set(self._reachable_files_from_modules(seed_modules))
+        for path in self.files_under(provider):
+            if path.startswith(provider_prefix) and not path.endswith(".py"):
+                reached.add(path)
         hasher = hashlib.sha256()
-        closure = sorted({provider, *self.runtime_dependency_paths(provider)})
-        for pkg_path in closure:
-            prefix = f"{pkg_path}/src/"
-            for path in self.files_under(pkg_path):
-                if path.startswith(prefix):
-                    hasher.update(f"{path}:{self.digest(path)}\n".encode())
-        digest = hasher.hexdigest()
-        self._provider_digests[provider] = digest
-        return digest
+        for path in sorted(reached):
+            hasher.update(f"{path}:{self.digest(path)}\n".encode())
+        return hasher.hexdigest()
+
+    def step_provider_reach(
+        self,
+        record: StepRecord,
+        governing_extensions: Sequence[str],
+    ) -> tuple[str, frozenset[str]]:
+        """Return ``(digest, reachable_provider_files)`` for *record*."""
+        from livery.workshop._declaration import CodedFix, Reference
+        from livery.workshop._extensions import installed_declaration
+
+        gov_tuple = tuple(
+            ext
+            for ext in governing_extensions
+            if ext == record.extension or record.reads_dependencies
+        )
+        cache_key = (record.name, gov_tuple)
+        cached = self._step_provider_reach_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        self._ensure_module_index()
+        seed_mods: list[str] = []
+        if isinstance(record.run, Reference):
+            seed_mods.append(record.run.module)
+        elif record.words is not None:
+            seed_mods.append("livery.workshop._words")
+        else:
+            run_mod = getattr(record.run, "__module__", "")
+            if isinstance(run_mod, str) and run_mod:
+                seed_mods.append(run_mod)
+        if isinstance(record.fix, Reference):
+            seed_mods.append(record.fix.module)
+        elif isinstance(record.fix, CodedFix):
+            seed_mods.extend((record.fix.fix.module, record.fix.safe_fix.module))
+        if record.inputs is not None and isinstance(record.inputs.widen, Reference):
+            seed_mods.append(record.inputs.widen.module)
+
+        reached_files: set[str] = set()
+        parts: list[str] = []
+        seen_providers: set[str] = set()
+        seen_dists: set[str] = set()
+
+        for ext in gov_tuple:
+            provider = self.extension_provider(ext)
+            if not provider:
+                dist_name = self.extension_distribution(ext)
+                if dist_name not in seen_dists:
+                    seen_dists.add(dist_name)
+                    parts.append(
+                        f"lock:{dist_name or 'uv.lock'}="
+                        f"{self.lock_digest_for_dist(dist_name)}"
+                    )
+                continue
+            if provider in seen_providers:
+                continue
+            seen_providers.add(provider)
+            provider_prefix = f"{provider}/src/"
+            ext_seeds = list(seed_mods) if ext == record.extension else []
+            if ext != record.extension:
+                decl = installed_declaration(ext)
+                if decl is not None:
+                    for qval in decl.queries.values():
+                        if isinstance(qval, Reference):
+                            ext_seeds.append(qval.module)
+                    for tmap in decl.target_queries.values():
+                        for qval in tmap.values():
+                            if isinstance(qval, Reference):
+                                ext_seeds.append(qval.module)
+            has_provider_py = any(
+                path.startswith(provider_prefix) and path.endswith(".py")
+                for path in self.files_under(provider)
+            )
+            has_local_seed = any(
+                self._module_to_file.get(m, "").startswith(provider_prefix)
+                for m in ext_seeds
+            )
+            if has_local_seed or (record.words is not None and not has_provider_py):
+                mod_files = set(self._reachable_files_from_modules(ext_seeds))
+                for path in self.files_under(provider):
+                    if path.startswith(provider_prefix) and not path.endswith(".py"):
+                        mod_files.add(path)
+                reached_files.update(mod_files)
+                h = hashlib.sha256()
+                for path in sorted(mod_files):
+                    h.update(f"{path}:{self.digest(path)}\n".encode())
+                parts.append(f"provider:{provider}={h.hexdigest()}")
+            else:
+                closure_pkgs = sorted(
+                    {provider, *self.runtime_dependency_paths(provider)}
+                )
+                for pkg_path in closure_pkgs:
+                    p_prefix = f"{pkg_path}/src/"
+                    for path in self.files_under(pkg_path):
+                        if path.startswith(p_prefix):
+                            reached_files.add(path)
+                parts.append(
+                    f"provider:{provider}={self.provider_code_digest(provider)}"
+                )
+
+        if not governing_extensions:
+            parts.append(f"lock:uv.lock={self.lock_digest_for_dist('')}")
+        digest = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+        res = (digest, frozenset(reached_files))
+        self._step_provider_reach_cache[cache_key] = res
+        return res
 
     def extension_required_tools(self, extension: str) -> tuple[str, ...]:
         """Tool requirements declared under ``[toolroom] requires`` for *extension*."""
@@ -5916,28 +6496,12 @@ def step_fingerprint(
     if record.name == "drift.check":
         feed("drift:shape", fp_cache.drift_shape_digest())
 
-    # Provider code (including runtime workspace dependency closure) or
-    # resolved ``uv.lock`` closure for every governing extension.
-    seen_providers: set[str] = set()
-    seen_dists: set[str] = set()
-    for ext in governing_extensions:
-        if ext != record.extension and not record.reads_dependencies:
-            continue
-        provider = fp_cache.extension_provider(ext)
-        if provider:
-            if provider not in seen_providers:
-                seen_providers.add(provider)
-                feed(f"provider:{provider}", fp_cache.provider_code_digest(provider))
-        else:
-            dist_name = fp_cache.extension_distribution(ext)
-            if dist_name not in seen_dists:
-                seen_dists.add(dist_name)
-                feed(
-                    f"lock:{dist_name or 'uv.lock'}",
-                    fp_cache.lock_digest_for_dist(dist_name),
-                )
-    if not governing_extensions:
-        feed("lock:uv.lock", fp_cache.lock_digest_for_dist(""))
+    # Provider code (narrowed to transitive AST module reach of step callables
+    # and governing extension.toml files) or resolved ``uv.lock`` closure.
+    provider_digest, _reached_provider_files = fp_cache.step_provider_reach(
+        record, governing_extensions
+    )
+    feed("providers", provider_digest)
 
     # Step options for the target package (or root options for the tests unit).
     exclude_categories: frozenset[str] = frozenset()
@@ -7292,6 +7856,7 @@ def _merge_parts_entries_for_promotion(
     now: datetime | None = None,
     preserve_newer_run: bool = False,
     valid_rows: Collection[str] | None = None,
+    stamp_since: bool = False,
 ) -> tuple[dict[str, bytes], dict[str, str]]:
     """Merge branch ``proved-parts`` blob OIDs onto ``main`` without rewriting blobs.
 
@@ -7309,10 +7874,13 @@ def _merge_parts_entries_for_promotion(
     while preserving every blob referenced by any surviving current or kept row.
     """
     moment = now or datetime.now(UTC)
+    promoted_since = moment.astimezone(UTC).isoformat()
     incoming_current = {
         name for name in incoming if "/" not in name and name.count(".") == 1
     }
     current_rows: dict[str, bytes] = {}
+    new_texts: dict[str, str] = {}
+    new_decoded: dict[str, Mapping[str, Any]] = {}
     kept_rows: dict[str, bytes] = {}
     nested_rows: dict[str, bytes] = {}
     blobs: dict[str, bytes] = {}
@@ -7392,11 +7960,23 @@ def _merge_parts_entries_for_promotion(
         elif name.count(".") != 1:
             dropped_row_oids.append(oid)
         elif name not in skipped_older:
-            current_rows[name] = oid
+            if existing.get(name) == oid or not stamp_since:
+                current_rows[name] = oid
+            else:
+                inc_data = _decode(oid)
+                if isinstance(inc_data, Mapping):
+                    stamped = dict(inc_data)
+                    stamped["since"] = promoted_since
+                    new_texts[name] = (
+                        json.dumps(stamped, indent=2, sort_keys=True) + "\n"
+                    )
+                    new_decoded[name] = stamped
+                else:
+                    current_rows[name] = oid
 
     if valid_rows is not None:
         allowed = set(valid_rows)
-        for name in [row for row in current_rows if row not in allowed]:
+        for name in [row for row in list(current_rows) if row not in allowed]:
             oid = current_rows.pop(name)
             stale_data = _decode(oid)
             closure = (
@@ -7408,28 +7988,46 @@ def _merge_parts_entries_for_promotion(
                 kept_rows[f"{stamp}.{closure}.{name}"] = oid
             else:
                 dropped_row_oids.append(oid)
+        for name in [row for row in list(new_texts) if row not in allowed]:
+            new_texts.pop(name, None)
+            stale_data = new_decoded.pop(name, None)
+            inc_oid = incoming.get(name)
+            closure = (
+                str(stale_data.get("closure", "") or "")
+                if isinstance(stale_data, Mapping)
+                else ""
+            )
+            if closure and inc_oid is not None:
+                kept_rows[f"{stamp}.{closure}.{name}"] = inc_oid
+            elif inc_oid is not None:
+                dropped_row_oids.append(inc_oid)
 
     pruned_kept = _prunable_kept_parts(kept_rows, moment)
     for name in pruned_kept:
         dropped_row_oids.append(kept_rows.pop(name))
 
     if blobs:
+        import itertools
+
         orphan_blobs = _find_orphan_part_blobs(
             tuple(blobs),
-            (
-                _decode(oid)
-                for oid in (
-                    *current_rows.values(),
-                    *kept_rows.values(),
-                    *nested_rows.values(),
-                )
+            itertools.chain(
+                new_decoded.values(),
+                (
+                    _decode(oid)
+                    for oid in (
+                        *current_rows.values(),
+                        *kept_rows.values(),
+                        *nested_rows.values(),
+                    )
+                ),
             ),
             (_decode(oid) for oid in dropped_row_oids),
         )
         for name in orphan_blobs:
             blobs.pop(name, None)
 
-    return {**current_rows, **kept_rows, **nested_rows, **blobs}, {}
+    return {**current_rows, **kept_rows, **nested_rows, **blobs}, new_texts
 
 
 def sweep_proved_store(
@@ -7961,7 +8559,8 @@ def promote_proved_tree_to_main(
         return True, ""
 
     is_batch = _is_queue_branch_or_slug(proved_tree.branch)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    promotion_moment = datetime.now(UTC)
+    stamp = promotion_moment.strftime("%Y%m%dT%H%M%SZ")
 
     def _merge_units(
         existing: dict[str, bytes],
@@ -7990,8 +8589,10 @@ def promote_proved_tree_to_main(
                 incoming,
                 read_text,
                 stamp=stamp,
+                now=promotion_moment,
                 preserve_newer_run=preserve_newer_run,
                 valid_rows=valid_rows,
+                stamp_since=True,
             )
 
         return _merge_parts

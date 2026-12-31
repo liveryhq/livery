@@ -20,9 +20,9 @@ from livery.workshop import (
     WORKSPACE_TESTS,
     Package,
     PhaseContext,
-    TestRoute,
     discover_packages,
 )
+from livery.workshop._packages import TestRoute
 
 
 def _pkg(

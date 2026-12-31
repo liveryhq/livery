@@ -11,23 +11,26 @@ import pytest
 from livery import git
 from livery.workshop import (
     Package,
-    declare_edge,
     discover_packages,
-    is_empty_contract_toml,
     load_contract,
     load_contract_unjudged,
-    package_identity_problems,
     read_contract,
     read_package_contract,
-    remove_edge,
-    render_member,
     rewrite_package_scalar,
-    write_or_unlink_package_contract,
 )
 from livery.workshop._balance import _apply_selection_plan, selection_proposal
+from livery.workshop._contract import (
+    is_empty_contract_toml,
+    write_or_unlink_package_contract,
+)
 from livery.workshop._identity import package_facts, roster
+from livery.workshop._packages import (
+    declare_edge,
+    package_identity_problems,
+    remove_edge,
+)
 from livery.workshop._sync import sweep_residue
-from livery.workshop._templates import apply_project
+from livery.workshop._templates import apply_project, render_member
 from workshop_installed import skip_unless_installed
 
 

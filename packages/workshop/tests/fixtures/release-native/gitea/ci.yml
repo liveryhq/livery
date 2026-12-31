@@ -19,6 +19,7 @@ jobs:
   # Plan narrowed PR legs, per-leg tool subsets, and ephemeral plan-meta.
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       run_static: ${{ steps.plan.outputs.run_static }}
@@ -54,6 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: plan
     if: needs.plan.outputs.run_static == 'true'
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -90,6 +92,7 @@ jobs:
     runs-on: ${{ matrix.runs_on }}
     needs: plan
     if: needs.plan.outputs.run_test == 'true'
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -134,6 +137,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [plan, static, test]
     if: always()
+    timeout-minutes: 30
     env:
       FORGE_TOKEN: ${{ github.token }}
       LIVERY_SKIP_RUNNERS: ${{ vars.LIVERY_SKIP_RUNNERS }}

@@ -502,7 +502,7 @@ def _narrow_branch_decision(
     """Narrow desk ``decision.running`` on feature branches vs ``origin/<base>``."""
     from livery.workshop import _plan, _proved
     from livery.workshop._extensions import extension_provider
-    from livery.workshop._graph import affected_from_paths
+    from livery.workshop._graph import affected_from_paths, step_widened_by_scope
     from livery.workshop._influence import Changes, select
 
     eff_base = base or "main"
@@ -566,6 +566,9 @@ def _narrow_branch_decision(
     kept_running: list[tuple[_steps.StepRecord, str, str]] = []
     narrowed_proved: set[str] = set()
     for rec, tgt, why_run in decision.running:
+        if step_widened_by_scope(root, rec, aff):
+            kept_running.append((rec, tgt, why_run))
+            continue
         if tgt != ".":
             if tgt in aff.test_dependents and tgt not in woken_pkgs:
                 dep_pkg = by_path.get(tgt)
@@ -2007,7 +2010,7 @@ def _current_shard(given: str = "") -> Shard:
 
     *given* is the ``--shard`` flag's text, ``2of4``. Without it,
     inside CI, the leg's label ends in the shard
-    ([livery.workshop.shard_of][]), and a label without one is one
+    ([livery.workshop._shard.shard_of][]), and a label without one is one
     shard of one; outside CI every run is one shard of one.
 
     Raises:

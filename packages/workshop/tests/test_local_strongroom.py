@@ -13,10 +13,10 @@ from pathlib import Path
 import pytest
 
 from livery import git
-from livery.workshop import (
+from livery.workshop import _proved
+from livery.workshop._local_strongroom import (
     CoverageStore,
     ProofStore,
-    _proved,
     resolve_local_strongroom,
 )
 

@@ -636,9 +636,14 @@ def _classify_changes(
     An empty diff returns ``no-check`` (``skip_check=True``) instead of
     falling open to ``full``.
     """
+    from livery.workshop._composition import extension_set
     from livery.workshop._extensions import extension_provider
-    from livery.workshop._graph import affected_from_paths
+    from livery.workshop._graph import (
+        affected_from_paths,
+        step_widened_by_scope,
+    )
     from livery.workshop._influence import Changes, select
+    from livery.workshop._packages import workspace_suite
     from livery.workshop._steps import BASE_EXTENSION, WORKSPACE
     from livery.workshop._triggers import all_check_legs
 
@@ -725,8 +730,31 @@ def _classify_changes(
     plain_changes = Changes(root, changed, "")
     widen_changes: Changes | None = None
 
+    if scope.widen_extensions or scope.widen_tools:
+        ws_unit = workspace_suite(root)
+        all_units = (*packages, ws_unit) if ws_unit is not None else packages
+        for record in gated_steps:
+            if not step_widened_by_scope(root, record, scope):
+                continue
+            if record.platform_independent:
+                affected_units.append((record.name, True, False))
+                continue
+            if record.extensions:
+                req_exts = set(record.extensions)
+                matched_pkgs = [
+                    u for u in all_units if req_exts & set(extension_set(u))
+                ]
+                if not matched_pkgs:
+                    continue
+                all_neutral = all(is_platform_neutral(u) for u in matched_pkgs)
+                affected_units.append((record.name, all_neutral, True))
+            else:
+                affected_units.append((record.name, False, True))
+
     for record in gated_steps:
         if record.scope != WORKSPACE or record.extensions:
+            continue
+        if step_widened_by_scope(root, record, scope):
             continue
         if record.inputs is None or record.inputs.always:
             affected_units.append(
@@ -2408,6 +2436,61 @@ def _optional_runner_needed(
     return True, f"{len(leg_packages)} targeting package(s) unproved"
 
 
+def _step_diff_moved_globally(
+    fp_cache: Any,
+    record: Any,
+    target: str,
+    diff_scope: Any,
+    changed_set: frozenset[str],
+    before_ref: str,
+) -> bool:
+    """Whether *record* itself moved in the diff outside package graph reach."""
+    import tomllib
+
+    from livery.workshop._graph import step_widened_by_scope
+
+    if diff_scope is not None and step_widened_by_scope(
+        fp_cache.root, record, diff_scope
+    ):
+        return True
+    if not changed_set:
+        return False
+    package = fp_cache.package_for(target)
+    gov_exts: list[str] = []
+    if record.extension:
+        gov_exts.append(record.extension)
+    if record.extensions:
+        active_set = fp_cache.target_extension_set(package, target)
+        for ext in sorted(record.extensions):
+            if active_set and ext not in active_set:
+                continue
+            if ext not in gov_exts:
+                gov_exts.append(ext)
+    _dig, reached_files = fp_cache.step_provider_reach(record, gov_exts)
+    if reached_files & changed_set:
+        return True
+    if "workshop.toml" in changed_set and before_ref:
+        try:
+            old_raw = git.file_at(fp_cache.root, before_ref, "workshop.toml")
+            new_raw = (fp_cache.root / "workshop.toml").read_text("utf-8")
+            old_doc = tomllib.loads(old_raw) if old_raw.strip() else {}
+            new_doc = tomllib.loads(new_raw) if new_raw.strip() else {}
+        except Exception:
+            return True
+        tc_exts: set[str] = set()
+        for ext in gov_exts:
+            tc_exts.update(fp_cache.extension_closure(ext))
+        old_tc = old_doc.get("toolchain") or {}
+        new_tc = new_doc.get("toolchain") or {}
+        if any(old_tc.get(ext) != new_tc.get(ext) for ext in tc_exts):
+            return True
+        old_ph = (old_doc.get("phases") or {}).get(record.phase)
+        new_ph = (new_doc.get("phases") or {}).get(record.phase)
+        if old_ph != new_ph:
+            return True
+    return False
+
+
 def _evaluate_leg_plan(
     root: Path,
     *,
@@ -2431,9 +2514,11 @@ def _evaluate_leg_plan(
     measured: Mapping[tuple[str, str], Reading],
     before_time: Any,
     pr_affected_paths: frozenset[str] | None,
-    changed_paths: tuple[str, ...],
-    load_durations: bool,
+    changed_paths: tuple[str, ...] = (),
+    load_durations: bool = False,
     tool_affected_paths: frozenset[str] | None = None,
+    diff_scope: Any = None,
+    has_target_lock_dists: bool = False,
 ) -> tuple[LegPlan | None, str, int, int, int, tuple[str, ...]]:
     """Compute an authoritative `LegPlan` uniting static, proved, and read-sets."""
     from livery.workshop._ci_generate import leg_tool_subset
@@ -2583,6 +2668,47 @@ def _evaluate_leg_plan(
     if not all_test_pkgs:
         all_test_pkgs = set(leg_pkg_paths)
 
+    # Intersect candidate units on diff-scoped PR and livery-queue/* batch runs
+    # with static graph reach + read-set wakes + widened/provider-moved steps so
+    # unrelated packages lacking a prior proved row never schedule on the leg.
+    if pr_affected_paths is not None and not readset_store_error and candidates:
+        from livery.workshop._proved import FingerprintContext
+
+        fp_cache = FingerprintContext.for_root(root, packages)
+        changed_set = frozenset(changed_paths)
+        eff_before = policy.before_ref
+        if not eff_before and active_run is not None and active_run.base_ref:
+            try:
+                eff_before = git.merge_base(root, active_run.base_ref)
+            except git.GitError:
+                eff_before = ""
+        iface_paths = (
+            frozenset(
+                {p.path for p in diff_scope.interface_packages}
+                | set(diff_scope.examples)
+            )
+            if diff_scope is not None and diff_scope.interface_packages is not None
+            else pr_affected_paths
+        )
+        for rec, tgt in candidates:
+            uid = unit_id(rec.name, tgt)
+            if uid in skipped_units:
+                continue
+            target_reach = (
+                iface_paths
+                if getattr(rec, "dependency_surface", "") == "interface"
+                else pr_affected_paths
+            )
+            if (
+                tgt in target_reach
+                or tgt in woke_by_readset
+                or _step_diff_moved_globally(
+                    fp_cache, rec, tgt, diff_scope, changed_set, eff_before
+                )
+            ):
+                continue
+            skipped_units.add(uid)
+
     if has_proved_rows and not readset_store_error:
         selectable_paths = {pkg.path for pkg in packages if pkg.test_selection == "on"}
         running_test_pkgs = {
@@ -2590,7 +2716,8 @@ def _evaluate_leg_plan(
             for rec, tgt in candidates
             if rec.phase == "test" and unit_id(rec.name, tgt) not in skipped_units
         }
-        running_test_pkgs.update(woke_by_readset & leg_pkg_paths)
+        if pr_affected_paths is None:
+            running_test_pkgs.update(woke_by_readset & leg_pkg_paths)
         unproved_whole = running_test_pkgs - selectable_paths
         if unproved_whole:
             skipped_units.difference_update(
@@ -2610,10 +2737,18 @@ def _evaluate_leg_plan(
                 (),
             )
     elif pr_affected_paths is not None:
-        running_test_pkgs = (leg_pkg_paths & pr_affected_paths) | (
-            woke_by_readset & leg_pkg_paths
-        )
-        if not running_test_pkgs:
+        running_test_pkgs = {
+            tgt
+            for rec, tgt in candidates
+            if rec.phase == "test" and unit_id(rec.name, tgt) not in skipped_units
+        }
+        if not candidates:
+            running_test_pkgs = (leg_pkg_paths & pr_affected_paths) | (
+                woke_by_readset & leg_pkg_paths
+            )
+        if not running_test_pkgs and not any(
+            unit_id(rec.name, tgt) not in skipped_units for rec, tgt in candidates
+        ):
             return (
                 None,
                 f"no package targeting {runner} affected",
@@ -2706,7 +2841,7 @@ def _evaluate_leg_plan(
                         store=store,
                         exact_image=False,
                         platform=target_platform,
-                        check_missing_dists=same_os,
+                        check_missing_dists=same_os or has_target_lock_dists,
                         extra_bases=policy.extra_bases,
                         file_cache=file_cache,
                         dir_cache=dir_cache,
@@ -2995,6 +3130,7 @@ def plan_run(
         policy.changed_paths if policy.changed_paths is not None else ()
     )
     pr_affected_paths: frozenset[str] | None = None
+    diff_scope: Any = None
     if policy.use_diff_narrowing and policy.changed_paths is not None:
         narrowing = _classify_changes(
             ws_root,
@@ -3022,24 +3158,6 @@ def plan_run(
                 shards={},
                 degraded_runners=skipped_names,
             )
-        if narrowing.skip_test:
-            skip_docs = narrowing.skip_docs
-            run_docs = has_docs and not skip_docs
-            return RunPlan(
-                tree=tree,
-                run_id=run_id,
-                scope="affected",
-                tier=narrowing.tier,
-                reason=narrowing.reason,
-                run_static=True,
-                run_docs=run_docs,
-                run_test=False,
-                skip_check=False,
-                skip_docs=skip_docs,
-                matrix=placeholder_matrix,
-                shards={},
-                degraded_runners=skipped_names,
-            )
         aff = affected_from_paths(
             ws_root,
             packages,
@@ -3047,8 +3165,156 @@ def plan_run(
             before=policy.before_ref,
         )
         if aff is not None:
+            diff_scope = aff
             pr_affected_paths = frozenset(
                 {pkg.path for pkg in aff.packages} | set(aff.examples)
+            )
+        if narrowing.skip_test:
+            skip_docs = narrowing.skip_docs
+            run_docs = has_docs and not skip_docs
+            static_skip_early: tuple[str, ...] = ()
+            static_branch_early = ""
+            run_static_early = True
+            from livery.workshop._phases import PhaseContext
+            from livery.workshop._proved import FingerprintContext
+            from livery.workshop._quality import _candidate_units
+
+            static_ctx_early = PhaseContext(
+                root=ws_root,
+                packages=packages,
+                trigger=trigger,
+                shard=ONE,
+            )
+            static_cands_early = _candidate_units(static_ctx_early, role="static")
+            if static_cands_early:
+                skipped_early: set[str] = set()
+                if policy.use_proved and run is not None:
+                    plat_early = current_platform(
+                        f"test-{primary_runner}-{versions[-1]}"
+                    )
+                    snap_early = (
+                        git.remote_snapshot(
+                            state_store(ws_root) if proved is None else proved,
+                            fetch=_prefetch_prefixes(
+                                [primary_runner],
+                                [versions[-1]],
+                                run,
+                                extra_bases=policy.extra_bases,
+                            ),
+                        )
+                        if proved is not None or policy.fetch_reads
+                        else nullcontext()
+                    )
+                    with snap_early:
+                        p_rows, b_rows, _ = lookup_proved_rows_for_decision(
+                            ws_root,
+                            run=run,
+                            platform=plat_early,
+                            platform_independent_steps=frozenset(
+                                rec.name
+                                for rec, _ in static_cands_early
+                                if getattr(rec, "platform_independent", False)
+                            ),
+                            store=proved,
+                            extra_bases=policy.extra_bases,
+                        )
+                        if p_rows or b_rows:
+                            s_dec_early = decide_units(
+                                static_ctx_early,
+                                candidate_units=static_cands_early,
+                                primary_rows=p_rows,
+                                branch_rows=b_rows,
+                                platform=plat_early,
+                                exact_image=False,
+                            )
+                            skipped_early.update(s_dec_early.proved)
+                            if s_dec_early.copied:
+                                static_branch_early = next(
+                                    (
+                                        obs.branch
+                                        for obs in s_dec_early.copied
+                                        if obs.branch and obs.branch != PROVED_MAIN
+                                    ),
+                                    "",
+                                )
+                if pr_affected_paths is not None and diff_scope is not None:
+                    from livery.workshop._graph import root_fragment_owners
+                    from livery.workshop._influence import Changes, select
+
+                    fp_cache_early = FingerprintContext.for_root(ws_root, packages)
+                    changed_set_early = frozenset(pr_changed_paths)
+                    root_owners_early = root_fragment_owners(ws_root)
+                    only_narrowed_roots = (
+                        bool(changed_set_early)
+                        and not pr_affected_paths
+                        and all(
+                            p == "toolroom.lock" or p in root_owners_early
+                            for p in changed_set_early
+                        )
+                    )
+                    plain_ch_early = Changes(ws_root, pr_changed_paths, "")
+                    widen_ch_early = Changes(
+                        ws_root, pr_changed_paths, policy.before_ref
+                    )
+                    for rec, tgt in static_cands_early:
+                        uid = unit_id(rec.name, tgt)
+                        if uid in skipped_early:
+                            continue
+                        if tgt != ".":
+                            if tgt in pr_affected_paths or _step_diff_moved_globally(
+                                fp_cache_early,
+                                rec,
+                                tgt,
+                                diff_scope,
+                                changed_set_early,
+                                policy.before_ref,
+                            ):
+                                continue
+                            skipped_early.add(uid)
+                        else:
+                            if _step_diff_moved_globally(
+                                fp_cache_early,
+                                rec,
+                                tgt,
+                                diff_scope,
+                                changed_set_early,
+                                policy.before_ref,
+                            ):
+                                continue
+                            if rec.inputs is None or rec.inputs.always:
+                                if only_narrowed_roots:
+                                    skipped_early.add(uid)
+                                continue
+                            ch_obj = (
+                                widen_ch_early
+                                if rec.inputs.widen is not None
+                                else plain_ch_early
+                            )
+                            try:
+                                if select(rec.inputs, ch_obj, packages=packages).runs:
+                                    continue
+                            except Exception:
+                                continue
+                            skipped_early.add(uid)
+                static_skip_early = tuple(sorted(skipped_early))
+                if len(skipped_early) >= len(static_cands_early):
+                    run_static_early = False
+            return RunPlan(
+                tree=tree,
+                run_id=run_id,
+                scope="affected" if run_static_early else "nothing",
+                tier=narrowing.tier if run_static_early else "no-check",
+                reason=narrowing.reason,
+                run_static=run_static_early,
+                run_docs=run_docs,
+                run_test=False,
+                skip_check=not run_static_early,
+                skip_docs=skip_docs,
+                static_skip_units=static_skip_early,
+                static_proving_branch=static_branch_early,
+                matrix=placeholder_matrix,
+                shards={},
+                degraded_runners=skipped_names,
             )
     if (
         policy.use_diff_narrowing
@@ -3157,11 +3423,34 @@ def plan_run(
         )
     )
     with snapshot_ctx:
+        from livery.workshop._proved import uv_lock_distributions_for_platform
+
         if collect_items and items_by_step and policy.use_proved:
             escaped, _escaped_why = active_escaped_packages(ws_root, store=proved)
-        installed_dists = (
+        host_installed_dists = (
             _installed_distributions() if collect_items and items_by_step else None
         )
+        resolved_root: Path = ws_root
+        leg_dists_cache: dict[
+            tuple[str, str], tuple[Mapping[str, str] | None, bool]
+        ] = {}
+
+        def _dists_for_leg(
+            leg_runner: str, leg_py: str
+        ) -> tuple[Mapping[str, str] | None, bool]:
+            if not (collect_items and items_by_step):
+                return None, False
+            key = (leg_runner, leg_py)
+            if key not in leg_dists_cache:
+                locked = uv_lock_distributions_for_platform(
+                    resolved_root, Platform(os=leg_runner, image="", python=leg_py)
+                )
+                leg_dists_cache[key] = (
+                    (locked, True)
+                    if locked is not None
+                    else (host_installed_dists, False)
+                )
+            return leg_dists_cache[key]
 
         # Evaluate optional runners (must pass explicit runner/route/proof checks).
         for opt_runner in opt_runners:
@@ -3176,6 +3465,7 @@ def plan_run(
             )
             needed_any = False
             for version in versions:
+                opt_dists, _ = _dists_for_leg(opt_runner, version)
                 needed, reason = _optional_runner_needed(
                     ws_root,
                     runner=opt_runner,
@@ -3186,7 +3476,7 @@ def plan_run(
                     items_by_step=items_by_step,
                     ci=ci,
                     escaped=escaped,
-                    installed_dists=installed_dists,
+                    installed_dists=opt_dists,
                     pr_affected_paths=diff_affected_paths,
                     run=run,
                     trigger=trigger,
@@ -3216,12 +3506,11 @@ def plan_run(
             for version in versions:
                 specs.append((runner, version, max_shards, f"test-{runner}-{version}"))
 
-        resolved_root: Path = ws_root
-
         def _eval_one(
             spec: tuple[str, str, int, str],
         ) -> tuple[str, LegPlan | None, str, int, int, int, int]:
             runner, version, max_shards, leg = spec
+            leg_dists, has_lock_dists = _dists_for_leg(runner, version)
             lp, note, sel_count, total_items, extra_count, _tools = _evaluate_leg_plan(
                 resolved_root,
                 leg=leg,
@@ -3237,7 +3526,7 @@ def plan_run(
                 primary_runner=primary_runner,
                 policy=policy,
                 escaped=escaped,
-                installed_dists=installed_dists,
+                installed_dists=leg_dists,
                 active_run=run,
                 trigger=trigger,
                 store=proved,
@@ -3247,6 +3536,8 @@ def plan_run(
                 changed_paths=pr_changed_paths,
                 load_durations=has_split and bool(items_by_step),
                 tool_affected_paths=diff_affected_paths,
+                diff_scope=diff_scope,
+                has_target_lock_dists=has_lock_dists,
             )
             return leg, lp, note, sel_count, total_items, extra_count, max_shards
 

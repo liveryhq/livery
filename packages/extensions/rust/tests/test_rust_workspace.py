@@ -26,13 +26,13 @@ from livery.workshop import (
     PhaseContext,
     answer,
     discover_packages,
-    render_member,
     stale_locks,
 )
 from livery.workshop._graph import affected_from_paths
 from livery.workshop._packages import graph_problems
 from livery.workshop._rebase import merge_branch, rebase_branch
 from livery.workshop._shipped_files import deliver, shipped_drift
+from livery.workshop._templates import render_member
 
 ROOT_TOML = '[workspace]\nname = "acme"\nnamespace = "acme"\nextensions = ["rust"]\n'
 

@@ -1778,7 +1778,8 @@ def test_a_skipped_leg_reuses_every_unit_from_mains_record_and_writes_its_branch
 def test_the_due_legs_follow_the_plan_meta_and_event(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop import RunContext, write_plan_meta
+    from livery.workshop import RunContext
+    from livery.workshop._shard import write_plan_meta
 
     # Without a root contract both lists are empty, as a test workspace.
     run = RunContext("github", "7", "pull_request", "refs/pull/1/merge")

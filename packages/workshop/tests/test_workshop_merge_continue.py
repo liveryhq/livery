@@ -95,7 +95,7 @@ def _parents(repo: Path, ref: str = "HEAD") -> list[str]:
 def test_continue_rebase_refuses_when_neither_rebase_nor_merge_is_active(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop import continue_rebase
+    from livery.workshop._rebase import continue_rebase
 
     work, _other, _origin = _init_repo(tmp_path)
     with pytest.raises(Failed, match="no rebase is in progress"):
@@ -108,7 +108,11 @@ def test_continue_rebase_stops_on_unresolved_merge_conflict_markers(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Paused merge stays stopped while conflict markers remain, naming the path."""
-    from livery.workshop import continue_rebase, merge_branch, merge_in_progress
+    from livery.workshop import (
+        merge_branch,
+        merge_in_progress,
+    )
+    from livery.workshop._rebase import continue_rebase
 
     work, other, _origin = _init_repo(tmp_path)
     _git(work, "checkout", "-b", "feat/merge-stop")
@@ -165,7 +169,11 @@ def test_continue_rebase_finishes_paused_merge_without_git_add_and_keeps_merge_m
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Resolving conflict markers and calling `continue_rebase` completes the merge."""
-    from livery.workshop import continue_rebase, merge_branch, merge_in_progress
+    from livery.workshop import (
+        merge_branch,
+        merge_in_progress,
+    )
+    from livery.workshop._rebase import continue_rebase
 
     monkeypatch.setenv("GIT_EDITOR", "false")
     work, other, _origin = _init_repo(tmp_path)
@@ -207,7 +215,11 @@ def test_continue_rebase_heals_generated_and_uv_lock_conflicts_during_merge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`continue_rebase` heals generated files and `uv.lock` after manifest resolve."""
-    from livery.workshop import continue_rebase, merge_branch, merge_in_progress
+    from livery.workshop import (
+        merge_branch,
+        merge_in_progress,
+    )
+    from livery.workshop._rebase import continue_rebase
 
     monkeypatch.setenv("GIT_EDITOR", "false")
     work, other, _origin = _init_repo(tmp_path)
@@ -276,7 +288,8 @@ def test_continue_rebase_refreshes_non_conflicting_uv_lock_and_sweeps_after_merg
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Distant manifest edits on both sides refresh `uv.lock` on `continue_rebase`."""
-    from livery.workshop import continue_rebase, merge_branch
+    from livery.workshop import merge_branch
+    from livery.workshop._rebase import continue_rebase
 
     monkeypatch.setenv("GIT_EDITOR", "false")
     work, other, _origin = _init_repo(tmp_path)

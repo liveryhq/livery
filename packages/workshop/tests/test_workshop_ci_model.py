@@ -775,7 +775,7 @@ def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
     # Absent contract returns None.
     assert ci_timeout_minutes(tmp_path / "missing") is None
 
-    # Absent key omits timeout-minutes / timeout everywhere.
+    # Absent key defaults to 30 minutes across generated CI jobs.
     plain = tmp_path / "plain"
     plain.mkdir()
     (plain / "workshop.toml").write_text(
@@ -787,8 +787,9 @@ def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
     (plain / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
     )
+    assert ci_timeout_minutes(plain) == 30
     plain_ci = yaml.safe_load(generate(plain)[".github/workflows/ci.yml"])
-    assert "timeout-minutes" not in plain_ci["jobs"]["test"]
+    assert plain_ci["jobs"]["test"]["timeout-minutes"] == 30
 
     # Positive integer renders on GitHub Actions (including plan + audit jobs),
     # Gitea Actions, and GitLab CI (timeout: 45m).

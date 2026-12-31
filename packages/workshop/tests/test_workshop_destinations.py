@@ -13,19 +13,11 @@ import pytest
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
 from livery.workshop import (
-    LOCAL_FOLDER_PROVIDER,
-    DeployPolicy,
     DeployResult,
-    DestinationFieldSpec,
-    DestinationKindSpec,
-    DestinationProviderSpec,
     ResolvedDestination,
     deploy_destinations,
     read_deploy_policy,
-    register_destination_kind,
-    register_destination_provider,
     resolve_destinations,
-    skipped_destinations,
 )
 from livery.workshop._ci_generate import generate
 from livery.workshop._declaration import (
@@ -34,7 +26,17 @@ from livery.workshop._declaration import (
     destination_specs_of,
 )
 from livery.workshop._deploy_tasks import deploy_default, deploy_status
-from livery.workshop._destinations import deploy_local_folder
+from livery.workshop._destinations import (
+    LOCAL_FOLDER_PROVIDER,
+    DeployPolicy,
+    DestinationFieldSpec,
+    DestinationKindSpec,
+    DestinationProviderSpec,
+    deploy_local_folder,
+    register_destination_kind,
+    register_destination_provider,
+    skipped_destinations,
+)
 from livery.workshop._doctor import forge_findings
 from livery.workshop._forge_config import CACHE_DIR_ENV
 

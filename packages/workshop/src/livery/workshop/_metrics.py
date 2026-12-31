@@ -20,7 +20,7 @@ per-run refs, asks the forge for the run's jobs, joins the two
 halves, folds in the sections the job's judges left (`RUN_ROW`),
 puts the run's file on the series under its window, and writes each
 check leg's seconds per item onto its platform leg's series of
-the [livery.workshop.DURATIONS][] family; it fails open loudly, a
+the [livery.workshop._shard.DURATIONS][] family; it fails open loudly, a
 printed reason and never a red job. The run's last green job runs
 `drop_halves`: the per-run refs go once every job that writes a half
 has completed green, so a re-run of a red gate job still finds what
@@ -238,7 +238,7 @@ def leave_leg_file(root: Path, name: str, data: Mapping[str, Any]) -> Path:
     """Leave *data* in the leg's spool as *name*, for the leg's one write.
 
     The leg's last entry, ``ci.leg``, puts every file the spool holds
-    on the leg's per-run ref, a series of [livery.workshop.RUNS][],
+    on the leg's per-run ref, a series of ``RUNS``,
     beside its timing row and under its own name, where the gate job
     reads it. That write refuses a file named ``row.json``, the timing
     row's own name. A file left twice under one name keeps the last
@@ -938,7 +938,7 @@ def collect(
     shards stand beside it with their times alone, for
     ``fm ci.timings``. After a green run's file lands, each check leg's
     seconds per item go onto its platform leg's series of the
-    [livery.workshop.DURATIONS][] family, one row per run, which the
+    [livery.workshop._shard.DURATIONS][] family, one row per run, which the
     next run's shards partition by; a leg without them writes none,
     and a refused write is a line.
     """
@@ -1263,7 +1263,7 @@ def _put_durations(
 
     One row per leg whose half carries ``items``, named as the run's
     file ([livery.workshop._metrics.run_file][]), on the series of
-    [livery.workshop.DURATIONS][] keyed by the platform leg the leg's
+    [livery.workshop._shard.DURATIONS][] keyed by the platform leg the leg's
     label names ([livery.workshop.platform_leg][]), with the first
     shard's head (`first_shard_head`) under ``head`` when the half
     names an unsplit step. A half without ``items`` writes nothing.

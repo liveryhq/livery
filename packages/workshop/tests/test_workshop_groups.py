@@ -11,8 +11,6 @@ from livery.workshop import (
     Package,
     discover_packages,
     package_directories,
-    package_of,
-    verify_workspace,
     workspace_suite,
 )
 from livery.workshop._contract import contract_paths
@@ -21,7 +19,9 @@ from livery.workshop._packages import (
     member_of,
     receipt_member,
     release_tag,
+    verify_workspace,
 )
+from livery.workshop._roots import package_of
 from livery.workshop._scaffolding import derived
 
 _FAILURES = (BaseException,)
