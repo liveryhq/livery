@@ -225,8 +225,7 @@ def _scan_workspace(root: Path) -> _WorkspaceScan:
     from livery.workshop._extensions import (
         _installed_meta,  # pyright: ignore[reportPrivateUsage]
     )
-    from livery.workshop._fragment_engine import local_receipts
-    from livery.workshop._fragments import package_files
+    from livery.workshop._fragment_engine import local_receipts, package_files
     from livery.workshop._shipped_files import delivery_order, shipped
 
     has_contract = (root / "workshop.toml").is_file()
@@ -623,7 +622,7 @@ def _rule_member(
     if scan is not None and scan.root == root:
         rendered: Container[str] = scan.pkg_rendered
     else:
-        from livery.workshop._fragments import package_files
+        from livery.workshop._fragment_engine import package_files
 
         rendered = package_files()
     if rest in rendered:
@@ -750,8 +749,13 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
     from livery.workshop._extensions import (
         _installed_meta,  # pyright: ignore[reportPrivateUsage]
     )
-    from livery.workshop._fragment_engine import PACKAGE_PREFIX, local_receipts
-    from livery.workshop._fragments import package_files as rendered_package_files
+    from livery.workshop._fragment_engine import (
+        PACKAGE_PREFIX,
+        local_receipts,
+    )
+    from livery.workshop._fragment_engine import (
+        package_files as rendered_package_files,
+    )
     from livery.workshop._license import DUAL_LICENSE_FILES
     from livery.workshop._packages import member_depth
     from livery.workshop._scaffolding import PROJECT_STARTERS

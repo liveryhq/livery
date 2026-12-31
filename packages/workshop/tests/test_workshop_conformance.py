@@ -11,7 +11,12 @@ import pytest
 
 import livery.workshop.testing
 from livery.workshop import _categories, _steps
-from livery.workshop._fragments import Fragment, package_fragment
+from livery.workshop._fragment_engine import (
+    package_fragment,
+)
+from livery.workshop._fragment_engine import (
+    step_fragment as Fragment,
+)
 from livery.workshop._influence import InputEntry, Inputs
 from livery.workshop._packages import Package
 from livery.workshop._phases import PhaseContext
@@ -385,7 +390,7 @@ def test_an_unanswered_placeholder_fails_the_kit(
     assert _names(subject, clause) == [
         "words-are-answerable: phases.lint.acme: names {output}, which neither the"
         " engine nor its matrix answers; the engine answers cache, package,"
-        " compile-commands, paths, arguments, python"
+        " compile-commands, package-name, unit, paths, arguments, python"
     ]
     # A tool the step does not require, and a package's placeholder in a
     # step that judges the workspace whole, fail it as well.

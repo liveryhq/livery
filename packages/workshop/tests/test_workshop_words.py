@@ -446,3 +446,183 @@ def test_explain_shows_the_words_the_matrix_and_what_the_engine_places() -> None
         "    scope: the workspace, whole every run",
         "    main: acme._steps:judge (code)",
     ]
+
+
+def test_package_name_units_query_extra_args_and_recorded_tool_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import livery.footman as footman
+    from livery.toolroom import Env, ToolReceipt
+    from livery.workshop._queries import PUBLIC_MODULES
+    from livery.workshop._words import recorded_tool_receipts
+
+    # 1. {package-name} expands to package.name in package/narrowed steps.
+    tool = _Tool()
+    monkeypatch.setattr(tools, "acme", tool, raising=False)
+    monkeypatch.setattr(_steps, "scoped_files", _one_file)
+    one = _member(tmp_path, "one")
+    pkg_step = _step(
+        Words(("acme", "--pkg={package-name}")),
+        scope="package",
+        extensions=("python",),
+    )
+    pkg_step.run(
+        PhaseContext(root=tmp_path, packages=(one,), package=one, step=pkg_step.name)
+    )
+    assert tool.calls == [(("--pkg=acme-one",), {"cwd": one.directory})]
+
+    # 2. {unit} with units_query (per-unit and batch = true + trailing -- elision).
+    tool.calls.clear()
+    (one.directory / "src" / "acme_one").mkdir(parents=True)
+    (one.directory / "src" / "acme_one" / "__init__.py").write_text("X = 1\n")
+    (one.directory / "src" / "acme_one" / "py.typed").write_text("")
+    two = _member(tmp_path, "two")
+    (two.directory / "src" / "acme_two").mkdir(parents=True)
+    (two.directory / "src" / "acme_two" / "__init__.py").write_text("Y = 2\n")
+    (two.directory / "src" / "acme_two" / "py.typed").write_text("")
+
+    unit_words = Words(
+        ("acme", "--verify={unit}", "--", "{arguments}"),
+        units_query=PUBLIC_MODULES.name,
+    )
+    unit_step = _step(
+        unit_words, narrowing="packages", arguments=True, extensions=("python",)
+    )
+    unit_step.run(PhaseContext(root=tmp_path, packages=(one, two), step=unit_step.name))
+    assert sorted(argv for argv, _ in tool.calls) == [
+        ("--verify=acme_one",),
+        ("--verify=acme_two",),
+    ]
+
+    tool.calls.clear()
+    batch_words = Words(
+        ("acme", "check", "-p", "{unit}", "--", "{arguments}"),
+        units_query=PUBLIC_MODULES.name,
+        units_batch=True,
+    )
+    batch_step = _step(
+        batch_words, narrowing="packages", arguments=True, extensions=("python",)
+    )
+    batch_step.run(
+        PhaseContext(
+            root=tmp_path,
+            packages=(one, two),
+            step=batch_step.name,
+            arguments=("--strict",),
+        )
+    )
+    assert [argv for argv, _ in tool.calls] == [
+        ("check", "-p", "acme_one", "-p", "acme_two", "--", "--strict")
+    ]
+
+    # 3. Hermetic toolroom binary resolution + ToolReceipt digest recording.
+    bin_dir = tmp_path / "hermetic-bin"
+    bin_dir.mkdir()
+    custom_bin = bin_dir / ("customtool.exe" if os.name == "nt" else "customtool")
+    custom_bin.write_text("", encoding="utf-8")
+    fake_digest = "sha256:" + "b" * 64
+    receipt = ToolReceipt(
+        tool="suite",
+        version="2.0.0",
+        host="linux-x64",
+        kind="download",
+        mode="path",
+        digest=fake_digest,
+        tool_dir=str(bin_dir),
+        paths=(str(bin_dir),),
+        env={"SUITE_FLAG": "1"},
+        entry_points=(custom_bin.name,),
+        source="store",
+        answered="",
+        stamp=None,
+    )
+    Env.for_project(tmp_path).write_receipts({"suite": receipt}, host="linux-x64")
+
+    spawned: list[tuple[list[str], object]] = []
+
+    def fake_run(argv: list[str], **kwargs: object) -> SimpleNamespace:
+        spawned.append((list(argv), kwargs.get("env")))
+        return SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr(footman, "run", fake_run)
+    hermetic_words = Words(("customtool", "--version"))
+    hermetic_record = StepRecord(
+        "suite",
+        "lint",
+        Command(hermetic_words, "lint.suite"),
+        tools=("suite",),
+        words=hermetic_words,
+    )
+    register_step(hermetic_record)
+    with recorded_tool_receipts() as recorded:
+        hermetic_record.run(
+            PhaseContext(root=tmp_path, packages=(), step=hermetic_record.name)
+        )
+    assert recorded == {"suite": fake_digest}
+    assert spawned[0][0] == [str(custom_bin), "--version"]
+    env_passed = spawned[0][1]
+    assert isinstance(env_passed, dict)
+    assert env_passed["SUITE_FLAG"] == "1"
+    assert str(bin_dir) in str(env_passed["PATH"]).split(os.pathsep)
+
+    # Non-zero exit from resolved toolroom binary refuses cleanly.
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda argv, **kwargs: SimpleNamespace(code=2, stdout="", stderr="boom"),
+    )
+    with pytest.raises(Failed, match="customtool --version exited 2:\nboom"):
+        hermetic_record.run(
+            PhaseContext(root=tmp_path, packages=(), step=hermetic_record.name)
+        )
+
+    # Undeployed tool not on PATH refuses via deployed_tool.
+    missing_words = Words(("nonexistent_tool_xyz", "--help"))
+    missing_record = StepRecord(
+        "missing",
+        "lint",
+        Command(missing_words, "lint.missing"),
+        tools=("suite_missing",),
+        words=missing_words,
+    )
+    register_step(missing_record)
+    with pytest.raises(Failed, match="suite_missing"):
+        missing_record.run(
+            PhaseContext(root=tmp_path, packages=(), step=missing_record.name)
+        )
+
+    # Dotted query placeholder expansion & unanswered dotted query check.
+    skip_unless_installed("cpp")
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["cpp"]\n',
+        encoding="utf-8",
+    )
+    assert Words(("acme", "{cpp.clang-extra-args}")).unanswered() == ()
+    assert Words(("acme", "{unknown.dotted}")).unanswered() == ("unknown.dotted",)
+    tool.calls.clear()
+    monkeypatch.setattr(
+        "livery.workshop._queries.answer",
+        lambda target, q: (
+            ("--extra-arg=-std=c++20",) if q.name == "cpp.clang-extra-args" else {}
+        ),
+    )
+    dotted_ws_step = _step(Words(("acme", "{cpp.clang-extra-args}", "--check")))
+    with pytest.raises(Failed, match="package-level query"):
+        dotted_ws_step.run(
+            PhaseContext(root=tmp_path, packages=(), step=dotted_ws_step.name)
+        )
+    dotted_pkg_step = _step(
+        Words(("acme", "{cpp.clang-extra-args}", "--check")),
+        scope="package",
+        extensions=("python",),
+    )
+    dotted_pkg_step.run(
+        PhaseContext(
+            root=tmp_path, packages=(one,), package=one, step=dotted_pkg_step.name
+        )
+    )
+    assert tool.calls == [
+        (("--extra-arg=-std=c++20", "--check"), {"cwd": one.directory})
+    ]

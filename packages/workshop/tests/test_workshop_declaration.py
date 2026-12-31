@@ -1367,3 +1367,51 @@ reads-as = "CUSTOM_ID_TOKEN"
             package,
             '[[for.queue.governance.labels]]\nname = "ci:queued"\ncolor = "bad"\n',
         )
+
+
+def test_same_tick_same_size_declaration_rewrite_never_returns_stale_stat_cache(
+    package: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import time
+
+    from livery.workshop import _declaration
+
+    tick_ns = 1_000_000_000_000
+    clock = [tick_ns]
+    monkeypatch.setattr(time, "time_ns", lambda: clock[0])
+
+    decl_file = package / "extension.toml"
+    decl_file.write_text(
+        '[ci.jobs.pull-request.acme]\nentries = ["acme.biuld"]\n', encoding="utf-8"
+    )
+    os.utime(decl_file, ns=(tick_ns, tick_ns))
+    actual_mtime = decl_file.stat().st_mtime_ns
+    clock[0] = actual_mtime + 1_000_000  # +1 ms: inside 50 ms racy window
+
+    first = _declaration.read("acme", "acme_declared")
+    assert first is not None
+    assert first.additions.jobs[0].entries[0].task == "acme.biuld"
+    # Repeat read inside the 50 ms window hits text-verified racy cache.
+    again = _declaration.read("acme", "acme_declared")
+    assert again is first
+
+    # Same byte size (53 B) and identical st_mtime_ns within the clock tick,
+    # even when read > 50 ms later after worker preemption, observes new text.
+    decl_file.write_text(
+        '[ci.jobs.pull-request.acme]\nentries = ["acme.build"]\n', encoding="utf-8"
+    )
+    os.utime(decl_file, ns=(actual_mtime, actual_mtime))
+    clock[0] = actual_mtime + 60_000_000  # +60 ms: past window, latched racy fires
+    second = _declaration.read("acme", "acme_declared")
+    assert second is not None
+    assert second.additions.jobs[0].entries[0].task == "acme.build"
+
+    # Un-smudging path: a latched racy entry read unchanged >= 50 ms later upgrades.
+    clock[0] = actual_mtime + 2_000_000
+    _declaration._STAT_READ_CACHE.clear()  # pyright: ignore[reportPrivateUsage]
+    racy_read = _declaration.read("acme", "acme_declared")
+    assert racy_read is not None
+    clock[0] = actual_mtime + 80_000_000
+    unsmudged = _declaration.read("acme", "acme_declared")
+    assert unsmudged is racy_read

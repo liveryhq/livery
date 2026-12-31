@@ -330,28 +330,19 @@ def test_in_venv_option_controls_dev_group_and_toolroom_env_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``in-venv`` defaults to false and switches mypy to env mode when true."""
-    from livery.extensions.mypy import _options
     from livery.workshop import _tools
 
-    # Missing contract or absent/non-table phases/typecheck returns False.
-    empty_dir = tmp_path / "empty"
-    empty_dir.mkdir()
-    assert _options.in_venv(empty_dir) is False
-    assert _options.dev_group(empty_dir) == ()
-
     root = _workspace(tmp_path / "ws", '["mypy"]')
-    assert _options.in_venv(root) is False
-    assert _options.dev_group(root) == ()
+    assert "mypy>=1.14" not in _dev_group(root)
 
     # Non-dict phases / typecheck or phase-level in-venv option.
     (root / "workshop.toml").write_text(CONTRACT + 'extensions = ["mypy"]\n[phases]\n')
-    assert _options.in_venv(root) is False
+    assert "mypy>=1.14" not in _dev_group(root)
 
     (root / "workshop.toml").write_text(
         CONTRACT + 'extensions = ["mypy"]\n[phases.typecheck]\nin-venv = true\n'
     )
-    assert _options.in_venv(root) is True
-    assert _options.dev_group(root) == ("mypy>=1.14",)
+    assert "mypy>=1.14" in _dev_group(root)
 
     # Step-level in-venv overrides phase-level setting.
     (root / "workshop.toml").write_text(
@@ -360,8 +351,7 @@ def test_in_venv_option_controls_dev_group_and_toolroom_env_mode(
         + "[phases.typecheck]\nin-venv = true\n"
         + "[phases.typecheck.mypy]\nin-venv = false\n"
     )
-    assert _options.in_venv(root) is False
-    assert _options.dev_group(root) == ()
+    assert "mypy>=1.14" not in _dev_group(root)
 
     # Tooling integration: in-venv = false keeps mypy out of env_tools;
     # in-venv = true automatically switches mypy into env_tools at uv.lock version.

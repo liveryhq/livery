@@ -33,9 +33,13 @@ code instead: ``main`` as a string, ``module:function``.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import itertools
 import os
 import re
+import shutil
+from collections.abc import Generator, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,31 +51,59 @@ if TYPE_CHECKING:
     from livery.workshop._phases import PhaseContext
     from livery.workshop._steps import StepRecord
 
+#: Active accumulator recording ``(tool_name, receipt_digest_or_version)`` for
+#: every toolroom tool invoked through `run_tool`.
+_INVOKED_TOOL_RECEIPTS: contextvars.ContextVar[dict[str, str] | None] = (
+    contextvars.ContextVar("workshop_invoked_tool_receipts", default=None)
+)
+
+
+@contextlib.contextmanager
+def recorded_tool_receipts() -> Generator[dict[str, str], None, None]:
+    """Capture ``{tool_name: digest}`` for toolroom tools invoked in this block."""
+    captured: dict[str, str] = {}
+    token = _INVOKED_TOOL_RECEIPTS.set(captured)
+    try:
+        yield captured
+    finally:
+        _INVOKED_TOOL_RECEIPTS.reset(token)
+
+
+def record_invoked_tool_receipt(tool_name: str, digest: str) -> None:
+    """Record *tool_name* and *digest* into the active `recorded_tool_receipts` map."""
+    active = _INVOKED_TOOL_RECEIPTS.get()
+    if active is not None:
+        active[tool_name] = digest
+
+
 #: The placeholder naming the workspace venv's interpreter.
 _PYTHON_PLACEHOLDER = "python"
 
-#: The placeholders the engine answers, beside a step's matrix keys.
+#: The placeholders the engine answers, beside a step's matrix keys and queries.
 PLACEHOLDERS = (
     "cache",
     "package",
     "compile-commands",
+    "package-name",
+    "unit",
     "paths",
     "arguments",
     _PYTHON_PLACEHOLDER,
 )
 
 #: The placeholders only a call that judges one package can answer.
-PACKAGE_PLACEHOLDERS = ("package", "compile-commands")
+PACKAGE_PLACEHOLDERS = ("package", "compile-commands", "package-name")
 
 #: The words a step's template places itself, each one word of its own:
 #: the engine puts each batch of the run's paths where the first stands
 #: and the words after ``--`` where the second stands.
 PATHS_WORD = "{paths}"
 ARGUMENTS_WORD = "{arguments}"
+UNIT_WORD = "{unit}"
 PLACED = (PATHS_WORD, ARGUMENTS_WORD)
 
-#: A placeholder in a word: ``{name}``, lower-case words joined by dashes.
-_PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9-]*)\}")
+#: A placeholder in a word: ``{name}``, lower-case words joined by dashes or dots.
+_PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9.-]*)\}")
 
 
 @dataclass(frozen=True)
@@ -97,6 +129,8 @@ class Words:
     safe_fix: tuple[str, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
     matrix: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    units_query: str = ""
+    units_batch: bool = False
 
     @property
     def tool(self) -> str:
@@ -110,9 +144,20 @@ class Words:
         return frozenset(name for text in texts for name in _PLACEHOLDER.findall(text))
 
     def unanswered(self) -> tuple[str, ...]:
-        """The placeholders neither the engine nor the matrix answers, sorted."""
+        """The placeholders neither the engine, matrix, nor declared queries answer."""
+        from livery.workshop._queries import declared_queries
+
         known = {*PLACEHOLDERS, *(key for key, _values in self.matrix)}
-        return tuple(sorted(self.placeholders() - known))
+        if not self.units_query:
+            known.discard("unit")
+        named = self.placeholders()
+        missing: set[str] = set(named) - known
+        if any("." in item for item in missing):
+            queries = declared_queries()
+            missing = {
+                item for item in missing if not ("." in item and item in queries)
+            }
+        return tuple(sorted(missing))
 
     def unvaried(self) -> tuple[str, ...]:
         """The matrix keys no word names, in the matrix's order."""
@@ -206,8 +251,13 @@ def run_words(command: Command, ctx: PhaseContext) -> None:
             mark_unit_skipped()
         return
     if record.narrowing == PACKAGES:
+        scoped = scoped_packages(ctx, record.name)
+        if command.words.units_query:
+            if not _run_unit_calls(record, command.words, argv, ctx, scoped):
+                mark_unit_skipped()
+            return
         ran_any = False
-        for package in scoped_packages(ctx, record.name):
+        for package in scoped:
             if _calls(record, command.words, argv, ctx, package, ()):
                 ran_any = True
         if not ran_any:
@@ -217,6 +267,93 @@ def run_words(command: Command, ctx: PhaseContext) -> None:
         mark_unit_skipped()
 
 
+def _expand_batch_units(
+    words: tuple[str, ...], units: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Expand ``{unit}`` across *units* in one call, repeating any preceding `-flag`."""
+    out: list[str] = []
+    idx = 0
+    while idx < len(words):
+        word = words[idx]
+        if (
+            word.startswith("-")
+            and "=" not in word
+            and idx + 1 < len(words)
+            and words[idx + 1] == UNIT_WORD
+        ):
+            for unit in units:
+                out.extend((word, unit))
+            idx += 2
+            continue
+        if UNIT_WORD in word:
+            for unit in units:
+                out.append(word.replace(UNIT_WORD, unit))
+            idx += 1
+            continue
+        out.append(word)
+        idx += 1
+    return tuple(out)
+
+
+def _run_unit_calls(
+    record: StepRecord,
+    words: Words,
+    argv: tuple[str, ...],
+    ctx: PhaseContext,
+    scoped: tuple[Package, ...],
+) -> bool:
+    """Enumerate units via ``words.units_query`` across *scoped* and run them."""
+    from livery.footman import parallel, step
+    from livery.workshop._queries import Query, answer
+
+    if not scoped:
+        return False
+    query_handle: Query[tuple[str, ...]] = Query(words.units_query)
+    discovered: list[str] = []
+    for package in scoped:
+        for item in answer(package, query_handle):
+            text = item.strip()
+            if text and text not in discovered:
+                discovered.append(text)
+    if not discovered:
+        return False
+    units = tuple(discovered)
+    if words.units_batch:
+        batched_argv = (argv[0], *_expand_batch_units(argv[1:], units))
+        return _calls(
+            record,
+            words,
+            batched_argv,
+            ctx,
+            None,
+            (),
+            scoped_pkgs=scoped,
+        )
+
+    def _one_unit(unit_value: str) -> None:
+        _calls(
+            record,
+            words,
+            argv,
+            ctx,
+            None,
+            (),
+            extra_answers={"unit": unit_value},
+            scoped_pkgs=scoped,
+        )
+
+    if len(units) == 1:
+        _one_unit(units[0])
+        return True
+    parallel(
+        *(
+            step(_one_unit, title=f"{record.step}.{unit_value}")(unit_value)
+            for unit_value in units
+        )
+    )
+    return True
+
+
 def _calls(
     record: StepRecord,
     words: Words,
@@ -224,6 +361,9 @@ def _calls(
     ctx: PhaseContext,
     package: Package | None,
     paths: tuple[str, ...],
+    *,
+    extra_answers: Mapping[str, str] | None = None,
+    scoped_pkgs: tuple[Package, ...] = (),
 ) -> bool:
     """Run *argv* once per matrix combination, returning whether any call ran."""
     from livery.footman import parallel, step
@@ -232,18 +372,43 @@ def _calls(
     found = _answers(record, words, ctx.root, cwd, package)
     if found is None:
         return False
+    query_res = _query_extra_args(record, words, ctx.root, package)
+    if query_res is None:
+        return False
+    query_scalars, extra_arg_lists = query_res
+    found = {**found, **query_scalars}
+    if extra_answers:
+        found = {**found, **extra_answers}
     combinations = _combinations(words.matrix)
+    active_pkgs = scoped_pkgs or ((package,) if package is not None else ctx.judged)
 
     def one(varied: dict[str, str]) -> None:
         answers = {**found, **varied}
         # A placed word stays as it is: the batching expands it.
-        arguments = tuple(
-            word if word in PLACED else _expand(record, word, answers)
-            for word in argv[1:]
-        )
+        expanded: list[str] = []
+        for word in argv[1:]:
+            if word in PLACED:
+                expanded.append(word)
+            elif (
+                word.startswith("{")
+                and word.endswith("}")
+                and word[1:-1] in extra_arg_lists
+            ):
+                expanded.extend(extra_arg_lists[word[1:-1]])
+            else:
+                expanded.append(_expand(record, word, answers))
+        arguments = tuple(expanded)
         variables = {name: _expand(record, value, answers) for name, value in words.env}
         _batched(
-            argv[0], arguments, ctx.arguments, paths, cwd=cwd, ctx=ctx, env=variables
+            argv[0],
+            arguments,
+            ctx.arguments,
+            paths,
+            cwd=cwd,
+            ctx=ctx,
+            env=variables,
+            record=record,
+            packages=active_pkgs,
         )
 
     if len(combinations) == 1:
@@ -265,10 +430,10 @@ def _answers(
     cwd: Path,
     package: Package | None,
 ) -> dict[str, str] | None:
-    """The engine's answer to each placeholder the words name; None to run nothing.
+    """The engine's scalar answers to each placeholder; None when the call skips.
 
     A package with no compilation database answers nothing for
-    ``{compile-commands}``, and the call is skipped, saying so.
+    ``{compile-commands}``, and the call skips.
 
     Raises:
         Failed: when the words name a package's placeholder in a call
@@ -290,6 +455,7 @@ def _answers(
             )
     if package is not None:
         answers["package"] = str(package.directory)
+        answers["package-name"] = package.name
     if "compile-commands" in named and package is not None:
         database = answer(package, COMPILE_COMMANDS)
         if database is None or not database.is_file():
@@ -299,6 +465,53 @@ def _answers(
             return None
         answers["compile-commands"] = str(database.parent)
     return answers
+
+
+def _query_extra_args(
+    record: StepRecord,
+    words: Words,
+    root: Path,
+    package: Package | None,
+) -> tuple[dict[str, str], dict[str, tuple[str, ...]]] | None:
+    """Resolve dotted query placeholders; None when a query returns None to skip."""
+    from livery.workshop._queries import (
+        PACKAGE_LEVEL,
+        Query,
+        answer,
+        declared_queries,
+    )
+
+    dotted = [item for item in sorted(words.placeholders()) if "." in item]
+    if not dotted:
+        return {}, {}
+    scalars: dict[str, str] = {}
+    extra_args: dict[str, tuple[str, ...]] = {}
+    known_queries = declared_queries()
+    for qname in dotted:
+        spec = known_queries.get(qname)
+        if spec is None:
+            continue
+        if spec.level == PACKAGE_LEVEL:
+            if package is None:
+                fail(
+                    f"{record.name} names {{{qname}}}, which is a package-level"
+                    ' query; declare the step with scope = "package"'
+                )
+            qval = answer(package, Query[object](qname))
+        else:
+            qval = answer(root, Query[object](qname))
+        if qval is None:
+            return None
+        if isinstance(qval, str):
+            scalars[qname] = qval
+            extra_args[qname] = (qval,) if qval else ()
+        elif isinstance(qval, Iterable) and not isinstance(qval, (bytes, Mapping)):
+            extra_args[qname] = tuple(str(item) for item in qval)
+        else:
+            text = str(qval)
+            scalars[qname] = text
+            extra_args[qname] = (text,)
+    return scalars, extra_args
 
 
 def _relative(path: Path, cwd: Path) -> str:
@@ -354,6 +567,8 @@ def _batched(
     cwd: Path,
     ctx: PhaseContext,
     env: dict[str, str],
+    record: StepRecord | None = None,
+    packages: tuple[Package, ...] = (),
 ) -> None:
     """Call *tool* with *words*, *arguments* and *paths*, batched under the limit.
 
@@ -364,7 +579,15 @@ def _batched(
     from livery.workshop._invoke import run_batched
 
     def call(batch: tuple[str, ...]) -> None:
-        run_tool(tool, _placed(words, arguments, batch), cwd=cwd, ctx=ctx, env=env)
+        run_tool(
+            tool,
+            _placed(words, arguments, batch),
+            cwd=cwd,
+            ctx=ctx,
+            env=env,
+            record=record,
+            packages=packages,
+        )
 
     if paths and PATHS_WORD in words:
         run_batched(paths, call)
@@ -376,8 +599,13 @@ def _placed(
     words: tuple[str, ...], arguments: tuple[str, ...], batch: tuple[str, ...]
 ) -> tuple[str, ...]:
     """*words* with *batch* at ``{paths}`` and *arguments* at ``{arguments}``."""
+    trimmed = (
+        words[:-2]
+        if len(words) >= 2 and words[-2:] == ("--", ARGUMENTS_WORD) and not arguments
+        else words
+    )
     found: list[str] = []
-    for word in words:
+    for word in trimmed:
         if word == PATHS_WORD:
             found.extend(batch)
         elif word == ARGUMENTS_WORD:
@@ -387,6 +615,74 @@ def _placed(
     return tuple(found)
 
 
+def _step_toolroom_environment(
+    root: Path,
+    tool: str,
+    record: StepRecord | None,
+    packages: tuple[Package, ...],
+) -> tuple[Path | None, dict[str, str], str]:
+    """Resolve *tool* on the step's hermetic toolroom `PATH` and record its receipt."""
+    from livery.toolroom import EnvError, Requirement
+    from livery.workshop._queries import TOOL_ENV, answer
+    from livery.workshop._tools import bin_dir, tool_receipts, try_deployed_tool
+
+    declared_tools: list[str] = []
+    if record is not None:
+        for spec in record.tools:
+            declared_tools.append(Requirement.parse(spec, site=record.name).name)
+    if tool not in declared_tools:
+        declared_tools.insert(0, tool)
+
+    try:
+        receipts = tool_receipts(root)
+    except (EnvError, ValueError, OSError):
+        receipts = {}
+
+    extra_env: dict[str, str] = {}
+    if (root / "workshop.toml").is_file() and record is not None and record.tools:
+        providers = answer(root, TOOL_ENV)
+        for req_name in declared_tools:
+            provider = providers.get(req_name)
+            if provider is not None:
+                extra_env.update(provider(root, packages))
+
+    path_dirs: list[str] = []
+    resolved_exe: Path | None = None
+    matched_tool = ""
+    for req_name in declared_tools:
+        rec = receipts.get(req_name)
+        if rec is None:
+            continue
+        binary_arg = "" if req_name == tool else tool
+        candidate = try_deployed_tool(root, req_name, binary_arg)
+        if candidate is None:
+            continue
+        if resolved_exe is None:
+            resolved_exe = candidate
+            matched_tool = req_name
+        record_invoked_tool_receipt(rec.tool, rec.digest or rec.version)
+        for k, v in rec.env.items():
+            extra_env.setdefault(k, v)
+        for entry in (str(candidate.parent), *rec.paths):
+            if entry and entry not in path_dirs:
+                path_dirs.append(entry)
+        if rec.mode == "link":
+            bdir = str(bin_dir(root))
+            if bdir not in path_dirs:
+                path_dirs.append(bdir)
+
+    if path_dirs:
+        base_path = extra_env.get("PATH") or os.environ.get("PATH", "")
+        existing = [part for part in base_path.split(os.pathsep) if part]
+        merged_parts = [
+            *path_dirs,
+            *(part for part in existing if part not in path_dirs),
+        ]
+        extra_env["PATH"] = os.pathsep.join(merged_parts)
+
+    return resolved_exe, extra_env, matched_tool
+
+
 def run_tool(
     tool: str,
     argv: tuple[str, ...],
@@ -394,32 +690,104 @@ def run_tool(
     cwd: Path,
     ctx: PhaseContext,
     env: dict[str, str],
+    record: StepRecord | None = None,
+    packages: tuple[Package, ...] = (),
 ) -> None:
-    """Call *tool*'s toolroom handle with *argv*, from *cwd*; a non-zero exit refuses.
+    """Resolve and run *tool* with *argv* on the step's hermetic toolroom `PATH`.
 
-    The handle prints the tool's output. A call from the workspace root
-    runs in the run's own directory, and one with no variables in the
-    run's own environment, so neither is passed.
+    Records invoked `ToolReceipt` digests. When *tool* is a `livery.tools`
+    bridge handle, runs through it so output formatting and test doubles
+    (`livery.tools.testing.answers`) apply unchanged; otherwise executes the
+    resolved toolroom binary via `footman.run`.
 
     Raises:
-        Failed: when the tool exits non-zero, with the handle's reason.
+        Failed: when the tool cannot be deployed or exits non-zero.
     """
+    import livery.footman as footman
     import livery.tools as tools
     from livery.footman import RunFailed
+    from livery.workshop._tools import deployed_tool
+
+    resolved_exe, toolroom_env, matched_tool = _step_toolroom_environment(
+        ctx.root, tool, record, packages
+    )
+    merged_custom_env: dict[str, str] = {}
+    if toolroom_env or env:
+        merged_custom_env = {**os.environ, **toolroom_env, **env}
 
     handle = getattr(tools, tool)
-    chosen: dict[str, object] = {}
-    if cwd != ctx.root:
-        chosen["cwd"] = cwd
-    if env:
-        chosen["env"] = {**os.environ, **env}
-    try:
-        (handle.opts(**chosen) if chosen else handle)(*argv)
-    except (tools.ToolError, RunFailed) as error:
-        # A failed call refuses as a step's call does, so a batched
-        # run collects every batch's reason, the tool's output in each,
-        # before it refuses.
-        fail(str(error))
+    if not isinstance(handle, tools.Tool):
+        standin_opts: dict[str, object] = {}
+        if cwd != ctx.root:
+            standin_opts["cwd"] = cwd
+        if merged_custom_env:
+            standin_opts["env"] = merged_custom_env
+        try:
+            standin_target = (
+                handle.opts(**standin_opts)
+                if standin_opts and hasattr(handle, "opts")
+                else handle
+            )
+            standin_target(*argv)
+        except (tools.ToolError, RunFailed) as error:
+            fail(str(error))
+        return
+
+    exe_name = handle.argv()[0]
+    if exe_name != tool and resolved_exe is None:
+        resolved_exe, extra_exe_env, matched_exe = _step_toolroom_environment(
+            ctx.root, exe_name, record, packages
+        )
+        if matched_exe:
+            matched_tool = matched_exe
+        if extra_exe_env:
+            merged_custom_env = {**os.environ, **extra_exe_env, **env}
+
+    if resolved_exe is None:
+        search_path = merged_custom_env.get("PATH") or os.environ.get("PATH")
+        if shutil.which(exe_name, path=search_path) is not None:
+            opt_cwd: Path | None = cwd if cwd != Path.cwd() else None
+            opt_env: dict[str, str] | None = merged_custom_env or None
+            try:
+                target_real = (
+                    handle.opts(cwd=opt_cwd, env=opt_env)
+                    if (opt_cwd is not None or opt_env is not None)
+                    else handle
+                )
+                target_real(*argv)
+            except tools.ToolError as error:
+                out_s = error.result.stdout.strip()
+                err_s = error.result.stderr.strip()
+                fail(f"{error}\n{out_s}" if (out_s and err_s) else str(error))
+            except RunFailed as error:
+                fail(str(error))
+            return
+        owner_tool = matched_tool
+        if not owner_tool and record is not None and record.tools:
+            from livery.toolroom import Requirement
+
+            owner_tool = Requirement.parse(record.tools[0], site=record.name).name
+        binary_arg = "" if not owner_tool or owner_tool == exe_name else exe_name
+        resolved_exe = deployed_tool(
+            ctx.root,
+            owner_tool or exe_name,
+            binary_arg,
+            undeployed_name=owner_tool or exe_name,
+        )
+    res = footman.run(
+        [str(resolved_exe), *argv],
+        cwd=cwd,
+        env=merged_custom_env or None,
+        nofail=True,
+    )
+    if res.code != 0:
+        detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
+        label = f"{tool} {' '.join(argv)}".strip()
+        fail(
+            f"{label} exited {res.code}:\n{detail}"
+            if detail
+            else f"{label} exited {res.code}"
+        )
 
 
 def explained(record: StepRecord, *, root: Path | None = None) -> list[str]:

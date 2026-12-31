@@ -18,7 +18,10 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Typing :: Typed",
 ]
-dependencies = [
+dependencies = []
+
+[project.optional-dependencies]
+test = [
     "livery-ci>=0.1.5,<0.2.0a0",
     "livery-footman>=0.67.3,<0.68.0a0",
     "livery-workshop>=0.24.0,<0.25.0a0",
@@ -26,11 +29,6 @@ dependencies = [
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
-
-# The Pages destination verbs (`fm pages.*`), which the extension's plugin
-# mounts while a workspace lists it.
-[project.entry-points."footman.tasks"]
-"livery.extensions.pages" = "livery.extensions.pages._tasks"
 
 # The name a workspace lists in [workspace] extensions, and the package
 # whose extension.toml the workshop mounts it from.

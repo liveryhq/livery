@@ -219,6 +219,44 @@ def test_a_root_with_no_public_names_has_no_init() -> None:
     assert all((ROOT / path).is_dir() for path in BARE.values())
 
 
+#: All 13 config-only zero-LOC extensions: extension.toml + content/ only.
+CONFIG_ONLY_EXTENSIONS = (
+    "basedpyright",
+    "clang-format",
+    "clang-tidy",
+    "clippy",
+    "launchers",
+    "mypy",
+    "pages",
+    "pyrefly",
+    "ruff",
+    "rumdl",
+    "rustfmt",
+    "ty",
+    "typos",
+)
+
+
+def test_single_fragment_engine_and_thirteen_zero_loc_config_only_extensions() -> None:
+    workshop_src = ROOT / "packages" / "workshop" / "src" / "livery" / "workshop"
+    assert not (workshop_src / "_fragments.py").exists()
+    for name in CONFIG_ONLY_EXTENSIONS:
+        ext_dir = ROOT / "packages" / "extensions" / name
+        assert ext_dir.is_dir(), name
+        py_files = list((ext_dir / "src").rglob("*.py"))
+        assert py_files == [], f"{name} still has Python files under src/: {py_files}"
+        pyproject = tomllib.loads((ext_dir / "pyproject.toml").read_text("utf-8"))
+        deps = [str(item) for item in pyproject["project"].get("dependencies", [])]
+        forbidden = [
+            dep
+            for dep in deps
+            if dep.startswith(
+                ("livery-workshop", "livery-workshop-sdk", "livery-footman")
+            )
+        ]
+        assert forbidden == [], f"{name} carries forbidden runtime deps: {forbidden}"
+
+
 def test_lazy_export_monkeypatch_cleanup_prevents_xdist_poisoning() -> None:
     """Clearing leaked _EXPORTS entries prevents monkeypatch from poisoning __dict__."""
     import importlib.util

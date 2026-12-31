@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from livery.extensions.clang.tidy import _steps
-from livery.workshop import Package, PhaseContext
+from livery.tools import Result
+from livery.tools.testing import answers as tool_answers
+from livery.workshop import Package, PhaseContext, Query
+from livery.workshop import _queries as queries_mod
 from livery.workshop import _steps as registry
 
 CONTRACT = (
@@ -53,10 +55,6 @@ def _native(root: Path) -> Package:
     )
 
 
-# The refusals first: unlisted, the extension does nothing; a host that
-# cannot give the binary its headers skips, saying why; a finding refuses.
-
-
 def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -73,8 +71,6 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
     )
     state = registry.snapshot()
     try:
-        # The workspace lists cmake and conan, which requires cpp, so the three
-        # mount; clang-tidy, which the list does not name, does not.
         with footman_registry.capture():
             assert mount_extensions(root) == ("cmake", "cpp", "conan")
         assert "lint.clang-tidy" not in steps_by_name()
@@ -85,7 +81,6 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
             CONTRACT + 'extensions = ["clang-tidy", "cmake", "conan"]\n'
         )
         with footman_registry.capture():
-            # The extensions mount in composition order.
             assert mount_extensions(root) == ("clang-tidy", "cmake", "cpp", "conan")
         record = steps_by_name()["lint.clang-tidy"]
         assert record.extension == "clang-tidy"
@@ -99,119 +94,73 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
         registry.restore(state)
 
 
-def test_a_host_without_the_headers_skips_saying_why(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+def test_step_waits_for_database_and_passes_extra_args_and_refuses_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
 ) -> None:
     package = _native(tmp_path)
-    monkeypatch.setattr(_steps, "_asked", lambda argv: "")
-    assert _steps.toolchain_arguments() == (
-        [],
-        "no compiler here answers where its builtin headers are",
+    record = registry.step_for("lint.clang-tidy")
+    ctx = PhaseContext(
+        root=tmp_path,
+        packages=(package,),
+        package=package,
+        files=("packages/native/src/native.cpp",),
+        catalogue={"packages/native": (("src/native.cpp", "source"),)},
     )
+    # Not configured yet: no database, nothing to lint against.
+    with tool_answers() as calls:
+        record.run(ctx)
+    assert calls == []
+
+    database = package.directory / "build" / "gate" / "compile_commands.json"
+    database.parent.mkdir(parents=True)
+    database.write_text("[]")
+
+    orig_answer = queries_mod.answer
+
+    def fake_answer(
+        subject: object, query: Query[object], *, lookup: object = None
+    ) -> object:
+        if query.name == "cpp.clang-extra-args":
+            return ("--extra-arg=-resource-dir=/res",)
+        return orig_answer(subject, query)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(queries_mod, "answer", fake_answer)
     source = package.directory / "src" / "native.cpp"
-    _steps.run_lint(package, (source,), tmp_path / "compile_commands.json")
-    assert "acme-native: clang-tidy skips, no compiler here" in capsys.readouterr().out
-    # On macOS the SDK is a second question, and a missing one skips too.
-    monkeypatch.setattr("sys.platform", "darwin")
-    monkeypatch.setattr(
-        _steps, "_asked", lambda argv: "/opt/clang/include" if "clang" in argv else ""
-    )
-    assert _steps.toolchain_arguments() == (
-        [],
-        "xcrun names no SDK, where this platform keeps its headers",
-    )
-    monkeypatch.setattr(
-        _steps, "_asked", lambda argv: "/sdk" if argv[0] == "xcrun" else "/res"
-    )
-    assert _steps.toolchain_arguments() == (
-        ["--extra-arg=-resource-dir=/res", "--extra-arg=-isysroot/sdk"],
-        "",
-    )
-    # Elsewhere the compiler's headers are the whole answer.
-    monkeypatch.setattr("sys.platform", "linux")
-    assert _steps.toolchain_arguments() == (["--extra-arg=-resource-dir=/res"], "")
 
-
-def test_a_question_no_program_answers_reads_as_no_answer() -> None:
-    import sys
-
-    assert _steps._asked(["no-such-program-anywhere"]) == ""  # pyright: ignore[reportPrivateUsage]
-    asked = [sys.executable, "-c", "print('first'); print('second')"]
-    assert _steps._asked(asked) == "first"  # pyright: ignore[reportPrivateUsage]
-
-
-def test_a_finding_refuses_with_clang_tidy_s_own_words(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from livery.tools import Result
-    from livery.tools.testing import answers
-
-    package = _native(tmp_path)
-    monkeypatch.setattr(_steps, "toolchain_arguments", lambda: (["--extra"], ""))
-    source = package.directory / "src" / "native.cpp"
-    found = Result(1, stdout="native.cpp:1:1: error: bugprone-branch-clone\n")
-    database = tmp_path / "build" / "compile_commands.json"
-    with (
-        answers({("clang-tidy",): found}) as calls,
-        pytest.raises(BaseException, match="clang-tidy found something"),
-    ):
-        _steps.run_lint(package, (source,), database)
-    assert list(calls[0].argv[1:4]) == ["-p", str(database.parent), "--extra"]
-    # Nothing found: the lint passes; nothing to read: no call at all.
-    with answers({("clang-tidy",): Result(0)}) as calls:
-        _steps.run_lint(package, (source,), database)
+    with tool_answers({("clang-tidy",): Result(0)}) as calls:
+        record.run(ctx)
     assert len(calls) == 1
-    _steps.run_lint(package, (), database)
-    # The words after -- on the step's own verb go before the files.
-    with answers({("clang-tidy",): Result(0)}) as calls:
-        _steps.run_lint(package, (source,), database, ("--checks=-*,bugprone-*",))
     assert list(calls[0].argv[1:]) == [
         "-p",
         str(database.parent),
-        "--extra",
+        "--extra-arg=-resource-dir=/res",
+        str(source),
+    ]
+
+    # Words after -- go before the files.
+    with tool_answers({("clang-tidy",): Result(0)}) as calls:
+        record.run(
+            PhaseContext(
+                root=tmp_path,
+                packages=(package,),
+                package=package,
+                files=("packages/native/src/native.cpp",),
+                catalogue={"packages/native": (("src/native.cpp", "source"),)},
+                arguments=("--checks=-*,bugprone-*",),
+            )
+        )
+    assert list(calls[0].argv[1:]) == [
+        "-p",
+        str(database.parent),
+        "--extra-arg=-resource-dir=/res",
         "--checks=-*,bugprone-*",
         str(source),
     ]
 
-
-# The step: the package's files against the database its build writes.
-
-
-def test_the_step_waits_for_the_database_then_reads_the_package_s_sources(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
-) -> None:
-    calls: list[tuple[tuple[str, ...], Path]] = []
-    handed: list[tuple[str, ...]] = []
-
-    def watched(
-        package: Package,
-        files: tuple[Path, ...],
-        database: Path,
-        arguments: tuple[str, ...],
-    ) -> None:
-        names = tuple(p.relative_to(package.directory).as_posix() for p in files)
-        calls.append((names, database))
-        handed.append(arguments)
-
-    monkeypatch.setattr(_steps, "run_lint", watched)
-    package = _native(tmp_path)
-    record = registry.step_for("lint.clang-tidy")
-    ctx = PhaseContext(root=tmp_path, packages=(package,), package=package)
-    # Not configured yet: no database, nothing to lint against.
-    record.run(ctx)
-    assert calls == []
-    database = package.directory / "build" / "gate" / "compile_commands.json"
-    database.parent.mkdir(parents=True)
-    database.write_text("[]")
-    record.run(ctx)
-    assert calls == [(("src/native.cpp",), database)]
-    # The words after -- on the step's own verb reach the lint.
-    words = ("--checks=-*,bugprone-*",)
-    record.run(
-        PhaseContext(
-            root=tmp_path, packages=(package,), package=package, arguments=words
-        )
-    )
-    assert handed == [(), words]
+    # A finding refuses cleanly.
+    failing = Result(1, stdout="native.cpp:1:1: error: bugprone-branch-clone\n")
+    with (
+        tool_answers({("clang-tidy",): failing}),
+        pytest.raises(BaseException, match="clang-tidy"),
+    ):
+        record.run(ctx)

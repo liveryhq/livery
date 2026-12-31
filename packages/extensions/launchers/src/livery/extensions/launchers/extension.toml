@@ -26,29 +26,29 @@ types = ["bool"]
 doc = "whether to generate setup.ps1 beside setup.sh when windows is enabled; true when absent"
 
 [fragments."setup.ps1"]
-render = "livery.extensions.launchers._render:setup_ps1"
+when = "'windows' in (contract['launchers']['platforms'] or ['windows', 'macos', 'linux']) and contract['launchers']['setup-ps1'] != False"
 
 [fragments."shell-pwsh.bat"]
-render = "livery.extensions.launchers._render:shell_pwsh_bat"
+when = "'windows' in (contract['launchers']['platforms'] or ['windows', 'macos', 'linux']) and 'shell' in (contract['launchers']['targets'] or ['shell', 'vscode'])"
 
 [fragments."shell-bash.bat"]
-render = "livery.extensions.launchers._render:shell_bash_bat"
+when = "'windows' in (contract['launchers']['platforms'] or ['windows', 'macos', 'linux']) and 'shell' in (contract['launchers']['targets'] or ['shell', 'vscode'])"
 
 [fragments."vscode.bat"]
-render = "livery.extensions.launchers._render:vscode_bat"
+when = "'windows' in (contract['launchers']['platforms'] or ['windows', 'macos', 'linux']) and 'vscode' in (contract['launchers']['targets'] or ['shell', 'vscode'])"
 
 [fragments."shell.command"]
-render = "livery.extensions.launchers._render:shell_command"
+when = "'macos' in (contract['launchers']['platforms'] or ['windows', 'macos', 'linux']) and 'shell' in (contract['launchers']['targets'] or ['shell', 'vscode'])"
 executable = true
 
 [fragments."vscode.command"]
-render = "livery.extensions.launchers._render:vscode_command"
+when = "'macos' in (contract['launchers']['platforms'] or ['windows', 'macos', 'linux']) and 'vscode' in (contract['launchers']['targets'] or ['shell', 'vscode'])"
 executable = true
 
 [fragments."shell.sh"]
-render = "livery.extensions.launchers._render:shell_sh"
+when = "'linux' in (contract['launchers']['platforms'] or ['windows', 'macos', 'linux']) and 'shell' in (contract['launchers']['targets'] or ['shell', 'vscode'])"
 executable = true
 
 [fragments."vscode.sh"]
-render = "livery.extensions.launchers._render:vscode_sh"
+when = "'linux' in (contract['launchers']['platforms'] or ['windows', 'macos', 'linux']) and 'vscode' in (contract['launchers']['targets'] or ['shell', 'vscode'])"
 executable = true

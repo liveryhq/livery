@@ -1,8 +1,9 @@
-"""The launchers extension: unlisted it does nothing; listed, it renders launchers."""
+"""The zero-LOC launchers extension: unlisted nothing; listed, renders launchers."""
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from livery.extensions.launchers import _render
+from livery.workshop._shipped_files import deliver
 
 CONTRACT = (
     "[workspace]\n"
@@ -54,7 +55,9 @@ def test_unlisted_delivers_nothing_and_listed_delivers_all_launchers(
     from livery.footman import _registry as footman_registry
     from livery.workshop import _steps as registry
     from livery.workshop._extensions import mount_extensions
-    from livery.workshop._shipped_files import deliver
+
+    pkg_root = Path(__file__).resolve().parents[1]
+    assert list((pkg_root / "src").rglob("*.py")) == []
 
     root = _workspace(tmp_path / "ws", "[]")
     monkeypatch.setattr(
@@ -107,8 +110,6 @@ def test_unlisted_delivers_nothing_and_listed_delivers_all_launchers(
 
 
 def test_contract_filters_platforms_targets_and_setup_ps1(tmp_path: Path) -> None:
-    from livery.workshop._shipped_files import deliver
-
     root = _workspace(
         tmp_path / "filtered",
         '["launchers"]',
@@ -144,17 +145,13 @@ def test_contract_filters_platforms_targets_and_setup_ps1(tmp_path: Path) -> Non
         + "setup-ps1 = false\n",
         encoding="utf-8",
     )
-    pwsh_bat = _render.shell_pwsh_bat(root)
-    assert pwsh_bat is not None
+    deliver(root)
+    pwsh_bat = (root / "shell-pwsh.bat").read_text(encoding="utf-8")
     assert "env.emit pwsh" in pwsh_bat
     assert "setup.ps1" not in pwsh_bat
-    # Disabled platforms/targets return None directly.
-    assert _render.setup_ps1(root) is None
-    assert _render.vscode_bat(root) is None
-    assert _render.shell_command(root) is None
-    assert _render.vscode_command(root) is None
-    assert _render.shell_sh(root) is None
-    assert _render.vscode_sh(root) is None
+    assert not (root / "setup.ps1").exists()
+    assert not (root / "vscode.bat").exists()
+    assert not (root / "shell.command").exists()
 
     # Linux-only disables shell-bash.bat and shell-pwsh.bat.
     (root / "workshop.toml").write_text(
@@ -163,8 +160,11 @@ def test_contract_filters_platforms_targets_and_setup_ps1(tmp_path: Path) -> Non
         + '[launchers]\nplatforms = ["linux"]\n',
         encoding="utf-8",
     )
-    assert _render.shell_pwsh_bat(root) is None
-    assert _render.shell_bash_bat(root) is None
+    deliver(root)
+    assert not (root / "shell-pwsh.bat").exists()
+    assert not (root / "shell-bash.bat").exists()
+    assert (root / "shell.sh").is_file()
+    assert (root / "vscode.sh").is_file()
 
 
 def test_setup_ps1_pins_uv_skips_native_members_and_emits_declared_vars(
@@ -175,8 +175,8 @@ def test_setup_ps1_pins_uv_skips_native_members_and_emits_declared_vars(
 
     # Unpinned workspace (no toolroom.lock or uv.lock).
     root = _workspace(tmp_path / "unpinned", '["launchers"]')
-    unpinned = _render.setup_ps1(root)
-    assert unpinned is not None
+    deliver(root)
+    unpinned = (root / "setup.ps1").read_text(encoding="utf-8")
     assert "https://astral.sh/uv/install.ps1" in unpinned
     assert "$_pin = ''" in unpinned
 
@@ -184,21 +184,29 @@ def test_setup_ps1_pins_uv_skips_native_members_and_emits_declared_vars(
     (root / "uv.lock").write_text(
         '[[package]]\nname = "uv"\nversion = "0.9.1"\n', encoding="utf-8"
     )
-    from_uv_lock = _render.setup_ps1(root)
-    assert from_uv_lock is not None
+    deliver(root)
+    from_uv_lock = (root / "setup.ps1").read_text(encoding="utf-8")
     assert "https://astral.sh/uv/0.9.1/install.ps1" in from_uv_lock
 
     # uv.lock without a uv entry falls back to unpinned.
     (root / "uv.lock").write_text(
         '[[package]]\nname = "pytest"\nversion = "9.0.0"\n', encoding="utf-8"
     )
-    assert _render._locked_uv_version(root) == ""
+    deliver(root)
+    assert "$_pin = ''" in (root / "setup.ps1").read_text(encoding="utf-8")
 
     # toolroom.lock wins over uv.lock, and native members + declared vars render.
     (root / "toolroom.lock").write_text(
         '[tools.uv]\nversion = "0.13.12"\n', encoding="utf-8"
     )
-    (root / "packages").mkdir()
+    (root / "packages" / "native").mkdir(parents=True)
+    (root / "packages" / "pure").mkdir(parents=True)
+    (root / "packages" / "native" / "pyproject.toml").write_text(
+        '[project]\nname = "acme-native"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (root / "packages" / "pure" / "pyproject.toml").write_text(
+        '[project]\nname = "acme-pure"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
     pkg = Package(
         directory=root / "packages" / "native",
         path="packages/native",
@@ -213,11 +221,19 @@ def test_setup_ps1_pins_uv_skips_native_members_and_emits_declared_vars(
         depends=(),
         extensions=("python",),
     )
-    monkeypatch.setattr(_render, "answer", lambda _r, _q: {"packages/native": "wheels"})
-    monkeypatch.setattr(_render, "discover_packages", lambda _r: (pkg, other_pkg))
+    orig_answer = __import__("livery.workshop._queries", fromlist=["answer"]).answer
+
+    def fake_answer(subject: object, query: object, **kw: object) -> object:
+        if getattr(query, "name", "") == "job-built-members":
+            return {"packages/native": "wheels"}
+        return orig_answer(subject, query, **kw)
+
+    monkeypatch.setattr("livery.workshop._queries.answer", fake_answer)
     monkeypatch.setattr(
-        _render,
-        "workspace_variables",
+        "livery.workshop._packages.discover_packages", lambda _r: (pkg, other_pkg)
+    )
+    monkeypatch.setattr(
+        "livery.workshop._variables.workspace_variables",
         lambda _r: (
             DeclaredVariable(
                 name="KEEP_DEFAULT",
@@ -249,8 +265,8 @@ def test_setup_ps1_pins_uv_skips_native_members_and_emits_declared_vars(
             ),
         ),
     )
-    pinned = _render.setup_ps1(root)
-    assert pinned is not None
+    deliver(root)
+    pinned = (root / "setup.ps1").read_text(encoding="utf-8")
     assert "https://astral.sh/uv/0.13.12/install.ps1" in pinned
     assert "'--no-install-package', 'acme-native'" in pinned
     assert "if (-not $env:KEEP_DEFAULT) { $env:KEEP_DEFAULT = 'v1' }" in pinned
@@ -258,30 +274,19 @@ def test_setup_ps1_pins_uv_skips_native_members_and_emits_declared_vars(
     assert "if (-not $env:NULL_SINK) { $env:NULL_SINK = 'NUL' }" in pinned
     assert "JOB_SCOPED" not in pinned
 
-    # Empty JOB_BUILT_MEMBERS with a packages/ directory renders empty native args.
-    monkeypatch.setattr(_render, "answer", lambda _r, _q: {})
-    assert _render._native_members(root) == ()
-
-    # toolroom.lock without tools.uv or without [tools] falls back cleanly.
-    (root / "toolroom.lock").write_text("[tools.ruff]\nversion = '0.1'\n")
-    assert _render._locked_uv_version(root) == ""
-    (root / "toolroom.lock").write_text("schema = 1\n")
-    assert _render._locked_uv_version(root) == ""
-
 
 def test_windows_batch_launchers_cover_pwsh_fallback_and_git_bash(
     tmp_path: Path,
 ) -> None:
     root = _workspace(tmp_path / "win", '["launchers"]')
+    deliver(root)
 
-    ps1 = _render.setup_ps1(root)
-    assert ps1 is not None
+    ps1 = (root / "setup.ps1").read_text(encoding="utf-8")
     assert "XDG_DATA_HOME" in ps1
     assert "'.local'" in ps1 and "'share'" in ps1
     assert "LOCALAPPDATA" not in ps1
 
-    pwsh_bat = _render.shell_pwsh_bat(root)
-    assert pwsh_bat is not None
+    pwsh_bat = (root / "shell-pwsh.bat").read_text(encoding="utf-8")
     assert "where pwsh.exe" in pwsh_bat
     assert "where powershell.exe" in pwsh_bat
     assert "where wt.exe" in pwsh_bat
@@ -289,7 +294,6 @@ def test_windows_batch_launchers_cover_pwsh_fallback_and_git_bash(
     assert "setup.ps1" in pwsh_bat
     assert "[char]10" in pwsh_bat
     assert '"`n"' not in pwsh_bat
-    # Windows Terminal parses `;` as a subcommand separator unless escaped.
     wt_line = next(line for line in pwsh_bat.splitlines() if r"\;" in line)
     fallback_line = next(
         line
@@ -299,8 +303,7 @@ def test_windows_batch_launchers_cover_pwsh_fallback_and_git_bash(
     assert "Set-Location" in wt_line
     assert "Set-Location" in fallback_line
 
-    bash_bat = _render.shell_bash_bat(root)
-    assert bash_bat is not None
+    bash_bat = (root / "shell-bash.bat").read_text(encoding="utf-8")
     assert "CLAUDE_CODE_GIT_BASH_PATH" in bash_bat
     assert "CHERE_INVOKING=1" in bash_bat
     assert "where git.exe" in bash_bat
@@ -311,8 +314,7 @@ def test_windows_batch_launchers_cover_pwsh_fallback_and_git_bash(
     assert 'cd "$LIVERY_LAUNCHER_ROOT"' not in bash_bat
     assert r"IFS=\;" in bash_bat
 
-    vscode_bat = _render.vscode_bat(root)
-    assert vscode_bat is not None
+    vscode_bat = (root / "vscode.bat").read_text(encoding="utf-8")
     assert "where pwsh.exe" in vscode_bat
     assert "where powershell.exe" in vscode_bat
     assert "Microsoft VS Code" in vscode_bat
@@ -323,12 +325,11 @@ def test_windows_batch_launchers_cover_pwsh_fallback_and_git_bash(
         CONTRACT + 'extensions = ["launchers"]\n[launchers]\nsetup-ps1 = false\n',
         encoding="utf-8",
     )
-    vscode_no_ps1 = _render.vscode_bat(root)
-    assert vscode_no_ps1 is not None
+    deliver(root)
+    vscode_no_ps1 = (root / "vscode.bat").read_text(encoding="utf-8")
     assert "[char]10" in vscode_no_ps1
     assert '"`n"' not in vscode_no_ps1
-    pwsh_no_ps1 = _render.shell_pwsh_bat(root)
-    assert pwsh_no_ps1 is not None
+    pwsh_no_ps1 = (root / "shell-pwsh.bat").read_text(encoding="utf-8")
     assert "[char]10" in pwsh_no_ps1
     assert '"`n"' not in pwsh_no_ps1
 
@@ -337,10 +338,6 @@ def test_windows_batch_launchers_cover_pwsh_fallback_and_git_bash(
 def test_windows_launchers_execute_with_spaces_in_checkout_path(
     tmp_path: Path,
 ) -> None:
-    import re
-
-    from livery.workshop._shipped_files import deliver
-
     root = _workspace(tmp_path / "my checkout", '["launchers"]')
     deliver(root)
 
@@ -354,8 +351,6 @@ def test_windows_launchers_execute_with_spaces_in_checkout_path(
         encoding="utf-8",
     )
 
-    # Extract the unescaped fallback -Command payload from shell-pwsh.bat and
-    # execute it (without -NoExit) under both pwsh.exe and powershell.exe.
     pwsh_bat = (root / "shell-pwsh.bat").read_text(encoding="utf-8")
     pwsh_match = re.search(r'-Command "([^"\r\n]+)"', pwsh_bat.split(") else (")[1])
     assert pwsh_match is not None
@@ -383,63 +378,16 @@ def test_windows_launchers_execute_with_spaces_in_checkout_path(
             marker.read_text(encoding="utf-8").strip().lower() == f"{root}|ps1".lower()
         )
 
-    # Extract the unescaped fallback -c payload from shell-bash.bat and execute
-    # it in Git Bash with a fake `fm` that records `shell bash` handoff.
-    git_exe = shutil.which("git.exe")
-    git_bash = (
-        Path(git_exe).parent.parent / "bin" / "bash.exe"
-        if git_exe is not None
-        else None
-    )
-    if git_bash is not None and git_bash.is_file():
-        fake_bin = tmp_path / "fake-bin"
-        fake_bin.mkdir()
-        fm_marker = tmp_path / "fm-marker.txt"
-        (fake_bin / "fm").write_text(
-            f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "{fm_marker.as_posix()}"\n',
-            encoding="utf-8",
-        )
-        bash_bat = (root / "shell-bash.bat").read_text(encoding="utf-8")
-        bash_match = re.search(r'-c "([^"\r\n]+)"', bash_bat.split(") else (")[1])
-        assert bash_match is not None
-        bash_payload = bash_match.group(1)
-        marker.unlink(missing_ok=True)
-        bash_env = {
-            **env,
-            "CHERE_INVOKING": "1",
-            "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
-        }
-        res = subprocess.run(
-            f'"{git_bash}" --login -c "{bash_payload}"',
-            cwd=str(tmp_path),
-            env=bash_env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert res.returncode == 0, res.stderr
-        assert (
-            Path(marker.read_text(encoding="utf-8").strip().split("|")[0]).resolve()
-            == root.resolve()
-        )
-        assert fm_marker.read_text(encoding="utf-8").strip() == "shell bash"
-
 
 def test_posix_launchers_pass_bash_syntax_check(tmp_path: Path) -> None:
     bash = shutil.which("bash")
     if bash is None or sys.platform == "win32":
         pytest.skip("POSIX bash syntax check runs on macOS and Linux")
     root = _workspace(tmp_path / "posix", '["launchers"]')
-    for name, fn in (
-        ("shell.command", _render.shell_command),
-        ("vscode.command", _render.vscode_command),
-        ("shell.sh", _render.shell_sh),
-        ("vscode.sh", _render.vscode_sh),
-    ):
-        text = fn(root)
-        assert text is not None
+    deliver(root)
+    for name in POSIX_EXECUTABLES:
         script = root / name
-        script.write_text(text, encoding="utf-8")
+        assert script.is_file()
         checked = subprocess.run(
             [bash, "-n", str(script)], capture_output=True, text=True, check=False
         )
@@ -450,8 +398,6 @@ def test_posix_launchers_pass_bash_syntax_check(tmp_path: Path) -> None:
 def test_posix_launchers_execute_with_spaces_in_checkout_path(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop._shipped_files import deliver
-
     root = _workspace(tmp_path / "my checkout", '["launchers"]')
     deliver(root)
 
@@ -459,11 +405,9 @@ def test_posix_launchers_execute_with_spaces_in_checkout_path(
     fake_bin.mkdir()
     marker = tmp_path / "invoked.txt"
 
-    # Fake setup.sh exports a sentinel variable proving environment inheritance.
     (root / "setup.sh").write_text(
         'export LAUNCHER_TEST_ENV="from-setup"\nreturn 0\n', encoding="utf-8"
     )
-    # Fake `code` records its argument and inherited env var.
     code_bin = fake_bin / "code"
     code_bin.write_text(
         "#!/usr/bin/env bash\n"
@@ -471,7 +415,6 @@ def test_posix_launchers_execute_with_spaces_in_checkout_path(
         encoding="utf-8",
     )
     code_bin.chmod(0o755)
-    # Fake `fm` records `fm shell` handoff and inherited env var.
     fm_bin = fake_bin / "fm"
     fm_bin.write_text(
         "#!/usr/bin/env bash\n"

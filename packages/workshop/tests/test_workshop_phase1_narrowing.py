@@ -1789,7 +1789,7 @@ def test_provenance_classify_channels_and_explain(
             lambda _r: frozenset({".github/workflows/ci.yml"}),
         )
         m.setattr(
-            "livery.workshop._fragments.package_files",
+            "livery.workshop._fragment_engine.package_files",
             lambda: frozenset({"pyproject.toml"}),
         )
         sample_paths = (

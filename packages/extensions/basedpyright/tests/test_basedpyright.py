@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 import livery.tools as tools
-from livery.extensions.basedpyright import _steps
 from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
 
@@ -184,12 +183,8 @@ def test_type_completeness_verifies_each_judged_member_s_public_modules(
 ) -> None:
     from livery.workshop._packages import workspace_suite
 
-    verified: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
-    monkeypatch.setattr(
-        _steps,
-        "run_typecomplete",
-        lambda modules, arguments: verified.append((modules, arguments)),
-    )
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(tools, "basedpyright", lambda *argv: calls.append(argv))
     # A member that turned the step off is skipped by name, and the
     # workspace's own tests are no member: neither is verified.
     off = _member(tmp_path, "off", off_at="phases.typecomplete.basedpyright")
@@ -199,47 +194,28 @@ def test_type_completeness_verifies_each_judged_member_s_public_modules(
     assert unit is not None
     record = registry.step_for("typecomplete.basedpyright")
     record.run(PhaseContext(root=tmp_path, packages=(off, one, unit)))
-    assert verified == [(("acme.one",), ())]
+    assert calls == [("--verifytypes=acme.one", "--ignoreexternal")]
     assert (
         "typecomplete.basedpyright: packages/off skips (turned off in"
         " packages/off/workshop.toml)" in capsys.readouterr().out
     )
-    # Multiple enabled members batch into one parallel run_typecomplete call;
-    # zero enabled members make no call at all.
+    # Multiple enabled members run concurrently; zero enabled members make no call.
     two = _member(tmp_path, "two")
-    verified.clear()
+    calls.clear()
     record.run(PhaseContext(root=tmp_path, packages=(one, two)))
-    assert verified == [(("acme.one", "acme.two"), ())]
-    verified.clear()
+    assert sorted(calls) == [
+        ("--verifytypes=acme.one", "--ignoreexternal"),
+        ("--verifytypes=acme.two", "--ignoreexternal"),
+    ]
+    calls.clear()
     record.run(PhaseContext(root=tmp_path, packages=(off, unit)))
-    assert verified == []
+    assert calls == []
     # The words after -- on the step's own verb reach each verification.
-    verified.clear()
+    calls.clear()
     record.run(
         PhaseContext(root=tmp_path, packages=(one,), arguments=("--outputjson",))
     )
-    assert verified == [(("acme.one",), ("--outputjson",))]
-
-
-def test_each_public_module_is_verified_with_its_dependencies_external(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
-    monkeypatch.setattr(
-        tools, "basedpyright", lambda *words, **kw: calls.append((words, kw))
-    )
-    _steps.run_typecomplete(())
-    assert calls == []
-    _steps.run_typecomplete(("acme.one", "acme.two"))
-    assert sorted(calls, key=lambda item: str(item[1]["verifytypes"])) == [
-        ((), {"verifytypes": "acme.one", "ignoreexternal": True}),
-        ((), {"verifytypes": "acme.two", "ignoreexternal": True}),
-    ]
-    calls.clear()
-    _steps.run_typecomplete(("acme.one",), ("--outputjson",))
-    assert calls == [
-        (("--outputjson",), {"verifytypes": "acme.one", "ignoreexternal": True})
-    ]
+    assert calls == [("--outputjson", "--verifytypes=acme.one", "--ignoreexternal")]
 
 
 # The file: the workshop writes it, and a bare basedpyright reads what the gate reads.

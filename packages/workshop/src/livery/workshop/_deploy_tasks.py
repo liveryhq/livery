@@ -55,19 +55,39 @@ def deploy_default(
 @deploy.task(name="status", effect="query")
 def deploy_status(
     kind: Annotated[str, doc("optional destination kind filter")] = "",
+    provider: Annotated[str, doc("optional provider name filter")] = "",
 ) -> None:
-    """Print active ``[deploy]`` policy and every declared destination target."""
+    """Print active ``[deploy]`` policy, CI host, and declared destination targets."""
+    from livery.ci import default_backend
+
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
     contract = load_contract(root / "workshop.toml")
     policy = read_deploy_policy(contract)
-    print(f"Deploy policy: mode={policy.mode}")
+    ci_tbl = contract.get("ci")
+    forge_tbl = contract.get("forge")
+    ci_host = (
+        str(ci_tbl.get("host") or "").strip()
+        if isinstance(ci_tbl, dict) and ci_tbl.get("host")
+        else default_backend(
+            str(forge_tbl.get("kind") or "github").strip()
+            if isinstance(forge_tbl, dict)
+            else "github"
+        ).kind
+    )
+    print(f"Deploy policy: mode={policy.mode} (CI host: {ci_host})")
     if policy.local_root:
         print(f"  local-root: {policy.local_root}")
     if policy.local_url:
         print(f"  local-url:  {policy.local_url}")
     targets = resolve_destinations(root, kind=kind)
+    if provider:
+        targets = tuple(
+            item
+            for item in targets
+            if provider in (item.effective_provider, item.declared_provider)
+        )
     if not targets:
         print("  targets: (none declared)")
         return
@@ -88,6 +108,11 @@ def deploy_status(
             extra = f" -> {item.local_dest}"
         elif item.environment:
             extra = f" [env: {item.environment}]"
+        host_native = (
+            item.provider_spec.host_native if item.provider_spec is not None else ""
+        )
+        if host_native:
+            extra += f" [host-native: {host_native}]"
         print(
             f"  {item.kind}/{item.name}: {item.mode} via {provider_note}"
             f" (path: {item.path or '(none)'}){extra}"

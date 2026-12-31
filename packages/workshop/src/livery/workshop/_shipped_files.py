@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -111,7 +112,7 @@ def ownership_overrides(order: list[str]) -> dict[str, frozenset[str]]:
 def _fragment_overlays(
     extension: str, targets: tuple[str, ...]
 ) -> dict[str, tuple[bool, str]]:
-    """Declarative ``(once, when)`` overlays from ``[fragments."<target>"]`` tables."""
+    """Declarative ``(once, when)`` overlays from ``[fragments.*]``."""
     if extension == SELF:
         return {}
     found = (
@@ -131,11 +132,33 @@ def _fragment_overlays(
     return overlays
 
 
+def _fragment_executables(extension: str, targets: tuple[str, ...]) -> frozenset[str]:
+    """Declarative ``executable = true`` targets from ``[fragments.*]``."""
+    if extension == SELF:
+        return frozenset()
+    found = (
+        _installed_meta(extension)
+        if declaration is _DECLARATION
+        else declaration(extension)
+    )
+    if found is None:
+        return frozenset()
+    declared_outputs = list(found.fragments)
+    for target in targets:
+        declared_outputs += list(found.target_fragments.get(target, ()))
+    return frozenset(
+        item.target
+        for item in declared_outputs
+        if item.render is None and item.executable
+    )
+
+
 def _shipped_from_tree(
     extension: str,
     tree: Path,
     named: str,
     overlays: dict[str, tuple[bool, str]],
+    executables: frozenset[str] = frozenset(),
 ) -> list[Fragment]:
     """Collect kept and written-once shipped files under *tree* for *extension*."""
     fragments: list[Fragment] = []
@@ -158,6 +181,7 @@ def _shipped_from_tree(
                     source=source,
                     once=once,
                     when=when,
+                    executable=target in executables,
                 )
             )
     # Written-once files under once/root/ and once/package/
@@ -190,6 +214,7 @@ def _shipped_from_tree(
                     source=source,
                     once=True,
                     when=when,
+                    executable=target in executables,
                 )
             )
     return fragments
@@ -225,12 +250,15 @@ def shipped(
             continue
         targets = active_contributes.get(extension, ())
         overlays = _fragment_overlays(extension, targets)
+        executables = _fragment_executables(extension, targets)
         trees = [(content, "")] + [
             (content / FOR_CONTENT / target, f"{FOR_CONTENT}/{target}/")
             for target in targets
         ]
         for tree, named in trees:
-            fragments += _shipped_from_tree(extension, tree, named, overlays)
+            fragments += _shipped_from_tree(
+                extension, tree, named, overlays, executables
+            )
     fragments += _editor_contributions(order, root)
     from livery.workshop._identity import is_born
 
@@ -284,23 +312,23 @@ def _editor_contributions(order: list[str], root: Path) -> list[Fragment]:
         if record.extension not in order_set:
             continue
         for fragment in record.fragments:
-            if fragment.file == PROJECT_FILE:
-                found.append(
-                    Fragment(
-                        record.extension,
-                        f"step {name} tables",
-                        PROJECT_FILE,
-                        fragment.text,
-                    )
+            if fragment.extensions or fragment.file in (
+                PROJECT_FILE,
+                ".vscode/settings.json",
+                ".vscode/extensions.json",
+            ):
+                frag_name = (
+                    f"step {name} settings"
+                    if fragment.file == ".vscode/settings.json"
+                    else f"step {name} {fragment.file}"
                 )
-            if fragment.file == ".vscode/settings.json":
                 found.append(
-                    Fragment(
-                        record.extension,
-                        f"step {name} settings",
-                        fragment.file,
-                        fragment.text,
-                        contributes=True,
+                    replace(
+                        fragment,
+                        owner=record.extension,
+                        name=frag_name,
+                        step=name,
+                        when=fragment.when or f"step_enabled[{name!r}]",
                     )
                 )
     return found
@@ -315,9 +343,22 @@ def _data(root: Path, *, packages: tuple[Package, ...] | None = None) -> dict[st
     answers, the extension requirements and the registry.
     """
     from livery.workshop._identity import is_born, project_facts
+    from livery.workshop._steps import steps_by_name
     from livery.workshop._templates import fragment_data, render_injections
+    from livery.workshop._tools import locked_tool_versions
+    from livery.workshop._variables import workspace_variables
 
-    data: dict[str, Any] = {"prog": footman.prog(), "project_name": root.resolve().name}
+    order_set = frozenset(delivery_order(root))
+    step_enabled = {
+        name: True
+        for name, record in steps_by_name().items()
+        if record.extension in order_set
+    }
+    data: dict[str, Any] = {
+        "prog": footman.prog(),
+        "project_name": root.resolve().name,
+        "step_enabled": step_enabled,
+    }
     if is_born(root):
         answers = project_facts(root, packages=packages)
         data = fragment_data(
@@ -327,6 +368,23 @@ def _data(root: Path, *, packages: tuple[Package, ...] | None = None) -> dict[st
                 **render_injections(root, answers, packages=packages),
             }
         )
+    else:
+        contract_path = root / "workshop.toml"
+        data["contract"] = (
+            load_contract(contract_path) if contract_path.is_file() else {}
+        )
+        data["tool_versions"] = locked_tool_versions(root)
+        data["data_dir_var"] = footman.directory_variable("DATA_DIR")
+        data["workspace_env"] = [
+            {
+                "name": var.name,
+                "always": var.always,
+                "value_posix": var.render(""),
+                "value_windows": var.render("", devnull="NUL"),
+            }
+            for var in workspace_variables(root)
+            if not var.placed
+        ]
     stored = read_answers(root)
     if stored:
         data = {**data, **stored}
@@ -414,21 +472,19 @@ def _packaged(
     order: list[str],
     *,
     packages: tuple[Package, ...] | None = None,
-) -> tuple[list[Fragment], dict[str, tuple[str, ...]], dict[str, dict[str, Any]]]:
-    """Each package's per-package files, with the package map and its data.
-
-    A package's own files, its native tools' configuration, come from the
-    first step by name whose fragment names an extension the package
-    holds ([livery.workshop.extension_set][]).
-    """
+) -> tuple[
+    dict[str, tuple[str, ...]],
+    dict[str, tuple[str, ...]],
+    dict[str, dict[str, Any]],
+]:
+    """Each package's owner map, member extension map, and per-package render data."""
     from livery.workshop._composition import extension_set
-    from livery.workshop._fragments import package_files, package_fragment
     from livery.workshop._packages import (
         discover_packages,
         is_sparse_checkout,
         package_roots,
     )
-    from livery.workshop._steps import steps_by_name
+    from livery.workshop._steps import option_value, steps_by_name
 
     if packages is None:
         has_packages = any(
@@ -439,26 +495,10 @@ def _packaged(
         discovered = packages
     order_set = frozenset(order)
     steps = steps_by_name()
+    root_step_enabled = tuple(
+        name for name, rec in steps.items() if rec.extension in order_set
+    )
     pkg_exts = {package.path: extension_set(package) for package in discovered}
-    fragments: list[Fragment] = []
-    files = package_files()
-    for package in discovered:
-        member_exts = pkg_exts[package.path]
-        for file in files:
-            found = package_fragment(member_exts, file, owners=order)
-            if found is None:
-                continue
-            text, step = found
-            owner = steps[step].extension
-            if owner in order_set:
-                fragments.append(
-                    Fragment(
-                        owner,
-                        f"step {step} {package.path}",
-                        f"{package.path}/{file}",
-                        text,
-                    )
-                )
     from livery.workshop._fragment_engine import (
         RENDERED_MANIFEST,
         read_receipts,
@@ -527,6 +567,11 @@ def _packaged(
             ),
             **injected,
             "member_extensions": member_exts,
+            "package_contract": pkg_contract,
+            "step_enabled": {
+                name: option_value(steps[name], package, "enabled") is not False
+                for name in root_step_enabled
+            },
             "release_baseline": release_baseline,
             "release_exclude": release_exclude,
         }
@@ -557,7 +602,7 @@ def _packaged(
         else:
             facts.update(derived(facts))
         data[package.path] = facts
-    return fragments, paths, data
+    return paths, pkg_exts, data
 
 
 def outputs(
@@ -585,15 +630,16 @@ def outputs(
             discovered = packages
         contributes = contributing(root)
         fragments, order = shipped(root, contributes=contributes)
-        per_package, pkg_map, package_data = _packaged(root, order, packages=discovered)
+        pkg_map, member_exts, package_data = _packaged(root, order, packages=discovered)
         root_data = _data(root, packages=discovered)
         reqs = _requires_map(order)
         planned = plan(
             root,
-            [*fragments, *per_package],
+            fragments,
             order,
             root_data,
             packages=pkg_map,
+            member_extensions=member_exts,
             package_data=package_data,
             overrides=ownership_overrides(order),
             requires=reqs,
@@ -800,20 +846,32 @@ def _jsonc(text: str) -> dict[str, Any] | None:
 
 def _package_outputs(member: Path, extensions: tuple[str, ...]) -> tuple[Output, ...]:
     """The per-package files a package holding *extensions* renders, under *member*."""
-    from livery.workshop._fragments import package_files, package_fragment
     from livery.workshop._steps import steps_by_name
 
+    held = frozenset(extensions)
     fragments: list[Fragment] = []
     owners: list[str] = []
-    for file in package_files():
-        found = package_fragment(extensions, file)
-        if found is None:
-            continue
-        text, step = found
-        owner = steps_by_name()[step].extension
-        owners.append(owner)
-        fragments.append(Fragment(owner, f"step {step}", file, text))
-    return plan(member, fragments, list(dict.fromkeys(owners)), {})
+    step_enabled: dict[str, bool] = {}
+    for name, record in sorted(steps_by_name().items()):
+        for fragment in record.fragments:
+            if fragment.extensions and held.intersection(fragment.extensions):
+                owners.append(record.extension)
+                step_enabled[name] = True
+                fragments.append(
+                    replace(
+                        fragment,
+                        owner=record.extension,
+                        step=name,
+                        target=fragment.file,
+                        when=f"step_enabled[{name!r}]",
+                    )
+                )
+    return plan(
+        member,
+        fragments,
+        list(dict.fromkeys(owners)),
+        {"step_enabled": step_enabled},
+    )
 
 
 def settle_package(member: Path, extensions: tuple[str, ...]) -> list[str]:

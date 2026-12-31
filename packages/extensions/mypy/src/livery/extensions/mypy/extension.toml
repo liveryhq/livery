@@ -40,5 +40,6 @@ reads = [
 # --python-executable. Setting [phases.typecheck.mypy] in-venv = true
 # adds mypy>=1.14 to python.dev-group, switching toolroom to env mode
 # for workspaces that load in-process mypy plugins from .venv.
-[queries]
-"python.dev-group" = "livery.extensions.mypy._options:dev_group"
+[queries."python.dev-group"]
+value = ["mypy>=1.14"]
+when = "step_options['typecheck.mypy']['in-venv']"

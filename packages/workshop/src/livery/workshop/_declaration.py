@@ -85,6 +85,7 @@ import os
 import re
 import stat
 import sys
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -263,9 +264,11 @@ class DeclaredValue:
 
     Attributes:
         value: The answer, as the file spells it.
+        when: Optional guard expression evaluated before answering.
     """
 
     value: object
+    when: str = ""
 
 
 @dataclass(frozen=True)
@@ -531,6 +534,7 @@ class Declaration:
     requires: tuple[str, ...] = ()
     dormant_until: str = ""
     tools: tuple[str, ...] = ()
+    tools_when: str = ""
     additions: Additions = Additions()
     targets: dict[str, Additions] = field(default_factory=dict[str, Additions])
     target_tables: dict[str, dict[str, Any]] = field(
@@ -544,6 +548,7 @@ class Declaration:
     target_tools: dict[str, tuple[str, ...]] = field(
         default_factory=dict[str, tuple[str, ...]]
     )
+    target_tools_when: dict[str, str] = field(default_factory=dict[str, str])
     phase_specs: dict[str, PhaseSpec] = field(default_factory=dict[str, "PhaseSpec"])
     phases: dict[str, tuple[StepRecord, ...]] = field(
         default_factory=dict[str, tuple["StepRecord", ...]]
@@ -785,6 +790,8 @@ class DeclMeta:
     tags: tuple[str, ...] = ()
     manifests: tuple[str, ...] = ()
     ci_cache: DeclaredCache | None = None
+    tools_when: str = ""
+    target_tools_when: Mapping[str, str] = field(default_factory=dict)
 
 
 _META_CACHE: dict[tuple[str, str, Path, str], DeclMeta] = {}
@@ -818,10 +825,17 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
         dormant_until=str(identity.get("dormant-until", "")),
         platform_neutral=bool(data.get("ci", {}).get("platform-neutral", False)),
         tools=tuple(str(item) for item in data.get("toolroom", {}).get("requires", ())),
+        tools_when=str(data.get("toolroom", {}).get("when", "")).strip(),
         target_tools={
             str(target): tuple(str(item) for item in held["toolroom"]["requires"])
             for target, held in raw_for.items()
             if isinstance(held, dict) and held.get("toolroom", {}).get("requires")
+        },
+        target_tools_when={
+            str(target): str(held["toolroom"]["when"]).strip()
+            for target, held in raw_for.items()
+            if isinstance(held, dict)
+            and str(held.get("toolroom", {}).get("when", "")).strip()
         },
         for_targets=frozenset(str(target) for target in raw_for),
         categories=tuple(
@@ -932,10 +946,10 @@ def query_answers_for(
         return found
 
     top_queries = data.get("queries")
-    has_top = (
-        isinstance(top_queries, dict)
-        and query_name in top_queries
-        and not _declares_query(top_queries[query_name])
+    top_entry = top_queries.get(query_name) if isinstance(top_queries, dict) else None
+    has_top = top_entry is not None and (
+        not _declares_query(top_entry)
+        or (isinstance(top_entry, dict) and "answer" in top_entry)
     )
     for_hits: list[tuple[str, object]] = []
     if isinstance(raw_for, dict):
@@ -957,7 +971,13 @@ def query_answers_for(
     reader.query_specs_stage = 2
     top_parsed: dict[str, Reference | DeclaredValue] = {}
     if has_top and isinstance(top_queries, dict):
-        top_parsed[query_name] = reader.query(query_name, top_queries[query_name], ())
+        raw_top = top_queries[query_name]
+        if _declares_query(raw_top) and isinstance(raw_top, dict):
+            top_parsed[query_name] = reader.reference(
+                raw_top["answer"], ("queries", query_name, "answer")
+            )
+        else:
+            top_parsed[query_name] = reader.query(query_name, raw_top, ())
     target_parsed: dict[str, dict[str, Reference | DeclaredValue]] = {}
     for tname, raw_val in for_hits:
         if _declares_query(raw_val):
@@ -1058,7 +1078,7 @@ def composition_meta(extension: str, package: str) -> CompositionMeta | None:
     raw_queries = data.get("queries")
     if isinstance(raw_queries, dict):
         for qname, val in raw_queries.items():
-            if not _declares_query(val):
+            if not _declares_query(val) or (isinstance(val, dict) and "answer" in val):
                 answered_queries.add(str(qname))
 
     has_categories = bool(data.get("categories"))
@@ -1105,6 +1125,11 @@ def composition_meta(extension: str, package: str) -> CompositionMeta | None:
     return result
 
 
+#: Filesystem clock-tick guard (50 ms > 3x Windows 15.625 ms tick): an entry
+#: read within this window of its st_mtime_ns is latched racy (Git racy-git
+#: rule) and verifies text equality until observed past the tick window.
+_RACY_MTIME_WINDOW_NS = 50_000_000
+
 _STAT_READ_CACHE: dict[
     tuple[
         str,
@@ -1115,7 +1140,7 @@ _STAT_READ_CACHE: dict[
         tuple[int, str],
         frozenset[str] | None,
     ],
-    Declaration,
+    tuple[bool, str, Declaration],
 ] = {}
 
 
@@ -1166,6 +1191,8 @@ def read(
         ]
         | None
     ) = None
+    text: str | None = None
+    read_started_ns = time.time_ns()
     if ships_token is not None:
         stat_key = (
             extension,
@@ -1178,9 +1205,19 @@ def read(
         )
         cached = _STAT_READ_CACHE.get(stat_key)
         if cached is not None:
-            return cached
+            cached_racy, cached_text, cached_decl = cached
+            if not cached_racy:
+                return cached_decl
+            read_started_ns = time.time_ns()
+            text = path.read_text("utf-8")
+            if text == cached_text:
+                if (read_started_ns - st.st_mtime_ns) >= _RACY_MTIME_WINDOW_NS:
+                    _STAT_READ_CACHE[stat_key] = (False, cached_text, cached_decl)
+                return cached_decl
 
-    text = path.read_text("utf-8")
+    if text is None:
+        read_started_ns = time.time_ns()
+        text = path.read_text("utf-8")
     readable = frozenset(
         str(target)
         for target in _parsed(path, text).get("for", {})
@@ -1195,7 +1232,8 @@ def read(
     if stat_key is not None:
         if within is None and not _CACHE:
             _CACHE[key] = found
-        _STAT_READ_CACHE[stat_key] = found
+        is_racy = (read_started_ns - st.st_mtime_ns) < _RACY_MTIME_WINDOW_NS
+        _STAT_READ_CACHE[stat_key] = (is_racy, text, found)
     return found
 
 
@@ -1306,6 +1344,7 @@ def _read(
         requires=tuple(str(name) for name in identity.get("requires", ())),
         dormant_until=str(identity.get("dormant-until", "")),
         tools=tuple(str(text) for text in data.get("toolroom", {}).get("requires", ())),
+        tools_when=str(data.get("toolroom", {}).get("when", "")).strip(),
         additions=additions,
         targets=targets,
         target_tables={
@@ -1330,6 +1369,11 @@ def _read(
             str(target): tuple(str(text) for text in held["toolroom"]["requires"])
             for target, held in data.get("for", {}).items()
             if held.get("toolroom", {}).get("requires")
+        },
+        target_tools_when={
+            str(target): str(held["toolroom"]["when"]).strip()
+            for target, held in data.get("for", {}).items()
+            if str(held.get("toolroom", {}).get("when", "")).strip()
         },
         phase_specs=own,
         phases=phases,
@@ -2055,7 +2099,13 @@ class _Reader:
             )
         if words is not None:
             named = words.placeholders()
-            narrowing = PATHS if "paths" in named else NONE
+            narrowing = (
+                PATHS
+                if "paths" in named
+                else PACKAGES
+                if bool(words.units_query)
+                else NONE
+            )
             arguments = "arguments" in named
         else:
             narrowing = (
@@ -2093,7 +2143,7 @@ class _Reader:
         ``outputs``;
         ``step`` sets the step's own fields after.
         """
-        from livery.workshop._fragments import verify
+        from livery.workshop._fragment_engine import verify_step_fragments
         from livery.workshop._steps import Option, StepRecord
 
         inputs = (
@@ -2101,6 +2151,7 @@ class _Reader:
             if "inputs" in entry
             else None
         )
+        step_name = f"{phase}.{step}"
         record = StepRecord(
             step,
             phase,
@@ -2127,7 +2178,11 @@ class _Reader:
                 )
                 for name, option in entry.get("options", {}).items()
             ),
-            fragments=self.fragments(entry.get("fragments", {}), (*where, "fragments")),
+            fragments=self.fragments(
+                entry.get("fragments", {}),
+                (*where, "fragments"),
+                step_name=step_name,
+            ),
             flags=tuple(entry.get("flags", ())),
             inputs=inputs,
             outputs=self.outputs(entry.get("outputs", ()), (*where, "outputs")),
@@ -2139,7 +2194,7 @@ class _Reader:
                     "is required: bool, str, int or strs",
                 )
         try:
-            verify(record.fragments, record.name)
+            verify_step_fragments(record.fragments, record.name)
         except ValueError as error:
             raise self.refuse((*where, "fragments"), f"refuses: {error}") from error
         return record
@@ -2275,18 +2330,53 @@ class _Reader:
         env = tuple(
             (str(name), str(value)) for name, value in entry.get("env", {}).items()
         )
-        return Words(judge, fix, safe_fix, env, tuple(matrix))
+        units_query = ""
+        units_batch = False
+        raw_units = entry.get("units")
+        if raw_units is not None:
+            if not isinstance(raw_units, dict):
+                raise self.refuse(
+                    (*where, "units"),
+                    "in a step in words is a table: { query = '<name>' }",
+                )
+            units_query = str(raw_units.get("query", "")).strip()
+            if not units_query:
+                raise self.refuse(
+                    (*where, "units", "query"),
+                    "must name a declared package-level query",
+                )
+            units_batch = bool(raw_units.get("batch", False))
+        return Words(
+            judge,
+            fix,
+            safe_fix,
+            env,
+            tuple(matrix),
+            units_query=units_query,
+            units_batch=units_batch,
+        )
 
     def fragments(
-        self, table: dict[str, Any], where: tuple[str, ...]
+        self,
+        table: dict[str, Any],
+        where: tuple[str, ...],
+        *,
+        step_name: str = "",
     ) -> tuple[Any, ...]:
         """A project file's fragment from its text; a package file's, its extensions."""
-        from livery.workshop._fragments import Fragment
+        from livery.workshop._fragment_engine import Fragment, step_fragment
 
         found: list[Fragment] = []
         for file, value in table.items():
             if isinstance(value, str):
-                found.append(Fragment(file, value))
+                found.append(
+                    step_fragment(
+                        file,
+                        value,
+                        owner=self.extension,
+                        step=step_name,
+                    )
+                )
                 continue
             entry = cast("dict[str, Any]", value)
             if "text" not in entry or not entry.get("extensions"):
@@ -2296,7 +2386,15 @@ class _Reader:
                     " whose packages render it",
                 )
             extensions = tuple(str(name) for name in entry["extensions"])
-            found.append(Fragment(file, str(entry["text"]), extensions=extensions))
+            found.append(
+                step_fragment(
+                    file,
+                    str(entry["text"]),
+                    extensions=extensions,
+                    owner=self.extension,
+                    step=step_name,
+                )
+            )
         return tuple(found)
 
     def output(
@@ -2306,12 +2404,13 @@ class _Reader:
 
         *prefix* is the ``[for.<target>]`` table the fragment is under,
         empty for the top level. A table without ``render`` must set
-        ``once`` or ``when`` to configure a shipped file.
+        ``once``, ``when``, or ``executable`` to configure a shipped file.
         """
         where = (*prefix, "fragments", target)
         once = bool(table.get("once", False))
         when = str(table.get("when", "")).strip()
-        if "render" not in table and not once and not when:
+        executable = bool(table.get("executable", False))
+        if "render" not in table and not once and not when and not executable:
             raise self.refuse(
                 where,
                 "names no render; a fragment's code is render = 'module:function'",
@@ -2327,7 +2426,7 @@ class _Reader:
             local=bool(table.get("local", False)),
             once=once,
             when=when,
-            executable=bool(table.get("executable", False)),
+            executable=executable,
         )
 
     def variables(
@@ -2467,6 +2566,10 @@ class _Reader:
                     "declares a query, and a [for] table only answers one; declare"
                     f" it at the top level, [{shown(('queries', str(name)))}]",
                 )
+            elif isinstance(value, dict) and "answer" in value:
+                found[str(name)] = self.reference(
+                    value["answer"], ("queries", str(name), "answer")
+                )
         return found
 
     def query(
@@ -2526,7 +2629,7 @@ class _Reader:
                     (*where, "value"),
                     f"is {held!r}; the query's values are {listed}",
                 )
-            return DeclaredValue(held)
+            return DeclaredValue(held, when=str(table.get("when", "")).strip())
         return self.reference(value, where)
 
     def _input_entries(
