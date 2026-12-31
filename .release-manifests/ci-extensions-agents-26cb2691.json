@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "mined-at": "f81b2e63b0909613acc00aea6aa439d5b960d5a4",
+ "mined-at": "7a4331189442074932866e97b0f8a84017f00392",
  "members": [
   {
    "dir": "ci",
@@ -20,7 +20,7 @@
   {
    "dir": "rust/cbor",
    "name": "livery-cbor",
-   "version": "0.3.1"
+   "version": "0.4.0"
   },
   {
    "dir": "python/cbor",

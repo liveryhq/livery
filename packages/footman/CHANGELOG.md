@@ -5,7 +5,7 @@ All notable changes to footman are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). While footman is pre-1.0, minor
 versions may include breaking changes.
 
-## [0.67.3] - 2026-12-30
+## [0.67.3] - 2026-12-31
 
 ### Added
 
