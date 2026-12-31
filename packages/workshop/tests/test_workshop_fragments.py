@@ -7,11 +7,13 @@ from pathlib import Path
 import pytest
 
 from livery.workshop import _steps
-from livery.workshop._fragments import (
-    Fragment,
+from livery.workshop._fragment_engine import (
     compose_package,
     compose_project,
     package_fragment,
+)
+from livery.workshop._fragment_engine import (
+    step_fragment as Fragment,
 )
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import (
@@ -339,3 +341,84 @@ def test_compose_project_and_package_fragment_respect_active_owners(
         "removed\n",
         "lint.removed-owner",
     )
+
+
+def test_legacy_fragments_module_is_retired() -> None:
+    import livery.workshop._fragment_engine as engine
+
+    workshop_pkg_dir = Path(engine.__file__).resolve().parent
+    assert not (workshop_pkg_dir / "_fragments.py").exists()
+
+
+def test_evaluate_when_supports_subscripts_dicts_and_short_circuit_values() -> None:
+    from livery.workshop._fragment_engine import _evaluate_when
+
+    data = {
+        "contract": {
+            "launchers": {"platforms": ["windows", "linux"], "setup-ps1": False}
+        },
+        "step_enabled": {"lint.ruff": True, "typecomplete.basedpyright": False},
+        "seq": ["alpha", "beta"],
+    }
+    assert _evaluate_when("step_enabled['lint.ruff']", data, "t:1") is True
+    assert (
+        _evaluate_when("step_enabled['typecomplete.basedpyright']", data, "t:2")
+        is False
+    )
+    assert _evaluate_when("step_enabled['missing.step']", data, "t:3") is False
+    assert (
+        _evaluate_when(
+            "'linux' in (contract['launchers']['platforms'] or ['macos'])",
+            data,
+            "t:4",
+        )
+        is True
+    )
+    assert (
+        _evaluate_when(
+            "'macos' in (contract['missing']['platforms'] or ['macos'])",
+            data,
+            "t:5",
+        )
+        is True
+    )
+    assert _evaluate_when("seq[0] == 'alpha' and seq[9] == None", data, "t:6") is True
+    assert (
+        _evaluate_when("'k' in {'k': 1} and 'z' not in {'k': 1}", data, "t:7") is True
+    )
+
+
+def test_when_guards_filter_queries_and_toolroom_contributions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop._extensions import extension_tools
+    from livery.workshop._queries import EDITOR_EXTENSIONS, answer
+    from workshop_extension_fakes import fake_package_extensions
+
+    fake_package_extensions(
+        tmp_path / "ext",
+        monkeypatch,
+        guarded=(
+            '[extension]\ndescription = "guarded"\n\n'
+            '[queries.editor-extensions]\nvalue = ["acme.ext"]\n'
+            "when = \"step_options['lint.acme']['flag']\"\n\n"
+            '[toolroom]\nrequires = ["ruff"]\n'
+            "when = \"step_options['lint.acme']['flag']\"\n"
+        ),
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["acme.guarded"]\n',
+        encoding="utf-8",
+    )
+    assert "acme.ext" not in answer(ws, EDITOR_EXTENSIONS)
+    assert extension_tools(ws)["acme.guarded"] == ()
+
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["acme.guarded"]\n\n'
+        "[phases.lint.acme]\nflag = true\n",
+        encoding="utf-8",
+    )
+    assert "acme.ext" in answer(ws, EDITOR_EXTENSIONS)
+    assert extension_tools(ws)["acme.guarded"] == ("ruff",)

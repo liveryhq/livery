@@ -128,6 +128,8 @@ def render_injections(
     )
     from livery.workshop._queries import EDITOR_EXTENSIONS, answer, workspace_answers
     from livery.workshop._steps import render_step_options
+    from livery.workshop._tools import locked_tool_versions
+    from livery.workshop._variables import workspace_variables
 
     roots = package_roots(root)
     raw_packages = [
@@ -177,8 +179,22 @@ def render_injections(
         if isinstance(raw_reqs, (list, tuple)):
             extra_reqs.extend(str(item) for item in raw_reqs)
     step_defaults, step_overrides = render_step_options(root, packages=discovered)
+    ws_env = [
+        {
+            "name": var.name,
+            "always": var.always,
+            "value_posix": var.render(""),
+            "value_windows": var.render("", devnull="NUL"),
+        }
+        for var in workspace_variables(root)
+        if not var.placed
+    ]
     injected: dict[str, Any] = {
         "runner_prog": footman.prog(),
+        "data_dir_var": footman.directory_variable("DATA_DIR"),
+        "contract": root_contract,
+        "tool_versions": locked_tool_versions(root),
+        "workspace_env": ws_env,
         "python_floor": python_floor(root),
         # The root-relative directories holding workspace packages.
         "package_roots": list(roots),
@@ -283,7 +299,7 @@ def compose_fragments(
     data: dict[str, Any], *, owners: Collection[str] | None = None
 ) -> dict[str, str]:
     """The step records' fragments composed per rendered file over *data*."""
-    from livery.workshop._fragments import compose_project
+    from livery.workshop._fragment_engine import compose_project
 
     return compose_project(fragment_data(data), owners=owners)
 

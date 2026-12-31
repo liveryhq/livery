@@ -1155,7 +1155,7 @@ dev = [
     { name = "livery-extensions-docs", extra = ["test"] },
     { name = "livery-extensions-issues", extra = ["test"] },
     { name = "livery-extensions-kani", extra = ["test"] },
-    { name = "livery-extensions-launchers" },
+    { name = "livery-extensions-launchers", extra = ["test"] },
     { name = "livery-extensions-lfs" },
     { name = "livery-extensions-maturin", extra = ["test"] },
     { name = "livery-extensions-mkdocstrings", extra = ["test"] },
@@ -1163,7 +1163,7 @@ dev = [
     { name = "livery-extensions-nanobind", extra = ["test"] },
     { name = "livery-extensions-nextest", extra = ["test"] },
     { name = "livery-extensions-observatory", extra = ["test"] },
-    { name = "livery-extensions-pages" },
+    { name = "livery-extensions-pages", extra = ["test"] },
     { name = "livery-extensions-pyrefly", extra = ["test"] },
     { name = "livery-extensions-pytest", extra = ["test"] },
     { name = "livery-extensions-python", extra = ["test"] },
@@ -1222,7 +1222,7 @@ dev = [
     { name = "livery-extensions-docs", extras = ["test"], editable = "packages/extensions/docs" },
     { name = "livery-extensions-issues", extras = ["test"], editable = "packages/extensions/issues" },
     { name = "livery-extensions-kani", extras = ["test"], editable = "packages/extensions/kani" },
-    { name = "livery-extensions-launchers", editable = "packages/extensions/launchers" },
+    { name = "livery-extensions-launchers", extras = ["test"], editable = "packages/extensions/launchers" },
     { name = "livery-extensions-lfs", editable = "packages/extensions/lfs" },
     { name = "livery-extensions-maturin", extras = ["test"], editable = "packages/extensions/maturin" },
     { name = "livery-extensions-mkdocstrings", extras = ["test"], editable = "packages/extensions/mkdocstrings" },
@@ -1230,7 +1230,7 @@ dev = [
     { name = "livery-extensions-nanobind", extras = ["test"], editable = "packages/extensions/nanobind" },
     { name = "livery-extensions-nextest", extras = ["test"], editable = "packages/extensions/nextest" },
     { name = "livery-extensions-observatory", extras = ["test"], editable = "packages/extensions/observatory" },
-    { name = "livery-extensions-pages", editable = "packages/extensions/pages" },
+    { name = "livery-extensions-pages", extras = ["test"], editable = "packages/extensions/pages" },
     { name = "livery-extensions-pyrefly", extras = ["test"], editable = "packages/extensions/pyrefly" },
     { name = "livery-extensions-pytest", extras = ["test"], editable = "packages/extensions/pytest" },
     { name = "livery-extensions-python", extras = ["test"], editable = "packages/extensions/python" },
@@ -1321,9 +1321,7 @@ name = "livery-extensions-basedpyright"
 version = "0.7.3"
 source = { editable = "packages/extensions/basedpyright" }
 dependencies = [
-    { name = "livery-footman" },
     { name = "livery-tools" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
@@ -1331,6 +1329,8 @@ test = [
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-conan" },
     { name = "livery-extensions-python" },
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
@@ -1338,9 +1338,9 @@ requires-dist = [
     { name = "livery-extensions-cmake", marker = "extra == 'test'", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
     { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
-    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -1379,9 +1379,7 @@ name = "livery-extensions-clang-format"
 version = "0.6.0"
 source = { editable = "packages/extensions/clang-format" }
 dependencies = [
-    { name = "livery-footman" },
     { name = "livery-tools" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
@@ -1389,6 +1387,8 @@ test = [
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-conan" },
     { name = "livery-extensions-cpp" },
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
@@ -1396,9 +1396,9 @@ requires-dist = [
     { name = "livery-extensions-cmake", marker = "extra == 'test'", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
     { name = "livery-extensions-cpp", marker = "extra == 'test'", editable = "packages/extensions/cpp" },
-    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -1407,9 +1407,7 @@ name = "livery-extensions-clang-tidy"
 version = "0.3.5"
 source = { editable = "packages/extensions/clang-tidy" }
 dependencies = [
-    { name = "livery-footman" },
     { name = "livery-tools" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
@@ -1417,6 +1415,8 @@ test = [
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-conan" },
     { name = "livery-extensions-cpp" },
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
@@ -1424,9 +1424,9 @@ requires-dist = [
     { name = "livery-extensions-cmake", marker = "extra == 'test'", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
     { name = "livery-extensions-cpp", marker = "extra == 'test'", editable = "packages/extensions/cpp" },
-    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -1436,23 +1436,23 @@ version = "0.2.0"
 source = { editable = "packages/extensions/clippy" }
 dependencies = [
     { name = "livery-extensions-rust" },
-    { name = "livery-footman" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
 test = [
+    { name = "livery-footman" },
     { name = "livery-toolroom" },
     { name = "livery-toolroom-registry" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
-    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-toolroom", marker = "extra == 'test'", editable = "packages/toolroom" },
     { name = "livery-toolroom-registry", marker = "extra == 'test'", editable = "packages/toolroom-registry" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -1745,16 +1745,19 @@ provides-extras = ["test"]
 name = "livery-extensions-launchers"
 version = "0.1.4"
 source = { editable = "packages/extensions/launchers" }
-dependencies = [
+
+[package.optional-dependencies]
+test = [
     { name = "livery-footman" },
     { name = "livery-workshop" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "livery-footman", editable = "packages/footman" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
+provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-lfs"
@@ -1870,22 +1873,22 @@ name = "livery-extensions-mypy"
 version = "0.6.0"
 source = { editable = "packages/extensions/mypy" }
 dependencies = [
-    { name = "livery-footman" },
     { name = "livery-tools" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
 test = [
     { name = "livery-extensions-python" },
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
-    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 
@@ -2013,7 +2016,9 @@ provides-extras = ["test"]
 name = "livery-extensions-pages"
 version = "0.2.3"
 source = { editable = "packages/extensions/pages" }
-dependencies = [
+
+[package.optional-dependencies]
+test = [
     { name = "livery-ci" },
     { name = "livery-footman" },
     { name = "livery-workshop" },
@@ -2021,10 +2026,11 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "livery-ci", editable = "packages/ci" },
-    { name = "livery-footman", editable = "packages/footman" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-ci", marker = "extra == 'test'", editable = "packages/ci" },
+    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
+provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-pyrefly"
@@ -2248,23 +2254,23 @@ version = "0.2.0"
 source = { editable = "packages/extensions/rustfmt" }
 dependencies = [
     { name = "livery-extensions-rust" },
-    { name = "livery-footman" },
-    { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
 test = [
+    { name = "livery-footman" },
     { name = "livery-toolroom" },
     { name = "livery-toolroom-registry" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
-    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-toolroom", marker = "extra == 'test'", editable = "packages/toolroom" },
     { name = "livery-toolroom-registry", marker = "extra == 'test'", editable = "packages/toolroom-registry" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
 

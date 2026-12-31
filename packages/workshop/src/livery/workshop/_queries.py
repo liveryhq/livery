@@ -863,6 +863,11 @@ PACKAGE_DETECT: Query[Mapping[str, PackageDetector]] = Query("package.detect")
 #: Native manifest identity facts read from a package's active extensions.
 PACKAGE_IDENTITY: Query[ManifestIdentity | None] = Query("package.identity")
 
+#: Per-tool runtime environment providers mapping toolroom tool name to
+#: ``(root: Path, packages: tuple[Package, ...]) -> Mapping[str, str]``.
+ToolEnvProvider = Callable[["Path", "tuple[Package, ...]"], Mapping[str, str]]
+TOOL_ENV: Query[Mapping[str, ToolEnvProvider]] = Query("tool.env")
+
 
 def send_change(root: Path, request: ChangeRequest) -> ChangeResult:
     """Send *request* through the active workflow's ``change.send`` seam.
@@ -1103,6 +1108,121 @@ def answered_at(
     return held
 
 
+_OMITTED = object()
+
+
+class _PhaseStepOptionsMap(Mapping[str, Mapping[str, Any]]):
+    """Lookup ``step_options['<phase>.<step>']`` falling back to phase-wide defaults."""
+
+    def __init__(
+        self,
+        by_step: dict[str, dict[str, Any]],
+        by_phase: dict[str, dict[str, Any]],
+    ) -> None:
+        self._by_step = by_step
+        self._by_phase = by_phase
+
+    def __getitem__(self, key: str) -> Mapping[str, Any]:
+        found = self._by_step.get(key)
+        if found is not None:
+            return found
+        phase = key.partition(".")[0]
+        if phase in self._by_phase:
+            return self._by_phase[phase]
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._by_step)
+
+    def __len__(self) -> int:
+        return len(self._by_step)
+
+
+def guard_context(subject: Package | Path | None) -> dict[str, Any]:
+    """Build evaluation data for `[queries]` and `[toolroom]` `when` guards."""
+    from livery.workshop._contract import load_contract_unjudged
+    from livery.workshop._extensions import enabled_steps, workspace_root
+    from livery.workshop._steps import steps_by_name
+
+    if subject is None:
+        root = workspace_root()
+        pkg: Package | None = None
+    elif isinstance(subject, Path):
+        root = workspace_root(subject) or subject
+        pkg = None
+    else:
+        pkg = subject
+        root = workspace_root(subject.directory) or subject.directory
+
+    root_contract: dict[str, Any] = {}
+    if root is not None and (root / "workshop.toml").is_file():
+        root_contract = load_contract_unjudged(root / "workshop.toml")
+
+    pkg_contract: dict[str, Any] = {}
+    if pkg is not None and (pkg.directory / "workshop.toml").is_file():
+        pkg_contract = load_contract_unjudged(pkg.directory / "workshop.toml")
+
+    by_step: dict[str, dict[str, Any]] = {
+        rec.name: {opt.name: opt.default for opt in rec.options}
+        for rec in steps_by_name().values()
+    }
+    by_phase: dict[str, dict[str, Any]] = {}
+
+    def _fold_phases(phases_raw: object) -> None:
+        if not isinstance(phases_raw, Mapping):
+            return
+        for phase_key, phase_val in phases_raw.items():
+            if not isinstance(phase_val, Mapping):
+                continue
+            phase_name = str(phase_key)
+            phase_defaults = by_phase.setdefault(phase_name, {})
+            for k, v in phase_val.items():
+                if not isinstance(v, Mapping):
+                    phase_defaults[str(k)] = v
+            for existing_name, existing_opts in by_step.items():
+                if existing_name.startswith(f"{phase_name}."):
+                    for dk, dv in phase_defaults.items():
+                        existing_opts.setdefault(dk, dv)
+            for k, v in phase_val.items():
+                if isinstance(v, Mapping):
+                    full = f"{phase_name}.{k}"
+                    merged = {
+                        **by_step.get(full, {}),
+                        **phase_defaults,
+                        **{str(sk): sv for sk, sv in v.items()},
+                    }
+                    by_step[full] = merged
+
+    _fold_phases(root_contract.get("phases"))
+    if pkg is not None:
+        _fold_phases(pkg_contract.get("phases"))
+        for raw_addr, kvs in pkg.step_options:
+            addr = raw_addr.removeprefix("phases.")
+            phase_name = addr.partition(".")[0]
+            merged = {
+                **by_phase.get(phase_name, {}),
+                **by_step.get(addr, {}),
+                **dict(kvs),
+            }
+            by_step[addr] = merged
+
+    step_enabled: dict[str, bool] = dict.fromkeys(steps_by_name(), True)
+    if root is not None:
+        for enabled_name in enabled_steps(root):
+            step_enabled[enabled_name] = True
+    for step_addr, opts in by_step.items():
+        enabled_val = opts.get("enabled")
+        if isinstance(enabled_val, bool):
+            step_enabled[step_addr] = enabled_val
+
+    return {
+        "contract": root_contract,
+        "package_contract": pkg_contract,
+        "step_options": _PhaseStepOptionsMap(by_step, by_phase),
+        "step_enabled": step_enabled,
+    }
+
+
 def _one_answer(
     name: str,
     held: list[tuple[tuple[str, ...], Reference | DeclaredValue]],
@@ -1118,9 +1238,23 @@ def _one_answer(
     """
     from livery.workshop._contract_keys import shown
     from livery.workshop._declaration import DeclaredValue
+    from livery.workshop._fragment_engine import (
+        _evaluate_when,  # pyright: ignore[reportPrivateUsage]
+    )
 
+    guard_data: dict[str, Any] | None = None
     values: dict[str, object] = {}
     for place, answered in held:
+        if isinstance(answered, DeclaredValue) and answered.when:
+            if guard_data is None:
+                guard_data = guard_context(subject)
+            if not _evaluate_when(
+                answered.when,
+                guard_data,
+                f"{name}:{shown(place)}",
+                kind="query",
+            ):
+                continue
         value = (
             answered.value if isinstance(answered, DeclaredValue) else answered(subject)
         )
@@ -1132,6 +1266,8 @@ def _one_answer(
                 f" {listed}"
             )
         values[shown(place)] = value
+    if not values:
+        return _OMITTED
     if len(values) == 1:
         return next(iter(values.values()))
     if spec.combine != UNION:
@@ -1229,7 +1365,9 @@ def answers(
             continue
         held = answered_at(subject, name, declared, query.name)
         if held:
-            found[name] = cast("T", _one_answer(name, held, subject, spec))
+            resolved = _one_answer(name, held, subject, spec)
+            if resolved is not _OMITTED:
+                found[name] = cast("T", resolved)
     return found
 
 

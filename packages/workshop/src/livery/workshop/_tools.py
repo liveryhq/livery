@@ -767,6 +767,38 @@ def try_current_lock(root: Path) -> tuple[Lock | None, str]:
         return None, str(error)
 
 
+_LOCK_SECTION_RE = re.compile(r'^\s*\[tools\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]\s*$')
+_LOCK_VERSION_RE = re.compile(r'^\s*version\s*=\s*["\']([^"\']+)["\']')
+
+
+def locked_tool_versions(root: Path) -> dict[str, str]:
+    """Locked tool versions for *root*, ``toolroom.lock`` overlaying ``uv.lock``."""
+    versions = dict(_uv_lock_versions(root))
+    path = lock_path(root)
+    if not path.is_file():
+        return versions
+    lock, _reason = try_current_lock(root)
+    if lock is not None:
+        for name, entry in lock.tools.items():
+            if entry.version:
+                versions[name] = entry.version
+        return versions
+    current_tool = ""
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        sec = _LOCK_SECTION_RE.match(line)
+        if sec is not None:
+            current_tool = sec.group(1) or sec.group(2) or ""
+            continue
+        if line.lstrip().startswith("["):
+            current_tool = ""
+            continue
+        if current_tool:
+            ver = _LOCK_VERSION_RE.match(line)
+            if ver is not None:
+                versions[current_tool] = ver.group(1)
+    return versions
+
+
 def exclude_newer_setting(root: Path) -> str:
     """Effective toolroom ``exclude-newer`` (falls back to ``[dependencies]``)."""
     explicit = str(

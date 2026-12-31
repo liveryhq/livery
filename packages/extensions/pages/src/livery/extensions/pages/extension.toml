@@ -2,13 +2,11 @@
 # for GitHub Pages and GitLab Pages, refusing on Gitea. The workshop CI
 # compiler synthesizes the per-target Build -> Publish workflow (`pages.yml`
 # on GitHub Actions, single-job `pages: { publish: <path> }` on GitLab 18.2).
-# Read at every mount; its verbs arrive through its plugin.
 
 [extension]
 description = "Pages site-hosting destination: deploys built sites to GitHub Pages and GitLab Pages via declarative host-native CI publishing, refusing on Gitea."
 tags = ["deploy", "web", "docs"]
 api-version = 1
-plugin = "livery.extensions.pages"
 
 [destinations.kinds.site]
 doc = "static site deployment target"

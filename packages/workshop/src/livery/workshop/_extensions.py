@@ -1590,22 +1590,49 @@ def extension_tools(start: Path | None = None) -> dict[str, tuple[str, ...]]:
     declares none here, and the base declares its own in its contract
     file, which the tool requirements read at a site of its own.
     """
+    from livery.workshop._fragment_engine import (
+        _evaluate_when,  # pyright: ignore[reportPrivateUsage]
+    )
+    from livery.workshop._queries import guard_context
+
     active = resolved_targets(start)
     applies = _contributing(active)
+    guard_data: dict[str, Any] | None = None
     found: dict[str, tuple[str, ...]] = {}
     for extension in active:
         declared = _installed_meta(extension)
         if declared is None:
             found[extension] = ()
             continue
-        found[extension] = (
-            *declared.tools,
-            *(
-                text
-                for target in applies.get(extension, ())
-                for text in declared.target_tools.get(target, ())
-            ),
-        )
+        top_tools = declared.tools
+        if top_tools and declared.tools_when:
+            if guard_data is None:
+                guard_data = guard_context(start)
+            if not _evaluate_when(
+                declared.tools_when,
+                guard_data,
+                f"{extension}:toolroom",
+                kind="toolroom",
+            ):
+                top_tools = ()
+        target_reqs: list[str] = []
+        for target in applies.get(extension, ()):
+            reqs = declared.target_tools.get(target, ())
+            if not reqs:
+                continue
+            t_when = declared.target_tools_when.get(target, "")
+            if t_when:
+                if guard_data is None:
+                    guard_data = guard_context(start)
+                if not _evaluate_when(
+                    t_when,
+                    guard_data,
+                    f"{extension}:for.{target}.toolroom",
+                    kind="toolroom",
+                ):
+                    continue
+            target_reqs.extend(reqs)
+        found[extension] = (*top_tools, *target_reqs)
     return found
 
 
@@ -1616,14 +1643,30 @@ def notes_tools(start: Path | None = None) -> dict[str, tuple[str, ...]]:
     them, so no host allowance reaches these tools
     ([livery.workshop._tools.host_allowed][]).
     """
+    from livery.workshop._fragment_engine import (
+        _evaluate_when,  # pyright: ignore[reportPrivateUsage]
+    )
+    from livery.workshop._queries import guard_context
     from livery.workshop._release_notes import RELEASE_NOTES
 
     names = extension_names(start)
     scope = frozenset(names)
+    guard_data: dict[str, Any] | None = None
     found: dict[str, tuple[str, ...]] = {}
     for extension in names:
         declared = _readable(extension, within=scope)
         if declared is not None and RELEASE_NOTES.name in declared.queries:
+            if declared.tools and declared.tools_when:
+                if guard_data is None:
+                    guard_data = guard_context(start)
+                if not _evaluate_when(
+                    declared.tools_when,
+                    guard_data,
+                    f"{extension}:toolroom",
+                    kind="toolroom",
+                ):
+                    found[extension] = ()
+                    continue
             found[extension] = declared.tools
     return found
 

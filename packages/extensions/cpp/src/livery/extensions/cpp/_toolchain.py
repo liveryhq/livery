@@ -14,9 +14,13 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import livery.footman as footman
 from livery.footman import fail
+
+if TYPE_CHECKING:
+    from livery.workshop import Package
 
 #: Windows command shell used to evaluate Visual Studio's `vcvars` batch file.
 SHELL = "cmd.exe"
@@ -111,6 +115,41 @@ def vswhere_path(env: dict[str, str] | None = None) -> Path:
         or r"C:\Program Files (x86)"
     )
     return Path(program_files).joinpath(*VSWHERE)
+
+
+def _first_line(argv: list[str]) -> str:
+    """Return the first stdout line printed by *argv*, or empty on failure."""
+    try:
+        answer = footman.run(argv, nofail=True, recorded=False, timeout=30)
+    except (OSError, footman.TimedOut):
+        return ""
+    lines = (answer.stdout or "").strip().splitlines()
+    return lines[0] if answer.code == 0 and lines else ""
+
+
+def toolchain_arguments() -> tuple[list[str], str]:
+    """Return ``(extra_args, skip_reason)`` for standalone clang tools on this host."""
+    resources = _first_line(["clang", "-print-resource-dir"]) or _first_line(
+        ["cc", "-print-file-name=include"]
+    )
+    if not resources:
+        return [], "no compiler here answers where its builtin headers are"
+    arguments = [f"--extra-arg=-resource-dir={resources.removesuffix('/include')}"]
+    if sys.platform == "darwin":
+        sdk = _first_line(["xcrun", "--show-sdk-path"])
+        if not sdk:
+            return [], "xcrun names no SDK, where this platform keeps its headers"
+        arguments.append(f"--extra-arg=-isysroot{sdk}")
+    return arguments, ""
+
+
+def clang_extra_args(package: Package) -> tuple[str, ...] | None:
+    """Answer ``cpp.clang-extra-args`` for *package*, or print a skip line."""
+    arguments, reason = toolchain_arguments()
+    if reason:
+        print(f"  {package.name}: skips, {reason}")
+        return None
+    return tuple(arguments)
 
 
 def _asked(argv: list[str]) -> str:

@@ -440,6 +440,18 @@ def read_toolchain_receipt(root: Path) -> ToolchainReceipt | None:
     return ToolchainReceipt.from_json(data)
 
 
+def rust_tool_env(
+    root: Path,
+) -> dict[str, Callable[[Path, tuple[Package, ...]], dict[str, str]]]:
+    """Answer ``tool.env`` so ``tools = ['rust']`` steps enter `rust_env`."""
+    del root
+
+    def _provider(ws_root: Path, packages: tuple[Package, ...]) -> dict[str, str]:
+        return rust_env(ws_root, packages=packages or None)
+
+    return {"rust": _provider}
+
+
 def sync_toolchain(ctx: PhaseContext) -> None:
     """Workshop ``sync.rust`` phase entry point."""
     ensure_toolchain_receipt(ctx.root)

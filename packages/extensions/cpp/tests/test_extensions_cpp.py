@@ -621,3 +621,62 @@ def test_cpp_interface_part_rules_and_piece_digesters(tmp_path: Path) -> None:
         b'\nint x;\n"unterm'
     )
     assert discover_packages(root)
+
+
+def test_clang_extra_args_and_toolchain_arguments_discovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sys
+
+    from livery.extensions.cpp import _toolchain
+    from livery.workshop import Package
+
+    pkg = Package(
+        directory=tmp_path / "packages" / "native",
+        path="packages/native",
+        name="acme-native",
+        depends=(),
+        extensions=("cpp",),
+    )
+
+    assert _toolchain._first_line(["no-such-program-anywhere"]) == ""
+    asked = [sys.executable, "-c", "print('first'); print('second')"]
+    assert _toolchain._first_line(asked) == "first"
+
+    monkeypatch.setattr(_toolchain, "_first_line", lambda argv: "")
+    assert _toolchain.toolchain_arguments() == (
+        [],
+        "no compiler here answers where its builtin headers are",
+    )
+    assert _toolchain.clang_extra_args(pkg) is None
+    assert "acme-native: skips, no compiler here" in capsys.readouterr().out
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr(
+        _toolchain,
+        "_first_line",
+        lambda argv: "/opt/clang/include" if "clang" in argv else "",
+    )
+    assert _toolchain.toolchain_arguments() == (
+        [],
+        "xcrun names no SDK, where this platform keeps its headers",
+    )
+
+    monkeypatch.setattr(
+        _toolchain,
+        "_first_line",
+        lambda argv: "/sdk" if argv[0] == "xcrun" else "/res",
+    )
+    assert _toolchain.toolchain_arguments() == (
+        ["--extra-arg=-resource-dir=/res", "--extra-arg=-isysroot/sdk"],
+        "",
+    )
+    assert _toolchain.clang_extra_args(pkg) == (
+        "--extra-arg=-resource-dir=/res",
+        "--extra-arg=-isysroot/sdk",
+    )
+
+    monkeypatch.setattr("sys.platform", "linux")
+    assert _toolchain.toolchain_arguments() == (["--extra-arg=-resource-dir=/res"], "")

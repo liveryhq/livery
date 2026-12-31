@@ -11,7 +11,7 @@ api-version = 1
 # its build writes: the lint reads it after the build configures, and
 # skips a package whose build writes none.
 [phases.lint.clang-tidy]
-main = "livery.extensions.clang.tidy._steps:judge_lint"
+main = ["clang_tidy", "-p", "{compile-commands}", "{cpp.clang-extra-args}", "{arguments}", "{paths}"]
 scope = "package"
 extensions = ["cpp"]
 after = ["build.configure"]

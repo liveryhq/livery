@@ -44,14 +44,17 @@ import inspect
 import os
 import weakref
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from livery import git
 from livery.footman import Group, doc, fail, prog, root_group
-from livery.workshop import _fragments
-from livery.workshop._fragments import Fragment
+from livery.workshop._fragment_engine import (
+    Fragment,
+    normalize_step_fragments,
+    verify_step_fragments,
+)
 
 if TYPE_CHECKING:
     from livery.workshop._categories import CategoryRule
@@ -366,9 +369,16 @@ def register_step(record: StepRecord, *, within: frozenset[str] | None = None) -
             " package step judges the packages whose set holds one it names"
         )
     try:
-        _fragments.verify(record.fragments, record.name)
+        verify_step_fragments(record.fragments, record.name)
     except ValueError as error:
         fail(str(error))
+    if record.fragments:
+        record = replace(
+            record,
+            fragments=normalize_step_fragments(
+                record.fragments, owner=record.extension, step=record.name
+            ),
+        )
     from livery.workshop._categories import known_categories, known_channels
     from livery.workshop._influence import NAMED_SETS
 

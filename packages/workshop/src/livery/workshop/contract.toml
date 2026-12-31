@@ -1864,6 +1864,18 @@ doc = "whether a package step also runs when a package's change is confined to i
 types = ["strs"]
 doc = "the tools the step runs, as the tool profile names them, each required while a package the step judges is present; none when absent"
 
+[contract.extension.phases."*"."*".units]
+types = ["str", "table"]
+doc = "unit enumeration for the step: a function module:function, or a table { query = '<name>', batch = false } expanding {unit} across each scoped package's query answer"
+
+[contract.extension.phases."*"."*".units.batch]
+types = ["bool"]
+doc = "whether all discovered units pass to one tool call (repeating a preceding -flag alongside {unit}) rather than one parallel call per unit; false when absent"
+
+[contract.extension.phases."*"."*".units.query]
+types = ["str"]
+doc = "package-level query name answering the units of each scoped package"
+
 [contract.extension.categories]
 types = ["table"]
 doc = "the categories the extension gives the paths of each package whose set holds it, which a package's own [categories] overrides"
@@ -1900,6 +1912,18 @@ doc = "the only answers the query takes; any answer when absent"
 [contract.extension.queries."*".value]
 types = ["any"]
 doc = "the extension's literal answer to the query"
+
+[contract.extension.queries."*".answer]
+types = ["str"]
+doc = "optional module:function answering a query declared by this same table"
+
+[contract.extension.queries."*".when]
+types = ["str"]
+doc = "guard expression over contract, step_options and step_enabled; when false, this literal answer is omitted"
+
+[contract.extension.toolroom.when]
+types = ["str"]
+doc = "guard expression over contract, step_options and step_enabled; when false, this table's requires are omitted"
 
 [contract.extension.presets]
 types = ["table"]
@@ -2522,6 +2546,12 @@ combine = "livery.workshop._queries:by_extension"
 [queries."package.identity"]
 level = "package"
 combine = "livery.workshop._queries:combine_identity"
+
+# Per-tool runtime environment providers contributed by toolchain extensions,
+# mapping toolroom tool name to a callable ``(root: Path, packages: tuple[Package, ...]) -> Mapping[str, str]``.
+[queries."tool.env"]
+level = "workspace"
+combine = "livery.workshop._queries:merged"
 
 # The base's presets, in the grammar an extension declares one in
 # under the same table of its extension.toml; files belonging to no

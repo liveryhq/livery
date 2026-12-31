@@ -1,7 +1,8 @@
-"""Tests and conformance suite for the ``clippy`` extension."""
+"""Tests and conformance suite for the zero-LOC ``clippy`` extension."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Iterator
 from importlib.metadata import distribution
@@ -12,9 +13,8 @@ import pytest
 
 import livery.extensions.rust as rust
 import livery.footman as footman
-from livery.extensions.clippy import _steps
 from livery.footman import Failed
-from livery.toolroom import Home, Record, Store, StoreError, resolve
+from livery.toolroom import Env, Home, Record, Store, StoreError, ToolReceipt, resolve
 from livery.workshop import Package, PhaseContext, store_home
 from livery.workshop import _steps as registry
 from livery.workshop._extensions import (
@@ -68,7 +68,6 @@ def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
         ensured = store.supply("rust", record.kind, "1.100.1", deployment)
     except (StoreError, OSError):
         return False
-    from livery.toolroom import Env, ToolReceipt
 
     receipt = ToolReceipt(
         tool="rust",
@@ -90,6 +89,29 @@ def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
     return True
 
 
+def _write_fake_rust_receipt(root: Path, bin_dir: Path) -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    cargo = bin_dir / ("cargo.exe" if os.name == "nt" else "cargo")
+    cargo.write_text("", encoding="utf-8")
+    receipt = ToolReceipt(
+        tool="rust",
+        version="1.100.1",
+        host="linux-x64",
+        kind="download",
+        mode="path",
+        digest="sha256:" + "a" * 64,
+        tool_dir=str(bin_dir),
+        paths=(str(bin_dir),),
+        env={},
+        entry_points=(cargo.name,),
+        source="store",
+        answered="",
+        stamp=None,
+    )
+    Env.for_project(root).write_receipts({"rust": receipt}, host="linux-x64")
+    return cargo
+
+
 def _rust_member(root: Path, name: str = "core-rs") -> Package:
     pkg_dir = root / "packages" / name
     (pkg_dir / "src").mkdir(parents=True, exist_ok=True)
@@ -101,9 +123,6 @@ def _rust_member(root: Path, name: str = "core-rs") -> Package:
         "pub fn ok() -> i32 { 1 }\n", encoding="utf-8"
     )
     return Package(pkg_dir, f"packages/{name}", name, (), extensions=("rust",))
-
-
-# --- Refusals and conformance first ---------------------------------------------------
 
 
 def test_distribution_metadata_and_conformance_surface() -> None:
@@ -195,50 +214,27 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
         overridden = cfg.read_text("utf-8")
         assert overridden.count("msrv =") == 1
         assert 'msrv = "1.85"' in overridden
-
-        # Absent contract, non-dict tables, and bad region TOML fall back cleanly.
-        assert _steps._configured_msrv(tmp_path / "missing-ws") == ""
-        non_dict_ws = tmp_path / "non-dict-ws"
-        non_dict_ws.mkdir()
-        (non_dict_ws / "workshop.toml").write_text(CONTRACT, encoding="utf-8")
-        monkeypatch.setattr(_steps, "load_contract", lambda _p: {"toolchain": "bad"})
-        assert _steps._configured_msrv(non_dict_ws) == ""
-        monkeypatch.setattr(
-            _steps, "load_contract", lambda _p: {"toolchain": {"rust": "bad"}}
-        )
-        assert _steps._configured_msrv(non_dict_ws) == ""
-        (non_dict_ws / "clippy.toml").write_text(
-            "# -- workshop: region rules, yours to edit; the render keeps it --\n"
-            "bad = [\n# -- workshop: end rules --\n",
-            encoding="utf-8",
-        )
-        assert _steps._region_toml(non_dict_ws / "clippy.toml", "rules") == {}
+        assert shipped_drift(root) == []
     finally:
         registry.restore(state)
 
 
 def test_clippy_check_and_fix_unit_paths_and_refusals(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: tuple[StepRecord, ...]
 ) -> None:
+    del registered
     root = tmp_path / "ws"
     root.mkdir(parents=True, exist_ok=True)
     (root / "workshop.toml").write_text(
         CONTRACT + 'extensions = ["clippy"]\n', encoding="utf-8"
     )
     pkg = _rust_member(root, "core-rs")
+    record = registry.step_for("lint.clippy")
+    assert record.fix is not None
 
-    _steps.clippy_check(PhaseContext(root=root, packages=()))
+    record.run(PhaseContext(root=root, packages=()))
 
-    fake_cargo = tmp_path / "bin" / "cargo"
-    monkeypatch.setattr(rust, "resolve_rust_tool", lambda r, b: fake_cargo)
-    seen_env_pkgs: list[object] = []
-
-    def _fake_rust_env(_r: Path, *, packages: object = None) -> dict[str, str]:
-        seen_env_pkgs.append(packages)
-        return {}
-
-    monkeypatch.setattr(rust, "rust_env", _fake_rust_env)
-
+    fake_cargo = _write_fake_rust_receipt(root, tmp_path / "bin")
     calls: list[list[str]] = []
 
     def fake_run(argv: list[str], **kwargs: object) -> SimpleNamespace:
@@ -248,10 +244,9 @@ def test_clippy_check_and_fix_unit_paths_and_refusals(
 
     monkeypatch.setattr(footman, "run", fake_run)
 
-    _steps.clippy_check(
+    record.run(
         PhaseContext(root=root, packages=(pkg,), arguments=("-A", "clippy::all"))
     )
-    assert seen_env_pkgs[-1] == (pkg,)
     assert calls[-1] == [
         str(fake_cargo),
         "clippy",
@@ -266,7 +261,7 @@ def test_clippy_check_and_fix_unit_paths_and_refusals(
         "clippy::all",
     ]
 
-    _steps.clippy_fix(PhaseContext(root=root, packages=(pkg,)))
+    record.fix(PhaseContext(root=root, packages=(pkg,)))
     assert calls[-1] == [
         str(fake_cargo),
         "clippy",
@@ -289,13 +284,14 @@ def test_clippy_check_and_fix_unit_paths_and_refusals(
             code=101, stdout="", stderr="warning: eq bool"
         ),
     )
-    with pytest.raises(Failed, match="cargo clippy exited 101"):
-        _steps.clippy_check(PhaseContext(root=root, packages=(pkg,)))
+    with pytest.raises(Failed, match="101"):
+        record.run(PhaseContext(root=root, packages=(pkg,)))
 
 
 def test_live_clippy_warning_fails_and_clean_passes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: tuple[StepRecord, ...]
 ) -> None:
+    del registered
     root = tmp_path / "ws"
     if not _try_provision_rust(root, monkeypatch):
         pytest.skip("rust 1.100.1 is not cached in the offline toolroom store")
@@ -323,9 +319,10 @@ def test_live_clippy_warning_fails_and_clean_passes(
         "}\n",
         encoding="utf-8",
     )
+    record = registry.step_for("lint.clippy")
     ctx = PhaseContext(root=root, packages=(pkg,))
-    with pytest.raises(Failed, match="cargo clippy exited"):
-        _steps.clippy_check(ctx)
+    with pytest.raises(Failed, match="clippy"):
+        record.run(ctx)
 
     lib_rs.write_text("pub fn check(flag: bool) -> bool { flag }\n", encoding="utf-8")
-    _steps.clippy_check(ctx)
+    record.run(ctx)

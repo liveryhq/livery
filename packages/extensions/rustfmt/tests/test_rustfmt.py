@@ -1,4 +1,4 @@
-"""Tests and conformance suite for the ``rustfmt`` extension."""
+"""Tests and conformance suite for the zero-LOC ``rustfmt`` extension."""
 
 from __future__ import annotations
 
@@ -11,11 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import livery.extensions.rust as rust
 import livery.footman as footman
-from livery.extensions.rustfmt import _steps
 from livery.footman import Failed
-from livery.toolroom import Home, Record, Store, StoreError, resolve
+from livery.toolroom import Env, Home, Record, Store, StoreError, ToolReceipt, resolve
 from livery.workshop import Package, PhaseContext, store_home
 from livery.workshop import _steps as registry
 from livery.workshop._extensions import (
@@ -69,7 +67,6 @@ def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
         ensured = store.supply("rust", record.kind, "1.100.1", deployment)
     except (StoreError, OSError):
         return False
-    from livery.toolroom import Env, ToolReceipt
 
     receipt = ToolReceipt(
         tool="rust",
@@ -91,6 +88,29 @@ def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
     return True
 
 
+def _write_fake_rust_receipt(root: Path, bin_dir: Path) -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    cargo = bin_dir / ("cargo.exe" if os.name == "nt" else "cargo")
+    cargo.write_text("", encoding="utf-8")
+    receipt = ToolReceipt(
+        tool="rust",
+        version="1.100.1",
+        host="linux-x64",
+        kind="download",
+        mode="path",
+        digest="sha256:" + "a" * 64,
+        tool_dir=str(bin_dir),
+        paths=(str(bin_dir),),
+        env={},
+        entry_points=(cargo.name,),
+        source="store",
+        answered="",
+        stamp=None,
+    )
+    Env.for_project(root).write_receipts({"rust": receipt}, host="linux-x64")
+    return cargo
+
+
 def _rust_member(root: Path, name: str = "core-rs") -> Package:
     pkg_dir = root / "packages" / name
     (pkg_dir / "src").mkdir(parents=True, exist_ok=True)
@@ -102,9 +122,6 @@ def _rust_member(root: Path, name: str = "core-rs") -> Package:
         "pub fn ok() -> i32 {\n    1\n}\n", encoding="utf-8"
     )
     return Package(pkg_dir, f"packages/{name}", name, (), extensions=("rust",))
-
-
-# --- Refusals and conformance first ---------------------------------------------------
 
 
 def test_distribution_metadata_and_conformance_surface() -> None:
@@ -183,8 +200,9 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
 
 
 def test_format_check_and_fix_unit_paths_and_refusals(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: tuple[StepRecord, ...]
 ) -> None:
+    del registered
     root = tmp_path / "ws"
     root.mkdir(parents=True, exist_ok=True)
     (root / "workshop.toml").write_text(
@@ -192,21 +210,13 @@ def test_format_check_and_fix_unit_paths_and_refusals(
     )
     pkg1 = _rust_member(root, "core-rs")
     pkg2 = _rust_member(root, "cli-rs")
+    record = registry.step_for("format.rustfmt")
+    assert record.fix is not None
 
     # Empty scoped packages skips cleanly.
-    _steps.format_check(PhaseContext(root=root, packages=()))
+    record.run(PhaseContext(root=root, packages=()))
 
-    bin_dir = tmp_path / "rust-bin"
-    bin_dir.mkdir()
-    cargo = bin_dir / "cargo"
-    rustfmt_bin = bin_dir / "rustfmt"
-    monkeypatch.setattr(
-        rust,
-        "resolve_rust_tool",
-        lambda r, b: cargo if b == "cargo" else rustfmt_bin,
-    )
-    monkeypatch.setattr(rust, "rust_toolchain_env", lambda r: {"PATH": ""})
-
+    cargo = _write_fake_rust_receipt(root, tmp_path / "rust-bin")
     calls: list[tuple[list[str], dict[str, str]]] = []
 
     def fake_run(argv: list[str], **kwargs: object) -> SimpleNamespace:
@@ -221,47 +231,25 @@ def test_format_check_and_fix_unit_paths_and_refusals(
 
     monkeypatch.setattr(footman, "run", fake_run)
 
-    # All workspace crates in scope with Cargo.toml present -> --all
-    (root / "Cargo.toml").write_text(
-        '[workspace]\nmembers = ["packages/core-rs", "packages/cli-rs"]\n',
-        encoding="utf-8",
-    )
-    _steps.format_check(
+    record.run(
         PhaseContext(root=root, packages=(pkg1, pkg2), arguments=("--color=always",))
-    )
-    assert calls[-1][0] == [
-        str(cargo),
-        "fmt",
-        "--all",
-        "--check",
-        "--",
-        "--color=always",
-    ]
-    assert str(rustfmt_bin.parent) in calls[-1][1]["PATH"].split(os.pathsep)
-
-    # Already on PATH + scoped subset -> -p core-rs and --fix omits --check
-    monkeypatch.setattr(
-        rust, "rust_toolchain_env", lambda r: {"PATH": str(rustfmt_bin.parent)}
-    )
-    _steps.format_fix(PhaseContext(root=root, packages=(pkg1, pkg2), subset=(pkg1,)))
-    assert calls[-1][0] == [str(cargo), "fmt", "-p", "core-rs"]
-
-    # Named files bypass --all even when root Cargo.toml exists
-    _steps.format_check(
-        PhaseContext(
-            root=root,
-            packages=(pkg1, pkg2),
-            files=("packages/core-rs/src/lib.rs",),
-            catalogue={"packages/core-rs": (("src/lib.rs", "source"),)},
-        )
     )
     assert calls[-1][0] == [
         str(cargo),
         "fmt",
         "-p",
         "core-rs",
+        "-p",
+        "cli-rs",
         "--check",
+        "--",
+        "--color=always",
     ]
+    assert str(cargo.parent) in calls[-1][1]["PATH"].split(os.pathsep)
+
+    # Scoped subset -> -p core-rs and --fix omits --check and trailing --
+    record.fix(PhaseContext(root=root, packages=(pkg1, pkg2), subset=(pkg1,)))
+    assert calls[-1][0] == [str(cargo), "fmt", "-p", "core-rs"]
 
     # Non-zero exit refuses cleanly
     monkeypatch.setattr(
@@ -271,13 +259,14 @@ def test_format_check_and_fix_unit_paths_and_refusals(
             code=1, stdout="Diff in lib.rs\n", stderr=""
         ),
     )
-    with pytest.raises(Failed, match="cargo fmt exited 1"):
-        _steps.format_check(PhaseContext(root=root, packages=(pkg1, pkg2)))
+    with pytest.raises(Failed, match="cargo fmt"):
+        record.run(PhaseContext(root=root, packages=(pkg1, pkg2)))
 
 
 def test_live_rustfmt_refuses_unformatted_and_fix_rewrites_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: tuple[StepRecord, ...]
 ) -> None:
+    del registered
     root = tmp_path / "ws"
     if not _try_provision_rust(root, monkeypatch):
         pytest.skip("rust 1.100.1 is not cached in the offline toolroom store")
@@ -294,10 +283,12 @@ def test_live_rustfmt_refuses_unformatted_and_fix_rewrites_it(
     lib_rs = pkg.directory / "src" / "lib.rs"
     lib_rs.write_text("pub fn   add( a:i32,b : i32)->i32{a+b}\n", encoding="utf-8")
 
+    record = registry.step_for("format.rustfmt")
+    assert record.fix is not None
     ctx = PhaseContext(root=root, packages=(pkg,))
-    with pytest.raises(Failed, match="cargo fmt exited"):
-        _steps.format_check(ctx)
+    with pytest.raises(Failed, match="cargo fmt"):
+        record.run(ctx)
 
-    _steps.format_fix(ctx)
-    _steps.format_check(ctx)
+    record.fix(ctx)
+    record.run(ctx)
     assert "pub fn add(a: i32, b: i32) -> i32 {" in lib_rs.read_text("utf-8")

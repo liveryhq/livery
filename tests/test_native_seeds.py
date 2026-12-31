@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 import livery.tools as tools
-from livery.extensions.clang.tidy import _steps as clang_tidy
 from livery.workshop import Package, PhaseContext, try_deployed_tool
 from livery.workshop import _steps as registry
 
@@ -191,6 +190,15 @@ def test_a_tidy_finding_in_a_seeded_member_turns_the_gate_red(
     cmake_build.gate_build(package, tmp_path)
     database = answer(package, COMPILE_COMMANDS)
     assert database is not None and database.is_file()
-    with pytest.raises(BaseException, match="clang-tidy found something") as caught:
-        clang_tidy.run_lint(package, (source,), database)
+    rel_src = source.relative_to(destination).as_posix()
+    with pytest.raises(BaseException, match="clang-tidy") as caught:
+        registry.step_for("lint.clang-tidy").run(
+            PhaseContext(
+                root=tmp_path,
+                packages=(package,),
+                package=package,
+                files=(f"{package.path}/{rel_src}",),
+                catalogue={package.path: ((rel_src, "source"),)},
+            )
+        )
     assert "branch" in str(caught.value) or "bugprone" in str(caught.value)

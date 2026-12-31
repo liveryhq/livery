@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import re
 import tempfile
 import threading
@@ -23,7 +24,7 @@ from livery.workshop._categories import (
     matches,
 )
 from livery.workshop._composition import extension_set
-from livery.workshop._fragments import Fragment, package_fragment
+from livery.workshop._fragment_engine import Fragment, package_fragment
 from livery.workshop._packages import Package
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import (
@@ -539,6 +540,45 @@ def _entries_name_defined_tasks(subject: Subject) -> list[Violation]:
     return violations
 
 
+def _tool_provides_binary(required_tools: set[str], binary: str) -> bool:
+    """Whether *binary* is named directly or provided by *required_tools*."""
+    if binary in required_tools:
+        return True
+    records_dir = next(
+        (
+            anc / "packages" / "toolroom-registry" / "records"
+            for anc in Path(__file__).resolve().parents
+            if (anc / "packages" / "toolroom-registry" / "records").is_dir()
+        ),
+        None,
+    )
+    if records_dir is None:
+        return False
+    for tool_name in sorted(required_tools):
+        rec_path = records_dir / f"{tool_name}.jsonl"
+        if not rec_path.is_file():
+            continue
+        try:
+            with rec_path.open(encoding="utf-8") as handle:
+                header = json.loads(handle.readline())
+        except Exception:
+            continue
+        layouts: list[object] = [header.get("layout")]
+        host_layouts = header.get("host_layouts")
+        if isinstance(host_layouts, dict):
+            layouts.extend(host_layouts.values())
+        for layout in layouts:
+            if not isinstance(layout, dict):
+                continue
+            eps = layout.get("entry_points")
+            if not isinstance(eps, list):
+                continue
+            for ep in eps:
+                if Path(str(ep)).name.removesuffix(".exe") == binary:
+                    return True
+    return False
+
+
 def _words_are_answerable(subject: Subject) -> list[Violation]:
     from livery.toolroom import Requirement
     from livery.workshop._contract_keys import shown
@@ -559,7 +599,7 @@ def _words_are_answerable(subject: Subject) -> list[Violation]:
             required_tools = {
                 Requirement.parse(entry, site=where).name for entry in record.tools
             }
-            if words.tool not in required_tools:
+            if not _tool_provides_binary(required_tools, words.tool):
                 reasons.append(
                     f"runs {words.tool}, which its tools do not name"
                     f" ({', '.join(record.tools) or 'none'}); a step runs a tool"

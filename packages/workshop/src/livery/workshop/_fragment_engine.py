@@ -43,7 +43,7 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
@@ -52,6 +52,9 @@ from livery.footman import fail, prog
 
 PACKAGE_PREFIX = "package/"
 """The target prefix that names a path inside each package of the owner."""
+
+PROJECT_FILES = ("pyproject.toml", ".vscode/settings.json", ".vscode/extensions.json")
+"""The root project files a step's `[phases.<phase>.<step>.fragments]` may address."""
 
 RENDERED_MANIFEST = ".workshop-rendered"
 """The receipt file, name to digest, at the root and in each package."""
@@ -129,6 +132,19 @@ class Fragment:
     contributes: bool = False
     once: bool = False
     when: str = ""
+    executable: bool = False
+    extensions: tuple[str, ...] = ()
+    step: str = ""
+
+    @property
+    def file(self) -> str:
+        """Target path without the ``package/`` prefix."""
+        return self.target.removeprefix(PACKAGE_PREFIX)
+
+    @property
+    def text(self) -> str:
+        """Inline template source alias for step-contributed fragments."""
+        return self.content
 
     @property
     def ref(self) -> str:
@@ -234,11 +250,174 @@ def _resolve(fragments: Sequence[Fragment], order: Sequence[str]) -> list[Fragme
     return list(fragments)
 
 
-def _targets(fragment: Fragment, packages: Mapping[str, Sequence[str]]) -> list[str]:
+def step_fragment(
+    file: str,
+    text: str,
+    extensions: tuple[str, ...] = (),
+    *,
+    owner: str = "",
+    step: str = "",
+) -> Fragment:
+    """Build a `Fragment` from a ``[phases.<phase>.<step>.fragments]`` entry."""
+    target = f"{PACKAGE_PREFIX}{file}" if extensions else file
+    contributes = not extensions and file in (
+        ".vscode/settings.json",
+        ".vscode/extensions.json",
+    )
+    when = f"step_enabled[{step!r}]" if step else ""
+    return Fragment(
+        owner=owner,
+        name=f"step {step} {file}" if step else file,
+        target=target,
+        content=text,
+        contributes=contributes,
+        when=when,
+        extensions=extensions,
+        step=step,
+    )
+
+
+def verify_step_fragments(fragments: tuple[Fragment, ...], step: str) -> None:
+    """Refuse a step fragment naming a file the render does not write.
+
+    Raises:
+        ValueError: naming the step, the file, and the files a step
+            fragment may address.
+    """
+    for fragment in fragments:
+        raw_file = fragment.file
+        if raw_file in PROJECT_FILES:
+            if fragment.extensions:
+                raise ValueError(
+                    f"step {step!r}: a fragment for {raw_file} applies to"
+                    " the whole workspace and names no extension"
+                )
+            continue
+        if fragment.extensions:
+            continue
+        raise ValueError(
+            f"step {step!r}: a fragment for {raw_file!r} names a file the"
+            f" render does not write; the project files are"
+            f" {', '.join(PROJECT_FILES)}, and a fragment that names extensions is"
+            " rendered in each package whose set holds one"
+        )
+
+
+def normalize_step_fragments(
+    fragments: tuple[Fragment, ...], *, owner: str, step: str
+) -> tuple[Fragment, ...]:
+    """Bind *owner*, *step*, and ``step_enabled[...]`` guard onto step fragments."""
+    return tuple(
+        step_fragment(
+            fragment.file,
+            fragment.content,
+            extensions=fragment.extensions,
+            owner=owner,
+            step=step,
+        )
+        for fragment in fragments
+    )
+
+
+def _render_lenient(text: str, data: Mapping[str, Any]) -> str:
+    """Render *text* with *data* using lenient undefined handling for probes."""
+    import minijinja
+
+    from livery.workshop._queries import materialize_for_template
+
+    environment = minijinja.Environment(
+        keep_trailing_newline=True, undefined_behavior="lenient"
+    )
+    plain = json.loads(json.dumps(materialize_for_template(data, text), default=str))
+    return environment.render_str(text, **plain)
+
+
+def compose_project(
+    data: Mapping[str, Any], *, owners: Collection[str] | None = None
+) -> dict[str, str]:
+    """Each project file's composed step fragments, by file, in step-name order."""
+    from livery.workshop._steps import steps_by_name
+
+    found: dict[str, str] = dict.fromkeys(PROJECT_FILES, "")
+    steps = steps_by_name()
+    for name in sorted(steps):
+        record = steps[name]
+        if owners is not None and record.extension not in owners:
+            continue
+        for fragment in record.fragments:
+            if not fragment.extensions and fragment.file in PROJECT_FILES:
+                rendered = _render_lenient(fragment.content, data)
+                if found[fragment.file] and not found[fragment.file].endswith("\n\n"):
+                    found[fragment.file] += "\n"
+                found[fragment.file] += rendered
+    return found
+
+
+def package_files() -> tuple[str, ...]:
+    """The per-package files the registered steps' fragments render, sorted."""
+    from livery.workshop._steps import steps_by_name
+
+    return tuple(
+        sorted(
+            {
+                fragment.file
+                for record in steps_by_name().values()
+                for fragment in record.fragments
+                if fragment.extensions
+            }
+        )
+    )
+
+
+def package_fragment(
+    extensions: tuple[str, ...],
+    file: str,
+    *,
+    owners: Collection[str] | None = None,
+) -> tuple[str, str] | None:
+    """Fragment text and step name rendered as *file* for a package's *extensions*."""
+    from livery.workshop._steps import steps_by_name
+
+    held = set(extensions)
+    steps = steps_by_name()
+    for name in sorted(steps):
+        record = steps[name]
+        if owners is not None and record.extension not in owners:
+            continue
+        for fragment in record.fragments:
+            if fragment.file == file and held & set(fragment.extensions):
+                return fragment.content, name
+    return None
+
+
+def compose_package(
+    extensions: tuple[str, ...], file: str, data: Mapping[str, Any]
+) -> str | None:
+    """*file* rendered for a package holding *extensions*; None when no step owns it."""
+    found = package_fragment(extensions, file)
+    if found is None:
+        return None
+    text, _step = found
+    return _render_lenient(text, data)
+
+
+def _targets(
+    fragment: Fragment,
+    packages: Mapping[str, Sequence[str]],
+    member_extensions: Mapping[str, Sequence[str]] | None = None,
+) -> list[str]:
     """The root-relative paths *fragment* renders into."""
     if not fragment.target.startswith(PACKAGE_PREFIX):
         return [fragment.target]
     inner = fragment.target.removeprefix(PACKAGE_PREFIX)
+    if fragment.extensions:
+        source_map = packages if member_extensions is None else member_extensions
+        wanted = frozenset(fragment.extensions)
+        return [
+            f"{package}/{inner}"
+            for package, extensions in sorted(source_map.items())
+            if wanted.intersection(extensions)
+        ]
     return [
         f"{package}/{inner}"
         for package, extensions in sorted(packages.items())
@@ -776,13 +955,20 @@ def _splice(rendered: str, committed: str) -> str:
     return "\n".join(out)
 
 
-def _evaluate_when(expr: str, data: Mapping[str, Any], ref: str) -> bool:
-    """Evaluate a fragment's `when` guard expression against *data*.
+def _evaluate_when(
+    expr: str,
+    data: Mapping[str, Any],
+    ref: str,
+    *,
+    kind: str = "fragment",
+) -> bool:
+    """Evaluate a `when` guard expression against *data*.
 
     Supports bare answer/variable names (kebab-case normalised to
-    snake_case), ``not`` / ``!``, ``and`` / ``or``, and comparisons
-    (``==``, ``!=``, ``in``, ``not in``) against scalar or tuple/list
-    literals. Missing variables evaluate to ``None`` (falsy).
+    snake_case), subscript lookups on mappings and sequences, ``not`` /
+    ``!``, ``and`` / ``or``, and comparisons (``==``, ``!=``, ``in``,
+    ``not in``) against scalar, dict, or tuple/list literals. Missing
+    variables and missing subscript keys evaluate to ``None`` (falsy).
     """
     text = expr.strip()
     if not text:
@@ -799,22 +985,46 @@ def _evaluate_when(expr: str, data: Mapping[str, Any], ref: str) -> bool:
     try:
         tree = ast.parse(text, mode="eval")
     except SyntaxError as error:
-        fail(f"fragment {ref}: invalid `when` guard {expr!r}: {error.msg}")
+        fail(f"{kind} {ref}: invalid `when` guard {expr!r}: {error.msg}")
 
     def eval_node(node: ast.AST) -> Any:
         if isinstance(node, ast.Constant):
             return node.value
         if isinstance(node, ast.Name):
             return data.get(node.id)
+        if isinstance(node, ast.Subscript):
+            base = eval_node(node.value)
+            key = eval_node(node.slice)
+            if isinstance(base, Mapping):
+                return base.get(key)
+            if isinstance(base, tuple | list) and isinstance(key, int):
+                return base[key] if -len(base) <= key < len(base) else None
+            return None
+        if isinstance(node, ast.Dict):
+            return {
+                eval_node(k): eval_node(v)
+                for k, v in zip(node.keys, node.values, strict=True)
+                if k is not None
+            }
         if isinstance(node, ast.Tuple | ast.List):
             return tuple(eval_node(item) for item in node.elts)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return not bool(eval_node(node.operand))
         if isinstance(node, ast.BoolOp):
             if isinstance(node.op, ast.And):
-                return all(bool(eval_node(v)) for v in node.values)
+                last_and: Any = True
+                for v in node.values:
+                    last_and = eval_node(v)
+                    if not last_and:
+                        return last_and
+                return last_and
             if isinstance(node.op, ast.Or):
-                return any(bool(eval_node(v)) for v in node.values)
+                last_or: Any = False
+                for v in node.values:
+                    last_or = eval_node(v)
+                    if last_or:
+                        return last_or
+                return last_or
         if isinstance(node, ast.Compare):
             left = eval_node(node.left)
             for op, comparator in zip(node.ops, node.comparators, strict=True):
@@ -828,6 +1038,8 @@ def _evaluate_when(expr: str, data: Mapping[str, Any], ref: str) -> bool:
                         ok = isinstance(left, str) and left in right
                     elif isinstance(right, tuple | list):
                         ok = left in cast("tuple[object, ...] | list[object]", right)
+                    elif isinstance(right, Mapping):
+                        ok = left in right
                     else:
                         ok = False
                 elif isinstance(op, ast.NotIn):
@@ -837,17 +1049,17 @@ def _evaluate_when(expr: str, data: Mapping[str, Any], ref: str) -> bool:
                         ok = left not in cast(
                             "tuple[object, ...] | list[object]", right
                         )
+                    elif isinstance(right, Mapping):
+                        ok = left not in right
                     else:
                         ok = True
                 else:
-                    fail(
-                        f"fragment {ref}: unsupported operator in `when` guard {expr!r}"
-                    )
+                    fail(f"{kind} {ref}: unsupported operator in `when` guard {expr!r}")
                 if not ok:
                     return False
                 left = right
             return True
-        fail(f"fragment {ref}: unsupported expression in `when` guard {expr!r}")
+        fail(f"{kind} {ref}: unsupported expression in `when` guard {expr!r}")
 
     return bool(eval_node(tree.body))
 
@@ -908,6 +1120,7 @@ def plan(
     data: Mapping[str, Any],
     *,
     packages: Mapping[str, Sequence[str]] | None = None,
+    member_extensions: Mapping[str, Sequence[str]] | None = None,
     package_data: Mapping[str, Mapping[str, Any]] | None = None,
     overrides: Mapping[str, frozenset[str]] | None = None,
     requires: Mapping[str, Sequence[str]] | None = None,
@@ -925,6 +1138,8 @@ def plan(
             also sees `package`, the package's path.
         packages: Each package's path, relative to the root, to the
             extensions it lists.
+        member_extensions: Optional direct member extension map per package
+            path used when targeting `extensions`-scoped step fragments.
         package_data: Render data for one package's files, by its
             path: what differs per package, such as its name and its
             release baseline.
@@ -954,7 +1169,7 @@ def plan(
     state = _PlanRenderState(data, package_data)
     grouped: dict[str, list[Fragment]] = {}
     for fragment in _resolve(fragments, order):
-        for raw_path in _targets(fragment, packaged):
+        for raw_path in _targets(fragment, packaged, member_extensions):
             needs_when = bool(fragment.when)
             needs_path_render = "{{" in raw_path or "{%" in raw_path
             if needs_when or needs_path_render:
@@ -968,17 +1183,27 @@ def plan(
             else:
                 path = raw_path
             grouped.setdefault(path, []).append(fragment)
+    from livery.workshop._regions import regions_in
+
     outputs: list[Output] = []
     empty_contrib: dict[str, Any] = {"contributed": {}, "contributed_entries": ""}
     for path, members in sorted(grouped.items()):
-        members.sort(key=lambda fragment: rank[fragment.owner])
+        members.sort(key=lambda fragment: (rank[fragment.owner], fragment.step))
         package = _package_of(path, packaged)
         kept_members = [fragment for fragment in members if not fragment.once]
         once_members = [fragment for fragment in members if fragment.once]
         if once_members and not kept_members:
             winner = _resolve_once_members(path, once_members, override_map)
             if not include_once:
-                outputs.append(Output(path, b"", (winner.ref,), once=True))
+                outputs.append(
+                    Output(
+                        path,
+                        b"",
+                        (winner.ref,),
+                        once=True,
+                        executable=winner.executable,
+                    )
+                )
                 continue
             source = winner.source
             if (
@@ -992,11 +1217,33 @@ def plan(
                 if not winner.when and not text.strip():
                     continue
                 body = text.encode("utf-8")
-            outputs.append(Output(path, body, (winner.ref,), once=True))
+            outputs.append(
+                Output(
+                    path,
+                    body,
+                    (winner.ref,),
+                    once=True,
+                    executable=winner.executable,
+                )
+            )
             continue
         active = kept_members if kept_members else members
+        committed = root / path
+        committed_text: str | None = None
+        committed_regions: dict[str, str] = {}
         contributions = [fragment for fragment in active if fragment.contributes]
         templates = [fragment for fragment in active if not fragment.contributes]
+        needs_regions_var = any(
+            "regions" in state.template_source(t, package)
+            for t in templates
+            if t.dynamic is None
+        )
+        if needs_regions_var and committed.is_file():
+            committed_text = committed.read_text(encoding="utf-8")
+            if _REGION_SENTINEL in committed_text:
+                committed_regions = {
+                    r.name: r.content for r in regions_in(committed_text)
+                }
         single_template_source = (
             state.template_source(templates[0], package)
             if len(templates) == 1 and templates[0].dynamic is None
@@ -1029,32 +1276,48 @@ def plan(
                 extra={
                     "contributed": merged,
                     "contributed_entries": _entries(merged),
+                    "regions": committed_regions,
                 },
             )
         else:
             if composition(path) == "whole" and len(active) > 1:
-                winners = _nearest_owners([f.owner for f in active], reqs)
-                winning = [f for f in active if f.owner in winners]
-                if len(winning) == 1:
-                    active = winning
+                if all(f.step for f in active):
+                    active = [min(active, key=lambda f: f.step)]
                 else:
-                    competing = winning if winning else active
-                    names = " and ".join(fragment.ref for fragment in competing)
-                    fail(
-                        f"{path} has one owner, and {names} both render it;"
-                        " neither requires the other"
-                    )
+                    winners = _nearest_owners([f.owner for f in active], reqs)
+                    winning = [f for f in active if f.owner in winners]
+                    if len(winning) == 1:
+                        active = winning
+                    else:
+                        competing = winning if winning else active
+                        names = " and ".join(fragment.ref for fragment in competing)
+                        fail(
+                            f"{path} has one owner, and {names} both render it;"
+                            " neither requires the other"
+                        )
+            render_extra = {**empty_contrib, "regions": committed_regions}
             parts = [
-                (fragment, state.render(fragment, package, extra=empty_contrib))
+                (fragment, state.render(fragment, package, extra=render_extra))
                 for fragment in active
             ]
             text = _compose(path, parts, requires=reqs)
         if _REGION_SENTINEL in text:
-            committed = root / path
-            if committed.is_file():
-                text = _splice(text, committed.read_text(encoding="utf-8"))
+            if committed_text is None and committed.is_file():
+                committed_text = committed.read_text(encoding="utf-8")
+            if committed_text is not None:
+                text = _splice(text, committed_text)
         outputs.append(
-            Output(path, text.encode(), tuple(fragment.ref for fragment in active))
+            Output(
+                path,
+                text.encode(),
+                tuple(
+                    f"{fragment.owner}:step {fragment.step} {package}"
+                    if (fragment.step and fragment.extensions and package)
+                    else fragment.ref
+                    for fragment in active
+                ),
+                executable=any(fragment.executable for fragment in active),
+            )
         )
     return tuple(outputs)
 

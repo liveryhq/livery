@@ -47,7 +47,8 @@ value = ["detachhead.basedpyright"]
 # Off unless the workspace turns it on in its root contract:
 # [phases.typecomplete.basedpyright] enabled = true.
 [phases.typecomplete.basedpyright]
-main = "livery.extensions.basedpyright._steps:judge_typecomplete"
+main = ["basedpyright", "{arguments}", "--verifytypes={unit}", "--ignoreexternal"]
+units = { query = "public-modules" }
 enabled = false
 extensions = ["python"]
 tools = ["basedpyright"]

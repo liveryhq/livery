@@ -6,12 +6,10 @@ tags = ["rust", "linter"]
 api-version = 1
 requires = ["rust"]
 
-[fragments."clippy.toml"]
-render = "livery.extensions.clippy._steps:render_clippy_toml"
-
 [phases.lint.clippy]
-main = "livery.extensions.clippy._steps:clippy_check"
-fix = "livery.extensions.clippy._steps:clippy_fix"
+main = ["cargo", "{rust.unstable-args}", "clippy", "--locked", "--all-targets", "-p", "{unit}", "--", "-D", "warnings", "{arguments}"]
+fix = ["cargo", "{rust.unstable-args}", "clippy", "--fix", "--allow-dirty", "--allow-staged", "--locked", "--all-targets", "-p", "{unit}", "--", "-D", "warnings", "{arguments}"]
+units = { query = "rust.crates", batch = true }
 extensions = ["rust"]
 tools = ["rust"]
 
