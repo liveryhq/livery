@@ -17,7 +17,7 @@ import os
 import re
 import tempfile
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -44,6 +44,10 @@ DEFAULT_BATCH_WINDOW_SECONDS = 10
 #: Upper bound on ``[queue] batch-window-seconds``.
 MAX_BATCH_WINDOW_SECONDS = 60
 
+#: Default bounded startup window (seconds) within which a pushed batch's CI
+#: workflow run must appear before the stuck batch expires and re-synthesizes.
+DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS = 300
+
 #: Git-stored state series holding the active batch slot list.
 QUEUE_STATE = git.Series("queue/state", window=50, ci_only=False)
 
@@ -67,6 +71,75 @@ _MAX_EVICTIONS = 50
 
 #: Maximum recent known-red synthesized trees retained in ``refs/workshop/queue/state``.
 _MAX_RED_TREES = 50
+
+#: Manifest and CI filenames that disqualify a path from the pure prose/docs fast lane.
+_NON_PROSE_FILENAMES: frozenset[str] = frozenset(
+    {
+        ".gitlab-ci.yml",
+        ".workshop-rendered",
+        "CODEOWNERS",
+        "Cargo.lock",
+        "Cargo.toml",
+        "extension.toml",
+        "package-lock.json",
+        "package.json",
+        "pnpm-lock.yaml",
+        "pyproject.toml",
+        "setup.sh",
+        "toolroom.lock",
+        "uv.lock",
+        "workshop.toml",
+    }
+)
+
+#: Code, script, and manifest extensions excluded from the pure prose/docs fast lane.
+_NON_PROSE_SUFFIXES: tuple[str, ...] = (
+    ".bash",
+    ".bat",
+    ".c",
+    ".cc",
+    ".cjs",
+    ".cmd",
+    ".cpp",
+    ".go",
+    ".h",
+    ".hpp",
+    ".js",
+    ".jsx",
+    ".lock",
+    ".mjs",
+    ".ps1",
+    ".py",
+    ".pyi",
+    ".rs",
+    ".sh",
+    ".toml",
+    ".ts",
+    ".tsx",
+    ".zsh",
+)
+
+
+def is_prose_only_path(path: str) -> bool:
+    """True if *path* is pure prose/docs (``notes/**``, ``docs/**``, ``*.md``)."""
+    cleaned = path.strip().replace("\\", "/").lstrip("/")
+    if not cleaned:
+        return False
+    basename = PurePosixPath(cleaned).name
+    lowered = cleaned.lower()
+    if basename in _NON_PROSE_FILENAMES or lowered.endswith(_NON_PROSE_SUFFIXES):
+        return False
+    return cleaned.startswith(("notes/", "docs/")) or lowered.endswith(".md")
+
+
+def is_prose_only_paths(paths: Iterable[str]) -> bool:
+    """Whether *paths* is non-empty and every entry satisfies `is_prose_only_path`."""
+    saw_any = False
+    for path in paths:
+        saw_any = True
+        if not is_prose_only_path(path):
+            return False
+    return saw_any
 
 
 def store_series(root: Path) -> tuple[git.Series | git.Keyed, ...]:
@@ -1474,29 +1547,77 @@ class GitBatchBuilder:
         res = git.call(self._root, "cat-file", "-e", f"{sha}^{{commit}}")
         return res.code == 0
 
-    def _ensure_commit(self, sha: str, ref: str = "") -> None:
-        """Fetch *ref* (or *sha*) from ``self._remote`` if *sha* is missing locally."""
+    def _ensure_commit(self, sha: str, ref: str = "") -> bool:
+        """Fetch *ref* (or *sha*) if *sha* is missing locally; True when present."""
+        if self._has_object(sha):
+            return True
+        if ref:
+            res = git.call(self._root, "fetch", "--no-tags", self._remote, ref)
+            if res.code == 0 and self._has_object(sha):
+                return True
+        if sha:
+            res_sha = git.call(self._root, "fetch", "--no-tags", self._remote, sha)
+            if res_sha.code == 0 and self._has_object(sha):
+                return True
+        return self._has_object(sha)
+
+    def _require_commit(self, sha: str, ref: str = "") -> None:
+        """Ensure *sha* is fetched cleanly or raise `git.GitError` before merge-tree."""
         if self._has_object(sha):
             return
+        last_error = ""
         if ref:
             res = git.call(self._root, "fetch", "--no-tags", self._remote, ref)
             if res.code == 0 and self._has_object(sha):
                 return
+            if res.code != 0:
+                detail = (res.stderr or res.stdout).strip()
+                last_error = detail or f"git fetch {ref} exited {res.code}"
         if sha:
-            git.call(self._root, "fetch", "--no-tags", self._remote, sha)
+            res_sha = git.call(self._root, "fetch", "--no-tags", self._remote, sha)
+            if res_sha.code == 0 and self._has_object(sha):
+                return
+            if res_sha.code != 0:
+                detail = (res_sha.stderr or res_sha.stdout).strip()
+                last_error = detail or f"git fetch {sha} exited {res_sha.code}"
+        target = ref or sha or "<empty>"
+        raise git.GitError(
+            last_error or f"commit {sha[:12] or target} missing after fetch"
+        )
+
+    def changed_paths(
+        self, base_sha: str, pr: PullRequest, *, head_ref: str = ""
+    ) -> frozenset[str] | None:
+        """Return paths changed by *pr* from *base_sha*, or ``None`` if unavailable."""
+        if not base_sha or not pr.head_sha:
+            return None
+        base_ref = f"refs/heads/{pr.base_branch}" if pr.base_branch else ""
+        resolved_head_ref = head_ref or (
+            f"refs/heads/{pr.head_branch}" if pr.head_branch and not pr.is_fork else ""
+        )
+        if not self._ensure_commit(base_sha, base_ref):
+            return None
+        if not self._ensure_commit(pr.head_sha, resolved_head_ref):
+            return None
+        res = git.call(self._root, "diff", "--name-only", f"{base_sha}...{pr.head_sha}")
+        if res.code != 0:
+            return None
+        return frozenset(
+            line.strip() for line in res.stdout.splitlines() if line.strip()
+        )
 
     def is_up_to_date(self, base_sha: str, pr: PullRequest) -> bool:
         """True when *base_sha* is an ancestor of *pr.head_sha*."""
         if not base_sha or not pr.head_sha:
             return False
-        self._ensure_commit(
+        if not self._ensure_commit(
             base_sha, f"refs/heads/{pr.base_branch}" if pr.base_branch else ""
-        )
+        ):
+            return False
         head_ref = (
             f"refs/heads/{pr.head_branch}" if pr.head_branch and not pr.is_fork else ""
         )
-        self._ensure_commit(pr.head_sha, head_ref)
-        if not self._has_object(base_sha) or not self._has_object(pr.head_sha):
+        if not self._ensure_commit(pr.head_sha, head_ref):
             return False
         res = git.call(self._root, "merge-base", "--is-ancestor", base_sha, pr.head_sha)
         return res.code == 0
@@ -1578,15 +1699,15 @@ class GitBatchBuilder:
     ) -> SynthesizedBatch | ConflictResult:
         """Synthesize *members* onto *base_sha* purely in ``.git/objects``."""
         del upstream_members
-        self._ensure_commit(base_sha, f"refs/heads/{base_branch}")
+        self._require_commit(base_sha, f"refs/heads/{base_branch}")
         true_main = main_sha or base_sha
         if main_sha and main_sha != base_sha:
-            self._ensure_commit(main_sha, f"refs/heads/{main_branch}")
+            self._require_commit(main_sha, f"refs/heads/{main_branch}")
         tip = base_sha
         built_members: list[BatchMember] = []
         for member in members:
             ref = head_ref(member.number) if head_ref is not None else ""
-            self._ensure_commit(member.head_sha, ref)
+            self._require_commit(member.head_sha, ref)
             mb_res = git.call(self._root, "merge-base", true_main, member.head_sha)
             mb = mb_res.stdout.strip() if mb_res.code == 0 else ""
             tree, reason, conflict_paths = self._merge_step(
@@ -1663,6 +1784,7 @@ class FakeBatchBuilder:
         base_conflicts: Sequence[int] = (),
         cross_conflicts: Sequence[tuple[int, int]] = (),
         behind_prs: Sequence[int] = (),
+        pr_paths: Mapping[int, Sequence[str]] | None = None,
         on_push: Callable[[str, str, tuple[BatchMember, ...]], str] | None = None,
         tree_for: Callable[[str, tuple[BatchMember, ...]], str] | None = None,
     ) -> None:
@@ -1671,12 +1793,23 @@ class FakeBatchBuilder:
             (min(a, b), max(a, b)) for a, b in cross_conflicts
         }
         self.behind_prs: set[int] = set(behind_prs)
+        self.pr_paths: dict[int, tuple[str, ...]] = {
+            num: tuple(paths) for num, paths in (pr_paths or {}).items()
+        }
         self._on_push = on_push
         self._tree_for = tree_for
         self.pushed_branches: list[tuple[str, str]] = []
         self.deleted_branches: list[str] = []
         self.synthesize_calls: list[tuple[str, tuple[int, ...]]] = []
         self._pending_members: dict[str, tuple[BatchMember, ...]] = {}
+
+    def changed_paths(
+        self, base_sha: str, pr: PullRequest, *, head_ref: str = ""
+    ) -> frozenset[str] | None:
+        """Return configured changed paths for *pr*, or ``None`` if unspecified."""
+        del base_sha, head_ref
+        configured = self.pr_paths.get(pr.number)
+        return frozenset(configured) if configured is not None else None
 
     def is_up_to_date(self, base_sha: str, pr: PullRequest) -> bool:
         """True unless *pr.number* is marked behind."""

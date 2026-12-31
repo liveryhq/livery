@@ -74,7 +74,7 @@ render, env, and lodge items live in
 
 ### Phase 2: `livery.git` `StateStore` concurrency, vanished-ref resilience, tree-OID reuse, and `drop` guards
 
-- Status: pending
+- Status: done
 - Depends on: Phase 1
 - Deliverables:
   - **Vanished-ref retry in `_fetch_group` (`G4`):** In

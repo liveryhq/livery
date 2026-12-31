@@ -540,10 +540,15 @@ def test_a_store_write_and_delete_refuse_naming_a_lock_held_past_the_wait(
     assert git.drop(store, LOCAL).startswith(f"delete refused: {lock} stayed locked")
     assert set(git.read(store, LOCAL).files or {}) == {"a"}
     lock.unlink()
-    # The scratch ref every commit is built on, shared by every series.
-    scratch = _hold(work, store_module.IMPORT_REF)
+    # A locked per-attempt scratch ref fails cleanly with the lock's reason.
+    pinned_scratch = store_module.IMPORT_REF
+    monkeypatch.setattr(
+        store_module, "_scratch_ref", lambda suffix="": pinned_scratch.encode("ascii")
+    )
+    scratch = _hold(work, pinned_scratch)
     why = git.put(store, LOCAL, {"c": "{}"}, message="c")
     assert why.startswith(f"the commit could not be written: {scratch} stayed locked")
+    scratch.unlink()
 
 
 def test_a_ref_write_waits_for_a_lock_released_within_the_wait(

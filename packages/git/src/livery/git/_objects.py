@@ -584,7 +584,16 @@ def tree_entries(repo: Repo, sha: bytes) -> dict[str, bytes]:
 
     Walks only tree objects; no blob is read or decompressed.
     """
-    entries: dict[str, bytes] = {}
+    return {path: oid for path, (_mode, oid) in tree_mode_entries(repo, sha).items()}
+
+
+def tree_mode_entries(repo: Repo, sha: bytes) -> dict[str, tuple[int, bytes]]:
+    """Map every non-directory entry path in tree *sha* to ``(mode, hex_oid)``.
+
+    Walks only tree objects; no blob is read or decompressed, and gitlinks
+    (submodules) are skipped so every returned entry is an in-repo object.
+    """
+    entries: dict[str, tuple[int, bytes]] = {}
     stack: list[tuple[str, Tree]] = [("", tree_at(repo, sha))]
     while stack:
         prefix, tree = stack.pop()
@@ -593,7 +602,9 @@ def tree_entries(repo: Repo, sha: bytes) -> dict[str, bytes]:
             if stat.S_ISDIR(mode):
                 stack.append((path + "/", tree_at(repo, child)))
                 continue
-            entries[path] = bytes(child)
+            if S_ISGITLINK(mode):
+                continue
+            entries[path] = (mode, bytes(child))
     return entries
 
 
@@ -668,7 +679,7 @@ def read_blob(repo: Repo, oid: bytes) -> bytes:
 
 def root_commit_from_entries(
     repo: Repo,
-    entries: Mapping[str, bytes],
+    entries: Mapping[str, bytes | tuple[int, bytes]],
     new_files: Mapping[str, bytes],
     message: str,
     *,
@@ -678,25 +689,33 @@ def root_commit_from_entries(
     """Write a root commit reusing existing blob OIDs in *entries* plus *new_files*.
 
     Paths in *new_files* write new `Blob` objects (overriding any same path in
-    *entries*); paths only in *entries* link their existing blob OIDs directly
-    into the tree without reading, re-hashing, or rewriting those blobs.
+    *entries*); paths only in *entries* link their existing ``(mode, oid)`` (or
+    ``0o100644`` when given a bare OID) directly into the tree without reading,
+    re-hashing, or rewriting those blobs.
     """
     objects: list[Blob | Tree | Commit] = []
-    oids: dict[str, ObjectID] = {
-        path: ObjectID(oid) for path, oid in entries.items() if path not in new_files
-    }
+    mode_oids: dict[str, tuple[int, ObjectID]] = {}
+    for path, raw_entry in entries.items():
+        if path in new_files:
+            continue
+        if isinstance(raw_entry, tuple):
+            entry_mode, entry_oid = raw_entry
+        else:
+            entry_mode, entry_oid = 0o100644, raw_entry
+        mode_oids[path] = (entry_mode, ObjectID(entry_oid))
     for path in sorted(new_files):
         blob = Blob.from_string(new_files[path])
         objects.append(blob)
-        oids[path] = blob.id
+        mode_oids[path] = (0o100644, blob.id)
     trees: dict[str, Tree] = {"": Tree()}
-    for path in sorted(oids):
+    for path in sorted(mode_oids):
         directory, _, name = path.rpartition("/")
         parts = directory.split("/") if directory else []
         for depth in range(len(parts)):
             child = "/".join(parts[: depth + 1])
             trees.setdefault(child, Tree())
-        trees[directory].add(name.encode(), 0o100644, oids[path])
+        entry_mode, oid = mode_oids[path]
+        trees[directory].add(name.encode(), entry_mode, oid)
     # A parent tree's id depends on its children's: attach each finalized
     # child tree bottom-up so every tree is serialized and hashed only once.
     for directory in sorted(trees, key=lambda d: d.count("/"), reverse=True):
@@ -806,8 +825,10 @@ __all__ = [
     "set_ref",
     "subject_and_body",
     "tree_at",
+    "tree_entries",
     "tree_files",
     "tree_glob_blobs",
+    "tree_mode_entries",
     "walk",
     "when_made",
 ]

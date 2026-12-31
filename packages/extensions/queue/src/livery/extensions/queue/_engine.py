@@ -12,6 +12,7 @@ from typing import Literal, TypeAlias
 
 from livery import git
 from livery.extensions.queue._batch import (
+    DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS,
     DEFAULT_BATCH_WINDOW_SECONDS,
     DEFAULT_MAX_BATCH_SIZE,
     DEFAULT_MAX_SPECULATIVE,
@@ -1272,6 +1273,7 @@ def queue_tick(
     max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
     max_speculative: int = DEFAULT_MAX_SPECULATIVE,
     batch_window_seconds: int = DEFAULT_BATCH_WINDOW_SECONDS,
+    batch_startup_timeout_seconds: int = DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS,
     builder: BatchBuilder | None = None,
     state_store: BatchStateStore | None = None,
     sleep: Callable[[float], None] | None = None,
@@ -1319,6 +1321,8 @@ def queue_tick(
         max_batch_size: Maximum PRs combined in one batch (batched/speculative).
         max_speculative: Maximum concurrent speculative trains (speculative mode).
         batch_window_seconds: In-runner settle window in seconds (``0..60``).
+        batch_startup_timeout_seconds: Maximum seconds to wait for a newly pushed
+            batch branch's CI workflow run to appear before expiring it.
         builder: Optional [livery.extensions.queue.BatchBuilder][] override.
         state_store: Optional [livery.extensions.queue.BatchStateStore][] override.
         sleep: Optional sleep callable for the settle window.
@@ -1351,6 +1355,7 @@ def queue_tick(
                 max_speculative=max_speculative,
                 speculative=(mode == "speculative"),
                 batch_window_seconds=batch_window_seconds,
+                batch_startup_timeout_seconds=batch_startup_timeout_seconds,
                 builder=builder,
                 state_store=state_store,
                 sleep=sleep,
