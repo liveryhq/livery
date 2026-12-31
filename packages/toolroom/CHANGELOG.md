@@ -5,7 +5,7 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
-## [0.18.0] - 2026-12-30
+## [0.18.0] - 2026-12-31
 
 ### Added
 
