@@ -2,11 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
-## [0.7.8] - 2026-12-30
+## [0.7.8] - 2026-12-31
 
 ### Fixed
 
 - Gate mixed-repo release wheel matrices and resync after base integration by @willemkokke
+- Key publish waves by package path and skip unchanged legs on abandon by @willemkokke
 
 ## [0.7.7] - 2026-12-29
 
