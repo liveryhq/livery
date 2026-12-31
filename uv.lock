@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -60,6 +60,7 @@ members = [
     "livery-tools",
     "livery-workshop",
     "livery-workshop-e2e",
+    "livery-workshop-sdk",
 ]
 
 [[package]]
@@ -347,7 +348,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "(python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -1014,7 +1015,7 @@ name = "librt"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mypy-extensions", marker = "python_full_version < '3.15' or platform_python_implementation != 'PyPy'" },
+    { name = "mypy-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ed/82/9b31a8cd0fe33fde43132f43d2dab766976afc0d3d0763ea6082c4385b22/librt-0.17.0.tar.gz", hash = "sha256:fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b", size = 240190, upload-time = "2026-11-19T14:10:49.327Z" }
 wheels = [
@@ -1132,6 +1133,7 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
+default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
@@ -1186,6 +1188,7 @@ dev = [
     { name = "livery-tools", extra = ["test"] },
     { name = "livery-workshop", extra = ["dev"] },
     { name = "livery-workshop-e2e", extra = ["test"] },
+    { name = "livery-workshop-sdk" },
     { name = "maturin" },
     { name = "mypy" },
     { name = "pytest" },
@@ -1252,6 +1255,7 @@ dev = [
     { name = "livery-tools", extras = ["test"], editable = "packages/tools" },
     { name = "livery-workshop", extras = ["dev"], editable = "packages/workshop" },
     { name = "livery-workshop-e2e", extras = ["test"], editable = "packages/workshop-e2e" },
+    { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
     { name = "maturin", specifier = ">=1.8,<2" },
     { name = "mypy", specifier = ">=1.14" },
     { name = "pytest", specifier = ">=9.0" },
@@ -2819,6 +2823,11 @@ test = [
     { name = "livery-extensions-ruff", editable = "packages/extensions/ruff" },
     { name = "livery-extensions-workflow", editable = "packages/extensions/workflow" },
 ]
+
+[[package]]
+name = "livery-workshop-sdk"
+version = "0.1.0"
+source = { editable = "packages/workshop-sdk" }
 
 [[package]]
 name = "markdown"

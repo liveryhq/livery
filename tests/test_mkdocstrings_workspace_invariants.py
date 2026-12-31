@@ -120,6 +120,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_tools_stubs(
                 "packages/tools/docs/_generated/stubs",
                 "packages/workshop/src",
                 "packages/workshop-e2e/src",
+                "packages/workshop-sdk/src",
             ],
             "inventories": [_PYTHON_INVENTORY],
             "options": _HANDLER_OPTIONS,

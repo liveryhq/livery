@@ -78,6 +78,7 @@ members = [
     "packages/tools",
     "packages/workshop",
     "packages/workshop-e2e",
+    "packages/workshop-sdk",
 ]
 
 [tool.uv.sources]
@@ -131,6 +132,7 @@ livery-toolroom-registry = { workspace = true }
 livery-tools = { workspace = true }
 livery-workshop = { workspace = true }
 livery-workshop-e2e = { workspace = true }
+livery-workshop-sdk = { workspace = true }
 
 [dependency-groups]
 # What the site's build imports from the venv: each line is a listed
@@ -197,6 +199,7 @@ dev = [
     "livery-tools[test]",
     "livery-workshop[dev]",
     "livery-workshop-e2e[test]",
+    "livery-workshop-sdk",
     # Every contract extension that is not already a member above, so a
     # rendered tasks.py can always import its plugins.
     # What the listed extensions need in the venv: each line is an

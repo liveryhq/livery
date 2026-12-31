@@ -222,7 +222,7 @@ minijinja==2.24.0 \
     --hash=sha256:b5a4dbd73f2c02ab6d0ab0b62b68a7d2557e5d45723d3b4e423b7c3877f31cad \
     --hash=sha256:b68aa1bd72da3a6175afa721090592f19e637b7a02408f796298d342b709d06b \
     --hash=sha256:f286106f9d2ffd73702a470cc4d9262b1588eb48916fc84b98d19df4e3064bd4
-pycparser==3.0 ; (platform_python_implementation != 'PyPy') and ((python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')) \
+pycparser==3.0 ; (platform_python_implementation != 'PyPy') and (implementation_name != 'PyPy') \
     --hash=sha256:600f49d217304a5902ac3c37e1281c9fe94e4d0489de643a9504c5cdfdfc6b29 \
     --hash=sha256:b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992
 pynacl==1.6.2 \

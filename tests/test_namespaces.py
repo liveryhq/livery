@@ -37,6 +37,7 @@ SOURCES = {
     "livery.os": "packages/python/os/src/livery/os",
     "livery.strongroom": "packages/strongroom/src/livery/strongroom",
     "livery.workshop": "packages/workshop/src/livery/workshop",
+    "livery.workshop_sdk": "packages/workshop-sdk/src/livery/workshop_sdk",
     "livery.toolroom": "packages/toolroom/src/livery/toolroom",
     "livery.toolroom_registry": (
         "packages/toolroom-registry/src/livery/toolroom_registry"
