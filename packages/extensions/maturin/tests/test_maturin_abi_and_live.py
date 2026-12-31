@@ -25,12 +25,13 @@ import livery.extensions.coverage as coverage
 import livery.extensions.python as python
 import livery.extensions.rust as rust
 import livery.tools as tools
+from extensions_maturin_host import _bind_maturin_sdk_host as _bind_maturin_sdk_host
 from extensions_maturin_workspace import IDENTITY, REPO_ROOT, seed_into
 from livery.extensions.coverage import _format as cov_format
 from livery.extensions.coverage import _pages as cov_pages
 from livery.extensions.maturin import _build, _ci, _coverage, _editable
 from livery.footman import Failed
-from livery.workshop import Package, PhaseContext, discover_packages
+from livery.workshop import Package, discover_packages
 from livery.workshop._shipped_files import deliver
 from livery.workshop.testing import materialise_test_env
 
@@ -390,7 +391,25 @@ def test_live_editable_rebuild_stubtest_drift_and_combined_coverage(
     after_fp = _editable.native_fingerprint(root, ext)["packages/core/src/lib.rs"]
     assert after_fp != before_fp
 
-    _editable.ensure_fresh(PhaseContext(root=root, packages=(ext,), package=ext))
+    from livery.workshop._sdk_host import bind_workshop_host
+    from livery.workshop_sdk import PackageInfo, StepInput
+
+    with bind_workshop_host(root, extension="maturin"):
+        _editable.ensure_fresh(
+            StepInput(
+                target=ext.path,
+                config={
+                    "scoped_packages": [
+                        PackageInfo(
+                            path=ext.path,
+                            name=ext.name,
+                            version="0.1.0",
+                            extensions=ext.extensions,
+                        ).to_data()
+                    ]
+                },
+            )
+        )
     out2 = subprocess.run(
         [str(venv_py), "-c", "import livery.demo.ext as d; print(d.call_add(2, 3))"],
         cwd=root,

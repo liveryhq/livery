@@ -1,13 +1,4 @@
-"""Every name a python package exports has a docstring, which the reference publishes.
-
-`lint.docstrings` imports each root of each python package, every
-topmost package with an ``__init__.py`` as the API reference documents
-them, in a child process and refuses a name in a root's ``__all__``
-whose object has no docstring, nor a string literal under its
-assignment: a type alias carries no runtime ``__doc__``, and the API
-pages read the source. The packages are the ones a run reaches whose
-set holds python, less those that turn the step off in their contract.
-"""
+"""Every name a Python package exports has a docstring published in the reference."""
 
 from __future__ import annotations
 
@@ -17,14 +8,19 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+import livery.footman as footman
 from livery.extensions.mkdocstrings._pages import roots
 from livery.footman import fail
-from livery.workshop import scoped_packages
-
-if TYPE_CHECKING:
-    from livery.workshop import PhaseContext
+from livery.workshop_sdk import (
+    ExecRequest,
+    StepInput,
+    UnitResult,
+    answer,
+)
+from livery.workshop_sdk import (
+    exec as sdk_exec,
+)
 
 #: The step, as the gate names it.
 STEP = "lint.docstrings"
@@ -94,14 +90,8 @@ print(json.dumps({"missing": missing, "absent": absent}))
 
 
 def undocumented_exports(root: Path, members: list[Path]) -> list[str]:
-    """The exports of *members* that carry no docstring, as dotted names.
-
-    Each root of each member (`roots`) is imported in one child process
-    of the interpreter running this one, which is the workspace's own,
-    so a package's import-time effects stay out of the gate's process.
-    """
-    import livery.footman as footman
-
+    """The exports of *members* that carry no docstring, as dotted names."""
+    del root
     targets: list[tuple[str, str, list[str]]] = []
     for member in members:
         src = member / "src"
@@ -109,28 +99,26 @@ def undocumented_exports(root: Path, members: list[Path]) -> list[str]:
             continue
         documented = sorted(assignment_docstrings(src))
         targets += [
-            (".".join(root.relative_to(src).parts), str(src), documented)
-            for root in roots(src)
-            if root != src
+            (".".join(pkg_root.relative_to(src).parts), str(src), documented)
+            for pkg_root in roots(src)
+            if pkg_root != src
         ]
     if not targets:
         return []
-    result = footman.run(
-        [sys.executable, "-c", _PROBE],
-        cwd=root,
-        env={**os.environ, "LLVM_PROFILE_FILE": os.devnull},
-        input=json.dumps(targets),
-        nofail=True,
-    )
-    if result.code != 0:
-        fail(
-            f"the docstring probe exited {result.code} importing the members:\n"
-            f"{result.stderr.rstrip()}"
+    result = sdk_exec(
+        ExecRequest(
+            (sys.executable, "-c", _PROBE),
+            env={"LLVM_PROFILE_FILE": os.devnull},
+            stdin=json.dumps(targets).encode("utf-8"),
         )
-    found = json.loads(result.stdout)
+    )
+    if result.exit_code != 0:
+        fail(
+            f"the docstring probe exited {result.exit_code} importing the members:\n"
+            f"{result.stderr_text.rstrip()}"
+        )
+    found = json.loads(result.stdout_text)
     for dotted in found["absent"]:
-        # Not installed is the environment's fault, not the docs': the
-        # sync installs every member.
         print(
             f"  {STEP}: {dotted} skips (not installed;"
             f" `{footman.prog()} sync` installs it)"
@@ -138,17 +126,15 @@ def undocumented_exports(root: Path, members: list[Path]) -> list[str]:
     return [str(name) for name in found["missing"]]
 
 
-def docstrings_run(ctx: PhaseContext) -> None:
-    """Refuse an export without a docstring: the lint phase's step.
-
-    Judged over the python packages the run reaches
-    (`livery.workshop.scoped_packages`), each skip said.
-    """
-    members = [package.directory for package in scoped_packages(ctx, STEP)]
-    missing = undocumented_exports(ctx.root, members)
+def docstrings_run(step: StepInput) -> UnitResult:
+    """Refuse an export without a docstring: the lint phase's step."""
+    root = Path(str(answer("workshop.workspace-dir")))
+    members = [root / unit for unit in step.units if unit and unit != "."]
+    missing = undocumented_exports(root, members)
     if missing:
         fail(
             "exports without a docstring: "
             + ", ".join(missing)
             + "; the published API page shows each one"
         )
+    return UnitResult(unit=step.target, status="ok")

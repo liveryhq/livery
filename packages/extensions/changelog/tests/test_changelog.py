@@ -10,8 +10,17 @@ import pytest
 
 from livery.footman import Failed
 from livery.workshop import Package
+from livery.workshop._sdk_host import WorkshopSdkHost, bind_workshop_host
+from livery.workshop_sdk import (
+    ActionRequest,
+    ExecRequest,
+    ExecResult,
+    SdkError,
+    bind_host,
+)
+from livery.workshop_sdk.testing import MemoryHost
 
-_FAILURES = (SystemExit, Failed)
+_FAILURES = (SystemExit, Failed, SdkError)
 
 CONTRACT = (
     "[workspace]\n"
@@ -86,7 +95,6 @@ def _repository(root: Path) -> None:
 def test_unlisted_it_writes_no_cliff_toml_and_answers_no_notes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.extensions.changelog import _cliff
     from livery.footman import _registry as footman_registry
     from livery.workshop import _steps as registry
     from livery.workshop import release_notes
@@ -113,7 +121,8 @@ def test_unlisted_it_writes_no_cliff_toml_and_answers_no_notes(
         _workspace(root, '["changelog", "python"]')
         with footman_registry.capture():
             assert mount_extensions(root) == ("changelog", "python")
-        assert release_notes(root) is _cliff.NOTES
+        notes_provider = release_notes(root)
+        assert notes_provider is not None
         assert "packages/thing/cliff.toml: missing; `fm sync` writes it" in (
             shipped_drift(root)
         )
@@ -150,7 +159,8 @@ def test_a_workspace_on_no_named_forge_has_no_credential(tmp_path: Path) -> None
     from livery.extensions.changelog import _cliff
 
     (tmp_path / "workshop.toml").write_text("[workspace]\n")
-    assert _cliff._credential(tmp_path) == ("", "")
+    with bind_workshop_host(tmp_path, extension="changelog"):
+        assert _cliff._credential(tmp_path) == ("", "")
 
 
 def test_a_per_kind_variable_already_set_wins_untouched(
@@ -162,7 +172,8 @@ def test_a_per_kind_variable_already_set_wins_untouched(
     monkeypatch.delenv("FORGE_TOKEN__GITEA_COM", raising=False)
     monkeypatch.setenv("FORGE_TOKEN", "the-workshop-s")
     monkeypatch.setenv("GITEA_TOKEN", "git-cliff-s-own")
-    assert _cliff._credential(root) == ("GITEA_TOKEN", "git-cliff-s-own")
+    with bind_workshop_host(root, extension="changelog"):
+        assert _cliff._credential(root) == ("GITEA_TOKEN", "git-cliff-s-own")
 
     # Host-qualified FORGE_TOKEN__<HOST> wins over an ambient bare GITEA_TOKEN
     # (for example, a local lodge token in .repo.shared.env).
@@ -170,7 +181,8 @@ def test_a_per_kind_variable_already_set_wins_untouched(
         '[workspace]\n\n[forge]\nkind = "gitea"\nurl = "https://gitea.example.com"\n'
     )
     monkeypatch.setenv("FORGE_TOKEN__GITEA_EXAMPLE_COM", "host-qualified-token")
-    assert _cliff._credential(root) == ("GITEA_TOKEN", "host-qualified-token")
+    with bind_workshop_host(root, extension="changelog"):
+        assert _cliff._credential(root) == ("GITEA_TOKEN", "host-qualified-token")
 
 
 def test_the_changelog_credits_with_the_token_the_lane_connects_with(
@@ -192,15 +204,17 @@ def test_the_changelog_credits_with_the_token_the_lane_connects_with(
         "livery.workshop._forge_lane._connect",
         lambda kind, url, token: SimpleNamespace(token="from-the-keyring"),
     )
-    assert _cliff._credential(root) == ("GITHUB_TOKEN", "from-the-keyring")
-    assert _cliff.credit_is_reachable(root)
+    with bind_workshop_host(root, extension="changelog"):
+        assert _cliff._credential(root) == ("GITHUB_TOKEN", "from-the-keyring")
+        assert _cliff.credit_is_reachable(root)
 
     def _refuses(kind: str, url: str, token: str | None) -> Any:
         raise ForgeError("no token")
 
     monkeypatch.setattr("livery.workshop._forge_lane._connect", _refuses)
-    assert _cliff._credential(root) == ("", "")
-    assert not _cliff.credit_is_reachable(root)
+    with bind_workshop_host(root, extension="changelog"):
+        assert _cliff._credential(root) == ("", "")
+        assert not _cliff.credit_is_reachable(root)
 
 
 def test_the_changelog_runs_offline_when_no_credential_is_in_reach(
@@ -213,25 +227,28 @@ def test_the_changelog_runs_offline_when_no_credential_is_in_reach(
     # Without the token the run must go offline instead, or every
     # release on a private forge dies at the changelog.
     from livery.extensions.changelog import _cliff
-    from livery.tools.testing import answers
 
     root, package = _cliff_workspace(tmp_path, "gitea")
     for name in ("GITEA_TOKEN", "FORGE_TOKEN", "FORGE_TOKEN__GITEA_COM"):
         monkeypatch.delenv(name, raising=False)
-    # The run leaves through the tool's handle; the seam answers for it.
-    with answers({("git-cliff",): "## [1.0.0]\n"}) as calls:
+    calls: list[ExecRequest] = []
+
+    def _rec_100(_self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        calls.append(req)
+        return ExecResult(0, stdout=b"## [1.0.0]\n")
+
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _rec_100)
+    with bind_workshop_host(root, extension="changelog"):
         _cliff.unreleased_entry(root, package, "1.0.0")
     assert "--offline" in calls[0].argv
     out = capsys.readouterr().out
     assert "without its authors" in out and "FORGE_TOKEN" in out
-    # With the credential in reach the lookup is asked for, and the
-    # one mapping site hands FORGE_TOKEN to git-cliff under the name
-    # its own contract reads.
+    calls.clear()
     monkeypatch.setenv("FORGE_TOKEN", "a-token")
-    with answers({("git-cliff",): "## [1.0.0]\n"}) as calls:
+    with bind_workshop_host(root, extension="changelog"):
         _cliff.unreleased_entry(root, package, "1.0.0")
     assert "--offline" not in calls[0].argv
-    assert (calls[0].env or {}).get("GITEA_TOKEN") == "a-token"
+    assert calls[0].env.get("GITEA_TOKEN") == "a-token"
 
 
 def test_a_dev_build_s_excerpt_asks_the_forge_for_no_author(
@@ -243,15 +260,21 @@ def test_a_dev_build_s_excerpt_asks_the_forge_for_no_author(
     # every pull request the forge holds, once per package: the excerpt
     # goes offline with the credential in reach, and says nothing of it.
     from livery.extensions.changelog import _cliff
-    from livery.tools.testing import answers
 
     root, package = _cliff_workspace(tmp_path, "gitea")
     monkeypatch.delenv("GITEA_TOKEN", raising=False)
     monkeypatch.setenv("FORGE_TOKEN", "a-token")
-    with answers({("git-cliff",): "## [Unreleased]\n"}) as calls:
+    calls: list[ExecRequest] = []
+
+    def _rec_unrel(_self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        calls.append(req)
+        return ExecResult(0, stdout=b"## [Unreleased]\n")
+
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _rec_unrel)
+    with bind_workshop_host(root, extension="changelog"):
         _cliff.unreleased_entry(root, package)
     assert "--offline" in calls[0].argv
-    assert "GITEA_TOKEN" not in (calls[0].env or {})
+    assert "GITEA_TOKEN" not in calls[0].env
     assert "without its authors" not in capsys.readouterr().out
 
 
@@ -265,7 +288,7 @@ def _lookup_answers(monkeypatch: pytest.MonkeyPatch, refusal: Exception | None) 
             raise refusal
 
     monkeypatch.setattr(
-        "livery.workshop.this_repository",
+        "livery.workshop._forge_lane.this_repository",
         lambda root: SimpleNamespace(pr=SimpleNamespace(get=get)),
     )
 
@@ -277,37 +300,56 @@ def test_a_refused_author_lookup_says_what_to_check(
 
     from livery.extensions.changelog import _cliff
     from livery.forge import ForgeError, RateLimited
-    from livery.tools import Result
-    from livery.tools.testing import answers
 
     root, package = _cliff_workspace(tmp_path, "gitea")
     monkeypatch.delenv("GITEA_TOKEN", raising=False)
     monkeypatch.setenv("FORGE_TOKEN", "a-token")
-    # A failure that is not the lookup carries git-cliff's words alone.
-    broken = Result(1, stderr="unknown field `bump`")
-    with answers({("git-cliff",): broken}), pytest.raises(_FAILURES) as caught:
+
+    monkeypatch.setattr(
+        WorkshopSdkHost,
+        "exec_tool",
+        lambda _self, _req: ExecResult(1, stderr=b"unknown field `bump`"),
+    )
+    with (
+        bind_workshop_host(root, extension="changelog"),
+        pytest.raises(_FAILURES) as caught,
+    ):
         _cliff.unreleased_entry(root, package, "1.0.0")
     assert "git-cliff exited 1:\nunknown field `bump`" in str(caught.value)
     assert "FORGE_TOKEN" not in str(caught.value)
-    refused = Result(101, stderr="Could not get gitea metadata: Status(403)")
-    # A spent API budget first: the forge answers it as it answers a
-    # refused token, and the next act is to wait, which the read names.
+
+    monkeypatch.setattr(
+        WorkshopSdkHost,
+        "exec_tool",
+        lambda _self, _req: ExecResult(
+            101, stderr=b"Could not get gitea metadata: Status(403)"
+        ),
+    )
     renews = time.time() + 600
     _lookup_answers(monkeypatch, RateLimited("budget spent", reset_at=renews))
-    with answers({("git-cliff",): refused}), pytest.raises(_FAILURES) as caught:
+    with (
+        bind_workshop_host(root, extension="changelog"),
+        pytest.raises(_FAILURES) as caught,
+    ):
         _cliff.unreleased_entry(root, package, "1.0.0")
     when = time.strftime("%H:%M", time.localtime(renews))
     assert f"the forge's API budget is spent: it renews at {when}" in str(caught.value)
     assert "api_url" not in str(caught.value)
-    # A budget the forge does not time still says what to do.
+
     _lookup_answers(monkeypatch, RateLimited("budget spent", reset_at=None))
-    with answers({("git-cliff",): refused}), pytest.raises(_FAILURES) as caught:
+    with (
+        bind_workshop_host(root, extension="changelog"),
+        pytest.raises(_FAILURES) as caught,
+    ):
         _cliff.unreleased_entry(root, package, "1.0.0")
     assert "it renews within the hour" in str(caught.value)
-    # The forge refuses the read too, or answers it: the token or the url.
+
     for refusal in (ForgeError("refused"), None):
         _lookup_answers(monkeypatch, refusal)
-        with answers({("git-cliff",): refused}), pytest.raises(_FAILURES) as caught:
+        with (
+            bind_workshop_host(root, extension="changelog"),
+            pytest.raises(_FAILURES) as caught,
+        ):
             _cliff.unreleased_entry(root, package, "1.0.0")
         message = str(caught.value)
         assert "FORGE_TOKEN" in message and "api_url" in message
@@ -323,16 +365,28 @@ def test_a_missing_git_cliff_names_the_dependency(
     def _absent(*args: Any, **kwargs: Any) -> Any:
         raise FileNotFoundError("git-cliff")
 
-    # Without a receipt, live git_cliff refuses before spawning.
-    with pytest.raises(_FAILURES) as unreceipted:
-        _cliff._run(tmp_path / "unprovisioned", package, "--version", offline=True)
-    assert "git-cliff is not installed" in str(unreceipted.value)
-
-    # The seam every handle call leaves through, standalone or hosted.
-    monkeypatch.setattr("livery.tools._host.run", _absent)
-    with pytest.raises(_FAILURES) as caught:
+    # Bound host raising exec_failed names the dependency cleanly.
+    monkeypatch.setattr(subprocess, "run", _absent)
+    with (
+        bind_workshop_host(root, extension="changelog"),
+        pytest.raises(_FAILURES) as caught,
+    ):
         _cliff.unreleased_entry(root, package)
     assert "git-cliff" in str(caught.value) and "fm sync" in str(caught.value)
+
+    err_host = MemoryHost(
+        files={"packages/thing/cliff.toml": b"[changelog]\n"},
+        answers={
+            ("workshop.workspace-dir", "."): str(root),
+            ("workshop.tool-versions", "."): {"git_cliff": "2.6.1"},
+            ("workshop.tool-path:git_cliff:git-cliff", "."): None,
+        },
+    )
+    with (
+        bind_host(err_host),
+        pytest.raises(_FAILURES, match="git-cliff is not installed"),
+    ):
+        _cliff.unreleased_entry(root, package)
 
 
 def test_a_package_without_the_contract_is_named(tmp_path: Path) -> None:
@@ -340,9 +394,14 @@ def test_a_package_without_the_contract_is_named(tmp_path: Path) -> None:
 
     root, package = _cliff_workspace(tmp_path, "github")
     (package.directory / "cliff.toml").unlink()
-    with pytest.raises(_FAILURES) as caught:
-        _cliff.unreleased_entry(root, package)
-    assert "cliff.toml" in str(caught.value)
+    with bind_workshop_host(root, extension="changelog"):
+        with pytest.raises(_FAILURES) as caught:
+            _cliff.unreleased_entry(root, package)
+        assert "cliff.toml" in str(caught.value)
+        res = _cliff.ecosystem_action(
+            ActionRequest(action="release-notes.entry", package="packages/thing")
+        )
+        assert not res.ok and "cliff.toml" in res.message
 
 
 def test_a_member_born_while_it_is_listed_starts_its_history(tmp_path: Path) -> None:
@@ -428,7 +487,9 @@ def test_an_entry_groups_the_package_s_commits_and_links_the_pull_request(
     # No credential in reach: the entry is written offline, without
     # its authors, and nothing reaches for the forge.
     monkeypatch.setattr(_cliff, "_credential", lambda root: ("", ""))
-    entry = _cliff.NOTES.entry(root, package, "0.3.0")
+    with bind_workshop_host(root, extension="changelog"):
+        entry = _cliff.NOTES.entry(root, package, "0.3.0")
+        unrel = _cliff.NOTES.entry(root, package)
     assert entry.startswith("## [0.3.0] - ")
     assert "### Added" in entry and "### Fixed" in entry
     assert (
@@ -438,7 +499,7 @@ def test_an_entry_groups_the_package_s_commits_and_links_the_pull_request(
     assert "- A crash" in entry
     assert "sibling" not in entry
     # Unreleased, the same commits head an unreleased entry.
-    assert _cliff.NOTES.entry(root, package).startswith("## [Unreleased]")
+    assert unrel.startswith("## [Unreleased]")
 
 
 def test_the_first_record_creates_the_history_and_a_stranded_entry_regenerates(
@@ -568,38 +629,38 @@ def test_git_cliff_retries_transient_errors_and_fails_fast_on_deterministic(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from livery.extensions.changelog import _cliff
-    from livery.tools import Result
 
     root, package = _cliff_workspace(tmp_path, "github")
     monkeypatch.setenv("GITHUB_TOKEN", "tok")
 
-    def _scripted(results: list[Result]) -> list[int]:
+    def _scripted(results: list[ExecResult]) -> list[int]:
         calls: list[int] = []
         queue = iter(results)
 
-        def _fake_run(*_args: Any, **_kwargs: Any) -> Result:
+        def _fake_exec(_self: WorkshopSdkHost, _req: ExecRequest) -> ExecResult:
             calls.append(1)
             return next(queue)
 
-        monkeypatch.setattr("livery.tools._host.run", _fake_run)
+        monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _fake_exec)
         return calls
 
     # 1. Transient TLS/network error succeeds on retry 2.
     sleeps: list[float] = []
-    transient = Result(
+    transient = ExecResult(
         1,
-        stderr="HttpClientMiddlewareError: unexpected-eof while reading response",
+        stderr=b"HttpClientMiddlewareError: unexpected-eof while reading response",
     )
-    ok = Result(0, stdout="## [1.0.0]\n\n- Fixed\n")
+    ok = ExecResult(0, stdout=b"## [1.0.0]\n\n- Fixed\n")
     calls = _scripted([transient, ok])
-    out = _cliff._run(
-        root,
-        package,
-        "--unreleased",
-        _retries=3,
-        _backoff=(0.25, 0.5),
-        _sleep=sleeps.append,
-    )
+    with bind_workshop_host(root, extension="changelog"):
+        out = _cliff._run(
+            root,
+            package,
+            "--unreleased",
+            _retries=3,
+            _backoff=(0.25, 0.5),
+            _sleep=sleeps.append,
+        )
     assert out == "## [1.0.0]\n\n- Fixed\n"
     assert len(calls) == 2
     assert sleeps == [0.25]
@@ -608,9 +669,12 @@ def test_git_cliff_retries_transient_errors_and_fails_fast_on_deterministic(
 
     # 2. Transient error exhausting retries fails after all attempts.
     sleeps.clear()
-    timeout_err = Result(1, stderr="request timed out (503 Service Unavailable)")
+    timeout_err = ExecResult(1, stderr=b"request timed out (503 Service Unavailable)")
     calls = _scripted([timeout_err, timeout_err, timeout_err])
-    with pytest.raises(_FAILURES, match="timed out"):
+    with (
+        bind_workshop_host(root, extension="changelog"),
+        pytest.raises(_FAILURES, match="timed out"),
+    ):
         _cliff._run(
             root,
             package,
@@ -626,9 +690,12 @@ def test_git_cliff_retries_transient_errors_and_fails_fast_on_deterministic(
 
     # 3. Deterministic error (401/403/404/bad config) fails immediately on attempt 1.
     sleeps.clear()
-    bad_cfg = Result(1, stderr="HTTP 404 Not Found")
+    bad_cfg = ExecResult(1, stderr=b"HTTP 404 Not Found")
     calls = _scripted([bad_cfg, ok])
-    with pytest.raises(_FAILURES, match="404 Not Found"):
+    with (
+        bind_workshop_host(root, extension="changelog"),
+        pytest.raises(_FAILURES, match="404 Not Found"),
+    ):
         _cliff._run(
             root,
             package,
@@ -648,34 +715,34 @@ def test_git_cliff_falls_back_to_offline_after_429_rate_limit(
 ) -> None:
     """HTTP 429 exhausting retries falls back to --offline; offline failure fails."""
     from livery.extensions.changelog import _cliff
-    from livery.tools import Result
 
     root, package = _cliff_workspace(tmp_path, "gitlab")
     monkeypatch.setenv("GITLAB_TOKEN", "tok")
 
-    def _scripted(results: list[Result]) -> list[tuple[str, ...]]:
+    def _scripted(results: list[ExecResult]) -> list[tuple[str, ...]]:
         seen: list[tuple[str, ...]] = []
         queue = iter(results)
 
-        def _fake_run(args: tuple[str, ...], **_kwargs: Any) -> Result:
-            seen.append(args)
+        def _fake_exec(_self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+            seen.append(req.argv)
             return next(queue)
 
-        monkeypatch.setattr("livery.tools._host.run", _fake_run)
+        monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _fake_exec)
         return seen
 
-    rate_limited = Result(101, stderr="HTTP 429 Too Many Requests")
-    ok = Result(0, stdout="## [0.1.0]\n\n- Added\n")
+    rate_limited = ExecResult(101, stderr=b"HTTP 429 Too Many Requests")
+    ok = ExecResult(0, stdout=b"## [0.1.0]\n\n- Added\n")
     sleeps: list[float] = []
     seen = _scripted([rate_limited, rate_limited, ok])
-    out = _cliff._run(
-        root,
-        package,
-        "--unreleased",
-        _retries=2,
-        _backoff=(0.1,),
-        _sleep=sleeps.append,
-    )
+    with bind_workshop_host(root, extension="changelog"):
+        out = _cliff._run(
+            root,
+            package,
+            "--unreleased",
+            _retries=2,
+            _backoff=(0.1,),
+            _sleep=sleeps.append,
+        )
     assert out == "## [0.1.0]\n\n- Added\n"
     assert len(seen) == 3
     assert "--offline" in seen[-1]
@@ -683,9 +750,12 @@ def test_git_cliff_falls_back_to_offline_after_429_rate_limit(
     assert "forge rate-limited author lookup on thing" in capsys.readouterr().out
 
     # Offline fallback failure surfaces git-cliff's error.
-    offline_fail = Result(1, stderr="offline config error")
+    offline_fail = ExecResult(1, stderr=b"offline config error")
     _scripted([rate_limited, offline_fail])
-    with pytest.raises(_FAILURES, match="offline config error"):
+    with (
+        bind_workshop_host(root, extension="changelog"),
+        pytest.raises(_FAILURES, match="offline config error"),
+    ):
         _cliff._run(
             root,
             package,
@@ -701,22 +771,27 @@ def test_notes_entry_explicit_offline_flag_forces_offline_even_with_version_and_
 ) -> None:
     """Explicit offline=True runs git-cliff --offline even with version and token."""
     from livery.extensions.changelog import _cliff
-    from livery.tools.testing import answers
 
     root, package = _cliff_workspace(tmp_path, "github")
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setenv("FORGE_TOKEN", "live-token")
+    calls: list[ExecRequest] = []
 
-    with answers({("git-cliff",): "## [1.0.0]\n"}) as calls:
+    def _rec_100(_self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        calls.append(req)
+        return ExecResult(0, stdout=b"## [1.0.0]\n")
+
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _rec_100)
+    with bind_workshop_host(root, extension="changelog"):
         _cliff.NOTES.entry(root, package, "1.0.0", offline=True)
     assert "--offline" in calls[0].argv
-    assert "GITHUB_TOKEN" not in (calls[0].env or {})
+    assert "GITHUB_TOKEN" not in calls[0].env
 
-    # Default release preparation (with version, offline=None) still looks up authors.
-    with answers({("git-cliff",): "## [1.0.0]\n"}) as calls:
+    calls.clear()
+    with bind_workshop_host(root, extension="changelog"):
         _cliff.NOTES.entry(root, package, "1.0.0")
     assert "--offline" not in calls[0].argv
-    assert (calls[0].env or {}).get("GITHUB_TOKEN") == "live-token"
+    assert calls[0].env.get("GITHUB_TOKEN") == "live-token"
 
 
 def test_multi_root_package_uses_package_path_in_cliff_config_and_tag(
@@ -724,7 +799,6 @@ def test_multi_root_package_uses_package_path_in_cliff_config_and_tag(
 ) -> None:
     """Multi-root packages use <package.path>/v<semver> in cliff.toml and --tag."""
     from livery.extensions.changelog import _cliff
-    from livery.tools.testing import answers
     from livery.workshop import Package
     from livery.workshop._shipped_files import deliver
 
@@ -758,7 +832,14 @@ def test_multi_root_package_uses_package_path_in_cliff_config_and_tag(
     )
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("FORGE_TOKEN", raising=False)
-    with answers({("git-cliff",): "## [0.1.0]\n"}) as calls:
+    calls: list[ExecRequest] = []
+
+    def _rec_010(_self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        calls.append(req)
+        return ExecResult(0, stdout=b"## [0.1.0]\n")
+
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _rec_010)
+    with bind_workshop_host(root, extension="changelog"):
         _cliff.unreleased_entry(root, pkg, "0.1.0", offline=True)
     assert "--tag" in calls[0].argv
     tag_index = calls[0].argv.index("--tag")
@@ -776,6 +857,10 @@ def test_changelog_record_normalizes_trailing_blank_lines(tmp_path: Path) -> Non
     # Regenerating a stranded entry also keeps a single trailing newline.
     _cliff.NOTES.record(package, "0.1.0", "## [0.1.0]\n\n- Updated\n\n")
     assert changelog.read_text() == "# Changelog\n\n## [0.1.0]\n\n- Updated\n"
+    # _replace_entry leaves text untouched when version heading is absent.
+    assert (
+        _cliff._replace_entry("# Changelog\n", "9.9.9", "## [9.9.9]") == "# Changelog\n"
+    )
 
 
 def test_git_cliff_strips_ambient_runner_api_url_env_vars(
@@ -783,7 +868,6 @@ def test_git_cliff_strips_ambient_runner_api_url_env_vars(
 ) -> None:
     """Runner-injected ``*_API_URL`` vars never override ``cliff.toml`` ``api_url``."""
     from livery.extensions.changelog import _cliff
-    from livery.tools.testing import answers
 
     root, package = _cliff_workspace(tmp_path, "gitea")
     monkeypatch.delenv("GITEA_TOKEN", raising=False)
@@ -792,10 +876,55 @@ def test_git_cliff_strips_ambient_runner_api_url_env_vars(
     monkeypatch.setenv("GITEA_API_URL", "https://gitea.example.test/api/v1")
     monkeypatch.setenv("GITHUB_API_URL", "https://api.github.com")
     monkeypatch.setenv("GITLAB_API_URL", "https://gitlab.example.test/api/v4")
-    with answers({("git-cliff",): "## [1.0.0]\n"}) as calls:
+    seen_envs: list[dict[str, str]] = []
+
+    def _fake_subproc(
+        argv: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        env = kwargs.get("env")
+        if isinstance(env, dict):
+            seen_envs.append(dict(env))
+        return subprocess.CompletedProcess(argv, 0, stdout=b"## [1.0.0]\n", stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", _fake_subproc)
+    with bind_workshop_host(root, extension="changelog"):
         _cliff.unreleased_entry(root, package, "1.0.0")
-    child_env = calls[0].env or {}
+    child_env = seen_envs[0]
     assert "GITEA_API_URL" not in child_env
     assert "GITHUB_API_URL" not in child_env
     assert "GITLAB_API_URL" not in child_env
     assert child_env.get("GITEA_TOKEN") == "a-token"
+
+    # Exercise ecosystem_action entry, record, verify, and unsupported action.
+    with bind_workshop_host(root, extension="changelog"):
+        ea_entry = _cliff.ecosystem_action(
+            ActionRequest(
+                action="release-notes.entry",
+                package="packages/thing",
+                payload={"version": "1.0.0", "offline": True},
+            )
+        )
+        assert ea_entry.ok and ea_entry.data["entry"] == "## [1.0.0]"
+        ea_rec = _cliff.ecosystem_action(
+            ActionRequest(
+                action="release-notes.record",
+                package="packages/thing",
+                payload={"version": "1.0.0", "entry": "## [1.0.0]\n\n- Added"},
+            )
+        )
+        assert ea_rec.ok and "packages/thing/CHANGELOG.md" in ea_rec.files_written
+        (package.directory / "CHANGELOG.md").write_bytes(
+            ea_rec.files_written["packages/thing/CHANGELOG.md"]
+        )
+        ea_ver = _cliff.ecosystem_action(
+            ActionRequest(
+                action="release-notes.verify",
+                package="packages/thing",
+                payload={"version": "1.0.0"},
+            )
+        )
+        assert ea_ver.ok and ea_ver.data["problems"] == []
+        ea_bad = _cliff.ecosystem_action(
+            ActionRequest(action="release-notes.unknown", package="packages/thing")
+        )
+        assert not ea_bad.ok

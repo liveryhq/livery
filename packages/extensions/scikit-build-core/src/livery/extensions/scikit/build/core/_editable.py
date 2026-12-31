@@ -16,27 +16,27 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import re
 import sys
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 
-import livery.tools as tools
-from livery import git
 from livery.extensions.scikit.build.core._ci import (
     declared_allow_pure_fallback,
+    discover_pkgs,
     is_native_module,
+    pkg_from_info,
 )
 from livery.footman import fail
-from livery.workshop import (
-    Package,
-    dependencies_closure,
-    discover_packages,
-    step_option,
+from livery.workshop_sdk import (
+    ExecRequest,
+    StepInput,
+    UnitResult,
+    answer,
+    exec_tool,
 )
-
-if TYPE_CHECKING:
-    from livery.workshop import PhaseContext
 
 #: Step name registered in ``extension.toml``.
 STEP = "build.scikit-build-core-editable"
@@ -85,13 +85,28 @@ _IGNORED_DIRS = frozenset(
 )
 
 
-def dependency_closure(root: Path, package: Package) -> tuple[Package, ...]:
+def _slug(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "-", name)
+
+
+def dependency_closure(root: Path, package: Any) -> tuple[Any, ...]:
     """*package* followed by all transitive workspace dependencies in path order."""
-    found = dependencies_closure(discover_packages(root), {package.path})
-    others = sorted(
-        (member for member in found if member.path != package.path),
-        key=lambda member: member.path,
-    )
+    by_path: dict[str, Any] = {pkg.path: pkg for pkg in discover_pkgs(root)}
+    by_path[package.path] = package
+    visited: set[str] = {package.path}
+    queue: deque[Any] = deque([package])
+    others: list[Any] = []
+    while queue:
+        cur = queue.popleft()
+        for edge in getattr(cur, "depends", ()):
+            if getattr(edge, "kind", "runtime") == "test":
+                continue
+            target = by_path.get(edge.path)
+            if target is not None and target.path not in visited:
+                visited.add(target.path)
+                others.append(target)
+                queue.append(target)
+    others.sort(key=lambda member: member.path)
     return (package, *others)
 
 
@@ -100,7 +115,7 @@ def _is_native_input(path: Path) -> bool:
     return path.name in NATIVE_FILENAMES or path.suffix.lower() in NATIVE_SUFFIXES
 
 
-def package_native_files(package: Package) -> tuple[Path, ...]:
+def package_native_files(package: Any) -> tuple[Path, ...]:
     """Sorted native and CMake input files inside *package*'s directory."""
     if not package.directory.is_dir():
         return ()
@@ -118,7 +133,7 @@ def package_native_files(package: Package) -> tuple[Path, ...]:
     return tuple(found)
 
 
-def native_input_files(root: Path, package: Package) -> tuple[Path, ...]:
+def native_input_files(root: Path, package: Any) -> tuple[Path, ...]:
     """Sorted native inputs across *package* and its transitive workspace deps."""
     seen: dict[str, Path] = {}
     for member in dependency_closure(root, package):
@@ -133,7 +148,7 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def native_fingerprint(root: Path, package: Package) -> dict[str, str]:
+def native_fingerprint(root: Path, package: Any) -> dict[str, str]:
     """Map root-relative POSIX path to SHA-256 digest for *package*'s native inputs."""
     return {
         path.relative_to(root).as_posix(): _sha256_file(path)
@@ -141,9 +156,9 @@ def native_fingerprint(root: Path, package: Package) -> dict[str, str]:
     }
 
 
-def _stamp_path(root: Path, package: Package) -> Path:
+def _stamp_path(root: Path, package: Any) -> Path:
     """Location of *package*'s editable build stamp under *root*."""
-    return root / STAMP_DIR / f"{git.slug(package.path)}.json"
+    return root / STAMP_DIR / f"{_slug(package.path)}.json"
 
 
 def _read_stamp(path: Path) -> tuple[str, dict[str, str]] | None:
@@ -163,7 +178,7 @@ def _read_stamp(path: Path) -> tuple[str, dict[str, str]] | None:
     return py, {str(k): str(v) for k, v in inputs.items()}
 
 
-def write_stamp(root: Path, package: Package, inputs: dict[str, str]) -> Path:
+def write_stamp(root: Path, package: Any, inputs: dict[str, str]) -> Path:
     """Persist *package*'s editable native input fingerprint."""
     path = _stamp_path(root, package)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -174,7 +189,7 @@ def write_stamp(root: Path, package: Package, inputs: dict[str, str]) -> Path:
     return path
 
 
-def compiled_extensions(package: Package) -> tuple[Path, ...]:
+def compiled_extensions(package: Any) -> tuple[Path, ...]:
     """Existing compiled ``.so`` / ``.pyd`` binaries installed for *package*."""
     found: dict[str, Path] = {}
     try:
@@ -201,7 +216,7 @@ def compiled_extensions(package: Package) -> tuple[Path, ...]:
 
 def stale_reasons(
     root: Path,
-    package: Package,
+    package: Any,
     *,
     allow_pure_fallback: bool | None = None,
 ) -> tuple[tuple[str, ...], dict[str, str]]:
@@ -253,75 +268,91 @@ def stale_reasons(
     return tuple(reasons), inputs
 
 
-def rebuild_editable(root: Path, package: Package) -> None:
+def _auto_rebuild_enabled(package: Any) -> bool:
+    val = answer(f"workshop.step-option:{STEP}:auto-rebuild", package.path)
+    return True if val is None else bool(val)
+
+
+def rebuild_editable(root: Path, package: Any) -> None:
     """Reinstall *package* in editable mode against the workspace's environment.
 
     Raises:
         Failed: When ``uv sync --reinstall-package`` exits non-zero.
     """
-    args = ["sync", "--project", str(root)]
+    args = ["uv", "sync", "--project", str(root)]
     if (root / "uv.lock").is_file():
         args.append("--locked")
     args.extend(["--inexact", "--reinstall-package", package.name])
-    result = tools.uv.opts(cwd=root, nofail=True, recorded=False)(*args)
-    if result.code != 0:
+    result = exec_tool(ExecRequest(tuple(args)))
+    if result.exit_code != 0:
         fail(
-            f"rebuilding editable {package.name} exited {result.code}:\n"
-            f"{result.stdout[-20000:]}{result.stderr[-4000:]}"
+            f"rebuilding editable {package.name} exited {result.exit_code}:\n"
+            f"{result.stdout_text[-20000:]}{result.stderr_text[-4000:]}"
         )
 
 
-def ensure_fresh(ctx: PhaseContext) -> None:
-    """Verify *ctx.member*'s editable binary is fresh, rebuilding if configured."""
-    package = ctx.member
+def ensure_fresh(step: StepInput) -> UnitResult:
+    """Verify the member's editable binary is fresh, rebuilding if configured."""
+    root = Path(str(answer("workshop.workspace-dir")))
+    scoped = step.config.get("scoped_packages")
+    if not isinstance(scoped, list) or not scoped or not isinstance(scoped[0], Mapping):
+        return UnitResult(unit=step.target, status="skipped")
+    package = pkg_from_info(root, scoped[0])
     if not is_native_module(package):
-        return
-    reasons, _inputs = stale_reasons(ctx.root, package)
+        return UnitResult(unit=step.target, status="ok")
+    reasons, _inputs = stale_reasons(root, package)
     if not reasons:
-        return
+        return UnitResult(unit=step.target, status="ok")
     summary = ", ".join(reasons[:3]) + (
         f" (+{len(reasons) - 3} more)" if len(reasons) > 3 else ""
     )
-    auto_rebuild = bool(step_option(STEP, package, "auto-rebuild"))
-    if not auto_rebuild:
+    if not _auto_rebuild_enabled(package):
         fail(
             f"{package.name}: editable native extension is stale ({summary});"
             " rebuild it before running tests or enable auto-rebuild"
         )
     print(f"  scikit-build-core: rebuilding {package.name} ({summary})")
-    rebuild_editable(ctx.root, package)
-    write_stamp(ctx.root, package, native_fingerprint(ctx.root, package))
+    rebuild_editable(root, package)
+    write_stamp(root, package, native_fingerprint(root, package))
+    return UnitResult(unit=step.target, status="ok")
 
 
-def extra_test_reads(root: Path, package: Package) -> tuple[str, ...]:
-    """Root-relative native source paths for *package*'s per-item pytest read-sets.
+def extra_test_reads(root: Path, package: Any) -> tuple[str, ...]:
+    """Root-relative native source paths for *package*'s per-item pytest read-sets."""
+    from livery.workshop_sdk import is_host_bound
 
-    Returns empty for packages that neither hold ``scikit-build-core`` nor
-    transitively depend on a workspace package that holds ``scikit-build-core``.
-    Otherwise returns ``//``-prefixed root-relative paths for every native input
-    of every ``scikit-build-core`` package in *package*'s dependency closure
-    and their own workspace dependencies.
-    """
-    closure = dependency_closure(root, package)
-    native_members = [member for member in closure if is_native_module(member)]
-    if not native_members:
-        return ()
-    seen: set[str] = set()
-    for member in native_members:
-        for path in native_input_files(root, member):
-            seen.add(f"//{path.relative_to(root).as_posix()}")
-    return tuple(sorted(seen))
+    def _run() -> tuple[str, ...]:
+        closure = dependency_closure(root, package)
+        native_members = [member for member in closure if is_native_module(member)]
+        if not native_members:
+            return ()
+        seen: set[str] = set()
+        for member in native_members:
+            for path in native_input_files(root, member):
+                seen.add(f"//{path.relative_to(root).as_posix()}")
+        return tuple(sorted(seen))
+
+    if is_host_bound():
+        return _run()
+    return _EXTRA_READS_CTX.run(_run) if _EXTRA_READS_CTX is not None else ()
+
+
+_EXTRA_READS_CTX: Any = None
 
 
 def extra_test_reads_provider(
     root: Path,
-) -> tuple[Callable[[Path, Package], tuple[str, ...]], ...]:
+) -> tuple[Callable[[Path, Any], tuple[str, ...]], ...]:
     """Answer ``python.test.extra-reads`` with `extra_test_reads`."""
+    import contextvars
+
+    global _EXTRA_READS_CTX
     del root
+    _EXTRA_READS_CTX = contextvars.copy_context()
     return (extra_test_reads,)
 
 
-def compile_commands(package: Package) -> Path | None:
+def compile_commands(package: Any) -> Path | None:
     """Locate the editable ``compile_commands.json`` for *package*, or None.
 
     Yields to ``cmake`` when the package also lists ``cmake`` (for example

@@ -25,6 +25,56 @@ from livery.extensions.cmake._readings import write_part
 from livery.extensions.coverage._parts import part_files, read_part
 from livery.footman import Failed, TimedOut
 from livery.workshop import Package
+from livery.workshop._sdk_host import bind_workshop_host
+from livery.workshop_sdk import ExecResult
+
+
+@pytest.fixture(autouse=True)
+def _bound_cmake_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    real_exec = _cmake._exec
+    real_run = footman.run
+
+    def _bridged_exec(
+        argv: object,
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        stdin: bytes = b"",
+        timeout: float | None = None,
+    ) -> ExecResult:
+        args = [str(x) for x in argv]  # type: ignore[attr-defined]
+        stem = Path(args[0].replace("\\", "/")).name.lower().removesuffix(".exe")
+        if stem == "ctest" and not tools.Tool.is_live(tools.ctest):
+            r = tools.ctest.opts(cwd=cwd, env=env)(*args[1:])
+            return ExecResult(
+                r.code, r.stdout.encode("utf-8"), r.stderr.encode("utf-8")
+            )
+        if (
+            stem == "dotnet-coverage"
+            and hasattr(tools, "dotnet_coverage")
+            and not tools.Tool.is_live(tools.dotnet_coverage)
+        ):
+            r = tools.dotnet_coverage.opts(cwd=cwd, env=env)(*args[1:])
+            return ExecResult(
+                r.code, r.stdout.encode("utf-8"), r.stderr.encode("utf-8")
+            )
+        if footman.run is not real_run:
+            kw: dict[str, object] = {}
+            if stdin:
+                kw["input"] = stdin.decode("utf-8")
+            fm_r = footman.run(args, **kw)  # type: ignore[arg-type]
+            return ExecResult(
+                fm_r.code,
+                (fm_r.stdout or "").encode("utf-8"),
+                (fm_r.stderr or "").encode("utf-8"),
+            )
+        return real_exec(args, cwd=cwd, env=env, stdin=stdin, timeout=timeout)
+
+    monkeypatch.setattr(_cmake, "_exec", _bridged_exec)
+    with bind_workshop_host(tmp_path, extension="cmake"):
+        yield
 
 
 class _Spawns:

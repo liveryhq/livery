@@ -6,11 +6,11 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
 import livery.footman as footman
+from extensions_nanobind_host import _bind_nanobind_sdk_host as _bind_nanobind_sdk_host
 from extensions_nanobind_workspace import skip_unless_installed
 from livery.extensions import python
 from livery.extensions.nanobind import _ci, _container, _stubtest
@@ -139,16 +139,30 @@ def test_declared_wheel_builder_and_stubtest_step(
     )
     assert _ci.declared_wheel_builder(pkg) == "host"
 
-    ctx: Any = SimpleNamespace(member=pkg, root=tmp_path)
+    from livery.workshop_sdk import PackageInfo, StepInput
+
+    step_in = StepInput(
+        target="packages/ext",
+        config={
+            "scoped_packages": [
+                PackageInfo(
+                    path="packages/ext",
+                    name="acme-ext",
+                    version="0.1.0",
+                    extensions=("nanobind",),
+                ).to_data()
+            ]
+        },
+    )
 
     # 1. Skips when WORKSHOP_SKIP_NATIVE_SYNC=1.
     monkeypatch.setenv("WORKSHOP_SKIP_NATIVE_SYNC", "1")
-    _stubtest.stubtest(ctx)
+    _stubtest.stubtest(step_in)
     assert "skipped (WORKSHOP_SKIP_NATIVE_SYNC=1)" in capsys.readouterr().out
     monkeypatch.delenv("WORKSHOP_SKIP_NATIVE_SYNC")
 
     # 2. No .pyi stubs -> silent no-op.
-    _stubtest.stubtest(ctx)
+    _stubtest.stubtest(step_in)
     assert capsys.readouterr().out == ""
 
     # 3. With _native.pyi, unavailable module/mypy skips gracefully.
@@ -169,13 +183,13 @@ def test_declared_wheel_builder_and_stubtest_step(
         "verify_native_stubs",
         lambda member, *_a, **_kw: verified.append(member.name),
     )
-    _stubtest.stubtest(ctx)
+    _stubtest.stubtest(step_in)
     assert "native module or mypy unavailable" in capsys.readouterr().out
     assert verified == []
 
     # 4. When probe succeeds, delegates to python.verify_native_stubs.
     probe_code[0] = 0
-    _stubtest.stubtest(ctx)
+    _stubtest.stubtest(step_in)
     assert verified == ["acme-ext"]
 
 

@@ -21,11 +21,20 @@ requires = ["python", "cpp", "cmake"]
 [toolroom]
 requires = ["abi3audit"]
 
+[capabilities]
+binaries = ["abi3audit", "git", "uv"]
+
 [queries]
 compile-commands = "livery.extensions.scikit.build.core._editable:compile_commands"
 job-built-members = "livery.extensions.scikit.build.core._ci:job_built_members"
-"package.detect" = "livery.extensions.scikit.build.core._ci:package_detect"
 "package.identity" = "livery.extensions.scikit.build.core._ci:package_identity"
+
+[queries."package.detect".value]
+all-files = ["pyproject.toml"]
+any-of = [
+    { toml-equals = ["workshop.toml", "scikit-build-core.kind", "library"] },
+    { build-manifest = "pyproject.toml", lacks-build-requires = ["nanobind"], build-requires = ["scikit-build-core"], build-backend-prefixes = ["scikit_build_core"] },
+]
 
 [for.pytest.queries]
 "python.test.extra-reads" = "livery.extensions.scikit.build.core._editable:extra_test_reads_provider"

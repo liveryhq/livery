@@ -20,6 +20,7 @@ import livery.extensions.python as python
 import livery.extensions.rust as rust
 import livery.footman as footman
 import livery.tools as tools
+from extensions_maturin_host import _bind_maturin_sdk_host as _bind_maturin_sdk_host
 from extensions_maturin_workspace import (
     maturin_jobs as _maturin_jobs,
 )
@@ -712,17 +713,27 @@ def test_build_wheels_build_dist_and_phase_entry(
 
     # Host build on non-musl skips musllinux; blank CIBW_SKIP is stripped so
     # run_wheel_passes applies cibw_skip while explicit overrides survive.
+    from livery.workshop_sdk import PackageInfo, StepInput
+
     monkeypatch.setattr(_build, "host_is_musl", lambda: False)
     monkeypatch.setenv("CIBW_SKIP", "")
-    provided: list[tuple[str, Any]] = []
-    ctx: Any = SimpleNamespace(
-        member=pkg,
-        root=tmp_path,
-        read=lambda _k: 1700000000,
-        provide=lambda k, v: provided.append((k, v)),
+    build_res = _build.build(
+        StepInput(
+            target=pkg.path,
+            config={
+                "scoped_packages": [
+                    PackageInfo(
+                        path=pkg.path,
+                        name=pkg.name,
+                        version="0.1.0",
+                        extensions=pkg.extensions,
+                    ).to_data()
+                ],
+                "phase_inputs": {"epoch": 1700000000},
+            },
+        )
     )
-    _build.build(ctx)
-    assert provided == [("python-distributions", pkg.directory / "dist")]
+    assert build_res.reads == {"provides": {"python-distributions": f"{pkg.path}/dist"}}
     assert captured_calls[-1]["cibw_skip"] == "*-musllinux_*"
     assert captured_calls[-1]["env_cibw_skip"] is None
     assert captured_calls[-1]["epoch"] == "1700000000"
@@ -951,25 +962,39 @@ def test_stamp_and_stubtest_steps(
         calls.append("rs")
         return ["Cargo.toml"]
 
+    from livery.workshop_sdk import PackageInfo, StepInput
+
     monkeypatch.setattr(python, "stamp", _py_stamp)
     monkeypatch.setattr(rust, "raise_floors", _rs_floors)
-    provided: list[tuple[str, Any]] = []
-    ctx: Any = SimpleNamespace(
-        member=pkg,
-        root=tmp_path,
-        read=lambda k: "0.3.0" if k == "version" else {"packages/core": "0.2.0"},
-        provide=lambda k, v: provided.append((k, v)),
+    step_in = StepInput(
+        target=pkg.path,
+        config={
+            "scoped_packages": [
+                PackageInfo(
+                    path=pkg.path,
+                    name=pkg.name,
+                    version="0.1.0",
+                    extensions=pkg.extensions,
+                ).to_data()
+            ],
+            "phase_inputs": {
+                "version": "0.3.0",
+                "floors": {"packages/core": "0.2.0"},
+            },
+        },
     )
-    _stamp.stamp(ctx)
+    stamp_res = _stamp.stamp(step_in)
     assert calls == ["py:0.3.0", "rs"]
-    assert provided == [("changed", ["pyproject.toml", "Cargo.toml"])]
+    assert stamp_res.reads == {
+        "provides": {"changed": ["pyproject.toml", "Cargo.toml"]}
+    }
 
     monkeypatch.setenv("WORKSHOP_SKIP_NATIVE_SYNC", "1")
-    _stubtest.stubtest(ctx)
+    _stubtest.stubtest(step_in)
     assert "WORKSHOP_SKIP_NATIVE_SYNC=1" in capsys.readouterr().out
     monkeypatch.delenv("WORKSHOP_SKIP_NATIVE_SYNC")
 
-    _stubtest.stubtest(ctx)
+    _stubtest.stubtest(step_in)
     assert capsys.readouterr().out == ""
 
     (pkg.directory / "src" / "acme" / "ext" / "_native.pyi").write_text(
@@ -995,7 +1020,7 @@ def test_stamp_and_stubtest_steps(
 
     monkeypatch.setattr(footman, "run", _fake_run)
     monkeypatch.setattr(python, "verify_native_stubs", _fake_verify)
-    _stubtest.stubtest(ctx)
+    _stubtest.stubtest(step_in)
     assert "native module or mypy unavailable" in capsys.readouterr().out
     assert verified == []
     assert expected_cwd.is_dir()
@@ -1005,7 +1030,7 @@ def test_stamp_and_stubtest_steps(
     )
 
     probe_code[0] = 0
-    _stubtest.stubtest(ctx)
+    _stubtest.stubtest(step_in)
     assert verified == ["ext"]
     assert seen_cwds == [expected_cwd, expected_cwd, expected_cwd]
     assert (
@@ -1106,11 +1131,10 @@ def test_maturin_isolated_test_delegates_and_supersedes_python_and_rust(
             pkg, tmp_path, resolution="floor", release_dirs=(dist_dir,)
         )
         assert resolved == {"ext": "0.2.0"}
-        assert seen == {
-            "package": pkg,
-            "root": tmp_path,
-            "release_dirs": (dist_dir,),
-            "resolution": "floor",
-        }
+        assert seen["package"].path == pkg.path
+        assert seen["package"].directory == pkg.directory
+        assert seen["root"] == tmp_path
+        assert seen["release_dirs"] == (dist_dir,)
+        assert seen["resolution"] == "floor"
     finally:
         registry.restore(state)

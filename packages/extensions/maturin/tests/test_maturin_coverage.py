@@ -12,6 +12,7 @@ import pytest
 
 import livery.extensions.coverage as coverage
 import livery.footman as footman
+from extensions_maturin_host import _bind_maturin_sdk_host as _bind_maturin_sdk_host
 from livery.extensions.coverage import _floors as cov_floors
 from livery.extensions.coverage import _format as cov_format
 from livery.extensions.coverage import _pages as cov_pages

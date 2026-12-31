@@ -30,7 +30,7 @@ more ([livery.workshop._shipped_files.delivery_order][]).
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from operator import itemgetter
 from pathlib import Path
@@ -956,12 +956,14 @@ def computed_outputs(
                     fragment.when, cached_data, f"{extension}:{fragment.target}"
                 ):
                     continue
+            from livery.workshop import _sdk_host
+
             owner = f"{extension}:{fragment.target}"
-            answer = fragment.render(root)
+            answer = _sdk_host.invoke_fragment_render(extension, fragment, root)
             written: list[tuple[str, object]]
             if fragment.target.endswith("/"):
-                files = cast("dict[str, object]", dict(answer or {}))
-                written = [(fragment.target + name, files[name]) for name in files]
+                files = dict(answer) if isinstance(answer, Mapping) else {}
+                written = [(fragment.target + str(name), files[name]) for name in files]
             else:
                 written = [(fragment.target, answer)] if answer else []
             for path, value in sorted(written, key=itemgetter(0)):

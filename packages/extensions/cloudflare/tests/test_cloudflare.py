@@ -1315,8 +1315,9 @@ def test_entry_honours_enforced_deploy_and_deploy_destination_seam(
     """Tier-1 cloudflare._entry honours workshop-config [enforced.deploy]."""
     import subprocess
 
-    from livery.workshop import ResolvedDestination, resolve_destinations
+    from livery.workshop import resolve_destinations
     from livery.workshop._forge_config import CACHE_DIR_ENV
+    from livery.workshop_sdk import DeployTarget
 
     cache_root = tmp_path / "wc-cache"
     monkeypatch.setenv(CACHE_DIR_ENV, str(cache_root))
@@ -1411,17 +1412,21 @@ def test_entry_honours_enforced_deploy_and_deploy_destination_seam(
         (resolved_r2,) = resolve_destinations(norm)
         assert resolved_r2.options == {"bucket": "tools", "workers": 4}
         dr = entry_mod.deploy_destination(
-            norm,
-            resolved_r2,
+            DeployTarget(
+                name=resolved_r2.name,
+                provider=resolved_r2.effective_provider,
+                path=resolved_r2.path,
+            ),
+            root=norm,
             environ={"CLOUDFLARE_API_TOKEN": state.token},
             api_base=base_url,
         )
-        assert dr.destination == "r2://tools"
-        assert dr.files_written == 1
+        assert dr.url == "r2://tools"
+        assert dr.uploaded == 1
     with pytest.raises(Failed, match="unsupported Cloudflare destination provider"):
         entry_mod.deploy_destination(
-            norm,
-            ResolvedDestination("x", "site", "dist", "other", "other", "normal"),
+            DeployTarget(name="x", provider="other", path="dist"),
+            root=norm,
         )
 
 
@@ -1432,3 +1437,17 @@ def test_cloudflare_entry_in_ci_detection(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.delenv("GITEA_ACTIONS", raising=False)
     monkeypatch.delenv("GITLAB_CI", raising=False)
     assert entry_mod._in_ci() is False
+
+
+def test_cloudflare_contract_refusals_and_workspace_root(tmp_path: Path) -> None:
+    from livery.extensions.cloudflare._tasks import workspace_root
+
+    assert workspace_root(tmp_path) is None
+    with pytest.raises(Failed, match="expected a table"):
+        parse_cloudflare_config({"cloudflare": "not-a-table"})
+    bad_ws = tmp_path / "bad_ws"
+    bad_ws.mkdir()
+    (bad_ws / "workshop.toml").write_text("broken = [\n", encoding="utf-8")
+    assert workspace_root(bad_ws) == bad_ws
+    with pytest.raises(Failed):
+        read_cloudflare_config(bad_ws)

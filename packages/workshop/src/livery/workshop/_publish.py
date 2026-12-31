@@ -944,7 +944,13 @@ def publish_release(
             first_upload.discard(package.path)
             done[package.path].set()
 
-    return _run_wave(ordered, _run_member, receipts, failures)
+    from livery.workshop._sdk_host import bind_workshop_host
+
+    def _run_member_bound(package: Package) -> None:
+        with bind_workshop_host(root):
+            _run_member(package)
+
+    return _run_wave(ordered, _run_member_bound, receipts, failures)
 
 
 #: Relative path under the workspace root where the unprivileged release

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from extensions_conan_host import _bind_conan_sdk_host as _bind_conan_sdk_host
 from extensions_conan_workspace import skip_unless_installed
 from livery import git
 from livery.extensions.conan import _package as _conan
@@ -337,11 +338,17 @@ def test_conan_manifest_edges_covers_method_calls_dedupe_and_errors(
     )
     app_pkg = Package(app, "packages/app", "acme-app", (), extensions=("conan",))
     assert _conan.manifest_edges(app_pkg) == (
+        {"target": "packages/geometry", "kind": "runtime", "floor": "0.1.0"},
+        {"target": "packages/geometry", "kind": "build", "floor": "0.1.0"},
+    )
+    from livery.workshop._queries import GRAPH_MANIFEST_EDGES, answer
+
+    assert answer(app_pkg, GRAPH_MANIFEST_EDGES) == (
         ManifestEdge(target="packages/geometry", kind="runtime", floor="0.1.0"),
         ManifestEdge(target="packages/geometry", kind="build", floor="0.1.0"),
     )
     monkeypatch.setattr(
-        "livery.workshop.raw_packages",
+        "livery.workshop._packages.raw_packages",
         lambda _r: (_ for _ in ()).throw(ValueError("broken ws")),
     )
     assert _conan.manifest_edges(app_pkg) == ()

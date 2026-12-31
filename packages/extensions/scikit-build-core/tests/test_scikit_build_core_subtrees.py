@@ -9,6 +9,7 @@ import pytest
 from livery.extensions.scikit.build.core import _ci
 from livery.footman import Failed
 from livery.workshop import Package, discover_packages
+from livery.workshop._sdk_host import bind_workshop_host
 
 
 def _write_sbc_pkg(root: Path, rel_path: str, *, contract: str = "") -> Path:
@@ -65,33 +66,37 @@ def test_scikit_build_core_inherits_subtree_policy(tmp_path: Path) -> None:
     )
     pkgs = {p.path: p for p in discover_packages(root)}
 
-    assert _ci.declared_wheel_platforms(pkgs["packages/native/mod"]) == [
-        "ubuntu-latest",
-        "windows-latest",
-    ]
-    assert _ci.declared_wheel_builder(pkgs["packages/native/mod"]) == "host"
-    assert _ci.declared_allow_pure_fallback(pkgs["packages/native/mod"]) is True
+    with bind_workshop_host(root, extension="scikit-build-core"):
+        assert _ci.declared_wheel_platforms(pkgs["packages/native/mod"]) == [
+            "ubuntu-latest",
+            "windows-latest",
+        ]
+        assert _ci.declared_wheel_builder(pkgs["packages/native/mod"]) == "host"
+        assert _ci.declared_allow_pure_fallback(pkgs["packages/native/mod"]) is True
 
-    assert _ci.declared_wheel_platforms(pkgs["packages/native/override"]) == [
-        "macos-latest"
-    ]
-    assert (
-        _ci.declared_wheel_builder(pkgs["packages/native/override"]) == "cibuildwheel"
-    )
-    assert _ci.declared_allow_pure_fallback(pkgs["packages/native/override"]) is False
+        assert _ci.declared_wheel_platforms(pkgs["packages/native/override"]) == [
+            "macos-latest"
+        ]
+        assert (
+            _ci.declared_wheel_builder(pkgs["packages/native/override"])
+            == "cibuildwheel"
+        )
+        assert (
+            _ci.declared_allow_pure_fallback(pkgs["packages/native/override"]) is False
+        )
 
-    # Library sibling ignores inherited wheel-platforms.
-    assert _ci.declared_wheel_platforms(pkgs["packages/native/headers"]) == []
-    with pytest.raises(Failed, match="builds no scikit-build-core module"):
-        _ci.declared_wheel_platforms(pkgs["packages/native/bad-headers"])
+        # Library sibling ignores inherited wheel-platforms.
+        assert _ci.declared_wheel_platforms(pkgs["packages/native/headers"]) == []
+        with pytest.raises(Failed, match="builds no scikit-build-core module"):
+            _ci.declared_wheel_platforms(pkgs["packages/native/bad-headers"])
 
-    # Detached package fallback branch.
-    detached = Package(
-        directory=tmp_path / "nowhere",
-        path="packages/nowhere",
-        name="nowhere",
-        depends=(),
-        extensions=("scikit-build-core",),
-    )
-    assert _ci.declared_wheel_builder(detached) == "cibuildwheel"
-    assert _ci.declared_allow_pure_fallback(detached) is False
+        # Detached package fallback branch.
+        detached = Package(
+            directory=tmp_path / "nowhere",
+            path="packages/nowhere",
+            name="nowhere",
+            depends=(),
+            extensions=("scikit-build-core",),
+        )
+        assert _ci.declared_wheel_builder(detached) == "cibuildwheel"
+        assert _ci.declared_allow_pure_fallback(detached) is False

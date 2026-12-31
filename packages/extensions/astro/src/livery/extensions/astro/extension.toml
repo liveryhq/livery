@@ -14,9 +14,12 @@ manifests = ["package.json"]
 platform-neutral = true
 
 # Reuses the pinned Node runtime already in toolroom.lock across all six
-# hosts; npm is reached beside it via livery.toolroom.npm_cli.
+# hosts; npm is reached beside it.
 [toolroom]
 requires = ["node"]
+
+[capabilities]
+binaries = ["node", "npm", "npx"]
 
 # Paths whose edits narrow the gate to this Astro package.
 [categories]
@@ -31,11 +34,31 @@ source = [
 
 # Each Astro package offers dev and preview executables for `fm run`.
 [queries]
-executables = "livery.extensions.astro._answers:executables"
 "graph.manifest-edges" = "livery.extensions.astro._answers:manifest_edges"
-"graph.piece-digesters" = "livery.extensions.astro._answers:piece_digesters"
-"package.detect" = "livery.extensions.astro._answers:package_detect"
 "package.identity" = "livery.extensions.astro._answers:package_identity"
+
+[queries.executables]
+value = ["dev", "preview"]
+
+[queries."graph.piece-digesters".value]
+"package.json" = "npm-package-json"
+"package-lock.json" = "npm-package-lock"
+
+[queries."package.detect".value]
+all-files = ["package.json"]
+any-of = [
+    { json-has-key = ["package.json", "dependencies.astro"] },
+    { json-has-key = ["package.json", "devDependencies.astro"] },
+    { json-has-key = ["package.json", "peerDependencies.astro"] },
+    { any-files = [
+        "astro.config.mjs",
+        "astro.config.ts",
+        "astro.config.js",
+        "astro.config.cjs",
+        "astro.config.mts",
+        "astro.config.cts",
+    ] },
+]
 
 [queries.editor-extensions]
 value = ["astro-build.astro-vscode"]

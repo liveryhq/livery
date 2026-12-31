@@ -11,6 +11,7 @@ policy, and the site the docs extension assembles with them.
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -44,10 +45,17 @@ from livery.extensions.mkdocstrings._pages import (
 )
 from livery.footman import Failed
 from livery.workshop import Package, PhaseContext, discover_packages
+from livery.workshop._sdk_host import bind_workshop_host, invoke_step_body
 from livery.workshop._steps import StepRecord, steps_by_name
 from livery.workshop.testing import CLAUSES, Clause, Subject
 
 _FAILURES = (SystemExit, Failed)
+
+
+@pytest.fixture(autouse=True)
+def _bound_ws_host(tmp_path: Path) -> Iterator[None]:
+    with bind_workshop_host(tmp_path / "ws", extension="mkdocstrings"):
+        yield
 
 
 def _workspace(
@@ -220,7 +228,7 @@ def test_a_cpp_package_is_never_asked_by_the_python_reference(
     asked: list[str] = []
     writer = _pages.write_reference
 
-    def recorded(package: Package) -> list[str]:
+    def recorded(package: Any) -> list[str]:
         asked.append(package.member)
         return writer(package)
 
@@ -375,7 +383,12 @@ def test_a_srcless_package_has_no_api(
     assert write_reference(bare) == []
     assert "packages/bare/src" not in zensical_config(root)
     # The docs phase's step writes nothing for it, and says no count.
-    pages_run(PhaseContext(root=root, packages=(bare,), package=bare))
+    _mount(root)
+    invoke_step_body(
+        PhaseContext(root=root, packages=(bare,), package=bare),
+        steps_by_name()["docs.mkdocstrings"],
+        pages_run,
+    )
     assert not (bare.directory / "docs" / API_DIR).exists()
     assert "API pages" not in capsys.readouterr().out
 

@@ -458,6 +458,8 @@ def _references(declared: Declaration) -> list[tuple[str, Reference]]:
         for target, answered in declared.target_queries.items()
         for name, reference in answered.items()
     ]
+    if declared.ecosystem_action is not None:
+        found.append((shown(("ecosystem", "action")), declared.ecosystem_action))
     return [(key, value) for key, value in found if isinstance(value, Reference)]
 
 

@@ -10,9 +10,10 @@ tags = ["workflow", "docs", "git"]
 api-version = 1
 
 # The release notes' writer, which the release train asks for each
-# release's entry.
-[queries]
-release-notes = "livery.extensions.changelog._cliff:notes"
+# release's entry via the value-in/value-out ecosystem action seam.
+[ecosystem]
+action = "livery.extensions.changelog._cliff:ecosystem_action"
+actions = ["release-notes"]
 
 [toolroom]
 # git-cliff writes every entry, so the lock pins it and the entries a

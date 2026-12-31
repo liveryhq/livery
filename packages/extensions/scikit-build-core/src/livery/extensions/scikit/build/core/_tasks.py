@@ -6,13 +6,21 @@ each leg of the release trigger's ``scikit-build-wheels`` job runs.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from livery.footman import Context, fail, group
-from livery.workshop import workspace_root
+from livery.workshop_sdk import answer, find_workspace_root
 
 scikit_build_core = group(
     "scikit-build-core",
     help="The platform wheels of scikit-build-core packages",
 )
+
+
+def workspace_root(start: Path | None = None) -> Path | None:
+    """Locate the enclosing workspace root for *start*."""
+    found = find_workspace_root(str(start) if start is not None else ".")
+    return Path(found) if found is not None else None
 
 
 def cibw_build_set(pythons: list[str]) -> str:
@@ -35,11 +43,12 @@ def scikit_build_core_wheels(ctx: Context) -> None:
         Failed: When no workspace contract is above the working directory.
     """
     from livery.extensions.scikit.build.core._ci import host_build
-    from livery.workshop import python_matrix
 
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    ctx.env.setdefault("CIBW_BUILD", cibw_build_set(python_matrix(root)))
+    raw_matrix = answer("workshop.python-matrix")
+    matrix = [str(v) for v in raw_matrix] if isinstance(raw_matrix, list) else []
+    ctx.env.setdefault("CIBW_BUILD", cibw_build_set(matrix))
     ctx.env.setdefault("CIBW_SKIP", "")
     host_build(root)

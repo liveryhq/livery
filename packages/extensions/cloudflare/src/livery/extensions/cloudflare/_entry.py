@@ -41,11 +41,14 @@ from livery.extensions.cloudflare._workers import (
     deploy_workers_assets,
 )
 from livery.footman import Failed, fail
-from livery.workshop import (
-    DeployResult,
-    ResolvedDestination,
-    load_contract_unjudged,
-    read_deploy_policy,
+from livery.workshop_sdk import (
+    DeployOutcome,
+    DeployTarget,
+    SdkError,
+    answer,
+    find_workspace_root,
+    is_host_bound,
+    load_standalone_contract,
 )
 
 _TargetT = TypeVar("_TargetT", R2Target, WorkersTarget, PagesTarget)
@@ -62,21 +65,27 @@ def _in_ci() -> bool:
 
 def _read_raw_contract(root: Path, *, refresh: bool = False) -> dict[str, object]:
     """Read *root*'s ``workshop.toml`` with active ``workshop-config`` unjudged."""
+    del refresh
     path = root / "workshop.toml"
     if not path.is_file():
         fail(f"no workshop.toml at {path}")
     try:
-        return load_contract_unjudged(path, refresh=refresh)
-    except (Failed, OSError, UnicodeDecodeError) as error:
+        return load_standalone_contract(str(root))
+    except (SdkError, Failed, OSError, UnicodeDecodeError) as error:
         fail(f"cannot read {path}: {error}")
 
 
 def _deploy_blocked_reason(contract: Mapping[str, object]) -> str:
     """Return a non-empty reason when deploy policy forbids Cloudflare API calls."""
-    policy = read_deploy_policy(contract)
-    if policy.mode == "off":
+    deploy_tbl = contract.get("deploy")
+    mode = (
+        str(deploy_tbl.get("mode") or "normal").strip()
+        if isinstance(deploy_tbl, Mapping)
+        else "normal"
+    )
+    if mode == "off":
         return "deploy disabled ([deploy] mode = 'off')"
-    if policy.mode == "local":
+    if mode == "local":
         return "deploy redirected to local mode ([deploy] mode = 'local')"
     return ""
 
@@ -295,74 +304,73 @@ def deploy_pages_targets(
 
 
 def deploy_destination(
-    root: Path,
-    target: ResolvedDestination,
+    target: DeployTarget,
     *,
     dry_run: bool = False,
+    root: Path | None = None,
     environ: Mapping[str, str] | None = None,
     api_base: str = API_BASE,
     opener: HttpOpener | None = None,
-) -> DeployResult:
+) -> DeployOutcome:
     """Provider callable registered for ``fm deploy`` on Cloudflare providers."""
-    provider = target.effective_provider
+    provider = target.provider
+    ws_root = (
+        root
+        if root is not None
+        else (
+            Path(str(answer("workshop.workspace-dir")))
+            if is_host_bound()
+            else Path(find_workspace_root() or ".")
+        )
+    )
     if provider == "cloudflare-r2":
         (res,) = deploy_r2_targets(
-            root,
+            ws_root,
             target_name=target.name,
             dry_run=dry_run,
             environ=environ,
             api_base=api_base,
             opener=opener,
         )
-        return DeployResult(
-            target_name=target.name,
-            kind=target.kind,
-            provider=provider,
-            mode=target.mode,
-            destination=f"r2://{res.bucket}",
-            files_written=res.planned_uploads if dry_run else len(res.uploaded),
-            files_skipped=len(res.skipped),
-            files_deleted=res.planned_deletes if dry_run else len(res.deleted),
-            dry_run=dry_run,
+        deleted = res.planned_deletes if dry_run else len(res.deleted)
+        return DeployOutcome(
+            target=target.name,
+            url=f"r2://{res.bucket}",
+            uploaded=res.planned_uploads if dry_run else len(res.uploaded),
+            skipped=len(res.skipped),
+            message=f"destination=r2://{res.bucket};deleted={deleted}",
         )
     if provider == "cloudflare-workers":
         (wres,) = deploy_workers_targets(
-            root,
+            ws_root,
             target_name=target.name,
             dry_run=dry_run,
             environ=environ,
             api_base=api_base,
             opener=opener,
         )
-        return DeployResult(
-            target_name=target.name,
-            kind=target.kind,
-            provider=provider,
-            mode=target.mode,
-            destination=f"worker:{wres.script}",
-            files_written=wres.planned_uploads if dry_run else wres.uploaded_files,
-            files_skipped=wres.skipped_files,
-            dry_run=dry_run,
+        return DeployOutcome(
+            target=target.name,
+            url=f"worker:{wres.script}",
+            uploaded=wres.planned_uploads if dry_run else wres.uploaded_files,
+            skipped=wres.skipped_files,
+            message=f"destination=worker:{wres.script}",
         )
     if provider == "cloudflare-pages":
         (pres,) = deploy_pages_targets(
-            root,
+            ws_root,
             target_name=target.name,
             dry_run=dry_run,
             environ=environ,
             api_base=api_base,
             opener=opener,
         )
-        return DeployResult(
-            target_name=target.name,
-            kind=target.kind,
-            provider=provider,
-            mode=target.mode,
-            destination=f"pages:{pres.project}",
-            preview_url=pres.deployment_url,
-            files_written=pres.planned_uploads if dry_run else pres.uploaded_files,
-            files_skipped=pres.skipped_files,
-            dry_run=dry_run,
+        return DeployOutcome(
+            target=target.name,
+            url=pres.deployment_url or f"pages:{pres.project}",
+            uploaded=pres.planned_uploads if dry_run else pres.uploaded_files,
+            skipped=pres.skipped_files,
+            message=f"destination=pages:{pres.project}",
         )
     fail(f"unsupported Cloudflare destination provider {provider!r}")
 

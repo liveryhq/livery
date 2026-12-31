@@ -29,13 +29,13 @@ import re
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import Any, NoReturn
 from xml.etree import ElementTree
 
 import livery.footman as footman
-import livery.tools as tools
 from livery.extensions.coverage import (
     Reading,
     demangle,
@@ -48,10 +48,25 @@ from livery.extensions.coverage import (
     write_part,
 )
 from livery.footman import fail
+from livery.workshop_sdk import (
+    ExecRequest,
+    ExecResult,
+    SdkError,
+    TOMLDecodeError,
+    answer,
+    exec_tool,
+    is_host_bound,
+    parse_toml_text,
+    read_file,
+)
 
-if TYPE_CHECKING:
-    from livery.tools import Result
-    from livery.workshop import Package
+
+@dataclass(frozen=True)
+class _PkgView:
+    directory: Path
+    path: str
+    name: str
+    extensions: tuple[str, ...] = ()
 
 
 #: Where the gate's cmake configure lands, under the package.
@@ -93,9 +108,57 @@ FAMILIES = {
 }
 
 
-def _real_tool_handle(handle: object) -> bool:
-    """Whether *handle* is a live toolroom handle (not a test fake or ``answers()``)."""
-    return tools.Tool.is_live(handle)
+def _pkg_root(package: Any) -> Path:
+    del package
+    return Path(str(answer("workshop.workspace-dir")))
+
+
+def _exec(
+    argv: Sequence[str],
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    stdin: bytes = b"",
+    timeout: float | None = None,
+) -> ExecResult:
+    ws = Path(str(answer("workshop.workspace-dir"))).resolve()
+    rel_cwd = (
+        (cwd.resolve().relative_to(ws).as_posix() or ".")
+        if cwd is not None and cwd.resolve().is_relative_to(ws)
+        else "."
+    )
+    return exec_tool(
+        ExecRequest(
+            tuple(argv),
+            cwd=rel_cwd,
+            env=env or {},
+            stdin=stdin,
+            timeout=timeout,
+        )
+    )
+
+
+def _try_tool(tool_name: str, binary: str = "") -> Path | None:
+    q = (
+        f"workshop.tool-path:{tool_name}:{binary}"
+        if binary
+        else f"workshop.tool-path:{tool_name}"
+    )
+    found = answer(q)
+    return Path(found) if isinstance(found, str) and found else None
+
+
+def _undeployed(tool_name: str) -> NoReturn:
+    footman.fail(str(answer(f"workshop.undeployed:{tool_name}")))
+
+
+def _deployed_tool(
+    tool_name: str, binary: str = "", *, undeployed_name: str = ""
+) -> Path:
+    found = _try_tool(tool_name, binary)
+    if found is not None:
+        return found
+    _undeployed(undeployed_name or binary or tool_name)
 
 
 def _with_tool_dir(env: dict[str, str], binary: Path) -> dict[str, str]:
@@ -106,35 +169,47 @@ def _with_tool_dir(env: dict[str, str], binary: Path) -> dict[str, str]:
     return {**env, "PATH": os.pathsep.join(dict.fromkeys(parts))}
 
 
+def _read_pkg_bytes(root: Path, directory: Path, filename: str) -> bytes | None:
+    if is_host_bound() and directory.resolve().is_relative_to(root.resolve()):
+        rel = directory.resolve().relative_to(root.resolve()).as_posix()
+        norm = filename if rel in ("", ".") else f"{rel}/{filename}"
+        return read_file(norm)
+    disk = directory / filename
+    return disk.read_bytes() if disk.is_file() else None
+
+
 def _is_cmake_package(root: Path, directory: Path) -> bool:
     """Whether *directory* has ``CMakeLists.txt`` and no ``pyproject.toml``."""
-    from livery.workshop import package_file_bytes
-
     return (
-        package_file_bytes(root, directory, "CMakeLists.txt") is not None
-        and package_file_bytes(root, directory, "pyproject.toml") is None
+        _read_pkg_bytes(root, directory, "CMakeLists.txt") is not None
+        and _read_pkg_bytes(root, directory, "pyproject.toml") is None
     )
 
 
-def is_standalone_cmake_package(package: Package) -> bool:
+def _package_extensions(package: Any) -> tuple[str, ...]:
+    own = tuple(str(e) for e in getattr(package, "extensions", ()))
+    info = answer("workshop.package", package.path)
+    if isinstance(info, Mapping) and isinstance(info.get("extensions"), list):
+        return tuple(dict.fromkeys((*own, *(str(e) for e in info["extensions"]))))
+    return own
+
+
+def is_standalone_cmake_package(package: Any) -> bool:
     """Whether *package* uses cmake's own gate build (not nanobind/module sbc)."""
-    from livery.workshop import extension_set
-
-    exts = extension_set(package)
-    if NAME not in exts or "nanobind" in exts:
+    exts = _package_extensions(package)
+    if "nanobind" in exts:
         return False
-    if "scikit-build-core" not in exts:
-        return True
-    from livery.workshop import TOMLDecodeError, read_toml_section
-
-    contract_file = package.directory / "workshop.toml"
-    if not contract_file.is_file():
-        return False
-    try:
-        kind = read_toml_section(contract_file, "scikit-build-core.kind")
-    except (OSError, TOMLDecodeError, UnicodeDecodeError):
-        return False
-    return bool(kind == "library")
+    if "scikit-build-core" in exts:
+        contract_file = package.directory / "workshop.toml"
+        if not contract_file.is_file():
+            return False
+        try:
+            data = parse_toml_text(contract_file.read_text(encoding="utf-8"))
+        except (OSError, TOMLDecodeError):
+            return False
+        sbc = data.get("scikit-build-core")
+        return isinstance(sbc, Mapping) and sbc.get("kind") == "library"
+    return NAME in exts
 
 
 def package_detect(root: Path) -> Callable[[Path], bool]:
@@ -147,18 +222,12 @@ def measurer_for(compiler_id: str) -> str:
     return FAMILIES.get(compiler_id, "")
 
 
-def measures(package: Package) -> bool:
-    """Whether *package*'s gate build is measured: cmake contributes to coverage.
-
-    True while the workspace *package* belongs to lists coverage and
-    this extension's ``[for.coverage]`` table applies
-    ([livery.workshop.contributions_for][]).
-    """
+def measures(package: Any) -> bool:
+    """Whether *package*'s gate build is measured: cmake contributes to coverage."""
     if not is_standalone_cmake_package(package):
         return False
-    from livery.workshop import contributions_for
-
-    return NAME in contributions_for(MEASURED_FOR, package.directory)
+    contribs = answer(f"workshop.contributions-for:{MEASURED_FOR}", package.path)
+    return isinstance(contribs, list) and NAME in contribs
 
 
 #: The shell that reads the batch file MSVC's environment comes from:
@@ -288,15 +357,10 @@ def _shell_set(script: str) -> str:
         batch = Path(home) / "enter.cmd"
         batch.write_text(script, encoding="utf-8")
         try:
-            answer = footman.run(
-                [SHELL, "/d", "/c", str(batch)],
-                nofail=True,
-                recorded=False,
-                timeout=120,
-            )
-        except (OSError, footman.TimedOut):
+            res = _exec([SHELL, "/d", "/c", str(batch)], timeout=120.0)
+        except (SdkError, OSError, footman.TimedOut):
             return ""
-    return (answer.stdout or "") if answer.code == 0 else ""
+    return res.stdout_text if res.exit_code == 0 else ""
 
 
 def _from_set_output(text: str) -> dict[str, str]:
@@ -314,19 +378,18 @@ def _from_set_output(text: str) -> dict[str, str]:
 
 
 def _conan_configure_args(
-    package: Package,
+    package: Any,
     build_dir: Path,
     env: dict[str, str],
     arguments: tuple[str, ...],
 ) -> list[str]:
     """Prepare Conan deps for a CMake + Conan package and return extra CMake args."""
-    from livery.workshop import extension_set
-
     recipe = package.directory / "conanfile.py"
-    if "conan" not in extension_set(package) or not recipe.is_file():
+    if "conan" not in _package_extensions(package) or not recipe.is_file():
         return []
+    ws_root = _pkg_root(package)
     conan = importlib.import_module("livery.extensions.conan")
-    conan.check_rust_staticlib_closure(package.directory, package.root)
+    conan.check_rust_staticlib_closure(package.directory, ws_root)
     if not conan.conan_requirements(recipe):
         return []
     recipe_text = recipe.read_text("utf-8")
@@ -334,7 +397,7 @@ def _conan_configure_args(
     conan_out = build_dir / "conan"
     settings = conan.install_consumer(
         package.directory,
-        package.root,
+        ws_root,
         generators=gens,
         output_dir=conan_out,
         env=env,
@@ -368,29 +431,19 @@ def _conan_runtime_bin_dirs(build_dir: Path) -> list[str]:
     return found
 
 
-def configure(package: Package, arguments: tuple[str, ...] = ()) -> None:
-    """Configure *package* into the gate's build directory; *arguments* go to cmake.
-
-    CMake configures against the host's toolchain with the Ninja
-    generator, in the environment ``toolchain_env`` enters, and
-    exports the compile commands clang-tidy reads. A measured build
-    (`measures`) includes ``coverage.cmake``, and an unmeasured one
-    removes the include from the cache. A dependency the project's
-    ``CMakeLists.txt`` cannot find fails the configure with cmake's own
-    message.
-    """
+def configure(package: Any, arguments: tuple[str, ...] = ()) -> None:
+    """Configure *package* into the gate's build directory; *arguments* go to cmake."""
     if not is_standalone_cmake_package(package):
         return
     build_dir = package.directory / GATE_BUILD_DIR
     env = toolchain_env()
     conan_args = _conan_configure_args(package, build_dir, env, arguments)
     ninja_args: list[str] = []
-    if _real_tool_handle(tools.cmake):
-        from livery.workshop import deployed_tool
-
-        cmake_bin = deployed_tool(package.root, "cmake")
-        ninja_bin = deployed_tool(package.root, "ninja")
+    cmake_bin = _try_tool("cmake")
+    ninja_bin = _try_tool("ninja")
+    if cmake_bin is not None:
         env = _with_tool_dir(env, cmake_bin)
+    if ninja_bin is not None:
         env = _with_tool_dir(env, ninja_bin)
         if not any("CMAKE_MAKE_PROGRAM" in arg for arg in arguments):
             ninja_args.append(f"-DCMAKE_MAKE_PROGRAM={ninja_bin}")
@@ -399,53 +452,70 @@ def configure(package: Package, arguments: tuple[str, ...] = ()) -> None:
         if measures(package)
         else f"-U{PROJECT_INCLUDE}"
     )
-    tools.cmake.opts(cwd=package.directory, env=env)(
-        "-S",
-        ".",
-        "-B",
-        str(build_dir),
-        "-G",
-        "Ninja",
-        *ninja_args,
-        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-        include,
-        *conan_args,
-        *arguments,
-    )
+    try:
+        res = _exec(
+            [
+                str(cmake_bin or "cmake"),
+                "-S",
+                ".",
+                "-B",
+                str(build_dir),
+                "-G",
+                "Ninja",
+                *ninja_args,
+                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                include,
+                *conan_args,
+                *arguments,
+            ],
+            cwd=package.directory,
+            env=env,
+        )
+    except (SdkError, OSError):
+        _undeployed("cmake")
+    if res.exit_code != 0:
+        fail(
+            f"{package.name}: cmake configure failed (exit {res.exit_code}):\n"
+            f"{res.stdout_text[-4000:]}{res.stderr_text[-2000:]}"
+        )
 
 
-def compile(package: Package, arguments: tuple[str, ...] = ()) -> None:
+def compile(package: Any, arguments: tuple[str, ...] = ()) -> None:
     """Build the configured *package*, *arguments* to cmake's build; incremental."""
     if not is_standalone_cmake_package(package):
         return
     build_dir = package.directory / GATE_BUILD_DIR
     env = toolchain_env()
-    if _real_tool_handle(tools.cmake):
-        from livery.workshop import deployed_tool
-
-        cmake_bin = deployed_tool(package.root, "cmake")
-        ninja_bin = deployed_tool(package.root, "ninja")
+    cmake_bin = _try_tool("cmake")
+    ninja_bin = _try_tool("ninja")
+    if cmake_bin is not None:
         env = _with_tool_dir(env, cmake_bin)
+    if ninja_bin is not None:
         env = _with_tool_dir(env, ninja_bin)
-    tools.cmake.opts(cwd=package.directory, env=env)(
-        "--build", str(build_dir), *arguments
-    )
+    try:
+        res = _exec(
+            [str(cmake_bin or "cmake"), "--build", str(build_dir), *arguments],
+            cwd=package.directory,
+            env=env,
+        )
+    except (SdkError, OSError):
+        _undeployed("cmake")
+    if res.exit_code != 0:
+        fail(
+            f"{package.name}: cmake build failed (exit {res.exit_code}):\n"
+            f"{res.stdout_text[-4000:]}{res.stderr_text[-2000:]}"
+        )
 
 
-def gate_build(package: Package, root: Path) -> None:
-    """Configure and build *package* into the gate's build directory.
-
-    What the package's ctest runs on, in one call, for the affected
-    gate's test-only step; the two halves are the ``build.configure``
-    and ``build.compile`` steps.
-    """
+def gate_build(package: Any, root: Path) -> None:
+    """Configure and build *package* into the gate's build directory."""
     del root
     configure(package)
     compile(package)
 
 
 def test(
-    package: Package,
+    package: Any,
     root: Path,
     *,
     selection: tuple[str, ...] = (),
@@ -520,38 +590,31 @@ def test(
 
 
 def _run_ctest(
-    package: Package, arguments: list[str], env: dict[str, str], names: list[str]
+    package: Any, arguments: list[str], env: dict[str, str], names: list[str]
 ) -> None:
-    """Run ctest with *arguments*; a red run or an unanswered selection refuses.
-
-    ctest is an entry point of the cmake record, so the store deploys
-    the two together and one handle each reaches them.
-    """
-    if _real_tool_handle(tools.ctest):
-        from livery.workshop import deployed_tool
-
-        ctest_bin = deployed_tool(
-            package.root, "cmake", "ctest", undeployed_name="ctest"
-        )
+    """Run ctest with *arguments*; a red run or an unanswered selection refuses."""
+    ctest_bin = _try_tool("cmake", "ctest")
+    if ctest_bin is not None:
         env = _with_tool_dir(env, ctest_bin)
     try:
-        ran = tools.ctest.opts(
-            cwd=package.directory, env=env, nofail=True, recorded=False
-        )(*arguments)
-    except OSError:
-        from livery.workshop import undeployed
-
-        undeployed("ctest")
-    if names and "No tests were found" in ran.stdout + ran.stderr:
+        ran = _exec(
+            [str(ctest_bin or "ctest"), *arguments],
+            cwd=package.directory,
+            env=env,
+        )
+    except (SdkError, OSError):
+        _undeployed("ctest")
+    out_all = ran.stdout_text + ran.stderr_text
+    if names and "No tests were found" in out_all:
         _no_ctest_named(package, names)
-    if ran.code != 0:
+    if ran.exit_code != 0:
         fail(
-            f"{package.name}: ctest failed (exit {ran.code}):\n"
-            f"{ran.stdout[-4000:]}{ran.stderr[-2000:]}"
+            f"{package.name}: ctest failed (exit {ran.exit_code}):\n"
+            f"{ran.stdout_text[-4000:]}{ran.stderr_text[-2000:]}"
         )
 
 
-def _no_ctest_named(package: Package, names: list[str]) -> NoReturn:
+def _no_ctest_named(package: Any, names: list[str]) -> NoReturn:
     """Refuse a selection no ctest answers to, naming the rule that maps them."""
     fail(
         f"{package.name}: no ctest is named {', '.join(names)}; the test step"
@@ -560,14 +623,8 @@ def _no_ctest_named(package: Package, names: list[str]) -> NoReturn:
     )
 
 
-def _fresh_profiles(package: Package) -> dict[str, str]:
-    """Clear the last run's counters and name where the next run's profiles land.
-
-    gcov adds a run's counts to the ``.gcda`` files the build left,
-    and llvm writes one ``.profraw`` per process wherever
-    ``LLVM_PROFILE_FILE`` points, so both are cleared first and the
-    run measures itself alone.
-    """
+def _fresh_profiles(package: Any) -> dict[str, str]:
+    """Clear the last run's counters and name where the next run's profiles land."""
     build_dir = package.directory / GATE_BUILD_DIR
     for stale in build_dir.rglob("*.gcda"):
         stale.unlink()
@@ -578,7 +635,7 @@ def _fresh_profiles(package: Package) -> dict[str, str]:
     return {"LLVM_PROFILE_FILE": str(profiles / "%p-%m.profraw")}
 
 
-def compiler_of(package: Package) -> tuple[str, str]:
+def compiler_of(package: Any) -> tuple[str, str]:
     """The gate build's C++ compiler id and path, as CMake detected them.
 
     Read from the compiler file CMake writes on configure; both empty
@@ -622,12 +679,8 @@ def _xcrun(name: str) -> str:
     return _asked(["xcrun", "--find", name])
 
 
-def _measure_gcov(package: Package, compiler: str) -> dict[str, Reading]:
-    """What gcov reads from the build's counters, with each line's branches.
-
-    A file is named as the compiler saw it; one relative to the build
-    directory is made absolute there.
-    """
+def _measure_gcov(package: Any, compiler: str) -> dict[str, Reading]:
+    """What gcov reads from the build's counters, with each line's branches."""
     build_dir = package.directory / GATE_BUILD_DIR
     data = sorted(build_dir.rglob("*.gcda"), key=lambda p: p.as_posix())
     if not data:
@@ -646,32 +699,23 @@ def _measure_gcov(package: Package, compiler: str) -> dict[str, Reading]:
         )
     merged: dict[str, Reading] = {}
     for path in data:
-        result = footman.run(
+        result = _exec(
             [gcov, "--branch-probabilities", "--json-format", "--stdout", str(path)],
             cwd=build_dir,
-            nofail=True,
-            recorded=False,
         )
-        if result.code != 0:
+        if result.exit_code != 0:
             fail(
-                f"{package.name}: gcov exited {result.code} on {path.name}:\n"
-                f"{result.stdout[-2000:]}{result.stderr[-2000:]}"
+                f"{package.name}: gcov exited {result.exit_code} on {path.name}:\n"
+                f"{result.stdout_text[-2000:]}{result.stderr_text[-2000:]}"
             )
-        # gcov names a file as the compiler saw it, relative to the
-        # build directory when the compile line was.
-        for name, reading in from_gcov_json(result.stdout).items():
+        for name, reading in from_gcov_json(result.stdout_text).items():
             absolute = name if Path(name).is_absolute() else str(build_dir / name)
             merged.setdefault(absolute, Reading()).add(reading)
     return merged
 
 
-def _measure_llvm(package: Package, compiler: str) -> dict[str, Reading]:
-    """What llvm-cov reads from the run's profiles over the test executables.
-
-    Read from llvm-cov's JSON export, which has the columns its lcov
-    export leaves out; the functions are named by the demangler beside
-    the compiler (`_demangled`).
-    """
+def _measure_llvm(package: Any, compiler: str) -> dict[str, Reading]:
+    """What llvm-cov reads from the run's profiles over the test executables."""
     build_dir = package.directory / GATE_BUILD_DIR
     raws = sorted((build_dir / PROFILE_DIR).glob("*.profraw"))
     if not raws:
@@ -697,15 +741,13 @@ def _measure_llvm(package: Package, compiler: str) -> dict[str, Reading]:
             " the compiler's llvm tools"
         )
     merged = build_dir / PROFILE_DIR / "merged.profdata"
-    result = footman.run(
-        [profdata, "merge", "-sparse", *(str(raw) for raw in raws), "-o", str(merged)],
-        nofail=True,
-        recorded=False,
+    result = _exec(
+        [profdata, "merge", "-sparse", *(str(raw) for raw in raws), "-o", str(merged)]
     )
-    if result.code != 0:
+    if result.exit_code != 0:
         fail(
-            f"{package.name}: llvm-profdata exited {result.code}:\n"
-            f"{result.stdout[-2000:]}{result.stderr[-2000:]}"
+            f"{package.name}: llvm-profdata exited {result.exit_code}:\n"
+            f"{result.stdout_text[-2000:]}{result.stderr_text[-2000:]}"
         )
     objects = _test_objects(package)
     if not objects:
@@ -713,23 +755,19 @@ def _measure_llvm(package: Package, compiler: str) -> dict[str, Reading]:
     argv = [cov, "export", "-format=text", f"-instr-profile={merged}", objects[0]]
     for extra in objects[1:]:
         argv += ["-object", extra]
-    result = footman.run(argv, nofail=True, recorded=False)
-    if result.code != 0:
+    result = _exec(argv)
+    if result.exit_code != 0:
         fail(
-            f"{package.name}: llvm-cov exited {result.code}:\n"
-            f"{result.stdout[-2000:]}{result.stderr[-2000:]}"
+            f"{package.name}: llvm-cov exited {result.exit_code}:\n"
+            f"{result.stdout_text[-2000:]}{result.stderr_text[-2000:]}"
         )
-    readings = from_llvm_json(result.stdout)
+    readings = from_llvm_json(result.stdout_text)
     demangle(readings, functools.partial(_demangled, package, compiler))
     return readings
 
 
-def _demangled(package: Package, compiler: str, names: list[str]) -> list[str]:
-    """*names* demangled by llvm-cxxfilt or c++filt beside *compiler*, in order.
-
-    A host with neither keeps the names llvm-cov gives and says so; a
-    demangler that fails leaves them too, with its words.
-    """
+def _demangled(package: Any, compiler: str, names: list[str]) -> list[str]:
+    """*names* demangled by llvm-cxxfilt or c++filt beside *compiler*, in order."""
     found = (
         _beside(compiler, "llvm-cxxfilt", use_path=False)
         or _xcrun("llvm-cxxfilt")
@@ -742,20 +780,19 @@ def _demangled(package: Package, compiler: str, names: list[str]) -> list[str]:
             f" {compiler or 'the compiler'}; its functions keep their mangled names"
         )
         return names
-    result = footman.run(
-        [found, "-n"], input="\n".join(names) + "\n", nofail=True, recorded=False
-    )
-    if result.code != 0:
+    result = _exec([found, "-n"], stdin=("\n".join(names) + "\n").encode("utf-8"))
+    if result.exit_code != 0:
+        err_snip = result.stderr_text.strip()[:200]
         print(
-            f"  {package.name}: coverage: {Path(found).name} exited {result.code};"
-            f" its functions keep their mangled names: {result.stderr.strip()[:200]}"
+            f"  {package.name}: coverage: {Path(found).name} exited {result.exit_code};"
+            f" its functions keep their mangled names: {err_snip}"
         )
         return names
-    return result.stdout.splitlines()
+    return result.stdout_text.splitlines()
 
 
 def _measure_msvc(
-    package: Package, arguments: list[str], env: dict[str, str], names: list[str]
+    package: Any, arguments: list[str], env: dict[str, str], names: list[str]
 ) -> dict[str, Reading]:
     """What Microsoft's engine reads from the ctest run it collects around.
 
@@ -810,11 +847,11 @@ def _measure_msvc(
                 str(instrumented),
                 str(original),
             )
-            if result.code != 0 or not instrumented.is_file():
+            if result.exit_code != 0 or not instrumented.is_file():
                 fail(
                     f"{package.name}: dotnet-coverage could not instrument"
-                    f" {original.name} (exit {result.code}):\n"
-                    f"{result.stdout[-2000:]}{result.stderr[-2000:]}"
+                    f" {original.name} (exit {result.exit_code}):\n"
+                    f"{result.stdout_text[-2000:]}{result.stderr_text[-2000:]}"
                 )
             kept = original.with_name(f"{original.name}.uninstrumented")
             os.replace(original, kept)
@@ -848,11 +885,11 @@ def _measure_msvc(
             for path in home.iterdir():
                 if path not in before and path.is_file():
                     path.unlink()
-    output = result.stdout + result.stderr
+    output = result.stdout_text + result.stderr_text
     _ctest_verdict(package, names, verdict, output)
-    if result.code != 0:
+    if result.exit_code != 0:
         fail(
-            f"{package.name}: dotnet-coverage exited {result.code} collecting the"
+            f"{package.name}: dotnet-coverage exited {result.exit_code} collecting the"
             f" run:\n{output[-4000:]}"
         )
     if not report.is_file():
@@ -863,43 +900,24 @@ def _measure_msvc(
     return from_cobertura(report.read_text(encoding="utf-8"))
 
 
-def _ctest_program(package: Package) -> str:
-    """Where ctest is, for a collector that spawns it by path.
-
-    Raises:
-        Failed: when ctest is not deployed, naming the sync that
-            supplies it.
-    """
-    from livery.workshop import deployed_tool
-
-    return str(deployed_tool(package.root, "cmake", "ctest", undeployed_name="ctest"))
+def _ctest_program(package: Any) -> str:
+    """Where ctest is, for a collector that spawns it by path."""
+    del package
+    return str(_deployed_tool("cmake", "ctest", undeployed_name="ctest"))
 
 
-def _dotnet_coverage(package: Package, env: dict[str, str], *args: str) -> Result:
-    """One dotnet-coverage invocation through the store's handle.
-
-    Raises:
-        Failed: when the tool is not deployed: this extension's
-            ``[for.coverage]`` table requires it on Windows, and the
-            refusal names the lock and the sync that supply it.
-    """
-    if _real_tool_handle(tools.dotnet_coverage):
-        from livery.workshop import try_deployed_tool
-
-        binary = try_deployed_tool(package.root, "dotnet_coverage", "dotnet-coverage")
-        if binary is None:
-            fail(
-                "dotnet-coverage is not on PATH: cmake's [for.coverage] table requires"
-                " it on Windows to measure a build made with MSVC; run"
-                f" `{footman.prog()} toolroom.lock`, then `{footman.prog()} sync` and"
-                " the printed env.emit line"
-            )
+def _dotnet_coverage(package: Any, env: dict[str, str], *args: str) -> ExecResult:
+    """One dotnet-coverage invocation."""
+    binary = _try_tool("dotnet_coverage", "dotnet-coverage")
+    if binary is not None:
         env = _with_tool_dir(env, binary)
     try:
-        return tools.dotnet_coverage.opts(
-            cwd=package.directory, env=env, nofail=True, recorded=False
-        )(*args)
-    except OSError:
+        return _exec(
+            [str(binary or "dotnet-coverage"), *args],
+            cwd=package.directory,
+            env=env,
+        )
+    except (SdkError, OSError):
         fail(
             "dotnet-coverage is not on PATH: cmake's [for.coverage] table requires"
             " it on Windows to measure a build made with MSVC; run"
@@ -950,9 +968,7 @@ def _any_case(text: str) -> str:
     )
 
 
-def _ctest_verdict(
-    package: Package, names: list[str], report: Path, output: str
-) -> None:
+def _ctest_verdict(package: Any, names: list[str], report: Path, output: str) -> None:
     """Refuse unless the JUnit report ctest wrote says every test ran and passed.
 
     A missing report means ctest never ran to its end, a count of
@@ -988,33 +1004,30 @@ def _ctest_verdict(
 ENGINE_RUNTIME = re.compile(r"(static_)?covrun\d*\.dll", re.IGNORECASE)
 
 
-def _test_objects(package: Package) -> list[str]:
-    """The executables ctest runs, then every shared library the build made.
-
-    A library left by a coverage engine's earlier run is not the
-    build's and is skipped by name.
-    """
+def _test_objects(package: Any) -> list[str]:
+    """The executables ctest runs, then every shared library the build made."""
     build_dir = package.directory / GATE_BUILD_DIR
-    env: dict[str, str] | None = None
-    if _real_tool_handle(tools.ctest):
-        from livery.workshop import deployed_tool
-
-        ctest_bin = deployed_tool(
-            package.root, "cmake", "ctest", undeployed_name="ctest"
-        )
-        env = _with_tool_dir(dict(os.environ), ctest_bin)
+    env: dict[str, str] = dict(os.environ)
+    ctest_bin = _try_tool("cmake", "ctest")
+    if ctest_bin is not None:
+        env = _with_tool_dir(env, ctest_bin)
     try:
-        listed = tools.ctest.opts(
-            cwd=package.directory, env=env, nofail=True, recorded=False
-        )("--show-only=json-v1", "--test-dir", str(build_dir))
-    except OSError:
-        from livery.workshop import undeployed
-
-        undeployed("ctest")
+        listed = _exec(
+            [
+                str(ctest_bin or "ctest"),
+                "--show-only=json-v1",
+                "--test-dir",
+                str(build_dir),
+            ],
+            cwd=package.directory,
+            env=env,
+        )
+    except (SdkError, OSError):
+        _undeployed("ctest")
     objects: list[str] = []
-    if listed.code == 0:
+    if listed.exit_code == 0:
         try:
-            tests = json.loads(listed.stdout).get("tests", [])
+            tests = json.loads(listed.stdout_text).get("tests", [])
         except ValueError:
             tests = []
         for entry in tests:
@@ -1037,15 +1050,16 @@ def _test_objects(package: Package) -> list[str]:
 def _asked(argv: list[str]) -> str:
     """The first line *argv* prints, or empty when it will not run."""
     try:
-        answer = footman.run(argv, nofail=True, recorded=False)
-    except OSError:
+        res = _exec(argv)
+    except (SdkError, OSError):
         return ""
-    lines = (answer.stdout or "").strip().splitlines()
-    return lines[0] if answer.code == 0 and lines else ""
+    lines = res.stdout_text.strip().splitlines()
+    return lines[0] if res.exit_code == 0 and lines else ""
 
 
-def compile_commands(package: Package) -> Path | None:
+def compile_commands(package: Any) -> Path | None:
     """Where the package's gate build writes its compilation database."""
     if not is_standalone_cmake_package(package):
         return None
-    return package.directory / GATE_BUILD_DIR / "compile_commands.json"
+    pkg_dir: Path = package.directory
+    return pkg_dir / GATE_BUILD_DIR / "compile_commands.json"

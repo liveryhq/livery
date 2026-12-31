@@ -23,34 +23,54 @@ import os
 import shutil
 import sys
 import sysconfig
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import Any
 
-import livery.tools as tools
 from livery.extensions import python
 from livery.extensions.scikit.build.core._ci import (
     WheelBuilder,
     declared_allow_pure_fallback,
     declared_kind,
     declared_wheel_builder,
+    pkg_from_info,
 )
 from livery.footman import fail
-
-if TYPE_CHECKING:
-    from livery.workshop import Package, PhaseContext
+from livery.workshop_sdk import (
+    ExecRequest,
+    StepInput,
+    UnitResult,
+    answer,
+    exec_tool,
+)
 
 #: cibuildwheel range resolved by ``uv tool run``.
 CIBUILDWHEEL = "cibuildwheel>=3.0,<4"
 
 
-def build(ctx: PhaseContext) -> None:
-    """Build *ctx.member*'s platform wheels and sdist at the release epoch."""
-    epoch = cast("int", ctx.read("epoch"))
-    ctx.provide("python-distributions", build_dist(ctx.member, ctx.root, epoch=epoch))
+def build(step: StepInput) -> UnitResult:
+    """Build the package's platform wheels and sdist at the release epoch."""
+    root = Path(str(answer("workshop.workspace-dir")))
+    scoped = step.config.get("scoped_packages")
+    if not isinstance(scoped, list) or not scoped or not isinstance(scoped[0], Mapping):
+        return UnitResult(unit=step.target, status="skipped")
+    pkg = pkg_from_info(root, scoped[0])
+    reads = step.config.get("phase_inputs")
+    epoch = (
+        int(reads.get("epoch") or 0)
+        if isinstance(reads, Mapping) and reads.get("epoch") is not None
+        else 0
+    )
+    dist = build_dist(pkg, root, epoch=epoch)
+    return UnitResult(
+        unit=step.target,
+        status="ok",
+        reads={"provides": {"python-distributions": dist.relative_to(root).as_posix()}},
+    )
 
 
 def assert_wheels_valid(
-    package: Package, dist: Path, *, allow_pure_fallback: bool = False
+    package: Any, dist: Path, *, allow_pure_fallback: bool = False
 ) -> None:
     """Verify *dist* holds at least one wheel and enforce the platform-tag guard.
 
@@ -90,7 +110,7 @@ def _musl_loader_present() -> bool:
 
 
 def build_wheels(
-    package: Package,
+    package: Any,
     root: Path,
     dist: Path,
     *,
@@ -118,13 +138,25 @@ def build_wheels(
 
     if declared_kind(package) == "library":
         with python.module_docs(package):
-            result = tools.uv.opts(
-                cwd=package.directory, env=env, nofail=True, recorded=False
-            )("build", "--wheel", "--python", sys.executable, "--out-dir", str(dist))
-        if result.code != 0:
+            result = exec_tool(
+                ExecRequest(
+                    (
+                        "uv",
+                        "build",
+                        "--wheel",
+                        "--python",
+                        sys.executable,
+                        "--out-dir",
+                        str(dist),
+                    ),
+                    cwd=package.path,
+                    env=env,
+                )
+            )
+        if result.exit_code != 0:
             fail(
-                f"uv build --wheel ({package.name}) exited {result.code}:\n"
-                f"{result.stdout[-20000:]}{result.stderr[-4000:]}"
+                f"uv build --wheel ({package.name}) exited {result.exit_code}:\n"
+                f"{result.stdout_text[-20000:]}{result.stderr_text[-4000:]}"
             )
         assert_wheels_valid(package, dist, allow_pure_fallback=allow_pure)
         return env
@@ -148,14 +180,14 @@ def build_wheels(
     return last_env
 
 
-def build_dist(package: Package, root: Path, *, epoch: int = 0) -> Path:
+def build_dist(package: Any, root: Path, *, epoch: int = 0) -> Path:
     """Build *package*'s wheel(s) and sdist into a clean ``dist/``.
 
     A ``kind = "library"`` support package builds its pure wheel on the host
     with ``uv build --wheel`` alongside its sdist; a compiled ``kind = "module"``
     uses its configured ``wheel-builder`` and ``allow-pure-fallback`` policy.
     """
-    dist = package.directory / "dist"
+    dist: Path = package.directory / "dist"
     shutil.rmtree(dist, ignore_errors=True)
     if declared_kind(package) == "library":
         env = build_wheels(
@@ -168,12 +200,16 @@ def build_dist(package: Package, root: Path, *, epoch: int = 0) -> Path:
         )
     else:
         env = build_wheels(package, root, dist, epoch=epoch)
-    sdist = tools.uv.opts(cwd=package.directory, env=env, nofail=True, recorded=False)(
-        "build", "--sdist", "--out-dir", str(dist)
+    sdist = exec_tool(
+        ExecRequest(
+            ("uv", "build", "--sdist", "--out-dir", str(dist)),
+            cwd=package.path,
+            env=env,
+        )
     )
-    if sdist.code != 0:
+    if sdist.exit_code != 0:
         fail(
-            f"uv build --sdist ({package.name}) exited {sdist.code}:\n"
-            f"{sdist.stdout[-4000:]}{sdist.stderr[-2000:]}"
+            f"uv build --sdist ({package.name}) exited {sdist.exit_code}:\n"
+            f"{sdist.stdout_text[-4000:]}{sdist.stderr_text[-2000:]}"
         )
     return dist

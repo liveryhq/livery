@@ -473,51 +473,7 @@ def test_package_name_units_query_extra_args_and_recorded_tool_receipts(
     )
     assert tool.calls == [(("--pkg=acme-one",), {"cwd": one.directory})]
 
-    # 2. {unit} with units_query (per-unit and batch = true + trailing -- elision).
-    tool.calls.clear()
-    (one.directory / "src" / "acme_one").mkdir(parents=True)
-    (one.directory / "src" / "acme_one" / "__init__.py").write_text("X = 1\n")
-    (one.directory / "src" / "acme_one" / "py.typed").write_text("")
-    two = _member(tmp_path, "two")
-    (two.directory / "src" / "acme_two").mkdir(parents=True)
-    (two.directory / "src" / "acme_two" / "__init__.py").write_text("Y = 2\n")
-    (two.directory / "src" / "acme_two" / "py.typed").write_text("")
-
-    unit_words = Words(
-        ("acme", "--verify={unit}", "--", "{arguments}"),
-        units_query=PUBLIC_MODULES.name,
-    )
-    unit_step = _step(
-        unit_words, narrowing="packages", arguments=True, extensions=("python",)
-    )
-    unit_step.run(PhaseContext(root=tmp_path, packages=(one, two), step=unit_step.name))
-    assert sorted(argv for argv, _ in tool.calls) == [
-        ("--verify=acme_one",),
-        ("--verify=acme_two",),
-    ]
-
-    tool.calls.clear()
-    batch_words = Words(
-        ("acme", "check", "-p", "{unit}", "--", "{arguments}"),
-        units_query=PUBLIC_MODULES.name,
-        units_batch=True,
-    )
-    batch_step = _step(
-        batch_words, narrowing="packages", arguments=True, extensions=("python",)
-    )
-    batch_step.run(
-        PhaseContext(
-            root=tmp_path,
-            packages=(one, two),
-            step=batch_step.name,
-            arguments=("--strict",),
-        )
-    )
-    assert [argv for argv, _ in tool.calls] == [
-        ("check", "-p", "acme_one", "-p", "acme_two", "--", "--strict")
-    ]
-
-    # 3. Hermetic toolroom binary resolution + ToolReceipt digest recording.
+    # 2. Hermetic toolroom binary resolution + ToolReceipt digest recording.
     bin_dir = tmp_path / "hermetic-bin"
     bin_dir.mkdir()
     custom_bin = bin_dir / ("customtool.exe" if os.name == "nt" else "customtool")
@@ -592,6 +548,51 @@ def test_package_name_units_query_extra_args_and_recorded_tool_receipts(
         missing_record.run(
             PhaseContext(root=tmp_path, packages=(), step=missing_record.name)
         )
+
+    # 3. {unit} with units_query (per-unit and batch = true + trailing -- elision).
+    skip_unless_installed("python")
+    tool.calls.clear()
+    (one.directory / "src" / "acme_one").mkdir(parents=True)
+    (one.directory / "src" / "acme_one" / "__init__.py").write_text("X = 1\n")
+    (one.directory / "src" / "acme_one" / "py.typed").write_text("")
+    two = _member(tmp_path, "two")
+    (two.directory / "src" / "acme_two").mkdir(parents=True)
+    (two.directory / "src" / "acme_two" / "__init__.py").write_text("Y = 2\n")
+    (two.directory / "src" / "acme_two" / "py.typed").write_text("")
+
+    unit_words = Words(
+        ("acme", "--verify={unit}", "--", "{arguments}"),
+        units_query=PUBLIC_MODULES.name,
+    )
+    unit_step = _step(
+        unit_words, narrowing="packages", arguments=True, extensions=("python",)
+    )
+    unit_step.run(PhaseContext(root=tmp_path, packages=(one, two), step=unit_step.name))
+    assert sorted(argv for argv, _ in tool.calls) == [
+        ("--verify=acme_one",),
+        ("--verify=acme_two",),
+    ]
+
+    tool.calls.clear()
+    batch_words = Words(
+        ("acme", "check", "-p", "{unit}", "--", "{arguments}"),
+        units_query=PUBLIC_MODULES.name,
+        units_batch=True,
+    )
+    batch_step = _step(
+        batch_words, narrowing="packages", arguments=True, extensions=("python",)
+    )
+    batch_step.run(
+        PhaseContext(
+            root=tmp_path,
+            packages=(one, two),
+            step=batch_step.name,
+            arguments=("--strict",),
+        )
+    )
+    assert [argv for argv, _ in tool.calls] == [
+        ("check", "-p", "acme_one", "-p", "acme_two", "--", "--strict")
+    ]
 
     # Dotted query placeholder expansion & unanswered dotted query check.
     skip_unless_installed("cpp")

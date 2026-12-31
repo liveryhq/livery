@@ -252,13 +252,13 @@ def test_its_own_distribution_ships_cpp_and_the_workshop_wheel_none() -> None:
     ] == []
     shipped = shipping_distribution("livery.extensions.cpp")
     assert shipped is not None and shipped.name == "livery-extensions-cpp"
-    # At runtime it requires the workshop, whose queries it answers, and
-    # nothing else; its suite reads footman beside it. Each carries a
-    # floor.
+    # At runtime it requires the workshop SDK alone; its suite reads
+    # footman and workshop beside it. Each carries a floor.
     required = importlib.metadata.requires("livery-extensions-cpp") or []
     assert [_floor_cut(line) for line in required] == [
-        "livery-workshop>=<floor>",
+        "livery-workshop-sdk>=<floor>",
         "livery-footman>=<floor> ; extra == 'test'",
+        "livery-workshop>=<floor> ; extra == 'test'",
     ]
     declared = declaration("cpp")
     assert declared is not None
@@ -369,11 +369,12 @@ def test_cpp_public_exports_and_windows_msvc_toolchain_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`livery.extensions.cpp` exports `toolchain_env` and `vswhere_path` cleanly."""
-    from types import SimpleNamespace
+    import subprocess
 
     import livery.extensions.cpp as cpp
-    import livery.footman as footman
     from livery.extensions.cpp import _toolchain
+    from livery.workshop_sdk import ExecResult, SdkError, bind_host
+    from livery.workshop_sdk.testing import MemoryHost
 
     assert cpp.__version__
     assert set(cpp.__all__) == {
@@ -443,7 +444,7 @@ def test_cpp_public_exports_and_windows_msvc_toolchain_env(
     monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
     monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "missing-pf"))
     _toolchain._cached_msvc_env.cache_clear()
-    with pytest.raises(Failed, match="vswhere"):
+    with pytest.raises(SdkError, match="vswhere"):
         cpp.toolchain_env()
 
     # Create vswhere.exe; test vswhere OSError/empty output refusal.
@@ -455,31 +456,52 @@ def test_cpp_public_exports_and_windows_msvc_toolchain_env(
     def raise_oserror(*_a: object, **_k: object) -> object:
         raise OSError("spawn failed")
 
-    monkeypatch.setattr(footman, "run", raise_oserror)
+    monkeypatch.setattr(subprocess, "run", raise_oserror)
     _toolchain._cached_msvc_env.cache_clear()
-    with pytest.raises(Failed, match="no Visual Studio installation"):
+    with pytest.raises(SdkError, match="no Visual Studio installation"):
         cpp.toolchain_env()
+
+    # Bound host path in _run_probe (both success and SdkError).
+    fake_host = MemoryHost(
+        exec_handler=lambda req: (
+            ExecResult(exit_code=0, stdout=b"/bound/clang\n")
+            if req.argv[0] == "clang"
+            else (_ for _ in ()).throw(SdkError("denied", code="tool_denied"))
+        )
+    )
+    with bind_host(fake_host):
+        assert (
+            _toolchain._first_line(["clang", "-print-resource-dir"]) == "/bound/clang"
+        )
+        assert _toolchain._first_line(["denied-bin"]) == ""
 
     # vswhere succeeds, cmd.exe raises OSError -> missing VCTOOLSINSTALLDIR refusal.
     vs_root = tmp_path / "VS"
 
-    def run_cmd_fails(argv: list[str], **_k: object) -> object:
+    def run_cmd_fails(
+        argv: list[str], **_k: object
+    ) -> subprocess.CompletedProcess[str]:
         if Path(argv[0]).name == "vswhere.exe":
-            return SimpleNamespace(code=0, stdout=f"{vs_root}\n")
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=f"{vs_root}\n", stderr=""
+            )
         raise OSError("cmd failed")
 
-    monkeypatch.setattr(footman, "run", run_cmd_fails)
+    monkeypatch.setattr(subprocess, "run", run_cmd_fails)
     _toolchain._cached_msvc_env.cache_clear()
-    with pytest.raises(Failed, match="VCToolsInstallDir"):
+    with pytest.raises(SdkError, match="VCToolsInstallDir"):
         cpp.toolchain_env()
 
     # vswhere + cmd.exe succeed (including blank/hidden cmd lines) -> entered env!
     # Cache stores only the vcvars delta so later CONAN_HOME/PATH changes stay intact.
-    def run_ok(argv: list[str], **_k: object) -> object:
+    def run_ok(argv: list[str], **_k: object) -> subprocess.CompletedProcess[str]:
         if Path(argv[0]).name == "vswhere.exe":
-            return SimpleNamespace(code=0, stdout=f"{vs_root}\n")
-        return SimpleNamespace(
-            code=0,
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=f"{vs_root}\n", stderr=""
+            )
+        return subprocess.CompletedProcess(
+            argv,
+            0,
             stdout=(
                 "=C:=C:\\\n"
                 "NOSEP\n"
@@ -487,11 +509,12 @@ def test_cpp_public_exports_and_windows_msvc_toolchain_env(
                 "VCToolsInstallDir=C:\\VS\\VC\n"
                 "PATH=/vs/bin\n"
             ),
+            stderr="",
         )
 
     monkeypatch.setenv("CONAN_HOME", "/first")
     monkeypatch.setenv("PATH", "/existing")
-    monkeypatch.setattr(footman, "run", run_ok)
+    monkeypatch.setattr(subprocess, "run", run_ok)
     _toolchain._cached_msvc_env.cache_clear()
     entered_vs = cpp.toolchain_env()
     assert entered_vs["VCTOOLSINSTALLDIR"] == "C:\\VS\\VC"
@@ -508,13 +531,16 @@ def test_cpp_public_exports_and_windows_msvc_toolchain_env(
 
     # Empty msvc_paths delta leaves current PATH untouched.
     monkeypatch.setattr(
-        footman,
+        subprocess,
         "run",
         lambda argv, **_k: (
-            SimpleNamespace(code=0, stdout=f"{vs_root}\n")
+            subprocess.CompletedProcess(argv, 0, stdout=f"{vs_root}\n", stderr="")
             if Path(argv[0]).name == "vswhere.exe"
-            else SimpleNamespace(
-                code=0, stdout="VCToolsInstallDir=C:\\VS\\VC\nPATH=/same\n"
+            else subprocess.CompletedProcess(
+                argv,
+                0,
+                stdout="VCToolsInstallDir=C:\\VS\\VC\nPATH=/same\n",
+                stderr="",
             )
         ),
     )
@@ -645,12 +671,15 @@ def test_clang_extra_args_and_toolchain_arguments_discovery(
     asked = [sys.executable, "-c", "print('first'); print('second')"]
     assert _toolchain._first_line(asked) == "first"
 
+    from livery.workshop_sdk import PackageInfo
+
+    pkg_info = PackageInfo(path=pkg.path, name=pkg.name, version="0.1.0")
     monkeypatch.setattr(_toolchain, "_first_line", lambda argv: "")
     assert _toolchain.toolchain_arguments() == (
         [],
         "no compiler here answers where its builtin headers are",
     )
-    assert _toolchain.clang_extra_args(pkg) is None
+    assert _toolchain.clang_extra_args(pkg_info) is None
     assert "acme-native: skips, no compiler here" in capsys.readouterr().out
 
     monkeypatch.setattr("sys.platform", "darwin")
@@ -673,7 +702,7 @@ def test_clang_extra_args_and_toolchain_arguments_discovery(
         ["--extra-arg=-resource-dir=/res", "--extra-arg=-isysroot/sdk"],
         "",
     )
-    assert _toolchain.clang_extra_args(pkg) == (
+    assert _toolchain.clang_extra_args(pkg_info) == (
         "--extra-arg=-resource-dir=/res",
         "--extra-arg=-isysroot/sdk",
     )

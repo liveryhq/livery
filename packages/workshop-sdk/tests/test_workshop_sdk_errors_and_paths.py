@@ -12,8 +12,8 @@ from livery.workshop_sdk import (
     SdkError,
     SdkErrorCode,
     normalize_relpath,
+    validate_series_name,
 )
-from livery.workshop_sdk._path import validate_series_name
 
 
 def test_sdk_error_codes_repr_and_pickle_roundtrip() -> None:

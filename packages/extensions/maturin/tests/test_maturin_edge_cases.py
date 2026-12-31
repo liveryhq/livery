@@ -21,6 +21,7 @@ import livery.extensions.coverage as coverage
 import livery.extensions.rust as rust
 import livery.footman as footman
 import livery.tools as tools
+from extensions_maturin_host import _bind_maturin_sdk_host as _bind_maturin_sdk_host
 from livery.extensions.maturin import (
     _build,
     _cargo_deps,
@@ -30,7 +31,7 @@ from livery.extensions.maturin import (
     _editable,
 )
 from livery.footman import Failed
-from livery.workshop import Package, PhaseContext, discover_packages
+from livery.workshop import Package, discover_packages
 
 
 def _pkg(
@@ -468,12 +469,23 @@ def test_editable_and_coverage_edge_branches(
     assert seen_envs[-1]["LLVM_PROFILE_FILE"] == os.devnull
 
     # ensure_fresh skips non-maturin package cleanly.
-    plain_ctx = PhaseContext(
-        root=tmp_path,
-        packages=(),
-        package=Package(tmp_path / "p", "packages/p", "p", (), extensions=("python",)),
+    from livery.workshop_sdk import PackageInfo, StepInput
+
+    _editable.ensure_fresh(
+        StepInput(
+            target="packages/p",
+            config={
+                "scoped_packages": [
+                    PackageInfo(
+                        path="packages/p",
+                        name="p",
+                        version="0.1.0",
+                        extensions=("python",),
+                    ).to_data()
+                ]
+            },
+        )
     )
-    _editable.ensure_fresh(plain_ctx)
 
     # _coverage edge cases.
     empty_ws = tmp_path / "empty-cov"
@@ -802,7 +814,9 @@ def test_remaining_branch_coverage(
     assert parts[0]["files"] == {}
 
 
-def test_final_branch_permutations(tmp_path: Path) -> None:
+def test_final_branch_permutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Cover remaining target, empty-src, non-rust edge, and overlay branches."""
     ws = tmp_path / "perm"
     ws.mkdir()
@@ -906,3 +920,118 @@ def test_final_branch_permutations(tmp_path: Path) -> None:
     ext_pub = next(p for p in discover_packages(ws) if p.name == "ext")
     with _cargo_deps.cargo_paths_aside(ext_pub, ws, wave_crates={}):
         assert '"packages/ext"' in (ws / "Cargo.toml").read_text("utf-8")
+
+    # Exercise _container.store_home, tool_receipts, _tasks.workspace_root, and closure.
+    from livery.extensions.maturin import _tasks
+    from livery.workshop_sdk import bind_host
+    from livery.workshop_sdk.testing import MemoryHost
+
+    assert isinstance(_tasks.workspace_root(), (Path, type(None)))
+    assert isinstance(_container.store_home().root, Path)
+    assert isinstance(_container.tool_receipts(ws), dict)
+    non_map_host = MemoryHost(
+        answers={
+            ("workshop.workspace-dir", "."): str(ws),
+            ("workshop.tool-receipts", "."): "not-a-map",
+        }
+    )
+    with bind_host(non_map_host):
+        assert _container.tool_receipts(ws) == {}
+    rec_host = MemoryHost(
+        answers={
+            ("workshop.workspace-dir", "."): str(ws),
+            ("workshop.tool-receipts", "."): {"rust": {"version": "1.85.0"}},
+            ("workshop.packages", "."): [
+                {
+                    "path": "packages/mid",
+                    "name": "mid",
+                    "version": "0.1.0",
+                    "metadata": {
+                        "directory": str(ws / "packages" / "mid"),
+                        "depends": [
+                            {"path": "packages/pubcore", "kind": "runtime"},
+                            {"path": "packages/testonly", "kind": "test"},
+                        ],
+                    },
+                },
+                {
+                    "path": "packages/pubcore",
+                    "name": "pubcore",
+                    "version": "0.1.0",
+                    "metadata": {"directory": str(ws / "packages" / "pubcore")},
+                },
+            ],
+        }
+    )
+    seed_pkg = _ci.PackageShim(
+        directory=ext_dir,
+        path="packages/ext",
+        name="ext",
+        depends=(
+            _ci.EdgeShim(path="packages/mid", kind="runtime"),
+            _ci.EdgeShim(path="packages/pubcore", kind="runtime"),
+        ),
+    )
+    with bind_host(rec_host):
+        assert _container.tool_receipts(ws)["rust"].version == "1.85.0"
+        closure = _editable.dependency_closure(ws, seed_pkg)
+        assert [m.path for m in closure] == [
+            "packages/ext",
+            "packages/mid",
+            "packages/pubcore",
+        ]
+        (env_cb,) = _coverage.test_env_provider(ws)
+        (reads_cb,) = _editable.extra_test_reads_provider(ws)
+        meas = _coverage.measurers(ws)["maturin"]
+        assert env_cb(ws, (), False) == {}
+        assert reads_cb(ws, seed_pkg) == ()
+
+    # Exercise saved_ctx fallback when invoked outside a bound host.
+    import contextvars
+
+    def _run_unbound() -> None:
+        assert env_cb(ws, (), False) == {}
+        assert reads_cb(ws, seed_pkg) == ()
+        assert meas.leg(ws, []) == []
+        assert meas.left(ws) == []
+
+    contextvars.Context().run(_run_unbound)
+
+    # Exercise host_build when _package_wave_crate returns None.
+    hb_host = MemoryHost(
+        answers={
+            ("workshop.workspace-dir", "."): str(ws),
+            ("workshop.git-head-epoch", "."): {"sha": "abc", "epoch": 0},
+            ("workshop.release-plan:abc", "."): [
+                {
+                    "package": {
+                        "path": "packages/pubcore",
+                        "name": "pubcore",
+                        "version": "0.1.0",
+                        "extensions": ["rust"],
+                        "metadata": {"directory": str(pub_core)},
+                    },
+                    "version": "0.1.0",
+                },
+                {
+                    "package": {
+                        "path": "packages/ext",
+                        "name": "ext",
+                        "version": "0.1.0",
+                        "extensions": ["maturin"],
+                        "metadata": {"directory": str(ext_dir)},
+                    },
+                    "version": "0.1.0",
+                },
+            ],
+            ("job-built-members", "."): {"packages/ext": _ci.JOB},
+        }
+    )
+    monkeypatch.setattr(_ci, "_package_wave_crate", lambda _r, _p, _s: None)
+    monkeypatch.setattr(
+        "livery.extensions.maturin._build.build_dist",
+        lambda _p, _r, *, epoch=None, wave_crates=None: ext_dir,
+    )
+    monkeypatch.setattr(_ci, "floor_legs", lambda *_a, **_kw: None)
+    with bind_host(hb_host):
+        _ci.host_build(ws)

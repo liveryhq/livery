@@ -8,15 +8,13 @@ import sys
 from collections.abc import Iterator
 from importlib.metadata import distribution
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-import livery.footman as footman
 from livery.extensions.kani import _steps
 from livery.footman import Failed
 from livery.toolroom import Home, Record, RecordError, Store, StoreError, resolve
-from livery.workshop import Changes, Package, PhaseContext, RunContext, store_home
+from livery.workshop import Package, PhaseContext, store_home
 from livery.workshop import _steps as registry
 from livery.workshop._extensions import (
     declaration,
@@ -24,8 +22,15 @@ from livery.workshop._extensions import (
     register_declared,
     shipping_distribution,
 )
+from livery.workshop._sdk_host import (
+    WorkshopSdkHost,
+    bind_workshop_host,
+    invoke_step_body,
+)
 from livery.workshop._steps import StepRecord, steps_by_name, tools_for
 from livery.workshop.testing import CLAUSES, Clause, Subject
+from livery.workshop_sdk import ExecRequest, ExecResult, bind_host
+from livery.workshop_sdk.testing import MemoryHost
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -177,6 +182,11 @@ def test_unlisted_does_nothing_and_listed_mounts_lint_kani(
         registry.restore(state)
 
 
+def _run_kani_step(ctx: PhaseContext) -> None:
+    record = steps_by_name()["lint.kani"]
+    invoke_step_body(ctx, record, _steps.kani_check)
+
+
 def test_kani_check_skips_windows_empty_and_proofless_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
 ) -> None:
@@ -199,25 +209,24 @@ def test_kani_check_skips_windows_empty_and_proofless_packages(
 
     assert _steps._on_windows() is (sys.platform == "win32")
     monkeypatch.setattr(_steps, "_on_windows", lambda: True)
-    _steps.kani_check(PhaseContext(root=root, packages=(pkg_plain,)))
+    _run_kani_step(PhaseContext(root=root, packages=(pkg_plain,)))
 
     monkeypatch.setattr(_steps, "_ci_run", lambda: None)
     monkeypatch.setattr(_steps, "_on_windows", lambda: False)
-    _steps.kani_check(PhaseContext(root=root, packages=()))
+    _run_kani_step(PhaseContext(root=root, packages=()))
     assert _steps._package_has_kani_proofs(pkg_no_src) is False
-    _steps.kani_check(PhaseContext(root=root, packages=(pkg_no_src, pkg_plain)))
+    _run_kani_step(PhaseContext(root=root, packages=(pkg_no_src, pkg_plain)))
 
     assert _steps._on_linux() is (sys.platform == "linux")
-    non_linux_ci = RunContext(
-        forge="github",
-        run_id="1",
-        event="pull_request",
-        ref="refs/pull/1/merge",
-        head_sha="abc",
-    )
+    non_linux_ci = {
+        "run_id": "1",
+        "event": "pull_request",
+        "ref": "refs/pull/1/merge",
+        "head_ref": "",
+    }
     monkeypatch.setattr(_steps, "_ci_run", lambda: non_linux_ci)
     monkeypatch.setattr(_steps, "_on_linux", lambda: False)
-    _steps.kani_check(PhaseContext(root=root, packages=(pkg_plain,)))
+    _run_kani_step(PhaseContext(root=root, packages=(pkg_plain,)))
 
 
 def test_kani_check_command_env_and_refusals(
@@ -244,23 +253,30 @@ def test_kani_check_command_env_and_refusals(
     monkeypatch.setattr(_steps, "_ci_run", lambda: None)
     monkeypatch.setattr(_steps, "_on_windows", lambda: False)
     with pytest.raises(Failed, match="kani"):
-        _steps.kani_check(PhaseContext(root=root, packages=(pkg,)))
+        _run_kani_step(PhaseContext(root=root, packages=(pkg,)))
 
     fake_tool_dir = tmp_path / "kani-tool"
     fake_top_cargo_kani = fake_tool_dir / "cargo-kani"
     fake_cargo_kani = fake_tool_dir / "bin" / "cargo-kani"
+    with bind_host(
+        MemoryHost(
+            answers={
+                ("workshop.tool-path:kani:cargo-kani", "."): str(fake_top_cargo_kani)
+            }
+        )
+    ):
+        assert _steps._resolve_kani_paths(root) == (fake_top_cargo_kani, fake_tool_dir)
+    with bind_host(
+        MemoryHost(
+            answers={("workshop.tool-path:kani:cargo-kani", "."): str(fake_cargo_kani)}
+        )
+    ):
+        assert _steps._resolve_kani_paths(root) == (fake_cargo_kani, fake_tool_dir)
+
     monkeypatch.setattr(
-        _steps,
-        "deployed_tool",
-        lambda r, tool, exe, *, undeployed_name: fake_top_cargo_kani,
+        "livery.workshop._tools.try_deployed_tool",
+        lambda _r, tool, binary="": fake_cargo_kani if tool == "kani" else None,
     )
-    assert _steps._resolve_kani_paths(root) == (fake_top_cargo_kani, fake_tool_dir)
-    monkeypatch.setattr(
-        _steps,
-        "deployed_tool",
-        lambda r, tool, exe, *, undeployed_name: fake_cargo_kani,
-    )
-    assert _steps._resolve_kani_paths(root) == (fake_cargo_kani, fake_tool_dir)
     monkeypatch.setenv("RUSTC", "/ambient/rustc")
     monkeypatch.setenv("CARGO", "/ambient/cargo")
     monkeypatch.setenv("RUSTDOC", "/ambient/rustdoc")
@@ -274,16 +290,18 @@ def test_kani_check_command_env_and_refusals(
     seen_cmds: list[list[str]] = []
     seen_envs: list[dict[str, str]] = []
 
-    def fake_run(argv: list[str], **kwargs: object) -> SimpleNamespace:
+    def fake_subproc(
+        argv: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
         seen_cmds.append(list(argv))
         env = kwargs.get("env")
         assert isinstance(env, dict)
         seen_envs.append(dict(env))
-        return SimpleNamespace(code=0, stdout="", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(footman, "run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fake_subproc)
 
-    _steps.kani_check(PhaseContext(root=root, packages=(pkg,)))
+    _run_kani_step(PhaseContext(root=root, packages=(pkg,)))
     assert seen_cmds[-1] == [
         str(fake_cargo_kani),
         "--target-dir",
@@ -326,7 +344,7 @@ def test_kani_check_command_env_and_refusals(
         )
     )
 
-    _steps.kani_check(
+    _run_kani_step(
         PhaseContext(
             root=root,
             packages=(pkg,),
@@ -351,14 +369,14 @@ def test_kani_check_command_env_and_refusals(
     ]
 
     monkeypatch.setattr(
-        footman,
+        subprocess,
         "run",
-        lambda argv, **kwargs: SimpleNamespace(
-            code=1, stdout="", stderr="VERIFICATION:- FAILED"
+        lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv, 1, stdout=b"", stderr=b"VERIFICATION:- FAILED"
         ),
     )
     with pytest.raises(Failed, match="cargo kani exited 1"):
-        _steps.kani_check(PhaseContext(root=root, packages=(pkg,)))
+        _run_kani_step(PhaseContext(root=root, packages=(pkg,)))
 
 
 def test_live_kani_pass_and_fail(
@@ -392,7 +410,7 @@ def test_live_kani_pass_and_fail(
     )
     ctx = PhaseContext(root=root, packages=(pkg,))
     monkeypatch.setattr(_steps, "_ci_run", lambda: None)
-    _steps.kani_check(ctx)
+    _run_kani_step(ctx)
 
     (pkg.directory / "src" / "lib.rs").write_text(
         "pub fn double(x: u8) -> u16 { u16::from(x) * 2 }\n"
@@ -407,7 +425,7 @@ def test_live_kani_pass_and_fail(
         encoding="utf-8",
     )
     with pytest.raises(Failed, match="cargo kani exited"):
-        _steps.kani_check(ctx)
+        _run_kani_step(ctx)
 
 
 def test_ci_changed_paths_and_crate_narrowing(
@@ -420,13 +438,14 @@ def test_ci_changed_paths_and_crate_narrowing(
     )
     for var in ("GITHUB_ACTIONS", "GITHUB_RUN_ID", "GITHUB_EVENT_NAME", "GITLAB_CI"):
         monkeypatch.delenv(var, raising=False)
-    assert _steps._ci_run() is None
-    assert _steps._ci_changes(root) is None
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    assert _steps._ci_run() is None
-    monkeypatch.setenv("GITHUB_RUN_ID", "42")
-    found_run = _steps._ci_run()
-    assert found_run is not None and found_run.run_id == "42"
+    with bind_workshop_host(root, extension="kani"):
+        assert _steps._ci_run() is None
+        assert _steps._ci_changes() is None
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        assert _steps._ci_run() is None
+        monkeypatch.setenv("GITHUB_RUN_ID", "42")
+        found_run = _steps._ci_run()
+        assert found_run is not None and found_run["run_id"] == "42"
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
     base_pkg = _rust_member(root, "base-rs")
@@ -451,89 +470,87 @@ def test_ci_changed_paths_and_crate_narrowing(
     packages = (base_pkg, other_pkg, proof_pkg)
     ctx = PhaseContext(root=root, packages=packages)
 
-    pr_run = RunContext(
-        forge="github",
-        run_id="10",
-        event="pull_request",
-        ref="refs/pull/10/merge",
-        head_sha="deadbeef",
-        base_ref="main",
-    )
-    queue_run = RunContext(
-        forge="github",
-        run_id="11",
-        event="push",
-        ref="refs/heads/livery-queue/batch-1",
-        head_sha="deadbeef",
-        head_ref="livery-queue/batch-1",
-    )
-    main_run = RunContext(
-        forge="github",
-        run_id="12",
-        event="push",
-        ref="refs/heads/main",
-        head_sha="deadbeef",
-    )
-    dispatch_run = RunContext(
-        forge="github",
-        run_id="13",
-        event="workflow_dispatch",
-        ref="refs/heads/main",
-        head_sha="deadbeef",
-    )
+    pr_run = {
+        "run_id": "10",
+        "event": "pull_request",
+        "ref": "refs/pull/10/merge",
+        "head_ref": "",
+    }
+    queue_run = {
+        "run_id": "11",
+        "event": "push",
+        "ref": "refs/heads/livery-queue/batch-1",
+        "head_ref": "livery-queue/batch-1",
+    }
+    main_run = {
+        "run_id": "12",
+        "event": "push",
+        "ref": "refs/heads/main",
+        "head_ref": "",
+    }
+    dispatch_run = {
+        "run_id": "13",
+        "event": "workflow_dispatch",
+        "ref": "refs/heads/main",
+        "head_ref": "",
+    }
 
-    assert _steps._ci_changed_paths(ctx, None) is None
-    assert (
-        _steps._ci_changed_paths(
-            PhaseContext(root=root, packages=packages, trigger="audit"), pr_run
-        )
-        is None
-    )
-    assert (
-        _steps._ci_changed_paths(
-            PhaseContext(root=root, packages=packages, trigger="scheduled"), pr_run
-        )
-        is None
-    )
+    assert _steps._ci_changed_paths("", None) is None
+    assert _steps._ci_changed_paths("audit", pr_run) is None
+    assert _steps._ci_changed_paths("scheduled", pr_run) is None
 
     monkeypatch.setattr(
         _steps,
         "_ci_changes",
-        lambda _r: Changes(root, ("packages/strongroom/a.py",), "abc"),
+        lambda: ("packages/strongroom/a.py",),
     )
-    assert _steps._ci_changed_paths(ctx, pr_run) == ("packages/strongroom/a.py",)
-    monkeypatch.setattr(_steps, "_ci_changes", lambda _r: None)
-    assert _steps._ci_changed_paths(ctx, pr_run) is None
+    assert _steps._ci_changed_paths("", pr_run) == ("packages/strongroom/a.py",)
+    monkeypatch.setattr(_steps, "_ci_changes", lambda: None)
+    assert _steps._ci_changed_paths("", pr_run) is None
 
-    assert _steps._ci_changed_paths(ctx, main_run) is None
-    assert _steps._ci_changed_paths(ctx, dispatch_run) is None
+    with bind_host(
+        MemoryHost(answers={("workshop.ci-context", "."): {"is_queue_branch": False}})
+    ):
+        assert _steps._ci_changed_paths("", main_run) is None
+        assert _steps._ci_changed_paths("", dispatch_run) is None
 
-    def _run_fetch_fail(argv: list[str], **kwargs: object) -> SimpleNamespace:
-        return SimpleNamespace(code=1, stdout="", stderr="offline")
+    with bind_host(
+        MemoryHost(
+            answers={("workshop.ci-context", "."): {"is_queue_branch": True}},
+            exec_handler=lambda _req: ExecResult(1, stderr=b"offline"),
+        )
+    ):
+        assert _steps._ci_changed_paths("", queue_run) is None
 
-    monkeypatch.setattr(footman, "run", _run_fetch_fail)
-    assert _steps._ci_changed_paths(ctx, queue_run) is None
+    with bind_host(
+        MemoryHost(
+            answers={("workshop.ci-context", "."): {"is_queue_branch": True}},
+            exec_handler=lambda req: ExecResult(0 if req.argv[1] == "fetch" else 1),
+        )
+    ):
+        assert _steps._ci_changed_paths("", queue_run) is None
 
-    def _run_diff_fail(argv: list[str], **kwargs: object) -> SimpleNamespace:
-        code = 0 if argv[1] == "fetch" else 1
-        return SimpleNamespace(code=code, stdout="", stderr="")
-
-    monkeypatch.setattr(footman, "run", _run_diff_fail)
-    assert _steps._ci_changed_paths(ctx, queue_run) is None
-
-    def _run_queue_ok(argv: list[str], **kwargs: object) -> SimpleNamespace:
-        out = "" if argv[1] == "fetch" else ".workshop/meta\npackages/foo/a.py\n\n"
-        return SimpleNamespace(code=0, stdout=out, stderr="")
-
-    monkeypatch.setattr(footman, "run", _run_queue_ok)
-    assert _steps._ci_changed_paths(ctx, queue_run) == ("packages/foo/a.py",)
+    with bind_host(
+        MemoryHost(
+            answers={("workshop.ci-context", "."): {"is_queue_branch": True}},
+            exec_handler=lambda req: ExecResult(
+                0,
+                stdout=(
+                    b""
+                    if req.argv[1] == "fetch"
+                    else b".workshop/meta\npackages/foo/a.py\n\n"
+                ),
+            ),
+        )
+    ):
+        assert _steps._ci_changed_paths("", queue_run) == ("packages/foo/a.py",)
 
     crates = ("proof-rs",)
-    assert _steps._narrow_crates(ctx, packages, crates, ()) == ()
-    assert _steps._narrow_crates(ctx, packages, crates, ("Cargo.lock",)) == crates
+    assert _steps._narrow_crates(root, packages, crates, ()) == ()
+    assert _steps._narrow_crates(root, packages, crates, ("Cargo.lock",)) == crates
     assert (
         _steps._narrow_crates(
-            ctx, packages, crates, ("packages/extensions/kani/src/x.py",)
+            root, packages, crates, ("packages/extensions/kani/src/x.py",)
         )
         == crates
     )
@@ -544,61 +561,58 @@ def test_ci_changed_paths_and_crate_narrowing(
         (),
         extensions=("rust",),
     )
-    empty_ctx = PhaseContext(root=root, packages=(empty_pkg,))
     assert (
-        _steps._narrow_crates(empty_ctx, (empty_pkg,), crates, ("packages/x.py",))
-        == crates
+        _steps._narrow_crates(root, (empty_pkg,), crates, ("packages/x.py",)) == crates
     )
     assert (
         _steps._narrow_crates(
-            ctx, packages, crates, ("packages/strongroom/src/x.py", "notes/plan.md")
+            root, packages, crates, ("packages/strongroom/src/x.py", "notes/plan.md")
         )
         == ()
     )
     assert (
-        _steps._narrow_crates(ctx, packages, crates, ("packages/other-rs/src/lib.rs",))
+        _steps._narrow_crates(root, packages, crates, ("packages/other-rs/src/lib.rs",))
         == ()
     )
     assert (
-        _steps._narrow_crates(ctx, packages, crates, ("packages/base-rs/src/lib.rs",))
+        _steps._narrow_crates(root, packages, crates, ("packages/base-rs/src/lib.rs",))
         == crates
     )
     assert (
-        _steps._narrow_crates(ctx, packages, crates, ("packages/proof-rs",)) == crates
+        _steps._narrow_crates(root, packages, crates, ("packages/proof-rs",)) == crates
     )
 
     # End-to-end kani_check on Linux CI: skips on non-Rust diff, runs on Rust diff.
     fake_cargo_kani = tmp_path / "kani-tool" / "bin" / "cargo-kani"
     seen_cmds: list[list[str]] = []
 
-    def _capture_run(argv: list[str], **kwargs: object) -> SimpleNamespace:
-        seen_cmds.append(list(argv))
-        return SimpleNamespace(code=0, stdout="", stderr="")
+    def _capture_exec(_self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        seen_cmds.append(list(req.argv))
+        return ExecResult(0)
 
     monkeypatch.setattr(_steps, "_ci_run", lambda: pr_run)
     monkeypatch.setattr(_steps, "_on_windows", lambda: False)
     monkeypatch.setattr(_steps, "_on_linux", lambda: True)
     monkeypatch.setattr(
-        _steps,
-        "deployed_tool",
-        lambda r, tool, exe, *, undeployed_name: fake_cargo_kani,
+        "livery.workshop._tools.try_deployed_tool",
+        lambda _r, tool, binary="": fake_cargo_kani if tool == "kani" else None,
     )
-    monkeypatch.setattr(footman, "run", _capture_run)
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _capture_exec)
 
     monkeypatch.setattr(
         _steps,
         "_ci_changes",
-        lambda _r: Changes(root, ("packages/strongroom/src/lib.py",), "abc"),
+        lambda: ("packages/strongroom/src/lib.py",),
     )
-    _steps.kani_check(ctx)
+    _run_kani_step(ctx)
     assert seen_cmds == []
 
     monkeypatch.setattr(
         _steps,
         "_ci_changes",
-        lambda _r: Changes(root, ("packages/proof-rs/src/lib.rs",), "abc"),
+        lambda: ("packages/proof-rs/src/lib.rs",),
     )
-    _steps.kani_check(ctx)
+    _run_kani_step(ctx)
     assert seen_cmds == [
         [
             str(fake_cargo_kani),

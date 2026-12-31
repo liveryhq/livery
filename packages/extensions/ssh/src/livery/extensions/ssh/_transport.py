@@ -11,7 +11,6 @@ errors and output.
 from __future__ import annotations
 
 import base64
-import binascii
 import contextlib
 import io
 import json
@@ -35,7 +34,7 @@ from livery.extensions.ssh._contract import (
     SshError,
     SshSiteTarget,
 )
-from livery.workshop import TOMLDecodeError, open_toml
+from livery.workshop_sdk import TOMLDecodeError, parse_toml_text
 
 #: Environment variables indicating execution inside a CI runner.
 CI_ENV_VARS = ("CI", "GITHUB_ACTIONS", "GITEA_ACTIONS", "GITLAB_CI")
@@ -84,7 +83,7 @@ def decode_private_key(raw: str) -> bytes:
     try:
         decoded_bytes = base64.b64decode(compact, validate=True)
         decoded = decoded_bytes.decode("utf-8").strip()
-    except (binascii.Error, ValueError) as error:
+    except ValueError as error:
         raise SshError(
             "SSH private key is neither a PEM/OpenSSH key nor valid base64"
         ) from error
@@ -97,9 +96,10 @@ def _read_toml_table(path: Path) -> dict[str, object]:
     if not path.is_file():
         return {}
     try:
-        return open_toml(path).to_dict()
+        loaded = parse_toml_text(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, TOMLDecodeError):
         return {}
+    return dict(loaded)
 
 
 def _commit_url_from_env(environ: Mapping[str, str]) -> str:

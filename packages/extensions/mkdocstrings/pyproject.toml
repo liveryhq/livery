@@ -23,7 +23,7 @@ dependencies = [
     # the docs extension's site's.
     "livery-extensions-docs>=0.7.1,<0.8.0a0",
     "livery-footman>=0.67.3,<0.68.0a0",
-    "livery-workshop>=0.24.0,<0.25.0a0",
+    "livery-workshop-sdk>=0.1.0,<0.2.0a0",
 ]
 
 [project.optional-dependencies]
@@ -35,7 +35,11 @@ dependencies = [
 # isolated legs install the wheel with this extra. The floor is the
 # lock's. The suite also reads the module roots python answers, at the
 # floor of its test edge.
-test = ["griffelib>=2.2.0", "livery-extensions-python>=0.8.0,<0.9.0a0"]
+test = [
+    "griffelib>=2.2.0",
+    "livery-extensions-python>=0.8.0,<0.9.0a0",
+    "livery-workshop>=0.24.0,<0.25.0a0",
+]
 
 [dependency-groups]
 test = [

@@ -2851,6 +2851,17 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                         f" {edge.path} holds {held})"
                     )
             for edge in package.depends:
+                if package.path == "packages/workshop-sdk" and edge.kind in (
+                    "runtime",
+                    "build",
+                    "tool",
+                ):
+                    problems.append(
+                        f"{package.path}: declares a {edge.kind} edge on {edge.path};"
+                        " livery-workshop-sdk is zero-dependency downward-only and"
+                        " cannot depend on workspace siblings"
+                    )
+                    continue
                 if edge.path not in by_path:
                     continue
                 violation = forbidden_import_match(package.path, edge.path, subtrees)
@@ -3500,32 +3511,49 @@ def _sibling_references(context: RuleContext) -> list[str]:
     return problems
 
 
-#: The base's own import path, and the namespace extensions live under.
+#: The base's own import path, the guest SDK's, and the namespace extensions live under.
 BASE_MODULE = "livery.workshop"
+SDK_MODULE = "livery.workshop_sdk"
 EXTENSIONS_NAMESPACE = "livery.extensions"
 
 
 def extension_imports_in_the_base(sources: Iterable[SourceReferences]) -> list[str]:
-    """Each base module that imports an extension, with the extension named.
+    """Each base or SDK module that violates downward-only layering.
 
     The base (``livery.workshop``) imports no extension under
     ``livery.extensions``: what an extension needs of the base it takes through
     the base's seams, and the base reaches an extension only through the
-    registries the extension fills at mount. *sources* are records of the
-    ``references`` answers; a module that runs without the name it imports
-    is left alone, and one importing it lazily or for a type checker is
-    judged.
+    registries the extension fills at mount. The guest SDK
+    (``livery.workshop_sdk``) is stdlib-only and downward-only: it imports
+    nothing under ``livery.*`` outside ``livery.workshop_sdk``. *sources* are
+    records of the ``references`` answers; a module that runs without the name
+    it imports is left alone, and one importing it lazily or for a type checker
+    is judged.
     """
     problems: list[str] = []
     for source in sources:
-        if not source.module.startswith(BASE_MODULE + "."):
+        is_sdk = source.module == SDK_MODULE or source.module.startswith(
+            SDK_MODULE + "."
+        )
+        is_base = source.module.startswith(BASE_MODULE + ".")
+        if not is_base and not is_sdk:
             continue
         for reference in source.references:
             imported = reference.name
             if reference.optional:
                 continue
-            if imported == EXTENSIONS_NAMESPACE or imported.startswith(
-                EXTENSIONS_NAMESPACE + "."
+            if is_sdk and (imported == "livery" or imported.startswith("livery.")):
+                if imported != SDK_MODULE and not imported.startswith(SDK_MODULE + "."):
+                    problems.append(
+                        f"{source.path}: livery.workshop_sdk imports {imported};"
+                        " the guest SDK is stdlib-only downward-only and never"
+                        " imports livery.workshop, livery.extensions, or sibling"
+                        " livery packages"
+                    )
+                continue
+            if is_base and (
+                imported == EXTENSIONS_NAMESPACE
+                or imported.startswith(EXTENSIONS_NAMESPACE + ".")
             ):
                 problems.append(
                     f"{source.path}: the base imports the extension {imported}; the"

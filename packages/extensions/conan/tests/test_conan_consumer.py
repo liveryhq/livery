@@ -6,18 +6,16 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
 
 import livery.footman as footman
+from extensions_conan_host import _bind_conan_sdk_host as _bind_conan_sdk_host
 from extensions_conan_workspace import Said, skip_unless_installed
 from livery.extensions.conan import _consumer, _package
 from livery.footman import Failed
 from livery.workshop._packages import Package
-
-if TYPE_CHECKING:
-    from livery.workshop import PhaseContext
 
 _FAILURES = (BaseException,)
 
@@ -778,30 +776,41 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     (consumer_rs / "conanfile.py").write_text(
         'requires = ("acme-ffi-b/[^0.1.0]",)\n', encoding="utf-8"
     )
-    consumer_pkg = Package(
-        consumer_rs,
-        "packages/consumer-rs",
-        "consumer-rs",
-        (),
-        extensions=("rust", "conan"),
-    )
-    assert _answers.version_files(consumer_pkg) == (consumer_rs / "conanfile.py",)
-    provided: dict[str, object] = {}
+    from livery.workshop_sdk import PackageInfo, StepInput
+
+    assert _answers.version_files(
+        PackageInfo(
+            path="packages/consumer-rs",
+            name="consumer-rs",
+            version="0.1.0",
+            extensions=("rust", "conan"),
+            metadata={"directory": str(consumer_rs)},
+        )
+    ) == (consumer_rs / "conanfile.py",)
+
     inputs: dict[str, object] = {
         "version": "0.2.0",
         "floors": {"packages/ffi-b": "0.2.0"},
     }
-    _steps.stamp(
-        cast(
-            "PhaseContext",
-            SimpleNamespace(
-                member=consumer_pkg,
-                read=inputs.__getitem__,
-                provide=provided.__setitem__,
-            ),
+    stamp_res = _steps.stamp(
+        StepInput(
+            target="packages/consumer-rs",
+            config={
+                "scoped_packages": [
+                    {
+                        "path": "packages/consumer-rs",
+                        "name": "consumer-rs",
+                        "version": "0.1.0",
+                        "extensions": ["rust", "conan"],
+                        "metadata": {"directory": str(consumer_rs)},
+                    }
+                ],
+                "phase_inputs": inputs,
+            },
         )
     )
-    assert set(cast("list[str]", provided["changed"])) == {"conanfile.py"}
+    provides = cast("dict[str, object]", stamp_res.reads["provides"])
+    assert set(cast("list[str]", provides["changed"])) == {"conanfile.py"}
 
 
 def test_cmake_conan_environment_linux_sets_and_mounts_uv_cache(

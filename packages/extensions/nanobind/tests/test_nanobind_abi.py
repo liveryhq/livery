@@ -15,6 +15,7 @@ import pytest
 
 import livery.extensions.python as python
 import livery.tools as tools
+from extensions_nanobind_host import _bind_nanobind_sdk_host as _bind_nanobind_sdk_host
 from extensions_nanobind_workspace import seed_into, skip_unless_installed
 from livery.extensions.nanobind import _container
 from livery.footman import Failed

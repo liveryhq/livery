@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from livery.extensions.scikit.build.core import _editable
+import pytest
+
+from livery.extensions.scikit.build.core import _build, _ci, _editable, _tasks
+from livery.footman import Failed
 from livery.workshop import Edge, Package, discover_packages
+from livery.workshop._sdk_host import bind_workshop_host
+from livery.workshop_sdk import ExecResult, StepInput, bind_host
+from livery.workshop_sdk.testing import MemoryHost
 
 
 def _write(path: Path, text: str) -> None:
@@ -41,90 +47,61 @@ def test_dependency_closure_deduplicates_diamond_and_ignores_missing_edges(
     by_path = {pkg.path: pkg for pkg in discover_packages(root)}
     top = by_path["packages/top"]
 
-    # Diamond dependency: top -> mid -> base AND top -> base visits base twice.
-    closure = _editable.dependency_closure(root, top)
-    assert [pkg.path for pkg in closure] == [
-        "packages/top",
-        "packages/base",
-        "packages/mid",
-    ]
+    with bind_workshop_host(root, extension="scikit-build-core"):
+        # Diamond dependency: top -> mid -> base AND top -> base visits base twice.
+        closure = _editable.dependency_closure(root, top)
+        assert [pkg.path for pkg in closure] == [
+            "packages/top",
+            "packages/base",
+            "packages/mid",
+        ]
 
-    # Unknown edge path: missing member is skipped cleanly.
-    with_missing = Package(
-        directory=top.directory,
-        path=top.path,
-        name=top.name,
-        depends=(
-            *top.depends,
-            Edge(path="packages/nonexistent", kind="runtime", floor="0.1.0"),
-        ),
-        extensions=top.extensions,
-    )
-    assert [pkg.path for pkg in _editable.dependency_closure(root, with_missing)] == [
-        "packages/top",
-        "packages/base",
-        "packages/mid",
-    ]
-
-
-def test_is_scikit_build_project_git_bytes_fallbacks(
-    tmp_path: Path, monkeypatch: object
-) -> None:
-    """Sparse git-blob fallbacks in _ci._is_scikit_build_project cover all paths."""
-    import pytest
-
-    import livery.workshop as workshop
-    from livery.extensions.scikit.build.core import _ci
-
-    assert isinstance(monkeypatch, pytest.MonkeyPatch)
-    root = tmp_path / "sparse-ws"
-    pkg_dir = root / "packages" / "ext"
-    pkg_dir.mkdir(parents=True)
-
-    blob_map: dict[str, bytes | None] = {}
-
-    def _fake_bytes(_r: Path, _d: Path, name: str) -> bytes | None:
-        return blob_map.get(name)
-
-    monkeypatch.setattr(workshop, "package_file_bytes", _fake_bytes)
-
-    # 1. Invalid workshop.toml in git + missing pyproject.toml -> returns False.
-    blob_map.update({"pyproject.toml": b"", "workshop.toml": b"= invalid toml"})
-    assert _ci._is_scikit_build_project(root, pkg_dir) is False
-
-    # 2. Valid workshop.toml in git with kind = "library" -> returns True.
-    blob_map.update(
-        {
-            "pyproject.toml": b"[project]\nname = 'x'\n",
-            "workshop.toml": b'[scikit-build-core]\nkind = "library"\n',
-        }
-    )
-    assert _ci._is_scikit_build_project(root, pkg_dir) is True
-
-    # 3. workshop.toml non-library + pyproject.toml becomes None mid-check -> False.
-    calls = {"pyproject": 0}
-
-    def _vanishing_bytes(_r: Path, _d: Path, name: str) -> bytes | None:
-        if name == "workshop.toml":
-            return b'name = "ext"\n'
-        calls["pyproject"] += 1
-        return b"x" if calls["pyproject"] == 1 else None
-
-    monkeypatch.setattr(workshop, "package_file_bytes", _vanishing_bytes)
-    assert _ci._is_scikit_build_project(root, pkg_dir) is False
-
-    # 4. workshop.toml None + invalid TOML pyproject.toml -> False.
-    monkeypatch.setattr(workshop, "package_file_bytes", _fake_bytes)
-    blob_map.update({"workshop.toml": None, "pyproject.toml": b"= bad toml"})
-    assert _ci._is_scikit_build_project(root, pkg_dir) is False
-
-    # 5. workshop.toml None + valid scikit-build-core pyproject.toml -> True.
-    blob_map.update(
-        {
-            "workshop.toml": None,
-            "pyproject.toml": (
-                b'[build-system]\nrequires = ["scikit-build-core>=0.10"]\n'
+        # Unknown and test-only edges are skipped cleanly.
+        with_missing = Package(
+            directory=top.directory,
+            path=top.path,
+            name=top.name,
+            depends=(
+                *top.depends,
+                Edge(path="packages/nonexistent", kind="runtime", floor="0.1.0"),
+                Edge(path="packages/base", kind="test", floor="0.1.0"),
             ),
-        }
+            extensions=top.extensions,
+        )
+        assert [
+            pkg.path for pkg in _editable.dependency_closure(root, with_missing)
+        ] == [
+            "packages/top",
+            "packages/base",
+            "packages/mid",
+        ]
+        assert _editable._auto_rebuild_enabled(top) is True
+        assert (
+            _editable.ensure_fresh(StepInput(target="packages/top")).status == "skipped"
+        )
+        assert _build.build(StepInput(target="packages/top")).status == "skipped"
+        (provider_fn,) = _editable.extra_test_reads_provider(root)
+
+    # Invoking extra_test_reads outside bind_workshop_host restores captured context.
+    assert provider_fn(root, top) == ()
+
+    assert _tasks.workspace_root(tmp_path) is None
+    assert _tasks.workspace_root(root) == root
+
+    fail_git_host = MemoryHost(
+        exec_handler=lambda _req: ExecResult(128, stderr=b"not a git repo")
     )
-    assert _ci._is_scikit_build_project(root, pkg_dir) is True
+    with bind_host(fail_git_host), pytest.raises(Failed, match="git rev-parse HEAD"):
+        _ci.host_build(root)
+
+    skip_plan_host = MemoryHost(
+        exec_handler=lambda _req: ExecResult(0, stdout=b"123456\n"),
+        answers={
+            ("workshop.release-plan:123456", "."): [
+                {"package": {"path": "packages/pure", "name": "pure"}, "version": "0.1"}
+            ],
+            ("job-built-members", "."): {},
+        },
+    )
+    with bind_host(skip_plan_host):
+        _ci.host_build(root)

@@ -1,19 +1,8 @@
-"""The python handler's tables in the site's config, the members policy applied.
-
-The extension answers the docs extension's ``docs.config`` query with
-`handler_tables`, which writes the handler's two tables for the
-packages a config covers: their search paths and the inventories, then
-the handler's options. The site's own config covers every package; a
-package's preview covers that package alone, reads the paths from its
-own directory, and resolves a reference it does not carry through the
-published site's inventory. The ``docs.members`` answer ``all`` adds an
-empty filter list, so every member is documented; ``public`` leaves the
-handler's own default filter standing. A config that covers no package
-with a path gets no table at all.
-"""
+"""The python handler's tables in the site's config, the members policy applied."""
 
 from __future__ import annotations
 
+import contextvars
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +13,7 @@ from livery.extensions.mkdocstrings._pages import (
     documented,
     sources,
 )
-from livery.workshop import answer
+from livery.workshop_sdk import answer
 
 if TYPE_CHECKING:
     from livery.extensions.docs import Writer
@@ -38,23 +27,21 @@ SITE_INVENTORY = "objects.inv"
 
 
 def writer(root: Path) -> Writer:
-    """Answer ``docs.config`` with the function that writes the handler's tables.
-
-    The docs extension asks with the workspace root, which the answer
-    does not depend on, and calls the answer with each config's scope.
-    """
+    """Answer ``docs.config`` with the function that writes the handler's tables."""
     del root
-    return handler_tables
+    bound_ctx = contextvars.copy_context()
+
+    def _run(scope: Scope) -> str:
+        return bound_ctx.run(handler_tables, scope)
+
+    return _run
 
 
 def options(root: Path) -> dict[str, object]:
-    """The handler's options as the site's config writes them, by name.
-
-    The extension's options, then the members policy the listed
-    extensions answer: ``all`` adds ``filters``, an empty list.
-    """
+    """The handler's options as the site's config writes them, by name."""
+    del root
     found = dict(OPTIONS)
-    if answer(root, MEMBERS) == ALL_MEMBERS:
+    if answer(MEMBERS.name) == ALL_MEMBERS:
         found["filters"] = []
     return found
 
@@ -72,14 +59,7 @@ def toml_value(value: object) -> str:
 
 
 def handler_tables(scope: Scope) -> str:
-    """The python handler's tables for the config *scope* describes, as TOML.
-
-    The search paths of each package the scope covers that the
-    reference documents, in the scope's order, each reached from the
-    config's directory; the inventories, the published site's own
-    after the pinned ones for a preview; then the options table. Empty
-    when no package gives a path.
-    """
+    """The python handler's tables for the config *scope* describes, as TOML."""
     paths = [
         scope.anchor + path
         for package in scope.packages

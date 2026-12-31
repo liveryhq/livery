@@ -15,11 +15,12 @@ from livery.extensions.mkdocstrings._docstrings import (
 from livery.footman import Failed
 from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
+from livery.workshop._sdk_host import bind_workshop_host, invoke_step_body
 from livery.workshop._steps import steps_by_name
 
 
 @pytest.fixture(autouse=True)
-def registered() -> Iterator[None]:
+def registered(tmp_path: Path) -> Iterator[None]:
     """The reference's steps registered, as the mount registers a listed one's."""
     from livery.workshop._extensions import declaration, register_declared
 
@@ -28,7 +29,8 @@ def registered() -> Iterator[None]:
     assert found is not None
     register_declared("mkdocstrings", found.additions)
     try:
-        yield
+        with bind_workshop_host(tmp_path, extension="mkdocstrings"):
+            yield
     finally:
         registry.restore(state)
 
@@ -88,10 +90,15 @@ def test_an_undocumented_export_is_named(
     assert undocumented_exports(tmp_path, [member]) == ["acme.thing.bare"]
     package = _package(member)
     ctx = PhaseContext(root=tmp_path, packages=(package,))
+    rec = steps_by_name()["lint.docstrings"]
     with pytest.raises(Failed, match=r"exports without a docstring: acme\.thing\.bare"):
-        docstrings_run(ctx)
+        invoke_step_body(ctx, rec, docstrings_run)
     # A scoped gate judges its subset alone.
-    docstrings_run(PhaseContext(root=tmp_path, packages=(package,), subset=()))
+    invoke_step_body(
+        PhaseContext(root=tmp_path, packages=(package,), subset=()),
+        rec,
+        docstrings_run,
+    )
 
 
 def test_an_undocumented_export_of_each_root_is_named(
@@ -160,8 +167,10 @@ def test_a_package_of_another_language_is_never_imported(
     # leaves it out; its python-shaped source is never imported.
     member = _member(tmp_path, "raise RuntimeError('imported')\n", name="native")
     monkeypatch.setenv("PYTHONPATH", str(member / "src"))
-    docstrings_run(
-        PhaseContext(root=tmp_path, packages=(_package(member, "cmake", "conan"),))
+    invoke_step_body(
+        PhaseContext(root=tmp_path, packages=(_package(member, "cmake", "conan"),)),
+        steps_by_name()["lint.docstrings"],
+        docstrings_run,
     )
     assert (
         "lint.docstrings: packages/native skips (not a python package)"

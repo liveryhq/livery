@@ -32,7 +32,14 @@ from livery.workshop import _steps as registry
 from livery.workshop._ci_generate import _actions_workflow, _facts
 from livery.workshop._entry import entry_script
 from livery.workshop._extensions import mount_extensions
+from livery.workshop._phases import _Shared
+from livery.workshop._sdk_host import (
+    WorkshopSdkHost,
+    bind_workshop_host,
+    invoke_step_body,
+)
 from livery.workshop._templates import render_member
+from livery.workshop_sdk import ExecRequest, ExecResult
 
 ROOT_CONTRACT = """\
 [workspace]
@@ -196,7 +203,10 @@ def mounted_ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     )
     state = registry.snapshot()
     try:
-        with footman_registry.capture():
+        with (
+            footman_registry.capture(),
+            bind_workshop_host(root, extension="scikit-build-core"),
+        ):
             mount_extensions(root)
             yield root
     finally:
@@ -267,7 +277,10 @@ def test_contract_validation_refusals_and_host_builder(
     )
     state = registry.snapshot()
     try:
-        with footman_registry.capture():
+        with (
+            footman_registry.capture(),
+            bind_workshop_host(root, extension="scikit-build-core"),
+        ):
             mount_extensions(root)
             assert _ci.wheel_runners(root) == []
             assert _ci.has_wheel_runners(root) is False
@@ -411,7 +424,21 @@ def test_build_wheels_cibuildwheel_host_and_pure_fallback(
 
             return _call
 
-    monkeypatch.setattr(tools, "uv", _FakeUv())
+    fake_uv = _FakeUv()
+    monkeypatch.setattr(tools, "uv", fake_uv)
+    orig_exec = WorkshopSdkHost.exec_tool
+
+    def _intercept_uv(self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        if req.argv and req.argv[0] == "uv":
+            res = fake_uv.opts(env=req.env)(*req.argv[1:])
+            return ExecResult(
+                res.code,
+                res.stdout.encode("utf-8"),
+                res.stderr.encode("utf-8"),
+            )
+        return orig_exec(self, req)
+
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _intercept_uv)
 
     # cibuildwheel (default + one_host_wheel + epoch)
     env = _build.build_wheels(
@@ -435,16 +462,31 @@ def test_build_wheels_cibuildwheel_host_and_pure_fallback(
     _build.build_wheels(pkg, mounted_ws, dist, builder="host", one_host_wheel=True)
     assert calls[-1][0][:4] == ("build", "--wheel", "--python", sys.executable)
 
-    # build_dist + PhaseContext build()
-    provided: dict[str, Any] = {}
-    ctx = SimpleNamespace(
-        member=pkg,
-        root=mounted_ws,
-        read=lambda key: 1700000000 if key == "epoch" else None,
-        provide=lambda key, value: provided.__setitem__(key, value),
+    from typing import cast
+
+    # build_dist + invoke_step_body build()
+    build_step = registry.StepRecord(
+        step="scikit-build-core",
+        phase="build",
+        run=cast("Any", _build.build),
+        scope="package",
+        extension="scikit-build-core",
+        isolated=True,
+        reads=("epoch",),
+        provides=(("python-distributions", "path"),),
     )
-    _build.build(ctx)  # type: ignore[arg-type]
-    assert provided["python-distributions"] == pkg.directory / "dist"
+    shared = _Shared()
+    ctx = PhaseContext(
+        root=mounted_ws,
+        package=pkg,
+        step="build.scikit-build-core",
+        phase="build",
+        _steps={"build.scikit-build-core": build_step},
+        _given={"build": {"epoch": 1700000000}},
+        _shared=shared,
+    )
+    invoke_step_body(ctx, build_step, _build.build)
+    assert ctx.result("python-distributions") == pkg.directory / "dist"
     assert (pkg.directory / "dist" / "demo_my_ext-0.1.0.tar.gz").is_file()
 
     # build_dist for a kind="library" support package builds pure host wheel + sdist.
@@ -484,20 +526,22 @@ def test_host_build_and_cli_task(
 
     # Inside workspace sets CIBW_* on ctx.env and invokes host_build.
     seen_roots: list[Path] = []
-    monkeypatch.setattr(_tasks, "workspace_root", lambda: mounted_ws)
+    monkeypatch.setattr(_tasks, "workspace_root", lambda start=None: mounted_ws)
     monkeypatch.setattr(_ci, "host_build", lambda root: seen_roots.append(root))
     ctx = Context()
-    _tasks.scikit_build_core_wheels(ctx)
+    with bind_workshop_host(mounted_ws, extension="scikit-build-core"):
+        _tasks.scikit_build_core_wheels(ctx)
     assert seen_roots == [mounted_ws]
     assert ctx.env["CIBW_BUILD"] == "cp311-*"
     assert ctx.env["CIBW_SKIP"] == ""
 
     # host_build with no matching release members prints notice.
     monkeypatch.undo()
-    import livery.workshop as workshop
-
-    monkeypatch.setattr(workshop, "discover_release", lambda _r, _ref: ())
-    _ci.host_build(mounted_ws)
+    monkeypatch.setattr(
+        "livery.workshop._publish.discover_release", lambda _r, _ref: ()
+    )
+    with bind_workshop_host(mounted_ws, extension="scikit-build-core"):
+        _ci.host_build(mounted_ws)
     assert "no scikit-build-core members in this release" in capsys.readouterr().out
 
     # host_build with a scikit-build-core member builds it and prints wheels.
@@ -506,10 +550,15 @@ def test_host_build_and_cli_task(
     built_dist.mkdir(parents=True, exist_ok=True)
     (built_dist / "demo_my_ext-0.1.0-cp311-cp311-linux_x86_64.whl").write_bytes(b"w")
     monkeypatch.setattr(
-        workshop, "discover_release", lambda _r, _ref: ((pkg, "0.1.0"),)
+        "livery.workshop._publish.discover_release",
+        lambda _r, _ref: ((pkg, "0.1.0"),),
     )
-    monkeypatch.setattr(workshop, "build_release", lambda _p, _r, *, epoch: built_dist)
-    _ci.host_build(mounted_ws)
+    monkeypatch.setattr(
+        "livery.workshop._lifecycle.build_release",
+        lambda _p, _r, *, epoch: built_dist,
+    )
+    with bind_workshop_host(mounted_ws, extension="scikit-build-core"):
+        _ci.host_build(mounted_ws)
     assert "demo-my-ext: demo_my_ext-0.1.0-cp311-cp311-linux_x86_64.whl" in (
         capsys.readouterr().out
     )
@@ -603,9 +652,14 @@ def test_editable_freshness_auto_rebuild_and_pytest_extra_reads(
     assert reasons_fresh == ()
 
     # ensure_fresh is a no-op for kind="library" and when a module is fresh.
-    _editable.ensure_fresh(PhaseContext(root=mounted_ws, package=native_lib))
+    editable_step = registry.steps_by_name()["build.scikit-build-core-editable"]
+    invoke_step_body(
+        PhaseContext(root=mounted_ws, package=native_lib),
+        editable_step,
+        _editable.ensure_fresh,
+    )
     ctx = PhaseContext(root=mounted_ws, package=my_ext)
-    _editable.ensure_fresh(ctx)
+    invoke_step_body(ctx, editable_step, _editable.ensure_fresh)
 
     # 3. Corrupted stamp + binary older than edited sibling header -> detects stale.
     stamp = _editable._stamp_path(mounted_ws, my_ext)  # pyright: ignore[reportPrivateUsage]
@@ -669,26 +723,26 @@ def test_editable_freshness_auto_rebuild_and_pytest_extra_reads(
     assert any("extra.hpp removed" in r for r in many_reasons)
 
     # 5. auto-rebuild = false refuses loudly without rebuilding.
-    monkeypatch.setattr(_editable, "step_option", lambda *_a: False)
+    monkeypatch.setattr(_editable, "_auto_rebuild_enabled", lambda *_a: False)
     with pytest.raises(Failed, match="editable native extension is stale"):
-        _editable.ensure_fresh(ctx)
+        invoke_step_body(ctx, editable_step, _editable.ensure_fresh)
 
     # 6. auto-rebuild = true runs uv sync --reinstall-package (with/without uv.lock).
-    monkeypatch.setattr(_editable, "step_option", lambda *_a: True)
+    monkeypatch.setattr(_editable, "_auto_rebuild_enabled", lambda *_a: True)
     uv_calls: list[tuple[str, ...]] = []
     uv_code = [0]
 
-    class _FakeSyncUv:
-        def opts(self, **_kw: Any) -> Any:
-            def _call(*args: str) -> Any:
-                uv_calls.append(args)
-                binary.write_bytes(b"\x7fELF")
-                return SimpleNamespace(code=uv_code[0], stdout="sync out", stderr="")
+    orig_exec_sync = WorkshopSdkHost.exec_tool
 
-            return _call
+    def _fake_sync_exec(self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        if req.argv and req.argv[0] == "uv":
+            uv_calls.append(req.argv[1:])
+            binary.write_bytes(b"\x7fELF")
+            return ExecResult(uv_code[0], b"sync out", b"")
+        return orig_exec_sync(self, req)
 
-    monkeypatch.setattr(tools, "uv", _FakeSyncUv())
-    _editable.ensure_fresh(ctx)
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _fake_sync_exec)
+    invoke_step_body(ctx, editable_step, _editable.ensure_fresh)
     assert "--reinstall-package" in uv_calls[-1]
     assert "--locked" not in uv_calls[-1]
     out = capsys.readouterr().out

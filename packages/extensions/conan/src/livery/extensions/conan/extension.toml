@@ -23,6 +23,13 @@ releases-fallback = true
 [toolroom]
 requires = ["conan"]
 
+[capabilities]
+binaries = ["conan", "ninja"]
+
+[ecosystem]
+action = "livery.extensions.conan._publish:ecosystem_action"
+actions = ["publish.isolated"]
+
 # Conan's home, in a directory of its own wherever the workshop names
 # one: a CI job's own directory, the development environment's for a
 # pass of the loop, the scale fixture's. Conan keeps its cache, its
@@ -60,10 +67,9 @@ requirements = "livery.extensions.conan._answers:requirements"
 requirement-writers = "livery.extensions.conan._answers:requirement_writers"
 distributions = "livery.extensions.conan._answers:distributions"
 registry = "livery.extensions.conan._answers:registry"
-"publish.isolated" = "livery.extensions.conan._publish:isolated_publisher"
 "graph.manifest-edges" = "livery.extensions.conan._answers:manifest_edges"
-"graph.piece-digesters" = "livery.extensions.conan._answers:piece_digesters"
-"package.detect" = "livery.extensions.conan._answers:package_detect"
+"graph.piece-digesters" = { value = { "conan.lock" = "conan-lock", "conanfile.py" = "conanfile-py" } }
+"package.detect" = { value = { all-files = ["conanfile.py"] } }
 "package.identity" = "livery.extensions.conan._answers:package_identity"
 
 # The steps this extension adds to the phases, one per phase, each

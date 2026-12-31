@@ -9,22 +9,20 @@ no Conan recipe, Conan cache, or ``nanobind`` dependency is required.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 from livery.footman import fail
-from livery.workshop import (
-    Package,
+from livery.workshop_sdk import (
+    ExecRequest,
+    TOMLDecodeError,
     answer,
-    discover_packages,
-    effective_package_contract,
-    extension_set,
-    read_package_contract,
+    exec_tool,
+    parse_toml_text,
 )
-
-if TYPE_CHECKING:
-    from livery.workshop import ManifestIdentity
 
 #: The extension name as listed in ``workshop.toml``.
 EXTENSION = "scikit-build-core"
@@ -47,57 +45,92 @@ WHEEL_BUILDERS: tuple[WheelBuilder, ...] = ("cibuildwheel", "host")
 JOB = "scikit-build-wheels"
 
 
-def _is_scikit_build_project(root: Path, directory: Path) -> bool:
-    """Whether *directory* is a ``scikit-build-core`` module or library package."""
-    import re
+@dataclass(frozen=True)
+class _EdgeView:
+    path: str
+    kind: str = "runtime"
+    floor: str = ""
 
-    from livery.workshop import (
-        TOMLDecodeError,
-        package_file_bytes,
-        parse_toml_text,
-        read_toml_section,
+
+@dataclass(frozen=True)
+class _PkgView:
+    directory: Path
+    path: str
+    name: str
+    depends: tuple[_EdgeView, ...] = ()
+    extensions: tuple[str, ...] = ()
+    publish: bool = True
+    description: str = ""
+    _root: Path = Path(".")
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+
+def pkg_from_info(root: Path, info: Mapping[str, Any]) -> _PkgView:
+    """Reconstruct a package view from a serialized `PackageInfo` mapping."""
+    rel = str(info["path"])
+    meta_raw = info.get("metadata")
+    meta = meta_raw if isinstance(meta_raw, Mapping) else {}
+    raw_deps = info.get("depends") if "depends" in info else meta.get("depends")
+    deps = tuple(
+        _EdgeView(
+            path=str(d.get("path", "")),
+            kind=str(d.get("kind", "runtime")),
+            floor=str(d.get("floor", "")),
+        )
+        for d in (raw_deps if isinstance(raw_deps, list) else ())
+        if isinstance(d, Mapping)
+    )
+    raw_exts = info.get("extensions")
+    exts = tuple(str(e) for e in (raw_exts if isinstance(raw_exts, list) else ()))
+    raw_dir = meta.get("directory")
+    pkg_dir = Path(raw_dir) if isinstance(raw_dir, str) and raw_dir else (root / rel)
+    return _PkgView(
+        directory=pkg_dir,
+        path=rel,
+        name=str(info.get("name", "")),
+        depends=deps,
+        extensions=exts,
+        publish=bool(info.get("publish", meta.get("publish", True))),
+        description=str(info.get("description", meta.get("description", ""))),
+        _root=root,
     )
 
-    manifest = directory / "pyproject.toml"
-    contract_file = directory / "workshop.toml"
-    if (
-        not manifest.is_file()
-        and package_file_bytes(root, directory, "pyproject.toml") is None
-    ):
+
+def discover_pkgs(root: Path) -> tuple[_PkgView, ...]:
+    """Return discovered workspace packages as [_PkgView][] instances."""
+    raw: list[Mapping[str, Any]] = answer("workshop.packages")
+    return tuple(pkg_from_info(root, item) for item in raw)
+
+
+def _read_pkg_bytes(root: Path, directory: Path, filename: str) -> bytes | None:
+    del root
+    disk = directory / filename
+    return disk.read_bytes() if disk.is_file() else None
+
+
+def _is_scikit_build_project(root: Path, directory: Path) -> bool:
+    """Whether *directory* is a ``scikit-build-core`` module or library package."""
+    raw = _read_pkg_bytes(root, directory, "pyproject.toml")
+    if raw is None:
         return False
-    if contract_file.is_file():
+    raw_contract = _read_pkg_bytes(root, directory, "workshop.toml")
+    if raw_contract is not None:
         try:
-            if read_toml_section(contract_file, f"{EXTENSION}.{KIND_KEY}") == "library":
-                return True
-        except (OSError, TOMLDecodeError, UnicodeDecodeError):
-            pass
-    else:
-        raw_contract = package_file_bytes(root, directory, "workshop.toml")
-        if raw_contract is not None:
-            try:
-                contract = parse_toml_text(
-                    raw_contract.decode("utf-8", errors="replace")
-                )
-            except TOMLDecodeError:
-                contract = {}
-            sbc = contract.get(EXTENSION)
-            if isinstance(sbc, dict) and sbc.get(KIND_KEY) == "library":
-                return True
-    if manifest.is_file():
-        try:
-            build_sys = read_toml_section(manifest, "build-system")
-        except (OSError, TOMLDecodeError, UnicodeDecodeError):
-            return False
-    else:
-        raw = package_file_bytes(root, directory, "pyproject.toml")
-        if raw is None:
-            return False
-        try:
-            data = parse_toml_text(raw.decode("utf-8", errors="replace"))
+            contract = parse_toml_text(raw_contract.decode("utf-8", errors="replace"))
         except TOMLDecodeError:
-            return False
-        build_sys = data.get("build-system")
-    if not isinstance(build_sys, dict):
+            contract = {}
+        sbc = contract.get(EXTENSION)
+        if isinstance(sbc, Mapping) and sbc.get(KIND_KEY) == "library":
+            return True
+    try:
+        data = parse_toml_text(raw.decode("utf-8", errors="replace"))
+    except TOMLDecodeError:
+        return False
+    build_sys = data.get("build-system")
+    if not isinstance(build_sys, Mapping):
         return False
     reqs = build_sys.get("requires")
     names: set[str] = set()
@@ -121,59 +154,49 @@ def package_detect(root: Path) -> Callable[[Path], bool]:
     return lambda directory: _is_scikit_build_project(root, directory)
 
 
-def package_identity(package: Package) -> ManifestIdentity | None:
+def package_identity(package: Any) -> Any:
     """Delegate ``package.identity`` to ``livery.extensions.python``."""
     import livery.extensions.python as python
 
     return python.pyproject_identity(package)
 
 
-def holds_scikit_build_core(package: Package) -> bool:
+def holds_scikit_build_core(package: Any) -> bool:
     """Whether *package*'s extension set holds ``scikit-build-core``."""
-    return EXTENSION in extension_set(package)
+    return EXTENSION in getattr(package, "extensions", ())
 
 
-def _contract_table(package: Package) -> dict[str, Any]:
+def _contract_table(package: Any) -> dict[str, Any]:
     """The ``[scikit-build-core]`` table of *package*'s own contract, or empty."""
-    contract = read_package_contract(package)
-    table = contract.get(EXTENSION)
-    return dict(table) if isinstance(table, dict) else {}
+    contract = answer("workshop.contract", package.path)
+    table = contract.get(EXTENSION) if isinstance(contract, Mapping) else None
+    return dict(table) if isinstance(table, Mapping) else {}
 
 
-def _effective_table(package: Package) -> dict[str, Any]:
+def _effective_table(package: Any) -> dict[str, Any]:
     """The effective ``[scikit-build-core]`` table after subtree inheritance."""
     try:
-        ws_root: Path | None = package.root
+        _ = package.root
     except ValueError:
-        ws_root = None
-    contract = effective_package_contract(ws_root, package)
-    table = contract.get(EXTENSION)
-    return dict(table) if isinstance(table, dict) else {}
+        return _contract_table(package)
+    contract = answer("workshop.effective-contract", package.path)
+    table = contract.get(EXTENSION) if isinstance(contract, Mapping) else None
+    return dict(table) if isinstance(table, Mapping) else {}
 
 
-def declared_kind(package: Package) -> PackageKind:
+def declared_kind(package: Any) -> PackageKind:
     """Whether *package* is a compiled ``"module"`` (default) or ``"library"``."""
     raw = _contract_table(package).get(KIND_KEY, "module")
     return "library" if raw == "library" else "module"
 
 
-def is_native_module(package: Package) -> bool:
+def is_native_module(package: Any) -> bool:
     """Whether *package* compiles a native extension module (``kind == "module"``)."""
     return holds_scikit_build_core(package) and declared_kind(package) == "module"
 
 
-def declared_wheel_platforms(package: Package) -> list[str]:
-    """Runner labels declared under ``[scikit-build-core] wheel-platforms``.
-
-    Returns an empty list for a package that is not a compiled
-    ``scikit-build-core`` module (including ``kind = "library"`` header
-    packages) and does not declare the key.
-
-    Raises:
-        Failed: When a compiled ``scikit-build-core`` module omits
-            ``wheel-platforms``, declares an empty list or blank label, or when
-            a non-module declares ``wheel-platforms``.
-    """
+def declared_wheel_platforms(package: Any) -> list[str]:
+    """Runner labels declared under ``[scikit-build-core] wheel-platforms``."""
     where = f"{package.path}: [{EXTENSION}] {WHEEL_PLATFORMS_KEY}"
     if not is_native_module(package):
         own_declared: Any = _contract_table(package).get(WHEEL_PLATFORMS_KEY)
@@ -203,13 +226,13 @@ def declared_wheel_platforms(package: Package) -> list[str]:
     return labels
 
 
-def declared_wheel_builder(package: Package) -> WheelBuilder:
+def declared_wheel_builder(package: Any) -> WheelBuilder:
     """The wheel builder declared for *package* (default ``"cibuildwheel"``)."""
     raw = _effective_table(package).get(WHEEL_BUILDER_KEY, "cibuildwheel")
     return "host" if raw == "host" else "cibuildwheel"
 
 
-def declared_allow_pure_fallback(package: Package) -> bool:
+def declared_allow_pure_fallback(package: Any) -> bool:
     """Whether *package* accepts a ``none-any`` pure fallback wheel."""
     table = _effective_table(package)
     return bool(table.get(ALLOW_PURE_FALLBACK_KEY, False))
@@ -217,14 +240,14 @@ def declared_allow_pure_fallback(package: Package) -> bool:
 
 def job_built_members(root: Path) -> dict[str, str]:
     """Every compiled ``scikit-build-core`` module in *root*, mapped to its job."""
-    packages = discover_packages(root)
+    packages = discover_pkgs(root)
     return {package.path: JOB for package in packages if is_native_module(package)}
 
 
 def wheel_runners(root: Path) -> list[str]:
     """Deduplicated runner labels across all ``scikit-build-core`` packages."""
     labels: list[str] = []
-    for package in discover_packages(root):
+    for package in discover_pkgs(root):
         for label in declared_wheel_platforms(package):
             if label not in labels:
                 labels.append(label)
@@ -237,28 +260,28 @@ def has_wheel_runners(root: Path) -> bool:
 
 
 def host_build(root: Path) -> None:
-    """Build this runner's ``scikit-build-core`` release artifacts at HEAD.
-
-    Runs inside each leg of ``release.scikit-build-wheels`` before the publish
-    wave. Releases with no ``scikit-build-core`` members print a notice and
-    exit green so pure releases stay fast.
-    """
-    from livery import git
-    from livery.workshop import JOB_BUILT_MEMBERS, build_release, discover_release
-
-    resolved_ref = git.head_sha(root)
-    epoch = int(git.run(root, "log", "-1", "--format=%ct", resolved_ref).strip() or "0")
-    members = discover_release(root, resolved_ref)
-    built = answer(root, JOB_BUILT_MEMBERS)
-    native = [
-        package
-        for package, _version in members
-        if built.get(package.path) == JOB and is_native_module(package)
-    ]
+    """Build this runner's ``scikit-build-core`` release artifacts at HEAD."""
+    head_res = exec_tool(ExecRequest(("git", "rev-parse", "HEAD")))
+    if head_res.exit_code != 0:
+        fail(f"git rev-parse HEAD exited {head_res.exit_code}: {head_res.stderr_text}")
+    resolved_ref = head_res.stdout_text.strip()
+    epoch_res = exec_tool(
+        ExecRequest(("git", "log", "-1", "--format=%ct", resolved_ref))
+    )
+    epoch = int(epoch_res.stdout_text.strip() or "0") if epoch_res.exit_code == 0 else 0
+    raw_plan: list[Mapping[str, Any]] = answer(f"workshop.release-plan:{resolved_ref}")
+    raw_built = answer("job-built-members")
+    built = raw_built if isinstance(raw_built, Mapping) else {}
+    native: list[_PkgView] = []
+    for entry in raw_plan:
+        pkg = pkg_from_info(root, entry["package"])
+        if built.get(pkg.path) == JOB and is_native_module(pkg):
+            native.append(pkg)
     if not native:
         print("  no scikit-build-core members in this release; nothing to build")
         return
     for package in native:
-        dist = build_release(package, root, epoch=epoch)
+        dist_raw = answer(f"workshop.build-release:{epoch}", package.path)
+        dist = Path(str(dist_raw)) if dist_raw else package.directory / "dist"
         wheels = ", ".join(sorted(w.name for w in dist.glob("*.whl")))
         print(f"  {package.name}: {wheels}")

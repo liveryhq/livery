@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from extensions_conan_host import _bind_conan_sdk_host as _bind_conan_sdk_host
 from extensions_conan_workspace import skip_unless_installed
 from livery.footman import Group
 from livery.workshop import _lifecycle
@@ -238,11 +239,12 @@ def test_its_own_distribution_ships_conan_and_the_workshop_wheel_none() -> None:
     # own, which this wheel requires beside the workshop's, each at a
     # floor.
     required = importlib.metadata.requires("livery-extensions-conan") or []
-    assert [
+    assert sorted(
         _floor_cut(line)
         for line in required
         if line.startswith(("livery-workshop", "livery-extensions-cpp"))
-    ] == ["livery-extensions-cpp>=<floor>", "livery-workshop>=<floor>"]
+        and "; extra ==" not in line
+    ) == ["livery-extensions-cpp>=<floor>", "livery-workshop-sdk>=<floor>"]
     declared = declaration("conan")
     assert declared is not None
     # conan packages C and C++.
