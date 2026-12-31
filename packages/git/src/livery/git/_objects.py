@@ -92,10 +92,13 @@ class RefLocked(OSError):
 def _waiting(write: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T:
     """Call *write*, trying again while another process holds its lock.
 
-    Also retries transient `FileNotFoundError` (`ENOENT` on Linux) and
-    `EINVAL` (`OSError` errno 22 on macOS APFS) when a concurrent `drop_ref`
-    removes an empty parent ref directory between Dulwich's directory creation
-    check and opening the `.lock` file.
+    Also retries transient `FileNotFoundError` (`ENOENT` on Linux), `EINVAL`
+    (`OSError` errno 22 on macOS APFS) when a concurrent `drop_ref` removes an
+    empty parent ref directory between Dulwich's directory creation check and
+    opening the `.lock` file, and Windows `WinError` 5 or 32
+    (`ERROR_ACCESS_DENIED` / `ERROR_SHARING_VIOLATION`) when a concurrent reader
+    or `STATUS_DELETE_PENDING` `.lock` unlink briefly blocks opening or
+    replacing a loose ref file.
 
     Raises:
         RefLocked: When the lock is still held after `LOCK_WAIT` seconds.
@@ -113,10 +116,12 @@ def _waiting(write: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T
                 raise RefLocked(lock, waited) from held
             time.sleep(LOCK_PAUSE)
         except OSError as error:
-            is_rmdir_race = (
-                isinstance(error, FileNotFoundError) or error.errno == errno.EINVAL
+            is_transient_race = (
+                isinstance(error, FileNotFoundError)
+                or error.errno == errno.EINVAL
+                or getattr(error, "winerror", None) in (5, 32)
             )
-            if not is_rmdir_race or time.monotonic() - start >= LOCK_WAIT:
+            if not is_transient_race or time.monotonic() - start >= LOCK_WAIT:
                 raise
             time.sleep(LOCK_PAUSE)
 

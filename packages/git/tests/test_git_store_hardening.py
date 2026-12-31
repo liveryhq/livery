@@ -369,7 +369,7 @@ def test_g5_multithreaded_concurrent_puts_use_unique_scratch_refs_and_clean_up(
             shared_local,
             {f"k{idx:02d}.json": json.dumps({"idx": idx})},
             message=f"local {idx}",
-            attempts=12,
+            attempts=20,
         )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
@@ -388,7 +388,7 @@ def test_g5_multithreaded_concurrent_puts_use_unique_scratch_refs_and_clean_up(
             shared_remote,
             {f"r{idx:02d}.json": str(idx)},
             message=f"remote {idx}",
-            attempts=10,
+            attempts=16,
         )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -509,11 +509,17 @@ def test_waiting_ref_dir_rmdir_race_and_loose_object_lock_contention(
     from dulwich.objects import ShaFile
 
     _, work = repos
-    monkeypatch.setattr(_objects, "LOCK_PAUSE", 0.005)
-    monkeypatch.setattr(_objects, "LOCK_WAIT", 0.05)
+    monkeypatch.setattr(_objects, "LOCK_PAUSE", 0.002)
+    monkeypatch.setattr(_objects, "LOCK_WAIT", 0.1)
 
-    # 1. _waiting retries transient FileNotFoundError (Linux ENOENT) and EINVAL
-    #    (macOS APFS concurrent os.rmdir on .git/refs/workshop-import).
+    # 1. _waiting retries transient FileNotFoundError (Linux ENOENT), EINVAL
+    #    (macOS APFS concurrent os.rmdir), and Windows WinError 5 / 32
+    #    (STATUS_DELETE_PENDING / sharing violation on loose ref replace).
+    class _WinPermissionError(PermissionError):
+        def __init__(self, winerror: int, message: str) -> None:
+            super().__init__(errno.EACCES, message)
+            self.winerror = winerror
+
     race_calls = 0
 
     def _transient_rmdir_race() -> str:
@@ -523,10 +529,14 @@ def test_waiting_ref_dir_rmdir_race_and_loose_object_lock_contention(
             raise FileNotFoundError("refs/workshop-import vanished mid-open")
         if race_calls == 2:
             raise OSError(errno.EINVAL, "Invalid argument")
+        if race_calls == 3:
+            raise _WinPermissionError(5, "Access is denied")
+        if race_calls == 4:
+            raise _WinPermissionError(32, "Sharing violation")
         return "ok"
 
     assert _objects._waiting(_transient_rmdir_race) == "ok"
-    assert race_calls == 3
+    assert race_calls == 5
 
     # 2. _waiting re-raises FileNotFoundError once LOCK_WAIT is exhausted, and
     #    re-raises unrelated OSErrors immediately without waiting.
