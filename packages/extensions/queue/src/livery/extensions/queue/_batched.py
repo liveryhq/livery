@@ -38,9 +38,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
+from livery import git
 from livery.extensions.queue._batch import (
+    DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS,
     DEFAULT_BATCH_WINDOW_SECONDS,
     DEFAULT_MAX_BATCH_SIZE,
     DEFAULT_MAX_SPECULATIVE,
@@ -52,10 +54,12 @@ from livery.extensions.queue._batch import (
     ConflictResult,
     EvictionAction,
     EvictionRecord,
+    FakeBatchBuilder,
     GitBatchBuilder,
     GitBatchStateStore,
     RedTreeRecord,
     batch_provenance_for,
+    is_prose_only_paths,
 )
 from livery.extensions.queue._post_merge import (
     backfill_security_sensitive_prs,
@@ -317,6 +321,59 @@ def _is_batch_stale(
         if hold_reason:
             return f"PR #{member.number} held ({hold_reason})"
     return ""
+
+
+def _is_batch_startup_expired(
+    repo: Repository,
+    active: BatchState,
+    *,
+    startup_timeout_seconds: int = DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS,
+    now: datetime | None = None,
+) -> str:
+    """Return a non-empty expiry reason if *active*'s CI run never started in time."""
+    if not active.pushed or not active.created_at or startup_timeout_seconds <= 0:
+        return ""
+    try:
+        created = datetime.fromisoformat(active.created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    current_time = datetime.now(UTC) if now is None else now
+    elapsed = (current_time - created).total_seconds()
+    if elapsed < startup_timeout_seconds:
+        return ""
+    try:
+        status = repo.checks.status(active.tip_sha)
+        runs = repo.checks.runs(head_sha=active.tip_sha)
+    except (ForgeError, Unsupported):
+        return ""
+    if runs or status.contexts > 0 or status.state not in ("none", "pending"):
+        return ""
+    return (
+        f"CI workflow run never started within {int(elapsed)}s"
+        f" (limit {startup_timeout_seconds}s)"
+    )
+
+
+def _pr_batch_lane(
+    repo: Repository,
+    pr: PullRequest,
+    *,
+    base_sha: str,
+    builder: BatchBuilder | None,
+    root: Path | None,
+) -> Literal["prose", "code"]:
+    """Classify *pr* into the ``"prose"`` fast lane or ``"code"`` standard lane."""
+    paths: frozenset[str] | None = None
+    head_ref = repo.pr.head_ref(pr.number)
+    if isinstance(builder, (FakeBatchBuilder, GitBatchBuilder)):
+        paths = builder.changed_paths(base_sha, pr, head_ref=head_ref)
+    elif root is not None and (root / ".git").exists() and base_sha:
+        paths = GitBatchBuilder(root).changed_paths(base_sha, pr, head_ref=head_ref)
+    if paths and is_prose_only_paths(paths):
+        return "prose"
+    return "code"
 
 
 def _cancel_slots(
@@ -626,7 +683,8 @@ def _land_batch(
     from livery.extensions.queue._engine import QueueEntry, _evict_conflict
 
     actions: list[QueueEntry] = []
-    if active.status != "landing":
+    resumed = active.status == "landing"
+    if not resumed:
         landing = replace(active, status="landing")
         _write_slots(
             state_store,
@@ -640,6 +698,7 @@ def _land_batch(
     expected_main = landing.base_sha
     landed_count = 0
     landed_shas: list[str] = []
+    checked_resumed_stale = False
     for index, member in enumerate(landing.members):
         live_pr = repo.pr.get(member.number)
         if live_pr is not None and live_pr.merged:
@@ -676,6 +735,75 @@ def _land_batch(
                 )
             )
             return actions, True
+
+        if resumed and not checked_resumed_stale:
+            checked_resumed_stale = True
+            remaining_members = landing.members[index:]
+            live_queued: dict[int, PullRequest] = {}
+            for rem in remaining_members:
+                rem_pr = (
+                    live_pr if rem.number == member.number else repo.pr.get(rem.number)
+                )
+                if rem_pr is None:
+                    continue
+                has_queue_label = (bool(label) and label in rem_pr.labels) or (
+                    bool(urgent_label) and urgent_label in rem_pr.labels
+                )
+                if has_queue_label:
+                    live_queued[rem.number] = rem_pr
+            remaining_sub = replace(
+                landing,
+                base_sha=expected_main,
+                members=remaining_members,
+            )
+            stale_reason = _is_batch_stale(
+                repo,
+                remaining_sub,
+                queued_by_num=live_queued,
+                expected_base=current_main if expected_main else "",
+                forge_kind=forge_kind,
+            )
+            if stale_reason:
+                if landed_count > 0:
+                    _dispatch_main_ci(repo, base_branch)
+                _retire_slots(
+                    repo,
+                    landing,
+                    downstream_slots,
+                    builder=builder,
+                    state_store=state_store,
+                    cancel_runs=False,
+                    reason=stale_reason,
+                )
+                if (
+                    stale_reason == f"PR #{member.number} now conflicts with base"
+                    and live_pr is not None
+                ):
+                    evicted = _evict_conflict(
+                        repo,
+                        live_pr,
+                        label=label,
+                        urgent_label=urgent_label,
+                        reason=stale_reason,
+                    )
+                    _record_eviction(state_store, evicted)
+                    actions.append(evicted)
+                else:
+                    actions.append(
+                        QueueEntry(
+                            pr_number=member.number,
+                            action="waiting",
+                            detail=(
+                                f"{stale_reason} mid-landing; re-batching remaining PRs"
+                            ),
+                            head_sha=(
+                                live_pr.head_sha
+                                if live_pr is not None
+                                else member.head_sha
+                            ),
+                        )
+                    )
+                return actions, True
 
         is_intermediate = index < len(landing.members) - 1
         squash_title = (
@@ -837,15 +965,30 @@ def _launch_batch_outcome(
     cur_extra = extra_bases
 
     while members:
-        synthesized = builder.synthesize(
-            base_sha,
-            members,
-            base_branch=base_branch,
-            head_ref=repo.pr.head_ref,
-            main_sha=main_sha,
-            main_branch=main_branch or base_branch,
-            upstream_members=upstream_members,
-        )
+        try:
+            synthesized = builder.synthesize(
+                base_sha,
+                members,
+                base_branch=base_branch,
+                head_ref=repo.pr.head_ref,
+                main_sha=main_sha,
+                main_branch=main_branch or base_branch,
+                upstream_members=upstream_members,
+            )
+        except (git.GitError, OSError) as exc:
+            if not existing_slots:
+                actions.append(
+                    QueueEntry(
+                        pr_number=members[0].number,
+                        action="waiting",
+                        detail=(
+                            "transient git fetch error while"
+                            f" synthesizing batch ({exc})"
+                        ),
+                        head_sha=members[0].head_sha,
+                    )
+                )
+            return None, True
         if isinstance(synthesized, ConflictResult):
             if synthesized.kind == "base-conflict":
                 offending = pr_by_num.get(synthesized.pr_number)
@@ -1053,15 +1196,20 @@ def _collect_ready_prefix(
     actions: list[QueueEntry],
     state_store: BatchStateStore | None = None,
     emit_head_wait: bool = True,
+    builder: BatchBuilder | None = None,
+    base_sha: str = "",
+    lane_boundary: list[bool] | None = None,
 ) -> tuple[list[PullRequest], bool]:
-    """Collect the longest ready same-tier non-fork FIFO prefix up to *max_batch_size*.
+    """Collect the longest ready same-tier same-lane non-fork FIFO prefix.
 
     When *emit_head_wait* is True (leading slot), evicts base conflicts and red
     pre-checks along the way (continuing to the next queued PR), and stops
-    cleanly at the first pending, held, computing, different-tier, or fork PR
-    so FIFO order is strictly preserved. When *emit_head_wait* is False
-    (speculative downstream fill-up), stops cleanly at any non-ready PR without
-    emitting top-level actions or side effects on non-head PRs.
+    cleanly at the first pending, held, computing, different-tier,
+    different-lane (pure prose/docs vs code/manifest), or fork PR so FIFO order
+    is strictly preserved and pure prose/docs PRs are never mixed into heavy
+    code batches. When *emit_head_wait* is False (speculative downstream
+    fill-up), stops cleanly at any non-ready PR without emitting top-level
+    actions or side effects on non-head PRs.
 
     Returns ``(ready_prs, halted_with_head_entry)``.
     """
@@ -1081,6 +1229,7 @@ def _collect_ready_prefix(
         return [], False
     head_urgent = _is_urgent(queued[0], urgent_label)
     ready: list[PullRequest] = []
+    batch_lane: Literal["prose", "code"] | None = None
 
     for pr in queued:
         if len(ready) >= max_batch_size:
@@ -1089,6 +1238,14 @@ def _collect_ready_prefix(
             break
         if pr.is_fork:
             break
+        if batch_lane is not None:
+            cand_lane = _pr_batch_lane(
+                repo, pr, base_sha=base_sha, builder=builder, root=root
+            )
+            if cand_lane != batch_lane:
+                if lane_boundary is not None:
+                    lane_boundary.append(True)
+                break
 
         hold_raw = repo.pr.merge_hold(pr.number)
         hold_state = _classify_hold(hold_raw, forge_kind=forge_kind)
@@ -1198,6 +1355,10 @@ def _collect_ready_prefix(
                 return [], True
             break
 
+        if batch_lane is None:
+            batch_lane = _pr_batch_lane(
+                repo, pr, base_sha=base_sha, builder=builder, root=root
+            )
         ready.append(pr)
 
     return ready, False
@@ -1284,6 +1445,7 @@ def _fill_speculative_slots(
         if remaining[0].is_fork:
             break
 
+        current_main = repo.branch_sha(base_branch) or lead.base_sha
         ready, _halted = _collect_ready_prefix(
             repo,
             remaining,
@@ -1296,6 +1458,8 @@ def _fill_speculative_slots(
             flaky_lookup=flaky_lookup,
             actions=actions,
             emit_head_wait=False,
+            builder=builder,
+            base_sha=current_main,
         )
         if not ready:
             break
@@ -1310,7 +1474,6 @@ def _fill_speculative_slots(
         upstream_members = tuple(
             member.number for slot in active_slots for member in slot.members
         )
-        current_main = repo.branch_sha(base_branch) or lead.base_sha
         launched, _aborted = _launch_batch_outcome(
             repo,
             base_sha=prev.tip_sha,
@@ -1352,6 +1515,7 @@ def batched_queue_tick(
     max_speculative: int = DEFAULT_MAX_SPECULATIVE,
     speculative: bool = False,
     batch_window_seconds: int = DEFAULT_BATCH_WINDOW_SECONDS,
+    batch_startup_timeout_seconds: int = DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS,
     builder: BatchBuilder | None = None,
     state_store: BatchStateStore | None = None,
     sleep: Callable[[float], None] | None = None,
@@ -1610,6 +1774,24 @@ def batched_queue_tick(
                 break
 
             if verdict.state == "pending":
+                expired_reason = _is_batch_startup_expired(
+                    repo,
+                    active,
+                    startup_timeout_seconds=batch_startup_timeout_seconds,
+                )
+                if expired_reason:
+                    _retire_slots(
+                        repo,
+                        active,
+                        downstream,
+                        builder=builder,
+                        state_store=state_store,
+                        cancel_runs=True,
+                        reason=expired_reason,
+                    )
+                    slots = []
+                    break
+
                 live_failure = _active_failing_jobs(
                     repo, active.tip_sha, required_context=required_context
                 )
@@ -1691,8 +1873,8 @@ def batched_queue_tick(
                     slots = []
                     break
 
-                # Reconcile downstream speculative slots for staleness without
-                # disturbing the healthy lead slot.
+                # Reconcile downstream speculative slots for staleness or dropped
+                # startup triggers without disturbing the healthy lead slot.
                 for idx in range(1, len(slots)):
                     ds_stale = _is_batch_stale(
                         repo,
@@ -1700,6 +1882,10 @@ def batched_queue_tick(
                         queued_by_num=queued_by_num,
                         expected_base=slots[idx - 1].tip_sha,
                         forge_kind=forge_kind,
+                    ) or _is_batch_startup_expired(
+                        repo,
+                        slots[idx],
+                        startup_timeout_seconds=batch_startup_timeout_seconds,
                     )
                     if ds_stale:
                         _cancel_slots(
@@ -1952,7 +2138,9 @@ def batched_queue_tick(
                     )
                 continue
 
+            base_sha = repo.branch_sha(base_branch) or ""
             before_collect = len(actions)
+            lane_stop: list[bool] = []
             ready, halted = _collect_ready_prefix(
                 repo,
                 queued,
@@ -1965,6 +2153,9 @@ def batched_queue_tick(
                 flaky_lookup=flaky_lookup,
                 actions=actions,
                 state_store=state_store,
+                builder=builder,
+                base_sha=base_sha,
+                lane_boundary=lane_stop,
             )
             queued = _prune_queued(queued, actions[before_collect:])
             if halted:
@@ -1974,7 +2165,6 @@ def batched_queue_tick(
             if not ready:
                 continue
 
-            base_sha = repo.branch_sha(base_branch) or ""
             urgent_tier = _is_urgent(ready[0], urgent_label)
 
             # Single-PR up-to-date fast-path: zero settle sleep, zero batch branch.
@@ -2037,9 +2227,13 @@ def batched_queue_tick(
                 continue
 
             # In-runner settle window for partial non-urgent fresh batches.
+            # Skip waiting when another queued PR already sits behind the prefix
+            # across a fast-lane/code-lane boundary, since no later arrival can
+            # bypass that FIFO boundary anyway.
             if (
                 not settled_once
                 and not urgent_tier
+                and not lane_stop
                 and len(ready) < max_batch_size
                 and batch_window_seconds > 0
             ):

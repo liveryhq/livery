@@ -31,7 +31,8 @@ import subprocess
 import time
 from collections.abc import Callable, Iterator, Mapping
 from itertools import islice
-from typing import Any
+from types import TracebackType
+from typing import Any, Self
 from urllib.parse import quote, urlsplit
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
@@ -639,6 +640,22 @@ class GithubForge:
         )
         fork_name = str(data.get("name") or name)
         return self.repository(fork_owner, fork_name)
+
+    def close(self) -> None:
+        """Close any pooled HTTP connections held by this forge client."""
+        self._client.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        del exc_type, exc, tb
+        self.close()
 
     def graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         """One GraphQL call; errors raise with GitHub's words verbatim.

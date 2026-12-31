@@ -36,7 +36,8 @@ a bare boolean.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Protocol
+from types import TracebackType
+from typing import Protocol, Self
 
 from livery.forge._types import (
     Annotation,
@@ -1169,6 +1170,23 @@ class Forge(Protocol):
         livery.forge.ForgeError when the source does not exist or the
         fork already exists.
         """
+        ...
+
+    def close(self) -> None:
+        """Close any pooled HTTP connections held by this forge client."""
+        ...
+
+    def __enter__(self) -> Self:
+        """Enter context manager, returning this forge client."""
+        ...
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        """Close pooled HTTP connections on context exit."""
         ...
 
 

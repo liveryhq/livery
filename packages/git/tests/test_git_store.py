@@ -279,9 +279,14 @@ def _object_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return asked
 
 
-def _blob_ids(work: Path) -> dict[str, str]:
-    """The blob id of each file the last commit the store built holds."""
-    listed = _git(work, "ls-tree", "-r", store_module.IMPORT_REF)
+def _blob_ids(work: Path, ref: str) -> dict[str, str]:
+    """The blob id of each file the commit at *ref* holds."""
+    if not ref.startswith(git.LOCAL_NAMESPACE):
+        _git(work, "fetch", "-q", "origin", ref)
+        target = "FETCH_HEAD"
+    else:
+        target = ref
+    listed = _git(work, "ls-tree", "-r", target)
     return {line.split()[3]: line.split()[2] for line in listed.splitlines()}
 
 
@@ -293,7 +298,7 @@ def test_a_read_that_names_its_files_reads_those_alone_and_names_the_rest(
     _, work = repos
     files = {name: json.dumps({"schema": 2, "x": name}) for name in ("a", "b", "c")}
     assert git.put(_store(work), ROWS.ref, files, message="three") == ""
-    blobs = _blob_ids(work)
+    blobs = _blob_ids(work, ROWS.ref)
     asked = _object_reads(monkeypatch)
     found = ROWS.rows(_store(work), only="b".__eq__)
     assert [row.name for row in found.rows] == ["b"]
@@ -321,10 +326,10 @@ def test_the_janitor_counts_a_series_without_bounds_by_name_alone(
     unbounded = git.Series("open", ci_only=False, local=True)
     rows = {name: {"x": name} for name in ("a", "b")}
     assert unbounded.put(_store(work), rows, message="two") == ""
+    blobs = _blob_ids(work, unbounded.ref)
     asked = _object_reads(monkeypatch)
     lines = git.sweep(_store(work), (unbounded,), remote=False)
     assert lines == [f"  {unbounded.ref}: 2 row(s), within its bounds"]
-    blobs = _blob_ids(work)
     assert not set(blobs.values()) & set(asked)
 
 
@@ -361,7 +366,7 @@ def test_a_series_keeps_its_blobs_as_written_and_reads_them_back_as_text(
     )
     assert why == ""
     # A blob is the text given, unstamped: its git blob id is the text's.
-    blobs = _blob_ids(work)
+    blobs = _blob_ids(work, kept.ref)
     header = f"blob {len(text)}\0".encode()
     assert (
         blobs["facts/one.json"]

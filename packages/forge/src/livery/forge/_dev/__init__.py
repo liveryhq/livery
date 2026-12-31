@@ -18,7 +18,9 @@ with ``fm lodge.up``.
 from __future__ import annotations
 
 import os
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Annotated
@@ -26,9 +28,28 @@ from typing import Annotated
 import livery.footman as footman
 import livery.tools as tools
 from livery.footman import doc, fail, group
+from livery.forge._http import set_request_observer
 from livery.forge.testing import lodge_credentials, lodge_envs_dir
 
 forge = group("forge", help="livery.forge development")
+
+
+def _record_footman_span(
+    method: str, url: str, status: int, duration_ms: float
+) -> None:
+    """Bridge ``livery.forge`` HTTP request timings into active Footman tasks."""
+    try:
+        stream = footman.stream("forge")
+    except RuntimeError:
+        return
+    end = time.time()
+    start = end - max(0.0, duration_ms) / 1000.0
+    path = urllib.parse.urlsplit(url).path or "/"
+    tag = str(status) if status else "ERR"
+    stream.section(f"{method} {path} [{tag}]", start=start, end=end)
+
+
+set_request_observer(_record_footman_span)
 
 #: Forge's own test suite, present only in a source checkout: this
 #: file is src/livery/forge/_dev/__init__.py, so the package directory

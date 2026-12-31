@@ -21,6 +21,9 @@ from importlib.metadata import version as _distribution_version
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.extensions.queue._batch import (
+        DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS as DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS,
+    )
+    from livery.extensions.queue._batch import (
         DEFAULT_BATCH_WINDOW_SECONDS as DEFAULT_BATCH_WINDOW_SECONDS,
     )
     from livery.extensions.queue._batch import (
@@ -49,6 +52,12 @@ if TYPE_CHECKING:
     )
     from livery.extensions.queue._batch import RedTreeRecord as RedTreeRecord
     from livery.extensions.queue._batch import SynthesizedBatch as SynthesizedBatch
+    from livery.extensions.queue._batch import (
+        is_prose_only_path as is_prose_only_path,
+    )
+    from livery.extensions.queue._batch import (
+        is_prose_only_paths as is_prose_only_paths,
+    )
     from livery.extensions.queue._engine import DEFAULT_LABEL as DEFAULT_LABEL
     from livery.extensions.queue._engine import DEFAULT_MODE as DEFAULT_MODE
     from livery.extensions.queue._engine import (
@@ -73,6 +82,7 @@ if TYPE_CHECKING:
 __version__: str = _distribution_version("livery-extensions-queue")
 
 __all__ = [
+    "DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS",
     "DEFAULT_BATCH_WINDOW_SECONDS",
     "DEFAULT_LABEL",
     "DEFAULT_MAX_BATCH_SIZE",
@@ -104,6 +114,8 @@ __all__ = [
     "RedTreeRecord",
     "SynthesizedBatch",
     "__version__",
+    "is_prose_only_path",
+    "is_prose_only_paths",
     "queue_status",
     "queue_tick",
     "read_queue_config",
@@ -117,6 +129,7 @@ _EXPORTS: dict[str, str] = {
     "BatchState": "livery.extensions.queue._batch",
     "BatchStateStore": "livery.extensions.queue._batch",
     "ConflictResult": "livery.extensions.queue._batch",
+    "DEFAULT_BATCH_STARTUP_TIMEOUT_SECONDS": "livery.extensions.queue._batch",
     "DEFAULT_BATCH_WINDOW_SECONDS": "livery.extensions.queue._batch",
     "DEFAULT_LABEL": "livery.extensions.queue._engine",
     "DEFAULT_MAX_BATCH_SIZE": "livery.extensions.queue._batch",
@@ -141,6 +154,8 @@ _EXPORTS: dict[str, str] = {
     "QueueTickResult": "livery.extensions.queue._engine",
     "RedTreeRecord": "livery.extensions.queue._batch",
     "SynthesizedBatch": "livery.extensions.queue._batch",
+    "is_prose_only_path": "livery.extensions.queue._batch",
+    "is_prose_only_paths": "livery.extensions.queue._batch",
     "queue_status": "livery.extensions.queue._engine",
     "queue_tick": "livery.extensions.queue._engine",
     "read_queue_config": "livery.extensions.queue._engine",

@@ -52,8 +52,14 @@ if TYPE_CHECKING:
     from livery.forge._gitlab import (
         gitlab_is_configured_host as gitlab_is_configured_host,
     )
+    from livery.forge._http import KeepAliveOpener as KeepAliveOpener
+    from livery.forge._http import RequestObserver as RequestObserver
+    from livery.forge._http import default_opener as default_opener
     from livery.forge._http import dry_run_guard as dry_run_guard
+    from livery.forge._http import get_request_observer as get_request_observer
     from livery.forge._http import is_dry_run as is_dry_run
+    from livery.forge._http import observe_requests as observe_requests
+    from livery.forge._http import set_request_observer as set_request_observer
     from livery.forge._merge_state import MergeCategory as MergeCategory
     from livery.forge._merge_state import MergeState as MergeState
     from livery.forge._merge_state import (
@@ -145,6 +151,7 @@ __all__ = [
     "Issue",
     "Issues",
     "Job",
+    "KeepAliveOpener",
     "Label",
     "MergeCategory",
     "MergeState",
@@ -161,6 +168,7 @@ __all__ = [
     "RepoConfig",
     "RepoInfo",
     "Repository",
+    "RequestObserver",
     "Review",
     "ReviewState",
     "Run",
@@ -181,8 +189,10 @@ __all__ = [
     "classify_github_mergeable_state",
     "classify_gitlab_detailed_status",
     "classify_merge_refusal",
+    "default_opener",
     "dry_run_guard",
     "exchange_manifest_code",
+    "get_request_observer",
     "gitea_configured_host",
     "gitea_is_configured_host",
     "gitlab_configured_host",
@@ -190,8 +200,10 @@ __all__ = [
     "is_dry_run",
     "manifest_form_url",
     "merge_state",
+    "observe_requests",
     "parse_rsa_private_key_pem",
     "render_manifest_redirect_html",
+    "set_request_observer",
     "sign_app_jwt",
     "testing",
 ]
@@ -224,6 +236,7 @@ _EXPORTS: dict[str, str] = {
     "Issue": "livery.forge._types",
     "Issues": "livery.forge._protocol",
     "Job": "livery.forge._types",
+    "KeepAliveOpener": "livery.forge._http",
     "Label": "livery.forge._types",
     "MANIFEST_PERMISSIONS": "livery.forge._github_app",
     "MergeCategory": "livery.forge._merge_state",
@@ -242,6 +255,7 @@ _EXPORTS: dict[str, str] = {
     "RepoConfig": "livery.forge._types",
     "RepoInfo": "livery.forge._types",
     "Repository": "livery.forge._protocol",
+    "RequestObserver": "livery.forge._http",
     "Review": "livery.forge._types",
     "ReviewState": "livery.forge._types",
     "Run": "livery.forge._types",
@@ -261,8 +275,10 @@ _EXPORTS: dict[str, str] = {
     "classify_github_mergeable_state": "livery.forge._merge_state",
     "classify_gitlab_detailed_status": "livery.forge._merge_state",
     "classify_merge_refusal": "livery.forge._merge_state",
+    "default_opener": "livery.forge._http",
     "dry_run_guard": "livery.forge._http",
     "exchange_manifest_code": "livery.forge._github_app",
+    "get_request_observer": "livery.forge._http",
     "gitea_configured_host": "livery.forge._gitea",
     "gitea_is_configured_host": "livery.forge._gitea",
     "gitlab_configured_host": "livery.forge._gitlab",
@@ -270,8 +286,10 @@ _EXPORTS: dict[str, str] = {
     "is_dry_run": "livery.forge._http",
     "manifest_form_url": "livery.forge._github_app",
     "merge_state": "livery.forge._merge_state",
+    "observe_requests": "livery.forge._http",
     "parse_rsa_private_key_pem": "livery.forge._github_app",
     "render_manifest_redirect_html": "livery.forge._github_app",
+    "set_request_observer": "livery.forge._http",
     "sign_app_jwt": "livery.forge._github_app",
 }
 

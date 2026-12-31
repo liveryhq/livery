@@ -21,7 +21,8 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from types import TracebackType
+from typing import Literal, Self
 
 from livery.forge._errors import (
     ForgeError,
@@ -318,6 +319,7 @@ class FakeForge:
         #: The API budget every repository view reports; None, as a forge
         #: that reports none, until a test sets one.
         self.budget: RateBudget | None = None
+        self.closed: bool = False
         self._token = token
         self._user = user
         self._version = version
@@ -566,6 +568,22 @@ class FakeForge:
         )
         self._repos[(target_owner, name)] = forked
         return self.repository(target_owner, name)
+
+    def close(self) -> None:
+        """Mark the in-memory forge closed (idempotent)."""
+        self.closed = True
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        del exc_type, exc, tb
+        self.close()
 
     # -- the driver half ---------------------------------------------------
 

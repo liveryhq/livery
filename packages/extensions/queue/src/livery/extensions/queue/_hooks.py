@@ -13,13 +13,25 @@ from __future__ import annotations
 
 import json
 import shlex
+import sys
+import weakref
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import FrameType
 
 import livery.footman as footman
 from livery import git
-from livery.extensions.queue._batch import GitBatchStateStore
+from livery.extensions.queue._batch import (
+    BatchQueueState,
+    GitBatchStateStore,
+    MemoryBatchStateStore,
+)
 from livery.extensions.queue._engine import (
     QueueConfig,
+    QueueStatusEntry,
     _check_verdict_for,
     _classify_hold,
     _protection_cache,
@@ -258,9 +270,93 @@ def arm_handler(root: Path) -> ArmHandler:
     return _queue_arm
 
 
+@dataclass
+class _StatusRenderSnapshot:
+    """Per-render single-fetch cache for `status.verdict` across board rows."""
+
+    repo: Repository
+    root: Path
+    cfg: QueueConfig
+    board_token: weakref.ReferenceType[set[int]] | None = None
+    batch_state: BatchQueueState | None = None
+    entries_by_base: dict[str, dict[int, QueueStatusEntry]] = field(
+        default_factory=dict
+    )
+    seen_prs: set[int] = field(default_factory=set)
+
+
+_EXPLICIT_RENDER: ContextVar[bool] = ContextVar(
+    "_queue_status_explicit_render", default=False
+)
+_RENDER_SNAPSHOT: ContextVar[_StatusRenderSnapshot | None] = ContextVar(
+    "_queue_status_render_snapshot", default=None
+)
+
+
+def _detect_board_render_set() -> set[int] | None:
+    """Return the active `collect_board` `seen_pr_numbers` set when on stack."""
+    frame: FrameType | None = sys._getframe(0)
+    depth = 0
+    while frame is not None and depth < 16:
+        code = frame.f_code
+        if (
+            code.co_name == "collect_board"
+            and frame.f_globals.get("__name__") == "livery.extensions.workflow._board"
+        ):
+            candidate = frame.f_locals.get("seen_pr_numbers")
+            return candidate if isinstance(candidate, set) else None
+        frame = frame.f_back
+        depth += 1
+    return None
+
+
+@contextmanager
+def status_render_cache() -> Generator[None]:
+    """Scope and clear the `status.verdict` single-fetch cache for one render."""
+    exp_tok = _EXPLICIT_RENDER.set(True)
+    snap_tok = _RENDER_SNAPSHOT.set(None)
+    try:
+        yield
+    finally:
+        _RENDER_SNAPSHOT.reset(snap_tok)
+        _EXPLICIT_RENDER.reset(exp_tok)
+
+
+def _active_render_snapshot(
+    repo: Repository, root: Path, pr_number: int
+) -> _StatusRenderSnapshot | None:
+    """Return the active board-render snapshot, or None for single-PR calls."""
+    explicit = _EXPLICIT_RENDER.get()
+    board_set = None if explicit else _detect_board_render_set()
+    if not explicit and board_set is None:
+        return None
+    root_key = root.resolve()
+    snap = _RENDER_SNAPSHOT.get()
+    need_fresh = (
+        snap is None
+        or snap.repo is not repo
+        or snap.root != root_key
+        or pr_number in snap.seen_prs
+    )
+    if not need_fresh and board_set is not None and snap is not None:
+        need_fresh = snap.board_token is None or snap.board_token() is not board_set
+    if need_fresh:
+        snap = _StatusRenderSnapshot(
+            repo=repo,
+            root=root_key,
+            cfg=read_queue_config(root),
+            board_token=weakref.ref(board_set) if board_set is not None else None,
+        )
+        _RENDER_SNAPSHOT.set(snap)
+    assert snap is not None
+    snap.seen_prs.add(pr_number)
+    return snap
+
+
 def _queue_verdict(repo: Repository, root: Path, pr: PullRequest) -> Verdict | None:
     """Classify a queued or recently queue-evicted pull request."""
-    cfg = read_queue_config(root)
+    snap = _active_render_snapshot(repo, root, pr.number)
+    cfg = snap.cfg if snap is not None else read_queue_config(root)
     in_normal = cfg.label in pr.labels
     in_urgent = bool(cfg.urgent_label and cfg.urgent_label in pr.labels)
     if not in_normal and not in_urgent:
@@ -270,7 +366,13 @@ def _queue_verdict(repo: Repository, root: Path, pr: PullRequest) -> Verdict | N
             or cfg.mode not in ("batched", "speculative")
         ):
             return None
-        eviction = GitBatchStateStore(root).read().eviction_for(pr.number, pr.head_sha)
+        if snap is not None:
+            if snap.batch_state is None:
+                snap.batch_state = GitBatchStateStore(root).read()
+            batch_state = snap.batch_state
+        else:
+            batch_state = GitBatchStateStore(root).read()
+        eviction = batch_state.eviction_for(pr.number, pr.head_sha)
         if eviction is None:
             return None
         if _pr_is_behind(repo, root, pr):
@@ -296,19 +398,46 @@ def _queue_verdict(repo: Repository, root: Path, pr: PullRequest) -> Verdict | N
             detail=f"PR #{pr.number} evicted from queue: {eviction.reason}",
             pr_number=pr.number,
         )
-    with _protection_cache(repo):
-        entries = queue_status(
-            repo,
-            label=cfg.label,
-            urgent_label=cfg.urgent_label,
-            required_context=cfg.required_context,
-            base_branch=pr.base_branch,
-            forge_kind=cfg.forge_kind,
-            root=root,
-            mode=cfg.mode,
-            pr_number=pr.number,
-        )
-    entry = next((item for item in entries if item.pr_number == pr.number), None)
+    if snap is not None:
+        base_entries = snap.entries_by_base.get(pr.base_branch)
+        entry = base_entries.get(pr.number) if base_entries is not None else None
+        if entry is None or entry.head_sha != pr.head_sha:
+            if snap.batch_state is None and cfg.mode in ("batched", "speculative"):
+                snap.batch_state = GitBatchStateStore(root).read()
+            preloaded_store = (
+                MemoryBatchStateStore(snap.batch_state)
+                if snap.batch_state is not None
+                else None
+            )
+            with _protection_cache(repo):
+                entries = queue_status(
+                    repo,
+                    label=cfg.label,
+                    urgent_label=cfg.urgent_label,
+                    required_context=cfg.required_context,
+                    base_branch=pr.base_branch,
+                    forge_kind=cfg.forge_kind,
+                    root=root,
+                    state_store=preloaded_store,
+                    mode=cfg.mode,
+                )
+            base_entries = {item.pr_number: item for item in entries}
+            snap.entries_by_base[pr.base_branch] = base_entries
+            entry = base_entries.get(pr.number)
+    else:
+        with _protection_cache(repo):
+            entries = queue_status(
+                repo,
+                label=cfg.label,
+                urgent_label=cfg.urgent_label,
+                required_context=cfg.required_context,
+                base_branch=pr.base_branch,
+                forge_kind=cfg.forge_kind,
+                root=root,
+                mode=cfg.mode,
+                pr_number=pr.number,
+            )
+        entry = next((item for item in entries if item.pr_number == pr.number), None)
     if entry is None:
         return None
     parts = [f"#{entry.position}"]

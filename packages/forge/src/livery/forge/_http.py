@@ -12,20 +12,26 @@ from __future__ import annotations
 
 import email.utils
 import http.client
+import io
 import json
 import math
+import os
+import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import deque
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.message import Message
 from http.client import HTTPMessage
-from typing import IO, Any, Protocol
+from types import TracebackType
+from typing import IO, Any, Protocol, Self
 
 from livery.forge._errors import ForgeError, RateLimited
 from livery.forge._types import RateBudget
@@ -43,8 +49,72 @@ PAGE_CAP = 40
 #: loop, not a route.
 REDIRECT_HOPS = 5
 
+#: Default cap on idle pooled HTTP connections retained per ``(scheme, host, port)``.
+DEFAULT_MAX_IDLE_PER_ORIGIN = 8
+
+
+class RequestObserver(Protocol):
+    """Callback receiving ``(method, url, status, duration_ms)`` after each HTTP call.
+
+    *status* is the HTTP response status code, or ``0`` when a transport error
+    occurred before an HTTP status line arrived.
+    """
+
+    def __call__(
+        self, method: str, url: str, status: int, duration_ms: float, /
+    ) -> None:
+        """Observe one completed or failed HTTP request."""
+        ...
+
+
 _DRY_RUN: ContextVar[bool] = ContextVar("livery_forge_dry_run", default=False)
+_REQUEST_OBSERVER: ContextVar[RequestObserver | None] = ContextVar(
+    "livery_forge_request_observer", default=None
+)
+_DEFAULT_REQUEST_OBSERVER: RequestObserver | None = None
 _READ_ONLY_HTTP_METHODS = frozenset({"GET", "HEAD"})
+_IDEMPOTENT_HTTP_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
+
+
+def get_request_observer() -> RequestObserver | None:
+    """Return the active context-scoped or process-default request observer."""
+    scoped = _REQUEST_OBSERVER.get()
+    return scoped if scoped is not None else _DEFAULT_REQUEST_OBSERVER
+
+
+def set_request_observer(
+    observer: RequestObserver | None,
+) -> RequestObserver | None:
+    """Install *observer* as the default HTTP timing observer; return the prior one."""
+    global _DEFAULT_REQUEST_OBSERVER
+    previous = _DEFAULT_REQUEST_OBSERVER
+    _DEFAULT_REQUEST_OBSERVER = observer
+    return previous
+
+
+@contextmanager
+def observe_requests(observer: RequestObserver | None) -> Generator[None]:
+    """Scope *observer* as the active HTTP timing observer for the enclosed block."""
+    token = _REQUEST_OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _REQUEST_OBSERVER.reset(token)
+
+
+def _emit_request_timing(
+    local_observer: RequestObserver | None,
+    method: str,
+    url: str,
+    status: int,
+    duration_ms: float,
+) -> None:
+    """Notify any opener-local and active context/default request observers."""
+    active = get_request_observer()
+    if local_observer is not None:
+        local_observer(method, url, status, duration_ms)
+    if active is not None and active is not local_observer:
+        active(method, url, status, duration_ms)
 
 
 def is_dry_run() -> bool:
@@ -106,13 +176,337 @@ class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def default_opener() -> Opener:
-    """The opener a backend uses when none is injected.
+class _PooledResponse:
+    """Drained HTTP response compatible with ``urllib`` response consumers."""
 
-    Keeps every default handler (proxies included) except the redirect
-    one, which livery.forge._http._RefuseRedirect replaces.
+    def __init__(
+        self,
+        body: bytes,
+        *,
+        status: int,
+        reason: str,
+        headers: HTTPMessage,
+        url: str,
+    ) -> None:
+        self._buf = io.BytesIO(body)
+        self.status = status
+        self.code = status
+        self.reason = reason
+        self.headers = headers
+        self.url = url
+
+    def read(self, amt: int | None = None) -> bytes:
+        """Read up to *amt* bytes (or all remaining bytes when ``None``)."""
+        return self._buf.read() if amt is None else self._buf.read(amt)
+
+    def close(self) -> None:
+        """Close the in-memory response buffer."""
+        self._buf.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        del exc_type, exc, tb
+        self.close()
+
+
+def _uses_env_proxy(scheme: str, host: str) -> bool:
+    """Return True when environment proxy variables apply to *(scheme, host)*."""
+    has_proxy = any(
+        os.environ.get(key, "").strip()
+        for key in (
+            f"{scheme.upper()}_PROXY",
+            f"{scheme}_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        )
+    )
+    if not has_proxy:
+        return False
+    no_proxy = (os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or "").strip()
+    target = host.lower()
+    for raw in no_proxy.split(","):
+        rule = raw.strip().lower().partition(":")[0]
+        if not rule:
+            continue
+        bare = rule.lstrip(".")
+        if rule == "*" or target == bare or target.endswith(f".{bare}"):
+            return False
+    return True
+
+
+class KeepAliveOpener:
+    """Thread-safe per-``(scheme, host, port)`` HTTP/1.1 keep-alive connection pool.
+
+    Sends ``Connection: keep-alive``, drains response bodies completely before
+    returning healthy sockets to the idle pool, evicts sockets on
+    ``Connection: close`` or transport errors, falls back to a redirect-refusing
+    ``urllib`` opener when environment proxies apply, and retries once on a
+    fresh connection when a pooled idle socket closes before sending bytes on an
+    idempotent or retryable request.
     """
-    return urllib.request.build_opener(_RefuseRedirect())
+
+    def __init__(
+        self,
+        *,
+        ssl_context: ssl.SSLContext | None = None,
+        max_idle_per_origin: int = DEFAULT_MAX_IDLE_PER_ORIGIN,
+        observer: RequestObserver | None = None,
+    ) -> None:
+        self._ssl_context = ssl_context
+        self._max_idle = max(1, max_idle_per_origin)
+        self._observer = observer
+        self._lock = threading.Lock()
+        self._idle: dict[tuple[str, str, int], deque[http.client.HTTPConnection]] = {}
+        self._generation = 0
+        self._proxy_opener: urllib.request.OpenerDirector | None = None
+
+    def _get_proxy_opener(self) -> urllib.request.OpenerDirector:
+        """Lazily build the redirect-refusing ``urllib`` proxy fallback opener."""
+        with self._lock:
+            if self._proxy_opener is None:
+                handlers: list[urllib.request.BaseHandler] = [_RefuseRedirect()]
+                if self._ssl_context is not None:
+                    handlers.append(
+                        urllib.request.HTTPSHandler(context=self._ssl_context)
+                    )
+                self._proxy_opener = urllib.request.build_opener(*handlers)
+            return self._proxy_opener
+
+    def _make_connection(
+        self, scheme: str, host: str, port: int, timeout: float
+    ) -> http.client.HTTPConnection:
+        """Construct a fresh HTTP or HTTPS connection for *(scheme, host, port)*."""
+        if scheme == "https":
+            return http.client.HTTPSConnection(
+                host, port, timeout=timeout, context=self._ssl_context
+            )
+        return http.client.HTTPConnection(host, port, timeout=timeout)
+
+    def _checkout(
+        self,
+        key: tuple[str, str, int],
+        host: str,
+        timeout: float,
+    ) -> tuple[http.client.HTTPConnection, bool, int]:
+        """Pop a warm idle connection for *key* or build a fresh one."""
+        stale: list[http.client.HTTPConnection] = []
+        chosen: http.client.HTTPConnection | None = None
+        with self._lock:
+            gen = self._generation
+            bucket = self._idle.get(key)
+            while bucket:
+                candidate = bucket.pop()
+                if not bucket:
+                    self._idle.pop(key, None)
+                sock = candidate.sock
+                if sock is not None:
+                    candidate.timeout = timeout
+                    sock.settimeout(timeout)
+                    chosen = candidate
+                    break
+                stale.append(candidate)
+        for dead in stale:
+            dead.close()
+        if chosen is not None:
+            return chosen, True, gen
+        scheme, _norm_host, port = key
+        return self._make_connection(scheme, host, port, timeout), False, gen
+
+    def _checkin(
+        self,
+        key: tuple[str, str, int],
+        conn: http.client.HTTPConnection,
+        gen: int,
+    ) -> None:
+        """Return healthy *conn* to *key*'s idle pool, closing excess or stale ones."""
+        evicted: http.client.HTTPConnection | None = None
+        with self._lock:
+            if gen != self._generation or conn.sock is None:
+                evicted = conn
+            else:
+                bucket = self._idle.get(key)
+                if bucket is None:
+                    bucket = deque()
+                    self._idle[key] = bucket
+                if len(bucket) >= self._max_idle:
+                    evicted = bucket.popleft()
+                bucket.append(conn)
+        if evicted is not None:
+            evicted.close()
+
+    def _open_via_proxy(
+        self,
+        request: urllib.request.Request,
+        *,
+        method: str,
+        url: str,
+        timeout: float,
+    ) -> Any:
+        """Execute *request* via the ``urllib`` proxy fallback opener with timing."""
+        t0 = time.perf_counter()
+        opener = self._get_proxy_opener()
+        try:
+            response = opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_request_timing(self._observer, method, url, exc.code, duration_ms)
+            raise
+        except BaseException:
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_request_timing(self._observer, method, url, 0, duration_ms)
+            raise
+        status = int(
+            getattr(response, "status", None) or getattr(response, "code", 200)
+        )
+        duration_ms = (time.perf_counter() - t0) * 1000.0
+        _emit_request_timing(self._observer, method, url, status, duration_ms)
+        return response
+
+    def open(self, request: urllib.request.Request, /, *, timeout: float = 30.0) -> Any:
+        """Send *request* over a pooled keep-alive connection and drain its body."""
+        url = request.full_url
+        method = request.get_method().upper()
+        parts = urllib.parse.urlsplit(url)
+        scheme = parts.scheme.lower()
+        host = parts.hostname or ""
+        if scheme not in ("http", "https") or not host:
+            t0 = time.perf_counter()
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_request_timing(self._observer, method, url, 0, duration_ms)
+            raise urllib.error.URLError(f"unsupported URL: {url}")
+
+        if _uses_env_proxy(scheme, host):
+            return self._open_via_proxy(
+                request, method=method, url=url, timeout=timeout
+            )
+
+        port = (
+            parts.port if parts.port is not None else (443 if scheme == "https" else 80)
+        )
+        key = (scheme, host.lower(), port)
+        target = parts.path or "/"
+        if parts.query:
+            target = f"{target}?{parts.query}"
+
+        hdrs: dict[str, str] = {}
+        req_conn_hdr = ""
+        has_user_agent = False
+        for header_name, header_val in request.header_items():
+            hdrs[header_name] = header_val
+            lowered = header_name.lower()
+            if lowered == "connection":
+                req_conn_hdr = header_val.lower()
+            elif lowered == "user-agent":
+                has_user_agent = True
+        if not req_conn_hdr:
+            hdrs["Connection"] = "keep-alive"
+            req_conn_hdr = "keep-alive"
+        if not has_user_agent:
+            hdrs["User-Agent"] = "livery-forge"
+
+        can_retry = method in _IDEMPOTENT_HTTP_METHODS or bool(
+            getattr(request, "retryable", False)
+        )
+        t0 = time.perf_counter()
+        while True:
+            conn, reused, gen = self._checkout(key, host, timeout)
+            try:
+                conn.request(method, target, body=request.data, headers=hdrs)
+                raw_resp = conn.getresponse()
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                ConnectionResetError,
+                BrokenPipeError,
+            ):
+                conn.close()
+                if reused and can_retry:
+                    continue
+                duration_ms = (time.perf_counter() - t0) * 1000.0
+                _emit_request_timing(self._observer, method, url, 0, duration_ms)
+                raise
+            except BaseException:
+                conn.close()
+                duration_ms = (time.perf_counter() - t0) * 1000.0
+                _emit_request_timing(self._observer, method, url, 0, duration_ms)
+                raise
+            break
+
+        status = raw_resp.status
+        reason = raw_resp.reason
+        resp_headers = raw_resp.headers
+        try:
+            body = raw_resp.read()
+        except BaseException:
+            conn.close()
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_request_timing(self._observer, method, url, status, duration_ms)
+            raise
+
+        resp_conn_hdr = _header(resp_headers, "Connection").lower()
+        keep_open = (
+            not raw_resp.will_close
+            and "close" not in resp_conn_hdr
+            and "close" not in req_conn_hdr
+            and conn.sock is not None
+        )
+        if keep_open:
+            self._checkin(key, conn, gen)
+        else:
+            conn.close()
+
+        duration_ms = (time.perf_counter() - t0) * 1000.0
+        _emit_request_timing(self._observer, method, url, status, duration_ms)
+        if status >= 300:
+            raise urllib.error.HTTPError(
+                url, status, reason, resp_headers, io.BytesIO(body)
+            )
+        return _PooledResponse(
+            body,
+            status=status,
+            reason=reason,
+            headers=resp_headers,
+            url=url,
+        )
+
+    def close(self) -> None:
+        """Deterministically close all idle pooled sockets and advance generation."""
+        to_close: list[http.client.HTTPConnection] = []
+        with self._lock:
+            self._generation += 1
+            for bucket in self._idle.values():
+                to_close.extend(bucket)
+            self._idle.clear()
+        for conn in to_close:
+            conn.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        del exc_type, exc, tb
+        self.close()
+
+
+def default_opener(
+    *,
+    ssl_context: ssl.SSLContext | None = None,
+    observer: RequestObserver | None = None,
+) -> KeepAliveOpener:
+    """The thread-safe keep-alive opener a backend uses when none is injected."""
+    return KeepAliveOpener(ssl_context=ssl_context, observer=observer)
 
 
 def _header(headers: Message | None, *names: str) -> str:
@@ -255,6 +649,50 @@ class JsonClient:
             return dict(self._headers_fn())
         return dict(self._static_headers)
 
+    def _open_request(self, request: urllib.request.Request, *, timeout: float) -> Any:
+        """Open *request* via ``self._opener``, timing non-KeepAliveOpener seams."""
+        if isinstance(self._opener, KeepAliveOpener):
+            return self._opener.open(request, timeout=timeout)
+        if get_request_observer() is None:
+            return self._opener.open(request, timeout=timeout)
+        method = request.get_method().upper()
+        url = request.full_url
+        t0 = time.perf_counter()
+        try:
+            response = self._opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_request_timing(None, method, url, exc.code, duration_ms)
+            raise
+        except BaseException:
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_request_timing(None, method, url, 0, duration_ms)
+            raise
+        status = int(
+            getattr(response, "status", None) or getattr(response, "code", 200)
+        )
+        duration_ms = (time.perf_counter() - t0) * 1000.0
+        _emit_request_timing(None, method, url, status, duration_ms)
+        return response
+
+    def close(self) -> None:
+        """Close the underlying opener's pooled connections if supported."""
+        close_fn = getattr(self._opener, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        del exc_type, exc, tb
+        self.close()
+
     def request(
         self,
         endpoint: str,
@@ -394,7 +832,7 @@ class JsonClient:
                 headers["Accept"] = accept
             request = urllib.request.Request(url, method="GET", headers=headers)
             try:
-                response = self._opener.open(request, timeout=self._timeout)
+                response = self._open_request(request, timeout=self._timeout)
             except urllib.error.HTTPError as exc:
                 location = exc.headers.get("Location", "") if exc.headers else ""
                 if 300 <= exc.code < 400 and location:
@@ -455,7 +893,7 @@ class JsonClient:
             url, data=payload, method=method, headers=headers
         )
         try:
-            response = self._opener.open(request, timeout=timeout)
+            response = self._open_request(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             if spent(exc.code, exc.headers):
                 detail = exc.read().decode(errors="replace")
