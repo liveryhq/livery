@@ -6,7 +6,6 @@ import hashlib
 import re
 import shutil
 import tempfile
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,6 +13,7 @@ from typing import TYPE_CHECKING
 import livery.footman as footman
 from livery.extensions.rust._toolchain import resolve_rust_tool, rust_env
 from livery.footman import fail
+from livery.workshop import TOMLDecodeError, read_toml_section
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -478,11 +478,10 @@ def _crate_has_build_script(crate_dir: Path) -> bool:
     manifest = crate_dir / "Cargo.toml"
     if manifest.is_file():
         try:
-            data = tomllib.loads(manifest.read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            build_val = read_toml_section(manifest, "package.build")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             return False
-        pkg = data.get("package")
-        if isinstance(pkg, dict) and pkg.get("build") not in (None, False):
+        if build_val not in (None, False):
             return True
     return False
 
@@ -736,11 +735,12 @@ def verify_split_object_equivalence(
             cdir = _find_crate_dir(root, rel)
             if cdir is not None and (cdir / "Cargo.toml").is_file():
                 try:
-                    data = tomllib.loads((cdir / "Cargo.toml").read_text("utf-8"))
-                    cname = str((data.get("package") or {}).get("name") or "")
+                    cname = str(
+                        read_toml_section(cdir / "Cargo.toml", "package.name") or ""
+                    )
                     if cname:
                         affected_crates.add(cname)
-                except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+                except (OSError, TOMLDecodeError, UnicodeDecodeError):
                     continue
     if not skipped_files or not affected_crates:
         return ()

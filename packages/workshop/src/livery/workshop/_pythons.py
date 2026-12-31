@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 from livery.footman import fail, prog
 from livery.workshop._contract import load_contract, load_contract_unjudged
+from livery.workshop._toml import read_toml_section
 
 
 def scripts_dir(venv: Path) -> Path:
@@ -81,8 +81,9 @@ def python_floor(root: Path) -> str:
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
         return FLOOR_DEFAULT
-    data = tomllib.loads(pyproject.read_text("utf-8"))
-    spec = str(data.get("project", {}).get("requires-python", ""))
+    spec = str(
+        read_toml_section(pyproject, "project.requires-python", default="") or ""
+    )
     match = re.search(r">=\s*(\d+\.\d+)", spec)
     return match.group(1) if match else FLOOR_DEFAULT
 

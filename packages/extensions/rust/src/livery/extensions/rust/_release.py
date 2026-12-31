@@ -6,7 +6,6 @@ import json
 import shutil
 import tarfile
 import tempfile
-import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,6 +24,7 @@ from livery.extensions.rust._toolchain import _resolve_rust_tool, rust_env
 from livery.extensions.rust._workspace import _committed_cargo_registries
 from livery.footman import fail
 from livery.forge import ForgeError
+from livery.workshop import open_toml, parse_toml_text
 
 if TYPE_CHECKING:
     from livery.workshop import Package
@@ -113,7 +113,7 @@ def _extract_crate_archive(crate_path: Path, dest: Path) -> tuple[dict[str, Any]
             fail(f"{crate_path}: archive contains no Cargo.toml")
         fobj = tf.extractfile(toml_member)
         assert fobj is not None
-        cargo_data = tomllib.loads(fobj.read().decode("utf-8"))
+        cargo_data = parse_toml_text(fobj.read().decode("utf-8"))
         readme_text = ""
         pkg_tbl = cargo_data.get("package") or {}
         raw_readme = pkg_tbl.get("readme") if isinstance(pkg_tbl, dict) else None
@@ -325,7 +325,7 @@ def _reachable_patched_paths(
             if dep_name in candidates and dep_name not in needed:
                 sib_dir = candidates[dep_name]
                 needed[dep_name] = sib_dir
-                sib_toml = tomllib.loads((sib_dir / "Cargo.toml").read_text("utf-8"))
+                sib_toml = open_toml(sib_dir / "Cargo.toml").to_dict()
                 queue.append(sib_toml)
     return needed
 
@@ -395,7 +395,7 @@ def _sparse_probes_for_prove(
 
 def _locked_crate_versions(lock_path: Path) -> dict[str, list[str]]:
     """Return ``{crate_name: [version, ...]}`` parsed from ``Cargo.lock``."""
-    data = tomllib.loads(lock_path.read_text("utf-8"))
+    data = open_toml(lock_path).to_dict()
     out: dict[str, list[str]] = {}
     for entry in data.get("package") or ():
         if isinstance(entry, dict):
@@ -525,7 +525,7 @@ def isolated_test(
     with tempfile.TemporaryDirectory(prefix="livery-cargo-prove-") as tmp:
         scratch = Path(tmp)
         unpack_dir = _unpack_crate(crate_path, scratch / "crate")
-        packaged_toml = tomllib.loads((unpack_dir / "Cargo.toml").read_text("utf-8"))
+        packaged_toml = open_toml(unpack_dir / "Cargo.toml").to_dict()
 
         # Unpack co-released sibling .crate files so unreleased siblings patch cleanly.
         sib_root = scratch / "siblings"
@@ -538,7 +538,7 @@ def isolated_test(
                 rdir.glob("*.crate"), key=lambda p: p.as_posix()
             ):
                 sib_dir = _unpack_crate(sibling_crate, sib_root)
-                sib_toml = tomllib.loads((sib_dir / "Cargo.toml").read_text("utf-8"))
+                sib_toml = open_toml(sib_dir / "Cargo.toml").to_dict()
                 sib_name = str((sib_toml.get("package") or {}).get("name") or "")
                 if sib_name and sib_name != crate_name:
                     patched_paths[sib_name] = sib_dir

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -20,8 +19,11 @@ from livery.workshop import (
     Package,
     PhaseContext,
     RequirementWriter,
+    TOMLDecodeError,
     extension_set,
     is_sparse_checkout,
+    open_toml,
+    parse_toml_text,
     raw_packages,
     sparse_head_blobs,
     within_semver_caret,
@@ -39,8 +41,8 @@ def _read_cargo_toml(root: Path, directory: Path) -> dict[str, Any]:
     manifest = directory / "Cargo.toml"
     if manifest.is_file():
         try:
-            return tomllib.loads(manifest.read_text("utf-8"))
-        except tomllib.TOMLDecodeError:
+            return open_toml(manifest).to_dict()
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             return {}
     if (root / "workshop.toml").is_file() and is_sparse_checkout(root):
         rel = directory.relative_to(root).as_posix()
@@ -48,8 +50,8 @@ def _read_cargo_toml(root: Path, directory: Path) -> dict[str, Any]:
         raw = blobs.get(f"{rel}/Cargo.toml")
         if raw is not None:
             try:
-                return tomllib.loads(raw.decode("utf-8", errors="replace"))
-            except tomllib.TOMLDecodeError:
+                return parse_toml_text(raw.decode("utf-8", errors="replace"))
+            except TOMLDecodeError:
                 return {}
     return {}
 
@@ -774,8 +776,8 @@ def _workspace_cargo_manifests(root: Path) -> list[dict[str, Any]]:
             continue
         for manifest in version_files(member):
             try:
-                data = tomllib.loads(manifest.read_text("utf-8"))
-            except (OSError, tomllib.TOMLDecodeError):
+                data = open_toml(manifest).to_dict()
+            except (OSError, TOMLDecodeError, UnicodeDecodeError):
                 continue
             parsed.append(data)
     return parsed
@@ -814,8 +816,8 @@ def _workspace_has_pending_member_floor(root: Path) -> bool:
 def _lagging_workspace_crates(root: Path, lock_path: Path) -> tuple[str, ...]:
     """Return workspace Cargo crate names whose ``Cargo.lock`` version lags disk."""
     try:
-        data = tomllib.loads(lock_path.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        data = open_toml(lock_path).to_dict()
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ()
     locked_local: dict[str, set[str]] = {}
     packages = data.get("package")

@@ -14,7 +14,6 @@ import ast
 import inspect
 import re
 import textwrap
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +33,7 @@ from livery.workshop._governance import (
     preserved_environments,
     privileged_paths,
 )
+from livery.workshop._toml import TOMLDecodeError, read_toml_section
 
 security = group(
     "security",
@@ -1062,13 +1062,9 @@ def _check_uv_build_ranges(root: Path) -> list[Finding]:
         if not manifest.is_file():
             continue
         try:
-            data = tomllib.loads(manifest.read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            requires = read_toml_section(manifest, "build-system.requires")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             continue
-        build_sys = data.get("build-system")
-        if not isinstance(build_sys, dict):
-            continue
-        requires = build_sys.get("requires")
         if not isinstance(requires, list):
             continue
         for req in requires:

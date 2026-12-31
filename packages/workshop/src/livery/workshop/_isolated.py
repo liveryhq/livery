@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import re
 import shlex
-import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from livery.workshop._toml import TOMLDecodeError, read_toml_section
 
 if TYPE_CHECKING:
     from livery.workshop._triggers import Job, Trigger
@@ -113,10 +114,9 @@ def _lock_packages(lock_path: Path) -> list[dict[str, Any]]:
             f"cannot bootstrap isolated {DRIVER_DIST}: {lock_path} does not exist"
         )
     try:
-        data = tomllib.loads(lock_path.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        packages = read_toml_section(lock_path, "package")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError) as error:
         raise RuntimeError(f"cannot read {lock_path}: {error}") from error
-    packages = data.get("package")
     if not isinstance(packages, list):
         raise RuntimeError(f"{lock_path} carries no [[package]] entries")
     return [entry for entry in packages if isinstance(entry, dict)]

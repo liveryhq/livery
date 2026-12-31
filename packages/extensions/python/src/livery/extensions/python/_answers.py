@@ -11,12 +11,13 @@ plugin to every member pytest runs.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from livery.extensions.python import _backend
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
     from pathlib import Path
 
     from livery.forge import Registry
@@ -109,32 +110,27 @@ def _sparse_workspace_root(directory: Path) -> tuple[Path, str] | None:
     return None
 
 
-_PYPROJECT_CACHE: dict[tuple[str, int, int, int, int], dict[str, object]] = {}
-
-
 def _parse_pyproject_text(raw_text: str) -> dict[str, object]:
-    import tomllib
+    from livery.workshop import TOMLDecodeError, parse_toml_text
 
     try:
-        return tomllib.loads(raw_text)
-    except tomllib.TOMLDecodeError:
+        return parse_toml_text(raw_text)
+    except TOMLDecodeError:
         return {}
 
 
-def _read_pyproject(directory: Path, *, root: Path | None = None) -> dict[str, object]:
-    """Read *directory*'s ``pyproject.toml`` as a dict, or empty when absent/invalid."""
-    import os
+def _read_pyproject(
+    directory: Path, *, root: Path | None = None
+) -> Mapping[str, object]:
+    """Read *directory*'s ``pyproject.toml``, or empty when absent/invalid."""
+    from livery.workshop import TOMLDecodeError, open_toml
 
     manifest = directory / "pyproject.toml"
     if manifest.is_file():
-        abs_manifest = os.path.abspath(str(manifest))
-        st = os.stat(abs_manifest)
-        stamp = (abs_manifest, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
-        if (cached := _PYPROJECT_CACHE.get(stamp)) is not None:
-            return cached
-        parsed = _parse_pyproject_text(manifest.read_text("utf-8"))
-        _PYPROJECT_CACHE[stamp] = parsed
-        return parsed
+        try:
+            return open_toml(manifest)
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            return {}
     if root is not None:
         from livery.workshop import package_file_bytes
 
@@ -177,7 +173,7 @@ def pyproject_identity(package: Package) -> ManifestIdentity | None:
             ws_root = None
     data = _read_pyproject(package.directory, root=ws_root)
     project = data.get("project")
-    if not isinstance(project, dict):
+    if not isinstance(project, Mapping):
         return None
     raw_name = project.get("name")
     if not isinstance(raw_name, str) or not raw_name.strip():
@@ -201,9 +197,11 @@ package_identity = pyproject_identity
 
 def command_option(directory: Path) -> str:
     """Read the ``command`` birth option back from ``pyproject.toml``'s scripts."""
+    from collections.abc import Mapping as _Mapping
+
     project = _read_pyproject(directory).get("project")
-    scripts = project.get("scripts") if isinstance(project, dict) else None
-    if not isinstance(scripts, dict):
+    scripts = project.get("scripts") if isinstance(project, _Mapping) else None
+    if not isinstance(scripts, _Mapping):
         return ""
     for name, target in scripts.items():
         if isinstance(target, str) and target.endswith(".__main__:main"):
@@ -213,13 +211,16 @@ def command_option(directory: Path) -> str:
 
 def module_option(directory: Path) -> str:
     """Read the ``module`` birth option back from ``pyproject.toml`` or ``src/``."""
+    from collections.abc import Mapping as _Mapping
     from pathlib import PurePosixPath
 
     data = _read_pyproject(directory)
     tool = data.get("tool")
-    uv = tool.get("uv") if isinstance(tool, dict) else None
-    backend = uv.get("build-backend") if isinstance(uv, dict) else None
-    if isinstance(backend, dict) and isinstance(mod := backend.get("module-name"), str):
+    uv = tool.get("uv") if isinstance(tool, _Mapping) else None
+    backend = uv.get("build-backend") if isinstance(uv, _Mapping) else None
+    if isinstance(backend, _Mapping) and isinstance(
+        mod := backend.get("module-name"), str
+    ):
         return mod
     src = directory / "src"
     if src.is_dir():
@@ -251,8 +252,10 @@ def module_option(directory: Path) -> str:
 
 def dist_name_option(directory: Path) -> str:
     """Read the ``dist-name`` birth option back from ``pyproject.toml``."""
+    from collections.abc import Mapping as _Mapping
+
     project = _read_pyproject(directory).get("project")
-    if isinstance(project, dict) and isinstance(name := project.get("name"), str):
+    if isinstance(project, _Mapping) and isinstance(name := project.get("name"), str):
         return name
     return ""
 

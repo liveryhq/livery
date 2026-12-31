@@ -168,7 +168,7 @@ def cargo_unstable_cli_args(root: Path | None) -> tuple[str, ...]:
 
 def _read_config_rustflags(root: Path | None) -> list[str]:
     """Read ``[build] rustflags`` from ``.cargo/config.toml`` if present."""
-    import tomllib
+    from livery.workshop import TOMLDecodeError, read_toml_section
 
     if root is None:
         return []
@@ -176,13 +176,9 @@ def _read_config_rustflags(root: Path | None) -> list[str]:
     if not cfg_path.is_file():
         return []
     try:
-        data = tomllib.loads(cfg_path.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        raw = read_toml_section(cfg_path, "build.rustflags")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return []
-    build = data.get("build")
-    if not isinstance(build, dict):
-        return []
-    raw = build.get("rustflags")
     if isinstance(raw, str):
         return raw.split()
     if isinstance(raw, list):

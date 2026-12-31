@@ -6,7 +6,6 @@ import json
 import math
 import os
 import re
-import tomllib
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -28,7 +27,9 @@ from livery.workshop import (
     effective_package_contract,
     forge_repository,
     main_check_policy,
+    open_toml,
     package_file_bytes,
+    parse_toml_text,
     read_contract,
     resolve_destinations,
     state_store,
@@ -223,10 +224,13 @@ def _fetch_pr_titles(
 
 def _raw_package_contract(root: Path, pkg: Any) -> dict[str, Any]:
     """Read *pkg*'s optional ``workshop.toml`` unjudged (sparse-safe)."""
+    contract_path = pkg.directory / "workshop.toml"
+    if contract_path.is_file():
+        return open_toml(contract_path).to_dict()
     raw = package_file_bytes(root, pkg.directory, "workshop.toml")
     if raw is None:
         return {}
-    return tomllib.loads(raw.decode("utf-8"))
+    return parse_toml_text(raw.decode("utf-8"))
 
 
 def _package_health(

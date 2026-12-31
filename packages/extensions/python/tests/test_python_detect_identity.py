@@ -76,7 +76,11 @@ def test_python_pyproject_identity_variants(tmp_path: Path) -> None:
 def test_python_read_pyproject_with_root_sparse_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from livery.extensions.python import _backend
+
     root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     pkg_dir = root / "packages" / "ghost"
     monkeypatch.setattr(
         "livery.workshop.package_file_bytes",
@@ -84,3 +88,19 @@ def test_python_read_pyproject_with_root_sparse_fallback(
     )
     data = _answers._read_pyproject(pkg_dir, root=root)
     assert data == {"project": {"name": "ghost"}}
+
+    monkeypatch.setattr(
+        "livery.workshop.package_file_bytes",
+        lambda _r, _d, _f: b"not = [valid",
+    )
+    assert _answers._read_pyproject(pkg_dir, root=root) == {}
+
+    monkeypatch.setattr("livery.workshop.is_sparse_checkout", lambda _r: True)
+    monkeypatch.setattr(
+        "livery.workshop.sparse_file_bytes",
+        lambda _r, _p: b"not = [valid",
+    )
+    ghost_pkg = Package(
+        directory=pkg_dir, path="packages/ghost", name="ghost", depends=()
+    )
+    assert _backend.declared_test_requirements(ghost_pkg) == {}

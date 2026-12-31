@@ -11,7 +11,6 @@ import os
 import re
 import sys
 import sysconfig
-import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import livery.footman as footman
 import livery.tools as tools
 from livery.footman import fail
+from livery.workshop import read_toml_section
 
 if TYPE_CHECKING:
     from livery.workshop import Package
@@ -123,11 +123,7 @@ def requires_python_floor(package: Package) -> tuple[int, int] | None:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return None
-    data = tomllib.loads(pyproject.read_text("utf-8"))
-    project = data.get("project")
-    if not isinstance(project, dict):
-        return None
-    spec = project.get("requires-python")
+    spec = read_toml_section(pyproject, "project.requires-python")
     if not isinstance(spec, str):
         return None
     match = _REQ_PY_RE.search(spec)

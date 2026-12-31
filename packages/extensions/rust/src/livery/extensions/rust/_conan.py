@@ -7,7 +7,7 @@ import importlib
 import os
 import sys
 import threading
-import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -15,9 +15,11 @@ import livery.extensions.cpp as cpp
 import livery.footman as footman
 from livery.footman import fail
 from livery.workshop import (
+    TOMLDecodeError,
     deployed_tool,
     discover_packages,
     extension_set,
+    open_toml,
 )
 
 if TYPE_CHECKING:
@@ -85,16 +87,16 @@ def _effective_rustflags(root: Path, env: Mapping[str, str], target_triple: str)
     config_file = root / ".cargo" / "config.toml"
     if config_file.is_file():
         try:
-            cfg = tomllib.loads(config_file.read_text("utf-8"))
-        except tomllib.TOMLDecodeError:
+            cfg: Mapping[str, Any] = open_toml(config_file)
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             cfg = {}
         build_tbl = cfg.get("build")
-        if isinstance(build_tbl, dict):
+        if isinstance(build_tbl, Mapping):
             parts.append(_flags_value(build_tbl.get("rustflags")))
         targets_tbl = cfg.get("target")
-        if target_triple and isinstance(targets_tbl, dict):
+        if target_triple and isinstance(targets_tbl, Mapping):
             target_cfg = targets_tbl.get(target_triple)
-            if isinstance(target_cfg, dict):
+            if isinstance(target_cfg, Mapping):
                 parts.append(_flags_value(target_cfg.get("rustflags")))
     parts.append(env.get("RUSTFLAGS", "").strip())
     if target_triple:

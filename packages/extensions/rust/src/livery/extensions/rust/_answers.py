@@ -73,13 +73,22 @@ def registry(package: Package) -> Registry | None:
 
 def _has_cargo_package_table(raw: bytes) -> bool:
     """Whether TOML *raw* declares a ``[package]`` table (not virtual workspace)."""
-    import tomllib
+    from livery.workshop import TOMLDecodeError, parse_toml_text
 
     try:
-        data = tomllib.loads(raw.decode("utf-8", errors="replace"))
-    except tomllib.TOMLDecodeError:
+        data = parse_toml_text(raw.decode("utf-8", errors="replace"))
+    except TOMLDecodeError:
         return False
     return isinstance(data.get("package"), dict)
+
+
+def _file_has_cargo_package_table(manifest: Path) -> bool:
+    from livery.workshop import TOMLDecodeError, read_toml_section
+
+    try:
+        return isinstance(read_toml_section(manifest, "package"), dict)
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        return False
 
 
 def _is_rust_package_dir(root: Path, directory: Path) -> bool:
@@ -90,6 +99,9 @@ def _is_rust_package_dir(root: Path, directory: Path) -> bool:
         sparse_head_blobs,
     )
 
+    direct = directory / "Cargo.toml"
+    if direct.is_file():
+        return _file_has_cargo_package_table(direct)
     raw = package_file_bytes(root, directory, "Cargo.toml")
     if raw is not None:
         return _has_cargo_package_table(raw)
@@ -97,6 +109,11 @@ def _is_rust_package_dir(root: Path, directory: Path) -> bool:
     if crates_dir.is_dir():
         for child in sorted(crates_dir.iterdir(), key=lambda p: p.as_posix()):
             if child.is_dir():
+                sub_manifest = child / "Cargo.toml"
+                if sub_manifest.is_file():
+                    if _file_has_cargo_package_table(sub_manifest):
+                        return True
+                    continue
                 sub_raw = package_file_bytes(root, child, "Cargo.toml")
                 if sub_raw is not None and _has_cargo_package_table(sub_raw):
                     return True
@@ -128,8 +145,16 @@ def package_identity(package: Package) -> ManifestIdentity | None:
     crate_dir = _manifest.primary_cargo_dir(package)
     if crate_dir is None:
         return None
-    data = _manifest._read_cargo_toml(ws_root, crate_dir)
-    pkg_tbl = data.get("package")
+    manifest_file = crate_dir / "Cargo.toml"
+    if manifest_file.is_file():
+        from livery.workshop import TOMLDecodeError, read_toml_section
+
+        try:
+            pkg_tbl = read_toml_section(manifest_file, "package")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            pkg_tbl = None
+    else:
+        pkg_tbl = _manifest._read_cargo_toml(ws_root, crate_dir).get("package")
     if not isinstance(pkg_tbl, dict):
         return None
     raw_name = pkg_tbl.get("name")

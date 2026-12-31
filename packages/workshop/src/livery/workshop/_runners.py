@@ -243,13 +243,12 @@ def _workspace_enforced_extra_runners(
     if ws_root is not None:
         raw_path = ws_root / "workshop.toml"
         if raw_path.is_file():
-            import tomllib
+            from livery.workshop._toml import TOMLDecodeError, read_toml_section
 
             try:
-                raw_doc = tomllib.loads(raw_path.read_text("utf-8"))
-            except (OSError, tomllib.TOMLDecodeError):
-                raw_doc = {}
-            raw_ci = raw_doc.get("ci")
+                raw_ci = read_toml_section(raw_path, "ci")
+            except (OSError, TOMLDecodeError, UnicodeDecodeError):
+                raw_ci = None
             if isinstance(raw_ci, Mapping):
                 for key in ("runners", "optional-runners"):
                     vals = raw_ci.get(key)

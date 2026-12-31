@@ -61,19 +61,30 @@ CONAN = "conan"
 def _build_system_requires(root: Path, directory: Path) -> frozenset[str]:
     """Normalized package names listed in ``[build-system] requires``."""
     import re
-    import tomllib
 
-    from livery.workshop import package_file_bytes
+    from livery.workshop import (
+        TOMLDecodeError,
+        package_file_bytes,
+        parse_toml_text,
+        read_toml_section,
+    )
 
-    raw = package_file_bytes(root, directory, "pyproject.toml")
-    if raw is None:
-        return frozenset()
-    try:
-        data = tomllib.loads(raw.decode("utf-8", errors="replace"))
-    except tomllib.TOMLDecodeError:
-        return frozenset()
-    build_sys = data.get("build-system")
-    reqs = build_sys.get("requires") if isinstance(build_sys, dict) else None
+    manifest = directory / "pyproject.toml"
+    if manifest.is_file():
+        try:
+            reqs = read_toml_section(manifest, "build-system.requires")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            return frozenset()
+    else:
+        raw = package_file_bytes(root, directory, "pyproject.toml")
+        if raw is None:
+            return frozenset()
+        try:
+            data = parse_toml_text(raw.decode("utf-8", errors="replace"))
+        except TOMLDecodeError:
+            return frozenset()
+        build_sys = data.get("build-system")
+        reqs = build_sys.get("requires") if isinstance(build_sys, dict) else None
     if not isinstance(reqs, list):
         return frozenset()
     names: set[str] = set()

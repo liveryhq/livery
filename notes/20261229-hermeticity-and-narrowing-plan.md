@@ -18,7 +18,7 @@ Companion to [20261229-toolroom-architecture-and-spec-freeze-plan.md](20261229-t
 
 ### Phase 1: Piecewise TOML gateway (`livery.workshop._toml`), `sys.audit` observer protocol, and `[phases.lint.toml-reads]`
 
-Status: pending
+Status: landed
 Depends on: none
 
 #### Deliverables
@@ -35,11 +35,14 @@ Depends on: none
 - Add `packages/extensions/python/src/livery/extensions/python/_toml_reads.py` and register `[phases.lint.toml-reads]` (`platform-independent = true`) in `packages/extensions/python/src/livery/extensions/python/extension.toml` over `parsed_modules`: refuse `import tomllib` and `from tomllib import ...` in `src/` and root `tasks.py` across `livery.workshop` and `livery.extensions.*` outside `livery.workshop._toml`.
 
 #### Acceptance
-- [ ] `fm check` passes green, including `lint.toml-reads`.
-- [ ] `fm test packages/workshop packages/extensions/pytest packages/extensions/python` passes unit tests proving: reading `open_toml(wt)["workspace"]["package-roots"]` records only `("workshop.toml", "workspace.package-roots")` so editing `[forge]` keeps the footprint valid; calling `.to_dict()` or opening a TOML file without reading any section promotes the file to whole-file `files`; a raw `Path("workshop.toml").read_text()` beside `open_toml` retains whole-file `files`; mid-test file mutation still marks `unrecorded = True`; and `lint.toml-reads` refuses raw `tomllib` imports in `workshop` and extension sources.
-- [ ] `fm layering.base-imports-no-extension` passes green.
-- [ ] `fm layering.graph` passes green.
-- [ ] `fm docs.build` passes green.
+- [x] `fm check` passes green, including `lint.toml-reads`.
+- [x] `fm test packages/workshop packages/extensions/pytest packages/extensions/python` passes unit tests proving: reading `open_toml(wt)["workspace"]["package-roots"]` records only `("workshop.toml", "workspace.package-roots")` so editing `[forge]` keeps the footprint valid; calling `.to_dict()` or opening a TOML file without reading any section promotes the file to whole-file `files`; a raw `Path("workshop.toml").read_text()` beside `open_toml` retains whole-file `files`; mid-test file mutation still marks `unrecorded = True`; and `lint.toml-reads` refuses raw `tomllib` imports in `workshop` and extension sources.
+- [x] `fm layering.base-imports-no-extension` passes green.
+- [x] `fm layering.graph` passes green.
+- [x] `fm docs.build` passes green.
+
+#### Audit
+- **2026-12-31:** Verified `fm -C=<worktree> check` passed green across all phases including `lint.toml-reads`, `fm -C=<worktree> test packages/workshop packages/extensions/pytest packages/extensions/python` passed all piecewise TOML gateway, observer, and AST lint tests, `fm -C=<worktree> layering.base-imports-no-extension` passed green, `fm -C=<worktree> layering.graph` passed green, and `fm -C=<worktree> docs.build` built 927 pages with zero issues. Across 445 recorded workspace test items (151 in `packages/workshop`), `0` record whole-file `workshop.toml` and `445` (`151` in `packages/workshop`) record `pieces`-only reads.
 
 ---
 
@@ -128,6 +131,7 @@ Depends on: Phase 1, Phase 2, Phase 3
 - **2026-12-29:** Run `VERDICT_PHASES` and per-item pytest subprocesses under `--isolated` `PATH` (`system_base_paths` + `.toolroom/bin` linked `system`/`host` tools), an allowlisted `env` (`TZ=UTC`, `LC_ALL=C.UTF-8`, no `PYTHONPATH` or `.repo.env.local`), scratch-isolated `$HOME`/`XDG_*`, and fail-closed `native_tools` verification, while keeping `fm shell` ergonomic.
 - **2026-12-29:** Structure hermeticity and narrowing as a continuous two-loop ratchet: an adversarially perturbed scheduled audit loop catching escapes automatically, and a wall-time-weighted `fm ci.narrowing --replay` leaderboard paired with monotonic zero-whole-manifest-read and zero-`unrecorded` ratchets.
 - **2026-12-29:** Standardize Windows `toolroom-fs` planning on `WinFsp` (alongside existing `strongroom` NTFS hardlink and ReFS block-clone views) and retire `ProjFS` from `toolroom-fs` design because NTFS placeholder hydration blinds warm-read and `absent` tracing and refuses `exFAT`.
+- **2026-12-31:** Keep `livery.extensions.pytest._layout` stdlib-only during early `pytest11` plugin bootstrap by emitting `sys.audit("livery.piece.*", ...)` directly around `tomllib` (enforced by `lint.toml-reads` verifying `livery.piece.*` audit emission) so scoped pytest sessions continue loading zero `livery.workshop` modules.
 
 ## Open
 

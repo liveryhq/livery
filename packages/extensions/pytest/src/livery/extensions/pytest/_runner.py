@@ -24,7 +24,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -63,6 +62,7 @@ from livery.workshop import (
     Query,
     RepositoryGraph,
     RunContext,
+    TOMLDecodeError,
     active_escaped_packages,
     answer,
     build_repository_graph,
@@ -83,6 +83,7 @@ from livery.workshop import (
     platform_leg,
     read_durations,
     read_run_plan,
+    read_toml_section,
     record_escapes,
     record_item_observations,
     record_ran_items,
@@ -526,15 +527,11 @@ def _item_coverage_core(version_info: tuple[int, ...] | None = None) -> str:
 
 def _read_pytest_config_table(root: Path) -> Mapping[str, Any]:
     """Read the root pytest TOML configuration table, or empty when absent."""
-    pytest_toml = root / "pytest.toml"
-    if pytest_toml.is_file():
-        try:
-            loaded = tomllib.loads(pytest_toml.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
-            return {}
-        table = loaded.get("pytest")
-        return table if isinstance(table, Mapping) else {}
-    return {}
+    try:
+        table = read_toml_section(root / "pytest.toml", "pytest")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        return {}
+    return table if isinstance(table, Mapping) else {}
 
 
 def _item_pytest_args(root: Path, pytest_args: Sequence[str]) -> tuple[str, ...]:
@@ -922,6 +919,10 @@ def _merge_extra_reads(
         if raw.unrecorded
         else ""
     )
+    pieces = {
+        **{k: v for k, v in raw.pieces.items() if k[0] not in files},
+        **cfg_pieces,
+    }
     return ItemReadSet(
         files=files,
         absent=absent,
@@ -931,7 +932,7 @@ def _merge_extra_reads(
         native_tool_versions=native_tool_versions_for(root, raw.native_tools),
         unrecorded=raw.unrecorded,
         fallback_fingerprint=fallback_fp,
-        pieces=cfg_pieces,
+        pieces=pieces,
         writes=raw.writes,
     )
 
@@ -972,10 +973,9 @@ def _resolve_item_timeout(
                     )
                 return raw_pkg
         try:
-            root_cfg = tomllib.loads((root / "workshop.toml").read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-            root_cfg = {}
-        raw_root = (root_cfg.get("tests") or {}).get("item-timeout")
+            raw_root = read_toml_section(root / "workshop.toml", "tests.item-timeout")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            raw_root = None
         if raw_root is not None:
             if (
                 isinstance(raw_root, bool)
@@ -1134,7 +1134,7 @@ def _run_one_item(
             duration=elapsed,
         )
 
-    raw = collect_raw_reads(obs_out, root, item)
+    raw = collect_raw_reads(obs_out, root, item, digesters=digesters)
     read_set = _merge_extra_reads(
         raw,
         root,

@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -39,6 +39,7 @@ from livery.workshop._declaration import (
     read,
     requires_declaration,
 )
+from livery.workshop._toml import open_toml, parse_toml_text, read_toml_section
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -277,7 +278,7 @@ def distribution_of(extension: str) -> str:
     return f"{SELF.partition('.')[0]}-extensions-{extension}"
 
 
-def _workspace_table(root: Path) -> dict[str, Any] | None:
+def _workspace_table(root: Path) -> Mapping[str, Any] | None:
     """The root contract's ``[workspace]``, read raw; None without a contract."""
     contract = root / "workshop.toml"
     if not contract.is_file():
@@ -285,8 +286,8 @@ def _workspace_table(root: Path) -> dict[str, Any] | None:
     # Parsed raw on purpose: this read happens while the extensions
     # mount, before any verb runs. The contract loader judges the same
     # file on the first verb read.
-    workspace = tomllib.loads(contract.read_text("utf-8")).get("workspace") or {}
-    return workspace if isinstance(workspace, dict) else {}
+    workspace = open_toml(contract).get("workspace")
+    return workspace if isinstance(workspace, Mapping) else {}
 
 
 def missing_list(root: Path) -> str:
@@ -325,7 +326,7 @@ def _listed(start: Path | None) -> list[Any]:
     """The root contract's ``[workspace] extensions`` entries, raw; empty without."""
     root = workspace_root(start)
     workspace = None if root is None else _workspace_table(root)
-    return list(workspace.get("extensions") or []) if workspace else []
+    return list(workspace.get("extensions") or []) if workspace is not None else []
 
 
 def enabled_steps(start: Path | None = None) -> frozenset[str]:
@@ -340,7 +341,7 @@ def enabled_steps(start: Path | None = None) -> frozenset[str]:
     contract = None if root is None else root / "workshop.toml"
     if contract is None or not contract.is_file():
         return frozenset()
-    phases = tomllib.loads(contract.read_text("utf-8")).get("phases")
+    phases = read_toml_section(contract, "phases")
     if not isinstance(phases, dict):
         return frozenset()
     found: set[str] = set()
@@ -2769,7 +2770,7 @@ def _reads_as(array: _Array, values: Iterable[object]) -> bool:
         return False
     # The text parses as TOML already, so each entry's text does too.
     return all(
-        tomllib.loads(f"value = {entry.text}")["value"] == value
+        parse_toml_text(f"value = {entry.text}")["value"] == value
         for entry, value in zip(array.entries, found, strict=True)
     )
 

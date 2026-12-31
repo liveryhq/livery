@@ -135,16 +135,15 @@ def _env_group_specs(root: Path) -> list[tuple[str, str]]:
 
 def _uv_lock_versions(root: Path) -> dict[str, str]:
     """Normalised package name to pinned version from ``uv.lock``; empty if absent."""
-    import tomllib
+    from livery.workshop._toml import TOMLDecodeError, read_toml_section
 
     path = root / "uv.lock"
     if not path.is_file():
         return {}
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        packages = read_toml_section(path, "package")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return {}
-    packages = data.get("package")
     if not isinstance(packages, list):
         return {}
     versions: dict[str, str] = {}

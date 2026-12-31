@@ -16,7 +16,6 @@ conflicts. Never auto-pushes or auto-arms.
 from __future__ import annotations
 
 import os
-import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -28,6 +27,7 @@ from livery.footman import Failed, doc, fail, task
 from livery.workshop._contract import CONTRACT
 from livery.workshop._extensions import workspace_root
 from livery.workshop._shipped_files import PROJECT_FILE
+from livery.workshop._toml import TOMLDecodeError, open_toml
 
 if TYPE_CHECKING:
     from livery.workshop._queries import WorkspaceLock
@@ -187,8 +187,8 @@ def _contract_conflicts(root: Path, unmerged: Sequence[str]) -> list[str]:
         if not target.is_file():
             continue
         try:
-            tomllib.loads(target.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            open_toml(target).to_dict()
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             broken.add(rel)
     return sorted(broken)
 
@@ -213,8 +213,8 @@ def _toml_manifest_conflicts(
         if not target.is_file():
             continue
         try:
-            tomllib.loads(target.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            open_toml(target).to_dict()
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             broken.add(rel)
     return sorted(broken)
 

@@ -31,7 +31,6 @@ import platform as _platform
 import re
 import sys
 import threading
-import tomllib
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -75,6 +74,12 @@ from livery.workshop._footprint import (
 from livery.workshop._fragment_engine import RENDERED_MANIFEST
 from livery.workshop._packages import RUNTIME_LANGUAGE
 from livery.workshop._shipped_files import PROJECT_FILE
+from livery.workshop._toml import (
+    TOMLDecodeError,
+    open_toml,
+    parse_toml_text,
+    read_toml_section,
+)
 
 if TYPE_CHECKING:
     from livery.workshop._ci_context import RunContext
@@ -301,19 +306,13 @@ def read_set_blob_name(digest: str) -> str:
 
 def unrecorded_fallback_mode(root: Path) -> str:
     """Read ``[tests] unrecorded-fallback`` from root ``workshop.toml``."""
-    import tomllib
-
     contract = root / "workshop.toml"
     if not contract.is_file():
         return "closure"
     try:
-        data = tomllib.loads(contract.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        raw = read_toml_section(contract, "tests.unrecorded-fallback")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return "closure"
-    tests = data.get("tests")
-    if not isinstance(tests, Mapping):
-        return "closure"
-    raw = tests.get("unrecorded-fallback")
     if isinstance(raw, str) and raw in UNRECORDED_FALLBACK_MODES:
         return raw
     return "closure"
@@ -728,11 +727,10 @@ def uv_lock_distributions_for_platform(
     data = _UV_LOCK_PARSED_CACHE.get(cache_key)
     if data is None:
         try:
-            loaded = tomllib.loads(lock_path.read_text("utf-8"))
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            raw_pkgs_loaded = read_toml_section(lock_path, "package")
+        except (OSError, UnicodeDecodeError, TOMLDecodeError):
             return None
-        if not isinstance(loaded, dict):
-            return None
+        loaded = {"package": raw_pkgs_loaded} if raw_pkgs_loaded is not None else {}
         if len(_UV_LOCK_PARSED_CACHE) >= 8:
             _UV_LOCK_PARSED_CACHE.clear()
         _UV_LOCK_PARSED_CACHE[cache_key] = loaded
@@ -4779,10 +4777,9 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
     if not lock.is_file():
         return {}
     try:
-        data = tomllib.loads(lock.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        tools_table = read_toml_section(lock, "tools")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return {}
-    tools_table = data.get("tools")
     if not isinstance(tools_table, dict):
         return {}
     out: dict[str, str] = {}
@@ -5140,8 +5137,8 @@ def _unrecorded_pyproject_digest(
         data = _UNRECORDED_PYPROJECT_CACHE[raw_digest]
     else:
         try:
-            data = tomllib.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            data = parse_toml_text(raw.decode("utf-8"))
+        except (UnicodeDecodeError, TOMLDecodeError):
             data = None
         _cache_put(_UNRECORDED_PYPROJECT_CACHE, raw_digest, data)
     if data is None:
@@ -5428,10 +5425,8 @@ class FingerprintContext:
             else:
                 self._pyproject_exists = True
                 try:
-                    self._pyproject_data = tomllib.loads(
-                        pyproject_path.read_text("utf-8")
-                    )
-                except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+                    self._pyproject_data = open_toml(pyproject_path).to_dict()
+                except (OSError, UnicodeDecodeError, TOMLDecodeError):
                     self._pyproject_data = None
             self._pyproject_loaded = True
         return self._pyproject_exists, self._pyproject_data

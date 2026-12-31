@@ -19,7 +19,6 @@ untouched for full backwards compatibility.
 from __future__ import annotations
 
 import re
-import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 import livery.footman as footman
 from livery.workshop._contract import effective_package_contract, load_contract
 from livery.workshop._shipped_files import PROJECT_FILE
+from livery.workshop._toml import TOMLDecodeError, open_toml
 
 if TYPE_CHECKING:
     from livery.workshop._packages import Package
@@ -393,12 +393,12 @@ def effective_toolchain_version(
     return raw.strip() if isinstance(raw, str) and raw.strip() else ""
 
 
-def _read_toml(path: Path) -> dict[str, Any] | None:
+def _read_toml(path: Path) -> Mapping[str, Any] | None:
     if not path.is_file():
         return None
     try:
-        return tomllib.loads(path.read_text("utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return open_toml(path)
+    except (OSError, UnicodeDecodeError, TOMLDecodeError):
         return None
 
 
@@ -418,14 +418,14 @@ def _package_toml_manifests(root: Path, directory: Path) -> tuple[Path, ...]:
     for filename in _extension_toml_manifests(root):
         primary = directory / filename
         data = _read_toml(primary)
-        if isinstance(data, dict) and isinstance(data.get("package"), dict):
+        if isinstance(data, Mapping) and isinstance(data.get("package"), Mapping):
             found.append(primary)
         crates_dir = directory / "crates"
         if crates_dir.is_dir():
             for child in sorted(crates_dir.iterdir(), key=lambda p: p.as_posix()):
                 manifest = child / filename
                 sub = _read_toml(manifest)
-                if isinstance(sub, dict) and isinstance(sub.get("package"), dict):
+                if isinstance(sub, Mapping) and isinstance(sub.get("package"), Mapping):
                     found.append(manifest)
     return tuple(found)
 
@@ -545,7 +545,7 @@ def _package_participates_in_license(root: Path, directory: Path) -> bool:
     if any((directory / name).is_file() for name in ALL_LICENSE_FILES):
         return True
     py = _read_toml(directory / PROJECT_FILE)
-    if isinstance(py, dict) and isinstance(py.get("project"), dict):
+    if isinstance(py, Mapping) and isinstance(py.get("project"), Mapping):
         return True
     if _package_toml_manifests(root, directory):
         return True
@@ -593,8 +593,8 @@ def sync_licenses_and_metadata(
         )
         root_py = root / PROJECT_FILE
         root_py_data = _read_toml(root_py)
-        if isinstance(root_py_data, dict) and isinstance(
-            root_py_data.get("project"), dict
+        if isinstance(root_py_data, Mapping) and isinstance(
+            root_py_data.get("project"), Mapping
         ):
             files_list = license_files_for(root_lic)
             if _set_toml_section_keys(
@@ -625,7 +625,9 @@ def sync_licenses_and_metadata(
             )
             py_path = package.directory / PROJECT_FILE
             py_data = _read_toml(py_path)
-            if isinstance(py_data, dict) and isinstance(py_data.get("project"), dict):
+            if isinstance(py_data, Mapping) and isinstance(
+                py_data.get("project"), Mapping
+            ):
                 files_list = license_files_for(pkg_lic)
                 if _set_toml_section_keys(
                     py_path,
@@ -642,16 +644,16 @@ def sync_licenses_and_metadata(
             manifest_data = _read_toml(manifest_path)
             pkg_tbl = (
                 manifest_data.get("package")
-                if isinstance(manifest_data, dict)
+                if isinstance(manifest_data, Mapping)
                 else None
             )
-            if not isinstance(pkg_tbl, dict):
+            if not isinstance(pkg_tbl, Mapping):
                 continue
             updates: list[tuple[str, str, str | None]] = []
-            if pkg_lic is not None and not isinstance(pkg_tbl.get("license"), dict):
+            if pkg_lic is not None and not isinstance(pkg_tbl.get("license"), Mapping):
                 updates.append(("license", f'"{pkg_lic}"', "readme"))
             for ver_key, ver_val in pkg_versions:
-                if not isinstance(pkg_tbl.get(ver_key), dict):
+                if not isinstance(pkg_tbl.get(ver_key), Mapping):
                     updates.append((ver_key, f'"{ver_val}"', "edition"))
             if updates and _set_toml_section_keys(manifest_path, "package", updates):
                 rel = manifest_path.relative_to(root).as_posix()
@@ -694,7 +696,7 @@ def license_and_metadata_problems(
     root_lic = explicit_license(root, root_contract=rc)
     if root_lic is not None:
         root_py = _read_toml(root / PROJECT_FILE)
-        if isinstance(root_py, dict) and isinstance(root_py.get("project"), dict):
+        if isinstance(root_py, Mapping) and isinstance(root_py.get("project"), Mapping):
             problems.extend(_check_license_files(root, root_lic, "workspace"))
             proj = root_py["project"]
             if proj.get("license") != root_lic:
@@ -723,7 +725,9 @@ def license_and_metadata_problems(
                 _check_license_files(package.directory, pkg_lic, package.path)
             )
             py_data = _read_toml(package.directory / PROJECT_FILE)
-            if isinstance(py_data, dict) and isinstance(py_data.get("project"), dict):
+            if isinstance(py_data, Mapping) and isinstance(
+                py_data.get("project"), Mapping
+            ):
                 proj = py_data["project"]
                 if proj.get("license") != pkg_lic:
                     problems.append(
@@ -740,15 +744,15 @@ def license_and_metadata_problems(
             manifest_data = _read_toml(manifest_path)
             pkg_tbl = (
                 manifest_data.get("package")
-                if isinstance(manifest_data, dict)
+                if isinstance(manifest_data, Mapping)
                 else None
             )
-            if not isinstance(pkg_tbl, dict):
+            if not isinstance(pkg_tbl, Mapping):
                 continue
             rel = manifest_path.relative_to(root).as_posix()
             if (
                 pkg_lic is not None
-                and not isinstance(pkg_tbl.get("license"), dict)
+                and not isinstance(pkg_tbl.get("license"), Mapping)
                 and pkg_tbl.get("license") != pkg_lic
             ):
                 problems.append(
@@ -757,7 +761,7 @@ def license_and_metadata_problems(
                 )
             for ver_key, ver_val in pkg_versions:
                 if (
-                    not isinstance(pkg_tbl.get(ver_key), dict)
+                    not isinstance(pkg_tbl.get(ver_key), Mapping)
                     and pkg_tbl.get(ver_key) != ver_val
                 ):
                     problems.append(

@@ -55,7 +55,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import tomllib
 from collections import deque
 from collections.abc import (
     Callable,
@@ -92,7 +91,9 @@ from livery.workshop import (
     WORKSPACE_TESTS,
     Package,
     RunContext,
+    TOMLDecodeError,
     is_queue_branch,
+    parse_toml_text,
     platform_leg,
     proved_parts_prefixes,
     proved_parts_series,
@@ -679,8 +680,8 @@ def _load_root_pins(root: Path, pyproject_oid: str, lock_oid: str) -> _ParsedRoo
     if pyproject_oid:
         text = git.file_at(root, "HEAD", "pyproject.toml")
         try:
-            pyproject = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
+            pyproject = parse_toml_text(text)
+        except TOMLDecodeError:
             pyproject_malformed = True
 
     lock_settings: Mapping[str, Any] | None = None
@@ -689,8 +690,8 @@ def _load_root_pins(root: Path, pyproject_oid: str, lock_oid: str) -> _ParsedRoo
     if lock_oid:
         text = git.file_at(root, "HEAD", "uv.lock")
         try:
-            loaded_lock = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
+            loaded_lock = parse_toml_text(text)
+        except TOMLDecodeError:
             lock_malformed = True
         else:
             lock_settings = {

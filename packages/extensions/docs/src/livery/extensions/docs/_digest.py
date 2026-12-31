@@ -14,7 +14,6 @@ import ast
 import hashlib
 import importlib.metadata
 import json
-import tomllib
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -32,11 +31,13 @@ from livery.extensions.docs._navblocks import GENERATED_DIR
 from livery.extensions.docs._overrides import EXTENSION_ASSETS, extension_assets
 from livery.workshop import (
     Package,
+    TOMLDecodeError,
     answer,
     discover_packages,
     effective_package_contract,
     read_contract,
     read_package_contract,
+    read_toml_section,
 )
 
 #: Schema version tag folded into every computed docs input digest.
@@ -48,10 +49,9 @@ def _zensical_version(root: Path) -> str:
     lock = root / "uv.lock"
     if lock.is_file():
         try:
-            parsed = tomllib.loads(lock.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
-            parsed = {}
-        packages = parsed.get("package")
+            packages = read_toml_section(lock, "package")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            packages = None
         if isinstance(packages, list):
             for entry in packages:
                 if (

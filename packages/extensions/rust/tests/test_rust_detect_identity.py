@@ -31,6 +31,7 @@ def test_rust_package_detect_and_identity(
     broken.mkdir(parents=True)
     (broken / "Cargo.toml").write_text("not = [valid")
     assert detect(broken) is False
+    assert _answers._has_cargo_package_table(b"not = [valid") is False
 
     # crates/*-only directory on disk (with non-dir file & empty child first).
     sub_only = root / "packages" / "sub-only"

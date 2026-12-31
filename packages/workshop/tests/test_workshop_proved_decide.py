@@ -834,6 +834,7 @@ def test_installed_platform_independent_step_declarations() -> None:
             "lint.path-sort": True,
             "lint.no-kill-zero": True,
             "lint.platform-scoping": True,
+            "lint.toml-reads": True,
             "test.python": False,
             "build.python": False,
         },

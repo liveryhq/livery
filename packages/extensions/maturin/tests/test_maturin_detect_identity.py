@@ -4,16 +4,32 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from livery.extensions.maturin import _ci
 from livery.workshop import ManifestIdentity, Package
 
 
-def test_maturin_package_detect_and_identity(tmp_path: Path) -> None:
+def test_maturin_package_detect_and_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root = tmp_path / "ws"
     pkg_dir = root / "packages" / "rsmod"
     pkg_dir.mkdir(parents=True)
     detect = _ci.package_detect(root)
     assert detect(pkg_dir) is False
+
+    monkeypatch.setattr(
+        "livery.workshop.package_file_bytes",
+        lambda _r, _d, _f: b"not = [valid",
+    )
+    assert detect(pkg_dir) is False
+    monkeypatch.setattr(
+        "livery.workshop.package_file_bytes",
+        lambda _r, _d, _f: b'[build-system]\nbuild-backend = "maturin"\n',
+    )
+    assert detect(pkg_dir) is True
+    monkeypatch.undo()
 
     (pkg_dir / "pyproject.toml").write_text("not = [valid", encoding="utf-8")
     assert detect(pkg_dir) is False

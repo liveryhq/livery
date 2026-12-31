@@ -266,6 +266,7 @@ if TYPE_CHECKING:
     from livery.workshop._footprint import PieceDigester as PieceDigester
     from livery.workshop._footprint import digest_piece as digest_piece
     from livery.workshop._footprint import dir_listing_digest as dir_listing_digest
+    from livery.workshop._footprint import footprint_matches as footprint_matches
     from livery.workshop._footprint import inside as inside
     from livery.workshop._footprint import json_section_digest as json_section_digest
     from livery.workshop._footprint import normalize_relpath as normalize_relpath
@@ -577,6 +578,12 @@ if TYPE_CHECKING:
         connect_role_github_app as connect_role_github_app,
     )
     from livery.workshop._tokens import forge_token as forge_token
+    from livery.workshop._toml import TOMLDecodeError as TOMLDecodeError
+    from livery.workshop._toml import TomlView as TomlView
+    from livery.workshop._toml import clear_toml_cache as clear_toml_cache
+    from livery.workshop._toml import open_toml as open_toml
+    from livery.workshop._toml import parse_toml_text as parse_toml_text
+    from livery.workshop._toml import read_toml_section as read_toml_section
     from livery.workshop._tools import ToolReceipt as ToolReceipt
     from livery.workshop._tools import deployed_tool as deployed_tool
     from livery.workshop._tools import materialise as materialise
@@ -713,6 +720,8 @@ __all__ = [
     "SourceReferences",
     "SubTarget",
     "SyncBranchHook",
+    "TOMLDecodeError",
+    "TomlView",
     "ToolReceipt",
     "Transient",
     "Verdict",
@@ -739,6 +748,7 @@ __all__ = [
     "checkout_time",
     "ci_changes",
     "ci_run",
+    "clear_toml_cache",
     "coding_agent",
     "collected",
     "configure_ci_git_push_token",
@@ -775,6 +785,7 @@ __all__ = [
     "flaky_failing_units",
     "follow",
     "follow_run",
+    "footprint_matches",
     "forge_kind",
     "forge_repository",
     "forge_token",
@@ -830,6 +841,7 @@ __all__ = [
     "neighbours",
     "node_id",
     "normalize_relpath",
+    "open_toml",
     "optional_check_legs",
     "optional_runners",
     "order_topologically",
@@ -840,6 +852,7 @@ __all__ = [
     "package_roots",
     "parse_degraded_runners",
     "parse_lock_closures",
+    "parse_toml_text",
     "partition",
     "place_secret",
     "platform_leg",
@@ -871,6 +884,7 @@ __all__ = [
     "read_run_plan",
     "read_shard",
     "read_shard_plan",
+    "read_toml_section",
     "read_verified_plan",
     "receipt_member",
     "receipts_from",
@@ -1039,8 +1053,10 @@ _EXPORTS: dict[str, str] = {
     "SourceReferences": "livery.workshop._packages",
     "SyncBranchHook": "livery.workshop._queries",
     "TEST_ITEMS": "livery.workshop._queries",
+    "TOMLDecodeError": "livery.workshop._toml",
     "TREES": "livery.workshop._proved",
     "TRIGGER_VARIABLE": "livery.workshop._roots",
+    "TomlView": "livery.workshop._toml",
     "ToolReceipt": "livery.workshop._tools",
     "Transient": "livery.workshop._verdict",
     "Verdict": "livery.workshop._verdict",
@@ -1068,6 +1084,7 @@ _EXPORTS: dict[str, str] = {
     "checkout_time": "livery.workshop._shard",
     "ci_changes": "livery.workshop._quality",
     "ci_run": "livery.workshop._ci_context",
+    "clear_toml_cache": "livery.workshop._toml",
     "coding_agent": "livery.workshop._shell",
     "collected": "livery.workshop._publish",
     "configure_ci_git_push_token": "livery.workshop._tokens",
@@ -1084,6 +1101,7 @@ _EXPORTS: dict[str, str] = {
     "derive_version": "livery.workshop._versions",
     "detect_item_escapes": "livery.workshop._proved",
     "digest_piece": "livery.workshop._footprint",
+    "footprint_matches": "livery.workshop._footprint",
     "inside": "livery.workshop._footprint",
     "json_section_digest": "livery.workshop._footprint",
     "normalize_relpath": "livery.workshop._footprint",
@@ -1167,6 +1185,7 @@ _EXPORTS: dict[str, str] = {
     "native_tool_versions_for": "livery.workshop._proved",
     "nearest_extensions": "livery.workshop._composition",
     "neighbours": "livery.workshop._packages",
+    "open_toml": "livery.workshop._toml",
     "optional_check_legs": "livery.workshop._triggers",
     "optional_runners": "livery.workshop._runners",
     "order_topologically": "livery.workshop._graph",
@@ -1176,6 +1195,7 @@ _EXPORTS: dict[str, str] = {
     "package_registry": "livery.workshop._lifecycle",
     "package_roots": "livery.workshop._packages",
     "parse_degraded_runners": "livery.workshop._degrade",
+    "parse_toml_text": "livery.workshop._toml",
     "partition": "livery.workshop._shard",
     "place_secret": "livery.workshop._governance",
     "platform_leg": "livery.workshop._shard",
@@ -1209,6 +1229,7 @@ _EXPORTS: dict[str, str] = {
     "read_rendered": "livery.workshop._fragment_engine",
     "read_shard": "livery.workshop._shard",
     "read_shard_plan": "livery.workshop._shard",
+    "read_toml_section": "livery.workshop._toml",
     "read_verified_plan": "livery.workshop._shard",
     "receipt_member": "livery.workshop._packages",
     "receipts_from": "livery.workshop._fragment_engine",

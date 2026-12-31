@@ -27,7 +27,6 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -37,7 +36,7 @@ from livery.extensions.docs._navblocks import (
     write_nav_block,
 )
 from livery.footman import fail
-from livery.workshop import Package, discover_packages
+from livery.workshop import Package, discover_packages, read_toml_section
 
 if TYPE_CHECKING:
     from livery.workshop import PhaseContext
@@ -90,10 +89,7 @@ def advertised_providers(package: Package) -> list[str]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return []
-    parsed = tomllib.loads(pyproject.read_text("utf-8"))
-    project = parsed.get("project")
-    points = project.get("entry-points") if isinstance(project, dict) else None
-    table = points.get("footman.tasks") if isinstance(points, dict) else None
+    table = read_toml_section(pyproject, "project.entry-points.footman.tasks")
     if not isinstance(table, dict):
         return []
     return sorted(str(name) for name in table)

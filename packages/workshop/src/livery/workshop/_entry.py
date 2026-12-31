@@ -23,11 +23,11 @@ from __future__ import annotations
 
 import os
 import shlex
-import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import livery.footman as footman
+from livery.workshop._toml import TOMLDecodeError, read_toml_section
 
 if TYPE_CHECKING:
     from livery.workshop._declaration import DeclaredVariable
@@ -108,23 +108,19 @@ def locked_uv_version(root: Path) -> str:
     tool_lock = root / "toolroom.lock"
     if tool_lock.is_file():
         try:
-            data = tomllib.loads(tool_lock.read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-            data = None
-        if isinstance(data, dict):
-            tools = data.get("tools")
-            if isinstance(tools, dict):
-                entry = tools.get("uv")
-                if isinstance(entry, dict) and entry.get("version"):
-                    return str(entry["version"])
+            entry = read_toml_section(tool_lock, "tools.uv")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            entry = None
+        if isinstance(entry, dict) and entry.get("version"):
+            return str(entry["version"])
     lock = root / "uv.lock"
     if not lock.is_file():
         return ""
     try:
-        parsed = tomllib.loads(lock.read_text("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        packages = read_toml_section(lock, "package", default=[])
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ""
-    for package in parsed.get("package", []):
+    for package in packages if isinstance(packages, list) else []:
         if isinstance(package, dict) and package.get("name") == "uv":
             return str(package.get("version", ""))
     return ""

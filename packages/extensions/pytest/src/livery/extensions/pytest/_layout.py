@@ -75,25 +75,38 @@ def _observer_precomputed(
     return roots, sys_paths
 
 
+def _read_toml_section_stdlib(path: Path, dotted_key: str) -> object:
+    """Read *dotted_key* from *path* via stdlib ``tomllib`` + ``sys.audit``.
+
+    Kept pure-stdlib so this ``pytest11`` startup plugin never imports
+    ``livery.workshop`` into unrelated package test sessions while still
+    participating in the ``livery.piece.*`` audit protocol.
+    """
+    if not path.is_file():
+        return None
+    resolved = os.path.realpath(path)
+    sys.audit("livery.piece.begin", resolved)
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return None
+    finally:
+        sys.audit("livery.piece.end", resolved)
+    sys.audit("livery.piece.read", resolved, dotted_key)
+    cur: object = data
+    for part in dotted_key.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur
+
+
 def _raw_package_roots(root: Path) -> tuple[str, ...]:
     """Read ``[workspace] package-roots`` from *root* without importing the workshop."""
-    from livery.extensions.pytest import _observer
-
     pre_roots, _pre_paths = _observer_precomputed(root)
     if pre_roots is not None:
         return pre_roots
-    contract = root / "workshop.toml"
-    with _observer.paused():
-        if not contract.is_file():
-            return (_PACKAGES_DIR,)
-        try:
-            data = tomllib.loads(contract.read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-            return (_PACKAGES_DIR,)
-    workspace = data.get("workspace")
-    if not isinstance(workspace, dict):
-        return (_PACKAGES_DIR,)
-    raw = workspace.get("package-roots")
+    raw = _read_toml_section_stdlib(root / "workshop.toml", "workspace.package-roots")
     if not isinstance(raw, list) or not raw:
         return (_PACKAGES_DIR,)
     cleaned: list[str] = []
@@ -230,7 +243,7 @@ def _is_layout_package_dir(directory: Path) -> bool:
             return True
     cargo = directory / "Cargo.toml"
     if cargo.is_file():
-        return "package" in _read_toml_quiet(cargo)
+        return isinstance(_read_toml_section_stdlib(cargo, "package"), dict)
     return False
 
 
@@ -310,35 +323,31 @@ def _targets_outside_packages(
 
 
 def _read_toml_quiet(path: Path) -> dict[str, object]:
-    """Read *path* as TOML, returning empty dict on missing/unreadable/invalid."""
+    """Read *path* as TOML via the workshop gateway, returning ``{}`` on error."""
+    from livery.workshop import TOMLDecodeError, open_toml
+
     if not path.is_file():
         return {}
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return open_toml(path).to_dict()
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return {}
 
 
 def _manifest_has_dependencies(package_dir: Path) -> bool:
     """Whether *package_dir* declares any workshop or pyproject dependencies."""
-    from livery.extensions.pytest import _observer
-
-    with _observer.paused():
-        wt = _read_toml_quiet(package_dir / "workshop.toml")
-        depends = wt.get("depends")
-        if isinstance(depends, list) and depends:
+    depends = _read_toml_section_stdlib(package_dir / "workshop.toml", "depends")
+    if isinstance(depends, list) and depends:
+        return True
+    py_path = package_dir / "pyproject.toml"
+    for section in (
+        "build-system.requires",
+        "project.dependencies",
+        "project.optional-dependencies.test",
+    ):
+        found = _read_toml_section_stdlib(py_path, section)
+        if found:
             return True
-        py = _read_toml_quiet(package_dir / "pyproject.toml")
-        build_sys = py.get("build-system")
-        if isinstance(build_sys, dict) and build_sys.get("requires"):
-            return True
-        project = py.get("project")
-        if isinstance(project, dict):
-            if project.get("dependencies"):
-                return True
-            extras = project.get("optional-dependencies")
-            if isinstance(extras, dict) and extras.get("test"):
-                return True
     return False
 
 

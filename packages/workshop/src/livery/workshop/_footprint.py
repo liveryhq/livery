@@ -15,13 +15,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
 from livery import git
+from livery.workshop._toml import (
+    TOMLDecodeError,
+    extract_dotted_toml,
+    parse_toml_text,
+)
 
 #: Compact batch/blob schema version for integer-indexed footprints.
 FOOTPRINT_V2_SCHEMA = 2
@@ -112,19 +116,7 @@ def digest_piece(
 
 def _extract_dotted_value(data: Mapping[str, Any], piece: str) -> tuple[bool, Any]:
     """Walk *piece* through nested mappings, preferring exact keys over dot-splits."""
-    cur: Any = data
-    rem = piece
-    while rem:
-        if not isinstance(cur, Mapping):
-            return False, None
-        if rem in cur:
-            return True, cur[rem]
-        head, sep, tail = rem.partition(".")
-        if not sep or head not in cur:
-            return False, None
-        cur = cur[head]
-        rem = tail
-    return True, cur
+    return extract_dotted_toml(data, piece)
 
 
 def _canonical_piece_digest(piece: str, value: Any) -> str:
@@ -146,8 +138,8 @@ def _absent_piece_digest(label: str) -> str:
 def toml_section_digest(content: bytes, piece: str) -> str:
     """Digest a dotted key/section *piece* inside TOML *content* bytes."""
     try:
-        data = tomllib.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        data = parse_toml_text(content.decode("utf-8"))
+    except (UnicodeDecodeError, TOMLDecodeError):
         return hashlib.sha256(content).hexdigest()
     found, value = _extract_dotted_value(data, piece)
     if not found:
@@ -181,8 +173,8 @@ def digest_workshop_toml_piece(
     del root, path
     if piece == "depends":
         try:
-            data = tomllib.loads(content.decode("utf-8"))
-        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            data = parse_toml_text(content.decode("utf-8"))
+        except (UnicodeDecodeError, TOMLDecodeError):
             return hashlib.sha256(content).hexdigest()
         raw_depends = data.get("depends")
         if raw_depends is None:
@@ -205,8 +197,8 @@ def digest_toolroom_lock_piece(
     """Digest one named tool entry (or dotted section) inside ``toolroom.lock``."""
     del root, path
     try:
-        data = tomllib.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        data = parse_toml_text(content.decode("utf-8"))
+    except (UnicodeDecodeError, TOMLDecodeError):
         return hashlib.sha256(content).hexdigest()
     tools = data.get("tools")
     if isinstance(tools, Mapping) and piece in tools:
@@ -222,10 +214,17 @@ def digest_toolroom_lock_piece(
     return toml_section_digest(content, piece)
 
 
+def digest_generic_toml_piece(root: Path, path: str, piece: str, content: bytes) -> str:
+    """Digest a dotted section *piece* of any generic ``.toml`` file."""
+    del root, path
+    return toml_section_digest(content, piece)
+
+
 #: Built-in language-neutral piece digesters shipped by `livery.workshop`.
 BUILTIN_PIECE_DIGESTERS: Mapping[str, PieceDigester] = {
     "workshop.toml": digest_workshop_toml_piece,
     "toolroom.lock": digest_toolroom_lock_piece,
+    ".toml": digest_generic_toml_piece,
 }
 
 

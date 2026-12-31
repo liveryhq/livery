@@ -371,19 +371,29 @@ def _read_toml(path: Path, required: bool = False) -> dict[str, Any] | None:
 
 
 def _footman_table(path: Path, required: bool = False) -> dict[str, Any]:
-    """The settings in *path* — `[tool.<name>]` for a pyproject, the whole
+    """The settings in *path* - `[tool.<name>]` for a pyproject, the whole
     file for anything else. Empty dict if absent/unreadable.
 
     The table is this brand's (`[tool.acme]`), so two branded CLIs in one
     repo read their own settings instead of fighting over one table."""
-    data = _read_toml(path, required=required)
-    if data is None:
-        return {}
     if path.name == PYPROJECT:
+        if not required and not path.exists():
+            return {}
+        resolved = os.path.realpath(path)
+        piece = f"tool.{_paths.config_table()}"
+        sys.audit("livery.piece.begin", resolved)
+        try:
+            data = _read_toml(path, required=required)
+        finally:
+            sys.audit("livery.piece.end", resolved)
+        if data is None:
+            return {}
+        sys.audit("livery.piece.read", resolved, piece)
         tool = data.get("tool")
         table = tool.get(_paths.config_table()) if isinstance(tool, dict) else None
         return table if isinstance(table, dict) else {}
-    return data
+    data = _read_toml(path, required=required)
+    return {} if data is None else data
 
 
 def _dir_config(
@@ -725,10 +735,16 @@ def project_builtin(root: Path) -> tuple[str, ...]:
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
         return ()
+    resolved = os.path.realpath(pyproject)
+    sys.audit("livery.piece.begin", resolved)
     try:
         data = tomllib.loads(pyproject.read_text("utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return ()
+    finally:
+        sys.audit("livery.piece.end", resolved)
+    sys.audit("livery.piece.read", resolved, "project.dependencies")
+    sys.audit("livery.piece.read", resolved, "dependency-groups")
     declared: list[str] = []
     project = data.get("project")
     if isinstance(project, dict):

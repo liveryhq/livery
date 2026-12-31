@@ -5,13 +5,18 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from livery.extensions.python._interface import digest_python_source_piece
-from livery.workshop import PieceDigester, normalize_relpath, toml_section_digest
+from livery.workshop import (
+    PieceDigester,
+    TOMLDecodeError,
+    normalize_relpath,
+    parse_toml_text,
+    toml_section_digest,
+)
 
 
 def _norm_dist_name(name: str) -> str:
@@ -61,8 +66,8 @@ def digest_pyproject_piece(root: Path, path: str, piece: str, content: bytes) ->
     if piece not in ("interface", "dependency-names"):
         return toml_section_digest(content, piece)
     try:
-        data = tomllib.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        data = parse_toml_text(content.decode("utf-8"))
+    except (UnicodeDecodeError, TOMLDecodeError):
         return hashlib.sha256(content).hexdigest()
     project = data.get("project")
     proj_map = project if isinstance(project, Mapping) else {}

@@ -230,6 +230,19 @@ reads = [
 ]
 widens = [{ set = "graph" }]
 
+# Workshop, extensions, and root tasks.py must route TOML reads through
+# livery.workshop._toml so section accesses emit livery.piece.* audit events.
+[phases.lint.toml-reads]
+main = "livery.extensions.python._toml_reads:toml_reads"
+platform-independent = true
+
+[phases.lint.toml-reads.inputs]
+reads = [
+    { category = "source", suffixes = [".py"] },
+    { set = "tasks" },
+]
+widens = [{ set = "graph" }]
+
 # The root contract's [python] table.
 [contract.root.python]
 types = ["table"]
