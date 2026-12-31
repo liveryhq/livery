@@ -624,10 +624,10 @@ pub(crate) fn query_volume_cluster_size(path: &Path) -> u64 {
     let mut bytes_per_sector = 0u32;
     let mut free_clusters = 0u32;
     let mut total_clusters = 0u32;
-    // SAFETY: `root_buf` was populated with a NUL-terminated volume root path when
-    // `root_ok != 0`, and all four output `u32` pointers reference initialized stack storage.
-    #[expect(unsafe_code)]
     let space_ok = if root_ok != 0 {
+        // SAFETY: `root_buf` was populated with a NUL-terminated volume root path when
+        // `root_ok != 0`, and all four output `u32` pointers reference initialized stack storage.
+        #[expect(unsafe_code)]
         unsafe {
             GetDiskFreeSpaceW(
                 root_buf.as_ptr(),
