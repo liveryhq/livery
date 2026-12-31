@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use livery_os::{LockFile, LockOptions, process_alive, remove_sealed_all};
+use livery_os::{LockFile, LockOptions, process_alive, process_start_time, remove_sealed_all};
 
 static INTEGRATION_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -114,6 +114,7 @@ fn child_lock_holder_entrypoint_and_sigkill_crash_recovery() {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(!process_alive(child_pid));
+        assert_eq!(process_start_time(child_pid), None);
         let _ = child.wait().unwrap();
 
         let recovered = LockFile::acquire_with_token(

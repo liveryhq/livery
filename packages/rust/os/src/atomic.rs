@@ -541,12 +541,8 @@ fn apply_existing_file_perms(staging: &Path, perms: fs::Permissions) -> Result<(
         )?;
     }
     #[cfg(windows)]
-    if perms.readonly() {
-        map_io(
-            fs::set_permissions(staging, perms),
-            "AtomicFile::chmod",
-            staging,
-        )?;
+    {
+        let _ = (staging, perms);
     }
     Ok(())
 }
@@ -597,6 +593,15 @@ fn sys_rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
     crate::clone::check_zero_syscall(rc, io::Error::last_os_error())
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn finish_linux_renameat2(rc: i64, err: io::Error, einval: i32) -> io::Result<()> {
+    let rc_i32 = if rc == 0 { 0 } else { -1 };
+    if rc_i32 != 0 && err.raw_os_error() == Some(einval) {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    crate::clone::check_zero_syscall(rc_i32, err)
+}
+
 #[cfg(target_os = "linux")]
 fn sys_rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
@@ -615,12 +620,7 @@ fn sys_rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
             libc::RENAME_NOREPLACE,
         )
     };
-    let rc_i32 = if rc == 0 { 0 } else { -1 };
-    let err = io::Error::last_os_error();
-    if rc_i32 != 0 && err.raw_os_error() == Some(libc::EINVAL) {
-        return Err(io::Error::from(io::ErrorKind::Unsupported));
-    }
-    crate::clone::check_zero_syscall(rc_i32, err)
+    finish_linux_renameat2(rc, io::Error::last_os_error(), libc::EINVAL)
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]

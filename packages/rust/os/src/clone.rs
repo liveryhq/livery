@@ -11,19 +11,17 @@
 //! 4. Staged buffered byte copy (or direct copy inside an already-private [`AtomicDir`]).
 
 use std::fmt;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, test))]
 use std::fs::File;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-#[cfg(any(target_os = "linux", windows, test))]
-use crate::atomic::unlink_retry;
 use crate::atomic::{AtomicDir, AtomicFile, Durability, effective_parent};
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, test))]
 use crate::atomic::{
-    create_unique_staging, next_staging_path, publish_if_absent, validate_target_name,
+    create_unique_staging, next_staging_path, publish_if_absent, unlink_retry, validate_target_name,
 };
 use crate::error::{OsError, Result, map_io, map_io_pair};
 use crate::io::open_readonly_shared;
@@ -475,32 +473,35 @@ fn sys_clonefile_macos(src: &Path, dst: &Path) -> io::Result<()> {
     check_zero_syscall(rc, io::Error::last_os_error())
 }
 
-#[cfg(target_os = "linux")]
-fn try_platform_clone_file(
-    src: &Path,
+#[cfg(any(target_os = "linux", windows, test))]
+fn open_cow_staging_file(candidate: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(candidate)
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) fn stage_and_publish_cow_file(
     dst: &Path,
     src_meta: &fs::Metadata,
     mode: CloneMode,
-    src_dev: Option<u64>,
+    dev_id: Option<u64>,
+    is_unsupported: fn(Option<i32>) -> bool,
     cache: &CloneCache,
+    clone_into_staging: impl FnOnce(&Path, File) -> io::Result<()>,
 ) -> Result<bool> {
-    let src_file = open_readonly_shared(src)?;
-    let leaf = validate_target_name("clone_file::ficlone", dst)?;
+    let leaf = validate_target_name("clone_file::cow", dst)?;
     let parent = effective_parent(dst);
     let (staging, dst_file) = create_unique_staging(
-        "clone_file::ficlone_stage",
+        "clone_file::cow_stage",
         || next_staging_path(parent, leaf, "cow.part"),
-        |candidate| {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(candidate)
-        },
+        open_cow_staging_file,
     )?;
-    let ioctl_res = sys_ficlone_linux(&src_file, &dst_file);
-    drop(dst_file);
-    let cleaned = cleanup_created_cow_dst(ioctl_res, &staging, None);
-    let cloned = finish_cow_attempt(cleaned, dst, src_dev, is_posix_cow_unsupported_errno, cache)?;
+    let clone_res = clone_into_staging(&staging, dst_file);
+    let cleaned = cleanup_created_cow_dst(clone_res, &staging, None);
+    let cloned = finish_cow_attempt(cleaned, dst, dev_id, is_unsupported, cache)?;
     if !cloned {
         return Ok(false);
     }
@@ -512,6 +513,27 @@ fn try_platform_clone_file(
     let _ = unlink_retry(&staging);
     ensure_copy_created(published?, dst)?;
     Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+fn try_platform_clone_file(
+    src: &Path,
+    dst: &Path,
+    src_meta: &fs::Metadata,
+    mode: CloneMode,
+    src_dev: Option<u64>,
+    cache: &CloneCache,
+) -> Result<bool> {
+    let src_file = open_readonly_shared(src)?;
+    stage_and_publish_cow_file(
+        dst,
+        src_meta,
+        mode,
+        src_dev,
+        is_posix_cow_unsupported_errno,
+        cache,
+        |_staging, dst_file| sys_ficlone_linux(&src_file, &dst_file),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -569,47 +591,56 @@ fn volume_serial_of_handle(file: &File) -> Option<u64> {
     (ok != 0).then(|| u64::from(serial))
 }
 
+#[cfg(any(windows, test))]
+pub(crate) const fn cluster_size_from_win32(
+    root_ok: i32,
+    space_ok: i32,
+    sectors_per_cluster: u32,
+    bytes_per_sector: u32,
+) -> u64 {
+    if root_ok == 0 || space_ok == 0 {
+        return 4096;
+    }
+    let cluster = (sectors_per_cluster as u64).saturating_mul(bytes_per_sector as u64);
+    if cluster == 0 || !cluster.is_power_of_two() {
+        4096
+    } else {
+        cluster
+    }
+}
+
 #[cfg(windows)]
-fn query_volume_cluster_size(path: &Path) -> u64 {
+pub(crate) fn query_volume_cluster_size(path: &Path) -> u64 {
     use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
 
-    let Ok(wide) = crate::atomic::encode_win32_verbatim_path(path) else {
-        return 4096;
-    };
+    let wide = crate::atomic::encode_win32_verbatim_path(path).unwrap_or_else(|_| vec![0]);
     let mut root_buf = vec![0u16; wide.len() + 16];
     // SAFETY: `wide` is NUL-terminated UTF-16 and `root_buf` is writable UTF-16 storage
     // of length `root_buf.len()`.
     #[expect(unsafe_code)]
     let root_ok =
         unsafe { GetVolumePathNameW(wide.as_ptr(), root_buf.as_mut_ptr(), root_buf.len() as u32) };
-    if root_ok == 0 {
-        return 4096;
-    }
     let mut sectors_per_cluster = 0u32;
     let mut bytes_per_sector = 0u32;
     let mut free_clusters = 0u32;
     let mut total_clusters = 0u32;
-    // SAFETY: `root_buf` was populated with a NUL-terminated volume root path and all four
-    // output `u32` pointers reference initialized stack storage.
+    // SAFETY: `root_buf` was populated with a NUL-terminated volume root path when
+    // `root_ok != 0`, and all four output `u32` pointers reference initialized stack storage.
     #[expect(unsafe_code)]
-    let space_ok = unsafe {
-        GetDiskFreeSpaceW(
-            root_buf.as_ptr(),
-            &raw mut sectors_per_cluster,
-            &raw mut bytes_per_sector,
-            &raw mut free_clusters,
-            &raw mut total_clusters,
-        )
-    };
-    if space_ok == 0 {
-        return 4096;
-    }
-    let cluster = u64::from(sectors_per_cluster).saturating_mul(u64::from(bytes_per_sector));
-    if cluster == 0 || !cluster.is_power_of_two() {
-        4096
+    let space_ok = if root_ok != 0 {
+        unsafe {
+            GetDiskFreeSpaceW(
+                root_buf.as_ptr(),
+                &raw mut sectors_per_cluster,
+                &raw mut bytes_per_sector,
+                &raw mut free_clusters,
+                &raw mut total_clusters,
+            )
+        }
     } else {
-        cluster
-    }
+        0
+    };
+    cluster_size_from_win32(root_ok, space_ok, sectors_per_cluster, bytes_per_sector)
 }
 
 #[cfg(windows)]
@@ -635,68 +666,50 @@ fn try_platform_clone_file(
     }
 
     let cluster_size = query_volume_cluster_size(src);
-    let leaf = validate_target_name("clone_file::refs", dst)?;
-    let parent = effective_parent(dst);
-    let (staging, dst_file) = create_unique_staging(
-        "clone_file::refs_stage",
-        || next_staging_path(parent, leaf, "cow.part"),
-        |candidate| {
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(candidate)
-        },
-    )?;
-
     let src_handle = src_file.as_raw_handle();
-    let dst_handle = dst_file.as_raw_handle();
-    let clone_res = duplicate_extents_chunks(
-        src_meta.len(),
-        cluster_size,
-        REFS_MAX_CHUNK_BYTES,
-        |len| dst_file.set_len(len),
-        |off, count| {
-            let req = DUPLICATE_EXTENTS_DATA {
-                FileHandle: src_handle,
-                SourceFileOffset: off,
-                TargetFileOffset: off,
-                ByteCount: count,
-            };
-            let mut returned = 0u32;
-            // SAFETY: `dst_handle` and `src_handle` remain open for the call, `req` and
-            // `returned` are valid stack structs with exact byte sizes, and no output
-            // buffer or `OVERLAPPED` structure is used.
-            #[expect(unsafe_code)]
-            let ok = unsafe {
-                DeviceIoControl(
-                    dst_handle,
-                    FSCTL_DUPLICATE_EXTENTS_TO_FILE,
-                    (&raw const req).cast(),
-                    size_of::<DUPLICATE_EXTENTS_DATA>() as u32,
-                    ptr::null_mut(),
-                    0,
-                    &raw mut returned,
-                    ptr::null_mut(),
-                )
-            };
-            crate::qos::check_win_bool(ok, io::Error::last_os_error())
+    stage_and_publish_cow_file(
+        dst,
+        src_meta,
+        mode,
+        vol,
+        is_windows_cow_unsupported_code,
+        cache,
+        |_staging, dst_file| {
+            let dst_handle = dst_file.as_raw_handle();
+            duplicate_extents_chunks(
+                src_meta.len(),
+                cluster_size,
+                REFS_MAX_CHUNK_BYTES,
+                |len| dst_file.set_len(len),
+                |off, count| {
+                    let req = DUPLICATE_EXTENTS_DATA {
+                        FileHandle: src_handle,
+                        SourceFileOffset: off,
+                        TargetFileOffset: off,
+                        ByteCount: count,
+                    };
+                    let mut returned = 0u32;
+                    // SAFETY: `dst_handle` and `src_handle` remain open for the call, `req` and
+                    // `returned` are valid stack structs with exact byte sizes, and no output
+                    // buffer or `OVERLAPPED` structure is used.
+                    #[expect(unsafe_code)]
+                    let ok = unsafe {
+                        DeviceIoControl(
+                            dst_handle,
+                            FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+                            (&raw const req).cast(),
+                            size_of::<DUPLICATE_EXTENTS_DATA>() as u32,
+                            ptr::null_mut(),
+                            0,
+                            &raw mut returned,
+                            ptr::null_mut(),
+                        )
+                    };
+                    crate::qos::check_win_bool(ok, io::Error::last_os_error())
+                },
+            )
         },
-    );
-    drop(dst_file);
-    let cleaned = cleanup_created_cow_dst(clone_res, &staging, None);
-    let cloned = finish_cow_attempt(cleaned, dst, vol, is_windows_cow_unsupported_code, cache)?;
-    if !cloned {
-        return Ok(false);
-    }
-    if let Err(err) = apply_cloned_file_permissions(&staging, src_meta, mode, false) {
-        let _ = unlink_retry(&staging);
-        return Err(err);
-    }
-    let published = publish_if_absent(&staging, dst);
-    let _ = unlink_retry(&staging);
-    ensure_copy_created(published?, dst)?;
-    Ok(true)
+    )
 }
 
 pub(crate) fn try_hardlink_rung(src: &Path, dst: &Path) -> Result<bool> {

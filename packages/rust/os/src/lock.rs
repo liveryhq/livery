@@ -469,15 +469,21 @@ fn sys_process_alive(pid: u32) -> bool {
     classify_posix_kill(rc, errno, libc::EPERM, is_zombie)
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn live_start_from_linux_proc_stat(bytes: &[u8]) -> Option<u64> {
+    let (state, start) = parse_linux_proc_stat_bytes(bytes)?;
+    if state == b'Z' || state == b'X' {
+        None
+    } else {
+        Some(start)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn sys_process_start_time(pid: u32) -> Option<u64> {
     let _ = valid_posix_pid(pid)?;
     let raw = fs::read(format!("/proc/{pid}/stat")).ok()?;
-    let (state, start) = parse_linux_proc_stat_bytes(&raw)?;
-    if state == b'Z' || state == b'X' {
-        return None;
-    }
-    Some(start)
+    live_start_from_linux_proc_stat(&raw)
 }
 
 #[cfg(windows)]
@@ -735,32 +741,41 @@ pub(crate) fn open_lock_file_once(lock_path: &Path) -> io::Result<File> {
     )
 }
 
+pub(crate) fn classify_lock_lstat(
+    res: io::Result<fs::Metadata>,
+    lock_path: &Path,
+    permission_denied_is_absent: bool,
+) -> Result<Option<fs::Metadata>> {
+    match res {
+        Ok(pmeta) => Ok(Some(pmeta)),
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                || (permission_denied_is_absent
+                    && err.kind() == io::ErrorKind::PermissionDenied) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(OsError::io("LockFile::lstat", lock_path, err)),
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn locked_file_matches_path(file: &File, lock_path: &Path) -> Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let fmeta = map_io(file.metadata(), "LockFile::fstat", lock_path)?;
-    match fs::symlink_metadata(lock_path) {
-        Ok(pmeta) => Ok(!pmeta.file_type().is_symlink()
+    match classify_lock_lstat(fs::symlink_metadata(lock_path), lock_path, false)? {
+        Some(pmeta) => Ok(!pmeta.file_type().is_symlink()
             && fmeta.dev() == pmeta.dev()
             && fmeta.ino() == pmeta.ino()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(OsError::io("LockFile::lstat", lock_path, err)),
+        None => Ok(false),
     }
 }
 
 #[cfg(windows)]
 pub(crate) fn locked_file_matches_path(_file: &File, lock_path: &Path) -> Result<bool> {
-    match fs::symlink_metadata(lock_path) {
-        Ok(pmeta) => Ok(!pmeta.file_type().is_symlink()),
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            Ok(false)
-        }
-        Err(err) => Err(OsError::io("LockFile::lstat", lock_path, err)),
+    match classify_lock_lstat(fs::symlink_metadata(lock_path), lock_path, true)? {
+        Some(pmeta) => Ok(!pmeta.file_type().is_symlink()),
+        None => Ok(false),
     }
 }
 

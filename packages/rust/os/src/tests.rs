@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::atomic::sys_posix_fsync_fd;
 use crate::atomic::{
     MAX_FILENAME_BYTES, create_unique_staging, effective_parent, finish_claim_and_rename,
-    finish_dir_commit_new, finish_dir_fsync_result, finish_fullfsync_rc,
+    finish_dir_commit_new, finish_dir_fsync_result, finish_fullfsync_rc, finish_linux_renameat2,
     finish_noreplace_dir_rename, finish_noreplace_publish, finish_unlink_result,
     format_staging_filename, is_already_exists_link_err, is_hardlink_unsupported_err,
     is_noreplace_unsupported_err, is_windows_transient_io_err, is_windows_transient_lock_code,
@@ -19,12 +19,15 @@ use crate::atomic::{
     sleep_micros, sync_parent_dir, sync_tree_contents, truncate_utf8_bound, validate_target_name,
     win32_verbatim_wide,
 };
+#[cfg(windows)]
+use crate::clone::query_volume_cluster_size;
 use crate::clone::{
     CloneCache, PrivateDirClone, align_up_cluster, apply_cloned_file_permissions, bytes_to_cstring,
     check_zero_syscall, cleanup_created_cow_dst, clone_file_with_cache, clone_tree_with_cache,
-    duplicate_extents_chunks, ensure_copy_created, finish_cow_attempt, finish_hardlink_result,
-    is_posix_cow_unsupported_errno, is_windows_cow_unsupported_code,
+    cluster_size_from_win32, duplicate_extents_chunks, ensure_copy_created, finish_cow_attempt,
+    finish_hardlink_result, is_posix_cow_unsupported_errno, is_windows_cow_unsupported_code,
     materialise_file_in_private_dir, resolve_nonexistent_path, resolve_nonexistent_path_with,
+    stage_and_publish_cow_file,
 };
 use crate::error::map_io_pair;
 use crate::host::{
@@ -32,10 +35,11 @@ use crate::host::{
 };
 use crate::io::{read_exact_at_with, retry_interrupted};
 use crate::lock::{
-    MAX_LOCK_TOKEN_LEN, acquire_kernel_lock_with, classify_macos_bsdinfo_status,
-    classify_posix_kill, classify_try_lock_err, classify_win_exit_code, classify_win_open_null,
-    compute_lock_sleep, decode_lock_record_slice, encode_lock_record_slice, finish_win_times,
-    is_windows_sharing_violation_err, locked_file_matches_path, macos_start_time_from_bsdinfo,
+    MAX_LOCK_TOKEN_LEN, acquire_kernel_lock_with, classify_lock_lstat,
+    classify_macos_bsdinfo_status, classify_posix_kill, classify_try_lock_err,
+    classify_win_exit_code, classify_win_open_null, compute_lock_sleep, decode_lock_record_slice,
+    encode_lock_record_slice, finish_win_times, is_windows_sharing_violation_err,
+    live_start_from_linux_proc_stat, locked_file_matches_path, macos_start_time_from_bsdinfo,
     open_lock_file_once, parse_linux_proc_stat_bytes, parse_linux_proc_stat_start_time,
     parse_u64_decimal, valid_posix_pid, validate_lock_token,
 };
@@ -479,6 +483,19 @@ fn atomic_file_durability_if_absent_drop_and_helpers() {
     assert_eq!(
         win32_verbatim_wide(&"\\\\.\\pipe\\foo".encode_utf16().collect::<Vec<_>>()),
         to_u16_nul("\\\\.\\pipe\\foo")
+    );
+    finish_linux_renameat2(0, io::Error::other("ignored"), 22).unwrap();
+    assert_eq!(
+        finish_linux_renameat2(-1, io::Error::from_raw_os_error(22), 22)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        finish_linux_renameat2(-1, io::Error::from_raw_os_error(17), 22)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(17)
     );
 
     // Permission preservation across `AtomicFile` and `atomic_write` (`0o600` and `0o400`).
@@ -1959,6 +1976,97 @@ fn four_tier_clone_file_clone_tree_and_capability_cache() {
         .unwrap(),
         MadeRung::Copy
     );
+
+    // Direct coverage of `cluster_size_from_win32` and `stage_and_publish_cow_file`.
+    assert_eq!(cluster_size_from_win32(0, 1, 8, 512), 4096);
+    assert_eq!(cluster_size_from_win32(1, 0, 8, 512), 4096);
+    assert_eq!(cluster_size_from_win32(1, 1, 0, 512), 4096);
+    assert_eq!(cluster_size_from_win32(1, 1, 3, 512), 4096);
+    assert_eq!(cluster_size_from_win32(1, 1, 128, 512), 65_536);
+    #[cfg(windows)]
+    assert_eq!(
+        query_volume_cluster_size(Path::new("\\\\?\\InvalidVolume:\\nope")),
+        4096
+    );
+
+    let stage_cache = CloneCache::new();
+    let cow_ok_dst = dir.path().join("staged-cow-ok.bin");
+    assert!(
+        stage_and_publish_cow_file(
+            &cow_ok_dst,
+            &sealed_meta,
+            CloneMode::Writable,
+            Some(77),
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |_st, mut f| f.write_all(b"cow-staged"),
+        )
+        .unwrap()
+    );
+    assert_eq!(fs::read(&cow_ok_dst).unwrap(), b"cow-staged");
+
+    let cow_unsup_dst = dir.path().join("staged-cow-unsup.bin");
+    assert!(
+        !stage_and_publish_cow_file(
+            &cow_unsup_dst,
+            &sealed_meta,
+            CloneMode::ReadOnly,
+            Some(88),
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |_st, _f| Err(io::Error::from_raw_os_error(1)),
+        )
+        .unwrap()
+    );
+    assert!(stage_cache.is_unsupported(88));
+
+    let cow_chmod_fail_dst = dir.path().join("staged-cow-chmod-fail.bin");
+    assert_eq!(
+        stage_and_publish_cow_file(
+            &cow_chmod_fail_dst,
+            &sealed_meta,
+            CloneMode::Writable,
+            Some(99),
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |st, f| {
+                drop(f);
+                fs::remove_file(st)?;
+                Ok(())
+            },
+        )
+        .unwrap_err()
+        .code(),
+        "io"
+    );
+    assert_eq!(
+        stage_and_publish_cow_file(
+            Path::new("/"),
+            &sealed_meta,
+            CloneMode::ReadOnly,
+            None,
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |_st, _f| Ok(()),
+        )
+        .unwrap_err()
+        .code(),
+        "invalid_path"
+    );
+    assert_eq!(
+        stage_and_publish_cow_file(
+            &dir.path().join("missing-cow-parent").join("leaf.bin"),
+            &sealed_meta,
+            CloneMode::ReadOnly,
+            None,
+            is_windows_cow_unsupported_code,
+            &stage_cache,
+            |_st, _f| Ok(()),
+        )
+        .unwrap_err()
+        .code(),
+        "io"
+    );
 }
 
 #[test]
@@ -1983,6 +2091,14 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
 
     let evil_stat =
         "42 (we (ir) d ) name) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 554433\r\n";
+    assert_eq!(
+        live_start_from_linux_proc_stat(normal_stat.as_bytes()),
+        Some(778_899)
+    );
+    assert_eq!(live_start_from_linux_proc_stat(evil_stat.as_bytes()), None);
+    let dead_stat = "42 (dead) X 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 554433\n";
+    assert_eq!(live_start_from_linux_proc_stat(dead_stat.as_bytes()), None);
+    assert_eq!(live_start_from_linux_proc_stat(b"malformed"), None);
     assert_eq!(
         parse_linux_proc_stat_bytes(evil_stat.as_bytes()),
         Some((b'Z', 554_433))
@@ -2257,6 +2373,31 @@ fn process_liveness_start_time_parser_and_token_lockfile_recovery() {
     assert!(locked_file_matches_path(&probe_file, &probe_path).unwrap());
     fs::remove_file(&probe_path).unwrap();
     assert!(!locked_file_matches_path(&probe_file, &probe_path).unwrap());
+    assert_eq!(
+        locked_file_matches_path(&probe_file, Path::new("invalid\0lock"))
+            .unwrap_err()
+            .code(),
+        "io"
+    );
+    assert!(
+        classify_lock_lstat(
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "del")),
+            &probe_path,
+            true,
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        classify_lock_lstat(
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+            &probe_path,
+            false,
+        )
+        .unwrap_err()
+        .code(),
+        "io"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
