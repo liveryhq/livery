@@ -668,6 +668,18 @@ macos-x64 = "sha256:b821494c5af44cb56563093664d9d1c1d248c095884bad97f147a86237cd
 windows-arm64 = "sha256:707455c818fe1c2d2359d9cc4811edcb9bcbd7faf66c7013bad761879cb7e953"
 windows-x64 = "sha256:33e89b49f6411dc4b3adb365482a54917e73db61c7bb826b78db0a593d88c03d"
 
+[tools.rust_std_wasm32_unknown_unknown]
+version = "1.100.1"
+source = "packages/toolroom-registry/records"
+
+[tools.rust_std_wasm32_unknown_unknown.hosts]
+linux-arm64 = "sha256:2c9404420a1e78de70403993d6fc04648e54b6917e588b1d3e44d7cca46cc112"
+linux-x64 = "sha256:2c9404420a1e78de70403993d6fc04648e54b6917e588b1d3e44d7cca46cc112"
+macos-arm64 = "sha256:2c9404420a1e78de70403993d6fc04648e54b6917e588b1d3e44d7cca46cc112"
+macos-x64 = "sha256:2c9404420a1e78de70403993d6fc04648e54b6917e588b1d3e44d7cca46cc112"
+windows-arm64 = "sha256:2c9404420a1e78de70403993d6fc04648e54b6917e588b1d3e44d7cca46cc112"
+windows-x64 = "sha256:2c9404420a1e78de70403993d6fc04648e54b6917e588b1d3e44d7cca46cc112"
+
 [tools.ty]
 version = "1.0.0"
 source = "packages/toolroom-registry/records"

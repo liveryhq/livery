@@ -1,0 +1,24 @@
+{
+  "scenarios": [
+    {
+      "name": "batch-commit-refs-is-atomic-within-single-namespace",
+      "policy": {"mutation": "volatile", "merge": "lww", "history": "full", "durability": "os"},
+      "steps": [
+        {"op": "set_refs", "updates": {"a": "va", "b": "vb"}},
+        {"op": "get", "key": "a", "expect_blob": "va"},
+        {"op": "get", "key": "b", "expect_blob": "vb"}
+      ]
+    },
+    {
+      "name": "concurrent-base-version-commits-merge-non-overlapping-keys",
+      "policy": {"mutation": "volatile", "merge": "conflict", "history": "full", "durability": "os"},
+      "steps": [
+        {"op": "set", "key": "seed", "blob": "v0", "save_base": true},
+        {"op": "set", "key": "left", "blob": "vl"},
+        {"op": "set_from_base", "key": "right", "blob": "vr"},
+        {"op": "get", "key": "left", "expect_blob": "vl"},
+        {"op": "get", "key": "right", "expect_blob": "vr"}
+      ]
+    }
+  ]
+}

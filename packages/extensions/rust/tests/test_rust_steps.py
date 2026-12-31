@@ -16,11 +16,10 @@ import livery.extensions.rust as rust
 import livery.footman as footman
 from livery.extensions.rust import _steps
 from livery.footman import Failed
-from livery.toolroom import Home, Record, Store, StoreError, resolve
 from livery.workshop import Package, PhaseContext, tool_receipts
 from livery.workshop import _steps as registry
 from livery.workshop._steps import StepRecord, steps_by_name
-from livery.workshop.testing import CLAUSES, Clause, Subject
+from livery.workshop.testing import CLAUSES, Clause, Subject, materialise_test_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -73,38 +72,12 @@ def _make_crate(
 
 
 def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
-    """Provision pinned ``rust`` from the local toolroom store if available."""
-    from livery.workshop import store_home
-
-    home: Home = store_home()
-    store = Store(home, offline=False)
-    record = Record.load(
-        REPO_ROOT / "packages" / "toolroom-registry" / "records" / "rust.jsonl"
-    )
-    deployment = resolve(record, "1.100.1", store.host)
-    assert deployment is not None
+    """Provision pinned ``rust`` from the workspace `.toolroom` without network I/O."""
+    root.mkdir(parents=True, exist_ok=True)
     try:
-        ensured = store.supply("rust", record.kind, "1.100.1", deployment)
-    except (StoreError, OSError):
+        materialise_test_env(root, REPO_ROOT, ("rust",), offline=True)
+    except Failed:
         return False
-    from livery.toolroom import Env, ToolReceipt
-
-    receipt = ToolReceipt(
-        tool="rust",
-        version="1.100.1",
-        host=store.host,
-        kind="download",
-        mode="path",
-        digest=str(deployment.digest()),
-        tool_dir=str(ensured.tool_dir),
-        paths=tuple(str(p) for p in ensured.paths),
-        env=ensured.env,
-        entry_points=tuple(deployment.entry_points),
-        source="store",
-        answered="",
-        stamp=None,
-    )
-    Env.for_project(root).write_receipts({"rust": receipt}, host=store.host)
     monkeypatch.setenv("CARGO_HOME", str(root / ".cargo-home"))
     return True
 
@@ -535,3 +508,198 @@ def test_live_build_cargo_and_lint_rustdoc_catches_broken_link_and_missing_docs(
     )
     _steps.lint_rustdoc(PhaseContext(root=tmp_path, packages=(pkg,)))
     assert tool_receipts(tmp_path)["rust"].version == "1.100.1"
+
+
+def _try_provision_rust_with_wasm(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """Provision ``rust`` and ``rust_std_wasm32_unknown_unknown`` offline."""
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        materialise_test_env(
+            root,
+            REPO_ROOT,
+            ("rust", "rust_std_wasm32_unknown_unknown"),
+            offline=True,
+        )
+    except Failed:
+        return False
+    monkeypatch.setenv("CARGO_HOME", str(root / ".cargo-home"))
+    return True
+
+
+def test_cross_target_contract_parsing_and_missing_stdlib_refusals(
+    tmp_path: Path, registered: None
+) -> None:
+    """Verify `[rust] targets` parsing variants and missing target stdlib refusal."""
+    from livery.workshop._contract import unjudged
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        WS_CONTRACT + '\n[toolchain.rust]\ntargets = ["wasm32-unknown-unknown"]\n',
+        encoding="utf-8",
+    )
+
+    # 1. Package without [rust] targets inherits [toolchain.rust] targets.
+    pkg_inherit_dir = root / "packages" / "inherit-rs"
+    _make_crate(pkg_inherit_dir, crate_name="inherit-rs", lib_rs="pub fn f() {}\n")
+    pkg_inherit = Package(
+        pkg_inherit_dir, "packages/inherit-rs", "inherit-rs", (), extensions=("rust",)
+    )
+    assert _steps._package_cross_targets(root, pkg_inherit) == (
+        _steps._CrossTargetSpec(target="wasm32-unknown-unknown"),
+    )
+
+    # 2. Package with string and table targets overrides workspace targets.
+    pkg_custom_dir = root / "packages" / "custom-rs"
+    _make_crate(pkg_custom_dir, crate_name="custom-rs", lib_rs="pub fn g() {}\n")
+    (pkg_custom_dir / "workshop.toml").write_text(
+        "[rust]\n"
+        "targets = [\n"
+        '    "wasm32-unknown-unknown",\n'
+        '    "",\n'
+        '    { target = "wasm32-unknown-unknown", no-default-features = true,'
+        ' features = ["blake3", ""] },\n'
+        "]\n",
+        encoding="utf-8",
+    )
+    pkg_custom = Package(
+        pkg_custom_dir, "packages/custom-rs", "custom-rs", (), extensions=("rust",)
+    )
+    assert _steps._package_cross_targets(root, pkg_custom) == (
+        _steps._CrossTargetSpec(target="wasm32-unknown-unknown"),
+        _steps._CrossTargetSpec(
+            target="wasm32-unknown-unknown",
+            no_default_features=True,
+            features=("blake3",),
+        ),
+    )
+
+    # 3. Table entry missing non-empty 'target' triple refuses clearly.
+    pkg_bad_dir = root / "packages" / "bad-rs"
+    _make_crate(pkg_bad_dir, crate_name="bad-rs", lib_rs="pub fn h() {}\n")
+    (pkg_bad_dir / "workshop.toml").write_text(
+        '[[rust.targets]]\ntarget = "  "\n',
+        encoding="utf-8",
+    )
+    pkg_bad = Package(
+        pkg_bad_dir, "packages/bad-rs", "bad-rs", (), extensions=("rust",)
+    )
+    with pytest.raises(
+        Failed,
+        match=r"packages/bad-rs/workshop\.toml: \[\[rust\.targets\]\] entry requires",
+    ):
+        _steps._package_cross_targets(root, pkg_bad)
+    (pkg_bad_dir / "workshop.toml").unlink()
+
+    # 4. Unjudged non-str/dict entry in targets list is ignored cleanly.
+    pkg_raw_dir = root / "packages" / "raw-rs"
+    _make_crate(pkg_raw_dir, crate_name="raw-rs", lib_rs="pub fn r() {}\n")
+    pkg_raw = Package(
+        pkg_raw_dir, "packages/raw-rs", "raw-rs", (), extensions=("rust",)
+    )
+    with unjudged():
+        (pkg_raw_dir / "workshop.toml").write_text(
+            '[rust]\ntargets = [123, "wasm32-unknown-unknown"]\n',
+            encoding="utf-8",
+        )
+        assert _steps._package_cross_targets(root, pkg_raw) == (
+            _steps._CrossTargetSpec(target="wasm32-unknown-unknown"),
+        )
+    (pkg_raw_dir / "workshop.toml").unlink()
+
+    # 5. Explicit --target in extra_args skips automatic cross-target checks,
+    #    and missing lib/rustlib/<triple> on a real sysroot layout refuses teaching
+    #    rust_std_<triple>.
+    fake_sysroot = tmp_path / "sysroot"
+    (fake_sysroot / "bin").mkdir(parents=True)
+    (fake_sysroot / "lib" / "rustlib" / "host-only").mkdir(parents=True)
+    fake_cargo = fake_sysroot / "bin" / "cargo"
+    fake_cargo.write_text("", encoding="utf-8")
+
+    _steps._check_cross_targets(
+        root,
+        fake_cargo,
+        (),
+        (pkg_inherit,),
+        extra_args=("--target=wasm32-unknown-unknown",),
+    )
+    with pytest.raises(
+        Failed,
+        match=r"add 'rust_std_wasm32_unknown_unknown' to \[toolroom\] requires",
+    ):
+        _steps._check_cross_targets(
+            root, fake_cargo, (), (pkg_inherit, pkg_custom), extra_args=()
+        )
+
+
+def test_live_build_cargo_verifies_wasm32_unknown_unknown_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+) -> None:
+    """Live `build.cargo` compiles host and `wasm32-unknown-unknown` targets."""
+    if not _try_provision_rust_with_wasm(tmp_path, monkeypatch):
+        pytest.skip(
+            "rust or rust_std_wasm32_unknown_unknown 1.100.1 unavailable in store"
+        )
+
+    (tmp_path / "workshop.toml").write_text(WS_CONTRACT, encoding="utf-8")
+    wasm_pkg_dir = tmp_path / "packages" / "wasm-rs"
+    _make_crate(
+        wasm_pkg_dir,
+        crate_name="wasm-rs",
+        lib_rs=(
+            '#[cfg(all(target_arch = "wasm32", not(feature = "extra")))]\n'
+            'compile_error!("expected extra feature on wasm32");\n\n'
+            "pub fn sum(a: u32, b: u32) -> u32 { a + b }\n"
+        ),
+        extra_toml=(
+            '\n[features]\ndefault = ["host-only"]\nhost-only = []\nextra = []\n'
+        ),
+    )
+    (wasm_pkg_dir / "workshop.toml").write_text(
+        "[[rust.targets]]\n"
+        'target = "wasm32-unknown-unknown"\n'
+        "no-default-features = true\n"
+        'features = ["extra"]\n',
+        encoding="utf-8",
+    )
+    sibling_dir = tmp_path / "packages" / "wasm-sib"
+    _make_crate(
+        sibling_dir,
+        crate_name="wasm-sib",
+        lib_rs="pub fn double(x: u32) -> u32 { x * 2 }\n",
+    )
+    (sibling_dir / "workshop.toml").write_text(
+        '[rust]\ntargets = ["wasm32-unknown-unknown"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "Cargo.toml").write_text(
+        '[workspace]\nresolver = "2"\n'
+        'members = ["packages/wasm-rs", "packages/wasm-sib"]\n',
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [str(rust.resolve_rust_tool(tmp_path, "cargo")), "generate-lockfile"],
+        cwd=tmp_path,
+        env=rust.rust_env(tmp_path),
+        check=True,
+    )
+
+    pkg1 = Package(
+        wasm_pkg_dir, "packages/wasm-rs", "wasm-rs", (), extensions=("rust",)
+    )
+    pkg2 = Package(
+        sibling_dir, "packages/wasm-sib", "wasm-sib", (), extensions=("rust",)
+    )
+    _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg1, pkg2)))
+
+    # Breaking wasm32-only code fails `build.cargo` on the wasm32 target pass.
+    (wasm_pkg_dir / "src" / "lib.rs").write_text(
+        '#[cfg(target_arch = "wasm32")]\n'
+        'compile_error!("broken on wasm32");\n'
+        "pub fn sum(a: u32, b: u32) -> u32 { a + b }\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        Failed, match=r"cargo check --target wasm32-unknown-unknown exited"
+    ):
+        _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg1,)))

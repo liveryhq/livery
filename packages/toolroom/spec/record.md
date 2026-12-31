@@ -7,7 +7,7 @@ history, per-host artifact deployments, and optional CLI surface deltas.
 ## Line kinds
 
 1. **Line 1: Tool axis**: one JSON object with `name`, `description`,
-   `kind`, `min_version`, `hosts`, and optional `argv`, `package`,
+   `kind`, `min_version`, `hosts`, and optional `extends`, `argv`, `package`,
    `runtime`, `mode`, `version_args`, `prime`, `verify`,
    `allowed_origins`, `layout`, and `host_layouts`.
 2. **Version lines**: one JSON object per version in ascending
@@ -71,6 +71,13 @@ executable detects glibc hosts accurately.
   base command prefix for the tool (omitted when equal to the default
   `(name.replace("_", "-"),)`). Malformed values refuse with
   `RecordError(code="invalid_argv")`.
+- `extends`: optional tool identifier (`^[a-z][a-z0-9_]*$`, distinct from
+  `name`) allowed only on `kind == "download"` records with `mode` omitted
+  or `"none"` and no `paths`, `entry_points`, or `$package` `env` values.
+  Names a standalone (`extends == ""`) `kind == "download"` base tool whose
+  content-addressed Strongroom tree this component overlays at the exact
+  same locked version. Violations refuse with
+  `RecordError(code="invalid_extends")`.
 - `verify`: optional tool-level object declaring the upstream
   verification rule enforced by the registry at ingestion time. Must
   carry `method` in `VERIFY_METHODS`.
@@ -138,8 +145,11 @@ Rules:
 - A more specific layer MUST NOT restate a field with the exact value it
   already inherits from a less specific layer (refused as redundant).
 - Every host of every version MUST resolve to a complete deployment:
-  - For `mode == "none"`, at least one of `paths`, `entry_points`, or an
-    `env` value referencing `$package` must exist.
+  - For an `extends` overlay, `paths`, `entry_points`, and `$package`
+    `env` values must all be empty (the overlay merges into its base
+    tool's view).
+  - For standalone `mode == "none"`, at least one of `paths`,
+    `entry_points`, or an `env` value referencing `$package` must exist.
   - Otherwise, at least one `entry_point` must be declared, and if
     `entry_points` is non-empty, `paths` must also be declared.
 

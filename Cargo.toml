@@ -6,6 +6,7 @@ members = [
     "packages/python/os",
     "packages/rust/cbor",
     "packages/rust/os",
+    "packages/rust/strongroom",
 ]
 exclude = [".workshop"]
 

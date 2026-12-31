@@ -1,0 +1,40 @@
+# Seeded from the rust-library preset at birth; this file is the
+# workspace's own. Edit it directly: nothing rewrites it.
+[package]
+name = "livery-strongroom"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Content-addressed storage engine, Prolly maps, and zero-copy views for Livery."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+authors = ["Willem Kokke <mail@willem.net>"]
+repository = "https://github.com/liveryhq/livery"
+homepage = "https://livery.sh"
+keywords = ["cas", "content-addressed", "cbor", "prolly-tree", "storage"]
+categories = ["Database implementations", "Filesystem"]
+exclude = ["workshop.toml", ".workshop-rendered", "cliff.toml", "docs/"]
+
+[features]
+default = ["fs", "http", "blake3", "zstd"]
+blake3 = ["dep:blake3"]
+fs = ["dep:livery-os"]
+http = ["dep:ureq"]
+zstd = ["dep:zstd", "dep:zstd-safe"]
+
+[lints]
+workspace = true
+
+[dependencies]
+blake3 = { version = "1.5", optional = true }
+livery-cbor = { path = "../cbor", version = "0.4.0" }
+livery-os = { path = "../os", version = "0.1.0", optional = true }
+ruzstd = "0.8"
+sha2 = "0.10"
+unicode-normalization = "=0.1.24"
+ureq = { version = "3", optional = true }
+zstd = { version = "0.13", optional = true }
+zstd-safe = { version = "7.2", optional = true }
+
+[dev-dependencies]
+serde_json = "1"

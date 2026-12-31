@@ -120,6 +120,14 @@ def test_committed_toolroom_records_match_schema_and_resolve() -> None:
             for host in record.hosts_of(version):
                 deployment = resolve(record, version, host)
                 assert deployment.url and deployment.sha256, (name, version, host)
+                if record.extends:
+                    assert record.extends in names, (name, record.extends)
+                    assert (
+                        not deployment.paths
+                        and not deployment.entry_points
+                        and not deployment.env
+                    ), (name, version)
+                    continue
                 if record.kind == "download" and not deployment.entry_points:
                     assert deployment.env and not deployment.paths, (name, version)
                     continue

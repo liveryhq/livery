@@ -1273,3 +1273,9 @@
 {"host": "macos-x64", "published_at": "2026-11-11T02:19:00Z", "sha256": "2c1e5cd3be644005d27543d7d83a32dbba36eb285bc12678818709938a63a988", "tool": "typos", "version": "1.52.2"}
 {"host": "windows-arm64", "published_at": "2026-11-11T02:19:00Z", "sha256": "02e5999a19d090eeb48b6b4b74cba939e38de1e56507c48d4ce9b61ab976bc9f", "tool": "typos", "version": "1.52.2"}
 {"host": "windows-x64", "published_at": "2026-11-11T02:19:00Z", "sha256": "ab79036832cea0f2a21aa947731d39512250cc0f7a6a2f6add26262738a8cc11", "tool": "typos", "version": "1.52.2"}
+{"host": "linux-arm64", "published_at": "", "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1", "tool": "rust_std_wasm32_unknown_unknown", "version": "1.100.1"}
+{"host": "linux-x64", "published_at": "", "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1", "tool": "rust_std_wasm32_unknown_unknown", "version": "1.100.1"}
+{"host": "macos-arm64", "published_at": "", "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1", "tool": "rust_std_wasm32_unknown_unknown", "version": "1.100.1"}
+{"host": "macos-x64", "published_at": "", "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1", "tool": "rust_std_wasm32_unknown_unknown", "version": "1.100.1"}
+{"host": "windows-arm64", "published_at": "", "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1", "tool": "rust_std_wasm32_unknown_unknown", "version": "1.100.1"}
+{"host": "windows-x64", "published_at": "", "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1", "tool": "rust_std_wasm32_unknown_unknown", "version": "1.100.1"}

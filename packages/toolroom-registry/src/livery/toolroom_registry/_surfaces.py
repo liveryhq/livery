@@ -503,6 +503,8 @@ def _assemble(record: Record, readings: list[_Reading]) -> Record:
         verify=dict(record.verify),
         allowed_origins=record.allowed_origins,
         version_args=record.version_args,
+        argv=record.argv,
+        extends=record.extends,
     )
 
 

@@ -1,0 +1,115 @@
+{
+  "cases": [
+    {
+      "name": "percent",
+      "raw": "100%",
+      "escaped": "100%25"
+    },
+    {
+      "name": "colon-and-star",
+      "raw": "a:b*c",
+      "escaped": "a%3Ab%2Ac"
+    },
+    {
+      "name": "trailing-dot",
+      "raw": "file.",
+      "escaped": "file%2E"
+    },
+    {
+      "name": "trailing-space",
+      "raw": "file ",
+      "escaped": "file%20"
+    },
+    {
+      "name": "windows-reserved",
+      "raw": "CON.txt",
+      "escaped": "%43ON.txt"
+    },
+    {
+      "name": "windows-reserved-conin",
+      "raw": "CONIN$",
+      "escaped": "%43ONIN$"
+    },
+    {
+      "name": "windows-reserved-conout",
+      "raw": "CONOUT$.txt",
+      "escaped": "%43ONOUT$.txt"
+    },
+    {
+      "name": "windows-reserved-trailing-space",
+      "raw": "CON .txt",
+      "escaped": "%43ON .txt"
+    },
+    {
+      "name": "control-char",
+      "raw": "a\tb",
+      "escaped": "a%09b"
+    }
+  ],
+  "sibling_cases": [
+    {
+      "names": [
+        "README.md",
+        "readme.md"
+      ],
+      "mapping": {
+        "README.md": "%52%45%41%44%4D%45.md",
+        "readme.md": "readme.md"
+      }
+    },
+    {
+      "names": [
+        "\u03c2.txt",
+        "\u03c3.txt"
+      ],
+      "mapping": {
+        "\u03c2.txt": "%CF%82.txt",
+        "\u03c3.txt": "\u03c3.txt"
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "name": "empty",
+      "escaped": "",
+      "code": "invalid_escape"
+    },
+    {
+      "name": "truncated-percent",
+      "escaped": "abc%2",
+      "code": "invalid_escape"
+    },
+    {
+      "name": "lowercase-hex",
+      "escaped": "abc%2f",
+      "code": "invalid_escape"
+    },
+    {
+      "name": "escaped-nul",
+      "escaped": "a%00b",
+      "code": "invalid_escape"
+    },
+    {
+      "name": "escaped-slash",
+      "escaped": "a%2Fb",
+      "code": "invalid_escape"
+    },
+    {
+      "name": "invalid-utf8",
+      "escaped": "%FF",
+      "code": "invalid_utf8"
+    }
+  ],
+  "escape_refusals": [
+    {
+      "name": "percent-expanded-over-255",
+      "raw": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+      "code": "name_too_long"
+    },
+    {
+      "name": "lone-surrogate",
+      "raw": "\ud800",
+      "code": "invalid_utf8"
+    }
+  ]
+}

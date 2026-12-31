@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -454,6 +454,7 @@ def with_runtimes(
         for label, dep in (
             ("runtime", runtime_of(listed)),
             ("installer", installer_of(listed)),
+            ("base", listed.extends),
         ):
             if not dep or dep in unscoped_required:
                 continue
@@ -556,9 +557,56 @@ def resolve_lock(
         if isinstance(env_tools, Mapping)
         else dict.fromkeys(env_tools, "")
     )
+    overlays_by_base: dict[str, list[str]] = {}
+    for ext_name in sorted(by_tool):
+        if ext_name not in catalogue.tools:
+            continue
+        ext_listed = catalogue.listed(ext_name)
+        if not ext_listed.extends:
+            continue
+        base_name = ext_listed.extends
+        if ext_name in env_map or base_name in env_map:
+            raise LockError(
+                f"{ext_name}: extends overlay and its base {base_name!r} cannot"
+                " use env_tools",
+                code="invalid_config",
+            )
+        ext_wants = by_tool[ext_name]
+        if base_name not in catalogue.tools:
+            if any(not w.optional for w in ext_wants):
+                raise LockError(
+                    f"{base_name}: unknown base tool extended by {ext_name}",
+                    code="unknown_tool",
+                )
+            continue
+        base_listed = catalogue.listed(base_name)
+        if base_listed.kind != "download" or base_listed.extends:
+            raise LockError(
+                f"{ext_name}: base tool {base_name!r} must be a standalone"
+                " 'download' record",
+                code="invalid_config",
+            )
+        overlays_by_base.setdefault(base_name, []).append(ext_name)
+        base_reqs = by_tool.setdefault(base_name, [])
+        existing_keys = {(r.scope, r.optional) for r in base_reqs}
+        for req in ext_wants:
+            if (req.scope, req.optional) not in existing_keys:
+                existing_keys.add((req.scope, req.optional))
+                base_reqs.append(
+                    Requirement(
+                        base_name,
+                        scope=req.scope,
+                        optional=req.optional,
+                        site=f"base of {ext_name}",
+                    )
+                )
     tools: dict[str, Locked] = {}
     notes: list[str] = []
-    for name in sorted(by_tool):
+    ordered_names = sorted(
+        by_tool,
+        key=lambda n: (bool(n in catalogue.tools and catalogue.tools[n].extends), n),
+    )
+    for name in ordered_names:
         wants = by_tool[name]
         required = [want for want in wants if not want.optional]
         must = tuple(
@@ -587,7 +635,54 @@ def resolve_lock(
         is_env = name in env_map
         env_version = env_map.get(name, "")
         held = keep.tools.get(name) if keep and name not in moving else None
-        if is_env and env_version:
+        if listed.extends:
+            base_name = listed.extends
+            base_locked = tools.get(base_name)
+            if base_locked is None:
+                notes.append(
+                    f"{name}: optional, and base tool {base_name} was left out;"
+                    " left out"
+                )
+                continue
+            version = base_locked.version
+            base_hosts = base_locked.on or locked_hosts
+            if required:
+                reach = (
+                    *must,
+                    *(
+                        host
+                        for host in may
+                        if host in base_hosts
+                        and _resolves(listed, version, (host,), max_glibc=max_glibc)
+                    ),
+                )
+            else:
+                version_ok = (
+                    version in listed.versions
+                    and not listed.yanked.get(version)
+                    and all(want.satisfied_by(version) for want in wants)
+                    and (
+                        (held is not None and held.version == version)
+                        or _within_cutoff(listed, version, cutoff)
+                    )
+                )
+                reach = (
+                    tuple(
+                        host
+                        for host in may
+                        if host in base_hosts
+                        and _resolves(listed, version, (host,), max_glibc=max_glibc)
+                    )
+                    if version_ok
+                    else ()
+                )
+                if not reach:
+                    notes.append(
+                        f"{name}: optional, and base {base_name} {version} has no"
+                        f" matching overlay on {', '.join(may)}; left out"
+                    )
+                    continue
+        elif is_env and env_version:
             if not all(want.satisfied_by(env_version) for want in wants):
                 if not required:
                     notes.append(
@@ -608,17 +703,66 @@ def resolve_lock(
             version = env_version
             reach = (*must, *may)
         else:
-            if required:
-                version = (
-                    held.version
-                    if held is not None
-                    and _eligible(
-                        listed, held.version, wants, must, max_glibc=max_glibc
-                    )
-                    else _newest(
-                        listed, wants, must, cutoff=cutoff, max_glibc=max_glibc
-                    )
+            req_overlays: list[tuple[Listed, list[Requirement], tuple[str, ...]]] = []
+            for ext_name in overlays_by_base.get(name, ()):
+                ext_wants = by_tool[ext_name]
+                ext_req = [w for w in ext_wants if not w.optional]
+                ext_must = tuple(
+                    h
+                    for h in locked_hosts
+                    if any(h in w.on(locked_hosts) for w in ext_req)
                 )
+                if ext_must:
+                    req_overlays.append(
+                        (catalogue.listed(ext_name), ext_wants, ext_must)
+                    )
+            if required:
+                if req_overlays:
+                    keep_ok = (
+                        held is not None
+                        and _eligible(
+                            listed, held.version, wants, must, max_glibc=max_glibc
+                        )
+                        and all(
+                            ov_listed.name not in moving
+                            and (
+                                keep is None
+                                or keep.tools.get(ov_listed.name) is None
+                                or keep.tools[ov_listed.name].version == held.version
+                            )
+                            and _eligible(
+                                ov_listed,
+                                held.version,
+                                ov_wants,
+                                ov_must,
+                                max_glibc=max_glibc,
+                            )
+                            for ov_listed, ov_wants, ov_must in req_overlays
+                        )
+                    )
+                    if keep_ok:
+                        assert held is not None
+                        version = held.version
+                    else:
+                        version = _newest_with_overlays(
+                            listed,
+                            wants,
+                            must,
+                            req_overlays,
+                            cutoff=cutoff,
+                            max_glibc=max_glibc,
+                        )
+                else:
+                    version = (
+                        held.version
+                        if held is not None
+                        and _eligible(
+                            listed, held.version, wants, must, max_glibc=max_glibc
+                        )
+                        else _newest(
+                            listed, wants, must, cutoff=cutoff, max_glibc=max_glibc
+                        )
+                    )
             else:
                 found = _newest_anywhere(
                     listed, wants, may, held, cutoff=cutoff, max_glibc=max_glibc
@@ -684,7 +828,8 @@ def resolve_lock(
             optional=not required,
             source=catalogue.source_of(name),
         )
-    return Lock(locked_hosts, tools, tuple(notes))
+    ordered_tools = {k: tools[k] for k in sorted(tools)}
+    return Lock(locked_hosts, ordered_tools, tuple(notes))
 
 
 def _version_timestamp(listed: Listed, version: str) -> datetime | None:
@@ -811,6 +956,40 @@ def _resolves(
             ):
                 return False
     return True
+
+
+def _newest_with_overlays(
+    listed: Listed,
+    wants: list[Requirement],
+    hosts: tuple[str, ...],
+    overlays: Sequence[tuple[Listed, list[Requirement], tuple[str, ...]]],
+    *,
+    cutoff: datetime | None = None,
+    max_glibc: str = "",
+) -> str:
+    """Newest version satisfying *listed* and all required *overlays* together."""
+    _newest(listed, wants, hosts, cutoff=cutoff, max_glibc=max_glibc)
+    for ov_listed, ov_wants, ov_hosts in overlays:
+        _newest(ov_listed, ov_wants, ov_hosts, cutoff=cutoff, max_glibc=max_glibc)
+    for version in sorted(listed.versions, key=version_key, reverse=True):
+        if (
+            _within_cutoff(listed, version, cutoff)
+            and _eligible(listed, version, wants, hosts, max_glibc=max_glibc)
+            and all(
+                _within_cutoff(ov_listed, version, cutoff)
+                and _eligible(
+                    ov_listed, version, ov_wants, ov_hosts, max_glibc=max_glibc
+                )
+                for ov_listed, ov_wants, ov_hosts in overlays
+            )
+        ):
+            return version
+    names = ", ".join(ov_listed.name for ov_listed, _, _ in overlays)
+    raise LockError(
+        f"{listed.name}: no single version satisfies {listed.name} and its"
+        f" extends overlay(s) ({names})",
+        code="constraint_unsatisfied",
+    )
 
 
 def _newest(

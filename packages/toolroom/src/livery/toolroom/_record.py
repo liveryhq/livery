@@ -201,6 +201,7 @@ _VERB_FIELDS = ("help", "wraps", "positional", "lead")
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _OPTION_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_EXTENDS_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _UTC_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _ALLOWED_ORIGIN_PATTERN = r"^https://[^\s/@?#]+(?:/[^\s?#]*)?$"
 
@@ -243,6 +244,7 @@ _TOOL_KEYS = (
     "name",
     "description",
     "kind",
+    "extends",
     "package",
     "runtime",
     "mode",
@@ -287,6 +289,7 @@ class RecordError(ToolroomError, ValueError):
         "invalid_argv",
         "invalid_artifact",
         "invalid_deployment",
+        "invalid_extends",
         "invalid_host",
         "invalid_kind",
         "invalid_mode",
@@ -1093,6 +1096,9 @@ class Record:
             ``("--version",)``. Allowed on `kind == "system"` only.
         argv: Default command prefix for invoking the tool when its
             executable name differs from `name`.
+        extends: Base `download` tool name whose install root this
+            `download` component overlays at the exact same version;
+            empty for standalone tools.
     """
 
     name: str
@@ -1111,6 +1117,7 @@ class Record:
     allowed_origins: tuple[str, ...] = ()
     version_args: tuple[str, ...] = ()
     argv: tuple[str, ...] = ()
+    extends: str = ""
 
     def __post_init__(self) -> None:
         validate(self)
@@ -1147,6 +1154,8 @@ class Record:
             "description": self.description,
             "kind": self.kind,
         }
+        if self.extends:
+            out["extends"] = self.extends
         if self.package:
             out["package"] = self.package
         if self.runtime:
@@ -1234,6 +1243,7 @@ class Record:
                 data.get("version_args", []), where=f"{where} version_args"
             ),
             argv=argv,
+            extends=_text(data.get("extends", ""), where=f"{where} extends"),
         )
 
     def lines(self) -> list[dict[str, Any]]:
@@ -1807,6 +1817,25 @@ def validate(record: Record) -> None:
             f"{where}: mode {record.mode!r} is not one of {', '.join(MODES)}",
             code="invalid_mode",
         )
+    if record.extends:
+        if record.kind != "download":
+            raise RecordError(
+                f"{where}: extends is allowed only on kind 'download',"
+                f" got {record.kind!r}",
+                code="invalid_extends",
+            )
+        if not _EXTENDS_NAME_RE.match(record.extends) or record.extends == record.name:
+            raise RecordError(
+                f"{where}: extends {record.extends!r} must name a distinct"
+                " valid tool identifier",
+                code="invalid_extends",
+            )
+        if record.mode and record.mode != "none":
+            raise RecordError(
+                f"{where}: an extends overlay takes mode 'none' (or omits mode),"
+                f" got {record.mode!r}",
+                code="invalid_extends",
+            )
     if record.version_args:
         if record.kind != "system":
             raise RecordError(
@@ -2318,7 +2347,13 @@ def _incomplete(
         return f"format {form!r} is not one of {', '.join(FORMATS)}"
     exposes = bool(values["paths"] or values["entry_points"])
     named = any(PACKAGE_VAR in value for value in values["env"].values())
-    if not exposes and not named:
+    if record.extends:
+        if exposes or named:
+            return (
+                "an extends overlay merges into its base tool and cannot"
+                " declare paths, entry_points, or $package env values"
+            )
+    elif not exposes and not named:
         return (
             "nothing reaches it: no paths, no entry point, and no env value"
             f" under {PACKAGE_VAR}"
@@ -2583,6 +2618,7 @@ def schema() -> dict[str, Any]:
             "name": {"type": "string", "minLength": 1},
             "description": {"type": "string", "default": ""},
             "kind": {"type": "string", "enum": list(KINDS), "default": "download"},
+            "extends": {"type": "string", "pattern": _EXTENDS_NAME_RE.pattern},
             "package": {"type": "string", "default": ""},
             "runtime": {"type": "string", "enum": list(RUNTIMES)},
             "mode": {"type": "string", "enum": list(MODES)},

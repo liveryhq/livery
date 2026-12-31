@@ -1,0 +1,1367 @@
+//! Unified high-level [`Store`] facade composing [`WriteBatch`], [`ObjectReader`],
+//! [`Map`], and (under `#[cfg(feature = "fs")]`) [`View`] over content-addressed `.pack`
+//! storage, incremental `index/midx`, disposable `index/dag`, and wait-free MVCC ref
+//! namespaces (`layout = 1`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+#[cfg(feature = "fs")]
+use std::fs;
+#[cfg(feature = "fs")]
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[cfg(feature = "fs")]
+use livery_os::{open_readonly_shared, read_bytes_retry, remove_sealed_all};
+
+use crate::annotation::Annotation;
+use crate::batch::WriteBatch;
+use crate::bundle::{ExportOptions, ImportReport, export_pack, import_pack, missing_objects};
+use crate::compact::{CompactOptions, CompactReport, compact};
+use crate::compression::DEFAULT_MAX_PACK_ENTRY_BYTES;
+use crate::dag::{first_parent_may_touch, merge_base};
+use crate::diff::{TreeDiffEntry, check_required_annotations, diff_trees_scoped, prefetch};
+#[cfg(feature = "fs")]
+use crate::digest::digest_stream;
+use crate::digest::{Algorithm, DIGEST_SIZE, Digest};
+use crate::error::{FormatErrorKind, Result, StoreError};
+use crate::escape::{Profile, validate_name};
+#[cfg(all(feature = "fs", feature = "http"))]
+use crate::http::{HttpMethod, fetch_url};
+#[cfg(feature = "http")]
+use crate::http::{HttpTier, MAX_HTTP_REDIRECTS};
+use crate::manifest::{MANIFEST_NAME, Manifest};
+use crate::map::Map;
+use crate::merge::MergeResult;
+use crate::objects::{
+    ClockFn, EvictScope, ObjectEngine, ObjectLocation, ObjectReader, ObjectStat, default_clock_fn,
+};
+use crate::policy::{DurabilityMode, NamespaceConfig, StoragePolicy};
+use crate::records::{Subject, TierListing, Tombstone};
+#[cfg(feature = "fs")]
+use crate::records::{ViewMarker, ViewRecord};
+use crate::refs::{DEFAULT_REF_LOCK_TIMEOUT, NamespaceOp, RefEngine, RefEntry};
+use crate::sweep::{ProcStartProbe, SweepOptions, SweepReport, WalkTag, sweep, walk_reachable};
+#[cfg(feature = "fs")]
+use crate::tier::{FillPolicy, LocalTier, OriginHint};
+use crate::tier::{Grant, HttpSource, ObjectMeta, Source, Tier, TierCapabilities};
+#[cfg(feature = "fs")]
+use crate::views::{
+    VIEW_MARKER_NAME, View, ViewOptions, ViewStats, canonicalize_view_target_path, create_view_at,
+    object_path_or_extract,
+};
+
+#[cfg(feature = "fs")]
+const VIEWS_INDEX_DIR: &str = "views";
+
+/// Thread-safe callback receiving human-readable diagnostics when a remote or mirror source
+/// is skipped or unreachable.
+pub type ProgressSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Lifecycle presence state of an object [`Digest`] inside a [`Store`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectState {
+    /// Object is locally present (packed or loose).
+    Present,
+    /// Object is not locally present and has no tombstone.
+    Absent,
+    /// Object was permanently erased and carries a [`Tombstone`].
+    Erased,
+}
+
+impl ObjectState {
+    /// Return the lowercase string tag (`"present"`, `"absent"`, or `"erased"`).
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::Absent => "absent",
+            Self::Erased => "erased",
+        }
+    }
+
+    /// Parse `"present"`, `"absent"`, or `"erased"`.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "present" => Ok(Self::Present),
+            "absent" => Ok(Self::Absent),
+            "erased" => Ok(Self::Erased),
+            _ => Err(StoreError::format(
+                FormatErrorKind::UnknownKind,
+                format!("unknown object state {s:?}"),
+            )),
+        }
+    }
+}
+
+impl fmt::Display for ObjectState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ObjectState {
+    type Err = StoreError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Self::parse(s)
+    }
+}
+
+/// Declared namespace name paired with its orthogonal [`NamespaceConfig`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Namespace {
+    name: String,
+    config: NamespaceConfig,
+}
+
+impl Namespace {
+    /// Construct and validate a [`Namespace`].
+    pub fn new(name: impl Into<String>, config: NamespaceConfig) -> Result<Self> {
+        let name = name.into();
+        if name.is_empty() || name.contains('/') || name.contains('\0') {
+            return Err(StoreError::format(
+                FormatErrorKind::InvalidKey,
+                format!("invalid namespace name {name:?}"),
+            ));
+        }
+        validate_name(&name, Profile::Portable)?;
+        Ok(Self { name, config })
+    }
+
+    /// Borrow the namespace name.
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Borrow the namespace policy configuration.
+    #[inline]
+    pub const fn config(&self) -> &NamespaceConfig {
+        &self.config
+    }
+}
+
+/// Configuration options passed to [`Store::create_in`], [`Store::open_in`], and (under
+/// `#[cfg(feature = "fs")]`) [`Store::create`] / [`Store::open`].
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct StoreOptions {
+    /// Declared ref namespaces and their policies.
+    pub namespaces: Vec<Namespace>,
+    /// Ordered read-through and origin sources consulted on cache misses and `fetch`.
+    pub sources: Vec<Source>,
+    /// Additional custom [`Tier`] instances appended after `sources`.
+    pub extra_tiers: Vec<Arc<dyn Tier>>,
+    /// When `true`, origin network URLs are never consulted.
+    pub offline: bool,
+    /// Optional diagnostic callback notified when a source is unreachable or lacks an object.
+    pub progress: Option<ProgressSink>,
+    /// Storage packing, compression, FastCDC, and default namespace policy.
+    pub policy: StoragePolicy,
+    /// Optional manifest filename portability profile (`create` / `create_in` only).
+    pub profile: Option<Profile>,
+    /// Optional explicit filesystem durability override.
+    pub durability: Option<DurabilityMode>,
+    /// Maximum wait time when acquiring `refs/<namespace>.lock` (`5s` by default).
+    pub ref_lock_timeout: Duration,
+    /// Maximum uncompressed byte size permitted for any single `.pack` entry during pack
+    /// reads and `import_pack` (`256 MiB` on native targets, `32 MiB` on `wasm32`).
+    pub max_pack_entry_bytes: u64,
+    pub(crate) clock: Option<ClockFn>,
+}
+
+impl fmt::Debug for StoreOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoreOptions")
+            .field("namespaces", &self.namespaces)
+            .field("sources", &self.sources)
+            .field("extra_tiers_len", &self.extra_tiers.len())
+            .field("offline", &self.offline)
+            .field("has_progress", &self.progress.is_some())
+            .field("policy", &self.policy)
+            .field("profile", &self.profile)
+            .field("durability", &self.durability)
+            .field("ref_lock_timeout", &self.ref_lock_timeout)
+            .field("max_pack_entry_bytes", &self.max_pack_entry_bytes)
+            .field("has_custom_clock", &self.clock.is_some())
+            .finish()
+    }
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        Self {
+            namespaces: Vec::new(),
+            sources: Vec::new(),
+            extra_tiers: Vec::new(),
+            offline: false,
+            progress: None,
+            policy: StoragePolicy::default(),
+            profile: None,
+            durability: None,
+            ref_lock_timeout: DEFAULT_REF_LOCK_TIMEOUT,
+            max_pack_entry_bytes: DEFAULT_MAX_PACK_ENTRY_BYTES,
+            clock: None,
+        }
+    }
+}
+
+impl StoreOptions {
+    /// Construct default [`StoreOptions`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inject a custom host clock returning Unix epoch nanoseconds for writer leases,
+    /// window cuts, and tombstones (required for non-zero timestamps on
+    /// `wasm32-unknown-unknown`, and useful for deterministic tests).
+    pub fn with_clock_ns<F>(mut self, clock: F) -> Self
+    where
+        F: Fn() -> u64 + Send + Sync + 'static,
+    {
+        self.clock = Some(Arc::new(clock));
+        self
+    }
+
+    pub(crate) fn resolved_clock(&self) -> ClockFn {
+        self.clock.clone().unwrap_or_else(default_clock_fn)
+    }
+}
+
+/// Summary of a verified landed object (`digest`, `size`, `fresh`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Landed {
+    /// Verified content [`Digest`].
+    pub digest: Digest,
+    /// Total uncompressed byte length.
+    pub size: u64,
+    /// `true` when newly written, or `false` when deduplicated against an existing object.
+    pub fresh: bool,
+}
+
+/// Outcome report returned by [`Store::scrub`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ScrubReport {
+    /// Number of indexed objects verified end-to-end.
+    pub checked: usize,
+    /// Digests whose stored bytes failed hash or CRC verification.
+    pub corrupt: Vec<Digest>,
+}
+
+struct ReportingTier {
+    label: String,
+    http_source: Option<HttpSource>,
+    inner: Arc<dyn Tier>,
+    progress: ProgressSink,
+}
+
+impl ReportingTier {
+    fn report_unreachable(&self, err: &StoreError) {
+        (self.progress)(&format!("{}: {err}", self.label));
+    }
+}
+
+impl Tier for ReportingTier {
+    fn capabilities(&self) -> TierCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn get(&self, key: &str, grant: Option<&Grant>) -> Result<Vec<u8>> {
+        match self.inner.get(key, grant) {
+            Ok(b) => Ok(b),
+            Err(err @ StoreError::MissingObject { .. }) => {
+                if let Some(ref http) = self.http_source {
+                    (self.progress)(&format!("{}: HTTP 404", http.url(key)));
+                }
+                Err(err)
+            }
+            Err(err @ StoreError::Unreachable { .. }) => {
+                self.report_unreachable(&err);
+                Err(err)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    fn get_range(
+        &self,
+        key: &str,
+        offset: u64,
+        length: u64,
+        grant: Option<&Grant>,
+    ) -> Result<Vec<u8>> {
+        match self.inner.get_range(key, offset, length, grant) {
+            Ok(b) => Ok(b),
+            Err(err @ StoreError::Unreachable { .. }) => {
+                self.report_unreachable(&err);
+                Err(err)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    fn get_ranges(
+        &self,
+        key: &str,
+        ranges: &[(u64, u64)],
+        grant: Option<&Grant>,
+    ) -> Result<Vec<Vec<u8>>> {
+        match self.inner.get_ranges(key, ranges, grant) {
+            Ok(b) => Ok(b),
+            Err(err @ StoreError::Unreachable { .. }) => {
+                self.report_unreachable(&err);
+                Err(err)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    fn head(&self, key: &str, grant: Option<&Grant>) -> Result<ObjectMeta> {
+        match self.inner.head(key, grant) {
+            Ok(m) => Ok(m),
+            Err(err @ StoreError::Unreachable { .. }) => {
+                self.report_unreachable(&err);
+                Err(err)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    fn list(&self, prefix: &str, grant: Option<&Grant>) -> Result<Vec<ObjectMeta>> {
+        match self.inner.list(prefix, grant) {
+            Ok(m) => Ok(m),
+            Err(err @ StoreError::Unreachable { .. }) => {
+                self.report_unreachable(&err);
+                Err(err)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    fn put(
+        &self,
+        key: &str,
+        data: &[u8],
+        if_none_match: bool,
+        grant: Option<&Grant>,
+    ) -> Result<bool> {
+        self.inner.put(key, data, if_none_match, grant)
+    }
+
+    fn cas(
+        &self,
+        key: &str,
+        expected: Option<&[u8]>,
+        new_data: &[u8],
+        grant: Option<&Grant>,
+    ) -> Result<bool> {
+        self.inner.cas(key, expected, new_data, grant)
+    }
+
+    fn remove(&self, key: &str, grant: Option<&Grant>) -> Result<()> {
+        self.inner.remove(key, grant)
+    }
+
+    #[cfg(feature = "fs")]
+    fn local_path(&self, key: &str) -> Result<Option<PathBuf>> {
+        self.inner.local_path(key)
+    }
+}
+
+pub(crate) fn build_backends(
+    sources: &[Source],
+    extra_tiers: &[Arc<dyn Tier>],
+    algorithm: Algorithm,
+    durability: DurabilityMode,
+    progress: Option<&ProgressSink>,
+) -> Result<Vec<Arc<dyn Tier>>> {
+    #[cfg(not(feature = "fs"))]
+    let _ = durability;
+    let mut out: Vec<Arc<dyn Tier>> = Vec::new();
+    for src in sources {
+        match src {
+            #[cfg(feature = "fs")]
+            Source::Folder(folder) => {
+                let backend: Arc<dyn Tier> =
+                    Arc::new(LocalTier::new(folder.path(), durability, false));
+                if let Some(sink) = progress {
+                    out.push(Arc::new(ReportingTier {
+                        label: folder.describe(),
+                        http_source: None,
+                        inner: backend,
+                        progress: Arc::clone(sink),
+                    }));
+                } else {
+                    out.push(backend);
+                }
+            }
+            Source::Http(http) => {
+                #[cfg(feature = "http")]
+                {
+                    let backend: Arc<dyn Tier> = Arc::new(HttpTier::new(
+                        http.base_url(),
+                        http.connect_timeout(),
+                        None,
+                        MAX_HTTP_REDIRECTS,
+                        crate::tier::DEFAULT_COALESCE_GAP,
+                        algorithm,
+                    )?);
+                    if let Some(sink) = progress {
+                        out.push(Arc::new(ReportingTier {
+                            label: http.describe(),
+                            http_source: Some(http.clone()),
+                            inner: backend,
+                            progress: Arc::clone(sink),
+                        }));
+                    } else {
+                        out.push(backend);
+                    }
+                }
+                #[cfg(not(feature = "http"))]
+                {
+                    let _ = (http, algorithm);
+                    return Err(StoreError::Unreachable {
+                        status: None,
+                        message: "http support is disabled in this build".to_owned(),
+                    });
+                }
+            }
+            Source::Origin(_) => {}
+        }
+    }
+    for extra in extra_tiers {
+        if let Some(sink) = progress {
+            out.push(Arc::new(ReportingTier {
+                label: "tier".to_owned(),
+                http_source: None,
+                inner: Arc::clone(extra),
+                progress: Arc::clone(sink),
+            }));
+        } else {
+            out.push(Arc::clone(extra));
+        }
+    }
+    Ok(out)
+}
+
+/// Content-addressed Strongroom store (`layout = 1`).
+///
+/// `Store` is the read, inspection, maintenance, and factory handle of the 5-handle API:
+/// - All object, tree, map, and ref mutations go through [`Store::batch`] -> [`WriteBatch`].
+/// - Random-access object reads and loose passthrough backing go through
+///   [`Store::open_object`] / [`Store::open_recipe`] -> [`ObjectReader`].
+/// - Sorted `SRP1` map queries go through [`Store::map`] -> [`Map`].
+/// - Zero-copy host checkouts (`#[cfg(feature = "fs")]`) go through [`Store::view`] /
+///   [`Store::open_view`] -> [`View`].
+///
+/// Dropping a `Store` releases in-memory handles without deleting files; call
+/// [`Store::remove`] to remove the store's persisted keys or directory.
+pub struct Store {
+    engine: Arc<ObjectEngine>,
+    ref_engine: RefEngine,
+    namespaces: BTreeMap<String, Namespace>,
+    sources: Vec<Source>,
+    offline: bool,
+    #[cfg_attr(not(feature = "fs"), allow(dead_code))]
+    progress: Option<ProgressSink>,
+}
+
+impl fmt::Debug for Store {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("Store");
+        #[cfg(feature = "fs")]
+        if let Some(lt) = self.engine.local_tier() {
+            s.field("root", &lt.root());
+        }
+        s.field("manifest", &self.engine.manifest())
+            .field("namespaces", &self.namespaces.keys().collect::<Vec<_>>())
+            .field("offline", &self.offline)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    fn from_parts(engine: Arc<ObjectEngine>, options: &StoreOptions) -> Result<Self> {
+        let mut ns_map = BTreeMap::new();
+        let mut cfg_map = BTreeMap::new();
+        for ns in &options.namespaces {
+            cfg_map.insert(ns.name().to_owned(), ns.config().clone());
+            ns_map.insert(ns.name().to_owned(), ns.clone());
+        }
+        let ref_engine =
+            RefEngine::with_lock_timeout(Arc::clone(&engine), cfg_map, options.ref_lock_timeout)?;
+        Ok(Self {
+            engine,
+            ref_engine,
+            namespaces: ns_map,
+            sources: options.sources.clone(),
+            offline: options.offline,
+            progress: options.progress.clone(),
+        })
+    }
+
+    /// Create a new Strongroom store inside any [`Tier`] (such as [`crate::MemoryTier`],
+    /// [`crate::LocalTier`], or a custom OPFS/R2 `Tier`).
+    pub fn create_in(
+        tier: Arc<dyn Tier>,
+        algorithm: Algorithm,
+        options: &StoreOptions,
+    ) -> Result<Self> {
+        algorithm.ensure_enabled()?;
+        let eff_durability = options
+            .durability
+            .unwrap_or_else(|| options.policy.default_namespace().durability());
+        let backends = build_backends(
+            &options.sources,
+            &options.extra_tiers,
+            algorithm,
+            eff_durability,
+            options.progress.as_ref(),
+        )?;
+        let engine = Arc::new(ObjectEngine::create_in(
+            tier,
+            #[cfg(feature = "fs")]
+            None,
+            algorithm,
+            options.profile,
+            options.policy.clone(),
+            backends,
+            options.durability,
+            options.max_pack_entry_bytes,
+            options.resolved_clock(),
+        )?);
+        Self::from_parts(engine, options)
+    }
+
+    /// Open an existing Strongroom store inside any [`Tier`].
+    pub fn open_in(tier: Arc<dyn Tier>, options: &StoreOptions) -> Result<Self> {
+        let raw = tier.get(MANIFEST_NAME, None).map_err(|err| match err {
+            StoreError::MissingObject { .. } => StoreError::Manifest {
+                message: format!("no {MANIFEST_NAME} in tier"),
+            },
+            other => other,
+        })?;
+        let manifest = Manifest::decode(&raw).map_err(|err| match err {
+            StoreError::Format {
+                kind: FormatErrorKind::UnknownAlgorithm,
+                ..
+            } => err,
+            other => StoreError::Manifest {
+                message: other.to_string(),
+            },
+        })?;
+        manifest.algorithm().ensure_enabled()?;
+        let eff_durability = options
+            .durability
+            .unwrap_or_else(|| options.policy.default_namespace().durability());
+        let backends = build_backends(
+            &options.sources,
+            &options.extra_tiers,
+            manifest.algorithm(),
+            eff_durability,
+            options.progress.as_ref(),
+        )?;
+        let engine = Arc::new(ObjectEngine::open_in(
+            tier,
+            #[cfg(feature = "fs")]
+            None,
+            manifest,
+            options.policy.clone(),
+            backends,
+            options.durability,
+            options.max_pack_entry_bytes,
+            options.resolved_clock(),
+        )?);
+        Self::from_parts(engine, options)
+    }
+
+    /// Create a new host-filesystem Strongroom store at `root`.
+    #[cfg(feature = "fs")]
+    pub fn create(
+        root: impl AsRef<Path>,
+        algorithm: Algorithm,
+        options: &StoreOptions,
+    ) -> Result<Self> {
+        algorithm.ensure_enabled()?;
+        let eff_durability = options
+            .durability
+            .unwrap_or_else(|| options.policy.default_namespace().durability());
+        let backends = build_backends(
+            &options.sources,
+            &options.extra_tiers,
+            algorithm,
+            eff_durability,
+            options.progress.as_ref(),
+        )?;
+        let local = LocalTier::new(root.as_ref(), eff_durability, false);
+        let tier: Arc<dyn Tier> = Arc::new(local.clone());
+        let engine = Arc::new(ObjectEngine::create_in(
+            tier,
+            Some(local),
+            algorithm,
+            options.profile,
+            options.policy.clone(),
+            backends,
+            options.durability,
+            options.max_pack_entry_bytes,
+            options.resolved_clock(),
+        )?);
+        Self::from_parts(engine, options)
+    }
+
+    /// Open an existing host-filesystem Strongroom store at `root`.
+    #[cfg(feature = "fs")]
+    pub fn open(root: impl AsRef<Path>, options: &StoreOptions) -> Result<Self> {
+        let root_buf = root.as_ref().to_path_buf();
+        let manifest_path = root_buf.join(MANIFEST_NAME);
+        if !manifest_path.is_file() {
+            return Err(StoreError::Manifest {
+                message: format!("no {MANIFEST_NAME} in {}", root_buf.display()),
+            });
+        }
+        let raw = read_bytes_retry(&manifest_path)?;
+        let manifest = Manifest::decode(&raw).map_err(|err| match err {
+            StoreError::Format {
+                kind: FormatErrorKind::UnknownAlgorithm,
+                ..
+            } => err,
+            other => StoreError::Manifest {
+                message: other.to_string(),
+            },
+        })?;
+        manifest.algorithm().ensure_enabled()?;
+        let eff_durability = options
+            .durability
+            .unwrap_or_else(|| options.policy.default_namespace().durability());
+        let backends = build_backends(
+            &options.sources,
+            &options.extra_tiers,
+            manifest.algorithm(),
+            eff_durability,
+            options.progress.as_ref(),
+        )?;
+        let local = LocalTier::new(root_buf, eff_durability, false);
+        let tier: Arc<dyn Tier> = Arc::new(local.clone());
+        let engine = Arc::new(ObjectEngine::open_in(
+            tier,
+            Some(local),
+            manifest,
+            options.policy.clone(),
+            backends,
+            options.durability,
+            options.max_pack_entry_bytes,
+            options.resolved_clock(),
+        )?);
+        Self::from_parts(engine, options)
+    }
+
+    /// Close this handle and delete all store data (using [`livery_os::remove_sealed_all`]
+    /// on `LocalTier`, or removing all listed keys on a generic [`Tier`]).
+    pub fn remove(self) -> Result<()> {
+        #[cfg(feature = "fs")]
+        if let Some(lt) = self.engine.local_tier() {
+            let root = lt.root().to_path_buf();
+            self.engine.clear_caches();
+            drop(self);
+            if fs::symlink_metadata(&root).is_ok() {
+                remove_sealed_all(&root)?;
+            }
+            return Ok(());
+        }
+
+        let tier = Arc::clone(self.engine.tier());
+        self.engine.clear_caches();
+        drop(self);
+        for meta in tier.list("", None)? {
+            tier.remove(meta.key(), None)?;
+        }
+        Ok(())
+    }
+
+    /// Borrow the primary backing [`Tier`] of this store.
+    #[inline]
+    pub fn tier(&self) -> &Arc<dyn Tier> {
+        self.engine.tier()
+    }
+
+    /// Borrow the store root directory path (panics only if called on a non-`LocalTier`
+    /// store created via [`Store::create_in`]).
+    #[cfg(feature = "fs")]
+    #[inline]
+    pub fn root(&self) -> &Path {
+        self.engine.root()
+    }
+
+    /// Borrow the store [`Manifest`].
+    #[inline]
+    pub fn manifest(&self) -> &Manifest {
+        self.engine.manifest()
+    }
+
+    /// Return the store hash [`Algorithm`].
+    #[inline]
+    pub fn algorithm(&self) -> Algorithm {
+        self.engine.manifest().algorithm()
+    }
+
+    /// Borrow the store [`StoragePolicy`].
+    #[inline]
+    pub fn policy(&self) -> &StoragePolicy {
+        self.engine.policy()
+    }
+
+    /// Borrow declared [`Namespace`] definitions keyed by name.
+    #[inline]
+    pub const fn namespaces(&self) -> &BTreeMap<String, Namespace> {
+        &self.namespaces
+    }
+
+    /// Borrow configured [`Source`] descriptors.
+    #[inline]
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
+    /// Return `true` when origin network fetches are disabled.
+    #[inline]
+    pub const fn offline(&self) -> bool {
+        self.offline
+    }
+
+    #[inline]
+    pub(crate) const fn engine(&self) -> &Arc<ObjectEngine> {
+        &self.engine
+    }
+
+    #[inline]
+    pub(crate) const fn ref_engine(&self) -> &RefEngine {
+        &self.ref_engine
+    }
+
+    fn raw_digest(&self, digest: Digest) -> Result<[u8; DIGEST_SIZE]> {
+        let expected_alg = self.algorithm();
+        if digest.algorithm() != expected_alg {
+            return Err(StoreError::format(
+                FormatErrorKind::UnknownAlgorithm,
+                format!(
+                    "digest {digest} uses algorithm {:?}, expected {:?}",
+                    digest.algorithm().as_str(),
+                    expected_alg.as_str()
+                ),
+            ));
+        }
+        Ok(*digest.as_bytes())
+    }
+
+    #[inline]
+    fn to_digest(&self, raw: [u8; DIGEST_SIZE]) -> Digest {
+        Digest::from_array_unchecked(self.algorithm(), raw)
+    }
+
+    // ---- WriteBatch transaction factory ----
+
+    /// Open a new private-staging [`WriteBatch`] protected by an active writer lease and
+    /// append-only `index/writers/<id>.roots` deduplication log.
+    pub fn batch(&self) -> Result<WriteBatch<'_>> {
+        WriteBatch::new(self)
+    }
+
+    // ---- Object read, inspection, and fetch operations ----
+
+    /// Read and verify the full raw uncompressed byte payload of `digest` without
+    /// auto-expanding `SRR1` recipes.
+    pub fn get(&self, digest: Digest) -> Result<Vec<u8>> {
+        let raw = self.raw_digest(digest)?;
+        self.engine.get(&raw, None)
+    }
+
+    /// Open a verified raw random-access [`ObjectReader`] over `digest` (verifying `blake3`
+    /// Bao slices on loose objects without auto-expanding `SRR1` recipe payloads; use
+    /// [`Store::open_recipe`] to read logical bytes through an `SRR1` recipe).
+    pub fn open_object(&self, digest: Digest) -> Result<ObjectReader> {
+        let raw = self.raw_digest(digest)?;
+        self.engine.open_object(&raw)
+    }
+
+    /// Open a verified logical random-access [`ObjectReader`] binary-searching an explicit
+    /// `SRR1` `Recipe` object (`EntryKind::ChunkedBlob` /
+    /// `EntryKind::ChunkedExecutable`).
+    pub fn open_recipe(&self, digest: Digest) -> Result<ObjectReader> {
+        let raw = self.raw_digest(digest)?;
+        self.engine.open_recipe(&raw)
+    }
+
+    /// Inspect the local [`ObjectStat`] (`location`, `size`, `pack_name`) of `digest`.
+    pub fn stat(&self, digest: Digest) -> Result<ObjectStat> {
+        let raw = self.raw_digest(digest)?;
+        Ok(self.engine.stat_raw(&raw))
+    }
+
+    /// Return the high-level [`ObjectState`] (`Present`, `Absent`, or `Erased`) of `digest`.
+    pub fn state(&self, digest: Digest) -> Result<ObjectState> {
+        let st = self.stat(digest)?;
+        Ok(match st.location() {
+            ObjectLocation::Erased => ObjectState::Erased,
+            ObjectLocation::Absent => ObjectState::Absent,
+            ObjectLocation::Packed | ObjectLocation::Loose => ObjectState::Present,
+        })
+    }
+
+    #[cfg(feature = "fs")]
+    fn try_reference_folder_path(&self, raw: &[u8; DIGEST_SIZE]) -> Result<Option<PathBuf>> {
+        let rel_key = self.engine.loose_key(raw);
+        let alg = self.algorithm();
+        for src in &self.sources {
+            if let Source::Folder(folder) = src
+                && folder.fill() == FillPolicy::Reference
+            {
+                let candidate = folder.path().join(&rel_key);
+                if candidate.is_file() {
+                    let mut fh = open_readonly_shared(&candidate)?;
+                    let actual = digest_stream(&mut fh, alg)?;
+                    if actual.as_bytes() == raw {
+                        return Ok(Some(candidate));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Return a verified local read-only file path for `digest`.
+    ///
+    /// - Loose objects (`> pack_threshold`) resolve directly to
+    ///   `objects/<algorithm>/<xx>/<rest>`.
+    /// - Packed objects (`<= pack_threshold`) extract on demand into
+    ///   `index/extracted/<hex>` (`0o444`, zero `.x` suffix on any OS).
+    /// - Reference [`crate::FolderSource`] mirrors answer directly without copying.
+    #[cfg(feature = "fs")]
+    pub fn path(&self, digest: Digest) -> Result<PathBuf> {
+        let raw = self.raw_digest(digest)?;
+        let loc = self.engine.stat_raw(&raw).location();
+        if loc == ObjectLocation::Erased {
+            return Err(StoreError::ErasedObject {
+                message: format!("object {digest} is erased"),
+            });
+        }
+        if loc == ObjectLocation::Absent
+            && let Some(ref_path) = self.try_reference_folder_path(&raw)?
+        {
+            return Ok(ref_path);
+        }
+        object_path_or_extract(&self.engine, &raw)
+    }
+
+    /// Ensure `digest` is verified and locally addressable, consulting configured
+    /// [`crate::FolderSource`] / [`HttpSource`] mirrors and (when `!offline`) matching
+    /// [`OriginHint`]s, returning its local read-only file path.
+    #[cfg(feature = "fs")]
+    pub fn fetch(&self, digest: Digest, origin: Option<&OriginHint>) -> Result<PathBuf> {
+        let raw = self.raw_digest(digest)?;
+        match self.engine.stat_raw(&raw).location() {
+            ObjectLocation::Erased => {
+                return Err(StoreError::ErasedObject {
+                    message: format!("object {digest} is erased"),
+                });
+            }
+            ObjectLocation::Packed | ObjectLocation::Loose => {
+                return self.path(digest);
+            }
+            ObjectLocation::Absent => {}
+        }
+
+        if let Some(ref_path) = self.try_reference_folder_path(&raw)? {
+            return Ok(ref_path);
+        }
+
+        match self.engine.get(&raw, None) {
+            Ok(_) => return self.path(digest),
+            Err(err @ StoreError::PolicyDenied { .. }) => return Err(err),
+            Err(err @ StoreError::Integrity { .. }) => {
+                if self.offline || (origin.is_none() && !self.has_origin_for(digest)) {
+                    return Err(err);
+                }
+            }
+            Err(StoreError::MissingObject { .. }) => {}
+            Err(other) => return Err(other),
+        }
+
+        if !self.offline {
+            let mut hints: Vec<&OriginHint> = Vec::new();
+            if let Some(explicit) = origin
+                && explicit.digest() == digest
+            {
+                hints.push(explicit);
+            }
+            for src in &self.sources {
+                if let Source::Origin(h) = src
+                    && h.digest() == digest
+                {
+                    hints.push(h);
+                }
+            }
+            for hint in hints {
+                #[cfg(feature = "http")]
+                {
+                    match fetch_url(
+                        hint.url(),
+                        HttpMethod::Get,
+                        hint.connect_timeout(),
+                        hint.transfer_timeout(),
+                        &[],
+                    ) {
+                        Ok(mut resp) => {
+                            let mut batch = self.batch()?;
+                            let _ = batch.put_unchunked_stream(
+                                &mut resp,
+                                Some(&raw),
+                                crate::objects::KIND_HINT_BLOB,
+                            )?;
+                            batch.commit()?;
+                            return self.path(digest);
+                        }
+                        Err(err @ StoreError::Unreachable { .. }) => {
+                            if let Some(ref sink) = self.progress {
+                                sink(&format!("{}: {err}", hint.url()));
+                            }
+                            continue;
+                        }
+                        Err(other) => return Err(other),
+                    }
+                }
+                #[cfg(not(feature = "http"))]
+                {
+                    if let Some(ref sink) = self.progress {
+                        sink(&format!(
+                            "{}: http support is disabled in this build",
+                            hint.url()
+                        ));
+                    }
+                    return Err(StoreError::Unreachable {
+                        status: None,
+                        message: "http support is disabled in this build".to_owned(),
+                    });
+                }
+            }
+        }
+
+        Err(StoreError::MissingObject {
+            message: format!("object {digest} is absent"),
+        })
+    }
+
+    #[cfg(feature = "fs")]
+    fn has_origin_for(&self, digest: Digest) -> bool {
+        self.sources
+            .iter()
+            .any(|s| matches!(s, Source::Origin(h) if h.digest() == digest))
+    }
+
+    /// Return all indexed local object [`Digest`]s in sorted order.
+    pub fn objects(&self) -> Result<Vec<Digest>> {
+        let midx = self.engine.load_or_sync_full_midx()?;
+        Ok(midx.digests().iter().map(|d| self.to_digest(*d)).collect())
+    }
+
+    /// Return the set of all object [`Digest`]s reachable from `root` (tolerating absent
+    /// leaf blobs).
+    pub fn reachable(&self, root: Digest) -> Result<BTreeSet<Digest>> {
+        let raw_root = self.raw_digest(root)?;
+        let (live, _) = walk_reachable(
+            &self.engine,
+            &[(raw_root, WalkTag::UntypedRoot)],
+            &BTreeSet::new(),
+            None,
+            true,
+        )?;
+        Ok(live.into_iter().map(|d| self.to_digest(d)).collect())
+    }
+
+    // ---- Sorted Map handle ----
+
+    /// Open a read-only [`Map`] handle over an `SRP1` prolly map `root`.
+    pub fn map(&self, root: Digest) -> Result<Map<'_>> {
+        Map::open(self, root)
+    }
+
+    // ---- Wait-free MVCC Ref queries ----
+
+    /// List [`RefEntry`] records in `namespace` matching optional `prefix` wait-free.
+    pub fn refs(
+        &self,
+        namespace: &str,
+        prefix: Option<&str>,
+    ) -> Result<BTreeMap<String, RefEntry>> {
+        self.ref_engine.list_refs(namespace, prefix)
+    }
+
+    /// Read one [`RefEntry`] (`target`, `meta`, `candidates`) in `namespace` wait-free.
+    pub fn ref_entry(&self, namespace: &str, key: &str) -> Result<Option<RefEntry>> {
+        self.ref_engine.ref_entry(namespace, key)
+    }
+
+    /// Return the current 32-byte `SRV1` head [`Digest`] of `namespace` wait-free.
+    pub fn head_version(&self, namespace: &str) -> Result<Option<Digest>> {
+        Ok(self
+            .ref_engine
+            .head_version_digest(namespace)?
+            .map(|d| self.to_digest(d)))
+    }
+
+    /// Return `namespace` operation history in deduplicated BFS order from the current
+    /// head, stopping cleanly at per-namespace `index/pruned/*.cbor` window boundaries.
+    pub fn namespace_history(
+        &self,
+        namespace: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<NamespaceOp>> {
+        self.ref_engine.namespace_history(namespace, limit)
+    }
+
+    // ---- DAG, diff, merge, and pack-transfer operations ----
+
+    /// Return sorted maximal lowest common ancestors of `SRV1` versions `v1` and `v2`.
+    pub fn merge_base(&self, v1: Digest, v2: Digest) -> Result<Vec<Digest>> {
+        let r1 = self.raw_digest(v1)?;
+        let r2 = self.raw_digest(v2)?;
+        Ok(merge_base(&self.engine, &r1, &r2)?
+            .into_iter()
+            .map(|d| self.to_digest(d))
+            .collect())
+    }
+
+    /// Test in `O(1)` via `index/dag`'s first-parent changed-path Bloom filter whether
+    /// `version`'s first-parent diff (`diff_trees(p0.tree, version.tree)`) may have
+    /// touched `rel_path` (or any descendant under `rel_path`).
+    pub fn first_parent_may_touch(&self, version: Digest, rel_path: &str) -> Result<bool> {
+        let raw_v = self.raw_digest(version)?;
+        first_parent_may_touch(&self.engine, &raw_v, rel_path)
+    }
+
+    /// Compute the recursive structural diff transforming `old_tree` into `new_tree`.
+    pub fn diff_trees(
+        &self,
+        old_tree: Option<Digest>,
+        new_tree: Option<Digest>,
+        paths: Option<&[String]>,
+    ) -> Result<Vec<TreeDiffEntry>> {
+        let old_raw = old_tree.map(|d| self.raw_digest(d)).transpose()?;
+        let new_raw = new_tree.map(|d| self.raw_digest(d)).transpose()?;
+        diff_trees_scoped(&self.engine, old_raw.as_ref(), new_raw.as_ref(), paths)
+    }
+
+    /// Perform a conflict-preserving algebraic 3-way merge of directory trees and commit
+    /// any newly synthesized tree/text objects durably into the store.
+    pub fn merge_trees(
+        &self,
+        base_tree: Option<Digest>,
+        ours_tree: Digest,
+        theirs_tree: Digest,
+        text_merge: bool,
+    ) -> Result<MergeResult> {
+        let mut batch = self.batch()?;
+        let res = batch.merge_trees(base_tree, ours_tree, theirs_tree, text_merge)?;
+        batch.commit()?;
+        Ok(res)
+    }
+
+    /// Merge two `SRV1` versions using [`Store::merge_base`] and [`Store::merge_trees`],
+    /// committing any newly synthesized tree/text objects durably into the store.
+    pub fn merge_versions(
+        &self,
+        ours_version: Digest,
+        theirs_version: Digest,
+        text_merge: bool,
+    ) -> Result<MergeResult> {
+        let mut batch = self.batch()?;
+        let res = batch.merge_versions(ours_version, theirs_version, text_merge)?;
+        batch.commit()?;
+        Ok(res)
+    }
+
+    /// Return post-order object [`Digest`]s reachable from `want_roots` minus the
+    /// transitive closure of locally present `have_roots`.
+    pub fn missing_objects(
+        &self,
+        want_roots: &[Digest],
+        have_roots: &[Digest],
+    ) -> Result<Vec<Digest>> {
+        let raw_want: Vec<[u8; DIGEST_SIZE]> = want_roots
+            .iter()
+            .map(|d| self.raw_digest(*d))
+            .collect::<Result<_>>()?;
+        let raw_have: Vec<[u8; DIGEST_SIZE]> = have_roots
+            .iter()
+            .map(|d| self.raw_digest(*d))
+            .collect::<Result<_>>()?;
+        Ok(missing_objects(&self.engine, &raw_want, &raw_have)?
+            .into_iter()
+            .map(|d| self.to_digest(d))
+            .collect())
+    }
+
+    /// Export a `.pack` stream containing the post-order closure of `want_roots` minus
+    /// `have_roots` according to `opts` (`thin = false` self-contained or `thin = true`
+    /// wire-only thin pack).
+    pub fn export_pack(
+        &self,
+        want_roots: &[Digest],
+        have_roots: &[Digest],
+        opts: &ExportOptions,
+    ) -> Result<Vec<u8>> {
+        let raw_want: Vec<[u8; DIGEST_SIZE]> = want_roots
+            .iter()
+            .map(|d| self.raw_digest(*d))
+            .collect::<Result<_>>()?;
+        let raw_have: Vec<[u8; DIGEST_SIZE]> = have_roots
+            .iter()
+            .map(|d| self.raw_digest(*d))
+            .collect::<Result<_>>()?;
+        export_pack(&self.engine, &raw_want, &raw_have, opts)
+    }
+
+    /// Verify end-to-end and import a self-contained (`flags == 0`) or wire-only thin
+    /// (`PACK_FLAG_THIN`) `.pack` payload into this store, thickening thin packs on
+    /// landing.
+    pub fn import_pack(&self, pack_bytes: &[u8]) -> Result<ImportReport> {
+        import_pack(self, pack_bytes)
+    }
+
+    // ---- Zero-copy Views (`#[cfg(feature = "fs")]`) ----
+
+    #[cfg(feature = "fs")]
+    fn view_record_rel_key(view_id: &str) -> String {
+        format!("index/{VIEWS_INDEX_DIR}/{view_id}.cbor")
+    }
+
+    #[cfg(feature = "fs")]
+    pub(crate) fn save_view_record(&self, rec: &ViewRecord) -> Result<()> {
+        let rel_key = Self::view_record_rel_key(rec.id());
+        self.engine
+            .tier()
+            .put(&rel_key, &rec.encode(), false, None)?;
+        Ok(())
+    }
+
+    /// Materialise `tree` at checkout path `at` using parallel staged zero-copy placement,
+    /// record a canonical absolute path in `index/views/<id>.cbor`, and return
+    /// `(View, ViewStats)`.
+    #[cfg(feature = "fs")]
+    pub fn view(
+        &self,
+        tree: Digest,
+        at: impl AsRef<Path>,
+        opts: &ViewOptions,
+    ) -> Result<(View<'_>, ViewStats)> {
+        let raw_root = self.raw_digest(tree)?;
+        let canon_at = canonicalize_view_target_path(at.as_ref())?;
+        let profile = opts
+            .profile
+            .or_else(|| self.manifest().profile())
+            .unwrap_or(Profile::Portable);
+        let (marker, stats) = create_view_at(
+            &self.engine,
+            &raw_root,
+            &canon_at,
+            opts.writable,
+            profile,
+            opts.max_workers,
+            opts.id.as_deref(),
+            opts.paths.as_deref(),
+            opts.materialize_sides,
+        )?;
+        let at_str = canon_at.to_string_lossy().into_owned();
+        let rec = ViewRecord::new(
+            marker.view_id(),
+            at_str.clone(),
+            tree,
+            opts.writable,
+            marker.paths().to_vec(),
+            marker.conflicts().clone(),
+        )?;
+        self.save_view_record(&rec)?;
+        for old in self.views()? {
+            if old.at() == at_str && old.id() != rec.id() {
+                self.engine
+                    .tier()
+                    .remove(&Self::view_record_rel_key(old.id()), None)?;
+            }
+        }
+        Ok((View::new(self, rec, profile, opts.materialize_sides), stats))
+    }
+
+    /// Open an existing tracked [`View`] by checkout directory path or view ID.
+    #[cfg(feature = "fs")]
+    pub fn open_view(&self, id_or_path: impl AsRef<Path>) -> Result<View<'_>> {
+        let p = id_or_path.as_ref();
+        let alg = self.algorithm();
+        let profile = self.manifest().profile().unwrap_or(Profile::Portable);
+
+        let marker_path = p.join(VIEW_MARKER_NAME);
+        if marker_path.is_file() {
+            let canon_p = canonicalize_view_target_path(p)?;
+            let marker = ViewMarker::decode(&read_bytes_retry(&marker_path)?)?;
+            if marker.store_id() != self.manifest().store_id() {
+                return Err(StoreError::format(
+                    FormatErrorKind::ViewMismatch,
+                    format!("view {} belongs to a different store", p.display()),
+                ));
+            }
+            let rec_key = Self::view_record_rel_key(marker.view_id());
+            let rec = if let Some(raw) = self.engine.tier_get_optional(&rec_key)? {
+                ViewRecord::decode(&raw, alg)?
+            } else {
+                ViewRecord::new(
+                    marker.view_id(),
+                    canon_p.to_string_lossy().into_owned(),
+                    self.to_digest(*marker.root()),
+                    marker.writable(),
+                    marker.paths().to_vec(),
+                    marker.conflicts().clone(),
+                )?
+            };
+            return Ok(View::new(self, rec, profile, false));
+        }
+
+        let key = p.to_string_lossy();
+        if !key.contains('/')
+            && !key.contains('\\')
+            && let Some(raw) = self
+                .engine
+                .tier_get_optional(&Self::view_record_rel_key(&key))?
+        {
+            let rec = ViewRecord::decode(&raw, alg)?;
+            return Ok(View::new(self, rec, profile, false));
+        }
+        let canon_opt = canonicalize_view_target_path(p)
+            .ok()
+            .map(|cp| cp.to_string_lossy().into_owned());
+        for rec in self.views()? {
+            if rec.at() == key
+                || rec.id() == key
+                || canon_opt.as_deref().is_some_and(|ck| rec.at() == ck)
+            {
+                return Ok(View::new(self, rec, profile, false));
+            }
+        }
+        Err(StoreError::format(
+            FormatErrorKind::ViewMissing,
+            format!("no view recorded at {}", p.display()),
+        ))
+    }
+
+    /// List all tracked [`ViewRecord`]s recorded under `index/views/*.cbor`.
+    #[cfg(feature = "fs")]
+    pub fn views(&self) -> Result<Vec<ViewRecord>> {
+        let mut keys: Vec<String> = self
+            .engine
+            .tier()
+            .list("index/views/", None)?
+            .into_iter()
+            .filter_map(|m| {
+                let name = m.key().strip_prefix("index/views/")?;
+                (!name.contains('/') && !name.starts_with('.') && name.ends_with(".cbor"))
+                    .then_some(m.key().to_owned())
+            })
+            .collect();
+        keys.sort();
+        let alg = self.algorithm();
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            let Some(raw) = self.engine.tier_get_optional(&k)? else {
+                continue;
+            };
+            out.push(ViewRecord::decode(&raw, alg)?);
+        }
+        Ok(out)
+    }
+
+    // ---- Lifecycle, cache eviction, erasure, and integrity maintenance ----
+
+    /// Fetch only structured directory nodes under `tree` (optionally scoped to sparse
+    /// `paths`), returning the number of distinct directory nodes visited.
+    pub fn prefetch(&self, tree: Digest, paths: Option<&[String]>) -> Result<usize> {
+        let raw = self.raw_digest(tree)?;
+        prefetch(&self.engine, &raw, paths)
+    }
+
+    /// Reclaim recoverable local cache copies of `digest` under `scope`, returning
+    /// `Ok(true)` if any local file or packed entry was removed.
+    pub fn evict(&self, digest: Digest, scope: EvictScope) -> Result<bool> {
+        let raw = self.raw_digest(digest)?;
+        self.engine.evict(&raw, scope)
+    }
+
+    /// Physically erase `digest` from loose storage, caches, `index/extracted/<hex>`,
+    /// `index/dag`, and all local packs, persisting a permanent [`Tombstone`].
+    pub fn erase(&self, digest: Digest, by: &Subject, reason: &str) -> Result<Tombstone> {
+        let raw = self.raw_digest(digest)?;
+        self.engine.erase(&raw, by.kind(), by.value(), reason, None)
+    }
+
+    /// Mark live objects from namespace heads, `opts.extra_roots`, tracked views, and
+    /// active `index/writers/*.roots` leases, reclaiming unreachable objects and packs.
+    pub fn sweep(&self, opts: &SweepOptions) -> Result<SweepReport> {
+        self.sweep_with_probe(opts, None)
+    }
+
+    pub(crate) fn sweep_with_probe(
+        &self,
+        opts: &SweepOptions,
+        proc_start_probe: Option<ProcStartProbe<'_>>,
+    ) -> Result<SweepReport> {
+        let mut raw_roots = Vec::with_capacity(opts.extra_roots.len());
+        for d in &opts.extra_roots {
+            raw_roots.push(self.raw_digest(*d)?);
+        }
+        sweep(
+            &self.engine,
+            &self.ref_engine,
+            opts.grace_ns,
+            &raw_roots,
+            opts.dry_run,
+            proc_start_probe,
+        )
+    }
+
+    /// Repack fragmented or partially dead `.pack` files with `pack_target` rollover and
+    /// optional `zstd` dictionary training or raw-prefix delta compression.
+    pub fn compact(&self, opts: &CompactOptions) -> Result<CompactReport> {
+        compact(&self.engine, Some(&self.ref_engine), opts)
+    }
+
+    /// Verify every indexed object and `.pack`/`.idx` pair directly from the underlying
+    /// [`Tier`] (bypassing in-memory plain caches), reporting all corrupt digests without
+    /// aborting early at the first bad pack.
+    pub fn scrub(&self) -> Result<ScrubReport> {
+        self.engine.scrub()
+    }
+
+    /// Build and write a [`TierListing`] (`listing.cbor` by default) into the store's
+    /// [`Tier`] for listless HTTP mirrors.
+    pub fn build_listing(&self, key: &str, include_pack_sizes: bool) -> Result<TierListing> {
+        self.engine.write_listing_to_tier(key, include_pack_sizes)
+    }
+
+    /// Write a [`TierListing`] (`listing.cbor` by default) enumerating local loose objects
+    /// and packs for listless HTTP mirrors, returning its local filesystem path.
+    #[cfg(feature = "fs")]
+    pub fn write_listing(&self, key: &str, include_pack_sizes: bool) -> Result<PathBuf> {
+        self.engine.write_listing(key, include_pack_sizes)
+    }
+
+    /// Verify that every file entry (`Blob`, `Executable`, `ChunkedBlob`,
+    /// `ChunkedExecutable`) under `tree` resolves all `required_keys` via `annotation`.
+    pub fn check_required_annotations(
+        &self,
+        tree: Digest,
+        annotation: &Annotation,
+        required_keys: &[String],
+    ) -> Result<()> {
+        let raw = self.raw_digest(tree)?;
+        check_required_annotations(&self.engine, &raw, annotation, required_keys)
+    }
+}
