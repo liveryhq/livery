@@ -8,9 +8,10 @@ mapping never pull in the workshop's wider module graph.
 from __future__ import annotations
 
 import os
-import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
+
+from livery.workshop._toml import TOMLDecodeError, read_toml_section
 
 #: The default directory workspace packages live under, relative to the root.
 PACKAGES_DIR = "packages"
@@ -54,13 +55,9 @@ def set_active_package_roots(roots: Sequence[str] | None) -> tuple[str, ...]:
 
 def _parse_raw_package_roots(contract: Path) -> tuple[str, ...]:
     try:
-        data = tomllib.loads(contract.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        raw = read_toml_section(contract, "workspace.package-roots")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return (PACKAGES_DIR,)
-    workspace = data.get("workspace")
-    if not isinstance(workspace, dict):
-        return (PACKAGES_DIR,)
-    raw = workspace.get("package-roots")
     if not isinstance(raw, list) or not raw:
         return (PACKAGES_DIR,)
     cleaned: list[str] = []
@@ -98,17 +95,9 @@ def raw_package_roots(root: Path) -> tuple[str, ...]:
     discovery never crashes before contract validation runs.
     """
     abs_contract = os.path.abspath(os.path.join(str(root), "workshop.toml"))
-    try:
-        st = os.stat(abs_contract)
-    except OSError:
+    if not os.path.isfile(abs_contract):
         return (PACKAGES_DIR,)
-    stamp = (abs_contract, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
-    cached = _RAW_PACKAGE_ROOTS_CACHE.get(stamp)
-    if cached is not None:
-        return cached
-    roots = _parse_raw_package_roots(Path(abs_contract))
-    _RAW_PACKAGE_ROOTS_CACHE[stamp] = roots
-    return roots
+    return _parse_raw_package_roots(Path(abs_contract))
 
 
 def _is_skipped_dir(name: str) -> bool:

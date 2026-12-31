@@ -16,7 +16,6 @@ import json
 import os
 import re
 import tempfile
-import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -28,6 +27,8 @@ from livery.forge import PullRequest
 from livery.workshop import (
     QUEUE_BRANCH_PREFIX,
     BatchProvenance,
+    TOMLDecodeError,
+    parse_toml_text,
     state_store,
     write_batch_provenance,
 )
@@ -1037,8 +1038,8 @@ def _parse_root_pyproject(text: str) -> _ParsedRootPyproject | None:
     if not normalized.strip():
         return None
     try:
-        tomllib.loads(normalized)
-    except tomllib.TOMLDecodeError:
+        parse_toml_text(normalized)
+    except TOMLDecodeError:
         return None
 
     lines = normalized.splitlines()
@@ -1125,7 +1126,7 @@ def _parse_root_pyproject(text: str) -> _ParsedRootPyproject | None:
                     if lines[index].strip() == "]":
                         break
                     index += 1
-            raw_members = tomllib.loads("\n".join(block_lines)).get("members")
+            raw_members = parse_toml_text("\n".join(block_lines)).get("members")
             if not isinstance(raw_members, list) or not all(
                 isinstance(item, str) for item in raw_members
             ):
@@ -1325,8 +1326,8 @@ def _three_way_merge_root_pyproject(
 
     assembled = "\n".join(out_lines) + "\n"
     try:
-        tomllib.loads(assembled)
-    except tomllib.TOMLDecodeError:
+        parse_toml_text(assembled)
+    except TOMLDecodeError:
         return None
     return assembled
 

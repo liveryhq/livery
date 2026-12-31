@@ -9,12 +9,12 @@ plugin never imports it.
 
 from __future__ import annotations
 
-import tomllib
+from collections.abc import Mapping
 
 from livery.extensions.docs._site import docs_group
 from livery.extensions.docs._taskref import task_links
 from livery.footman import Invocation, pre_tasks
-from livery.workshop import workspace_root
+from livery.workshop import TOMLDecodeError, open_toml, workspace_root
 
 
 @pre_tasks
@@ -35,14 +35,14 @@ def link_task_pages(inv: Invocation) -> None:
     if inv.docs_url is not None or root is None:
         return
     try:
-        contract = tomllib.loads((root / "workshop.toml").read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        contract = open_toml(root / "workshop.toml")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return
     workspace = contract.get("workspace")
-    docs = contract.get("docs")
-    if isinstance(workspace, dict) and "docs-url" in workspace:
+    if isinstance(workspace, Mapping) and "docs-url" in workspace:
         return
-    site = docs.get("site-url") if isinstance(docs, dict) else None
+    docs = contract.get("docs")
+    site = docs.get("site-url") if isinstance(docs, Mapping) else None
     if not isinstance(site, str) or not site:
         return
     try:

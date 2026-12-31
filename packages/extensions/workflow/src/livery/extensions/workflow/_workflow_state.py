@@ -24,6 +24,7 @@ from pathlib import Path
 
 from livery import git
 from livery.forge import ForgeError, Repository, Unsupported
+from livery.workshop import TOMLDecodeError, read_toml_section
 
 #: Reserved workflow branches live under this prefix.
 WORKFLOW_PREFIX = "workflow/"
@@ -31,26 +32,21 @@ WORKFLOW_PREFIX = "workflow/"
 
 def workspace_package_roots(root: Path) -> tuple[str, ...]:
     """Configured ``[workspace] package-roots`` for *root*, else ``("packages",)``."""
-    import tomllib
-
     contract_file = root / "workshop.toml"
     if not contract_file.is_file():
         return ("packages",)
     try:
-        data = tomllib.loads(contract_file.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        raw = read_toml_section(contract_file, "workspace.package-roots")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ("packages",)
-    workspace = data.get("workspace")
-    if isinstance(workspace, dict):
-        raw = workspace.get("package-roots")
-        if isinstance(raw, list) and raw:
-            roots = tuple(
-                item.strip().replace("\\", "/").strip("/")
-                for item in raw
-                if isinstance(item, str) and item.strip()
-            )
-            if roots:
-                return roots
+    if isinstance(raw, list) and raw:
+        roots = tuple(
+            item.strip().replace("\\", "/").strip("/")
+            for item in raw
+            if isinstance(item, str) and item.strip()
+        )
+        if roots:
+            return roots
     return ("packages",)
 
 

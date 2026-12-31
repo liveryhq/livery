@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import fnmatch
 import json
-import tomllib
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -22,11 +21,14 @@ from livery.footman import fail
 from livery.toolroom import parse_exclude_newer
 from livery.workshop import (
     Delta,
+    TOMLDecodeError,
     WorkspaceLock,
     dependencies_cooldown,
     dependencies_exclude_newer_allow,
     discover_packages,
     extension_set,
+    parse_toml_text,
+    read_toml_section,
 )
 
 if TYPE_CHECKING:
@@ -43,8 +45,8 @@ def _parse_lock(text: str) -> dict[str, Any] | None:
     if not text.strip():
         return None
     try:
-        return tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+        return parse_toml_text(text)
+    except TOMLDecodeError:
         return None
 
 
@@ -423,10 +425,9 @@ def _workspace_crate_owners(root: Path, delta: Delta) -> dict[str, str]:
                     manifest = child / "Cargo.toml"
                     if child.is_dir() and manifest.is_file():
                         try:
-                            data = tomllib.loads(manifest.read_text("utf-8"))
-                        except tomllib.TOMLDecodeError:
-                            data = {}
-                        cname = (data.get("package") or {}).get("name")
+                            cname = read_toml_section(manifest, "package.name")
+                        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+                            cname = None
                         if isinstance(cname, str) and cname:
                             owners[cname] = pkg.path
     for removed_path, removed_name in delta.removed:
@@ -549,8 +550,8 @@ def digest_cargo_toml_piece(root: Path, path: str, piece: str, content: bytes) -
     if piece not in ("interface", "build-inputs", "dependency-names"):
         return toml_section_digest(content, piece)
     try:
-        data = tomllib.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        data = parse_toml_text(content.decode("utf-8"))
+    except (UnicodeDecodeError, TOMLDecodeError):
         return hashlib.sha256(content).hexdigest()
     if piece == "interface":
         pkg = data.get("package")

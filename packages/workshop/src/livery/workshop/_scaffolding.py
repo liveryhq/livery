@@ -87,20 +87,15 @@ PROJECT_STARTERS = ("docs/index.md", "README.md", "LICENSE")
 
 def app_option(directory: Path) -> str:
     """Read the ``app`` birth option back from the extension's project file scripts."""
-    import tomllib
-
     from livery.workshop._shipped_files import PROJECT_FILE
+    from livery.workshop._toml import TOMLDecodeError, read_toml_section
 
     manifest = directory / PROJECT_FILE
     if not manifest.is_file():
         return ""
     try:
-        scripts = (
-            tomllib.loads(manifest.read_text("utf-8"))
-            .get("project", {})
-            .get("scripts", {})
-        )
-    except tomllib.TOMLDecodeError:
+        scripts = read_toml_section(manifest, "project.scripts", default={})
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ""
     if not isinstance(scripts, dict):
         return ""

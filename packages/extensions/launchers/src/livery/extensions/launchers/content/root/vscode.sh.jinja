@@ -5,7 +5,7 @@ cd "$_root" || exit 1
 
 _local="$HOME/.local/bin"
 if [ -d "$_local" ]; then
-    case ":$PATH:" in *":$_local:"*) ;; *) PATH="$_local:$PATH" ;; esac
+    case ":$PATH:" in *":$_local:"*) ;; *) PATH="$PATH:$_local" ;; esac
 fi
 export PATH
 

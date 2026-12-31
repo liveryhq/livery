@@ -26,6 +26,7 @@ contract's keys one table at a time, so such a key is one name.
 from __future__ import annotations
 
 import functools
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -98,9 +99,9 @@ def base_contract() -> dict[str, Any]:
 @functools.cache
 def _parsed(path: Path) -> dict[str, Any]:
     """The TOML file at *path*, parsed once per process."""
-    import tomllib
+    from livery.workshop._toml import open_toml
 
-    return tomllib.loads(path.read_text("utf-8"))
+    return open_toml(path).to_dict()
 
 
 #: The top-level tables of ``extension.toml`` that ``[for.<target>]``
@@ -155,13 +156,12 @@ def toolroom_keys() -> tuple[Declared, ...]:
         DeclarationError: when the fragment declares a key off the shape
             an extension's ``[contract]`` table has.
     """
-    import tomllib
-
     from livery.toolroom import SCHEMA_FRAGMENT
     from livery.workshop._declaration import contract_keys_of
+    from livery.workshop._toml import open_toml
 
     found = contract_keys_of(
-        tomllib.loads(SCHEMA_FRAGMENT.read_text("utf-8")),
+        open_toml(SCHEMA_FRAGMENT).to_dict(),
         SCHEMA_FRAGMENT,
         contracts=("root", "package", "extension"),
     )
@@ -361,7 +361,7 @@ def _not_installed(listed: frozenset[str]) -> bool:
     return any(name not in ALWAYS and lookup(name) is None for name in listed)
 
 
-def listed_extensions(root_data: dict[str, Any]) -> frozenset[str]:
+def listed_extensions(root_data: Mapping[str, Any]) -> frozenset[str]:
     """The extensions a root contract lists, by name, the base always among them.
 
     An entry is read as [livery.workshop._extensions.listing][] reads
@@ -369,12 +369,14 @@ def listed_extensions(root_data: dict[str, Any]) -> frozenset[str]:
     """
     names = {BASE}
     workspace = root_data.get("workspace")
-    extensions = workspace.get("extensions", []) if isinstance(workspace, dict) else []  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    extensions = (
+        workspace.get("extensions", []) if isinstance(workspace, Mapping) else []
+    )
     from livery.workshop._extensions import listing
 
-    for entry in extensions if isinstance(extensions, list) else []:  # pyright: ignore[reportUnknownVariableType]
+    for entry in extensions if isinstance(extensions, list) else []:
         if isinstance(entry, str):
             names.add(listing(entry).name)
-        elif isinstance(entry, dict) and isinstance(entry.get("name"), str):  # pyright: ignore[reportUnknownMemberType]
-            names.add(listing(entry["name"]).name)  # pyright: ignore[reportUnknownArgumentType]
+        elif isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
+            names.add(listing(entry["name"]).name)
     return frozenset(names)

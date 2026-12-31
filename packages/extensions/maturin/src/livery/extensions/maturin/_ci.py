@@ -41,18 +41,29 @@ JOB = "maturin-wheels"
 def _is_maturin_project(root: Path, directory: Path) -> bool:
     """Whether ``pyproject.toml`` declares ``maturin`` in ``[build-system]``."""
     import re
-    import tomllib
 
-    from livery.workshop import package_file_bytes
+    from livery.workshop import (
+        TOMLDecodeError,
+        package_file_bytes,
+        parse_toml_text,
+        read_toml_section,
+    )
 
-    raw = package_file_bytes(root, directory, "pyproject.toml")
-    if raw is None:
-        return False
-    try:
-        data = tomllib.loads(raw.decode("utf-8", errors="replace"))
-    except tomllib.TOMLDecodeError:
-        return False
-    build_sys = data.get("build-system")
+    manifest = directory / "pyproject.toml"
+    if manifest.is_file():
+        try:
+            build_sys = read_toml_section(manifest, "build-system")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            return False
+    else:
+        raw = package_file_bytes(root, directory, "pyproject.toml")
+        if raw is None:
+            return False
+        try:
+            data = parse_toml_text(raw.decode("utf-8", errors="replace"))
+        except TOMLDecodeError:
+            return False
+        build_sys = data.get("build-system")
     if not isinstance(build_sys, dict):
         return False
     reqs = build_sys.get("requires")

@@ -369,11 +369,13 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
 
     # Seed main's existing macos proved row AND branch's ubuntu proved row.
+    fp_main_macos = "a" * 64
+    fp_branch_ubuntu = "b" * 64
     main_macos_obs = Observation(
         step="lint.ruff",
         target="packages/demo",
         verdict="green",
-        fingerprint="fp-main-macos",
+        fingerprint=fp_main_macos,
         platform=Platform(os="macos-latest", image="", python="3.14"),
         run="50",
         sha="1" * 40,
@@ -383,7 +385,7 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
         step="lint.ruff",
         target="packages/demo",
         verdict="green",
-        fingerprint="fp-branch-ubuntu",
+        fingerprint=fp_branch_ubuntu,
         platform=Platform(os="ubuntu-latest", image="", python="3.14"),
         run="99",
         sha=git.head_sha(root),
@@ -451,13 +453,13 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
         root, base=PROVED_MAIN, leg="test-ubuntu-latest-3.14", store=store
     )
     assert not u_why and len(ubuntu_rows) == 1
-    assert ubuntu_rows[0].entries[0].fingerprint == "fp-branch-ubuntu"
+    assert ubuntu_rows[0].entries[0].fingerprint == fp_branch_ubuntu
 
     macos_rows, m_why = read_unit_rows(
         root, base=PROVED_MAIN, leg="test-macos-latest-3.14", store=store
     )
     assert not m_why and len(macos_rows) == 1
-    assert macos_rows[0].entries[0].fingerprint == "fp-main-macos"
+    assert macos_rows[0].entries[0].fingerprint == fp_main_macos
     assert PROVED_FAMILY.name == "proved"
 
 

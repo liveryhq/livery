@@ -20,12 +20,11 @@ from __future__ import annotations
 
 import posixpath
 import re
-import tomllib
 from pathlib import Path
 
 from livery.extensions.docs._contract import docs_table, project_name
 from livery.extensions.docs._site import zensical_config
-from livery.workshop import discover_packages
+from livery.workshop import discover_packages, parse_toml_text
 
 #: Cache stamp comment written into mounted pages by ``_site`` and stripped
 #: here so agent files carry only authored prose.
@@ -175,7 +174,7 @@ def llms_files(root: Path) -> tuple[str, str]:
     site = str(table.get("site-url", "")) or "/"
     if not site.endswith("/"):
         site += "/"
-    nav = tomllib.loads(zensical_config(root))["project"]["nav"]
+    nav = parse_toml_text(zensical_config(root))["project"]["nav"]
     pages = _nav_pages(nav)
     members = tuple(package.member for package in discover_packages(root))
     index = [f"# {title}", ""]

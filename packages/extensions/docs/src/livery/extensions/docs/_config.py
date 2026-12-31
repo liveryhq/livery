@@ -12,14 +12,13 @@ here too, for the extension whose tables render the reference.
 
 from __future__ import annotations
 
-import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from livery.footman import fail
-from livery.workshop import Query, answer
+from livery.workshop import Query, TOMLDecodeError, answer, parse_toml_text
 
 if TYPE_CHECKING:
     from livery.workshop import Package
@@ -159,7 +158,7 @@ def written_tables(text: str) -> list[str]:
     own; an array of tables is written where it stands.
 
     Raises:
-        tomllib.TOMLDecodeError: when *text* is not TOML.
+        TOMLDecodeError: when *text* is not TOML.
     """
     found: list[str] = []
 
@@ -170,7 +169,7 @@ def written_tables(text: str) -> list[str]:
         for key, value in nested.items():
             walk(cast("Mapping[str, object]", value), (*path, key))
 
-    walk(tomllib.loads(text), ())
+    walk(parse_toml_text(text), ())
     return found
 
 
@@ -198,7 +197,7 @@ def joined(own: str, scope: Scope) -> str:
             continue
         try:
             names = written_tables(tables)
-        except tomllib.TOMLDecodeError as error:
+        except TOMLDecodeError as error:
             fail(
                 f"{extension} writes tables for the site's config that are not"
                 f" TOML: {error}"
@@ -212,8 +211,8 @@ def joined(own: str, scope: Scope) -> str:
             writing[name] = extension
         text += "\n" + tables + "\n"
         try:
-            tomllib.loads(text)
-        except tomllib.TOMLDecodeError as error:
+            parse_toml_text(text)
+        except TOMLDecodeError as error:
             fail(
                 f"the site's config does not parse once {extension}'s tables join"
                 f" it: {error}"

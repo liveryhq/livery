@@ -453,6 +453,10 @@ doc = "single forge runner label or list of forge runner labels for this logical
 types = ["table"]
 doc = "workspace-wide test selection and recording defaults"
 
+[contract.root.tests.env]
+types = ["strs"]
+doc = "non-secret environment variable names allowed to pass from .repo.env.local, .repo.shared.env, or the caller environment into root tests/ items (tracked per read); empty when absent"
+
 [contract.root.tests.item-timeout]
 types = ["int"]
 doc = "maximum duration in seconds for a single isolated pytest item subprocess before it fails with a timeout diagnostic; overridden by WORKSHOP_PYTEST_ITEM_TIMEOUT, and 300 when absent"
@@ -739,6 +743,11 @@ doc = "whether the release uploads the package to its registry; true when absent
 types = ["table"]
 inheritable = true
 doc = "per-item test recording and selection declarations for this package"
+
+[contract.package.tests.env]
+types = ["strs"]
+inheritable = true
+doc = "non-secret environment variable names allowed to pass from .repo.env.local, .repo.shared.env, or the caller environment into this package's test items (tracked per read); inherits root [tests] env when absent"
 
 [contract.package.tests.item-timeout]
 types = ["int"]

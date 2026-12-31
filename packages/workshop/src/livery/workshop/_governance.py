@@ -17,7 +17,6 @@ import contextlib
 import json
 import os
 import re
-import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -35,6 +34,12 @@ from livery.forge import (
 )
 from livery.workshop._contract import load_contract
 from livery.workshop._shipped_files import PROJECT_FILE
+from livery.workshop._toml import (
+    TOMLDecodeError,
+    open_toml,
+    parse_toml_text,
+    read_toml_section,
+)
 
 #: Committed, drift-checked static governance snapshot emitted by ``fm sync``
 #: when listed extensions declare ``[governance]`` requirements. Isolated
@@ -390,8 +395,6 @@ def _isolated_closure_paths(root: Path) -> tuple[str, ...]:
 
 def _governance_extension_paths(root: Path) -> tuple[str, ...]:
     """Root-relative ``extension.toml`` paths declaring ``[governance]``."""
-    import tomllib
-
     from livery.workshop._packages import discover_packages
 
     try:
@@ -407,10 +410,9 @@ def _governance_extension_paths(root: Path) -> tuple[str, ...]:
         )
         for decl in decl_files:
             try:
-                data = tomllib.loads(decl.read_text("utf-8"))
-            except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+                gov = read_toml_section(decl, "governance")
+            except (OSError, TOMLDecodeError, UnicodeDecodeError):
                 continue
-            gov = data.get("governance")
             if isinstance(gov, dict) and gov:
                 rel_decl = decl.relative_to(root).as_posix()
                 pattern = f"/{rel_decl}"
@@ -866,24 +868,21 @@ def merge_governance_contributions(
 def _raw_listed_extensions(root: Path) -> tuple[str, ...]:
     """Raw extension names listed in root ``workshop.toml``.
 
-    Parsed strictly with ``tomllib`` so no contract judging or extension
+    Parsed strictly via `read_toml_section` so no contract judging or extension
     importing runs.
     """
     names: list[str] = []
     root_contract = root / "workshop.toml"
     if root_contract.is_file():
-        data = tomllib.loads(root_contract.read_text("utf-8"))
-        ws = data.get("workspace")
-        if isinstance(ws, Mapping):
-            raw_ext = ws.get("extensions")
-            if isinstance(raw_ext, list):
-                for item in cast("list[object]", raw_ext):
-                    if isinstance(item, str) and item.strip():
-                        names.append(item.strip())
-                    elif isinstance(item, Mapping):
-                        entry_name = cast("Mapping[str, Any]", item).get("name")
-                        if isinstance(entry_name, str) and entry_name.strip():
-                            names.append(entry_name.strip())
+        raw_ext = read_toml_section(root_contract, "workspace.extensions")
+        if isinstance(raw_ext, list):
+            for item in cast("list[object]", raw_ext):
+                if isinstance(item, str) and item.strip():
+                    names.append(item.strip())
+                elif isinstance(item, Mapping):
+                    entry_name = cast("Mapping[str, Any]", item).get("name")
+                    if isinstance(entry_name, str) and entry_name.strip():
+                        names.append(entry_name.strip())
     return tuple(dict.fromkeys(names))
 
 
@@ -905,7 +904,7 @@ def collect_extension_governance(root: Path) -> GovernanceContribution:
         ep.name: ep.value.partition(":")[0]
         for ep in installed_entry_points("workshop.extensions")
     }
-    raw_docs: dict[str, dict[str, Any]] = {}
+    raw_docs: dict[str, Mapping[str, Any]] = {}
     queue_walk = list(listed)
     visited: list[str] = []
     seen: set[str] = set()
@@ -921,15 +920,13 @@ def collect_extension_governance(root: Path) -> GovernanceContribution:
         path = declaration_file(package)
         if path is None or not path.is_file():
             continue
-        parsed = tomllib.loads(path.read_text("utf-8"))
+        parsed = open_toml(path)
         raw_docs[ext] = parsed
-        ext_table = parsed.get("extension")
-        if isinstance(ext_table, Mapping):
-            requires = ext_table.get("requires")
-            if isinstance(requires, list):
-                for req in cast("list[object]", requires):
-                    if isinstance(req, str) and req not in seen:
-                        queue_walk.append(req)
+        requires = parsed.section("extension.requires")
+        if isinstance(requires, list):
+            for req in cast("list[object]", requires):
+                if isinstance(req, str) and req not in seen:
+                    queue_walk.append(req)
 
     active = set(visited)
     contributions: list[GovernanceContribution] = []
@@ -1033,7 +1030,7 @@ def _parse_package_ci_scope(
 
 
 def collect_package_ci_scopes(root: Path) -> tuple[PackageCIScope, ...]:
-    """Collect per-package CI runner-scoping declarations purely with ``tomllib``."""
+    """Collect per-package CI runner-scoping declarations without judging."""
     from livery.workshop._packages import (
         is_sparse_checkout,
         package_directories,
@@ -1051,8 +1048,8 @@ def collect_package_ci_scopes(root: Path) -> tuple[PackageCIScope, ...]:
         pkg_path = directory.relative_to(root).as_posix()
         seen_pkgs.add(pkg_path)
         try:
-            data = tomllib.loads(contract_path.read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            data: Mapping[str, Any] = open_toml(contract_path)
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             continue
         scope = _parse_package_ci_scope(pkg_path, data)
         if scope is not None:
@@ -1063,8 +1060,8 @@ def collect_package_ci_scopes(root: Path) -> tuple[PackageCIScope, ...]:
             if pkg_path in seen_pkgs:
                 continue
             try:
-                data = tomllib.loads(sparse_contracts[pkg_path].decode("utf-8"))
-            except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+                data = parse_toml_text(sparse_contracts[pkg_path].decode("utf-8"))
+            except (TOMLDecodeError, UnicodeDecodeError):
                 continue
             scope = _parse_package_ci_scope(pkg_path, data)
             if scope is not None:
@@ -1190,8 +1187,7 @@ def read_governance_manifest(root: Path) -> GovernanceContribution | None:
     path = root / GOVERNANCE_MANIFEST
     if not path.is_file():
         return None
-    data = tomllib.loads(path.read_text("utf-8"))
-    gov = data.get("governance")
+    gov = read_toml_section(path, "governance")
     if gov is None:
         return GovernanceContribution()
     if not isinstance(gov, Mapping):
@@ -1213,19 +1209,16 @@ def resolve_governance_rules(
 ) -> GovernanceContribution:
     """Resolve data-only conditional rules (such as ``strict-when``) against *root*.
 
-    Reads root ``workshop.toml`` strictly with ``tomllib`` so no contract
+    Reads root ``workshop.toml`` via `read_toml_section` so no contract
     judging or extension Python imports run.
     """
     cond = contribution.protection.strict_when
     if cond is None:
         return contribution
     contract_path = root / "workshop.toml"
-    raw = (
-        tomllib.loads(contract_path.read_text("utf-8"))
-        if contract_path.is_file()
-        else {}
+    found = (
+        read_toml_section(contract_path, cond.key) if contract_path.is_file() else None
     )
-    found = _lookup_dotted(raw, cond.key)
     effective = (
         found.strip() if isinstance(found, str) and found.strip() else cond.default
     )
@@ -1249,15 +1242,15 @@ def _resolve_contract_names(
     if not has_label_ref and not has_env_ref:
         return contribution
     contract_path = root / "workshop.toml"
-    raw = (
-        tomllib.loads(contract_path.read_text("utf-8"))
-        if contract_path.is_file()
-        else {}
-    )
+    has_contract = contract_path.is_file()
     resolved_labels: list[DeclaredLabel] = []
     for label in contribution.labels:
         if label.name_from:
-            override = _lookup_dotted(raw, label.name_from)
+            override = (
+                read_toml_section(contract_path, label.name_from)
+                if has_contract
+                else None
+            )
             if isinstance(override, str) and override.strip():
                 resolved_labels.append(replace(label, name=override.strip()))
                 continue
@@ -1265,7 +1258,11 @@ def _resolve_contract_names(
     resolved_envs: list[DeclaredEnvironment] = []
     for env in contribution.environments:
         if env.name_from:
-            override = _lookup_dotted(raw, env.name_from)
+            override = (
+                read_toml_section(contract_path, env.name_from)
+                if has_contract
+                else None
+            )
             if isinstance(override, str) and override.strip():
                 resolved_envs.append(replace(env, name=override.strip()))
                 continue
@@ -2054,8 +2051,8 @@ def _parse_toml_or_empty(text: str) -> dict[str, Any]:
     if not text or not text.strip():
         return {}
     try:
-        parsed = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+        parsed = parse_toml_text(text)
+    except TOMLDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
 

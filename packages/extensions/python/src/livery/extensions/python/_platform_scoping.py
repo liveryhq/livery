@@ -28,16 +28,17 @@ from __future__ import annotations
 
 import ast
 import re
-import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from livery.footman import fail
 from livery.workshop import (
     WORKSPACE_TESTS,
+    TOMLDecodeError,
     extension_set,
     installed_declaration,
     match_route_path,
+    read_toml_section,
     selected_files,
 )
 
@@ -323,10 +324,9 @@ def manifest_problems(package: Package) -> list[str]:
     if not pyproject.is_file():
         return []
     try:
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        project = read_toml_section(pyproject, "project")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return []
-    project = data.get("project")
     if not isinstance(project, dict):
         return []
     found: list[str] = []

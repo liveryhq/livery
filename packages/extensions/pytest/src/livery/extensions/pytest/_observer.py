@@ -20,10 +20,12 @@ import threading
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Mapping
     from pathlib import Path, PureWindowsPath
     from types import FrameType
     from typing import Any
+
+    from livery.workshop import PieceDigester
 
 #: Environment variable that arms the observer in a test item process and
 #: every Python child process that inherits the environment. Holds the
@@ -329,7 +331,12 @@ def _matches_python_basename(name: str) -> bool:
     for prefix in ("pythonw", "python", "pypy"):
         if low.startswith(prefix):
             rest = low[len(prefix) :]
-            return not rest or all(part.isdigit() for part in rest.split("."))
+            if not rest:
+                return True
+            parts = rest.split(".")
+            if len(parts[-1]) > 1 and parts[-1].endswith("t"):
+                parts[-1] = parts[-1][:-1]
+            return all(part.isdigit() for part in parts)
     return False
 
 
@@ -343,13 +350,57 @@ def _is_python_executable(cmd: str) -> bool:
         return False
 
 
-def _executable_exists(cmd: str) -> bool:
-    """Whether *cmd* resolves to an existing executable on disk or PATH."""
-    if os.path.sep in cmd or (os.path.altsep and os.path.altsep in cmd):
-        return os.path.isfile(cmd)
+def _resolve_executable(cmd: str, cwd: Any = None, env: Any = None) -> str:
+    """Resolve *cmd* to its un-dereferenced absolute path, or ``""`` if absent."""
     import shutil
 
-    return shutil.which(cmd) is not None
+    if os.path.sep in cmd or (os.path.altsep and os.path.altsep in cmd):
+        if os.path.isabs(cmd):
+            candidate = cmd
+        else:
+            if isinstance(cwd, (str, bytes, os.PathLike)):
+                base_dir = os.fsdecode(cwd)
+            else:
+                try:
+                    base_dir = os.getcwd()
+                except OSError:
+                    return ""
+            candidate = os.path.join(base_dir, cmd)
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+        if _HOST_IS_NT:
+            found_win = shutil.which(candidate)
+            if found_win:
+                return os.path.abspath(found_win)
+        return ""
+    path_arg: str | None = None
+    if isinstance(env, dict):
+        for key, value in env.items():
+            name = os.fsdecode(key) if isinstance(key, (str, bytes)) else str(key)
+            if name.upper() == "PATH" if _HOST_IS_NT else name == "PATH":
+                path_arg = (
+                    os.fsdecode(value)
+                    if isinstance(value, (str, bytes))
+                    else str(value)
+                )
+                break
+    try:
+        found = shutil.which(cmd, path=path_arg)
+    except OSError:
+        return ""
+    if not found:
+        return ""
+    if os.path.isabs(found):
+        return os.path.normpath(found)
+    try:
+        return os.path.abspath(found)
+    except OSError:
+        return found
+
+
+def _executable_exists(cmd: str) -> bool:
+    """Whether *cmd* resolves to an existing executable on disk or PATH."""
+    return bool(_resolve_executable(cmd))
 
 
 def _env_has_observer(env: Any) -> bool:
@@ -511,6 +562,10 @@ class _ProcessObserver:
         self.files: set[str] = set()
         self.absent: set[str] = set()
         self.dirs: set[str] = set()
+        self.pieces: set[tuple[str, str]] = set()
+        self._piece_subtables: set[tuple[str, str]] = set()
+        self._piece_opened: set[str] = set()
+        self._piece_whole: set[str] = set()
         self.file_stats: dict[str, list[int]] = {}
         self.native_tools: set[str] = set()
         self.spawned_python_children = 0
@@ -518,6 +573,8 @@ class _ProcessObserver:
         self.forked = False
         self.mutated_files: set[str] = set()
         self.writes: set[str] = set()
+        self.env_keys: set[str] = set()
+        self.spawned_tools: set[tuple[str, str]] = set()
         self._seen_open: set[str] = set()
         self._seen_absent: set[str] = set()
         self._seen_dir: set[str] = set()
@@ -640,6 +697,16 @@ class _ProcessObserver:
         try:
             if event == "open":
                 self._on_open(args)
+            elif event == "livery.piece.begin":
+                self._on_piece_begin(args)
+            elif event == "livery.piece.end":
+                self._on_piece_end()
+            elif event == "livery.piece.read":
+                self._on_piece_entry(args, self.pieces)
+            elif event == "livery.piece.subtable":
+                self._on_piece_entry(args, self._piece_subtables)
+            elif event == "livery.piece.whole":
+                self._on_piece_whole(args)
             elif event in ("os.listdir", "os.scandir"):
                 self._on_listdir(args)
             elif event in (
@@ -667,29 +734,76 @@ class _ProcessObserver:
         finally:
             _LOCAL.busy = False
 
-    def _on_stat_miss(self, raw_path: Any) -> None:
-        """Record a missing-path existence probe under ``self.root``."""
-        if getattr(_LOCAL, "busy", False):
-            return
-        if not isinstance(raw_path, (str, bytes, os.PathLike)):
-            return
-        _LOCAL.busy = True
+    def _record_file_stat(
+        self,
+        rel: str,
+        resolved: str,
+        *,
+        may_write: bool,
+        whole_file: bool,
+    ) -> None:
+        stat_pair: list[int] | None = None
         try:
-            text = os.fsdecode(raw_path)
-            if not text:
-                return
-            key = text if os.path.isabs(text) else f"{os.getcwd()}\0{text}"
-            if key in self._seen_absent:
-                return
-            if _is_framework_stat_probe():
-                return
-            rel = self._normalize(text, allow_root=False)
-            if rel is not None:
-                with self._lock:
-                    self._seen_absent.add(key)
-                    self.absent.add(rel)
-        finally:
-            _LOCAL.busy = False
+            st = _ORIG_STAT(resolved)
+        except OSError:
+            st = None
+        if st is not None:
+            stat_pair = [st.st_size, st.st_mtime_ns]
+        with self._lock:
+            if whole_file:
+                self.files.add(rel)
+            else:
+                self._piece_opened.add(rel)
+            if stat_pair is not None:
+                prev = self.file_stats.get(rel)
+                if prev is None:
+                    self.file_stats[rel] = stat_pair
+                elif prev != stat_pair:
+                    self.mutated_files.add(rel)
+            if may_write and rel in self.file_stats:
+                self.mutated_files.add(rel)
+
+    def _on_piece_begin(self, args: tuple[Any, ...]) -> None:
+        _LOCAL.piece_depth = int(getattr(_LOCAL, "piece_depth", 0)) + 1
+        if not args or not isinstance(args[0], (str, bytes, os.PathLike)):
+            return
+        text = os.fsdecode(args[0])
+        if not text:
+            return
+        rel, resolved = self._normalize_with_resolved(text, allow_root=False)
+        if rel is not None:
+            self._record_file_stat(rel, resolved, may_write=False, whole_file=False)
+
+    def _on_piece_end(self) -> None:
+        depth = int(getattr(_LOCAL, "piece_depth", 0))
+        _LOCAL.piece_depth = depth - 1 if depth > 0 else 0
+
+    def _on_piece_entry(
+        self, args: tuple[Any, ...], target: set[tuple[str, str]]
+    ) -> None:
+        if len(args) < 2 or not isinstance(args[0], (str, bytes, os.PathLike)):
+            return
+        piece = args[1]
+        if not isinstance(piece, str) or not piece:
+            return
+        text = os.fsdecode(args[0])
+        if not text:
+            return
+        rel = self._normalize(text, allow_root=False)
+        if rel is not None:
+            with self._lock:
+                target.add((rel, piece))
+
+    def _on_piece_whole(self, args: tuple[Any, ...]) -> None:
+        if not args or not isinstance(args[0], (str, bytes, os.PathLike)):
+            return
+        text = os.fsdecode(args[0])
+        if not text:
+            return
+        rel = self._normalize(text, allow_root=False)
+        if rel is not None:
+            with self._lock:
+                self._piece_whole.add(rel)
 
     def _on_open(self, args: tuple[Any, ...]) -> None:
         raw_path, mode = args[0], args[1]
@@ -727,6 +841,11 @@ class _ProcessObserver:
             return
         if may_write:
             self._record_write(text)
+        if int(getattr(_LOCAL, "piece_depth", 0)) > 0 and not may_write:
+            rel, resolved = self._normalize_with_resolved(text, allow_root=False)
+            if rel is not None:
+                self._record_file_stat(rel, resolved, may_write=False, whole_file=False)
+            return
         key = text if is_abs else f"{os.getcwd()}\0{text}"
         if key in self._seen_open:
             if may_write:
@@ -744,23 +863,31 @@ class _ProcessObserver:
             self._seen_open.add(key)
         rel, resolved = self._normalize_with_resolved(text, allow_root=False)
         if rel is not None:
-            stat_pair: list[int] | None = None
-            try:
-                st = _ORIG_STAT(resolved)
-            except OSError:
-                st = None
-            if st is not None:
-                stat_pair = [st.st_size, st.st_mtime_ns]
-            with self._lock:
-                self.files.add(rel)
-                if stat_pair is not None:
-                    prev = self.file_stats.get(rel)
-                    if prev is None:
-                        self.file_stats[rel] = stat_pair
-                    elif prev != stat_pair:
-                        self.mutated_files.add(rel)
-                if may_write and rel in self.file_stats:
-                    self.mutated_files.add(rel)
+            self._record_file_stat(rel, resolved, may_write=may_write, whole_file=True)
+
+    def _on_stat_miss(self, raw_path: Any) -> None:
+        """Record a missing-path existence probe under ``self.root``."""
+        if getattr(_LOCAL, "busy", False):
+            return
+        if not isinstance(raw_path, (str, bytes, os.PathLike)):
+            return
+        _LOCAL.busy = True
+        try:
+            text = os.fsdecode(raw_path)
+            if not text:
+                return
+            key = text if os.path.isabs(text) else f"{os.getcwd()}\0{text}"
+            if key in self._seen_absent:
+                return
+            if _is_framework_stat_probe():
+                return
+            rel = self._normalize(text, allow_root=False)
+            if rel is not None:
+                with self._lock:
+                    self._seen_absent.add(key)
+                    self.absent.add(rel)
+        finally:
+            _LOCAL.busy = False
 
     def _on_listdir(self, args: tuple[Any, ...]) -> None:
         raw_path = args[0] if args and args[0] is not None else os.getcwd()
@@ -800,7 +927,7 @@ class _ProcessObserver:
         if not cmd:
             return
         if _is_python_executable(cmd):
-            if not _executable_exists(cmd):
+            if not _resolve_executable(cmd, _cwd, env):
                 return
             lost = not _env_has_observer(env)
             with self._lock:
@@ -809,8 +936,17 @@ class _ProcessObserver:
                     self.lost_child_hook = True
             return
         tool = os.path.basename(cmd).lower().removesuffix(".exe")
+        resolved_cmd = _resolve_executable(cmd, _cwd, env)
+        if not resolved_cmd:
+            has_sep = os.path.sep in cmd or bool(
+                os.path.altsep and os.path.altsep in cmd
+            )
+            if has_sep or not _resolve_executable(tool, _cwd, env):
+                return
         with self._lock:
             self.native_tools.add(tool)
+            if resolved_cmd:
+                self.spawned_tools.add((tool, resolved_cmd))
 
     def flush(self) -> None:
         """Scan loaded modules and write this process's trace without metadata I/O."""
@@ -832,9 +968,22 @@ class _ProcessObserver:
                         continue
                     external_files.add(resolved)
                 imported_tops.add(top)
+            for rel, sub in sorted(self._piece_subtables):
+                if not any(
+                    p_rel == rel and (p == sub or p.startswith(f"{sub}."))
+                    for p_rel, p in self.pieces
+                ):
+                    self.pieces.add((rel, sub))
+            files_with_pieces = {p_rel for p_rel, _ in self.pieces}
+            for rel in self._piece_whole:
+                self.files.add(rel)
+            for rel in self._piece_opened:
+                if rel not in files_with_pieces:
+                    self.files.add(rel)
             payload = {
                 "absent": sorted(self.absent),
                 "dirs": sorted(self.dirs),
+                "env-keys": sorted(self.env_keys),
                 "external-module-files": sorted(external_files),
                 "file-stats": dict(sorted(self.file_stats.items())),
                 "files": sorted(self.files),
@@ -844,8 +993,12 @@ class _ProcessObserver:
                 "mutated-files": sorted(self.mutated_files),
                 "native-tools": sorted(self.native_tools),
                 "pid": self.pid,
+                "pieces": [[rel, piece] for rel, piece in sorted(self.pieces)],
                 "ppid": self.ppid,
                 "spawned-python-children": self.spawned_python_children,
+                "spawned-tools": [
+                    [tool, path] for tool, path in sorted(self.spawned_tools)
+                ],
                 "writes": sorted(self.writes),
             }
             target = os.path.join(self.out_dir, f"proc-{self.pid}-{self.ppid}.json")
@@ -916,6 +1069,60 @@ def _install_stat_hooks(observer: _ProcessObserver) -> None:
     os.path.__dict__["isdir"] = _wrap_probe(orig_isdir, check_exists=orig_exists)
 
 
+def _install_environ_hooks(
+    observer: _ProcessObserver, declared_env: frozenset[str]
+) -> None:
+    """Wrap `os._Environ` lookups to record reads of declared `[tests] env` keys."""
+    if not declared_env:
+        return
+    environ_cls = type(os.environ)
+    orig_getitem = environ_cls.__getitem__
+    orig_get = environ_cls.get
+    orig_contains = environ_cls.__contains__
+    by_lookup: dict[str, str] = (
+        {name.upper(): name for name in declared_env}
+        if _HOST_IS_NT
+        else {name: name for name in declared_env}
+    )
+
+    def _record_key(key: object) -> None:
+        if getattr(_LOCAL, "busy", False):
+            return
+        if isinstance(key, str):
+            probe = key.upper() if _HOST_IS_NT else key
+        elif isinstance(key, bytes):
+            decoded = key.decode("utf-8", errors="surrogateescape")
+            probe = decoded.upper() if _HOST_IS_NT else decoded
+        else:
+            return
+        canonical = by_lookup.get(probe)
+        if canonical is not None:
+            with observer._lock:
+                observer.env_keys.add(canonical)
+
+    def _observed_getitem(self: Any, key: Any) -> Any:
+        _record_key(key)
+        return orig_getitem(self, key)
+
+    def _observed_get(self: Any, key: Any, default: Any = None) -> Any:
+        _record_key(key)
+        return orig_get(self, key, default)
+
+    def _observed_contains(self: Any, key: object) -> bool:
+        _record_key(key)
+        return orig_contains(self, key)
+
+    _observed_getitem.__name__ = orig_getitem.__name__
+    _observed_get.__name__ = orig_get.__name__
+    _observed_contains.__name__ = orig_contains.__name__
+    for attr_name, hook_fn in (
+        ("__getitem__", _observed_getitem),
+        ("get", _observed_get),
+        ("__contains__", _observed_contains),
+    ):
+        setattr(environ_cls, attr_name, hook_fn)
+
+
 def start() -> bool:
     """Arm the observer for this process when `OBSERVER_VARIABLE` is set."""
     global _ACTIVE
@@ -945,11 +1152,20 @@ def start() -> bool:
             observer._root_prefix_cmp,
             [entry for entry in raw_allowed if isinstance(entry, str)],
         )
+    raw_declared_env = config.get("declared_env")
+    declared_env = (
+        frozenset(
+            entry for entry in raw_declared_env if isinstance(entry, str) and entry
+        )
+        if isinstance(raw_declared_env, list)
+        else frozenset()
+    )
     _ACTIVE = True
     observer.write_alive()
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(before=observer.mark_forked)
     _install_stat_hooks(observer)
+    _install_environ_hooks(observer, declared_env)
     sys.addaudithook(observer.audit)
     atexit.register(observer.flush)
     return True
@@ -962,8 +1178,11 @@ class RawReads:
         "absent",
         "dirs",
         "dists",
+        "env_keys",
         "files",
         "native_tools",
+        "pieces",
+        "spawned_tools",
         "unrecorded",
         "writes",
     )
@@ -977,7 +1196,10 @@ class RawReads:
         dists: dict[str, str],
         native_tools: tuple[str, ...],
         unrecorded: bool,
+        pieces: dict[tuple[str, str], str] | None = None,
         writes: tuple[str, ...] = (),
+        env_keys: tuple[str, ...] = (),
+        spawned_tools: tuple[tuple[str, str], ...] = (),
     ) -> None:
         self.files = files
         self.absent = absent
@@ -985,7 +1207,10 @@ class RawReads:
         self.dists = dists
         self.native_tools = native_tools
         self.unrecorded = unrecorded
+        self.pieces: dict[tuple[str, str], str] = {} if pieces is None else pieces
         self.writes = writes
+        self.env_keys = env_keys
+        self.spawned_tools = spawned_tools
 
 
 def _dist_versions_by_top() -> dict[str, tuple[tuple[str, str], ...]]:
@@ -1147,11 +1372,21 @@ def _normalize_relpath(raw: str) -> str:
     return "" if norm == "." else norm
 
 
-def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
+def collect_raw_reads(
+    out_dir: Path,
+    root: Path,
+    item: str,
+    *,
+    digesters: Mapping[str, PieceDigester] | None = None,
+) -> RawReads:
     """Merge every process trace in *out_dir* into one `RawReads` for *item*."""
     import hashlib
 
-    from livery.workshop import tracked_repo_paths
+    from livery.workshop import (
+        digest_piece,
+        tracked_repo_paths,
+        workspace_piece_digesters,
+    )
 
     procs: list[dict[str, Any]] = []
     alive_pids: set[int] = set()
@@ -1178,10 +1413,13 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
     all_files: set[str] = set()
     all_absent: set[str] = set()
     all_dirs: set[str] = set()
+    all_pieces: set[tuple[str, str]] = set()
     all_dists: dict[str, str] = {}
     all_tops: set[str] = set()
     all_external_files: set[str] = set()
     all_tools: set[str] = set()
+    all_spawned_tools: set[tuple[str, str]] = set()
+    all_env_keys: set[str] = set()
     all_mutated: set[str] = set()
     all_writes: set[str] = set()
     recorded_stats: dict[str, tuple[int, int]] = {}
@@ -1191,6 +1429,16 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
         all_files.update(str(p) for p in proc.get("files", ()))
         all_absent.update(str(p) for p in proc.get("absent", ()))
         all_dirs.update(str(d) for d in proc.get("dirs", ()))
+        raw_pieces = proc.get("pieces")
+        if isinstance(raw_pieces, list):
+            for entry in raw_pieces:
+                if (
+                    isinstance(entry, list)
+                    and len(entry) == 2
+                    and isinstance(entry[0], str)
+                    and isinstance(entry[1], str)
+                ):
+                    all_pieces.add((entry[0], entry[1]))
         raw_tops = proc.get("imported-tops")
         if isinstance(raw_tops, list):
             all_tops.update(str(t) for t in raw_tops)
@@ -1220,6 +1468,19 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
                     elif prev != pair:
                         all_mutated.add(key_str)
         all_tools.update(str(t) for t in proc.get("native-tools", ()))
+        raw_env_keys = proc.get("env-keys")
+        if isinstance(raw_env_keys, list):
+            all_env_keys.update(k for k in raw_env_keys if isinstance(k, str))
+        raw_spawned = proc.get("spawned-tools")
+        if isinstance(raw_spawned, list):
+            for entry in raw_spawned:
+                if (
+                    isinstance(entry, list)
+                    and len(entry) == 2
+                    and isinstance(entry[0], str)
+                    and isinstance(entry[1], str)
+                ):
+                    all_spawned_tools.add((entry[0], entry[1]))
         if proc.get("lost-child-hook") or proc.get("forked"):
             unrecorded = True
         total_spawned += int(proc.get("spawned-python-children", 0))
@@ -1281,6 +1542,36 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
             else:
                 absent_files.add(rel)
 
+    piece_digests: dict[tuple[str, str], str] = {}
+    if all_pieces:
+        resolved_digesters = (
+            workspace_piece_digesters(root) if digesters is None else digesters
+        )
+        checked_piece_stats: set[str] = set()
+        for rel, piece_name in sorted(all_pieces):
+            if rel in present_files or rel in absent_files:
+                continue
+            if rel not in tracked_files and _is_ignored_relative(rel):
+                continue
+            digested = digest_piece(root, rel, piece_name, digesters=resolved_digesters)
+            if digested == "unreadable":
+                unrecorded = True
+                continue
+            if digested == "missing":
+                if rel in recorded_stats:
+                    unrecorded = True
+                else:
+                    absent_files.add(rel)
+                continue
+            if rel not in checked_piece_stats:
+                checked_piece_stats.add(rel)
+                expected_stat = recorded_stats.get(rel)
+                if expected_stat is not None:
+                    st = (root / rel).stat()
+                    if (st.st_size, st.st_mtime_ns) != expected_stat:
+                        unrecorded = True
+            piece_digests[(rel, piece_name)] = digested
+
     for rel in sorted(all_absent):
         if rel in present_files:
             continue
@@ -1301,5 +1592,8 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
         dists=dict(sorted(all_dists.items())),
         native_tools=tuple(sorted(all_tools)),
         unrecorded=unrecorded,
+        pieces=piece_digests,
         writes=tuple(sorted(all_writes)),
+        env_keys=tuple(sorted(all_env_keys)),
+        spawned_tools=tuple(sorted(all_spawned_tools)),
     )

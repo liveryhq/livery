@@ -8,7 +8,6 @@ import json
 import re
 import tempfile
 import threading
-import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -35,6 +34,7 @@ from livery.workshop._steps import (
     installed_step,
     steps_by_name,
 )
+from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
 
 if TYPE_CHECKING:
     from livery.workshop._declaration import (
@@ -786,8 +786,8 @@ def _declaration_documented(subject: Subject) -> list[Violation]:
     if path is None:
         return []
     try:
-        data = tomllib.loads(path.read_text("utf-8"))
-    except tomllib.TOMLDecodeError:
+        data = open_toml(path).to_dict()
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return []
     where = f"extension {subject.extension}"
     reasons: list[str] = []
@@ -886,7 +886,7 @@ def _own_templates(subject: Subject) -> dict[str, DeclaredTemplate]:
     from livery.workshop._declaration import template_declarations, template_specs_of
 
     if subject.extension == BASE_EXTENSION:
-        data = tomllib.loads(BASE_FILE.read_text("utf-8"))
+        data = open_toml(BASE_FILE).to_dict()
         return template_specs_of(data, BASE_FILE, extension=BASE_EXTENSION)
     if _declared_of(subject) is None:
         return {}
@@ -1020,8 +1020,8 @@ def _project_drift(subject: Subject) -> list[Violation]:
             Violation(FRAGMENT_DRIFT, "the project files", f"do not render: {error}")
         ]
     try:
-        tomllib.loads(composed.get("pyproject.toml", ""))
-    except tomllib.TOMLDecodeError as error:
+        parse_toml_text(composed.get("pyproject.toml", ""))
+    except TOMLDecodeError as error:
         return [
             Violation(
                 FRAGMENT_DRIFT,

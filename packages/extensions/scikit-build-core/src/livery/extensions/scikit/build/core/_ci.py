@@ -50,27 +50,53 @@ JOB = "scikit-build-wheels"
 def _is_scikit_build_project(root: Path, directory: Path) -> bool:
     """Whether *directory* is a ``scikit-build-core`` module or library package."""
     import re
-    import tomllib
 
-    from livery.workshop import package_file_bytes
+    from livery.workshop import (
+        TOMLDecodeError,
+        package_file_bytes,
+        parse_toml_text,
+        read_toml_section,
+    )
 
-    raw = package_file_bytes(root, directory, "pyproject.toml")
-    if raw is None:
+    manifest = directory / "pyproject.toml"
+    contract_file = directory / "workshop.toml"
+    if (
+        not manifest.is_file()
+        and package_file_bytes(root, directory, "pyproject.toml") is None
+    ):
         return False
-    raw_contract = package_file_bytes(root, directory, "workshop.toml")
-    if raw_contract is not None:
+    if contract_file.is_file():
         try:
-            contract = tomllib.loads(raw_contract.decode("utf-8", errors="replace"))
-        except tomllib.TOMLDecodeError:
-            contract = {}
-        sbc = contract.get(EXTENSION)
-        if isinstance(sbc, dict) and sbc.get(KIND_KEY) == "library":
-            return True
-    try:
-        data = tomllib.loads(raw.decode("utf-8", errors="replace"))
-    except tomllib.TOMLDecodeError:
-        return False
-    build_sys = data.get("build-system")
+            if read_toml_section(contract_file, f"{EXTENSION}.{KIND_KEY}") == "library":
+                return True
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            pass
+    else:
+        raw_contract = package_file_bytes(root, directory, "workshop.toml")
+        if raw_contract is not None:
+            try:
+                contract = parse_toml_text(
+                    raw_contract.decode("utf-8", errors="replace")
+                )
+            except TOMLDecodeError:
+                contract = {}
+            sbc = contract.get(EXTENSION)
+            if isinstance(sbc, dict) and sbc.get(KIND_KEY) == "library":
+                return True
+    if manifest.is_file():
+        try:
+            build_sys = read_toml_section(manifest, "build-system")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            return False
+    else:
+        raw = package_file_bytes(root, directory, "pyproject.toml")
+        if raw is None:
+            return False
+        try:
+            data = parse_toml_text(raw.decode("utf-8", errors="replace"))
+        except TOMLDecodeError:
+            return False
+        build_sys = data.get("build-system")
     if not isinstance(build_sys, dict):
         return False
     reqs = build_sys.get("requires")

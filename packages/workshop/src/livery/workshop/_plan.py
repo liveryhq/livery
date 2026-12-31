@@ -2445,9 +2445,8 @@ def _step_diff_moved_globally(
     before_ref: str,
 ) -> bool:
     """Whether *record* itself moved in the diff outside package graph reach."""
-    import tomllib
-
     from livery.workshop._graph import step_widened_by_scope
+    from livery.workshop._toml import parse_toml_text, read_toml_section
 
     if diff_scope is not None and step_widened_by_scope(
         fp_cache.root, record, diff_scope
@@ -2472,20 +2471,27 @@ def _step_diff_moved_globally(
     if "workshop.toml" in changed_set and before_ref:
         try:
             old_raw = git.file_at(fp_cache.root, before_ref, "workshop.toml")
-            new_raw = (fp_cache.root / "workshop.toml").read_text("utf-8")
-            old_doc = tomllib.loads(old_raw) if old_raw.strip() else {}
-            new_doc = tomllib.loads(new_raw) if new_raw.strip() else {}
+            old_doc = parse_toml_text(old_raw) if old_raw.strip() else {}
+            old_tc = old_doc.get("toolchain") or {}
+            wt_path = fp_cache.root / "workshop.toml"
+            new_tc = (
+                (read_toml_section(wt_path, "toolchain") or {})
+                if wt_path.is_file()
+                else {}
+            )
+            new_ph = (
+                read_toml_section(wt_path, f"phases.{record.phase}")
+                if wt_path.is_file()
+                else None
+            )
         except Exception:
             return True
         tc_exts: set[str] = set()
         for ext in gov_exts:
             tc_exts.update(fp_cache.extension_closure(ext))
-        old_tc = old_doc.get("toolchain") or {}
-        new_tc = new_doc.get("toolchain") or {}
         if any(old_tc.get(ext) != new_tc.get(ext) for ext in tc_exts):
             return True
         old_ph = (old_doc.get("phases") or {}).get(record.phase)
-        new_ph = (new_doc.get("phases") or {}).get(record.phase)
         if old_ph != new_ph:
             return True
     return False

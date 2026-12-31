@@ -18,7 +18,6 @@ import contextlib
 import contextvars
 import os
 import re
-import tomllib
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +29,13 @@ from livery import git
 from livery.extensions.workflow._submit import worktree_for
 from livery.footman import Arg, ask, doc, fail
 from livery.forge import ForgeError, PullRequest, Repository
-from livery.workshop import forge_kind, record_stack, state_store
+from livery.workshop import (
+    TOMLDecodeError,
+    forge_kind,
+    read_toml_section,
+    record_stack,
+    state_store,
+)
 
 #: Conventional branch kinds accepted by ``start``.
 BRANCH_KINDS = ("feat", "fix", "chore", "docs", "refactor")
@@ -131,13 +136,9 @@ def _configured_worktrees_dir(main_root: Path) -> str:
     if not contract.is_file():
         return ""
     try:
-        data = tomllib.loads(contract.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        raw = read_toml_section(contract, "workspace.worktrees-dir")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ""
-    workspace = data.get("workspace")
-    if not isinstance(workspace, dict):
-        return ""
-    raw = workspace.get("worktrees-dir")
     return raw.strip() if isinstance(raw, str) else ""
 
 

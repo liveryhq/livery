@@ -643,6 +643,7 @@ JUDGED = (
     "lint.path-sort (python): echo, native, lib",
     "lint.no-kill-zero (python): echo, native, lib",
     "lint.platform-scoping (python): echo, native, lib",
+    "lint.toml-reads (python): echo, native, lib",
     "typecheck.stubtest (nanobind): native",
     "format.ruff (ruff): echo, native, lib",
     "lint.ruff (ruff): echo, native, lib",

@@ -691,7 +691,7 @@ def _add_extension(root: Path, extension: str) -> None:
     contract = root / "workshop.toml"
     text = contract.read_text("utf-8")
     if f'"{import_path}"' not in text:
-        import tomllib
+        from livery.workshop._toml import parse_toml_text
 
         match = re.search(r"^extensions = \[(.*)\]$", text, flags=re.M)
         if match is None:
@@ -699,7 +699,7 @@ def _add_extension(root: Path, extension: str) -> None:
                 f"cannot self-host {import_path}: the contract has no"
                 " extensions line; add it by hand"
             )
-        workspace = tomllib.loads(text).get("workspace", {})
+        workspace = parse_toml_text(text).get("workspace", {})
         named = [str(entry) for entry in workspace.get("extensions", [])]
         listed = canonical_extensions([*named, import_path])
         written = ", ".join(f'"{entry}"' for entry in listed)

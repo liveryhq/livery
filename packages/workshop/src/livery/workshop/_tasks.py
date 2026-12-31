@@ -131,17 +131,18 @@ def link_task_names(inv: Invocation) -> None:
     every command, ``fm sync`` among them, so a template footman cannot
     fill is named on stderr and links nothing, and the command goes on.
     """
-    import tomllib
-
     from livery.workshop._extensions import _note, _workspace_table, workspace_root
+    from livery.workshop._toml import TOMLDecodeError
 
     _security.set_active_tasks(inv.tasks)
     root = workspace_root()
     if inv.docs_url is not None or root is None:
         return
     try:
-        workspace = _workspace_table(root) or {}
-    except (OSError, tomllib.TOMLDecodeError):
+        workspace = _workspace_table(root)
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        return
+    if workspace is None:
         return
     template = workspace.get("docs-url")
     if not isinstance(template, str):

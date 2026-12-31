@@ -81,15 +81,16 @@ def conan_install_args(package: Package) -> str:
     overrides. The floor leg starts from this and adds its pin, so
     the two builds differ by the pin alone.
     """
-    import tomllib
+    from livery.workshop import read_toml_section
 
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return DEFAULT_INSTALL_ARGS
-    data = tomllib.loads(pyproject.read_text("utf-8"))
-    tool = data.get("tool", {})
-    define = tool.get("scikit-build", {}).get("cmake", {}).get("define", {})
-    declared = define.get("CONAN_INSTALL_ARGS", "")
+    declared = read_toml_section(
+        pyproject,
+        "tool.scikit-build.cmake.define.CONAN_INSTALL_ARGS",
+        default="",
+    )
     if isinstance(declared, dict):
         return str(declared.get("default", "")) or DEFAULT_INSTALL_ARGS
     return str(declared) or DEFAULT_INSTALL_ARGS

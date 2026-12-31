@@ -125,17 +125,16 @@ def is_standalone_cmake_package(package: Package) -> bool:
         return False
     if "scikit-build-core" not in exts:
         return True
-    import tomllib
+    from livery.workshop import TOMLDecodeError, read_toml_section
 
     contract_file = package.directory / "workshop.toml"
     if not contract_file.is_file():
         return False
     try:
-        data = tomllib.loads(contract_file.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        kind = read_toml_section(contract_file, "scikit-build-core.kind")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return False
-    sbc = data.get("scikit-build-core")
-    return isinstance(sbc, dict) and sbc.get("kind") == "library"
+    return bool(kind == "library")
 
 
 def package_detect(root: Path) -> Callable[[Path], bool]:

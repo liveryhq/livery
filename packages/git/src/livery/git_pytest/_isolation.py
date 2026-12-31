@@ -32,7 +32,10 @@ import pytest
 #: developer's. A test that needs a second author, a colleague's
 #: clone, configures that clone, and the clone's own config wins over
 #: this one as it would over a person's.
-GIT_CONFIG = "[user]\n\tname = tester\n\temail = tester@example.invalid\n"
+GIT_CONFIG = (
+    "[user]\n\tname = tester\n\temail = tester@example.invalid\n"
+    "[core]\n\tautocrlf = input\n"
+)
 
 #: The identity variables git reads ahead of every config. livery-git's
 #: footman plugin sets them for a verb's task when the machine has no
@@ -71,15 +74,19 @@ def session_config(templates: PurePath) -> str:
     return f'{GIT_CONFIG}[init]\n\ttemplateDir = "{templates.as_posix()}"\n'
 
 
-#: The session's directory, for the session's end.
+#: The session's directory and any null-device global config pin it replaced.
 _HOME = pytest.StashKey[str]()
+_PREV_GLOBAL = pytest.StashKey[str | None]()
+
+_NULL_CONFIGS = frozenset({"", os.devnull, "/dev/null", "NUL", "nul"})
 
 
 def pytest_configure(config: pytest.Config) -> None:
     """Drop the identity variables, and point git at the session's own config."""
     for name in IDENTITY_VARIABLES:
         os.environ.pop(name, None)
-    if "GIT_CONFIG_GLOBAL" in os.environ:
+    existing = os.environ.get("GIT_CONFIG_GLOBAL")
+    if existing is not None and existing not in _NULL_CONFIGS:
         return
     home = Path(tempfile.mkdtemp(prefix="livery-git-isolation-"))
     templates = home / TEMPLATES
@@ -88,11 +95,16 @@ def pytest_configure(config: pytest.Config) -> None:
     gitconfig.write_text(session_config(templates), "utf-8")
     os.environ["GIT_CONFIG_GLOBAL"] = str(gitconfig)
     config.stash[_HOME] = str(home)
+    config.stash[_PREV_GLOBAL] = existing
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
-    """Remove the session's config, and the variable that named it."""
+    """Remove the session's config, and restore or drop ``GIT_CONFIG_GLOBAL``."""
     home = config.stash.get(_HOME, "")
     if home:
-        os.environ.pop("GIT_CONFIG_GLOBAL", None)
+        prev = config.stash.get(_PREV_GLOBAL, None)
+        if prev is None:
+            os.environ.pop("GIT_CONFIG_GLOBAL", None)
+        else:
+            os.environ["GIT_CONFIG_GLOBAL"] = prev
         shutil.rmtree(home, ignore_errors=True)

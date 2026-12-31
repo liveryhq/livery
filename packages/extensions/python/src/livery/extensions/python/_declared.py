@@ -30,12 +30,11 @@ otherwise.
 from __future__ import annotations
 
 import sys
-import tomllib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from livery.footman import fail, prog
-from livery.workshop import selected_files
+from livery.workshop import read_toml_section, selected_files
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -112,8 +111,11 @@ def manifest(package: Package) -> Manifest:
     from livery.extensions.python._installed import requirement_name
 
     pyproject = package.directory / "pyproject.toml"
-    data = tomllib.loads(pyproject.read_text("utf-8")) if pyproject.is_file() else {}
-    project = cast("dict[str, Any]", data.get("project", {}))
+    project = (
+        cast("dict[str, Any]", read_toml_section(pyproject, "project", default={}))
+        if pyproject.is_file()
+        else {}
+    )
     dependencies = cast("list[str]", project.get("dependencies", []))
     extras = cast("dict[str, list[str]]", project.get("optional-dependencies", {}))
     return Manifest(

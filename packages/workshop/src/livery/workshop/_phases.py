@@ -54,8 +54,10 @@ before any step runs ([livery.workshop._phases.phase_problems][]);
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
+import os
 import threading
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -1917,6 +1919,7 @@ def _body(
     waiting on it never waits past its end.
     """
     from livery.workshop._composition import extension_set
+    from livery.workshop._tools import VERDICT_PHASES
 
     record = unit.record
 
@@ -1951,7 +1954,11 @@ def _body(
             token = _UNIT_SKIPPED.set(skipped_flag)
             verdicts_token = _UNIT_TARGET_VERDICTS.set(target_verdicts)
             try:
-                body(view)
+                if record.phase in VERDICT_PHASES:
+                    with _verdict_step_env(ctx.root, record):
+                        body(view)
+                else:
+                    body(view)
             finally:
                 _UNIT_SKIPPED.reset(token)
                 _UNIT_TARGET_VERDICTS.reset(verdicts_token)
@@ -1971,3 +1978,45 @@ def _body(
             unit.done.set()
 
     return run
+
+
+_ACTIVE_STEP_ENV: contextvars.ContextVar[dict[str, str] | None] = (
+    contextvars.ContextVar("_ACTIVE_STEP_ENV", default=None)
+)
+
+
+def active_step_env() -> Mapping[str, str] | None:
+    """Return the active isolated step environment in a verdict step, or ``None``."""
+    return _ACTIVE_STEP_ENV.get()
+
+
+@contextlib.contextmanager
+def _verdict_step_env(root: Path, record: StepRecord) -> Generator[dict[str, str]]:
+    """Activate `hermetic_step_env` for *record* on the current step worker thread."""
+    import livery.footman as footman
+    from livery.workshop._env_tasks import hermetic_step_env
+
+    found_host = footman.host()
+    in_run = found_host is not None and (found_host.active or found_host.in_task)
+    held = _ACTIVE_STEP_ENV.get()
+    if held is not None:
+        base: Mapping[str, str] = held
+    elif in_run:
+        base = footman.current().env
+    else:
+        base = os.environ
+    isolated = hermetic_step_env(root, base, record=record)
+    token = _ACTIVE_STEP_ENV.set(isolated)
+    try:
+        if in_run:
+            ctx = footman.current()
+            saved_env = ctx.env
+            ctx.env = isolated
+            try:
+                yield isolated
+            finally:
+                ctx.env = saved_env
+        else:
+            yield isolated
+    finally:
+        _ACTIVE_STEP_ENV.reset(token)

@@ -60,7 +60,6 @@ from __future__ import annotations
 
 import re
 import statistics
-import tomllib
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -88,6 +87,7 @@ from livery.workshop._narrowing_report import (
     render_split_advisory,
     split_threshold_seconds,
 )
+from livery.workshop._toml import parse_toml_text
 from livery.workshop._triggers import shard_counts, shards_max
 
 #: The step the forge times for the gate's own call. Every other step
@@ -2293,7 +2293,7 @@ def _held(
     """The counts origin's *branch* holds for the keys of *tables*, as written."""
     git.fetch(root, f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
     text = git.file_at(root, f"refs/remotes/origin/{branch}", "workshop.toml")
-    loaded: dict[str, Any] = tomllib.loads(text) if text else {}
+    loaded: dict[str, Any] = parse_toml_text(text) if text else {}
     ci = _table_or_empty(loaded.get("ci"))
     return {key: _table_of(ci.get(key)) for key in tables}
 

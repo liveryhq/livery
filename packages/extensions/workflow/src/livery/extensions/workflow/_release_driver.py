@@ -491,9 +491,13 @@ def member_pairs_at(root: Path, ref: str) -> list[tuple[str, str]] | None:
     alone. None when *ref* carries no readable list.
     """
     import json
-    import tomllib
 
-    from livery.workshop import discover_packages, read_manifest
+    from livery.workshop import (
+        TOMLDecodeError,
+        discover_packages,
+        parse_toml_text,
+        read_manifest,
+    )
 
     text, _source = _manifest_at(root, ref, include_history=True)
     recorded = read_manifest(text) if text else None
@@ -511,9 +515,9 @@ def member_pairs_at(root: Path, ref: str) -> list[tuple[str, str]] | None:
             if not raw_contract and pkg_path != directory:
                 raw_contract = git.file_at(root, ref, f"{directory}/workshop.toml")
             if raw_contract:
-                contract = tomllib.loads(raw_contract)
+                contract = parse_toml_text(raw_contract)
                 name = str(contract.get("name") or "")
-        except tomllib.TOMLDecodeError:
+        except TOMLDecodeError:
             name = ""
         if not name:
             for manifest_name in ("pyproject.toml", "Cargo.toml", "package.json"):
@@ -525,8 +529,8 @@ def member_pairs_at(root: Path, ref: str) -> list[tuple[str, str]] | None:
                 if not raw_manifest:
                     continue
                 if manifest_name.endswith(".toml"):
-                    with contextlib.suppress(tomllib.TOMLDecodeError):
-                        data = tomllib.loads(raw_manifest)
+                    with contextlib.suppress(TOMLDecodeError):
+                        data = parse_toml_text(raw_manifest)
                         for section in ("project", "package"):
                             tbl = data.get(section)
                             if isinstance(tbl, dict) and tbl.get("name"):

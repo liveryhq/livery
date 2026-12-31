@@ -22,7 +22,9 @@ and [livery.toolroom.SCHEMA_FRAGMENT][] for its schema.
 
 from __future__ import annotations
 
+import os
 import re
+import sys
 import tomllib
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -185,6 +187,8 @@ def read_table(directory: Path, *, path: Path | None = None) -> dict[str, object
         if not present:
             return {}
         target = present[0]
+    resolved = os.path.realpath(target)
+    sys.audit("livery.piece.begin", resolved)
     try:
         data = tomllib.loads(target.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as error:
@@ -192,6 +196,9 @@ def read_table(directory: Path, *, path: Path | None = None) -> dict[str, object
             f"{target}: failed to read valid TOML: {error}",
             code="invalid_toml",
         ) from error
+    finally:
+        sys.audit("livery.piece.end", resolved)
+    sys.audit("livery.piece.read", resolved, TABLE)
     table: object = data.get(TABLE, {})
     if not isinstance(table, dict):
         raise TableError(

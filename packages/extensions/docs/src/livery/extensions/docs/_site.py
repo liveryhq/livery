@@ -39,7 +39,6 @@ import importlib
 import json
 import re
 import shutil
-import tomllib
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -80,9 +79,11 @@ from livery.footman import doc, fail, group
 from livery.workshop import (
     HUMAN,
     Package,
+    TOMLDecodeError,
     answer,
     discover_packages,
     guidance,
+    parse_toml_text,
     read_package_contract,
     release_tag,
     run_phase,
@@ -324,8 +325,8 @@ def authored_nav(
     generated = package.directory / "docs" / GENERATED_DIR
     text, blocks = _lift_blocks(path, path.read_text("utf-8"), generated)
     try:
-        parsed = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
+        parsed = parse_toml_text(text)
+    except TOMLDecodeError as error:
         fail(f"{path} is not valid TOML: {error}")
     nav = parsed.get("nav")
     if not isinstance(nav, list):
@@ -399,8 +400,8 @@ def _emitted_entries(path: Path, name: str) -> list[object]:
 def _block_entries(source: Path, name: str, text: str) -> list[object]:
     """The ``nav`` list of a block's *text*; refuses naming *source* when not TOML."""
     try:
-        parsed = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
+        parsed = parse_toml_text(text)
+    except TOMLDecodeError as error:
         fail(f"{source}: the nav block {name!r} is not valid TOML: {error}")
     entries = parsed.get("nav")
     return list(entries) if isinstance(entries, list) else []

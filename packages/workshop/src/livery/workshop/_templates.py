@@ -684,14 +684,14 @@ def _has_explicit_package_roots(root: Path) -> bool:
     contract = root / "workshop.toml"
     if not contract.is_file():
         return False
-    import tomllib
+    from livery.workshop._toml import TOMLDecodeError, open_toml
 
     try:
-        data = tomllib.loads(contract.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        view = open_toml(contract)
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return False
-    workspace = data.get("workspace")
-    return isinstance(workspace, dict) and "package-roots" in workspace
+    workspace = view.get("workspace")
+    return isinstance(workspace, Mapping) and "package-roots" in workspace
 
 
 def resolve_member_target(root: Path, name: str) -> tuple[str, str, str]:

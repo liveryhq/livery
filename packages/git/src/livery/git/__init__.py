@@ -150,6 +150,7 @@ if TYPE_CHECKING:
     from livery.git._store import Fetched as Fetched
     from livery.git._store import Keyed as Keyed
     from livery.git._store import Read as Read
+    from livery.git._store import ReadBytes as ReadBytes
     from livery.git._store import RefMerge as RefMerge
     from livery.git._store import RefPut as RefPut
     from livery.git._store import Row as Row
@@ -166,6 +167,7 @@ if TYPE_CHECKING:
     from livery.git._store import put as put
     from livery.git._store import put_many as put_many
     from livery.git._store import read as read
+    from livery.git._store import read_bytes as read_bytes
     from livery.git._store import remote_snapshot as remote_snapshot
     from livery.git._store import slug as slug
     from livery.git._store import sweep as sweep
@@ -184,6 +186,7 @@ __all__ = [
     "GitError",
     "Keyed",
     "Read",
+    "ReadBytes",
     "RefMerge",
     "RefPut",
     "Row",
@@ -270,6 +273,7 @@ __all__ = [
     "put",
     "put_many",
     "read",
+    "read_bytes",
     "recent_commits",
     "record_unsupported",
     "remote_branches",
@@ -323,6 +327,7 @@ _EXPORTS: dict[str, str] = {
     "GitError": "livery.git._ops",
     "Keyed": "livery.git._store",
     "Read": "livery.git._store",
+    "ReadBytes": "livery.git._store",
     "RefMerge": "livery.git._store",
     "RefPut": "livery.git._store",
     "Row": "livery.git._store",
@@ -408,6 +413,7 @@ _EXPORTS: dict[str, str] = {
     "put": "livery.git._store",
     "put_many": "livery.git._store",
     "read": "livery.git._store",
+    "read_bytes": "livery.git._store",
     "recent_commits": "livery.git._ops",
     "record_unsupported": "livery.git._ssh",
     "remote_branches": "livery.git._ops",

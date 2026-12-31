@@ -22,7 +22,6 @@ import functools
 import hashlib
 import json
 import re
-import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +36,7 @@ from livery.workshop._packages import (
     match_posix_glob,
     raw_package_roots,
 )
+from livery.workshop._toml import TOMLDecodeError, parse_toml_text
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -808,8 +808,8 @@ def _extension_decl_tokens(ext_name: str, text: str) -> tuple[str, ...]:
         out.append(clean_name)
     if text:
         try:
-            data = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
+            data = parse_toml_text(text)
+        except TOMLDecodeError:
             data = {}
         ext_tbl = data.get("extension")
         if isinstance(ext_tbl, Mapping):
@@ -827,8 +827,8 @@ def _roots_at(root: Path, before: str) -> tuple[str, ...]:
     text = git.file_at(root, before, "workshop.toml")
     if text:
         try:
-            data = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
+            data = parse_toml_text(text)
+        except TOMLDecodeError:
             data = {}
         workspace = data.get("workspace")
         if isinstance(workspace, dict) and isinstance(
@@ -852,8 +852,8 @@ def _manifest_name_at(
             continue
         if filename.endswith(".toml"):
             try:
-                data = tomllib.loads(text)
-            except tomllib.TOMLDecodeError:
+                data = parse_toml_text(text)
+            except TOMLDecodeError:
                 continue
             for section in ("project", "package"):
                 table = data.get(section)
@@ -876,8 +876,8 @@ def _manifest_name_at(
 def _is_virtual_cargo_toml(text: str) -> bool:
     """Whether TOML manifest *text* declares ``[workspace]`` without ``[package]``."""
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+        data = parse_toml_text(text)
+    except TOMLDecodeError:
         return False
     return isinstance(data.get("workspace"), Mapping) and not isinstance(
         data.get("package"), Mapping
@@ -965,10 +965,10 @@ def package_delta(root: Path, before: str, packages: Iterable[Package]) -> Delta
         pkg_name = ""
         if path in contract_paths:
             try:
-                contract = tomllib.loads(
+                contract = parse_toml_text(
                     git.file_at(root, before, f"{path}/workshop.toml")
                 )
-            except tomllib.TOMLDecodeError:
+            except TOMLDecodeError:
                 contract = {}
             pkg_name = str(contract.get("name") or "")
         if not pkg_name:
@@ -1016,8 +1016,8 @@ def _lock(text: str) -> dict[str, Any] | None:
     if not text:
         return None
     try:
-        return tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+        return parse_toml_text(text)
+    except TOMLDecodeError:
         return None
 
 
@@ -1280,9 +1280,9 @@ def workshop_toml_affected(
     if not before or not now:
         return None
     try:
-        old_data = tomllib.loads(before)
-        new_data = tomllib.loads(now)
-    except tomllib.TOMLDecodeError:
+        old_data = parse_toml_text(before)
+        new_data = parse_toml_text(now)
+    except TOMLDecodeError:
         return None
     if old_data == new_data:
         return None
@@ -1831,8 +1831,8 @@ def toolroom_lock_changed_tools(
     only when *new_text* (or *old_text* when provided) is malformed TOML.
     """
     try:
-        new_data = tomllib.loads(new_text) if new_text.strip() else {}
-    except tomllib.TOMLDecodeError:
+        new_data = parse_toml_text(new_text) if new_text.strip() else {}
+    except TOMLDecodeError:
         return None
     if not isinstance(new_data, Mapping):
         return None
@@ -1842,8 +1842,8 @@ def toolroom_lock_changed_tools(
         names = frozenset(str(k) for k in new_tools)
         return names if names else frozenset({"*"})
     try:
-        old_data = tomllib.loads(old_text) if old_text.strip() else {}
-    except tomllib.TOMLDecodeError:
+        old_data = parse_toml_text(old_text) if old_text.strip() else {}
+    except TOMLDecodeError:
         return None
     if not isinstance(old_data, Mapping):
         return None

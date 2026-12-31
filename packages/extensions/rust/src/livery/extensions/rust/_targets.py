@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,8 +24,10 @@ from livery.workshop import (
     Package,
     PartRule,
     SubTarget,
+    TOMLDecodeError,
     discover_packages,
     extension_set,
+    open_toml,
 )
 
 if TYPE_CHECKING:
@@ -180,8 +181,8 @@ def _discover_crates_static(
         if not manifest.is_file():
             continue
         try:
-            data = tomllib.loads(manifest.read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            data = open_toml(manifest).to_dict()
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             continue
         pkg_tbl = data.get("package")
         if not isinstance(pkg_tbl, dict):

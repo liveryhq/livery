@@ -408,7 +408,7 @@ def test_write_observations_and_local_sweep_refusals(tmp_path: Path) -> None:
     assert (
         _proved.sweep_proved_store(clone, remote=False, dry_run=False, store=desk) == []
     )
-    after = git.read(desk, _proved.LOCAL.ref)
+    after = git.read_bytes(desk, _proved.LOCAL.ref)
     assert after.files is not None
     assert "reads/orphan99.json" in after.files
 
@@ -970,12 +970,31 @@ def test_lookup_proved_item_rows_two_pass_reads_only_targeted_rows_and_blobs(
     assert list(decoded) == [rs_by_idx[0].fingerprint()]
     assert decoded[rs_by_idx[0].fingerprint()].files == rs_by_idx[0].files
 
-    # Exactly two tree_files passes:
-    # Pass 1 read ONLY the single targeted UnitRow (zero reads/ blobs).
-    # Pass 2 read ONLY the single linux-matching reads/ blob (not macOS, not 19 others).
+    # Three tree_files passes when an entry carries an unmatched cross-OS hermetic_fp:
+    # Pass 1 read ONLY the single targeted UnitRow (zero reads/ or hermetic/ blobs).
+    # Pass 2 read ONLY the unmatched macOS hermetic descriptor (zero warm linux read).
+    # Pass 3 read ONLY the single linux-matching reads/ blob (not macOS, not 19 others).
     expected_row = _proved.row_name("test.pytest", "packages/base/tests/test_0.py")
     expected_blob = _proved.read_set_blob_name(rs_by_idx[0].fingerprint())
-    assert decompressed_per_pass == [{expected_row}, {expected_blob}]
+    macos_hfp = _proved.HermeticDescriptor.capture(clone, platform=macos).hermetic_fp
+    expected_macos_hblob = _proved.hermetic_blob_name(macos_hfp)
+    assert decompressed_per_pass == [
+        {expected_row},
+        {expected_macos_hblob},
+        {expected_blob},
+    ]
+
+    # When all entries match current_hermetic_fp (warm hit), zero hermetic/ blobs load.
+    decompressed_per_pass.clear()
+    warm_uid = "test.pytest@packages/base/tests/test_1.py"
+    grouped_warm, why_warm = _proved.lookup_proved_item_rows(
+        clone, frozenset({warm_uid}), run=run, platform=linux, store=store
+    )
+    assert why_warm == ""
+    assert list(grouped_warm) == [warm_uid]
+    expected_warm_row = _proved.row_name("test.pytest", "packages/base/tests/test_1.py")
+    expected_warm_blob = _proved.read_set_blob_name(rs_by_idx[1].fingerprint())
+    assert decompressed_per_pass == [{expected_warm_row}, {expected_warm_blob}]
 
 
 # --- 5. OID-preserving write_observations ------------------------------------

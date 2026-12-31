@@ -238,6 +238,7 @@ class Rows:
     reason: str = ""
     unread: tuple[str, ...] = ()
     blobs: Mapping[str, str] = field(default_factory=dict)
+    blob_bytes: Mapping[str, bytes] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -285,7 +286,9 @@ class Series:
     local: bool = False
     age: timedelta | None = None
     namespace: str = ""
-    blobs: str = ""
+    blobs: str | tuple[str, ...] = ""
+    decode_row: Callable[[bytes], dict[str, Any]] | None = None
+    decode_blob: Callable[[str, bytes], str] | None = None
 
     def __post_init__(self) -> None:
         if self.local and self.ci_only:
@@ -298,7 +301,15 @@ class Series:
                 f"{self.name}: a series in {self.namespace} is not local; declare"
                 " one or the other"
             )
-        if self.blobs and (not self.blobs.endswith("/") or self.window is not None):
+        blob_prefixes = (
+            (self.blobs,)
+            if isinstance(self.blobs, str)
+            else tuple(p for p in self.blobs if p)
+        )
+        if any(p for p in blob_prefixes) and (
+            any(not p.endswith("/") for p in blob_prefixes if p)
+            or self.window is not None
+        ):
             raise ValueError(
                 f"{self.name}: blobs name a directory ending in a slash, and a"
                 " series with blobs declares no window, which ranks files by"
@@ -307,7 +318,11 @@ class Series:
 
     def blob(self, name: str) -> bool:
         """Whether the file *name* is one of the series' blobs, not a row."""
-        return bool(self.blobs) and name.startswith(self.blobs)
+        if not self.blobs:
+            return False
+        if isinstance(self.blobs, str):
+            return name.startswith(self.blobs)
+        return any(name.startswith(prefix) for prefix in self.blobs if prefix)
 
     @property
     def ref(self) -> str:
@@ -331,6 +346,60 @@ class Series:
         series of large rows answers a reader of a few of them at the
         cost of those few.
         """
+        if self.decode_row is not None:
+            found_b = read_bytes(store, self.ref, only=only)
+            if found_b.files is None:
+                return Rows(
+                    (),
+                    failed=found_b.failed,
+                    reason=(
+                        ""
+                        if not found_b.failed
+                        else (
+                            f"the {self.name} series could not be read:"
+                            f" {found_b.reason}"
+                        )
+                    ),
+                )
+            rows_b: list[Row] = []
+            skipped_b: list[Skipped] = []
+            blobs_t: dict[str, str] = {}
+            blobs_b: dict[str, bytes] = {}
+            for name in sorted(found_b.files):
+                raw_data = found_b.files[name]
+                if self.blob(name):
+                    blobs_b[name] = raw_data
+                    if self.decode_blob is not None:
+                        with suppress(Exception):
+                            blobs_t[name] = self.decode_blob(name, raw_data)
+                    else:
+                        with suppress(UnicodeDecodeError):
+                            blobs_t[name] = raw_data.decode("utf-8")
+                    continue
+                try:
+                    loaded = self.decode_row(raw_data)
+                except Exception:
+                    skipped_b.append(Skipped(name, "does not parse"))
+                    continue
+                seen = loaded.get("schema") if isinstance(loaded, dict) else None
+                if seen != self.schema:
+                    ver = "none" if seen is None else str(seen)
+                    skipped_b.append(
+                        Skipped(name, f"schema {ver}, this reader speaks {self.schema}")
+                    )
+                else:
+                    rows_b.append(Row(name, loaded))
+            rows_b.sort(key=_newest, reverse=True)
+            unread_b = tuple(
+                name for name in found_b.names if name not in found_b.files
+            )
+            return Rows(
+                tuple(rows_b),
+                tuple(skipped_b),
+                unread=unread_b,
+                blobs=blobs_t,
+                blob_bytes=blobs_b,
+            )
         found = read(store, self.ref, only=only)
         if found.files is None:
             return Rows((), failed=found.failed, reason=self._unreadable(found))
@@ -370,6 +439,32 @@ class Series:
         ``(None, reason)`` when the ref could not be read or the file
         is not a row of the schema. The ref's other files are not read.
         """
+        if self.decode_row is not None:
+            found_b = read_bytes(store, self.ref, only=name.__eq__)
+            if found_b.files is None:
+                return (
+                    None,
+                    (
+                        ""
+                        if not found_b.failed
+                        else (
+                            f"the {self.name} series could not be read:"
+                            f" {found_b.reason}"
+                        )
+                    ),
+                )
+            raw_b = found_b.files.get(name)
+            if raw_b is None:
+                return None, ""
+            try:
+                loaded = self.decode_row(raw_b)
+            except Exception:
+                return None, f"{name}: does not parse"
+            seen = loaded.get("schema") if isinstance(loaded, dict) else None
+            if seen != self.schema:
+                ver = "none" if seen is None else str(seen)
+                return None, f"{name}: schema {ver}, this reader speaks {self.schema}"
+            return Row(name, loaded), ""
         found = read(store, self.ref, only=name.__eq__)
         if found.files is None:
             return None, self._unreadable(found)
@@ -388,6 +483,27 @@ class Series:
         its writer wrote it. ``(None, "")`` is absence, of the ref or
         of the file. The ref's other files are not read.
         """
+        if self.decode_blob is not None:
+            found_b = read_bytes(store, self.ref, only=name.__eq__)
+            if found_b.files is None:
+                return (
+                    None,
+                    (
+                        ""
+                        if not found_b.failed
+                        else (
+                            f"the {self.name} series could not be read:"
+                            f" {found_b.reason}"
+                        )
+                    ),
+                )
+            raw_b = found_b.files.get(name)
+            if raw_b is None:
+                return None, ""
+            try:
+                return self.decode_blob(name, raw_b), ""
+            except Exception as error:
+                return None, f"the {self.name} series could not be read: {error}"
         found = read(store, self.ref, only=name.__eq__)
         if found.files is None:
             return None, self._unreadable(found)
@@ -520,7 +636,9 @@ class Keyed:
     linger: timedelta | None = None
     keep: Callable[[Path], int | None] | None = None
     holds_rows: bool = True
-    blobs: str = ""
+    blobs: str | tuple[str, ...] = ""
+    decode_row: Callable[[bytes], dict[str, Any]] | None = None
+    decode_blob: Callable[[str, bytes], str] | None = None
 
     def __post_init__(self) -> None:
         if self.local and self.ci_only:
@@ -567,6 +685,8 @@ class Keyed:
             local=self.local,
             namespace=self.namespace,
             blobs=self.blobs,
+            decode_row=self.decode_row,
+            decode_blob=self.decode_blob,
         )
 
     def listed(self, store: StateStore, *head: str) -> list[tuple[str, ...]] | None:
@@ -614,6 +734,17 @@ def _newest(row: Row) -> tuple[str, str]:
 def _no_blobs(_name: str) -> bool:
     """Predicate refusing every blob so a read walks trees alone."""
     return False
+
+
+@dataclass(frozen=True)
+class ReadBytes:
+    """Raw binary files read from a state-store ref without UTF-8 decoding."""
+
+    files: dict[str, bytes] | None
+    sha: str | None
+    failed: bool
+    reason: str = ""
+    names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1491,6 +1622,20 @@ def read(
 _DEFAULT_READ = read
 
 
+def read_bytes(
+    store: StateStore,
+    ref: str,
+    *,
+    only: Callable[[str], bool] | None = None,
+    tree_only: bool = False,
+) -> ReadBytes:
+    """Read *ref*'s raw file bytes without UTF-8 decoding."""
+    sha, failed, reason = _resolve_sha(store, ref, tree_only=tree_only)
+    if failed or sha is None:
+        return ReadBytes(None, sha, failed=failed, reason=reason)
+    return _tree_bytes(store, sha, only)
+
+
 def _fetch_head(store: StateStore) -> str:
     """The commit the last fetch left in ``FETCH_HEAD``, read from the file."""
     with _objects.opened(store.root) as repo:
@@ -1504,6 +1649,21 @@ def _fetch_head(store: StateStore) -> str:
     return ""
 
 
+def _tree_bytes(
+    store: StateStore, sha: str, only: Callable[[str], bool] | None = None
+) -> ReadBytes:
+    """The raw blob bytes of root commit *sha*, read in-process."""
+    try:
+        with _opened_read(store) as repo:
+            blobs, names = _objects.tree_files(repo, sha.encode(), only)
+    except _objects.NotGitRepository:
+        return ReadBytes(None, sha, failed=True, reason=_no_repository(store))
+    except (KeyError, ValueError, _objects.Unresolved):
+        reason = f"the tree {sha[:12]} is not in the repository"
+        return ReadBytes(None, sha, failed=True, reason=reason)
+    return ReadBytes(blobs, sha, failed=False, names=names)
+
+
 def _tree_files(
     store: StateStore, sha: str, only: Callable[[str], bool] | None = None
 ) -> Read:
@@ -1515,19 +1675,14 @@ def _tree_files(
     row's parser takes as whitespace. With *only*, the files it
     refuses are named and never read.
     """
+    raw = _tree_bytes(store, sha, only)
+    if raw.files is None:
+        return Read(None, raw.sha, failed=raw.failed, reason=raw.reason)
     try:
-        with _opened_read(store) as repo:
-            blobs, names = _objects.tree_files(repo, sha.encode(), only)
-    except _objects.NotGitRepository:
-        return Read(None, sha, failed=True, reason=_no_repository(store))
-    except (KeyError, ValueError, _objects.Unresolved):
-        reason = f"the tree {sha[:12]} is not in the repository"
-        return Read(None, sha, failed=True, reason=reason)
-    try:
-        files = {name: data.decode("utf-8") for name, data in blobs.items()}
+        files = {name: data.decode("utf-8") for name, data in raw.files.items()}
     except UnicodeDecodeError as error:
         return Read(None, sha, failed=True, reason=f"the tree's files: {error}")
-    return Read(files, sha, failed=False, names=names)
+    return Read(files, sha, failed=False, names=raw.names)
 
 
 def list_refs(store: StateStore, prefix: str) -> dict[str, str] | None:
@@ -1643,9 +1798,7 @@ def _committer_moment() -> datetime:
 
 
 def _build_commit(
-    store: StateStore,
-    files: dict[str, str],
-    message: str,
+    store: StateStore, files: Mapping[str, str | bytes], message: str
 ) -> tuple[str, str]:
     """A root commit of *files*; ``(sha, "")`` or ``("", reason)``.
 
@@ -1660,7 +1813,10 @@ def _build_commit(
         with _objects.opened(store.root) as repo:
             sha = _objects.root_commit(
                 repo,
-                {path: text.encode("utf-8") for path, text in files.items()},
+                {
+                    path: (val.encode("utf-8") if isinstance(val, str) else val)
+                    for path, val in files.items()
+                },
                 f"{message} [skip ci]",
                 identity=store.identity,
                 when=_committer_moment(),
@@ -1688,10 +1844,14 @@ def _stale(refused: tools.Result) -> bool:
     )
 
 
+def _as_bytes(value: str | bytes) -> bytes:
+    return value.encode("utf-8") if isinstance(value, str) else value
+
+
 def _combine_tree_for_put(
     read_repo: Repo,
     surviving_entries: dict[str, tuple[int, bytes]],
-    files: dict[str, str],
+    files: Mapping[str, str | bytes],
     *,
     window: int | None,
     order: Order | None,
@@ -1703,7 +1863,11 @@ def _combine_tree_for_put(
             name: _objects.read_blob(read_repo, entry[1]).decode("utf-8")
             for name, entry in surviving_entries.items()
         }
-        merged = merge(existing_texts, files)
+        text_files = {
+            name: (val.decode("utf-8") if isinstance(val, bytes) else val)
+            for name, val in files.items()
+        }
+        merged = merge(existing_texts, text_files)
         if window is not None and len(merged) > window:
             merged = _trim(merged, window, order)
         kept_entries: dict[str, tuple[int, bytes]] = {}
@@ -1720,13 +1884,14 @@ def _combine_tree_for_put(
     }
     total = len(untouched) + len(files)
     if window is None or total <= window:
-        return untouched, {name: text.encode("utf-8") for name, text in files.items()}
+        return untouched, {name: _as_bytes(val) for name, val in files.items()}
 
     if order is None:
         kept_names = set(sorted((*untouched, *files))[-window:])
     else:
         ranked: list[tuple[tuple[str, str], str]] = [
-            (order(name, text), name) for name, text in files.items()
+            (order(name, val.decode("utf-8") if isinstance(val, bytes) else val), name)
+            for name, val in files.items()
         ]
         for name, (_mode, oid) in untouched.items():
             text = _objects.read_blob(read_repo, oid).decode("utf-8")
@@ -1735,11 +1900,7 @@ def _combine_tree_for_put(
         kept_names = {name for _, name in ranked[-window:]}
     return (
         {name: entry for name, entry in untouched.items() if name in kept_names},
-        {
-            name: text.encode("utf-8")
-            for name, text in files.items()
-            if name in kept_names
-        },
+        {name: _as_bytes(val) for name, val in files.items() if name in kept_names},
     )
 
 
@@ -1754,7 +1915,7 @@ def _unreadable_put_refusal(ref: str, reason: str) -> str:
 def put(
     store: StateStore,
     ref: str,
-    files: dict[str, str],
+    files: Mapping[str, str | bytes],
     *,
     message: str,
     window: int | None = None,
@@ -2143,7 +2304,13 @@ def put_many(
 #: Combine existing and incoming blob-OID maps into ``(kept_oids, new_text_files)``.
 EntryMerge = Callable[
     [dict[str, bytes], dict[str, bytes], Callable[[bytes], str]],
-    tuple[dict[str, bytes], dict[str, str]],
+    tuple[dict[str, bytes], Mapping[str, str | bytes]],
+]
+
+#: Binary-safe variant of `EntryMerge` receiving ``read_blob(oid) -> bytes``.
+BytesEntryMerge = Callable[
+    [dict[str, bytes], dict[str, bytes], Callable[[bytes], bytes]],
+    tuple[dict[str, bytes], Mapping[str, bytes | str]],
 ]
 
 
@@ -2157,14 +2324,17 @@ class RefMerge:
         target: Ref whose tree is updated in place (CAS-protected).
         message: Commit message (``[skip ci]`` is appended).
         merge: Callback receiving ``(existing_oids, incoming_oids, read_text)``
-            and returning ``(kept_oids, new_text_files)``. Unchanged blobs are
+            and returning ``(kept_oids, new_files)``. Unchanged blobs are
             carried by OID without reading, decoding, or re-hashing their bytes.
+        merge_bytes: Binary-safe callback receiving
+            ``(existing_oids, incoming_oids, read_bytes)`` for binary blobs.
     """
 
     source: str
     target: str
     message: str
-    merge: EntryMerge
+    merge: EntryMerge | None = None
+    merge_bytes: BytesEntryMerge | None = None
 
 
 def merge_refs(
@@ -2246,8 +2416,11 @@ def merge_refs(
                     else nullcontext() as real,
                 ):
 
+                    def _read_blob(oid: bytes) -> bytes:
+                        return _objects.read_blob(repo, oid)
+
                     def _read_text(oid: bytes) -> str:
-                        return _objects.read_blob(repo, oid).decode("utf-8")
+                        return _read_blob(oid).decode("utf-8")
 
                     point_repo = real if real is not None else repo
                     for idx, (op, src_sha, dst_sha) in enumerate(resolved):
@@ -2262,10 +2435,19 @@ def merge_refs(
                             if dst_sha is not None
                             else {}
                         )
-                        kept_oids, new_texts = op.merge(
-                            dst_entries, src_entries, _read_text
-                        )
-                        if not new_texts and kept_oids == dst_entries:
+                        if op.merge_bytes is not None:
+                            kept_oids, new_files = op.merge_bytes(
+                                dst_entries, src_entries, _read_blob
+                            )
+                        elif op.merge is not None:
+                            kept_oids, new_files = op.merge(
+                                dst_entries, src_entries, _read_text
+                            )
+                        else:
+                            raise ValueError(
+                                f"RefMerge({op.target!r}) requires merge or merge_bytes"
+                            )
+                        if not new_files and kept_oids == dst_entries:
                             continue
                         is_local = op.target.startswith(LOCAL_NAMESPACE)
                         target_repo = real if (is_local and real is not None) else repo
@@ -2276,10 +2458,7 @@ def merge_refs(
                         commit_bytes = _objects.root_commit_from_entries(
                             target_repo,
                             kept_oids,
-                            {
-                                path: text.encode("utf-8")
-                                for path, text in new_texts.items()
-                            },
+                            {path: _as_bytes(val) for path, val in new_files.items()},
                             f"{op.message} [skip ci]",
                             identity=store.identity,
                             when=when,

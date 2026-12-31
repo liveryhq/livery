@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import fnmatch
 import re
-import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from livery.footman import fail
 from livery.workshop._contract import load_contract
+from livery.workshop._toml import TOMLDecodeError, read_toml_section
 
 #: Core livery ecosystem distributions that may be transitive dependencies of
 #: ``livery-workshop`` even when not listed directly in ``[workspace] extensions``.
@@ -126,11 +126,10 @@ def _locked_package_dists(root: Path) -> set[str]:
     if not lock_path.is_file():
         return set()
     try:
-        data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        raw_packages = read_toml_section(lock_path, "package")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return set()
     found: set[str] = set()
-    raw_packages = data.get("package")
     if isinstance(raw_packages, list):
         for entry in raw_packages:
             if (

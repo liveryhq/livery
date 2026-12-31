@@ -134,6 +134,12 @@ the files a narrowed run reaches or every source:
   `src` and root `tasks.py` are refused outside the guarded low-level
   liveness helpers, because `os.kill(pid, 0)` sends `CTRL_C_EVENT` to the
   console group on Windows; callers must use `livery.footman.alive(pid)`.
+- `lint.toml-reads`: raw `tomllib` imports under `src` and root `tasks.py`
+  across `livery.workshop` and `livery.extensions.*` are refused outside
+  `livery.workshop._toml` (and audited `pytest11` bootstrap helpers), so
+  manifest reads emit `sys.audit("livery.piece.*", ...)` events instead of
+  poisoning per-item footprints with whole-file `workshop.toml` and
+  `pyproject.toml` dependencies.
 
 An allowed reach is a table of the root contract:
 

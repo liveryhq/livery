@@ -24,7 +24,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -63,7 +62,9 @@ from livery.workshop import (
     Query,
     RepositoryGraph,
     RunContext,
+    TOMLDecodeError,
     active_escaped_packages,
+    active_step_env,
     answer,
     build_repository_graph,
     checkout_time,
@@ -73,8 +74,10 @@ from livery.workshop import (
     dir_listing_digest,
     discover_packages,
     effective_package_contract,
+    extension_set,
     head_tree_id,
     inside,
+    installed_declaration,
     item_selection_disabled,
     native_tool_versions_for,
     node_id,
@@ -83,12 +86,15 @@ from livery.workshop import (
     platform_leg,
     read_durations,
     read_run_plan,
+    read_toml_section,
     record_escapes,
     record_item_observations,
     record_ran_items,
     record_selection_measure,
     record_target_verdicts,
+    scripts_dir,
     shadow_select_items,
+    tool_receipts,
     tracked_repo_paths,
     unit_test_reach,
     unrecorded_fallback_fingerprint,
@@ -404,6 +410,7 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
     tool_versions: dict[str, str] = {}
     pieces: dict[tuple[str, str], str] = {}
     writes: set[str] = set()
+    env_keys: set[str] = set()
     unrecorded = False
     fallback_fp = ""
     for rs in read_sets:
@@ -415,6 +422,7 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
         tool_versions.update(rs.native_tool_versions)
         pieces.update(rs.pieces)
         writes.update(rs.writes)
+        env_keys.update(rs.env_keys)
         unrecorded = unrecorded or rs.unrecorded
         if rs.fallback_fingerprint and not fallback_fp:
             fallback_fp = rs.fallback_fingerprint
@@ -429,6 +437,7 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
         fallback_fingerprint=fallback_fp if unrecorded else "",
         pieces=pieces,
         writes=tuple(sorted(writes)),
+        env_keys=tuple(sorted(env_keys)),
     )
 
 
@@ -526,15 +535,11 @@ def _item_coverage_core(version_info: tuple[int, ...] | None = None) -> str:
 
 def _read_pytest_config_table(root: Path) -> Mapping[str, Any]:
     """Read the root pytest TOML configuration table, or empty when absent."""
-    pytest_toml = root / "pytest.toml"
-    if pytest_toml.is_file():
-        try:
-            loaded = tomllib.loads(pytest_toml.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
-            return {}
-        table = loaded.get("pytest")
-        return table if isinstance(table, Mapping) else {}
-    return {}
+    try:
+        table = read_toml_section(root / "pytest.toml", "pytest")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        return {}
+    return table if isinstance(table, Mapping) else {}
 
 
 def _item_pytest_args(root: Path, pytest_args: Sequence[str]) -> tuple[str, ...]:
@@ -922,6 +927,10 @@ def _merge_extra_reads(
         if raw.unrecorded
         else ""
     )
+    pieces = {
+        **{k: v for k, v in raw.pieces.items() if k[0] not in files},
+        **cfg_pieces,
+    }
     return ItemReadSet(
         files=files,
         absent=absent,
@@ -931,8 +940,9 @@ def _merge_extra_reads(
         native_tool_versions=native_tool_versions_for(root, raw.native_tools),
         unrecorded=raw.unrecorded,
         fallback_fingerprint=fallback_fp,
-        pieces=cfg_pieces,
+        pieces=pieces,
         writes=raw.writes,
+        env_keys=raw.env_keys,
     )
 
 
@@ -972,10 +982,9 @@ def _resolve_item_timeout(
                     )
                 return raw_pkg
         try:
-            root_cfg = tomllib.loads((root / "workshop.toml").read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-            root_cfg = {}
-        raw_root = (root_cfg.get("tests") or {}).get("item-timeout")
+            raw_root = read_toml_section(root / "workshop.toml", "tests.item-timeout")
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            raw_root = None
         if raw_root is not None:
             if (
                 isinstance(raw_root, bool)
@@ -990,6 +999,445 @@ def _resolve_item_timeout(
     return DEFAULT_ITEM_TIMEOUT
 
 
+#: Closed allowlist of OS coreutils and base system utilities permitted when
+#: resolved from `system_base_paths` (or macOS CommandLineTools / Xcode).
+_OS_COREUTILS_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "ar",
+        "attrib",
+        "awk",
+        "basename",
+        "bash",
+        "bzip2",
+        "c++",
+        "cat",
+        "cc",
+        "chmod",
+        "chown",
+        "cl",
+        "clang",
+        "clang++",
+        "cmd",
+        "codesign",
+        "cp",
+        "curl",
+        "cut",
+        "dash",
+        "date",
+        "dd",
+        "diff",
+        "dirname",
+        "dumpbin",
+        "echo",
+        "egrep",
+        "env",
+        "false",
+        "fgrep",
+        "file",
+        "find",
+        "findstr",
+        "g++",
+        "g++-13",
+        "g++-14",
+        "g++-15",
+        "gcc",
+        "gcc-13",
+        "gcc-14",
+        "gcc-15",
+        "gcov",
+        "gcov-13",
+        "gcov-14",
+        "gcov-15",
+        "git",
+        "grep",
+        "gunzip",
+        "gzip",
+        "head",
+        "hostname",
+        "icacls",
+        "id",
+        "install_name_tool",
+        "jq",
+        "kill",
+        "ld",
+        "ldd",
+        "lib",
+        "link",
+        "llvm-cov",
+        "llvm-cxxfilt",
+        "llvm-profdata",
+        "ln",
+        "ls",
+        "mkdir",
+        "mktemp",
+        "ml64",
+        "mt",
+        "mv",
+        "nm",
+        "nmake",
+        "objdump",
+        "otool",
+        "patch",
+        "powershell",
+        "printf",
+        "ps",
+        "pwd",
+        "pwsh",
+        "ranlib",
+        "rc",
+        "readlink",
+        "realpath",
+        "reg",
+        "rm",
+        "rmdir",
+        "robocopy",
+        "scp",
+        "sed",
+        "sh",
+        "sleep",
+        "sort",
+        "ssh",
+        "ssh-keygen",
+        "ssh-keyscan",
+        "stat",
+        "strip",
+        "sudo",
+        "tail",
+        "tar",
+        "taskkill",
+        "tasklist",
+        "tee",
+        "touch",
+        "tr",
+        "true",
+        "uname",
+        "uniq",
+        "unzip",
+        "vswhere",
+        "wc",
+        "where",
+        "which",
+        "whoami",
+        "xargs",
+        "xcopy",
+        "xcrun",
+        "xz",
+        "yes",
+        "zip",
+        "zsh",
+    }
+)
+
+
+def _strip_req_name(spec: str) -> str:
+    """Extract the bare toolroom tool name from a spec like ``git>=2.40``."""
+    cleaned = spec.strip().rstrip("?")
+    for sep in ("@", ">=", "<=", "==", "!=", "~=", ">", "<", " "):
+        cleaned = cleaned.split(sep, 1)[0]
+    return cleaned.strip().lower().replace("-", "_")
+
+
+def _toml_toolroom_requires(contract_path: Path) -> set[str]:
+    """Return normalized `[toolroom] requires` tool names from *contract_path*."""
+    if not contract_path.is_file():
+        return set()
+    try:
+        raw = read_toml_section(contract_path, "toolroom.requires")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        return set()
+    if not isinstance(raw, list):
+        return set()
+    return {
+        name
+        for item in raw
+        if isinstance(item, str) and (name := _strip_req_name(item))
+    }
+
+
+def _declared_tool_reach_for_package(
+    root: Path,
+    package: Package | None,
+    reached_packages: Sequence[Package],
+) -> frozenset[str]:
+    """Return normalized toolroom tool names declared within *package*'s reach."""
+    allowed: set[str] = {"uv", "git"}
+    allowed.update(_toml_toolroom_requires(root / "workshop.toml"))
+    scope_pkgs: tuple[Package, ...] = (
+        tuple(dict.fromkeys((package, *reached_packages)))
+        if package is not None
+        else tuple(reached_packages)
+    )
+    exts: set[str] = set()
+    for pkg in scope_pkgs:
+        allowed.update(_toml_toolroom_requires(pkg.directory / "workshop.toml"))
+        with contextlib.suppress(Exception):
+            exts.update(extension_set(pkg))
+        src_dir = pkg.directory / "src"
+        if src_dir.is_dir():
+            for ext_toml in src_dir.rglob("extension.toml"):
+                allowed.update(_toml_toolroom_requires(ext_toml))
+                exts.add(ext_toml.parent.name.replace("_", "-"))
+    raw_index = (
+        read_toml_section(root / "workshop.toml", "toolroom.index")
+        if (root / "workshop.toml").is_file()
+        else None
+    )
+    if isinstance(raw_index, str):
+        norm_idx = raw_index.strip().strip("/")
+        if norm_idx and any(
+            norm_idx == pkg.path or norm_idx.startswith(f"{pkg.path}/")
+            for pkg in scope_pkgs
+        ):
+            with contextlib.suppress(Exception):
+                allowed.update(
+                    r_name.lower().replace("-", "_") for r_name in tool_receipts(root)
+                )
+            idx_dir = root / norm_idx
+            if idx_dir.is_dir():
+                allowed.update(
+                    rec_file.stem.lower().replace("-", "_")
+                    for rec_file in idx_dir.glob("*.jsonl")
+                )
+    if package is None or package.path == WORKSPACE_TESTS:
+        raw_root_exts = (
+            read_toml_section(root / "workshop.toml", "workspace.extensions")
+            if (root / "workshop.toml").is_file()
+            else None
+        )
+        if isinstance(raw_root_exts, list):
+            for entry in raw_root_exts:
+                if isinstance(entry, str):
+                    exts.add(entry)
+                elif isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
+                    exts.add(str(entry["name"]))
+    visited_exts: set[str] = set()
+    stack = list(exts)
+    while stack:
+        ext_name = stack.pop()
+        if not ext_name or ext_name in visited_exts:
+            continue
+        visited_exts.add(ext_name)
+        decl = installed_declaration(ext_name)
+        if decl is None:
+            continue
+        stack.extend(decl.requires)
+        for req in decl.tools:
+            if name := _strip_req_name(req):
+                allowed.add(name)
+        for step_records in decl.phases.values():
+            for rec in step_records:
+                for req in rec.tools:
+                    if name := _strip_req_name(req):
+                        allowed.add(name)
+        for target_reqs in decl.target_tools.values():
+            for req in target_reqs:
+                if name := _strip_req_name(req):
+                    allowed.add(name)
+    return frozenset(allowed)
+
+
+def _tool_install_root(path_str: str, norm_tool: str) -> str | None:
+    """Return enclosing dedicated tool prefix for Homebrew Cellar or Git installs."""
+    p = Path(path_str)
+    check_dir = p if p.name.lower() in ("bin", "cmd") else p.parent
+    if check_dir.name.lower() not in ("bin", "cmd"):
+        return None
+    parent = check_dir.parent
+    parts_lower = tuple(part.lower() for part in check_dir.parts)
+    if "cellar" in parts_lower or (
+        norm_tool == "git" and parent.name.lower().startswith(("git", "portablegit"))
+    ):
+        return str(parent)
+    return None
+
+
+@dataclass(frozen=True)
+class _ToolReachPolicy:
+    """Precomputed native-tool path verification tables for a workspace test run."""
+
+    venv_dirs: tuple[str, ...]
+    system_dirs: tuple[str, ...]
+    receipt_exact: Mapping[str, str]
+    receipt_prefixes: tuple[tuple[str, str], ...]
+
+    @classmethod
+    def build(cls, root: Path, base_env: Mapping[str, str]) -> _ToolReachPolicy:
+        vbin = scripts_dir(root / ".venv")
+        venv_dirs = tuple(
+            dict.fromkeys(
+                os.path.normcase(p)
+                for p in (os.path.abspath(str(vbin)), os.path.realpath(str(vbin)))
+            )
+        )
+        sys_candidates: list[str] = []
+        if os.name == "nt":
+            sys_root = (
+                base_env.get("SystemRoot") or base_env.get("WINDIR") or r"C:\Windows"
+            )
+            prog_files = base_env.get("ProgramFiles") or r"C:\Program Files"
+            prog_files_x86 = (
+                base_env.get("PROGRAMFILES(X86)")
+                or base_env.get("ProgramFiles(x86)")
+                or r"C:\Program Files (x86)"
+            )
+            sys_candidates.extend(
+                [
+                    os.path.join(sys_root, "System32"),
+                    sys_root,
+                    os.path.join(sys_root, "System32", "Wbem"),
+                    os.path.join(sys_root, "System32", "WindowsPowerShell", "v1.0"),
+                    os.path.join(prog_files, "Git", "bin"),
+                    os.path.join(prog_files, "Git", "usr", "bin"),
+                    os.path.join(prog_files, "Microsoft Visual Studio"),
+                    os.path.join(prog_files_x86, "Microsoft Visual Studio"),
+                    os.path.join(prog_files, "Windows Kits"),
+                    os.path.join(prog_files_x86, "Windows Kits"),
+                    os.path.join(prog_files, "LLVM"),
+                    os.path.join(prog_files_x86, "LLVM"),
+                ]
+            )
+        else:
+            sys_candidates.extend(
+                [
+                    "/usr/bin",
+                    "/bin",
+                    "/usr/sbin",
+                    "/sbin",
+                    "/usr/lib",
+                    "/usr/libexec",
+                    "/Library/Developer/CommandLineTools",
+                    "/Applications/Xcode.app",
+                ]
+            )
+        system_dirs = tuple(
+            dict.fromkeys(
+                os.path.normcase(p)
+                for raw in sys_candidates
+                for p in (os.path.abspath(raw), os.path.realpath(raw))
+            )
+        )
+        exact: dict[str, str] = {}
+        prefixes: list[tuple[str, str]] = []
+        receipt_roots: list[Path] = [root]
+        if not (root / ".toolroom").is_dir():
+            host_ws = Path(sys.prefix).resolve().parent
+            if host_ws != root and (host_ws / ".toolroom").is_dir():
+                receipt_roots.append(host_ws)
+        for rec_root in receipt_roots:
+            with contextlib.suppress(Exception):
+                receipts = tool_receipts(rec_root)
+                toolroom_bin = rec_root / ".toolroom" / "bin"
+                for r_name, receipt in receipts.items():
+                    norm_tool = r_name.lower().replace("-", "_")
+                    for ep in receipt.entry_points:
+                        for ep_cand in (
+                            toolroom_bin / ep,
+                            Path(receipt.tool_dir) / ep if receipt.tool_dir else None,
+                        ):
+                            if ep_cand is not None:
+                                ep_str = str(ep_cand)
+                                exact[os.path.normcase(os.path.abspath(ep_str))] = (
+                                    norm_tool
+                                )
+                                exact[os.path.normcase(os.path.realpath(ep_str))] = (
+                                    norm_tool
+                                )
+                    if receipt.tool_dir:
+                        td_raw = os.fspath(receipt.tool_dir)
+                        for td in (os.path.abspath(td_raw), os.path.realpath(td_raw)):
+                            prefixes.append((os.path.normcase(td), norm_tool))
+                            install_root = _tool_install_root(td, norm_tool)
+                            if install_root is not None:
+                                prefixes.append(
+                                    (os.path.normcase(install_root), norm_tool)
+                                )
+                    stamp = getattr(receipt, "stamp", None)
+                    stamp_path: object = (
+                        getattr(stamp, "path", "") if stamp is not None else ""
+                    )
+                    if isinstance(stamp_path, (str, os.PathLike)) and stamp_path:
+                        sp_raw = os.fspath(stamp_path)
+                        for sp in (os.path.abspath(sp_raw), os.path.realpath(sp_raw)):
+                            exact[os.path.normcase(sp)] = norm_tool
+                            install_root = _tool_install_root(sp, norm_tool)
+                            if install_root is not None:
+                                prefixes.append(
+                                    (os.path.normcase(install_root), norm_tool)
+                                )
+        return cls(
+            venv_dirs=venv_dirs,
+            system_dirs=system_dirs,
+            receipt_exact=exact,
+            receipt_prefixes=tuple(prefixes),
+        )
+
+
+def _is_under_dir(path_norm: str, dir_norm: str) -> bool:
+    """Whether *path_norm* equals or lies inside *dir_norm*."""
+    sep = "\\" if os.name == "nt" else "/"
+    prefix = dir_norm if dir_norm.endswith(sep) else dir_norm + sep
+    return path_norm == dir_norm or path_norm.startswith(prefix)
+
+
+def _verify_spawned_native_tools(
+    spawned_tools: Sequence[tuple[str, str]],
+    *,
+    basetemp: Path,
+    policy: _ToolReachPolicy,
+    allowed_tools: frozenset[str],
+) -> tuple[tuple[str, str], ...]:
+    """Return ``(tool, resolved_path)`` pairs violating native-tool reach."""
+    if not spawned_tools:
+        return ()
+    basetemp_dirs = tuple(
+        dict.fromkeys(
+            os.path.normcase(p)
+            for p in (os.path.abspath(str(basetemp)), os.path.realpath(str(basetemp)))
+        )
+    )
+    violations: list[tuple[str, str]] = []
+    for tool, cmd_path in spawned_tools:
+        abs_norm = os.path.normcase(os.path.abspath(cmd_path))
+        real_norm = os.path.normcase(os.path.realpath(cmd_path))
+        if any(
+            _is_under_dir(cand, bdir)
+            for cand in (abs_norm, real_norm)
+            for bdir in basetemp_dirs
+        ):
+            continue
+        if any(
+            _is_under_dir(cand, vdir)
+            for cand in (abs_norm, real_norm)
+            for vdir in policy.venv_dirs
+        ):
+            continue
+        matched_receipt = policy.receipt_exact.get(
+            abs_norm
+        ) or policy.receipt_exact.get(real_norm)
+        if matched_receipt is None:
+            for prefix_norm, r_tool in policy.receipt_prefixes:
+                if _is_under_dir(abs_norm, prefix_norm) or _is_under_dir(
+                    real_norm, prefix_norm
+                ):
+                    matched_receipt = r_tool
+                    break
+        if matched_receipt is not None:
+            if matched_receipt in allowed_tools:
+                continue
+            violations.append((tool, cmd_path))
+            continue
+        norm_tool = tool.lower().removesuffix(".exe")
+        norm_key = norm_tool.replace("-", "_")
+        if (norm_tool in _OS_COREUTILS_ALLOWLIST or norm_key in allowed_tools) and any(
+            _is_under_dir(cand, sdir)
+            for cand in (abs_norm, real_norm)
+            for sdir in policy.system_dirs
+        ):
+            continue
+        violations.append((tool, cmd_path))
+    return tuple(violations)
+
+
 def _package_for_item(item: str, packages: Sequence[Package]) -> Package | None:
     """The owning package for *item*, by longest matching package path prefix."""
     norm = _normalize_relpath(item)
@@ -1000,6 +1448,50 @@ def _package_for_item(item: str, packages: Sequence[Package]) -> Package | None:
         ):
             best = pkg
     return best
+
+
+def _preserve_tool_caches(
+    env: dict[str, str], base_env: Mapping[str, str], home_dir: Path
+) -> None:
+    """Keep warm `uv` and `cargo` caches accessible without exposing outer dotfiles."""
+    outer_home_raw = base_env.get("HOME") or base_env.get("USERPROFILE") or ""
+    if not outer_home_raw:
+        return
+    outer_home = Path(outer_home_raw)
+    if not env.get("UV_CACHE_DIR"):
+        outer_xdg_cache = Path(
+            base_env.get("XDG_CACHE_HOME") or (outer_home / ".cache")
+        )
+        for uv_cand in (
+            outer_xdg_cache / "uv",
+            outer_home / "Library" / "Caches" / "uv",
+        ):
+            if uv_cand.is_dir():
+                env["UV_CACHE_DIR"] = str(uv_cand)
+                break
+    if not env.get("UV_PYTHON_INSTALL_DIR"):
+        outer_xdg_data = Path(
+            base_env.get("XDG_DATA_HOME") or (outer_home / ".local" / "share")
+        )
+        outer_appdata = Path(
+            base_env.get("APPDATA") or (outer_home / "AppData" / "Roaming")
+        )
+        for py_cand in (
+            outer_xdg_data / "uv" / "python",
+            outer_appdata / "uv" / "python",
+        ):
+            if py_cand.is_dir():
+                env["UV_PYTHON_INSTALL_DIR"] = str(py_cand)
+                break
+    if not env.get("CARGO_HOME") and (outer_home / ".cargo" / "registry").is_dir():
+        scratch_cargo = home_dir / ".cargo"
+        scratch_cargo.mkdir(parents=True, exist_ok=True)
+        for sub in ("registry", "git"):
+            src_sub = outer_home / ".cargo" / sub
+            dst_sub = scratch_cargo / sub
+            if src_sub.is_dir() and not dst_sub.exists():
+                with contextlib.suppress(OSError):
+                    dst_sub.symlink_to(src_sub, target_is_directory=True)
 
 
 def _run_one_item(
@@ -1028,17 +1520,22 @@ def _run_one_item(
     coverage_file: Path | None = None,
     resolved_root: str = "",
     item_timeout: int | None = None,
+    tool_policy: _ToolReachPolicy | None = None,
+    allowed_tools: frozenset[str] | None = None,
 ) -> ItemOutcome:
     """Execute one *item* in an isolated pytest subprocess with observer armed."""
     item_scratch.mkdir(parents=True, exist_ok=True)
     obs_out = item_scratch / "obs"
     obs_out.mkdir(parents=True, exist_ok=True)
+    declared_env = package.test_env if package is not None else ()
     config_file = item_scratch / "observer.json"
     obs_payload: dict[str, Any] = {
         "item": item,
         "out": str(obs_out),
         "root": resolved_root or str(root.resolve()),
     }
+    if declared_env:
+        obs_payload["declared_env"] = list(declared_env)
     if precomputed_roots is not None:
         obs_payload["package_roots"] = list(precomputed_roots)
     if precomputed_sys_paths is not None:
@@ -1050,7 +1547,36 @@ def _run_one_item(
         encoding="utf-8",
     )
 
-    env = dict(base_env)
+    pkg_dir = (
+        package.directory
+        if package is not None and package.path != WORKSPACE_TESTS
+        else None
+    )
+    from livery.workshop import test_item_env
+
+    env = pin_blas_threads(
+        test_item_env(
+            root,
+            base_env,
+            declared_env=declared_env,
+            pkg_dir=pkg_dir,
+        )
+    )
+    home_dir = item_scratch / "home"
+    home_dir.mkdir(parents=True, exist_ok=True)
+    (home_dir / ".gitconfig").write_text(
+        "[user]\n\tname = tester\n\temail = tester@example.invalid\n"
+        "[core]\n\tautocrlf = input\n",
+        encoding="utf-8",
+    )
+    _preserve_tool_caches(env, base_env, home_dir)
+    env["HOME"] = str(home_dir)
+    env["USERPROFILE"] = str(home_dir)
+    env["APPDATA"] = str(home_dir / "AppData" / "Roaming")
+    env["LOCALAPPDATA"] = str(home_dir / "AppData" / "Local")
+    env["XDG_CONFIG_HOME"] = str(home_dir / ".config")
+    env["XDG_CACHE_HOME"] = str(home_dir / ".cache")
+    env["XDG_DATA_HOME"] = str(home_dir / ".local" / "share")
     env[OBSERVER_VARIABLE] = str(config_file)
     env[GUARD_VARIABLE] = "1"
     if hidden_dists:
@@ -1134,7 +1660,7 @@ def _run_one_item(
             duration=elapsed,
         )
 
-    raw = collect_raw_reads(obs_out, root, item)
+    raw = collect_raw_reads(obs_out, root, item, digesters=digesters)
     read_set = _merge_extra_reads(
         raw,
         root,
@@ -1183,6 +1709,36 @@ def _run_one_item(
                 f"hermeticity violation in {item}: out-of-reach read(s) for "
                 f"`{owner_label}`:\n{listed}\n{fix_hint}"
             )
+    active_policy = (
+        tool_policy
+        if tool_policy is not None
+        else _ToolReachPolicy.build(root, base_env)
+    )
+    active_allowed_tools = (
+        allowed_tools
+        if allowed_tools is not None
+        else _declared_tool_reach_for_package(root, package, reached_packages)
+    )
+    tool_violations = _verify_spawned_native_tools(
+        raw.spawned_tools,
+        basetemp=basetemp,
+        policy=active_policy,
+        allowed_tools=active_allowed_tools,
+    )
+    if tool_violations:
+        owner_contract = (
+            f"{package.path}/workshop.toml"
+            if package is not None and package.path != WORKSPACE_TESTS
+            else "workshop.toml"
+        )
+        listed_tools = "\n".join(
+            f"  - {t_name} ({t_path})" for t_name, t_path in tool_violations
+        )
+        diagnostics.append(
+            f"hermeticity violation in {item}: spawned undeclared native binary:\n"
+            f"{listed_tools}\n"
+            f"Declare required tools under `[toolroom] requires` in `{owner_contract}`."
+        )
     if diagnostics:
         verdict = "red"
         code = code or 1
@@ -1397,7 +1953,9 @@ def run_items(
         raise RuntimeError(
             "run_items(..., record=True) refused on active outer observed workspace"
         )
-    raw_env: Mapping[str, str] = os.environ if env is None else env
+    raw_env: Mapping[str, str] = (
+        (active_step_env() or os.environ) if env is None else env
+    )
     if nested_on_active_root:
         raw_env = {
             **{
@@ -1447,6 +2005,8 @@ def run_items(
     allowed_prefixes_by_owner: dict[str, tuple[str, ...]] = {}
     hidden_dists_by_owner: dict[str, str] = {}
     unit_reach_by_owner: dict[str, frozenset[str]] = {}
+    allowed_tools_by_owner: dict[str, frozenset[str]] = {}
+    tool_policy = _ToolReachPolicy.build(root, base_env)
     full_graph: RepositoryGraph | None = None
     workspace_reach: frozenset[str] | None = None
     if (root / "workshop.toml").is_file():
@@ -1518,6 +2078,15 @@ def run_items(
             )
             hidden_dists_by_owner[pkg.path] = ",".join(hidden_names)
             unit_reach_by_owner[pkg.path] = unit_test_reach(full_graph, pkg)
+            allowed_tools_by_owner[pkg.path] = _declared_tool_reach_for_package(
+                root, pkg, ordered_reached
+            )
+    for pkg in packages:
+        if pkg.path not in allowed_tools_by_owner:
+            allowed_tools_by_owner[pkg.path] = _declared_tool_reach_for_package(
+                root, pkg, reached_by_owner.get(pkg.path, ())
+            )
+    default_allowed_tools = _declared_tool_reach_for_package(root, None, ())
     runs_by_index: dict[int, list[tuple[int, ItemOutcome]]] = {}
     outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
     profile_fragments: list[tuple[int, Path]] = []
@@ -1555,6 +2124,10 @@ def run_items(
                     hash_seed=seed,
                     coverage_file=item_cov_files.get(item),
                     resolved_root=resolved_root,
+                    tool_policy=tool_policy,
+                    allowed_tools=allowed_tools_by_owner.get(
+                        owner_path, default_allowed_tools
+                    ),
                 )
                 runs_by_index.setdefault(idx, []).append((rep, outcome))
                 if item_profile is not None:

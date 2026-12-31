@@ -1386,3 +1386,20 @@ def test_snapshot_indexes_trace_refs_and_perfetto_tab_hooks(
         'id="brandObservatoryLink"',
     ):
         assert needle in html
+
+    from livery.extensions.observatory._snapshot import (
+        _raw_package_contract,  # pyright: ignore[reportPrivateUsage]
+    )
+    from livery.workshop import Package
+
+    sparse_pkg = Package(
+        directory=root / "packages" / "sparse-obs",
+        path="packages/sparse-obs",
+        name="sparse-obs",
+        depends=(),
+    )
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.package_file_bytes",
+        lambda _r, _d, _f: b"[coverage]\nfloor = 95\n",
+    )
+    assert _raw_package_contract(root, sparse_pkg) == {"coverage": {"floor": 95}}

@@ -7,7 +7,6 @@ import shlex
 import shutil
 import sys
 import sysconfig
-import tomllib
 import zipfile
 from collections.abc import Mapping, Sequence
 from functools import partial
@@ -21,6 +20,7 @@ from livery.extensions.maturin import _container
 from livery.extensions.maturin._cargo_deps import cargo_paths_aside
 from livery.extensions.maturin._ci import WheelBuilder, declared_wheel_builder
 from livery.footman import fail
+from livery.workshop import TOMLDecodeError, read_toml_section
 
 if TYPE_CHECKING:
     from livery.workshop import Package, PhaseContext
@@ -90,10 +90,9 @@ def _declared_maturin_features(package: Package) -> list[str]:
     if not pyproject.is_file():
         return []
     try:
-        data = tomllib.loads(pyproject.read_text("utf-8"))
-    except tomllib.TOMLDecodeError:
+        raw = read_toml_section(pyproject, "tool.maturin.features", default=[])
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return []
-    raw = (data.get("tool") or {}).get("maturin", {}).get("features", [])
     if not isinstance(raw, list):
         return []
     return [str(feat) for feat in raw if str(feat).strip() and "abi3" not in str(feat)]
@@ -128,12 +127,12 @@ def _namespace_prefixes(package: Package) -> tuple[str, ...]:
     prefixes: list[str] = ["livery"]
     if pyproject.is_file():
         try:
-            data = tomllib.loads(pyproject.read_text("utf-8"))
-        except tomllib.TOMLDecodeError:
-            data = {}
-        mod_name = str(
-            (data.get("tool") or {}).get("maturin", {}).get("module-name", "")
-        ).strip()
+            raw_mod = read_toml_section(
+                pyproject, "tool.maturin.module-name", default=""
+            )
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            raw_mod = ""
+        mod_name = str(raw_mod or "").strip()
         parts = mod_name.split(".")
         for depth in range(1, len(parts)):
             prefix = "/".join(parts[:depth])

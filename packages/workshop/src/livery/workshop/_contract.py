@@ -14,13 +14,19 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tomllib
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from livery.footman import fail
+from livery.workshop._toml import (
+    TOMLDecodeError,
+    TomlView,
+    clear_toml_cache,
+    open_toml,
+    parse_toml_text,
+)
 
 if TYPE_CHECKING:
     from livery.workshop._packages import Package
@@ -91,8 +97,8 @@ def parse_contract(text: str, *, where: str) -> dict[str, Any]:
             underscore, naming *where*.
     """
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
+        data = parse_toml_text(text)
+    except TOMLDecodeError as error:
         fail(f"{where}: not valid TOML: {error}")
     wrong = underscore_keys(data)
     if wrong:
@@ -366,6 +372,7 @@ def forget_contracts() -> None:
     _CONTRACT_LISTING.clear()
     _WORKSPACE_CACHE.clear()
     _RAW_PACKAGE_ROOTS_CACHE.clear()
+    clear_toml_cache()
     if _EVAL_CONTRACT_KEYS is not None:
         _EVAL_CONTRACT_KEYS.clear()
     runners_mod = sys.modules.get("livery.workshop._runners")
@@ -802,8 +809,8 @@ def is_empty_contract_toml(text: str) -> bool:
     if not stripped:
         return True
     try:
-        parsed = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+        parsed = parse_toml_text(text)
+    except TOMLDecodeError:
         return False
     return not _has_toml_entries(parsed)
 
@@ -926,21 +933,12 @@ def _package_workspace(path: Path) -> Path | None:
     return None
 
 
-def _root_tables(path: Path) -> dict[str, Any]:
+def _root_tables(path: Path) -> TomlView | dict[str, Any]:
     """The root contract's tables, unjudged: a package's read needs its list."""
     try:
-        key = _resolved_stamp(path)
-    except OSError:
+        return open_toml(path)
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return {}
-    cached = _ROOT_TABLES.get(key)
-    if cached is not None:
-        return cached
-    try:
-        parsed = tomllib.loads(path.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-    _ROOT_TABLES[key] = parsed
-    return parsed
 
 
 def contract_paths(root: Path) -> list[Path]:

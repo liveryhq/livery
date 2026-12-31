@@ -9,7 +9,6 @@ so the CI render asks it and reads no ``[docs]`` table itself.
 
 from __future__ import annotations
 
-import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
@@ -22,6 +21,7 @@ from livery.workshop import (
     load_contract_unjudged,
     read_contract,
     read_package_contract,
+    read_toml_section,
 )
 
 
@@ -51,8 +51,7 @@ def project_name(root: Path) -> str:
     """
     pyproject = root / "pyproject.toml"
     if pyproject.is_file():
-        project = tomllib.loads(pyproject.read_text("utf-8")).get("project") or {}
-        name = str(project.get("name", ""))
+        name = str(read_toml_section(pyproject, "project.name", default="") or "")
         if name:
             return name
     return root.resolve().name

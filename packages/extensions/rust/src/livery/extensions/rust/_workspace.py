@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import os
 import re
-import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from livery.workshop import (
+    TOMLDecodeError,
     discover_packages,
     extension_set,
     is_sparse_checkout,
+    open_toml,
+    parse_toml_text,
     sparse_head_blobs,
 )
 
@@ -48,8 +50,8 @@ def _region_toml(path: Path, region_name: str) -> dict[str, Any]:
     if match is None or not match.group(1).strip():
         return {}
     try:
-        parsed = tomllib.loads(match.group(1))
-    except tomllib.TOMLDecodeError:
+        parsed = parse_toml_text(match.group(1))
+    except TOMLDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
 
@@ -167,22 +169,22 @@ def _committed_cargo_registries(root: Path) -> tuple[tuple[str, str], ...]:
     committed entries target private registries exclusively are named
     ``[registries.*]`` sparse indexes rendered.
     """
-    import tomllib
     from urllib.parse import urlsplit
 
     contract_path = root / "workshop.toml"
     if not contract_path.is_file():
         return ()
     try:
-        data = tomllib.loads(contract_path.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        data = open_toml(contract_path)
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ()
     registries = data.get("registries")
-    if not isinstance(registries, dict):
+    if not isinstance(registries, Mapping):
         return ()
-    forge_tbl = data.get("forge") if isinstance(data.get("forge"), dict) else {}
-    forge_kind = str((forge_tbl or {}).get("kind", "")).strip()
-    forge_owner = str((forge_tbl or {}).get("owner", "")).strip()
+    raw_forge = data.get("forge")
+    forge_tbl = raw_forge if isinstance(raw_forge, Mapping) else {}
+    forge_kind = str(forge_tbl.get("kind", "")).strip()
+    forge_owner = str(forge_tbl.get("owner", "")).strip()
     forge_url = str((forge_tbl or {}).get("url", "")).strip().rstrip("/")
     gitea_cargo_url = (
         f"{forge_url}/api/packages/{forge_owner}/cargo/"

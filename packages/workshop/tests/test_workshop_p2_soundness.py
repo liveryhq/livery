@@ -780,7 +780,7 @@ def test_red_leg_proved_spool_and_partial_fold_flush(
         branch="feat/sharded-red",
     )
     payload = {
-        "schema": _proved.SCHEMA,
+        "schema": _proved.SERIES_SCHEMA,
         "base": "feat-sharded-red",
         "leg": "test-ubuntu-latest-3.14",
         "observations": [

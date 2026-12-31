@@ -6,7 +6,6 @@ import os
 import re
 import tarfile
 import tempfile
-import tomllib
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -15,7 +14,14 @@ from typing import Any
 
 import livery.extensions.rust as rust
 from livery.footman import fail
-from livery.workshop import Package, discover_packages
+from livery.workshop import (
+    Package,
+    TOMLDecodeError,
+    discover_packages,
+    open_toml,
+    parse_toml_text,
+    read_toml_section,
+)
 
 #: Cargo dependency sections inspected for workspace ``path`` edges.
 _DEP_SECTIONS: tuple[str, ...] = (
@@ -66,10 +72,9 @@ def is_cargo_publishable(package: Package) -> bool:
     if not manifest.is_file():
         return True
     try:
-        data = tomllib.loads(manifest.read_text("utf-8"))
-    except tomllib.TOMLDecodeError:
+        pkg_tbl = read_toml_section(manifest, "package")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return True
-    pkg_tbl = data.get("package")
     if not isinstance(pkg_tbl, dict):
         return True
     raw_publish = pkg_tbl.get("publish")
@@ -102,10 +107,9 @@ def _workspace_deps(root: Path) -> Mapping[str, Any]:
     if not root_cargo.is_file():
         return {}
     try:
-        data = tomllib.loads(root_cargo.read_text("utf-8"))
-    except tomllib.TOMLDecodeError:
+        ws_deps = read_toml_section(root_cargo, "workspace.dependencies")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return {}
-    ws_deps = (data.get("workspace") or {}).get("dependencies")
     return ws_deps if isinstance(ws_deps, dict) else {}
 
 
@@ -117,8 +121,8 @@ def _cargo_path_targets(
     if not manifest.is_file():
         return ()
     try:
-        data = tomllib.loads(manifest.read_text("utf-8"))
-    except tomllib.TOMLDecodeError:
+        data = open_toml(manifest).to_dict()
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ()
     ws_deps = _workspace_deps(root)
     base_resolved = root.resolve()
@@ -242,8 +246,8 @@ def render_uv_cache_keys(root: Path, package: Package) -> bool:
         return False
     original = pyproject.read_text("utf-8")
     try:
-        data = tomllib.loads(original)
-    except tomllib.TOMLDecodeError:
+        data = parse_toml_text(original)
+    except TOMLDecodeError:
         return False
     desired = uv_cache_keys_for(root, package)
     existing_uv = (data.get("tool") or {}).get("uv")
@@ -343,10 +347,9 @@ def cargo_registries(root: Path) -> list[dict[str, str]]:
     if not contract_file.is_file():
         return []
     try:
-        contract = tomllib.loads(contract_file.read_text("utf-8"))
-    except tomllib.TOMLDecodeError:
+        raw = read_toml_section(contract_file, "registries.cargo")
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return []
-    raw = (contract.get("registries") or {}).get("cargo")
     if not isinstance(raw, list):
         return []
     out: list[dict[str, str]] = []
@@ -414,8 +417,8 @@ def _drop_workspace_members(
         return None
     original = root_cargo.read_text("utf-8")
     try:
-        data = tomllib.loads(original)
-    except tomllib.TOMLDecodeError:
+        data = parse_toml_text(original)
+    except TOMLDecodeError:
         return None
     members = (data.get("workspace") or {}).get("members")
     if not isinstance(members, list):
@@ -541,8 +544,8 @@ def _inline_workspace_lints(manifest: Path, root_cargo: Path) -> str | None:
     """Replace ``[lints] workspace = true`` in *manifest* with ``[lints.*]``."""
     original = manifest.read_text("utf-8")
     try:
-        data = tomllib.loads(original)
-    except tomllib.TOMLDecodeError:
+        data = parse_toml_text(original)
+    except TOMLDecodeError:
         return None
     lints = data.get("lints")
     if not (isinstance(lints, dict) and lints.get("workspace") is True):

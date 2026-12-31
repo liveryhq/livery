@@ -42,12 +42,16 @@ from livery.workshop._proved import (
     GREEN,
     LOCAL,
     MAIN,
+    HermeticDescriptor,
     ItemReadSet,
     ReadSetEntry,
     UnitRow,
+    _extract_descriptors_from_rows,
     _installed_distributions,
     _item_read_set_matches_cached,
-    read_set_blob_name,
+    _lookup_footprint_in_rows,
+    _receipt_tool_aliases,
+    diff_hermetic_descriptors,
 )
 from livery.workshop._shard import DURATIONS, LOOKBACK, NEWEST, platform_leg
 
@@ -169,6 +173,8 @@ class RecordedItem:
     duration: float
     read_set: ItemReadSet
     tests: int = 0
+    hermetic_fp: bytes = b""
+    hermetic_descriptor: HermeticDescriptor | None = None
 
 
 @dataclass(frozen=True)
@@ -566,26 +572,19 @@ def _extract_recorded_items(
     file_cache: dict[str, str] = {}
     dir_cache: dict[str, str] = {}
     installed_dists: dict[str, str] | None = None
+    descs_by_fp = _extract_descriptors_from_rows(found)
 
     def _decode(digest: str) -> ItemReadSet | None:
         if digest not in blob_cache:
-            text = found.blobs.get(read_set_blob_name(digest))
-            decoded: ItemReadSet | None = None
-            if text is not None:
-                try:
-                    blob_data = json.loads(text)
-                except ValueError:
-                    blob_data = None
-                if isinstance(blob_data, Mapping):
-                    decoded = ItemReadSet.from_dict(blob_data)
-            blob_cache[digest] = decoded
+            blob_cache[digest] = _lookup_footprint_in_rows(found, digest)
         return blob_cache[digest]
 
-    def _matches_root(read_set: ItemReadSet) -> bool:
+    def _matches_root(entry: ReadSetEntry, read_set: ItemReadSet) -> bool:
         nonlocal installed_dists
         if root is None:
             return False
-        if read_set.dists and installed_dists is None:
+        need_inline_h = entry._bound_descriptor is not None
+        if need_inline_h and read_set.dists and installed_dists is None:
             installed_dists = _installed_distributions()
         ok, _ = _item_read_set_matches_cached(
             read_set,
@@ -594,11 +593,12 @@ def _extract_recorded_items(
             dir_cache=dir_cache,
             installed_dists=installed_dists,
             check_missing_dists=False,
+            check_hermetic=need_inline_h,
         )
         return ok
 
     for raw in found.rows:
-        row = UnitRow.from_dict(raw.data)
+        row = UnitRow.from_dict(raw.data, descriptors=descs_by_fp)
         item_path = _normalize(row.target)
         if root is not None and not (root / item_path).exists():
             continue
@@ -616,7 +616,7 @@ def _extract_recorded_items(
         matched = False
         if root is not None:
             for entry, read_set in candidates:
-                if _matches_root(read_set):
+                if _matches_root(entry, read_set):
                     best_entry, best_read_set = entry, read_set
                     matched = True
                     break
@@ -637,6 +637,8 @@ def _extract_recorded_items(
                 duration=float(durations.get(item_path, 0.0)),
                 read_set=best_read_set,
                 tests=max(recorded_tests, file_tests),
+                hermetic_fp=best_entry.hermetic_fp,
+                hermetic_descriptor=row.resolve_descriptor(best_entry.hermetic_fp),
             ),
         )
     return tuple(entry[2] for _, entry in sorted(by_item.items()))
@@ -957,6 +959,8 @@ def explain_diff(
     changed_paths: Sequence[str],
     changed_dirs: Mapping[str, Sequence[str]],
     durations_available: bool = True,
+    root: Path | None = None,
+    current_descriptor: HermeticDescriptor | None = None,
 ) -> DiffReport:
     """Compute which recorded *items* would be selected by *changed_paths* and why."""
     norm_changed = tuple(sorted({_normalize(p) for p in changed_paths if p}))
@@ -965,6 +969,13 @@ def explain_diff(
         _normalize(d): tuple(sorted({_normalize(p) for p in paths if p}))
         for d, paths in changed_dirs.items()
     }
+    piece_cache: dict[tuple[str, str], str] = {}
+    digesters = (
+        workspace_piece_digesters(root)
+        if root is not None and any(r.read_set.pieces for r in items)
+        else {}
+    )
+    aliases: Mapping[str, str] | None = None
 
     selected: list[DiffSelectionItem] = []
     for rec in items:
@@ -975,6 +986,23 @@ def explain_diff(
             path = _normalize(raw_file)
             if path in changed_set:
                 triggers.append(path)
+        for (raw_piece_path, piece_name), expected_dig in sorted(
+            rec.read_set.pieces.items()
+        ):
+            p_path = _normalize(raw_piece_path)
+            if p_path in changed_set:
+                if root is not None:
+                    p_key = (p_path, piece_name)
+                    actual_dig = piece_cache.get(p_key)
+                    if actual_dig is None:
+                        actual_dig = digest_piece(
+                            root, p_path, piece_name, digesters=digesters
+                        )
+                        piece_cache[p_key] = actual_dig
+                    if actual_dig != expected_dig:
+                        triggers.append(f"{p_path}#{piece_name}")
+                else:
+                    triggers.append(f"{p_path}#{piece_name}")
         for raw_absent in sorted(rec.read_set.absent):
             path = _normalize(raw_absent)
             if path in changed_set:
@@ -990,6 +1018,27 @@ def explain_diff(
                     triggers.append(f"[dir] {dir_path} ({sample})")
                 else:
                     triggers.append(f"[dir] {dir_path}")
+        if (
+            current_descriptor is not None
+            and rec.hermetic_fp
+            and rec.hermetic_fp != current_descriptor.hermetic_fp
+        ):
+            if rec.hermetic_descriptor is None:
+                triggers.append("hermetic descriptor evicted")
+            else:
+                if aliases is None and root is not None:
+                    aliases = _receipt_tool_aliases(root)
+                h_diffs = diff_hermetic_descriptors(
+                    rec.hermetic_descriptor,
+                    current_descriptor,
+                    touched_dists=rec.read_set.dists,
+                    touched_tools=rec.read_set.native_tools,
+                    touched_env_keys=rec.read_set.env_keys,
+                    tool_aliases=aliases,
+                    exact_image=False,
+                    ignore_os=True,
+                )
+                triggers.extend(h_diffs)
         if triggers:
             selected.append(
                 DiffSelectionItem(
@@ -1102,7 +1151,12 @@ def render_diff_report(report: DiffReport, *, top: int = 0) -> list[str]:
             f" ({pct:.1f}%){secs_summary}"
         ),
     ]
-    if not report.changed_paths:
+    has_hermetic_triggers = any(
+        t.startswith(("platform.", "tool:", "dist:", "env:", "hermetic "))
+        for item in report.selected
+        for t in item.triggers
+    )
+    if not report.changed_paths and not has_hermetic_triggers:
         lines.append("  no changed paths vs base")
         return lines
     if not report.selected:
@@ -1581,6 +1635,8 @@ def narrowing_data(
             changed_paths=changed,
             changed_dirs=changed_dirs,
             durations_available=durations_available,
+            root=root,
+            current_descriptor=HermeticDescriptor.capture(root),
         )
         return render_diff_report(diff_report, top=top), diff_report.to_dict(), ""
 

@@ -120,6 +120,8 @@ class Package:
         test_reads: Extra paths or globs declared under ``[tests] reads``
             that tests read outside the Python observer hook (package-relative,
             or workspace-root-relative when prefixed with ``//``).
+        test_env: Declared environment variable names under ``[tests] env``
+            opted into passing into per-item test subprocesses.
         test_selection: Per-item test selection mode declared under
             ``[tests] selection`` (``off``, ``shadow``, or ``on``; default
             ``shadow``).
@@ -147,6 +149,7 @@ class Package:
     )
     extensions: tuple[str, ...] = ()
     test_reads: tuple[str, ...] = ()
+    test_env: tuple[str, ...] = ()
     test_selection: str = "shadow"
     platform_neutral: bool | None = None
     runners: tuple[str, ...] = ()
@@ -389,7 +392,7 @@ def member_of(relative: str, members: Iterable[str]) -> str:
 WORKSPACE_TESTS = "tests"
 
 
-def _root_tests_table(root: Path) -> dict[str, object]:
+def _root_tests_table(root: Path) -> Mapping[str, object]:
     """Return the root ``workshop.toml`` ``[tests]`` table, or empty when absent."""
     from livery.workshop._contract import (
         _root_tables,  # pyright: ignore[reportPrivateUsage]
@@ -399,7 +402,7 @@ def _root_tests_table(root: Path) -> dict[str, object]:
     if not contract_file.is_file():
         return {}
     tests_table = _root_tables(contract_file).get("tests") or {}
-    return tests_table if isinstance(tests_table, dict) else {}
+    return tests_table if isinstance(tests_table, Mapping) else {}
 
 
 def workspace_suite(root: Path) -> Package | None:
@@ -417,6 +420,7 @@ def workspace_suite(root: Path) -> Package | None:
         return None
     tests_table = _root_tests_table(root)
     test_reads = _validate_test_reads(WORKSPACE_TESTS, tests_table.get("reads"))
+    test_env = _validate_test_env(WORKSPACE_TESTS, tests_table.get("env"))
     test_selection = _validate_test_selection(
         WORKSPACE_TESTS, tests_table.get("selection")
     )
@@ -426,6 +430,7 @@ def workspace_suite(root: Path) -> Package | None:
         name="workspace-tests",
         depends=(),
         test_reads=test_reads,
+        test_env=test_env,
         test_selection=test_selection,
     )
 
@@ -549,24 +554,31 @@ def runtime_manifest_version(package: Package) -> str:
     committed manifest in ``HEAD`` when the package is unmaterialized in
     a sparse checkout.
     """
-    import tomllib
+    from livery.workshop._toml import (
+        TOMLDecodeError,
+        parse_toml_text,
+        read_toml_section,
+    )
 
     manifest = package.directory / _RUNTIME_MANIFEST
-    text: str | None = None
     if manifest.is_file():
-        text = manifest.read_text("utf-8")
-    else:
-        try:
-            ws_root = package.root
-        except ValueError:
-            ws_root = None
-        if ws_root is not None and is_sparse_checkout(ws_root):
-            raw = sparse_file_bytes(ws_root, f"{package.path}/{_RUNTIME_MANIFEST}")
-            if raw is not None:
-                text = raw.decode("utf-8")
+        version = read_toml_section(manifest, "project.version")
+        return version.strip() if isinstance(version, str) else ""
+    text: str | None = None
+    try:
+        ws_root = package.root
+    except ValueError:
+        ws_root = None
+    if ws_root is not None and is_sparse_checkout(ws_root):
+        raw = sparse_file_bytes(ws_root, f"{package.path}/{_RUNTIME_MANIFEST}")
+        if raw is not None:
+            text = raw.decode("utf-8")
     if text is None:
         return ""
-    data = tomllib.loads(text)
+    try:
+        data = parse_toml_text(text)
+    except TOMLDecodeError:
+        return ""
     project = data.get("project")
     if isinstance(project, dict):
         version = project.get("version")
@@ -684,7 +696,7 @@ def package_roots(root: Path) -> tuple[str, ...]:
         return (PACKAGES_DIR,)
     data = _root_tables(contract_file)
     workspace = data.get("workspace")
-    if not isinstance(workspace, dict) or "package-roots" not in workspace:
+    if not isinstance(workspace, Mapping) or "package-roots" not in workspace:
         return (PACKAGES_DIR,)
     return validate_package_roots(workspace["package-roots"])
 
@@ -1234,17 +1246,25 @@ _DetectorEntry = tuple[str, frozenset[str], Callable[[Path], bool]]
 
 def _runtime_manifest_identity(root: Path, directory: Path) -> tuple[str, str] | None:
     """Read ``(name, description)`` from ``_RUNTIME_MANIFEST``, or ``None``."""
-    import tomllib
+    from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
 
-    raw = package_file_bytes(root, directory, _RUNTIME_MANIFEST)
-    if raw is None:
-        return None
-    try:
-        data = tomllib.loads(raw.decode("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
-        return None
+    manifest = directory / _RUNTIME_MANIFEST
+    data: Mapping[str, Any]
+    if manifest.is_file():
+        try:
+            data = open_toml(manifest)
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
+            return None
+    else:
+        raw = package_file_bytes(root, directory, _RUNTIME_MANIFEST)
+        if raw is None:
+            return None
+        try:
+            data = parse_toml_text(raw.decode("utf-8"))
+        except (TOMLDecodeError, UnicodeDecodeError):
+            return None
     project = data.get("project")
-    if not isinstance(project, dict):
+    if not isinstance(project, Mapping):
         return None
     name = project.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -1651,6 +1671,27 @@ def _validate_test_reads(member: str, entries: object) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
+def _validate_test_env(member: str, entries: object) -> tuple[str, ...]:
+    """Validate and deduplicate ``[tests] env`` variable names for *member*."""
+    if entries is None:
+        return ()
+    if not isinstance(entries, list):
+        raise ValueError(
+            f"{member}: [tests] env must be a list of environment variable names"
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in entries:
+        if not isinstance(raw, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", raw):
+            raise ValueError(
+                f"{member}: [tests] env contains invalid variable name {raw!r}"
+            )
+        if raw not in seen:
+            seen.add(raw)
+            cleaned.append(raw)
+    return tuple(cleaned)
+
+
 def _validate_runner_names(where: str, value: object) -> tuple[str, ...]:
     """Validate a non-empty deduplicated list of logical runner names."""
     if not isinstance(value, list) or not value:
@@ -1778,6 +1819,7 @@ def _package_from_contract(
     own_tests_table = contract.get("tests") or {}
     eff_tests_table = policy.get("tests") or {}
     test_reads = _validate_test_reads(member, own_tests_table.get("reads"))
+    test_env = _validate_test_env(member, eff_tests_table.get("env"))
     test_selection = _validate_test_selection(
         member, eff_tests_table.get("selection"), default=root_selection
     )
@@ -1798,6 +1840,7 @@ def _package_from_contract(
         step_options=tuple(options),
         extensions=tuple(str(name) for name in contract.get("extensions", ())),
         test_reads=test_reads,
+        test_env=test_env,
         test_selection=test_selection,
         platform_neutral=platform_neutral,
         runners=pkg_runners,
@@ -1862,16 +1905,17 @@ def _runtime_manifest_fallback_edges(
     Used only in Tier-1 isolated environments where workspace extensions are
     not installed.
     """
-    import tomllib
+    from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
 
     manifest = package.directory / _RUNTIME_MANIFEST
-    text: str | None = None
+    data: Mapping[str, Any]
     if manifest.is_file():
         try:
-            text = manifest.read_text("utf-8")
-        except OSError:
+            data = open_toml(manifest)
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             return []
     else:
+        text: str | None = None
         try:
             ws_root = package.root
         except ValueError:
@@ -1880,12 +1924,12 @@ def _runtime_manifest_fallback_edges(
             raw = sparse_file_bytes(ws_root, f"{package.path}/{_RUNTIME_MANIFEST}")
             if raw is not None:
                 text = raw.decode("utf-8", errors="replace")
-    if not text:
-        return []
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return []
+        if not text:
+            return []
+        try:
+            data = parse_toml_text(text)
+        except TOMLDecodeError:
+            return []
     found: list[Edge] = []
 
     def _collect(reqs: Iterable[object], kind: str) -> None:
@@ -1909,13 +1953,13 @@ def _runtime_manifest_fallback_edges(
             found.append(Edge(path=target_path, kind=kind, floor=floor))
 
     build_sys = data.get("build-system")
-    if isinstance(build_sys, dict):
+    if isinstance(build_sys, Mapping):
         _collect(build_sys.get("requires") or [], "build")
     project = data.get("project")
-    if isinstance(project, dict):
+    if isinstance(project, Mapping):
         _collect(project.get("dependencies") or [], "runtime")
         extras = project.get("optional-dependencies")
-        if isinstance(extras, dict):
+        if isinstance(extras, Mapping):
             for extra_name, reqs in extras.items():
                 if isinstance(reqs, list):
                     kind = (
@@ -1923,7 +1967,7 @@ def _runtime_manifest_fallback_edges(
                     )
                     _collect(reqs, kind)
     dep_groups = data.get("dependency-groups")
-    if isinstance(dep_groups, dict):
+    if isinstance(dep_groups, Mapping):
         for reqs in dep_groups.values():
             if isinstance(reqs, list):
                 _collect(reqs, "test")
@@ -2145,7 +2189,7 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
         _root_tables(root / CONTRACT) if (root / CONTRACT).is_file() else {}
     )
     root_tests = root_contract.get("tests")
-    root_tests_table = root_tests if isinstance(root_tests, dict) else {}
+    root_tests_table = root_tests if isinstance(root_tests, Mapping) else {}
     root_selection = _validate_test_selection(".", root_tests_table.get("selection"))
     root_subtrees = root_contract.get("subtrees")
     has_subtrees = isinstance(root_subtrees, Mapping) and bool(root_subtrees)
@@ -2323,20 +2367,27 @@ def package_identity_problems(
     (such as a standalone build-file package with no native identity) may
     keep ``name`` and ``description`` in ``workshop.toml``.
     """
-    import tomllib
-
     from livery.workshop._queries import PACKAGE_IDENTITY, answer
+    from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
 
     discovered = discover_packages(root) if packages is None else packages
     problems: list[str] = []
     for package in discovered:
-        raw = package_file_bytes(root, package.directory, CONTRACT)
-        if raw is None:
-            continue
-        try:
-            data = tomllib.loads(raw.decode("utf-8"))
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError):
-            continue
+        contract_file = package.directory / CONTRACT
+        data: Mapping[str, Any]
+        if contract_file.is_file():
+            try:
+                data = open_toml(contract_file)
+            except (OSError, TOMLDecodeError, UnicodeDecodeError):
+                continue
+        else:
+            raw = package_file_bytes(root, package.directory, CONTRACT)
+            if raw is None:
+                continue
+            try:
+                data = parse_toml_text(raw.decode("utf-8"))
+            except (TOMLDecodeError, UnicodeDecodeError):
+                continue
         if "extensions" in data:
             problems.append(
                 f"{package.path}/{CONTRACT}: per-package `extensions` is retired;"
@@ -2563,11 +2614,11 @@ def _sparse_manifest_requirements(
     raw: bytes,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Read runtime and test requirements from a sparse runtime manifest blob."""
-    import tomllib
+    from livery.workshop._toml import TOMLDecodeError, parse_toml_text
 
     try:
-        data = tomllib.loads(raw.decode("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        data = parse_toml_text(raw.decode("utf-8"))
+    except (TOMLDecodeError, UnicodeDecodeError):
         return {}, {}
     project = data.get("project")
     runtime = (
@@ -3195,11 +3246,11 @@ def _split_depends_blocks(text: str) -> list[tuple[bool, str]]:
 
 def _block_matches_edge(block: str, dependency_path: str, kind: str | None) -> bool:
     """Whether a ``[[depends]]`` TOML block matches *dependency_path* and *kind*."""
-    import tomllib
+    from livery.workshop._toml import TOMLDecodeError, parse_toml_text
 
     try:
-        parsed = tomllib.loads(block)
-    except tomllib.TOMLDecodeError:
+        parsed = parse_toml_text(block)
+    except TOMLDecodeError:
         return False
     entries = parsed.get("depends")
     if not isinstance(entries, list) or len(entries) != 1:

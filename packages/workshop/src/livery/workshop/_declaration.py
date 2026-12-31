@@ -86,10 +86,11 @@ import re
 import stat
 import sys
 import time
-import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
+
+from livery.workshop._toml import TOMLDecodeError, parse_toml_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -682,8 +683,8 @@ def _parsed(path: Path, text: str) -> dict[str, Any]:
 
 def _parse(path: Path, text: str) -> dict[str, Any]:
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
+        data = parse_toml_text(text)
+    except TOMLDecodeError as error:
         raise DeclarationError(f"{path}: not valid TOML: {error}") from error
     wrong = _underscored(data)
     if wrong:

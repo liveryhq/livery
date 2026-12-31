@@ -16,13 +16,13 @@ member's.
 
 from __future__ import annotations
 
-import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from livery.footman import Failed
 from livery.workshop._contract import load_contract
+from livery.workshop._toml import TOMLDecodeError, parse_toml_text
 
 if TYPE_CHECKING:
     from livery.workshop._packages import Package
@@ -96,8 +96,8 @@ def _default_dev_extras(root: Path, package: Package) -> list[str]:
     if raw is None:
         return []
     try:
-        data = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        data = parse_toml_text(raw.decode("utf-8"))
+    except (UnicodeDecodeError, TOMLDecodeError):
         return []
     project = data.get("project")
     if not isinstance(project, Mapping):

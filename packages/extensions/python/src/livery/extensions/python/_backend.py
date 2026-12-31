@@ -14,7 +14,6 @@ import re
 import shutil
 import sys
 import tempfile
-import tomllib
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,7 +23,16 @@ import livery.footman as footman
 import livery.tools as tools
 from livery.footman import fail
 from livery.tools import pytest
-from livery.workshop import Neighbours, Package, Query, SourceReferences
+from livery.workshop import (
+    Neighbours,
+    Package,
+    Query,
+    SourceReferences,
+    TOMLDecodeError,
+    open_toml,
+    parse_toml_text,
+    read_toml_section,
+)
 
 if TYPE_CHECKING:
     from livery.workshop import (
@@ -101,8 +109,8 @@ def module_for(package: Package) -> str:
 
 def current_version(package: Package) -> str:
     """The version the package's ``pyproject.toml`` declares."""
-    data = tomllib.loads((package.directory / "pyproject.toml").read_text("utf-8"))
-    return str(data.get("project", {}).get("version", "0.1.0"))
+    manifest = package.directory / "pyproject.toml"
+    return str(open_toml(manifest).section("project.version", default="0.1.0"))
 
 
 def python_caret_bound(version: str) -> str:
@@ -920,9 +928,7 @@ def _declared_modules(package: Package) -> tuple[str, ...]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return ()
-    data = tomllib.loads(pyproject.read_text("utf-8"))
-    backend = data.get("tool", {}).get("uv", {}).get("build-backend", {})
-    declared = backend.get("module-name") if isinstance(backend, dict) else None
+    declared = read_toml_section(pyproject, "tool.uv.build-backend.module-name")
     if isinstance(declared, str):
         return (declared,)
     if isinstance(declared, list):
@@ -955,8 +961,8 @@ def scripts(package: Package) -> tuple[str, ...]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return ()
-    data = tomllib.loads(pyproject.read_text("utf-8"))
-    return tuple(str(name) for name in data.get("project", {}).get("scripts", {}))
+    scripts = read_toml_section(pyproject, "project.scripts", default={})
+    return tuple(str(name) for name in scripts) if isinstance(scripts, Mapping) else ()
 
 
 def run_script(
@@ -1003,9 +1009,9 @@ def _hosts_in(text: str) -> dict[str, frozenset[str]]:
     Empty for an empty text.
 
     Raises:
-        tomllib.TOMLDecodeError: When *text* is not TOML.
+        TOMLDecodeError: When *text* is not TOML.
     """
-    groups = tomllib.loads(text).get("project", {}).get("entry-points", {})
+    groups = parse_toml_text(text).get("project", {}).get("entry-points", {})
     hosts: dict[str, set[str]] = {}
     for group, program in PLUGIN_GROUPS.items():
         for target in (groups.get(group) or {}).values():
@@ -1152,11 +1158,11 @@ def _extra_distributions(package: Package) -> frozenset[str]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return frozenset()
-    data = tomllib.loads(pyproject.read_text("utf-8"))
+    opt_deps = (
+        read_toml_section(pyproject, "project.optional-dependencies", default={}) or {}
+    )
     found = set()
-    for requirements in (
-        data.get("project", {}).get("optional-dependencies") or {}
-    ).values():
+    for requirements in opt_deps.values() if isinstance(opt_deps, Mapping) else ():
         for requirement in requirements:
             name = str(requirement)
             for cut in "[>=<!~; ":
@@ -1260,35 +1266,34 @@ def declared_requirements(package: Package) -> dict[str, str]:
 TEST_EXTRA = "test"
 
 
-def _read_manifest_data(package: Package) -> dict[str, Any]:
+def _read_manifest_data(package: Package) -> Mapping[str, Any]:
     """Parse *package*'s ``pyproject.toml`` from disk or a sparse ``HEAD`` cone."""
     from livery.workshop import is_sparse_checkout, sparse_file_bytes
 
     pyproject = package.directory / "pyproject.toml"
-    text: str | None = None
     if pyproject.is_file():
         try:
-            text = pyproject.read_text("utf-8")
-        except OSError:
+            return open_toml(pyproject)
+        except (OSError, TOMLDecodeError, UnicodeDecodeError):
             return {}
-    else:
-        try:
-            ws_root = package.root
-        except ValueError:
-            ws_root = None
-        if (
-            ws_root is not None
-            and (ws_root / "workshop.toml").is_file()
-            and is_sparse_checkout(ws_root)
-        ):
-            raw = sparse_file_bytes(ws_root, f"{package.path}/pyproject.toml")
-            if raw is not None:
-                text = raw.decode("utf-8", errors="replace")
+    text: str | None = None
+    try:
+        ws_root = package.root
+    except ValueError:
+        ws_root = None
+    if (
+        ws_root is not None
+        and (ws_root / "workshop.toml").is_file()
+        and is_sparse_checkout(ws_root)
+    ):
+        raw = sparse_file_bytes(ws_root, f"{package.path}/pyproject.toml")
+        if raw is not None:
+            text = raw.decode("utf-8", errors="replace")
     if not text:
         return {}
     try:
-        return tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+        return parse_toml_text(text)
+    except TOMLDecodeError:
         return {}
 
 
@@ -1302,17 +1307,17 @@ def declared_test_requirements(package: Package) -> dict[str, str]:
     package that declares neither.
     """
     data = _read_manifest_data(package)
-    if not data:
-        return {}
     entries: list[object] = []
     dep_groups = data.get("dependency-groups")
-    if isinstance(dep_groups, dict):
+    if isinstance(dep_groups, Mapping):
         for reqs in dep_groups.values():
             if isinstance(reqs, list):
                 entries.extend(reqs)
     project = data.get("project")
-    extras = project.get("optional-dependencies") if isinstance(project, dict) else None
-    if isinstance(extras, dict):
+    extras = (
+        project.get("optional-dependencies") if isinstance(project, Mapping) else None
+    )
+    if isinstance(extras, Mapping):
         test_reqs = extras.get(TEST_EXTRA)
         if isinstance(test_reqs, list):
             entries.extend(test_reqs)
@@ -1324,8 +1329,8 @@ def _project_table(package: Package) -> dict[str, Any]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return {}
-    data = tomllib.loads(pyproject.read_text("utf-8"))
-    return cast("dict[str, Any]", data.get("project", {}))
+    project = read_toml_section(pyproject, "project", default={})
+    return cast("dict[str, Any]", project) if isinstance(project, dict) else {}
 
 
 def _constraints(requirements: Iterable[object]) -> dict[str, str]:
@@ -1379,7 +1384,7 @@ def declare_requirement(
         head, tail = text[: listed.end() - 1], text[listed.end() - 1 :]
         text = head + entry + tail
     elif inline is not None:
-        parsed = cast("list[str]", tomllib.loads(f"x = [{inline.group(1)}]")["x"])
+        parsed = cast("list[str]", parse_toml_text(f"x = [{inline.group(1)}]")["x"])
         lines = "".join(f'    "{item}",\n' for item in parsed) + entry
         text = (
             text[: inline.start()]
@@ -1454,8 +1459,8 @@ def declare_test_requirement(
 def _table_names_dependency(body: str, key: str, name: str) -> bool:
     """Whether TOML section *body*'s *key* list already names *name*."""
     try:
-        parsed = tomllib.loads(body)
-    except tomllib.TOMLDecodeError:
+        parsed = parse_toml_text(body)
+    except TOMLDecodeError:
         return False
     items = parsed.get(key)
     return isinstance(items, list) and any(
@@ -1529,7 +1534,7 @@ def _with_line_in(body: str, name: str, line: str) -> str | None:
     """
     inline = re.search(rf"^{TEST_EXTRA} = \[([^\n]*)\]([^\n]*)\n", body, flags=re.M)
     if inline is not None:
-        listed = cast("list[str]", tomllib.loads(f"x = [{inline.group(1)}]")["x"])
+        listed = cast("list[str]", parse_toml_text(f"x = [{inline.group(1)}]")["x"])
         items = _placed(listed, name, line)
         spelled = ", ".join(f'"{item}"' for item in items)
         rendered = f"{TEST_EXTRA} = [{spelled}]{inline.group(2)}\n"
@@ -1835,14 +1840,12 @@ def _index_args(root: Path) -> tuple[str, ...]:
     custom index's already-published packages cannot resolve the way
     a real consumer's do.
     """
-    import tomllib
-
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
         return ()
-    data = tomllib.loads(pyproject.read_text("utf-8"))
+    indexes = read_toml_section(pyproject, "tool.uv.index", default=[])
     args: list[str] = []
-    for entry in (data.get("tool", {}).get("uv", {}).get("index", [])) or []:
+    for entry in (indexes if isinstance(indexes, list) else []) or []:
         url = str(entry.get("url") or "")
         if not url:
             continue
@@ -1952,15 +1955,13 @@ def _direct_requirements(package: Package) -> tuple[str, ...]:
     the floor leg would starve nothing. Named on the command line
     they are direct, and the starvation lands where the leg aims it.
     """
-    import tomllib
-
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return ()
-    data = tomllib.loads(pyproject.read_text("utf-8"))
+    deps = read_toml_section(pyproject, "project.dependencies", default=[])
     return tuple(
         str(requirement)
-        for requirement in data.get("project", {}).get("dependencies", []) or []
+        for requirement in (deps if isinstance(deps, list) else []) or []
     )
 
 
@@ -1990,10 +1991,9 @@ def _python_entry_point_groups(package: Package) -> dict[str, tuple[str, ...]]:
     if not pyproject.is_file():
         return {}
     try:
-        data = tomllib.loads(pyproject.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        ep_groups = read_toml_section(pyproject, "project.entry-points", default={})
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return {}
-    ep_groups = data.get("project", {}).get("entry-points", {})
     if not isinstance(ep_groups, dict):
         return {}
     roots = set(module_roots(package))
@@ -2058,16 +2058,16 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
             )
 
     build_sys = data.get("build-system")
-    if isinstance(build_sys, dict):
+    if isinstance(build_sys, Mapping):
         for req in build_sys.get("requires") or []:
             _emit(req, "build")
 
     project = data.get("project")
-    if isinstance(project, dict):
+    if isinstance(project, Mapping):
         for req in project.get("dependencies") or []:
             _emit(req, "runtime")
         extras = project.get("optional-dependencies")
-        if isinstance(extras, dict):
+        if isinstance(extras, Mapping):
             for extra_name, reqs in extras.items():
                 if not isinstance(reqs, list):
                     continue
@@ -2080,7 +2080,7 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
                     _emit(req, kind)
 
     dep_groups = data.get("dependency-groups")
-    if isinstance(dep_groups, dict):
+    if isinstance(dep_groups, Mapping):
         for reqs in dep_groups.values():
             if not isinstance(reqs, list):
                 continue
@@ -2196,19 +2196,19 @@ def _pyproject_sibling_deps(
     if not pyproject.is_file():
         return []
     try:
-        data = tomllib.loads(pyproject.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        data = open_toml(pyproject)
+    except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return []
     reqs: list[object] = []
     build_sys = data.get("build-system")
-    if isinstance(build_sys, dict):
+    if isinstance(build_sys, Mapping):
         reqs.extend(build_sys.get("requires") or [])
     project = data.get("project")
-    if isinstance(project, dict):
+    if isinstance(project, Mapping):
         reqs.extend(project.get("dependencies") or [])
         if include_test:
             extras = project.get("optional-dependencies")
-            if isinstance(extras, dict):
+            if isinstance(extras, Mapping):
                 reqs.extend(extras.get(TEST_EXTRA) or [])
     found: list[Path] = []
     for req in reqs:
@@ -2240,24 +2240,20 @@ def dependency_test_dirs(root: Path, package_dir: Path) -> tuple[Path, ...]:
         pkg_name = ""
         if wt.is_file():
             try:
-                d = tomllib.loads(wt.read_text("utf-8"))
-            except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-                d = {}
-            raw_name = d.get("name")
+                raw_name = read_toml_section(wt, "name")
+            except (OSError, TOMLDecodeError, UnicodeDecodeError):
+                raw_name = None
             if isinstance(raw_name, str) and raw_name:
                 pkg_name = raw_name
         if not pkg_name:
             py = pkg_dir / "pyproject.toml"
             if py.is_file():
                 try:
-                    pd = tomllib.loads(py.read_text("utf-8"))
-                except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-                    pd = {}
-                proj = pd.get("project")
-                if isinstance(proj, dict):
-                    raw_py_name = proj.get("name")
-                    if isinstance(raw_py_name, str) and raw_py_name:
-                        pkg_name = raw_py_name
+                    raw_py_name = read_toml_section(py, "project.name")
+                except (OSError, TOMLDecodeError, UnicodeDecodeError):
+                    raw_py_name = None
+                if isinstance(raw_py_name, str) and raw_py_name:
+                    pkg_name = raw_py_name
         if pkg_name:
             by_norm[_norm_dist(pkg_name)] = pkg_dir.resolve()
     seen: set[Path] = set()
@@ -2270,10 +2266,9 @@ def dependency_test_dirs(root: Path, package_dir: Path) -> tuple[Path, ...]:
         contract_file = current / "workshop.toml"
         if contract_file.is_file():
             try:
-                data = tomllib.loads(contract_file.read_text("utf-8"))
-            except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-                data = {}
-            depends = data.get("depends")
+                depends = read_toml_section(contract_file, "depends")
+            except (OSError, TOMLDecodeError, UnicodeDecodeError):
+                depends = None
             if isinstance(depends, list):
                 for edge in depends:
                     if not isinstance(edge, dict):
@@ -2357,13 +2352,13 @@ def _install_target(package: Package, wheel: Path) -> str:
     that suite, so it installs the wheel with the extra; without one
     the wheel installs plain.
     """
-    import tomllib
-
     pyproject = package.directory / "pyproject.toml"
     if pyproject.is_file():
-        data = tomllib.loads(pyproject.read_text("utf-8"))
-        extras = data.get("project", {}).get("optional-dependencies", {}) or {}
-        if "test" in extras:
+        extras = (
+            read_toml_section(pyproject, "project.optional-dependencies", default={})
+            or {}
+        )
+        if isinstance(extras, Mapping) and "test" in extras:
             return f"{package.name}[test] @ {wheel.resolve().as_uri()}"
     return str(wheel)
 

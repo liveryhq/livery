@@ -28,7 +28,6 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-import tomllib
 from collections.abc import Callable, Generator
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -59,6 +58,7 @@ from livery.workshop import (
     explain_privileged_diff,
     follow,
     load_contract,
+    parse_toml_text,
     workspace_root,
 )
 from livery.workshop import stack as _read_stack
@@ -831,7 +831,7 @@ def _required_context_at(root: Path, ref: str) -> str:
         text = git.run(root, "show", f"{ref}:workshop.toml")
     except git.GitError:
         return ""
-    data = tomllib.loads(text)
+    data = parse_toml_text(text)
     return str((data.get("ci") or {}).get("required-context") or "gate")
 
 

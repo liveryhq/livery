@@ -13,7 +13,6 @@ import json
 import os
 import re
 import shutil
-import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +37,7 @@ from livery.workshop._packages import (
     package_roots,
 )
 from livery.workshop._shipped_files import PROJECT_FILE
+from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
 
 #: Directory inside the checkout holding sparse-cone metadata and uv projection.
 SPARSE_DIR = ".workshop/sparse"
@@ -322,8 +322,8 @@ def _project_lock(
 
     kept_members: list[str] = []
     try:
-        header_data = tomllib.loads(header)
-    except tomllib.TOMLDecodeError:
+        header_data = parse_toml_text(header)
+    except TOMLDecodeError:
         header_data = {}
     manifest = header_data.get("manifest")
     if isinstance(manifest, Mapping) and isinstance(manifest.get("members"), list):
@@ -400,7 +400,7 @@ def project_uv_workspace(root: Path) -> Path | None:
     root_manifest = root / PROJECT_FILE
     if not root_manifest.is_file():
         return None
-    root_data = tomllib.loads(root_manifest.read_text("utf-8"))
+    root_data = open_toml(root_manifest).to_dict()
     all_pkgs = discover_packages(root)
     mat_pkgs = [p for p in all_pkgs if (p.directory / PROJECT_FILE).is_file()]
     mat_paths = [p.path for p in mat_pkgs]

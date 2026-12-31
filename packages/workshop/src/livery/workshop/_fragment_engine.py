@@ -825,7 +825,7 @@ def _compose(
             )
         return parts[0][1]
     if kind == "tables":
-        import tomllib
+        from livery.workshop._toml import TOMLDecodeError, parse_toml_text
 
         kept: list[str] = []
         tail: list[str] = []
@@ -837,8 +837,8 @@ def _compose(
         if tail:
             text += "\n" + "\n".join(tail) + "\n"
         try:
-            tomllib.loads(text)
-        except tomllib.TOMLDecodeError as error:
+            parse_toml_text(text)
+        except TOMLDecodeError as error:
             names = ", ".join(fragment.ref for fragment, _text in parts)
             fail(f"{path}: the tables of {names} do not compose: {error}")
         return text
