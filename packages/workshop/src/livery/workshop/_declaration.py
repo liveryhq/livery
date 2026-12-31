@@ -1125,8 +1125,9 @@ def composition_meta(extension: str, package: str) -> CompositionMeta | None:
     return result
 
 
-#: Filesystem clock-tick guard (50 ms > 3x Windows 15.625 ms tick): mtimes
-#: fresher than this window verify text equality before trusting stat hits.
+#: Filesystem clock-tick guard (50 ms > 3x Windows 15.625 ms tick): an entry
+#: read within this window of its st_mtime_ns is latched racy (Git racy-git
+#: rule) and verifies text equality until observed past the tick window.
 _RACY_MTIME_WINDOW_NS = 50_000_000
 
 _STAT_READ_CACHE: dict[
@@ -1139,7 +1140,7 @@ _STAT_READ_CACHE: dict[
         tuple[int, str],
         frozenset[str] | None,
     ],
-    tuple[str, Declaration],
+    tuple[bool, str, Declaration],
 ] = {}
 
 
@@ -1191,6 +1192,7 @@ def read(
         | None
     ) = None
     text: str | None = None
+    read_started_ns = time.time_ns()
     if ships_token is not None:
         stat_key = (
             extension,
@@ -1203,14 +1205,18 @@ def read(
         )
         cached = _STAT_READ_CACHE.get(stat_key)
         if cached is not None:
-            cached_text, cached_decl = cached
-            if (time.time_ns() - st.st_mtime_ns) >= _RACY_MTIME_WINDOW_NS:
+            cached_racy, cached_text, cached_decl = cached
+            if not cached_racy:
                 return cached_decl
+            read_started_ns = time.time_ns()
             text = path.read_text("utf-8")
             if text == cached_text:
+                if (read_started_ns - st.st_mtime_ns) >= _RACY_MTIME_WINDOW_NS:
+                    _STAT_READ_CACHE[stat_key] = (False, cached_text, cached_decl)
                 return cached_decl
 
     if text is None:
+        read_started_ns = time.time_ns()
         text = path.read_text("utf-8")
     readable = frozenset(
         str(target)
@@ -1226,7 +1232,8 @@ def read(
     if stat_key is not None:
         if within is None and not _CACHE:
             _CACHE[key] = found
-        _STAT_READ_CACHE[stat_key] = (text, found)
+        is_racy = (read_started_ns - st.st_mtime_ns) < _RACY_MTIME_WINDOW_NS
+        _STAT_READ_CACHE[stat_key] = (is_racy, text, found)
     return found
 
 
