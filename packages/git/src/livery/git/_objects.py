@@ -16,6 +16,7 @@ waits `LOCK_WAIT` seconds for it before raising `RefLocked`.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
@@ -91,8 +92,15 @@ class RefLocked(OSError):
 def _waiting(write: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T:
     """Call *write*, trying again while another process holds its lock.
 
+    Also retries transient `FileNotFoundError` (`ENOENT` on Linux) and
+    `EINVAL` (`OSError` errno 22 on macOS APFS) when a concurrent `drop_ref`
+    removes an empty parent ref directory between Dulwich's directory creation
+    check and opening the `.lock` file.
+
     Raises:
         RefLocked: When the lock is still held after `LOCK_WAIT` seconds.
+        OSError: When a missing path or OS error persists past `LOCK_WAIT`, or
+            immediately for non-transient OS errors.
     """
     start = time.monotonic()
     while True:
@@ -103,6 +111,13 @@ def _waiting(write: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T
             if waited >= LOCK_WAIT:
                 lock = os.path.normpath(os.fsdecode(held.lockfilename))
                 raise RefLocked(lock, waited) from held
+            time.sleep(LOCK_PAUSE)
+        except OSError as error:
+            is_rmdir_race = (
+                isinstance(error, FileNotFoundError) or error.errno == errno.EINVAL
+            )
+            if not is_rmdir_race or time.monotonic() - start >= LOCK_WAIT:
+                raise
             time.sleep(LOCK_PAUSE)
 
 
@@ -735,7 +750,11 @@ def root_commit_from_entries(
     store = repo.object_store
     for obj in objects:
         if obj.id not in store:
-            store.add_object(obj)
+            try:
+                _waiting(store.add_object, obj)
+            except (FileExistsError, PermissionError):
+                if obj.id not in store:
+                    raise
     return commit.id
 
 

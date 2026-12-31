@@ -497,3 +497,96 @@ def test_g5_local_cas_retry_paths_and_g10_drop_guards(
     assert "the commit could not be written: no disk" in git.put(
         local_desk, local_ref, {"x": "1"}, message="rd"
     )
+
+
+def test_waiting_ref_dir_rmdir_race_and_loose_object_lock_contention(
+    repos: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover _waiting ENOENT/EINVAL retry/timeout and add_object lock races."""
+    import errno
+
+    from dulwich.file import FileLocked
+    from dulwich.objects import ShaFile
+
+    _, work = repos
+    monkeypatch.setattr(_objects, "LOCK_PAUSE", 0.005)
+    monkeypatch.setattr(_objects, "LOCK_WAIT", 0.05)
+
+    # 1. _waiting retries transient FileNotFoundError (Linux ENOENT) and EINVAL
+    #    (macOS APFS concurrent os.rmdir on .git/refs/workshop-import).
+    race_calls = 0
+
+    def _transient_rmdir_race() -> str:
+        nonlocal race_calls
+        race_calls += 1
+        if race_calls == 1:
+            raise FileNotFoundError("refs/workshop-import vanished mid-open")
+        if race_calls == 2:
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return "ok"
+
+    assert _objects._waiting(_transient_rmdir_race) == "ok"
+    assert race_calls == 3
+
+    # 2. _waiting re-raises FileNotFoundError once LOCK_WAIT is exhausted, and
+    #    re-raises unrelated OSErrors immediately without waiting.
+    def _permanent_fnf() -> str:
+        raise FileNotFoundError("genuinely missing path")
+
+    with pytest.raises(FileNotFoundError, match="genuinely missing path"):
+        _objects._waiting(_permanent_fnf)
+
+    non_retryable_calls = 0
+
+    def _unrelated_oserror() -> str:
+        nonlocal non_retryable_calls
+        non_retryable_calls += 1
+        raise PermissionError(errno.EACCES, "permission denied")
+
+    with pytest.raises(PermissionError, match="permission denied"):
+        _objects._waiting(_unrelated_oserror)
+    assert non_retryable_calls == 1
+
+    # 3. root_commit_from_entries retries FileLocked on store.add_object, ignores
+    #    FileExistsError/PermissionError when a sibling writer already stored obj.id,
+    #    and re-raises PermissionError when obj.id is still absent from store.
+    with _objects.opened(work) as repo:
+        real_add = repo.object_store.add_object
+        state = {"locked_once": False, "raced_exists": False}
+
+        def _contended_add(obj: ShaFile) -> None:
+            if not state["locked_once"]:
+                state["locked_once"] = True
+                raise FileLocked(b"obj", b"obj.lock")
+            if not state["raced_exists"]:
+                state["raced_exists"] = True
+                real_add(obj)
+                raise FileExistsError("already linked 0o444")
+            real_add(obj)
+
+        monkeypatch.setattr(repo.object_store, "add_object", _contended_add)
+        commit_sha = _objects.root_commit_from_entries(
+            repo,
+            {},
+            {"raced.json": b'{"ok":true}'},
+            "raced write",
+            identity=("tester", "tester@example.invalid"),
+            when=datetime.now(UTC),
+        )
+        assert len(commit_sha) == 40
+        assert state == {"locked_once": True, "raced_exists": True}
+
+        # Genuine PermissionError (object never landed in store) still propagates.
+        def _denied_add(_obj: ShaFile) -> None:
+            raise PermissionError("read-only object store")
+
+        monkeypatch.setattr(repo.object_store, "add_object", _denied_add)
+        with pytest.raises(PermissionError, match="read-only object store"):
+            _objects.root_commit_from_entries(
+                repo,
+                {},
+                {"never-written-unique.json": b'{"never":1}'},
+                "denied write",
+                identity=("tester", "tester@example.invalid"),
+                when=datetime.now(UTC),
+            )
