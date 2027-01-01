@@ -117,10 +117,9 @@ def expand_units(
                             seen.add(item)
                             discovered.append((item, step_name))
             else:
-                for item in _scan_suite_test_items(unit):
-                    if item not in seen:
-                        seen.add(item)
-                        discovered.append((item, "test.pytest"))
+                discovered.extend(
+                    (item, "test.pytest") for item in _scan_suite_test_items(unit)
+                )
             if discovered:
                 kept = (
                     set(
