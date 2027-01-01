@@ -1745,7 +1745,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-kani"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/extensions/kani" }
 dependencies = [
     { name = "livery-extensions-rust" },

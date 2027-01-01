@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-kani"
-version = "0.1.0"
+version = "0.2.0"
 description = "Kani as a check of the livery workshop: proving #[kani::proof] bounded model-checking harnesses across Rust workspace crates."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
