@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.25.0] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Retire _fragments.py and convert 7 extensions to zero-LOC config-only by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+- Keep a step out of CI with ci = false, and set it for lint.kani by @willemkokke
+- Add livery-strongroom crate, wasm32 target stdlib, and toolroom extends overlays by @willemkokke
+- Give unit steps one engine and proofs one backend interface by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+- Build test repositories once per process, and look up a commit without git by @willemkokke
+
+### Fixed
+
+- Serialize promoted proved-parts rows without indent=2 by @willemkokke
+- Stop tests and generation repeating work and waiting on DNS by @willemkokke
+- Split the nanobind wheel test and compute one step key on every machine by @willemkokke
+- Stop plans, generation and queue ticks repeating discovery and file reads by @willemkokke
+- Keep every step's files in a shard's record by @willemkokke
+- Read trees, conflicts and commits once, and count a moved privileged file by @willemkokke
+- Keep a tool no crate runs out of a whole suite's record key by @willemkokke
+- Record what a run inside a test reads, and read each declaration once in a walk by @willemkokke
+- Read pack indexes whole on macOS, ask fewer git processes, and keep tests off the network by @willemkokke
+- Support Python 3.11 in the store's size count, zstd refusal and three tests by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.24.0] - 2026-12-31
 
 ### Added
