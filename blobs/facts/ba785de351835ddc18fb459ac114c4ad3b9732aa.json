@@ -1,0 +1,1 @@
+{"branches":[[25,26,0,"line 25 didn't jump to line 26 because the condition on line 25 was never true"],[25,27,1,"line 25 didn't jump to line 27 because the condition on line 25 was always true"]],"regions":[["function","sweep",15,"18-20"],["function","report_loop",23,"24-31"]],"spans":[[15,17],[28,31]],"statements":"3,5-7,9,12,15,19-20,23,25-28"}
