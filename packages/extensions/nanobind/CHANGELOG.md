@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.6.1] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+- Build test repositories once per process, and look up a commit without git by @willemkokke
+
+### Fixed
+
+- Split the nanobind wheel test and compute one step key on every machine by @willemkokke
+- Record what a run inside a test reads, and read each declaration once in a walk by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.6.0] - 2026-12-31
 
 ### Added
