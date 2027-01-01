@@ -40,6 +40,9 @@ BACKOFF = 1.0
 ARCHIVES = ARCHIVE_SUFFIXES
 """The archive suffixes the store unpacks; the record module's list."""
 
+ZSTD = (".tar.zst", ".tzst")
+"""The archive suffixes that need a Python whose `tarfile` reads zstd."""
+
 _TRANSIENT_STATUSES = frozenset({408, 429})
 
 
@@ -266,8 +269,9 @@ def unpack(archive: Path, into: Path, *, name: str = "", format: str = "") -> No
     *into*.
 
     Raises:
-        UnpackError: for a suffix the store does not unpack, or an
-            archive that will not extract.
+        UnpackError: for a suffix the store does not unpack, a zstd
+            archive on a Python older than 3.14, or an archive that will
+            not extract.
     """
     label = (name or archive.name).lower()
     into.mkdir(parents=True, exist_ok=True)
@@ -287,6 +291,14 @@ def unpack(archive: Path, into: Path, *, name: str = "", format: str = "") -> No
         if format != "tar" and not label.endswith(ARCHIVES):
             raise UnpackError(
                 f"{name or archive.name} is not an archive the store unpacks",
+                code="unsupported_archive",
+            )
+        if label.endswith(ZSTD) and "zst" not in tarfile.TarFile.OPEN_METH:
+            # Without this, tarfile tries every format it knows and reports
+            # a damaged archive.
+            raise UnpackError(
+                f"{name or archive.name} is compressed with zstd, which Python"
+                " reads from version 3.14; run it on a newer Python",
                 code="unsupported_archive",
             )
         with tarfile.open(archive) as opened:

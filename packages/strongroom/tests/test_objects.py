@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import errno
 import hashlib
 import io
 import shutil
@@ -419,7 +420,8 @@ def test_rebuild_index_and_listing_ignore_staged_part_files(
 
     def _vanish_stat(self: Path, *, follow_symlinks: bool = True) -> object:
         if self == part_obj or self.name == loose_d.hex()[2:]:
-            raise FileNotFoundError(self)
+            # As the system raises it: before 3.14 Path.is_file reads errno.
+            raise FileNotFoundError(errno.ENOENT, "vanished", str(self))
         return real_stat(self, follow_symlinks=follow_symlinks)
 
     monkeypatch.setattr(Path, "stat", _vanish_stat)

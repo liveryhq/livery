@@ -138,11 +138,12 @@ class GcReport:
 
 def _tree_bytes(path: Path) -> int:
     """Sum file sizes under *path* without following symlinks."""
-    if path.is_symlink() or path.is_file():
-        try:
-            return path.lstat().st_size
-        except OSError:
-            return 0
+    try:
+        info = path.lstat()
+    except OSError:
+        return 0
+    if not stat.S_ISDIR(info.st_mode):
+        return info.st_size
     total = 0
     for root, _dirs, files in os.walk(path, followlinks=False):
         root_path = Path(root)
