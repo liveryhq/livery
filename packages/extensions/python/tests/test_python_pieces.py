@@ -529,10 +529,10 @@ def test_a_private_name_is_found_under_every_spelling_of_its_alias(
 def test_only_a_source_that_can_alias_a_private_name_is_parsed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "plain.py").write_text(
-        "from a import b as _c\nfrom a import _d\nimport x_y as z\n", "utf-8"
+    (tmp_path / "plain.py").write_bytes(
+        b"from a import b as _c\nfrom a import _d\nimport x_y as z\n"
     )
-    (tmp_path / "aliases.py").write_text("from a import _e as f\n", "utf-8")
+    (tmp_path / "aliases.py").write_bytes(b"from a import _e as f\n")
     parsed: list[bytes] = []
     parse = ast.parse
 
@@ -540,6 +540,10 @@ def test_only_a_source_that_can_alias_a_private_name_is_parsed(
         parsed.append(source)
         return parse(source)
 
-    monkeypatch.setattr(ast, "parse", counted)
-    assert _interface.aliased_private_exports_for_dir(tmp_path) == {"_e"}
+    # pytest parses a test's own source to report a failure, so the
+    # stand-in goes before anything is judged.
+    with monkeypatch.context() as patched:
+        patched.setattr(ast, "parse", counted)
+        found = _interface.aliased_private_exports_for_dir(tmp_path)
+    assert found == {"_e"}
     assert parsed == [b"from a import _e as f\n"]
