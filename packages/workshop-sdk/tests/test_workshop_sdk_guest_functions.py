@@ -197,6 +197,21 @@ CASES: tuple[Case, ...] = (
         {},
     ),
     Case(
+        lambda: sdk.effective_package_contract(
+            WS, CORE, root_contract={}, package_contract={"name": "x"}
+        ),
+        "effective-package-contract",
+        _about(
+            package=CORE,
+            include_package=True,
+            inherits=True,
+            root_contract={},
+            package_contract={"name": "x"},
+        ),
+        {"name": "x"},
+        {"name": "x"},
+    ),
+    Case(
         lambda: sdk.package_file_bytes(WS, CORE.directory, "a.toml"),
         "package-file",
         _about(directory=_native("/ws/packages/core"), filename="a.toml"),

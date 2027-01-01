@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -738,8 +739,20 @@ def test_ratchet_marks_main_only_450_packages_single_put_and_epsilon_zero(
         return real_put(self, *args, **kwargs)
 
     monkeypatch.setattr(git.Series, "put", _counting_put)
+
+    # Each read of the root contract looks at every package's contract, so a
+    # read for each package would grow with the square of their number.
+    root_reads: list[Path | None] = []
+    real_read = coverage_floors.root_contract_of
+
+    def _counting_read(root: Path | None) -> Mapping[str, Any]:
+        root_reads.append(root)
+        return real_read(root)
+
+    monkeypatch.setattr(coverage_floors, "root_contract_of", _counting_read)
     coverage_floors.enforce_coverage(work, pkgs_450)
     assert put_calls == 1
+    assert root_reads == [work]
 
     all_marks, why = coverage_marks.marks(work)
     assert why == "" and all_marks is not None

@@ -165,6 +165,8 @@ def _effective_package_contract(
         root if asked.get("inherits", True) else None,
         asked["package"],
         include_package=bool(asked.get("include_package", True)),
+        root_contract=asked.get("root_contract"),
+        package_contract=asked.get("package_contract"),
     )
 
 

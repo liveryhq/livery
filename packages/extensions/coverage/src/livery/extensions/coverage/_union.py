@@ -1121,9 +1121,13 @@ def _leave_ratchet_candidates(
     from livery.extensions.coverage import _floors, _marks
 
     ratcheted: list[tuple[Package, _floors.FloorPolicy]] = []
+    try:
+        root_contract = _floors.root_contract_of(root)
+    except Exception:
+        return
     for package in packages:
         try:
-            policy = _floors.coverage_policy(package)
+            policy = _floors.coverage_policy(package, root_contract=root_contract)
         except Exception:
             continue
         if policy is not None and policy.required and policy.ratchet:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -127,7 +127,12 @@ def read_package_contract(package: Package) -> dict[str, Any]:
 
 
 def effective_package_contract(
-    root: Path | None, package: Package, *, include_package: bool = True
+    root: Path | None,
+    package: Package,
+    *,
+    include_package: bool = True,
+    root_contract: Mapping[str, Any] | None = None,
+    package_contract: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """*package*'s contract over the defaults it inherits.
 
@@ -137,7 +142,13 @@ def effective_package_contract(
         package: The package.
         include_package: Whether the package's own contract counts; without
             it, the answer is what the package inherits.
+        root_contract: The contract of *root* when the caller has read it
+            already, which a pass over many packages does once; read for
+            this package when absent.
+        package_contract: The package's own contract when the caller has
+            read it already; read when absent.
     """
+    given = {"root_contract": root_contract, "package_contract": package_contract}
     return dict(
         ask_workspace(
             "effective-package-contract",
@@ -145,6 +156,7 @@ def effective_package_contract(
             package=package,
             include_package=include_package,
             inherits=root is not None,
+            **{name: read for name, read in given.items() if read is not None},
         )
     )
 

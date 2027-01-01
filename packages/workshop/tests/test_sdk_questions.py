@@ -284,6 +284,20 @@ def test_the_workspace_s_answers_are_the_workshop_s_own(tmp_path: Path) -> None:
         assert sdk.effective_package_contract(
             None, alpha
         ) == _contract.effective_package_contract(None, alpha)
+        # A contract the caller has read already stands in for the file.
+        given = sdk.effective_package_contract(
+            root,
+            alpha,
+            root_contract={"tests": {"selection": "on"}},
+            package_contract={"name": "alpha"},
+        )
+        assert given == _contract.effective_package_contract(
+            root,
+            alpha,
+            root_contract={"tests": {"selection": "on"}},
+            package_contract={"name": "alpha"},
+        )
+        assert given != merged
         contract = sdk.package_file_bytes(root, alpha.directory, "workshop.toml")
         assert contract is not None and contract.startswith(b'name = "alpha"')
         assert sdk.is_sparse_checkout(root) is False

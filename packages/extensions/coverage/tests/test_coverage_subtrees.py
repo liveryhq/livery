@@ -185,20 +185,16 @@ def test_subtree_sets_key_and_ratchet_under_auto_ratchet_override(
         root, "packages/auto/pinned", contract="[coverage]\nfloor = 70\n"
     )
     (pkg,) = discover_packages(root)
-    monkeypatch.setattr(
-        _floors,
-        "read_contract",
-        lambda _r: {
-            "subtrees": {
-                "": {},
-                "packages/other": {"coverage": {"floor": 50}},
-                "packages/auto": {"owners": {"users": ["alice"]}},
-                "bad": "ignored",
-            }
-        },
-    )
-    assert _floors._subtree_sets_key(root, pkg, "floor") is False
-    monkeypatch.undo()
+    root_contract = {
+        "subtrees": {
+            "": {},
+            "packages/other": {"coverage": {"floor": 50}},
+            "packages/auto": {"owners": {"users": ["alice"]}},
+            "bad": "ignored",
+        }
+    }
+    assert _floors._subtree_sets_key(root_contract, pkg, "floor") is False
+    assert _floors._subtree_sets_key({}, pkg, "floor") is False
 
     monkeypatch.setattr(
         _floors,

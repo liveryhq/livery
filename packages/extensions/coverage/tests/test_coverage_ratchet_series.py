@@ -302,7 +302,7 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
         depends=(),
     )
 
-    def _fake_policy(pkg: Package) -> _floors.FloorPolicy | None:
+    def _fake_policy(pkg: Package, **_known: object) -> _floors.FloorPolicy | None:
         if pkg.name == "bad":
             raise RuntimeError("bad contract")
         if pkg.name == "off":
@@ -318,6 +318,16 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
     # _measured_files raising -> early return.
     def _boom(*_a: object) -> object:
         raise RuntimeError("no coverage file")
+
+    # A root contract that cannot be read -> early return, before any policy.
+    asked: list[object] = []
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(_floors, "root_contract_of", _boom)
+        unreadable.setattr(
+            _floors, "coverage_policy", lambda pkg, **_known: asked.append(pkg)
+        )
+        _union._leave_ratchet_candidates(root, run_99, (pkg_up,))
+    assert asked == []
 
     monkeypatch.setattr(_floors, "_measured_files", _boom)
     _union._leave_ratchet_candidates(root, run_99, (pkg_up,))

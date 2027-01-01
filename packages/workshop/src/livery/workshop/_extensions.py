@@ -17,6 +17,7 @@ lists and nothing else.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -36,6 +37,7 @@ from livery.workshop._declaration import (
     RequiresDecl,
     declaration_file,
     declaration_meta,
+    held_roots,
     read,
     requires_declaration,
 )
@@ -52,6 +54,10 @@ if TYPE_CHECKING:
     from livery.workshop._packages import Package
     from livery.workshop._steps import StepRecord
     from livery.workshop._triggers import JobContribution
+
+    #: One scan, the distributions hidden from it, the entries left, and the
+    #: number of that set of entries.
+    _DeclaredScan = tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint], int]
 
 #: The base. Never listed and never mounted by name: importing its
 #: plugin module is the base arriving.
@@ -85,10 +91,29 @@ def workspace_root(start: Path | None = None) -> Path | None:
     the workspace it belongs to. Without *start*, the search starts at
     the running task's directory, the process's outside a run: a task
     never reads the process's own, which a parallel run shares.
+
+    Inside `livery.workshop._declaration.held_declarations` each path is
+    searched once. Only a workspace that was found is kept, so a contract
+    written later is found, and only for an absolute path, since a relative
+    one means another directory once the process moves.
     """
+    asked = start or cwd()
+    held = held_roots() if asked.is_absolute() else None
+    if held is None:
+        return _search_root(asked)
+    found = held.get(asked)
+    if found is None:
+        found = _search_root(asked)
+        if found is not None:
+            held[asked] = found
+    return found
+
+
+def _search_root(start: Path) -> Path | None:
+    """Search the disk for the workspace *start* is in, as `workspace_root` says."""
     from livery.workshop._contract import _package_workspace
 
-    origin = (start or cwd()).resolve()
+    origin = start.resolve()
     for candidate in (origin, *origin.parents):
         contract = candidate / "workshop.toml"
         if not contract.is_file():
@@ -100,10 +125,14 @@ def workspace_root(start: Path | None = None) -> Path | None:
     return None
 
 
-_DECLARED_CACHE: tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint]] | None = None
+_DECLARED_CACHE: _DeclaredScan | None = None
+
+#: Numbers each new set of entries. An object's id would not do: Python gives
+#: the id of an object that is gone to a later one.
+_DECLARED_NUMBERS = itertools.count(1)
 
 
-def _ensure_declared() -> tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint]]:
+def _ensure_declared() -> _DeclaredScan:
     """Populate and return the cached entry-point scan tuple without copying."""
     global _DECLARED_CACHE
     from livery.footman import installed_entry_points
@@ -111,18 +140,19 @@ def _ensure_declared() -> tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoin
     raw_points = installed_entry_points(GROUP)
     pts = raw_points if isinstance(raw_points, tuple) else tuple(raw_points)
     raw_hidden = os.environ.get(HIDDEN_DISTS_VARIABLE, "").strip()
-    if (
-        _DECLARED_CACHE is not None
-        and _DECLARED_CACHE[1] == raw_hidden
-        and (
-            _DECLARED_CACHE[0] is pts
-            or (
-                len(_DECLARED_CACHE[0]) == len(pts)
-                and all(a is b for a, b in zip(_DECLARED_CACHE[0], pts, strict=True))
-            )
-        )
-    ):
-        return _DECLARED_CACHE
+    held = _DECLARED_CACHE
+    if held is not None and held[1] == raw_hidden:
+        if held[0] is pts:
+            return held
+        if len(held[0]) == len(pts) and all(
+            a is b for a, b in zip(held[0], pts, strict=True)
+        ):
+            # A new scan that found the same entries. Holding its tuple lets the
+            # next call stop at the identity above, where comparing every entry
+            # again would repeat on each of the thousands of calls that follow.
+            held = (pts, raw_hidden, held[2], held[3])
+            _DECLARED_CACHE = held
+            return held
     hidden = (
         frozenset(
             normal_name(token.strip())
@@ -139,8 +169,9 @@ def _ensure_declared() -> tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoin
             if dist_name and normal_name(dist_name) in hidden:
                 continue
         entries[entry.name] = entry
-    _DECLARED_CACHE = (pts, raw_hidden, entries)
-    return _DECLARED_CACHE
+    found = (pts, raw_hidden, entries, next(_DECLARED_NUMBERS))
+    _DECLARED_CACHE = found
+    return found
 
 
 def _declared() -> dict[str, EntryPoint]:
@@ -244,7 +275,7 @@ def _ships_cache_token() -> tuple[int, str] | None:
     if ships_declaration is not _SHIPS_DECLARATION:
         return None
     cached = _ensure_declared()
-    return (id(cached[0]), cached[1])
+    return (cached[3], cached[1])
 
 
 def ships_elsewhere(target: str, distribution: str) -> bool:
