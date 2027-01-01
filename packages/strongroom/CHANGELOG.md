@@ -9,6 +9,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.6.6] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+
+### Fixed
+
+- Stop tests and generation repeating work and waiting on DNS by @willemkokke
+- Support Python 3.11 in the store's size count, zstd refusal and three tests by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.6.5] - 2026-12-31
 
 ### Added
