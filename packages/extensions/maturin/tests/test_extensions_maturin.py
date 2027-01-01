@@ -639,23 +639,22 @@ def test_assert_wheels_valid_refuses_pure_and_namespace_init(tmp_path: Path) -> 
     _build.assert_wheels_valid(pkg, dist_ok)
 
 
-def test_build_wheels_build_dist_and_phase_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Wheels are linked for each platform, and ``build_dist`` adds the sdist."""
-    (tmp_path / "workshop.toml").write_text(
-        '[workspace]\nname = "acme"\nextensions = ["maturin"]\n', encoding="utf-8"
-    )
-    pkg = _make_maturin_member(tmp_path, requires_python=">=3.11")
-    monkeypatch.setattr(
-        rust,
-        "rust_toolchain_env",
-        lambda _r: {"PATH": "/custom/bin", "RUSTC": "/custom/bin/rustc"},
-    )
+on_linux = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="links wheels for Linux"
+)
 
-    captured_calls: list[dict[str, Any]] = []
 
-    def _fake_run_passes(
+class _WheelBuilds:
+    """A maturin package whose wheel passes are recorded instead of compiled."""
+
+    def __init__(self, root: Path) -> None:
+        self.package = _make_maturin_member(root, requires_python=">=3.11")
+        self.calls: list[dict[str, Any]] = []
+        self.audited: list[Path] = []
+        self.sdist_code = 0
+
+    def run_passes(
+        self,
         _pkg: Package,
         passes: tuple[python.WheelPass, ...],
         dist: Path,
@@ -665,7 +664,8 @@ def test_build_wheels_build_dist_and_phase_entry(
         one_host_wheel: bool,
         pass_env_fn: Callable[..., dict[str, str]],
     ) -> dict[str, str]:
-        captured_calls.append(
+        """Record one build and leave a wheel where it would have written one."""
+        self.calls.append(
             {
                 "passes": passes,
                 "builder": builder,
@@ -686,11 +686,22 @@ def test_build_wheels_build_dist_and_phase_entry(
         )
         return dict(env)
 
-    audited: list[Path] = []
-    sdist_code = [0]
-    monkeypatch.setattr(python, "run_wheel_passes", _fake_run_passes)
+
+@pytest.fixture
+def wheel_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _WheelBuilds:
+    """A package to build, with the compiler, the auditor and uv replaced."""
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["maturin"]\n', encoding="utf-8"
+    )
+    builds = _WheelBuilds(tmp_path)
     monkeypatch.setattr(
-        python, "audit_stable_wheels", lambda _p, _r, d: audited.append(d)
+        rust,
+        "rust_toolchain_env",
+        lambda _r: {"PATH": "/custom/bin", "RUSTC": "/custom/bin/rustc"},
+    )
+    monkeypatch.setattr(python, "run_wheel_passes", builds.run_passes)
+    monkeypatch.setattr(
+        python, "audit_stable_wheels", lambda _p, _r, d: builds.audited.append(d)
     )
     monkeypatch.setattr(
         tools,
@@ -698,19 +709,24 @@ def test_build_wheels_build_dist_and_phase_entry(
         SimpleNamespace(
             opts=lambda **_kw: (
                 lambda *_args: SimpleNamespace(
-                    code=sdist_code[0], stdout="out", stderr="err"
+                    code=builds.sdist_code, stdout="out", stderr="err"
                 )
             )
         ),
     )
-
-    from livery.workshop_sdk import PackageInfo, StepInput
-
-    monkeypatch.setattr(_build, "host_is_musl", lambda: False)
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(_build, "_zig", lambda _r: "/tools/zig")
     monkeypatch.delenv("MACOSX_DEPLOYMENT_TARGET", raising=False)
     monkeypatch.delenv("CARGO_ZIGBUILD_ZIG_PATH", raising=False)
+    return builds
+
+
+def test_the_build_phase_writes_wheels_and_build_dist_adds_the_sdist(
+    tmp_path: Path, wheel_builds: _WheelBuilds
+) -> None:
+    """The phase builds with the workspace's toolchain and audits what it built."""
+    from livery.workshop_sdk import PackageInfo, StepInput
+
+    pkg = wheel_builds.package
     build_res = _build.build(
         StepInput(
             target=pkg.path,
@@ -728,78 +744,103 @@ def test_build_wheels_build_dist_and_phase_entry(
         )
     )
     assert build_res.reads == {"provides": {"python-distributions": f"{pkg.path}/dist"}}
-    assert captured_calls[-1]["builder"] == "host"
-    assert captured_calls[-1]["path"] == "/custom/bin"
-    assert captured_calls[-1]["macos"] == "10.12"
-    assert captured_calls[-1]["zig"] is None
-    assert not any("--zig" in args for args in captured_calls[-1]["args"])
-    assert captured_calls[-1]["epoch"] == "1700000000"
-    assert audited == [pkg.directory / "dist"]
+    assert wheel_builds.calls[-1]["builder"] == "host"
+    assert wheel_builds.calls[-1]["path"] == "/custom/bin"
+    assert wheel_builds.calls[-1]["epoch"] == "1700000000"
+    assert wheel_builds.audited == [pkg.directory / "dist"]
 
-    # Windows links with its own compiler and needs neither.
-    monkeypatch.setattr(sys, "platform", "win32")
-    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist-win")
-    assert captured_calls[-1]["macos"] is captured_calls[-1]["zig"] is None
+    wheel_builds.sdist_code = 2
+    assert "uv build --sdist (ext) exited 2" in _refusal(
+        lambda: _build.build_dist(pkg, tmp_path)
+    )
 
-    # Linux links with the locked zig for the oldest glibc.
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(_build, "_zig", lambda _r: "/tools/zig")
-    captured_calls.clear()
-    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist2")
-    (glibc_call,) = captured_calls
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="links wheels for macOS")
+def test_a_macos_wheel_runs_on_the_oldest_macos_of_its_machine(
+    tmp_path: Path, wheel_builds: _WheelBuilds
+) -> None:
+    """The deployment target is the oldest one Rust supports, and zig is unused."""
+    pkg = wheel_builds.package
+    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist")
+    (call,) = wheel_builds.calls
+    assert call["macos"] == ("11.0" if platform.machine() == "arm64" else "10.12")
+    assert call["zig"] is None
+    assert not any("--zig" in args for args in call["args"])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="links wheels for Windows")
+def test_a_windows_wheel_links_with_its_own_compiler(
+    tmp_path: Path, wheel_builds: _WheelBuilds
+) -> None:
+    """Windows needs neither a deployment target nor zig."""
+    pkg = wheel_builds.package
+    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist")
+    (call,) = wheel_builds.calls
+    assert call["macos"] is call["zig"] is None
+    assert not any("--zig" in args for args in call["args"])
+
+
+@on_linux
+@pytest.mark.skipif(_build.host_is_musl(), reason="links wheels for glibc")
+def test_a_linux_wheel_links_with_zig_for_the_oldest_glibc_and_for_musl(
+    tmp_path: Path, wheel_builds: _WheelBuilds
+) -> None:
+    """A configured musl target of this machine adds wheels, a version a pass."""
+    pkg = wheel_builds.package
+    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist")
+    (glibc_call,) = wheel_builds.calls
     assert glibc_call["zig"] == "/tools/zig"
     assert all(
         args.startswith("--zig --compatibility manylinux_2_28")
         for args in glibc_call["args"]
     )
 
-    # A configured musl target of this machine adds musl wheels, a version a pass.
+    triple = f"{platform.machine()}-unknown-linux-musl"
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["maturin"]\n'
-        '[toolchain.rust]\ntargets = ["x86_64-unknown-linux-musl"]\n',
+        f'[toolchain.rust]\ntargets = ["{triple}"]\n',
         encoding="utf-8",
     )
-    captured_calls.clear()
-    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist3")
-    assert len(captured_calls) == 2
-    musl_call = captured_calls[1]
+    wheel_builds.calls.clear()
+    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist-musl")
+    _, musl_call = wheel_builds.calls
     assert all(wp.pythons == (wp.build_python,) for wp in musl_call["passes"])
     assert all(
-        f"--target x86_64-unknown-linux-musl -i {wp.build_python}" in args
+        f"--target {triple} -i {wp.build_python}" in args
         for wp, args in zip(musl_call["passes"], musl_call["args"], strict=True)
     )
     # A floor proof runs its wheel here, so it builds for this host alone.
-    captured_calls.clear()
-    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist4", one_host_wheel=True)
-    assert len(captured_calls) == 1
-
-    sdist_code[0] = 2
-    assert "uv build --sdist (ext) exited 2" in _refusal(
-        lambda: _build.build_dist(pkg, tmp_path)
-    )
+    wheel_builds.calls.clear()
+    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist-host", one_host_wheel=True)
+    assert len(wheel_builds.calls) == 1
 
 
+@on_linux
 def test_linux_targets_follow_the_host_and_the_configured_rust_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A musl host builds musl; a glibc host adds only its own machine's musl."""
-    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    machine = platform.machine()
+    other = "aarch64" if machine == "x86_64" else "x86_64"
     monkeypatch.setattr(_build, "host_is_musl", lambda: False)
     glibc = _build.LinuxTarget("manylinux_2_28")
     assert _build.linux_targets(tmp_path) == (glibc,)
     contract = tmp_path / "workshop.toml"
-    contract.write_text(
-        '[workspace]\nname = "acme"\nextensions = ["maturin"]\n', encoding="utf-8"
-    )
+    table = '[workspace]\nname = "acme"\nextensions = ["maturin"]\n'
+    contract.write_text(table, encoding="utf-8")
     assert _build.linux_targets(tmp_path) == (glibc,)
-    contract.write_text(
-        '[workspace]\nname = "acme"\nextensions = ["maturin"]\n'
-        '[toolchain.rust]\ntargets = ["x86_64-unknown-linux-musl"]\n',
-        encoding="utf-8",
-    )
+
+    def configure(target_machine: str) -> None:
+        contract.write_text(
+            f"{table}[toolchain.rust]\n"
+            f'targets = ["{target_machine}-unknown-linux-musl"]\n',
+            encoding="utf-8",
+        )
+
+    configure(other)
     assert _build.linux_targets(tmp_path) == (glibc,)
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    musl = _build.LinuxTarget("musllinux_1_2", triple="x86_64-unknown-linux-musl")
+    configure(machine)
+    musl = _build.LinuxTarget("musllinux_1_2", triple=f"{machine}-unknown-linux-musl")
     assert _build.linux_targets(tmp_path) == (glibc, musl)
     assert _build.linux_targets(tmp_path, host_only=True) == (glibc,)
     monkeypatch.setattr(_build, "host_is_musl", lambda: True)
