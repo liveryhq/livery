@@ -3846,6 +3846,20 @@ def _lookup_footprint_in_rows(found: git.Rows, digest: str) -> ItemReadSet | Non
     return None
 
 
+def _may_name(found: git.Rows, digest: str, needles: Sequence[bytes]) -> bool:
+    """Whether the footprint *digest* could name one of the paths *needles*.
+
+    Each needle is a path as CBOR text, its length before its bytes, which
+    is how `encode_footprint_cbor` stores one. A footprint whose bytes hold
+    no needle names none of the paths, so a caller need not decode it. A
+    footprint stored as JSON always may.
+    """
+    raw = found.blob_bytes.get(read_set_blob_name(digest))
+    if raw is None or raw.lstrip().startswith(b"{"):
+        return True
+    return any(needle in raw for needle in needles)
+
+
 def _extract_descriptors_from_rows(
     found: git.Rows,
 ) -> dict[bytes, HermeticDescriptor]:
@@ -5961,7 +5975,7 @@ def lookup_proved_item_rows(
                 bpath.removeprefix(READS_PREFIX)
                 .removesuffix(".cbor")
                 .removesuffix(".json")
-                for bpath in (*blobs_found.blob_bytes, *blobs_found.blobs)
+                for bpath in (blobs_found.blob_bytes or blobs_found.blobs)
                 if bpath.startswith(READS_PREFIX)
             }
             for digest in seen_digests:
@@ -9358,12 +9372,14 @@ def affected_recorded_items(
     """
     if not changed_paths:
         return {}, ""
+    from livery.strongroom import cbor
     from livery.workshop._ci_context import state_store
 
     changed_set = frozenset(clean_relpath(p) for p in changed_paths if p)
     if not changed_set:
         return {}, ""
     changed_ancestors = _changed_listing_dirs(root, changed_set, before=before)
+    needles = tuple(cbor.encode(p) for p in (*changed_set, *changed_ancestors))
     target_store = state_store(root) if store is None else store
     dir_cache: dict[str, str] = {}
     piece_cache: dict[tuple[str, str], str] = {}
@@ -9401,6 +9417,8 @@ def affected_recorded_items(
                 continue
             blob_key = entry.read_set
             matched = blob_hits.get(blob_key)
+            if matched is None and not _may_name(found, blob_key, needles):
+                matched = blob_hits[blob_key] = False
             if matched is None:
                 rs = _lookup_footprint_in_rows(found, blob_key)
                 if rs is None:

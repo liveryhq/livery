@@ -228,6 +228,8 @@ Nothing temporary is left.
 
   The gate job is still slower than its old median. A replay of 60 commits against the recorded reads of the Ubuntu leg gives the share of test seconds a commit selects, on average: 86.8% by package, 64.1% by file, 60.4% by file and piece.
 
+- **2027-01-01:** The plan job reads CI's step names from one place (`LEG_STEP`, `CHECK_STEP`, `AUDIT_STEP` in `_shard.py`). Phase 7 renamed the test step and the setup measurement did not know the new name, so it counted a macOS job's tests as 698 s of setup, where the setup is 179 s, and gave a narrowed macOS leg one job. The plan also decodes a stored footprint only when its bytes hold a changed path, checks a stored part without copying it, and plans the legs one after another, because three threads took 91 s where three turns took 52 s. On one machine the plan of a change to two files went from 97 s to 18 s.
+
 ## Open
 
 1. **Control-plane capability world for `workflow`, `queue`, and `issues` (Owner: Willem):** Decide what WIT/SDK capability surface (git branch/rebase, forge PR/release/issue operations, state-store coordination) `workflow`, `queue`, and `issues` should declare once the `34` hermetic and telemetry extensions are decoupled on `livery-workshop-sdk`.

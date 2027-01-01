@@ -22,7 +22,8 @@ The selected [livery.ci.Backend][] (``github-actions``, ``gitea-actions``, or
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Collection, Generator, Mapping, Sequence
+import functools
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
@@ -82,7 +83,13 @@ from livery.ci import (
 )
 from livery.workshop._contract import load_contract
 from livery.workshop._pythons import gate_pythons, python_matrix
-from livery.workshop._shard import DOCS_STEP, Shard
+from livery.workshop._shard import (
+    AUDIT_STEP,
+    CHECK_STEP,
+    DOCS_STEP,
+    LEG_STEP,
+    Shard,
+)
 from livery.workshop._triggers import (
     CIHostKind,
     Job,
@@ -792,15 +799,24 @@ def _target_applies_to_pkg(
     active_contributing: Mapping[str, tuple[str, ...]],
     *,
     is_ws_suite: bool = False,
+    composes: Callable[[str], bool] | None = None,
 ) -> bool:
-    """Whether *owner*'s ``[for.<target>]`` table applies to a package holding *pkg_ext_set*."""
-    from livery.workshop._extensions import composes_per_package
+    """Whether *owner*'s ``[for.<target>]`` table applies to a package holding *pkg_ext_set*.
+
+    *composes* answers `livery.workshop._extensions.composes_per_package`
+    for a caller that asks about the same few extensions once per package
+    and keeps the answers.
+    """
+    if composes is None:
+        from livery.workshop._extensions import composes_per_package
+
+        composes = composes_per_package
 
     if is_ws_suite:
         return target in pkg_ext_set
     if target not in active_contributing.get(owner, ()):
         return False
-    if composes_per_package(target):
+    if composes(target):
         return target in pkg_ext_set
     return True
 
@@ -824,6 +840,7 @@ def leg_tool_subset(
     from livery.workshop._composition import extension_set
     from livery.workshop._entry import native_member_paths
     from livery.workshop._extensions import (
+        composes_per_package,
         contributing,
         dormancy,
         enabled_steps,
@@ -873,6 +890,7 @@ def leg_tool_subset(
     skip_native = all(pkg.path not in native_paths for pkg in matched)
 
     active_contributing = contributing(root)
+    composes = functools.cache(composes_per_package)
     asleep = set(dormancy(root))
     root_active = tuple(name for name in installed_set(root) if name not in asleep)
     enabled = enabled_steps(root)
@@ -925,6 +943,7 @@ def leg_tool_subset(
                     ext,
                     ext_set,
                     active_contributing,
+                    composes=composes,
                     is_ws_suite=is_ws_suite,
                 ):
                     for req in reqs:
@@ -941,6 +960,7 @@ def leg_tool_subset(
                     ext,
                     ext_set,
                     active_contributing,
+                    composes=composes,
                     is_ws_suite=is_ws_suite,
                 ):
                     for step_rec in additions.steps:
@@ -968,7 +988,7 @@ def leg_tool_subset(
                             found.extend(_req_tool_name(t) for t in step_rec.tools)
                 for target, additions in decl.targets.items():
                     if not _target_applies_to_pkg(
-                        target, ext, ext_set, active_contributing
+                        target, ext, ext_set, active_contributing, composes=composes
                     ):
                         continue
                     for step_rec in additions.steps:
@@ -987,7 +1007,7 @@ def leg_tool_subset(
                         found.append(_req_tool_name(req))
                     for target, reqs in decl.target_tools.items():
                         if _target_applies_to_pkg(
-                            target, ext, ext_set, active_contributing
+                            target, ext, ext_set, active_contributing, composes=composes
                         ):
                             for req in reqs:
                                 found.append(_req_tool_name(req))
@@ -2417,7 +2437,7 @@ def _compile_ci_workflow(
             *_extension_caches(root_path, host_kind),
             _setup_step(facts, python_expr=primary_py, tool_mode="full"),
             StepSpec(
-                name="Check",
+                name=CHECK_STEP,
                 run=(
                     f"{prog} ci.run --trigger=pull-request --job=test"
                     f" --os={primary_runner} --python={primary_py}"
@@ -2515,7 +2535,7 @@ def _compile_ci_workflow(
                 skip_native_sync=MatrixRef("skip_native_sync"),
             ),
             StepSpec(
-                name="Run the leg",
+                name=LEG_STEP,
                 run=f"{prog} ci.run --trigger=pull-request $WORKSHOP_LEG_CALL",
                 env=(
                     ("WORKSHOP_LEG_CALL", MatrixRef("call")),
@@ -2904,7 +2924,7 @@ def _compile_audit_workflow(
             *ext_caches,
             _setup_step(facts, python_expr=MatrixRef(_PYTHON_AXIS), tool_mode="full"),
             StepSpec(
-                name="Audit suite",
+                name=AUDIT_STEP,
                 run=(
                     'if [ "$WORKSHOP_EVENT_SOURCE" = "schedule" ] && [ "$REF_CHECK_CHANGED" = "false" ]; then'
                     ' echo "main unchanged since last green audit"; exit 0; fi; '
@@ -3014,7 +3034,7 @@ def _compile_audit_workflow(
             *ext_caches,
             _setup_step(facts, python_expr=MatrixRef(_PYTHON_AXIS), tool_mode="full"),
             StepSpec(
-                name="Audit suite",
+                name=AUDIT_STEP,
                 run=(
                     f"{prog} ci.run --trigger=audit --job=suite"
                     ' --os="$WORKSHOP_LEG_OS" --python="$WORKSHOP_LEG_PY"'

@@ -454,7 +454,10 @@ def test_binary_series_decoders_binary_put_and_ref_merge_validation(
             raise ValueError("corrupt")
         return json.loads(raw.decode("utf-8"))  # type: ignore[no-any-return]
 
+    decoded: list[str] = []
+
     def _decode_blob(name: str, raw: bytes) -> str:
+        decoded.append(name)
         if name.endswith("fail.bin"):
             raise ValueError("corrupt blob")
         return raw.decode("utf-8")
@@ -538,6 +541,13 @@ def test_binary_series_decoders_binary_put_and_ref_merge_validation(
     listed = bin_series.rows(st)
     assert [r.name for r in listed.rows] == ["ok.bin"]
     assert len(listed.skipped) == 3
+    # A blob is decoded when its text is asked for, and once.
+    assert decoded == []
+    assert listed.blobs["blobs/good.bin"] == listed.blobs.get("blobs/good.bin")
+    assert decoded == ["blobs/good.bin"]
+    assert listed.blobs.get("blobs/absent.bin") is None
+    assert "extra/fail.bin" not in listed.blobs
+    assert len(listed.blobs) == 1
     assert listed.blobs == {"blobs/good.bin": "hello"}
     assert listed.blob_bytes["extra/fail.bin"] == b"\xff\xfe"
 

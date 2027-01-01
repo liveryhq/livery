@@ -90,7 +90,14 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -214,6 +221,47 @@ class Row:
         return str(self.data.get("when", "") or "")
 
 
+class _BlobTexts(Mapping[str, str]):
+    """A read's blobs as text, each decoded when it is first asked for.
+
+    Most readers take a blob's bytes, and decoding thousands of blobs
+    nobody asks for would cost more than the rest of the read. A blob that
+    does not decode is absent, so listing the names decodes every one.
+    """
+
+    def __init__(
+        self, raw: Mapping[str, bytes], decode: Callable[[str, bytes], str]
+    ) -> None:
+        self._raw = raw
+        self._decode = decode
+        self._texts: dict[str, str | None] = {}
+
+    def _text(self, name: str) -> str | None:
+        if name not in self._texts:
+            text: str | None = None
+            with suppress(Exception):
+                text = self._decode(name, self._raw[name])
+            self._texts[name] = text
+        return self._texts[name]
+
+    def __getitem__(self, name: str) -> str:
+        text = self._text(name) if name in self._raw else None
+        if text is None:
+            raise KeyError(name)
+        return text
+
+    def __iter__(self) -> Iterator[str]:
+        return (name for name in self._raw if self._text(name) is not None)
+
+    def __len__(self) -> int:
+        return sum(1 for _name in self)
+
+
+def _utf8_blob(_name: str, raw: bytes) -> str:
+    """The text of a blob whose series declares no decoder."""
+    return raw.decode("utf-8")
+
+
 @dataclass(frozen=True)
 class Rows:
     """What a series read found: the rows, what it skipped, and whether it could answer.
@@ -230,6 +278,10 @@ class Rows:
             over, by name, never read.
         blobs: The blobs the read was asked for, by name, each the
             text its writer wrote ([livery.git.Series][]'s ``blobs``).
+            A series with a decoder decodes a blob when its text is first
+            read, and a walk over the names decodes them all.
+        blob_bytes: The same blobs as the ref stores them, for a series
+            that declares ``decode_row``; empty for any other.
     """
 
     rows: tuple[Row, ...]
@@ -363,18 +415,11 @@ class Series:
                 )
             rows_b: list[Row] = []
             skipped_b: list[Skipped] = []
-            blobs_t: dict[str, str] = {}
             blobs_b: dict[str, bytes] = {}
             for name in sorted(found_b.files):
                 raw_data = found_b.files[name]
                 if self.blob(name):
                     blobs_b[name] = raw_data
-                    if self.decode_blob is not None:
-                        with suppress(Exception):
-                            blobs_t[name] = self.decode_blob(name, raw_data)
-                    else:
-                        with suppress(UnicodeDecodeError):
-                            blobs_t[name] = raw_data.decode("utf-8")
                     continue
                 try:
                     loaded = self.decode_row(raw_data)
@@ -397,7 +442,7 @@ class Series:
                 tuple(rows_b),
                 tuple(skipped_b),
                 unread=unread_b,
-                blobs=blobs_t,
+                blobs=_BlobTexts(blobs_b, self.decode_blob or _utf8_blob),
                 blob_bytes=blobs_b,
             )
         found = read(store, self.ref, only=only)

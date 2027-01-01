@@ -285,7 +285,7 @@ def test_conformance_durations_lookback_and_bounds(backend: ProvedBackend) -> No
 
 
 def test_conformance_namespaced_parts_kept_promotion_and_prune(
-    backend: ProvedBackend,
+    backend: ProvedBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     t0 = datetime(2026, 12, 30, 9, 0, 0, tzinfo=UTC)
     t1 = t0 + timedelta(minutes=15)
@@ -328,6 +328,10 @@ def test_conformance_namespaced_parts_kept_promotion_and_prune(
 
     assert backend.has_part("coverage", "packages/alpha", key="key-v1", leg="linux")
     assert not backend.has_part("coverage", "packages/alpha", key="other", leg="linux")
+    # Whether a part is there never depends on a copy of what it holds.
+    with monkeypatch.context() as patched:
+        patched.setattr(PartEnvelope, "to_record_dict", lambda _self: pytest.fail())
+        assert backend.has_part("coverage", "packages/alpha", key="key-v1", leg="linux")
     got_v1 = backend.get_part("coverage", "packages/alpha", key="key-v1", leg="linux")
     assert got_v1 is not None and got_v1.payload == {"lines": [1, 2]}
     assert backend.get_part_blobs("coverage", ["fact-1"], leg="linux") == {
