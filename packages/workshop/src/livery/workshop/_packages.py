@@ -1205,6 +1205,24 @@ _ACTIVE_SPARSE_INDEX: ContextVar[frozenset[str] | None] = ContextVar(
 )
 
 
+@contextlib.contextmanager
+def _sparse_index_cache(root: Path) -> Generator[None]:
+    """Read *root*'s git index once for the duration of this scope.
+
+    Inside a sparse checkout each unmaterialized package file is looked up
+    in the index, so without this a check over every package reads the whole
+    index once per package. Outside a sparse checkout nothing is read.
+    """
+    if _ACTIVE_SPARSE_INDEX.get() is not None or not is_sparse_checkout(root):
+        yield
+        return
+    token = _ACTIVE_SPARSE_INDEX.set(sparse_index_paths(root))
+    try:
+        yield
+    finally:
+        _ACTIVE_SPARSE_INDEX.reset(token)
+
+
 def _active_detector_extensions(root: Path) -> tuple[str, ...]:
     """Active root extensions, plus installed Tier-1 extensions when unjudged."""
     from livery.workshop._contract import _UNJUDGED  # pyright: ignore[reportPrivateUsage]
@@ -1984,40 +2002,57 @@ def _package_cache_key(root: Path) -> _PackageCacheKey:
     return (root.resolve(), _extensions.installed_declaration, _extensions.declaration)
 
 
-_ACTIVE_RAW_PACKAGES: ContextVar[dict[_PackageCacheKey, tuple[Package, ...]] | None] = (
-    ContextVar("_ACTIVE_RAW_PACKAGES", default=None)
+class _PackageMemo(dict[_PackageCacheKey, tuple["Package", ...]]):
+    """Packages discovered inside one memo scope, answering only while it is open.
+
+    A context copied inside the scope outlives it, and would otherwise keep
+    answering with the packages the workspace had then.
+    """
+
+    closed: bool = False
+
+
+_ACTIVE_RAW_PACKAGES: ContextVar[_PackageMemo | None] = ContextVar(
+    "_ACTIVE_RAW_PACKAGES", default=None
 )
-_ACTIVE_DISCOVERED_PACKAGES: ContextVar[
-    dict[_PackageCacheKey, tuple[Package, ...]] | None
-] = ContextVar("_ACTIVE_DISCOVERED_PACKAGES", default=None)
+_ACTIVE_DISCOVERED_PACKAGES: ContextVar[_PackageMemo | None] = ContextVar(
+    "_ACTIVE_DISCOVERED_PACKAGES", default=None
+)
+
+
+def _open_memo(active: ContextVar[_PackageMemo | None]) -> _PackageMemo | None:
+    """The memo *active* holds, or ``None`` when its scope has ended."""
+    memo = active.get()
+    return None if memo is None or memo.closed else memo
+
+
+@contextlib.contextmanager
+def _package_memo(active: ContextVar[_PackageMemo | None]) -> Generator[None]:
+    """Hold one memo in *active* for this scope, reusing an open one."""
+    if _open_memo(active) is not None:
+        yield
+        return
+    memo = _PackageMemo()
+    token = active.set(memo)
+    try:
+        yield
+    finally:
+        memo.closed = True
+        active.reset(token)
 
 
 @contextlib.contextmanager
 def raw_packages_cache() -> Generator[None]:
     """Memoize `raw_packages` per workspace root for the duration of this scope."""
-    if _ACTIVE_RAW_PACKAGES.get() is not None:
+    with _package_memo(_ACTIVE_RAW_PACKAGES):
         yield
-        return
-    token = _ACTIVE_RAW_PACKAGES.set({})
-    try:
-        yield
-    finally:
-        _ACTIVE_RAW_PACKAGES.reset(token)
 
 
 @contextlib.contextmanager
 def discover_packages_cache() -> Generator[None]:
     """Memoize `discover_packages` and `raw_packages` for the duration of this scope."""
-    if _ACTIVE_DISCOVERED_PACKAGES.get() is not None:
-        with raw_packages_cache():
-            yield
-        return
-    token = _ACTIVE_DISCOVERED_PACKAGES.set({})
-    try:
-        with raw_packages_cache():
-            yield
-    finally:
-        _ACTIVE_DISCOVERED_PACKAGES.reset(token)
+    with _package_memo(_ACTIVE_DISCOVERED_PACKAGES), raw_packages_cache():
+        yield
 
 
 def _derive_package_extensions(
@@ -2180,7 +2215,7 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
     from livery.workshop._extensions import root_set, ships_declaration
 
     cache_key = _package_cache_key(root)
-    active = _ACTIVE_RAW_PACKAGES.get()
+    active = _open_memo(_ACTIVE_RAW_PACKAGES)
     if active is not None and cache_key in active:
         return active[cache_key]
 
@@ -2425,7 +2460,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
     from livery.workshop._queries import GRAPH_MANIFEST_EDGES, answer
 
     cache_key = _package_cache_key(root)
-    active = _ACTIVE_DISCOVERED_PACKAGES.get()
+    active = _open_memo(_ACTIVE_DISCOVERED_PACKAGES)
     if active is not None and cache_key in active:
         return active[cache_key]
 
@@ -2729,7 +2764,7 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     from livery.workshop._composition import extension_set
     from livery.workshop._contract import contract_eval_cache
 
-    with contract_eval_cache(), raw_packages_cache():
+    with contract_eval_cache(), raw_packages_cache(), _sparse_index_cache(root):
         by_path = {package.path: package for package in packages}
         names_by_path = {package.path: package.name for package in packages}
         problems: list[str] = []

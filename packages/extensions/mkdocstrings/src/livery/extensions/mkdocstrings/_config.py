@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextvars
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,12 +28,7 @@ SITE_INVENTORY = "objects.inv"
 def writer(root: Path) -> Writer:
     """Answer ``docs.config`` with the function that writes the handler's tables."""
     del root
-    bound_ctx = contextvars.copy_context()
-
-    def _run(scope: Scope) -> str:
-        return bound_ctx.run(handler_tables, scope)
-
-    return _run
+    return handler_tables
 
 
 def options(root: Path) -> dict[str, object]:

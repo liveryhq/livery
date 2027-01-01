@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 import livery.workshop_sdk as sdk
 from livery import git
 from livery.footman import Failed
-from livery.workshop import _declaration, _sdk_host
-from livery.workshop._declaration import DeclarationError
+from livery.workshop import _declaration, _packages, _queries, _roots, _sdk_host
+from livery.workshop._declaration import (
+    DeclarationError,
+    DeclaredOutput,
+    Reference,
+)
 from livery.workshop._destinations import DestinationProviderSpec, ResolvedDestination
 from livery.workshop._graph import ManifestEdge, PartRule
 from livery.workshop._packages import (
@@ -21,6 +26,7 @@ from livery.workshop._packages import (
     Package,
     ReferencedName,
     SourceReferences,
+    discover_packages,
     extension_imports_in_the_base,
     graph_problems,
 )
@@ -282,6 +288,81 @@ def test_builtin_host_queries_and_scoped_config(tmp_path: Path) -> None:
         with pytest.raises(SdkError) as bad_q:
             sdk.answer("workshop.no-such-builtin")
         assert bad_q.value.code == "invalid_payload"
+
+
+def _count_package_walks(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Record each walk of the package roots, the unit of discovery work."""
+    walks: list[Path] = []
+    walk = _roots.package_directories
+
+    def counted(root: Path, *args: Any, **kwargs: Any) -> Any:
+        walks.append(root)
+        return walk(root, *args, **kwargs)
+
+    monkeypatch.setattr(_roots, "package_directories", counted)
+    return walks
+
+
+def test_a_copied_context_forgets_the_packages_once_their_scope_ends(
+    tmp_path: Path,
+) -> None:
+    root = _init_minimal_workspace(tmp_path)
+    with _packages.discover_packages_cache():
+        assert len(discover_packages(root)) == 1
+        kept = contextvars.copy_context()
+    beta = root / "packages" / "beta"
+    beta.mkdir()
+    (beta / "workshop.toml").write_text('name = "beta"\n', encoding="utf-8")
+    assert len(kept.run(discover_packages, root)) == 2
+    assert len(kept.run(_packages.raw_packages, root)) == 2
+
+
+def test_a_bound_host_sees_a_package_added_between_two_answers(tmp_path: Path) -> None:
+    root = _init_minimal_workspace(tmp_path)
+    with _sdk_host.bind_workshop_host(root):
+        assert sdk.answer("workshop.package", "packages/beta") is None
+        beta = root / "packages" / "beta"
+        beta.mkdir()
+        (beta / "workshop.toml").write_text('name = "beta"\n', encoding="utf-8")
+        assert sdk.answer("workshop.package", "packages/beta")["name"] == "beta"
+
+
+def test_a_query_discovers_once_however_many_packages_it_asks_about(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _init_minimal_workspace(tmp_path)
+    paths = ["packages/alpha"]
+    for index in range(4):
+        extra = root / "packages" / f"extra-{index}"
+        extra.mkdir()
+        (extra / "workshop.toml").write_text(f'name = "x{index}"\n', encoding="utf-8")
+        paths.append(f"packages/extra-{index}")
+
+    def names() -> list[str]:
+        return [sdk.answer("workshop.package", path)["name"] for path in paths]
+
+    walks = _count_package_walks(monkeypatch)
+    spec = _queries.QuerySpec(name="custom", level="workspace", combine="single")
+    ref = cast("Reference", names)
+    expected = ["alpha", "x0", "x1", "x2", "x3"]
+    assert _sdk_host.invoke_query_reference("", spec, ref, root) == expected
+    assert len(walks) == 1
+
+    walks.clear()
+    output = DeclaredOutput("names.txt", cast("Reference", lambda: "".join(names())))
+    assert _sdk_host.invoke_fragment_render("", output, root) == "".join(expected)
+    assert len(walks) == 1
+
+    # A writer runs after its query ended, so each write discovers afresh, once.
+    walks.clear()
+    writer = _sdk_host.normalize_query_answer(
+        "docs.config", lambda scope: f"{scope}{len(names())}", subject=root
+    )
+    assert callable(writer)
+    assert writer("scope") == "scope5"
+    assert len(walks) == 1
+    assert writer("again") == "again5"
+    assert len(walks) == 2
 
 
 def test_invoke_step_body_sdk_and_legacy_forms(tmp_path: Path) -> None:
@@ -681,7 +762,7 @@ def test_workshop_sdk_downward_only_layering_rules(tmp_path: Path) -> None:
 def test_ecosystem_action_adapters_and_cache_handlers(tmp_path: Path) -> None:
     from typing import cast
 
-    from livery.workshop._declaration import DeclaredOutput, Reference
+    from livery.workshop._declaration import DeclaredOutput
     from livery.workshop._queries import QuerySpec
     from livery.workshop._registries import RegistryTarget
     from livery.workshop_sdk import ActionRequest, ActionResult, PackageInfo
@@ -1173,7 +1254,6 @@ def test_sdk_host_edge_branches(
     from types import SimpleNamespace
     from typing import cast
 
-    from livery.workshop._declaration import Reference
     from livery.workshop._queries import QuerySpec
     from livery.workshop_sdk import ActionResult
 
@@ -1673,7 +1753,7 @@ def test_sdk_host_normalizers_detect_rules_proxies_and_ecosystem_branches(
     from types import SimpleNamespace
     from typing import cast
 
-    from livery.workshop._declaration import DeclaredOutput, Reference
+    from livery.workshop._declaration import DeclaredOutput
     from livery.workshop._destinations import DeployResult
     from livery.workshop._queries import QuerySpec
     from livery.workshop_sdk import ActionRequest, ActionResult

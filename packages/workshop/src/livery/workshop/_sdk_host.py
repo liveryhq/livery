@@ -2454,10 +2454,16 @@ def invoke_query_reference(
 ) -> object:
     """Invoke *ref* under [bind_workshop_host][], bridging SDK and legacy signatures."""
     from livery.workshop._declaration import Reference as DeclRef
+    from livery.workshop._packages import discover_packages_cache
 
     root = _subject_root(subject)
     fn = ref.resolve() if isinstance(ref, DeclRef) else cast("Callable[..., Any]", ref)
-    with bind_workshop_host(root, extension=extension) as host:
+    # A query only reads, so one invocation discovers the packages once however
+    # many it asks the host about.
+    with (
+        discover_packages_cache(),
+        bind_workshop_host(root, extension=extension) as host,
+    ):
         if _callable_expects_sdk_query(fn, spec.level):
             sig = inspect.signature(fn)
             pos = [
@@ -2689,6 +2695,21 @@ def normalize_query_answer(
                 wrapped_writers.append(_make_bound_writer(writer))
         return tuple(wrapped_writers)
 
+    if query_name == "docs.config" and callable(value):
+        config_writer = cast("Callable[..., Any]", value)
+
+        def _bound_config_writer(*args: Any, **kwargs: Any) -> Any:
+            from livery.workshop._packages import discover_packages_cache
+
+            # The writer asks the host about every package it writes for.
+            with (
+                discover_packages_cache(),
+                bind_workshop_host(root, extension=extension),
+            ):
+                return config_writer(*args, **kwargs)
+
+        return _bound_config_writer
+
     if (
         query_name == "registry"
         and value is not None
@@ -2721,6 +2742,7 @@ def invoke_fragment_render(
 ) -> object:
     """Invoke ``fragment.render`` under `bind_workshop_host` (`render_tree`)."""
     from livery.workshop._declaration import Reference as DeclRef
+    from livery.workshop._packages import discover_packages_cache
 
     assert fragment.render is not None
     fn = (
@@ -2728,7 +2750,10 @@ def invoke_fragment_render(
         if isinstance(fragment.render, DeclRef)
         else cast("Callable[..., Any]", fragment.render)
     )
-    with bind_workshop_host(root, extension=extension) as host:
+    with (
+        discover_packages_cache(),
+        bind_workshop_host(root, extension=extension) as host,
+    ):
         sig = inspect.signature(fn)
         pos = [
             p

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import hashlib
 import http.server
 import json
@@ -93,6 +94,11 @@ def live_maturin_rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Provision ``rust``, ``abi3audit``, ``llvm_tools``, and Cargo offline mode."""
     if sys.platform == "win32":
         pytest.skip("POSIX live maturin rig runs on macOS/Linux hosts")
+    # One live test compiles several wheels, and the runner repeats a changed
+    # file concurrently, so on a three-core machine a healthy test outlasts
+    # pytest's own watchdog. The package's `[tests] item-timeout` still ends
+    # a hung file from outside.
+    faulthandler.cancel_dump_traceback_later()
     ws = tmp_path / "ws"
     ws.mkdir(parents=True)
     gap = _provision_live_tools(ws, need_llvm=True)
