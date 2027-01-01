@@ -631,6 +631,7 @@ def test_leg_tool_subset_expands_dependency_closure_for_build_tools_and_native_s
         return SimpleNamespace(
             name=f"{phase}.{tool}",
             phase=phase,
+            step=tool,
             enabled=True,
             isolated=False,
             platform_independent=False,

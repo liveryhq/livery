@@ -734,3 +734,81 @@ def test_p1_edge_paths_receipt_bin_dirs_nongit_narrowing_and_words_skip(
         assert all(o.verdict == "skipped" for o in outcomes)
     finally:
         _steps.restore(state)
+
+
+def test_ci_false_leaves_a_step_out_of_ci_runs_and_keeps_it_at_a_desk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``ci = false`` drops the step from a CI gate and plan, never from a desk."""
+    from livery.workshop import _ci_context, _plan
+
+    skip_unless_installed("python", "ruff")
+    state = _steps.snapshot()
+    try:
+        _mount_workspace(tmp_path, monkeypatch, ["python", "ruff"])
+        _write_python_member(tmp_path, "foo")
+        _init_git(tmp_path)
+        contract = tmp_path / "workshop.toml"
+        listed = contract.read_text(encoding="utf-8")
+        ctx = PhaseContext(root=tmp_path, packages=discover_packages(tmp_path))
+        run = _ci_context.RunContext(
+            forge="github", event="pull_request", run_id="1", ref="refs/pull/1/merge"
+        )
+
+        # A step the contract does not name runs in both places.
+        monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
+        assert "lint.ruff" in _steps.judges(ctx)
+        assert _steps.kept_out_of_ci(ctx) == ()
+
+        contract.write_text(
+            f"{listed}\n[phases.lint.ruff]\nci = false\n", encoding="utf-8"
+        )
+        assert _steps.kept_out_of_ci(ctx) == ("lint.ruff",)
+        assert "lint.ruff" not in _steps.judges(ctx)
+        assert "format.ruff" in _steps.judges(ctx)
+        monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: None)
+        assert _steps.kept_out_of_ci(ctx) == ()
+        assert "lint.ruff" in _steps.judges(ctx)
+        # The plan describes CI wherever it is computed.
+        planned = {r.name for r in _plan._active_gated_steps(tmp_path)}
+        assert "lint.ruff" not in planned
+        assert "format.ruff" in planned
+
+        # The step's own table wins over its phase's.
+        contract.write_text(
+            f"{listed}\n[phases.lint]\nci = false\n\n[phases.lint.ruff]\nci = true\n",
+            encoding="utf-8",
+        )
+        assert not _steps.off_in_ci(_steps.step_for("lint.ruff"), tmp_path)
+    finally:
+        _steps.restore(state)
+
+
+def test_ci_is_refused_in_a_package_contract_and_of_the_wrong_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the root contract keeps a step out of CI, with a boolean."""
+    skip_unless_installed("python", "ruff")
+    state = _steps.snapshot()
+    try:
+        _mount_workspace(tmp_path, monkeypatch, ["python", "ruff"])
+        _write_python_member(
+            tmp_path, "foo", extra_contract="[phases.lint.ruff]\nci = false\n"
+        )
+        contract = tmp_path / "workshop.toml"
+        contract.write_text(
+            f"{contract.read_text(encoding='utf-8')}\n"
+            '[phases.format.ruff]\nci = "never"\n',
+            encoding="utf-8",
+        )
+        found = _steps.option_problems(discover_packages(tmp_path), root=tmp_path)
+        assert any(
+            "packages/foo/workshop.toml" in line and "sets 'ci'" in line
+            for line in found
+        )
+        assert any(
+            line == "workshop.toml: [phases.format.ruff] ci is bool, not 'never'"
+            for line in found
+        )
+    finally:
+        _steps.restore(state)

@@ -434,7 +434,7 @@ class _ChangeClassification:
 
 
 def _active_gated_steps(root: Path) -> tuple[StepRecord, ...]:
-    """Every active gated step for *root*, from mounted steps and declarations."""
+    """Every gated step CI runs for *root*, from mounted steps and declarations."""
     from livery.workshop._extensions import (
         enabled_steps,
         extension_names,
@@ -444,6 +444,7 @@ def _active_gated_steps(root: Path) -> tuple[StepRecord, ...]:
     from livery.workshop._phases import declared_phases
     from livery.workshop._steps import (
         BASE_EXTENSION,
+        off_in_ci,
         option_addresses,
         root_step_options,
         steps_by_name,
@@ -462,7 +463,7 @@ def _active_gated_steps(root: Path) -> tuple[StepRecord, ...]:
             for key, value in root_tables.get(address, ()):
                 if key == "enabled" and isinstance(value, bool):
                     disabled = not value
-        return disabled
+        return disabled or off_in_ci(record, root)
 
     by_name: dict[str, StepRecord] = {}
     for record in steps_by_name().values():
