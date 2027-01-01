@@ -849,10 +849,13 @@ def test_a_release_already_stamped_on_the_base_reprepares_cleanly(
     # branch is gone both sides (the forge deletes on merge, and the
     # taught recovery is fm workflow.abort locally).
     assert git.current_branch(root) == "main"
-    _git(root, "pull", "origin", "main")
+    _git(root, "merge", "--squash", "origin/workflow/release/core")
+    _git(root, "commit", "-m", "chore(release): released livery-core v0.2.1 (#1)")
+    _git(root, "push", "origin", "main")
     _git(root, "push", "origin", "--delete", "workflow/release/core")
     fake.repository(OWNER, NAME).delete_branch("workflow/release/core")
     sha = git.remote_head(root, "main")
+    fake.push(OWNER, NAME, "main", sha=sha)
     fake.settle(OWNER, NAME, sha)
     members = resolve_set(root, ("core",))
     driver = ReleaseDriver(
