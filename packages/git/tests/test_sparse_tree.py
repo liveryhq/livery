@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from dulwich.objects import Blob, Commit, ObjectID, RawObjectID, Tree
+from dulwich.repo import Repo
 
 from git_seeds import IDENTITY, run_git
 from git_spawns import counting_spawns
@@ -435,3 +436,61 @@ def test_is_sparse_checkout_memoizes_and_invalidates_on_state_changes(
         other.mkdir()
         assert not git.is_sparse_checkout(other)
     assert len(_ops._SPARSE_CHECKOUT_CACHE) == 2  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_tree_is_read_from_the_repository_once_for_each_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sparse checkout asks for the same trees at every discovery."""
+    root = _init_repo(tmp_path / "repo")
+    _commit_files(
+        root,
+        {f"packages/{name}/workshop.toml": f'name = "{name}"\n' for name in "abc"},
+    )
+    run_git(root, "sparse-checkout", "set", "--cone", "--sparse-index", "packages/a")
+    reads: list[bytes] = []
+    tree_at, get_raw = _objects.tree_at, _objects._get_raw
+
+    def counted_tree(repo: Repo, sha: bytes) -> Tree:
+        reads.append(bytes(sha))
+        return tree_at(repo, sha)
+
+    def counted_raw(repo: Repo, sha: ObjectID) -> bytes:
+        reads.append(bytes(sha))
+        return get_raw(repo, sha)
+
+    monkeypatch.setattr(_objects, "tree_at", counted_tree)
+    monkeypatch.setattr(_objects, "_get_raw", counted_raw)
+    paths = git.index_paths(root)
+    blobs = git.tree_glob_blobs(root, filenames=("workshop.toml",))
+    assert paths == set(blobs) == {f"packages/{n}/workshop.toml" for n in "abc"}
+    assert reads
+    reads.clear()
+    assert git.index_paths(root) == paths
+    again = git.tree_glob_blobs(root, filenames=("workshop.toml",))
+    assert again == blobs
+    assert reads == []
+
+    # What a caller does to its answer stays with the caller.
+    again.clear()
+    assert git.tree_glob_blobs(root, filenames=("workshop.toml",)) == blobs
+    # Every blob of a tree can be the whole repository, so that is not kept.
+    assert git.tree_glob_blobs(root, filenames=()) == blobs
+    reads.clear()
+    assert git.tree_glob_blobs(root, filenames=()) == blobs
+    assert reads
+
+    # A new commit is a new tree, and the old answer does not stand for it.
+    _commit_files(root, {"packages/a/workshop.toml": 'name = "z"\n'})
+    moved = git.tree_glob_blobs(root, filenames=("workshop.toml",))
+    assert moved["packages/a/workshop.toml"] == b'name = "z"\n'
+
+
+def test_the_oldest_remembered_answer_goes_when_the_store_is_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_objects, "_REMEMBERED_MAX", 2)
+    held: dict[str, str] = {}
+    for key in ("one", "two", "three"):
+        assert _objects._remembered(held, key, key.upper) == key.upper()
+    assert held == {"two": "TWO", "three": "THREE"}

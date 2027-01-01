@@ -3102,12 +3102,13 @@ class Neighbours:
         share the ``livery.toolroom`` namespace and the shortest match
         would attribute two of them to the third.
         """
-        best = ""
-        for prefix in self.owners:
-            matches = reference == prefix or reference.startswith(prefix + ".")
-            if matches and len(prefix) > len(best):
-                best = prefix
-        return self.owners[best] if best else ""
+        prefix = reference
+        while prefix:
+            owner = self.owners.get(prefix)
+            if owner is not None:
+                return owner
+            prefix = prefix.rpartition(".")[0]
+        return ""
 
 
 def neighbours(packages: tuple[Package, ...]) -> Neighbours:

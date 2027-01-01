@@ -1297,3 +1297,92 @@ def test_remaining_rust_polyglot_branches(
     )
     assert "acme-core" in plan_bi.build_crates
     core_toml.write_bytes(old_ct)
+
+
+@pytest.mark.parametrize(
+    ("source", "masked"),
+    [
+        (b"a // b\nc", b"a     \nc"),
+        (b"a // no line end", b"a               "),
+        (b"/// doc\n//! doc\n//// not\n", b"/// doc\n//! doc\n        \n"),
+        (b"/* a /* b */ c */ d", b"                  d"),
+        (b"/* never\r\nclosed", b"        \r\n      "),
+        (b"/** doc */ /*! doc */ /**/ x", b"/** doc */ /*! doc */      x"),
+        (b'"// text" // c', b'"// text"     '),
+        (b'"\\"// text" // c', b'"\\"// text"     '),
+        (b'"never closed // c', b'"never closed // c'),
+        (b'r#"a"// b"# // c', b'r#"a"// b"#     '),
+        (b'br"\\" // c', b'br"\\"     '),
+        (b'for"a" // c', b'for"a"     '),
+        (b"'\"' // c", b"'\"'     "),
+        (b"&'a str // c", b"&'a str     "),
+    ],
+)
+def test_comments_are_masked_and_literals_are_not(source: bytes, masked: bytes) -> None:
+    from livery.extensions.rust import _splitter
+
+    assert _splitter.mask_non_doc_comments(source) == masked
+
+
+def test_an_item_ends_outside_its_literals_and_comments() -> None:
+    from livery.extensions.rust import _splitter
+
+    for item in (
+        b"const A: [u8; 2] = [1, 2];",
+        b'const B: &str = ";";',
+        b"const C: char = ';';",
+        b'fn d(x: [u8; 1]) { let s = "}"; /* } */ // }\n }',
+        b'fn e() { let r = r#"}"#; { } }',
+    ):
+        assert _splitter._scan_item_end(item + b" fn next() {}", 0) == len(item)
+    # An item that never ends reaches the end of the file.
+    assert _splitter._scan_item_end(b"fn f() { (", 0) == 10
+
+
+def test_digesting_a_crate_reads_each_file_s_declarations_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each digest asks which files are tests alone, and the answer spans the crate."""
+    from livery.extensions.rust import _splitter
+
+    crate = tmp_path / "packages" / "kit"
+    (crate / "src").mkdir(parents=True)
+    (crate / "Cargo.toml").write_text('[package]\nname = "kit"\n', "utf-8")
+    sources = {
+        "lib.rs": "#[cfg(test)]\nmod checks;\npub fn a() {}\n",
+        "checks.rs": "fn helper() {}\n",
+        "other.rs": "pub fn b() {}\n",
+    }
+    for name, text in sources.items():
+        (crate / "src" / name).write_text(text, "utf-8")
+    reads: list[bytes] = []
+    declarations = _splitter._cfg_test_mods
+
+    def counted(content: bytes) -> tuple[tuple[str, str | None], ...]:
+        reads.append(content)
+        return declarations(content)
+
+    monkeypatch.setattr(_splitter, "_cfg_test_mods", counted)
+    monkeypatch.setattr(_splitter, "_DECLARED", {})
+
+    def tests_piece(name: str) -> str:
+        path = f"packages/kit/src/{name}"
+        content = (tmp_path / path).read_bytes()
+        return _splitter.digest_rust_source_piece(tmp_path, path, "tests", content)
+
+    empty = hashlib.sha256(b"").hexdigest()
+    digests = {name: tests_piece(name) for name in sources}
+    assert digests["checks.rs"] != empty
+    assert digests["other.rs"] == empty
+    assert len(reads) == len(sources)
+
+    # An edit to one file reads that file again, and its new answer counts.
+    (crate / "src" / "lib.rs").write_text("pub fn a() {}\n", "utf-8")
+    assert tests_piece("checks.rs") == empty
+    assert len(reads) == len(sources) + 1
+
+
+def test_a_source_that_is_gone_declares_no_test_module(tmp_path: Path) -> None:
+    from livery.extensions.rust import _splitter
+
+    assert _splitter._declared_test_mods(tmp_path / "gone.rs") == ()

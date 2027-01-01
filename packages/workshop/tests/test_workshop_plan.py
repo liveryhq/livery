@@ -24,19 +24,20 @@ from livery.workshop import (
 from livery.workshop._phases import PhaseContext
 from livery.workshop._proved import shadow_select_items
 from livery.workshop._steps import PACKAGE, StepRecord, register_step
+from workshop_seeds import process_seed
 
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+def _build_multi_package_repo(base: Path) -> None:
     """Create a workspace with alpha, beta, gamma packages and workspace tests."""
-    bare = tmp_path / "origin.git"
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
     git.run(work, "config", "user.name", "Test User")
@@ -81,6 +82,12 @@ def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    """The workspace `_build_multi_package_repo` makes, copied for this test."""
+    process_seed("plan-rig", _build_multi_package_repo, tmp_path)
+    work = tmp_path / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store
 

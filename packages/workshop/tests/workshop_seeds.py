@@ -15,10 +15,12 @@ read the workspace as one program.
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -78,6 +80,24 @@ def copy_seed(home: Path, key: str, build: Build, destination: Path) -> Path:
         if renamed != text:
             config.write_text(renamed, "utf-8")
     return destination
+
+
+#: The directory `process_seed` builds under, made by its first call.
+_PROCESS_HOME: list[Path] = []
+
+
+def process_seed(key: str, build: Build, destination: Path) -> Path:
+    """Copy the *key* seed into *destination*, built once in this process.
+
+    For a rig that is a function a test calls, with options of its own;
+    a rig that is a fixture takes `seeds`. Every file shares one home,
+    so *key* names the file's rig and each set of options it has.
+    """
+    if not _PROCESS_HOME:
+        home = Path(tempfile.mkdtemp(prefix="livery-workshop-seeds-"))
+        atexit.register(shutil.rmtree, home, True)
+        _PROCESS_HOME.append(home)
+    return copy_seed(_PROCESS_HOME[0], key, build, destination)
 
 
 def _without_auto_maintenance(build: Build, seed: Path) -> None:
