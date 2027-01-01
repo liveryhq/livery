@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -204,8 +205,12 @@ def test_the_workshop_ships_no_pytest_plugins_or_pytest_imports() -> None:
 
     source_dir = Path(workshop_module.__file__).parent
     for py_file in sorted(source_dir.rglob("*.py")):
-        tree = ast.parse(py_file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
+        text = py_file.read_text(encoding="utf-8")
+        # An import names its module on the line of its keyword, so a file
+        # with no such line needs no parse.
+        if not re.search(r"\b(?:import|from)\b.*\bpytest\b", text):
+            continue
+        for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     assert alias.name != "pytest" and not alias.name.startswith(

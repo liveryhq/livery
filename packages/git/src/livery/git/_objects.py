@@ -21,19 +21,23 @@ import errno
 import os
 import re
 import stat
+import sys
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 from typing import NoReturn, ParamSpec, TypeVar
 
 from dulwich import graph
+from dulwich import pack as dulwich_pack
 from dulwich.config import ConfigFile
 from dulwich.diff_tree import tree_changes
 from dulwich.errors import NotGitRepository
 from dulwich.file import FileLocked
 from dulwich.index import read_index
+from dulwich.object_format import ObjectFormat
 from dulwich.objects import (
     S_ISGITLINK,
     Blob,
@@ -62,8 +66,35 @@ LOCK_WAIT = 5.0
 #: How long, in seconds, a waiting ref write sleeps between tries.
 LOCK_PAUSE = 0.05
 
+#: The largest pack index, in bytes, macOS reads whole instead of mapping.
+INDEX_READ_WHOLE = 32 * 1024 * 1024
+
 _T = TypeVar("_T")
 _P = ParamSpec("_P")
+
+_map_index = dulwich_pack.load_pack_index
+
+
+def read_index_whole(
+    path: str | os.PathLike[str], object_format: ObjectFormat
+) -> dulwich_pack.PackIndex:
+    """Load the pack index at *path* by reading it, or by mapping a very large one.
+
+    CPython flushes the disk (``F_FULLFSYNC``) before every `mmap` on
+    macOS, which takes milliseconds, and looking an object up opens the
+    index of each pack until one has it. Reading an index of a few
+    megabytes takes less than one flush. Above `INDEX_READ_WHOLE` the
+    flush costs less than the read and the memory it fills.
+    """
+    if os.path.getsize(path) > INDEX_READ_WHOLE:
+        return _map_index(path, object_format)
+    content = BytesIO(Path(path).read_bytes())
+    return dulwich_pack.load_pack_index_file(path, content, object_format)
+
+
+if sys.platform == "darwin":
+    # dulwich has no setting for this, and looks its loader up by name each time.
+    dulwich_pack.load_pack_index = read_index_whole  # ty: ignore[invalid-assignment]
 
 
 class Unresolved(LookupError):

@@ -90,8 +90,8 @@ def resolve_receipts(root: Path) -> bool:
             beside=directory,
         )
         write_receipts(directory, merged)
-        git.add(root, path)
         print(f"  {path}: the two sides' receipts merged, file by file")
+    git.add(root, *unmerged)
     return True
 
 

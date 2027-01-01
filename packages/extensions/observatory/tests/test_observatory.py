@@ -442,9 +442,18 @@ def test_ceil_minutes_and_store_series(tmp_path: Path) -> None:
     assert ceil_minutes(60001) == 2
 
 
+def _no_forge_titles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer no pull request title, so a live collection asks no forge."""
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot._fetch_pr_titles",
+        lambda _kind, _url, _slug: {},
+    )
+
+
 def test_collect_snapshot_transforms_metrics_batches_and_topology(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _no_forge_titles(monkeypatch)
     root = _make_workspace(
         tmp_path,
         extensions='"python", "observatory", "coverage", "queue", "toolroom-registry"',
@@ -575,6 +584,7 @@ def test_collect_snapshot_transforms_metrics_batches_and_topology(
 def test_slug_fallbacks_and_disabled_schedules_and_store_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _no_forge_titles(monkeypatch)
     root = _make_workspace(
         tmp_path,
         root_extra='[ci]\naudit-every = "off"\nmaintenance-every = "off"\n',

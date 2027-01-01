@@ -27,18 +27,18 @@ def _source(package: Package, module: str) -> str:
 
 
 def test_every_pytest_plugin_module_here_reaches_every_python_member() -> None:
-    packages = discover_packages(ROOT)
-    plugins = [
-        _source(package, module)
-        for package in packages
-        for module, programs in plugin_hosts(package).items()
-        if "pytest" in programs
-    ]
-    assert plugins, "a member here names a pytest plugin"
-    python = [
-        package.path for package in packages if "python" in extension_set(package)
-    ]
     with discover_packages_cache():
+        packages = discover_packages(ROOT)
+        plugins = [
+            _source(package, module)
+            for package in packages
+            for module, programs in plugin_hosts(package).items()
+            if "pytest" in programs
+        ]
+        assert plugins, "a member here names a pytest plugin"
+        python = [
+            package.path for package in packages if "python" in extension_set(package)
+        ]
         for path in plugins:
             scope = affected_from_paths(ROOT, packages, [path])
             assert scope is not None, path

@@ -469,9 +469,13 @@ def staged_texts(
     }
 
 
-def add(root: Path, path: str) -> None:
-    """Stage *path* as it stands in the working tree, a removal included."""
-    run(root, "add", "--all", "--", path)
+def add(root: Path, *paths: str) -> None:
+    """Stage *paths* as they stand in the working tree, removals included.
+
+    Nothing is staged, and git is not started, when none is given.
+    """
+    if paths:
+        run(root, "add", "--all", "--", *paths)
 
 
 def current_branch(root: Path) -> str:
@@ -895,13 +899,13 @@ def fetch_tags(root: Path) -> None:
 
 
 def has_remote(root: Path, name: str = "origin") -> bool:
-    """Whether this clone has a remote called *name*; any other failure raises."""
-    result = call(root, "remote", "get-url", name)
-    if result.code in (0, 2):
-        return result.code == 0
-    raise GitError(
-        f"git remote get-url exited {result.code}:\n{result.stdout}{result.stderr}"
-    )
+    """Whether this clone has a remote called *name*.
+
+    Raises:
+        GitError: When *root* is not in a repository.
+    """
+    with _opened(root) as repo:
+        return bool(_objects.config_value(repo, f"remote.{name}.url"))
 
 
 def holds_commit(root: Path, sha: str) -> bool:

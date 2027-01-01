@@ -631,11 +631,10 @@ def test_post_merge_yaml_legs_traces_and_dispatch_branches(
     legs_no_ci = queue_post_merge._expected_main_legs_unjudged(no_ci_dir, pt)
     assert "custom-leg" in legs_no_ci
 
-    # 590->583 in promote_main_proved_inline (rev-parse returns empty string).
+    # No candidate names a tree: neither the tip, nor the branch here or there.
     promo_root = _init_git_repo(tmp_path / "promo-ws")
-    monkeypatch.setattr(git, "run", lambda *_a, **_kw: "   ")
     promoted, promo_why = queue_post_merge.promote_main_proved_inline(
-        promo_root, base_branch="main", tip_sha="abc"
+        promo_root, base_branch="nonesuch", tip_sha="abc"
     )
     assert promoted is None
     assert "could not resolve git tree id" in promo_why
@@ -2000,29 +1999,21 @@ def test_ensure_main_promoted_inline_and_entry_hook(
     git.run(ws, "remote", "add", "origin", str(remote_bare))
     git.run(ws, "push", "-u", "origin", "main")
 
-    real_git_run = git.run
+    real_object_id = git.object_id
 
-    def _fail_rev_parse(cwd: Path, *args: str) -> str:
-        if args and args[0] == "rev-parse":
-            raise git.GitError("no tree")
-        return real_git_run(cwd, *args)
+    def _no_tree(cwd: Path, spec: str) -> str:
+        raise git.GitError("no tree")
 
-    monkeypatch.setattr(git, "run", _fail_rev_parse)
+    monkeypatch.setattr(git, "object_id", _no_tree)
     assert queue_post_merge.ensure_main_promoted_inline(ws, base_branch="main") == ()
-    monkeypatch.setattr(git, "run", real_git_run)
 
-    # Also exercise empty string returned from first candidate before falling back.
-    calls = 0
+    # The remote's branch names no tree: the local one answers.
+    def _local_tree(cwd: Path, spec: str) -> str:
+        if spec.startswith("origin/"):
+            raise git.GitError("no tree")
+        return real_object_id(cwd, spec)
 
-    def _first_empty_rev_parse(cwd: Path, *args: str) -> str:
-        nonlocal calls
-        if args and args[0] == "rev-parse":
-            calls += 1
-            if calls == 1:
-                return "   "
-        return real_git_run(cwd, *args)
-
-    monkeypatch.setattr(git, "run", _first_empty_rev_parse)
+    monkeypatch.setattr(git, "object_id", _local_tree)
     monkeypatch.setattr(queue_post_merge, "state_store", lambda _r: ws)
 
     @contextlib.contextmanager
@@ -2038,7 +2029,6 @@ def test_ensure_main_promoted_inline_and_entry_hook(
         lambda *_a, **_kw: (None, "corrupt"),
     )
     assert queue_post_merge.ensure_main_promoted_inline(ws, base_branch="main") == ()
-    monkeypatch.setattr(git, "run", real_git_run)
 
     monkeypatch.setattr(
         queue_post_merge,

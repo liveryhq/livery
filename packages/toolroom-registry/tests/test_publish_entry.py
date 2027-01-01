@@ -555,6 +555,8 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         assert (
             _publish_entry.main(
                 [
+                    "--root",
+                    str(tmp_path),
                     "--index",
                     str(index_dir),
                     "--keys",

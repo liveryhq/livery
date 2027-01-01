@@ -424,15 +424,14 @@ def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
     fallback fingerprints); ephemeral filters apply to untracked files alone.
     """
     if (root / ".git").exists():
-        tracked_res = git.call(root, "ls-files", "-z", "--cached")
-        untracked_res = git.call(
-            root, "ls-files", "-z", "--others", "--exclude-standard"
-        )
-        if tracked_res.code == 0 and untracked_res.code == 0:
+        try:
+            tracked = git.index_paths(root)
+            untracked = git.ls_files(root, others=True, cached=False)
+        except git.GitError:
+            pass
+        else:
             found: list[str] = []
-            for raw in tracked_res.stdout.split("\0"):
-                if not raw:
-                    continue
+            for raw in tracked:
                 rel = clean_relpath(raw)
                 if not rel:
                     continue
@@ -441,9 +440,7 @@ def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
                     continue
                 if (root / rel).is_file():
                     found.append(rel)
-            for raw in untracked_res.stdout.split("\0"):
-                if not raw:
-                    continue
+            for raw in untracked:
                 rel = clean_relpath(raw)
                 if not rel or any(
                     _is_ignored_dir_entry(part) for part in rel.split("/")
@@ -9502,10 +9499,8 @@ def _tree_proved_for_legs(
 ) -> bool:
     """Whether `TREES` records *sha*'s tree as proved and non-degraded across *legs*."""
     try:
-        tree_id = git.run(root, "rev-parse", f"{sha}:").strip()
+        tree_id = git.object_id(root, f"{sha}:")
     except git.GitError:
-        return False
-    if not tree_id:
         return False
     stamped, _ = read_proved_tree(root, tree_id, store=store)
     if stamped is None and fetch_on_miss:
@@ -9727,7 +9722,7 @@ def clear_ratchet_series(root: Path) -> None:
 def head_tree_id(root: Path) -> str:
     """Return the git tree object id of ``HEAD:``, or ``""`` on error."""
     try:
-        return git.run(root, "rev-parse", "HEAD:").strip()
+        return git.object_id(root, "HEAD:")
     except git.GitError:
         return ""
 

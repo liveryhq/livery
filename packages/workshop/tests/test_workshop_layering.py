@@ -224,14 +224,22 @@ def test_the_verbs_import_no_optional_plugin() -> None:
     assert "rode: []" in done.stdout, done.stdout
 
 
+#: A call of `run` whose first argument is a list, comments and line breaks
+#: before the list allowed: what every offender holds, so most files need no
+#: parse.
+_RUNS_A_LIST = re.compile(r"\brun\s*\((?:\s|#.*)*\[")
+
+
 def _spawned_by_name(source: Path) -> list[str]:
     """Every `run([...])` under *source* whose program is a literal."""
     import ast
 
     offenders = []
     for path in sorted(source.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
+        text = path.read_text(encoding="utf-8")
+        if not _RUNS_A_LIST.search(text):
+            continue
+        for node in ast.walk(ast.parse(text)):
             if not isinstance(node, ast.Call) or not node.args:
                 continue
             called = node.func
@@ -261,6 +269,14 @@ def test_a_literal_program_name_is_caught(tmp_path: Path) -> None:
         '    footman.run(["git", "status"], nofail=True)\n'
     )
     assert _spawned_by_name(tmp_path) == ["bad.py:4: 'git'"]
+    (tmp_path / "bad.py").write_text(
+        "from livery.footman import run\n\n"
+        "run(  # the list follows\n"
+        "    # two comments\n"
+        '    ["git", "status"]\n'
+        ")\n"
+    )
+    assert _spawned_by_name(tmp_path) == ["bad.py:3: 'git'"]
     # A handle call, a variable program, and a shell string all pass:
     # none of them names a program this tree could have resolved.
     (tmp_path / "bad.py").write_text(
