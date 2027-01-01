@@ -62,6 +62,9 @@ use crate::pack::{
     decode_pack_entry_header, decompress_pack_payload_bounded, pack_read_entry_bounded,
     rebuild_idx_from_pack,
 };
+#[cfg(feature = "fs")]
+use crate::pack_stage::PackStage;
+use crate::pack_stage::encode_entry;
 use crate::policy::{DurabilityMode, StoragePolicy};
 use crate::recipe::{Recipe, RecipeSegment};
 use crate::records::{SubjectKind, TierListing, Tombstone, WriterLease};
@@ -1156,7 +1159,7 @@ impl ObjectEngine {
         random_hex_id_with_clock(byte_len, self.now_ns())
     }
 
-    #[cfg(all(test, feature = "fs"))]
+    #[cfg(feature = "fs")]
     #[inline]
     pub(crate) fn sources(&self) -> &[Arc<dyn Tier>] {
         &self.sources
@@ -2059,7 +2062,7 @@ impl ObjectEngine {
 
     /// Persist a single remote-fetched verified object locally under a short writer lease
     /// and `index/seal.lock`, never re-fetching missing parents while holding `seal.lock`.
-    fn persist_fetched_object(
+    pub(crate) fn persist_fetched_object(
         &self,
         digest: &[u8; DIGEST_SIZE],
         data: &[u8],
@@ -2068,6 +2071,68 @@ impl ObjectEngine {
         if !self.tier.capabilities().conditional_put {
             return Ok(());
         }
+        self.with_writer_lease(|| {
+            if (data.len() as u64) > self.policy.pack_threshold() {
+                return self.with_seal_lock(|| {
+                    self.publish_loose_bytes_locked(digest, data, kind_hint)?;
+                    self.record_published_in_index_locked(
+                        &[],
+                        &[(*digest, data.len() as u64, kind_hint)],
+                        &BTreeSet::new(),
+                        &BTreeSet::new(),
+                        &[],
+                        false,
+                    )
+                });
+            }
+            let entry = encode_entry(&self.policy, *digest, data, kind_hint)?;
+            self.with_seal_lock(|| {
+                let sealed = self.seal_pack_batches_locked(&[vec![entry]], true)?;
+                let new_ver = if data.starts_with(b"\x86\x44SRV1")
+                    && let Ok(v) = Version::decode(data)
+                {
+                    vec![(*digest, v)]
+                } else {
+                    Vec::new()
+                };
+                self.record_published_in_index_locked(
+                    &sealed,
+                    &[],
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                    &new_ver,
+                    false,
+                )
+            })
+        })
+    }
+
+    /// Save the chunks and recipes in `stage`, which sources sent and which were verified, and
+    /// leave it empty. An object that was erased meanwhile is left out.
+    #[cfg(feature = "fs")]
+    pub(crate) fn persist_fetched_stage(&self, stage: &mut PackStage) -> Result<()> {
+        let saved = self.with_writer_lease(|| {
+            stage.write_pending()?;
+            self.with_seal_lock(|| {
+                stage.withdraw(&self.policy, |digest| self.is_erased(digest))?;
+                let mut sealed = stage.publish_locked(self)?;
+                sealed.extend(self.seal_pack_batches_locked(&[stage.take_pending()], false)?);
+                self.record_published_in_index_locked(
+                    &sealed,
+                    &[],
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                    &[],
+                    false,
+                )
+            })
+        });
+        stage.clear();
+        saved
+    }
+
+    /// Run `work` while a writer lease keeps a sweep away from staged files.
+    fn with_writer_lease(&self, work: impl FnOnce() -> Result<()>) -> Result<()> {
         let writer_id = self.random_hex_id(16);
         #[cfg(feature = "fs")]
         let (pid, proc_start) = {
@@ -2086,57 +2151,15 @@ impl ObjectEngine {
         )?;
         let lease_rel = format!("index/writers/{writer_id}.cbor");
         self.tier.put(&lease_rel, &lease.encode(), false, None)?;
-
-        let res = (|| -> Result<()> {
-            if (data.len() as u64) > self.policy.pack_threshold() {
-                let guard = self.acquire_seal_lock()?;
-                let r = (|| -> Result<()> {
-                    self.publish_loose_bytes_locked(digest, data, kind_hint)?;
-                    self.record_published_in_index_locked(
-                        &[],
-                        &[(*digest, data.len() as u64, kind_hint)],
-                        &BTreeSet::new(),
-                        &BTreeSet::new(),
-                        &[],
-                        false,
-                    )
-                })();
-                guard.release();
-                r?;
-            } else {
-                let (enc, pay) = compress_with_bypass(
-                    data,
-                    self.policy.zstd_level(),
-                    self.policy.min_savings_pct(),
-                )?;
-                let entry =
-                    PackInputEntry::new(*digest, pay, data.len() as u64, kind_hint, enc, None, 0)?;
-                let guard = self.acquire_seal_lock()?;
-                let r = (|| -> Result<()> {
-                    let sealed = self.seal_pack_batches_locked(&[vec![entry]], true)?;
-                    let new_ver = if data.starts_with(b"\x86\x44SRV1")
-                        && let Ok(v) = Version::decode(data)
-                    {
-                        vec![(*digest, v)]
-                    } else {
-                        Vec::new()
-                    };
-                    self.record_published_in_index_locked(
-                        &sealed,
-                        &[],
-                        &BTreeSet::new(),
-                        &BTreeSet::new(),
-                        &new_ver,
-                        false,
-                    )
-                })();
-                guard.release();
-                r?;
-            }
-            Ok(())
-        })();
-
+        let res = work();
         let _ = self.tier.remove(&lease_rel, None);
+        res
+    }
+
+    fn with_seal_lock(&self, work: impl FnOnce() -> Result<()>) -> Result<()> {
+        let guard = self.acquire_seal_lock()?;
+        let res = work();
+        guard.release();
         res
     }
 
@@ -3201,32 +3224,31 @@ impl ObjectEngine {
             })
     }
 
-    fn save_fetched(
-        &self,
-        digest: &[u8; DIGEST_SIZE],
-        data: &[u8],
-        kind_hint: u8,
-        save: SaveFetched,
-    ) -> Result<()> {
-        match self.persist_fetched_object(digest, data, kind_hint) {
-            Err(err @ StoreError::ErasedObject { .. }) => Err(err),
-            Err(_) if save == SaveFetched::IfPossible => Ok(()),
-            other => other,
-        }
-    }
-
-    /// Ask each source for `digest` in order, and store and return the first verified copy.
-    ///
-    /// A source that fails does not keep the next one from being asked. Without a copy the
-    /// result is the last corrupt answer, else [`StoreError::Unreachable`] if a source did
-    /// not answer, else [`StoreError::MissingObject`]. A denied request ends the search, and
-    /// so does a source that is this store.
-    fn fetch_from_sources(
+    fn fetch_and_save(
         &self,
         digest: &[u8; DIGEST_SIZE],
         grant: Option<&Grant>,
         save: SaveFetched,
     ) -> Result<Vec<u8>> {
+        let (data, kind_hint) = self.fetch_from_sources(digest, grant)?;
+        match self.persist_fetched_object(digest, &data, kind_hint) {
+            Err(err @ StoreError::ErasedObject { .. }) => Err(err),
+            Err(err) if save == SaveFetched::Required => Err(err),
+            _ => Ok(data),
+        }
+    }
+
+    /// Ask each source for `digest` in order, and return the first verified copy and its label.
+    ///
+    /// A source that fails does not keep the next one from being asked. Without a copy the
+    /// result is the last corrupt answer, else [`StoreError::Unreachable`] if a source did
+    /// not answer, else [`StoreError::MissingObject`]. A denied request ends the search, and
+    /// so does a source that is this store.
+    pub(crate) fn fetch_from_sources(
+        &self,
+        digest: &[u8; DIGEST_SIZE],
+        grant: Option<&Grant>,
+    ) -> Result<(Vec<u8>, u8)> {
         let key = self.loose_key(digest);
         let mut failures = SourceFailures::default();
 
@@ -3252,8 +3274,8 @@ impl ObjectEngine {
                     &mut failures,
                 )? {
                     PackSearch::Found(data, kind_hint) => {
-                        self.save_fetched(digest, &data, kind_hint.max(kind_hint_of(&data)), save)?;
-                        return Ok(data);
+                        let kind_hint = kind_hint.max(kind_hint_of(&data));
+                        return Ok((data, kind_hint));
                     }
                     PackSearch::Absent => {}
                     PackSearch::Stale => is_stale = true,
@@ -3262,8 +3284,8 @@ impl ObjectEngine {
             }
             match source.get_at_most(&key, self.limits.sources.object_bytes, grant) {
                 Ok(data) if &self.digest_of(&data)? == digest => {
-                    self.save_fetched(digest, &data, kind_hint_of(&data), save)?;
-                    return Ok(data);
+                    let kind_hint = kind_hint_of(&data);
+                    return Ok((data, kind_hint));
                 }
                 Ok(_) => {
                     failures.corruption = Some(StoreError::Integrity {
@@ -3293,8 +3315,8 @@ impl ObjectEngine {
                     &mut failures,
                 )?
             {
-                self.save_fetched(digest, &data, kind_hint.max(kind_hint_of(&data)), save)?;
-                return Ok(data);
+                let kind_hint = kind_hint.max(kind_hint_of(&data));
+                return Ok((data, kind_hint));
             }
         }
 
@@ -3370,7 +3392,7 @@ impl ObjectEngine {
         match self.get_local(digest) {
             Ok(data) => Ok(data),
             Err(StoreError::MissingObject { .. }) if !self.sources.is_empty() => {
-                self.fetch_from_sources(digest, grant, save)
+                self.fetch_and_save(digest, grant, save)
             }
             Err(other) => Err(other),
         }
@@ -3525,7 +3547,7 @@ impl ObjectEngine {
         }
 
         // 4. Remote fetch (never range-reading unverified remote sha256 blobs directly).
-        let fetched = self.fetch_from_sources(digest, None, SaveFetched::IfPossible)?;
+        let fetched = self.fetch_and_save(digest, None, SaveFetched::IfPossible)?;
         #[cfg(feature = "fs")]
         let loose_opt = self.local.as_ref().and_then(|lt| {
             let p = self.loose_path_in(lt, digest);

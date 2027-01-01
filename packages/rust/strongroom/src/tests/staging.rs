@@ -13,12 +13,12 @@ use super::*;
 use crate::pack_stage::{PackStage, encode_entry};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-const MIB: usize = 1 << 20;
+pub(super) const MIB: usize = 1 << 20;
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let name = format!("livery-sr-staging-{tag}-{}-{seq}", std::process::id());
         let dir = std::env::temp_dir().join(name);
@@ -35,7 +35,7 @@ impl Drop for TempDir {
 }
 
 /// Bytes that do not compress.
-fn noise(seed: u64, len: usize) -> Vec<u8> {
+pub(super) fn noise(seed: u64, len: usize) -> Vec<u8> {
     let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
     (0..len)
         .map(|_| {
@@ -48,7 +48,7 @@ fn noise(seed: u64, len: usize) -> Vec<u8> {
 }
 
 /// Options with a pack target of 1 MiB.
-fn small_packs() -> StoreOptions {
+pub(super) fn small_packs() -> StoreOptions {
     StoreOptions {
         policy: StoragePolicy::new(65_536, MIB as u64, 5, 3, NamespaceConfig::default(), None)
             .unwrap(),
@@ -57,12 +57,12 @@ fn small_packs() -> StoreOptions {
     }
 }
 
-fn store_at(tmp: &TempDir, name: &str, options: &StoreOptions) -> Store {
+pub(super) fn store_at(tmp: &TempDir, name: &str, options: &StoreOptions) -> Store {
     Store::create(tmp.0.join(name), Algorithm::Sha256, options).unwrap()
 }
 
 /// Stage `data` in chunks that are mostly above the pack threshold.
-fn put_chunked(batch: &mut WriteBatch<'_>, data: &[u8]) -> Result<Digest> {
+pub(super) fn put_chunked(batch: &mut WriteBatch<'_>, data: &[u8]) -> Result<Digest> {
     let mut reader = Cursor::new(data);
     batch
         .put_chunked_stream(&mut reader, 65_536, 131_072, 262_144)
@@ -92,11 +92,11 @@ fn staged_files(store: &Store) -> Vec<PathBuf> {
     files_in(&store.root().join("index/writers"), ".part")
 }
 
-fn pack_files(store: &Store) -> Vec<PathBuf> {
+pub(super) fn pack_files(store: &Store) -> Vec<PathBuf> {
     files_in(&store.root().join("objects/pack"), ".pack")
 }
 
-fn loose_count(store: &Store) -> usize {
+pub(super) fn loose_count(store: &Store) -> usize {
     files_in(&store.root().join("objects/sha256"), "")
         .iter()
         .map(|dir| files_in(dir, "").len())

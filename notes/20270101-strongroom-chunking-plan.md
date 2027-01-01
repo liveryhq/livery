@@ -1,6 +1,6 @@
 # Strongroom chunking: FastCDC 2020 cuts, nested recipes, packed chunks
 
-Status: active
+Status: complete
 
 Makes large files practical in `packages/rust/strongroom`. Three faults in
 `livery-strongroom` `0.1.0` are measured and fixed here:
@@ -195,6 +195,40 @@ Depends on: Phase 2
 - `coverage.report` lists no line that this phase added or changed.
 - `fm check` exits 0.
 
+### Phase 4: Fetched chunks saved together
+
+Status: landed
+Depends on: Phase 3
+
+#### Deliverables
+
+- `src/fetched_parts.rs`: before a checkout writes a chunked file, it fetches the chunks and
+  recipes that are missing here and saves them in packs, one pack at a time. A recipe is
+  saved no later than what it names, so a sweep in between keeps the chunks.
+- When saving fails, the checkout goes on and reads each chunk from the source, as before.
+- `spec/layout.md`: the rule.
+
+Not covered: chunks are still requested one after another, and a read of a chunked file
+through `ObjectReader` still saves each chunk that it fetches alone.
+
+#### Acceptance
+
+- [x] `fm -C=<worktree> test packages/rust/strongroom` exits 0 with tests that: count no
+      loose file and few packs after a checkout through a source, keep what was fetched
+      before a failure, check out while the store cannot save, and leave an erased chunk
+      erased.
+- [x] `fm -C=<worktree> coverage.report packages/rust/strongroom` lists no uncovered line
+      that this phase added or changed.
+- [x] `fm -C=<worktree> check` exits 0.
+
+#### Audit
+
+2027-01-01, macOS arm64, worktree `fix/strongroom-fetch-chunks-together`:
+
+- A 64 MiB file checked out through a folder source takes 0.49 s and leaves 8 files in
+  `objects/` at the default durability. It took 18.6 s and left 1,035 files before, of which
+  `compact` kept 743.
+
 ## Temporary, replaced by
 
 | Scaffold | Replaced by | Status |
@@ -247,14 +281,9 @@ Depends on: Phase 2
   maximum to the average were not measured.
 - **2027-01-01, Willem:** The three phases land through the merge queue. The fetch of
   missing chunks (Open, item 1) is a pull request of its own.
+- **2027-01-01, Willem:** The fetch of missing chunks is fixed in a pull request of its own,
+  as Phase 4.
 
 ## Open
 
-1. **Chunks fetched by themselves (Owner: Willem):** a checkout or read that misses chunks
-   fetches them one at a time and stores each alone: a loose file above `pack_threshold`,
-   otherwise a pack with one object. Each one takes a lease, the seal lock and an index
-   update. A 64 MiB file checked out through a folder source takes 18.6 s and leaves 1,035
-   files in `objects/` at the default durability (1.0 s with durability `os`). `compact`
-   then leaves 743, because it does not pack loose files. The same file through one
-   exported pack takes 0.7 s and leaves 2 files. The proposed fix: a checkout collects the
-   missing chunks of a recipe in a `PackStage` and publishes them together.
+None.
