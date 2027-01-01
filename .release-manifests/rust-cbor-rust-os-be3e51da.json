@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "mined-at": "6a92ffa852f7433898946db3b3f8b4cadc86c447",
+ "members": [
+  {
+   "dir": "rust/os",
+   "name": "livery-os",
+   "version": "0.1.1"
+  },
+  {
+   "dir": "rust/cbor",
+   "name": "livery-cbor",
+   "version": "0.4.1"
+  },
+  {
+   "dir": "rust/strongroom",
+   "name": "livery-strongroom",
+   "version": "0.1.0"
+  }
+ ]
+}

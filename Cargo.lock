@@ -276,7 +276,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "livery-cbor"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "livery-cbor-native"
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "livery-os"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",
