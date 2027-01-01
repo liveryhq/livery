@@ -22,8 +22,9 @@ measurer leaves its parts itself.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -38,7 +39,7 @@ from livery.extensions.coverage._format import (
     encode,
 )
 from livery.footman import fail
-from livery.workshop import Query
+from livery.workshop import Query, answer
 
 if TYPE_CHECKING:
     from livery.workshop import Package
@@ -119,6 +120,56 @@ def reduced(
         return call()
     except ValueError as error:
         fail(f"coverage: {source} refuses: {error}")
+
+
+def reductions(
+    root: Path, asked: Sequence[Mapping[str, Any]], *, but: Collection[str] = ()
+) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    """Each listed reduction's measurer, and its part for every unit in *asked*.
+
+    *but* names the measurers to leave out, because the caller already has
+    their parts. A reduction that answers another number of parts, or a part
+    of another unit, stops the caller.
+    """
+    for name, reduction in sorted(answer(root, MEASURERS).items()):
+        if name in but:
+            continue
+        source = f"the {name} reduction of this leg's data"
+        raw = reduced(partial(reduction.leg, root, asked), source)
+        if len(raw) != len(asked):
+            fail(
+                f"coverage: {source} returned {len(raw)} part(s) for {len(asked)}"
+                " suite(s); it returns one part per suite"
+            )
+        for request, part in zip(asked, raw, strict=True):
+            named = part.get("unit")
+            if isinstance(named, str) and named != request["unit"]:
+                fail(
+                    f"coverage: {source} answered a part of {named} for"
+                    f" {request['unit']}; it answers one part per suite, in the"
+                    " order asked"
+                )
+        yield name, raw
+
+
+def other_parts(
+    root: Path, asked: Sequence[Mapping[str, Any]], *, but: str
+) -> list[list[dict[str, Any]]]:
+    """For each unit in *asked*, what every measurer except *but* read of it.
+
+    A test step that stores a unit's coverage itself reads its own data and
+    asks here for the rest: a python test file that imports a compiled module
+    is measured by the module's measurer as well. A part that names no file is
+    left out.
+    """
+    found: list[list[dict[str, Any]]] = [[] for _ in asked]
+    if not asked or not (root / "workshop.toml").is_file():
+        return found
+    for _name, raw in reductions(root, asked, but=(but,)):
+        for held, part in zip(found, raw, strict=True):
+            if part.get("files"):
+                held.append(part)
+    return found
 
 
 def is_python_package(package: Package) -> bool:

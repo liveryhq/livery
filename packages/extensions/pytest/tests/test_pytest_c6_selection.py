@@ -461,8 +461,9 @@ def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_sele
     )
     stale_dir = _coverage.item_coverage_dir(repo, item_a)
     stale_dir.mkdir(parents=True, exist_ok=True)
-    stale = stale_dir / ".coverage.stale"
-    stale.write_text("old", encoding="utf-8")
+    stale = (stale_dir / ".coverage.stale", stale_dir / "rust-1-2_0.profraw")
+    for left in stale:
+        left.write_text("old", encoding="utf-8")
 
     env = dict(os.environ)
     env[_coverage.METER] = str(repo / ".coveragerc")
@@ -474,7 +475,7 @@ def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_sele
         record=False,
     )
     assert [o.verdict for o in outcomes] == ["green", "green"]
-    assert not stale.exists()
+    assert not any(left.exists() for left in stale)
     ran = read_ran_items(repo)
     assert set(ran.ran) == {item_a, item_b}
     assert all(len(fp) == 64 for fp in ran.ran.values())

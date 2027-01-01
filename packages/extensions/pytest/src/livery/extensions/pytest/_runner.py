@@ -2016,8 +2016,10 @@ def run_items(
         for item in to_run:
             cov_dir = item_coverage_dir(root, item)
             cov_dir.mkdir(parents=True, exist_ok=True)
-            for stale in cov_dir.glob(f"{DATA_FILE}*"):
-                stale.unlink(missing_ok=True)
+            # What an earlier run reached is no measurement of this one.
+            for pattern in (f"{DATA_FILE}*", "*.profraw"):
+                for stale in cov_dir.glob(pattern):
+                    stale.unlink(missing_ok=True)
             (cov_dir / ITEM_MARKER).write_text(item, encoding="utf-8")
             item_cov_files[item] = cov_dir / DATA_FILE
 
@@ -2506,15 +2508,21 @@ def _reduce_item_coverage_parts(
     outcomes: Sequence[ItemOutcome],
     packages: Sequence[Package],
 ) -> dict[str, bytes]:
-    """Reduce per-item coverage.py data to stored ``UnitResult.parts['coverage']``."""
+    """Reduce per-item coverage data to stored ``UnitResult.parts['coverage']``.
+
+    An item's parts are all its coverage: nothing measures it again after the
+    engine stored them, so each other listed measurer's part joins
+    coverage.py's here.
+    """
     from livery.extensions.pytest._coverage import (
+        MEASURER,
         _file_reached,
         _load_coverage_data,
         _unit_arcs,
     )
 
     try:
-        from livery.extensions.coverage import stored_part
+        from livery.extensions.coverage import other_parts, stored_part
     except ImportError:  # pragma: no cover
         return {}
 
@@ -2531,7 +2539,8 @@ def _reduce_item_coverage_parts(
         return {}
 
     reducer = _Reducer(root)
-    parts_by_item: dict[str, bytes] = {}
+    requests: list[dict[str, Any]] = []
+    own_parts: list[dict[str, Any]] = []
     for idx, outcome in enumerate(collected):
         measured = item_files.get(outcome.item)
         if not measured:
@@ -2555,9 +2564,15 @@ def _reduce_item_coverage_parts(
         if not named and files:
             reached = _file_reached(files, name)
             named = True
-        raw_part = reducer.part_from_arcs(name, files, reached if named else None)
-        parts_by_item[outcome.item] = stored_part(raw_part, source=outcome.item)
-    return parts_by_item
+        requests.append(unit_req)
+        own_parts.append(
+            reducer.part_from_arcs(name, files, reached if named else None)
+        )
+    beside = other_parts(root, requests, but=MEASURER)
+    return {
+        request["unit"]: stored_part(own, *more, source=request["unit"])
+        for request, own, more in zip(requests, own_parts, beside, strict=True)
+    }
 
 
 def ci_item_runner(

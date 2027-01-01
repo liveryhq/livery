@@ -10,7 +10,7 @@ import pytest
 
 from extensions_coverage_meter import part, stored_unit
 from livery import git
-from livery.extensions.coverage import _leg, _record, _union
+from livery.extensions.coverage import _leg, _parts, _record, _union
 from livery.workshop import LegScope, Package, RunContext
 from livery.workshop_sdk import bind_host
 from livery.workshop_sdk.testing import MemoryHost
@@ -277,3 +277,16 @@ def test_a_host_that_names_no_items_leaves_the_measurers_parts(
 
 def test_no_unit_asks_no_reduction(tmp_path: Path) -> None:
     assert _leg._reduced_parts(tmp_path, (), ()) == []
+
+
+def test_no_unit_or_no_contract_asks_no_measurer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def asked(*_args: object) -> dict[str, object]:
+        raise AssertionError("no measurer is asked")
+
+    monkeypatch.setattr(_parts, "answer", asked)
+    one = {"unit": "tests/test_a.py", "tests": "tests/test_a.py::"}
+    assert _parts.other_parts(tmp_path, [one], but="arcs") == [[]]
+    (tmp_path / "workshop.toml").write_text("")
+    assert _parts.other_parts(tmp_path, [], but="arcs") == []

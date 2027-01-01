@@ -305,6 +305,65 @@ def test_data_that_already_names_its_file_is_read_by_that_name(
     assert set(part.files["mod.py"].executed) == {1, 2}
 
 
+def test_a_file_keeps_what_every_other_measurer_read_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coverage import CoverageData
+
+    from livery.extensions.coverage import Reading, _format, _parts, build_part
+    from livery.extensions.pytest._coverage import (
+        DATA_FILE,
+        MEASURER,
+        item_coverage_dir,
+    )
+
+    (tmp_path / "workshop.toml").write_text('[workspace]\nname = "acme"\n')
+    (tmp_path / "mod.py").write_text("A = 1\n")
+    (tmp_path / "lib.rs").write_text("fn one() {}\n")
+    reaches, plain = "tests/test_native.py", "tests/test_plain.py"
+    for item in (reaches, plain):
+        held = item_coverage_dir(tmp_path, item)
+        held.mkdir(parents=True)
+        data = CoverageData(basename=str(held / f"{DATA_FILE}.one"))
+        data.set_context(item)
+        data.add_arcs({str(tmp_path / "mod.py"): [(-1, 1)]})
+        data.close()
+
+    class Compiled:
+        def leg(self, root: Path, units: Any) -> list[dict[str, Any]]:
+            # Both files ran; the compiled module was reached by one of them.
+            return [
+                build_part(
+                    root,
+                    unit["unit"],
+                    {"lib.rs": Reading({1: 3})} if unit["unit"] == reaches else {},
+                    "llvm",
+                )
+                for unit in units
+            ]
+
+    class Own:
+        def leg(self, _root: Path, _units: Any) -> list[dict[str, Any]]:
+            raise AssertionError("the step reduces its own measurer's data itself")
+
+    monkeypatch.setattr(
+        _parts, "answer", lambda *_a: {MEASURER: Own(), "compiled": Compiled()}
+    )
+    stored = _runner._reduce_item_coverage_parts(
+        tmp_path, (_outcome(reaches), _outcome(plain)), ()
+    )
+
+    def files(item: str) -> list[set[str]]:
+        held = json.loads(stored[item])
+        return [
+            set(_format.from_stored(part, held["facts"], source=item).files)
+            for part in held["parts"]
+        ]
+
+    assert files(reaches) == [{"mod.py"}, {"lib.rs"}]
+    assert files(plain) == [{"mod.py"}]
+
+
 def test_a_read_set_with_unrecorded_reads_keeps_a_fallback_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

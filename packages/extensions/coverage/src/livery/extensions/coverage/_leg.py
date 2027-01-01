@@ -15,7 +15,6 @@ import gzip
 import json
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -30,7 +29,7 @@ from livery.extensions.coverage._format import (
 )
 from livery.extensions.coverage._record import _host_parts_op
 from livery.footman import fail
-from livery.workshop import WORKSPACE_TESTS, answer
+from livery.workshop import WORKSPACE_TESTS
 
 if TYPE_CHECKING:
     from livery.extensions.coverage._record import Unit
@@ -506,20 +505,13 @@ def _reduced_parts(
     root: Path, packages: tuple[Package, ...], units: Sequence[CoverageUnit]
 ) -> list[Part]:
     """The parts the listed reductions make of the leg's data, for *units*."""
-    from livery.extensions.coverage._parts import MEASURERS, reduced
+    from livery.extensions.coverage._parts import reductions
 
     if not units:
         return []
     asked = [request_for(packages, unit) for unit in units]
     found: list[Part] = []
-    for name, reduction in sorted(answer(root, MEASURERS).items()):
-        source = f"the {name} reduction of this leg's data"
-        raw = reduced(partial(reduction.leg, root, asked), source)
-        if len(raw) != len(asked):
-            fail(
-                f"coverage: {source} returned {len(raw)} part(s) for {len(asked)}"
-                " suite(s); it returns one part per suite"
-            )
+    for name, raw in reductions(root, asked):
         decode_cache = DecodeCache()
         for unit, item in zip(units, raw, strict=True):
             try:
@@ -530,12 +522,6 @@ def _reduced_parts(
                 )
             except PartError as error:
                 fail(f"coverage: {error}")
-            if part.unit != unit.path:
-                fail(
-                    f"coverage: {source} answered a part of {part.unit} for"
-                    f" {unit.path}; it answers one part per suite, in the order"
-                    " asked"
-                )
             found.append(part)
     return found
 

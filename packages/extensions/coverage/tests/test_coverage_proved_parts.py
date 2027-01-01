@@ -525,7 +525,7 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
             return {"arcs": _FakeMeasurer(calls)}
         return orig_answer(target, query)
 
-    monkeypatch.setattr(coverage_leg, "answer", _fake_answer)
+    monkeypatch.setattr(coverage_parts, "answer", _fake_answer)
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
 
     # Verify expand_units deduplication, empty fallback, request_for, and sharding.
@@ -1091,7 +1091,7 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
             return {"arcs": _FakeMeasurer()}
         return orig_answer(target, query)
 
-    monkeypatch.setattr(coverage_leg, "answer", _fake_answer)
+    monkeypatch.setattr(coverage_parts, "answer", _fake_answer)
 
     # 1. Seed proved/main/<leg> vouching for both base items before checkout_time.
     when_before = (datetime.now(UTC) - timedelta(minutes=10)).isoformat(
@@ -1688,7 +1688,7 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
             return {"arcs": _RefusingArcs()}
         return orig_answer(target, query)
 
-    monkeypatch.setattr(coverage_leg, "answer", _fake_answer)
+    monkeypatch.setattr(coverage_parts, "answer", _fake_answer)
 
     # Write native part left by test.nextest for core-rs; leave zero .coverage.* files.
     native_dir = work / coverage_parts.PARTS / "llvm-cov"
