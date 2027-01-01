@@ -8,18 +8,19 @@ use sha2::{Digest as _, Sha256};
 use crate::error::{FormatErrorKind, Result, StoreError};
 
 /// Minimum chunk size (`4 KiB`) enforced for both `fixed` and `fastcdc`.
-pub const MIN_FIXED_CHUNK: usize = 4096;
-/// Default `fixed` chunk size (`64 KiB`).
-pub const DEFAULT_FIXED_CHUNK: usize = 65_536;
+pub(crate) const MIN_FIXED_CHUNK: usize = 4096;
 /// Default normalized `fastcdc` minimum chunk size (`16 KiB`).
-pub const DEFAULT_FASTCDC_MIN: usize = 16_384;
+#[cfg(feature = "fs")]
+pub(crate) const DEFAULT_FASTCDC_MIN: usize = 16_384;
 /// Default normalized `fastcdc` average chunk size (`64 KiB`).
-pub const DEFAULT_FASTCDC_AVG: usize = 65_536;
+#[cfg(feature = "fs")]
+pub(crate) const DEFAULT_FASTCDC_AVG: usize = 65_536;
 /// Default normalized `fastcdc` maximum chunk size (`256 KiB`).
-pub const DEFAULT_FASTCDC_MAX: usize = 262_144;
+#[cfg(feature = "fs")]
+pub(crate) const DEFAULT_FASTCDC_MAX: usize = 262_144;
 
 /// Largest `fastcdc` average chunk size (`4 MiB`).
-pub const MAX_FASTCDC_AVG: usize = 4_194_304;
+pub(crate) const MAX_FASTCDC_AVG: usize = 4_194_304;
 
 /// Gear table: entry `b` is the first 8 bytes, big-endian, of the MD5 digest of byte `b`
 /// repeated 64 times.

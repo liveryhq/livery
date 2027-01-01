@@ -50,7 +50,7 @@ use crate::tree::{
 /// Marker filename written at the root of every materialised view.
 pub const VIEW_MARKER_NAME: &str = ".strongroom-view";
 /// Legacy Windows `MAX_PATH` threshold (`260`) reported in [`ViewStats::over_limit`].
-pub const WINDOWS_MAX_PATH: usize = 260;
+pub(crate) const WINDOWS_MAX_PATH: usize = 260;
 
 /// Prefix of the directory inside a view where an update stages new files and keeps the
 /// replaced ones until it is done. An interrupted update leaves it behind.
@@ -415,7 +415,8 @@ pub struct ViewStats {
     pub parked: usize,
     /// Mapping from logical relative path to `%XX`-escaped on-disk relative path.
     pub escaped: BTreeMap<String, String>,
-    /// Relative on-disk paths whose full destination exceeded [`WINDOWS_MAX_PATH`] (`260`).
+    /// Relative on-disk paths whose full destination exceeded `260` bytes, the limit
+    /// that Windows has by default.
     pub over_limit: Vec<String>,
 }
 

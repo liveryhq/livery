@@ -15,14 +15,16 @@ use std::time::{Duration, SystemTime};
 
 use livery_cbor::{Value, Writer};
 use livery_os::remove_sealed_all;
-use livery_strongroom::internals::pad_len_8;
+use livery_strongroom::internals::{
+    Encoding, KIND_HINT_BLOB, MAGIC_PACK, PACK_HEADER_SIZE, compute_digest_bytes, diff3_text_merge,
+    pad_len_8,
+};
 use livery_strongroom::{
-    Algorithm, CollectOptions, CompactOptions, Digest, DurabilityMode, Encoding, EntryKind,
-    ExportOptions, FillPolicy, FolderSource, HistoryMode, KIND_HINT_BLOB, MAGIC_PACK, MergeMode,
-    MergeOptions, MutationMode, Namespace, NamespaceConfig, ObjectState, PACK_HEADER_SIZE, Profile,
-    RefCommitOptions, RefExpect, Source, StatusOptions, StoragePolicy, Store, StoreOptions,
-    Subject, SubjectKind, SweepOptions, Tree, TreeEntry, Version, ViewOptions, WriteBatch,
-    compute_digest_bytes, diff3_text_merge,
+    Algorithm, CollectOptions, CompactOptions, Digest, DurabilityMode, EntryKind, ExportOptions,
+    FillPolicy, FolderSource, HistoryMode, MergeMode, MergeOptions, MutationMode, Namespace,
+    NamespaceConfig, ObjectState, Profile, RefCommitOptions, RefExpect, Source, StatusOptions,
+    StoragePolicy, Store, StoreOptions, Subject, SubjectKind, SweepOptions, Tree, TreeEntry,
+    Version, ViewOptions, WriteBatch,
 };
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -1412,7 +1414,7 @@ fn scrub_bypasses_plain_cache_and_reports_multiple_corrupt_packs() {
 #[cfg(feature = "http")]
 #[test]
 fn http_relative_redirect_with_url_in_query_string_resolves_to_same_origin() {
-    use livery_strongroom::{HttpMethod, fetch_url};
+    use livery_strongroom::internals::fetch_url;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -1454,7 +1456,6 @@ fn http_relative_redirect_with_url_in_query_string_resolves_to_same_origin() {
     let tmo = Duration::from_secs(3);
     let mut resp = fetch_url(
         &format!("http://{addr}/start"),
-        HttpMethod::Get,
         tmo,
         tmo,
         &[("Authorization".to_owned(), "Bearer secret-tok".to_owned())],

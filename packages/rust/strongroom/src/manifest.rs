@@ -10,7 +10,7 @@ use crate::escape::Profile;
 /// Filename of the store root manifest.
 pub const MANIFEST_NAME: &str = "strongroom.cbor";
 /// Supported on-disk Strongroom layout version (`1`).
-pub const LAYOUT_VERSION: u64 = 1;
+pub(crate) const LAYOUT_VERSION: u64 = 1;
 
 /// Most bytes read from another place as a manifest. A manifest has about 100.
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -33,7 +33,7 @@ pub struct Manifest {
 
 impl Manifest {
     /// Construct a validated [`Manifest`].
-    pub fn new(
+    pub(crate) fn new(
         algorithm: Algorithm,
         layout: u64,
         store_id: [u8; STORE_ID_SIZE],

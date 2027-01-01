@@ -51,87 +51,57 @@ pub use livery_cbor::{CodecError, Value};
 #[cfg(feature = "fs")]
 pub use livery_os::OsError;
 
-pub use annotation::{
-    Annotation, AnnotationRule, MAGIC_ANNOTATION, resolve_annotation_claims, validate_prefix,
-};
+pub use annotation::{Annotation, AnnotationRule, MAGIC_ANNOTATION, resolve_annotation_claims};
 pub use batch::WriteBatch;
-pub use bundle::{DEFAULT_MAX_DELTA_BASE_BYTES, ExportOptions, ImportReport};
-pub use chunkers::{
-    DEFAULT_FASTCDC_AVG, DEFAULT_FASTCDC_MAX, DEFAULT_FASTCDC_MIN, DEFAULT_FIXED_CHUNK,
-    FastCdcStream, MAX_FASTCDC_AVG, MIN_FIXED_CHUNK, fastcdc_chunks, fixed_chunks,
-};
-pub use compact::{CompactOptions, CompactReport, DEFAULT_DELTA_WINDOW, DEFAULT_DICT_SIZE};
-pub use compression::{DEFAULT_MAX_PACK_ENTRY_BYTES, Encoding, MAX_DELTA_WINDOW_BYTES};
-pub use diff::{DiffOptions, TreeDiffEntry, normalize_sparse_paths};
-pub use digest::{
-    Algorithm, BAO_CHUNK_LEN, DIGEST_SIZE, Digest, STORE_ID_SIZE, compute_digest_bytes,
-    digest_stream,
-};
+pub use bundle::{ExportOptions, ImportReport};
+pub use compact::{CompactOptions, CompactReport};
+pub use diff::{DiffOptions, TreeDiffEntry};
+pub use digest::{Algorithm, DIGEST_SIZE, Digest, STORE_ID_SIZE, digest_stream};
 
 /// Compute the content [`Digest`] of `data` under `algorithm`.
 #[inline]
 pub fn digest_of(data: &[u8], algorithm: Algorithm) -> Result<Digest> {
     digest::digest_of(data, algorithm)
 }
-#[cfg(feature = "blake3")]
-pub use digest::{Blake3OutboardState, build_bao_outboard, verify_bao_slice};
 pub use error::{FormatErrorKind, Result, StoreError};
-pub use escape::{
-    NAME_BUDGET, Profile, escape_name, escape_name_bytes, escape_siblings, unescape_name,
-    validate_name,
-};
+pub use escape::{Profile, escape_siblings, unescape_name};
 #[cfg(feature = "http")]
-pub use http::{
-    DEFAULT_HTTP_TIER_TIMEOUT, FetchedResponse, HttpMethod, HttpTier, HttpTierOptions,
-    MAX_HTTP_REDIRECTS, fetch_url,
-};
-pub use manifest::{LAYOUT_VERSION, MANIFEST_NAME, Manifest};
+pub use http::{HttpTier, HttpTierOptions};
+pub use manifest::{MANIFEST_NAME, Manifest};
 pub use map::Map;
-pub use merge::{DirKind, MAX_TEXT_MERGE_BYTES, MergeOptions, MergeResult, diff3_text_merge};
+pub use merge::{DirKind, MergeOptions, MergeResult};
 #[cfg(feature = "fs")]
 pub use objects::BackingSlice;
-pub use objects::{
-    ClockFn, EvictScope, KIND_HINT_BLOB, KIND_HINT_STRUCTURED, ObjectLocation, ObjectReader,
-    ObjectStat, STREAM_CHUNK_SIZE,
-};
-pub use pack::{MAGIC_IDX, MAGIC_PACK, MAX_PACK_REF_DEPTH, PACK_FLAG_THIN, PACK_HEADER_SIZE};
+pub use objects::{EvictScope, ObjectLocation, ObjectReader, ObjectStat};
 pub use policy::{
-    DEFAULT_CHUNK_THRESHOLD, DEFAULT_MIN_SAVINGS_PCT, DEFAULT_PACK_TARGET, DEFAULT_PACK_THRESHOLD,
-    DEFAULT_ZSTD_LEVEL, DurabilityMode, HistoryMode, MergeMode, MutationMode, NamespaceConfig,
+    DEFAULT_CHUNK_THRESHOLD, DurabilityMode, HistoryMode, MergeMode, MutationMode, NamespaceConfig,
     StoragePolicy,
 };
-pub use prolly::{
-    DEFAULT_BOUNDARY_MASK, MAGIC_PROLLY, MAX_PROLLY_LEVEL, MapKind, validate_ref_key,
-};
+pub use prolly::{MAGIC_PROLLY, MapKind};
 pub use prolly_map::{DiffEntry, DiffKind, MapMutation};
 pub use records::{
     Subject, SubjectKind, TierListing, Tombstone, ViewConflict, ViewMarker, ViewRecord,
     ViewSettings,
 };
-pub use refs::{
-    DEFAULT_REF_LOCK_TIMEOUT, NamespaceOp, RefCandidate, RefCommitOptions, RefEntry, RefExpect,
-};
-pub use store::{Landed, Namespace, ObjectState, ProgressSink, ScrubReport, Store, StoreOptions};
-pub use sweep::{DEFAULT_GRACE_NS, LEASE_CLOCK_SKEW_NS, SweepOptions, SweepReport};
+pub use refs::{NamespaceOp, RefCandidate, RefCommitOptions, RefEntry, RefExpect};
+pub use store::{Namespace, ObjectState, ProgressSink, ScrubReport, Store, StoreOptions};
+pub use sweep::{SweepOptions, SweepReport};
+#[cfg(feature = "fs")]
+pub use tier::{FillPolicy, FolderSource, LocalTier};
 pub use tier::{
-    DEFAULT_COALESCE_GAP, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_ORIGIN_BYTES,
-    DEFAULT_MAX_SOURCE_INDEX_BYTES, DEFAULT_MAX_SOURCE_OBJECT_BYTES, DEFAULT_TRANSFER_TIMEOUT,
     Grant, HttpSource, MemoryTier, ObjectMeta, OriginHint, Source, SourceLimits, Tier,
     TierCapabilities, TierReadRequest, TierWrite, validate_tier_key,
 };
-#[cfg(feature = "fs")]
-pub use tier::{FillPolicy, FolderSource, LocalTier};
 pub use tree::{
     ConflictTerm, EntryKind, EntryRef, MAGIC_TREE, MAX_FLAT_TREE_BYTES, MAX_FLAT_TREE_ENTRIES,
-    SimplifiedConflict, Tree, TreeEntry, TreeRef, check_symlink_target, simplify_conflict_terms,
-    validate_conflict_terms,
+    Tree, TreeEntry, TreeRef,
 };
 pub use version::{MAGIC_VERSION, Version};
 #[cfg(feature = "fs")]
 pub use views::{
     CollectOptions, CollectedTree, ConflictChoice, DiskEntryKind, FilterDecision, GlobWalkFilter,
     QuarantinedPath, StatusOptions, UnescapeMode, VIEW_MARKER_NAME, View, ViewOptions, ViewStats,
-    ViewStatus, WINDOWS_MAX_PATH, WalkFilter,
+    ViewStatus, WalkFilter,
 };
 
 /// Parts that the tests of this crate reach from outside.
@@ -139,6 +109,8 @@ pub use views::{
 /// Nothing here belongs to the public API: any release can change or remove it.
 #[doc(hidden)]
 pub mod internals {
+    pub use crate::chunkers::{FastCdcStream, fastcdc_chunks, fixed_chunks};
+    pub use crate::compression::Encoding;
     pub use crate::compression::{
         clear_compression_caches, compress_default_bypass, compress_with_bypass, decompress_zstd,
         decompress_zstd_delta, decompress_zstd_dict,
@@ -147,10 +119,24 @@ pub mod internals {
     pub use crate::compression::{
         compress_zstd, compress_zstd_delta, compress_zstd_dict, train_dictionary,
     };
+    pub use crate::digest::compute_digest_bytes;
+    #[cfg(feature = "blake3")]
+    pub use crate::digest::{build_bao_outboard, verify_bao_slice};
     pub use crate::digest::{crc32_ieee, crc32c};
+    pub use crate::escape::{escape_name, escape_name_bytes};
+    #[cfg(feature = "http")]
+    pub use crate::http::{FetchedResponse, fetch_url};
+    pub use crate::merge::diff3_text_merge;
+    pub use crate::objects::KIND_HINT_BLOB;
+    pub use crate::pack::MAGIC_PACK;
     pub use crate::pack::{ENTRY_ALIGN, FANOUT_BYTES, FANOUT_SIZE, IDX_ROW_SIZE, pad_len_8};
+    pub use crate::pack::{MAX_PACK_REF_DEPTH, PACK_FLAG_THIN, PACK_HEADER_SIZE};
+    pub use crate::policy::{
+        DEFAULT_MIN_SAVINGS_PCT, DEFAULT_PACK_TARGET, DEFAULT_PACK_THRESHOLD, DEFAULT_ZSTD_LEVEL,
+    };
     pub use crate::prolly::{ProllyChildRef, ProllyNodeRef, is_prolly_boundary};
     pub use crate::tier::{FakeTier, FakeTierStats, InjectedFault, coalesce_ranges};
+    pub use crate::tree::{SimplifiedConflict, simplify_conflict_terms};
 }
 
 const _: () = {
@@ -199,7 +185,7 @@ mod kani_proofs {
     };
     use crate::midx::{decode_verified_log_record, encode_verified_log_entry};
     use crate::pack::{build_fanout_from_first_bytes, fanout_bucket_bounds};
-    use crate::prolly::is_prolly_boundary_hash;
+    use crate::prolly::{MAX_PROLLY_LEVEL, is_prolly_boundary_hash};
 
     #[kani::proof]
     #[kani::unwind(10)]

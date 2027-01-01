@@ -102,7 +102,7 @@
   - Skips zero-dead packs of at least three quarters of `policy.pack_target`,
     and a single smaller one when nothing else needs work. Rolls output packs at
     `policy.pack_target`, trains zstd dictionaries, breaks cycles and bounds
-    delta chains to `<= MAX_PACK_REF_DEPTH` (`16`), holds `index/seal.lock`
+    delta chains to at most `16`, holds `index/seal.lock`
     across a final rescan of `refs/*`, `index/views/*`, and live
     `index/writers/*.roots`, refuses tombstoned digests, writes replacement
     `.pack`/`.idx` files durably first, swaps `index/midx` atomically second,

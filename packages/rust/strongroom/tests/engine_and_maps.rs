@@ -20,13 +20,15 @@ use livery_cbor::Value;
 use livery_os::remove_sealed_all;
 #[cfg(feature = "http")]
 use livery_strongroom::EvictScope;
-use livery_strongroom::internals::{FakeTier, InjectedFault, coalesce_ranges};
+use livery_strongroom::internals::{
+    DEFAULT_MIN_SAVINGS_PCT, DEFAULT_ZSTD_LEVEL, FakeTier, InjectedFault, coalesce_ranges,
+};
 use livery_strongroom::{
-    Algorithm, CollectOptions, CompactOptions, DEFAULT_MIN_SAVINGS_PCT, DEFAULT_ZSTD_LEVEL,
-    DiffKind, DirKind, DurabilityMode, FillPolicy, FolderSource, Grant, LocalTier, MapKind,
-    MapMutation, Namespace, NamespaceConfig, ObjectLocation, ObjectState, Profile,
-    RefCommitOptions, RefExpect, Source, StoragePolicy, Store, StoreError, StoreOptions, Subject,
-    SubjectKind, SweepOptions, Tier, TierCapabilities, ViewOptions, validate_tier_key,
+    Algorithm, CollectOptions, CompactOptions, DiffKind, DirKind, DurabilityMode, FillPolicy,
+    FolderSource, Grant, LocalTier, MapKind, MapMutation, Namespace, NamespaceConfig,
+    ObjectLocation, ObjectState, Profile, RefCommitOptions, RefExpect, Source, StoragePolicy,
+    Store, StoreError, StoreOptions, Subject, SubjectKind, SweepOptions, Tier, TierCapabilities,
+    ViewOptions, validate_tier_key,
 };
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -417,7 +419,8 @@ fn http_tier_range_reads_evict_recovery_and_redirect_header_isolation() {
     use std::thread;
     use std::time::Duration;
 
-    use livery_strongroom::{HttpMethod, HttpTier, HttpTierOptions, fetch_url};
+    use livery_strongroom::internals::fetch_url;
+    use livery_strongroom::{HttpTier, HttpTierOptions};
 
     let tmp = TempDir::new("http-tier");
     let origin_dir = tmp.path().join("origin");
@@ -605,7 +608,6 @@ fn http_tier_range_reads_evict_recovery_and_redirect_header_isolation() {
     assert_eq!(
         fetch_url(
             &format!("http://{api_addr}/loop"),
-            HttpMethod::Get,
             Duration::from_secs(2),
             Duration::from_secs(2),
             &[("X-Livery-Grant".to_owned(), "top-secret".to_owned())],

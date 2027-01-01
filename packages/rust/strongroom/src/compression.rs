@@ -20,13 +20,14 @@ use crate::policy::{DEFAULT_MIN_SAVINGS_PCT, DEFAULT_ZSTD_LEVEL};
 /// Default per-entry uncompressed payload ceiling (`256 MiB` on native targets, `32 MiB`
 /// on `wasm32`) enforced before and during pack decompression.
 #[cfg(not(target_arch = "wasm32"))]
-pub const DEFAULT_MAX_PACK_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_PACK_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 /// Default per-entry uncompressed payload ceiling (`32 MiB` on `wasm32`).
 #[cfg(target_arch = "wasm32")]
-pub const DEFAULT_MAX_PACK_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_PACK_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Maximum zstd window size (`16 MiB`, `windowLog = 24`) permitted on `zstd-delta` frames.
-pub const MAX_DELTA_WINDOW_BYTES: u64 = 1 << 24;
+#[cfg(any(not(feature = "zstd"), test))]
+pub(crate) const MAX_DELTA_WINDOW_BYTES: u64 = 1 << 24;
 /// Maximum zstd window size (`64 MiB`, `windowLog = 26`) permitted on standalone/dict frames
 /// in the pure-Rust decoder.
 #[cfg(any(not(feature = "zstd"), test))]
@@ -475,7 +476,7 @@ pub(crate) fn decompress_zstd_bounded(data: &[u8], max_bytes: usize) -> Result<V
     }
 }
 
-/// Decompress a standalone zstd frame (bounded to [`DEFAULT_MAX_PACK_ENTRY_BYTES`]).
+/// Decompress a standalone zstd frame of at most `256 MiB` of content (`32 MiB` on `wasm32`).
 pub fn decompress_zstd(data: &[u8]) -> Result<Vec<u8>> {
     let cap = usize::try_from(DEFAULT_MAX_PACK_ENTRY_BYTES).unwrap_or(usize::MAX);
     decompress_zstd_bounded(data, cap)
@@ -596,8 +597,8 @@ pub(crate) fn decompress_zstd_dict_bounded(
     }
 }
 
-/// Decompress `data` against a trained zstd dictionary `dict_bytes` (bounded to
-/// [`DEFAULT_MAX_PACK_ENTRY_BYTES`]). A malformed dictionary is a `compression_error`.
+/// Decompress `data` against a trained zstd dictionary `dict_bytes`, to at most `256 MiB` of
+/// content (`32 MiB` on `wasm32`). A malformed dictionary is a `compression_error`.
 pub fn decompress_zstd_dict(data: &[u8], dict_bytes: &[u8]) -> Result<Vec<u8>> {
     let cap = usize::try_from(DEFAULT_MAX_PACK_ENTRY_BYTES).unwrap_or(usize::MAX);
     decompress_zstd_dict_bounded(data, dict_bytes, cap)
@@ -661,7 +662,7 @@ pub(crate) fn decompress_zstd_delta_bounded(
 }
 
 /// Decompress a zstd raw-prefix delta frame `data` against `prefix_bytes`
-/// (bounded to `WindowLogMax(24)` = `16 MiB` and [`DEFAULT_MAX_PACK_ENTRY_BYTES`]).
+/// (at most a `16 MiB` window, and `256 MiB` of content or `32 MiB` on `wasm32`).
 pub fn decompress_zstd_delta(data: &[u8], prefix_bytes: &[u8]) -> Result<Vec<u8>> {
     let cap = usize::try_from(DEFAULT_MAX_PACK_ENTRY_BYTES).unwrap_or(usize::MAX);
     decompress_zstd_delta_bounded(data, prefix_bytes, cap)

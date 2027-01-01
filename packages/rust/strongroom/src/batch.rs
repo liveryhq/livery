@@ -908,26 +908,26 @@ impl<'a> WriteBatch<'a> {
     }
 
     /// Stage a validated Strongroom structured CBOR payload (`SRT1`, `SRP1`, `SRV1`,
-    /// `SRR1`, `SRA1`) with [`KIND_HINT_STRUCTURED`] (`1`) and return its [`Digest`].
+    /// `SRR1`, `SRA1`) and return its [`Digest`].
     pub fn put_structured(&mut self, data: &[u8]) -> Result<Digest> {
         crate::bundle::validate_structured_strict(data)?;
         let raw = self.put_raw(data, None, KIND_HINT_STRUCTURED)?;
         Ok(self.engine().wrap_digest(raw))
     }
 
-    /// Encode and stage a flat directory [`Tree`] (`SRT1`) with [`KIND_HINT_STRUCTURED`].
+    /// Encode and stage a flat directory [`Tree`] (`SRT1`).
     pub fn put_tree(&mut self, tree: &Tree) -> Result<Digest> {
         let raw = self.put_raw(&tree.encode()?, None, KIND_HINT_STRUCTURED)?;
         Ok(self.engine().wrap_digest(raw))
     }
 
-    /// Encode and stage a [`Version`] (`SRV1`) with [`KIND_HINT_STRUCTURED`].
+    /// Encode and stage a [`Version`] (`SRV1`).
     pub fn put_version(&mut self, version: &Version) -> Result<Digest> {
         let raw = self.put_raw(&version.encode()?, None, KIND_HINT_STRUCTURED)?;
         Ok(self.engine().wrap_digest(raw))
     }
 
-    /// Encode and stage an [`Annotation`] (`SRA1`) with [`KIND_HINT_STRUCTURED`].
+    /// Encode and stage an [`Annotation`] (`SRA1`).
     pub fn put_annotation(&mut self, annotation: &Annotation) -> Result<Digest> {
         let raw = self.put_raw(&annotation.encode()?, None, KIND_HINT_STRUCTURED)?;
         Ok(self.engine().wrap_digest(raw))

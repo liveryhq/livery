@@ -18,7 +18,7 @@ pub const MAGIC_PACK: &[u8; 8] = b"SRPACK\x00\x01";
 /// bases during `export_pack` / `import_pack` (rejected by on-disk `.pack` readers).
 pub const PACK_FLAG_THIN: u16 = 0x0002;
 /// 8-byte binary magic header for `.idx` files (`b"SRPIDX\x00\x01"`).
-pub const MAGIC_IDX: &[u8; 8] = b"SRPIDX\x00\x01";
+pub(crate) const MAGIC_IDX: &[u8; 8] = b"SRPIDX\x00\x01";
 /// Pack record alignment boundary (`8` bytes).
 pub const ENTRY_ALIGN: usize = 8;
 /// Number of 8-bit first-byte fanout buckets (`256`).

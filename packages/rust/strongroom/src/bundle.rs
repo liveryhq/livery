@@ -35,7 +35,7 @@ use crate::version::Version;
 
 /// Default maximum uncompressed base-object byte size (`8 MiB`) eligible for wire
 /// `zstd-delta` pairing during [`Store::export_pack`].
-pub const DEFAULT_MAX_DELTA_BASE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_DELTA_BASE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Options governing [`Store::export_pack`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

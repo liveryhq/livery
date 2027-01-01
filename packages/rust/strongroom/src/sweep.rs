@@ -39,9 +39,9 @@ use crate::version::Version;
 use crate::views::VIEW_MARKER_NAME;
 
 /// Default grace period (`0` nanoseconds) added to active writer epoch cutoffs.
-pub const DEFAULT_GRACE_NS: i64 = 0;
+pub(crate) const DEFAULT_GRACE_NS: i64 = 0;
 /// Clock-skew safety cushion (`2` seconds) subtracted from active writer lease timestamps.
-pub const LEASE_CLOCK_SKEW_NS: i128 = 2_000_000_000;
+pub(crate) const LEASE_CLOCK_SKEW_NS: i128 = 2_000_000_000;
 
 /// Optional callback overriding OS `process_start_time` probing in deterministic tests.
 pub(crate) type ProcStartProbe<'a> = &'a dyn Fn(u64) -> Option<u64>;
@@ -54,7 +54,8 @@ pub struct SweepOptions {
     pub extra_roots: Vec<Digest>,
     /// Compute kept/reclaimed counts without deleting files on disk.
     pub dry_run: bool,
-    /// Grace window in nanoseconds subtracted from active writer lease epochs.
+    /// Grace window in nanoseconds subtracted from active writer lease epochs (`0` by
+    /// default).
     pub grace_ns: i64,
     /// Forget the views in [`SweepReport::missing_views`], so that their objects can be
     /// reclaimed.

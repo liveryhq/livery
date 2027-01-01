@@ -1588,12 +1588,6 @@ fn http_loopback_redirects_statuses_ranges_and_caches() {
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
 
-    assert_eq!(HttpMethod::default(), HttpMethod::Get);
-    assert_eq!(HttpMethod::Get.as_str(), "GET");
-    assert_eq!(HttpMethod::Head.as_str(), "HEAD");
-    assert_eq!(HttpMethod::Get.to_string(), "GET");
-    assert_eq!(HttpMethod::Head.to_string(), "HEAD");
-
     // Prepare a real on-disk store so `read_manifest` and `read_listing` fetch valid
     // Strongroom artifacts over loopback HTTP.
     let tmp = TempDir::new("http-cov");
@@ -1651,12 +1645,11 @@ fn http_loopback_redirects_statuses_ranges_and_caches() {
                         .iter()
                         .find(|(k, _)| k.eq_ignore_ascii_case("x-echo"))
                         .map_or("none", |(_, v)| v.as_str());
-                    let body = if method == "HEAD" { "" } else { echo };
                     let _ = write!(
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         echo.len(),
-                        body
+                        echo
                     );
                 }
                 "/hop1" => {
@@ -1812,28 +1805,19 @@ fn http_loopback_redirects_statuses_ranges_and_caches() {
 
     let tmo = Duration::from_secs(2);
     assert_eq!(
-        fetch_url("not-a-url", HttpMethod::Get, tmo, tmo, &[])
-            .unwrap_err()
-            .code(),
+        fetch_url("not-a-url", tmo, tmo, &[]).unwrap_err().code(),
         "source_unavailable"
     );
     assert_eq!(
-        fetch_url(
-            &format!("http://{dead_addr}/ok"),
-            HttpMethod::Get,
-            tmo,
-            tmo,
-            &[]
-        )
-        .unwrap_err()
-        .code(),
+        fetch_url(&format!("http://{dead_addr}/ok"), tmo, tmo, &[])
+            .unwrap_err()
+            .code(),
         "source_unavailable"
     );
 
     // Same-origin redirect chain `301 -> 307 -> 200` preserving custom header + `FetchedResponse` API.
     let mut resp = fetch_url(
         &format!("http://{addr}/hop1"),
-        HttpMethod::Get,
         tmo,
         tmo,
         &[("X-Echo".to_owned(), "kept-same-origin".to_owned())],
@@ -1850,7 +1834,6 @@ fn http_loopback_redirects_statuses_ranges_and_caches() {
 
     let mut cross_resp = fetch_url(
         &format!("http://{addr}/cross"),
-        HttpMethod::Get,
         tmo,
         tmo,
         &[("X-Echo".to_owned(), "secret-origin-header".to_owned())],
@@ -1861,42 +1844,20 @@ fn http_loopback_redirects_statuses_ranges_and_caches() {
     assert_eq!(cross_body, "stripped");
     let _ = peer_srv.join();
 
-    let head_resp = fetch_url(
-        &format!("http://{addr}/ok"),
-        HttpMethod::Head,
-        tmo,
-        tmo,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(head_resp.status(), 200);
-
     for bad_path in ["/no-loc", "/bad-loc", "/s404", "/s500", "/s201", "/s204"] {
         assert_eq!(
-            fetch_url(
-                &format!("http://{addr}{bad_path}"),
-                HttpMethod::Get,
-                tmo,
-                tmo,
-                &[]
-            )
-            .unwrap_err()
-            .code(),
+            fetch_url(&format!("http://{addr}{bad_path}"), tmo, tmo, &[])
+                .unwrap_err()
+                .code(),
             "source_unavailable",
             "path {bad_path}"
         );
     }
     for denied_path in ["/s401", "/s451"] {
         assert_eq!(
-            fetch_url(
-                &format!("http://{addr}{denied_path}"),
-                HttpMethod::Get,
-                tmo,
-                tmo,
-                &[]
-            )
-            .unwrap_err()
-            .code(),
+            fetch_url(&format!("http://{addr}{denied_path}"), tmo, tmo, &[])
+                .unwrap_err()
+                .code(),
             "policy_denied",
             "path {denied_path}"
         );

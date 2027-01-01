@@ -78,15 +78,16 @@ use crate::version::Version;
 pub const KIND_HINT_BLOB: u8 = 0;
 /// `kind_hint` value (`1`) marking a Strongroom CBOR structured object (`SRT1`, `SRP1`,
 /// `SRV1`, `SRR1`, `SRA1`).
-pub const KIND_HINT_STRUCTURED: u8 = 1;
+pub(crate) const KIND_HINT_STRUCTURED: u8 = 1;
 /// Default streaming buffer size (`1 MiB`) used by `WriteBatch` streaming ingestion.
-pub const STREAM_CHUNK_SIZE: usize = 1 << 20;
+#[cfg(feature = "fs")]
+pub(crate) const STREAM_CHUNK_SIZE: usize = 1 << 20;
 
 const PACK_PLAIN_CACHE_BUDGET: usize = 8 * 1024 * 1024;
 const PACK_IDX_CACHE_MAX_PACKS: usize = 512;
 
 /// Injectable epoch-nanosecond clock callback stored on [`StoreOptions`](crate::StoreOptions).
-pub type ClockFn = Arc<dyn Fn() -> u64 + Send + Sync>;
+pub(crate) type ClockFn = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 static ENTROPY_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -243,7 +244,7 @@ pub struct ObjectStat {
 
 impl ObjectStat {
     /// Construct an [`ObjectStat`].
-    pub fn new(
+    pub(crate) fn new(
         digest: Digest,
         size: u64,
         location: ObjectLocation,
@@ -295,7 +296,7 @@ pub struct BackingSlice {
 #[cfg(feature = "fs")]
 impl BackingSlice {
     /// Construct a [`BackingSlice`].
-    pub fn new(path: impl Into<PathBuf>, offset: u64, len: u64) -> Self {
+    pub(crate) fn new(path: impl Into<PathBuf>, offset: u64, len: u64) -> Self {
         Self {
             path: path.into(),
             offset,
@@ -841,7 +842,6 @@ enum SaveFetched {
     /// The caller wants the bytes.
     IfPossible,
     /// The caller wants the object in this store.
-    #[cfg_attr(not(feature = "fs"), expect(dead_code))]
     Required,
 }
 

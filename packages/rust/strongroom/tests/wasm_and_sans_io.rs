@@ -11,14 +11,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use livery_cbor::Value;
 use livery_strongroom::internals::{
-    FakeTier, compress_default_bypass, decompress_zstd, decompress_zstd_delta, decompress_zstd_dict,
+    Encoding, FakeTier, compress_default_bypass, decompress_zstd, decompress_zstd_delta,
+    decompress_zstd_dict,
 };
 use livery_strongroom::{
-    Algorithm, Annotation, AnnotationRule, CompactOptions, DiffKind, DiffOptions, Encoding,
-    EntryKind, ExportOptions, HistoryMode, MapKind, MapMutation, MemoryTier, MergeMode,
-    MergeOptions, MutationMode, Namespace, NamespaceConfig, ObjectState, RefCommitOptions,
-    RefExpect, StoragePolicy, Store, StoreOptions, Subject, SubjectKind, SweepOptions, Tier,
-    TierCapabilities, TierWrite, Tree, TreeEntry, Version,
+    Algorithm, Annotation, AnnotationRule, CompactOptions, DiffKind, DiffOptions, EntryKind,
+    ExportOptions, HistoryMode, MapKind, MapMutation, MemoryTier, MergeMode, MergeOptions,
+    MutationMode, Namespace, NamespaceConfig, ObjectState, RefCommitOptions, RefExpect,
+    StoragePolicy, Store, StoreOptions, Subject, SubjectKind, SweepOptions, Tier, TierCapabilities,
+    TierWrite, Tree, TreeEntry, Version,
 };
 
 #[test]

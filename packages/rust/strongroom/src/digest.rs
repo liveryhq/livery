@@ -15,7 +15,8 @@ pub const DIGEST_SIZE: usize = 32;
 /// Raw byte width of `Manifest::store_id` (`16` bytes).
 pub const STORE_ID_SIZE: usize = 16;
 /// Bao / BLAKE3 chunk size (`1024` bytes).
-pub const BAO_CHUNK_LEN: usize = 1024;
+#[cfg(feature = "blake3")]
+pub(crate) const BAO_CHUNK_LEN: usize = 1024;
 
 const STREAM_CHUNK_BYTES: usize = 1 << 20;
 
@@ -583,7 +584,7 @@ fn emit_bao_tree(
 
 /// Streaming BLAKE3 digest and 1024-byte Bao pre-order outboard accumulator.
 #[cfg(feature = "blake3")]
-pub struct Blake3OutboardState {
+pub(crate) struct Blake3OutboardState {
     buf: Vec<u8>,
     chunks: Vec<[u8; DIGEST_SIZE]>,
     total_len: u64,
@@ -599,7 +600,7 @@ impl Default for Blake3OutboardState {
 #[cfg(feature = "blake3")]
 impl Blake3OutboardState {
     /// Create a fresh streaming Bao outboard accumulator.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             buf: Vec::with_capacity(BAO_CHUNK_LEN * 2),
             chunks: Vec::new(),
@@ -608,7 +609,7 @@ impl Blake3OutboardState {
     }
 
     /// Feed additional content bytes into the accumulator.
-    pub fn update(&mut self, data: &[u8]) {
+    pub(crate) fn update(&mut self, data: &[u8]) {
         if data.is_empty() {
             return;
         }
@@ -644,7 +645,7 @@ impl Blake3OutboardState {
     }
 
     /// Finalize into `(root_digest, pre_order_outboard_bytes)`.
-    pub fn finalize(mut self) -> ([u8; DIGEST_SIZE], Vec<u8>) {
+    pub(crate) fn finalize(mut self) -> ([u8; DIGEST_SIZE], Vec<u8>) {
         let header = self.total_len.to_le_bytes();
         if self.chunks.is_empty() {
             let root = blake3_chunk_cv(&self.buf, 0, true);

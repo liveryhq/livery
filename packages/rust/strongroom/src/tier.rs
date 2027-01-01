@@ -28,28 +28,29 @@ use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::policy::DurabilityMode;
 
 /// Default byte gap (`4096`) across which adjacent range requests coalesce.
-pub const DEFAULT_COALESCE_GAP: u64 = 4096;
+#[cfg(feature = "http")]
+pub(crate) const DEFAULT_COALESCE_GAP: u64 = 4096;
 /// Default connect timeout (`3` seconds) for [`HttpSource`] and [`OriginHint`].
-pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Default transfer timeout (`60` seconds) for [`HttpSource`] and [`OriginHint`]: the longest
 /// wait for a response, and then for the next bytes of its body.
-pub const DEFAULT_TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const DEFAULT_TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Default for [`SourceLimits::object_bytes`] and `HttpTierOptions::max_body_bytes` (`4 GiB`,
 /// or `512 MiB` on 32-bit targets).
-pub const DEFAULT_MAX_SOURCE_OBJECT_BYTES: u64 = if cfg!(target_pointer_width = "32") {
+pub(crate) const DEFAULT_MAX_SOURCE_OBJECT_BYTES: u64 = if cfg!(target_pointer_width = "32") {
     512 << 20
 } else {
     4 << 30
 };
 /// Default for [`SourceLimits::index_bytes`] (`1 GiB`, or `256 MiB` on 32-bit targets).
-pub const DEFAULT_MAX_SOURCE_INDEX_BYTES: u64 = if cfg!(target_pointer_width = "32") {
+pub(crate) const DEFAULT_MAX_SOURCE_INDEX_BYTES: u64 = if cfg!(target_pointer_width = "32") {
     256 << 20
 } else {
     1 << 30
 };
 /// Default for [`SourceLimits::origin_bytes`] (`64 GiB`).
-pub const DEFAULT_MAX_ORIGIN_BYTES: u64 = 64 << 30;
+pub(crate) const DEFAULT_MAX_ORIGIN_BYTES: u64 = 64 << 30;
 
 /// Most bytes that a store accepts from its sources in one reply.
 ///
@@ -62,12 +63,13 @@ pub const DEFAULT_MAX_ORIGIN_BYTES: u64 = 64 << 30;
 #[non_exhaustive]
 pub struct SourceLimits {
     /// Largest loose object read from a [`Source`] or an extra tier. Such an object is read
-    /// into memory as a whole.
+    /// into memory as a whole. `4 GiB` by default, or `512 MiB` on 32-bit targets.
     pub object_bytes: u64,
     /// Largest `listing.cbor` and largest pack index (`.idx`). A pack index has 56 bytes for
     /// each object, and a listing about 150 bytes for each pack and 34 for each loose object.
+    /// `1 GiB` by default, or `256 MiB` on 32-bit targets.
     pub index_bytes: u64,
-    /// Largest object written to disk from an [`OriginHint`] URL.
+    /// Largest object written to disk from an [`OriginHint`] URL (`64 GiB` by default).
     pub origin_bytes: u64,
 }
 

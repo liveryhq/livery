@@ -33,7 +33,7 @@ use crate::records::PrunedCut;
 use crate::version::Version;
 
 /// Default namespace lock acquisition timeout (`60` seconds).
-pub const DEFAULT_REF_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const DEFAULT_REF_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One metadata-preserving candidate `[digest: bstr(32), ?meta: non_empty_map]` stored
 /// under a ref key in an `SRP1` [`MapKind::Refs`] namespace map.

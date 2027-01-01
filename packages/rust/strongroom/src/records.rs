@@ -181,7 +181,7 @@ pub struct Tombstone {
 
 impl Tombstone {
     /// Construct and validate a [`Tombstone`].
-    pub fn new(
+    pub(crate) fn new(
         digest: [u8; DIGEST_SIZE],
         at_ns: u64,
         by_kind: SubjectKind,
@@ -801,7 +801,7 @@ pub struct ViewConflict {
 
 impl ViewConflict {
     /// Construct and validate a [`ViewConflict`].
-    pub fn new(
+    pub(crate) fn new(
         removes: Vec<ConflictTerm>,
         adds: Vec<ConflictTerm>,
         marker_digest: Option<[u8; DIGEST_SIZE]>,
@@ -1057,7 +1057,8 @@ pub struct ViewSettings {
 
 impl ViewSettings {
     /// Construct the settings of a full view without sidecar files.
-    pub const fn new(writable: bool, profile: Profile) -> Self {
+    #[cfg(all(test, feature = "fs"))]
+    pub(crate) const fn new(writable: bool, profile: Profile) -> Self {
         Self {
             writable,
             profile,
@@ -1146,7 +1147,7 @@ pub struct ViewMarker {
 
 impl ViewMarker {
     /// Construct and validate a [`ViewMarker`].
-    pub fn new(
+    pub(crate) fn new(
         view_id: impl Into<String>,
         root: [u8; DIGEST_SIZE],
         store_id: [u8; STORE_ID_SIZE],
@@ -1318,7 +1319,7 @@ pub struct ViewRecord {
 
 impl ViewRecord {
     /// Construct and validate a [`ViewRecord`].
-    pub fn new(
+    pub(crate) fn new(
         id: impl Into<String>,
         at: impl Into<String>,
         tree: Digest,
