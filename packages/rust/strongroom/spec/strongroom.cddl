@@ -1,0 +1,269 @@
+; The CBOR formats of a strongroom store at `layout = 1`, in CDDL (RFC 8610).
+;
+; A rule gives the shape of one object or record as it is written: its fields,
+; their types, and the bounds a field has on its own. An optional list or map is
+; left out when it is empty, so a rule for one asks for at least one member.
+;
+; The page named above each group states what a shape cannot carry: sort order,
+; uniqueness, totals that equal a sum, the byte limit of a flat tree, and which
+; names, paths and ref keys are valid. A writer satisfies the rule and the page.
+;
+; Every item is also deterministic CBOR, as the `livery-cbor` specification
+; defines it: no tags, shortest forms, and sorted, unique text keys in a map.
+;
+; These formats are not CBOR and have no rule here: `.pack` and `.idx`
+; (pack.md), `midx`, `midx.log` and `verified.log` (midx.md), `dag` and
+; `dag.log` (dag.md), a ref head (refs.md), and the other files of `index/`
+; that layout.md lists without the `.cbor` suffix.
+
+; Shared types
+
+digest = bstr .size 32
+store-id = bstr .size 16
+positive = 1..18446744073709551615
+nonempty = tstr .size (1..18446744073709551615)
+entry-name = tstr .size (1..255)
+profile = "portable" / "permissive"
+
+; A key that a reader may skip when it does not know it: records.md. The second
+; half of the pattern is for the line breaks that `.` does not match.
+
+opt-key = tstr .regexp "opt_(.|[^.])*"
+
+; Root manifest, `strongroom.cbor`: layout.md
+
+manifest = {
+  algorithm: "sha256" / "blake3",
+  layout: 1,
+  store_id: store-id,
+  ? profile: profile,
+  * opt-key => any,
+}
+
+; Flat tree: tree.md
+
+tree = [
+  magic: 'SRT1',
+  entry_count: 0..256,
+  byte_total: uint,
+  entries: [* tree-entry],
+]
+
+tree-entry = sized-entry / symlink-entry / conflict-entry / device-entry
+           / marker-entry
+
+sized-entry = [kind: sized-kind, name: entry-name, size: uint, digest: digest,
+               ? aliases: aliases]
+symlink-entry = [kind: 3, name: entry-name, target: nonempty]
+conflict-entry = [kind: 6, name: entry-name, removes: [+ term], adds: [+ term]]
+               / [kind: 6, name: entry-name, removes: [], adds: [2* term]]
+device-entry = [kind: device-kind, name: entry-name, major: uint, minor: uint]
+marker-entry = [kind: marker-kind, name: entry-name]
+
+; 0 blob, 1 executable, 2 flat tree, 4 version, 5 large directory,
+; 7 chunked blob, 8 chunked executable
+sized-kind = 0 / 1 / 2 / 4 / 5 / 7 / 8
+; 16 block device, 17 character device
+device-kind = 16 / 17
+; 18 FIFO, 19 socket, 20 whiteout
+marker-kind = 18 / 19 / 20
+
+aliases = { + nonempty => bstr }
+
+; A term is an entry without its name, and is never a conflict itself.
+
+term = sized-term / symlink-term / device-term / marker-term
+
+sized-term = [kind: sized-kind, size: uint, digest: digest, ? aliases: aliases]
+symlink-term = [kind: 3, target: nonempty]
+device-term = [kind: device-kind, major: uint, minor: uint]
+marker-term = [kind: marker-kind]
+
+; Prolly map node: prolly.md
+
+prolly-node = generic-leaf / directory-leaf / refs-leaf / blob-map-leaf
+            / prolly-internal
+
+generic-leaf = [magic: 'SRP1', map_kind: 0, level: 0,
+                entries: [* [key: bstr, value: any]]]
+directory-leaf = [magic: 'SRP1', map_kind: 1, level: 0,
+                  entries: [* [name: bstr .size (1..255),
+                               value: term / conflict-value]]]
+refs-leaf = [magic: 'SRP1', map_kind: 2, level: 0,
+             entries: [* [ref_key: bstr .size (1..18446744073709551615),
+                          candidates: [+ ref-candidate]]]]
+blob-map-leaf = [magic: 'SRP1', map_kind: 3, level: 0,
+                 entries: [* [key: bstr, value: digest]]]
+
+conflict-value = [kind: 6, removes: [+ term], adds: [+ term]]
+               / [kind: 6, removes: [], adds: [2* term]]
+
+; One value of a ref, which refs.md describes. More than one is a conflict.
+
+ref-candidate = [digest: digest, ? meta: { + nonempty => any }]
+
+prolly-internal = [magic: 'SRP1', map_kind: 0..3, level: 1..255,
+                   children: [+ prolly-child]]
+prolly-child = [max_key: bstr, child: digest, subtree_count: positive,
+                subtree_bytes: uint]
+
+; Version: version.md
+
+version = [
+  magic: 'SRV1',
+  tree: digest,
+  parents: [* digest],
+  attachments: { * entry-name => digest },
+  receipt: digest / null,
+  headers: [* [key: nonempty, value: any]],
+]
+
+; Recipe: recipe.md
+
+recipe = [
+  magic: 'SRR1',
+  total_size: uint,
+  chunker: nonempty / null,
+  segments: [+ segment],
+]
+
+segment = chunk / slice / literal / hole / span
+
+chunk = [tag: 0, digest: digest, size: positive]
+slice = [tag: 1, digest: digest, offset: uint, size: positive]
+literal = [tag: 2, data: bstr .size (1..18446744073709551615)]
+hole = [tag: 3, size: positive]
+span = [tag: 4, digest: digest, span_size: positive]
+
+; Annotation: annotation.md
+
+annotation = [
+  magic: 'SRA1',
+  target: digest,
+  rules: [* [prefix: tstr, claims: { + nonempty => any }]],
+]
+
+; Policies: policy.md. Both refuse every key they do not name.
+
+namespace-config = window-config / unbounded-config
+
+window-config = {
+  mutation: mutation,
+  merge: merge,
+  history: "window",
+  history_window: positive,
+  durability: durability,
+  profile: profile,
+  ? required_annotations: [+ nonempty],
+}
+
+unbounded-config = {
+  mutation: mutation,
+  merge: merge,
+  history: "full" / "none",
+  durability: durability,
+  profile: profile,
+  ? required_annotations: [+ nonempty],
+}
+
+mutation = "write-once" / "monotone" / "volatile"
+merge = "lww" / "conflict" / "map-union"
+durability = "full" / "os" / "none"
+
+storage-policy = {
+  pack_threshold: uint,
+  pack_target: 4096..18446744073709551615,
+  min_savings_pct: 0..100,
+  zstd_level: 1..22,
+  default_namespace: namespace-config,
+  ? chunk_threshold: positive,
+}
+
+; Control and index records: records.md
+
+tombstone = {
+  digest: digest,
+  at_ns: uint,
+  by_kind: "person" / "call" / "receipt" / "code",
+  by_value: nonempty,
+  reason: nonempty,
+  ? superseded_by: digest,
+  * opt-key => any,
+}
+
+tier-listing = {
+  store_id: store-id,
+  packs: [* nonempty],
+  loose: [* digest],
+  ? pack_sizes: { + nonempty => uint },
+  * opt-key => any,
+}
+
+writer-lease = {
+  writer_id: nonempty,
+  pid: uint,
+  epoch_ns: uint,
+  token: nonempty,
+  ? proc_start: uint,
+  * opt-key => any,
+}
+
+pruned-cut = {
+  version_digest: digest,
+  namespace: nonempty,
+  pruned_at_ns: uint,
+  * opt-key => any,
+}
+
+view-marker = {
+  view_id: view-id,
+  root: digest,
+  store_id: store-id,
+  writable: bool,
+  profile: profile,
+  materialize_sides: bool,
+  ? paths: [+ nonempty],
+  ? conflicts: view-conflicts,
+  * opt-key => any,
+}
+
+view-record = {
+  id: view-id,
+  at: tstr,
+  tree: digest,
+  writable: bool,
+  profile: profile,
+  materialize_sides: bool,
+  ? paths: [+ nonempty],
+  ? conflicts: view-conflicts,
+  * opt-key => any,
+}
+
+view-id = tstr .regexp "[A-Za-z0-9_-]{1,64}"
+
+; The conflicts of a view, by path.
+
+view-conflicts = { + nonempty => view-conflict }
+view-conflict = {
+  removes: [+ term],
+  adds: [+ term],
+  ? marker_digest: digest,
+  * opt-key => any,
+} / {
+  removes: [],
+  adds: [2* term],
+  ? marker_digest: digest,
+  * opt-key => any,
+}
+
+; A reader of the stat cache ignores every key it does not know.
+
+stat-cache = {
+  synced_at_ns: uint,
+  entries: { * tstr => stat-entry },
+  * tstr => any,
+}
+
+; Bit 0 of `flags` is executable, bit 1 is chunked.
+stat-entry = [size: uint, mtime_ns: int, ctime_ns: int, ino: uint,
+              digest: digest, flags: 0..3]

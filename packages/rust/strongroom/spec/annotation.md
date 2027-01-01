@@ -4,7 +4,7 @@ An annotation binds path-scoped provenance, origin, or licence claims to a
 tree or prolly root digest without changing the content digest:
 
 ```text
-[b"SRA1", target: digest, rules: [* [prefix: tstr, claims: {* tstr => any}]]]
+[b"SRA1", target: digest, rules: [* [prefix: tstr, claims: {+ tstr => any}]]]
 ```
 
 - `prefix` is `""` (root) or canonical relative segments separated by `/`, in
