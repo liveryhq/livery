@@ -32,6 +32,7 @@ from livery.workshop_sdk import (
     match_route_path,
     node_id,
     order_topologically,
+    own_source_env,
     parse_lock_closures,
     platform_leg,
     release_tag,
@@ -390,3 +391,19 @@ def test_a_push_to_the_default_branch_is_a_main_push(
     run = RunContext(forge="github", run_id="1", event=event, ref=ref)
     assert is_main_push(run) is expected
     assert is_main_push(None) is False
+
+
+def test_only_a_package_used_from_its_release_goes_first_on_the_python_path(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    plain = Package(tmp_path / "plain", "packages/plain", "plain", ())
+    codec = Package(tmp_path / "codec", "packages/codec", "codec", (), use_release=True)
+    env = {"PATH": "bin", "PYTHONPATH": "given"}
+    assert own_source_env(env, (plain,)) == env
+    source = str(tmp_path / "codec" / "src")
+    once = own_source_env(env, (plain, codec))
+    assert once == {"PATH": "bin", "PYTHONPATH": os.pathsep.join((source, "given"))}
+    assert own_source_env(once, (codec,)) == once
+    assert own_source_env({}, (codec,)) == {"PYTHONPATH": source}

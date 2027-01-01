@@ -329,3 +329,53 @@ def test_cargo_paths_aside_preserves_publish_false_path_for_sdist(
     with _cargo_deps.cargo_paths_aside(ext, tmp_path) as overlay:
         assert overlay.env == {}
         assert (ext.directory / "Cargo.toml").read_text("utf-8") == orig
+
+
+def test_a_package_used_from_its_release_is_built_in_place_and_not_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.metadata
+
+    _write_two_crate_workspace(tmp_path)
+    contract = tmp_path / "packages" / "ext" / "workshop.toml"
+    had = contract.read_text(encoding="utf-8")
+    installed = tmp_path / "site" / "_native.abi3.so"
+    installed.parent.mkdir()
+    installed.write_bytes(b"release")
+    monkeypatch.setattr(
+        importlib.metadata,
+        "distribution",
+        lambda _name: SimpleNamespace(
+            files=[SimpleNamespace(suffix=".so")],
+            locate_file=lambda _entry: installed,
+        ),
+    )
+    ran: list[tuple[tuple[str, ...], str, str]] = []
+
+    def _exec(request: Any) -> Any:
+        ran.append(
+            (tuple(request.argv), request.cwd, request.env.get("VIRTUAL_ENV", ""))
+        )
+        return SimpleNamespace(exit_code=0, stdout_text="", stderr_text="")
+
+    monkeypatch.setattr(_editable, "exec_tool", _exec)
+    monkeypatch.setattr(rust, "rust_env", lambda *_a, **_k: {})
+
+    def _ext() -> Package:
+        return {p.path: p for p in discover_packages(tmp_path)}["packages/ext"]
+
+    # Installed from its source, the environment's copy is this package's.
+    assert installed in _editable.compiled_extensions(_ext())
+    _editable.rebuild_editable(tmp_path, _ext())
+    assert ran[0][0][:2] == ("uv", "sync")
+
+    contract.write_text(f"use-release = true\n{had}", encoding="utf-8")
+    assert _editable.compiled_extensions(_ext()) == ()
+    built = tmp_path / "packages" / "ext" / "src" / "acme" / "ext" / "_native.so"
+    built.write_bytes(b"source")
+    assert _editable.compiled_extensions(_ext()) == (built,)
+    _editable.rebuild_editable(tmp_path, _ext())
+    argv, cwd, environment = ran[1]
+    assert argv[1:] == ("-m", "maturin", "develop", "--skip-install")
+    assert cwd == "packages/ext"
+    assert environment == str(tmp_path / ".venv")

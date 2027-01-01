@@ -475,11 +475,6 @@ def test_proved_helpers_platform_keys_and_edge_cases(
     assert _proved.leg_base(push_feat) == "topic-x"
     assert _proved.leg_key(push_feat)
 
-    assert _proved.merge_unit_files(
-        {"a.json": "not-json", "b.json": "[]"},
-        {"a.json": '{"ok": true}', "b.json": '{"ok": true}'},
-    ) == {"a.json": '{"ok": true}', "b.json": '{"ok": true}'}
-
     assert _proved.write_observations(tmp_path, [], base="main", leg="u") == ""
 
     _, (clone,) = _bare_and_clones(tmp_path, count=1)

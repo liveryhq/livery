@@ -687,6 +687,10 @@ doc = "the extras the package's entry in the root's dev group installs"
 types = ["str"]
 doc = "the package's distribution name"
 
+[contract.package.use-release]
+types = ["bool"]
+doc = "whether the workspace's other packages use the package's released distribution instead of its source here; false when absent"
+
 [contract.package.owners]
 types = ["table"]
 inheritable = true

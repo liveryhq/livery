@@ -11,6 +11,7 @@ from __future__ import annotations
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -430,3 +431,35 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
         lambda _r: (_ for _ in ()).throw(ValueError("bad ws")),
     )
     assert _backend.manifest_edges(bare_pkg) == ()
+
+
+def test_a_member_used_from_its_release_gets_no_edge_and_keeps_its_floor(
+    work: Path,
+) -> None:
+    from livery.extensions.python._backend import manifest_edges, raise_floors
+    from livery.workshop import discover_packages
+
+    codec = _member(work, "codec", extensions='["python"]', project="")
+    pyproject = work / "packages" / "tasks" / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace(
+            "dependencies = []", 'dependencies = ["acme-codec>=0.1.0,<0.2.0a0"]'
+        ),
+        encoding="utf-8",
+    )
+    contract = codec / "workshop.toml"
+    had = contract.read_text(encoding="utf-8") if contract.is_file() else ""
+
+    def _tasks() -> Any:
+        return {p.path: p for p in discover_packages(work)}["packages/tasks"]
+
+    def _targets() -> list[str]:
+        return [edge.target for edge in manifest_edges(_tasks())]
+
+    assert "packages/codec" in _targets()
+    contract.write_text(f"use-release = true\n{had}", encoding="utf-8")
+    assert "packages/codec" not in _targets()
+    # No index has 0.2.0 before the release that would write it here.
+    assert raise_floors(_tasks(), {"packages/codec": "0.2.0"}) == []
+    contract.write_text(had, encoding="utf-8")
+    assert raise_floors(_tasks(), {"packages/codec": "0.2.0"}) == ["pyproject.toml"]

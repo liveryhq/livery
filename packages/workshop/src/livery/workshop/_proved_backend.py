@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from livery import git
-from livery.strongroom import cbor
+from livery.cbor import Value, decode, encode
 from livery.workshop._footprint import (
     Footprint,
     encode_footprint_cbor,
@@ -76,7 +76,7 @@ def encode_part_cbor(value: Any) -> bytes:
     """Encode a part payload deterministically into compact CBOR bytes."""
     if isinstance(value, bytes):
         return value
-    return cbor.encode(to_cbor_value(value))
+    return encode(to_cbor_value(value))
 
 
 def decode_part_cbor(raw: bytes | Mapping[str, Any] | Sequence[Any]) -> Any:
@@ -86,7 +86,7 @@ def decode_part_cbor(raw: bytes | Mapping[str, Any] | Sequence[Any]) -> Any:
         if raw_b.lstrip().startswith((b"{", b"[")):
             with contextlib.suppress(UnicodeDecodeError, ValueError):
                 return json.loads(raw_b.decode("utf-8"))
-        return cbor.decode(raw_b)
+        return decode(raw_b)
     return raw
 
 
@@ -129,7 +129,7 @@ class PartEnvelope:
 
     def encode_cbor(self) -> bytes:
         """Deterministically encode this part envelope as compact CBOR."""
-        doc: dict[str, cbor.Value] = {
+        doc: dict[str, Value] = {
             "v": PART_ENVELOPE_SCHEMA,
             "ns": git.slug(self.namespace),
             "u": self.unit,
@@ -144,7 +144,7 @@ class PartEnvelope:
             doc["s"] = self.sha
         if self.since:
             doc["t"] = self.since
-        return cbor.encode(doc)
+        return encode(doc)
 
     @classmethod
     def from_record_dict(
@@ -609,7 +609,7 @@ class GitProvedBackend:
                         bpath.removeprefix(READS_PREFIX)
                         .removesuffix(".cbor")
                         .removesuffix(".json")
-                        for bpath in (blobs_found.blob_bytes or blobs_found.blobs)
+                        for bpath in blobs_found.blob_bytes
                         if bpath.startswith(READS_PREFIX)
                     }
                     for dig in seen_digests:

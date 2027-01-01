@@ -1093,9 +1093,13 @@ def test_narrowing_prefers_head_matching_entry_over_newer_stale_entry(
             git.Row(name="a.json", data=row_stale.to_dict()),
             git.Row(name="b.json", data=row_match.to_dict()),
         ),
-        blobs={
-            _proved.read_set_blob_name(stale_fp): json.dumps(rs_stale_newer.to_dict()),
-            _proved.read_set_blob_name(match_fp): json.dumps(rs_head_match.to_dict()),
+        blob_bytes={
+            _proved.read_set_blob_name(stale_fp): json.dumps(
+                rs_stale_newer.to_dict()
+            ).encode(),
+            _proved.read_set_blob_name(match_fp): json.dumps(
+                rs_head_match.to_dict()
+            ).encode(),
         },
     )
     extracted = _narrowing_report._extract_recorded_items(
@@ -1165,9 +1169,13 @@ def test_narrowing_falls_back_to_newest_green_when_none_match_or_root_none(
     )
     found = git.Rows(
         rows=(git.Row(name="unit.json", data=row.to_dict()),),
-        blobs={
-            _proved.read_set_blob_name(older_fp): json.dumps(rs_older.to_dict()),
-            _proved.read_set_blob_name(newer_fp): json.dumps(rs_newer.to_dict()),
+        blob_bytes={
+            _proved.read_set_blob_name(older_fp): json.dumps(
+                rs_older.to_dict()
+            ).encode(),
+            _proved.read_set_blob_name(newer_fp): json.dumps(
+                rs_newer.to_dict()
+            ).encode(),
         },
     )
 
@@ -1258,9 +1266,9 @@ def test_narrowing_skips_deleted_items_when_root_is_provided(tmp_path: Path) -> 
             git.Row(name="live.json", data=_row(live_rel, live_fp)),
             git.Row(name="gone.json", data=_row(gone_rel, gone_fp)),
         ),
-        blobs={
-            _proved.read_set_blob_name(live_fp): json.dumps(rs_live.to_dict()),
-            _proved.read_set_blob_name(gone_fp): json.dumps(rs_gone.to_dict()),
+        blob_bytes={
+            _proved.read_set_blob_name(live_fp): json.dumps(rs_live.to_dict()).encode(),
+            _proved.read_set_blob_name(gone_fp): json.dumps(rs_gone.to_dict()).encode(),
         },
     )
 

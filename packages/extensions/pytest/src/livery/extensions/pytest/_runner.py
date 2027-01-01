@@ -69,6 +69,7 @@ from livery.workshop_sdk import (
     extension_set,
     extension_tools,
     harness_packages,
+    own_source_env,
     package_directories,
     package_roots,
     piece_digests,
@@ -1580,6 +1581,8 @@ def _run_one_item(
         ),
     )
     env = pin_blas_threads(item_env_map)
+    if package is not None:
+        env = own_source_env(env, (package,))
     home_dir = item_scratch / "home"
     home_dir.mkdir(parents=True, exist_ok=True)
     (home_dir / ".gitconfig").write_text(
@@ -2062,7 +2065,7 @@ def run_items(
                 {
                     p.name.lower().replace("_", "-").replace(".", "-")
                     for p in member_pkgs
-                    if p.path not in reached_owners and p.name
+                    if p.path not in reached_owners and p.name and not p.use_release
                 }
             )
             hidden_dists_by_owner[pkg.path] = ",".join(hidden_names)

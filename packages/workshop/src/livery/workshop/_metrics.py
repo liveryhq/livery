@@ -217,7 +217,7 @@ def read_leg_json(
 
 def read_leg_cbor(leg_dir: Path, filename: str) -> tuple[dict[str, Any] | None, str]:
     """Read *filename* in *leg_dir* as a CBOR mapping; ``(None, '')`` if absent."""
-    from livery.strongroom import cbor
+    from livery import cbor
     from livery.workshop._sealed import open_bundle
 
     path = leg_dir / filename
@@ -238,7 +238,7 @@ def read_leg_cbor(leg_dir: Path, filename: str) -> tuple[dict[str, Any] | None, 
 
 def read_leg_cbor_files(leg_dir: Path) -> tuple[dict[str, bytes], str]:
     """Read every ``*.cbor`` file in *leg_dir* as bytes, refusing a non-map."""
-    from livery.strongroom import cbor
+    from livery import cbor
 
     out: dict[str, bytes] = {}
     if not leg_dir.is_dir():
@@ -322,7 +322,7 @@ def leave_leg_cbor(root: Path, name: str, data: bytes | Mapping[str, Any]) -> Pa
     ([livery.workshop._sealed.seal_bundle][]), so the fold of the shards
     moves them without reading them.
     """
-    from livery.strongroom import cbor
+    from livery import cbor
     from livery.workshop._local_strongroom import to_cbor_value
     from livery.workshop._sealed import seal_bundle
 
@@ -340,7 +340,7 @@ def leave_leg_cbor(root: Path, name: str, data: bytes | Mapping[str, Any]) -> Pa
 
 def leg_cbor_files(root: Path) -> tuple[dict[str, bytes], str]:
     """Read compact CBOR ``*.cbor`` files left in `LEG_SPOOL`."""
-    from livery.strongroom import cbor
+    from livery import cbor
 
     found: dict[str, bytes] = {}
     spool = root / LEG_SPOOL

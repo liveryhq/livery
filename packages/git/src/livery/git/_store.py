@@ -94,7 +94,6 @@ from collections.abc import (
     Callable,
     Generator,
     Iterable,
-    Iterator,
     Mapping,
     Sequence,
 )
@@ -221,47 +220,6 @@ class Row:
         return str(self.data.get("when", "") or "")
 
 
-class _BlobTexts(Mapping[str, str]):
-    """A read's blobs as text, each decoded when it is first asked for.
-
-    Most readers take a blob's bytes, and decoding thousands of blobs
-    nobody asks for would cost more than the rest of the read. A blob that
-    does not decode is absent, so listing the names decodes every one.
-    """
-
-    def __init__(
-        self, raw: Mapping[str, bytes], decode: Callable[[str, bytes], str]
-    ) -> None:
-        self._raw = raw
-        self._decode = decode
-        self._texts: dict[str, str | None] = {}
-
-    def _text(self, name: str) -> str | None:
-        if name not in self._texts:
-            text: str | None = None
-            with suppress(Exception):
-                text = self._decode(name, self._raw[name])
-            self._texts[name] = text
-        return self._texts[name]
-
-    def __getitem__(self, name: str) -> str:
-        text = self._text(name) if name in self._raw else None
-        if text is None:
-            raise KeyError(name)
-        return text
-
-    def __iter__(self) -> Iterator[str]:
-        return (name for name in self._raw if self._text(name) is not None)
-
-    def __len__(self) -> int:
-        return sum(1 for _name in self)
-
-
-def _utf8_blob(_name: str, raw: bytes) -> str:
-    """The text of a blob whose series declares no decoder."""
-    return raw.decode("utf-8")
-
-
 @dataclass(frozen=True)
 class Rows:
     """What a series read found: the rows, what it skipped, and whether it could answer.
@@ -278,10 +236,10 @@ class Rows:
             over, by name, never read.
         blobs: The blobs the read was asked for, by name, each the
             text its writer wrote ([livery.git.Series][]'s ``blobs``).
-            A series with a decoder decodes a blob when its text is first
-            read, and a walk over the names decodes them all.
-        blob_bytes: The same blobs as the ref stores them, for a series
-            that declares ``decode_row``; empty for any other.
+            Empty for a series that declares ``decode_row``.
+        blob_bytes: The blobs of a series that declares ``decode_row``,
+            by name, as the ref stores them; empty for any other. Its
+            reader decodes the ones it needs.
     """
 
     rows: tuple[Row, ...]
@@ -340,7 +298,6 @@ class Series:
     namespace: str = ""
     blobs: str | tuple[str, ...] = ""
     decode_row: Callable[[bytes], dict[str, Any]] | None = None
-    decode_blob: Callable[[str, bytes], str] | None = None
 
     def __post_init__(self) -> None:
         if self.local and self.ci_only:
@@ -442,7 +399,6 @@ class Series:
                 tuple(rows_b),
                 tuple(skipped_b),
                 unread=unread_b,
-                blobs=_BlobTexts(blobs_b, self.decode_blob or _utf8_blob),
                 blob_bytes=blobs_b,
             )
         found = read(store, self.ref, only=only)
@@ -528,28 +484,19 @@ class Series:
         its writer wrote it. ``(None, "")`` is absence, of the ref or
         of the file. The ref's other files are not read.
         """
-        if self.decode_blob is not None:
-            found_b = read_bytes(store, self.ref, only=name.__eq__)
-            if found_b.files is None:
-                return (
-                    None,
-                    (
-                        ""
-                        if not found_b.failed
-                        else (
-                            f"the {self.name} series could not be read:"
-                            f" {found_b.reason}"
-                        )
-                    ),
-                )
-            raw_b = found_b.files.get(name)
-            if raw_b is None:
-                return None, ""
-            try:
-                return self.decode_blob(name, raw_b), ""
-            except Exception as error:
-                return None, f"the {self.name} series could not be read: {error}"
         found = read(store, self.ref, only=name.__eq__)
+        if found.files is None:
+            return None, self._unreadable(found)
+        return found.files.get(name), ""
+
+    def file_bytes(self, store: StateStore, name: str) -> tuple[bytes | None, str]:
+        """The bytes of the file *name* on the ref, or why it could not be read.
+
+        `file` for a file that is not text, such as a CBOR record.
+        ``(None, "")`` is absence, of the ref or of the file. The ref's
+        other files are not read.
+        """
+        found = read_bytes(store, self.ref, only=name.__eq__)
         if found.files is None:
             return None, self._unreadable(found)
         return found.files.get(name), ""
@@ -615,7 +562,7 @@ class Series:
             merge=merge,
         )
 
-    def _unreadable(self, found: Read) -> str:
+    def _unreadable(self, found: Read | ReadBytes) -> str:
         if not found.failed:
             return ""
         return f"the {self.name} series could not be read: {found.reason}"
@@ -683,7 +630,6 @@ class Keyed:
     holds_rows: bool = True
     blobs: str | tuple[str, ...] = ""
     decode_row: Callable[[bytes], dict[str, Any]] | None = None
-    decode_blob: Callable[[str, bytes], str] | None = None
 
     def __post_init__(self) -> None:
         if self.local and self.ci_only:
@@ -731,7 +677,6 @@ class Keyed:
             namespace=self.namespace,
             blobs=self.blobs,
             decode_row=self.decode_row,
-            decode_blob=self.decode_blob,
         )
 
     def listed(self, store: StateStore, *head: str) -> list[tuple[str, ...]] | None:

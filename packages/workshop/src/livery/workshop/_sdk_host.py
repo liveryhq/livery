@@ -246,6 +246,7 @@ def package_to_info(
             "member": pkg.member,
             "description": pkg.description,
             "publish": pkg.publish,
+            "use_release": pkg.use_release,
             "raw_extensions": list(pkg.extensions),
             "depends": depends,
         },
@@ -259,6 +260,7 @@ def _raw_package_dict(pkg: Package) -> dict[str, Any]:
         "member": pkg.member,
         "description": pkg.description,
         "publish": pkg.publish,
+        "use_release": pkg.use_release,
         "extensions": list(pkg.extensions),
         "depends": [
             {"path": edge.path, "kind": edge.kind, "floor": edge.floor}
@@ -1899,7 +1901,7 @@ def spool_leg_unit_parts_cbor(
     forge: str = "",
 ) -> Path:
     """Merge *unit_entries* for *namespace* into the leg's ``proved-parts.cbor``."""
-    from livery.strongroom import cbor
+    from livery import cbor
     from livery.workshop._fold import PROVED_PARTS_SPOOL_FILE
     from livery.workshop._metrics import LEG_SPOOL, leave_leg_cbor
     from livery.workshop._sealed import sealed
@@ -2905,7 +2907,7 @@ def _drop_spooled_parts(root: Path, namespace: str) -> None:
     spooled parts into it, and the gate job reads that file, so a second copy
     would only be uploaded, downloaded and folded for nobody.
     """
-    from livery.strongroom import cbor
+    from livery import cbor
     from livery.workshop._fold import PROVED_PARTS_SPOOL_FILE
     from livery.workshop._metrics import LEG_SPOOL
 

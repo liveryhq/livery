@@ -454,14 +454,6 @@ def test_binary_series_decoders_binary_put_and_ref_merge_validation(
             raise ValueError("corrupt")
         return json.loads(raw.decode("utf-8"))  # type: ignore[no-any-return]
 
-    decoded: list[str] = []
-
-    def _decode_blob(name: str, raw: bytes) -> str:
-        decoded.append(name)
-        if name.endswith("fail.bin"):
-            raise ValueError("corrupt blob")
-        return raw.decode("utf-8")
-
     bin_series = git.Series(
         "bin-rows",
         local=True,
@@ -469,28 +461,21 @@ def test_binary_series_decoders_binary_put_and_ref_merge_validation(
         schema=2,
         blobs=("blobs/", "extra/"),
         decode_row=_decode_row,
-        decode_blob=_decode_blob,
-    )
-    raw_blob_series = git.Series(
-        "bin-raw-blobs",
-        local=True,
-        ci_only=False,
-        schema=2,
-        blobs="blobs/",
-        decode_row=_decode_row,
     )
 
-    # Absent ref & failed transport on decode_row / decode_blob paths.
+    # Absent ref & failed transport on a series of binary files.
     assert bin_series.rows(st) == git.Rows(())
     assert bin_series.row(st, "missing.cbor") == (None, "")
-    assert bin_series.file(st, "blobs/missing.bin") == (None, "")
+    assert bin_series.file_bytes(st, "blobs/missing.bin") == (None, "")
 
     failed_rows = bin_series.rows(not_repo)
     assert (
         failed_rows.failed and "bin-rows series could not be read" in failed_rows.reason
     )
     assert "bin-rows series could not be read" in bin_series.row(not_repo, "a")[1]
-    assert "bin-rows series could not be read" in bin_series.file(not_repo, "a")[1]
+    assert (
+        "bin-rows series could not be read" in bin_series.file_bytes(not_repo, "a")[1]
+    )
 
     # Binary put: failed read refusal, window trimming, remove, and valid rows/blobs.
     assert "its current state could not be read" in git.put(
@@ -541,17 +526,14 @@ def test_binary_series_decoders_binary_put_and_ref_merge_validation(
     listed = bin_series.rows(st)
     assert [r.name for r in listed.rows] == ["ok.bin"]
     assert len(listed.skipped) == 3
-    # A blob is decoded when its text is asked for, and once.
-    assert decoded == []
-    assert listed.blobs["blobs/good.bin"] == listed.blobs.get("blobs/good.bin")
-    assert decoded == ["blobs/good.bin"]
-    assert listed.blobs.get("blobs/absent.bin") is None
-    assert "extra/fail.bin" not in listed.blobs
-    assert len(listed.blobs) == 1
-    assert listed.blobs == {"blobs/good.bin": "hello"}
-    assert listed.blob_bytes["extra/fail.bin"] == b"\xff\xfe"
+    # The blobs come back as the ref stores them, and none as text.
+    assert listed.blobs == {}
+    assert listed.blob_bytes == {
+        "blobs/good.bin": b"hello",
+        "extra/fail.bin": b"\xff\xfe",
+    }
 
-    # Series.row & Series.file on decode_row / decode_blob.
+    # One row, and one file's bytes, of a series of binary files.
     got_ok, why_ok = bin_series.row(st, "ok.bin")
     assert why_ok == "" and got_ok is not None and got_ok.data["v"] == 7
     assert bin_series.row(st, "absent.bin") == (None, "")
@@ -559,32 +541,14 @@ def test_binary_series_decoders_binary_put_and_ref_merge_validation(
     assert "schema 1" in bin_series.row(st, "old.bin")[1]
     assert "schema none" in bin_series.row(st, "none.bin")[1]
 
-    assert bin_series.file(st, "blobs/good.bin") == ("hello", "")
-    assert bin_series.file(st, "blobs/absent.bin") == (None, "")
-    assert "corrupt blob" in bin_series.file(st, "extra/fail.bin")[1]
+    assert bin_series.file_bytes(st, "blobs/good.bin") == (b"hello", "")
+    assert bin_series.file_bytes(st, "blobs/absent.bin") == (None, "")
+    assert bin_series.file_bytes(st, "extra/fail.bin") == (b"\xff\xfe", "")
     assert (
         git.put(st, bin_series.ref, {"blobs/text.txt": "hi"}, message="text on bin")
         == ""
     )
     assert bin_series.file(st, "blobs/text.txt") == ("hi", "")
-
-    # Series with decode_row and decode_blob=None falls back to UTF-8 on text blobs.
-    assert (
-        git.put(
-            st,
-            raw_blob_series.ref,
-            {
-                "ok.bin": b'{"schema": 2, "v": 1}',
-                "blobs/utf8.bin": b"plain",
-                "blobs/raw.bin": b"\xff\xfe",
-            },
-            message="raw blobs",
-        )
-        == ""
-    )
-    raw_listed = raw_blob_series.rows(st)
-    assert raw_listed.blobs == {"blobs/utf8.bin": "plain"}
-    assert raw_listed.blob_bytes["blobs/raw.bin"] == b"\xff\xfe"
 
     # RefMerge requires merge or merge_bytes.
     with pytest.raises(ValueError, match="requires merge or merge_bytes"):

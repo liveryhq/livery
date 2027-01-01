@@ -18,6 +18,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    # The state store's records are CBOR, read and written by the released
+    # codec: packages/python/cbor is no member of the uv workspace.
+    "livery-cbor>=0.1.0,<0.2.0a0",
     "livery-ci>=0.1.5,<0.2.0a0",
     "livery-forge>=0.17.0,<0.18.0a0",
     # The floors on deps the dev toolchain also carries align with

@@ -500,5 +500,6 @@ def native_members(root: Path) -> tuple[str, ...]:
         entry["name"]
         for entry in roster(root)
         if "dev" in entry
+        and not entry.get("released")
         and (entry["dir"] in built or f"packages/{entry['dir']}" in built)
     )

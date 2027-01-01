@@ -1110,8 +1110,8 @@ def test_sweep_proved_store_prunes_selection_off_item_rows_and_keeps_selection_o
     assert "packages/base" in main_targets
     assert on_item in main_targets
     assert off_item not in main_targets
-    assert _proved.read_set_blob_name(rs_on.fingerprint()) in main_found.blobs
-    assert _proved.read_set_blob_name(rs_off.fingerprint()) not in main_found.blobs
+    assert _proved.read_set_blob_name(rs_on.fingerprint()) in main_found.blob_bytes
+    assert _proved.read_set_blob_name(rs_off.fingerprint()) not in main_found.blob_bytes
 
     # Feature branches are untouched by current workspace selection="off" pruning.
     branch_found = _proved.FAMILY.at(git.slug("feat/keep"), git.slug(leg)).rows(store)

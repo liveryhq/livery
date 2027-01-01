@@ -123,8 +123,24 @@ Audit:
   `PyRaw::from_validated_vec`, `&'a str` borrowed `key_cache` entries in
   `decode_slice`, and `PyBackedStr` keys in `collect_sorted_dict_entries`,
   `is_canonical_key_order_py`, and `canonical_sort_keys_py`.
+- 2027-01-01, Willem: The workshop reads and writes CBOR with `livery.cbor`
+  directly, and never turns it into JSON on the way. It depends on the release
+  on PyPI, not on `packages/python/cbor`. uv refuses an index source for a
+  workspace member, so `use-release = true` in the package's `workshop.toml`
+  keeps the package out of the uv members. Its own tests, type checks and stub
+  check still run on its source, which they put first on `PYTHONPATH`.
+  `fm workflow.update` takes a newer release.
+  Decoding CI's 7,673 stored records (135 MB) took 1.47 s instead of 6.76 s, and
+  encoding them 0.65 s instead of 5.56 s, with the same values and bytes.
+  `livery.toolroom`, `livery.toolroom_registry` and `livery.strongroom` still
+  use `livery.strongroom.cbor`.
 
 ## Open
 
 1. Willem: After this PR merges, decide whether to release `livery-cbor` `0.4.0`
    (Cargo) and `livery-cbor` `0.1.0` (PyPI).
+2. Willem: `livery-cbor` `0.1.0` has wheels for macOS arm64, Linux x86-64 and
+   Windows x86-64, and a source distribution. On Linux arm64, macOS x86-64 and
+   Windows arm64 an install of the next `livery-workshop` release builds it with
+   Rust. Decide whether to release `livery-cbor` with wheels for those three
+   before the next `livery-workshop` release.

@@ -1718,6 +1718,7 @@ def _package_from_contract(
         runners=pkg_runners,
         test_routes=pkg_test_routes,
         contract_depends=depends,
+        use_release=contract.get("use-release") is True,
     )
 
 
@@ -2449,7 +2450,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
         by_norm_name = {
             re.sub(r"[-_.]+", "-", pkg.name).lower(): pkg.path
             for pkg in raw
-            if pkg.name and holds_runtime_language(pkg)
+            if pkg.name and holds_runtime_language(pkg) and not pkg.use_release
         }
         enriched: list[Package] = []
         for package in raw:
@@ -3003,7 +3004,9 @@ def neighbours(packages: tuple[Package, ...]) -> Neighbours:
 
     Each member's set answers the roots it ships
     ([livery.workshop_sdk.MODULE_ROOTS][]), so the map names no language.
-    A member whose set answers no root owns no name. Inside one
+    A member whose set answers no root owns no name, and neither does
+    one the others use from its release, whose name is a registry
+    package's to them. Inside one
     `discover_packages_cache` scope the members are asked once: every
     package whose references are read needs the whole map.
 
@@ -3023,6 +3026,8 @@ def neighbours(packages: tuple[Package, ...]) -> Neighbours:
             return mapped
     owners: dict[str, str] = {}
     for package in packages:
+        if package.use_release:
+            continue
         for prefix in _lifecycle.module_roots(package):
             owners[prefix] = package.path
     found = Neighbours(owners=owners, by_path={p.path: p for p in packages})

@@ -99,6 +99,7 @@ def as_package_shim(package: Any, root: Path | None = None) -> Package:
         ),
         publish=bool(pub_val),
         description=str(meta.get("description", "")),
+        use_release=meta.get("use_release") is True,
     )
 
 

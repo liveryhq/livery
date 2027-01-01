@@ -474,3 +474,24 @@ def test_a_distribution_brings_what_it_requires_outside_its_extras(
     assert env.brings("acme-unknown") == {"acme-unknown"}
     assert requirement_name("PyYAML[ext] >=6; python_version > '3'") == "pyyaml"
     assert requirement_name("; extra == 'x'") == ""
+
+
+def test_a_package_used_from_its_release_still_owns_its_own_modules(
+    tmp_path: Path,
+) -> None:
+    _member(
+        tmp_path,
+        "codec",
+        {
+            "acme/codec/__init__.py": "import acme.codec._errors\n",
+            "acme/codec/_errors.py": "",
+        },
+    )
+    _member(tmp_path, "store", {"acme/store/__init__.py": "import acme.codec\n"})
+    (tmp_path / "packages" / "codec" / "workshop.toml").write_text(
+        "use-release = true\n"
+    )
+    # To the other package it is a distribution from an index, which a
+    # manifest declares.
+    (found,) = _judged(tmp_path)
+    assert found.startswith("packages/store/src/acme/store/__init__.py imports")

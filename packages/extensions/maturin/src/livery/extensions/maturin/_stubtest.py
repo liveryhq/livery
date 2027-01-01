@@ -15,6 +15,7 @@ from livery.workshop_sdk import (
     UnitResult,
     answer,
     exec_tool,
+    own_source_env,
 )
 
 
@@ -34,7 +35,9 @@ def stubtest(step_input: StepInput) -> UnitResult:
         "for mod in json.loads(sys.argv[1]):\n"
         "    importlib.import_module(mod)\n"
     )
-    stub_env = {**os.environ, "LLVM_PROFILE_FILE": os.devnull}
+    stub_env = own_source_env(
+        {**os.environ, "LLVM_PROFILE_FILE": os.devnull}, (package,)
+    )
     stub_cwd = ws_root / ".workshop" / ".cache" / "stubtest" / package.path
     stub_cwd.mkdir(parents=True, exist_ok=True)
     rel_cwd = f".workshop/.cache/stubtest/{package.path}"

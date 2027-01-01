@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -95,3 +96,19 @@ def test_the_runner_says_so_without_examples_and_names_a_red_exit(
     # The words after -- on the step's own verb follow the targets.
     _python.run_examples(package, tmp_path, (ok,), ("-x",))
     assert fake.calls[-1] == ((ok, "-x"), {})
+
+
+def test_the_examples_of_a_package_used_from_its_release_import_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = replace(_package(tmp_path), use_release=True)
+    fake = _Pytest(code=0)
+    monkeypatch.setattr(_python, "pytest", fake)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    _examples(tmp_path)
+    _python.run_examples(package, tmp_path)
+    environments = [kw["env"] for _, kw in fake.calls if "env" in kw]
+    assert len(environments) == 1
+    env = environments[0]
+    assert isinstance(env, dict)
+    assert env["PYTHONPATH"] == str(package.directory / "src")

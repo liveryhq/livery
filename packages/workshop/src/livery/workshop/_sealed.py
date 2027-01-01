@@ -33,7 +33,7 @@ def sealed(value: Any) -> Any:
     try:
         text = json.dumps(value, sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError):
-        from livery.strongroom import cbor
+        from livery import cbor
         from livery.workshop._local_strongroom import to_cbor_value
 
         return cbor.encode(to_cbor_value(value))
@@ -50,7 +50,7 @@ def opened(value: Any) -> Any:
         return value
     if value.startswith(b"{"):
         return json.loads(value)
-    from livery.strongroom import cbor
+    from livery import cbor
 
     return cbor.decode(value)
 

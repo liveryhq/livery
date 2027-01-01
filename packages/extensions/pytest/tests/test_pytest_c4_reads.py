@@ -783,3 +783,36 @@ def test_an_observed_process_ends_without_searching_what_it_leaves(
     assert done.stdout == "searched "
     # What it read is on disk all the same.
     assert len(list(out.glob("proc-*.json"))) == 1
+
+
+def test_a_released_member_s_test_file_imports_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    started: list[str] = []
+
+    def _run(*_args: object, env: dict[str, str], **_options: object) -> object:
+        started.append(env.get("PYTHONPATH", ""))
+        return type("R", (), {"returncode": 5, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(subprocess, "run", _run)
+    directory = tmp_path / "packages" / "codec"
+    for used_from_release in (False, True):
+        _runner._run_one_item(  # pyright: ignore[reportPrivateUsage]
+            tmp_path,
+            "packages/codec/tests/test_ok.py",
+            tmp_path / f"scratch-{used_from_release}",
+            base_args=(),
+            base_env={},
+            python_exe="python",
+            on_start=None,
+            package=Package(
+                directory,
+                "packages/codec",
+                "codec",
+                (),
+                use_release=used_from_release,
+            ),
+        )
+    assert started == ["", str(directory / "src")]
