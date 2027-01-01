@@ -27,7 +27,6 @@ from livery.strongroom_rust._types import (
     FillPolicy,
     FilterDecision,
     HistoryMode,
-    HttpMethod,
     MapKind,
     MergeMode,
     MutationMode,
@@ -63,7 +62,6 @@ __all__ = [
     "ConflictTerm",
     "DiffEntry",
     "Digest",
-    "FetchedResponse",
     "FolderSource",
     "GlobWalkFilter",
     "Grant",
@@ -115,7 +113,6 @@ __all__ = [
     "digest_of",
     "digest_stream",
     "escape_siblings",
-    "fetch_url",
     "resolve_annotation_claims",
     "unescape_name",
     "validate_tier_key",
@@ -1900,27 +1897,6 @@ class HttpTier(_NativeTier):
         """Read the listing at *key*. The tier remembers it."""
 
 @final
-class FetchedResponse:
-    """The answer to an HTTP request, with a body to read."""
-
-    @property
-    def status(self) -> int:
-        """The HTTP status."""
-
-    @property
-    def headers(self) -> list[tuple[str, str]]:
-        """The headers as pairs of a lowercase name and a value."""
-
-    def header(self, name: str) -> str | None:
-        """Return the value of a header, or `None`. Case does not matter."""
-
-    def read(self, size: int | None = None) -> bytes:
-        """Return up to *size* bytes of the body.
-
-        Without *size*, or with a negative one, return the rest.
-        """
-
-@final
 class Store:
     """A content-addressed store for files, directories and versioned data.
 
@@ -2585,16 +2561,6 @@ def escape_siblings(names: Sequence[str]) -> dict[str, str]:
 
     Names that differ only by case get different forms.
     """
-
-def fetch_url(
-    url: str,
-    method: HttpMethod = "GET",
-    *,
-    connect_timeout: float = 10.0,
-    transfer_timeout: float = 60.0,
-    headers: Sequence[tuple[str, str]] = ...,
-) -> FetchedResponse:
-    """Send an HTTP request, follow its redirects, and return the answer."""
 
 def resolve_annotation_claims(
     annotation: Annotation, rel_path: str

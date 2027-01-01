@@ -1,14 +1,13 @@
-//! Storage back ends, mirrors, and HTTP requests.
+//! Storage back ends and mirrors.
 
 use std::hash::Hash;
-use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use livery_strongroom::{
-    FetchedResponse, FolderSource, Grant, HttpSource, HttpTier, HttpTierOptions, LocalTier,
-    MemoryTier, ObjectMeta, OriginHint, Source, SourceLimits, StoreError, Tier, TierCapabilities,
-    TierReadRequest, TierWrite,
+    FolderSource, Grant, HttpSource, HttpTier, HttpTierOptions, LocalTier, MemoryTier, ObjectMeta,
+    OriginHint, Source, SourceLimits, StoreError, Tier, TierCapabilities, TierReadRequest,
+    TierWrite,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -16,11 +15,10 @@ use pyo3::types::PyBytes;
 
 use crate::buffer::extract_bytes;
 use crate::convert::{
-    parse_durability, parse_fill_policy, parse_http_method, repr_of, seconds, to_py_path,
-    unknown_variant,
+    parse_durability, parse_fill_policy, repr_of, seconds, to_py_path, unknown_variant,
 };
 use crate::digest::PyDigest;
-use crate::error::{map_store, py_err_to_store, store_err_to_py};
+use crate::error::{map_store, py_err_to_store};
 use crate::policy::PyManifest;
 use crate::records::PyTierListing;
 
@@ -1055,93 +1053,4 @@ pub(crate) fn to_tier(object: &Bound<'_, PyAny>) -> PyResult<Arc<dyn Tier>> {
         object: object.clone().unbind(),
         capabilities: capabilities.0,
     }))
-}
-
-/// The answer to an HTTP request, with a body to read.
-#[pyclass(name = "FetchedResponse", module = "livery.strongroom_rust", frozen)]
-pub(crate) struct PyFetchedResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Mutex<FetchedResponse>,
-}
-
-#[pymethods]
-impl PyFetchedResponse {
-    /// The HTTP status.
-    #[getter]
-    fn status(&self) -> u16 {
-        self.status
-    }
-
-    /// The headers as pairs of a lowercase name and a value.
-    #[getter]
-    fn headers(&self) -> Vec<(String, String)> {
-        self.headers.clone()
-    }
-
-    /// Return the value of a header, or `None`.
-    ///
-    /// Case does not matter.
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-
-    /// Return up to *size* bytes of the body.
-    ///
-    /// A negative *size* returns the rest.
-    #[pyo3(signature = (size = None))]
-    fn read<'py>(&self, py: Python<'py>, size: Option<isize>) -> PyResult<Bound<'py, PyBytes>> {
-        let data = py.detach(|| -> std::io::Result<Vec<u8>> {
-            let mut body = self.body.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut data = Vec::new();
-            match size.and_then(|size| u64::try_from(size).ok()) {
-                Some(limit) => (&mut *body).take(limit).read_to_end(&mut data)?,
-                None => body.read_to_end(&mut data)?,
-            };
-            Ok(data)
-        });
-        match data {
-            Ok(data) => Ok(PyBytes::new(py, &data)),
-            Err(err) => Err(store_err_to_py(
-                py,
-                &StoreError::Unreachable {
-                    status: None,
-                    message: format!("reading the response failed: {err}"),
-                },
-            )),
-        }
-    }
-
-    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
-        repr_of(slf, "FetchedResponse", &["status", "headers"])
-    }
-}
-
-/// Send an HTTP request, follow its redirects, and return the answer.
-#[pyfunction]
-#[pyo3(signature = (
-    url, method = "GET", *, connect_timeout = 10.0, transfer_timeout = 60.0, headers = Vec::new()
-))]
-pub(crate) fn fetch_url(
-    py: Python<'_>,
-    url: &str,
-    method: &str,
-    connect_timeout: f64,
-    transfer_timeout: f64,
-    headers: Vec<(String, String)>,
-) -> PyResult<PyFetchedResponse> {
-    let method = parse_http_method(method)?;
-    let connect = seconds(connect_timeout, "connect_timeout")?;
-    let transfer = seconds(transfer_timeout, "transfer_timeout")?;
-    let response =
-        py.detach(|| livery_strongroom::fetch_url(url, method, connect, transfer, &headers));
-    let response = map_store(py, response)?;
-    Ok(PyFetchedResponse {
-        status: response.status(),
-        headers: response.headers().to_vec(),
-        body: Mutex::new(response),
-    })
 }

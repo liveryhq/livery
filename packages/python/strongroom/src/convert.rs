@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use livery_strongroom::{
     Algorithm, ConflictChoice, DIGEST_SIZE, DiffKind, Digest, DirKind, DiskEntryKind,
-    DurabilityMode, EntryKind, EvictScope, FillPolicy, HistoryMode, HttpMethod, MapKind, MergeMode,
+    DurabilityMode, EntryKind, EvictScope, FillPolicy, HistoryMode, MapKind, MergeMode,
     MutationMode, Profile, STORE_ID_SIZE, SubjectKind, UnescapeMode, Value,
 };
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
@@ -61,7 +61,6 @@ named_enum! {
     parse_map_kind, MapKind, "map kind", [Generic, Directory, Refs, BlobMap];
     parse_evict_scope, EvictScope, "evict scope", [LooseOnly, All];
     parse_fill_policy, FillPolicy, "fill policy", [Copy, Reference];
-    parse_http_method, HttpMethod, "method", [Get, Head];
     parse_entry_kind, EntryKind, "entry kind", [
         Blob, Executable, Tree, Symlink, Version, LargeDir, Conflict, ChunkedBlob,
         ChunkedExecutable, BlockDev, CharDev, Fifo, Socket, Whiteout,

@@ -205,20 +205,5 @@ def test_an_http_tier_reads_a_store(served: tuple[sr.Store, str]) -> None:
     with pytest.raises(sr.MissingObject):
         tier.get("absent")
     assert "secret" not in repr(sr.Grant([("x-key", "secret")]))
-
-
-def test_fetch_url_returns_a_body_to_read(served: tuple[sr.Store, str]) -> None:
-    origin, url = served
-    expected = origin.manifest.encode()
-    answer = sr.fetch_url(f"{url}/{sr.MANIFEST_NAME}")
-    assert answer.status == 200
-    assert answer.header("Content-Length") == str(len(expected))
-    assert answer.header("absent") is None
-    assert answer.read(4) + answer.read() == expected
-    assert answer.read() == b""
-    head = sr.fetch_url(f"{url}/{sr.MANIFEST_NAME}", "HEAD")
-    assert head.read() == b""
-    with pytest.raises(sr.StoreError):
-        sr.fetch_url(f"{url}/absent")
     with pytest.raises(ValueError, match="connect_timeout"):
-        sr.fetch_url(url, connect_timeout=-1)
+        sr.HttpTier(url, connect_timeout=-1)

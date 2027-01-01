@@ -99,7 +99,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<store::PyStore>()?;
     m.add_class::<store::PyView>()?;
     m.add_class::<store::PyWriteBatch>()?;
-    m.add_class::<tiers::PyFetchedResponse>()?;
     m.add_class::<tiers::PyFolderSource>()?;
     m.add_class::<tiers::PyGrant>()?;
     m.add_class::<tiers::PyHttpSource>()?;
@@ -124,6 +123,5 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(functions::escape_siblings, m)?)?;
     m.add_function(wrap_pyfunction!(functions::resolve_annotation_claims, m)?)?;
     m.add_function(wrap_pyfunction!(functions::unescape_name, m)?)?;
-    m.add_function(wrap_pyfunction!(tiers::fetch_url, m)?)?;
     Ok(())
 }

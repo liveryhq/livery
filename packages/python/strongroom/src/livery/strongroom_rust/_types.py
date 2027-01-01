@@ -71,9 +71,6 @@ FillPolicy: TypeAlias = Literal["copy", "reference"]
 HistoryMode: TypeAlias = Literal["full", "window", "none"]
 """How much of its history a namespace keeps."""
 
-HttpMethod: TypeAlias = Literal["GET", "HEAD"]
-"""The method of an HTTP request."""
-
 MapKind: TypeAlias = Literal["generic", "directory", "refs", "blob_map"]
 """What a map is used for."""
 
