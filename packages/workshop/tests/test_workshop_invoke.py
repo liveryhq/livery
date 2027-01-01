@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from livery import git
 from livery.footman import Failed, fail
+from livery.workshop import _steps
 from livery.workshop._invoke import batches, run_batched
 from livery.workshop._packages import Package
 from livery.workshop._phases import PhaseContext
@@ -71,6 +74,7 @@ def test_a_workspace_step_runs_once_for_two_hundred_packages(
 
     monkeypatch.chdir(tmp_path)
     packages = _members(tmp_path, 200)
+    git.run(tmp_path, "init", "--quiet")
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(
         fake_steps,
@@ -80,7 +84,9 @@ def test_a_workspace_step_runs_once_for_two_hundred_packages(
     # A scoped gate over three quarters of the members: one call carries
     # every affected member's directories.
     subset = packages[:150]
-    run_step("lint.fake", PhaseContext(root=tmp_path, packages=packages, subset=subset))
+    scoped = PhaseContext(root=tmp_path, packages=packages, subset=subset)
+    # The gate lists the tree once and hands every step the listing.
+    run_step("lint.fake", replace(scoped, catalogue=_steps.catalogue(scoped)))
     assert len(calls) == 1
     assert len(calls[0]) == 300
     # Every member affected: the configured whole, still one call, as

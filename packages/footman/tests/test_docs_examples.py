@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -404,19 +405,6 @@ def test_playground_dynamic_completion_answers_fresh(tmp_path: Path):
     assert handoff == [], handoff
 
 
-# The probes import the tools package from a copy when a test says so, and
-# write the stubs into that copy from an index the test built, since the
-# wheel ships no stubs and jedi reads them only from inside the package.
-_PROBE_PRELUDE = (
-    "import os as _os, sys\n"
-    "if _os.environ.get('_FM_PROBE_PKG'):\n"
-    "    sys.path.insert(0, _os.environ['_FM_PROBE_PKG'])\n"
-)
-_PROBE_STUBS = (
-    "\nif _os.environ.get('_FM_STUB_INDEX'):\n"
-    "    _fm_install_stubs(_os.environ['_FM_STUB_INDEX'])\n"
-)
-
 # A ruff surface as the records hold one: the verb is a nested class in the
 # rendering, the handle an attribute of that type, the flags typed and
 # documented in an Args section.
@@ -509,27 +497,6 @@ def _write_index(index: Path, tools: dict[str, dict[str, dict[str, Any]]]) -> No
     (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
 
 
-@pytest.fixture
-def stubbed_toolroom(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The probes import a copy of the tools package, and write into it the
-    newest ruff stub of an index built here. Returns the copy.
-    """
-    import livery.tools as tools
-
-    pkg = tmp_path / "pkg"
-    target = pkg / "livery" / "tools"
-    shutil.copytree(
-        Path(tools.__file__).resolve().parent,
-        target,
-        ignore=shutil.ignore_patterns("__pycache__"),
-    )
-    index = tmp_path / "index"
-    _write_index(index, {"ruff": {"0.9.0": {}, "0.16.0": _RUFF_SURFACE}, "bare": {}})
-    monkeypatch.setenv("_FM_PROBE_PKG", str(pkg))
-    monkeypatch.setenv("_FM_STUB_INDEX", index.as_uri())
-    return target
-
-
 def test_the_playground_installs_the_newest_stubs_from_the_index_and_refuses_a_bad_object(
     tmp_path: Path,
 ) -> None:
@@ -574,88 +541,144 @@ def test_the_playground_installs_the_newest_stubs_from_the_index_and_refuses_a_b
     assert not (target / "stubs" / "bare.pyi").exists()
 
 
-def _editor_complete(
-    tmp_path: Path, source: str, line: int, column: int
-) -> tuple[list[dict[str, Any]], str]:
-    """Drive the shipped editor completer in CPython. The source travels
-    by file — an argv carrying a literal newline does not survive the
-    Windows CreateProcess round-trip intact."""
-    probe = tmp_path / "editor_probe.py"
+#: What the probe process runs after the page's driver: one JSON request a
+#: line, one JSON answer a line, with what the driver printed to stderr.
+_EDITOR_LOOP = """
+import contextlib, io, json, os, sys
+import jedi.settings
+jedi.settings.cache_directory = os.environ["_FM_JEDI_CACHE"]
+replies = sys.__stdout__
+for line in sys.__stdin__:
+    name, source, row, column = json.loads(line)
+    noise = io.StringIO()
+    with contextlib.redirect_stdout(noise), contextlib.redirect_stderr(noise):
+        answer = globals()[name]("{}", source, str(row), str(column))
+    replies.write(json.dumps([json.loads(answer), noise.getvalue()]) + "\\n")
+    replies.flush()
+"""
+
+
+class _Editor:
+    """The shipped editor functions in CPython, one process for the module.
+
+    The page is one process that answers every question, and so is this:
+    starting an interpreter and importing jedi costs over a second, and a
+    question after that costs milliseconds.
+    """
+
+    def __init__(self, process: subprocess.Popen[str]) -> None:
+        self._process = process
+
+    def _ask(self, name: str, source: str, line: int, column: int) -> tuple[Any, str]:
+        assert self._process.stdin is not None and self._process.stdout is not None
+        self._process.stdin.write(json.dumps([name, source, line, column]) + "\n")
+        self._process.stdin.flush()
+        reply = self._process.stdout.readline()
+        assert reply, "the editor probe died; its stderr is above"
+        answer, noise = json.loads(reply)
+        return answer, noise
+
+    def complete(
+        self, source: str, line: int, column: int
+    ) -> tuple[list[dict[str, Any]], str]:
+        """The shipped completer's candidates, and what it printed."""
+        return self._ask("_fm_editor_complete", source, line, column)
+
+    def help(
+        self, source: str, line: int, column: int
+    ) -> tuple[dict[str, Any] | None, str]:
+        """The shipped hover help's answer, and what it printed."""
+        return self._ask("_fm_editor_help", source, line, column)
+
+    def sighelp(
+        self, source: str, line: int, column: int
+    ) -> tuple[dict[str, Any] | None, str]:
+        """The shipped parameter hints' answer, and what it printed."""
+        return self._ask("_fm_editor_sighelp", source, line, column)
+
+
+@pytest.fixture(scope="module")
+def editor(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Editor]:
+    """The editor over a copy of the tools package with the newest ruff stub.
+
+    The wheel ships no stubs and jedi reads them only from inside the
+    package, so the process imports a copy and installs into it from an
+    index built here.
+    """
+    import livery.tools as tools
+
+    home = tmp_path_factory.mktemp("editor")
+    shutil.copytree(
+        Path(tools.__file__).resolve().parent,
+        home / "pkg" / "livery" / "tools",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    index = home / "index"
+    _write_index(index, {"ruff": {"0.9.0": {}, "0.16.0": _RUFF_SURFACE}, "bare": {}})
+    probe = home / "probe.py"
     probe.write_text(
-        _PROBE_PRELUDE
+        f"import sys\nsys.path.insert(0, {str(home / 'pkg')!r})\n"
         + _js_bootstrap()
-        + _PROBE_STUBS
-        + "\nimport sys\nfrom pathlib import Path as _P\n"
-        # A parso cache per worker: concurrent probes sharing one cache
-        # dir race its non-atomic pickle writes (EOFError on Windows CI),
-        # and a worker runs one probe at a time, so its own cache warms
-        # across its tests instead of starting cold in every fresh cwd.
-        # The page is one process and keeps the default.
-        + "import jedi.settings\n"
-        + "import os as _os\n"
-        + "jedi.settings.cache_directory = _os.environ['_FM_JEDI_CACHE']\n"
-        + "a = sys.argv\n"
-        + "src = _P(a[2]).read_text(encoding='utf-8')\n"
-        + "print(_fm_editor_complete(a[1], src, a[3], a[4]))\n",
+        + f"\n_fm_install_stubs({index.as_uri()!r})\n"
+        + _EDITOR_LOOP,
         encoding="utf-8",
     )
-    src = tmp_path / "buffer.py"
-    src.write_text(source, encoding="utf-8")
-    work = Path(tempfile.mkdtemp(dir=tmp_path))
-    out = subprocess.run(
-        [sys.executable, str(probe), "{}", str(src), str(line), str(column)],
-        capture_output=True,
+    work = home / "work"
+    work.mkdir()
+    process = subprocess.Popen(
+        [sys.executable, str(probe)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
         text=True,
-        timeout=120,
+        encoding="utf-8",
         cwd=work,
         env={**os.environ, "_FM_PLAYGROUND_SIM": "1", "_FM_JEDI_CACHE": _jedi_cache()},
-        check=False,
     )
-    assert out.returncode == 0, out.stderr
-    answer: list[dict[str, Any]] = json.loads(out.stdout)
-    return answer, out.stderr
+    try:
+        yield _Editor(process)
+    finally:
+        # Its input ending ends the loop; a process that stays is killed.
+        try:
+            process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
 
 
-def test_playground_editor_completion_carries_docstrings(
-    tmp_path: Path, stubbed_toolroom: Path
-):
+def test_playground_editor_completion_carries_docstrings(editor: _Editor):
     """The editor's completion asks jedi over the buffer with footman and
     toolroom importable — so a toolroom handle completes its real methods
     and carries their docstrings, which is the whole point. (The shipped
     completer swallows failures — the page must degrade to no candidates —
     but under SIM it prints the traceback, carried into the messages here.)"""
-    got, err = _editor_complete(tmp_path, "import json\njson.du", 2, 7)
+    got, err = editor.complete("import json\njson.du", 2, 7)
     labels = [c["label"] for c in got]
     assert "dump" in labels and "dumps" in labels, (labels, err)
     dump = next(c for c in got if c["label"] == "dump")
     assert "info" in dump and "obj" in dump["info"], dump
 
-    got, err = _editor_complete(
-        tmp_path, "from livery.tools import ruff\nruff.che", 2, 8
-    )
+    got, err = editor.complete("from livery.tools import ruff\nruff.che", 2, 8)
     labels = [c["label"] for c in got]
     assert "check" in labels, (labels, err)
 
 
-def test_playground_editor_completion_is_relevant(tmp_path: Path):
+def test_playground_editor_completion_is_relevant(editor: _Editor):
     """Willem's critique, pinned: no hunting through a big list. Private
     and dunder names stay out unless nothing else answers, and the list
     caps at 20 — every kept entry a real candidate."""
-    got, err = _editor_complete(tmp_path, "import json\njson.", 2, 5)
+    got, err = editor.complete("import json\njson.", 2, 5)
     labels = [c["label"] for c in got]
     assert labels, err
     assert len(labels) <= 20, labels
     assert not any(name.startswith("_") for name in labels), labels
 
     # Typing the underscore is asking for the private names.
-    got, err = _editor_complete(tmp_path, "import json\njson._", 2, 6)
+    got, err = editor.complete("import json\njson._", 2, 6)
     labels = [c["label"] for c in got]
     assert labels and all(name.startswith("_") for name in labels), (labels, err)
 
 
-def test_playground_editor_completion_ranks_like_an_ide(
-    tmp_path: Path, stubbed_toolroom: Path
-):
+def test_playground_editor_completion_ranks_like_an_ide(editor: _Editor):
     """Willem's screenshot, pinned: Ctrl-Space inside a call answered an
     alphabetical soup starting at `abs`. The IDE order instead: the call's
     own keyword parameters lead (boosted, each carrying its declaration and
@@ -663,8 +686,7 @@ def test_playground_editor_completion_ranks_like_an_ide(
     completions for a stub handle's synthesized __call__), a name defined
     in the user's own buffer outranks an import, and builtins sink."""
     prefix = 'ruff.check("src", '
-    got, err = _editor_complete(
-        tmp_path,
+    got, err = editor.complete(
         "from livery.tools import ruff\n" + prefix,
         2,
         len(prefix),
@@ -679,62 +701,23 @@ def test_playground_editor_completion_ranks_like_an_ide(
     assert any(c.get("boost") == -1 for c in rest), rest
 
     src = "from livery.footman import task\n\n@task\ndef build_wheels():\n    pass\n\nbui\n"
-    got, err = _editor_complete(tmp_path, src, 7, 3)
+    got, err = editor.complete(src, 7, 3)
     own = next((c for c in got if c["label"] == "build_wheels"), None)
     assert own is not None, (got, err)
     assert own.get("boost") == 1, own
 
 
-def _editor_help(
-    tmp_path: Path, source: str, line: int, column: int
-) -> tuple[dict[str, Any] | None, str]:
-    """Drive the shipped hover-help function in CPython — source by file,
-    for the same Windows argv-newline reason as `_editor_complete`."""
-    probe = tmp_path / "help_probe.py"
-    probe.write_text(
-        _PROBE_PRELUDE
-        + _js_bootstrap()
-        + _PROBE_STUBS
-        + "\nimport sys\nfrom pathlib import Path as _P\n"
-        # The worker's parso cache, as `_editor_complete` explains.
-        + "import jedi.settings\n"
-        + "import os as _os\n"
-        + "jedi.settings.cache_directory = _os.environ['_FM_JEDI_CACHE']\n"
-        + "a = sys.argv\n"
-        + "src = _P(a[2]).read_text(encoding='utf-8')\n"
-        + "print(_fm_editor_help(a[1], src, a[3], a[4]))\n",
-        encoding="utf-8",
-    )
-    src = tmp_path / "buffer.py"
-    src.write_text(source, encoding="utf-8")
-    work = Path(tempfile.mkdtemp(dir=tmp_path))
-    out = subprocess.run(
-        [sys.executable, str(probe), "{}", str(src), str(line), str(column)],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=work,
-        env={**os.environ, "_FM_PLAYGROUND_SIM": "1", "_FM_JEDI_CACHE": _jedi_cache()},
-        check=False,
-    )
-    assert out.returncode == 0, out.stderr
-    answer: dict[str, Any] | None = json.loads(out.stdout)
-    return answer, out.stderr
-
-
-def test_playground_hover_help_answers_signatures(
-    tmp_path: Path, stubbed_toolroom: Path
-):
+def test_playground_hover_help_answers_signatures(editor: _Editor):
     """Hover answers about the symbol under the pointer: a name renders
     its signature and the docstring behind it. The toolroom case is the
     point — hover ruff.check and read its stub."""
     on_call = "import json\njson.dumps(1)"
-    help_, err = _editor_help(tmp_path, on_call, 2, 7)
+    help_, err = editor.help(on_call, 2, 7)
     assert help_ is not None, err
     assert "dumps(" in help_["label"], help_
 
     on_name = "from livery.tools import ruff\nruff.check"
-    help_, err = _editor_help(tmp_path, on_name, 2, 7)
+    help_, err = editor.help(on_name, 2, 7)
     assert help_ is not None, err
     # The stub's signature line, not a bare name — a Name's docstring()
     # leads with it, and dropping to `label or doc` once let a bare
@@ -765,14 +748,14 @@ def test_playground_hover_help_answers_signatures(
         "def build(target: str = 'app'):\n"
         '    "Compile the thing."\n'
     )
-    help_, err = _editor_help(tmp_path, own, 4, 5)
+    help_, err = editor.help(own, 4, 5)
     assert help_ is not None, err
     assert help_["label"].startswith("build("), help_
     assert "Compile the thing" in help_["doc"], help_
 
     on_keyword = "from livery.tools import ruff\nruff.check('src', fix=True)"
     col = on_keyword.split("\n")[1].index("fix=") + 1
-    help_, err = _editor_help(tmp_path, on_keyword, 2, col)
+    help_, err = editor.help(on_keyword, 2, col)
     assert help_ is not None, err
     assert help_["label"].startswith("fix"), help_
     assert "Check(" not in help_["label"], help_
@@ -795,12 +778,12 @@ def test_playground_hover_help_answers_signatures(
         '    """\n'
         "    return target\n"
     )
-    help_, err = _editor_help(tmp_path, returning, 1, 5)
+    help_, err = editor.help(returning, 1, 5)
     assert help_ is not None, err
     assert help_["returns"] == "The artifact's path.", help_
 
 
-def test_playground_hover_needs_a_symbol(tmp_path: Path, stubbed_toolroom: Path):
+def test_playground_hover_needs_a_symbol(editor: _Editor):
     """Willem's screenshot: resting the pointer just right of the comma
     in `ruff.check("src", fix=fix)` recited the callee's whole signature.
     Hover answers about a SYMBOL — no identifier under the pointer means
@@ -817,55 +800,16 @@ def test_playground_hover_needs_a_symbol(tmp_path: Path, stubbed_toolroom: Path)
         (line.index(","), "the comma itself"),
         (len(line), "past the closing bracket"),
     ):
-        help_, err = _editor_help(tmp_path, src, 3, col)
+        help_, err = editor.help(src, 3, col)
         assert help_ is None, (what, help_, err)
 
     # The identifiers around those gaps still answer.
-    help_, err = _editor_help(tmp_path, src, 3, line.index("fix="))
+    help_, err = editor.help(src, 3, line.index("fix="))
     assert help_ is not None, err
     assert help_["label"].startswith("fix"), help_
 
 
-def _editor_sighelp(
-    tmp_path: Path, source: str, line: int, column: int
-) -> tuple[dict[str, Any] | None, str]:
-    """Drive the shipped parameter-hints answerer in CPython. Source by
-    file for the same Windows argv-newline reason as `_editor_complete`."""
-    probe = tmp_path / "sighelp_probe.py"
-    probe.write_text(
-        _PROBE_PRELUDE
-        + _js_bootstrap()
-        + _PROBE_STUBS
-        + "\nimport sys\nfrom pathlib import Path as _P\n"
-        # The worker's parso cache, as `_editor_complete` explains.
-        + "import jedi.settings\n"
-        + "import os as _os\n"
-        + "jedi.settings.cache_directory = _os.environ['_FM_JEDI_CACHE']\n"
-        + "a = sys.argv\n"
-        + "src = _P(a[2]).read_text(encoding='utf-8')\n"
-        + "print(_fm_editor_sighelp(a[1], src, a[3], a[4]))\n",
-        encoding="utf-8",
-    )
-    src = tmp_path / "buffer.py"
-    src.write_text(source, encoding="utf-8")
-    work = Path(tempfile.mkdtemp(dir=tmp_path))
-    out = subprocess.run(
-        [sys.executable, str(probe), "{}", str(src), str(line), str(column)],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=work,
-        env={**os.environ, "_FM_PLAYGROUND_SIM": "1", "_FM_JEDI_CACHE": _jedi_cache()},
-        check=False,
-    )
-    assert out.returncode == 0, out.stderr
-    answer: dict[str, Any] | None = json.loads(out.stdout)
-    return answer, out.stderr
-
-
-def test_playground_parameter_hints_track_the_cursor(
-    tmp_path: Path, stubbed_toolroom: Path
-):
+def test_playground_parameter_hints_track_the_cursor(editor: _Editor):
     """The IDE gesture for positionals: typing ( or , asks which parameter
     the cursor is on (jedi's Signature.index) and the panel answers
     prose-first (Willem's layout): docstring summary, what the call
@@ -874,9 +818,7 @@ def test_playground_parameter_hints_track_the_cursor(
     tool handle's class), the active parameter's span marked for inline
     highlight. A variadic positional rides on the summary line."""
     pre = "ruff.check("
-    help_, err = _editor_sighelp(
-        tmp_path, "from livery.tools import ruff\n" + pre, 2, len(pre)
-    )
+    help_, err = editor.sighelp("from livery.tools import ruff\n" + pre, 2, len(pre))
     assert help_ is not None, err
     assert help_["label"].startswith("check("), help_
     assert "\n" not in help_["label"], help_  # collapsed to one line
@@ -887,14 +829,12 @@ def test_playground_parameter_hints_track_the_cursor(
     # Past the comma the highlight moves to the next parameter, and a
     # documented one answers with its own Args prose.
     src = 'def deploy(target, region="eu"):\n    pass\n\ndeploy("prod", '
-    help_, err = _editor_sighelp(tmp_path, src, 4, len('deploy("prod", '))
+    help_, err = editor.sighelp(src, 4, len('deploy("prod", '))
     assert help_ is not None, err
     assert help_["active"] == "region", help_
     assert help_["sig"] == ["deploy(target, ", 'region="eu"', ")"], help_
     pre = 'ruff.check("src", fix='
-    help_, err = _editor_sighelp(
-        tmp_path, "from livery.tools import ruff\n" + pre, 2, len(pre)
-    )
+    help_, err = editor.sighelp("from livery.tools import ruff\n" + pre, 2, len(pre))
     assert help_ is not None, err
     assert help_["active"] == "fix", help_
     assert "Apply fixes" in help_["doc"], help_
@@ -915,7 +855,7 @@ def test_playground_parameter_hints_track_the_cursor(
         "\n"
         "build(\n"
     )
-    help_, err = _editor_sighelp(tmp_path, own, 12, 6)
+    help_, err = editor.sighelp(own, 12, 6)
     assert help_ is not None, err
     assert "Compile one bundle" in help_["summary"], help_
     assert help_["returns"] == "The artifact's path.", help_
@@ -924,10 +864,8 @@ def test_playground_parameter_hints_track_the_cursor(
 
     # Outside a call there is nothing to say, and a comma inside a
     # string literal is prose, not an argument boundary.
-    help_, err = _editor_sighelp(tmp_path, "x = 1\n", 1, 5)
+    help_, err = editor.sighelp("x = 1\n", 1, 5)
     assert help_ is None, help_
     pre = 'run("git commit -m foo, bar'
-    help_, err = _editor_sighelp(
-        tmp_path, "from livery.footman import run\n" + pre, 2, len(pre)
-    )
+    help_, err = editor.sighelp("from livery.footman import run\n" + pre, 2, len(pre))
     assert help_ is None, help_

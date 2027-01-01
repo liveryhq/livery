@@ -393,8 +393,15 @@ _INSTALLED_DECLARATION = installed_declaration
 
 
 def _installed_requires(name: str) -> RequiresDecl | None:
-    """Lightweight ``[extension] requires`` lookup without reading source files."""
-    if name == SELF or not ships_declaration(name):
+    """Lightweight ``[extension] requires`` lookup without reading source files.
+
+    `requires_declaration` answers None for a package without its file, so
+    `ships_declaration` is asked only where it is replaced: composing a set
+    asks this once per extension, and each answer is a search of the disk.
+    """
+    if name == SELF:
+        return None
+    if ships_declaration is not _SHIPS_DECLARATION and not ships_declaration(name):
         return None
     entry = _declared().get(name)
     if entry is None:

@@ -21,7 +21,9 @@ The selected [livery.ci.Backend][] (``github-actions``, ``gitea-actions``, or
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+import contextlib
+from collections.abc import Collection, Generator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -99,6 +101,8 @@ from livery.workshop._triggers import (
 
 if TYPE_CHECKING:
     from livery.workshop._composition import Lookup
+    from livery.workshop._graph import RepositoryGraph
+    from livery.workshop._packages import Package
 
 #: The distribution a re-dispatched wave may pin as its driver.
 DRIVER_DIST = "livery-workshop"
@@ -1909,6 +1913,45 @@ def _deploy_package_watch_globs(root: Path, pkg_path: str) -> tuple[str, ...]:
     return tuple(globs) if globs else (f"{pkg_path}/**",)
 
 
+#: The graph the open generation built, beside the packages it was built from.
+_GENERATION_GRAPH: ContextVar[
+    list[tuple[tuple[Package, ...], RepositoryGraph]] | None
+] = ContextVar("_GENERATION_GRAPH", default=None)
+
+
+@contextlib.contextmanager
+def _one_generation_graph() -> Generator[None]:
+    """Build the repository graph at most once for the duration of this scope.
+
+    Every destination workflow derives its watched paths from the same
+    graph, and building it asks every package's extensions for their edges.
+    """
+    token = _GENERATION_GRAPH.set([])
+    try:
+        yield
+    finally:
+        _GENERATION_GRAPH.reset(token)
+
+
+def _generation_graph(root: Path, packages: tuple[Package, ...]) -> RepositoryGraph:
+    """The graph of *packages*, reused inside one generation.
+
+    The packages are compared by identity: one discovery scope answers
+    with one tuple, and a later discovery answers with another, so a graph
+    is never reused for packages read at another time.
+    """
+    from livery.workshop._graph import build_repository_graph
+
+    built = _GENERATION_GRAPH.get()
+    for known, graph in built or ():
+        if known is packages:
+            return graph
+    graph = build_repository_graph(root, packages)
+    if built is not None:
+        built.append((packages, graph))
+    return graph
+
+
 def _destination_watch_paths(
     root: Path | None,
     trigger: Trigger,
@@ -1943,7 +1986,6 @@ def _destination_watch_paths(
     from livery.workshop._graph import (
         PART_CONFIG,
         PART_SOURCE,
-        build_repository_graph,
         node_id,
         owner_package_for_build_task,
     )
@@ -1977,7 +2019,7 @@ def _destination_watch_paths(
             pkgs = discover_packages(root) if has_packages else ()
         except ValueError:
             pkgs = ()
-        graph = build_repository_graph(root, pkgs) if pkgs else None
+        graph = _generation_graph(root, pkgs) if pkgs else None
         if is_docs:
             paths.extend(["docs/**", "README.md", "overrides/**"])
             if graph is not None and graph.packages:
@@ -4790,7 +4832,7 @@ def generate(root: Path) -> dict[str, str]:
     from livery.workshop._provenance import generated_header
 
     prog = footman.prog()
-    with discover_packages_cache():
+    with discover_packages_cache(), _one_generation_graph():
         everything = emitted_triggers(root)
         facts = _facts(root, everything)
         host_kind = cast("CIHostKind", facts["ci_host"])

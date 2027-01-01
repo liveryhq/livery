@@ -263,6 +263,28 @@ def test_contract_eval_cache_reuses_root_key_inside_scope_and_invalidates_after(
     assert listing_calls == 2
 
 
+def test_a_requires_lookup_finds_each_declaration_file_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replaced `ships_declaration` is obeyed; otherwise one search answers."""
+    skip_unless_installed("python")
+    with monkeypatch.context() as patch:
+        patch.setattr(_extensions, "ships_declaration", lambda _name: False)
+        assert _extensions._installed_requires("python") is None
+
+    searched: list[str] = []
+    find = _declaration.declaration_file
+
+    def counted(package: str) -> Path | None:
+        searched.append(package)
+        return find(package)
+
+    monkeypatch.setattr(_declaration, "declaration_file", counted)
+    monkeypatch.setattr(_extensions, "declaration_file", counted)
+    assert _extensions._installed_requires("python") is not None
+    assert len(searched) == 1
+
+
 def test_fragment_plan_avoids_redundant_template_reads_renders_and_splices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

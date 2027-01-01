@@ -600,6 +600,9 @@ def test_api_client_refusals_redaction_and_edge_cases() -> None:
     assert "<redacted>" in str(exc_info.value)
     assert "HTTP 403" in str(exc_info.value)
 
+    # A 502 and a network error are retried, so both take a recorded sleep.
+    waits: list[float] = []
+
     # Empty HTTP error body falls back to reason; JSON error formats message/raw.
     def _empty_http_error(req: urllib.request.Request, timeout: float) -> Any:
         del timeout
@@ -612,9 +615,9 @@ def test_api_client_refusals_redaction_and_edge_cases() -> None:
         )
 
     with pytest.raises(CloudflareError, match="Bad Gateway"):
-        CloudflareClient("acct", secret, opener=_empty_http_error).delete_r2_object(
-            "b", "k"
-        )
+        CloudflareClient(
+            "acct", secret, opener=_empty_http_error, sleep=waits.append
+        ).delete_r2_object("b", "k")
 
     # Network error redacts token.
     def _net_error(req: urllib.request.Request, timeout: float) -> Any:
@@ -622,7 +625,10 @@ def test_api_client_refusals_redaction_and_edge_cases() -> None:
         raise urllib.error.URLError(f"failed with {secret}")
 
     with pytest.raises(CloudflareError) as net_exc:
-        CloudflareClient("acct", secret, opener=_net_error).list_r2_objects("b")
+        CloudflareClient(
+            "acct", secret, opener=_net_error, sleep=waits.append
+        ).list_r2_objects("b")
+    assert waits
     assert secret not in str(net_exc.value)
     assert "<redacted>" in str(net_exc.value)
 

@@ -18,6 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 STARTERS = ROOT / "packages/workshop/src/livery/workshop/content/once/root"
 
 
+@pytest.fixture(scope="module")
+def emitted() -> frozenset[str]:
+    """The emitters' paths for this workspace: one render of every workflow."""
+    return emitted_paths(ROOT)
+
+
 def _tracked() -> list[Path]:
     listing = subprocess.run(
         ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
@@ -25,18 +31,18 @@ def _tracked() -> list[Path]:
     return [Path(line) for line in listing.stdout.splitlines()]
 
 
-def test_every_tracked_file_classifies() -> None:
+def test_every_tracked_file_classifies(emitted: frozenset[str]) -> None:
     # One emission and one workspace provenance scan for the whole tree:
     # classifying hundreds of paths must not re-render workflows or re-read
     # extension fragments hundreds of times.
-    emitted = emitted_paths(ROOT)
     answers = classify_many(ROOT, _tracked(), emitted=emitted)
     for path, answer in answers.items():
         assert answer.channel and answer.source and answer.edit, path
 
 
-def test_the_channels_land_where_the_workspace_knows_them() -> None:
-    emitted = emitted_paths(ROOT)
+def test_the_channels_land_where_the_workspace_knows_them(
+    emitted: frozenset[str],
+) -> None:
     ci_workflow = next(p for p in emitted if p.endswith("/workflows/ci.yml"))
     codeowners = next(p for p in emitted if p.endswith("/CODEOWNERS"))
     expect = {

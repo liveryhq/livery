@@ -136,6 +136,10 @@ def test_preview_edge_cases_and_static_index(
     static_root = tmp_path / "static-root"
     static_root.mkdir()
     (static_root / "index.html").write_text("<h1>custom index</h1>", encoding="utf-8")
+    # A bind that asks the resolver for a name can block for 35 seconds.
+    monkeypatch.setattr(
+        "socket.getfqdn", lambda name="": pytest.fail(f"looked up {name!r}")
+    )
     srv = preview_mod.make_preview_server(static_root)
     srv_port = int(srv.server_address[1])
     thread = threading.Thread(target=srv.serve_forever, daemon=True)

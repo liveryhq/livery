@@ -37,6 +37,7 @@ from livery.strongroom import (
     Tree,
     ViewRecord,
     WriteOnceRefused,
+    _objects,
     _rungs,
     _store,
     _views,
@@ -252,7 +253,8 @@ def test_objects_seal_lock_recipe_midx_vlog_and_erase(
 
     # verified.log retry and exhaustion on os.open PermissionError.
     sleeps: list[float] = []
-    monkeypatch.setattr(_local, "_sleep_fn", sleeps.append)
+    # `_objects` holds its own name for the sleep, so it is patched there.
+    monkeypatch.setattr(_objects, "_sleep_fn", sleeps.append)
     real_open = os.open
     open_calls = 0
 
@@ -267,6 +269,7 @@ def test_objects_seal_lock_recipe_midx_vlog_and_erase(
     monkeypatch.setattr(os, "open", flaky_vlog_open)
     eng._append_verified_log(bytes(32), 10)
     assert open_calls == 3
+    assert len(sleeps) == 2
 
     def always_denied_open(path: Any, flags: int, mode: int = 0o777) -> int:
         if str(path).endswith("verified.log"):

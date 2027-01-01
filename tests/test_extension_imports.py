@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,10 +47,20 @@ def _extensions(root: Path) -> dict[str, tuple[str, Path, frozenset[str]]]:
     return found
 
 
+def _statements(tree: ast.Module) -> Iterator[ast.AST]:
+    """Every statement of *tree* at any depth, and no expression: where imports are."""
+    pending: list[ast.AST] = [tree]
+    while pending:
+        node = pending.pop()
+        yield node
+        for block in ("body", "orelse", "finalbody", "handlers", "cases"):
+            pending += getattr(node, block, ())
+
+
 def _imported(tree: ast.Module) -> list[tuple[str, int]]:
     """Every module path *tree* imports with its line: a module, each name from it."""
     found: list[tuple[str, int]] = []
-    for node in ast.walk(tree):
+    for node in _statements(tree):
         if isinstance(node, ast.Import):
             found += [(alias.name, node.lineno) for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
@@ -63,12 +74,17 @@ def _imported(tree: ast.Module) -> list[tuple[str, int]]:
 def scan(root: Path) -> list[str]:
     """Each import of an extension from outside it that the rule refuses, by place."""
     extensions = _extensions(root)
+    # An import of an extension spells the package that holds it.
+    holders = {module.rpartition(".")[0] or module for module in extensions}
     sources = [*root.glob("packages/*/src"), *root.glob("packages/*/*/src")]
     problems: dict[tuple[str, int, str], str] = {}
     for src in sorted(sources):
         for path in sorted(src.rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            if not any(holder in text for holder in holders):
+                continue
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                tree = ast.parse(text, filename=str(path))
             except SyntaxError:
                 continue  # the syntax gate names it; the scan reads what parses
             importer = next(
