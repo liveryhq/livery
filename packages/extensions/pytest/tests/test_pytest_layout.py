@@ -6,6 +6,7 @@ carry it without a conftest.
 
 from __future__ import annotations
 
+import os
 import sys
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -248,9 +249,16 @@ def test_nested_run_items_on_active_observed_root_preserves_outer_state(
     record_ran_items(repo, skipped={item: "a" * 64}, narrowed=True)
 
     obs_cfg = tmp_path / "outer-observer.json"
+    (tmp_path / "obs").mkdir()
     obs_cfg.write_text(
         json.dumps(
-            {"item": "outer.py", "out": str(tmp_path / "obs"), "root": str(repo)}
+            {
+                "item": "outer.py",
+                "out": str(tmp_path / "obs"),
+                "root": str(repo),
+                # The run this test is in, when one observes it.
+                "outer": os.environ.get(_observer.OBSERVER_VARIABLE, ""),
+            }
         )
     )
     profile_dir = tmp_path / "outer-profile"

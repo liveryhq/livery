@@ -554,10 +554,12 @@ if TYPE_CHECKING:
     from livery.workshop._tools import tool_receipts as tool_receipts
     from livery.workshop._tools import try_deployed_tool as try_deployed_tool
     from livery.workshop._tools import undeployed as undeployed
+    from livery.workshop._traces import AboutRun as AboutRun
     from livery.workshop._traces import Caused as Caused
     from livery.workshop._traces import drop_chain as drop_chain
     from livery.workshop._traces import drop_run as drop_run
     from livery.workshop._traces import record_about as record_about
+    from livery.workshop._traces import record_about_runs as record_about_runs
     from livery.workshop._traces import runs_about as runs_about
     from livery.workshop._triggers import check_legs as check_legs
     from livery.workshop._triggers import main_check_policy as main_check_policy
@@ -639,6 +641,7 @@ __all__ = [
     "TRIGGER_VARIABLE",
     "WORKSPACE_LOCKS",
     "WORKSPACE_TESTS",
+    "AboutRun",
     "ArmHandler",
     "BatchProvenance",
     "Caused",
@@ -834,6 +837,7 @@ __all__ = [
     "receipts_from",
     "reconcile_schedules",
     "record_about",
+    "record_about_runs",
     "record_diagnostic",
     "record_stack",
     "registry",
@@ -908,6 +912,7 @@ __all__ = [
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
     "AGENT": "livery.workshop._prose",
+    "AboutRun": "livery.workshop._traces",
     "ArmHandler": "livery.workshop._queries",
     "BatchProvenance": "livery.workshop._proved",
     "COMPILE_COMMANDS": "livery.workshop._queries",
@@ -1155,6 +1160,7 @@ _EXPORTS: dict[str, str] = {
     "receipts_from": "livery.workshop._fragment_engine",
     "reconcile_schedules": "livery.workshop._governance",
     "record_about": "livery.workshop._traces",
+    "record_about_runs": "livery.workshop._traces",
     "record_diagnostic": "livery.workshop._diagnostics",
     "record_stack": "livery.workshop._stack",
     "record_target_verdicts": "livery.workshop._phases",

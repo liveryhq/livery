@@ -9,13 +9,14 @@ import pytest
 from livery import git
 from livery.footman import Group
 from livery.footman.testing import Runner
+from livery.git.testing import seeded
 
 
-def _init_repo(tmp_path: Path) -> tuple[Path, Path]:
-    bare = tmp_path / "origin.git"
+def _build_repo(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
-    repo = tmp_path / "work"
+    repo = base / "work"
     repo.mkdir()
     git.run(repo, "init", "-b", "main")
     git.run(repo, "config", "user.name", "Test User")
@@ -26,6 +27,12 @@ def _init_repo(tmp_path: Path) -> tuple[Path, Path]:
     git.run(repo, "add", "README.md")
     git.run(repo, "commit", "-m", "initial")
     git.run(repo, "push", "-u", "origin", "main")
+
+
+def _init_repo(tmp_path: Path) -> tuple[Path, Path]:
+    seeded(_build_repo, tmp_path)
+    bare = tmp_path / "origin.git"
+    repo = tmp_path / "work"
     return repo, bare
 
 

@@ -11,6 +11,7 @@ import pytest
 
 from livery import git
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop import _proved, _quality, _steps, _store_tasks
 from livery.workshop._ci_context import RunContext
 from livery.workshop._packages import discover_packages
@@ -28,13 +29,12 @@ def _git(cwd: Path, *args: str) -> None:
     )
 
 
-def _bare_and_clones(tmp_path: Path, count: int = 2) -> tuple[Path, list[Path]]:
-    """A bare origin repo with one initial commit and *count* working clones."""
-    origin = tmp_path / "origin.git"
+def _build_bare_and_clones(base: Path, *, count: int) -> None:
+    origin = base / "origin.git"
     origin.mkdir()
     _git(origin, "init", "--bare", "-q", "--initial-branch=main")
-    seed = tmp_path / "seed"
-    _git(tmp_path, "clone", "-q", str(origin), str(seed))
+    seed = base / "seed"
+    _git(base, "clone", "-q", str(origin), str(seed))
     _git(seed, "config", "user.name", "tester")
     _git(seed, "config", "user.email", "tester@example.invalid")
     _git(seed, "config", "commit.gpgsign", "false")
@@ -42,15 +42,19 @@ def _bare_and_clones(tmp_path: Path, count: int = 2) -> tuple[Path, list[Path]]:
     _git(seed, "add", "workshop.toml")
     _git(seed, "commit", "-q", "-m", "init")
     _git(seed, "push", "-q", "-u", "origin", "main")
-    clones: list[Path] = []
     for index in range(count):
-        clone = tmp_path / f"clone-{index}"
-        _git(tmp_path, "clone", "-q", str(origin), str(clone))
+        clone = base / f"clone-{index}"
+        _git(base, "clone", "-q", str(origin), str(clone))
         _git(clone, "config", "user.name", "tester")
         _git(clone, "config", "user.email", "tester@example.invalid")
         _git(clone, "config", "commit.gpgsign", "false")
-        clones.append(clone)
-    return origin, clones
+
+
+def _bare_and_clones(tmp_path: Path, count: int = 2) -> tuple[Path, list[Path]]:
+    """A bare origin repo with one initial commit and *count* working clones."""
+    seeded(_build_bare_and_clones, tmp_path, count=count)
+    clones = [tmp_path / f"clone-{index}" for index in range(count)]
+    return tmp_path / "origin.git", clones
 
 
 def _ci_store(root: Path) -> git.StateStore:

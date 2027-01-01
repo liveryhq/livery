@@ -342,10 +342,10 @@ def test_uncut_releases_promotion_traces_and_housekeeping_edges(
 
     # record_landing_traces empty shas + fallback batch_tip_sha lookup + ForgeError.
     assert record_landing_traces(root, repo, base_branch="main", landed_shas=()) == ()
-    monkeypatch.setattr(
-        "livery.extensions.queue._post_merge.record_about",
-        lambda *_a, **_k: "",
-    )
+    for writer in ("record_about", "record_about_runs"):
+        monkeypatch.setattr(
+            f"livery.extensions.queue._post_merge.{writer}", lambda *_a, **_k: ""
+        )
     monkeypatch.setattr(
         repo.checks,
         "runs",
@@ -598,19 +598,17 @@ def test_the_release_candidates_are_read_again_only_when_the_base_moves(
     assert asked == ["log"] * 2
 
 
-def test_a_commit_that_is_present_is_asked_of_git_once(
+def test_looking_a_commit_up_starts_no_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _init_repo_no_remote(tmp_path)
-    head = git.sha_of(root, "HEAD")
+    builder = GitBatchBuilder(root)
+    _git(root, "commit", "--allow-empty", "-m", "second")
+    later = git.sha_of(root, "HEAD")
     asked = _counted(monkeypatch)
-    # An absent commit can arrive with the next fetch.
-    for _ in range(2):
-        assert not GitBatchBuilder(root)._has_object("1" * 40)
-    assert asked == ["cat-file"] * 2
-    for _ in range(2):
-        assert GitBatchBuilder(root)._has_object(head)
-    assert asked == ["cat-file"] * 3
+    assert builder._has_object(later)
+    assert not builder._has_object("1" * 40)
+    assert asked == []
 
 
 def test_a_state_change_lists_the_remote_once_and_pushes_once(

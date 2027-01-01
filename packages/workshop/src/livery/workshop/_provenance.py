@@ -307,14 +307,15 @@ def _cached_member_depth(
 @contextmanager
 def _workspace_scan_cache(root: Path) -> Generator[_WorkspaceScan]:
     """Reuse one workspace scan across every `classify` call in this block."""
+    from livery.workshop._contract import contract_eval_cache
     from livery.workshop._packages import discover_packages_cache
 
     current = _SCAN_CACHE.get()
     if current is not None and current.root == root:
-        with discover_packages_cache():
+        with contract_eval_cache(), discover_packages_cache():
             yield current
         return
-    with discover_packages_cache():
+    with contract_eval_cache(), discover_packages_cache():
         scan = _scan_workspace(root)
         token = _SCAN_CACHE.set(scan)
         try:

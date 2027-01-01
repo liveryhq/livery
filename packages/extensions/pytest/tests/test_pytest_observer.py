@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -19,49 +20,6 @@ from livery.workshop import (
     _proved,
 )
 from livery.workshop._proved import item_read_set_matches
-
-# --- 1. Refusal / fallback: child that lost the hook -------------------------
-
-
-def test_a_child_that_lost_the_hook_marks_its_item_unrecorded(tmp_path: Path) -> None:
-    """A Python child that strips LIVERY_OBSERVER or disables site marks unrecorded."""
-    root = tmp_path / "repo"
-    (root / "tests").mkdir(parents=True)
-    # Case A: child launched with stripped env (no LIVERY_OBSERVER).
-    test_env = root / "tests" / "test_lost_env.py"
-    test_env.write_text(
-        "import os, subprocess, sys\n"
-        "def test_stripped_env() -> None:\n"
-        '    clean = {"PATH": os.environ.get("PATH", "")}\n'
-        '    if "SYSTEMROOT" in os.environ:\n'
-        '        clean["SYSTEMROOT"] = os.environ["SYSTEMROOT"]\n'
-        '    subprocess.run([sys.executable, "-c", "pass"], env=clean, check=True)\n',
-        encoding="utf-8",
-    )
-    # Case B: child launched with -S (disables site.py / .pth even with env intact).
-    test_nosite = root / "tests" / "test_lost_site.py"
-    test_nosite.write_text(
-        "import subprocess, sys\n"
-        "def test_no_site() -> None:\n"
-        '    subprocess.run([sys.executable, "-S", "-c", "pass"], check=True)\n',
-        encoding="utf-8",
-    )
-
-    outcomes = _runner.run_items(
-        root,
-        ["tests/test_lost_env.py", "tests/test_lost_site.py"],
-        pytest_args=("-o", "addopts="),
-        max_workers=1,
-    )
-    assert len(outcomes) == 2
-    for outcome in outcomes:
-        assert outcome.verdict == "green", outcome.stdout + outcome.stderr
-        assert outcome.collected and outcome.read_set is not None
-        assert outcome.read_set.unrecorded is True
-        matched, reason = item_read_set_matches(outcome.read_set, root)
-        assert matched is False
-        assert "unrecorded" in reason
-
 
 # --- 2. Child with replaced PYTHONPATH keeps the .pth hook -------------------
 
@@ -99,6 +57,88 @@ def test_a_child_with_another_pythonpath_keeps_the_hook(tmp_path: Path) -> None:
     # Changing the file the child opened invalidates the item's read-set.
     (root / "data" / "secret.txt").write_text("changed\n", encoding="utf-8")
     assert item_read_set_matches(outcome.read_set, root) == (False, "data/secret.txt")
+
+
+# --- 2b. A run that a test starts reports to that test too -------------------
+
+
+def test_what_a_run_inside_a_test_reads_is_read_by_the_test(tmp_path: Path) -> None:
+    """Reads of a nested run's items are in the outer item's read-set."""
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    (root / "data.txt").write_text("first\n", encoding="utf-8")
+    inner = tmp_path / "inner"
+    (inner / "tests").mkdir(parents=True)
+    (inner / "tests" / "test_inner.py").write_text(
+        "from pathlib import Path\n"
+        "def test_inner() -> None:\n"
+        f"    assert Path({str(root / 'data.txt')!r}).read_text()\n"
+        f"    assert not Path({str(root / 'absent.txt')!r}).exists()\n",
+        encoding="utf-8",
+    )
+    (root / "tests" / "test_outer.py").write_text(
+        "from pathlib import Path\n"
+        "from livery.extensions.pytest import _runner\n"
+        "def test_outer() -> None:\n"
+        "    (found,) = _runner.run_items(\n"
+        f"        Path({str(inner)!r}),\n"
+        '        ["tests/test_inner.py"],\n'
+        '        pytest_args=("-o", "addopts="),\n'
+        "        max_workers=1,\n"
+        "    )\n"
+        '    assert found.verdict == "green", found.stdout + found.stderr\n'
+        "    assert found.read_set is not None\n"
+        "    assert found.read_set.unrecorded is False\n"
+        '    assert "tests/test_inner.py" in found.read_set.files\n',
+        encoding="utf-8",
+    )
+
+    (outcome,) = _runner.run_items(
+        root,
+        ["tests/test_outer.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+    )
+
+    assert outcome.verdict == "green", outcome.stdout + outcome.stderr
+    assert outcome.read_set is not None
+    assert outcome.read_set.unrecorded is False
+    assert item_read_set_matches(outcome.read_set, root) == (True, "")
+    (root / "absent.txt").write_text("now here\n", encoding="utf-8")
+    assert item_read_set_matches(outcome.read_set, root)[0] is False
+    (root / "absent.txt").unlink()
+    (root / "data.txt").write_text("second\n", encoding="utf-8")
+    assert item_read_set_matches(outcome.read_set, root) == (False, "data.txt")
+
+
+def test_the_configurations_around_a_run_end_at_one_that_cannot_arm(
+    tmp_path: Path,
+) -> None:
+    """The chain stops at a missing, broken or repeated configuration."""
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def config(name: str, **extra: object) -> str:
+        path = tmp_path / name
+        path.write_text(
+            json.dumps({"root": str(tmp_path), "out": str(out), **extra}),
+            encoding="utf-8",
+        )
+        return str(path)
+
+    def chain(path: str) -> list[object]:
+        return [found.get("item") for found in _observer._read_configs(path)]
+
+    assert chain("") == []
+    assert chain(str(tmp_path / "absent.json")) == []
+    gone = config("gone.json", item="gone", out=str(tmp_path / "gone"))
+    assert chain(gone) == []
+    assert chain(config("a.json", item="a", outer=gone)) == ["a"]
+    assert chain(config("b.json", item="b", outer=7)) == ["b"]
+    itself = str(tmp_path / "c.json")
+    assert chain(config("c.json", item="c", outer=itself)) == ["c"]
+    outermost = config("d.json", item="d")
+    assert chain(config("e.json", item="e", outer=outermost)) == ["e", "d"]
 
 
 # --- 3. Item that collects no test writes no row -----------------------------

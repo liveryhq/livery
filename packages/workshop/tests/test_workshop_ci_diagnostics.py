@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from livery import git
+from livery.git.testing import seeded
 from livery.workshop import _ci_tasks, _narrowing_report, _proved, _shard
 from livery.workshop._packages import Edge, Package
 
@@ -33,16 +34,22 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _bare_and_clone(tmp_path: Path) -> tuple[Path, Path]:
-    bare = tmp_path / "origin.git"
+def _build_bare_and_clone(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     _git(bare, "init", "--bare", "-q", "-b", "main")
-    clone = tmp_path / "clone"
-    _git(tmp_path, "clone", "-q", str(bare), str(clone))
+    clone = base / "clone"
+    _git(base, "clone", "-q", str(bare), str(clone))
     (clone / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
     _git(clone, "add", "workshop.toml")
     _git(clone, "commit", "-q", "-m", "seed")
     _git(clone, "push", "-q", "-u", "origin", "main")
+
+
+def _bare_and_clone(tmp_path: Path) -> tuple[Path, Path]:
+    seeded(_build_bare_and_clone, tmp_path)
+    bare = tmp_path / "origin.git"
+    clone = tmp_path / "clone"
     return bare, clone
 
 

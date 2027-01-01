@@ -483,6 +483,12 @@ def test_a_fetch_brings_a_colleagues_push_and_tags_need_the_tag_fetch(
     assert git.is_ancestor(clone, "HEAD", pushed)
     assert not git.is_ancestor(clone, pushed, "HEAD")
     assert not git.is_ancestor(clone, "0" * 40, "HEAD")
+    assert git.holds_commit(clone, pushed)
+    tree = git.object_id(clone, "HEAD^{tree}")
+    for named in ("0" * 40, pushed[:12], "main", "", tree):
+        assert not git.holds_commit(clone, named)
+    with pytest.raises(git.GitError, match="not a git repository"):
+        git.holds_commit(tmp_path, pushed)
     git.fetch_tags(clone)
     assert git.tags(clone) == ("pkg/v1.0.0",)
     assert git.remote_tags(clone) == ("pkg/v1.0.0",)

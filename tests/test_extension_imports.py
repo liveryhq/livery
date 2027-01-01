@@ -16,6 +16,7 @@ directory, and its name is the entry point's.
 from __future__ import annotations
 
 import ast
+import re
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -71,39 +72,44 @@ def _imported(tree: ast.Module) -> list[tuple[str, int]]:
     return found
 
 
+def _and_above(name: str) -> Iterator[str]:
+    """The dotted *name*, then each package above it."""
+    while name:
+        yield name
+        name = name.rpartition(".")[0]
+
+
 def scan(root: Path) -> list[str]:
     """Each import of an extension from outside it that the rule refuses, by place."""
     extensions = _extensions(root)
-    # An import of an extension spells the package that holds it.
-    holders = {module.rpartition(".")[0] or module for module in extensions}
+    # An import of an extension spells its module, or takes its last name
+    # from the package that holds it.
+    modules = "|".join(map(re.escape, extensions))
+    holders = "|".join({re.escape(module.rpartition(".")[0]) for module in extensions})
+    spelled = re.compile(rf"{modules}|from[\s\\]+(?:{holders})[\s\\]+import")
+    owners = {directory: module for module, (_, directory, _) in extensions.items()}
     sources = [*root.glob("packages/*/src"), *root.glob("packages/*/*/src")]
     problems: dict[tuple[str, int, str], str] = {}
     for src in sorted(sources):
         for path in sorted(src.rglob("*.py")):
             text = path.read_text(encoding="utf-8")
-            if not any(holder in text for holder in holders):
+            importer = next(
+                (owners[parent] for parent in path.parents if parent in owners), None
+            )
+            # An extension may name itself. Only a file naming another is parsed.
+            others = (
+                re.sub(rf"\b{re.escape(importer)}\b", "", text) if importer else text
+            )
+            if not spelled.search(others):
                 continue
             try:
                 tree = ast.parse(text, filename=str(path))
             except SyntaxError:
                 continue  # the syntax gate names it; the scan reads what parses
-            importer = next(
-                (
-                    module
-                    for module, (_, directory, _) in extensions.items()
-                    if path.is_relative_to(directory)
-                ),
-                None,
-            )
             place = path.relative_to(root).as_posix()
             for name, line in _imported(tree):
                 target = next(
-                    (
-                        module
-                        for module in extensions
-                        if name == module or name.startswith(f"{module}.")
-                    ),
-                    None,
+                    (above for above in _and_above(name) if above in extensions), None
                 )
                 if target is None or target == importer:
                     continue

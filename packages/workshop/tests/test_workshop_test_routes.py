@@ -10,6 +10,7 @@ import pytest
 
 from livery import git
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop import (
     LOCAL_RUNNER_VARIABLE,
     RunContext,
@@ -39,8 +40,8 @@ from livery.workshop._runners import (
 from livery.workshop._steps import PACKAGE, WORKSPACE, StepRecord, register_step
 
 
-def _init_ml_repo(
-    tmp_path: Path,
+def _build_ml_repo(
+    base: Path,
     *,
     root_ci: str = (
         'runners = ["linux", "windows", "macos"]\n'
@@ -60,12 +61,12 @@ def _init_ml_repo(
     ),
     extra_packages: dict[str, str] | None = None,
     with_owners: bool = False,
-) -> tuple[Path, git.StateStore]:
-    bare = tmp_path / "origin.git"
+) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
     git.run(work, "config", "user.name", "Test User")
@@ -134,6 +135,39 @@ def _init_ml_repo(
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_ml_repo(
+    tmp_path: Path,
+    *,
+    root_ci: str = (
+        'runners = ["linux", "windows", "macos"]\n'
+        'optional-runners = ["linux-gpu"]\n'
+        'python-versions = ["3.14"]\n'
+        "[ci.platform-runners]\n"
+        'linux-gpu = ["self-hosted", "linux", "gpu"]\n'
+    ),
+    ml_extra: str = (
+        '[tests]\nselection = "on"\n\n'
+        "[[ci.test-routes]]\n"
+        'paths = ["tests/gpu/**"]\n'
+        'runners = ["linux-gpu"]\n\n'
+        "[[ci.test-routes]]\n"
+        'paths = ["tests/coreml/**"]\n'
+        'runners = ["macos"]\n'
+    ),
+    extra_packages: dict[str, str] | None = None,
+    with_owners: bool = False,
+) -> tuple[Path, git.StateStore]:
+    seeded(
+        _build_ml_repo,
+        tmp_path,
+        root_ci=root_ci,
+        ml_extra=ml_extra,
+        extra_packages=extra_packages,
+        with_owners=with_owners,
+    )
+    work = tmp_path / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store
 

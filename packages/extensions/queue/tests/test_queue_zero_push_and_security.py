@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import tomllib
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -29,13 +30,14 @@ from livery.extensions.queue._post_merge import (
 )
 from livery.forge import Label, Protection, RepoConfig, Run
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop import _proved
 from livery.workshop._governance import (
     SECURITY_SENSITIVE_LABEL,
     SECURITY_WARNING_MARKER,
 )
 from livery.workshop._publish import format_manifest_trailer, release_manifest_path
-from livery.workshop._traces import record_about, runs_about
+from livery.workshop._traces import AboutRun, record_about, runs_about
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -44,13 +46,12 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _init_git_repo(tmp_path: Path) -> tuple[Path, Path]:
-    """Create a bare origin + local clone with a minimal workshop.toml."""
-    origin = tmp_path / "origin.git"
+def _build_git_repo(base: Path) -> None:
+    origin = base / "origin.git"
     origin.mkdir()
     _git(origin, "init", "--bare", "--initial-branch=main")
-    root = tmp_path / "ws"
-    _git(tmp_path, "clone", str(origin), "ws")
+    root = base / "ws"
+    _git(base, "clone", str(origin), "ws")
     _git(root, "config", "user.name", "Test")
     _git(root, "config", "user.email", "test@example.invalid")
     _git(root, "config", "commit.gpgsign", "false")
@@ -64,6 +65,13 @@ def _init_git_repo(tmp_path: Path) -> tuple[Path, Path]:
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore: seed")
     _git(root, "push", "-u", "origin", "main")
+
+
+def _init_git_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a bare origin + local clone with a minimal workshop.toml."""
+    seeded(_build_git_repo, tmp_path)
+    origin = tmp_path / "origin.git"
+    root = tmp_path / "ws"
     return origin, root
 
 
@@ -351,6 +359,49 @@ def test_inline_promotion_and_record_about_after_landing(
     caused, _why = runs_about(root, repo, tip_sha)
     recorded_ids = {item.run_id for item in caused}
     assert {"4242", "3131"} <= recorded_ids
+
+
+def test_a_landed_batch_writes_all_its_trace_links_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each commit of a batch is linked to both runs; no commit, no write."""
+    written: list[tuple[AboutRun, ...]] = []
+
+    def record(_root: Path, found: Sequence[AboutRun]) -> str:
+        written.append(tuple(found))
+        return ""
+
+    monkeypatch.setattr("livery.extensions.queue._post_merge.record_about_runs", record)
+    repo = FakeForge().create_repo("acme", "demo")
+    proved_tree = _proved.ProvedTree(
+        tree="t1",
+        branch="livery-queue/batch-1",
+        run="31",
+        sha="a" * 40,
+        legs=("static",),
+        when="2026-12-20T00:00:00Z",
+    )
+    landed = ("a" * 40, "b" * 40)
+    for shas in (landed, ()):
+        lines = record_landing_traces(
+            tmp_path,
+            repo,
+            base_branch="main",
+            landed_shas=shas,
+            proved_tree=proved_tree,
+            environ={"GITHUB_RUN_ID": "42", "GITHUB_EVENT_NAME": "workflow_run"},
+        )
+        assert len(lines) == 2 * len(shas)
+    assert written == [
+        tuple(
+            link
+            for sha in landed
+            for link in (
+                AboutRun(sha, "42", "workflow_run", "main"),
+                AboutRun(sha, "31", "push", "livery-queue/batch-1"),
+            )
+        )
+    ]
 
 
 def test_multi_pr_skip_ci_batch_tip_dispatches_missed_path_workflows(

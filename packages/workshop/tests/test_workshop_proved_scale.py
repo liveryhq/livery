@@ -18,6 +18,7 @@ import pytest
 
 from livery import git
 from livery.git import _objects
+from livery.git.testing import seeded
 from livery.workshop import _proved, _sweep
 from livery.workshop._ci_context import RunContext
 from livery.workshop._influence import InputEntry, Inputs
@@ -178,13 +179,12 @@ def _build_mypy_ini(
     )
 
 
-def _make_scale_workspace(tmp_path: Path) -> tuple[Path, Path]:
-    """Bare origin + clone with base, consumer, alone, and non-python site."""
-    bare = tmp_path / "origin.git"
+def _build_scale_workspace(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     _git(bare, "init", "--bare", "-q", "-b", "main")
-    clone = tmp_path / "work"
-    _git(tmp_path, "clone", "-q", str(bare), str(clone))
+    clone = base / "work"
+    _git(base, "clone", "-q", str(bare), str(clone))
 
     (clone / "workshop.toml").write_text(
         '[workspace]\nextensions = ["python"]\n', encoding="utf-8"
@@ -245,6 +245,13 @@ def _make_scale_workspace(tmp_path: Path) -> tuple[Path, Path]:
     _git(clone, "add", ".")
     _git(clone, "commit", "-q", "-m", "seed scale workspace")
     _git(clone, "push", "-q", "-u", "origin", "main")
+
+
+def _make_scale_workspace(tmp_path: Path) -> tuple[Path, Path]:
+    """Bare origin + clone with base, consumer, alone, and non-python site."""
+    seeded(_build_scale_workspace, tmp_path)
+    bare = tmp_path / "origin.git"
+    clone = tmp_path / "work"
     return bare, clone
 
 

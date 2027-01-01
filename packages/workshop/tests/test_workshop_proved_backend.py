@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from livery import git
+from livery.git.testing import seeded
 from livery.workshop import _local_strongroom, _proved
 from livery.workshop._footprint import Footprint
 from livery.workshop._proved_backend import (
@@ -33,18 +34,23 @@ def _git(cwd: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
-def _init_repo_with_origin(tmp_path: Path) -> tuple[Path, git.StateStore]:
-    origin = tmp_path / "origin.git"
+def _build_repo_with_origin(base: Path) -> None:
+    origin = base / "origin.git"
     origin.mkdir(parents=True, exist_ok=True)
     _git(origin, "init", "-q", "--bare", "--initial-branch=main")
-    repo = tmp_path / "repo"
-    _git(tmp_path, "clone", "-q", str(origin), str(repo))
+    repo = base / "repo"
+    _git(base, "clone", "-q", str(origin), str(repo))
     _git(repo, "config", "user.name", "Tester")
     _git(repo, "config", "user.email", "tester@example.invalid")
     (repo / "README.md").write_text("hello\n", encoding="utf-8")
     _git(repo, "add", "README.md")
     _git(repo, "commit", "-q", "-m", "init")
     _git(repo, "push", "-q", "-u", "origin", "main")
+
+
+def _init_repo_with_origin(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    seeded(_build_repo_with_origin, tmp_path)
+    repo = tmp_path / "repo"
     store = git.StateStore(
         repo,
         in_ci=True,
