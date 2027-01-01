@@ -1131,7 +1131,7 @@ def test_entry_propagates_env_emit_failure_and_guards_empty_runner_temp(
 
 
 @pytest.mark.skipif(BASH is None, reason="no bash on this machine")
-def test_entry_windows_github_exports_refs_temp_and_conan_home(
+def test_entry_windows_github_exports_temp_and_conan_home(
     tmp_path: Path,
 ) -> None:
     from workshop_installed import skip_unless_installed
@@ -1146,16 +1146,11 @@ def test_entry_windows_github_exports_refs_temp_and_conan_home(
         encoding="utf-8",
     )
     (root / "setup.sh").write_text(entry_script(root), encoding="utf-8")
-    runner_temp = tmp_path / "refs-temp"
+    runner_temp = tmp_path / "job-temp"
     runner_temp.mkdir()
     gh_env = tmp_path / "github_env"
     gh_env.write_text("", encoding="utf-8")
     captured = tmp_path / "captured-env"
-    fsutil_calls = tmp_path / "fsutil-calls"
-    _uv_stub(
-        bin_dir / "fsutil",
-        f'#!/bin/sh\necho "$@" >> "{fsutil_calls}"\nexit 1\n',
-    )
     _uv_stub(
         bin_dir / "uv",
         "#!/bin/sh\n"
