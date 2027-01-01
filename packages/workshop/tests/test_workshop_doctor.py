@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from livery.workshop import _doctor
+from livery.workshop._windows_drive import Drive
 
 
 def _workspace(
@@ -202,27 +204,27 @@ def test_uv_cache_dir_and_prune_fall_back_to_bootstrapped_uv(
     assert ["tools.uv", "cache", "prune"] in seen
 
 
-def test_windows_volume_findings_advise_refs_dev_drive_without_failing_doctor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = _workspace(tmp_path, monkeypatch)
-    # Off Windows, no volume findings are emitted.
-    assert _doctor.windows_volume_findings(root, platform="linux") == []
+def test_a_drive_finding_says_what_to_do_and_never_fails_the_doctor() -> None:
+    plain = _doctor._drive_finding("checkout", Drive("D:", "NTFS"))
+    assert "Format-Volume -FileSystem ReFS -DevDrive" in plain.what
+    refs = _doctor._drive_finding("checkout", Drive("D:", "ReFS"))
+    assert refs.what == "windows storage: checkout volume (D:) is ReFS"
+    trusted = Drive("D:", "ReFS", dev_drive=True, trusted=True)
+    assert _doctor._drive_finding("checkout", trusted).what == refs.what
+    untrusted = _doctor._drive_finding("checkout", Drive("D:", "ReFS", dev_drive=True))
+    assert "fsutil devdrv trust D:" in untrusted.what
+    assert all(one.found == "" for one in (plain, refs, untrusted))
 
-    def _fake_fs(path: Path) -> str:
-        return "ReFS" if "refs" in str(path) else "NTFS"
 
-    monkeypatch.setattr(_doctor, "_volume_filesystem", _fake_fs)
-    refs_temp = tmp_path / "refs-temp"
-    findings = _doctor.windows_volume_findings(
-        root,
-        platform="win32",
-        environ={"RUNNER_TEMP": str(refs_temp)},
+def test_the_doctor_names_the_checkout_s_and_the_caches_drive(tmp_path: Path) -> None:
+    found = _doctor.windows_volume_findings(
+        tmp_path, environ={"RUNNER_TEMP": str(tmp_path)}
     )
-    assert len(findings) == 2
-    assert all(f.found == "" for f in findings)
-    assert (
-        "NTFS" in findings[0].what
-        and "Format-Volume -FileSystem ReFS -DevDrive" in findings[0].what
-    )
-    assert "is ReFS" in findings[1].what
+    if sys.platform != "win32":
+        assert found == []
+    else:
+        drive = tmp_path.drive
+        assert [one.what.split(" is ")[0] for one in found] == [
+            f"windows storage: checkout volume ({drive})",
+            f"windows storage: cache/temp volume ({drive})",
+        ]

@@ -1068,6 +1068,7 @@ _OS_COREUTILS_ALLOWLIST: frozenset[str] = frozenset(
         "file",
         "find",
         "findstr",
+        "fsutil",
         "g++",
         "g++-13",
         "g++-14",

@@ -876,7 +876,12 @@ def sync_checkout(
         RunFailed: when a command one of the steps runs exits non-zero.
     """
     from livery.workshop._entry import deferred_sync, skip_tools, sync_tools_subset
+    from livery.workshop._windows_drive import report_drives
 
+    if before_venv:
+        # A CI job's first sync: its log then says which filesystem it ran on.
+        for line in report_drives((root, footman.data_dir())):
+            print(line)
     tool_subset = tools or sync_tools_subset()
     omit_tools = not tools and skip_tools()
     only_before_venv = before_venv or deferred_sync()

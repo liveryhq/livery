@@ -17,11 +17,9 @@ footman's own first.
 
 from __future__ import annotations
 
-import ctypes
 import os
 import re
 import subprocess
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -30,6 +28,7 @@ from livery.footman import Finding
 from livery.forge import Capability, Forge
 from livery.workshop._contract import load_contract
 from livery.workshop._extensions import workspace_root
+from livery.workshop._windows_drive import Drive, drive_of
 
 #: The forge capabilities the workshop can use; the doctor says which are granted.
 CAPABILITIES: tuple[Capability, ...] = (
@@ -220,47 +219,28 @@ def host(**facts: Any) -> list[Finding]:
     return findings
 
 
-def _volume_filesystem(path: Path) -> str:
-    """Return the Windows volume filesystem name (``ReFS``, ``NTFS``), or ``""``."""
-    if sys.platform != "win32":
-        return ""
-    raw = str(path)
-    drive = os.path.splitdrive(raw)[0]
-    if not drive:
-        try:
-            drive = os.path.splitdrive(str(path.resolve()))[0]
-        except OSError:
-            return ""
-    if not drive:
-        return ""
-    root_dir = f"{drive}\\"
-    win_dll = getattr(ctypes, "WinDLL", None)
-    if win_dll is None:
-        return ""
-    kernel32 = win_dll("kernel32", use_last_error=True)
-    fs_buf = ctypes.create_unicode_buffer(64)
-    ok = kernel32.GetVolumeInformationW(
-        ctypes.c_wchar_p(root_dir),
-        None,
-        0,
-        None,
-        None,
-        None,
-        fs_buf,
-        len(fs_buf),
-    )
-    return str(fs_buf.value).strip() if ok else ""
+def _drive_finding(label: str, drive: Drive) -> Finding:
+    """What the doctor says of *drive*, which holds the *label*."""
+    said = f"windows storage: {label} volume ({drive.letter}) is {drive.filesystem}"
+    if drive.filesystem.upper() != "REFS":
+        said += (
+            "; placing checkouts and caches on a ReFS Dev Drive"
+            " (Format-Volume -FileSystem ReFS -DevDrive) enables"
+            " Strongroom block-cloning and reduces Defender scan overhead"
+        )
+    elif drive.dev_drive and not drive.trusted:
+        said += (
+            ", a Dev Drive this machine does not trust, so Defender scans it"
+            f" as any other; run `fsutil devdrv trust {drive.letter}` as an"
+            " administrator"
+        )
+    return Finding(said)
 
 
 def windows_volume_findings(
-    root: Path,
-    *,
-    platform: str = "",
-    environ: Mapping[str, str] | None = None,
+    root: Path, *, environ: Mapping[str, str] | None = None
 ) -> list[Finding]:
-    """Advisory Windows ReFS / Dev Drive findings for *root* and cache volumes."""
-    if (platform or sys.platform) != "win32":
-        return []
+    """What filesystem *root* and the caches are on; empty off Windows."""
     import livery.footman as footman
     from livery.workshop._variables import RUNNER_CACHE_VAR
 
@@ -271,27 +251,8 @@ def windows_volume_findings(
         or seen_env.get("UV_CACHE_DIR", "").strip()
     )
     cache_path = Path(cache_raw) if cache_raw else footman.data_dir()
-    probes = (("checkout", root), ("cache/temp", cache_path))
-    findings: list[Finding] = []
-    for label, target in probes:
-        fs_name = _volume_filesystem(target)
-        if not fs_name:
-            continue
-        drive = os.path.splitdrive(str(target))[0] or str(target)
-        if fs_name.upper() == "REFS":
-            findings.append(
-                Finding(f"windows storage: {label} volume ({drive}) is ReFS")
-            )
-        else:
-            findings.append(
-                Finding(
-                    f"windows storage: {label} volume ({drive}) is {fs_name};"
-                    " placing checkouts and caches on a ReFS Dev Drive"
-                    " (Format-Volume -FileSystem ReFS -DevDrive) enables"
-                    " Strongroom block-cloning and reduces Defender scan overhead"
-                )
-            )
-    return findings
+    found = (("checkout", drive_of(root)), ("cache/temp", drive_of(cache_path)))
+    return [_drive_finding(label, drive) for label, drive in found if drive is not None]
 
 
 def unlisted(module: str, dist: str, *, per_package: bool = False) -> str:

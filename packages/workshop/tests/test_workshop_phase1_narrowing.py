@@ -974,11 +974,8 @@ def test_doctor_windows_volume_harness_and_testing_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover Windows volume filesystem probes, testing.harness, and testing._env."""
-    import ctypes
-
     from livery.footman import Failed
     from livery.toolroom import Home, ToolReceipt
-    from livery.workshop import _doctor
     from livery.workshop.testing import _env as testing_env
     from livery.workshop.testing import harness
 
@@ -988,61 +985,7 @@ def test_doctor_windows_volume_harness_and_testing_env(
     with pytest.raises(AttributeError, match="no_such_harness_attr"):
         _ = harness.no_such_harness_attr  # pyright: ignore[reportAttributeAccessIssue]
 
-    # 2. _doctor._volume_filesystem & windows_volume_findings via mocked WinDLL.
-    import ntpath
-    import os
-    import sys
-
-    with monkeypatch.context() as m:
-        m.setattr(sys, "platform", "linux")
-        assert _doctor._volume_filesystem(tmp_path) == ""  # pyright: ignore[reportPrivateUsage]
-        m.setattr(sys, "platform", "win32")
-        m.setattr(os, "path", ntpath)
-        m.setattr(ctypes, "WinDLL", None, raising=False)
-        assert _doctor._volume_filesystem(Path("D:/work")) == ""  # pyright: ignore[reportPrivateUsage]
-        assert _doctor._volume_filesystem(tmp_path) == ""  # pyright: ignore[reportPrivateUsage]
-
-        fs_by_root = {"C:\\": "NTFS", "D:\\": "ReFS", "E:\\": ""}
-
-        class _FakeVolKernel32:
-            def GetVolumeInformationW(
-                self,
-                root_ptr: Any,
-                _n1: object,
-                _n2: int,
-                _n3: object,
-                _n4: object,
-                _n5: object,
-                fs_buf: Any,
-                _buf_len: int,
-            ) -> int:
-                val = fs_by_root.get(str(root_ptr.value), "")
-                if not val:
-                    return 0
-                fs_buf.value = val
-                return 1
-
-        m.setattr(ctypes, "WinDLL", lambda _n, **_kw: _FakeVolKernel32(), raising=False)
-        assert _doctor._volume_filesystem(Path("D:/work")) == "ReFS"  # pyright: ignore[reportPrivateUsage]
-        assert _doctor._volume_filesystem(Path("C:/work")) == "NTFS"  # pyright: ignore[reportPrivateUsage]
-        assert _doctor._volume_filesystem(Path("E:/work")) == ""  # pyright: ignore[reportPrivateUsage]
-
-        findings = _doctor.windows_volume_findings(
-            Path("C:/repo"),
-            platform="win32",
-            environ={"RUNNER_TEMP": "D:/temp"},
-        )
-        assert len(findings) == 2
-        assert "NTFS" in findings[0].what
-        assert "is ReFS" in findings[1].what
-        empty_findings = _doctor.windows_volume_findings(
-            Path("E:/repo"),
-            platform="win32",
-            environ={"RUNNER_TEMP": "E:/temp"},
-        )
-        assert empty_findings == []
-
-    # 3. testing._env (_link_matching_bins, _real_store_home, materialise_test_env).
+    # 2. testing._env (_link_matching_bins, _real_store_home, materialise_test_env).
     src_bin = tmp_path / "src_bin"
     dst_bin = tmp_path / "dst_bin"
     testing_env._link_matching_bins(src_bin, dst_bin, ("ruff",))  # pyright: ignore[reportPrivateUsage]
