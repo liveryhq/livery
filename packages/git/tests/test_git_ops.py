@@ -1034,3 +1034,47 @@ def test_auth_env_scopes_basic_auth_to_exact_origin_and_composes_git_config(
         env=live_env,
     ).strip()
     assert got == f"AUTHORIZATION: Basic {expected_b64}"
+
+
+def test_the_paths_between_two_commits_are_asked_of_git_once(
+    repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, _ = repo
+    base = git.sha_of(clone, "HEAD")
+    _git(clone, "switch", "-q", "-c", "feat/side")
+    _commit(clone, "side.txt", "side\n", "feat: side")
+    side = git.sha_of(clone, "HEAD")
+    _git(clone, "switch", "-q", "main")
+    _commit(clone, "b.txt", "b\n", "feat: b")
+    main = git.sha_of(clone, "HEAD")
+
+    asked: list[tuple[str, ...]] = []
+    call = _ops.call
+
+    def counted(root: Path, *args: str, **kwargs: Any) -> Any:
+        asked.append(args)
+        return call(root, *args, **kwargs)
+
+    monkeypatch.setattr(_ops, "call", counted)
+
+    # A commit this clone lacks is a failure each time, and never kept.
+    for _ in range(2):
+        with pytest.raises(git.GitError):
+            git.paths_between(clone, "1" * 40, main)
+    assert len(asked) == 2
+    asked.clear()
+
+    for _ in range(2):
+        assert git.paths_between(clone, main, side) == ("b.txt", "side.txt")
+        assert git.paths_between(clone, main, side, since_fork=True) == ("side.txt",)
+    assert len(asked) == 2
+    asked.clear()
+
+    # A branch can move, so its answer is read each time.
+    assert git.paths_between(clone, base, "main") == ("b.txt",)
+    _git(clone, "mv", "b.txt", "c d.txt")
+    _git(clone, "commit", "-q", "-m", "refactor: move b")
+    assert git.paths_between(clone, base, "main") == ("c d.txt",)
+    assert len(asked) == 2
+    # A moved file is two paths: the one it left and the one it has.
+    assert git.paths_between(clone, main, "main") == ("b.txt", "c d.txt")

@@ -102,6 +102,7 @@ if TYPE_CHECKING:
     from livery.git._ops import object_ids as object_ids
     from livery.git._ops import oneline as oneline
     from livery.git._ops import other_active_leases as other_active_leases
+    from livery.git._ops import paths_between as paths_between
     from livery.git._ops import position as position
     from livery.git._ops import push as push
     from livery.git._ops import push_force as push_force
@@ -266,6 +267,7 @@ __all__ = [
     "object_ids",
     "oneline",
     "other_active_leases",
+    "paths_between",
     "position",
     "push",
     "push_force",
@@ -406,6 +408,7 @@ _EXPORTS: dict[str, str] = {
     "object_ids": "livery.git._ops",
     "oneline": "livery.git._ops",
     "other_active_leases": "livery.git._ops",
+    "paths_between": "livery.git._ops",
     "position": "livery.git._ops",
     "push": "livery.git._ops",
     "push_force": "livery.git._ops",

@@ -3,7 +3,7 @@
 Every reader here opens the repository with dulwich, reads the files
 git itself would read, and closes it again: no process starts, and the
 one thing held between calls is what a tree holds, which its sha fixes
-(`_remembered`). A revision a reader cannot resolve on
+(`remembered`). A revision a reader cannot resolve on
 its own, a reflog spelling or a date, is handed to git by the caller;
 what this module resolves is the common grammar: a sha, ``HEAD``, a
 branch, a tag, ``origin/<branch>``, a full ref, ``<rev>~<n>``,
@@ -495,7 +495,7 @@ def is_sparse_checkout(repo: Repo) -> bool:
     return sparse_file.is_file() and bool(sparse_file.read_bytes().strip())
 
 
-#: The most answers `_remembered` keeps for each kind of question.
+#: The most answers `remembered` keeps for each kind of question.
 _REMEMBERED_MAX = 4096
 
 _TREE_PATHS: dict[tuple[str, bytes], tuple[str, ...]] = {}
@@ -506,7 +506,7 @@ _TREE_GLOBS: dict[
 _K = TypeVar("_K")
 
 
-def _remembered(held: dict[_K, _T], key: _K, read: Callable[[], _T]) -> _T:
+def remembered(held: dict[_K, _T], key: _K, read: Callable[[], _T]) -> _T:
     """*read*'s answer, kept in *held* under *key*, the oldest dropped when full.
 
     Only for an answer the key fixes: a tree's sha names its content, so
@@ -525,7 +525,7 @@ def _remembered(held: dict[_K, _T], key: _K, read: Callable[[], _T]) -> _T:
 
 def _tree_paths(repo: Repo, sha: bytes) -> tuple[str, ...]:
     """Every path in the tree *sha*, read from the repository once."""
-    return _remembered(
+    return remembered(
         _TREE_PATHS,
         (repo.commondir(), sha),
         lambda: tuple(tree_entries(repo, sha)),
@@ -684,7 +684,7 @@ def tree_glob_blobs(
     if not filenames:
         return _tree_glob_blobs(repo, sha, roots, filenames)
     return dict(
-        _remembered(
+        remembered(
             _TREE_GLOBS,
             (repo.commondir(), sha, tuple(roots), frozenset(filenames)),
             lambda: _tree_glob_blobs(repo, sha, roots, filenames),

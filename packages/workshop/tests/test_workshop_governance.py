@@ -1673,6 +1673,13 @@ def test_explain_privileged_diff_reports_exact_boundaries_without_owners(
     _git(repo, "commit", "-m", "feat: benign core edit")
     assert explain_privileged_diff(repo, "main") == ()
 
+    # Moving a privileged file away changes it: the name it left counts.
+    _git(repo, "checkout", "-b", "chore/move", "main")
+    _git(repo, "mv", ".github/workflows/release.yml", "release.txt")
+    _git(repo, "commit", "-m", "chore: move the release workflow")
+    (moved,) = explain_privileged_diff(repo, "main")
+    assert ".github/workflows/release.yml" in moved
+
     # Privileged edits across governance manifest, CODEOWNERS, workflow, pins,
     # setup.sh, and toolroom.lock.
     _git(repo, "checkout", "-b", "chore/priv", "main")

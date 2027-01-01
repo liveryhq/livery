@@ -1,10 +1,10 @@
 """Local git operations for one repository, as functions of its root.
 
 Every function takes the repository's working directory first and
-returns strings or raises [livery.git.GitError][]. Nothing is held
-between calls: a fact is read when it is asked for, and a function
-that moves the repository, a fetch, a push, a commit, a switch, says
-so in its name.
+returns strings or raises [livery.git.GitError][]. Nothing that can
+change is held between calls: a fact is read when it is asked for, and
+a function that moves the repository, a fetch, a push, a commit, a
+switch, says so in its name.
 
 A reader of refs, objects, history or config opens the repository's
 own files in-process and starts no git; a mover, and a reader of the
@@ -953,6 +953,35 @@ def changed_between(
             for pattern in patterns
         )
     ]
+
+
+_PATHS_BETWEEN: dict[tuple[str, str], tuple[str, ...]] = {}
+
+
+def paths_between(
+    root: Path, old: str, new: str, *, since_fork: bool = False
+) -> tuple[str, ...]:
+    """The paths that differ between *old* and *new*, both names of a moved file.
+
+    Under *since_fork* the comparison starts at the commit the two share
+    (``old...new``), which leaves out what *old* gained since. Git
+    answers, because it finds that commit in a long history faster than
+    an in-process walk. Two full shas always differ in the same paths,
+    so that answer is kept for the process; one for a name that can move
+    is not.
+
+    Raises:
+        GitError: When this clone lacks a commit, or the two share none.
+    """
+    spec = f"{old}...{new}" if since_fork else f"{old}..{new}"
+
+    def read() -> tuple[str, ...]:
+        listed = run(root, "diff", "--name-only", "--no-renames", "-z", spec)
+        return tuple(path for path in listed.split("\0") if path)
+
+    if not (_FULL_SHA.match(old) and _FULL_SHA.match(new)):
+        return read()
+    return _objects.remembered(_PATHS_BETWEEN, (str(root), spec), read)
 
 
 def is_clean(root: Path) -> bool:

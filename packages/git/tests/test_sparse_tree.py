@@ -492,5 +492,5 @@ def test_the_oldest_remembered_answer_goes_when_the_store_is_full(
     monkeypatch.setattr(_objects, "_REMEMBERED_MAX", 2)
     held: dict[str, str] = {}
     for key in ("one", "two", "three"):
-        assert _objects._remembered(held, key, key.upper) == key.upper()
+        assert _objects.remembered(held, key, key.upper) == key.upper()
     assert held == {"two": "TWO", "three": "THREE"}

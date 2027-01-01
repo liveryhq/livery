@@ -1,7 +1,6 @@
 """The whole ``--scenario=queue-speculative`` rehearsal, end to end.
 
-Drives real git repositories against a FakeForge, in the Gitea lane and the
-GitLab lane.
+Drives real git repositories against a FakeForge, in the lane its caller names.
 """
 
 from __future__ import annotations
@@ -33,8 +32,7 @@ from workshop_e2e_speculative import (
 )
 
 
-@pytest.mark.parametrize("kind", ["gitea", "gitlab"])
-def test_prove_queue_speculative_scenario_end_to_end(
+def prove_the_speculative_scenario(
     kind: Literal["gitea", "gitlab"],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
