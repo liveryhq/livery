@@ -9,6 +9,23 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.10.0] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Give unit steps one engine and proofs one backend interface by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+- Build test repositories once per process, and look up a commit without git by @willemkokke
+
+### Fixed
+
+- Stop tests and generation repeating work and waiting on DNS by @willemkokke
+- Keep every step's files in a shard's record by @willemkokke
+- Record what a run inside a test reads, and read each declaration once in a walk by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.9.0] - 2026-12-31
 
 ### Added
