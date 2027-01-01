@@ -52,8 +52,8 @@ def _send_pr_change(root: Path, request: ChangeRequest) -> ChangeResult:
         if not branches.strip():
             git.run(root, "branch", request.branch, "main")
         _push_branch()
-        tip = git.run(root, "rev-parse", request.branch).strip()
-        main_sha = git.run(root, "rev-parse", "main").strip()
+        tip = git.sha_of(root, request.branch)
+        main_sha = git.sha_of(root, "main")
         title = (
             f"{request.type}({request.scope}): {request.subject}"
             if request.scope

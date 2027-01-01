@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed
+from livery.git.testing import counting_spawns
 from livery.workshop import _rebase
 from livery.workshop._fragment_engine import receipt_of
 from livery.workshop._rebase import rebase, rebase_branch
@@ -102,6 +103,22 @@ def _unmerged(repo: Path) -> list[str]:
 def _staged(repo: Path) -> list[str]:
     out = _git(repo, "diff", "--cached", "--name-only")
     return [line for line in out.splitlines() if line]
+
+
+def test_a_tracked_path_is_listed_once_and_as_it_is_written(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "\u65e5\u672c.txt").write_text("a\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    blob = _git(tmp_path, "hash-object", "-w", "\u65e5\u672c.txt").strip()
+    both_sides = "".join(f"100644 {blob} {side}\tuv.lock\n" for side in (2, 3))
+    subprocess.run(
+        ["git", "update-index", "--index-info"],
+        cwd=tmp_path,
+        input=both_sides.encode(),
+        check=True,
+    )
+    assert _unmerged(tmp_path) == ["uv.lock"]
+    assert _rebase._tracked_paths(tmp_path) == ["uv.lock", "\u65e5\u672c.txt"]
 
 
 def test_refuses_on_main_branch(tmp_path: Path) -> None:
@@ -983,7 +1000,10 @@ def test_clean_merge_refreshes_drifted_generated_workflows(
         del root
         compute_calls += 1
         return (
-            {".github/workflows/ci.yml": reconciled_ci.encode("utf-8")},
+            {
+                ".github/workflows/ci.yml": reconciled_ci.encode("utf-8"),
+                ".github/workflows/site.yml": b"name: site\n",
+            },
             {".github/workflows/old.yml"},
         )
 
@@ -992,9 +1012,13 @@ def test_clean_merge_refreshes_drifted_generated_workflows(
         "livery.workshop._sync.match_lock", lambda root, since=None: None
     )
 
-    res = merge_branch(work, offline=False)
+    with counting_spawns() as spawned:
+        res = merge_branch(work, offline=False)
     assert res.status == "completed"
     assert compute_calls == 1
+    # However many files are refreshed, one git stages them.
+    assert spawned["git add"] == 1
+    assert ".github/workflows/site.yml" in res.auto_resolved
     assert ".github/workflows/ci.yml" in res.auto_resolved
     assert ".github/workflows/old.yml" in res.auto_resolved
     assert (work / ".github" / "workflows" / "ci.yml").read_text(

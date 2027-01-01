@@ -469,8 +469,7 @@ def populate_repository(
             path for path in git.dirty_paths(into_dir) if path != ".repo.env.local"
         ]
         if dirty:
-            for path in dirty:
-                git.add(into_dir, path)
+            git.add(into_dir, *dirty)
             bot_env = {
                 **env,
                 "GIT_AUTHOR_NAME": "livery-lodge",

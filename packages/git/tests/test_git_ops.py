@@ -4,10 +4,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from collections import Counter
-from collections.abc import Iterator
-from contextlib import contextmanager
-from os.path import basename
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +12,7 @@ import pytest
 import livery.tools as tools
 from livery import git
 from livery.git import _ops
+from livery.git.testing import counting_spawns
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -81,25 +78,6 @@ def _second_clone(tmp_path: Path, origin: Path) -> Path:
     _git(tmp_path, "clone", "-q", str(origin), "other")
     _identify(other)
     return other
-
-
-@contextmanager
-def _counting() -> Iterator[Counter[str]]:
-    counts: Counter[str] = Counter()
-    original = subprocess.Popen.__init__
-
-    def counting(self: subprocess.Popen[Any], args: Any, *rest: Any, **kw: Any) -> None:
-        argv = (
-            [str(a) for a in args] if isinstance(args, (list, tuple)) else [str(args)]
-        )
-        counts[basename(argv[0]).removesuffix(".exe") if argv else ""] += 1
-        original(self, args, *rest, **kw)
-
-    subprocess.Popen.__init__ = counting  # type: ignore[method-assign]
-    try:
-        yield counts
-    finally:
-        subprocess.Popen.__init__ = original  # type: ignore[method-assign]
 
 
 class _Failing:
@@ -180,15 +158,17 @@ def test_call_and_run_forward_an_explicit_environment(
 # --- failures the real git cannot stage, forced through a failing handle ------
 
 
-def test_a_remote_probe_raises_on_any_failure_but_a_missing_remote(
-    repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+def test_a_remote_probe_starts_no_git_and_raises_outside_a_repository(
+    repo: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clone, _ = repo
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setattr(tools, "git", _Failing(128, "fatal: broken"))
+    with pytest.raises(git.GitError, match="outside"):
+        git.has_remote(outside)
     assert git.has_remote(clone)
     assert not git.has_remote(clone, "nonesuch")
-    monkeypatch.setattr(tools, "git", _Failing(128, "fatal: broken"))
-    with pytest.raises(git.GitError, match="fatal: broken"):
-        git.has_remote(clone)
 
 
 def test_a_conflict_probe_raises_on_any_failure_but_a_conflict(
@@ -269,7 +249,7 @@ def test_the_position_is_one_process_and_detached_has_no_branch(
     repo: tuple[Path, Path],
 ) -> None:
     clone, _ = repo
-    with _counting() as spawned:
+    with counting_spawns() as spawned:
         branch, head = git.position(clone)
     assert spawned["git"] == 0
     assert (branch, head) == (git.current_branch(clone), git.head_sha(clone))
@@ -567,6 +547,22 @@ def test_a_conflict_is_listed_with_each_sides_text_and_resolved_by_add(
     assert git.unmerged_paths(clone) == []
     _git(clone, "-c", "core.editor=true", "commit", "-q", "--no-edit")
     assert git.merge_parents(clone) is not None
+
+
+def test_staging_takes_one_git_however_many_paths(repo: tuple[Path, Path]) -> None:
+    clone, _ = repo
+    (clone / "gone.txt").write_text("gone\n")
+    _git(clone, "add", "gone.txt")
+    _git(clone, "commit", "-q", "-m", "a file to remove")
+    (clone / "gone.txt").unlink()
+    (clone / "new.txt").write_text("new\n")
+    with counting_spawns() as spawned:
+        git.add(clone)
+        assert not spawned
+        git.add(clone, "gone.txt", "new.txt")
+    assert spawned["git"] == 1
+    staged = _git(clone, "diff", "--cached", "--name-status").split()
+    assert staged == ["D", "gone.txt", "A", "new.txt"]
 
 
 def test_a_clean_merge_tree_writes_a_tree_and_integrate_merges(

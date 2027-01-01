@@ -1371,10 +1371,7 @@ def test_classify_changes_defers_zero_hit_test_dependents(
     assert widened.single_runner is False
 
     # Unavailable store (store=None, no remote) keeps fail-safe full.
-    monkeypatch.setattr(
-        "livery.git.call",
-        lambda *_a, **_kw: SimpleNamespace(code=1, stdout="", stderr=""),
-    )
+    git.run(work, "remote", "remove", "origin")
     offline_full = _plan._classify_changes(
         work,
         packages,

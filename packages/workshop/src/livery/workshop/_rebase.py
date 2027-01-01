@@ -16,7 +16,7 @@ conflicts. Never auto-pushes or auto-arms.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -115,8 +115,8 @@ def _in_progress_rebase_onto(root: Path) -> str:
 
 
 def _tracked_paths(root: Path) -> list[str]:
-    """Every path in the index of *root*, as git lists them."""
-    return [line for line in git.run(root, "ls-files").splitlines() if line]
+    """Every path in the index of *root*, an unmerged one once, sorted."""
+    return sorted(git.index_paths(root))
 
 
 def _manifest_paths(
@@ -430,8 +430,8 @@ def _write_and_record_generated(
                 _restore_conflict(root, path)
                 skipped.append((path, "no current workshop renderer owns this path"))
 
+    git.add(root, *resolved)
     for path in resolved:
-        git.add(root, path)
         mpath = manifest_of.get(path)
         if mpath is None:
             continue
@@ -475,6 +475,22 @@ def _staged_names(root: Path) -> set[str]:
     return {PurePosixPath(line).name for line in res.stdout.splitlines() if line}
 
 
+def _both_sides_touched(
+    root: Path, merge_base: str, sides: tuple[str, str], wanted: Callable[[str], bool]
+) -> bool:
+    """Whether each of *sides* changed a *wanted* path since *merge_base*.
+
+    False when this clone lacks one of the commits.
+    """
+    try:
+        return all(
+            any(wanted(path) for path in git.tree_diff(root, merge_base, side))
+            for side in sides
+        )
+    except git.GitError:
+        return False
+
+
 def _both_sides_touched_lock_or_manifest(
     root: Path,
     merge_base: str,
@@ -487,21 +503,11 @@ def _both_sides_touched_lock_or_manifest(
     """Whether both sides changed *manifest_name* or *lock_file* since *merge_base*."""
     if not merge_base or merge_base in (ours, theirs):
         return False
-    ours_res = git.call(root, "diff", "--name-only", merge_base, ours)
-    theirs_res = git.call(root, "diff", "--name-only", merge_base, theirs)
-    if ours_res.code != 0 or theirs_res.code != 0:
-        return False
-    ours_hit = any(
-        line == lock_file or PurePosixPath(line).name == manifest_name
-        for line in ours_res.stdout.splitlines()
-        if line
-    )
-    if not ours_hit:
-        return False
-    return any(
-        line == lock_file or PurePosixPath(line).name == manifest_name
-        for line in theirs_res.stdout.splitlines()
-        if line
+    return _both_sides_touched(
+        root,
+        merge_base,
+        (ours, theirs),
+        lambda path: path == lock_file or PurePosixPath(path).name == manifest_name,
     )
 
 
@@ -546,18 +552,7 @@ def _both_sides_touched_generated_triggers(
     """Whether both sides changed generated inputs, outputs, or generators."""
     if not merge_base or merge_base in (ours, theirs):
         return False
-    ours_res = git.call(root, "diff", "--name-only", merge_base, ours)
-    theirs_res = git.call(root, "diff", "--name-only", merge_base, theirs)
-    if ours_res.code != 0 or theirs_res.code != 0:
-        return False
-    ours_hit = any(
-        _is_generated_trigger(line) for line in ours_res.stdout.splitlines() if line
-    )
-    if not ours_hit:
-        return False
-    return any(
-        _is_generated_trigger(line) for line in theirs_res.stdout.splitlines() if line
-    )
+    return _both_sides_touched(root, merge_base, (ours, theirs), _is_generated_trigger)
 
 
 def _refresh_generated_after_clean_merge(
@@ -585,8 +580,8 @@ def _refresh_generated_after_clean_merge(
         if not target.is_file() or _lf(target.read_bytes()) != body:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(body)
-            git.add(root, path)
             refreshed.append(path)
+    git.add(root, *refreshed)
     for path in sorted(retired):
         target = root / path
         if target.is_file():
@@ -784,6 +779,7 @@ def resolve_generated_conflicts(
         skipped.extend(gen_skipped)
         skipped_set = {path for path, _ in gen_skipped}
 
+        staged: list[str] = []
         for mpath in receipt_conflicts:
             if any(manifest_of.get(path) == mpath for path in skipped_set):
                 _restore_conflict(root, mpath)
@@ -791,11 +787,10 @@ def resolve_generated_conflicts(
                     (mpath, "depends on a generated file that could not be regenerated")
                 )
                 continue
-            git.add(root, mpath)
+            staged.append(mpath)
             resolved.append(mpath)
-        for mpath in sorted(dirty_manifests):
-            if mpath not in receipt_conflicts:
-                git.add(root, mpath)
+        staged += sorted(dirty_manifests.difference(receipt_conflicts))
+        git.add(root, *staged)
 
     manifest_regenerated = any(_is_manifest_path(path) for path in resolved)
     # Only lock files are staged after this, so one reading serves every handler.
@@ -1046,7 +1041,8 @@ def rebase_branch(
     if not offline:
         git.fetch(root)
     onto = f"origin/{base}"
-    if git.call(root, "rev-parse", "--verify", onto).code != 0:
+    onto_sha = git.sha_of(root, onto)
+    if not onto_sha:
         fail(f"{onto} does not exist: fetch origin or check --base.")
     behind = git.run(root, "rev-list", "--count", f"{branch}..{onto}").strip()
     if behind == "0":
@@ -1054,7 +1050,6 @@ def rebase_branch(
         return RebaseResult("up_to_date", branch, onto)
 
     before = git.head_sha(root)
-    onto_sha = git.run(root, "rev-parse", onto).strip()
     mb_res = git.call(root, "merge-base", before, onto_sha)
     merge_base = mb_res.stdout.strip() if mb_res.code == 0 else ""
 
@@ -1319,11 +1314,11 @@ def merge_branch(
         else:
             git.fetch(root)
     onto = f"{remote}/{base}"
-    if git.call(root, "rev-parse", "--verify", onto).code != 0:
+    onto_sha = git.sha_of(root, onto)
+    if not onto_sha:
         fail(f"{onto} does not exist: fetch {remote} or check --base.")
 
     before = git.head_sha(root)
-    onto_sha = git.run(root, "rev-parse", onto).strip()
     mb_res = git.call(root, "merge-base", before, onto_sha)
     merge_base = mb_res.stdout.strip() if mb_res.code == 0 else ""
     auto_resolved: tuple[str, ...] = ()

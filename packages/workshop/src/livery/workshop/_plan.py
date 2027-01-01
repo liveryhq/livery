@@ -719,6 +719,14 @@ def _one_scan(
     return scanned
 
 
+def _has_origin(root: Path) -> bool:
+    """Whether *root* is a repository with an ``origin`` remote."""
+    try:
+        return git.has_remote(root)
+    except git.GitError:
+        return False
+
+
 @_one_scan
 def _classify_changes(
     root: Path,
@@ -786,10 +794,7 @@ def _classify_changes(
     can_query_store = (
         store is not None
         or fetch_reads
-        or (
-            (root / ".git").exists()
-            and git.call(root, "remote", "get-url", "origin").code == 0
-        )
+        or ((root / ".git").exists() and _has_origin(root))
     )
     affected_units: list[tuple[str, bool, bool]] = []
     for package in scope.packages:
