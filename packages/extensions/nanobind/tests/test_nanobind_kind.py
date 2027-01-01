@@ -14,6 +14,7 @@ import pytest
 from _pytest.outcomes import Skipped  # the skip a fixture raises
 
 import livery.tools as tools
+from extensions_nanobind_host import _bind_nanobind_sdk_host as _bind_nanobind_sdk_host
 from extensions_nanobind_steps import python_steps_fixture  # noqa: F401
 from extensions_nanobind_workspace import seed_into, skip_unless_installed
 from livery.extensions.nanobind import _build, _ci, _container

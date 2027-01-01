@@ -2305,9 +2305,21 @@ def job_installs(
     same on every run. *everything* is the points to read; *root*'s
     when absent.
     """
+    from livery.workshop import _sdk_host
+
     everything = everything if everything is not None else triggers(root)
     return {
-        (trigger.name, job.name): tuple(sorted(set(job.installs(root))))
+        (trigger.name, job.name): tuple(
+            sorted(
+                set(
+                    _sdk_host.invoke_root_hook(
+                        contributor_of(trigger.name, job.name),
+                        job.installs,
+                        root,
+                    )
+                )
+            )
+        )
         for trigger in everything
         for job in trigger.jobs
         if job.installs is not None
@@ -2325,9 +2337,19 @@ def job_runners(
     ``runners`` job this workspace renders no job for. *everything* is
     the points to read; *root*'s when absent.
     """
+    from livery.workshop import _sdk_host
+
     everything = everything if everything is not None else triggers(root)
     return {
-        (trigger.name, job.name): tuple(dict.fromkeys(job.labels(root)))
+        (trigger.name, job.name): tuple(
+            dict.fromkeys(
+                _sdk_host.invoke_root_hook(
+                    contributor_of(trigger.name, job.name),
+                    job.labels,
+                    root,
+                )
+            )
+        )
         for trigger in everything
         for job in trigger.jobs
         if job.labels is not None

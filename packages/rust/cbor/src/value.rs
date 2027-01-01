@@ -201,7 +201,7 @@ impl Drop for Map {
     }
 }
 
-/// A value in Livery's deterministic CBOR subset.
+/// Any value this crate can encode, held in memory.
 #[derive(Clone, Debug, Default)]
 pub enum Value {
     /// CBOR `null` (`0xf6`).

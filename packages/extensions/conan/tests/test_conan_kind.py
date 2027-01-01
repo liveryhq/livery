@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from extensions_conan_host import _bind_conan_sdk_host as _bind_conan_sdk_host
 from extensions_conan_workspace import (
     Said,
     cmake_steps_fixture,  # noqa: F401
@@ -343,11 +344,8 @@ def test_a_create_conan_refuses_is_named_with_its_output(
 def test_the_sync_step_prints_what_the_profile_needed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from types import SimpleNamespace
-    from typing import cast
-
     from livery.extensions.conan import _steps
-    from livery.workshop._phases import PhaseContext
+    from livery.workshop_sdk import StepInput
 
     roots: list[Path] = []
 
@@ -356,7 +354,7 @@ def test_the_sync_step_prints_what_the_profile_needed(
         return ["  conan: the default profile named no compiler; detected again"]
 
     monkeypatch.setattr(_conan, "ensure_profile", _ensured)
-    _steps.profile(cast("PhaseContext", SimpleNamespace(root=tmp_path)))
+    _steps.profile(StepInput(target="."))
     assert roots == [tmp_path]
     assert capsys.readouterr().out == (
         "  conan: the default profile named no compiler; detected again\n"

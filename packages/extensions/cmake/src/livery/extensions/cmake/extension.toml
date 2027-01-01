@@ -15,11 +15,31 @@ manifests = ["CMakeLists.txt"]
 [toolroom]
 requires = ["cmake", "ninja"]
 
+[capabilities]
+binaries = [
+    "c++filt",
+    "cmake",
+    "cmd",
+    "cmd.exe",
+    "ctest",
+    "dotnet-coverage",
+    "gcov",
+    "llvm-cov",
+    "llvm-cxxfilt",
+    "llvm-profdata",
+    "ninja",
+    "vswhere",
+    "vswhere.exe",
+    "xcrun",
+]
+
 # The questions about a package this extension answers: where the gate
 # build writes its compilation database, which clang-tidy reads.
 [queries]
 compile-commands = "livery.extensions.cmake._build:compile_commands"
-"package.detect" = "livery.extensions.cmake._build:package_detect"
+
+[queries."package.detect"]
+value = { all-files = ["CMakeLists.txt"], none-files = ["pyproject.toml"] }
 
 # The gate build, in two steps on the build phase's tree side: the
 # configure into build/gate with the Ninja generator and a compilation

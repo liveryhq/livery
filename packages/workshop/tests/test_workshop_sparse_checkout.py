@@ -17,7 +17,7 @@ import pytest
 
 from livery import git
 from livery.footman import Failed
-from livery.workshop import _quality, _reconcile, _sparse, _sync
+from livery.workshop import _packages, _quality, _reconcile, _sparse, _sync
 from livery.workshop import _steps as registry
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
@@ -526,6 +526,38 @@ def test_100_package_sparse_cone_uv_mypy_pytest_benchmark(
 # ---------------------------------------------------------------------------
 # 200-package end-to-end binary-tree dependency cone test
 # ---------------------------------------------------------------------------
+
+
+def test_a_graph_check_reads_the_sparse_index_once_for_every_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The index reads of a sparse graph check do not grow with the packages."""
+    skip_unless_installed("python")
+    reads: dict[int, int] = {}
+    read_index = _packages.sparse_index_paths
+    for count in (3, 9):
+        root = tmp_path / f"mono{count}"
+        root.mkdir()
+        (root / "workshop.toml").write_text(_WORKSPACE_TOML, encoding="utf-8")
+        (root / ".gitignore").write_text(".workshop/\n.venv/\n", encoding="utf-8")
+        for index in range(count):
+            _write_simple_pkg(root, f"packages/pkg-{index}", f"acme-pkg-{index}")
+        _init_git(root)
+        with monkeypatch.context() as patch:
+            patch.chdir(root)
+            _sparse.enter("packages/pkg-0", offline=True)
+            packages = discover_packages(root)
+            assert len(packages) == count
+            seen: list[Path] = []
+
+            def counted(where: Path, seen: list[Path] = seen) -> frozenset[str]:
+                seen.append(where)
+                return read_index(where)
+
+            patch.setattr(_packages, "sparse_index_paths", counted)
+            assert _packages.graph_problems(root, packages) == []
+        reads[count] = len(seen)
+    assert reads[3] == reads[9] > 0
 
 
 def test_200_package_end_to_end_sparse_cone_lifecycle(

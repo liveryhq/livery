@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 # The wheels job is nanobind's, added as the mount adds it.
+from extensions_nanobind_host import _bind_nanobind_sdk_host as _bind_nanobind_sdk_host
 from extensions_nanobind_workspace import (
     nanobind_jobs,  # noqa: F401
     skip_unless_installed,

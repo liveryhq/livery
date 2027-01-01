@@ -4,42 +4,40 @@ from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from livery.workshop_sdk import (
+    PackageInfo,
+    answer,
+    normalize_relpath,
+    read_text,
+)
 
-    from livery.workshop import ManifestEdge, ManifestIdentity, Package, PieceDigester
+#: Astro configuration filenames recognized by ``package_detect``.
+_ASTRO_CONFIGS: tuple[str, ...] = (
+    "astro.config.mjs",
+    "astro.config.js",
+    "astro.config.ts",
+    "astro.config.mts",
+)
 
 #: Executables an Astro package exposes to ``fm run``.
 EXECUTABLES: tuple[str, ...] = ("dev", "preview")
 
 
-def executables(package: Package) -> tuple[str, ...]:
-    """Return the Astro executables ``fm run`` starts for *package*."""
-    _ = package
+def executables(_pkg_info: object = None) -> tuple[str, ...]:
+    """Return the Astro executables ``fm run`` starts for an Astro package."""
     return EXECUTABLES
 
 
-def _read_package_json(root: Path, directory: Path) -> dict[str, Any]:
-    """Read *directory*'s ``package.json`` from disk or sparse ``HEAD``."""
-    from livery.workshop import is_sparse_checkout, sparse_file_bytes
-
-    manifest = directory / "package.json"
-    text: str | None = None
-    if manifest.is_file():
-        try:
-            text = manifest.read_text("utf-8")
-        except OSError:
-            return {}
-    elif (root / "workshop.toml").is_file() and is_sparse_checkout(root):
-        rel = directory.relative_to(root).as_posix()
-        raw = sparse_file_bytes(root, f"{rel}/package.json")
-        if raw is not None:
-            text = raw.decode("utf-8", errors="replace")
+def _read_package_json_rel(pkg_rel: str) -> dict[str, Any]:
+    """Read ``<pkg_rel>/package.json`` through the bound SDK VFS."""
+    rel = "package.json" if pkg_rel in ("", ".") else f"{pkg_rel}/package.json"
+    text = read_text(rel)
     if not text:
         return {}
     try:
@@ -58,42 +56,37 @@ def _js_floor(spec: str) -> str:
     return match.group(1) if match else ""
 
 
-def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
-    """Extract workspace sibling edges from *package*'s ``package.json``."""
-    from livery.workshop import ManifestEdge, is_sparse_checkout, raw_packages
-
-    data = _read_package_json(package.root, package.directory)
+def manifest_edges(pkg_info: PackageInfo) -> list[dict[str, str]]:
+    """Extract workspace sibling edges from *pkg_info*'s ``package.json``."""
+    data = _read_package_json_rel(pkg_info.path)
     if not data:
-        return ()
-    try:
-        siblings = raw_packages(package.root)
-    except ValueError:
-        return ()
+        return []
+    raw_siblings = answer("workshop.raw-packages")
+    siblings = raw_siblings if isinstance(raw_siblings, list) else []
 
-    sparse = (package.root / "workshop.toml").is_file() and is_sparse_checkout(
-        package.root
-    )
-    by_name: dict[str, Package] = {}
-    by_dir: dict[Path, Package] = {}
+    by_name: dict[str, str] = {}
+    by_rel: dict[str, str] = {}
     for sib in siblings:
-        if sib.path == package.path:
+        if not isinstance(sib, Mapping):
             continue
-        sib_dir = sib.directory.resolve()
-        by_dir[sib_dir] = sib
-        if sib.name:
-            by_name[sib.name] = sib
-        if (sib.directory / "package.json").is_file() or sparse:
-            sib_data = _read_package_json(package.root, sib.directory)
-            pkg_name = sib_data.get("name")
-            if isinstance(pkg_name, str) and pkg_name.strip():
-                by_name[pkg_name.strip()] = sib
+        sib_path = normalize_relpath(str(sib.get("path") or "."))
+        if sib_path == pkg_info.path:
+            continue
+        by_rel[sib_path] = sib_path
+        sib_name = str(sib.get("name") or "").strip()
+        if sib_name:
+            by_name[sib_name] = sib_path
+        sib_data = _read_package_json_rel(sib_path)
+        pkg_name = sib_data.get("name")
+        if isinstance(pkg_name, str) and pkg_name.strip():
+            by_name[pkg_name.strip()] = sib_path
 
     section_kinds = (
         ("dependencies", "runtime"),
         ("peerDependencies", "runtime"),
         ("devDependencies", "test"),
     )
-    edges: list[ManifestEdge] = []
+    edges: list[dict[str, str]] = []
     seen: set[tuple[str, str, str]] = set()
     for section, kind in section_kinds:
         deps = data.get(section)
@@ -102,23 +95,26 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
         for dep_name, raw_spec in deps.items():
             if not isinstance(raw_spec, str):
                 continue
-            matched_sib: Package | None = None
+            matched_path: str | None = None
             spec = raw_spec.strip()
             if spec.startswith("file:"):
-                rel_target = spec.removeprefix("file:").strip()
-                matched_sib = by_dir.get((package.directory / rel_target).resolve())
-            if matched_sib is None:
-                matched_sib = by_name.get(str(dep_name).strip())
-            if matched_sib is None:
+                rel_target = spec.removeprefix("file:").strip().replace("\\", "/")
+                joined = posixpath.normpath(
+                    posixpath.join(pkg_info.path, rel_target)
+                    if pkg_info.path != "."
+                    else rel_target
+                )
+                matched_path = by_rel.get(joined)
+            if matched_path is None:
+                matched_path = by_name.get(str(dep_name).strip())
+            if matched_path is None:
                 continue
             floor = _js_floor(spec)
-            key = (matched_sib.path, kind, floor)
+            key = (matched_path, kind, floor)
             if key not in seen:
                 seen.add(key)
-                edges.append(
-                    ManifestEdge(target=matched_sib.path, kind=kind, floor=floor)
-                )
-    return tuple(edges)
+                edges.append({"target": matched_path, "kind": kind, "floor": floor})
+    return edges
 
 
 def _canonical_json_digest(payload: Any) -> str:
@@ -131,17 +127,17 @@ def _canonical_json_digest(payload: Any) -> str:
 
 def digest_package_json_piece(root: Path, path: str, piece: str, content: bytes) -> str:
     """Digest one named *piece* of ``package.json``."""
-    from livery.workshop import json_section_digest
-
     del root, path
-    if piece != "dependency-names":
-        return json_section_digest(content, piece)
     try:
         data = json.loads(content.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return hashlib.sha256(content).hexdigest()
     if not isinstance(data, Mapping):
         return hashlib.sha256(content).hexdigest()
+    if piece != "dependency-names":
+        if piece not in data:
+            return hashlib.sha256(f"ABSENT:{piece}".encode()).hexdigest()
+        return _canonical_json_digest({"piece": piece, "value": data[piece]})
     sections: dict[str, list[str]] = {}
     for key in (
         "dependencies",
@@ -157,8 +153,6 @@ def digest_package_json_piece(root: Path, path: str, piece: str, content: bytes)
 
 def digest_package_lock_piece(root: Path, path: str, piece: str, content: bytes) -> str:
     """Digest one package's resolved closure inside ``package-lock.json``."""
-    from livery.workshop import normalize_relpath
-
     del root, path
     try:
         data = json.loads(content.decode("utf-8"))
@@ -252,68 +246,48 @@ def digest_package_lock_piece(root: Path, path: str, piece: str, content: bytes)
     return hashlib.sha256(f"ABSENT:package-lock.json:{piece}".encode()).hexdigest()
 
 
-_ASTRO_CONFIGS: tuple[str, ...] = (
-    "astro.config.mjs",
-    "astro.config.ts",
-    "astro.config.js",
-    "astro.config.cjs",
-    "astro.config.mts",
-    "astro.config.cts",
-)
-
-
-def _is_astro_package(root: Path, directory: Path) -> bool:
-    """Whether *directory* holds an Astro ``package.json`` or ``astro.config.*``."""
-    from livery.workshop import package_file_bytes
-
-    data = _read_package_json(root, directory)
-    if not data:
-        return False
-    for section in ("dependencies", "devDependencies", "peerDependencies"):
-        deps = data.get(section)
-        if isinstance(deps, dict) and "astro" in deps:
-            return True
-    return any(
-        package_file_bytes(root, directory, name) is not None for name in _ASTRO_CONFIGS
-    )
-
-
 def package_detect(root: Path) -> Callable[[Path], bool]:
-    """Answer ``package.detect`` for Astro package directories."""
-    return lambda directory: _is_astro_package(root, directory)
+    """Answer ``package.detect`` for Astro sites on disk."""
+    del root
 
-
-def package_identity(package: Package) -> ManifestIdentity | None:
-    """Read ``ManifestIdentity`` from *package*'s ``package.json``."""
-    from livery.workshop import ManifestIdentity
-
-    manifest = package.directory / "package.json"
-    if manifest.is_file():
+    def _pred(directory: Path) -> bool:
+        pkg_json = directory / "package.json"
+        if not pkg_json.is_file():
+            return False
         try:
-            parsed = json.loads(manifest.read_text("utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
-        data = parsed if isinstance(parsed, dict) else {}
-    else:
-        try:
-            ws_root = package.root
-        except ValueError:
-            return None
-        data = _read_package_json(ws_root, package.directory)
+            data = json.loads(pkg_json.read_text("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        if not isinstance(data, Mapping):
+            return False
+        has_dep = any(
+            isinstance(data.get(k), Mapping) and "astro" in data[k]
+            for k in ("dependencies", "devDependencies", "peerDependencies")
+        )
+        return has_dep or any((directory / cfg).is_file() for cfg in _ASTRO_CONFIGS)
+
+    return _pred
+
+
+def package_identity(pkg_info: PackageInfo) -> dict[str, Any] | None:
+    """Read package identity data from *pkg_info*'s ``package.json``."""
+    data = _read_package_json_rel(pkg_info.path)
     raw_name = data.get("name")
     if not isinstance(raw_name, str) or not raw_name.strip():
         return None
     raw_desc = data.get("description")
     description = raw_desc.strip() if isinstance(raw_desc, str) else ""
     publish = data.get("private") is not True
-    return ManifestIdentity(
-        name=raw_name.strip(),
-        description=description,
-        publish=publish,
-    )
+    return {
+        "name": raw_name.strip(),
+        "description": description,
+        "publish": publish,
+    }
 
 
-def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:
+def piece_digesters(
+    root: Path,
+) -> Mapping[str, Callable[[Path, str, str, bytes], str]]:
     """Answer ``graph.piece-digesters`` for ``package.json`` and its lockfile."""
     del root
     return {

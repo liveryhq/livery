@@ -111,6 +111,7 @@ if TYPE_CHECKING:
     from livery.workshop._phases import PhaseContext, PhaseSpec
     from livery.workshop._queries import QuerySpec
     from livery.workshop._registries import RegistryKindSpec
+    from livery.workshop._sdk_host import EcosystemQueryAnswer
     from livery.workshop._steps import StepRecord
     from livery.workshop._triggers import (
         CIHostKind,
@@ -206,7 +207,35 @@ class Reference:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Call the named function with *args* and *kwargs*, importing it first."""
-        return self.resolve()(*args, **kwargs)
+        fn = self.resolve()
+        if len(args) == 1 and not kwargs:
+            from livery.workshop._phases import PhaseContext
+            from livery.workshop._sdk_host import (
+                _callable_expects_sdk_step,  # pyright: ignore[reportPrivateUsage]
+                invoke_step_body,
+            )
+
+            if isinstance(args[0], PhaseContext) and _callable_expects_sdk_step(fn):
+                ctx = args[0]
+                from livery.workshop._steps import StepRecord, steps_by_name
+
+                rec = steps_by_name().get(ctx.step) if ctx.step else None
+                if rec is None:
+                    ext_part = (
+                        self.module.split(".")[2]
+                        if self.module.startswith("livery.extensions.")
+                        else ""
+                    )
+                    rec = StepRecord(
+                        phase=ctx.phase or "run",
+                        step=self.name,
+                        run=self,
+                        extension=ext_part,
+                        scope="package" if ctx.package is not None else "workspace",
+                    )
+                invoke_step_body(ctx, rec, fn)
+                return None
+        return fn(*args, **kwargs)
 
     def __str__(self) -> str:
         """The reference as the declaration spells it."""
@@ -355,6 +384,85 @@ class DeclaredVariable:
 
 
 _CACHE_SHARING_MODES: tuple[str, ...] = ("job", "shared", "slot")
+
+_ECOSYSTEM_ACTION_TO_QUERY: Mapping[str, str] = {
+    "release-notes": "release-notes",
+    "requirement.write": "requirement-writers",
+    "test-requirement.write": "test-requirement-writers",
+    "registry.versions": "registry",
+    "publish.isolated": "publish.isolated",
+}
+
+_KNOWN_ECOSYSTEM_ACTIONS: frozenset[str] = frozenset(
+    {
+        *_ECOSYSTEM_ACTION_TO_QUERY,
+        "cache.prepare",
+        "cache.prune",
+        "lockfile.sync",
+        "lockfile.affected",
+    }
+)
+
+
+def _parse_capabilities(
+    data: Mapping[str, Any], path: Path
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Parse and validate optional ``[capabilities]`` series names."""
+    from livery.workshop_sdk import SdkError, validate_series_name
+
+    cap_tbl = data.get("capabilities")
+    if not isinstance(cap_tbl, dict) or not cap_tbl:
+        return (), ()
+
+    def _check_list(key: str) -> tuple[str, ...]:
+        raw = cap_tbl.get(key, ())
+        if not isinstance(raw, list):
+            return ()
+        out: list[str] = []
+        for item in raw:
+            try:
+                checked = validate_series_name(str(item))
+            except SdkError as err:
+                raise DeclarationError(
+                    f"{path}: [capabilities] {key} entry {item!r} is invalid: {err}"
+                ) from err
+            if checked not in out:
+                out.append(checked)
+        return tuple(out)
+
+    return _check_list("store-read"), _check_list("store-write")
+
+
+def _parse_ecosystem(
+    data: Mapping[str, Any], *, reader: _Reader
+) -> tuple[Reference | None, tuple[str, ...]]:
+    """Parse optional ``[ecosystem]`` action entrypoint and action verbs."""
+    eco_tbl = data.get("ecosystem")
+    if not isinstance(eco_tbl, dict) or not eco_tbl:
+        return None, ()
+    raw_action = str(eco_tbl.get("action", "") or "").strip()
+    if not raw_action:
+        raise DeclarationError(
+            f"{reader.path}: [ecosystem] action must be a non-empty"
+            " 'module:function' reference"
+        )
+    action_ref = reader.reference(raw_action, ("ecosystem", "action"))
+    raw_actions = eco_tbl.get("actions", ())
+    actions: list[str] = []
+    if isinstance(raw_actions, list):
+        for item in raw_actions:
+            verb = str(item).strip()
+            if not verb:
+                continue
+            if verb not in _KNOWN_ECOSYSTEM_ACTIONS:
+                allowed = ", ".join(sorted(_KNOWN_ECOSYSTEM_ACTIONS))
+                raise DeclarationError(
+                    f"{reader.path}: [ecosystem] actions entry {verb!r} is unknown;"
+                    f" known actions: {allowed}"
+                )
+            if verb not in actions:
+                actions.append(verb)
+    return action_ref, tuple(actions)
 
 
 @dataclass(frozen=True)
@@ -555,11 +663,15 @@ class Declaration:
         default_factory=dict[str, tuple["StepRecord", ...]]
     )
     query_specs: dict[str, QuerySpec] = field(default_factory=dict[str, "QuerySpec"])
-    queries: dict[str, Reference | DeclaredValue] = field(
-        default_factory=dict[str, "Reference | DeclaredValue"]
+    queries: dict[str, Reference | DeclaredValue | EcosystemQueryAnswer] = field(
+        default_factory=dict[str, "Reference | DeclaredValue | EcosystemQueryAnswer"]
     )
-    target_queries: dict[str, dict[str, Reference | DeclaredValue]] = field(
-        default_factory=dict[str, "dict[str, Reference | DeclaredValue]"]
+    target_queries: dict[
+        str, dict[str, Reference | DeclaredValue | EcosystemQueryAnswer]
+    ] = field(
+        default_factory=dict[
+            str, "dict[str, Reference | DeclaredValue | EcosystemQueryAnswer]"
+        ]
     )
     categories: tuple[tuple[str, tuple[str, ...]], ...] = ()
     templates: dict[str, DeclaredTemplate] = field(
@@ -568,6 +680,10 @@ class Declaration:
     env: tuple[DeclaredVariable, ...] = ()
     governance: GovernanceContribution | None = None
     platform_neutral: bool = False
+    store_read: tuple[str, ...] = ()
+    store_write: tuple[str, ...] = ()
+    ecosystem_action: Reference | None = None
+    ecosystem_actions: tuple[str, ...] = ()
 
 
 _LOCATED: dict[tuple[str, tuple[str, ...]], Path] = {}
@@ -793,6 +909,8 @@ class DeclMeta:
     ci_cache: DeclaredCache | None = None
     tools_when: str = ""
     target_tools_when: Mapping[str, str] = field(default_factory=dict)
+    store_read: tuple[str, ...] = ()
+    store_write: tuple[str, ...] = ()
 
 
 _META_CACHE: dict[tuple[str, str, Path, str], DeclMeta] = {}
@@ -820,6 +938,7 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
     identity = data.get("extension", {})
     raw_for = data.get("for", {})
     ci_cache = _parse_ci_cache(data, reader=reader)
+    store_read, store_write = _parse_capabilities(data, path)
     found = DeclMeta(
         path=path,
         requires=tuple(str(name) for name in identity.get("requires", ())),
@@ -860,6 +979,8 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
         tags=_parse_tags(identity.get("tags", ()), path),
         manifests=_parse_manifests(identity.get("manifests", ()), path),
         ci_cache=ci_cache,
+        store_read=store_read,
+        store_write=store_write,
     )
     _META_CACHE[key] = found
     return found
@@ -911,8 +1032,10 @@ def job_declarations(extension: str, package: str) -> tuple[JobContribution, ...
 class QueryAnswers:
     """One extension's parsed answers for a single query (top-level and ``[for.*]``)."""
 
-    queries: Mapping[str, Reference | DeclaredValue]
-    target_queries: Mapping[str, Mapping[str, Reference | DeclaredValue]]
+    queries: Mapping[str, Reference | DeclaredValue | EcosystemQueryAnswer]
+    target_queries: Mapping[
+        str, Mapping[str, Reference | DeclaredValue | EcosystemQueryAnswer]
+    ]
 
 
 _QUERY_ANSWERS_CACHE: dict[
@@ -952,6 +1075,20 @@ def query_answers_for(
         not _declares_query(top_entry)
         or (isinstance(top_entry, dict) and "answer" in top_entry)
     )
+    eco_tbl = data.get("ecosystem")
+    eco_actions = (
+        tuple(str(a).strip() for a in eco_tbl.get("actions", ()))
+        if isinstance(eco_tbl, dict) and isinstance(eco_tbl.get("actions"), list)
+        else ()
+    )
+    has_eco = (
+        not has_top
+        and isinstance(eco_tbl, dict)
+        and bool(str(eco_tbl.get("action", "") or "").strip())
+        and any(
+            _ECOSYSTEM_ACTION_TO_QUERY.get(act) == query_name for act in eco_actions
+        )
+    )
     for_hits: list[tuple[str, object]] = []
     if isinstance(raw_for, dict):
         for target, table in raw_for.items():
@@ -962,7 +1099,7 @@ def query_answers_for(
             if isinstance(sub_queries, dict) and query_name in sub_queries:
                 for_hits.append((tname, sub_queries[query_name]))
 
-    if not has_top and not for_hits:
+    if not has_top and not has_eco and not for_hits:
         empty = QueryAnswers(queries={}, target_queries={})
         _QUERY_ANSWERS_CACHE[key] = empty
         return empty
@@ -970,7 +1107,7 @@ def query_answers_for(
     reader = _Reader(extension, package, path, verify_symbols=False)
     reader.query_specs = {query_name: spec}
     reader.query_specs_stage = 2
-    top_parsed: dict[str, Reference | DeclaredValue] = {}
+    top_parsed: dict[str, Reference | DeclaredValue | EcosystemQueryAnswer] = {}
     if has_top and isinstance(top_queries, dict):
         raw_top = top_queries[query_name]
         if _declares_query(raw_top) and isinstance(raw_top, dict):
@@ -979,7 +1116,14 @@ def query_answers_for(
             )
         else:
             top_parsed[query_name] = reader.query(query_name, raw_top, ())
-    target_parsed: dict[str, dict[str, Reference | DeclaredValue]] = {}
+    elif has_eco and isinstance(eco_tbl, dict):
+        from livery.workshop._sdk_host import EcosystemQueryAnswer
+
+        eco_ref = reader.reference(eco_tbl["action"], ("ecosystem", "action"))
+        top_parsed[query_name] = EcosystemQueryAnswer(action=eco_ref, query=query_name)
+    target_parsed: dict[
+        str, dict[str, Reference | DeclaredValue | EcosystemQueryAnswer]
+    ] = {}
     for tname, raw_val in for_hits:
         if _declares_query(raw_val):
             raise reader.refuse(
@@ -1081,6 +1225,12 @@ def composition_meta(extension: str, package: str) -> CompositionMeta | None:
         for qname, val in raw_queries.items():
             if not _declares_query(val) or (isinstance(val, dict) and "answer" in val):
                 answered_queries.add(str(qname))
+    raw_eco = data.get("ecosystem")
+    if isinstance(raw_eco, dict) and isinstance(raw_eco.get("actions"), list):
+        for act in raw_eco["actions"]:
+            mapped_q = _ECOSYSTEM_ACTION_TO_QUERY.get(str(act).strip())
+            if mapped_q:
+                answered_queries.add(mapped_q)
 
     has_categories = bool(data.get("categories"))
     for_steps: list[tuple[str, bool, tuple[str, ...], frozenset[str]]] = []
@@ -1309,7 +1459,18 @@ def _read(
     }
     contract_keys_of(data, path)  # judged here as well, so a mount names it
     templates = template_specs_of(data, path, extension=extension, package=package)
+    store_read, store_write = _parse_capabilities(data, path)
+    eco_action, eco_actions = _parse_ecosystem(data, reader=reader)
     queries = reader.answers(data, ())
+    if eco_action is not None:
+        from livery.workshop._sdk_host import EcosystemQueryAnswer
+
+        for act in eco_actions:
+            mapped_q = _ECOSYSTEM_ACTION_TO_QUERY.get(act)
+            if mapped_q and mapped_q not in queries:
+                queries[mapped_q] = EcosystemQueryAnswer(
+                    action=eco_action, query=mapped_q
+                )
     answered = {
         target: reader.answers(table, ("for", target)) for target, table in held.items()
     }
@@ -1392,6 +1553,10 @@ def _read(
         governance=governance,
         platform_neutral=bool(data.get("ci", {}).get("platform-neutral", False)),
         ci_cache=ci_cache,
+        store_read=store_read,
+        store_write=store_write,
+        ecosystem_action=eco_action,
+        ecosystem_actions=eco_actions,
     )
 
 
@@ -2548,7 +2713,7 @@ class _Reader:
 
     def answers(
         self, data: dict[str, Any], prefix: tuple[str, ...]
-    ) -> dict[str, Reference | DeclaredValue]:
+    ) -> dict[str, Reference | DeclaredValue | EcosystemQueryAnswer]:
         """The queries *data*'s ``[queries]`` table answers, each to its answer.
 
         Under a ``[for.<target>]`` table, *prefix*, a table that declares
@@ -2557,7 +2722,7 @@ class _Reader:
         """
         from livery.workshop._contract_keys import shown
 
-        found: dict[str, Reference | DeclaredValue] = {}
+        found: dict[str, Reference | DeclaredValue | EcosystemQueryAnswer] = {}
         for name, value in data.get("queries", {}).items():
             if not _declares_query(value):
                 found[str(name)] = self.query(str(name), value, prefix)

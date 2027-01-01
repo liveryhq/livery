@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Annotated
 
 from livery.extensions.cloudflare._contract import (
@@ -18,7 +19,14 @@ from livery.extensions.cloudflare._entry import (
     deploy_workers_targets,
 )
 from livery.footman import doc, dry_run, fail, group
-from livery.workshop import workspace_root
+from livery.workshop_sdk import find_workspace_root
+
+
+def workspace_root(start: Path | None = None) -> Path | None:
+    """Locate the enclosing workspace directory containing ``workshop.toml``."""
+    found = find_workspace_root(str(start) if start is not None else ".")
+    return Path(found) if found is not None else None
+
 
 cloudflare = group(
     "cloudflare",

@@ -9,6 +9,9 @@ requires = ["rust"]
 [toolroom]
 requires = ["kani@!windows"]
 
+[capabilities]
+binaries = ["cargo", "cargo-kani"]
+
 [phases.lint.kani]
 main = "livery.extensions.kani._steps:kani_check"
 extensions = ["rust"]

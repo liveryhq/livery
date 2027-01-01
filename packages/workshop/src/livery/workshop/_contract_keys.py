@@ -120,6 +120,8 @@ _UNMIRRORED = (
     "credentials",
     "registries",
     "destinations",
+    "capabilities",
+    "ecosystem",
 )
 
 

@@ -1,31 +1,25 @@
-"""Node and Astro command execution for the Astro workshop extension.
-
-Every command runs on the workspace's pinned Node binary (resolved from
-``PATH``) and reaches npm through [livery.toolroom.npm_cli][]
-rather than assuming a ``bin/npm`` wrapper beside Node.
-"""
+"""Node and Astro command execution for the Astro workshop extension."""
 
 from __future__ import annotations
 
 import hashlib
 import os
 import shutil
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 import livery.footman as footman
 from livery.footman import fail
-from livery.toolroom import StoreError, npm_cli, parse_exclude_newer
-from livery.workshop import (
-    dependencies_cooldown,
-    deployed_tool,
-    undeployed,
-    workspace_root,
+from livery.workshop_sdk import (
+    ExecRequest,
+    answer,
+    is_host_bound,
 )
-
-if TYPE_CHECKING:
-    from livery.workshop import Package
+from livery.workshop_sdk import (
+    exec as sdk_exec,
+)
 
 #: Relative path to Astro's CLI entrypoint inside a package's node_modules.
 ASTRO_ENTRY = Path("node_modules") / "astro" / "astro.js"
@@ -40,19 +34,41 @@ CACHE_DIR = ".astro"
 VALID_EXECUTABLES = ("dev", "preview")
 
 
+class _PackageLike(Protocol):
+    @property
+    def directory(self) -> Path: ...
+
+    @property
+    def path(self) -> str: ...
+
+
+def _npm_cli(node: Path) -> Path:
+    """Return ``npm-cli.js`` shipped beside *node* in POSIX or Windows layout."""
+    candidates = (
+        node.parent.parent / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js",
+        node.parent / "node_modules" / "npm" / "bin" / "npm-cli.js",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    fail(f"{node}: no npm beside it; looked for {candidates[0]} and {candidates[1]}")
+
+
 def resolve_node(root: Path | None = None) -> Path:
     """Return the path to the pinned ``node`` executable strictly from receipts.
 
     Raises:
         Failed: when ``node`` is absent from ``.toolroom``, naming ``fm sync``.
     """
-    ws_root = root if root is not None else workspace_root()
-    if ws_root is None:
-        undeployed("node")
-    return deployed_tool(ws_root, "node").resolve()
+    del root
+    if is_host_bound():
+        found = answer("workshop.tool-path:node")
+        if isinstance(found, str) and found:
+            return Path(found).resolve()
+    fail(f"node is not deployed in .toolroom; run `{footman.prog()} sync`")
 
 
-def astro_script(package: Package) -> Path:
+def astro_script(package: _PackageLike) -> Path:
     """Return the Astro CLI script installed under *package*'s ``node_modules``.
 
     Raises:
@@ -68,7 +84,7 @@ def astro_script(package: Package) -> Path:
     return script
 
 
-def lock_stamp_path(root: Path, package: Package) -> Path:
+def lock_stamp_path(root: Path, package: _PackageLike) -> Path:
     """Return the cache file storing the synced ``package-lock.json`` digest."""
     slug = package.path.replace("/", "__")
     return root / ".workshop" / ".cache" / "astro" / f"{slug}.lock-sha256"
@@ -83,25 +99,38 @@ def _node_env(node: Path) -> dict[str, str]:
     return env
 
 
-def npm_cooldown_args(root: Path, *, now: datetime | None = None) -> tuple[str, ...]:
+def npm_cooldown_args(
+    root: Path | None = None, *, now: datetime | None = None
+) -> tuple[str, ...]:
     """Return npm ``--before`` flags matching ``[dependencies] exclude-newer``."""
-    raw = dependencies_cooldown(root)
-    if not raw:
-        return ()
-    cutoff = parse_exclude_newer(raw, now=now)
-    return ("--before", cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    del root
+    target = "." if now is None else now.isoformat()
+    cutoff = str(answer("workshop.dependencies-cooldown-cutoff", target) or "")
+    return ("--before", cutoff) if cutoff else ()
 
 
-def sync_package(package: Package, root: Path) -> bool:
-    """Install *package*'s locked npm dependencies via ``npm ci`` when needed.
+def _exec_node(
+    argv: Sequence[str],
+    *,
+    pkg_rel: str,
+    node: Path,
+    nofail: bool = False,
+) -> int:
+    res = sdk_exec(
+        ExecRequest(
+            tuple(argv),
+            cwd=pkg_rel or ".",
+            env=_node_env(node),
+        )
+    )
+    if res.exit_code != 0 and not nofail:
+        detail = f"{res.stdout_text}{res.stderr_text}".strip()
+        fail(f"{argv[0]} exited {res.exit_code}:\n{detail}")
+    return res.exit_code
 
-    Returns ``True`` when ``npm ci`` ran and ``False`` when the recorded
-    lockfile digest and installed Astro entrypoint already match.
 
-    Raises:
-        Failed: when ``package-lock.json`` is missing, ``node`` is not
-            deployed, or npm is missing beside ``node``.
-    """
+def sync_package(package: _PackageLike, root: Path) -> bool:
+    """Install *package*'s locked npm dependencies via ``npm ci`` when needed."""
     lockfile = package.directory / "package-lock.json"
     if not lockfile.is_file():
         fail(
@@ -120,15 +149,11 @@ def sync_package(package: Package, root: Path) -> bool:
         return False
 
     node = resolve_node(root)
-    try:
-        npm = npm_cli(node)
-    except StoreError as error:
-        fail(str(error))
-
-    footman.run(
+    npm = _npm_cli(node)
+    _exec_node(
         [str(node), str(npm), "ci", "--no-audit", "--no-fund"],
-        cwd=package.directory,
-        env=_node_env(node),
+        pkg_rel=package.path,
+        node=node,
     )
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text(f"{digest}\n", encoding="utf-8")
@@ -136,7 +161,7 @@ def sync_package(package: Package, root: Path) -> bool:
 
 
 def typecheck_package(
-    package: Package,
+    package: _PackageLike,
     arguments: tuple[str, ...],
     *,
     root: Path | None = None,
@@ -144,30 +169,26 @@ def typecheck_package(
     """Run ``astro check`` over *package* using the workspace's pinned Node."""
     node = resolve_node(root)
     script = astro_script(package)
-    footman.run(
+    _exec_node(
         [str(node), str(script), "check", *arguments],
-        cwd=package.directory,
-        env=_node_env(node),
+        pkg_rel=package.path,
+        node=node,
     )
 
 
 def build_package(
-    package: Package,
+    package: _PackageLike,
     arguments: tuple[str, ...],
     *,
     root: Path | None = None,
 ) -> Path:
-    """Run ``astro build`` for *package* and return its built ``dist/`` directory.
-
-    Raises:
-        Failed: when ``dist/`` does not exist after the build completes.
-    """
+    """Run ``astro build`` for *package* and return its built ``dist/`` directory."""
     node = resolve_node(root)
     script = astro_script(package)
-    footman.run(
+    _exec_node(
         [str(node), str(script), "build", *arguments],
-        cwd=package.directory,
-        env=_node_env(node),
+        pkg_rel=package.path,
+        node=node,
     )
     dist = package.directory / DIST_DIR
     if not dist.is_dir():
@@ -178,7 +199,7 @@ def build_package(
     return dist
 
 
-def clean_package(package: Package) -> None:
+def clean_package(package: _PackageLike) -> None:
     """Remove generated ``dist/`` and ``.astro/`` directories under *package*."""
     for name in (DIST_DIR, CACHE_DIR):
         target = package.directory / name
@@ -187,17 +208,13 @@ def clean_package(package: Package) -> None:
 
 
 def run_executable(
-    package: Package,
+    package: _PackageLike,
     name: str,
     arguments: tuple[str, ...],
     *,
     root: Path | None = None,
 ) -> int:
-    """Start ``astro dev`` or ``astro preview`` for *package* and return its exit code.
-
-    Raises:
-        Failed: when *name* is not one of ``dev`` or ``preview``.
-    """
+    """Start ``astro dev`` or ``astro preview`` for *package*; return exit code."""
     if name not in VALID_EXECUTABLES:
         allowed = ", ".join(VALID_EXECUTABLES)
         fail(
@@ -206,11 +223,9 @@ def run_executable(
         )
     node = resolve_node(root)
     script = astro_script(package)
-    result = footman.run(
+    return _exec_node(
         [str(node), str(script), name, *arguments],
-        cwd=package.directory,
-        env=_node_env(node),
-        capture=False,
+        pkg_rel=package.path,
+        node=node,
         nofail=True,
     )
-    return result.code

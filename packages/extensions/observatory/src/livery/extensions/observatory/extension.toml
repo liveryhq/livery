@@ -49,6 +49,10 @@ doc = "per-minute Windows runner rate in USD; 0.010 when absent"
 types = ["number"]
 doc = "per-minute macOS runner rate in USD; 0.062 when absent"
 
+[capabilities]
+store-read = ["metrics", "queue/state", "proved/batches"]
+store-write = ["observatory/index"]
+
 # Update the rolling `refs/workshop/observatory/index` JSON summary after
 # `ci.metrics.collect` and `ci.verdict` in the gate job (fails open on
 # read-only fork runs).
@@ -57,5 +61,5 @@ entries = ["observatory.index"]
 
 # Register `observatory/index` on the state store so `fm store.ls` and the
 # janitor recognise and bound it.
-[queries]
-"store.series" = "livery.extensions.observatory._snapshot:store_series"
+[queries."store.series"]
+value = [{ name = "observatory/index", window = 1, ci-only = false }]

@@ -187,7 +187,10 @@ def test_a_tidy_finding_in_a_seeded_member_turns_the_gate_red(
             "} // namespace native",
         )
     )
-    cmake_build.gate_build(package, tmp_path)
+    from livery.workshop._sdk_host import bind_workshop_host
+
+    with bind_workshop_host(tmp_path):
+        cmake_build.gate_build(package, tmp_path)
     database = answer(package, COMPILE_COMMANDS)
     assert database is not None and database.is_file()
     rel_src = source.relative_to(destination).as_posix()

@@ -75,6 +75,11 @@ _ACTIVE_CONTEXT: ContextVar[_BoundHostContext | None] = ContextVar(
 )
 
 
+def is_host_bound() -> bool:
+    """Return whether a workshop host is currently bound in ``contextvars``."""
+    return _ACTIVE_CONTEXT.get() is not None
+
+
 def _require_context() -> _BoundHostContext:
     ctx = _ACTIVE_CONTEXT.get()
     if ctx is None:

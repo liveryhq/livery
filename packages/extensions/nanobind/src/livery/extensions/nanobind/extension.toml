@@ -26,6 +26,9 @@ requires = ["python", "cpp", "cmake", "conan"]
 [toolroom]
 requires = ["cmake_conan", "abi3audit"]
 
+[capabilities]
+binaries = ["abi3audit", "cmake", "conan", "git", "ninja", "python", "python3", "uv"]
+
 # The members the wheels job builds before the wave: every package that
 # holds nanobind, and every package that releases a conan package. The
 # release train publishes what the run collected for them, and the

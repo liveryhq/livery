@@ -351,7 +351,7 @@ def _deploy_mode(root: Path | None) -> str:
     return read_deploy_policy(load_contract(root / "workshop.toml")).mode
 
 
-def _job_enabled(job: Job, root: Path | None) -> bool:
+def _job_enabled(job: Job, root: Path | None, *, trigger_name: str = "") -> bool:
     if job.deploy:
         mode = _deploy_mode(root)
         if mode == "off":
@@ -360,7 +360,10 @@ def _job_enabled(job: Job, root: Path | None) -> bool:
             return False
     if job.when is None or root is None:
         return True
-    return job.when(root)
+    from livery.workshop import _sdk_host
+
+    ext = contributor_of(trigger_name, job.name) if trigger_name else ""
+    return bool(_sdk_host.invoke_root_hook(ext, job.when, root))
 
 
 def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
@@ -369,6 +372,7 @@ def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
     if mode == "normal":
         return ()
     from livery.footman import Failed
+    from livery.workshop import _sdk_host
     from livery.workshop._triggers import emitted_triggers as all_emitted
 
     skipped: list[str] = []
@@ -380,7 +384,8 @@ def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
                 continue
             if job.when is not None:
                 try:
-                    if not job.when(root):
+                    ext = contributor_of(trigger.name, job.name)
+                    if not _sdk_host.invoke_root_hook(ext, job.when, root):
                         continue
                 except Failed:
                     pass
@@ -393,7 +398,7 @@ def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
 def _renders(trigger: Trigger, job: Job, answers: dict[str, Any]) -> bool:
     root = answers.get("root")
     root_path = root if isinstance(root, Path) else None
-    if not _job_enabled(job, root_path):
+    if not _job_enabled(job, root_path, trigger_name=trigger.name):
         return False
     return job.matrix != "runners" or bool(_labels(answers, trigger, job))
 
@@ -1834,33 +1839,64 @@ def _pin_path_for_job(root: Path | None, job: Job) -> str:
     return f"{PINS_DIR}/{pin_name}.txt"
 
 
+_EXCLUDED_DEPLOY_WATCH_NAMES = frozenset(
+    {
+        "tests",
+        "test",
+        "benches",
+        "bench",
+        "docs",
+        "examples",
+        "dist",
+        "build",
+        "target",
+        "node_modules",
+        "htmlcov",
+        "__pycache__",
+        "_generated",
+        "CHANGELOG.md",
+    }
+)
+
+
 def _deploy_package_watch_globs(root: Path, pkg_path: str) -> tuple[str, ...]:
     """Non-test, non-bench watch globs for one package reached by a deploy build."""
     pkg_dir = root / pkg_path
     if not pkg_dir.is_dir():
         return (f"{pkg_path}/**",)
+    visible_entries: dict[str, bool] | None = None
+    if (root / ".git").exists():
+        from livery import git
+
+        try:
+            listed = git.ls_files(pkg_dir, others=True)
+        except git.GitError:
+            listed = []
+        if listed:
+            visible_entries = {}
+            for rel in listed:
+                head, sep, _tail = rel.partition("/")
+                if head:
+                    visible_entries[head] = visible_entries.get(head, False) or bool(
+                        sep
+                    )
     globs: list[str] = []
-    for entry in sorted(pkg_dir.iterdir(), key=lambda p: p.name):
-        if entry.name.startswith(".") or entry.name in (
-            "tests",
-            "test",
-            "benches",
-            "bench",
-            "docs",
-            "examples",
-            "dist",
-            "build",
-            "target",
-            "node_modules",
-            "htmlcov",
-            "__pycache__",
-            "CHANGELOG.md",
-        ):
-            continue
-        if entry.is_dir():
-            globs.append(f"{pkg_path}/{entry.name}/**")
-        elif entry.is_file():
-            globs.append(f"{pkg_path}/{entry.name}")
+    if visible_entries is not None:
+        for name in sorted(visible_entries):
+            if name.startswith(".") or name in _EXCLUDED_DEPLOY_WATCH_NAMES:
+                continue
+            if visible_entries[name]:
+                globs.append(f"{pkg_path}/{name}/**")
+            else:
+                globs.append(f"{pkg_path}/{name}")
+    else:
+        for entry in sorted(pkg_dir.iterdir(), key=lambda p: p.name):
+            if entry.name.startswith(".") or entry.name in _EXCLUDED_DEPLOY_WATCH_NAMES:
+                continue
+            if entry.is_dir():
+                globs.append(f"{pkg_path}/{entry.name}/**")
+            elif entry.is_file():
+                globs.append(f"{pkg_path}/{entry.name}")
     return tuple(globs) if globs else (f"{pkg_path}/**",)
 
 

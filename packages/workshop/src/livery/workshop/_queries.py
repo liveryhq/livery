@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from livery.workshop._composition import Lookup, RequiresLookup
     from livery.workshop._declaration import (
         Declaration,
-        DeclaredValue,
         QueryAnswers,
         Reference,
     )
@@ -1078,7 +1077,7 @@ def answered_at(
     extension: str,
     declared: Declaration | QueryAnswers,
     query: str,
-) -> list[tuple[tuple[str, ...], Reference | DeclaredValue]]:
+) -> list[tuple[tuple[str, ...], Any]]:
     """Where *extension* answers *query* about *subject* now, each place and answer.
 
     A place is a key path in *declared*'s file: the top level,
@@ -1089,7 +1088,7 @@ def answered_at(
     when no place answers now. [livery.workshop._queries.answers][]
     asks the places it names.
     """
-    held: list[tuple[tuple[str, ...], Reference | DeclaredValue]] = []
+    held: list[tuple[tuple[str, ...], Any]] = []
     if query in declared.queries:
         held.append((("queries", query), declared.queries[query]))
     targets = [
@@ -1225,7 +1224,7 @@ def guard_context(subject: Package | Path | None) -> dict[str, Any]:
 
 def _one_answer(
     name: str,
-    held: list[tuple[tuple[str, ...], Reference | DeclaredValue]],
+    held: list[tuple[tuple[str, ...], Any]],
     subject: Package | Path,
     spec: QuerySpec,
 ) -> object:
@@ -1236,8 +1235,9 @@ def _one_answer(
     two places make one for a ``union`` query, every item once in the
     order first met; for a query of any other rule they refuse.
     """
+    from livery.workshop import _sdk_host
     from livery.workshop._contract_keys import shown
-    from livery.workshop._declaration import DeclaredValue
+    from livery.workshop._declaration import DeclaredValue, Reference
     from livery.workshop._fragment_engine import (
         _evaluate_when,  # pyright: ignore[reportPrivateUsage]
     )
@@ -1255,9 +1255,20 @@ def _one_answer(
                 kind="query",
             ):
                 continue
-        value = (
-            answered.value if isinstance(answered, DeclaredValue) else answered(subject)
-        )
+        if isinstance(answered, DeclaredValue):
+            value = _sdk_host.normalize_query_answer(
+                spec.name, answered.value, subject=subject, extension=name
+            )
+        elif isinstance(answered, _sdk_host.EcosystemQueryAnswer):
+            value = _sdk_host.invoke_ecosystem_query_answer(
+                name, spec, answered, subject
+            )
+        elif isinstance(answered, Reference):
+            value = _sdk_host.invoke_query_reference(name, spec, answered, subject)
+        else:
+            value = _sdk_host.normalize_query_answer(
+                spec.name, answered(subject), subject=subject, extension=name
+            )
         if spec.values is not None and value not in spec.values:
             listed = ", ".join(repr(known) for known in spec.values)
             at = f" at {shown(place)}" if place[0] == "for" else ""

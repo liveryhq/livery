@@ -39,6 +39,9 @@ from livery.extensions.observatory._tasks import (
 )
 from livery.footman import Failed
 from livery.workshop import METRICS_SERIES, QUEUE_BATCHES, state_store
+from livery.workshop._sdk_host import bind_workshop_host
+from livery.workshop_sdk import SdkError, bind_host
+from livery.workshop_sdk.testing import MemoryHost
 
 _STUB_EXTENSION_TOMLS: dict[str, tuple[str, str]] = {
     "python": (
@@ -610,8 +613,9 @@ def test_slug_fallbacks_and_disabled_schedules_and_store_reads(
             )
             == ""
         )
+        queue_series = git.Series(_QUEUE_STATE.name, window=50, ci_only=False)
         assert (
-            _QUEUE_STATE.put(
+            queue_series.put(
                 store,
                 {"state.json": {"slots": "bad", "evictions": "bad"}},
                 message="q",
@@ -619,12 +623,13 @@ def test_slug_fallbacks_and_disabled_schedules_and_store_reads(
             == ""
         )
 
-    snap = collect_observatory_snapshot(root, offline=False)
+    with bind_workshop_host(root, extension="observatory", offline=False):
+        snap = collect_observatory_snapshot(root, offline=False)
     assert snap["repo"] == "acme/rocket"
 
     # SSH or HTTPS forge remote URL resolves full owner/name directly
     monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.remote_url",
+        "livery.extensions.observatory._snapshot._remote_url",
         lambda _r: "git@github.com:liveryhq/livery.git",
     )
     assert (
@@ -634,14 +639,15 @@ def test_slug_fallbacks_and_disabled_schedules_and_store_reads(
         == "liveryhq/livery"
     )
     monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.remote_url",
+        "livery.extensions.observatory._snapshot._remote_url",
         lambda _r: str(remote_dir),
     )
     assert snap["health"]["schedules"] == []
     assert snap["queue_overview"]["active_slots"] == 0
     assert snap["queue_overview"]["evictions"] == []
 
-    snap_off = collect_observatory_snapshot(root, offline=True)
+    with bind_workshop_host(root, extension="observatory", offline=True):
+        snap_off = collect_observatory_snapshot(root, offline=True)
     assert snap_off["runs"] == []
 
     monkeypatch.setattr(
@@ -717,11 +723,13 @@ def test_slug_fallbacks_and_disabled_schedules_and_store_reads(
         )
     )
 
-    monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.fetched_snapshot",
-        lambda _s: (_ for _ in ()).throw(RuntimeError("unmirrored")),
+    err_host = MemoryHost(
+        answers={("workshop.workspace-dir", "."): str(root)},
     )
-    assert collect_observatory_snapshot(root, offline=True)["runs"] == []
+    # Without store_read granted on bind_host, read_series raises capability_denied
+    # and _read_store_inputs fails open returning empty runs.
+    with bind_host(err_host):
+        assert collect_observatory_snapshot(root, offline=True)["runs"] == []
 
     class _EdgePkg:
         def __init__(self, path: str, directory: Path) -> None:
@@ -765,7 +773,7 @@ def test_cross_forge_detection_and_self_hosted_rates(
 
     # 2. Localhost / Gitea remote -> inferred gitea + self_hosted ($0/min default)
     monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.remote_url",
+        "livery.extensions.observatory._snapshot._remote_url",
         lambda _r: "http://127.0.0.1:3000/acme/demo.git",
     )
     snap_gitea = collect_observatory_snapshot(
@@ -782,7 +790,7 @@ def test_cross_forge_detection_and_self_hosted_rates(
 
     # 3. GitLab Cloud (gitlab.com) -> gitlab + cloud rates
     monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.remote_url",
+        "livery.extensions.observatory._snapshot._remote_url",
         lambda _r: "git@gitlab.com:acme/demo.git",
     )
     snap_gl_cloud = collect_observatory_snapshot(
@@ -795,7 +803,7 @@ def test_cross_forge_detection_and_self_hosted_rates(
 
     # 4. Self-hosted GitLab with explicit [observatory.rates] override
     monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.remote_url",
+        "livery.extensions.observatory._snapshot._remote_url",
         lambda _r: "https://gitlab.internal.example/acme/demo.git",
     )
     explicit_cfg = ObservatoryConfig(
@@ -926,14 +934,16 @@ def test_online_remote_snapshot_and_update_index(
     git.run(tmp_path, "init", "--bare", str(remote_dir))
     git.run(root, "remote", "add", "origin", str(remote_dir))
 
-    snap = collect_observatory_snapshot(root, offline=False)
-    assert snap["runs"] == []
+    with bind_workshop_host(root, extension="observatory", offline=False):
+        snap = collect_observatory_snapshot(root, offline=False)
+        assert snap["runs"] == []
 
-    out_online = update_observatory_index(root, offline=False)
-    assert out_online is not None
+        out_online = update_observatory_index(root, offline=False)
+        assert out_online is not None
     store = state_store(root)
-    with git.remote_snapshot(store, fetch=(OBSERVATORY_INDEX.name,)):
-        rows = OBSERVATORY_INDEX.rows(store).rows
+    idx_series = git.Series(OBSERVATORY_INDEX.name, window=1, ci_only=False)
+    with git.remote_snapshot(store, fetch=(idx_series.name,)):
+        rows = idx_series.rows(store).rows
     assert len(rows) == 1
     assert rows[0].name == INDEX_FILENAME
 
@@ -942,24 +952,29 @@ def test_online_remote_snapshot_and_update_index(
         "put",
         lambda *_a, **_kw: "refused by remote",
     )
-    assert update_observatory_index(root, offline=False) is None
+    with bind_workshop_host(root, extension="observatory", offline=False):
+        assert update_observatory_index(root, offline=False) is None
     monkeypatch.undo()
 
     monkeypatch.setattr(
         "livery.extensions.observatory._snapshot.read_observatory_config",
         lambda _r: ObservatoryConfig(enabled=False),
     )
-    assert update_observatory_index(root, offline=False) is None
+    with bind_workshop_host(root, extension="observatory", offline=False):
+        assert update_observatory_index(root, offline=False) is None
 
     monkeypatch.setattr(
         "livery.extensions.observatory._snapshot.read_observatory_config",
         lambda _r: ObservatoryConfig(enabled=True),
     )
     monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.state_store",
-        lambda _r: (_ for _ in ()).throw(RuntimeError("read-only token")),
+        "livery.extensions.observatory._snapshot.write_series",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            SdkError("read-only token", code="exec_failed")
+        ),
     )
-    assert update_observatory_index(root, offline=False) is None
+    with bind_workshop_host(root, extension="observatory", offline=False):
+        assert update_observatory_index(root, offline=False) is None
 
 
 def test_render_html_and_build_site(tmp_path: Path) -> None:
@@ -1323,30 +1338,36 @@ def test_snapshot_indexes_trace_refs_and_perfetto_tab_hooks(
     assert _list_trace_refs(root, offline=True) == {}
     assert _list_trace_refs(root, offline=False) == {}
     monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.has_remote",
-        lambda _r, _name: True,
+        "livery.extensions.observatory._snapshot._has_origin_remote",
+        lambda _r: True,
     )
-    monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.list_refs",
-        lambda _s, _p: {"refs/workshop-trace/run/42/plan": "deadbeef"},
+    trace_host = MemoryHost(
+        answers={
+            ("workshop.workspace-dir", "."): str(root),
+            ("workshop.trace-refs", "."): {
+                "refs/workshop-trace/run/42/plan": "deadbeef"
+            },
+        }
     )
-    assert _list_trace_refs(root, offline=False) == {
-        "refs/workshop-trace/run/42/plan": "deadbeef"
-    }
-    monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.list_refs",
-        lambda _s, _p: None,
-    )
-    assert _list_trace_refs(root, offline=False) == {}
+    with bind_host(trace_host):
+        assert _list_trace_refs(root, offline=False) == {
+            "refs/workshop-trace/run/42/plan": "deadbeef"
+        }
 
-    def _boom(_s: object, _p: str) -> dict[str, str]:
-        raise RuntimeError("ls-remote failed")
-
-    monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.git.list_refs",
-        _boom,
+    none_host = MemoryHost(
+        answers={
+            ("workshop.workspace-dir", "."): str(root),
+            ("workshop.trace-refs", "."): None,
+        }
     )
-    assert _list_trace_refs(root, offline=False) == {}
+    with bind_host(none_host):
+        assert _list_trace_refs(root, offline=False) == {}
+
+    # Raising SdkError on answer("workshop.trace-refs") fails open returning {}.
+    boom_host = MemoryHost(answers={("workshop.workspace-dir", "."): str(root)})
+    boom_host.answers[("workshop.trace-refs", ".")] = object()
+    with bind_host(boom_host):
+        assert _list_trace_refs(root, offline=False) == {}
 
     # End-to-end snapshot + HTML assertions for Perfetto UI tab.
     snap = collect_observatory_snapshot(
@@ -1387,19 +1408,99 @@ def test_snapshot_indexes_trace_refs_and_perfetto_tab_hooks(
     ):
         assert needle in html
 
-    from livery.extensions.observatory._snapshot import (
-        _raw_package_contract,  # pyright: ignore[reportPrivateUsage]
-    )
-    from livery.workshop import Package
 
-    sparse_pkg = Package(
-        directory=root / "packages" / "sparse-obs",
-        path="packages/sparse-obs",
-        name="sparse-obs",
-        depends=(),
+def test_observatory_standalone_fallbacks_contract_errors_and_workspace_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    from livery.extensions.observatory._contract import read_contract
+    from livery.extensions.observatory._snapshot import (
+        _merge_package_contract,
+        _raw_package_contract,
+        _remote_url,
+        discover_packages,
+        main_check_policy,
+        resolve_destinations,
     )
-    monkeypatch.setattr(
-        "livery.extensions.observatory._snapshot.package_file_bytes",
-        lambda _r, _d, _f: b"[coverage]\nfloor = 95\n",
+    from livery.extensions.observatory._tasks import workspace_root
+
+    empty = tmp_path / "empty_dir"
+    empty.mkdir()
+    assert workspace_root(empty) is None
+    assert read_contract(empty) == {}
+
+    bad_ws = tmp_path / "bad_ws"
+    bad_ws.mkdir()
+    (bad_ws / "workshop.toml").write_text("broken = [\n", encoding="utf-8")
+    assert workspace_root(bad_ws) == bad_ws
+    with pytest.raises(Failed):
+        read_contract(bad_ws)
+
+    # _remote_url error branches (bound SdkError and unbound OSError).
+    err_exec_host = MemoryHost(
+        answers={("workshop.workspace-dir", "."): str(empty)},
+        allowed_tools=(),
     )
-    assert _raw_package_contract(root, sparse_pkg) == {"coverage": {"floor": 95}}
+    with bind_host(err_exec_host):
+        assert _remote_url(empty) == ""
+
+    def _raise_oserror(*_a: object, **_kw: object) -> object:
+        raise OSError("git missing")
+
+    monkeypatch.setattr(subprocess, "run", _raise_oserror)
+    assert _remote_url(empty) == ""
+
+    # Unbound main_check_policy and resolve_destinations branches.
+    pol_ws = tmp_path / "pol_ws"
+    pol_ws.mkdir()
+    (pol_ws / "workshop.toml").write_text(
+        '[workspace]\nname = "p"\n[ci]\nmain-check = "always"\n', encoding="utf-8"
+    )
+    assert main_check_policy(pol_ws) == "always"
+
+    q_ws = tmp_path / "q_ws"
+    q_ws.mkdir()
+    (q_ws / "workshop.toml").write_text(
+        '[workspace]\nname = "q"\nextensions = ["queue"]\n'
+        '[deploy]\nmode = "local"\n[deploy.providers]\nsite = "ssh"\n'
+        "[destinations]\nbad = 123\n"
+        'site = ["not-a-map", { name = "docs", path = "dist" }]\n',
+        encoding="utf-8",
+    )
+    assert main_check_policy(q_ws) == "never"
+    dests = resolve_destinations(q_ws)
+    assert len(dests) == 1
+    assert dests[0].name == "docs"
+    assert dests[0].mode == "local"
+    assert dests[0].effective_provider == "local-folder"
+
+    # _raw_package_contract bound VFS + invalid TOML, and _merge_package_contract.
+    pkg_dir = q_ws / "packages" / "a"
+    pkg_dir.mkdir(parents=True)
+    (q_ws / "packages" / "README.txt").write_text("note\n", encoding="utf-8")
+    assert discover_packages(q_ws) == []
+    pkg_ref = SimpleNamespace(path="packages/a", directory=pkg_dir)
+    vfs_host = MemoryHost(
+        answers={("workshop.workspace-dir", "."): str(q_ws)},
+        files={"packages/a/workshop.toml": b"broken = [\n"},
+    )
+    with bind_host(vfs_host):
+        assert _raw_package_contract(q_ws, pkg_ref) == {}
+
+    merged = _merge_package_contract(
+        {
+            "subtrees": {
+                "packages": {"cov": {"floor": 90}, "flag": True},
+                "packages/a": {"cov": {"ratchet": True}, "flag": False},
+            }
+        },
+        "packages/a",
+        {"cov": {"floor": 100}, "name": "a"},
+    )
+    assert merged == {
+        "cov": {"floor": 100, "ratchet": True},
+        "flag": False,
+        "name": "a",
+    }

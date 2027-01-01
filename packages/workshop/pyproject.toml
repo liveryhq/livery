@@ -36,6 +36,8 @@ dependencies = [
     "livery-toolroom>=0.18.0,<0.19.0a0",
     # Content-addressed digest grammar and allowlist for release manifests.
     "livery-strongroom>=0.6.5,<0.7.0a0",
+    # Zero-dependency WASM-ready guest ABI and host capability bindings.
+    "livery-workshop-sdk>=0.1.0,<0.2.0a0",
     # The fragment engine's renderer: one compiled template per
     # fragment content, over the subset the engine declares.
     "minijinja>=2.24",

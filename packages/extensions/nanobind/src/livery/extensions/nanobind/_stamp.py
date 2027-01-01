@@ -1,62 +1,39 @@
-"""Stamp a nanobind package's release: its version, and its floors in both manifests.
-
-The stamp phase's step for a package whose set holds nanobind. The
-package carries two manifests: python's ``pyproject.toml``, which
-declares the version, and conan's recipe, which names the requirements
-its extension module builds against and no version. One step of a
-package reports the files the phase changed: because nanobind requires
-python and conan, its stamp step wins ``changed`` over both, and this
-step does the work of both through their entry modules. The recipe is
-the one file it writes beyond python's, so nanobind names it among the
-files the stamp phase writes (`version_files`): the release keeps it
-and restores it, and the local act refuses while it has changes of its
-own.
-"""
+"""Stamp a nanobind package's release: its version, and its floors in both manifests."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, cast
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-    from pathlib import Path
+from livery.extensions.nanobind import _ci
+from livery.workshop_sdk import PackageInfo, StepInput, UnitResult, answer
 
-    from livery.workshop import Package, PhaseContext
-
-#: The recipe the package's extension module builds against, which
-#: names no version.
+#: The recipe the package's extension module builds against.
 RECIPE_FILE = "conanfile.py"
 
 
-def version_files(package: Package) -> tuple[Path, ...]:
-    """The recipe, the file the stamp writes beyond python's; empty with none.
-
-    nanobind's answer to the ``version-files`` query. python answers
-    with ``pyproject.toml`` and the modules, and conan answers no file
-    for a recipe that names no version, so without this answer the
-    recipe the stamp raises floors in would be among no file the
-    release keeps.
-    """
-    recipe = package.directory / RECIPE_FILE
+def version_files(package: PackageInfo | Any) -> tuple[Path, ...]:
+    """The recipe, the file the stamp writes beyond python's; empty with none."""
+    recipe = _ci.pkg_dir_for(package) / RECIPE_FILE
     return (recipe,) if recipe.is_file() else ()
 
 
-def stamp(ctx: PhaseContext) -> None:
-    """Write the engine's version and raise its floors, in the pyproject and the recipe.
-
-    python writes the version into ``pyproject.toml`` and raises the
-    pyproject's floors ([livery.extensions.python.stamp][]); conan raises
-    the recipe's ([livery.extensions.conan.raise_floors][]). Each floor is
-    one of the engine's, a member released with this one.
-    """
-    # Two distributions ship these entry modules under the one namespace,
-    # and basedpyright resolves a from-import that names both in one of
-    # them alone, so each is imported by its own path.
+def stamp(step_input: StepInput) -> UnitResult:
+    """Write the engine's version and raise floors in ``pyproject.toml`` and recipe."""
     import livery.extensions.conan as conan
     import livery.extensions.python as python
 
-    version = cast("str", ctx.read("version"))
-    floors = cast("Mapping[str, str]", ctx.read("floors"))
-    changed = python.stamp(ctx.member, version, floors)
-    changed += conan.raise_floors(ctx.member, floors)
-    ctx.provide("changed", changed)
+    ws_root = Path(str(answer("workshop.workspace-dir")))
+    pkg_shim = _ci.step_package_shim(step_input, ws_root)
+    p_inputs = step_input.config.get("phase_inputs")
+    p_map = p_inputs if isinstance(p_inputs, Mapping) else {}
+    version = str(p_map["version"])
+    floors = cast("Mapping[str, str]", p_map["floors"])
+    changed = python.stamp(pkg_shim, version, floors)
+    changed += conan.raise_floors(pkg_shim, floors)
+    return UnitResult(
+        unit=step_input.target,
+        status="ok",
+        reads={"provides": {"changed": changed}},
+    )

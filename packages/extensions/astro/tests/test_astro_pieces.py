@@ -52,6 +52,9 @@ def test_package_json_and_lock_piece_digesters(tmp_path: Path) -> None:
         tmp_path, "package.json", "name", content=pkg_v1, digesters=dig
     ) == digest_piece(tmp_path, "package.json", "name", content=pkg_v2, digesters=dig)
     assert digest_piece(
+        tmp_path, "package.json", "absent-key", content=pkg_v1, digesters=dig
+    ) != digest_piece(tmp_path, "package.json", "name", content=pkg_v1, digesters=dig)
+    assert digest_piece(
         tmp_path, "package.json", "dependency-names", content=b"{bad", digesters=dig
     ) == digest_piece(tmp_path, "package.json", "", content=b"{bad", digesters=dig)
     assert digest_piece(

@@ -1138,18 +1138,12 @@ def deploy_destinations(
                 " has no registered specification"
             )
         if spec.main:
+            from livery.workshop import _sdk_host
+
             handler = _load_callable(spec.main)
-            outcome = handler(root, item, dry_run=dry_run)
             results.append(
-                outcome
-                if isinstance(outcome, DeployResult)
-                else DeployResult(
-                    target_name=item.name,
-                    kind=item.kind,
-                    provider=spec.name,
-                    mode=item.mode,
-                    preview_url=item.preview_url,
-                    dry_run=dry_run,
+                _sdk_host.invoke_deploy_provider(
+                    root, item, spec, handler, dry_run=dry_run
                 )
             )
             continue

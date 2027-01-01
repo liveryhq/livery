@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from livery.workshop_sdk._host import bind_host as bind_host
     from livery.workshop_sdk._host import exec as exec
     from livery.workshop_sdk._host import exec_tool as exec_tool
+    from livery.workshop_sdk._host import is_host_bound as is_host_bound
     from livery.workshop_sdk._host import list_dir as list_dir
     from livery.workshop_sdk._host import log as log
     from livery.workshop_sdk._host import read_file as read_file
@@ -36,6 +37,18 @@ if TYPE_CHECKING:
     from livery.workshop_sdk._host import read_text as read_text
     from livery.workshop_sdk._host import write_series as write_series
     from livery.workshop_sdk._path import normalize_relpath as normalize_relpath
+    from livery.workshop_sdk._path import (
+        validate_series_name as validate_series_name,
+    )
+    from livery.workshop_sdk._standalone import (
+        find_workspace_root as find_workspace_root,
+    )
+    from livery.workshop_sdk._standalone import (
+        load_standalone_contract as load_standalone_contract,
+    )
+    from livery.workshop_sdk._toml import TOMLDecodeError as TOMLDecodeError
+    from livery.workshop_sdk._toml import parse_toml_text as parse_toml_text
+    from livery.workshop_sdk._toml import read_toml_section as read_toml_section
     from livery.workshop_sdk._types import ActionRequest as ActionRequest
     from livery.workshop_sdk._types import ActionResult as ActionResult
     from livery.workshop_sdk._types import DeployOutcome as DeployOutcome
@@ -69,6 +82,7 @@ __all__ = [
     "SdkError",
     "SdkErrorCode",
     "StepInput",
+    "TOMLDecodeError",
     "UnitResult",
     "UnitStatus",
     "__version__",
@@ -76,13 +90,19 @@ __all__ = [
     "bind_host",
     "exec",
     "exec_tool",
+    "find_workspace_root",
+    "is_host_bound",
     "list_dir",
+    "load_standalone_contract",
     "log",
     "normalize_relpath",
+    "parse_toml_text",
     "read_file",
     "read_series",
     "read_text",
+    "read_toml_section",
     "testing",
+    "validate_series_name",
     "write_series",
 ]
 
@@ -102,18 +122,25 @@ _EXPORTS: dict[str, str] = {
     "SdkError": "livery.workshop_sdk._errors",
     "SdkErrorCode": "livery.workshop_sdk._errors",
     "StepInput": "livery.workshop_sdk._types",
+    "TOMLDecodeError": "livery.workshop_sdk._toml",
     "UnitResult": "livery.workshop_sdk._types",
     "UnitStatus": "livery.workshop_sdk._types",
     "answer": "livery.workshop_sdk._host",
     "bind_host": "livery.workshop_sdk._host",
     "exec": "livery.workshop_sdk._host",
     "exec_tool": "livery.workshop_sdk._host",
+    "find_workspace_root": "livery.workshop_sdk._standalone",
+    "is_host_bound": "livery.workshop_sdk._host",
     "list_dir": "livery.workshop_sdk._host",
+    "load_standalone_contract": "livery.workshop_sdk._standalone",
     "log": "livery.workshop_sdk._host",
     "normalize_relpath": "livery.workshop_sdk._path",
+    "parse_toml_text": "livery.workshop_sdk._toml",
     "read_file": "livery.workshop_sdk._host",
     "read_series": "livery.workshop_sdk._host",
     "read_text": "livery.workshop_sdk._host",
+    "read_toml_section": "livery.workshop_sdk._toml",
+    "validate_series_name": "livery.workshop_sdk._path",
     "write_series": "livery.workshop_sdk._host",
 }
 

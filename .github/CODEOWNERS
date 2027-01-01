@@ -24,6 +24,7 @@
 /packages/git/ @willemkokke
 /packages/strongroom/ @willemkokke
 /packages/toolroom/ @willemkokke
+/packages/workshop-sdk/ @willemkokke
 /packages/workshop/ @willemkokke
 /packages/extensions/cpp/ @willemkokke
 /packages/extensions/conan/ @willemkokke

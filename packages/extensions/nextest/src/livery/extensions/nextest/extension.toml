@@ -9,13 +9,16 @@ requires = ["rust"]
 [toolroom]
 requires = ["cargo_nextest"]
 
+[capabilities]
+binaries = ["cargo", "cargo-nextest", "llvm-profdata", "llvm-cov", "llvm-cxxfilt"]
+
 [for.coverage]
 
 [for.coverage.toolroom]
 requires = ["llvm_tools"]
 
-[queries]
-"ci.fold" = "livery.extensions.nextest._steps:fold_outputs"
+[queries."ci.fold".value]
+"nextest-timings.json" = "timings"
 
 [fragments.".config/nextest.toml"]
 render = "livery.extensions.nextest._steps:render_nextest_toml"

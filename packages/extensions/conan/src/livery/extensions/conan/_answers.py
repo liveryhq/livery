@@ -2,24 +2,19 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import ast
+import hashlib
+import json
+import re
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
 
 from livery.extensions.conan import _package
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
-    from pathlib import Path
-
-    from livery.workshop import (
-        ManifestEdge,
-        ManifestIdentity,
-        Package,
-        PieceDigester,
-        RequirementWriter,
-    )
+from livery.workshop_sdk import PackageInfo, answer, read_file
 
 
-def current_version(package: Package) -> str:
+def current_version(package: PackageInfo) -> str:
     """The version the recipe's ``version`` attribute declares.
 
     A consumer's recipe, one that names no reference, declares no
@@ -31,34 +26,35 @@ def current_version(package: Package) -> str:
     return _package.current_version(package)
 
 
-def version_files(package: Package) -> tuple[Path, ...]:
+def version_files(package: PackageInfo) -> tuple[Path, ...] | tuple[str, ...]:
     """The recipe, ``conanfile.py``, the one file the version lives in.
 
     Empty for a consumer's recipe, one that names no reference, except
     when ``rust`` is also in the extension set (where floors in
     ``conanfile.py`` are stamped alongside ``Cargo.toml``).
     """
+    pkg_dir = _package._pkg_dir(package)
+    recipe = pkg_dir / _package.RECIPE_FILE
     if not _package.names_a_reference(package):
-        from livery.workshop import extension_set
-
-        recipe = package.directory / _package.RECIPE_FILE
-        if "rust" in extension_set(package) and recipe.is_file():
+        if "rust" in _package._pkg_extensions(package) and recipe.is_file():
             return (recipe,)
         return ()
     return tuple(_package.stamp_version(package).homes())
 
 
-def requirements(package: Package) -> Mapping[str, str]:
+def requirements(package: PackageInfo) -> Mapping[str, str]:
     """The conan references the recipe requires, each name to its version range."""
     return _package.declared_requirements(package)
 
 
-def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
+def manifest_edges(package: PackageInfo) -> tuple[dict[str, str], ...]:
     """Sibling edges extracted from *package*'s ``conanfile.py``."""
     return _package.manifest_edges(package)
 
 
-def requirement_writers(package: Package) -> tuple[RequirementWriter, ...]:
+def requirement_writers(
+    package: Any,
+) -> tuple[Callable[[Any, Any, str], list[str] | None], ...]:
     """The recipe's writer of a requirement on a sibling that is a conan package."""
     del package
     return (_package.declare_requirement,)
@@ -69,7 +65,7 @@ def requirement_writers(package: Package) -> tuple[RequirementWriter, ...]:
 ECOSYSTEM = "conan"
 
 
-def distributions(package: Package) -> tuple[tuple[str, str], ...]:
+def distributions(package: PackageInfo) -> tuple[tuple[str, str], ...]:
     """The conan package the recipe releases, as its ecosystem and its name.
 
     A recipe that declares both ``name`` and ``version`` names a
@@ -81,26 +77,25 @@ def distributions(package: Package) -> tuple[tuple[str, str], ...]:
     return ((ECOSYSTEM, package.name),)
 
 
-def registry(package: Package) -> _package.ConanRegistry | None:
+def registry(package: PackageInfo) -> _package.ConanRegistry | None:
     """The conan target the recipe's package goes to, as a probe of its versions.
 
     The target is the one the registry ladder resolves for conan in the
-    package's workspace ([livery.workshop.registry][]): a conan remote,
-    a folder, or the forge's releases. A consumer's recipe releases
-    nothing, so it answers None.
+    package's workspace: a conan remote, a folder, or the forge's
+    releases. A consumer's recipe releases nothing, so it answers None.
     """
     if not _package.names_a_reference(package):
         return None
-    from livery.workshop import registry as resolved
-
-    root = package.root
-    return _package.ConanRegistry(resolved(root, ECOSYSTEM), root=root)
+    ws_root = _package._pkg_root(package)
+    targets: list[Mapping[str, Any]] = answer(f"workshop.registries:{ECOSYSTEM}")
+    return _package.ConanRegistry(
+        _package.ConanTarget.from_table(targets[0]),
+        root=ws_root,
+    )
 
 
 def package_type_option(directory: Path) -> str | None:
     """Read the ``package-type`` birth option back from ``conanfile.py``."""
-    import re
-
     recipe = directory / "conanfile.py"
     if not recipe.is_file():
         return None
@@ -114,13 +109,6 @@ def package_type_option(directory: Path) -> str | None:
 
 def digest_conan_lock_piece(root: Path, path: str, piece: str, content: bytes) -> str:
     """Digest one package's resolved closure inside ``conan.lock``."""
-    import hashlib
-    import json
-    from collections.abc import Mapping
-    from typing import Any
-
-    from livery.workshop import json_section_digest
-
     del root, path
     try:
         data = json.loads(content.decode("utf-8"))
@@ -191,7 +179,7 @@ def digest_conan_lock_piece(root: Path, path: str, piece: str, content: bytes) -
     if matched_lists:
         return _canonical(matched_lists)
     if piece in data:
-        return json_section_digest(content, piece)
+        return _canonical({"piece": piece, "value": data[piece]})
     return hashlib.sha256(f"ABSENT:conan.lock:{piece}".encode()).hexdigest()
 
 
@@ -205,9 +193,6 @@ def _strip_conan_ref_version(raw: str) -> str:
 
 def digest_conanfile_piece(root: Path, path: str, piece: str, content: bytes) -> str:
     """Digest ``conanfile.py``, stripping version stamps for ``"interface"``."""
-    import ast
-    import hashlib
-
     del root, path
     if piece != "interface":
         return hashlib.sha256(content).hexdigest()
@@ -256,19 +241,24 @@ def digest_conanfile_piece(root: Path, path: str, piece: str, content: bytes) ->
 
 def package_detect(root: Path) -> Callable[[Path], bool]:
     """Answer ``package.detect`` for directories carrying ``conanfile.py``."""
-    from livery.workshop import package_file_bytes
 
-    return lambda directory: (
-        package_file_bytes(root, directory, _package.RECIPE_FILE) is not None
-    )
+    def _pred(directory: Path) -> bool:
+        if (directory / _package.RECIPE_FILE).is_file():
+            return True
+        rel = directory.resolve().relative_to(root.resolve()).as_posix()
+        return read_file(f"{rel}/{_package.RECIPE_FILE}") is not None
+
+    return _pred
 
 
-def package_identity(package: Package) -> ManifestIdentity | None:
+def package_identity(package: PackageInfo) -> dict[str, Any] | None:
     """Answer ``package.identity`` for publishing Conan recipes only."""
     return _package.recipe_identity(package)
 
 
-def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:
+def piece_digesters(
+    root: Path,
+) -> Mapping[str, Callable[[Path, str, str, bytes], str]]:
     """Answer ``graph.piece-digesters`` for ``conan.lock`` and ``conanfile.py``."""
     del root
     return {

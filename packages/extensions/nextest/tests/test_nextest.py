@@ -15,7 +15,6 @@ from types import SimpleNamespace
 import pytest
 
 import livery.extensions.rust as rust
-import livery.footman as footman
 from livery.extensions.nextest import _steps
 from livery.footman import Failed
 from livery.workshop import Package, PhaseContext, Shard
@@ -30,6 +29,7 @@ from livery.workshop._extensions import (
 )
 from livery.workshop._plan import plan_ci
 from livery.workshop._quality import walk
+from livery.workshop._sdk_host import bind_workshop_host, invoke_step_body
 from livery.workshop._shipped_files import deliver, shipped_drift
 from livery.workshop._steps import StepRecord, steps_by_name, tools_for
 from livery.workshop.testing import (
@@ -38,6 +38,7 @@ from livery.workshop.testing import (
     Subject,
     materialise_test_env,
 )
+from livery.workshop_sdk import ExecResult
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -214,12 +215,14 @@ def test_resolve_cargo_nextest_receipt_which_and_undeployed(
             )
         },
     )
-    assert _steps._resolve_cargo_nextest(tmp_path) == exe.resolve()  # pyright: ignore[reportPrivateUsage]
+    with bind_workshop_host(tmp_path, extension="nextest"):
+        assert _steps._resolve_cargo_nextest(tmp_path) == exe.resolve()  # pyright: ignore[reportPrivateUsage]
 
     exe_win = tool_dir / "cargo-nextest.exe"
     exe_win.write_text("", encoding="utf-8")
     monkeypatch.setattr(sys, "platform", "win32")
-    assert _steps._resolve_cargo_nextest(tmp_path) == exe_win.resolve()  # pyright: ignore[reportPrivateUsage]
+    with bind_workshop_host(tmp_path, extension="nextest"):
+        assert _steps._resolve_cargo_nextest(tmp_path) == exe_win.resolve()  # pyright: ignore[reportPrivateUsage]
 
     # Receipt present without binary refuses strictly (never falls back to PATH).
     empty_dir = tmp_path / "empty-tool-dir"
@@ -239,7 +242,10 @@ def test_resolve_cargo_nextest_receipt_which_and_undeployed(
         },
     )
     monkeypatch.setattr(shutil, "which", lambda name: str(exe))
-    with pytest.raises(Failed, match="cargo_nextest is not on PATH"):
+    with (
+        bind_workshop_host(tmp_path, extension="nextest"),
+        pytest.raises(Failed, match="cargo_nextest is not on PATH"),
+    ):
         _steps._resolve_cargo_nextest(tmp_path)  # pyright: ignore[reportPrivateUsage]
 
     # Corrupted receipt raises ValueError -> undeployed (never falls back to PATH).
@@ -248,7 +254,10 @@ def test_resolve_cargo_nextest_receipt_which_and_undeployed(
         raise ValueError("bad receipt")
 
     monkeypatch.setattr("livery.workshop._tools.tool_receipts", broken_receipts)
-    with pytest.raises(Failed, match="cargo_nextest is not on PATH"):
+    with (
+        bind_workshop_host(tmp_path, extension="nextest"),
+        pytest.raises(Failed, match="cargo_nextest is not on PATH"),
+    ):
         _steps._resolve_cargo_nextest(tmp_path)  # pyright: ignore[reportPrivateUsage]
 
 
@@ -291,6 +300,10 @@ def test_junit_parsing_and_shard_fold() -> None:
         }
 
 
+def _invoke_nextest(ctx: PhaseContext) -> None:
+    invoke_step_body(ctx, steps_by_name()["test.nextest"], _steps.run_nextest)
+
+
 def test_run_nextest_mocked_sharding_crates_ci_spool_and_refusals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
 ) -> None:
@@ -299,7 +312,7 @@ def test_run_nextest_mocked_sharding_crates_ci_spool_and_refusals(
     (root / "workshop.toml").write_text(
         CONTRACT + 'extensions = ["nextest"]\n', encoding="utf-8"
     )
-    _steps.run_nextest(PhaseContext(root=root, packages=()))
+    _invoke_nextest(PhaseContext(root=root, packages=()))
 
     multi = root / "packages" / "multi"
     (multi / "crates" / "lib-c" / "src").mkdir(parents=True)
@@ -334,26 +347,27 @@ def test_run_nextest_mocked_sharding_crates_ci_spool_and_refusals(
     monkeypatch.setattr(rust, "rust_env", _fake_rust_env)
 
     calls: list[tuple[list[str], dict[str, str]]] = []
-    monkeypatch.setattr(_steps, "ci_run", lambda: object())
+    monkeypatch.setattr(_steps, "_in_ci_run", lambda: True)
     spooled: list[tuple[str, dict[str, object]]] = []
 
     def fake_leave(r: Path, name: str, data: Mapping[str, object]) -> Path:
         spooled.append((name, dict(data)))
         return r / name
 
-    monkeypatch.setattr(_steps, "leave_leg_file", fake_leave)
+    monkeypatch.setattr("livery.workshop._metrics.leave_leg_file", fake_leave)
 
-    def ok_run(argv: list[str], **kwargs: object) -> SimpleNamespace:
+    def ok_exec(argv: object, **kwargs: object) -> ExecResult:
         raw_env = kwargs.get("env")
         env = (
             {str(k): str(v) for k, v in raw_env.items()}
             if isinstance(raw_env, Mapping)
             else {}
         )
-        calls.append((list(argv), env))
-        return SimpleNamespace(code=0, stdout="", stderr="")
+        assert isinstance(argv, (list, tuple))
+        calls.append(([str(x) for x in argv], env))
+        return ExecResult(0)
 
-    monkeypatch.setattr(footman, "run", ok_run)
+    monkeypatch.setattr(_steps, "_exec_cmd", ok_exec)
     junit = root / _steps.JUNIT_REL
     junit.parent.mkdir(parents=True, exist_ok=True)
     junit.write_text(
@@ -362,12 +376,13 @@ def test_run_nextest_mocked_sharding_crates_ci_spool_and_refusals(
     )
 
     # Shard 1 runs nextest and runs --doc ONLY on lib-c (skipping bin-d).
-    _steps.run_nextest(
+    _invoke_nextest(
         PhaseContext(
             root=root, packages=(pkg,), shard=Shard(1, 2), arguments=("--retries", "1")
         )
     )
-    assert seen_env_pkgs[0] == (pkg,)
+    assert isinstance(seen_env_pkgs[0], tuple) and len(seen_env_pkgs[0]) == 1
+    assert seen_env_pkgs[0][0].path == "packages/multi"
     assert calls[0][0] == [
         str(cargo),
         "nextest",
@@ -395,40 +410,39 @@ def test_run_nextest_mocked_sharding_crates_ci_spool_and_refusals(
     monkeypatch.setattr(
         rust, "rust_env", lambda r, **_kw: {"PATH": str(nextest_bin.parent)}
     )
-    _steps.run_nextest(PhaseContext(root=root, packages=(pkg,), shard=Shard(2, 2)))
+    _invoke_nextest(PhaseContext(root=root, packages=(pkg,), shard=Shard(2, 2)))
     assert len(calls) == 1
     assert "--partition" in calls[0][0] and "hash:2/2" in calls[0][0]
 
     # Top-level lib crate + binary-only crate outside CI without junit.xml
     calls.clear()
     junit.unlink()
-    monkeypatch.setattr(_steps, "ci_run", lambda: None)
+    monkeypatch.setattr(_steps, "_in_ci_run", lambda: False)
     top_lib = _write_rust_pkg(root, "top-lib", lib_rs="pub fn f() {}\n")
     top_bin = _write_rust_pkg(root, "top-bin", main_rs="fn main() {}\n")
-    _steps.run_nextest(PhaseContext(root=root, packages=(top_lib,)))
+    _invoke_nextest(PhaseContext(root=root, packages=(top_lib,)))
     assert calls[-1][0] == [str(cargo), "test", "--doc", "--locked", "-p", "top-lib"]
     calls.clear()
-    _steps.run_nextest(PhaseContext(root=root, packages=(top_bin,)))
+    _invoke_nextest(PhaseContext(root=root, packages=(top_bin,)))
     assert len(calls) == 1
 
     # Refusals: nextest fails, then doctest fails.
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda argv, **kwargs: SimpleNamespace(code=1, stdout="", stderr="failed test"),
+        _steps,
+        "_exec_cmd",
+        lambda argv, **kwargs: ExecResult(1, stderr=b"failed test"),
     )
     with pytest.raises(Failed, match="cargo nextest run exited 1"):
-        _steps.run_nextest(PhaseContext(root=root, packages=(pkg,)))
+        _invoke_nextest(PhaseContext(root=root, packages=(pkg,)))
 
-    def doc_fails(argv: list[str], **kwargs: object) -> SimpleNamespace:
+    def doc_fails(argv: object, **kwargs: object) -> ExecResult:
         del kwargs
-        return SimpleNamespace(
-            code=101 if "--doc" in argv else 0, stdout="", stderr="bad doc"
-        )
+        assert isinstance(argv, (list, tuple))
+        return ExecResult(101 if "--doc" in argv else 0, stderr=b"bad doc")
 
-    monkeypatch.setattr(footman, "run", doc_fails)
+    monkeypatch.setattr(_steps, "_exec_cmd", doc_fails)
     with pytest.raises(Failed, match="cargo test --doc exited 101"):
-        _steps.run_nextest(PhaseContext(root=root, packages=(pkg,)))
+        _invoke_nextest(PhaseContext(root=root, packages=(pkg,)))
 
 
 def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
@@ -933,12 +947,17 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
             )
         },
     )
-    assert _steps._resolve_llvm_tool(tmp_path, "llvm-profdata") == profdata.resolve()  # pyright: ignore[reportPrivateUsage]
+    with bind_workshop_host(tmp_path, extension="nextest"):
+        assert (
+            _steps._resolve_llvm_tool(tmp_path, "llvm-profdata") == profdata.resolve()
+        )  # pyright: ignore[reportPrivateUsage]
 
     monkeypatch.setattr(sys, "platform", "win32")
-    assert (
-        _steps._resolve_llvm_tool(tmp_path, "llvm-profdata") == profdata_exe.resolve()
-    )  # pyright: ignore[reportPrivateUsage]
+    with bind_workshop_host(tmp_path, extension="nextest"):
+        assert (
+            _steps._resolve_llvm_tool(tmp_path, "llvm-profdata")
+            == profdata_exe.resolve()
+        )  # pyright: ignore[reportPrivateUsage]
 
     empty_dir = tmp_path / "llvm-empty"
     empty_dir.mkdir()
@@ -957,37 +976,37 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
         },
     )
     monkeypatch.setattr(shutil, "which", lambda name: str(profdata))
-    assert _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=False) is None  # pyright: ignore[reportPrivateUsage]
-    with pytest.raises(Failed, match="llvm_tools is not on PATH"):
-        _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=True)  # pyright: ignore[reportPrivateUsage]
+    with bind_workshop_host(tmp_path, extension="nextest"):
+        assert (
+            _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=False) is None
+        )  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(Failed, match="llvm_tools is not on PATH"):
+            _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=True)  # pyright: ignore[reportPrivateUsage]
 
     def bad_receipts(root: Path) -> dict[str, object]:
         del root
         raise ValueError("corrupt")
 
     monkeypatch.setattr("livery.workshop._tools.tool_receipts", bad_receipts)
-    assert _steps._resolve_llvm_tool(tmp_path, "llvm-cxxfilt", required=False) is None  # pyright: ignore[reportPrivateUsage]
-    with pytest.raises(Failed, match="llvm_tools is not on PATH"):
-        _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=True)  # pyright: ignore[reportPrivateUsage]
+    with bind_workshop_host(tmp_path, extension="nextest"):
+        assert (
+            _steps._resolve_llvm_tool(tmp_path, "llvm-cxxfilt", required=False) is None
+        )  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(Failed, match="llvm_tools is not on PATH"):
+            _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=True)  # pyright: ignore[reportPrivateUsage]
 
     # _check_llvm_rust_compatibility refuses naming both rust and llvm_tools
     monkeypatch.setattr(
         _steps,
-        "tool_receipts",
-        lambda root: {
-            "rust": SimpleNamespace(version="1.100.1"),
-            "llvm_tools": SimpleNamespace(version="1.100.1"),
-        },
+        "_tool_versions",
+        lambda: {"rust": "1.100.1", "llvm_tools": "1.100.1"},
     )
     _steps._check_llvm_rust_compatibility(tmp_path)  # pyright: ignore[reportPrivateUsage]
 
     monkeypatch.setattr(
         _steps,
-        "tool_receipts",
-        lambda root: {
-            "rust": SimpleNamespace(version="1.100.1"),
-            "llvm_tools": SimpleNamespace(version="1.99.0"),
-        },
+        "_tool_versions",
+        lambda: {"rust": "1.100.1", "llvm_tools": "1.99.0"},
     )
     monkeypatch.setattr(
         rust,
@@ -1005,9 +1024,9 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
 
     # _merge_profraws failure refuses naming both rust and llvm_tools
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(code=0, stdout="", stderr=""),
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(0),
     )
     assert (
         _steps._merge_profraws(  # pyright: ignore[reportPrivateUsage]
@@ -1017,11 +1036,9 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
     )
 
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(
-            code=1, stdout="", stderr="unsupported version 99"
-        ),
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(1, stderr=b"unsupported version 99"),
     )
     with pytest.raises(
         Failed,
@@ -1034,7 +1051,7 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
             tmp_path, profdata, [tmp_path / "a.profraw"], tmp_path / "a.profdata"
         )  # pyright: ignore[reportPrivateUsage]
 
-    monkeypatch.setattr(_steps, "tool_receipts", bad_receipts)
+    monkeypatch.setattr(_steps, "_tool_versions", lambda: {})
     monkeypatch.setattr(rust, "read_toolchain_receipt", lambda root: None)
     with pytest.raises(
         Failed,
@@ -1105,27 +1122,25 @@ def test_coverage_collection_unit_edges_and_refusals(
     # _list_test_suites refusals & filtering
     crate_map = _steps._crate_to_package((pkg,))  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(code=2, stdout="", stderr="err"),
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(2, stderr=b"err"),
     )
     with pytest.raises(Failed, match="cargo nextest list exited 2"):
         _steps._list_test_suites(root, cargo, ("-p", "core-rs"), {}, crate_map)  # pyright: ignore[reportPrivateUsage]
 
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(code=0, stdout="{bad", stderr=""),
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(0, stdout=b"{bad"),
     )
     with pytest.raises(Failed, match="cargo nextest list printed invalid JSON"):
         _steps._list_test_suites(root, cargo, ("-p", "core-rs"), {}, crate_map)  # pyright: ignore[reportPrivateUsage]
 
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(
-            code=0, stdout='{"rust-suites": []}', stderr=""
-        ),
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(0, stdout=b'{"rust-suites": []}'),
     )
     assert _steps._list_test_suites(root, cargo, (), {}, crate_map) == []  # pyright: ignore[reportPrivateUsage]
 
@@ -1148,12 +1163,13 @@ def test_coverage_collection_unit_edges_and_refusals(
     }
     seen_cmds: list[list[str]] = []
 
-    def capture_list(argv: list[str], **kw: object) -> SimpleNamespace:
+    def capture_list(argv: object, **kw: object) -> ExecResult:
         del kw
-        seen_cmds.append(list(argv))
-        return SimpleNamespace(code=0, stdout=json.dumps(listed_payload), stderr="")
+        assert isinstance(argv, (list, tuple))
+        seen_cmds.append([str(x) for x in argv])
+        return ExecResult(0, stdout=json.dumps(listed_payload).encode("utf-8"))
 
-    monkeypatch.setattr(footman, "run", capture_list)
+    monkeypatch.setattr(_steps, "_exec_cmd", capture_list)
     suites = _steps._list_test_suites(
         root, cargo, (), {}, crate_map, ("--partition", "hash:2/2")
     )  # pyright: ignore[reportPrivateUsage]
@@ -1176,10 +1192,10 @@ def test_coverage_collection_unit_edges_and_refusals(
         }
     }
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(
-            code=0, stdout=json.dumps(listed_filtered), stderr=""
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(
+            0, stdout=json.dumps(listed_filtered).encode("utf-8")
         ),
     )
     filtered_suites = _steps._list_test_suites(
@@ -1194,26 +1210,23 @@ def test_coverage_collection_unit_edges_and_refusals(
     assert _steps._testcase_selected({"ignored": False}) is True  # pyright: ignore[reportPrivateUsage]
 
     # _profdata_functions & _match_profdatas_to_suites
-    monkeypatch.setattr(
-        footman, "run", lambda *a, **kw: SimpleNamespace(code=1, stdout="", stderr="")
-    )
+    monkeypatch.setattr(_steps, "_exec_cmd", lambda *a, **kw: ExecResult(1))
     assert (
         _steps._profdata_functions(root, profdata_bin, tmp_path / "x.profdata") == set()
     )  # pyright: ignore[reportPrivateUsage]
 
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(
-            code=0,
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(
+            0,
             stdout=(
-                "Counters:\n"
-                "  :\n"
-                "  file.rs:_ZN4core3add17h0123456789abcdefE:\n"
-                "  _RNvCs1_4core5scale:\n"
-                "  Hash: 0x1\n"
+                b"Counters:\n"
+                b"  :\n"
+                b"  file.rs:_ZN4core3add17h0123456789abcdefE:\n"
+                b"  _RNvCs1_4core5scale:\n"
+                b"  Hash: 0x1\n"
             ),
-            stderr="",
         ),
     )
     funcs = _steps._profdata_functions(root, profdata_bin, tmp_path / "x.profdata")  # pyright: ignore[reportPrivateUsage]
@@ -1230,39 +1243,34 @@ def test_coverage_collection_unit_edges_and_refusals(
     s_alpha = _steps._TestSuite(pkg, "test", "alpha", alpha_bin, ("runs_alpha",))
     s_extra = _steps._TestSuite(pkg, "test", "beta", alpha_bin, ("runs_beta",))
 
-    def fake_show(argv: list[str], **kw: object) -> SimpleNamespace:
+    def fake_show(argv: object, **kw: object) -> ExecResult:
         del kw
+        assert isinstance(argv, (list, tuple))
         if str(p1) in argv:
-            return SimpleNamespace(
-                code=0, stdout="Counters:\n  alpha::runs_alpha:\n", stderr=""
-            )
-        return SimpleNamespace(
-            code=0, stdout="Counters:\n  core_rs::t_lib:\n", stderr=""
-        )
+            return ExecResult(0, stdout=b"Counters:\n  alpha::runs_alpha:\n")
+        return ExecResult(0, stdout=b"Counters:\n  core_rs::t_lib:\n")
 
-    monkeypatch.setattr(footman, "run", fake_show)
+    monkeypatch.setattr(_steps, "_exec_cmd", fake_show)
     paired = _steps._match_profdatas_to_suites(  # pyright: ignore[reportPrivateUsage]
         root, profdata_bin, [p1, p2], [s_lib, s_alpha, s_extra]
     )
     assert {s.binary_name: p for s, p in paired} == {"alpha": p1, "core-rs": p2}
 
     # _run_cxxfilt failure & success
-    monkeypatch.setattr(
-        footman, "run", lambda *a, **kw: SimpleNamespace(code=1, stdout="", stderr="")
-    )
+    monkeypatch.setattr(_steps, "_exec_cmd", lambda *a, **kw: ExecResult(1))
     assert _steps._run_cxxfilt(cxxfilt_bin, ["_Z1fv"]) == ["_Z1fv"]  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(code=0, stdout="f()\n", stderr=""),
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(0, stdout=b"f()\n"),
     )
     assert _steps._run_cxxfilt(cxxfilt_bin, ["_Z1fv"]) == ["f()"]  # pyright: ignore[reportPrivateUsage]
 
     # _export_suite_readings failure & kind != "test"
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(code=3, stdout="", stderr="boom"),
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(3, stderr=b"boom"),
     )
     with pytest.raises(Failed, match="llvm-cov export exited 3"):
         _steps._export_suite_readings(root, cov_bin, cxxfilt_bin, s_lib, p1)  # pyright: ignore[reportPrivateUsage]
@@ -1327,9 +1335,9 @@ def test_coverage_collection_unit_edges_and_refusals(
         }
     )
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(code=0, stdout=cov_json, stderr=""),
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(0, stdout=cov_json.encode("utf-8")),
     )
     _steps._collect_rust_coverage(  # pyright: ignore[reportPrivateUsage]
         root,
@@ -1344,7 +1352,7 @@ def test_coverage_collection_unit_edges_and_refusals(
         cxxfilt_bin,
     )
 
-    # Also cover doc_raws absent (518->541) and unmatched lib with doc_raws (533-538)
+    # Also cover doc_raws absent and unmatched lib with doc_raws
     monkeypatch.setattr(
         _steps,
         "_match_profdatas_to_suites",
@@ -1382,30 +1390,29 @@ def test_coverage_collection_unit_edges_and_refusals(
             else (cov_bin if b == "llvm-cov" else None)
         ),
     )
-    monkeypatch.setattr(_steps, "ci_run", lambda: None)
+    monkeypatch.setattr(_steps, "_in_ci_run", lambda: False)
     monkeypatch.setattr(_steps, "_collect_rust_coverage", lambda *a: None)
 
-    monkeypatch.setattr(
-        footman, "run", lambda *a, **kw: SimpleNamespace(code=0, stdout="", stderr="")
-    )
-    _steps.run_nextest(PhaseContext(root=root, packages=(pkg,), shard=Shard(2, 2)))
+    monkeypatch.setattr(_steps, "_exec_cmd", lambda *a, **kw: ExecResult(0))
+    _invoke_nextest(PhaseContext(root=root, packages=(pkg,), shard=Shard(2, 2)))
 
     # nextest failure
     monkeypatch.setattr(
-        footman,
-        "run",
-        lambda *a, **kw: SimpleNamespace(code=5, stdout="", stderr="fail"),
+        _steps,
+        "_exec_cmd",
+        lambda *a, **kw: ExecResult(5, stderr=b"fail"),
     )
     with pytest.raises(Failed, match="cargo nextest run exited 5"):
-        _steps.run_nextest(PhaseContext(root=root, packages=(pkg,)))
+        _invoke_nextest(PhaseContext(root=root, packages=(pkg,)))
 
     # doctest failure on shard 1 when measured=True
-    def doc_fails(argv: list[str], **kw: object) -> SimpleNamespace:
+    def doc_fails(argv: object, **kw: object) -> ExecResult:
         del kw
+        assert isinstance(argv, (list, tuple))
         if "--doc" in argv:
-            return SimpleNamespace(code=7, stdout="", stderr="docfail")
-        return SimpleNamespace(code=0, stdout="", stderr="")
+            return ExecResult(7, stderr=b"docfail")
+        return ExecResult(0)
 
-    monkeypatch.setattr(footman, "run", doc_fails)
+    monkeypatch.setattr(_steps, "_exec_cmd", doc_fails)
     with pytest.raises(Failed, match="cargo test --doc exited 7"):
-        _steps.run_nextest(PhaseContext(root=root, packages=(pkg,)))
+        _invoke_nextest(PhaseContext(root=root, packages=(pkg,)))

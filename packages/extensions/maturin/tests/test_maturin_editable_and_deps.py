@@ -16,8 +16,9 @@ import pytest
 
 import livery.extensions.rust as rust
 import livery.tools as tools
+from extensions_maturin_host import _bind_maturin_sdk_host as _bind_maturin_sdk_host
 from livery.extensions.maturin import _cargo_deps, _editable
-from livery.workshop import Package, PhaseContext, discover_packages
+from livery.workshop import Package, discover_packages
 
 
 def _write_two_crate_workspace(
@@ -109,8 +110,11 @@ def test_uv_cache_keys_and_sync_render_from_cargo_closure(tmp_path: Path) -> Non
         '[project]\nname = "plain"\nversion = "0.1.0"\n', encoding="utf-8"
     )
 
+    from livery.workshop_sdk import StepInput
+
     pkgs = discover_packages(tmp_path)
-    _editable.sync_cache_keys(PhaseContext(root=tmp_path, packages=pkgs))
+    del pkgs
+    _editable.sync_cache_keys(StepInput(target="."))
     data = tomllib.loads((ext.directory / "pyproject.toml").read_text("utf-8"))
     keys = [entry["file"] for entry in data["tool"]["uv"]["cache-keys"]]
     assert keys == [
@@ -168,9 +172,24 @@ def test_editing_core_crate_invalidates_editable_and_pytest_extra_reads(
     so_path.write_bytes(b"ELF")
     os.utime(so_path, (now, now))
 
+    from livery.workshop_sdk import PackageInfo, StepInput
+
+    ext_step_in = StepInput(
+        target=ext.path,
+        config={
+            "scoped_packages": [
+                PackageInfo(
+                    path=ext.path,
+                    name=ext.name,
+                    version="0.2.0",
+                    extensions=ext.extensions,
+                ).to_data()
+            ]
+        },
+    )
     monkeypatch.setattr(_editable, "_coverage_active", lambda _r: False)
     monkeypatch.setattr(_editable, "step_option", lambda _s, _p, _k: True)
-    _editable.ensure_fresh(PhaseContext(root=tmp_path, packages=(ext,), package=ext))
+    _editable.ensure_fresh(ext_step_in)
     assert capsys.readouterr().out == ""
 
     # Editing core .rs invalidates stamp -> rebuild_editable sets PYO3_PYTHON.
@@ -197,8 +216,13 @@ def test_editing_core_crate_invalidates_editable_and_pytest_extra_reads(
     (core.directory / "src" / "lib.rs").write_text(
         "pub fn add(a: i32, b: i32) -> i32 { a + b + 1 }\n", encoding="utf-8"
     )
-    _editable.ensure_fresh(PhaseContext(root=tmp_path, packages=(ext,), package=ext))
-    assert seen_env_pkgs == [(ext,)]
+    from collections.abc import Sequence
+    from typing import cast
+
+    _editable.ensure_fresh(ext_step_in)
+    assert len(seen_env_pkgs) == 1
+    first_pkgs = cast("Sequence[Any]", seen_env_pkgs[0])
+    assert [getattr(p, "path", "") for p in first_pkgs] == [ext.path]
     assert "rebuilding acme-ext (packages/core/src/lib.rs changed)" in (
         capsys.readouterr().out
     )
@@ -210,7 +234,7 @@ def test_editing_core_crate_invalidates_editable_and_pytest_extra_reads(
 
     sync_calls.clear()
     monkeypatch.setattr(_editable, "_coverage_active", lambda _r: True)
-    _editable.ensure_fresh(PhaseContext(root=tmp_path, packages=(ext,), package=ext))
+    _editable.ensure_fresh(ext_step_in)
     assert "-C instrument-coverage" in sync_calls[0][1]["RUSTFLAGS"]
 
     (core.directory / "src" / "lib.rs").write_text(
@@ -218,12 +242,10 @@ def test_editing_core_crate_invalidates_editable_and_pytest_extra_reads(
     )
     monkeypatch.setattr(_editable, "step_option", lambda _s, _p, _k: False)
     with pytest.raises(BaseException, match="editable maturin extension is stale"):
-        _editable.ensure_fresh(
-            PhaseContext(root=tmp_path, packages=(ext,), package=ext)
-        )
+        _editable.ensure_fresh(ext_step_in)
 
     monkeypatch.setenv("WORKSHOP_SKIP_NATIVE_SYNC", "1")
-    _editable.ensure_fresh(PhaseContext(root=tmp_path, packages=(ext,), package=ext))
+    _editable.ensure_fresh(ext_step_in)
     monkeypatch.delenv("WORKSHOP_SKIP_NATIVE_SYNC")
 
     monkeypatch.setattr(

@@ -26,6 +26,7 @@ from typing import cast
 import pytest
 
 # The wheels job is nanobind's, added as the mount adds it.
+from extensions_nanobind_host import _bind_nanobind_sdk_host as _bind_nanobind_sdk_host
 from extensions_nanobind_workspace import (
     nanobind_jobs,  # noqa: F401
     skip_unless_installed,
@@ -334,17 +335,17 @@ def test_its_own_distribution_ships_nanobind_and_the_workshop_wheel_none() -> No
     # distribution of its own, and this wheel requires all three beside
     # the base, each at a floor.
     required = importlib.metadata.requires("livery-extensions-nanobind") or []
-    assert [
+    assert sorted(
         _floor_cut(line)
         for line in required
         if line.startswith(("livery-workshop", "livery-extensions-"))
         and "; extra ==" not in line
-    ] == [
+    ) == [
         "livery-extensions-cmake>=<floor>",
         "livery-extensions-conan>=<floor>",
         "livery-extensions-cpp>=<floor>",
         "livery-extensions-python>=<floor>",
-        "livery-workshop>=<floor>",
+        "livery-workshop-sdk>=<floor>",
     ]
     declared = declaration("nanobind")
     assert declared is not None

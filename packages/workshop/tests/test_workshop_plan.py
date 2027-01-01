@@ -1431,6 +1431,29 @@ def test_deploy_watch_paths_exclude_test_only_dependencies(
         assert "packages/web" in joined
         assert "packages/runtime" in joined
         assert "packages/testhelper" not in joined
+
+        (work / "packages" / "web" / "_generated").mkdir()
+        (work / "packages" / "web" / "_generated" / "gen.py").write_text("G = 1\n")
+        assert "_generated" not in "\n".join(
+            _ci_generate._deploy_package_watch_globs(work, "packages/web")
+        )
+        from livery import git as _git
+
+        _git.run(work, "init", "-q")
+        (work / ".gitignore").write_text("ignored_local/\n", encoding="utf-8")
+        (work / "packages" / "web" / "ignored_local").mkdir()
+        (work / "packages" / "web" / "ignored_local" / "x.py").write_text("X = 1\n")
+        git_globs = _ci_generate._deploy_package_watch_globs(work, "packages/web")
+        assert "packages/web/src/**" in git_globs
+        assert "packages/web/workshop.toml" in git_globs
+        assert not any("ignored_local" in g or "_generated" in g for g in git_globs)
+        monkeypatch.setattr(
+            _git,
+            "ls_files",
+            lambda *_a, **_kw: (_ for _ in ()).throw(_git.GitError("x")),
+        )
+        fb_globs = _ci_generate._deploy_package_watch_globs(work, "packages/web")
+        assert "packages/web/src/**" in fb_globs
     finally:
         _destinations.restore(dest_saved)
 

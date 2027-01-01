@@ -42,11 +42,56 @@ import inspect
 import json
 import re
 import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
-if TYPE_CHECKING:
-    from livery.workshop import Package, PhaseContext
+from livery.footman import fail
+from livery.workshop_sdk import (
+    ExecRequest,
+    StepInput,
+    UnitResult,
+    answer,
+)
+from livery.workshop_sdk import (
+    exec as sdk_exec,
+)
+
+
+@dataclass(frozen=True)
+class _DiscoveredPkg:
+    directory: Path
+    path: str
+    member: str
+    extensions: tuple[str, ...]
+
+
+def _discover_sdk_packages(root: Path) -> tuple[_DiscoveredPkg, ...]:
+    raw_pkgs = answer("workshop.packages")
+    items = raw_pkgs if isinstance(raw_pkgs, list) else []
+    out: list[_DiscoveredPkg] = []
+    for item in items:
+        rel = str(item.get("path") or ".")
+        pkg_dir = root if rel == "." else root / rel
+        meta = item.get("metadata")
+        member = (
+            str(meta.get("member") or Path(rel).name)
+            if isinstance(meta, Mapping)
+            else Path(rel).name
+        )
+        raw_exts = item.get("extensions")
+        exts = tuple(str(e) for e in raw_exts) if isinstance(raw_exts, list) else ()
+        out.append(
+            _DiscoveredPkg(
+                directory=pkg_dir,
+                path="" if rel == "." else rel,
+                member=member,
+                extensions=exts,
+            )
+        )
+    return tuple(out)
+
 
 #: A cross-reference: a dotted path of at least two names, in the
 #: empty-title form ``[path][]``.
@@ -143,7 +188,7 @@ def namespaces(sources: list[Path]) -> set[str]:
 
 
 def _authored_pages(
-    root: Path, packages: tuple[Package, ...]
+    root: Path, packages: tuple[_DiscoveredPkg, ...]
 ) -> list[tuple[str, Path]]:
     """Every authored page, by the path it publishes at, the root tree's first.
 
@@ -183,7 +228,7 @@ def site_request(root: Path) -> dict[str, Any]:
     task reference's step on; and the sources of the members that
     decline their reference.
     """
-    from livery.extensions.docs import TASK_REFERENCE, advertised_providers
+    from livery.extensions.docs import advertised_providers
     from livery.extensions.mkdocstrings._config import options as handler_options
     from livery.extensions.mkdocstrings._pages import (
         API_DIR,
@@ -191,9 +236,8 @@ def site_request(root: Path) -> dict[str, Any]:
         documented,
         pages,
     )
-    from livery.workshop import discover_packages, step_enabled
 
-    packages = discover_packages(root)
+    packages = _discover_sdk_packages(root)
     directives: list[tuple[str, str]] = []
     reached = [package for package in packages if documented(package)]
     for package in reached:
@@ -207,7 +251,11 @@ def site_request(root: Path) -> dict[str, Any]:
     with_sources = [
         package for package in packages if (package.directory / "src").is_dir()
     ]
-    referenced = step_enabled(root, TASK_REFERENCE)
+    contract = answer("workshop.contract")
+    phases_tbl = contract.get("phases") if isinstance(contract, Mapping) else None
+    docs_tbl = phases_tbl.get("docs") if isinstance(phases_tbl, Mapping) else None
+    tr_tbl = docs_tbl.get("task-reference") if isinstance(docs_tbl, Mapping) else None
+    referenced = isinstance(tr_tbl, Mapping) and tr_tbl.get("enabled") is True
     return {
         "sources": [
             str((package.directory / "src").resolve()) for package in with_sources
@@ -217,7 +265,7 @@ def site_request(root: Path) -> dict[str, Any]:
         "providers": [
             (identity, package.member)
             for package in (packages if referenced else ())
-            for identity in advertised_providers(package)
+            for identity in advertised_providers(cast("Any", package))
         ],
         "declined": [
             str((package.directory / "src").resolve())
@@ -228,19 +276,10 @@ def site_request(root: Path) -> dict[str, Any]:
 
 
 def reference_problems(root: Path) -> list[str]:
-    """One line per reference in a docstring the site renders that names no anchor.
-
-    Every member's sources are read, since a change anywhere may take
-    an anchor away or put a docstring on a page. Each line names the
-    reference's place, the reference, and the pages its docstring
-    renders on. When no docstring holds a reference under a member's
-    namespace, nothing is started.
-    """
-    from livery.workshop import discover_packages
-
+    """One line per reference in a docstring the site renders that names no anchor."""
     sources = [
         package.directory / "src"
-        for package in discover_packages(root)
+        for package in _discover_sdk_packages(root)
         if (package.directory / "src").is_dir()
     ]
     judged = namespaces(sources)
@@ -285,42 +324,31 @@ def reference_problems(root: Path) -> list[str]:
     return problems
 
 
-def docrefs_run(ctx: PhaseContext) -> None:
-    """Refuse every cross-reference the site cannot link: the lint phase's step.
-
-    The lines of `reference_problems` over the workspace, under one
-    heading.
-    """
-    from livery.footman import fail
-
-    problems = reference_problems(ctx.root)
+def docrefs_run(step: StepInput) -> UnitResult:
+    """Refuse every cross-reference the site cannot link: the lint phase's step."""
+    root = Path(str(answer("workshop.workspace-dir")))
+    problems = reference_problems(root)
     if problems:
         fail("cross-references the site cannot link:\n  " + "\n  ".join(problems))
+    return UnitResult(unit=step.target, status="ok")
 
 
 def _probe(root: Path, request: dict[str, Any]) -> dict[str, Any]:
-    """The site *request* describes, computed in a child process.
-
-    The child is the interpreter running this one, the workspace's own.
-    Loading a package makes griffe ask git where the source lives, for
-    the site's source links, and mounting a task provider imports it
-    into a task tree: a gate's own process spawns nothing behind the
-    runner's back, and its own task tree stays its own.
-    """
-    import livery.footman as footman
-
-    result = footman.run(
-        [sys.executable, "-m", "livery.extensions.mkdocstrings._refs"],
-        cwd=root,
-        input=json.dumps(request),
-        nofail=True,
-    )
-    if result.code != 0:
-        footman.fail(
-            f"the cross-reference probe exited {result.code}:\n{result.stderr.rstrip()}"
+    """The site *request* describes, computed in a child process."""
+    del root
+    result = sdk_exec(
+        ExecRequest(
+            (sys.executable, "-m", "livery.extensions.mkdocstrings._refs"),
+            stdin=json.dumps(request).encode("utf-8"),
         )
-    answer: dict[str, Any] = json.loads(result.stdout)
-    return answer
+    )
+    if result.exit_code != 0:
+        fail(
+            f"the cross-reference probe exited {result.exit_code}:\n"
+            f"{result.stderr_text.rstrip()}"
+        )
+    parsed_ans: dict[str, Any] = json.loads(result.stdout_text)
+    return parsed_ans
 
 
 def _keep(name: str, filters: list[tuple[re.Pattern[str], bool]]) -> bool:

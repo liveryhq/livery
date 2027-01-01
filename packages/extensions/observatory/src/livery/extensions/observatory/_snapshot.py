@@ -6,43 +6,78 @@ import json
 import math
 import os
 import re
+import subprocess
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from livery import git
 from livery.extensions.observatory._contract import (
     ObservatoryConfig,
     ObservatoryRates,
+    read_contract,
     read_observatory_config,
 )
 from livery.footman import Failed
-from livery.workshop import (
-    METRICS_SERIES,
-    QUEUE_BATCHES,
-    discover_packages,
-    effective_package_contract,
-    forge_repository,
-    main_check_policy,
-    open_toml,
-    package_file_bytes,
+from livery.workshop_sdk import (
+    ExecRequest,
+    SdkError,
+    TOMLDecodeError,
+    answer,
+    is_host_bound,
     parse_toml_text,
-    read_contract,
-    resolve_destinations,
-    state_store,
+    read_series,
+    read_text,
+    write_series,
+)
+from livery.workshop_sdk import (
+    exec as sdk_exec,
 )
 
+_TRACE_NAMESPACE = "refs/workshop-trace/"
+_MANIFEST_MARKERS = (
+    "workshop.toml",
+    "pyproject.toml",
+    "Cargo.toml",
+    "CMakeLists.txt",
+    "conanfile.py",
+    "package.json",
+)
+
+
+@dataclass(frozen=True)
+class SeriesDescriptor:
+    """Declarative state-store series descriptor exported by Observatory."""
+
+    name: str
+    window: int = 200
+    ci_only: bool = True
+
+
+@dataclass(frozen=True)
+class _PkgRef:
+    path: str
+    directory: Path
+
+
+@dataclass(frozen=True)
+class _DestRef:
+    name: str
+    mode: str
+    effective_provider: str
+
+
 #: Rolling single-file state-store series serving ``index.json`` over raw git refs.
-OBSERVATORY_INDEX = git.Series("observatory/index", window=1, ci_only=False)
+OBSERVATORY_INDEX = SeriesDescriptor("observatory/index", window=1, ci_only=False)
 
 #: Row filename written inside ``refs/workshop/observatory/index``.
 INDEX_FILENAME = "index.json"
 
 #: Queue slot state series mirrored from ``livery-extensions-queue`` when present.
-_QUEUE_STATE = git.Series("queue/state", window=50, ci_only=False)
+_QUEUE_STATE = SeriesDescriptor("queue/state", window=50, ci_only=False)
 
 _PR_REF_RE = re.compile(r"^refs/pull/(\d+)/")
 _RUNNER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -84,9 +119,162 @@ _SCHEDULE_LABELS: dict[str, tuple[str, str]] = {
 }
 
 
-def store_series(_root: Path | None = None) -> tuple[git.Series, ...]:
+def store_series(_root: Path | None = None) -> tuple[SeriesDescriptor, ...]:
     """Answer ``store.series`` so the state-store janitor bounds Observatory."""
     return (OBSERVATORY_INDEX,)
+
+
+def _bound_matches(root: Path) -> bool:
+    if not is_host_bound():
+        return False
+    return Path(str(answer("workshop.workspace-dir"))).resolve() == root.resolve()
+
+
+def _remote_url(root: Path) -> str:
+    """Return ``remote.origin.url`` for *root*, or empty when unconfigured."""
+    if _bound_matches(root):
+        try:
+            res = sdk_exec(ExecRequest(("git", "config", "--get", "remote.origin.url")))
+        except SdkError:
+            return ""
+        return (
+            res.stdout.decode("utf-8", errors="replace").strip()
+            if res.exit_code == 0
+            else ""
+        )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "config", "--get", "remote.origin.url"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _has_origin_remote(root: Path) -> bool:
+    return bool(_remote_url(root))
+
+
+def forge_repository(root: Path) -> str:
+    """Resolve ``<owner>/<repo>`` slug via the bound SDK host or contract."""
+    if _bound_matches(root):
+        info: Mapping[str, Any] = answer("workshop.forge-info")
+        return str(info.get("repository") or "").strip()
+    contract = read_contract(root)
+    forge = contract.get("forge")
+    ws = contract.get("workspace")
+    owner = (
+        str(forge.get("owner") or "").strip("/") if isinstance(forge, Mapping) else ""
+    )
+    name = str(ws.get("name") or "").strip("/") if isinstance(ws, Mapping) else ""
+    return f"{owner}/{name}" if owner and name else ""
+
+
+def main_check_policy(root: Path) -> str:
+    """Resolve ``main-check`` policy via the bound SDK host or contract."""
+    if _bound_matches(root):
+        ci_ctx: Mapping[str, Any] = answer("workshop.ci-context")
+        return str(ci_ctx.get("main_check_policy") or "if-unproved")
+    contract = read_contract(root)
+    ci_tbl = contract.get("ci")
+    mc_val = ci_tbl.get("main-check") if isinstance(ci_tbl, Mapping) else None
+    if isinstance(mc_val, str):
+        return mc_val.strip()
+    ws = contract.get("workspace")
+    exts = ws.get("extensions") if isinstance(ws, Mapping) else None
+    if isinstance(exts, list) and any(
+        (x == "queue" or (isinstance(x, Mapping) and x.get("name") == "queue"))
+        for x in exts
+    ):
+        return "never"
+    return "if-unproved"
+
+
+def discover_packages(root: Path) -> list[_PkgRef]:
+    """Discover workspace packages via the bound SDK host or standalone scan."""
+    if _bound_matches(root):
+        raw_pkgs = answer("workshop.packages")
+        if isinstance(raw_pkgs, list):
+            return [
+                _PkgRef(
+                    path=str(item["path"]),
+                    directory=(
+                        root
+                        if str(item["path"]) in ("", ".")
+                        else root / str(item["path"])
+                    ),
+                )
+                for item in raw_pkgs
+                if isinstance(item, Mapping) and item.get("path")
+            ]
+    contract = read_contract(root)
+    ws = contract.get("workspace")
+    pkg_roots = ws.get("package-roots") if isinstance(ws, Mapping) else None
+    raw_roots: list[Any] = pkg_roots if isinstance(pkg_roots, list) else ["packages"]
+    found: list[_PkgRef] = []
+    for rel_root in raw_roots:
+        base = root / str(rel_root)
+        if not base.is_dir():
+            continue
+        for child in sorted(base.iterdir()):
+            if child.is_dir() and any(
+                (child / marker).is_file() for marker in _MANIFEST_MARKERS
+            ):
+                rel = child.relative_to(root).as_posix()
+                found.append(_PkgRef(path=rel, directory=child))
+    return found
+
+
+def resolve_destinations(root: Path) -> list[_DestRef]:
+    """Resolve deployment destinations via the bound SDK host or contract."""
+    if _bound_matches(root):
+        raw_dests = answer("workshop.destinations")
+        if isinstance(raw_dests, list):
+            return [
+                _DestRef(
+                    name=str(item.get("name") or ""),
+                    mode=str(item.get("mode") or "normal"),
+                    effective_provider=str(item.get("effective_provider") or ""),
+                )
+                for item in raw_dests
+                if isinstance(item, Mapping)
+            ]
+    contract = read_contract(root)
+    deploy_tbl = contract.get("deploy")
+    d_map = deploy_tbl if isinstance(deploy_tbl, Mapping) else {}
+    mode_raw = str(d_map.get("mode") or "normal").strip()
+    providers = (
+        d_map.get("providers") if isinstance(d_map.get("providers"), Mapping) else {}
+    )
+    dest_tbl = contract.get("destinations")
+    if not isinstance(dest_tbl, Mapping):
+        return []
+    out: list[_DestRef] = []
+    for kind, entries in dest_tbl.items():
+        if not isinstance(entries, list):
+            continue
+        override = (
+            str(providers.get(kind) or "").strip()
+            if isinstance(providers, Mapping)
+            else ""
+        )
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            name = str(entry.get("name") or kind).strip()
+            enabled = entry.get("enabled", True) is not False and mode_raw != "off"
+            declared = override or str(entry.get("provider") or "").strip()
+            eff_mode = (
+                "skipped"
+                if not enabled
+                else ("local" if mode_raw == "local" else "normal")
+            )
+            eff_prov = "local-folder" if eff_mode == "local" else declared
+            out.append(_DestRef(name=name, mode=eff_mode, effective_provider=eff_prov))
+    return out
 
 
 def ceil_minutes(duration_ms: int | float) -> int:
@@ -99,17 +287,11 @@ def ceil_minutes(duration_ms: int | float) -> int:
 def _resolve_repo_slug(root: Path, explicit: str) -> str:
     if explicit.strip():
         return explicit.strip()
-    try:
-        url = git.remote_url(root).strip()
-    except git.GitError:
-        url = ""
+    url = _remote_url(root)
     match = _ORIGIN_SLUG_RE.match(url)
     if match is not None:
         return match.group(1)
-    try:
-        found = forge_repository(root).strip()
-    except Failed:
-        found = ""
+    found = forge_repository(root).strip()
     if found:
         return found
     contract = read_contract(root)
@@ -130,10 +312,7 @@ def _resolve_forge_info(
     explicit_kind = str(f_map.get("kind") or "").strip().lower()
     explicit_url = str(f_map.get("url") or "").strip().rstrip("/")
 
-    try:
-        raw_remote = git.remote_url(root).strip()
-    except git.GitError:
-        raw_remote = ""
+    raw_remote = _remote_url(root)
 
     scheme = "https"
     host = ""
@@ -224,13 +403,54 @@ def _fetch_pr_titles(
 
 def _raw_package_contract(root: Path, pkg: Any) -> dict[str, Any]:
     """Read *pkg*'s optional ``workshop.toml`` unjudged (sparse-safe)."""
-    contract_path = pkg.directory / "workshop.toml"
-    if contract_path.is_file():
-        return open_toml(contract_path).to_dict()
-    raw = package_file_bytes(root, pkg.directory, "workshop.toml")
-    if raw is None:
+    text: str | None = None
+    if _bound_matches(root) and (root / pkg.path).resolve() == pkg.directory.resolve():
+        rel = f"{pkg.path}/workshop.toml" if pkg.path else "workshop.toml"
+        text = read_text(rel)
+    elif (pkg.directory / "workshop.toml").is_file():
+        text = (pkg.directory / "workshop.toml").read_text(encoding="utf-8")
+    if not text:
         return {}
-    return parse_toml_text(raw.decode("utf-8"))
+    try:
+        return parse_toml_text(text)
+    except TOMLDecodeError:
+        return {}
+
+
+def _merge_package_contract(
+    root_contract: Mapping[str, Any],
+    pkg_path: str,
+    package_contract: Mapping[str, Any],
+) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    subtrees = root_contract.get("subtrees")
+    if isinstance(subtrees, Mapping):
+        matches = [
+            (str(prefix).strip("/"), tbl)
+            for prefix, tbl in subtrees.items()
+            if isinstance(tbl, Mapping)
+            and (
+                pkg_path == str(prefix).strip("/")
+                or pkg_path.startswith(f"{str(prefix).strip('/')}/")
+            )
+        ]
+        matches.sort(key=lambda pair: len(pair[0]))
+        for _pref, tbl in matches:
+            for k, v in tbl.items():
+                if isinstance(v, Mapping) and isinstance(merged.get(k), dict):
+                    merged[k].update(v)
+                elif isinstance(v, Mapping):
+                    merged[k] = dict(v)
+                else:
+                    merged[k] = v
+    for k, v in package_contract.items():
+        if isinstance(v, Mapping) and isinstance(merged.get(k), dict):
+            merged[k].update(v)
+        elif isinstance(v, Mapping):
+            merged[k] = dict(v)
+        else:
+            merged[k] = v
+    return merged
 
 
 def _package_health(
@@ -251,9 +471,7 @@ def _package_health(
         if not (pkg.directory / "tests").is_dir():
             continue
         p_raw = _raw_package_contract(root, pkg)
-        p_eff = effective_package_contract(
-            root, pkg, root_contract=root_contract, package_contract=p_raw
-        )
+        p_eff = _merge_package_contract(root_contract, pkg.path, p_raw)
         cov_tbl = p_eff.get("coverage")
         floor = (
             cov_tbl.get("floor", default_floor)
@@ -657,10 +875,8 @@ def _transform_metrics_row(
     members: list[int] = []
     if batch_hit is not None:
         raw_members = batch_hit.get("members")
-        if isinstance(raw_members, list):
-            members = [
-                x for x in raw_members if isinstance(x, int) and not isinstance(x, bool)
-            ]
+        raw_seq = raw_members if isinstance(raw_members, list) else ()
+        members = [x for x in raw_seq if isinstance(x, int) and not isinstance(x, bool)]
     if not members and pr_num > 0:
         members = [pr_num]
 
@@ -860,45 +1076,31 @@ def _fmt_short_ms(ms: int | float) -> str:
 def _read_store_inputs(
     root: Path, *, window: int, offline: bool
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    store = state_store(root)
-    try:
-        if not offline and git.has_remote(root, "origin"):
-            with git.remote_snapshot(
-                store,
-                fetch=(METRICS_SERIES.name, QUEUE_BATCHES.name, _QUEUE_STATE.name),
-            ):
-                return _read_series_rows(store, window=window)
-        with git.fetched_snapshot(store):
-            return _read_series_rows(store, window=window)
-    except (Failed, Exception):
+    del root, offline
+    if not is_host_bound():
         return [], [], {}
-
-
-def _read_series_rows(
-    store: git.StateStore, *, window: int
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     limit = max(1, window * 3)
-    listing = METRICS_SERIES.names(store)
-    tail = set(listing.unread[-limit:])
-    m_res = (
-        METRICS_SERIES.rows(store, only=tail.__contains__)
-        if tail
-        else METRICS_SERIES.rows(store)
-    )
-    m_rows = [dict(r.data) for r in m_res.rows[:limit]]
-    b_rows = [dict(r.data) for r in QUEUE_BATCHES.rows(store).rows[:25]]
-    q_rows = [dict(r.data) for r in _QUEUE_STATE.rows(store).rows[:1]]
-    return m_rows, b_rows, (q_rows[0] if q_rows else {})
+    try:
+        m_rows = [dict(r) for r in read_series("metrics")[:limit]]
+        b_rows = [dict(r) for r in read_series("proved/batches")[:25]]
+        q_rows = [dict(r) for r in read_series("queue/state")[:1]]
+        return m_rows, b_rows, (q_rows[0] if q_rows else {})
+    except (SdkError, Failed, Exception):
+        return [], [], {}
 
 
 def _list_trace_refs(root: Path, *, offline: bool) -> dict[str, str]:
     """List pushed ``refs/workshop-trace/run/*`` refs without fetching blobs."""
-    if offline or not git.has_remote(root, "origin"):
+    if offline or not is_host_bound() or not _has_origin_remote(root):
         return {}
     try:
-        listed = git.list_refs(state_store(root), f"{git.TRACE_NAMESPACE}run/")
-        return dict(listed) if listed else {}
-    except (Failed, Exception):
+        listed = answer("workshop.trace-refs")
+        return (
+            {str(k): str(v) for k, v in listed.items()}
+            if isinstance(listed, Mapping)
+            else {}
+        )
+    except (SdkError, Failed, Exception):
         return {}
 
 
@@ -922,7 +1124,7 @@ def _group_trace_refs(
     limit: int,
 ) -> list[dict[str, Any]]:
     """Group ``refs/workshop-trace/run/<run_id>/<leg>`` refs into per-run entries."""
-    prefix = f"{git.TRACE_NAMESPACE}run/"
+    prefix = f"{_TRACE_NAMESPACE}run/"
     by_run: dict[str, dict[str, str]] = {}
     for ref in trace_refs:
         if not ref.startswith(prefix):
@@ -1333,42 +1535,32 @@ def update_observatory_index(
     if not cfg.enabled:
         print("  observatory: disabled in [observatory]; skipping index update")
         return None
-    if offline or not git.has_remote(root, "origin"):
+    if offline or not is_host_bound() or not _has_origin_remote(root):
         print("  observatory: no live origin remote; skipping remote index push")
         return None
     try:
-        store = state_store(root)
-        with git.remote_snapshot(
-            store,
-            fetch=(
-                METRICS_SERIES.name,
-                QUEUE_BATCHES.name,
-                _QUEUE_STATE.name,
-                OBSERVATORY_INDEX.name,
-            ),
-        ):
-            m_rows, b_rows, q_state = _read_series_rows(store, window=cfg.window)
-            snap = collect_observatory_snapshot(
-                root,
-                config=cfg,
-                offline=False,
-                metrics_rows=m_rows,
-                batches_rows=b_rows,
-                queue_state=q_state,
-            )
-            reason = OBSERVATORY_INDEX.put(
-                store,
-                {INDEX_FILENAME: snap},
-                message="observatory index",
-            )
+        m_rows, b_rows, q_state = _read_store_inputs(
+            root, window=cfg.window, offline=False
+        )
+        snap = collect_observatory_snapshot(
+            root,
+            config=cfg,
+            offline=False,
+            metrics_rows=m_rows,
+            batches_rows=b_rows,
+            queue_state=q_state,
+        )
+        write_series(
+            OBSERVATORY_INDEX.name,
+            {INDEX_FILENAME: snap},
+            message="observatory index",
+        )
     except (
+        SdkError,
         Failed,
         Exception,
     ) as exc:  # Fail open on read-only fork or unconfigured remote
         print(f"  observatory: skipped index write ({exc})")
-        return None
-    if reason:
-        print(f"  observatory: skipped index write ({reason})")
         return None
     print(
         f"  observatory: indexed {len(snap['runs'])} runs onto"

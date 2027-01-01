@@ -633,12 +633,16 @@ def test_workspace_rust_description_and_detector_queries(tmp_path: Path) -> None
         )
         is None
     )
-    assert (
-        astro_answers.package_identity(
-            Package(directory=bad, path="packages/bad", name="", depends=())
+    from livery.workshop._sdk_host import bind_workshop_host
+    from livery.workshop_sdk import PackageInfo
+
+    with bind_workshop_host(tmp_path, extension="astro"):
+        assert (
+            astro_answers.package_identity(
+                PackageInfo(path="packages/bad", name="bad", version="0.0.0")
+            )
+            is None
         )
-        is None
-    )
     assert re.search(r"packages/r1", pkgs[0].path)
 
 

@@ -17,4 +17,5 @@ requires = ["git_lfs"]
 # installed: LFS's hooks, filter configuration, and any unsmudged
 # pointer objects pulled through the pinned git-lfs binary.
 [phases.sync.lfs]
+tools = ["git_lfs"]
 main = "livery.extensions.lfs._hooks:install"

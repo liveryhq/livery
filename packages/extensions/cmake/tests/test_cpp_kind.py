@@ -20,8 +20,14 @@ from types import SimpleNamespace
 
 import pytest
 
+import livery.tools as tools
 from livery.extensions.cmake import _build as _cmake
 from livery.workshop import Package, PhaseContext
+from livery.workshop._sdk_host import (
+    WorkshopSdkHost,
+    bind_workshop_host,
+    invoke_step_body,
+)
 from livery.workshop._steps import (
     StepRecord,
     judges,
@@ -29,8 +35,52 @@ from livery.workshop._steps import (
     run_step,
     step_for,
 )
+from livery.workshop_sdk import ExecRequest, ExecResult
 
 _FAILURES = (BaseException,)
+
+
+@pytest.fixture(autouse=True)
+def _bound_cmake_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    real_exec = _cmake._exec
+
+    def _bridged_exec(
+        argv: object,
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        stdin: bytes = b"",
+        timeout: float | None = None,
+    ) -> ExecResult:
+        args = [str(x) for x in argv]  # type: ignore[attr-defined]
+        stem = Path(args[0].replace("\\", "/")).name.lower().removesuffix(".exe")
+        if stem == "cmake" and not tools.Tool.is_live(tools.cmake):
+            r = tools.cmake.opts(cwd=cwd, env=env)(*args[1:])
+            code = getattr(r, "code", 0)
+            out = getattr(r, "stdout", "") or ""
+            err = getattr(r, "stderr", "") or ""
+            return ExecResult(code, out.encode("utf-8"), err.encode("utf-8"))
+        if stem == "ctest" and not tools.Tool.is_live(tools.ctest):
+            r = tools.ctest.opts(cwd=cwd, env=env)(*args[1:])
+            return ExecResult(
+                r.code, r.stdout.encode("utf-8"), r.stderr.encode("utf-8")
+            )
+        if (
+            stem == "dotnet-coverage"
+            and hasattr(tools, "dotnet_coverage")
+            and not tools.Tool.is_live(tools.dotnet_coverage)
+        ):
+            r = tools.dotnet_coverage.opts(cwd=cwd, env=env)(*args[1:])
+            return ExecResult(
+                r.code, r.stdout.encode("utf-8"), r.stderr.encode("utf-8")
+            )
+        return real_exec(args, cwd=cwd, env=env, stdin=stdin, timeout=timeout)
+
+    monkeypatch.setattr(_cmake, "_exec", _bridged_exec)
+    with bind_workshop_host(tmp_path, extension="cmake"):
+        yield
 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -462,7 +512,7 @@ def test_the_native_build_steps_hand_cmake_the_words_after_the_dashes(
     for name in ("build.configure", "build.compile"):
         record = step_for(name)
         assert record.arguments
-        record.run(ctx)
+        invoke_step_body(ctx, record, record.run)
     assert handed == [("configure", words), ("compile", words)]
     # ctest names no tool: a tool a test step names is a verdict tool,
     # which no workspace serves from the host, and a workspace may serve
@@ -470,7 +520,7 @@ def test_the_native_build_steps_hand_cmake_the_words_after_the_dashes(
     # step hands ctest the context's, which are none.
     record = step_for("test.ctest")
     assert not record.arguments
-    record.run(replace(ctx, arguments=()))
+    invoke_step_body(replace(ctx, arguments=()), record, record.run)
     assert handed[-1] == ("ctest", ())
 
 
@@ -1095,6 +1145,8 @@ def test_cmake_package_preset_builds_and_tests_without_conan(tmp_path: Path) -> 
 
 def test_non_standalone_cmake_packages_skip_steps_and_helpers(tmp_path: Path) -> None:
     """Transitive cmake packages (nanobind, module sbc) skip gate build helpers."""
+    from typing import Any, cast
+
     from livery.extensions.cmake import _steps
 
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
@@ -1102,9 +1154,19 @@ def test_non_standalone_cmake_packages_skip_steps_and_helpers(tmp_path: Path) ->
     nb_dir.mkdir(parents=True)
     nb_pkg = _package(nb_dir, "acme-nb", "nanobind")
     ctx = PhaseContext(root=tmp_path, packages=(nb_pkg,), package=nb_pkg)
-    _steps.configure(ctx)
-    _steps.compile(ctx)
-    _steps.ctest(ctx)
+    for step_fn, s_name, s_phase in (
+        (_steps.configure, "configure", "build"),
+        (_steps.compile, "compile", "build"),
+        (_steps.ctest, "ctest", "test"),
+    ):
+        rec = StepRecord(
+            step=s_name,
+            phase=s_phase,
+            run=cast("Any", step_fn),
+            scope="package",
+            extension="cmake",
+        )
+        invoke_step_body(ctx, rec, step_fn)
     assert not _cmake.measures(nb_pkg)
     _cmake.configure(nb_pkg)
     _cmake.compile(nb_pkg)
@@ -1172,19 +1234,12 @@ def test_run_ctest_oserror_and_live_dotnet_coverage_receipt(
     )
     seen_env: dict[str, str] = {}
 
-    def _fake_run(
-        argv: list[str],
-        *,
-        env: dict[str, str] | None = None,
-        **_kwargs: object,
-    ) -> object:
-        del argv
-        if env is not None:
-            seen_env.update(env)
-        return SimpleNamespace(code=0, stdout="ok", stderr="")
+    def _fake_exec_tool(self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        del self
+        seen_env.update(req.env)
+        return ExecResult(0, b"ok", b"")
 
-    monkeypatch.setattr(_cmake, "_real_tool_handle", lambda _h: True)
-    monkeypatch.setattr("livery.tools._host.run", _fake_run)
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _fake_exec_tool)
     result = _cmake._dotnet_coverage(package, {"PATH": ""}, "--version")
-    assert result.code == 0
+    assert result.exit_code == 0
     assert str(tool_dir) in seen_env.get("PATH", "")

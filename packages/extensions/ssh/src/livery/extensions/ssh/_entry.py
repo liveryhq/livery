@@ -23,11 +23,14 @@ from livery.extensions.ssh._contract import (
 )
 from livery.extensions.ssh._transport import deploy_ssh_site
 from livery.footman import Failed, fail
-from livery.workshop import (
-    DeployResult,
-    ResolvedDestination,
-    load_contract_unjudged,
-    read_deploy_policy,
+from livery.workshop_sdk import (
+    DeployOutcome,
+    DeployTarget,
+    SdkError,
+    answer,
+    find_workspace_root,
+    is_host_bound,
+    load_standalone_contract,
 )
 
 
@@ -42,21 +45,27 @@ def _in_ci() -> bool:
 
 def _read_raw_contract(root: Path, *, refresh: bool = False) -> dict[str, object]:
     """Read *root*'s ``workshop.toml`` with active ``workshop-config`` unjudged."""
+    del refresh
     path = root / "workshop.toml"
     if not path.is_file():
         fail(f"no workshop.toml at {path}")
     try:
-        return load_contract_unjudged(path, refresh=refresh)
-    except (Failed, OSError, UnicodeDecodeError) as error:
+        return load_standalone_contract(str(root))
+    except (SdkError, Failed, OSError, UnicodeDecodeError) as error:
         fail(f"cannot read {path}: {error}")
 
 
 def _deploy_blocked_reason(contract: Mapping[str, object]) -> str:
     """Return a non-empty reason when deploy policy forbids SSH connections."""
-    policy = read_deploy_policy(contract)
-    if policy.mode == "off":
+    deploy_tbl = contract.get("deploy")
+    mode = (
+        str(deploy_tbl.get("mode") or "normal").strip()
+        if isinstance(deploy_tbl, Mapping)
+        else "normal"
+    )
+    if mode == "off":
         return "deploy disabled ([deploy] mode = 'off')"
-    if policy.mode == "local":
+    if mode == "local":
         return "deploy redirected to local mode ([deploy] mode = 'local')"
     return ""
 
@@ -139,20 +148,29 @@ def deploy_ssh_targets(
 
 
 def deploy_destination(
-    root: Path,
-    target: ResolvedDestination,
+    target: DeployTarget,
     *,
     dry_run: bool = False,
+    root: Path | None = None,
     environ: Mapping[str, str] | None = None,
     ssh_bin: str | None = None,
     keyscan_bin: str | None = None,
-) -> DeployResult:
+) -> DeployOutcome:
     """Provider callable registered for ``fm deploy`` on the ``ssh`` provider."""
-    provider = target.effective_provider
+    provider = target.provider
     if provider != "ssh":
         fail(f"unsupported SSH destination provider {provider!r}")
+    ws_root = (
+        root
+        if root is not None
+        else (
+            Path(str(answer("workshop.workspace-dir")))
+            if is_host_bound()
+            else Path(find_workspace_root() or ".")
+        )
+    )
     results = deploy_ssh_targets(
-        root,
+        ws_root,
         target_name=target.name,
         dry_run=dry_run,
         environ=environ,
@@ -160,23 +178,19 @@ def deploy_destination(
         keyscan_bin=keyscan_bin,
     )
     if not results:
-        return DeployResult(
-            target_name=target.name,
-            kind=target.kind,
-            provider=provider,
-            mode="skipped",
-            dry_run=dry_run,
-            skip_reason="SSH deployment skipped by configuration or policy",
+        return DeployOutcome(
+            target=target.name,
+            url="",
+            uploaded=0,
+            skipped=0,
+            message="skipped:SSH deployment skipped by configuration or policy",
         )
     res = results[0]
-    return DeployResult(
-        target_name=target.name,
-        kind=target.kind,
-        provider=provider,
-        mode=target.mode,
-        destination=f"ssh://{res.user}@{res.host}:{res.port}{res.remote_path}",
-        files_written=res.files_count,
-        dry_run=dry_run,
+    return DeployOutcome(
+        target=target.name,
+        url=f"ssh://{res.user}@{res.host}:{res.port}{res.remote_path}",
+        uploaded=res.files_count,
+        skipped=0,
     )
 
 

@@ -133,12 +133,12 @@ def _require_global_fm(event: HookEvent) -> bool:
     contract is found.
     """
     from livery.extensions.agents._agent import require_global_fm
-    from livery.workshop import workspace_root
+    from livery.workshop_sdk import find_workspace_root
 
-    root = workspace_root(Path(event.cwd) if event.cwd else None)
-    if root is None:
+    found = find_workspace_root(event.cwd if event.cwd else ".")
+    if found is None:
         return True
-    return require_global_fm(root)
+    return require_global_fm(Path(found))
 
 
 def _is_path_runner(token: str, names: tuple[str, ...]) -> bool:
@@ -358,6 +358,17 @@ def pre_bash(
     return ""
 
 
+def _fix_edited_file(path: str) -> None:
+    """Invoke safe workspace fixers on *path* via the bound SDK host."""
+    from livery.workshop_sdk import answer, is_host_bound
+
+    if not is_host_bound():
+        return
+    ws_dir = Path(str(answer("workshop.workspace-dir"))).resolve()
+    rel = Path(path).resolve().relative_to(ws_dir).as_posix()
+    answer("workshop.fix-files", rel)
+
+
 @hooks.task(name="post-edit")
 def post_edit(
     event: Annotated[HookEvent, stdin],
@@ -381,19 +392,13 @@ def post_edit(
     import contextlib
     import io
 
-    from livery.workshop import fix_files
-
     path = event.file_path()
     if path and Path(path).is_file():
-        # Through the gate's walk, never a tool: every fixer whose claims
-        # reach the file runs over it, a python formatter's for python,
-        # clang-format's for C++, an extension's for its own files; a file
-        # no claim reaches is the walk's no-op, not the hook's business.
         with (
             contextlib.suppress(Exception, SystemExit),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            fix_files((path,), safe=True)
+            _fix_edited_file(path)
     return "{}" if harness == "antigravity" else ""
 
 

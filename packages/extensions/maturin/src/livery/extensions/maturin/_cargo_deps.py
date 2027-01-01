@@ -13,14 +13,12 @@ from pathlib import Path
 from typing import Any
 
 import livery.extensions.rust as rust
+from livery.extensions.maturin import _ci
 from livery.footman import fail
-from livery.workshop import (
-    Package,
+from livery.workshop_sdk import (
     TOMLDecodeError,
-    discover_packages,
-    open_toml,
+    answer,
     parse_toml_text,
-    read_toml_section,
 )
 
 #: Cargo dependency sections inspected for workspace ``path`` edges.
@@ -37,7 +35,7 @@ _HEADER_RE = re.compile(r"^\[([^\]]+)\]\s*$", flags=re.M)
 class _SiblingDep:
     """One workspace Rust sibling crate reachable from a ``maturin`` package."""
 
-    package: Package
+    package: Any
     crate_dir: Path
     crate_name: str
     publishable: bool
@@ -57,24 +55,22 @@ class CargoOverlay:
     mounts: tuple[Path, ...] = ()
 
 
-def is_cargo_publishable(package: Package) -> bool:
-    """Whether *package*'s Rust crate publishes to Cargo rather than via ``path``.
-
-    Returns False when ``[release] publish = false`` in ``workshop.toml`` or
-    when ``[package] publish = false`` (or ``publish = []``) in ``Cargo.toml``.
-    """
-    if not package.publish:
+def is_cargo_publishable(package: Any) -> bool:
+    """Whether *package*'s Rust crate publishes to Cargo rather than via ``path``."""
+    if not getattr(package, "publish", True):
         return False
-    crate_dir = rust.primary_cargo_dir(package)
+    pkg_shim = _ci.as_package_shim(package)
+    crate_dir = rust.primary_cargo_dir(pkg_shim)
     if crate_dir is None:
         return True
     manifest = crate_dir / "Cargo.toml"
     if not manifest.is_file():
         return True
     try:
-        pkg_tbl = read_toml_section(manifest, "package")
-    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        data = parse_toml_text(manifest.read_text("utf-8"))
+    except TOMLDecodeError:
         return True
+    pkg_tbl = data.get("package")
     if not isinstance(pkg_tbl, dict):
         return True
     raw_publish = pkg_tbl.get("publish")
@@ -107,9 +103,10 @@ def _workspace_deps(root: Path) -> Mapping[str, Any]:
     if not root_cargo.is_file():
         return {}
     try:
-        ws_deps = read_toml_section(root_cargo, "workspace.dependencies")
-    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        data = parse_toml_text(root_cargo.read_text("utf-8"))
+    except TOMLDecodeError:
         return {}
+    ws_deps = (data.get("workspace") or {}).get("dependencies")
     return ws_deps if isinstance(ws_deps, dict) else {}
 
 
@@ -121,8 +118,8 @@ def _cargo_path_targets(
     if not manifest.is_file():
         return ()
     try:
-        data = open_toml(manifest).to_dict()
-    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        data = parse_toml_text(manifest.read_text("utf-8"))
+    except TOMLDecodeError:
         return ()
     ws_deps = _workspace_deps(root)
     base_resolved = root.resolve()
@@ -153,15 +150,16 @@ def _cargo_path_targets(
     return tuple(found)
 
 
-def cargo_closure_dirs(root: Path, package: Package) -> tuple[Path, ...]:
+def cargo_closure_dirs(root: Path, package: Any) -> tuple[Path, ...]:
     """Transitive workspace Cargo crate directories starting at *package*."""
-    own_dir = rust.primary_cargo_dir(package)
+    pkg = _ci.as_package_shim(package, root)
+    own_dir = rust.primary_cargo_dir(pkg)
     if own_dir is None:
         return ()
     own_resolved = own_dir.resolve()
-    by_path = {member.path: member for member in discover_packages(root)}
+    by_path = {member.path: member for member in _ci.discover_packages_shim(root)}
     visited: dict[Path, None] = {own_resolved: None}
-    stack: list[tuple[Package | None, Path]] = [(package, own_resolved)]
+    stack: list[tuple[Any | None, Path]] = [(pkg, own_resolved)]
     while stack:
         current_pkg, current_dir = stack.pop()
         for target_dir in _cargo_path_targets(root, current_dir):
@@ -186,8 +184,9 @@ def cargo_closure_dirs(root: Path, package: Package) -> tuple[Path, ...]:
     return (own_resolved, *others)
 
 
-def closure_input_files(root: Path, package: Package) -> tuple[Path, ...]:
+def closure_input_files(root: Path, package: Any) -> tuple[Path, ...]:
     """Sorted Rust/Cargo/pyproject input files across *package*'s Cargo closure."""
+    pkg = _ci.as_package_shim(package, root)
     seen: dict[str, Path] = {}
     root_resolved = root.resolve()
 
@@ -199,9 +198,9 @@ def closure_input_files(root: Path, package: Package) -> tuple[Path, ...]:
                 rel = path.as_posix()
             seen.setdefault(rel, path)
 
-    _add(package.directory / "pyproject.toml")
+    _add(pkg.directory / "pyproject.toml")
     _add(root / "Cargo.lock")
-    for crate_dir in cargo_closure_dirs(root, package):
+    for crate_dir in cargo_closure_dirs(root, pkg):
         _add(crate_dir / "Cargo.toml")
         _add(crate_dir / "build.rs")
         src_dir = crate_dir / "src"
@@ -211,11 +210,12 @@ def closure_input_files(root: Path, package: Package) -> tuple[Path, ...]:
     return tuple(seen[key] for key in sorted(seen))
 
 
-def uv_cache_keys_for(root: Path, package: Package) -> list[dict[str, str]]:
+def uv_cache_keys_for(root: Path, package: Any) -> list[dict[str, str]]:
     """Compute ``[tool.uv] cache-keys`` entries for *package*'s Cargo path closure."""
-    pkg_dir = package.directory.resolve()
+    pkg = _ci.as_package_shim(package, root)
+    pkg_dir = pkg.directory.resolve()
     patterns: list[str] = ["pyproject.toml"]
-    for crate_dir in cargo_closure_dirs(root, package):
+    for crate_dir in cargo_closure_dirs(root, pkg):
         rel_dir = os.path.relpath(crate_dir, pkg_dir).replace("\\", "/")
         prefix = "" if rel_dir == "." else f"{rel_dir.rstrip('/')}/"
         patterns.extend(
@@ -235,13 +235,10 @@ def _format_cache_keys_toml(entries: list[dict[str, str]]) -> str:
     return "".join(lines)
 
 
-def render_uv_cache_keys(root: Path, package: Package) -> bool:
-    """Update ``[tool.uv] cache-keys`` in *package*'s ``pyproject.toml`` when drifted.
-
-    Returns:
-        True when ``pyproject.toml`` was updated on disk.
-    """
-    pyproject = package.directory / "pyproject.toml"
+def render_uv_cache_keys(root: Path, package: Any) -> bool:
+    """Update ``[tool.uv] cache-keys`` in *package*'s ``pyproject.toml`` if drifted."""
+    pkg = _ci.as_package_shim(package, root)
+    pyproject = pkg.directory / "pyproject.toml"
     if not pyproject.is_file():
         return False
     original = pyproject.read_text("utf-8")
@@ -249,7 +246,7 @@ def render_uv_cache_keys(root: Path, package: Package) -> bool:
         data = parse_toml_text(original)
     except TOMLDecodeError:
         return False
-    desired = uv_cache_keys_for(root, package)
+    desired = uv_cache_keys_for(root, pkg)
     existing_uv = (data.get("tool") or {}).get("uv")
     if isinstance(existing_uv, dict) and existing_uv.get("cache-keys") == desired:
         return False
@@ -285,18 +282,19 @@ def render_uv_cache_keys(root: Path, package: Package) -> bool:
     return True
 
 
-def _sibling_deps(root: Path, package: Package) -> list[_SiblingDep]:
+def _sibling_deps(root: Path, package: Any) -> list[_SiblingDep]:
     """Direct and transitive workspace Rust siblings used by *package*."""
-    by_dir: dict[Path, Package] = {}
-    for member in discover_packages(root):
+    pkg = _ci.as_package_shim(package, root)
+    by_dir: dict[Path, Any] = {}
+    for member in _ci.discover_packages_shim(root):
         crate_dir = rust.primary_cargo_dir(member)
         if crate_dir is not None:
             by_dir[crate_dir.resolve()] = member
     floor_by_path = {
-        edge.path: edge.floor for edge in package.depends if edge.kind != "tool"
+        edge.path: edge.floor for edge in pkg.depends if edge.kind != "tool"
     }
 
-    own_dir = rust.primary_cargo_dir(package)
+    own_dir = rust.primary_cargo_dir(pkg)
     if own_dir is None:
         return []
     seen_dirs: set[Path] = {own_dir.resolve()}
@@ -309,7 +307,7 @@ def _sibling_deps(root: Path, package: Package) -> list[_SiblingDep]:
                 continue
             seen_dirs.add(target_dir)
             sib = by_dir.get(target_dir)
-            if sib is None or sib.path == package.path:
+            if sib is None or sib.path == pkg.path:
                 continue
             found.append(
                 _SiblingDep(
@@ -334,22 +332,36 @@ def cargo_registries(root: Path) -> list[dict[str, str]]:
                 "token": os.environ.get("CARGO_REGISTRY_TOKEN", "").strip(),
             }
         ]
-    from livery.workshop import resolve_registries
-
+    ws_dir = Path(str(answer("workshop.workspace-dir")))
+    rel_ws = (
+        (root.resolve().relative_to(ws_dir.resolve()).as_posix() or ".")
+        if root.resolve().is_relative_to(ws_dir.resolve())
+        else "."
+    )
     try:
-        targets = resolve_registries(root, "cargo")
+        targets = answer("workshop.registries:cargo", rel_ws)
     except Exception:
         targets = ()
-    if targets:
-        return [{"url": t.url, "token": t.token} for t in targets if t.url]
+    if isinstance(targets, list):
+        resolved = [
+            {
+                "url": str(t.get("url") or ""),
+                "token": str(t.get("token") or ""),
+            }
+            for t in targets
+            if isinstance(t, Mapping) and str(t.get("url") or "")
+        ]
+        if resolved:
+            return resolved
 
     contract_file = root / "workshop.toml"
     if not contract_file.is_file():
         return []
     try:
-        raw = read_toml_section(contract_file, "registries.cargo")
-    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        contract = parse_toml_text(contract_file.read_text("utf-8"))
+    except TOMLDecodeError:
         return []
+    raw = (contract.get("registries") or {}).get("cargo")
     if not isinstance(raw, list):
         return []
     out: list[dict[str, str]] = []
@@ -564,40 +576,27 @@ def _inline_workspace_lints(manifest: Path, root_cargo: Path) -> str | None:
 
 @contextmanager
 def cargo_paths_aside(
-    package: Package,
+    package: Any,
     root: Path,
     *,
     pinned_floors: Mapping[str, str] | None = None,
     wave_crates: Mapping[str, Path] | None = None,
     standalone: bool = False,
 ) -> Generator[CargoOverlay]:
-    """Set ``publish = true`` workspace Cargo ``path`` deps aside during release builds.
-
-    Any ``publish = false`` Rust sibling stays on its ``path`` so ``maturin``
-    packs it into the ``.tar.gz`` sdist and builds from ``HEAD``. Every
-    ``publish = true`` Rust sibling loses its workspace ``path`` and resolves
-    from co-released ``.crate`` archives (*wave_crates*, or ``dist/*.crate``)
-    or from ``[[registries.cargo]]``, with exact ``=<floor>`` pins when
-    *pinned_floors* is given for floor-proof builds. When *standalone* is
-    true (e.g. Linux ``cibuildwheel`` containers that copy only *package*),
-    ``[lints] workspace = true`` is temporarily expanded from root
-    ``Cargo.toml``.
-
-    Yields:
-        `CargoOverlay` holding environment overrides and container mounts.
-    """
+    """Set ``publish = true`` workspace Cargo ``path`` deps aside for release."""
+    pkg = _ci.as_package_shim(package, root)
     saved_files: dict[Path, str] = {}
     lock_file = root / "Cargo.lock"
     saved_lock: bytes | None = None
     has_lock = False
     try:
-        own_manifest = package.directory / "Cargo.toml"
+        own_manifest = pkg.directory / "Cargo.toml"
         if standalone and own_manifest.is_file():
             prev_lints = _inline_workspace_lints(own_manifest, root / "Cargo.toml")
             if prev_lints is not None:
                 saved_files.setdefault(own_manifest, prev_lints)
 
-        siblings = _sibling_deps(root, package)
+        siblings = _sibling_deps(root, pkg)
         pub_deps = [dep for dep in siblings if dep.publishable]
         if not pub_deps:
             yield CargoOverlay(env={})
@@ -639,7 +638,7 @@ def cargo_paths_aside(
         has_lock = True
         saved_lock = lock_file.read_bytes() if lock_file.is_file() else None
         manifest_dirs = [
-            package.directory,
+            pkg.directory,
             *(d.crate_dir for d in siblings if not d.publishable),
         ]
         for crate_dir in manifest_dirs:

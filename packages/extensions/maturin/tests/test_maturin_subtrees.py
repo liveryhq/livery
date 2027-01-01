@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from extensions_maturin_host import _bind_maturin_sdk_host as _bind_maturin_sdk_host
 from livery.extensions.maturin import _ci
 from livery.footman import Failed
 from livery.workshop import Package, discover_packages

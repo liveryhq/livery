@@ -147,6 +147,8 @@ def test_for_a_target_takes_every_table_again() -> None:
             "credentials",
             "registries",
             "destinations",
+            "capabilities",
+            "ecosystem",
         }
     ]
     assert mirrored
@@ -166,6 +168,8 @@ def test_for_a_target_takes_every_table_again() -> None:
         "credentials",
         "registries",
         "destinations",
+        "capabilities",
+        "ecosystem",
     ):
         assert f"for.*.{table}" not in keys, table
     assert not any(path.startswith("for.*.for") for path in keys)

@@ -7,9 +7,10 @@ import json
 import os
 import shutil
 import xml.etree.ElementTree as ET
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import Any, NoReturn, cast
 
 import livery.extensions.rust as rust
 import livery.footman as footman
@@ -24,21 +25,16 @@ from livery.extensions.coverage import (
     write_part,
 )
 from livery.footman import fail
-from livery.workshop import (
-    Package,
-    PhaseContext,
-    ci_run,
-    contributions_for,
-    deployed_tool,
-    leave_leg_file,
-    mark_unit_skipped,
-    scoped_packages,
-    tool_receipts,
-    try_deployed_tool,
+from livery.workshop_sdk import (
+    ExecRequest,
+    ExecResult,
+    StepInput,
+    UnitResult,
+    answer,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+from livery.workshop_sdk import (
+    exec as sdk_exec,
+)
 
 #: Preserved repository-owned config region in ``.config/nextest.toml``.
 CONFIG_REGION = (
@@ -60,48 +56,111 @@ PROFRAW_REL = Path(".workshop") / "coverage" / "rust-profraw"
 
 
 @dataclass(frozen=True)
+class _RustPkg:
+    directory: Path
+    path: str
+    name: str
+    extensions: tuple[str, ...]
+    root: Path
+    member: str
+    depends: tuple[Any, ...] = ()
+
+
+def _pkg_from_data(root: Path, item: Mapping[str, Any]) -> _RustPkg:
+    rel = str(item.get("path") or ".")
+    pkg_dir = root if rel == "." else root / rel
+    raw_exts = item.get("extensions")
+    exts = (
+        tuple(str(e) for e in raw_exts)
+        if isinstance(raw_exts, (list, tuple))
+        else ("rust",)
+    )
+    meta = item.get("metadata")
+    member = (
+        str(meta.get("member") or Path(rel).name)
+        if isinstance(meta, Mapping)
+        else Path(rel).name
+    )
+    return _RustPkg(
+        directory=pkg_dir,
+        path="" if rel == "." else rel,
+        name=str(item.get("name") or member),
+        extensions=exts,
+        root=root,
+        member=member,
+    )
+
+
+@dataclass(frozen=True)
 class _TestSuite:
     """One compiled test executable reported by ``cargo nextest list``."""
 
-    package: Package
+    package: Any
     kind: str
     binary_name: str
     binary_path: Path
     testcases: tuple[str, ...]
 
 
+def _exec_cmd(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    stdin: str | None = None,
+) -> ExecResult:
+    return sdk_exec(
+        ExecRequest(
+            tuple(argv),
+            env=env or {},
+            stdin=stdin.encode("utf-8") if stdin is not None else b"",
+        )
+    )
+
+
+def _tool_versions() -> Mapping[str, str]:
+    raw = cast("Mapping[str, object]", answer("workshop.tool-versions"))
+    return {k: str(v) for k, v in raw.items()}
+
+
+def _in_ci_run() -> bool:
+    raw = answer("workshop.ci-context")
+    return isinstance(raw, Mapping) and raw.get("run") is not None
+
+
 def render_nextest_toml(root: Path) -> str:
     """Render ``.config/nextest.toml`` preserving its repository-owned config region."""
-    from livery.workshop import generated_header
-
     del root
-    header = generated_header("#")
+    header = str(answer("workshop.generated-header:#"))
     return f'{header}[profile.default.junit]\npath = "junit.xml"\n\n{CONFIG_REGION}'
 
 
 def _resolve_cargo_nextest(root: Path) -> Path:
-    return deployed_tool(
-        root, "cargo_nextest", "cargo-nextest", undeployed_name="cargo_nextest"
-    ).resolve()
+    del root
+    found = answer("workshop.tool-path:cargo_nextest:cargo-nextest")
+    if not isinstance(found, str) or not found:
+        fail(f"cargo_nextest is not on PATH; run `{footman.prog()} sync`")
+    return Path(found).resolve()
 
 
 def _resolve_llvm_tool(
     root: Path, binary: str, *, required: bool = True
 ) -> Path | None:
     """Resolve *binary* strictly from the ``llvm_tools`` receipt."""
+    del root
+    found = answer(f"workshop.tool-path:llvm_tools:{binary}")
+    if isinstance(found, str) and found:
+        return Path(found).resolve()
     if required:
-        return deployed_tool(
-            root, "llvm_tools", binary, undeployed_name="llvm_tools"
-        ).resolve()
-    found = try_deployed_tool(root, "llvm_tools", binary)
-    return found.resolve() if found is not None else None
+        fail(f"llvm_tools is not on PATH; run `{footman.prog()} sync`")
+    return None
 
 
 def _coverage_active(root: Path) -> bool:
     """Whether ``nextest`` contributes coverage measurement in *root*."""
     if not (root / "workshop.toml").is_file():
         return False
-    return "nextest" in contributions_for("coverage", root)
+    contribs = answer("workshop.contributions-for:coverage")
+    return isinstance(contribs, list) and "nextest" in contribs
 
 
 def _append_flag(env: dict[str, str], var: str, flag: str) -> None:
@@ -113,20 +172,11 @@ def _append_flag(env: dict[str, str], var: str, flag: str) -> None:
 
 def _rust_and_llvm_versions(root: Path) -> tuple[str, str, str]:
     """Return ``(rust_ver, rust_llvm_ver, llvm_tools_ver)`` from receipts."""
-    from livery.toolroom import EnvError
-
-    try:
-        receipts = tool_receipts(root)
-    except (EnvError, ValueError):
-        receipts = {}
+    versions = _tool_versions()
     tc = rust.read_toolchain_receipt(root)
-    rust_receipt = receipts.get("rust")
-    llvm_receipt = receipts.get("llvm_tools")
-    rust_ver = (rust_receipt.version if rust_receipt is not None else "") or (
-        tc.version if tc is not None else ""
-    )
+    rust_ver = versions.get("rust", "") or (tc.version if tc is not None else "")
     rust_llvm_ver = tc.llvm_version if tc is not None else ""
-    llvm_ver = llvm_receipt.version if llvm_receipt is not None else ""
+    llvm_ver = versions.get("llvm_tools", "")
     return rust_ver, rust_llvm_ver, llvm_ver
 
 
@@ -208,7 +258,7 @@ def fold_outputs(
     return {LEG_TIMINGS_FILE: fold_timings}
 
 
-def _crates_for(packages: Sequence[Package]) -> tuple[str, ...]:
+def _crates_for(packages: Sequence[Any]) -> tuple[str, ...]:
     """Resolve deduplicated Cargo crate names owned by *packages*."""
     found: list[str] = []
     for package in packages:
@@ -216,7 +266,7 @@ def _crates_for(packages: Sequence[Package]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def _lib_crates_for(packages: Sequence[Package]) -> tuple[str, ...]:
+def _lib_crates_for(root: Path, packages: Sequence[Any]) -> tuple[str, ...]:
     """Resolve Cargo crate names among *packages* that expose a library target."""
     found: list[str] = []
     for package in packages:
@@ -224,23 +274,24 @@ def _lib_crates_for(packages: Sequence[Package]) -> tuple[str, ...]:
         if crates_dir.is_dir() and not (package.directory / "Cargo.toml").is_file():
             for child in sorted(crates_dir.iterdir(), key=lambda p: p.as_posix()):
                 if child.is_dir() and (child / "Cargo.toml").is_file():
-                    sub_pkg = Package(
+                    sub_pkg = _RustPkg(
                         directory=child,
                         path=f"{package.path}/crates/{child.name}",
                         name=child.name,
-                        depends=(),
                         extensions=("rust",),
+                        root=root,
+                        member=child.name,
                     )
-                    if rust.has_lib_target(sub_pkg):
-                        found.append(rust.crate_name_of(sub_pkg))
+                    if rust.has_lib_target(cast("Any", sub_pkg)):
+                        found.append(rust.crate_name_of(cast("Any", sub_pkg)))
         elif rust.has_lib_target(package):
             found.extend(rust.crate_names_of(package))
     return tuple(dict.fromkeys(found))
 
 
-def _crate_to_package(packages: Sequence[Package]) -> dict[str, Package]:
+def _crate_to_package(packages: Sequence[Any]) -> dict[str, Any]:
     """Map every Cargo crate name owned by *packages* back to its workshop package."""
-    mapping: dict[str, Package] = {}
+    mapping: dict[str, Any] = {}
     for package in packages:
         for crate in rust.crate_names_of(package):
             mapping[crate] = package
@@ -262,10 +313,11 @@ def _list_test_suites(
     cargo: Path,
     pkg_flags: Sequence[str],
     env: dict[str, str],
-    crate_map: Mapping[str, Package],
+    crate_map: Mapping[str, Any],
     partition: Sequence[str] = (),
 ) -> list[_TestSuite]:
     """Collect compiled test suites via ``cargo nextest list``."""
+    del root
     cmd = [
         str(cargo),
         "nextest",
@@ -276,12 +328,12 @@ def _list_test_suites(
         *pkg_flags,
         *partition,
     ]
-    res = footman.run(cmd, cwd=root, env=env, nofail=True, recorded=False)
-    if res.code != 0:
-        detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
-        fail(f"cargo nextest list exited {res.code}:\n{detail}")
+    res = _exec_cmd(cmd, env=env)
+    if res.exit_code != 0:
+        detail = f"{res.stdout_text}{res.stderr_text}".strip()
+        fail(f"cargo nextest list exited {res.exit_code}:\n{detail}")
     try:
-        data = json.loads(res.stdout or "{}")
+        data = json.loads(res.stdout_text or "{}")
     except ValueError as error:
         fail(f"cargo nextest list printed invalid JSON ({error})")
     raw_suites = data.get("rust-suites") if isinstance(data, dict) else None
@@ -338,10 +390,10 @@ def _merge_profraws(
         "-o",
         str(output),
     ]
-    res = footman.run(cmd, cwd=root, nofail=True, recorded=False)
-    if res.code != 0:
-        detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
-        _profdata_mismatch_refusal(root, res.code, detail)
+    res = _exec_cmd(cmd)
+    if res.exit_code != 0:
+        detail = f"{res.stdout_text}{res.stderr_text}".strip()
+        _profdata_mismatch_refusal(root, res.exit_code, detail)
     return output
 
 
@@ -349,12 +401,13 @@ def _profdata_functions(
     root: Path, profdata_bin: Path, profdata_path: Path
 ) -> set[str]:
     """Return demangled function names recorded in *profdata_path*."""
+    del root
     cmd = [str(profdata_bin), "show", "--all-functions", str(profdata_path)]
-    res = footman.run(cmd, cwd=root, nofail=True, recorded=False)
-    if res.code != 0:
+    res = _exec_cmd(cmd)
+    if res.exit_code != 0:
         return set()
     names: set[str] = set()
-    for line in (res.stdout or "").splitlines():
+    for line in res.stdout_text.splitlines():
         stripped = line.strip()
         if not stripped.endswith(":") or stripped == "Counters:":
             continue
@@ -410,15 +463,10 @@ def _match_profdatas_to_suites(
 
 def _run_cxxfilt(cxxfilt_bin: Path, names: list[str]) -> list[str]:
     """Demangle *names* via ``llvm-cxxfilt -n`` on stdin."""
-    res = footman.run(
-        [str(cxxfilt_bin), "-n"],
-        input="\n".join(names) + "\n",
-        nofail=True,
-        recorded=False,
-    )
-    if res.code != 0:
+    res = _exec_cmd([str(cxxfilt_bin), "-n"], stdin="\n".join(names) + "\n")
+    if res.exit_code != 0:
         return names
-    return list((res.stdout or "").splitlines())
+    return list(res.stdout_text.splitlines())
 
 
 def _export_suite_readings(
@@ -429,6 +477,7 @@ def _export_suite_readings(
     profdata_path: Path,
 ) -> dict[str, Reading]:
     """Export one binary's coverage via ``llvm-cov export`` and attach its context."""
+    del root
     cmd = [
         str(cov_bin),
         "export",
@@ -436,13 +485,14 @@ def _export_suite_readings(
         f"-instr-profile={profdata_path}",
         str(suite.binary_path),
     ]
-    res = footman.run(cmd, cwd=root, nofail=True, recorded=False)
-    if res.code != 0:
-        detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
+    res = _exec_cmd(cmd)
+    if res.exit_code != 0:
+        detail = f"{res.stdout_text}{res.stderr_text}".strip()
         fail(
-            f"llvm-cov export exited {res.code} on {suite.binary_path.name}:\n{detail}"
+            f"llvm-cov export exited {res.exit_code}"
+            f" on {suite.binary_path.name}:\n{detail}"
         )
-    readings = from_llvm_json(res.stdout or "", package=suite.package)
+    readings = from_llvm_json(res.stdout_text, package=suite.package)
     demangler = (
         functools.partial(_run_cxxfilt, cxxfilt_bin)
         if cxxfilt_bin is not None
@@ -458,7 +508,7 @@ def _export_suite_readings(
 
 def _collect_rust_coverage(
     root: Path,
-    scoped: Sequence[Package],
+    scoped: Sequence[Any],
     cargo: Path,
     pkg_flags: Sequence[str],
     env: dict[str, str],
@@ -537,46 +587,58 @@ def _collect_rust_coverage(
         print(f"  {pkg.name}: coverage: {len(kept)} file(s) measured by llvm-cov")
 
 
-def run_nextest(ctx: PhaseContext) -> None:
+def run_nextest(step: StepInput) -> UnitResult:
     """Run ``cargo nextest run --locked`` and library doctests over scoped packages."""
-    scoped = scoped_packages(ctx, "test.nextest")
+    root = Path(str(answer("workshop.workspace-dir")))
+    raw_scoped = step.config.get("scoped_packages")
+    scoped = tuple(
+        _pkg_from_data(root, item)
+        for item in (raw_scoped if isinstance(raw_scoped, list) else ())
+        if isinstance(item, Mapping)
+    )
     if not scoped:
-        mark_unit_skipped()
-        return
+        return UnitResult(unit=step.target, status="skipped")
+
+    raw_args = step.config.get("arguments")
+    arguments = (
+        tuple(str(a) for a in raw_args) if isinstance(raw_args, (list, tuple)) else ()
+    )
+    raw_shard = step.config.get("shard")
+    shard_idx = int(raw_shard.get("index", 1)) if isinstance(raw_shard, Mapping) else 1
+    shard_cnt = int(raw_shard.get("count", 1)) if isinstance(raw_shard, Mapping) else 1
+
     crates = _crates_for(scoped)
-    cargo = rust.resolve_rust_tool(ctx.root, "cargo")
-    nextest_bin = _resolve_cargo_nextest(ctx.root)
-    env = rust.rust_env(ctx.root, packages=scoped)
+    cargo = rust.resolve_rust_tool(root, "cargo")
+    nextest_bin = _resolve_cargo_nextest(root)
+    env = rust.rust_env(root, packages=cast("Any", scoped))
     nextest_dir = str(nextest_bin.parent)
     current_path = env.get("PATH", "")
     path_parts = [part for part in current_path.split(os.pathsep) if part]
     if nextest_dir not in path_parts:
         env["PATH"] = os.pathsep.join([nextest_dir, *path_parts])
 
-    measured = _coverage_active(ctx.root)
-    profraw_dir = ctx.root / PROFRAW_REL
+    measured = _coverage_active(root)
+    profraw_dir = root / PROFRAW_REL
     doc_profraw_dir = profraw_dir / "doctests"
     profdata_bin: Path | None = None
     cov_bin: Path | None = None
     cxxfilt_bin: Path | None = None
     if measured:
-        _check_llvm_rust_compatibility(ctx.root)
-        profdata_bin = _resolve_llvm_tool(ctx.root, "llvm-profdata", required=True)
-        cov_bin = _resolve_llvm_tool(ctx.root, "llvm-cov", required=True)
-        cxxfilt_bin = _resolve_llvm_tool(ctx.root, "llvm-cxxfilt", required=False)
+        _check_llvm_rust_compatibility(root)
+        profdata_bin = _resolve_llvm_tool(root, "llvm-profdata", required=True)
+        cov_bin = _resolve_llvm_tool(root, "llvm-cov", required=True)
+        cxxfilt_bin = _resolve_llvm_tool(root, "llvm-cxxfilt", required=False)
         for pkg in scoped:
-            remove_parts(ctx.root, pkg.path)
+            remove_parts(root, pkg.path)
         shutil.rmtree(profraw_dir, ignore_errors=True)
         profraw_dir.mkdir(parents=True, exist_ok=True)
-        rust.apply_coverage_env(ctx.root, env, ctx.arguments)
+        rust.apply_coverage_env(root, env, arguments)
         env["LLVM_PROFILE_FILE"] = str(profraw_dir / "%p-%m.profraw")
 
     pkg_flags = [arg for crate in crates for arg in ("-p", crate)]
-    unstable = rust.cargo_unstable_cli_args(ctx.root)
+    unstable = rust.cargo_unstable_cli_args(root)
     partition = (
-        ("--partition", f"hash:{ctx.shard.index}/{ctx.shard.count}")
-        if ctx.shard.count > 1
-        else ()
+        ("--partition", f"hash:{shard_idx}/{shard_cnt}") if shard_cnt > 1 else ()
     )
     cmd = [
         str(cargo),
@@ -587,34 +649,29 @@ def run_nextest(ctx: PhaseContext) -> None:
         "--no-tests=pass",
         *pkg_flags,
         *partition,
-        *ctx.arguments,
+        *arguments,
     ]
-    res = footman.run(
-        cmd,
-        cwd=ctx.root,
-        env=env,
-        nofail=True,
-        recorded=False,
-    )
-    if res.code != 0:
-        detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
-        fail(f"cargo nextest run exited {res.code}:\n{detail}")
+    res = _exec_cmd(cmd, env=env)
+    if res.exit_code != 0:
+        detail = f"{res.stdout_text}{res.stderr_text}".strip()
+        fail(f"cargo nextest run exited {res.exit_code}:\n{detail}")
 
-    junit_path = ctx.root / JUNIT_REL
+    junit_path = root / JUNIT_REL
     timings_payload: dict[str, Any] = {"total_seconds": 0.0, "tests": {}}
     if junit_path.is_file():
         timings_payload = _parse_junit_timings(junit_path)
-        timings_dest = ctx.root / TIMINGS_REL
+        timings_dest = root / TIMINGS_REL
         timings_dest.parent.mkdir(parents=True, exist_ok=True)
         timings_dest.write_text(
             json.dumps(timings_payload, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-    if ci_run() is not None:
-        leave_leg_file(ctx.root, LEG_TIMINGS_FILE, timings_payload)
+    reads_meta: dict[str, Any] = {}
+    if _in_ci_run():
+        reads_meta["leg_files"] = {LEG_TIMINGS_FILE: timings_payload}
 
-    if ctx.shard.index == 1:
-        lib_crates = _lib_crates_for(scoped)
+    if shard_idx == 1:
+        lib_crates = _lib_crates_for(root, scoped)
         if lib_crates:
             doc_flags = [arg for crate in lib_crates for arg in ("-p", crate)]
             doc_cmd = [str(cargo), *unstable, "test", "--doc", "--locked", *doc_flags]
@@ -623,21 +680,15 @@ def run_nextest(ctx: PhaseContext) -> None:
                 doc_profraw_dir.mkdir(parents=True, exist_ok=True)
                 _append_flag(doc_env, "RUSTDOCFLAGS", "-C instrument-coverage")
                 doc_env["LLVM_PROFILE_FILE"] = str(doc_profraw_dir / "%p-%m.profraw")
-            doc_res = footman.run(
-                doc_cmd,
-                cwd=ctx.root,
-                env=doc_env,
-                nofail=True,
-                recorded=False,
-            )
-            if doc_res.code != 0:
-                doc_detail = f"{doc_res.stdout or ''}{doc_res.stderr or ''}".strip()
-                fail(f"cargo test --doc exited {doc_res.code}:\n{doc_detail}")
+            doc_res = _exec_cmd(doc_cmd, env=doc_env)
+            if doc_res.exit_code != 0:
+                doc_detail = f"{doc_res.stdout_text}{doc_res.stderr_text}".strip()
+                fail(f"cargo test --doc exited {doc_res.exit_code}:\n{doc_detail}")
 
     if measured:
         assert profdata_bin is not None and cov_bin is not None
         _collect_rust_coverage(
-            ctx.root,
+            root,
             scoped,
             cargo,
             pkg_flags,
@@ -649,3 +700,4 @@ def run_nextest(ctx: PhaseContext) -> None:
             cxxfilt_bin,
             partition,
         )
+    return UnitResult(unit=step.target, status="ok", reads=reads_meta)
