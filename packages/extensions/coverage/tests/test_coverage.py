@@ -841,7 +841,7 @@ def test_the_units_a_leg_ran_come_from_its_marker(
 ) -> None:
     x = _suite(tmp_path, "x")
     y = _suite(tmp_path, "y")
-    z = _package(tmp_path, "z")  # no suite of its own
+    z = _package(tmp_path, "z", 'license = "MIT"\n')  # no suite of its own
     full = LegScope("full", leg="check-a")
     narrowed = LegScope("affected", ("packages/y", "packages/z"), "a")
     assert coverage_leg.suites_that_ran(full, tmp_path, (x, y, z)) == (x, y)
@@ -866,8 +866,10 @@ def _capture_leaves(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     monkeypatch.setattr(coverage_record, "leave_run", _capture)
     monkeypatch.setattr(
         coverage_record,
-        "proved_unit_keys",
-        lambda root, ps, ts, **_kw: dict.fromkeys(ts, ""),
+        "unit_keys",
+        lambda root, ps, units: {
+            u.path: coverage_record.closure_id(root, ps, u) for u in units
+        },
     )
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     monkeypatch.setattr(git, "head_sha", lambda root: "a" * 40)
@@ -1399,8 +1401,10 @@ def _union(
     )
     monkeypatch.setattr(
         coverage_record,
-        "proved_unit_keys",
-        lambda root, ps, ts, **_kw: dict.fromkeys(ts, ""),
+        "unit_keys",
+        lambda root, ps, units: {
+            u.path: coverage_record.closure_id(root, ps, u) for u in units
+        },
     )
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     monkeypatch.setattr(coverage_union, "_moved_on", lambda git, run, branch: ("", ""))
@@ -2095,7 +2099,7 @@ def test_the_legs_a_pull_request_runs_without_parts_refuse_and_a_spared_one_carr
     with pytest.raises(
         _FAILURES,
         match=r"^legs check-b, check-c left no parts on run 7's refs: every leg"
-        r" the run runs puts its scope and its parts there \(coverage\.json\)",
+        r" the run runs puts its scope and its parts there \(coverage\.cbor\)",
     ):
         coverage_union.combine_union(tmp_path, (x,))
     out = capsys.readouterr().out
@@ -2933,8 +2937,8 @@ def test_a_shard_expects_parts_only_for_the_suites_its_share_touched(
 ) -> None:
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard, leave_shard
-    from livery.workshop._shard import SHARD_FILE
+    from livery.workshop import Shard
+    from livery.workshop._shard import SHARD_FILE, leave_shard
 
     x, y = _suite(tmp_path, "x"), _suite(tmp_path, "y")
     _own_tests(tmp_path)
@@ -3037,7 +3041,8 @@ def test_sharded_native_rust_suite_runs_on_every_shard_when_nextest_measures(
 ) -> None:
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard, leave_shard
+    from livery.workshop import Shard
+    from livery.workshop._shard import leave_shard
 
     before = datetime(2026, 10, 17, 9, 30, tzinfo=UTC)
     rust_dir = tmp_path / "packages" / "rust" / "demo"
@@ -3104,8 +3109,9 @@ def test_a_suite_the_slice_did_not_partition_leaves_its_parts_on_the_first_shard
 ) -> None:
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard, leave_shard
+    from livery.workshop import Shard
     from livery.workshop._scope import FULL, write_marker
+    from livery.workshop._shard import leave_shard
 
     _measured_by_pytest(tmp_path, python=False)
     x = _suite(tmp_path, "x")
@@ -3168,8 +3174,9 @@ def test_a_shard_leaves_parts_for_the_suites_its_share_touched_alone(
 ) -> None:
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard, leave_shard
+    from livery.workshop import Shard
     from livery.workshop._scope import FULL, write_marker
+    from livery.workshop._shard import leave_shard
 
     _measured_by_pytest(tmp_path, python=False)
     x = _suite(tmp_path, "x")

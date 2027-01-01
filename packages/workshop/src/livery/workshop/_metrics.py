@@ -128,13 +128,18 @@ _LEADING_DIGITS = re.compile(r"^(\d+)")
 
 
 def write_leg_bundle(
-    root: Path, label: str, files: Mapping[str, Mapping[str, Any]]
+    root: Path,
+    label: str,
+    files: Mapping[str, Mapping[str, Any]],
+    *,
+    cbor_files: Mapping[str, bytes] | None = None,
 ) -> Path:
     """Write *label*'s leg files into ``.workshop/run-legs/<slug>/``.
 
     Replaces any prior files for *label* so reruns never mix stale
     artifacts. Stamps ``when`` and ``schema`` on each JSON object when
-    absent so readers see the same metadata the store series stamped.
+    absent so readers see the same metadata the store series stamped,
+    and writes compact CBOR files in *cbor_files* as raw bytes.
     """
     slug = git.slug(label)
     leg_dir = root / RUN_LEGS / slug
@@ -149,6 +154,9 @@ def write_leg_bundle(
         (leg_dir / filename).write_text(
             json.dumps(body, sort_keys=True), encoding="utf-8"
         )
+    if cbor_files:
+        for filename, raw_bytes in sorted(cbor_files.items()):
+            (leg_dir / filename).write_bytes(raw_bytes)
     return leg_dir
 
 
@@ -198,18 +206,58 @@ def read_leg_json(
     return loaded, ""
 
 
+def read_leg_cbor(leg_dir: Path, filename: str) -> tuple[dict[str, Any] | None, str]:
+    """Read *filename* in *leg_dir* as a CBOR mapping; ``(None, '')`` if absent."""
+    from livery.strongroom import cbor
+
+    path = leg_dir / filename
+    if not path.is_file():
+        return None, ""
+    rel = f"{RUN_LEGS}/{leg_dir.name}/{filename}"
+    try:
+        decoded = cbor.decode(path.read_bytes())
+    except (OSError, ValueError) as error:
+        return None, f"{rel} does not parse ({error})"
+    if not isinstance(decoded, dict):
+        return None, f"{rel} is not a CBOR map"
+    return decoded, ""
+
+
+def read_leg_cbor_files(leg_dir: Path) -> tuple[dict[str, bytes], str]:
+    """Read every ``*.cbor`` file in *leg_dir* as bytes, refusing a non-map."""
+    from livery.strongroom import cbor
+
+    out: dict[str, bytes] = {}
+    if not leg_dir.is_dir():
+        return out, ""
+    for entry in sorted(leg_dir.iterdir()):
+        if not entry.is_file() or entry.suffix != ".cbor":
+            continue
+        rel = f"{RUN_LEGS}/{leg_dir.name}/{entry.name}"
+        try:
+            raw = entry.read_bytes()
+            decoded = cbor.decode(raw)
+        except (OSError, ValueError) as error:
+            return {}, f"{rel} does not parse ({error})"
+        if not isinstance(decoded, dict):
+            return {}, f"{rel} is not a CBOR map"
+        out[entry.name] = raw
+    return out, ""
+
+
 def read_all_leg_files(
     leg_dir: Path,
 ) -> tuple[dict[str, dict[str, Any]], tuple[str, ...], str]:
     """Read every ``*.json`` file in *leg_dir*; returns ``(rows, skipped, error)``.
 
-    Any non-JSON file is reported in *skipped*; any malformed ``*.json``
-    file returns an error string naming the leg and file.
+    Compact ``*.cbor`` leg files are read via `read_leg_cbor_files`; any other
+    non-JSON file is reported in *skipped*; any malformed ``*.json`` file
+    returns an error string naming the leg and file.
     """
     rows: dict[str, dict[str, Any]] = {}
     skipped: list[str] = []
     for entry in sorted(leg_dir.iterdir()):
-        if not entry.is_file():
+        if not entry.is_file() or entry.suffix == ".cbor":
             continue
         if entry.suffix != ".json":
             skipped.append(entry.name)
@@ -252,6 +300,43 @@ def leave_leg_file(root: Path, name: str, data: Mapping[str, Any]) -> Path:
     path = spool / name
     path.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
     return path
+
+
+def leave_leg_cbor(root: Path, name: str, data: bytes | Mapping[str, Any]) -> Path:
+    """Leave compact CBOR *data* in the leg's spool as *name*."""
+    from livery.strongroom import cbor
+    from livery.workshop._local_strongroom import to_cbor_value
+
+    spool = root / LEG_SPOOL
+    spool.mkdir(parents=True, exist_ok=True)
+    path = spool / name
+    raw = (
+        data
+        if isinstance(data, (bytes, bytearray, memoryview))
+        else cbor.encode(to_cbor_value(data))
+    )
+    path.write_bytes(raw)
+    return path
+
+
+def leg_cbor_files(root: Path) -> tuple[dict[str, bytes], str]:
+    """Read compact CBOR ``*.cbor`` files left in `LEG_SPOOL`."""
+    from livery.strongroom import cbor
+
+    found: dict[str, bytes] = {}
+    spool = root / LEG_SPOOL
+    if not spool.is_dir():
+        return found, ""
+    for path in sorted(spool.glob("*.cbor")):
+        try:
+            raw = path.read_bytes()
+            decoded = cbor.decode(raw)
+        except (OSError, ValueError) as error:
+            return {}, f"{LEG_SPOOL}/{path.name} does not parse ({error})"
+        if not isinstance(decoded, dict):
+            return {}, f"{LEG_SPOOL}/{path.name} is not a CBOR map"
+        found[path.name] = raw
+    return found, ""
 
 
 def leg_files(root: Path) -> tuple[dict[str, dict[str, Any]], str]:
@@ -578,7 +663,7 @@ def put_leg(
     gate ran; a trace that cannot be read leaves the row out, says
     why, and the spool's files go alone. A leg that ran as one shard
     of several left what it partitioned in `SHARD_FILE`
-    ([livery.workshop.read_shard][]), and the row carries that record
+    ([livery.workshop._shard.read_shard][]), and the row carries that record
     under ``shard`` for the gate job's fold; a leg that is one shard
     of one leaves no such file and its row carries no ``shard``. Every
     file the leg's entries left in `LEG_SPOOL` rides beside the row
@@ -619,15 +704,19 @@ def put_leg(
     if why:
         return lines, why
     files.update(spooled)
-    if not files:
+    spooled_cbor, cbor_why = leg_cbor_files(root)
+    if cbor_why:
+        return lines, cbor_why
+    if not files and not spooled_cbor:
         return lines, ""
     from livery.workshop._ci_context import run_context
 
     if run_context() is None:
         return lines, f"only a CI run writes {RUN_LEGS}/{git.slug(label)}"
-    leg_dir = write_leg_bundle(root, label, files)
+    leg_dir = write_leg_bundle(root, label, files, cbor_files=spooled_cbor)
+    written_names = sorted({*files, *spooled_cbor})
     lines.append(
-        f"  {label}: {', '.join(sorted(files))} written to {RUN_LEGS}/{leg_dir.name}"
+        f"  {label}: {', '.join(written_names)} written to {RUN_LEGS}/{leg_dir.name}"
     )
     return lines, ""
 

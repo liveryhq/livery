@@ -237,7 +237,7 @@ def test_nested_run_items_on_active_observed_root_preserves_outer_state(
     import json
 
     from livery.extensions.pytest import _coverage, _observer, _runner
-    from livery.workshop import read_ran_items, record_ran_items
+    from livery.workshop._proved import read_ran_items, record_ran_items
 
     repo = tmp_path / "repo"
     _workspace(repo, "demo")

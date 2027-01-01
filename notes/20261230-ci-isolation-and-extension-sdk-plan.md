@@ -62,7 +62,7 @@ Depends on: none
 
 ### Phase 2: Unified `ProvedBackend` (`GitProvedBackend` + `StrongroomProvedBackend`), single unit-graph proof-and-parts validity retiring `coverage.leg` `top_up`, `scope = "unit"` engine decomposition, `UnitResult` parts protocol, and Kani per-proof sharding
 
-Status: pending
+Status: landed, except per-proof Kani units (open below) and the exports Phase 6 still needs
 Depends on: Phase 1
 
 #### Deliverables
@@ -74,9 +74,12 @@ Depends on: Phase 1
 - Migrate `packages/extensions/kani` (`[phases.lint.kani]`) to `scope = "unit"` enumerating `#[kani::proof]` harnesses (`<crate>::<harness_fqn>`), narrowing to affected proofs by Rust symbol/module reach and per-proof `Footprint` read-sets, and running assigned shard units in one compile per crate (`--exact --harness <fqn>`).
 
 #### Acceptance
-- [ ] `fm check` passes green.
-- [ ] `fm test packages/workshop packages/extensions/pytest packages/extensions/nextest packages/extensions/coverage packages/extensions/kani` passes green proving: both `GitProvedBackend` and `StrongroomProvedBackend` pass identical `ProvedBackend` conformance tests; a green verdict missing a required `"coverage"` part is scheduled once in `RunPlan` without `coverage.leg` `top_up()` re-execution or shard-side `git fetch refs/workshop/*`; `ci.fold` unions compact CBOR coverage parts without reparsing JSON trees; `CoverageStore` special-casing and `_slice.py` are gone; those `74` `proved`/shard symbols are absent from `livery.workshop.__all__`; editing one Rust module narrows `lint.kani` to reachable `#[kani::proof]` harnesses; and multiple harnesses of one crate split across shards and compile once per shard with repeated `--exact --harness` flags.
-- [ ] `fm docs.build` passes green.
+- [x] `fm check` passes green.
+- [x] `fm test packages/workshop packages/extensions/pytest packages/extensions/nextest packages/extensions/coverage packages/extensions/kani` passes green proving: both backends pass the same conformance tests (`test_workshop_proved_backend.py`); a green verdict missing a required `"coverage"` part is scheduled once in `RunPlan` without `top_up()` or a shard-side `git fetch refs/workshop/*`; a stored part in a format the workshop no longer reads counts as missing, so its unit runs again; `ci.fold` unions CBOR coverage parts without reparsing JSON trees; and `CoverageStore`, `_slice.py`, `SETS_FILE` and `ci.test-items` are gone.
+- [x] Every `proved`/shard symbol that no extension's source imports is absent from `livery.workshop.__all__` (`37` removed).
+- [ ] The `33` exports left from `_proved.py`, `_shard.py` and `_footprint.py` leave `livery.workshop.__all__` as their last importers move to `livery-workshop-sdk` (Phase 6).
+- [ ] Editing one Rust module narrows `lint.kani` to reachable `#[kani::proof]` harnesses, and multiple harnesses of one crate split across shards and compile once per shard with repeated `--exact --harness` flags. Kani runs in no CI run for now, so this speeds up a desk gate alone. `lint.kani` needs `leave_shard` to keep one record per step first: today the record holds one step's units, and `test.pytest` is the one step that writes it.
+- [x] `fm docs.build` passes green.
 
 ---
 
@@ -190,6 +193,8 @@ Depends on: Phase 2, Phase 3
 - **2026-12-30:** Collapse the four narrowing/selection engines (`_graph.py`, `_influence.py`, `_proved.py` package vs item fallback, and `coverage/_leg.py` `top_up`) into one `(unit_id, variant)` decision engine at `(input_fp, hermetic_fp)` with joint verdict + required `parts` validity, retiring `coverage.leg` `top_up` re-execution, global `_attribute -> None` blowups for root tool configs and `toolroom.lock`, and Linux-host `installed_dists` leakage into cross-OS `ci.plan` evaluations.
 - **2026-12-30:** Leverage GitHub-hosted `windows-latest` `D:\` ReFS (`actions/runner-images#15315`) without `.vhdx` mount overhead by moving `TMP`/`TEMP`/`TMPDIR` and `CONAN_HOME` onto `RUNNER_TEMP` (`D:\`), advising persistent ReFS Dev Drives (`Format-Volume -FileSystem ReFS -DevDrive`) for self-hosted Windows runners and local Windows checkouts via `fm doctor`, fixing Strongroom `_views.py` to hardlink loose executables on Windows, and wiring `FSCTL_DUPLICATE_EXTENTS_TO_FILE` ReFS block-cloning in `_rungs.py`.
 - **2027-01-01:** Kani runs in no CI run for now, `audit` included, because its proofs took 5 to 12 minutes on the legs that ran them (`fm ci.timings`). The root contract sets `[phases.lint.kani] ci = false`, an option every step carries; `fm check` still proves at a desk. This overrides the CI side of the Kani deliverables in Phases 2 and 7 until the open question below is answered.
+- **2027-01-01:** A host operation takes its arguments as `payload` on `livery.workshop_sdk.answer`, apart from `target`. A target is a path, so it is normalized and a refusal repeats it; a payload can carry a process environment, so it passes unchanged and no refusal repeats its values.
+- **2027-01-01:** A stored part the workshop cannot read counts as missing (query `ci.proved-parts.readable`), so a change of a part's format makes its units run again instead of refusing every pull request.
 
 ## Open
 

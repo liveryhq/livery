@@ -976,6 +976,23 @@ def build_part(
     }
 
 
+def stored_part(*raw_parts: Mapping[str, Any], source: str = "part") -> bytes:
+    """Encode *raw_parts* as the bytes of ``UnitResult.parts["coverage"]``.
+
+    They are every measurer's part of one unit: the host stores them as the
+    whole of the unit's coverage, as compact CBOR, and nothing adds to them.
+    """
+    from livery.extensions.coverage._format import decode, stored
+
+    parts: list[dict[str, Any]] = []
+    facts: dict[str, Any] = {}
+    for raw_part in raw_parts:
+        kept, named = stored(decode(raw_part, source=source))
+        parts.append(kept)
+        facts.update(named)
+    return json.dumps({"parts": parts, "facts": facts}).encode("utf-8")
+
+
 def write_part(
     root: Path, package_path: str, readings: Mapping[str, Reading], family: str
 ) -> Path:

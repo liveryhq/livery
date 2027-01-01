@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_meter import write_run_file
 from livery import git
 from livery.extensions.coverage import _union as coverage_union
 from livery.workshop import (
@@ -171,7 +172,6 @@ def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Queue batch pushes reuse member bases; batch-member main pushes fast-exit."""
-    from livery.extensions.coverage import _leg as coverage_leg
     from livery.extensions.coverage import _record as coverage_record
     from livery.workshop import (
         BatchProvenance,
@@ -219,12 +219,7 @@ def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
     bases, target = coverage_union._record_bases(work, batch_run)
     assert target == batch_branch
     assert bases == (batch_branch, "feat-pr-a", "feat-pr-b", "main")
-    assert coverage_leg._batch_extra_bases(work, batch_run) == (
-        "feat-pr-a",
-        "feat-pr-b",
-    )
     fork_batch_run = dataclasses.replace(batch_run, is_fork_pr=True)
-    assert coverage_leg._batch_extra_bases(work, fork_batch_run) == ()
 
     # coverage_union prefetches queue/batches on queue pushes and skips fork PRs.
     from livery.extensions.coverage import _tasks as coverage_tasks
@@ -377,8 +372,6 @@ def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """ci.fold.partial persists passing legs to PR branch record, never main/forks."""
-    import json
-
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
 
     from livery.extensions.coverage import _format as coverage_format
@@ -416,9 +409,7 @@ def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
     }
     leg_dir = work / ".workshop" / "run-legs" / git.slug(mac_leg)
     leg_dir.mkdir(parents=True, exist_ok=True)
-    (leg_dir / coverage_record.RUN_FILE).write_text(
-        json.dumps(cov_payload), encoding="utf-8"
-    )
+    write_run_file(leg_dir, cov_payload)
 
     assert "coverage" in coverage_union.partial_persisters(work)
 
@@ -484,9 +475,7 @@ def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
     # Write a new closure payload on disk so older-run and put-refusal paths run.
     cov_payload["units"] = {unit_path: coverage_record.unit_fields(newer_unit)}
     cov_payload["facts"] = coverage_record.units_facts([newer_unit])
-    (leg_dir / coverage_record.RUN_FILE).write_text(
-        json.dumps(cov_payload), encoding="utf-8"
-    )
+    write_run_file(leg_dir, cov_payload)
 
     # Older run id (99 < 100) must NOT clobber newer run 100 even at a new closure.
     older_run = dataclasses.replace(pr_run, run_id="99")
@@ -512,215 +501,6 @@ def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
         mp.setattr(coverage_record, "put_record", lambda *_a, **_kw: "push refused")
         coverage_union.persist_partial_legs(work, pr_run, (mac_leg,))
         assert "not written (push refused)" in capsys.readouterr().out
-
-
-def test_planned_top_up_items_reports_uncached_items_for_shard_sizing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """ci.leg.extra-items reports uncached per-item units beyond gate selection."""
-    from livery.extensions.coverage import _leg as coverage_leg
-    from livery.workshop import Package
-
-    work, store = _make_repo(tmp_path)
-    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    sha = git.head_sha(work)
-    mac_leg = "test-macos-latest-3.14"
-
-    pkg_dir = work / "packages" / "site"
-    (pkg_dir / "tests").mkdir(parents=True, exist_ok=True)
-    item_a = "packages/site/tests/test_a.py"
-    item_b = "packages/site/tests/test_b.py"
-    (work / item_a).write_text("def test_a(): pass\n", encoding="utf-8")
-    (work / item_b).write_text("def test_b(): pass\n", encoding="utf-8")
-    pkg = Package(
-        name="demo-site",
-        path="packages/site",
-        directory=pkg_dir,
-        depends=(),
-        extensions=("python",),
-        test_selection="on",
-    )
-
-    assert "coverage" in coverage_leg.extra_items_providers(work)
-    assert (
-        coverage_leg.planned_top_up_items(
-            work,
-            leg=mac_leg,
-            suites=(pkg,),
-            selected=frozenset(),
-            skipped_fingerprints={},
-            scope="full",
-            scope_packages=(),
-            run=None,
-            extra_bases=(),
-        )
-        == ()
-    )
-
-    pr_run = RunContext(
-        "github",
-        "200",
-        "pull_request",
-        "refs/pull/2/merge",
-        sha,
-        base_ref="main",
-        head_ref="feat/topup",
-        pull_request=2,
-    )
-    from livery.workshop import _queries
-
-    real_answer = _queries.answer
-    monkeypatch.setattr("livery.extensions.coverage._parts.native", lambda _p: False)
-    monkeypatch.setattr(
-        "livery.workshop._queries.answer",
-        lambda target, query: (
-            {"test.pytest": lambda _u: (item_a, item_b)}
-            if query.name == "ci.test-items"
-            else real_answer(target, query)
-        ),
-    )
-    # When all items are already selected, planned_top_up_items returns ().
-    assert (
-        coverage_leg.planned_top_up_items(
-            work,
-            leg=mac_leg,
-            suites=(pkg,),
-            selected=frozenset({item_a, item_b}),
-            skipped_fingerprints={},
-            scope="full",
-            scope_packages=(),
-            run=pr_run,
-            extra_bases=(),
-        )
-        == ()
-    )
-    # When item_b was skipped by proved but missing in coverage store, report it!
-    extra = coverage_leg.planned_top_up_items(
-        work,
-        leg=mac_leg,
-        suites=(pkg,),
-        selected=frozenset({item_a}),
-        skipped_fingerprints={item_b: "f" * 64},
-        scope="affected",
-        scope_packages=("packages/site",),
-        run=pr_run,
-        extra_bases=(),
-    )
-    assert extra == (item_b,)
-
-    # Queue branch & fork PR paths work cleanly too.
-    queue_run = RunContext(
-        "github", "201", "push", "refs/heads/livery-queue/batch-1", sha
-    )
-    assert coverage_leg.planned_top_up_items(
-        work,
-        leg=mac_leg,
-        suites=(pkg,),
-        selected=frozenset({item_a}),
-        skipped_fingerprints={item_b: "f" * 64},
-        scope="affected",
-        scope_packages=(),
-        run=queue_run,
-        extra_bases=(),
-    ) == (item_b,)
-
-
-def test_planned_top_up_items_reports_whole_packages_and_quiet_unrecorded(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Whole-package suites missing on narrowed legs are reported quietly."""
-    from livery.extensions.coverage import _leg as coverage_leg
-    from livery.extensions.coverage import _record as coverage_record
-    from livery.workshop import Package
-
-    work, store = _make_repo(tmp_path)
-    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    sha = git.head_sha(work)
-    mac_leg = "test-macos-latest-3.14"
-
-    pkg_dir = work / "packages" / "whole"
-    (pkg_dir / "tests").mkdir(parents=True, exist_ok=True)
-    (pkg_dir / "tests" / "test_w.py").write_text("def test_w(): pass\n", "utf-8")
-    whole_pkg = Package(
-        name="demo-whole",
-        path="packages/whole",
-        directory=pkg_dir,
-        depends=(),
-        extensions=("python",),
-        test_selection="off",
-    )
-    pr_run = RunContext(
-        "github",
-        "202",
-        "pull_request",
-        "refs/pull/3/merge",
-        sha,
-        base_ref="main",
-        head_ref="feat/whole",
-        pull_request=3,
-    )
-    # Full scope ignores whole-package candidates (early return).
-    assert (
-        coverage_leg.planned_top_up_items(
-            work,
-            leg=mac_leg,
-            suites=(whole_pkg,),
-            selected=frozenset(),
-            skipped_fingerprints={},
-            scope="full",
-            scope_packages=(),
-            run=pr_run,
-            extra_bases=(),
-        )
-        == ()
-    )
-    # Affected scope reports unrecorded whole-package suite without printing.
-    git.run(work, "add", "packages/whole")
-    git.run(work, "commit", "-m", "add whole")
-    capsys.readouterr()
-    assert coverage_leg.planned_top_up_items(
-        work,
-        leg=mac_leg,
-        suites=(whole_pkg,),
-        selected=frozenset(),
-        skipped_fingerprints={},
-        scope="affected",
-        scope_packages=(),
-        run=pr_run,
-        extra_bases=(),
-    ) == ("packages/whole",)
-    assert capsys.readouterr().out == ""
-
-    # quiet=True also silences unrecorded() for unlabelled legs and GitError.
-    no_leg_run = RunContext("github", "203", "pull_request", "refs/pull/4/merge", sha)
-    assert coverage_leg.unrecorded(
-        work, no_leg_run, (whole_pkg,), (whole_pkg,), bases=("main",), quiet=True
-    ) == (whole_pkg,)
-    assert capsys.readouterr().out == ""
-
-    def _boom(*_a: object, **_kw: object) -> str:
-        raise git.GitError("no object")
-
-    monkeypatch.setattr(coverage_record, "closure_id", _boom)
-    assert coverage_leg.unrecorded(
-        work,
-        RunContext(
-            "github",
-            "204",
-            "pull_request",
-            "refs/pull/5/merge",
-            sha,
-            leg=mac_leg,
-        ),
-        (whole_pkg,),
-        (whole_pkg,),
-        bases=("main",),
-        quiet=True,
-    ) == (whole_pkg,)
-    assert capsys.readouterr().out == ""
 
 
 def test_recorded_load_facts_false_skips_facts_reads_and_validates_missing(
@@ -796,7 +576,7 @@ def test_recorded_load_facts_false_skips_facts_reads_and_validates_missing(
     assert len(missing_rec.skipped) == 1
 
 
-def test_leg_sizes_cache_and_top_up_early_exit_and_item_fetches(
+def test_leg_sizes_cache_each_fact_and_skip_dumps_without_contexts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -804,7 +584,6 @@ def test_leg_sizes_cache_and_top_up_early_exit_and_item_fetches(
     from livery.extensions.coverage import _format as coverage_format
     from livery.extensions.coverage import _leg as coverage_leg
     from livery.extensions.coverage import _record as coverage_record
-    from livery.workshop import LegScope, Package
 
     # 1. Unit without recorded contexts or `reached` skips `_without_tests`, and
     #    `facts_sizes` caches per-fact byte/gzip lengths across units (ignoring
@@ -866,84 +645,6 @@ def test_leg_sizes_cache_and_top_up_early_exit_and_item_fetches(
     assert s1 == s2 and s1[2:4] == (0, 0)
     assert ft_calls == 1
 
-    # 2. `top_up` returns early with 0 `remote_snapshot` opens when an `affected`
-    #    leg already named all suites, and brings `proved/<base>/` when unsharded
-    #    item candidates exist (falling back to `record_prefixes` when `run.leg` is "").
-    work, store = _make_repo(tmp_path)
-    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    sha = git.head_sha(work)
-    pkg_dir = work / "packages" / "site"
-    (pkg_dir / "tests").mkdir(parents=True, exist_ok=True)
-    item_a = "packages/site/tests/test_a.py"
-    (work / item_a).write_text("def test_a(): pass\n", encoding="utf-8")
-    pkg_off = Package(
-        name="demo-site",
-        path="packages/site",
-        directory=pkg_dir,
-        depends=(),
-        extensions=("python",),
-        test_selection="off",
-    )
-    pr_run = RunContext(
-        "github",
-        "310",
-        "pull_request",
-        "refs/pull/4/merge",
-        sha,
-        base_ref="main",
-        head_ref="feat/early",
-        leg="test-ubuntu-latest-3.14",
-    )
-    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda *_a: pr_run)
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-
-    snapshots: list[tuple[str, ...]] = []
-    from contextlib import contextmanager
-
-    @contextmanager
-    def _spy_snap(_s: object, *, fetch: tuple[str, ...] = (), **_kw: object):
-        snapshots.append(tuple(fetch))
-        yield None
-
-    monkeypatch.setattr(git, "remote_snapshot", _spy_snap)
-    all_named = LegScope("affected", ("packages/site",), leg="test-ubuntu-latest-3.14")
-    assert coverage_leg.top_up(work, (pkg_off,), all_named) == all_named
-    assert snapshots == []
-
-    # Unlabelled leg fallback + unsharded item candidates fetch `proved/<base>/`.
-    pkg_on = Package(
-        name="demo-site",
-        path="packages/site",
-        directory=pkg_dir,
-        depends=(),
-        extensions=("python",),
-        test_selection="on",
-    )
-    monkeypatch.setattr("livery.extensions.coverage._parts.native", lambda _p: False)
-    monkeypatch.setattr(
-        "livery.workshop._queries.answer",
-        lambda _r, _q: {"test.pytest": lambda _u: (item_a,)},
-    )
-    monkeypatch.setattr("livery.workshop.run_phase_over", lambda *_a, **_kw: None)
-    unlabelled_run = RunContext(
-        "github",
-        "311",
-        "pull_request",
-        "refs/pull/4/merge",
-        sha,
-        base_ref="main",
-        head_ref="feat/early",
-        leg="",
-    )
-    monkeypatch.setattr(
-        "livery.workshop._ci_context.run_context", lambda *_a: unlabelled_run
-    )
-    nothing_marker = LegScope("nothing", (), leg="")
-    coverage_leg.top_up(work, (pkg_on,), nothing_marker)
-    assert len(snapshots) == 1
-    assert "proved/feat-early/" in snapshots[0]
-    assert git.NAMESPACE + "proved-parts/coverage/feat-early/" in snapshots[0]
-
 
 def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     tmp_path: Path,
@@ -951,8 +652,6 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Stateless PRs do 0 store fetches/pushes; ABSENT legs bridge selection flips."""
-    import json
-
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     from livery.extensions.coverage import _format as coverage_format
     from livery.extensions.coverage import _leg as coverage_leg
@@ -1069,20 +768,17 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     )
     leg_dir = work / ".workshop" / "run-legs" / git.slug(ubu_leg)
     leg_dir.mkdir(parents=True, exist_ok=True)
-    (leg_dir / coverage_record.RUN_FILE).write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "leg": ubu_leg,
-                "scope": "full",
-                "packages": [],
-                "run": "400",
-                "forge": "github",
-                "units": {"packages/site": coverage_record.unit_fields(unit_ubu)},
-                "facts": coverage_record.units_facts([unit_ubu]),
-            }
-        ),
-        encoding="utf-8",
+    write_run_file(
+        leg_dir,
+        {
+            "leg": ubu_leg,
+            "scope": "full",
+            "packages": [],
+            "run": "400",
+            "forge": "github",
+            "units": {"packages/site": coverage_record.unit_fields(unit_ubu)},
+            "facts": coverage_record.units_facts([unit_ubu]),
+        },
     )
 
     with monkeypatch.context() as mp:
@@ -1266,23 +962,20 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         "402",
         sha,
     )
-    (leg_dir / coverage_record.RUN_FILE).write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "leg": ubu_leg,
-                "scope": "full",
-                "packages": [],
-                "run": "402",
-                "forge": "github",
-                "units": {
-                    item_a: coverage_record.unit_fields(ubu_ia),
-                    item_b: coverage_record.unit_fields(ubu_ib),
-                },
-                "facts": coverage_record.units_facts([ubu_ia, ubu_ib]),
-            }
-        ),
-        encoding="utf-8",
+    write_run_file(
+        leg_dir,
+        {
+            "leg": ubu_leg,
+            "scope": "full",
+            "packages": [],
+            "run": "402",
+            "forge": "github",
+            "units": {
+                item_a: coverage_record.unit_fields(ubu_ia),
+                item_b: coverage_record.unit_fields(ubu_ib),
+            },
+            "facts": coverage_record.units_facts([ubu_ia, ubu_ib]),
+        },
     )
     pr_run_2 = RunContext(
         "github",

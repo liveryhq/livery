@@ -11,6 +11,7 @@ from importlib.metadata import version as _distribution_version
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from livery.extensions.coverage._parts import other_parts as other_parts
     from livery.extensions.coverage._readings import CODE_REGION as CODE_REGION
     from livery.extensions.coverage._readings import (
         EXPANSION_REGION as EXPANSION_REGION,
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     from livery.extensions.coverage._readings import line_counts as line_counts
     from livery.extensions.coverage._readings import relativise as relativise
     from livery.extensions.coverage._readings import remove_parts as remove_parts
+    from livery.extensions.coverage._readings import stored_part as stored_part
     from livery.extensions.coverage._readings import within as within
     from livery.extensions.coverage._readings import write_part as write_part
 
@@ -54,8 +56,10 @@ __all__ = [
     "from_gcov_json",
     "from_llvm_json",
     "line_counts",
+    "other_parts",
     "relativise",
     "remove_parts",
+    "stored_part",
     "within",
     "write_part",
 ]
@@ -76,8 +80,10 @@ _EXPORTS: dict[str, str] = {
     "from_gcov_json": "livery.extensions.coverage._readings",
     "from_llvm_json": "livery.extensions.coverage._readings",
     "line_counts": "livery.extensions.coverage._readings",
+    "other_parts": "livery.extensions.coverage._parts",
     "relativise": "livery.extensions.coverage._readings",
     "remove_parts": "livery.extensions.coverage._readings",
+    "stored_part": "livery.extensions.coverage._readings",
     "within": "livery.extensions.coverage._readings",
     "write_part": "livery.extensions.coverage._readings",
 }

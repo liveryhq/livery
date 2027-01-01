@@ -204,7 +204,9 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
             "",
         ),
     )
-    monkeypatch.setattr("livery.workshop.read_shard_plan", lambda _r, _id: ({}, "bad"))
+    monkeypatch.setattr(
+        "livery.workshop._shard.read_shard_plan", lambda _r, _id: ({}, "bad")
+    )
     assert _union._platform_neutral_planned_legs(root, run_99) is None
 
     # expected_legs when degraded_names removes all due legs (kept == []).

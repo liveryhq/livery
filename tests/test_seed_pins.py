@@ -554,7 +554,9 @@ def test_a_root_listing_no_python_runs_no_suite_of_its_own_tests_and_says_why(
     # root's own tests.
     assert tested((lib, unit)) == (lib,)
     capsys.readouterr()
-    step_for("test.pytest").run(PhaseContext(root=root, packages=(lib,)))
+    step_for("test.pytest").run(
+        PhaseContext(root=root, packages=(lib,), step="test.pytest", phase="test")
+    )
     out = capsys.readouterr().out
     assert (
         "  test.pytest: tests skips (the root's set holds no python; list it in"

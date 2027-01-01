@@ -24,7 +24,11 @@ from extensions_coverage_workspace import fake_extensions, fake_steps
 from livery import git
 from livery.extensions.coverage import _format as fmt
 from livery.extensions.coverage._parts import PARTS
-from livery.extensions.coverage._record import Unit
+from livery.extensions.coverage._record import RUN_FILE, Unit
+from livery.strongroom import cbor
+from livery.workshop import Package, platform_leg
+from livery.workshop._fold import union_cbor_part_bundles
+from livery.workshop._local_strongroom import to_cbor_value
 
 #: The fake measurer's declaration.
 METER = """
@@ -153,6 +157,19 @@ def leave_part(
     return path
 
 
+def write_run_file(leg_dir: Path, row: Mapping[str, Any]) -> None:
+    """Write *row* in *leg_dir* as the coverage file a leg leaves for the gate job."""
+    (leg_dir / RUN_FILE).write_bytes(cbor.encode(to_cbor_value(row)))
+
+
+def fold(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The one leg the gate job's fold makes of its *shards*' coverage files."""
+    platform = platform_leg(str(shards[0]["leg"])) if shards else ""
+    folded = cbor.decode(union_cbor_part_bundles(platform, shards))
+    assert isinstance(folded, dict)
+    return folded
+
+
 def stored_unit(
     path: str,
     parts: Sequence[dict[str, Any]],
@@ -190,3 +207,20 @@ def ran(unit: Unit) -> dict[str, set[int]]:
         for name, entry in decoded.files.items():
             found.setdefault(name, set()).update(entry.executed)
     return found
+
+
+def missing_parts(
+    root: Path, packages: tuple[Package, ...], units: tuple[Package, ...], *, leg: str
+) -> tuple[Package, ...]:
+    """The *units* whose coverage part main's record on *leg* cannot supply.
+
+    Asks the backend the gate's decision asks, at each unit's closure.
+    """
+    from livery.extensions.coverage._record import closure_id, readable_part
+    from livery.workshop._proved_backend import GitProvedBackend
+
+    keys = {unit.path: closure_id(root, packages, unit) for unit in units}
+    held = GitProvedBackend(root).has_parts(
+        "coverage", keys, bases=("main",), leg=leg, readable=readable_part
+    )
+    return tuple(unit for unit in units if unit.path not in held)

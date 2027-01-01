@@ -251,3 +251,29 @@ def test_series_capabilities_enforcement_and_persistence() -> None:
         with pytest.raises(SdkError) as key_err:
             write_series("observatory/index", empty_row_key, message="msg")
         assert key_err.value.code == "invalid_payload"
+
+
+def test_answer_hands_the_host_its_payload_unchanged() -> None:
+    sent = {
+        "path": "C:\\work\\pkg\\tests",
+        "url": "https://example.com//a/../b",
+        "env": {"PATH": "/bin:/usr/bin", "EMPTY": ""},
+        "files": ["a\\b.py", "//server/share"],
+        "raw": b"\x00\xff",
+    }
+    host = MemoryHost()
+    with bind_host(host):
+        assert answer("workshop.unit-ops:any", payload=sent) is None
+        assert answer("workshop.unit-ops:none") is None
+    assert host.answer_payloads == [("workshop.unit-ops:any", sent)]
+
+
+def test_a_refused_payload_names_the_key_and_never_the_value() -> None:
+    host = MemoryHost()
+    bad: dict[str, Any] = {"env": {"TOKEN": "s3cret", "HOME": Path("/s3cret")}}
+    with bind_host(host), pytest.raises(SdkError) as refused:
+        answer("workshop.unit-ops:any", payload=bad)
+    assert refused.value.code == "invalid_payload"
+    assert "env.HOME" in str(refused.value)
+    assert "s3cret" not in str(refused.value)
+    assert host.answer_payloads == []

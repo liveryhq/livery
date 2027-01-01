@@ -63,9 +63,11 @@ if TYPE_CHECKING:
     from livery.workshop._phases import PhaseContext
     from livery.workshop._words import Words
 
-#: A step's scope: the whole workspace in one run, or one package at a time.
+#: A step's scope: the whole workspace in one run, one package at a time,
+#: or engine-discovered and sharded units.
 WORKSPACE = "workspace"
 PACKAGE = "package"
+UNIT = "unit"
 
 #: How a workspace step narrows under a package-scoped gate.
 PATHS = "paths"
@@ -105,6 +107,14 @@ ENABLED = Option("enabled", "bool", True, "whether the step judges this package"
 #: Every step carries this option in the root contract: with ``ci = false``
 #: the gate runs the step at a desk, and no CI run runs it or installs its tools.
 CI = Option("ci", "bool", True, "whether the gate runs the step in CI")
+
+
+@dataclass(frozen=True)
+class UnitsQuery:
+    """Declarative unit discovery query specification on a `StepRecord`."""
+
+    query: str
+    batch: bool = False
 
 
 @dataclass(frozen=True)
@@ -259,6 +269,7 @@ class StepRecord:
     dependency_surface: str = "source"
     platform_independent: bool = False
     before_venv: bool = False
+    units: Any = None
 
     @property
     def name(self) -> str:
@@ -277,9 +288,8 @@ _STEPS: dict[str, StepRecord] = {}
 
 
 #: The command-line flags a step may read, beyond the fix modes:
-#: ``trigger``, the CI trigger whose tests the step selects, and ``shard``,
-#: the shard of a sharded check leg the step runs its share of.
-FLAGS = ("trigger", "shard")
+#: ``trigger``, the CI trigger whose tests the step selects.
+FLAGS = ("trigger",)
 
 
 def register_step(record: StepRecord, *, within: frozenset[str] | None = None) -> None:
@@ -351,10 +361,15 @@ def register_step(record: StepRecord, *, within: frozenset[str] | None = None) -
                 f"step {record.name} is declared by both {held.extension} and"
                 f" {record.extension}; neither requires the other"
             )
-    if record.scope not in (WORKSPACE, PACKAGE):
+    if record.scope not in (WORKSPACE, PACKAGE, UNIT):
         fail(
-            f"step {record.name!r}: scope is {WORKSPACE!r} or {PACKAGE!r},"
+            f"step {record.name!r}: scope is {WORKSPACE!r}, {PACKAGE!r} or {UNIT!r},"
             f" not {record.scope!r}"
+        )
+    if record.scope == UNIT and record.units is None:
+        fail(
+            f"step {record.name!r}: scope = {UNIT!r} requires units"
+            " (module:function or {{ query = '<name>' }})"
         )
     unknown = [flag for flag in record.flags if flag not in FLAGS]
     if unknown:
@@ -986,7 +1001,7 @@ def _uses_change_selection(record: StepRecord) -> bool:
     """Whether *record* selects by changed files rather than by packages."""
     return (
         record.inputs is not None
-        and record.scope == WORKSPACE
+        and record.scope in (WORKSPACE, UNIT)
         and record.words is None
         and not record.extensions
     )
@@ -1329,11 +1344,13 @@ def _verb(
     flags: frozenset[str],
     what: str,
     refusal: str = "",
+    sharded: bool = False,
 ) -> Callable[..., None]:
     """A verb over the steps *select* names, offering exactly the flags they read.
 
-    ``--fix`` and ``--safe-fix`` where a step can fix, ``--trigger`` and
-    ``--shard`` where one reads them (*flags*, from `FLAGS`); the
+    ``--fix`` and ``--safe-fix`` where a step can fix, ``--trigger`` where one
+    reads it (*flags*, from `FLAGS`), and ``--shard`` where a step decomposes
+    into units (*sharded*); the
     paths narrow the run to those files. The words after ``--`` reach
     the step's tool, unless *refusal* says why this verb takes none.
     One body per set of flags, because footman reads a verb's flags
@@ -1410,7 +1427,7 @@ def _verb(
         (True, False, True): with_fix_and_shard,
         (True, True, True): with_fix_trigger_and_shard,
     }
-    chosen = bodies[(fixes, "trigger" in flags, "shard" in flags)]
+    chosen = bodies[(fixes, "trigger" in flags, sharded)]
     chosen.__doc__ = what
     _MADE.add(chosen)
     return chosen
@@ -1531,6 +1548,7 @@ def generate_verbs(
                     _steps_of(phase),
                     fixes=phase_fixes,
                     flags=frozenset(f for r in steps.values() for f in r.flags),
+                    sharded=any(r.scope == UNIT for r in steps.values()),
                     what=f"Run every {phase} step, over the named paths or the"
                     " workspace.",
                     refusal=arguments_refusal(f"{prog()} {phase}", steps.values()),
@@ -1548,6 +1566,7 @@ def generate_verbs(
                     _one_step(record.name),
                     fixes=step_fixes,
                     flags=frozenset(record.flags),
+                    sharded=record.scope == UNIT,
                     what=f"Run the {record.name} step alone, over the named paths"
                     " or the workspace"
                     + (
@@ -1642,7 +1661,7 @@ def installed_step(name: str) -> bool:
 def _applies_now(record: StepRecord, ctx: PhaseContext) -> bool:
     if ctx.is_test_routes_only and record.phase != "test":
         return False
-    if record.scope == WORKSPACE:
+    if record.scope in (WORKSPACE, UNIT):
         if record.inputs is not None:
             # Listed, so the walk says when no file it reads changed.
             return True
@@ -1668,7 +1687,7 @@ def workspace_selected(ctx: PhaseContext) -> tuple[str, ...]:
     return tuple(
         record.name
         for record in _STEPS.values()
-        if record.scope == WORKSPACE
+        if record.scope in (WORKSPACE, UNIT)
         and record.inputs is not None
         and selected(record, ctx).runs
     )
@@ -2071,7 +2090,7 @@ def on_this_shard(names: tuple[str, ...], ctx: PhaseContext) -> tuple[str, ...]:
         return names
     kept: list[str] = []
     for name in names:
-        if "shard" in _STEPS[name].flags:
+        if _STEPS[name].scope == UNIT:
             kept.append(name)
             continue
         print(f"  {name}: left to the first shard (this leg is {ctx.shard})")

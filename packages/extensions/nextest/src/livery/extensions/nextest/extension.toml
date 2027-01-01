@@ -25,10 +25,12 @@ render = "livery.extensions.nextest._steps:render_nextest_toml"
 
 [phases.test.nextest]
 main = "livery.extensions.nextest._steps:run_nextest"
+scope = "unit"
+units = "livery.extensions.nextest._steps:discover_nextest_units"
 isolated = false
 extensions = ["rust"]
 tools = ["rust", "cargo_nextest"]
-flags = ["trigger", "shard"]
+flags = ["trigger"]
 after = ["build.cargo"]
 
 [phases.test.nextest.inputs]

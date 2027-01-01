@@ -50,7 +50,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +64,7 @@ from livery.workshop._metrics import (
     SLOWEST,
     drop_leg_dir,
     read_all_leg_files,
+    read_leg_cbor_files,
     run_leg_dirs,
     write_leg_bundle,
 )
@@ -88,6 +89,9 @@ from livery.workshop._speed import leg_label, platform_display
 
 #: How many items a refusal names before it counts the rest.
 NAMED = 5
+
+#: Compact CBOR leg file carrying spooled `UnitResult.parts` across shards.
+PROVED_PARTS_SPOOL_FILE = "proved-parts.cbor"
 
 
 @dataclass(frozen=True)
@@ -118,6 +122,7 @@ class _Ref:
     deferred_proved: Mapping[str, Any] | None = None
     deferred_measures: Mapping[str, Any] | None = None
     deferred_escapes: Mapping[str, Any] | None = None
+    cbor_files: Mapping[str, bytes] = field(default_factory=dict)
 
     @property
     def shard(self) -> Shard:
@@ -167,6 +172,9 @@ def _read_leg(slug: str, leg_dir: Path) -> _Ref:
     rows, skipped, error = read_all_leg_files(leg_dir)
     if error:
         fail(f"{error}; the fold proves nothing from a malformed leg artifact")
+    cbor_files, cbor_error = read_leg_cbor_files(leg_dir)
+    if cbor_error:
+        fail(f"{cbor_error}; the fold proves nothing from a malformed leg artifact")
     from livery.workshop._proved import (
         ESCAPES_SPOOL_FILE,
         MEASURES_SPOOL_FILE,
@@ -206,6 +214,7 @@ def _read_leg(slug: str, leg_dir: Path) -> _Ref:
         deferred_escapes=deferred_escapes
         if isinstance(deferred_escapes, Mapping)
         else None,
+        cbor_files=cbor_files,
     )
 
 
@@ -504,7 +513,7 @@ def flush_audit_spools(
 
 
 def _is_sharded_step(step_name: str) -> bool:
-    """Whether *step_name* declares the ``shard`` flag (slices work across shards)."""
+    """Whether *step_name* decomposes work across shards (``scope == 'unit'``)."""
     from livery.workshop import _extensions, _steps
 
     record = _steps.steps_by_name().get(step_name)
@@ -512,7 +521,7 @@ def _is_sharded_step(step_name: str) -> bool:
         record = _extensions.installed_record(step_name)
     if record is None:
         return step_name.startswith("test.")
-    return "shard" in record.flags
+    return record.scope == _steps.UNIT
 
 
 def _flush_deferred_proved(
@@ -687,7 +696,10 @@ def _fold_platform(
     chosen, items, whole_set, unpartitioned = _prove(platform, shards, wanted)
     row = _folded_row(platform, chosen, shards)
     folded_files = _fold_files(platform, chosen, folders)
-    write_leg_bundle(root, platform, {ROW_FILE: row, **folded_files})
+    folded_cbor = _fold_cbor_files(platform, chosen)
+    write_leg_bundle(
+        root, platform, {ROW_FILE: row, **folded_files}, cbor_files=folded_cbor
+    )
     _flush_deferred_proved(root, store, chosen, run=run)
     for ref in (*shards, *stale_plan):
         drop_leg_dir(root, ref.key[-1])
@@ -1111,6 +1123,206 @@ def _fold_files(
         ]
         try:
             folded[name] = folder(shards_files)
+        except ValueError as error:
+            fail(f"{platform}: {name} does not fold ({error})")
+    return folded
+
+
+def _merge_cbor_part_entries(
+    existing: Mapping[str, Any], incoming: Mapping[str, Any], *, unit: str
+) -> dict[str, Any]:
+    """Union two compact CBOR unit part entries for *unit* across shards."""
+    old_key = str(existing.get("closure") or existing.get("key") or "")
+    new_key = str(incoming.get("closure") or incoming.get("key") or "")
+    if old_key != new_key:
+        raise ValueError(
+            f"{unit} is measured at closure {old_key[:12]} by one shard and"
+            f" {new_key[:12]} by another; a platform's shards measure one closure"
+        )
+    merged = dict(existing)
+    if new_key and not old_key:
+        merged["key"] = new_key
+    old_parts = existing.get("parts")
+    new_parts = incoming.get("parts")
+    if isinstance(old_parts, list) and isinstance(new_parts, list):
+        merged["parts"] = [*old_parts, *new_parts]
+    else:
+        old_payload = existing.get("payload")
+        new_payload = incoming.get("payload")
+        if (
+            isinstance(old_payload, Mapping)
+            and isinstance(new_payload, Mapping)
+            and isinstance(old_payload.get("parts"), list)
+            and isinstance(new_payload.get("parts"), list)
+        ):
+            merged_payload = dict(old_payload)
+            merged_payload["parts"] = [*old_payload["parts"], *new_payload["parts"]]
+            merged["payload"] = merged_payload
+        elif isinstance(old_payload, list) and isinstance(new_payload, list):
+            merged["payload"] = [*old_payload, *new_payload]
+        else:
+            merged["payload"] = new_payload
+    old_refs = existing.get("blob_refs")
+    new_refs = incoming.get("blob_refs")
+    if isinstance(old_refs, list) or isinstance(new_refs, list):
+        refs = [
+            *(str(r) for r in (old_refs if isinstance(old_refs, list) else ())),
+            *(str(r) for r in (new_refs if isinstance(new_refs, list) else ())),
+        ]
+        merged["blob_refs"] = list(dict.fromkeys(refs))
+    return merged
+
+
+def union_cbor_part_bundles(
+    platform: str, shards: Sequence[bytes | Mapping[str, Any]]
+) -> bytes:
+    """Union compact CBOR part bundles across shards without reparsing JSON trees."""
+    from livery.strongroom import cbor
+    from livery.workshop._local_strongroom import to_cbor_value
+
+    if not shards:
+        raise ValueError("no shard left its part bundle; nothing to fold")
+    decoded_shards: list[Mapping[str, Any]] = []
+    for raw in shards:
+        item = (
+            cbor.decode(raw) if isinstance(raw, (bytes, bytearray, memoryview)) else raw
+        )
+        if not isinstance(item, Mapping):
+            raise ValueError("shard CBOR part bundle is not a map")
+        decoded_shards.append(item)
+
+    legs = {
+        str(s.get("leg", "") or "")
+        for s in decoded_shards
+        if "leg" in s and str(s.get("leg", "") or "")
+    }
+    platforms = {platform_leg(leg) for leg in legs}
+    if len(platforms) > 1:
+        raise ValueError(
+            f"the files belong to {len(platforms)} platforms"
+            f" ({', '.join(sorted(platforms))}); a fold is one platform's"
+        )
+    if any("scope" in s for s in decoded_shards):
+        scopes = {str(s.get("scope", "") or "") for s in decoded_shards}
+    else:
+        scopes = set()
+    if len(scopes) > 1:
+        raise ValueError(
+            f"the shards measured different scopes ({', '.join(sorted(scopes))});"
+            " a platform's shards run one gate"
+        )
+    pkg_sets = {
+        tuple(sorted(str(p) for p in (s.get("packages") or [])))
+        for s in decoded_shards
+        if "packages" in s
+    }
+    if len(pkg_sets) > 1:
+        shown = "; ".join(", ".join(held) or "none" for held in sorted(pkg_sets))
+        raise ValueError(
+            f"the shards named different packages ({shown}); a platform's shards"
+            " run one gate"
+        )
+
+    namespaces: dict[str, dict[str, Any]] = {}
+    for shard_doc in decoded_shards:
+        raw_ns_map = shard_doc.get("namespaces")
+        if isinstance(raw_ns_map, Mapping):
+            ns_iter = list(raw_ns_map.items())
+        else:
+            # Direct single-namespace CBOR bundle (e.g. units/facts/item-keys).
+            default_ns = str(shard_doc.get("namespace") or "default")
+            ns_iter = [(default_ns, shard_doc)]
+        for ns_name, ns_doc in ns_iter:
+            if not isinstance(ns_doc, Mapping):
+                continue
+            bucket = namespaces.setdefault(
+                str(ns_name),
+                {"units": {}, "blobs": {}, "facts": {}, "item-keys": {}},
+            )
+            units_map = bucket["units"]
+            raw_units = ns_doc.get("units")
+            if isinstance(raw_units, Mapping):
+                for u_path, u_val in sorted(raw_units.items()):
+                    if not isinstance(u_val, Mapping):
+                        continue
+                    u_str = str(u_path)
+                    if u_str not in units_map:
+                        units_map[u_str] = dict(u_val)
+                    else:
+                        units_map[u_str] = _merge_cbor_part_entries(
+                            units_map[u_str], u_val, unit=u_str
+                        )
+            raw_blobs = ns_doc.get("blobs")
+            if isinstance(raw_blobs, Mapping):
+                for b_id, b_val in raw_blobs.items():
+                    bucket["blobs"].setdefault(str(b_id), b_val)
+            raw_facts = ns_doc.get("facts")
+            if isinstance(raw_facts, Mapping):
+                for f_id, f_val in raw_facts.items():
+                    bucket["facts"].setdefault(str(f_id), f_val)
+            raw_ikeys = ns_doc.get("item-keys")
+            if isinstance(raw_ikeys, Mapping):
+                for i_path, i_fp in sorted(raw_ikeys.items()):
+                    k_str = str(i_fp)
+                    existing_k = bucket["item-keys"].get(str(i_path))
+                    if existing_k is not None and existing_k != k_str:
+                        raise ValueError(
+                            f"{i_path} has item key {existing_k[:12]} on one shard"
+                            f" and {k_str[:12]} on another; a platform's shards"
+                            " measure one checkout"
+                        )
+                    bucket["item-keys"][str(i_path)] = k_str
+
+    first = decoded_shards[0]
+    if "namespaces" not in first and len(namespaces) == 1:
+        only_bucket = next(iter(namespaces.values()))
+        flat_out: dict[str, Any] = {
+            "v": 1,
+            "leg": platform,
+            "scope": next(iter(scopes)) if scopes else str(first.get("scope", "")),
+            "packages": list(next(iter(pkg_sets))) if pkg_sets else [],
+            "run": str(first.get("run", "")),
+            "forge": str(first.get("forge", "")),
+            "units": only_bucket["units"],
+            "facts": only_bucket["facts"],
+        }
+        if only_bucket["blobs"]:
+            flat_out["blobs"] = only_bucket["blobs"]
+        if only_bucket["item-keys"]:
+            flat_out["item-keys"] = only_bucket["item-keys"]
+        return cbor.encode(to_cbor_value(flat_out))
+
+    out_doc: dict[str, Any] = {
+        "v": 1,
+        "leg": platform,
+        "scope": next(iter(scopes)) if scopes else "",
+        "packages": list(next(iter(pkg_sets))) if pkg_sets else [],
+        "run": str(first.get("run", "")),
+        "forge": str(first.get("forge", "")),
+        "namespaces": namespaces,
+    }
+    return cbor.encode(to_cbor_value(out_doc))
+
+
+def _fold_cbor_files(platform: str, chosen: Sequence[_Ref]) -> dict[str, bytes]:
+    """Union compact CBOR leg files across *chosen* shards."""
+    cbor_names = sorted({name for ref in chosen for name in ref.cbor_files})
+    if not cbor_names:
+        return {}
+    folded: dict[str, bytes] = {}
+    for name in cbor_names:
+        if name != PROVED_PARTS_SPOOL_FILE:
+            lacking = [ref.label for ref in chosen if name not in ref.cbor_files]
+            if lacking:
+                having = [ref.label for ref in chosen if name in ref.cbor_files]
+                fail(
+                    f"{platform}: {name} is on {', '.join(having)} and not on"
+                    f" {', '.join(lacking)}; a leg's entries leave the same files on"
+                    " every shard"
+                )
+        bundles = [ref.cbor_files[name] for ref in chosen if name in ref.cbor_files]
+        try:
+            folded[name] = union_cbor_part_bundles(platform, bundles)
         except ValueError as error:
             fail(f"{platform}: {name} does not fold ({error})")
     return folded

@@ -9,12 +9,8 @@ import pytest
 
 from livery import git
 from livery.extensions.pytest import _observer, _runner
-from livery.workshop import (
-    ItemReadSet,
-    Package,
-    shadow_select_items,
-)
-from livery.workshop._proved import item_read_set_matches
+from livery.workshop import ItemReadSet, Package
+from livery.workshop._proved import item_read_set_matches, shadow_select_items
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test",

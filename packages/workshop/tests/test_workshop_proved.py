@@ -925,10 +925,10 @@ def test_flaky_unit_on_member_branch_is_never_skipped_on_batch_run(
         BatchProvenance,
         ItemReadSet,
         flaky_failing_units,
-        shadow_select_items,
         write_batch_provenance,
     )
     from livery.workshop._ci_context import RunContext
+    from livery.workshop._proved import shadow_select_items
 
     _, clones = _bare_and_clones(tmp_path, 1)
     clone = clones[0]

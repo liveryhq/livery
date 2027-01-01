@@ -449,10 +449,16 @@ def test_observer_and_runner_internals_cover_edge_cases(
 
     ci_ctx = RunContext("github", "42", "push", "refs/heads/main", leg="check-u-3.14")
     monkeypatch.setattr(_runner, "ci_run", lambda: ci_ctx)
-    monkeypatch.setattr(_runner, "checkout_time", lambda r: datetime.now(UTC))
-    monkeypatch.setattr(_runner, "read_durations", lambda *a, **kw: ({}, 0.0, (), ""))
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: ci_ctx)
     monkeypatch.setattr(
-        _runner, "record_item_observations", lambda *a, **kw: "store offline"
+        "livery.workshop._shard.checkout_time", lambda r: datetime.now(UTC)
+    )
+    monkeypatch.setattr(
+        "livery.workshop._shard.read_durations", lambda *a, **kw: ({}, 0.0, (), "")
+    )
+    monkeypatch.setattr(
+        "livery.workshop._proved.record_item_observations",
+        lambda *a, **kw: "store offline",
     )
     monkeypatch.setattr(
         _runner,
@@ -473,11 +479,13 @@ def test_observer_and_runner_internals_cover_edge_cases(
     assert len(ci_failures) == 2
 
     monkeypatch.setattr(_runner, "ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     assert len(_runner.ci_item_runner(dirs=("tests",), root=repo, env=os.environ)) == 2
 
     monkeypatch.undo()
     monkeypatch.setattr(
-        _runner, "record_item_observations", lambda *a, **kw: "store offline"
+        "livery.workshop._proved.record_item_observations",
+        lambda *a, **kw: "store offline",
     )
     _runner.run_items(
         repo,
@@ -632,7 +640,7 @@ def test_run_items_leaves_unrecorded_item_ran_key_empty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Unrecorded items leave an empty ran key so coverage keys by owner closure."""
-    from livery.workshop import read_ran_items
+    from livery.workshop._proved import read_ran_items
 
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
@@ -668,7 +676,7 @@ def test_run_items_records_unified_fingerprint_for_unrecorded_item_with_fallback
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Unrecorded items with fallback_fingerprint record their unified key K."""
-    from livery.workshop import read_ran_items
+    from livery.workshop._proved import read_ran_items
 
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
@@ -710,7 +718,8 @@ def test_run_items_bounds_shadow_select_by_checkout_time_on_sharded_legs(
     from datetime import UTC, datetime
 
     from livery import git
-    from livery.workshop import ItemSelection, RunContext
+    from livery.workshop import RunContext
+    from livery.workshop._proved import ItemSelection
 
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
@@ -732,8 +741,11 @@ def test_run_items_bounds_shadow_select_by_checkout_time_on_sharded_legs(
         return ItemSelection(selected=tuple(items), skipped=(), reasons={}), ""
 
     monkeypatch.setattr(_runner, "ci_run", lambda: sharded_run)
-    monkeypatch.setattr(_runner, "checkout_time", lambda _r: expected_bound)
-    monkeypatch.setattr(_runner, "shadow_select_items", _fake_shadow)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: sharded_run)
+    monkeypatch.setattr(
+        "livery.workshop._shard.checkout_time", lambda _r: expected_bound
+    )
+    monkeypatch.setattr("livery.workshop._proved.shadow_select_items", _fake_shadow)
     monkeypatch.setattr(
         _runner,
         "_run_one_item",
@@ -755,7 +767,7 @@ def test_run_items_bounds_shadow_select_by_checkout_time_on_sharded_legs(
     def _fail_checkout(_r: Path) -> datetime:
         raise git.GitError("no HEAD")
 
-    monkeypatch.setattr(_runner, "checkout_time", _fail_checkout)
+    monkeypatch.setattr("livery.workshop._shard.checkout_time", _fail_checkout)
     _runner.run_items(
         repo,
         ["tests/test_sharded.py"],
@@ -989,7 +1001,7 @@ def test_pp1_filtered_or_mixed_trigger_items_never_write_proved_green_rows(
         recorded.extend(results)
         return ""
 
-    monkeypatch.setattr(_runner, "record_item_observations", _record)
+    monkeypatch.setattr("livery.workshop._proved.record_item_observations", _record)
 
     # 1. Dry-run / filtering flags disable recording even when record=True.
     for args in (

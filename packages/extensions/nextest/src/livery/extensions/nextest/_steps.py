@@ -16,11 +16,13 @@ import livery.extensions.rust as rust
 import livery.footman as footman
 from livery.extensions.coverage import (
     Reading,
+    build_part,
     demangle,
     demangle_rust_symbol,
     from_llvm_json,
     relativise,
     remove_parts,
+    stored_part,
     within,
     write_part,
 )
@@ -518,7 +520,7 @@ def _collect_rust_coverage(
     cov_bin: Path,
     cxxfilt_bin: Path | None,
     partition: Sequence[str] = (),
-) -> None:
+) -> dict[str, bytes]:
     """Merge ``.profraw`` files per binary, export via ``llvm-cov``, and write parts."""
     crate_map = _crate_to_package(scoped)
     suites = _list_test_suites(root, cargo, pkg_flags, env, crate_map, partition)
@@ -543,10 +545,13 @@ def _collect_rust_coverage(
                 "cargo nextest run left no .profraw under"
                 f" {PROFRAW_REL.as_posix()}; verify -C instrument-coverage is active"
             )
+        empty_parts: dict[str, bytes] = {}
         for pkg in scoped:
             write_part(root, pkg.path, {}, "llvm")
+            raw_empty = build_part(root, pkg.path, {}, "llvm")
+            empty_parts[pkg.path] = stored_part(raw_empty, source=pkg.path)
             print(f"  {pkg.name}: coverage: 0 file(s) measured by llvm-cov")
-        return
+        return empty_parts
 
     matched = _match_profdatas_to_suites(root, profdata_bin, profdatas, suites)
     if doc_raws:
@@ -581,21 +586,47 @@ def _collect_rust_coverage(
         for filename, reading in readings.items():
             bucket.setdefault(filename, Reading()).add(reading)
 
+    out_parts: dict[str, bytes] = {}
     for pkg in scoped:
         kept = within(relativise(pkg_readings.get(pkg.path, {}), root), pkg)
         write_part(root, pkg.path, kept, "llvm")
+        raw_part = build_part(root, pkg.path, kept, "llvm")
+        out_parts[pkg.path] = stored_part(raw_part, source=pkg.path)
         print(f"  {pkg.name}: coverage: {len(kept)} file(s) measured by llvm-cov")
+    return out_parts
 
 
-def run_nextest(step: StepInput) -> UnitResult:
-    """Run ``cargo nextest run --locked`` and library doctests over scoped packages."""
-    root = Path(str(answer("workshop.workspace-dir")))
+def _scoped_crates(root: Path, step: StepInput) -> tuple[_RustPkg, ...]:
+    """Read the step's packages that own a crate.
+
+    The workspace's own tests hold the root's extensions, so they are in
+    the step's scope while the root lists rust, and they own no crate.
+    """
     raw_scoped = step.config.get("scoped_packages")
-    scoped = tuple(
+    scoped = (
         _pkg_from_data(root, item)
         for item in (raw_scoped if isinstance(raw_scoped, list) else ())
         if isinstance(item, Mapping)
     )
+    return tuple(
+        pkg
+        for pkg in scoped
+        if (pkg.directory / "Cargo.toml").is_file()
+        or any(pkg.directory.glob("crates/*/Cargo.toml"))
+    )
+
+
+def discover_nextest_units(step: StepInput) -> tuple[str, ...]:
+    """Enumerate scoped Rust package suite units for ``test.nextest``."""
+    root = Path(str(answer("workshop.workspace-dir")))
+    scoped = _scoped_crates(root, step)
+    return tuple(pkg.path for pkg in scoped if pkg.path)
+
+
+def run_nextest(step: StepInput) -> tuple[UnitResult, ...] | UnitResult:
+    """Run ``cargo nextest run --locked`` and library doctests over scoped packages."""
+    root = Path(str(answer("workshop.workspace-dir")))
+    scoped = _scoped_crates(root, step)
     if not scoped:
         return UnitResult(unit=step.target, status="skipped")
 
@@ -685,9 +716,10 @@ def run_nextest(step: StepInput) -> UnitResult:
                 doc_detail = f"{doc_res.stdout_text}{doc_res.stderr_text}".strip()
                 fail(f"cargo test --doc exited {doc_res.exit_code}:\n{doc_detail}")
 
+    cov_parts: dict[str, bytes] = {}
     if measured:
         assert profdata_bin is not None and cov_bin is not None
-        _collect_rust_coverage(
+        cov_parts = _collect_rust_coverage(
             root,
             scoped,
             cargo,
@@ -700,4 +732,16 @@ def run_nextest(step: StepInput) -> UnitResult:
             cxxfilt_bin,
             partition,
         )
-    return UnitResult(unit=step.target, status="ok", reads=reads_meta)
+    results: list[UnitResult] = []
+    for idx, pkg in enumerate(scoped):
+        unit_name = pkg.path or step.target
+        parts_map = {"coverage": cov_parts[pkg.path]} if pkg.path in cov_parts else {}
+        results.append(
+            UnitResult(
+                unit=unit_name,
+                status="ok",
+                reads=reads_meta if idx == 0 else {},
+                parts=parts_map,
+            )
+        )
+    return tuple(results)

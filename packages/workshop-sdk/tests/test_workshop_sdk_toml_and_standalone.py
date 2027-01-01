@@ -96,8 +96,14 @@ def test_is_host_bound_and_vfs_toml_helpers() -> None:
         def list_dir(self, relpath: str) -> tuple[DirEntry, ...]:
             return self._inner.list_dir(relpath)
 
-        def answer(self, query: str, target: str) -> Any:
-            return self._inner.answer(query, target)
+        def answer(
+            self,
+            query: str,
+            target: str,
+            *,
+            payload: Mapping[str, Any] | None = None,
+        ) -> Any:
+            return self._inner.answer(query, target, payload=payload)
 
         def exec_tool(self, request: ExecRequest) -> ExecResult:
             return self._inner.exec_tool(request)

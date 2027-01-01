@@ -16,29 +16,30 @@ from livery.footman import Failed
 from livery.git import _objects
 from livery.strongroom import cbor
 from livery.workshop import (
-    HERMETIC_RING_LIMIT,
     Footprint,
-    HermeticDescriptor,
-    HermeticToolInfo,
     PhaseContext,
     _env_tasks,
     _narrowing_report,
     _proved,
     _store_tasks,
-    decode_footprint_cbor,
-    diff_hermetic_descriptors,
     discover_packages,
-    encode_footprint_cbor,
-    explain_item_hermetic_diffs,
-    hermetic_blob_name,
-    hermetic_matches,
     hermetic_step_env,
 )
 from livery.workshop import (
     test_item_env as build_test_item_env,
 )
 from livery.workshop._ci_context import RunContext
+from livery.workshop._footprint import decode_footprint_cbor, encode_footprint_cbor
 from livery.workshop._local_strongroom import ProofStore
+from livery.workshop._proved import (
+    HERMETIC_RING_LIMIT,
+    HermeticDescriptor,
+    HermeticToolInfo,
+    diff_hermetic_descriptors,
+    explain_item_hermetic_diffs,
+    hermetic_blob_name,
+    hermetic_matches,
+)
 from livery.workshop._steps import PACKAGE, StepRecord
 from livery.workshop._words import Words
 

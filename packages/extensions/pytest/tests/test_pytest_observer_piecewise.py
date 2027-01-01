@@ -10,11 +10,11 @@ import livery.footman as footman
 from livery.extensions.pytest import _layout, _observer
 from livery.workshop import (
     ItemReadSet,
-    footprint_matches,
     open_toml,
     read_toml_section,
     workspace_piece_digesters,
 )
+from livery.workshop._footprint import footprint_matches
 
 
 def _fresh_observer(root: Path, out_dir: Path) -> _observer._ProcessObserver:

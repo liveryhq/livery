@@ -2227,7 +2227,14 @@ class _Reader:
         from dataclasses import replace
 
         from livery.workshop._phases import ISOLATED, PACKAGE_LEVEL
-        from livery.workshop._steps import NONE, PACKAGE, PACKAGES, PATHS, WORKSPACE
+        from livery.workshop._steps import (
+            NONE,
+            PACKAGE,
+            PACKAGES,
+            PATHS,
+            UNIT,
+            WORKSPACE,
+        )
 
         where = (*prefix, phase, step)
         if "before-venv" in entry and phase != "sync":
@@ -2276,7 +2283,7 @@ class _Reader:
         else:
             narrowing = (
                 PACKAGES
-                if record.scope == WORKSPACE
+                if record.scope in (WORKSPACE, UNIT)
                 and (record.inputs is None or bool(record.extensions))
                 else NONE
             )
@@ -2310,19 +2317,41 @@ class _Reader:
         ``step`` sets the step's own fields after.
         """
         from livery.workshop._fragment_engine import verify_step_fragments
-        from livery.workshop._steps import Option, StepRecord
+        from livery.workshop._steps import UNIT, Option, StepRecord, UnitsQuery
 
         inputs = (
             self.inputs(entry["inputs"], (*where, "inputs"))
             if "inputs" in entry
             else None
         )
+        raw_scope = str(entry.get("scope", "workspace"))
+        raw_units = entry.get("units")
+        resolved_units: Any = None
+        if isinstance(raw_units, str):
+            resolved_units = self.reference(raw_units, (*where, "units"))
+        elif isinstance(raw_units, dict):
+            query_name = str(raw_units.get("query", "")).strip()
+            if not query_name:
+                raise self.refuse(
+                    (*where, "units", "query"),
+                    "must name a declared package-level query",
+                )
+            resolved_units = UnitsQuery(
+                query=query_name,
+                batch=bool(raw_units.get("batch", False)),
+            )
+        if raw_scope == UNIT and resolved_units is None:
+            raise self.refuse(
+                (*where, "units"),
+                "is required when scope = 'unit': module:function or"
+                " { query = '<name>' }",
+            )
         step_name = f"{phase}.{step}"
         record = StepRecord(
             step,
             phase,
             run,
-            scope=str(entry.get("scope", "workspace")),
+            scope=raw_scope,
             fix=fix,
             words=words,
             extensions=tuple(str(name) for name in entry.get("extensions", ())),
@@ -2331,6 +2360,7 @@ class _Reader:
             dependency_surface=str(entry.get("dependency-surface", "source")),
             platform_independent=bool(entry.get("platform-independent", False)),
             before_venv=bool(entry.get("before-venv", False)),
+            units=resolved_units,
             after=tuple(entry.get("after", ())),
             before=tuple(entry.get("before", ())),
             extension=self.extension,

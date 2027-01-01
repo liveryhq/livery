@@ -24,6 +24,7 @@ dependencies = [
     # file, the closure of a suite, and the user who accepts a mark.
     "livery-git>=0.7.4,<0.8.0a0",
     "livery-workshop>=0.24.0,<0.25.0a0",
+    "livery-workshop-sdk>=0.1.0,<0.2.0a0",
     # The coverage pages highlight each file's source with Pygments,
     # imported when the pages are drawn. The floor is the lock's.
     "pygments>=2.21.0",
@@ -41,6 +42,7 @@ test = [
     "livery-extensions-conan>=0.4.0,<0.5.0a0",
     "livery-extensions-pytest>=0.9.0,<0.10.0a0",
     "livery-extensions-python>=0.8.0,<0.9.0a0",
+    "livery-strongroom>=0.6.5,<0.7.0a0",
 ]
 
 [dependency-groups]
