@@ -24,6 +24,7 @@ from extensions_nanobind_workspace import (
 from livery import git
 from livery.extensions.conan import _package as _conan
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop import _publish
 from livery.workshop._packages import Package
 from livery.workshop._publish import publish_release
@@ -50,14 +51,12 @@ class _Ledger:
         return tuple(sorted(self.served.get(name, set())))
 
 
-@pytest.fixture
-def cross_train(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A squashed release of the library and its extension."""
-    origin = tmp_path / "origin.git"
+def _build_cross_train(base: Path) -> None:
+    origin = base / "origin.git"
     origin.mkdir()
     _git(origin, "init", "--bare", "--initial-branch=main")
-    root = tmp_path / "ws"
-    _git(tmp_path, "clone", str(origin), "ws")
+    root = base / "ws"
+    _git(base, "clone", str(origin), "ws")
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["cmake", "conan", "nanobind"]\n'
     )
@@ -107,6 +106,13 @@ def cross_train(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "-m",
         f"Changelog-At: {sha}",
     )
+
+
+@pytest.fixture
+def cross_train(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A squashed release of the library and its extension."""
+    seeded(_build_cross_train, tmp_path)
+    root = tmp_path / "ws"
     monkeypatch.setattr("livery.workshop._publish.PROBE_POLL", 0.01, raising=False)
     monkeypatch.setenv("CONAN_REMOTE_URL", str(tmp_path / "share"))
     return root

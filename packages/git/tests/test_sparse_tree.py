@@ -10,9 +10,9 @@ from dulwich.objects import Blob, Commit, ObjectID, RawObjectID, Tree
 from dulwich.repo import Repo
 
 from git_seeds import IDENTITY, run_git
-from git_spawns import counting_spawns
 from livery import git
 from livery.git import _objects
+from livery.git.testing import counting_spawns
 
 
 def _init_repo(path: Path) -> Path:

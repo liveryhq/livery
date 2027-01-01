@@ -904,6 +904,20 @@ def has_remote(root: Path, name: str = "origin") -> bool:
     )
 
 
+def holds_commit(root: Path, sha: str) -> bool:
+    """Whether this clone holds the commit whose full *sha* is given.
+
+    Read without a git process. Anything but the full sha of a commit,
+    a tag's or a tree's included, is False. A partial clone fetches
+    nothing for the answer.
+
+    Raises:
+        GitError: When *root* is not in a repository.
+    """
+    with _opened(root) as repo:
+        return _objects.holds_commit(repo, sha.encode())
+
+
 def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
     """Whether *ancestor* reaches *descendant* in this clone.
 

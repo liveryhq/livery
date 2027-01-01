@@ -54,6 +54,7 @@ from livery.forge import (
     Repository,
 )
 from livery.forge.testing import FakeForge
+from livery.git.testing import counting_spawns, seeded
 from livery.workshop import Verdict, read_batch_provenance
 from livery.workshop._governance import (
     collect_extension_governance,
@@ -1224,12 +1225,12 @@ def test_batched_tick_is_idempotent_across_restarts() -> None:
 # --- 2. Pure-git GitBatchBuilder, consumer-repo .workshop-rendered healing ---
 
 
-def _init_git_repo_with_remote(tmp_path: Path) -> tuple[Path, Path]:
-    bare = tmp_path / "origin.git"
+def _build_git_repo_with_remote(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir(parents=True)
     git.run(bare, "init", "--bare", "-b", "main")
-    work = tmp_path / "work"
-    git.run(tmp_path, "clone", str(bare), str(work))
+    work = base / "work"
+    git.run(base, "clone", str(bare), str(work))
     git.run(work, "config", "user.name", "Test")
     git.run(work, "config", "user.email", "test@example.com")
     (work / "base.txt").write_text("base\n", encoding="utf-8")
@@ -1241,6 +1242,12 @@ def _init_git_repo_with_remote(tmp_path: Path) -> tuple[Path, Path]:
     git.run(work, "add", "-A")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_git_repo_with_remote(tmp_path: Path) -> tuple[Path, Path]:
+    seeded(_build_git_repo_with_remote, tmp_path)
+    bare = tmp_path / "origin.git"
+    work = tmp_path / "work"
     return bare, work
 
 
@@ -1276,13 +1283,16 @@ def test_git_batch_builder_pure_synthesis_conflicts_and_state_store(
     index_before = (work / ".git" / "index").read_bytes()
 
     builder = GitBatchBuilder(work)
-    synth = builder.synthesize(
-        base_sha,
-        (
-            BatchMember(1, sha_a, "feat/a", "feat: a"),
-            BatchMember(2, sha_b, "feat/b", "feat: b"),
-        ),
-    )
+    with counting_spawns() as spawned:
+        synth = builder.synthesize(
+            base_sha,
+            (
+                BatchMember(1, sha_a, "feat/a", "feat: a"),
+                BatchMember(2, sha_b, "feat/b", "feat: b"),
+            ),
+        )
+    # Every commit is here already, which takes no process to see.
+    assert spawned["git cat-file"] == spawned["git fetch"] == 0
     assert isinstance(synth, SynthesizedBatch)
     assert len(synth.members) == 2
     assert all(len(m.expected_tree) == 40 for m in synth.members)

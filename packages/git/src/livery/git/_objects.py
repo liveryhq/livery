@@ -50,6 +50,7 @@ from dulwich.repo import Repo
 import livery.tools as tools
 
 _SHA = re.compile(r"^[0-9a-f]{4,40}$")
+_FULL_SHA = re.compile(rb"[0-9a-f]{40}")
 _TRUTHY_CONFIG = frozenset({"true", "yes", "on", "1"})
 
 #: How long, in seconds, a ref write waits for a lock file another
@@ -144,6 +145,16 @@ def opened(root: Path) -> Generator[Repo]:
 def holds(repo: Repo, sha: bytes) -> bool:
     """Whether the object store has the object *sha* names."""
     return ObjectID(sha) in repo.object_store
+
+
+def holds_commit(repo: Repo, sha: bytes) -> bool:
+    """Whether the object store has the commit whose full *sha* is given."""
+    if not _FULL_SHA.fullmatch(sha):
+        return False
+    try:
+        return isinstance(repo[ObjectID(sha)], Commit)
+    except KeyError:
+        return False
 
 
 def promisor_remote(repo: Repo) -> str:

@@ -73,10 +73,6 @@ def _git_env() -> dict[str, str]:
 def _init_git(root: Path) -> None:
     env = _git_env()
     git.run(root, "init", "-q", "--initial-branch=main", env=env)
-    git.run(root, "config", "user.name", "Test", env=env)
-    git.run(root, "config", "user.email", "test@acme.invalid", env=env)
-    git.run(root, "config", "commit.gpgsign", "false", env=env)
-    git.run(root, "config", "tag.gpgsign", "false", env=env)
 
 
 def _commit_all(root: Path, message: str = "chore: init") -> str:

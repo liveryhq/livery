@@ -14,6 +14,7 @@ from livery.extensions.coverage import _leg as cov_leg
 from livery.extensions.coverage import _record as cov_record
 from livery.extensions.coverage import _union as cov_union
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop import (
     LegScope,
     RunContext,
@@ -23,17 +24,14 @@ from livery.workshop import (
 from livery.workshop._shard import write_plan_meta
 
 
-def _make_routed_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
-    bare = tmp_path / "origin.git"
+def _build_routed_repo(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
-    git.run(work, "config", "user.name", "Test User")
-    git.run(work, "config", "user.email", "test@example.com")
-    git.run(work, "config", "commit.gpgsign", "false")
     git.run(work, "remote", "add", "origin", str(bare))
 
     (work / "workshop.toml").write_text(
@@ -73,8 +71,11 @@ def _make_routed_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
-    store = dataclasses.replace(state_store(work), in_ci=True)
-    return work, store
+
+
+def _make_routed_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    work = seeded(_build_routed_repo, tmp_path) / "work"
+    return work, dataclasses.replace(state_store(work), in_ci=True)
 
 
 def _stored_unit_for(
@@ -284,17 +285,14 @@ def test_combine_union_with_disjoint_optional_runner_and_absent_carry(
         cov_union.combine_union(work, pkgs)
 
 
-def _make_test_routes_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
-    bare = tmp_path / "origin.git"
+def _build_test_routes_repo(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
-    git.run(work, "config", "user.name", "Test User")
-    git.run(work, "config", "user.email", "test@example.com")
-    git.run(work, "config", "commit.gpgsign", "false")
     git.run(work, "remote", "add", "origin", str(bare))
 
     (work / "workshop.toml").write_text(
@@ -350,8 +348,11 @@ def _make_test_routes_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
-    store = dataclasses.replace(state_store(work), in_ci=True)
-    return work, store
+
+
+def _make_test_routes_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    work = seeded(_build_test_routes_repo, tmp_path) / "work"
+    return work, dataclasses.replace(state_store(work), in_ci=True)
 
 
 def _stored_item_unit(
@@ -560,9 +561,6 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
     work = tmp_path / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
-    git.run(work, "config", "user.name", "Test User")
-    git.run(work, "config", "user.email", "test@example.com")
-    git.run(work, "config", "commit.gpgsign", "false")
     git.run(work, "remote", "add", "origin", str(bare))
 
     (work / "workshop.toml").write_text(

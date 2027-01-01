@@ -14,6 +14,7 @@ import pytest
 from livery import git
 from livery.footman import Failed
 from livery.git import _objects
+from livery.git.testing import seeded
 from livery.strongroom import cbor
 from livery.workshop import (
     Footprint,
@@ -55,12 +56,12 @@ def _git(cwd: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
-def _init_repo_with_origin(tmp_path: Path) -> tuple[Path, git.StateStore]:
-    origin = tmp_path / "origin.git"
+def _build_repo_with_origin(base: Path) -> None:
+    origin = base / "origin.git"
     origin.mkdir(parents=True)
     _git(origin, "init", "--bare", "-q", "--initial-branch=main")
-    work = tmp_path / "work"
-    _git(tmp_path, "clone", "-q", str(origin), str(work))
+    work = base / "work"
+    _git(base, "clone", "-q", str(origin), str(work))
     _git(work, "config", "user.name", "Tester")
     _git(work, "config", "user.email", "tester@example.invalid")
     (work / "workshop.toml").write_text(
@@ -84,6 +85,11 @@ def _init_repo_with_origin(tmp_path: Path) -> tuple[Path, git.StateStore]:
     _git(work, "add", ".")
     _git(work, "commit", "-q", "-m", "init")
     _git(work, "push", "-q", "-u", "origin", "main")
+
+
+def _init_repo_with_origin(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    seeded(_build_repo_with_origin, tmp_path)
+    work = tmp_path / "work"
     store = git.StateStore(
         work,
         in_ci=True,

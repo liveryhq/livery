@@ -79,6 +79,56 @@ or `info/exclude`. The session's end removes the directory; a killed
 session leaves it in the temporary folder.
 `-p no:livery-git-isolation` turns the plugin off for one session.
 
+## Repositories for tests
+
+`livery.git.testing.seeded(build, destination)` gives a test repositories of
+its own without running git for them. `build` is a function that makes files and
+repositories under the directory it gets. It runs once in the process, and every
+call copies what it made into `destination`:
+
+```python
+from pathlib import Path
+
+from livery import git
+from livery.git.testing import seeded
+
+
+def _project(base: Path, *, files: int = 1) -> None:
+    git.run(base, "init", "--bare", "-b", "main", "origin.git")
+    git.run(base, "clone", str(base / "origin.git"), "work")
+    for number in range(files):
+        (base / "work" / f"{number}.txt").write_text("text\n")
+    git.run(base / "work", "add", ".")
+    git.run(base / "work", "commit", "-m", "init")
+    git.run(base / "work", "push", "-u", "origin", "main")
+
+
+def test_a_clean_clone(tmp_path: Path) -> None:
+    seeded(_project, tmp_path, files=2)
+    assert git.run(tmp_path / "work", "status", "--porcelain") == ""
+```
+
+A remote that names the built directory names the copy's own origin, so a push
+from one test never reaches another test. Other options run `build` again. A
+function that reads the variables of a function around it is refused, and so is
+one that makes a linked worktree.
+
+`livery.git.testing.counting_spawns()` counts the processes a block starts, by
+program and by git subcommand, so a test can pin what one call costs:
+
+```python
+from pathlib import Path
+
+from livery import git
+from livery.git.testing import counting_spawns
+
+
+def test_the_head_takes_one_git_at_most(repository: Path) -> None:
+    with counting_spawns() as spawned:
+        git.head_sha(repository)
+    assert spawned["git"] <= 1
+```
+
 ## The state store
 
 JSON rows on git refs, in a namespace a default clone or fetch never

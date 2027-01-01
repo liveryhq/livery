@@ -37,6 +37,7 @@ SOURCES = {
     "livery.ci": "packages/ci/src/livery/ci",
     "livery.footman": "packages/footman/src/livery/footman",
     "livery.forge": "packages/forge/src/livery/forge",
+    "livery.git": "packages/git/src/livery/git",
     "livery.os": "packages/python/os/src/livery/os",
     "livery.strongroom": "packages/strongroom/src/livery/strongroom",
     "livery.workshop": "packages/workshop/src/livery/workshop",

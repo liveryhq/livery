@@ -11,18 +11,14 @@ from typing import Any
 import pytest
 
 from extensions_coverage_meter import fold, part, stored_unit
-from extensions_coverage_seeds import (  # noqa: F401
-    Seeds,
-    _seed_home,
-    pushed,
-    seed_copier,
-)
+from extensions_coverage_seeds import pushed
 from livery import git
 from livery.extensions.coverage import _floors as coverage_floors
 from livery.extensions.coverage import _leg as coverage_leg
 from livery.extensions.coverage import _record as coverage_record
 from livery.extensions.coverage import _union as coverage_union
 from livery.extensions.coverage._format import FORMAT
+from livery.git.testing import seeded
 from livery.workshop import LegScope, Package, _ci_context, _proved, _steps
 from livery.workshop._footprint import file_digest
 from livery.workshop._packages import Edge
@@ -95,8 +91,8 @@ def _build(base: Path) -> None:
 
 
 @pytest.fixture
-def work(seeds: Seeds) -> Path:
-    return seeds("b6-workspace", _build) / "work"
+def work(tmp_path: Path) -> Path:
+    return seeded(_build, tmp_path) / "work"
 
 
 @pytest.fixture

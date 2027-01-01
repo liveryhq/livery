@@ -1,23 +1,21 @@
 """Count the processes a block starts, for the tests that pin a process budget.
 
-A store read or write must cost a fixed handful of git processes
-whatever the series holds; a test that pins the count keeps a per-row
-process from creeping back in. This is not a conftest, for the reason
-`workshop_seeds` gives: footman's suite already has one of that name.
+A read or a write costs a fixed number of git processes, however much it
+covers. A test that pins the count fails when a change adds one per row.
 """
 
 from __future__ import annotations
 
 import subprocess
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from os.path import basename
 from typing import Any
 
 
 @contextmanager
-def counting_spawns() -> Iterator[Counter[str]]:
+def counting_spawns() -> Generator[Counter[str]]:
     """Count every process started inside the block, by program and git subcommand.
 
     ``counts["git"]`` is every git; ``counts["git fetch"]`` the fetches,

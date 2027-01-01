@@ -11,12 +11,12 @@ import pytest
 from livery import git
 from livery.extensions.workflow._submit import prepare
 from livery.footman import Failed
+from livery.git.testing import counting_spawns, seeded
 from livery.workshop import _stack
 from livery.workshop._packages import discover_packages
 from livery.workshop._rebase import rebase
 from livery.workshop._sync import bring_current, sweep_residue
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
-from workshop_spawns import counting_spawns
 
 _FAILURES = (SystemExit, Failed)
 
@@ -1010,14 +1010,19 @@ def test_integrate_matches_the_lock_when_the_move_touched_it(
 _IGNORED = "__pycache__/\ndist/\n*.env.local\n"
 
 
-def _repository(tmp_path: Path) -> Path:
-    """A repository with one commit, ignoring bytecode, built wheels and secrets."""
-    root = tmp_path / "repository"
+def _build_repository(base: Path) -> None:
+    root = base / "repository"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
     (root / ".gitignore").write_text(_IGNORED)
     _git(root, "add", ".")
     _git(root, "commit", "-q", "-m", "chore: ignore")
+
+
+def _repository(tmp_path: Path) -> Path:
+    """A repository with one commit, ignoring bytecode, built wheels and secrets."""
+    seeded(_build_repository, tmp_path)
+    root = tmp_path / "repository"
     return root
 
 
@@ -1208,7 +1213,7 @@ def test_the_sync_sweeps_before_anything_discovers_packages(
 
 
 def test_the_stack_is_read_without_a_process(seeds: Seeds) -> None:
-    from workshop_spawns import counting_spawns
+    from livery.git.testing import counting_spawns
 
     clone, _origin = _rig(seeds)
     head = git.head_sha(clone)

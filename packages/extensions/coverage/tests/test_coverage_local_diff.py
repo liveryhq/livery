@@ -24,6 +24,7 @@ from livery.extensions.coverage._format import (
     Merged,
 )
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop import discover_packages
 
 _GIT_ENV = {
@@ -63,13 +64,11 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _seed_workspace(tmp_path: Path, *, with_dependent: bool = False) -> Path:
-    bare = tmp_path / "origin.git"
-    bare.mkdir(parents=True, exist_ok=True)
-    _git(bare, "init", "--bare", "-q", "-b", "main")
-    work = tmp_path / "work"
-    _git(tmp_path, "clone", "-q", str(bare), str(work))
-    _git(work, "config", "commit.gpgsign", "false")
+def _build_workspace(base: Path, *, with_dependent: bool) -> None:
+    bare = base / "origin.git"
+    _git(base, "init", "--bare", "-q", "-b", "main", str(bare))
+    work = base / "work"
+    _git(base, "clone", "-q", str(bare), str(work))
     (work / "workshop.toml").write_text(
         '[workspace]\nextensions = ["python", "pytest", "coverage"]\n',
         encoding="utf-8",
@@ -113,7 +112,10 @@ def _seed_workspace(tmp_path: Path, *, with_dependent: bool = False) -> Path:
     _git(work, "commit", "-qm", "seed")
     _git(work, "push", "-qu", "origin", "main")
     _git(work, "checkout", "-qb", "feat/demo")
-    return work
+
+
+def _seed_workspace(tmp_path: Path, *, with_dependent: bool = False) -> Path:
+    return seeded(_build_workspace, tmp_path, with_dependent=with_dependent) / "work"
 
 
 # --- 1. Guaranteed CI failures fail locally with actionable hints -------------

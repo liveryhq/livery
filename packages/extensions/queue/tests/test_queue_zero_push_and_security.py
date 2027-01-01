@@ -29,6 +29,7 @@ from livery.extensions.queue._post_merge import (
 )
 from livery.forge import Label, Protection, RepoConfig, Run
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop import _proved
 from livery.workshop._governance import (
     SECURITY_SENSITIVE_LABEL,
@@ -44,13 +45,12 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _init_git_repo(tmp_path: Path) -> tuple[Path, Path]:
-    """Create a bare origin + local clone with a minimal workshop.toml."""
-    origin = tmp_path / "origin.git"
+def _build_git_repo(base: Path) -> None:
+    origin = base / "origin.git"
     origin.mkdir()
     _git(origin, "init", "--bare", "--initial-branch=main")
-    root = tmp_path / "ws"
-    _git(tmp_path, "clone", str(origin), "ws")
+    root = base / "ws"
+    _git(base, "clone", str(origin), "ws")
     _git(root, "config", "user.name", "Test")
     _git(root, "config", "user.email", "test@example.invalid")
     _git(root, "config", "commit.gpgsign", "false")
@@ -64,6 +64,13 @@ def _init_git_repo(tmp_path: Path) -> tuple[Path, Path]:
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore: seed")
     _git(root, "push", "-u", "origin", "main")
+
+
+def _init_git_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a bare origin + local clone with a minimal workshop.toml."""
+    seeded(_build_git_repo, tmp_path)
+    origin = tmp_path / "origin.git"
+    root = tmp_path / "ws"
     return origin, root
 
 

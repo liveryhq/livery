@@ -16,6 +16,7 @@ import pytest
 
 from extensions_python_workspace import skip_unless_installed
 from livery.extensions.python._backend import plugin_reaches
+from livery.git.testing import seeded
 from livery.workshop import Changes
 
 #: The members pytest runs over in the workspace below: every python
@@ -53,16 +54,9 @@ def _write(directory: Path, *files: str) -> None:
         path.write_text("x = 1\n")
 
 
-@pytest.fixture
-def work(tmp_path: Path) -> Path:
-    """A committed workspace whose ``host`` member names two pytest plugins.
-
-    Beside it: ``tasks`` names a module under ``footman.tasks`` alone,
-    ``plain`` names none, ``quiet`` turns both pytest steps off, and
-    ``bare`` lists no extension.
-    """
+def _build_work(base: Path) -> None:
     skip_unless_installed("pytest")
-    root = tmp_path / "ws"
+    root = base / "ws"
     root.mkdir()
     (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     host = _member(root, "host", extensions='["python"]', project=HOST_PLUGINS)
@@ -92,6 +86,18 @@ def work(tmp_path: Path) -> Path:
     _git(root, "init", "-q", "--initial-branch=main")
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "chore: seed")
+
+
+@pytest.fixture
+def work(tmp_path: Path) -> Path:
+    """A committed workspace whose ``host`` member names two pytest plugins.
+
+    Beside it: ``tasks`` names a module under ``footman.tasks`` alone,
+    ``plain`` names none, ``quiet`` turns both pytest steps off, and
+    ``bare`` lists no extension.
+    """
+    seeded(_build_work, tmp_path)
+    root = tmp_path / "ws"
     return root
 
 

@@ -35,6 +35,7 @@ from importlib.metadata import version as _distribution_version
 # one private module (such as `_pytest_isolation`) never loads the rest.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from livery.git import testing as testing
     from livery.git._environment import config_environment as config_environment
     from livery.git._environment import identity_environment as identity_environment
     from livery.git._environment import tool_identity as tool_identity
@@ -84,6 +85,7 @@ if TYPE_CHECKING:
     from livery.git._ops import head_message as head_message
     from livery.git._ops import head_sha as head_sha
     from livery.git._ops import head_subject as head_subject
+    from livery.git._ops import holds_commit as holds_commit
     from livery.git._ops import index_paths as index_paths
     from livery.git._ops import integrate as integrate
     from livery.git._ops import is_ancestor as is_ancestor
@@ -248,6 +250,7 @@ __all__ = [
     "head_message",
     "head_sha",
     "head_subject",
+    "holds_commit",
     "identity",
     "identity_environment",
     "index_paths",
@@ -309,6 +312,7 @@ __all__ = [
     "switch_new",
     "tag_dates",
     "tags",
+    "testing",
     "tool_identity",
     "tracking_branches",
     "tracks",
@@ -392,6 +396,7 @@ _EXPORTS: dict[str, str] = {
     "head_body": "livery.git._ops",
     "head_message": "livery.git._ops",
     "head_sha": "livery.git._ops",
+    "holds_commit": "livery.git._ops",
     "head_subject": "livery.git._ops",
     "identity": "livery.git._marks",
     "identity_environment": "livery.git._environment",
@@ -470,6 +475,10 @@ _EXPORTS: dict[str, str] = {
 }
 
 
+#: The public package under the root, imported when its name is first read.
+_PACKAGES = ("testing",)
+
+
 def __getattr__(name: str) -> object:
     """Serve a public name from its module, each time it is read.
 
@@ -478,6 +487,8 @@ def __getattr__(name: str) -> object:
     """
     import importlib
 
+    if name in _PACKAGES:
+        return importlib.import_module(f"livery.git.{name}")
     module = _EXPORTS.get(name)
     if module is None:
         raise AttributeError(f"module 'livery.git' has no attribute {name!r}")

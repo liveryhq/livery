@@ -22,6 +22,7 @@ from livery.extensions.workflow._workflow_state import base_moved_in_paths
 from livery.footman import Failed
 from livery.forge import Repository
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop import release_manifest_path
 from livery.workshop._packages import discover_packages
 from workshop_seeds import member
@@ -49,13 +50,12 @@ def _manifest(mined: str, *members: tuple[str, str]) -> str:
     return json.dumps(payload) + "\n"
 
 
-def _rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, str]:
-    """A release branch mined at main, and a second clone that moves main."""
-    origin = tmp_path / "origin.git"
+def _build_rig(base: Path) -> None:
+    origin = base / "origin.git"
     origin.mkdir()
     _git(origin, "init", "--bare", "--initial-branch=main")
-    root = tmp_path / "ws"
-    _git(tmp_path, "clone", str(origin), "ws")
+    root = base / "ws"
+    _git(base, "clone", str(origin), "ws")
     (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     member(root, "core")
     member(root, "tool")
@@ -63,8 +63,8 @@ def _rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, s
     _git(root, "commit", "-m", "chore: seed")
     _git(root, "push", "-u", "origin", "main")
     mined = _git(root, "rev-parse", "HEAD")
-    other = tmp_path / "other"
-    _git(tmp_path, "clone", str(origin), "other")
+    other = base / "other"
+    _git(base, "clone", str(origin), "other")
     _git(other, "config", "user.email", "t@livery.local")
     _git(other, "config", "user.name", "T")
     _git(root, "checkout", "-b", "workflow/release/core")
@@ -73,6 +73,14 @@ def _rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, s
     manifest_path.write_text(_manifest(mined, ("core", "0.3.0")))
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore(release): the set manifest")
+
+
+def _rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, str]:
+    """A release branch mined at main, and a second clone that moves main."""
+    seeded(_build_rig, tmp_path)
+    root = tmp_path / "ws"
+    mined = _git(root, "rev-parse", "main")
+    other = tmp_path / "other"
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
     )

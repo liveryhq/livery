@@ -12,6 +12,7 @@ import pytest
 from livery.footman import Invocation
 from livery.footman.testing import Runner
 from livery.forge import ForgeError
+from livery.git.testing import seeded
 from livery.workshop import _pr_worktree
 
 
@@ -26,9 +27,8 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _init_repo_with_worktree(tmp_path: Path) -> tuple[Path, Path]:
-    """Create a real git repo at ``main`` and a linked worktree on ``feat/pr-42``."""
-    repo = tmp_path / "repo"
+def _build_repo(base: Path) -> None:
+    repo = base / "repo"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.name", "Test User")
@@ -64,6 +64,10 @@ def _init_repo_with_worktree(tmp_path: Path) -> tuple[Path, Path]:
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "chore: init")
 
+
+def _init_repo_with_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a real git repo at ``main`` and a linked worktree on ``feat/pr-42``."""
+    repo = seeded(_build_repo, tmp_path) / "repo"
     wt = tmp_path / "wt-pr-42"
     _git(repo, "worktree", "add", "-b", "feat/pr-42", str(wt))
     (wt / "marker.txt").write_text("pr 42\n")
