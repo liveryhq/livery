@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import re
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import cast
@@ -426,6 +427,15 @@ def _enclosing_src_dir(root: Path, path: str) -> Path | None:
     return candidate if candidate.is_dir() else None
 
 
+#: What a source must hold to import a private name under another one: a
+#: name that starts with an underscore, then ``as``. A comment or a line
+#: continuation may stand between them. Most sources hold no such pair, and
+#: a parse takes several times as long as this search.
+_PRIVATE_AS = re.compile(
+    rb"(?<![A-Za-z0-9_\x80-\xff])_[^\s\\#,()]*(?:\s|\\|#[^\r\n]*[\r\n])+as\b"
+)
+
+
 def aliased_private_exports_for_dir(src_dir: Path) -> frozenset[str]:
     """Private symbols re-exported under public aliases under *src_dir*."""
     stamps: list[tuple[str, int, int]] = []
@@ -450,7 +460,10 @@ def aliased_private_exports_for_dir(src_dir: Path) -> frozenset[str]:
     aliased: set[str] = set()
     for py_file in py_files:
         try:
-            tree = ast.parse(py_file.read_bytes())
+            source = py_file.read_bytes()
+            if _PRIVATE_AS.search(source) is None:
+                continue
+            tree = ast.parse(source)
         except (OSError, SyntaxError, ValueError):
             continue
         for stmt in iter_compound_stmts(tree.body):

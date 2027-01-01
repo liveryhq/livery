@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.metadata
+import json
+import os
 import subprocess
 import sys
 import threading
@@ -744,3 +746,50 @@ def test_runner_config_pieces_and_run_items_edge_branches(
         tmp_path, ["packages/a/tests/test_ok.py"], max_workers=1, record=False
     )
     assert [o.verdict for o in outcomes] == ["green"]
+
+
+#: A program that frees one cycle and leaves another; each says when it is freed.
+_LEAVES_A_CYCLE = """
+import gc
+import os
+
+
+class Cycle:
+    def __init__(self, name):
+        self.name = name
+        self.own = self
+
+    def __del__(self, write=os.write):
+        write(1, self.name)
+
+
+Cycle(b"searched ")
+gc.collect()
+Cycle(b"left ")
+"""
+
+
+def test_an_observed_process_ends_without_searching_what_it_leaves(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    config = tmp_path / "observer.json"
+    # The process also reports to the run this test is in, where there is one.
+    outer = os.environ.get(_observer.OBSERVER_VARIABLE, "")
+    config.write_text(
+        json.dumps(
+            {"item": "a.py", "out": str(out), "root": str(tmp_path), "outer": outer}
+        ),
+        "utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", _LEAVES_A_CYCLE],
+        env={**os.environ, _observer.OBSERVER_VARIABLE: str(config)},
+        capture_output=True,
+        text=True,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout == "searched "
+    # What it read is on disk all the same.
+    assert len(list(out.glob("proc-*.json"))) == 1

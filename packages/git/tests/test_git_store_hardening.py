@@ -485,13 +485,8 @@ def test_waiting_ref_dir_rmdir_race_and_loose_object_lock_contention(
     monkeypatch.setattr(_objects, "LOCK_WAIT", 0.1)
 
     # 1. _waiting retries transient FileNotFoundError (Linux ENOENT), EINVAL
-    #    (macOS APFS concurrent os.rmdir), and Windows WinError 5 / 32
-    #    (STATUS_DELETE_PENDING / sharing violation on loose ref replace).
-    class _WinPermissionError(PermissionError):
-        def __init__(self, winerror: int, message: str) -> None:
-            super().__init__(errno.EACCES, message)
-            self.winerror = winerror
-
+    #    (macOS APFS concurrent os.rmdir), and on Windows a PermissionError,
+    #    which os.open raises with no winerror for a directory being deleted.
     race_calls = 0
 
     def _transient_rmdir_race() -> str:
@@ -502,13 +497,13 @@ def test_waiting_ref_dir_rmdir_race_and_loose_object_lock_contention(
         if race_calls == 2:
             raise OSError(errno.EINVAL, "Invalid argument")
         if race_calls == 3:
-            raise _WinPermissionError(5, "Access is denied")
-        if race_calls == 4:
-            raise _WinPermissionError(32, "Sharing violation")
+            raise PermissionError(errno.EACCES, "Permission denied")
         return "ok"
 
-    assert _objects._waiting(_transient_rmdir_race) == "ok"
-    assert race_calls == 5
+    with monkeypatch.context() as windows:
+        windows.setattr(_objects, "_ON_WINDOWS", True)
+        assert _objects._waiting(_transient_rmdir_race) == "ok"
+    assert race_calls == 4
 
     # 2. _waiting re-raises FileNotFoundError once LOCK_WAIT is exhausted, and
     #    re-raises unrelated OSErrors immediately without waiting.
@@ -525,6 +520,7 @@ def test_waiting_ref_dir_rmdir_race_and_loose_object_lock_contention(
         non_retryable_calls += 1
         raise PermissionError(errno.EACCES, "permission denied")
 
+    monkeypatch.setattr(_objects, "_ON_WINDOWS", False)
     with pytest.raises(PermissionError, match="permission denied"):
         _objects._waiting(_unrelated_oserror)
     assert non_retryable_calls == 1

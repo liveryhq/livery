@@ -13,6 +13,7 @@ and top-level import names without importing ``pathlib``, ``dataclasses``,
 from __future__ import annotations
 
 import atexit
+import gc
 import json
 import os
 import sys
@@ -1218,6 +1219,10 @@ def start() -> bool:
     if allowed := _strings(configs[0].get("allowed_repo_prefixes")):
         _prune_sys_path(observers[0]._root_cmp, observers[0]._root_prefix_cmp, allowed)
     _ACTIVE = True
+    # Registered first, so it runs last. The interpreter's last act is to
+    # search everything still loaded for cycles to free, which takes tenths of
+    # a second in a pytest process, and the process is about to give it all back.
+    atexit.register(gc.freeze)
     for observer in observers:
         observer.write_alive()
     _install_stat_hooks(observers)
