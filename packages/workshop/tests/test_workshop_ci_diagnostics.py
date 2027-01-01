@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform
 import subprocess
 from pathlib import Path
 
@@ -67,7 +68,9 @@ def _sha(path: Path) -> str:
 
 
 def _platform(os_name: str = "ubuntu-latest") -> _proved.Platform:
-    return _proved.Platform(os=os_name, image="ubuntu24:20261201.1", python="3.14.6")
+    return _proved.Platform(
+        os=os_name, image="ubuntu24:20261201.1", python=platform.python_version()
+    )
 
 
 def _write_pkg(

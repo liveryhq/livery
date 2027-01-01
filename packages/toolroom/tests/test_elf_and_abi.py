@@ -32,6 +32,7 @@ from livery.toolroom import (
     Record,
     RecordError,
     Requirement,
+    UnpackError,
     artifact_format,
     glibc_version,
     host_key,
@@ -368,6 +369,22 @@ def test_host_key_live_probe_and_glibc_version(
     assert glibc_version() == ""
 
 
+def test_a_zstd_archive_names_the_python_it_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    known = {k: v for k, v in tarfile.TarFile.OPEN_METH.items() if k != "zst"}
+    monkeypatch.setattr(tarfile.TarFile, "OPEN_METH", known)
+    for suffix in (".tar.zst", ".tzst"):
+        archive = tmp_path / f"sample{suffix}"
+        archive.write_bytes(b"any bytes")
+        with pytest.raises(UnpackError, match=r"reads from version 3\.14") as caught:
+            unpack(archive, tmp_path / "out")
+        assert caught.value.code == "unsupported_archive"
+
+
+@pytest.mark.skipif(
+    "zst" not in tarfile.TarFile.OPEN_METH, reason="tarfile reads zstd from 3.14"
+)
 def test_tar_zst_and_tzst_unpack(tmp_path: Path) -> None:
     from typing import cast
 

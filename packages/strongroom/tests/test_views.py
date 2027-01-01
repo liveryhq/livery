@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from livery.strongroom import _rungs
+from livery.strongroom import _rungs, _views
 from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._annotation import Annotation, AnnotationRule
 from livery.strongroom._formats._escape import escape_name
@@ -43,6 +43,16 @@ from livery.strongroom._views import (
 )
 
 # 1. Refusals first.
+
+
+class _OsNamed:
+    """The `os` module under another `os.name`, for one module to import."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, attribute: str) -> Any:
+        return getattr(os, attribute)
 
 
 def test_view_and_annotation_refusals(tmp_path: Path) -> None:
@@ -322,7 +332,9 @@ def test_packed_view_skips_extracted_and_windows_refs_clone_and_hardlink(
         ),
     )
     loose_d = loose_eng.put(blob_bytes)
-    monkeypatch.setattr(os, "name", "nt")
+    # Only the module under test sees "nt": before 3.14 pathlib reads os.name
+    # at each Path(), and cannot build a Windows path here.
+    monkeypatch.setattr(_views, "os", _OsNamed("nt"))
     monkeypatch.setattr(
         _rungs,
         "CLONE",
