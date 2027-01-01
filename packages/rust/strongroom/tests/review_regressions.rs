@@ -19,9 +19,9 @@ use livery_strongroom::internals::pad_len_8;
 use livery_strongroom::{
     Algorithm, CollectOptions, CompactOptions, Digest, DurabilityMode, Encoding, EntryKind,
     ExportOptions, FillPolicy, FolderSource, HistoryMode, KIND_HINT_BLOB, MAGIC_PACK, MergeMode,
-    MutationMode, Namespace, NamespaceConfig, ObjectState, PACK_HEADER_SIZE, Profile,
+    MergeOptions, MutationMode, Namespace, NamespaceConfig, ObjectState, PACK_HEADER_SIZE, Profile,
     RefCommitOptions, RefExpect, Source, StatusOptions, StoragePolicy, Store, StoreOptions,
-    Subject, SubjectKind, SweepOptions, Tree, TreeEntry, Version, ViewOptions,
+    Subject, SubjectKind, SweepOptions, Tree, TreeEntry, Version, ViewOptions, WriteBatch,
     compute_digest_bytes, diff3_text_merge,
 };
 
@@ -1674,4 +1674,96 @@ fn a_commit_that_moved_the_head_succeeds_when_its_history_cut_cannot_be_written(
     assert!(cut.is_dir(), "the cut must have had this name");
     assert_ne!(first, second);
     commit(b"three").unwrap();
+}
+
+/// The names and contents of the files of a directory.
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+/// Stage a version of a directory with one-line files, and return it.
+fn stage_version(batch: &mut WriteBatch<'_>, files: &[(&str, &str)], parents: &[Digest]) -> Digest {
+    let entries = files
+        .iter()
+        .map(|(name, text)| {
+            let blob = batch.put(text.as_bytes()).unwrap();
+            TreeEntry::blob(*name, text.len() as u64, *blob.as_bytes()).unwrap()
+        })
+        .collect();
+    let tree = batch
+        .put_tree(&Tree::from_unsorted(entries).unwrap())
+        .unwrap();
+    let parents = parents.iter().map(|parent| *parent.as_bytes()).collect();
+    let version = Version::new(*tree.as_bytes(), parents, BTreeMap::new(), None, vec![]).unwrap();
+    batch.put_version(&version).unwrap()
+}
+
+/// The common ancestor of two versions is the same before and after they are committed.
+#[test]
+fn versions_in_a_batch_merge_from_their_common_ancestor() {
+    // How many of the versions are committed before the rest is staged and merged.
+    for committed in 0..=5 {
+        let dir = TempDir::new("staged-merge");
+        let store = new_store(dir.path().join("s"), vec![]);
+        let mut batch = store.batch().unwrap();
+        let mut made = Vec::new();
+        // `root` is an ancestor of `base`, so only `base` may be the ancestor of the merge.
+        let plan: [(Files<'_>, &[usize]); 5] = [
+            (&[("a", "0"), ("b", "0")], &[]),
+            (&[("a", "1"), ("b", "1")], &[0]),
+            (&[("a", "2"), ("b", "1")], &[1]),
+            (&[("a", "1"), ("b", "1"), ("c", "1")], &[1, 0]),
+            (&[("a", "1"), ("b", "2"), ("c", "1")], &[3]),
+        ];
+        for (index, (files, parents)) in plan.iter().enumerate() {
+            if index == committed {
+                batch.commit().unwrap();
+                batch = store.batch().unwrap();
+            }
+            let parents: Vec<_> = parents.iter().map(|parent| made[*parent]).collect();
+            made.push(stage_version(&mut batch, files, &parents));
+        }
+        let merged = batch
+            .merge_versions(made[2], made[4], &MergeOptions::new())
+            .unwrap();
+        assert!(merged.conflicts.is_empty(), "{committed}: {merged:?}");
+        let forward = batch
+            .merge_versions(made[1], made[4], &MergeOptions::new())
+            .unwrap();
+        batch.commit().unwrap();
+        assert_eq!(
+            store
+                .merge_versions(made[2], made[4], &MergeOptions::new())
+                .unwrap(),
+            merged,
+            "{committed}"
+        );
+        let tree = Tree::decode(&store.get(merged.tree).unwrap(), Profile::Portable).unwrap();
+        let names: Vec<_> = tree.entries().iter().map(|entry| entry.name()).collect();
+        assert_eq!(names, ["a", "b", "c"], "{committed}");
+        let latest = Version::decode(&store.get(made[4]).unwrap()).unwrap();
+        assert_eq!(forward.tree.as_bytes(), latest.tree(), "{committed}");
+    }
+}
+
+/// A version that another writer commits while it is staged here is an ordinary ancestor of
+/// what that writer makes from it.
+#[test]
+fn a_staged_version_that_was_committed_elsewhere_is_an_ancestor() {
+    let dir = TempDir::new("staged-twice");
+    let store = new_store(dir.path().join("s"), vec![]);
+    let mut batch = store.batch().unwrap();
+    let base = stage_version(&mut batch, &[("a", "1"), ("b", "1")], &[]);
+    let mut other = store.batch().unwrap();
+    assert_eq!(
+        stage_version(&mut other, &[("a", "1"), ("b", "1")], &[]),
+        base
+    );
+    let child = stage_version(&mut other, &[("a", "2"), ("b", "1")], &[base]);
+    other.commit().unwrap();
+    let ours = stage_version(&mut batch, &[("a", "1"), ("b", "2")], &[base]);
+    for (one, two) in [(base, child), (ours, child), (child, ours)] {
+        let merged = batch
+            .merge_versions(one, two, &MergeOptions::new())
+            .unwrap();
+        assert!(merged.conflicts.is_empty(), "{merged:?}");
+    }
 }

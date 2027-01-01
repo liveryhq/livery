@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use crate::batch::{BatchBlockStore, WriteBatch};
-use crate::dag::merge_base;
+use crate::dag::{is_ancestor_with_cuts, merge_base};
 use crate::diff::{check_tree_depth, is_dir_kind, join_rel_path};
 use crate::digest::{DIGEST_SIZE, Digest};
 use crate::error::Result;
@@ -950,7 +950,89 @@ pub(crate) fn merge_trees_in_batch(
     })
 }
 
-/// Merge two `SRV1` versions using [`merge_base`], folding multiple criss-cross LCAs into a
+/// Whether the batch has `version` and the store does not. Another writer can commit a
+/// version that is staged here too, and the commit graph then knows its descendants.
+fn is_only_staged(batch: &WriteBatch<'_>, version: &[u8; DIGEST_SIZE]) -> bool {
+    batch.is_privately_staged(version) && !batch.engine().has_local(version)
+}
+
+/// The staged part of a version's history.
+struct StagedHistory {
+    /// The version itself and its ancestors, as far as they are staged in the batch.
+    staged: BTreeSet<[u8; DIGEST_SIZE]>,
+    /// The versions in the store at which the staged part ends.
+    committed: BTreeSet<[u8; DIGEST_SIZE]>,
+}
+
+impl StagedHistory {
+    fn read(batch: &WriteBatch<'_>, version: &[u8; DIGEST_SIZE]) -> Result<Self> {
+        let mut history = Self {
+            staged: BTreeSet::new(),
+            committed: BTreeSet::new(),
+        };
+        let mut pending = vec![*version];
+        while let Some(next) = pending.pop() {
+            if !is_only_staged(batch, &next) {
+                history.committed.insert(next);
+            } else if history.staged.insert(next) {
+                pending.extend_from_slice(Version::decode(&batch.get_visible(&next)?)?.parents());
+            }
+        }
+        Ok(history)
+    }
+
+    /// Whether `version` is in this history.
+    fn contains(&self, batch: &WriteBatch<'_>, version: &[u8; DIGEST_SIZE]) -> Result<bool> {
+        if self.staged.contains(version) || self.committed.contains(version) {
+            return Ok(true);
+        }
+        if is_only_staged(batch, version) {
+            return Ok(false);
+        }
+        for end in &self.committed {
+            if is_ancestor_with_cuts(batch.engine(), version, end, &BTreeSet::new())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The [`merge_base`] of two versions that can be staged in `batch`.
+///
+/// The commit graph has only the versions in the store. A version in the store has no
+/// staged ancestor, so the staged versions are walked first and the graph answers for the
+/// rest.
+fn merge_base_in_batch(
+    batch: &WriteBatch<'_>,
+    ours: &[u8; DIGEST_SIZE],
+    theirs: &[u8; DIGEST_SIZE],
+) -> Result<Vec<[u8; DIGEST_SIZE]>> {
+    if !is_only_staged(batch, ours) && !is_only_staged(batch, theirs) {
+        return merge_base(batch.engine(), ours, theirs);
+    }
+    let ours = StagedHistory::read(batch, ours)?;
+    let theirs = StagedHistory::read(batch, theirs)?;
+    let mut common: BTreeSet<_> = ours.staged.intersection(&theirs.staged).copied().collect();
+    for our_end in &ours.committed {
+        for their_end in &theirs.committed {
+            common.extend(merge_base(batch.engine(), our_end, their_end)?);
+        }
+    }
+    // Keep the versions that are no ancestor of another one.
+    let mut bases = common.clone();
+    for version in &common {
+        let history = StagedHistory::read(batch, version)?;
+        for other in &common {
+            if other != version && bases.contains(other) && history.contains(batch, other)? {
+                bases.remove(other);
+            }
+        }
+    }
+    Ok(bases.into_iter().collect())
+}
+
+/// Merge two `SRV1` versions using [`merge_base_in_batch`], folding multiple criss-cross LCAs into a
 /// virtual base tree when needed, staging new objects inside `batch`.
 pub(crate) fn merge_versions_in_batch(
     batch: &mut WriteBatch<'_>,
@@ -958,10 +1040,9 @@ pub(crate) fn merge_versions_in_batch(
     theirs_version: &[u8; DIGEST_SIZE],
     text_merge: bool,
 ) -> Result<MergeResult> {
-    let engine = std::sync::Arc::clone(batch.engine());
     let ours_ver = Version::decode(&batch.get_visible(ours_version)?)?;
     let theirs_ver = Version::decode(&batch.get_visible(theirs_version)?)?;
-    let bases = merge_base(&engine, ours_version, theirs_version)?;
+    let bases = merge_base_in_batch(batch, ours_version, theirs_version)?;
     let base_tree = if bases.is_empty() {
         None
     } else if bases.len() == 1 {
