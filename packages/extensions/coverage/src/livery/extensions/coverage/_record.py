@@ -1353,11 +1353,38 @@ def recorded(
     a kept one, named in the record and read, with its facts, only when
     the union asks for it (`Record.at`), or when *before* bounds the read
     and a unit's current row moved or disappeared at or after *before*.
+
+    The rows and the facts they name are read at one commit of the
+    record, so a write between the two reads never leaves a row without
+    its facts.
     """
     if not leg:
         return Record({}, failed=True, reason="this leg has no label")
     if not base:
         return Record({}, failed=True, reason="no branch to read a record for")
+    # No ref is named to fetch: the first read then brings every leg of
+    # the record together, where naming this leg would bring it alone.
+    with git.remote_snapshot(state_store(root)):
+        return _recorded(
+            root,
+            leg=leg,
+            base=base,
+            before=before,
+            load_facts=load_facts,
+            rollups_only=rollups_only,
+        )
+
+
+def _recorded(
+    root: Path,
+    *,
+    leg: str,
+    base: str,
+    before: datetime | None,
+    load_facts: bool,
+    rollups_only: bool,
+) -> Record:
+    """Read what `recorded` describes, inside its listing."""
     series = record_series(leg, base)
     store = state_store(root)
     selector = _is_rollup if rollups_only else _current_row

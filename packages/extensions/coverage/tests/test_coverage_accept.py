@@ -226,7 +226,9 @@ def test_the_union_reads_inside_one_listing_and_leaves_the_rounded_figures(
 
     judged: tuple[Package, ...] = (x,)
 
-    def _combine(root: Path, packages: tuple[Package, ...]) -> tuple[Package, ...]:
+    def _combine(
+        root: Path, packages: tuple[Package, ...], run: RunContext
+    ) -> tuple[Package, ...]:
         events.append("unioned")
         return judged
 
@@ -245,7 +247,7 @@ def test_the_union_reads_inside_one_listing_and_leaves_the_rounded_figures(
         return "the coverage section"
 
     monkeypatch.setattr("livery.git.remote_snapshot", _snapshot)
-    monkeypatch.setattr(coverage_union, "combine_union", _combine)
+    monkeypatch.setattr(coverage_union, "_combine_union", _combine)
     monkeypatch.setattr(coverage_floors, "enforce_coverage", _enforce)
     monkeypatch.setattr("livery.workshop._metrics.leave_section", _leave)
     coverage_tasks.coverage_union()

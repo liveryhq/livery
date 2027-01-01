@@ -13,6 +13,7 @@ import yaml
 from livery import git
 from livery.ci import backend as ci_host
 from livery.footman import Failed
+from livery.git.testing import counting_spawns
 from livery.workshop import (
     _ci_generate,
     _forge_config,
@@ -424,7 +425,12 @@ def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
         base_ref="main",
         head_ref="feat/gpu-edit",
     )
-    matrix_gpu, planned_gpu = _plan.plan_ci(work, run=pr_gpu, store=store)
+    # The optional leg, the other legs and the base legs are all planned
+    # from one listing of the files, one diff and one listing of the remote.
+    with counting_spawns() as spawned:
+        matrix_gpu, planned_gpu = _plan.plan_ci(work, run=pr_gpu, store=store)
+    asked = [spawned[f"git {verb}"] for verb in ("ls-files", "status", "ls-remote")]
+    assert asked == [1, 1, 1], spawned
     assert "test-linux-gpu-3.14" in planned_gpu
     assert _where(matrix_gpu) == [
         ("linux", "ubuntu-latest", "3.14"),

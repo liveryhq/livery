@@ -13,6 +13,7 @@ and top-level import names without importing ``pathlib``, ``dataclasses``,
 from __future__ import annotations
 
 import atexit
+import gc
 import json
 import os
 import sys
@@ -78,8 +79,6 @@ def _is_always_ignored_relative(relative: str) -> bool:
 _ORIG_STAT = os.stat
 _ORIG_LSTAT = os.lstat
 
-_DIST_FILE_CACHE: dict[str, tuple[str, str]] | None = None
-
 
 #: Config filenames that pytest's own upward discovery probes before tests run.
 _PYTEST_CONFIG_NAMES: frozenset[str] = frozenset(
@@ -92,8 +91,40 @@ _HOST_IS_NT = os.name == "nt"
 
 _LOCAL = threading.local()
 _ACTIVE = False
-_DIST_CACHE: dict[str, tuple[tuple[str, str], ...]] | None = None
-_DIST_GRAPH: dict[str, tuple[str, tuple[str, ...]]] | None = None
+
+
+class _Installed:
+    """What the installed distributions' own records say, read in one pass.
+
+    Attributes:
+        by_top: Each top-level import name, to the ``(norm_dist, version)``
+            pairs that provide it.
+        graph: Each ``norm_dist``, to its version and what it requires directly.
+        by_file: Each installed file's resolved path, to the
+            ``(norm_dist, version)`` that owns it. Modules in a shared PEP 420
+            namespace (such as ``livery.*``) resolve to their own distribution
+            here, where their top-level name is the same for all.
+    """
+
+    __slots__ = ("by_file", "by_top", "graph")
+
+    def __init__(
+        self,
+        *,
+        by_top: dict[str, tuple[tuple[str, str], ...]],
+        graph: dict[str, tuple[str, tuple[str, ...]]],
+        by_file: dict[str, tuple[str, str]],
+    ) -> None:
+        self.by_top = by_top
+        self.graph = graph
+        self.by_file = by_file
+
+
+#: What `_installed` read, once for the process, and the lock it is read under.
+#: The runner's threads finish their first files together and all ask at once:
+#: one reads, and the others wait for it instead of reading the same records.
+_INSTALLED: _Installed | None = None
+_INSTALLED_LOCK = threading.Lock()
 
 
 class _Paused:
@@ -1187,6 +1218,10 @@ def start() -> bool:
     if allowed := _strings(configs[0].get("allowed_repo_prefixes")):
         _prune_sys_path(observers[0]._root_cmp, observers[0]._root_prefix_cmp, allowed)
     _ACTIVE = True
+    # Registered first, so it runs last. The interpreter's last act is to
+    # search everything still loaded for cycles to free, which takes tenths of
+    # a second in a pytest process, and the process is about to give it all back.
+    atexit.register(gc.freeze)
     for observer in observers:
         observer.write_alive()
     _install_stat_hooks(observers)
@@ -1243,39 +1278,6 @@ class RawReads:
         self.spawned_tools = spawned_tools
 
 
-def _dist_versions_by_top() -> dict[str, tuple[tuple[str, str], ...]]:
-    """Cached map from top-level import name to ``(norm_dist, version)`` pairs."""
-    global _DIST_CACHE
-    if _DIST_CACHE is not None:
-        return _DIST_CACHE
-    import importlib.metadata
-
-    versions: dict[str, str] = {}
-    resolved: dict[str, tuple[tuple[str, str], ...]] = {}
-    for top, dist_names in importlib.metadata.packages_distributions().items():
-        pairs: list[tuple[str, str]] = []
-        seen: set[str] = set()
-        for dist_name in dist_names:
-            norm = dist_name.lower().replace("_", "-")
-            if norm in seen:
-                continue
-            seen.add(norm)
-            ver = versions.get(dist_name)
-            if ver is None:
-                try:
-                    ver = importlib.metadata.version(dist_name)
-                except importlib.metadata.PackageNotFoundError:
-                    ver = None
-                else:
-                    versions[dist_name] = ver
-            if ver is not None:
-                pairs.append((norm, ver))
-        if pairs:
-            resolved[top] = tuple(pairs)
-    _DIST_CACHE = resolved
-    return resolved
-
-
 def _parse_requirement_name(requirement: str) -> str:
     """Normalized distribution name from a ``Requires-Dist`` string, or ``""``."""
     head, sep, marker = requirement.partition(";")
@@ -1285,33 +1287,6 @@ def _parse_requirement_name(requirement: str) -> str:
     for stop in (" ", "\t", "<", ">", "=", "!", "~", "@", ","):
         name = name.split(stop, 1)[0]
     return name.lower().replace("_", "-")
-
-
-def _dist_dependency_graph() -> dict[str, tuple[str, tuple[str, ...]]]:
-    """Cached map ``norm_dist -> (version, (direct_dep_norms...))``."""
-    global _DIST_GRAPH
-    if _DIST_GRAPH is not None:
-        return _DIST_GRAPH
-    import importlib.metadata
-
-    graph: dict[str, tuple[str, tuple[str, ...]]] = {}
-    for dist in importlib.metadata.distributions():
-        name = dist.name
-        if not name:
-            continue
-        norm = name.lower().replace("_", "-")
-        reqs = tuple(
-            sorted(
-                {
-                    dep
-                    for raw in (dist.requires or ())
-                    if (dep := _parse_requirement_name(raw)) and dep != norm
-                }
-            )
-        )
-        graph[norm] = (dist.version, reqs)
-    _DIST_GRAPH = graph
-    return graph
 
 
 def _expand_dist_closure(
@@ -1336,53 +1311,99 @@ def _expand_dist_closure(
     return resolved
 
 
-def _dist_by_file() -> dict[str, tuple[str, str]]:
-    """Cached map from resolved installed file path to ``(norm_dist, version)``.
+def _installed() -> _Installed:
+    """What is installed, read once however many threads ask."""
+    global _INSTALLED
+    with _INSTALLED_LOCK:
+        if _INSTALLED is None:
+            _INSTALLED = _read_installed()
+        return _INSTALLED
 
-    Maps every file listed in each distribution's ``RECORD`` so modules in a
-    shared PEP 420 namespace (such as ``livery.*``) resolve to the exact
-    installed distribution owning that file rather than colliding on top-level
-    namespace names.
+
+def _read_installed() -> _Installed:
+    """Read every installed distribution's records, each record once.
 
     An environment holds tens of thousands of files in a few thousand
     directories, so each directory is resolved once and no file is asked
     whether it exists: a listed file that is missing is never looked up.
     """
-    global _DIST_FILE_CACHE
-    if _DIST_FILE_CACHE is not None:
-        return _DIST_FILE_CACHE
     import importlib.metadata
 
-    resolved: dict[str, tuple[str, str]] = {}
+    tops: dict[str, dict[str, str]] = {}
+    graph: dict[str, tuple[str, tuple[str, ...]]] = {}
+    by_file: dict[str, tuple[str, str]] = {}
     for dist in importlib.metadata.distributions():
         name = dist.name
         if not name:
             continue
         norm = name.lower().replace("_", "-")
-        ver = dist.version
-        for raw in _installed_files(dist):
+        version = dist.version
+        listed = _listed_files(dist)
+        for top in _top_names(dist, listed):
+            tops.setdefault(top, {}).setdefault(norm, version)
+        requires = {
+            dep
+            for raw in (dist.requires or ())
+            if (dep := _parse_requirement_name(raw)) and dep != norm
+        }
+        graph[norm] = (version, tuple(sorted(requires)))
+        for raw in _installed_files(dist, listed):
             key = raw.lower() if _HOST_IS_NT else raw
-            resolved.setdefault(key, (norm, ver))
-    _DIST_FILE_CACHE = resolved
-    return resolved
+            by_file.setdefault(key, (norm, version))
+    return _Installed(
+        by_top={top: tuple(pairs.items()) for top, pairs in tops.items()},
+        graph=graph,
+        by_file=by_file,
+    )
 
 
-def _installed_files(dist: importlib.metadata.Distribution) -> Iterator[str]:
-    """Each file *dist* lists, as the absolute path its directory resolves to.
+def _listed_files(dist: importlib.metadata.Distribution) -> list[str] | None:
+    """The files *dist*'s ``RECORD`` lists, as it spells them; None without one."""
+    import csv
+
+    record = dist.read_text("RECORD")
+    if record is None:
+        return None
+    return [row[0] for row in csv.reader(record.splitlines()) if row]
+
+
+def _top_names(
+    dist: importlib.metadata.Distribution, listed: list[str] | None
+) -> set[str]:
+    """The names *dist* lets a program import: declared, or taken from its files.
+
+    `importlib.metadata.packages_distributions` answers the same, and asks the
+    disk about every file of every distribution to do so.
+    """
+    import inspect
+
+    declared = dist.read_text("top_level.txt")
+    if declared:
+        return set(declared.split())
+    names = listed if listed is not None else [str(name) for name in dist.files or ()]
+    found: set[str] = set()
+    for name in names:
+        top, folder, _ = name.replace("\\", "/").partition("/")
+        found.add(top if folder else inspect.getmodulename(top) or top)
+    return {name for name in found if "." not in name}
+
+
+def _installed_files(
+    dist: importlib.metadata.Distribution, listed: list[str] | None
+) -> Iterator[str]:
+    """Each file of *dist*, as the absolute path its directory resolves to.
+
+    *listed* is what its ``RECORD`` lists, and None when it has none.
 
     An installer that links each file into the environment instead of
     copying it makes the file itself a link, so then each file is
     resolved on its own.
     """
-    import csv
-
-    record = dist.read_text("RECORD")
-    if record is None:
+    if listed is None:
         for entry in dist.files or ():
             yield os.path.realpath(str(dist.locate_file(entry)))
         return
     base = str(dist.locate_file(""))
-    listed = [row[0] for row in csv.reader(record.splitlines()) if row]
     # A script the installer writes is never a link, so the metadata file,
     # which comes from the wheel as the modules do, answers for them all.
     linked = any(
@@ -1536,18 +1557,18 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
         total_spawned += int(proc.get("spawned-python-children", 0))
 
     if all_external_files:
-        by_file = _dist_by_file()
+        by_file = _installed().by_file
         for ext_file in sorted(all_external_files):
             hit = _lookup_external_dist(ext_file, by_file)
             if hit is not None:
                 all_dists.setdefault(hit[0], hit[1])
     if all_tops:
-        by_top = _dist_versions_by_top()
+        by_top = _installed().by_top
         for top in sorted(all_tops):
             for norm, ver in by_top.get(top, ()):
                 all_dists.setdefault(norm, ver)
     if all_dists:
-        all_dists = _expand_dist_closure(all_dists, _dist_dependency_graph())
+        all_dists = _expand_dist_closure(all_dists, _installed().graph)
 
     # Every process that started (alive flag) must also have flushed a proc
     # trace, and every spawned Python child must have completed and flushed.

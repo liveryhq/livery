@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import sys
 from pathlib import Path
 
@@ -402,7 +403,7 @@ def test_python_interface_and_pieces_compound_and_error_branches(
         "from ._p import _a as pub\nfrom ._p import x\n", encoding="utf-8"
     )
     bad = src_dir / "_broken.py"
-    bad.write_text("def broken(:\n", encoding="utf-8")
+    bad.write_text("from . import _b as b\ndef broken(:\n", encoding="utf-8")
     gone = src_dir / "_gone.py"
     gone.write_text("X = 1\n", encoding="utf-8")
     orig_stat = Path.stat
@@ -514,3 +515,43 @@ def test_python_interface_and_pieces_compound_and_error_branches(
         selection={"packages/empty_sel": ("packages/empty_sel/tests/test_one.py",)},
     )
     assert any("test_one.py" in arg for arg in pytest_calls[-1])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from ._p import _a as pub\n",
+        "from ._p import (\n    x,\n    _a  # private\n    # and why\n    as pub,\n)\n",
+        "from ._p import _a \\\n  as pub\n",
+        "from ._p import x,_a\tas pub\n",
+        "if True:\r\n    from ._p import (_a\r\n        as pub)\r\n",
+    ],
+)
+def test_a_private_name_is_found_under_every_spelling_of_its_alias(
+    tmp_path: Path, source: str
+) -> None:
+    (tmp_path / "m.py").write_bytes(source.encode())
+    assert _interface.aliased_private_exports_for_dir(tmp_path) == {"_a"}
+
+
+def test_only_a_source_that_can_alias_a_private_name_is_parsed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "plain.py").write_bytes(
+        b"from a import b as _c\nfrom a import _d\nimport x_y as z\n"
+    )
+    (tmp_path / "aliases.py").write_bytes(b"from a import _e as f\n")
+    parsed: list[bytes] = []
+    parse = ast.parse
+
+    def counted(source: bytes) -> object:
+        parsed.append(source)
+        return parse(source)
+
+    # pytest parses a test's own source to report a failure, so the
+    # stand-in goes before anything is judged.
+    with monkeypatch.context() as patched:
+        patched.setattr(ast, "parse", counted)
+        found = _interface.aliased_private_exports_for_dir(tmp_path)
+    assert found == {"_e"}
+    assert parsed == [b"from a import _e as f\n"]

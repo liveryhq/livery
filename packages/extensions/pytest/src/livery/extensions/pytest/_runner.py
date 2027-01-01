@@ -24,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
@@ -848,6 +849,12 @@ EXTRA_TEST_READS: Query[tuple[Callable[[Path, Package], tuple[str, ...]], ...]] 
 )
 
 
+#: Held while a run works out an answer its items share. The first files of a
+#: run end together, and each would otherwise work out the same answer.
+#: Reentrant, since an answer may ask for another.
+_ASKING = threading.RLock()
+
+
 def _extension_test_reads(
     root: Path,
     package: Package,
@@ -866,12 +873,12 @@ def _extension_test_reads(
     Returns:
         The patterns, each once, in the order the providers give them.
     """
-    if cache is not None and package.path in cache:
+    if cache is None:
+        return _asked_test_reads(root, package)
+    with _ASKING:
+        if package.path not in cache:
+            cache[package.path] = _asked_test_reads(root, package)
         return cache[package.path]
-    patterns = _asked_test_reads(root, package)
-    if cache is not None:
-        cache[package.path] = patterns
-    return patterns
 
 
 def _asked_test_reads(root: Path, package: Package) -> tuple[str, ...]:
@@ -935,18 +942,15 @@ def _merge_extra_reads(
     fallback_fp = ""
     if raw.unrecorded:
         cache_key = f"{fallback_mode}:{package.path if package is not None else item}"
-        if fallback_cache is not None and cache_key in fallback_cache:
-            fallback_fp = fallback_cache[cache_key]
-        else:
-            fallback_fp = str(
-                _host_unit_op(
-                    root,
-                    "fallback-fp",
-                    {"item": item, "mode": fallback_mode},
+        held = fallback_cache if fallback_cache is not None else {}
+        with _ASKING:
+            if cache_key not in held:
+                held[cache_key] = str(
+                    _host_unit_op(
+                        root, "fallback-fp", {"item": item, "mode": fallback_mode}
+                    )
                 )
-            )
-            if fallback_cache is not None:
-                fallback_cache[cache_key] = fallback_fp
+            fallback_fp = held[cache_key]
     pieces = {
         **{k: v for k, v in raw.pieces.items() if k[0] not in files},
         **cfg_pieces,

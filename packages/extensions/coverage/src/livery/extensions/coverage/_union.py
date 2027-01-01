@@ -38,6 +38,7 @@ from livery.extensions.coverage._record import (
 from livery.extensions.coverage._store import state_store
 from livery.footman import fail
 from livery.workshop_sdk import (
+    QUEUE_BATCHES_SERIES,
     allowed_runners,
     batch_member,
     batch_record_bases,
@@ -383,13 +384,52 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     record's, and when a part is off the line format, naming where it
     came from and the key.
 
+    The store's remote is listed once: every read of the union answers
+    from that listing, and every write compares against it.
+
     Returns:
         The judged packages, in *packages* order; empty when the
         workspace has no unit to union, and then no union file is
         written.
     """
-    from livery.extensions.coverage import _record as coverage_record
     from livery.extensions.coverage._parts import UNION
+
+    # The floors read the union file this run writes, and no other.
+    (root / UNION).unlink(missing_ok=True)
+    run = ci_run()
+    if run is None:
+        fail(
+            "the union reads the run's per-run refs, and outside CI there is no"
+            " run: the legs' parts are unioned and judged inside CI alone"
+        )
+    with git.remote_snapshot(state_store(root), fetch=_read_prefixes(run)):
+        return _combine_union(root, packages, run)
+
+
+def _read_prefixes(run: RunContext) -> tuple[str, ...]:
+    """The refs the union of *run* reads, by prefix, for one fetch.
+
+    The legs' per-run refs and the records of the head branch and of
+    main. Main's run also reads the record of the branch the verified
+    row names, known only once that row is read: its first read brings
+    that record, every leg of it, in one more fetch.
+    """
+    from livery.extensions.coverage._record import record_prefixes
+
+    legs = f"run/{run.run_id}/"
+    if run.is_fork_pr:
+        return (legs, *record_prefixes(""))
+    if run.event == "push" and is_queue_branch(run.ref):
+        branch = run.ref.removeprefix("refs/heads/")
+        return (legs, QUEUE_BATCHES_SERIES, *record_prefixes(branch))
+    return (legs, *record_prefixes(run.head_ref))
+
+
+def _combine_union(
+    root: Path, packages: tuple[Package, ...], run: RunContext
+) -> tuple[Package, ...]:
+    """Make the union `combine_union` describes, inside its listing."""
+    from livery.extensions.coverage import _record as coverage_record
     from livery.extensions.coverage._record import (
         RUN_FILE,
         Leg,
@@ -402,14 +442,6 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         unit_keys,
     )
 
-    # The floors read the union file this run writes, and no other.
-    (root / UNION).unlink(missing_ok=True)
-    run = ci_run()
-    if run is None:
-        fail(
-            "the union reads the run's per-run refs, and outside CI there is no"
-            " run: the legs' parts are unioned and judged inside CI alone"
-        )
     legs, why = run_legs(root, run)
     if why:
         fail(f"the run's per-run refs could not be read ({why}); nothing to union")

@@ -162,6 +162,10 @@ PlanTier: TypeAlias = Literal[
 #: Mode controlling which runners ``platform-neutral = true`` packages require.
 PlatformNeutralMode: TypeAlias = Literal["primary", "all"]
 
+#: The workspace's files by unit, each with its category, or None when they
+#: are not listed (`livery.workshop._steps.catalogue`).
+HeldFiles: TypeAlias = Mapping[str, tuple[tuple[str, str], ...]] | None
+
 
 @dataclass(frozen=True)
 class RunPolicy:
@@ -2295,27 +2299,38 @@ def _pr_affected_package_paths(
     root: Path,
     packages: tuple[Package, ...],
     run: RunContext | None,
+    *,
+    changed: tuple[str, ...] | None = None,
 ) -> frozenset[str] | None:
-    """Package paths affected by a PR diff against ``base_ref``, or ``None`` if full."""
+    """Package paths affected by a PR diff against ``base_ref``, or ``None`` if full.
+
+    *changed* is that diff when the caller already has it; it is made here
+    when absent.
+    """
     from livery.workshop._graph import affected_from_paths
 
     if run is None or run.event != "pull_request" or not run.base_ref:
         return None
     base = run.base_ref
-    try:
-        paths = tuple(
-            p for p in git.changed_paths(root, base) if not p.startswith(".workshop/")
-        )
-    except git.GitError:
+    if changed is not None:
+        paths = changed
+    else:
         try:
-            git.fetch(root)
             paths = tuple(
                 p
                 for p in git.changed_paths(root, base)
                 if not p.startswith(".workshop/")
             )
         except git.GitError:
-            return None
+            try:
+                git.fetch(root)
+                paths = tuple(
+                    p
+                    for p in git.changed_paths(root, base)
+                    if not p.startswith(".workshop/")
+                )
+            except git.GitError:
+                return None
     scope = affected_from_paths(
         root,
         packages,
@@ -2388,8 +2403,14 @@ def _optional_runner_needed(
     trigger: str,
     store: StateStore | None = None,
     extra_bases: Sequence[str] = (),
+    held_files: Callable[[], HeldFiles] = lambda: None,
 ) -> tuple[bool, str]:
-    """Decide whether optional runner leg ``test-<runner>-<version>`` needs to run."""
+    """Decide whether optional runner leg ``test-<runner>-<version>`` needs to run.
+
+    *held_files* answers the workspace's files by unit
+    (`livery.workshop._steps.catalogue`); the decision lists the files
+    itself when it answers None.
+    """
     from livery.workshop._phases import PhaseContext
     from livery.workshop._quality import _candidate_units
 
@@ -2410,6 +2431,7 @@ def _optional_runner_needed(
         test_only_packages=test_only_paths,
         trigger=trigger,
         shard=ONE,
+        catalogue=held_files(),
     )
     candidates = [
         (rec, tgt)
@@ -3149,7 +3171,7 @@ def _base_units_left(
     packages: tuple[Package, ...],
     *,
     trigger: str,
-    held_files: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
+    held_files: HeldFiles = None,
 ) -> tuple[PhaseContext, list[tuple[StepRecord, str]]]:
     """The context the base legs judge in, and every unit they could judge.
 
@@ -3263,6 +3285,14 @@ def plan_run(
 
     workspace: Path = ws_root
 
+    @functools.cache
+    def _held_files() -> HeldFiles:
+        """The workspace's files by unit: a plan reads one tree, so lists it once."""
+        from livery.workshop._phases import PhaseContext
+        from livery.workshop._steps import catalogue
+
+        return catalogue(PhaseContext(root=workspace, packages=packages))
+
     def _without_tests(
         scope: Literal["affected", "nothing"],
         tier: str,
@@ -3364,7 +3394,7 @@ def plan_run(
             from livery.workshop._proved import FingerprintContext
 
             base_ctx_early, base_cands_early = _base_units_left(
-                ws_root, packages, trigger=trigger
+                ws_root, packages, trigger=trigger, held_files=_held_files()
             )
             if base_cands_early:
                 if policy.use_proved and run is not None:
@@ -3492,7 +3522,9 @@ def plan_run(
         and run is not None
         and run.event == "pull_request"
     ):
-        pr_affected_paths = _pr_affected_package_paths(ws_root, packages, run)
+        pr_affected_paths = _pr_affected_package_paths(
+            ws_root, packages, run, changed=policy.changed_paths
+        )
 
     skip_docs = narrowing.skip_docs if narrowing is not None else False
     tier = narrowing.tier if narrowing is not None else "full"
@@ -3587,7 +3619,9 @@ def plan_run(
         pr_affected_paths
         if pr_affected_paths is not None
         else (
-            _pr_affected_package_paths(ws_root, packages, run)
+            _pr_affected_package_paths(
+                ws_root, packages, run, changed=policy.changed_paths
+            )
             if run is not None and run.event == "pull_request"
             else None
         )
@@ -3652,6 +3686,7 @@ def plan_run(
                     trigger=trigger,
                     store=proved,
                     extra_bases=policy.extra_bases,
+                    held_files=_held_files,
                 )
                 if needed:
                     needed_any = True
@@ -3676,15 +3711,7 @@ def plan_run(
             for version in versions:
                 specs.append((runner, version, max_shards, f"test-{runner}-{version}"))
 
-        from livery.workshop._phases import PhaseContext
-        from livery.workshop._steps import catalogue
-
-        # Every leg reads one tree, so its files are listed once for them all.
-        held_files = (
-            catalogue(PhaseContext(root=ws_root, packages=packages))
-            if policy.use_proved
-            else None
-        )
+        held_files = _held_files() if policy.use_proved else None
 
         def _eval_one(
             spec: tuple[str, str, int, str],
@@ -3745,7 +3772,7 @@ def plan_run(
 
         # The units of the base legs the record already proves.
         base_ctx, base_cands = _base_units_left(
-            ws_root, packages, trigger=trigger, held_files=held_files
+            ws_root, packages, trigger=trigger, held_files=_held_files()
         )
         if policy.use_proved and run is not None and base_cands:
             plat = current_platform(
@@ -3881,9 +3908,7 @@ def _policy_for_run(
         active_run.event, active_run.ref
     )
     mc_policy = main_check_policy(root)
-    use_proved = not is_audit_or_dispatch and not (
-        active_run is not None and is_main_push(active_run) and mc_policy == "always"
-    )
+    use_proved = active_run is None or _reads_proofs(root, active_run)
     use_diff = affected_legs(root)
     run_branch = (
         active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
@@ -3970,10 +3995,56 @@ def plan_ci(
     record: bool = True,
     read_only: bool = False,
 ) -> tuple[dict[str, Any], dict[str, int]]:
-    """Plan every leg of the run, its tool subset and shards, and ``plan-meta``."""
+    """Plan every leg of the run, its tool subset and shards, and ``plan-meta``.
+
+    A run that reads the state store lists its remote once: the proof of
+    the tree, the batch's provenance, the recorded items and the proved
+    rows are all read at the commits that one listing named.
+    """
+    active_run = run_context() if run is None else run
+    listing = (
+        git.remote_snapshot(state_store(root) if store is None else store)
+        if active_run is not None and _reads_proofs(root, active_run)
+        else nullcontext()
+    )
+    with listing:
+        return _plan_ci(
+            root,
+            active_run,
+            trigger=trigger,
+            output=output,
+            emit_gitlab_child=emit_gitlab_child,
+            store=store,
+            record=record,
+            read_only=read_only,
+        )
+
+
+def _reads_proofs(root: Path, run: RunContext) -> bool:
+    """Whether the plan of *run* narrows by what the state store has proved.
+
+    A scheduled or dispatched run checks everything, and so does a push
+    to main under ``main-check = always``.
+    """
+    if run.event in ("schedule", "workflow_dispatch"):
+        return False
+    return not (is_main_push(run) and main_check_policy(root) == "always")
+
+
+def _plan_ci(
+    root: Path,
+    active_run: RunContext | None,
+    *,
+    trigger: str,
+    output: Path | None,
+    emit_gitlab_child: Path | None,
+    store: StateStore | None,
+    record: bool,
+    read_only: bool,
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """Make the plan `plan_ci` describes, inside its listing."""
     from livery.workshop._graph import build_repository_graph
 
-    active_run = run_context() if run is None else run
     runners, _opt_runners, _configured, runner_labels, _remapped, _ci = (
         _configured_runner_plan(root, active_run)
     )

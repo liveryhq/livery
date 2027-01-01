@@ -347,35 +347,6 @@ def test_observer_and_runner_internals_cover_edge_cases(
     shim_raw = _observer.collect_raw_reads(shim_dir, repo, "src/a.py")
     assert shim_raw.unrecorded is False
 
-    # _dist_versions_by_top: dedupes names, skips missing packages, caches result.
-    import importlib.metadata as _im
-
-    with monkeypatch.context() as mp:
-        mp.setattr(_observer, "_DIST_CACHE", None)
-        mp.setattr(
-            _im,
-            "packages_distributions",
-            lambda: {
-                "dup_mod": ["My_Pkg", "my-pkg"],
-                "ghost_mod": ["ghost-pkg"],
-                "shared_mod": ["My_Pkg"],
-            },
-        )
-
-        def _fake_version(name: str) -> str:
-            if name == "ghost-pkg":
-                raise _im.PackageNotFoundError(name)
-            return "1.2.3"
-
-        mp.setattr(_im, "version", _fake_version)
-        first = _observer._dist_versions_by_top()
-        assert first == {
-            "dup_mod": (("my-pkg", "1.2.3"),),
-            "shared_mod": (("my-pkg", "1.2.3"),),
-        }
-        assert _observer._dist_versions_by_top() is first
-    monkeypatch.setattr(_observer, "_DIST_CACHE", None)
-
     # start() guards: already active, unset var, bad json, non-dict, bad out.
     monkeypatch.setattr(_observer, "_ACTIVE", True)
     assert _observer.start() is False
