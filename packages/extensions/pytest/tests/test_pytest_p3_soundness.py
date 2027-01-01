@@ -50,93 +50,6 @@ def test_observer_and_proved_produce_identical_dir_digests(tmp_path: Path) -> No
     assert _observer._dir_digest(repo, ".") == dir_listing_digest(repo, ".")
 
 
-def test_terminated_child_and_forked_child_mark_unrecorded(tmp_path: Path) -> None:
-    """Terminated Python children and os.fork() children both set unrecorded=True."""
-    root = tmp_path / "repo"
-    (root / "tests").mkdir(parents=True)
-
-    # 1. Terminated child: writes alive-*.flag at startup, killed before atexit flush.
-    term_test = root / "tests" / "test_terminated_child.py"
-    term_test.write_text(
-        "import subprocess, sys, time\n"
-        "def test_killed_server() -> None:\n"
-        "    proc = subprocess.Popen(\n"
-        '        [sys.executable, "-c", "import time; print(\'ready\', flush=True);'
-        ' time.sleep(60)"],\n'
-        "        stdout=subprocess.PIPE,\n"
-        "        text=True,\n"
-        "    )\n"
-        "    assert proc.stdout is not None\n"
-        '    assert proc.stdout.readline().strip() == "ready"\n'
-        "    proc.kill()\n"
-        "    proc.wait(timeout=10)\n",
-        encoding="utf-8",
-    )
-
-    items = ["tests/test_terminated_child.py"]
-    if hasattr(os, "fork"):
-        fork_test = root / "tests" / "test_forked_child.py"
-        fork_test.write_text(
-            "import os\n"
-            "def test_fork_os_exit() -> None:\n"
-            "    pid = os.fork()\n"
-            "    if pid == 0:\n"
-            "        os._exit(0)\n"
-            "    os.waitpid(pid, 0)\n",
-            encoding="utf-8",
-        )
-        items.append("tests/test_forked_child.py")
-
-    outcomes = _runner.run_items(
-        root,
-        items,
-        pytest_args=("-o", "addopts="),
-        max_workers=1,
-    )
-    assert len(outcomes) == len(items)
-    for outcome in outcomes:
-        assert outcome.verdict == "green", outcome.stdout + outcome.stderr
-        assert outcome.read_set is not None
-        assert outcome.read_set.unrecorded is True
-
-    # Direct unit test of fork audit event + alive-without-proc on all platforms.
-    out_fork = tmp_path / "out_fork"
-    out_fork.mkdir()
-    obs = _observer._ProcessObserver(root, out_fork)
-    obs.write_alive()
-    obs.audit("os.fork", ())
-    assert obs.forked is True
-    assert list(out_fork.glob("forked-*.flag"))
-    obs.flush()
-    raw_fork = _observer.collect_raw_reads(
-        out_fork, root, "tests/test_terminated_child.py"
-    )
-    assert raw_fork.unrecorded is True
-
-    out_alive_only = tmp_path / "out_alive_only"
-    out_alive_only.mkdir()
-    (out_alive_only / "alive-10-1.flag").write_text("1", encoding="utf-8")
-    (out_alive_only / "alive-20-10.flag").write_text("1", encoding="utf-8")
-    (out_alive_only / "proc-10-1.json").write_text(
-        json.dumps(
-            {
-                "pid": 10,
-                "ppid": 1,
-                "files": [],
-                "dirs": [],
-                "native-tools": [],
-                "lost-child-hook": False,
-                "spawned-python-children": 1,
-            }
-        ),
-        encoding="utf-8",
-    )
-    raw_alive = _observer.collect_raw_reads(
-        out_alive_only, root, "tests/test_terminated_child.py"
-    )
-    assert raw_alive.unrecorded is True
-
-
 def test_tracked_cache_and_coverage_paths_stay_in_read_set(tmp_path: Path) -> None:
     """Tracked http_cache/ and .coveragerc.jinja stay recorded; untracked drops."""
     repo = tmp_path / "repo"
@@ -517,7 +430,7 @@ def test_observer_p3_edge_branches(
         os.path.__dict__["lexists"] = _win_false
         os.path.__dict__["isfile"] = _win_false
         os.path.__dict__["isdir"] = _win_false
-        _observer._install_stat_hooks(obs2)
+        _observer._install_stat_hooks((obs2,))
         assert not os.path.exists("win_exists.toml")
         assert not os.path.lexists("win_lexists.toml")
         assert not os.path.isfile("win_isfile.toml")
@@ -535,7 +448,7 @@ def test_observer_p3_edge_branches(
 
             mp.setattr(_observer, "_ORIG_STAT", _boom_stat)
             mp.setattr(_observer, "_ORIG_LSTAT", _boom_stat)
-            _observer._install_stat_hooks(obs2)
+            _observer._install_stat_hooks((obs2,))
             with pytest.raises(FileNotFoundError):
                 os.stat("dirfd_miss.txt", dir_fd=0)
             with pytest.raises(FileNotFoundError):

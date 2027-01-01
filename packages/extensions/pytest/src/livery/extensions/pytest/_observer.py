@@ -21,7 +21,7 @@ import threading
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import importlib.metadata
-    from collections.abc import Callable, Collection, Iterator, Mapping
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
     from pathlib import Path, PureWindowsPath
     from types import FrameType
     from typing import Any
@@ -1011,7 +1011,7 @@ class _ProcessObserver:
             _LOCAL.busy = False
 
 
-def _install_stat_hooks(observer: _ProcessObserver) -> None:
+def _install_stat_hooks(observers: Sequence[_ProcessObserver]) -> None:
     """Wrap ``os.stat``, ``os.lstat``, and ``os.path`` existence probes.
 
     On Windows, Python 3.12+ binds ``ntpath.{exists,lexists,isfile,isdir}`` to
@@ -1019,6 +1019,11 @@ def _install_stat_hooks(observer: _ProcessObserver) -> None:
     so wrapping ``os.path`` probes captures ``Path.exists()``/``is_file()``/
     ``is_dir()`` misses uniformly across POSIX and Windows.
     """
+
+    def missed(path: Any) -> None:
+        for observer in observers:
+            observer._on_stat_miss(path)
+
     orig_stat = _ORIG_STAT
     orig_lstat = _ORIG_LSTAT
     orig_exists = os.path.exists
@@ -1036,7 +1041,7 @@ def _install_stat_hooks(observer: _ProcessObserver) -> None:
             return orig_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
         except FileNotFoundError:
             if dir_fd is None:
-                observer._on_stat_miss(path)
+                missed(path)
             raise
 
     def _observed_lstat(path: Any, *, dir_fd: int | None = None) -> os.stat_result:
@@ -1044,14 +1049,14 @@ def _install_stat_hooks(observer: _ProcessObserver) -> None:
             return orig_lstat(path, dir_fd=dir_fd)
         except FileNotFoundError:
             if dir_fd is None:
-                observer._on_stat_miss(path)
+                missed(path)
             raise
 
     def _wrap_probe(fn: Any, *, check_exists: Any | None = None) -> Any:
         def _observed(path: Any) -> bool:
             found = bool(fn(path))
             if not found and (check_exists is None or not check_exists(path)):
-                observer._on_stat_miss(path)
+                missed(path)
             return found
 
         _observed.__name__ = fn.__name__
@@ -1124,51 +1129,69 @@ def _install_environ_hooks(
         setattr(environ_cls, attr_name, hook_fn)
 
 
+def _read_configs(path: str) -> list[dict[str, Any]]:
+    """The configuration at *path*, then that of each run around it.
+
+    A test that starts a run of its own gives the children a
+    configuration for that run, and `outer` in it names the test's own.
+    Empty when the one at *path* cannot arm an observer.
+    """
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    while path and path not in seen:
+        seen.add(path)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                config = json.load(handle)
+        except (OSError, ValueError):
+            break
+        if (
+            not isinstance(config, dict)
+            or not isinstance(config.get("root"), str)
+            or not isinstance(config.get("out"), str)
+            or not os.path.isdir(config["out"])
+        ):
+            break
+        found.append(config)
+        outer = config.get("outer")
+        path = outer if isinstance(outer, str) else ""
+    return found
+
+
+def _strings(value: object) -> list[str]:
+    """The non-empty strings of *value* when it is a list; empty otherwise."""
+    if not isinstance(value, list):
+        return []
+    return [entry for entry in value if isinstance(entry, str) and entry]
+
+
 def start() -> bool:
-    """Arm the observer for this process when `OBSERVER_VARIABLE` is set."""
+    """Arm the observer for this process when `OBSERVER_VARIABLE` is set.
+
+    A process inside a run that a test started reports to both: to its own
+    run, and to the test, whose reads include everything it starts.
+    """
     global _ACTIVE
     if _ACTIVE:
         return False
-    config_path = os.environ.get(OBSERVER_VARIABLE, "").strip()
-    if not config_path:
+    configs = _read_configs(os.environ.get(OBSERVER_VARIABLE, "").strip())
+    if not configs:
         return False
-    try:
-        with open(config_path, encoding="utf-8") as handle:
-            config = json.load(handle)
-    except (OSError, ValueError):
-        return False
-    if not isinstance(config, dict):
-        return False
-    root_raw = config.get("root")
-    out_raw = config.get("out")
-    if not isinstance(root_raw, str) or not isinstance(out_raw, str):
-        return False
-    if not os.path.isdir(out_raw):
-        return False
-    observer = _ProcessObserver(root_raw, out_raw)
-    raw_allowed = config.get("allowed_repo_prefixes")
-    if isinstance(raw_allowed, list) and raw_allowed:
-        _prune_sys_path(
-            observer._root_cmp,
-            observer._root_prefix_cmp,
-            [entry for entry in raw_allowed if isinstance(entry, str)],
-        )
-    raw_declared_env = config.get("declared_env")
-    declared_env = (
-        frozenset(
-            entry for entry in raw_declared_env if isinstance(entry, str) and entry
-        )
-        if isinstance(raw_declared_env, list)
-        else frozenset()
-    )
+    observers = [_ProcessObserver(config["root"], config["out"]) for config in configs]
+    if allowed := _strings(configs[0].get("allowed_repo_prefixes")):
+        _prune_sys_path(observers[0]._root_cmp, observers[0]._root_prefix_cmp, allowed)
     _ACTIVE = True
-    observer.write_alive()
-    if hasattr(os, "register_at_fork"):
-        os.register_at_fork(before=observer.mark_forked)
-    _install_stat_hooks(observer)
-    _install_environ_hooks(observer, declared_env)
-    sys.addaudithook(observer.audit)
-    atexit.register(observer.flush)
+    for observer in observers:
+        observer.write_alive()
+    _install_stat_hooks(observers)
+    for observer, config in zip(observers, configs, strict=True):
+        if hasattr(os, "register_at_fork"):
+            os.register_at_fork(before=observer.mark_forked)
+        _install_environ_hooks(
+            observer, frozenset(_strings(config.get("declared_env")))
+        )
+        sys.addaudithook(observer.audit)
+        atexit.register(observer.flush)
     return True
 
 

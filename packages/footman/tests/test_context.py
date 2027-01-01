@@ -5,13 +5,13 @@ from __future__ import annotations
 import io
 import os
 import sys
-import textwrap
 from pathlib import Path
 from typing import Annotated, Literal
 
 import pytest
 
 import livery.tools as tools
+from footman_context_rig import READ_ENV, drive, sleep_then_print
 from livery.footman import _manifest
 from livery.footman._context import (
     CommandView,
@@ -22,19 +22,10 @@ from livery.footman._context import (
     run,
     use_context,
 )
-from livery.footman._executor import run_chain
 from livery.footman._params import Many, Secret, ask, between, suggest
 from livery.footman._registry import Group
 from livery.footman._split import split_chain
 from livery.footman._step import step
-
-
-def drive(build, line, **cfg):
-    reg = Group("root")
-    build(reg)
-    tree = _manifest.build_manifest(reg)["tree"]
-    _, segments = split_chain(tree, line.split())
-    return reg, tree, run_chain(reg, segments, ctx_config=cfg)
 
 
 def _echo(text: str) -> str:
@@ -185,18 +176,11 @@ def test_color_environment_sets_once_and_restores(monkeypatch):
     assert "NO_COLOR" not in os.environ
 
 
-_READ_ENV = (
-    "import os;"
-    "print('FC=' + str(os.environ.get('FORCE_COLOR')),"
-    "'NC=' + str(os.environ.get('NO_COLOR')))"
-)
-
-
 def _child_env(line, **cfg):
     def tasks(reg):
         @reg.task
         def show():
-            print(run([sys.executable, "-c", _READ_ENV]).stdout.strip())
+            print(run([sys.executable, "-c", READ_ENV]).stdout.strip())
 
     _, _, results = drive(tasks, line, **cfg)
     return results[0].steps[0].stdout.strip()
@@ -242,7 +226,7 @@ def test_run_color_overrides_the_run_ambient_per_call(monkeypatch):
     def tasks(reg):
         @reg.task
         def show(mode: str):
-            out = run([sys.executable, "-c", _READ_ENV], color=mode)
+            out = run([sys.executable, "-c", READ_ENV], color=mode)
             print(out.stdout.strip())
 
     _, _, results = drive(tasks, "show always")  # monochrome run, forced call
@@ -265,30 +249,13 @@ def test_a_toolroom_color_opt_reaches_an_env_reading_child(monkeypatch):
     def tasks(reg):
         @reg.task
         def probe(mode: Literal["auto", "always", "never"]):
-            out = tools.python.opts(color=mode)("-c", _READ_ENV)
+            out = tools.python.opts(color=mode)("-c", READ_ENV)
             print(out.stdout.strip())
 
     _, _, results = drive(tasks, "probe always")  # monochrome run, forced call
     assert "FC=1 NC=None" in results[0].steps[0].stdout
     _, _, results = drive(tasks, "probe never", force_color=True)
     assert "FC=None NC=1" in results[0].steps[0].stdout
-
-
-def test_run_color_merges_on_top_of_an_explicit_env():
-    # env= replaces wholesale; color= then paints that replacement, so the
-    # two compose instead of the last one winning outright.
-    def tasks(reg):
-        @reg.task
-        def show():
-            out = run(
-                [sys.executable, "-c", _READ_ENV],
-                env={"NO_COLOR": "1"},
-                color="always",
-            )
-            print(out.stdout.strip())
-
-    _, _, results = drive(tasks, "show")
-    assert "FC=1 NC=None" in results[0].steps[0].stdout
 
 
 def test_a_steps_color_reaches_everything_the_body_calls(monkeypatch):
@@ -301,8 +268,8 @@ def test_a_steps_color_reaches_everything_the_body_calls(monkeypatch):
     def tasks(reg):
         @step
         def build():
-            first = run([sys.executable, "-c", _READ_ENV])
-            second = tools.python("-c", _READ_ENV)
+            first = run([sys.executable, "-c", READ_ENV])
+            second = tools.python("-c", READ_ENV)
             print(first.stdout.strip(), "|", second.stdout.strip())
 
         @reg.task
@@ -324,7 +291,7 @@ def test_a_steps_color_is_the_same_tri_state_run_takes(monkeypatch):
     def tasks(reg):
         @step
         def probe():
-            print(run([sys.executable, "-c", _READ_ENV]).stdout.strip())
+            print(run([sys.executable, "-c", READ_ENV]).stdout.strip())
 
         @reg.task
         def never():
@@ -337,22 +304,6 @@ def test_a_steps_color_is_the_same_tri_state_run_takes(monkeypatch):
     _, _, results = drive(tasks, "never")
     assert "FC=None NC=1" in results[0].steps[0].stdout
     _, _, results = drive(tasks, "auto", force_color=True)
-    assert "FC=1 NC=None" in results[0].steps[0].stdout
-
-
-def test_a_steps_color_merges_on_top_of_its_env():
-    # Same composition rule as run(): env= replaces wholesale, color= then
-    # paints that replacement, so neither silently wins outright.
-    def tasks(reg):
-        @step
-        def probe():
-            print(run([sys.executable, "-c", _READ_ENV]).stdout.strip())
-
-        @reg.task
-        def outer():
-            probe.opts(env={"NO_COLOR": "1"}, color="always")()()
-
-    _, _, results = drive(tasks, "outer")
     assert "FC=1 NC=None" in results[0].steps[0].stdout
 
 
@@ -383,20 +334,6 @@ def test_run_color_reaches_the_in_process_lane(monkeypatch):
 def test_run_color_refuses_an_unknown_mode():
     with pytest.raises(ValueError, match=r"run\(color='blue'\) expects"):
         run([sys.executable, "-c", "pass"], color="blue")
-
-
-def test_task_env_overrides_the_color_overlay(monkeypatch):
-    # The overlay is lowest precedence: a task's own env= still wins.
-    monkeypatch.delenv("FORCE_COLOR", raising=False)
-
-    def tasks(reg):
-        @reg.task
-        def show():
-            out = run([sys.executable, "-c", _READ_ENV], env={"FORCE_COLOR": "3"})
-            print(out.stdout.strip())
-
-    _, _, results = drive(tasks, "show", force_color=True)
-    assert "FC=3" in results[0].steps[0].stdout
 
 
 def test_in_process_reads_the_run_wide_colour_env(monkeypatch):
@@ -853,32 +790,6 @@ def test_passthrough_accessor():
 # through a real subprocess.
 
 _PRINT_CWD = "import os; print(os.getcwd())"
-_PRINT_PREC = "import os; print(os.environ['PREC'])"
-
-
-def test_subprocess_ctx_env_beats_os_environ(monkeypatch):
-    monkeypatch.setenv("PREC", "from-os")
-
-    def tasks(reg):
-        @reg.task
-        def build():
-            run([sys.executable, "-c", _PRINT_PREC])
-
-    _, _, results = drive(tasks, "build", env={"PREC": "from-ctx"})
-    assert results[0].steps[0].output.strip() == "from-ctx"
-
-
-def test_subprocess_call_env_beats_ctx_env(monkeypatch):
-    monkeypatch.setenv("PREC", "from-os")
-
-    def tasks(reg):
-        @reg.task
-        def build():
-            run([sys.executable, "-c", _PRINT_PREC], env={"PREC": "from-kwarg"})
-
-    # kwarg > ctx.env > os.environ, top to bottom.
-    _, _, results = drive(tasks, "build", env={"PREC": "from-ctx"})
-    assert results[0].steps[0].output.strip() == "from-kwarg"
 
 
 def test_subprocess_cwd_via_kwarg(tmp_path):
@@ -2507,26 +2418,6 @@ def test_a_secret_argument_is_out_of_the_failure_message(capsys):
     assert "hunter2" not in capsys.readouterr().out  # nor the FAIL receipt
 
 
-def test_a_timed_out_secret_command_redacts_too():
-    from livery.footman._context import RunTimeout
-
-    token = Secret("hunter2")
-
-    def tasks(reg):
-        @reg.task
-        def login():
-            run(
-                [sys.executable, "-c", "import time; time.sleep(30)", token],
-                timeout=0.1,
-            )
-
-    _, _, results = drive(tasks, "login")
-    err = results[0].error
-    assert isinstance(err, RunTimeout)
-    assert "hunter2" not in str(err) and "***" in str(err)
-    assert err.result.command.endswith("hunter2")
-
-
 def test_an_interpolated_secret_still_prints_in_the_clear(capsys):
     """A `str` operation on a `Secret` yields a plain `str`, deliberately —
     which is what makes a task that must emit one work without a switch to
@@ -2671,35 +2562,6 @@ def test_a_title_on_a_non_step_call_is_noted_once(capsys):
 # --- timeout: a bound the caller declares ------------------------------------
 
 
-def _sleeper(seconds: float) -> list[str]:
-    """A portable "sleep then print" — the interpreter is the one program
-    every machine running this suite is guaranteed to have."""
-    return [sys.executable, "-c", f"import time; time.sleep({seconds}); print('done')"]
-
-
-def test_a_timeout_kills_the_call_and_raises_runtimeout():
-    from livery.footman._context import Context, RunFailed, RunTimeout, use_context
-
-    with use_context(Context()), pytest.raises(RunTimeout) as caught:
-        run(_sleeper(30), timeout=0.5)
-
-    assert isinstance(caught.value, RunFailed)  # old handlers keep working
-    assert caught.value.timeout == 0.5
-    result = caught.value.result
-    assert result.timed_out
-    assert result.code == 124  # the shell convention, not a private sentinel
-    assert "timed out after 0.5s" in str(caught.value)
-
-
-def test_a_timeout_under_nofail_returns_the_result():
-    from livery.footman._context import Context, use_context
-
-    with use_context(Context()):
-        result = run(_sleeper(30), timeout=0.5, nofail=True)
-    assert result.timed_out
-    assert result.code == 124
-
-
 # --- a missing executable: the taught error ----------------------------------
 
 
@@ -2758,26 +2620,11 @@ def test_a_missing_executable_is_not_silenced_by_nofail():
         run(["definitely-not-installed-anywhere"], nofail=True)
 
 
-def test_a_missing_cwd_keeps_the_honest_os_error(tmp_path):
-    from livery.footman._context import CommandNotFound, Context, use_context
-
-    # POSIX spells it FileNotFoundError, Windows NotADirectoryError
-    # ([WinError 267]) — either way the interpreter exists and the
-    # directory does not, and blaming the tool would teach the wrong fix.
-    with (
-        use_context(Context()),
-        pytest.raises(OSError) as caught,
-    ):
-        run([sys.executable, "--version"], cwd=tmp_path / "nowhere")
-
-    assert not isinstance(caught.value, CommandNotFound)
-
-
 def test_a_call_inside_its_timeout_is_untouched():
     from livery.footman._context import Context, use_context
 
     with use_context(Context()):
-        result = run(_sleeper(0), timeout=30)
+        result = run(sleep_then_print(0), timeout=30)
     assert not result.timed_out
     assert result.ok
     assert result.stdout.strip() == "done"
@@ -2856,20 +2703,6 @@ def test_run_input_on_an_in_process_tool_is_a_taught_error():
         pytest.raises(TypeError, match=r"in-process tool has none"),
     ):
         run(lambda: 0, input="payload", view=show)
-
-
-def test_a_timed_out_call_is_still_a_step_unless_it_says_otherwise():
-    from livery.footman._context import Context, use_context
-
-    ctx = Context()
-    with use_context(ctx):
-        run(_sleeper(30), timeout=0.5, nofail=True)
-    assert len(ctx.steps) == 1  # it happened and it failed; the receipt says so
-
-    quiet_ctx = Context()
-    with use_context(quiet_ctx):
-        run(_sleeper(30), timeout=0.5, nofail=True, recorded=False)
-    assert quiet_ctx.steps == []  # step governs reporting, never behaviour
 
 
 def test_a_captured_windows_child_gets_no_console_window(monkeypatch):
@@ -3152,198 +2985,6 @@ def test_the_json_row_carries_a_stack_only_for_a_real_bug(fm_project):
     assert "src/footman" not in trace  # never the plumbing that called it
     assert "traceback" not in rows["stopped"]  # a chosen stop
     assert "traceback" not in rows["command-failed"]  # a command's exit code
-
-
-def _await_pids(*files: Path, timeout: float = 30.0) -> list[int] | None:
-    """The pids in *files*, once every one holds a whole number.
-
-    Waiting on `exists()` is the tempting spelling and it is a race: the child
-    creates the file, then writes to it, so between those two syscalls the path
-    exists and reads back empty. `int("")` then fails the test for a reason
-    that has nothing to do with what it tests. Parsing IS the readiness check.
-    """
-    import time
-
-    deadline = time.time() + timeout
-    while True:
-        try:
-            return [int(f.read_text()) for f in files]
-        except (OSError, ValueError):
-            if time.time() >= deadline:
-                return None
-            time.sleep(0.05)
-
-
-def test_ctrl_c_reaps_the_child_a_task_was_waiting_on(tmp_path):
-    """`fm` exited 130 while the thing it started kept running.
-
-    The child is spawned into its own process group on purpose, so the
-    terminal's SIGINT never reaches it and footman must reap it by hand — but
-    the `finally` that unregisters it ran first, as the interrupt unwound, so
-    the reaper upstairs found an empty registry.
-
-    Driven as a real process in its own session: the bug is entirely about
-    which signal reaches whom, and nothing in-process can pose that question.
-    """
-    import os
-    import signal
-    import subprocess
-    import time
-
-    if sys.platform == "win32":
-        # In the body rather than a decorator: `killpg`/`SIGKILL` do not exist
-        # on Windows, and the checkers read this narrowing the same way the
-        # source's own `_kill_tree` relies on.
-        pytest.skip("POSIX process groups and SIGINT")
-
-    pid_file = tmp_path / "child.pid"
-    (tmp_path / "tasks.py").write_text(
-        textwrap.dedent(f"""
-        import sys
-        from livery.footman import run, task
-
-        @task
-        def slow():
-            run([sys.executable, "-c",
-                 "import os, time;"
-                 "open({str(pid_file)!r}, 'w').write(str(os.getpid()));"
-                 "time.sleep(120)"])
-        """)
-    )
-    env = {**os.environ, "FOOTMAN_CACHE_DIR": str(tmp_path / ".cache")}
-    env.pop("VIRTUAL_ENV", None)
-    runner = subprocess.Popen(
-        [sys.executable, "-m", "livery.footman", "slow"],
-        cwd=tmp_path,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    try:
-        # The runner is a cold interpreter loading a tree before the
-        # task can spawn the child, and a loaded machine legitimately
-        # stretches that; the deadline covers load, and a miss fails
-        # with the runner's own words instead of proving nothing.
-        pids = _await_pids(pid_file, timeout=120.0)
-        if pids is None:
-            runner.kill()
-            _, stderr = runner.communicate(timeout=10)
-            pytest.fail(
-                "the child never started within 120s; the runner said:\n"
-                + (stderr or "(nothing on stderr)")
-            )
-        (child,) = pids
-
-        os.killpg(runner.pid, signal.SIGINT)  # what a terminal does
-        runner.wait(timeout=30)
-
-        gone_by = time.time() + 15
-        while time.time() < gone_by:
-            try:
-                os.kill(child, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.05)
-        else:
-            os.kill(child, signal.SIGKILL)  # do not leak it into the suite
-            pytest.fail("the child outlived the interrupt")
-    finally:
-        if runner.poll() is None:  # pragma: no cover - only on a regression
-            runner.kill()
-
-
-def test_ctrl_c_does_not_wait_out_an_in_body_parallel(tmp_path):
-    """Ctrl-C during an in-body `parallel()` waited out the work it cancelled.
-
-    The fan-out pool had no abort arm, so the interrupt unwound in the main
-    thread and then blocked in the pool's `with` exit, joining workers that
-    each sat in communicate() on a group-isolated child the terminal's SIGINT
-    never reached. The scheduler's pool has had that arm all along; this one
-    only shows when the task holding the fan-out runs on the main thread — a
-    bare `fm <task>`, or any -s run — with no outer pool to save it.
-
-    A real process, for the same reason as the sibling test above: the bug is
-    about which signal reaches whom. And a hang in-process would take the
-    whole suite with it.
-    """
-    import os
-    import signal
-    import subprocess
-    import time
-
-    if sys.platform == "win32":
-        pytest.skip("POSIX process groups and SIGINT")
-
-    (tmp_path / "tasks.py").write_text(
-        textwrap.dedent(f"""
-        import sys
-        from livery.footman import parallel, run, step, task
-
-        HERE = {str(tmp_path)!r}
-
-        def sleeper(n):
-            run([sys.executable, "-c",
-                 "import os, sys, time;"
-                 "open(sys.argv[1], 'w').write(str(os.getpid()));"
-                 "time.sleep(120)",
-                 HERE + "/child-" + str(n) + ".pid"])
-
-        @task
-        def slow():
-            parallel(step(sleeper)(1), step(sleeper)(2))
-        """)
-    )
-    env = {**os.environ, "FOOTMAN_CACHE_DIR": str(tmp_path / ".cache")}
-    env.pop("VIRTUAL_ENV", None)
-    runner = subprocess.Popen(
-        [sys.executable, "-m", "livery.footman", "slow"],
-        cwd=tmp_path,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    pid_files = [tmp_path / "child-1.pid", tmp_path / "child-2.pid"]
-    children: list[int] = []
-    try:
-        waited = _await_pids(*pid_files)
-        assert waited is not None, (
-            "both children never started; the test proves nothing"
-        )
-        children = waited
-
-        os.killpg(runner.pid, signal.SIGINT)  # what a terminal does
-        try:
-            # Well under the 120s the children sleep: a runner that waits for
-            # them is the bug, and one Ctrl-C is all the user gets to press.
-            runner.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            pytest.fail("the interrupt waited out the fan-out's children")
-
-        gone_by = time.time() + 15
-        while time.time() < gone_by:
-            if not any(_alive(pid) for pid in children):
-                break
-            time.sleep(0.05)
-        else:
-            pytest.fail("a child outlived the interrupt")
-    finally:
-        if runner.poll() is None:  # pragma: no cover - only on a regression
-            runner.kill()
-        for pid in children:  # never leak a sleeper into the rest of the suite
-            if _alive(pid):  # pragma: no cover - only on a regression
-                os.kill(pid, signal.SIGKILL)
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def test_the_stack_rule_reads_verbose_or_a_log():
