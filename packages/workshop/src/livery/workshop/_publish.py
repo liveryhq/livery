@@ -752,7 +752,7 @@ def publish_release(
     discovered = discover_release(root, resolved_ref)
     ordered = tuple(package for package, _version in discovered)
     versions = {package.path: version for package, version in discovered}
-    epoch = int(git.run(root, "log", "-1", "--format=%ct", resolved_ref).strip() or "0")
+    epoch = int(git.commit_time(root, resolved_ref).timestamp())
     # Each member a job of the run builds before the wave, to the job.
     built = answer(root, JOB_BUILT_MEMBERS) if prebuilt else {}
 
@@ -1000,7 +1000,7 @@ def build_release_dists(root: Path, *, ref: str = "") -> Path:
 
     resolved_ref = ref or git.head_sha(root)
     discovered = discover_release(root, resolved_ref)
-    epoch = int(git.run(root, "log", "-1", "--format=%ct", resolved_ref).strip() or "0")
+    epoch = int(git.commit_time(root, resolved_ref).timestamp())
     job_built = answer(root, JOB_BUILT_MEMBERS)
     members_data: dict[str, dict[str, Any]] = {}
     for package, version in discovered:

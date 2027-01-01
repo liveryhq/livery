@@ -607,7 +607,15 @@ def refs_under(repo: Repo, prefix: bytes, *, whole: bool = False) -> dict[str, s
     if whole and not prefix.endswith(b"/"):
         prefix += b"/"
     found: dict[str, str] = {}
-    for name in repo.refs.allkeys():
+    # The directory the prefix names is the only one walked: a clone can
+    # hold thousands of refs elsewhere.
+    base = prefix[: prefix.rfind(b"/") + 1]
+    names = (
+        {base + name for name in repo.refs.subkeys(Ref(base))}
+        if base.count(b"/") > 1
+        else repo.refs.allkeys()
+    )
+    for name in names:
         if name.startswith(prefix) and name != b"HEAD":
             sha = ref_value(repo, name)
             if sha is not None:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -429,6 +430,77 @@ def test_the_layering_phase_parses_each_source_once(
     _module(tmp_path, "tool", "a.py", "import json\nimport re\n")
     gate()
     assert [p.name for p in counted[4:]] == ["a.py"]
+
+
+def test_two_steps_reading_one_source_at_once_parse_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The layering steps run on threads, and each walks the same files in order."""
+    import threading
+
+    from livery.extensions.python import _parse
+
+    _package(tmp_path, "tool")
+    source = _module(tmp_path, "tool", "a.py", "import json\n")
+    _parse._PARSED.clear()
+    counted: list[Path] = []
+    answers: list[_parse.Parsed | None] = []
+    real = _parse._parse
+
+    def read() -> None:
+        answers.append(_parse.parsed_source(source))
+
+    second = threading.Thread(target=read)
+
+    def parsing(path: Path) -> _parse.Parsed | None:
+        counted.append(path)
+        if len(counted) == 1:
+            # The second reader arrives while the first still parses.
+            second.start()
+            second.join(0.05)
+        return real(path)
+
+    monkeypatch.setattr(_parse, "_parse", parsing)
+    read()
+    second.join()
+    assert counted == [source]
+    assert answers[0] is not None
+    assert answers[0] is answers[1]
+
+
+def test_a_rule_over_every_package_discovers_the_workspace_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A package with an optional extra needs every member to answer its references."""
+    from livery.workshop import _packages
+
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
+    for name in ("one", "two", "three"):
+        _package(tmp_path, name)
+        manifest = tmp_path / "packages" / name / "pyproject.toml"
+        manifest.write_text(
+            f'[project]\nname = "livery-{name}"\nversion = "0.1.0"\n'
+            '[project.optional-dependencies]\nextra = ["elsewhere"]\n'
+        )
+        _module(tmp_path, name, "a.py", "import json\n")
+    packages = _packages.discover_packages(tmp_path)
+    assert len(packages) == 3
+    derived: list[str] = []
+    real = _packages._derive_package_extensions
+
+    def deriving(member: str, *args: Any, **kwargs: Any) -> tuple[tuple[str, ...], str]:
+        derived.append(member)
+        return real(member, *args, **kwargs)
+
+    monkeypatch.setattr(_packages, "_derive_package_extensions", deriving)
+    for rule in _packages.RULES:
+        derived.clear()
+        assert _packages.rule_problems(rule, tmp_path, packages) == []
+        assert sorted(derived) == ["one", "three", "two"]
+    # So does the fix.
+    derived.clear()
+    assert _packages.write_edges(tmp_path) == []
+    assert sorted(derived) == ["one", "three", "two"]
 
 
 def test_a_source_that_does_not_parse_or_is_gone_is_left_out(tmp_path: Path) -> None:

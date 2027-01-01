@@ -11,6 +11,7 @@ import sys
 import sysconfig
 import tarfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -120,7 +121,10 @@ def test_ci_edge_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         encoding="utf-8",
     )
     monkeypatch.setattr("livery.git.head_sha", lambda _r: "0" * 40)
-    monkeypatch.setattr("livery.git.run", lambda _r, *_a: "1700000000")
+    monkeypatch.setattr(
+        "livery.git.commit_time",
+        lambda _r, _ref="HEAD": datetime.fromtimestamp(1_700_000_000, UTC),
+    )
     monkeypatch.setattr(
         "livery.workshop.discover_release",
         lambda _r, _ref: ((core, "0.1.0"), (ext, "0.1.0")),

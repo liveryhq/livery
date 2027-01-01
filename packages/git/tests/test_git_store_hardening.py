@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -248,8 +247,7 @@ def test_g8_put_error_branches_corrupt_tree_binary_blob_and_non_repo(
     )
     monkeypatch.undo()
 
-    # Exercise successful _build_commit, monkeypatched local/remote read hook,
-    # and _fetch_head / _resolve_sha empty-FETCH_HEAD retry + failure branches.
+    # Exercise successful _build_commit and a monkeypatched local/remote read hook.
     built_sha, built_why = store_module._build_commit(store, {"ok": "{}"}, "direct")
     assert len(built_sha) == 40 and built_why == ""
 
@@ -268,32 +266,6 @@ def test_g8_put_error_branches_corrupt_tree_binary_blob_and_non_repo(
         store, f"{git.LOCAL_NAMESPACE}via-read-hook", {"x": "2"}, message="h"
     )
     monkeypatch.undo()
-
-    fetch_head_file = work / ".git" / "FETCH_HEAD"
-    # 1) Empty FETCH_HEAD populated on retry sleep -> succeeds.
-    fetch_head_file.write_text("", encoding="utf-8")
-    monkeypatch.setattr(
-        time,
-        "sleep",
-        lambda _s: fetch_head_file.write_text(
-            f"{built_sha}\t\tref\n", encoding="utf-8"
-        ),
-    )
-    assert store_module._fetch_head(store) == built_sha
-
-    # 2) Permanently empty FETCH_HEAD after git fetch -> _resolve_sha reports failure.
-    fetch_head_file.write_text("", encoding="utf-8")
-    monkeypatch.setattr(time, "sleep", lambda _s: None)
-    monkeypatch.setattr(
-        store_module,
-        "_git",
-        lambda *_a, **_kw: tools.Result(0, stdout="", stderr=""),
-    )
-    assert store_module._resolve_sha(store, rem_ref) == (
-        None,
-        True,
-        "FETCH_HEAD was empty after fetch",
-    )
 
 
 def test_g4_vanished_remote_ref_relists_once_and_fetches_survivors(

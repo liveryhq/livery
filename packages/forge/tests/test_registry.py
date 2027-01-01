@@ -297,8 +297,12 @@ def test_cross_origin_redirect_strips_authorization_header(
 
     origin_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
     origin_port = origin_server.server_address[1]
-    t_a = threading.Thread(target=origin_server.serve_forever, daemon=True)
-    t_b = threading.Thread(target=target_server.serve_forever, daemon=True)
+    t_a = threading.Thread(
+        target=origin_server.serve_forever, args=(0.01,), daemon=True
+    )
+    t_b = threading.Thread(
+        target=target_server.serve_forever, args=(0.01,), daemon=True
+    )
     t_a.start()
     t_b.start()
     try:

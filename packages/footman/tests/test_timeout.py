@@ -7,7 +7,7 @@ their next checkpoint. Its central *limit* is that straight-line Python has
 no checkpoint, so a body can outrun its deadline and finish — which the note
 insists must be recorded rather than papered over.
 
-Timings are deliberately coarse (0.3-0.5 s deadlines against 5 s sleeps): the
+Where the deadline must win, timings are coarse (0.3-0.5 s against 5 s sleeps): the
 suite runs on loaded CI boxes, and a test that needs the deadline to land
 within a few milliseconds would be a flake generator. What each test asserts
 is a *verdict*, never a duration, except where the whole point is that the
@@ -26,6 +26,11 @@ from livery.footman._context import RunTimeout, TimedOut
 from livery.footman._registry import Group
 from livery.footman._split import split_chain
 from livery.footman._step import step
+
+#: Seconds a body sleeps to end after its deadline, which is half of it. The
+#: body starts inside its deadline and a busy machine only ends it later, so
+#: this can be short where a body that must end early needs room.
+LATE = 0.1
 
 
 def drive(build, line, **kw):
@@ -153,9 +158,9 @@ def test_a_straightline_body_outruns_its_deadline_and_says_so():
     finished: list[bool] = []
 
     def build(reg):
-        @reg.task(timeout=0.3)
+        @reg.task(timeout=LATE / 2)
         def uninterruptible():
-            time.sleep(0.6)
+            time.sleep(LATE)
             finished.append(True)
 
     code, results = drive(build, "uninterruptible")
@@ -224,9 +229,9 @@ def test_timed_out_task_answers_124():
     code `run(timeout=…)` already answers with."""
 
     def build(reg):
-        @reg.task(timeout=0.3)
+        @reg.task(timeout=LATE / 2)
         def uninterruptible():
-            time.sleep(0.6)
+            time.sleep(LATE)
 
     code, results = drive(build, "uninterruptible")
     (row,) = [r for r in results if r.task == "uninterruptible"]
@@ -270,9 +275,9 @@ def test_a_deadline_does_not_reach_a_sibling_task():
     """
 
     def build(reg):
-        @reg.task(timeout=0.3)
+        @reg.task(timeout=LATE / 2)
         def bounded():
-            time.sleep(0.6)
+            time.sleep(LATE)
 
         @reg.task
         def neighbour():
@@ -381,10 +386,10 @@ def test_an_unstoppable_timeout_is_not_retried():
     calls: list[int] = []
 
     def build(reg):
-        @reg.task(timeout=0.3, retries=2)
+        @reg.task(timeout=LATE / 2, retries=2)
         def straggler():
             calls.append(1)
-            time.sleep(0.6)
+            time.sleep(LATE)
 
     code, results = drive(build, "straggler")
 
@@ -401,9 +406,9 @@ def test_a_late_body_reports_what_it_actually_did():
     finished. The task still fails, on its contract."""
 
     def build(reg):
-        @reg.task(timeout=0.3)
+        @reg.task(timeout=LATE / 2)
         def late():
-            time.sleep(0.6)
+            time.sleep(LATE)
 
     _, results = drive(build, "late")
     (row,) = [r for r in results if r.task == "late"]
@@ -420,9 +425,9 @@ def test_a_late_body_that_also_failed_keeps_its_own_reason():
     from livery.footman import fail
 
     def build(reg):
-        @reg.task(timeout=0.3)
+        @reg.task(timeout=LATE / 2)
         def late_and_broken():
-            time.sleep(0.6)
+            time.sleep(LATE)
             fail("the real problem")
 
     _, results = drive(build, "late-and-broken")

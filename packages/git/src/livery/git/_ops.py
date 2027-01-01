@@ -28,6 +28,7 @@ import tempfile
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlsplit
@@ -1503,6 +1504,16 @@ def blobs_at(root: Path, digests: Collection[str]) -> dict[str, str]:
             if _objects.holds(repo, sha):
                 out[digest] = _objects.blob_text(repo, sha)
     return out
+
+
+def commit_time(root: Path, ref: str = "HEAD") -> datetime:
+    """When *ref*'s commit was committed, in the committer's own time zone.
+
+    Raises:
+        GitError: When *ref* names no commit.
+    """
+    with _opened(root) as repo:
+        return _objects.when_made(repo, _resolved(repo, ref, root))
 
 
 def commit_message(root: Path, ref: str) -> str:

@@ -71,6 +71,11 @@ def _serve(directory: Path) -> Iterator[str]:
         server.server_close()
 
 
+#: Seconds to wait for a port nobody listens on. Windows retries a refused
+#: connection for two seconds, so the tests that want one wait no longer.
+_NO_ANSWER = 0.1
+
+
 def _closed_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -133,7 +138,7 @@ def test_a_corrupt_mirror_is_skipped_and_the_next_source_answers(
 
 def test_an_unreachable_http_source_is_skipped_and_reported(tmp_path: Path) -> None:
     reports = _Reports()
-    dead = HttpSource(f"http://127.0.0.1:{_closed_port()}", connect_timeout=1)
+    dead = HttpSource(f"http://127.0.0.1:{_closed_port()}", connect_timeout=_NO_ANSWER)
     good = _mirror(tmp_path / "good", b"hello")
     store = Store.create(
         tmp_path / "s", sources=[dead, FolderSource(good.root)], progress=reports
@@ -210,7 +215,9 @@ def test_fetch_url_refuses_every_non_200_and_every_failure(tmp_path: Path) -> No
     with (
         pytest.raises(Unreachable) as exc_info,
         fetch_url(
-            f"http://127.0.0.1:{_closed_port()}/", connect_timeout=5, transfer_timeout=1
+            f"http://127.0.0.1:{_closed_port()}/",
+            connect_timeout=_NO_ANSWER,
+            transfer_timeout=1,
         ),
     ):
         pass
@@ -427,7 +434,9 @@ def test_fetch_url_sends_headers_to_the_first_host_alone_and_names_the_status(
     with (
         pytest.raises(Unreachable) as failed,
         fetch_url(
-            f"http://127.0.0.1:{_closed_port()}/", connect_timeout=5, transfer_timeout=1
+            f"http://127.0.0.1:{_closed_port()}/",
+            connect_timeout=_NO_ANSWER,
+            transfer_timeout=1,
         ),
     ):
         pass

@@ -882,8 +882,34 @@ EXTRA_TEST_READS: Query[tuple[Callable[[Path, Package], tuple[str, ...]], ...]] 
 )
 
 
-def _extension_test_reads(root: Path, package: Package) -> tuple[str, ...]:
-    """Extra read-set patterns listed extensions contribute for *package*."""
+def _extension_test_reads(
+    root: Path,
+    package: Package,
+    *,
+    cache: dict[str, tuple[str, ...]] | None = None,
+) -> tuple[str, ...]:
+    """Extra read-set patterns listed extensions contribute for *package*.
+
+    Args:
+        root: The workspace root.
+        package: The package whose items read the patterns.
+        cache: The patterns a run has already asked for, by package path. A
+            provider discovers the whole workspace to answer, and its answer is
+            the same for every item of one package. None asks each time.
+
+    Returns:
+        The patterns, each once, in the order the providers give them.
+    """
+    if cache is not None and package.path in cache:
+        return cache[package.path]
+    patterns = _asked_test_reads(root, package)
+    if cache is not None:
+        cache[package.path] = patterns
+    return patterns
+
+
+def _asked_test_reads(root: Path, package: Package) -> tuple[str, ...]:
+    """Ask every provider for the patterns *package*'s items read."""
     if not (root / "workshop.toml").is_file():
         return ()
     providers = answer(root, EXTRA_TEST_READS)
@@ -908,6 +934,7 @@ def _merge_extra_reads(
     digesters: Mapping[str, PieceDigester] | None = None,
     fallback_mode: str = "closure",
     fallback_cache: dict[str, str] | None = None,
+    extra_cache: dict[str, tuple[str, ...]] | None = None,
 ) -> Footprint:
     """Combine hook-observed *raw* reads with runner configs and ``[tests] reads``."""
     cfg_files, cfg_absent = runner_config_reads(root, item, package=package)
@@ -922,7 +949,10 @@ def _merge_extra_reads(
     )
     patterns: tuple[str, ...] = ()
     if package is not None:
-        patterns = (*package.test_reads, *_extension_test_reads(root, package))
+        patterns = (
+            *package.test_reads,
+            *_extension_test_reads(root, package, cache=extra_cache),
+        )
     if package is not None and patterns:
         decl_files, decl_absent, decl_dirs = declared_test_reads(
             root, package.path, patterns
@@ -1555,6 +1585,7 @@ def _run_one_item(
     unit_reach: frozenset[str] | None = None,
     fallback_mode: str = "closure",
     fallback_cache: dict[str, str] | None = None,
+    extra_cache: dict[str, tuple[str, ...]] | None = None,
     hash_seed: str | None = None,
     coverage_file: Path | None = None,
     resolved_root: str = "",
@@ -1717,6 +1748,7 @@ def _run_one_item(
         digesters=digesters,
         fallback_mode=fallback_mode,
         fallback_cache=fallback_cache,
+        extra_cache=extra_cache,
     )
     verdict = "green" if (not timed_out and retcode == 0) else "red"
     code = retcode
@@ -2044,6 +2076,7 @@ def run_items(
     )
 
     fallback_cache: dict[str, str] = {}
+    extra_cache: dict[str, tuple[str, ...]] = {}
     digesters = workspace_piece_digesters(root)
     member_pkgs = tuple(pkg for pkg in packages if pkg.path != WORKSPACE_TESTS)
     pkg_roots: tuple[str, ...] | None = None
@@ -2187,6 +2220,7 @@ def run_items(
                     unit_reach=unit_reach_by_owner.get(owner_path, workspace_reach),
                     fallback_mode=fallback_mode,
                     fallback_cache=fallback_cache,
+                    extra_cache=extra_cache,
                     hash_seed=seed,
                     coverage_file=item_cov_files.get(item),
                     resolved_root=resolved_root,
@@ -2235,6 +2269,7 @@ def run_items(
                         unit_reach=unit_reach_by_owner.get(owner_path, workspace_reach),
                         fallback_mode=fallback_mode,
                         fallback_cache=fallback_cache,
+                        extra_cache=extra_cache,
                         hash_seed=seed,
                         coverage_file=item_cov_files.get(item),
                         resolved_root=resolved_root,

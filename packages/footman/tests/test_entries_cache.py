@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.metadata
 import sys
 from importlib.metadata import EntryPoint
@@ -190,3 +191,158 @@ def test_entry_points_cache_reuses_per_sys_path_tuple_and_invalidates_on_dir_cha
         monkeypatch.setattr(sys, "path", [*base_path, str(tmp_path / f"miss-{idx}")])
         _entries.installed_entry_points("footman.plugins")
     assert len(_entries._SCANS_BY_PATH) == 2  # pyright: ignore[reportPrivateUsage]
+
+
+def _only(monkeypatch: pytest.MonkeyPatch, *path: str) -> None:
+    """Leave *path* alone on ``sys.path``, the standard library's directory gone."""
+    # What reads a whole METADATA file is imported on first use.
+    importlib.import_module("email.message")
+    monkeypatch.setattr(sys, "path", list(path))
+
+
+def _distribution(
+    site: Path, name: str, entries: str, *, metadata: str | None = None
+) -> None:
+    """Install a distribution called *name* into *site*, as a wheel's install does."""
+    info = site / f"{name.replace('-', '_')}-0.1.0.dist-info"
+    info.mkdir(parents=True)
+    given = f"Metadata-Version: 2.1\nName: {name}\nVersion: 0.1.0\n"
+    (info / "METADATA").write_text(given if metadata is None else metadata)
+    (info / "entry_points.txt").write_text(f"[demo.group]\n{entries}\n")
+
+
+def _offered() -> dict[str, str]:
+    """Each entry point of the demo group, by name, and who offers it."""
+    return {
+        entry.name: _entries.distribution_of(entry)
+        for entry in _entries.installed_entry_points("demo.group")
+    }
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """What each call asks ``importlib.metadata`` for: a path, or everything."""
+    asked: list[object] = []
+    real = importlib.metadata.distributions
+
+    def asking(*, path: list[str] | None = None) -> object:
+        asked.append(path)
+        return real() if path is None else real(path=path)
+
+    # The cache stands aside for a patched function, so this one is named as
+    # the standard library's own.
+    asking.__module__ = real.__module__
+    asking.__qualname__ = real.__qualname__
+    monkeypatch.setattr(importlib.metadata, "distributions", asking)
+    monkeypatch.setattr(_entries, "_STDLIB_DISTRIBUTIONS", asking)
+    return asked
+
+
+def test_a_new_directory_on_the_path_is_the_only_one_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    site, tasks = tmp_path / "site", tmp_path / "tasks"
+    _distribution(site, "demo-one", "one = demo:one")
+    tasks.mkdir()
+    _entries.clear_entry_points_cache()
+    asked = _counted(monkeypatch)
+    _only(monkeypatch, str(site))
+    assert _offered() == {"one": "demo-one"}
+    _only(monkeypatch, str(tasks), str(tmp_path / "gone"), str(site))
+    assert _offered() == {"one": "demo-one"}
+    # A path with nothing there is not asked at all.
+    assert asked == [[str(site)], [str(tasks)]]
+
+
+def test_forgetting_the_scans_reads_a_directory_again_only_when_it_changed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """What the test session does between two tests, and what a rescan does."""
+    import os
+
+    site = tmp_path / "site"
+    _distribution(site, "demo-one", "one = demo:one")
+    _entries.clear_entry_points_cache()
+    asked = _counted(monkeypatch)
+    _only(monkeypatch, str(site))
+    assert _offered() == {"one": "demo-one"}
+    # A scan one test faked is gone for the next.
+    faked = EntryPoint(name="fake", value="demo:fake", group="demo.group")
+    monkeypatch.setattr(_entries, "_SCAN", (faked,))
+    assert [entry.name for entry in _entries.installed_entry_points()] == ["fake"]
+    _entries.forget_scans()
+    assert _offered() == {"one": "demo-one"}
+    assert len(asked) == 1
+    # A distribution installed since is found.
+    _distribution(site, "demo-two", "two = demo:two")
+    found = site.stat()
+    os.utime(site, ns=(found.st_atime_ns, found.st_mtime_ns + 2_000_000_000))
+    _entries.forget_scans()
+    assert _offered() == {"one": "demo-one", "two": "demo-two"}
+    assert len(asked) == 2
+    # A rescan asks again whatever the stamp says.
+    _entries.rescan_entry_points()
+    assert _offered() == {"one": "demo-one", "two": "demo-two"}
+    assert len(asked) == 3
+
+
+def test_the_copy_earlier_on_the_path_wins_whichever_was_read_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    near, far = tmp_path / "near", tmp_path / "far"
+    _distribution(far, "demo-one", "old = demo:old")
+    _distribution(near, "Demo_One", "new = demo:new")
+    _entries.clear_entry_points_cache()
+    _only(monkeypatch, str(far))
+    assert _offered() == {"old": "demo-one"}
+    _only(monkeypatch, str(near), str(far))
+    assert _offered() == {"new": "Demo_One"}
+
+
+def test_another_finder_of_distributions_is_asked_every_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Such a finder may answer without the path, so no directory speaks for it."""
+    site, elsewhere = tmp_path / "site", tmp_path / "elsewhere"
+    _distribution(site, "demo-one", "one = demo:one")
+    _distribution(elsewhere, "demo-two", "two = demo:two")
+
+    class _Finder(importlib.metadata.DistributionFinder):
+        def find_distributions(
+            self,
+            context: importlib.metadata.DistributionFinder.Context = (
+                importlib.metadata.DistributionFinder.Context()
+            ),
+        ) -> list[importlib.metadata.Distribution]:
+            del context
+            return [importlib.metadata.Distribution.at(found) for found in infos]
+
+    infos = list(elsewhere.iterdir())
+    _entries.clear_entry_points_cache()
+    _only(monkeypatch, str(site))
+    monkeypatch.setattr(sys, "meta_path", [*sys.meta_path, _Finder()])
+    asked = _counted(monkeypatch)
+    assert _offered() == {"one": "demo-one", "two": "demo-two"}
+    assert asked == [None]
+
+
+@pytest.mark.parametrize(
+    ("metadata", "name"),
+    [
+        # No header names it, though the description has such a line.
+        ("Metadata-Version: 2.1\nVersion: 0.1.0\n\nName: not-this\n", ""),
+        # No metadata at all.
+        ("", ""),
+        # Spelled otherwise, after a header folded over two lines.
+        (
+            "Summary: a\n  Name: not-this\nNAME:  demo-one \n\nName: nor-this\n",
+            "demo-one",
+        ),
+    ],
+)
+def test_a_distribution_is_named_by_its_header_alone(
+    metadata: str, name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _distribution(tmp_path, "demo-one", "one = demo:one", metadata=metadata)
+    _entries.clear_entry_points_cache()
+    _only(monkeypatch, str(tmp_path))
+    assert _offered() == {"one": name}

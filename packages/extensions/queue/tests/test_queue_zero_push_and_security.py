@@ -721,7 +721,7 @@ def test_minimize_queue_dispatches_and_zero_checkout_precheck(
 
     server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         argv = [sys.executable, *shlex.split(script)[1:]]

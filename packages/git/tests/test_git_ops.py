@@ -297,6 +297,21 @@ def test_the_head_message_subject_and_body_agree(repo: tuple[Path, Path]) -> Non
     )
 
 
+def test_a_commit_s_time_is_git_s_own_and_an_unknown_name_refuses(
+    repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, _ = repo
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-03-04T05:06:07+05:30")
+    _commit(clone, "b.txt", "b\n", "feat: dated")
+    with counting_spawns() as spawned:
+        when = git.commit_time(clone)
+        assert git.commit_time(clone, git.head_sha(clone)) == when
+    assert when.isoformat() == "2026-03-04T05:06:07+05:30"
+    assert spawned["git"] == 0, spawned
+    with pytest.raises(git.GitError):
+        git.commit_time(clone, "nowhere")
+
+
 # --- objects and trees ------------------------------------------------------
 
 
