@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop._clean import CleanPlan, clean_tree, plan_clean, render_plan
 from livery.workshop._declaration import DeclaredVariable
 from livery.workshop._env_tasks import (
@@ -487,14 +488,19 @@ def test_the_tool_profile_derives_from_package_types(
 # --- clean: the protections before the removals ---
 
 
-def _repo(tmp_path: Path) -> Path:
-    root = tmp_path / "repo"
+def _build_repo(base: Path) -> None:
+    root = base / "repo"
     root.mkdir()
     subprocess.run(["git", "init", "-q", "--initial-branch=main"], cwd=root, check=True)
     (root / "tracked.txt").write_text("original\n")
     (root / ".gitignore").write_text("ignored.log\n")
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
     subprocess.run(["git", "commit", "-qm", "chore: seed"], cwd=root, check=True)
+
+
+def _repo(tmp_path: Path) -> Path:
+    seeded(_build_repo, tmp_path)
+    root = tmp_path / "repo"
     return root
 
 

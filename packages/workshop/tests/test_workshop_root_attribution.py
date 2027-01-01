@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from livery.git.testing import seeded
 from livery.workshop._graph import (
     Delta,
     affected_from_paths,
@@ -154,8 +155,8 @@ def _member(root: Path, member: str) -> None:
     (directory / "src" / "x.py").write_text("X = 1\n")
 
 
-def _workspace(tmp_path: Path) -> tuple[Path, str]:
-    root = tmp_path / "ws"
+def _build_workspace(base: Path) -> None:
+    root = base / "ws"
     root.mkdir()
     _git(root, "init", "-q", "--initial-branch=main")
     (root / "workshop.toml").write_text("[workspace]\n")
@@ -163,6 +164,11 @@ def _workspace(tmp_path: Path) -> tuple[Path, str]:
     (root / "pyproject.toml").write_text('members = ["packages/a"]\nline-length = 88\n')
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "seed")
+
+
+def _workspace(tmp_path: Path) -> tuple[Path, str]:
+    seeded(_build_workspace, tmp_path)
+    root = tmp_path / "ws"
     return root, _git(root, "rev-parse", "HEAD")
 
 

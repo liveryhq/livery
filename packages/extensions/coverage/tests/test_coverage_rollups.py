@@ -20,16 +20,12 @@ from extensions_coverage_meter import (
     stored_unit,
     write_run_file,
 )
-from extensions_coverage_seeds import (  # noqa: F401
-    Seeds,
-    _seed_home,
-    pushed,
-    seed_copier,
-)
+from extensions_coverage_seeds import pushed
 from extensions_coverage_workspace import skip_unless_installed
 from livery import git
 from livery.extensions.coverage import _format, _leg, _pages, _parts, _record, _union
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop import _ci_context, state_store
 from livery.workshop_sdk import Edge, Package
 
@@ -95,8 +91,8 @@ def _build_seed(base: Path) -> None:
 
 
 @pytest.fixture
-def work(seeds: Seeds) -> Path:
-    return seeds("rollup-workspace", _build_seed) / "work"
+def work(tmp_path: Path) -> Path:
+    return seeded(_build_seed, tmp_path) / "work"
 
 
 def _packages(root: Path) -> tuple[Package, Package]:

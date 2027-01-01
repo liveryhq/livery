@@ -11,14 +11,10 @@ import pytest
 from extensions_coverage_host import (
     _bind_coverage_sdk_host as _bind_coverage_sdk_host,
 )
-from extensions_coverage_seeds import (  # noqa: F401
-    Seeds,
-    _seed_home,
-    pushed,
-    seed_copier,
-)
+from extensions_coverage_seeds import pushed
 from livery import git
 from livery.extensions.coverage import _marks as coverage_marks
+from livery.git.testing import seeded
 from livery.workshop._ci_context import state_store
 
 
@@ -29,9 +25,9 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def work(seeds: Seeds) -> Path:
+def work(tmp_path: Path) -> Path:
     """A clone of a bare origin, one commit on main, pushed."""
-    return seeds("pushed", pushed) / "work"
+    return seeded(pushed, tmp_path) / "work"
 
 
 # --- nothing to judge by, and nothing to write from --------------------------

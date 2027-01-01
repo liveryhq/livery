@@ -23,10 +23,10 @@ from git_seeds import (
 from git_seeds import (
     store_of as _store,
 )
-from git_spawns import counting_spawns
 from livery import git
 from livery.git import _objects
 from livery.git import _store as store_module
+from livery.git.testing import counting_spawns
 
 REF = git.NAMESPACE + "metrics"
 

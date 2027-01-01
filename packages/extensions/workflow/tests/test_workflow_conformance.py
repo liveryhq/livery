@@ -33,6 +33,7 @@ import pytest
 from livery import git
 from livery.footman import _registry as registry
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop import (
     ChangeRequest,
     ChangeResult,
@@ -66,10 +67,9 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _init_trunk_workspace(tmp_path: Path) -> tuple[Path, Path]:
-    """Create a bare origin and a minimal workspace with NO ``workflow`` extension."""
-    bare = tmp_path / "origin.git"
-    root = tmp_path / "trunk-ws"
+def _build_trunk_workspace(base: Path) -> None:
+    bare = base / "origin.git"
+    root = base / "trunk-ws"
     subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
     subprocess.run(["git", "clone", "-q", str(bare), str(root)], check=True)
     _git(root, "config", "user.name", "Direct Push Maintainer")
@@ -119,6 +119,13 @@ def _init_trunk_workspace(tmp_path: Path) -> tuple[Path, Path]:
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "chore: initial trunk workspace")
     _git(root, "push", "-q", "-u", "origin", "main")
+
+
+def _init_trunk_workspace(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a bare origin and a minimal workspace with NO ``workflow`` extension."""
+    seeded(_build_trunk_workspace, tmp_path)
+    bare = tmp_path / "origin.git"
+    root = tmp_path / "trunk-ws"
     return bare, root
 
 

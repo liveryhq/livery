@@ -14,6 +14,7 @@ from livery import git
 from livery.footman import Failed
 from livery.forge import Asset, Repository
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.strongroom import digest_of
 from livery.workshop import Package
 from livery.workshop._publish import (
@@ -43,8 +44,8 @@ OWNER = "acme"
 REPO = "demo"
 
 
-def _git_repo(tmp_path: Path, *, extra_workshop: str = "") -> Path:
-    root = tmp_path / "repo"
+def _build_git_repo(base: Path) -> None:
+    root = base / "repo"
     root.mkdir(parents=True)
     subprocess.run(
         ["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True
@@ -77,7 +78,6 @@ extensions = ["python", "conan"]
 [forge]
 kind = "github"
 owner = "{OWNER}"
-{extra_workshop}
 """.lstrip(),
         encoding="utf-8",
     )
@@ -97,6 +97,19 @@ owner = "{OWNER}"
         check=True,
         capture_output=True,
     )
+
+
+def _git_repo(tmp_path: Path, *, extra_workshop: str = "") -> Path:
+    root = seeded(_build_git_repo, tmp_path) / "repo"
+    if extra_workshop:
+        with (root / "workshop.toml").open("a", encoding="utf-8") as contract:
+            contract.write(f"{extra_workshop}\n")
+        subprocess.run(
+            ["git", "commit", "--no-gpg-sign", "-qam", "init"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+        )
     return root
 
 

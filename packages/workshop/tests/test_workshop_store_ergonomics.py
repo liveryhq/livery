@@ -21,6 +21,7 @@ import pytest
 import livery.footman as footman
 from livery import git
 from livery.forge import Repository
+from livery.git.testing import counting_spawns
 from livery.workshop import (
     _ci_context,
     _metrics,
@@ -32,7 +33,6 @@ from livery.workshop import (
 )
 from livery.workshop._ci_context import state_store
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
-from workshop_spawns import counting_spawns
 
 
 def _git(cwd: Path, *args: str, input_bytes: bytes | None = None) -> str:

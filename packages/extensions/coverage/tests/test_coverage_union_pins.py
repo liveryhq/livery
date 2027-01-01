@@ -16,13 +16,9 @@ from extensions_coverage_host import (
     _bind_coverage_sdk_host as _bind_coverage_sdk_host,
 )
 from extensions_coverage_meter import missing_parts, part, stored_unit
-from extensions_coverage_seeds import (  # noqa: F401
-    Seeds,
-    _seed_home,
-    pushed,
-    seed_copier,
-)
+from extensions_coverage_seeds import pushed
 from livery.extensions.coverage import _record as coverage_record
+from livery.git.testing import seeded
 from livery.workshop import _ci_context
 from livery.workshop_sdk import Edge, Package
 
@@ -81,8 +77,8 @@ def _build(base: Path) -> None:
 
 
 @pytest.fixture
-def work(seeds: Seeds) -> Path:
-    return seeds("workspace", _build) / "work"
+def work(tmp_path: Path) -> Path:
+    return seeded(_build, tmp_path) / "work"
 
 
 def _packages(root: Path) -> tuple[Package, Package]:

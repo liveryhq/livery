@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from dulwich.objects import ObjectID
 
-from git_spawns import counting_spawns
 from livery import git
 from livery.git import _objects
+from livery.git.testing import counting_spawns, seeded
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -20,9 +20,8 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _init_origin_with_history(tmp_path: Path) -> tuple[Path, str, str, str]:
-    """Create a filter-enabled origin with two commits and a historical blob."""
-    origin = tmp_path / "origin"
+def _build_origin_with_history(base: Path) -> None:
+    origin = base / "origin"
     origin.mkdir()
     _git(origin, "init", "-q", "--initial-branch=main")
     _git(origin, "config", "user.name", "tester")
@@ -37,8 +36,6 @@ def _init_origin_with_history(tmp_path: Path) -> tuple[Path, str, str, str]:
         (pkg_dir / "workshop.toml").write_text(f'name = "p{idx:02d}-v1"\n', "utf-8")
     _git(origin, "add", "-A")
     _git(origin, "commit", "-q", "-m", "chore: initial")
-    c1 = _git(origin, "rev-parse", "HEAD").strip()
-    old_blob = _git(origin, "rev-parse", "HEAD:workshop.toml").strip()
 
     (origin / "workshop.toml").write_text('[workspace]\nname = "v2"\n', "utf-8")
     for idx in range(12):
@@ -47,7 +44,13 @@ def _init_origin_with_history(tmp_path: Path) -> tuple[Path, str, str, str]:
         )
     _git(origin, "add", "-A")
     _git(origin, "commit", "-q", "-m", "feat: second")
-    c2 = _git(origin, "rev-parse", "HEAD").strip()
+
+
+def _init_origin_with_history(tmp_path: Path) -> tuple[Path, str, str, str]:
+    """Create a filter-enabled origin with two commits and a historical blob."""
+    origin = seeded(_build_origin_with_history, tmp_path) / "origin"
+    named = ("HEAD~1", "HEAD", "HEAD~1:workshop.toml")
+    c1, c2, old_blob = _git(origin, "rev-parse", *named).split()
     return origin, c1, c2, old_blob
 
 

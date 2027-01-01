@@ -23,6 +23,7 @@ from livery.extensions.coverage import _parts as coverage_parts
 from livery.extensions.coverage import _record as coverage_record
 from livery.extensions.coverage import _union as coverage_union
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop import SKIP_RUNNERS_VAR, _proved, answer, discover_packages
 from livery.workshop._ci_context import state_store
 from livery.workshop._contract import forget_contracts
@@ -48,18 +49,20 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _init_repo_with_origin(tmp_path: Path) -> tuple[Path, git.StateStore]:
-    origin = tmp_path / "origin.git"
-    work = tmp_path / "work"
-    _git(tmp_path, "init", "--bare", str(origin))
-    _git(tmp_path, "init", "-b", "main", str(work))
-    _git(work, "config", "user.name", "Test")
-    _git(work, "config", "user.email", "test@example.com")
+def _build_repo(base: Path) -> None:
+    origin = base / "origin.git"
+    work = base / "work"
+    _git(base, "init", "--bare", str(origin))
+    _git(base, "init", "-b", "main", str(work))
     _git(work, "remote", "add", "origin", str(origin))
     (work / "README.md").write_text("demo\n", encoding="utf-8")
     _git(work, "add", ".")
     _git(work, "commit", "-m", "init")
     _git(work, "push", "-u", "origin", "main")
+
+
+def _init_repo_with_origin(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    work = seeded(_build_repo, tmp_path) / "work"
     return work, state_store(work)
 
 

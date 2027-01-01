@@ -19,6 +19,7 @@ from livery.extensions.workflow._dev_release import (
     semver_to_pep440,
 )
 from livery.footman import Failed
+from livery.git.testing import counting_spawns, seeded
 from livery.workshop._packages import Package, discover_packages
 from workshop_installed import skip_unless_installed
 from workshop_seeds import FakeNotes, fake_notes, member  # noqa: F401
@@ -30,18 +31,23 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True)
 
 
-def _workspace(tmp_path: Path) -> Path:
-    origin = tmp_path / "origin.git"
+def _build_workspace(base: Path) -> None:
+    origin = base / "origin.git"
     origin.mkdir()
     _git(origin, "init", "--bare", "--initial-branch=main")
-    root = tmp_path / "ws"
-    _git(tmp_path, "clone", str(origin), "ws")
+    root = base / "ws"
+    _git(base, "clone", str(origin), "ws")
     (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     member(root, "core")
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore: seed")
     _git(root, "tag", "packages/core/v0.2.0")
     _git(root, "push", "-u", "origin", "main")
+
+
+def _workspace(tmp_path: Path) -> Path:
+    seeded(_build_workspace, tmp_path)
+    root = tmp_path / "ws"
     return root
 
 
@@ -88,8 +94,12 @@ def test_a_stamped_ahead_pyproject_is_not_an_unchanged_refusal(tmp_path: Path) -
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "feat: grow past the stamp")
     _git(root, "checkout", "-b", "feat/9-widget")
-    version = dev_version(root, discover_packages(root)[0], stamp="20260901")
+    (package,) = discover_packages(root)
+    with counting_spawns() as spawned:
+        version = dev_version(root, package, stamp="20260901")
     assert version.startswith("0.2.1-dev.feat.9-widget.")
+    # One reading of the unreleased commits judges the package and names it.
+    assert spawned["git log"] == 1
 
 
 def test_no_index_degrades_to_local_with_the_teaching(

@@ -22,16 +22,11 @@ from extensions_coverage_meter import (
     stored_unit,
     write_run_file,
 )
-from extensions_coverage_seeds import (  # noqa: F401
-    Seeds,
-    _seed_home,
-    pushed,
-    read_files,
-    seed_copier,
-)
+from extensions_coverage_seeds import pushed, read_files
 from livery import git
 from livery.extensions.coverage import _format as fmt
 from livery.extensions.coverage import _record as coverage_record
+from livery.git.testing import counting_spawns, seeded
 from livery.strongroom import cbor
 from livery.workshop import _ci_context
 from livery.workshop._ci_context import state_store
@@ -81,9 +76,9 @@ def _build(base: Path) -> None:
 
 
 @pytest.fixture
-def work(seeds: Seeds) -> Path:
+def work(tmp_path: Path) -> Path:
     """A clone of a bare origin holding the workspace, pushed to main."""
-    return seeds("workspace", _build) / "work"
+    return seeded(_build, tmp_path) / "work"
 
 
 @pytest.fixture(autouse=True)
@@ -229,7 +224,6 @@ def test_a_leg_without_a_label_neither_puts_nor_reads(work: Path) -> None:
 def test_a_legs_timing_row_rides_the_one_write_of_its_per_run_ref(
     work: Path, tmp_path: Path
 ) -> None:
-    from extensions_coverage_workspace import counting_spawns
     from livery.workshop._metrics import (
         ROW_FILE,
         RUN_LEGS,
@@ -646,7 +640,6 @@ def test_the_closure_id_reads_the_tree_in_one_process(
     # that in wall clock on Windows. One in-process read of the tree
     # answers the closure and the pins together, and nothing here may go
     # back to a process per path.
-    from extensions_coverage_workspace import counting_spawns
 
     del monkeypatch
     base, top = _packages(work)
@@ -765,6 +758,20 @@ def test_the_record_is_replaced_in_place_fresh_over_carried_stale_removed(
     assert coverage_record.recorded(work, leg="test-macos-3.13") == (
         coverage_record.Record({})
     )
+
+
+def test_a_write_lists_the_remote_once_however_much_it_reads_first(work: Path) -> None:
+
+    lines = {"packages/base/src/b.py": "1"}
+    first = {"packages/base": _unit("packages/base", lines=lines)}
+    moved = {"packages/base": _unit("packages/base", closure="d" * 64, lines=lines)}
+    again = {"packages/base": _unit("packages/base", closure="e" * 64, lines=lines)}
+    for fresh in (first, moved):
+        assert coverage_record.put_record(work, RUN, leg=LEG, fresh=fresh) == ""
+    # The write reads the rows, the facts they name, and the kept row.
+    with counting_spawns() as spawned:
+        assert coverage_record.put_record(work, RUN, leg=LEG, fresh=again) == ""
+    assert (spawned["git"], spawned["git ls-remote"], spawned["git push"]) == (2, 1, 1)
 
 
 def test_the_record_prefixes_are_the_head_branch_s_and_main_s_and_no_other() -> None:

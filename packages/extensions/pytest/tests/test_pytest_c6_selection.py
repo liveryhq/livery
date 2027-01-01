@@ -13,6 +13,7 @@ from extensions_pytest_host import (
 )
 from livery import git
 from livery.extensions.pytest import _runner
+from livery.git.testing import seeded
 from livery.workshop._proved import ItemSelection
 from livery.workshop_sdk import Package, RunContext
 
@@ -54,17 +55,22 @@ def _ci_store(root: Path) -> git.StateStore:
     )
 
 
-def _clone_workspace(tmp_path: Path) -> Path:
-    bare = tmp_path / "origin.git"
+def _build_clone_workspace(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir(parents=True)
     _git(bare, "init", "--bare", "-q", "-b", "main")
-    repo = tmp_path / "work"
-    _git(tmp_path, "clone", "-q", str(bare), str(repo))
+    repo = base / "work"
+    _git(base, "clone", "-q", str(bare), str(repo))
     (repo / "workshop.toml").write_text("[workspace]\n")
     (repo / "pytest.toml").write_text("[pytest]\n")
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "seed")
     _git(repo, "push", "-q", "-u", "origin", "main")
+
+
+def _clone_workspace(tmp_path: Path) -> Path:
+    seeded(_build_clone_workspace, tmp_path)
+    repo = tmp_path / "work"
     return repo
 
 

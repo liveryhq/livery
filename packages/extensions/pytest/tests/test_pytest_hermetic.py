@@ -11,28 +11,28 @@ from extensions_pytest_host import (
     _bind_pytest_sdk_host as _bind_pytest_sdk_host,
 )
 from livery.extensions.pytest import _observer, _runner
+from livery.git.testing import seeded
 from livery.workshop import discover_packages
 from livery.workshop._footprint import inside
 from livery.workshop._graph import build_repository_graph, unit_test_reach
 from livery.workshop_sdk import PART_CONFIG, Footprint, node_id, scripts_dir
 
 
-def _init_hermetic_workspace(root: Path) -> None:
-    """Create a minimal git-backed workspace with two independent packages."""
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "workshop.toml").write_text(
+def _build_hermetic_workspace(base: Path) -> None:
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "workshop.toml").write_text(
         '[workspace]\nname = "demo"\nextensions = []\n',
         encoding="utf-8",
     )
-    (root / ".gitignore").write_text(
+    (base / ".gitignore").write_text(
         "dist/\n.pytest_cache/\n.workshop/\n", encoding="utf-8"
     )
-    (root / ".vscode").mkdir()
-    (root / ".vscode" / "settings.json").write_text("{}\n", encoding="utf-8")
-    (root / "tracked.txt").write_text("original\n", encoding="utf-8")
+    (base / ".vscode").mkdir()
+    (base / ".vscode" / "settings.json").write_text("{}\n", encoding="utf-8")
+    (base / "tracked.txt").write_text("original\n", encoding="utf-8")
 
     for name in ("alpha", "beta"):
-        pkg = root / "packages" / name
+        pkg = base / "packages" / name
         (pkg / "src" / name).mkdir(parents=True)
         (pkg / "tests").mkdir(parents=True)
         (pkg / "workshop.toml").write_text(
@@ -40,10 +40,10 @@ def _init_hermetic_workspace(root: Path) -> None:
             encoding="utf-8",
         )
         (pkg / "src" / name / "__init__.py").write_text("", encoding="utf-8")
-    (root / "packages" / "beta" / "secret.txt").write_text("hidden\n", encoding="utf-8")
+    (base / "packages" / "beta" / "secret.txt").write_text("hidden\n", encoding="utf-8")
 
-    subprocess.run(["git", "init", "-q", "--initial-branch=main"], cwd=root, check=True)
-    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q", "--initial-branch=main"], cwd=base, check=True)
+    subprocess.run(["git", "add", "."], cwd=base, check=True)
     subprocess.run(
         [
             "git",
@@ -58,9 +58,14 @@ def _init_hermetic_workspace(root: Path) -> None:
             "-m",
             "init",
         ],
-        cwd=root,
+        cwd=base,
         check=True,
     )
+
+
+def _init_hermetic_workspace(root: Path) -> None:
+    """Create a minimal git-backed workspace with two independent packages."""
+    seeded(_build_hermetic_workspace, root)
 
 
 def test_forced_out_of_reach_sibling_read_fails_immediately(tmp_path: Path) -> None:

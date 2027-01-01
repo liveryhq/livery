@@ -56,6 +56,7 @@ from livery.forge import (
     Run,
 )
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop import (
     SECURITY_SENSITIVE_LABEL,
     SECURITY_WARNING_MARKER,
@@ -131,32 +132,36 @@ def _open_pr(
     return found
 
 
-def _init_git_repo(root: Path, *, with_contract: bool = True) -> Path:
-    root.mkdir(parents=True, exist_ok=True)
-    git.run(root, "init", "--initial-branch=main")
-    git.run(root, "config", "user.name", "Test")
-    git.run(root, "config", "user.email", "test@example.invalid")
-    git.run(root, "config", "commit.gpgsign", "false")
+def _build_git_repo(base: Path, *, with_contract: bool = True) -> None:
+    base.mkdir(parents=True, exist_ok=True)
+    git.run(base, "init", "--initial-branch=main")
+    git.run(base, "config", "user.name", "Test")
+    git.run(base, "config", "user.email", "test@example.invalid")
+    git.run(base, "config", "commit.gpgsign", "false")
     if with_contract:
-        (root / "workshop.toml").write_text(
+        (base / "workshop.toml").write_text(
             '[workspace]\nname = "demo"\nextensions = []\n\n'
             '[forge]\nkind = "github"\nowner = "acme"\n\n'
             '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.14"]\n',
             encoding="utf-8",
         )
     else:
-        (root / "README.md").write_text("demo\n", encoding="utf-8")
-    git.run(root, "add", "-A")
-    git.run(root, "commit", "-m", "chore: init")
+        (base / "README.md").write_text("demo\n", encoding="utf-8")
+    git.run(base, "add", "-A")
+    git.run(base, "commit", "-m", "chore: init")
+
+
+def _init_git_repo(root: Path, *, with_contract: bool = True) -> Path:
+    seeded(_build_git_repo, root, with_contract=with_contract)
     return root
 
 
-def _init_origin_and_clone(tmp_path: Path, name: str = "ws") -> tuple[Path, Path]:
-    origin = tmp_path / f"{name}-origin.git"
+def _build_origin_and_clone(base: Path, name: str = "ws") -> None:
+    origin = base / f"{name}-origin.git"
     origin.mkdir(parents=True, exist_ok=True)
     git.run(origin, "init", "--bare", "--initial-branch=main")
-    clone = tmp_path / name
-    git.run(tmp_path, "clone", str(origin), name)
+    clone = base / name
+    git.run(base, "clone", str(origin), name)
     git.run(clone, "config", "user.name", "Test")
     git.run(clone, "config", "user.email", "test@example.invalid")
     git.run(clone, "config", "commit.gpgsign", "false")
@@ -169,6 +174,12 @@ def _init_origin_and_clone(tmp_path: Path, name: str = "ws") -> tuple[Path, Path
     git.run(clone, "add", "-A")
     git.run(clone, "commit", "-m", "chore: init")
     git.run(clone, "push", "-u", "origin", "main")
+
+
+def _init_origin_and_clone(tmp_path: Path, name: str = "ws") -> tuple[Path, Path]:
+    seeded(_build_origin_and_clone, tmp_path, name=name)
+    origin = tmp_path / f"{name}-origin.git"
+    clone = tmp_path / name
     return origin, clone
 
 
