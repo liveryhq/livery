@@ -18,11 +18,11 @@ import configparser
 import fnmatch
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import livery.footman as footman
 from livery.extensions.coverage import _marks
@@ -125,11 +125,22 @@ def _has_coverable_sources(package: Package) -> bool:
     )
 
 
-def _subtree_sets_key(root: Path | None, package: Package, key: str) -> bool:
-    """Whether any enclosing ``[subtrees."<prefix>".coverage]`` sets *key*."""
+def root_contract_of(root: Path | None) -> Mapping[str, Any]:
+    """The root contract at *root*; empty when there is none.
+
+    Reading it checks every package's contract for a change, so a pass
+    over many packages reads it once and hands it to `coverage_policy`.
+    """
     if root is None or not (root / "workshop.toml").is_file():
-        return False
-    raw_subtrees = read_contract(root).get("subtrees")
+        return {}
+    return read_contract(root)
+
+
+def _subtree_sets_key(
+    root_contract: Mapping[str, Any], package: Package, key: str
+) -> bool:
+    """Whether any enclosing ``[subtrees."<prefix>".coverage]`` sets *key*."""
+    raw_subtrees = root_contract.get("subtrees")
     if not isinstance(raw_subtrees, dict):
         return False
     for raw_prefix, raw_table in raw_subtrees.items():
@@ -145,7 +156,9 @@ def _subtree_sets_key(root: Path | None, package: Package, key: str) -> bool:
     return False
 
 
-def coverage_policy(package: Package) -> FloorPolicy | None:
+def coverage_policy(
+    package: Package, *, root_contract: Mapping[str, Any] | None = None
+) -> FloorPolicy | None:
     """The package's ``[coverage]`` policy, or ``None`` when it has none.
 
     The floor is a percentage, or the mode ``"auto-ratchet"``; anything
@@ -157,10 +170,19 @@ def coverage_policy(package: Package) -> FloorPolicy | None:
     package unjudged on purpose, and a floor beside it refuses. ``epsilon``
     is a number of percentage points, inheriting enclosing subtree then root
     ``[coverage] epsilon`` (0.5 when absent); a negative one refuses.
+
+    *root_contract* is the workspace's root contract as `root_contract_of`
+    reads it, and is read here when absent.
     """
     ws_root = _package_root(package)
-    own_table = read_package_contract(package).get("coverage") or {}
-    table = effective_package_contract(ws_root, package).get("coverage") or {}
+    if root_contract is None:
+        root_contract = root_contract_of(ws_root)
+    own = read_package_contract(package)
+    own_table = own.get("coverage") or {}
+    effective = effective_package_contract(
+        ws_root, package, root_contract=root_contract, package_contract=own
+    )
+    table = effective.get("coverage") or {}
     raw_own_floor = own_table.get("floor") if isinstance(own_table, dict) else None
     raw_own_epsilon = own_table.get("epsilon") if isinstance(own_table, dict) else None
     raw = table.get("floor") if isinstance(table, dict) else None
@@ -180,7 +202,7 @@ def coverage_policy(package: Package) -> FloorPolicy | None:
             )
         return FloorPolicy(None, False, epsilon, required=False)
     subtree_floor = raw_own_floor is None and _subtree_sets_key(
-        ws_root, package, "floor"
+        root_contract, package, "floor"
     )
     is_default = raw_own_floor is None and not subtree_floor
     if raw_own_floor is None:
@@ -795,10 +817,11 @@ def report_coverage(
             " source); the CI union judges the floors"
         )
     policies: dict[str, FloorPolicy | None] = {}
+    root_contract = root_contract_of(root)
     for package in packages:
         if package.path == WORKSPACE_TESTS:
             continue  # a unit of the union, never a package with a floor
-        policy = coverage_policy(package)
+        policy = coverage_policy(package, root_contract=root_contract)
         policies[package.path] = policy
         if policy is None:
             continue
@@ -874,7 +897,11 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
         zero_stmts = {path for path, fig in figs.items() if fig.coverable == 0}
     else:
         measured = measured_coverage(root, packages)
-    policies = {package.path: coverage_policy(package) for package in packages}
+    root_contract = root_contract_of(root)
+    policies = {
+        package.path: coverage_policy(package, root_contract=root_contract)
+        for package in packages
+    }
     stale_by_pkg: dict[str, list[str]] = {}
     if stale_only:
         for package in packages:
@@ -1029,8 +1056,9 @@ def ratchet_floors(
 
     measured = measured_coverage(root, packages, none_ok=True)
     lines: list[str] = []
+    root_contract = root_contract_of(root)
     for package in targets:
-        policy = coverage_policy(package)
+        policy = coverage_policy(package, root_contract=root_contract)
         if (
             policy is None
             or not policy.required
@@ -1039,9 +1067,9 @@ def ratchet_floors(
         ):
             continue
         pre_cov = (
-            effective_package_contract(root, package, include_package=False).get(
-                "coverage"
-            )
+            effective_package_contract(
+                root, package, include_package=False, root_contract=root_contract
+            ).get("coverage")
             or {}
         )
         raw_inherited = pre_cov.get("floor") if isinstance(pre_cov, dict) else None

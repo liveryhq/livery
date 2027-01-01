@@ -8,6 +8,7 @@ backstops, are what these force.
 from __future__ import annotations
 
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -99,15 +100,7 @@ def _squash(
         )
     _member_list(root, members)
     _git(root, "add", "-A")
-    point = mined_at or (
-        subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    )
+    point = mined_at or git.head_sha(root)
     args = ["commit"]
     if allow_empty:
         args.append("--allow-empty")
@@ -115,15 +108,7 @@ def _squash(
     if trailer:
         args += ["-m", f"{trailer}: {point}"]
     _git(root, *args)
-    # The squash lives on the base: the recovery walks origin/main.
-    _git(root, "push", "-q", "origin", "HEAD:main")
-    return subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    return git.head_sha(root)
 
 
 def _seed(base: Path) -> None:
@@ -153,7 +138,6 @@ def train(seeds: Seeds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def _fake_build(package: Package, _root: Path, *, epoch: int = 0) -> Path:
         starts[package.directory.name] = time.monotonic()
-        time.sleep(0.05)
         dist = package.directory / "dist"
         dist.mkdir(exist_ok=True)
         # The identity guard reads real filenames, so the stub
@@ -362,10 +346,22 @@ def test_new_projects_upload_one_at_a_time(
 
 
 def test_the_wave_runs_independent_legs_abreast_and_the_apex_waits(
-    train,
+    train, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     skip_unless_installed("python")
     root, registry, spans = train
+    # Each leg's build waits for the other's to start, so a wave that ran them
+    # one after the other would break the barrier and fail here.
+    both_building = threading.Barrier(2, timeout=30)
+    real_build = _lifecycle.build_release
+
+    def _build_abreast(package: Package, at: Path, *, epoch: int = 0) -> Path:
+        built = real_build(package, at, epoch=epoch)
+        if package.directory.name in ("left", "right"):
+            both_building.wait()
+        return built
+
+    monkeypatch.setattr(_lifecycle, "build_release", _build_abreast)
     sha = _squash(root, ("base", "left", "right", "apex"))
     # Projects the registry already knows: only a new project's first
     # upload waits for another's.
@@ -516,13 +512,7 @@ def test_movement_check_accepts_legacy_mined_at_and_refuses_missing_trailer(
     clean_legacy = _squash(root, ("base",), trailer="Mined-At")
     movement_check(root, packages["base"], clean_legacy)
     # And still catches movement after the recorded Mined-At point.
-    point = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    point = git.head_sha(root)
     sneak = root / "packages" / "base" / "src" / "livery" / "base" / "legacy_sneak.py"
     sneak.write_text("y = 2\n")
     _git(root, "add", "-A")

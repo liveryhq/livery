@@ -953,3 +953,40 @@ def test_the_longest_prefix_owns_a_name() -> None:
     assert around.owner_of("acme.kit") == "packages/kit"
     assert around.owner_of("acme.kit.tool") == "packages/kit"
     assert around.owner_of("acme.kit.extra.deep.Name") == "packages/extra"
+
+
+def test_a_new_scan_of_the_same_entries_is_compared_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rescan that finds the same extensions takes the held set's place.
+
+    Later calls then know the scan by identity. One that finds another set,
+    or a set with a distribution hidden, is a new set with a token of its own.
+    """
+    one = EntryPoint("one", "acme.one", _extensions.GROUP)
+    two = EntryPoint("two", "acme.two", _extensions.GROUP)
+    offered = [one]
+    scan: list[tuple[EntryPoint, ...]] = [tuple(offered)]
+    monkeypatch.setattr(_extensions, "_DECLARED_CACHE", None)
+    monkeypatch.setattr("livery.footman.installed_entry_points", lambda _group: scan[0])
+    monkeypatch.delenv(_extensions.HIDDEN_DISTS_VARIABLE, raising=False)
+    entries = _extensions._ensure_declared()[2]
+    token = _extensions._ships_cache_token()
+
+    again = tuple(offered)
+    assert again is not scan[0]
+    scan[0] = again
+    held = _extensions._ensure_declared()
+    assert held[0] is again
+    assert held[2] is entries
+    assert _extensions._ensure_declared() is held
+    assert _extensions._ships_cache_token() == token
+
+    scan[0] = (two,)
+    assert _extensions._ensure_declared()[2] == {"two": two}
+    other = _extensions._ships_cache_token()
+    assert other != token
+
+    monkeypatch.setenv(_extensions.HIDDEN_DISTS_VARIABLE, "acme-elsewhere")
+    assert _extensions._ensure_declared()[2] == {"two": two}
+    assert _extensions._ships_cache_token() not in (token, other)

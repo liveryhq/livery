@@ -17,6 +17,7 @@ lists and nothing else.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -49,6 +50,10 @@ if TYPE_CHECKING:
     from livery.workshop._packages import Package
     from livery.workshop._steps import StepRecord
     from livery.workshop._triggers import JobContribution
+
+    #: One scan, the distributions hidden from it, the entries left, and the
+    #: number of that set of entries.
+    _DeclaredScan = tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint], int]
 
 #: The base. Never listed and never mounted by name: importing its
 #: plugin module is the base arriving.
@@ -100,10 +105,14 @@ def workspace_root(start: Path | None = None) -> Path | None:
 #: Environment variable hiding unreached workspace distributions' extension entries.
 HIDDEN_DISTS_VARIABLE = "LIVERY_HIDDEN_WORKSPACE_DISTS"
 
-_DECLARED_CACHE: tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint]] | None = None
+_DECLARED_CACHE: _DeclaredScan | None = None
+
+#: Numbers each new set of entries. An object's id would not do: Python gives
+#: the id of an object that is gone to a later one.
+_DECLARED_NUMBERS = itertools.count(1)
 
 
-def _ensure_declared() -> tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint]]:
+def _ensure_declared() -> _DeclaredScan:
     """Populate and return the cached entry-point scan tuple without copying."""
     global _DECLARED_CACHE
     from livery.footman import installed_entry_points
@@ -111,18 +120,19 @@ def _ensure_declared() -> tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoin
     raw_points = installed_entry_points(GROUP)
     pts = raw_points if isinstance(raw_points, tuple) else tuple(raw_points)
     raw_hidden = os.environ.get(HIDDEN_DISTS_VARIABLE, "").strip()
-    if (
-        _DECLARED_CACHE is not None
-        and _DECLARED_CACHE[1] == raw_hidden
-        and (
-            _DECLARED_CACHE[0] is pts
-            or (
-                len(_DECLARED_CACHE[0]) == len(pts)
-                and all(a is b for a, b in zip(_DECLARED_CACHE[0], pts, strict=True))
-            )
-        )
-    ):
-        return _DECLARED_CACHE
+    held = _DECLARED_CACHE
+    if held is not None and held[1] == raw_hidden:
+        if held[0] is pts:
+            return held
+        if len(held[0]) == len(pts) and all(
+            a is b for a, b in zip(held[0], pts, strict=True)
+        ):
+            # A new scan that found the same entries. Holding its tuple lets the
+            # next call stop at the identity above, where comparing every entry
+            # again would repeat on each of the thousands of calls that follow.
+            held = (pts, raw_hidden, held[2], held[3])
+            _DECLARED_CACHE = held
+            return held
     hidden = (
         frozenset(
             normal_name(token.strip())
@@ -139,8 +149,9 @@ def _ensure_declared() -> tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoin
             if dist_name and normal_name(dist_name) in hidden:
                 continue
         entries[entry.name] = entry
-    _DECLARED_CACHE = (pts, raw_hidden, entries)
-    return _DECLARED_CACHE
+    found = (pts, raw_hidden, entries, next(_DECLARED_NUMBERS))
+    _DECLARED_CACHE = found
+    return found
 
 
 def _declared() -> dict[str, EntryPoint]:
@@ -244,7 +255,7 @@ def _ships_cache_token() -> tuple[int, str] | None:
     if ships_declaration is not _SHIPS_DECLARATION:
         return None
     cached = _ensure_declared()
-    return (id(cached[0]), cached[1])
+    return (cached[3], cached[1])
 
 
 def ships_elsewhere(target: str, distribution: str) -> bool:
