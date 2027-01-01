@@ -174,6 +174,14 @@ PLAN_META_FILE = f"{PLAN_META_DIR}/{PLAN_FILE}"
 DOCS_ITEM = "docs"
 DOCS_STEP = "Docs check"
 
+#: The workflow steps that run a job's own share of the gate: a planned leg
+#: of a pull request, the one job of a project with a single runner, and
+#: the audit's suite. The forge files each step's time under its name, and
+#: the balancer tells setup from work by these names.
+LEG_STEP = "Run the leg"
+CHECK_STEP = "Check"
+AUDIT_STEP = "Audit suite"
+
 #: Fallback minimum summed test seconds worth splitting across more than
 #: one shard when no balance timing reading is available.
 MIN_SHARD_SECONDS = 60.0

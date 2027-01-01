@@ -295,7 +295,7 @@ def test_item_narrowed_full_leg_is_excluded_from_balance_readings() -> None:
     assert (reading.seen, reading.rows) == (1, 1)
 
 
-@pytest.mark.parametrize("call_step", ["Test leg", "Audit suite"])
+@pytest.mark.parametrize("call_step", ["Run the leg", "Test leg", "Audit suite"])
 def test_compiled_ci_call_steps_are_excluded_from_fixed_ms(call_step: str) -> None:
     rows: list[dict[str, Any]] = []
     for n in range(3):
@@ -309,6 +309,24 @@ def test_compiled_ci_call_steps_are_excluded_from_fixed_ms(call_step: str) -> No
         rows.append(_row(100 - n, {"test (ubuntu-latest, 3.14)": job}))
     (reading,) = _balance.readings(rows)
     assert reading.fixed == 24.0
+
+
+def test_every_generated_step_that_runs_a_share_of_the_gate_is_a_call_step() -> None:
+    """A workflow step the balancer does not know would count as setup."""
+    names: set[str] = set()
+    workflows = sorted((Path(__file__).parent / "fixtures").glob("*/*/*.yml"))
+    for workflow in workflows:
+        name = ""
+        for line in workflow.read_text(encoding="utf-8").splitlines():
+            head, _, rest = line.strip().partition(": ")
+            if head == "- name":
+                name = rest.strip('"')
+            elif " ci.run " in rest and (
+                "$WORKSHOP_LEG_CALL" in rest or "--job=suite" in rest
+            ):
+                names.add(name)
+    assert names == {"Run the leg", "Audit suite"}
+    assert names <= _balance.CALL_STEPS
 
 
 # --- the prediction -----------------------------------------------------------

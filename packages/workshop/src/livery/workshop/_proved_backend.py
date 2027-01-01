@@ -609,7 +609,7 @@ class GitProvedBackend:
                         bpath.removeprefix(READS_PREFIX)
                         .removesuffix(".cbor")
                         .removesuffix(".json")
-                        for bpath in (*blobs_found.blob_bytes, *blobs_found.blobs)
+                        for bpath in (blobs_found.blob_bytes or blobs_found.blobs)
                         if bpath.startswith(READS_PREFIX)
                     }
                     for dig in seen_digests:
@@ -942,7 +942,7 @@ class GitProvedBackend:
                     if (
                         env is not None
                         and env.unit == unit
-                        and _part_before(env.to_record_dict(), bound)
+                        and _part_before(env.since, bound)
                         and (key is None or env.key == key)
                     ):
                         return env
@@ -961,7 +961,7 @@ class GitProvedBackend:
                             env is not None
                             and env.unit == unit
                             and env.key == key
-                            and _part_before(env.to_record_dict(), bound)
+                            and _part_before(env.since, bound)
                         ):
                             return env
         return None
@@ -1051,7 +1051,7 @@ class GitProvedBackend:
                     env is not None
                     and env.unit == u
                     and env.key == expected_key
-                    and _part_before(env.to_record_dict(), bound)
+                    and _part_before(env.since, bound)
                 ):
                     if not _reads(env.payload, readable):
                         unread.add(u)
@@ -1081,7 +1081,7 @@ class GitProvedBackend:
                             env is not None
                             and env.unit == u
                             and env.key == expected_key
-                            and _part_before(env.to_record_dict(), bound)
+                            and _part_before(env.since, bound)
                             and _reads(env.payload, readable)
                         ):
                             matched.add(u)
@@ -1130,11 +1130,7 @@ class GitProvedBackend:
             env = PartEnvelope.decode_bytes(
                 raw_b, namespace=ns_slug, fallback_name=fname
             )
-            if (
-                env is not None
-                and env.unit
-                and _part_before(env.to_record_dict(), bound)
-            ):
+            if env is not None and env.unit and _part_before(env.since, bound):
                 out[env.unit] = env
         return out
 

@@ -87,15 +87,16 @@ from livery.workshop._narrowing_report import (
     render_split_advisory,
     split_threshold_seconds,
 )
+from livery.workshop._shard import AUDIT_STEP, CHECK_STEP, LEG_STEP
 from livery.workshop._triggers import shard_counts, shards_max
 from livery.workshop_sdk import parse_toml_text
 
-#: The step the forge times for the gate's own call. Every other step
-#: the forge times is the job's setup and teardown, F. Compiled CI names
-#: the test-matrix step ``"Test leg"`` and the audit workflow step
-#: ``"Audit suite"``; legacy rows named the combined step ``"Check"``.
-CALL_STEP = "Check"
-CALL_STEPS = frozenset({CALL_STEP, "Test leg", "Audit suite"})
+#: The steps the forge times for the gate's own call, by the names the
+#: generated workflows give them. Every other step the forge times is the
+#: job's setup and teardown, F, so a name missing here counts a whole test
+#: run as setup and the planner stops splitting. ``"Test leg"`` is in rows
+#: the store already holds.
+CALL_STEPS = frozenset({CHECK_STEP, LEG_STEP, AUDIT_STEP, "Test leg"})
 
 #: The newest full green rows read per platform.
 ROWS_READ = 10

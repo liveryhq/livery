@@ -167,6 +167,52 @@ def _fake_repo(run_id: str, sha: str, jobs: tuple[Job, ...]) -> Any:
     )
 
 
+def test_the_affected_lookup_decodes_only_a_footprint_that_may_name_a_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of many recorded tests, those that name no changed path stay encoded."""
+    work, store = _init_repo(tmp_path)
+    leg = "test-ubuntu-latest-3.14"
+    reads = {
+        "tests/test_names_it.py": ItemReadSet(files={"docs/ethos.md": "1" * 64}),
+        "tests/test_missed_it.py": ItemReadSet(absent=("docs/ethos.md",)),
+        "tests/test_longer_name.py": ItemReadSet(files={"docs/ethos.md.j2": "2" * 64}),
+        "tests/test_elsewhere.py": ItemReadSet(files={"docs/other.md": "3" * 64}),
+    }
+    rows = [
+        Observation(
+            step="test.pytest",
+            target=target,
+            verdict="green",
+            fingerprint=f"fp-{target}",
+            platform=Platform(os="ubuntu-latest", image="", python="3.14"),
+            run="50",
+            sha=git.head_sha(work),
+            branch="main",
+            read_set=read_set,
+        )
+        for target, read_set in reads.items()
+    ]
+    assert write_observations(work, rows, base=PROVED_MAIN, leg=leg, store=store) == ""
+
+    decoded: list[bytes | str] = []
+    decode = _proved._decode_any_footprint_blob
+
+    def counted(raw: bytes | str) -> ItemReadSet:
+        decoded.append(raw)
+        return decode(raw)
+
+    monkeypatch.setattr(_proved, "_decode_any_footprint_blob", counted)
+    hits, why = affected_recorded_items(
+        work, ["docs/ethos.md"], store=store, legs=(leg,)
+    )
+    assert why == ""
+    assert hits == {
+        "test.pytest": ("tests/test_missed_it.py", "tests/test_names_it.py")
+    }
+    assert len(decoded) == 2
+
+
 def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

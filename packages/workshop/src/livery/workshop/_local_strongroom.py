@@ -432,13 +432,13 @@ def _parse_iso_moment(stamp: str) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
-def _part_before(entry: Mapping[str, Any], bound: datetime | None) -> bool:
+def _part_before(since: str, bound: datetime | None) -> bool:
+    """Whether a part stored at *since* is older than *bound*; an unstamped one is."""
     if bound is None:
         return True
-    raw_since = str(entry.get("since", "") or "")
-    if not raw_since:
+    if not since:
         return True
-    dt = _parse_iso_moment(raw_since)
+    dt = _parse_iso_moment(since)
     if dt is None:
         return False
     return dt < bound
@@ -1429,7 +1429,9 @@ class ProofStore:
                 found, raw_val = prolly_get(self._blocks, raw_parts, p_key)
                 if found:
                     val = _load_blob_value(self._store.engine, raw_val)
-                    if isinstance(val, Mapping) and _part_before(val, bound):
+                    if isinstance(val, Mapping) and _part_before(
+                        str(val.get("since") or ""), bound
+                    ):
                         rec_key = str(val.get("key", "") or "")
                         if key is None or rec_key == key:
                             return dict(cast("Mapping[str, Any]", val))
@@ -1446,7 +1448,7 @@ class ProofStore:
                     if (
                         isinstance(val, Mapping)
                         and str(val.get("key", "") or "") == key
-                        and _part_before(val, bound)
+                        and _part_before(str(val.get("since") or ""), bound)
                     ):
                         return dict(cast("Mapping[str, Any]", val))
         return None
@@ -1472,7 +1474,9 @@ class ProofStore:
             if not k_bytes.startswith(prefix):
                 continue
             val = _load_blob_value(self._store.engine, raw_val)
-            if isinstance(val, Mapping) and _part_before(val, bound):
+            if isinstance(val, Mapping) and _part_before(
+                str(val.get("since") or ""), bound
+            ):
                 u_name = k_bytes[len(prefix) :].decode("utf-8")
                 out[u_name] = dict(cast("Mapping[str, Any]", val))
         return out

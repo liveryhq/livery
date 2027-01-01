@@ -31,9 +31,7 @@ import dataclasses
 import functools
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeAlias, cast
@@ -113,6 +111,7 @@ from livery.workshop._runners import (
 )
 from livery.workshop._shard import (
     DOCS_ITEM,
+    LEG_STEP,
     MIN_SHARD_SECONDS,
     ONE,
     Shard,
@@ -1598,7 +1597,7 @@ def _emit_gitlab_child_pipeline(
                 skip_native_sync=bool(entry["skip_native_sync"]),
             ),
             StepSpec(
-                name="Run the leg",
+                name=LEG_STEP,
                 run=f"{prog} ci.run --trigger=pull-request {entry['call']}",
                 env=(
                     ("WORKSHOP_PINNED_SCOPE", str(entry["scope"])),
@@ -2633,12 +2632,16 @@ def _evaluate_leg_plan(
     diff_scope: Any = None,
     has_target_lock_dists: bool = False,
     catalogue: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
+    file_cache: dict[str, str] | None = None,
+    dir_cache: dict[str, str] | None = None,
 ) -> tuple[LegPlan | None, str, int, int, int, tuple[str, ...]]:
     """Compute an authoritative `LegPlan` uniting static, proved, and read-sets.
 
     *catalogue* is the workspace's files by unit
     (`livery.workshop._steps.catalogue`), for a caller that plans several
     legs of one tree; the leg lists the files itself when it is None.
+    *file_cache* and *dir_cache* hold the digests of that tree's files and
+    directories for the same caller.
     """
     from livery.workshop._ci_generate import leg_tool_subset
     from livery.workshop._phases import PhaseContext
@@ -2942,8 +2945,8 @@ def _evaluate_leg_plan(
             suite_by_path = {suite.path: suite for suite in leg_suites}
             local_os_family = current_platform().os_family
             same_os = target_platform.os_family == local_os_family
-            file_cache: dict[str, str] = {}
-            dir_cache: dict[str, str] = {}
+            file_digests = {} if file_cache is None else file_cache
+            dir_digests = {} if dir_cache is None else dir_cache
             for step_name, by_suite in leg_items_by_step.items():
                 step_selected: set[str] = set()
                 step_fps: dict[str, str] = {}
@@ -2984,8 +2987,8 @@ def _evaluate_leg_plan(
                         platform=target_platform,
                         check_missing_dists=same_os or has_target_lock_dists,
                         extra_bases=policy.extra_bases,
-                        file_cache=file_cache,
-                        dir_cache=dir_cache,
+                        file_cache=file_digests,
+                        dir_cache=dir_digests,
                         installed_dists=installed_dists,
                     )
                     if why:
@@ -3713,6 +3716,10 @@ def plan_run(
 
         held_files = _held_files() if policy.use_proved else None
 
+        # The legs plan one tree, so a file is read and digested once for all.
+        file_cache: dict[str, str] = {}
+        dir_cache: dict[str, str] = {}
+
         def _eval_one(
             spec: tuple[str, str, int, str],
         ) -> tuple[str, LegPlan | None, str, int, int, int, int]:
@@ -3745,17 +3752,15 @@ def plan_run(
                 diff_scope=diff_scope,
                 has_target_lock_dists=has_lock_dists,
                 catalogue=held_files,
+                file_cache=file_cache,
+                dir_cache=dir_cache,
             )
             return leg, lp, note, sel_count, total_items, extra_count, max_shards
 
-        if len(specs) > 1:
-            with ThreadPoolExecutor(max_workers=len(specs)) as pool:
-                futures = [
-                    pool.submit(copy_context().run, _eval_one, spec) for spec in specs
-                ]
-                results = [future.result() for future in futures]
-        else:
-            results = [_eval_one(spec) for spec in specs]
+        # One leg after another: the work is Python between many short file
+        # calls, and threads doing that wait for each other longer than they
+        # work, so three at once take nearly twice as long as three in turn.
+        results = [_eval_one(spec) for spec in specs]
 
         for leg, lp, note, sel_count, total_items, extra_count, max_shards in results:
             if lp is None:
