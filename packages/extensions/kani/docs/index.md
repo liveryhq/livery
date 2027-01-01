@@ -28,3 +28,11 @@ Rust files. Changes to root `Cargo.toml`, `Cargo.lock`, `workshop.toml`,
 `toolroom.lock`, `.cargo/`, `packages/extensions/kani/`, or
 `packages/extensions/rust/` widen back to all crates with proofs, as do `audit`,
 `scheduled`, and `workflow_dispatch` runs.
+
+Proofs can take several minutes per run. To prove at a desk only, set this in the root
+`workshop.toml`; CI then neither runs the step nor installs Kani:
+
+```toml
+[phases.lint.kani]
+ci = false
+```

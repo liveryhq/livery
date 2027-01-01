@@ -102,6 +102,10 @@ class Option:
 #: is skipped by name in the gate's output.
 ENABLED = Option("enabled", "bool", True, "whether the step judges this package")
 
+#: Every step carries this option in the root contract: with ``ci = false``
+#: the gate runs the step at a desk, and no CI run runs it or installs its tools.
+CI = Option("ci", "bool", True, "whether the gate runs the step in CI")
+
 
 @dataclass(frozen=True)
 class StepRecord:
@@ -507,6 +511,20 @@ def root_option_value(
     return found
 
 
+def off_in_ci(record: StepRecord, root: Path) -> bool:
+    """Whether *root*'s contract keeps *record* out of CI with ``ci = false``.
+
+    Reads root ``[phases.<phase>]`` then root ``[phases.<phase>.<step>]``,
+    the deeper table winning. The answer is the same at a desk and in CI, so
+    a plan computed anywhere matches the run it plans.
+    """
+    tables = dict(root_step_options(root))
+    runs: object = CI.default
+    for address in option_addresses(record):
+        runs = dict(tables.get(address, ())).get(CI.name, runs)
+    return runs is False
+
+
 def option_value(
     record: StepRecord,
     package: Package,
@@ -699,8 +717,12 @@ def _validate_option_tables(
     known: tuple[str, ...],
     *,
     declared_off: Mapping[str, StepRecord] | None = None,
+    universal: tuple[Option, ...] = (ENABLED,),
 ) -> list[str]:
-    """Validate ``[phases.*]`` option tables for *where* (root or package contract)."""
+    """Validate ``[phases.*]`` option tables for *where* (root or package contract).
+
+    *universal* holds the options every step carries there.
+    """
     problems: list[str] = []
     for address, options in step_options:
         reached = _reached(address)
@@ -722,7 +744,7 @@ def _validate_option_tables(
                     f" has; the phases are {', '.join(known)}"
                 )
                 continue
-        declared: dict[str, Option] = {ENABLED.name: ENABLED}
+        declared: dict[str, Option] = {option.name: option for option in universal}
         for record in reached:
             declared.update({option.name: option for option in record.options})
         for key, value in options:
@@ -799,6 +821,7 @@ def option_problems(
                     root_options,
                     known,
                     declared_off=declared_off,
+                    universal=(ENABLED, CI),
                 )
             )
         root_file = root / CONTRACT
@@ -2115,16 +2138,33 @@ def rewriters(ctx: PhaseContext) -> tuple[str, ...]:
     return tuple(record.name for record in phase_order(records))
 
 
+def kept_out_of_ci(ctx: PhaseContext) -> tuple[str, ...]:
+    """The gated steps this CI run leaves out for ``ci = false``; empty at a desk."""
+    from livery.workshop._ci_context import run_context
+
+    if run_context() is None:
+        return ()
+    return tuple(
+        record.name
+        for record in _STEPS.values()
+        if _gated(record) and _applies_now(record, ctx) and off_in_ci(record, ctx.root)
+    )
+
+
 def judges(ctx: PhaseContext) -> tuple[str, ...]:
     """The steps the gate judges together, in registration order.
 
-    Those of the gated phases. A step that rewrote in this run is not
-    judged again: re-judging the style it just wrote would only spend
+    Those of the gated phases, without the steps the root contract keeps
+    out of CI when this is a CI run. A step that rewrote in this run is
+    not judged again: re-judging the style it just wrote would only spend
     time agreeing.
     """
+    left_out = kept_out_of_ci(ctx)
     names = []
     for record in _STEPS.values():
         if not _gated(record) or not _applies_now(record, ctx):
+            continue
+        if record.name in left_out:
             continue
         if record.fix is not None and ctx.fix:
             continue

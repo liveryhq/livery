@@ -1539,3 +1539,13 @@ def test_leg_tool_subset_includes_workspace_judges_and_scopes_targets(
     assert build_rust is not None
     assert "rust" in build_rust[0]
     assert "pkgconf" not in build_rust[0]
+
+    # A tool only steps with ``ci = false`` need is not installed on any leg.
+    contract = tmp_path / "workshop.toml"
+    contract.write_text(
+        contract.read_text(encoding="utf-8") + "\n[phases.test.nextest]\nci = false\n",
+        encoding="utf-8",
+    )
+    without, _skip = _ci_generate.leg_tool_subset(tmp_path, ("packages/core-rs",))
+    assert "cargo_nextest" not in without
+    assert "rust" in without

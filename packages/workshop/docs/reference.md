@@ -837,6 +837,12 @@ parallel = false                   # the suites run under -n 0, each in a run of
 ```
 
 The deeper table wins key by key: the phase's table, then the step's.
+Every step also carries `ci` in the root contract. With
+`[phases.<phase>.<step>] ci = false`, `fm check` runs the step at a
+desk, and no CI run runs it or installs the tools only it needs. Use it
+for a step that costs more minutes than a CI run should spend. `fm
+<phase>.<step>` still runs the step by name anywhere.
+
 An option no step the table reaches declares, a step or phase no
 registered step has, and a value of the wrong type each refuse, naming
 the vocabulary.

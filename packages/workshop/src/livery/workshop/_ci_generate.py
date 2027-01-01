@@ -792,6 +792,7 @@ def leg_tool_subset(
     """
     if root is None or not (root / "workshop.toml").is_file():
         return (), True
+    workspace: Path = root
     from livery.footman import Failed
     from livery.workshop._composition import extension_set
     from livery.workshop._entry import native_member_paths
@@ -810,6 +811,7 @@ def leg_tool_subset(
         workspace_suite,
     )
     from livery.workshop._phases import declared_phases
+    from livery.workshop._steps import off_in_ci
     from livery.workshop._tools import current_lock, tools_table
 
     lock: Any = None
@@ -865,7 +867,14 @@ def leg_tool_subset(
             (step_rec.enabled or step_rec.name in enabled)
             and step_rec.isolated is not True
             and (include_static or not step_rec.platform_independent)
+            and not off_in_ci(step_rec, workspace)
         )
+
+    def _is_off_in_ci(decl: Any) -> bool:
+        """Whether *decl* has steps and the contract keeps each one out of CI."""
+        steps = [rec for records in decl.phases.values() for rec in records]
+        steps += [rec for adds in decl.targets.values() for rec in adds.steps]
+        return bool(steps) and all(off_in_ci(rec, workspace) for rec in steps)
 
     found: list[str] = []
     for pkg in matched:
@@ -879,7 +888,7 @@ def leg_tool_subset(
         ext_set = set(exts)
         for ext in exts:
             decl = installed_declaration(ext)
-            if decl is None:
+            if decl is None or _is_off_in_ci(decl):
                 continue
             for req in decl.tools:
                 found.append(_req_tool_name(req))
