@@ -1693,6 +1693,7 @@ doc = "what rewrites what the step judges, run before any judge under --fix, in 
 [contract.extension.phases."*"."*".flags]
 types = ["strs"]
 doc = "the command-line flags the step reads: trigger, to select a CI trigger's tests; none when absent"
+values = ["trigger"]
 
 [contract.extension.phases."*"."*".fragments]
 types = ["table"]
@@ -1862,8 +1863,8 @@ doc = "what rewrites under --safe-fix, removing no code, in main's shape; fix wh
 
 [contract.extension.phases."*"."*".scope]
 types = ["str"]
-doc = "what one run of the step judges: workspace for the whole workspace at once, package for one package at a time; workspace when absent"
-values = ["workspace", "package"]
+doc = "what one run of the step judges: workspace for the whole workspace at once, package for one package at a time, unit for engine-discovered and sharded units; workspace when absent"
+values = ["workspace", "package", "unit"]
 
 [contract.extension.phases."*"."*".tests-only]
 types = ["bool"]
@@ -2433,30 +2434,21 @@ combine = "livery.workshop._queries:merged"
 level = "workspace"
 combine = "livery.workshop._queries:merged"
 
-# What test items each package (and the workspace's own suite) holds for a
-# shardable test step: each listed test extension answers with a mapping from
-# step name to a callable ``(suite: Package) -> tuple[str, ...]`` returning
-# sorted root-relative item paths. Used by ``fm ci.legs`` to size each
-# platform's shards to its selected items.
-[queries."ci.test-items"]
-level = "workspace"
-combine = "livery.workshop._queries:merged"
-
-# Additional test items a leg entry will measure on a platform leg beyond the
-# gate's selected items (for example uncached per-item measurements): each
-# listed extension answers with a mapping from its proved-parts namespace to
-# a callable returning extra root-relative item paths for ``fm ci.legs`` shard
-# sizing.
-[queries."ci.leg.extra-items"]
-level = "workspace"
-combine = "livery.workshop._queries:merged"
-
 # Current valid proved-parts row file names for a platform leg at HEAD, keyed
 # by each answering extension's proved-parts namespace: each callable takes
 # ``(root: Path, *, leg: str) -> frozenset[str] | None``. Used when promoting
 # proved-parts to ``main`` so deleted or retired unit rows are demoted to kept
 # rows instead of lingering on ``main`` indefinitely.
 [queries."ci.proved-parts.valid-rows"]
+level = "workspace"
+combine = "livery.workshop._queries:merged"
+
+# Whether an extension still reads a stored proved part, keyed by the
+# extension's proved-parts namespace: each callable takes the part's
+# payload. A part written in a format the extension no longer reads counts
+# as missing, so its unit runs again instead of being skipped with a part
+# the gate job cannot union.
+[queries."ci.proved-parts.readable"]
 level = "workspace"
 combine = "livery.workshop._queries:merged"
 

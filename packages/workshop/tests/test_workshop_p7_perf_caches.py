@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
@@ -18,14 +19,18 @@ from livery.workshop import (
     _declaration,
     _extensions,
     _fragment_engine,
+    _graph,
     _influence,
+    _lifecycle,
     _packages,
     _phases,
     _proved,
+    _roots,
     _runners,
     _shipped_files,
     _steps,
     _templates,
+    _toml,
 )
 from livery.workshop._packages import Package, discover_packages
 from livery.workshop._phases import PhaseContext
@@ -283,6 +288,119 @@ def test_a_requires_lookup_finds_each_declaration_file_once(
     monkeypatch.setattr(_extensions, "declaration_file", counted)
     assert _extensions._installed_requires("python") is not None
     assert len(searched) == 1
+
+
+def test_a_declaration_s_text_is_read_again_only_after_the_file_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file written within the clock's tick is never kept; an older one is."""
+    monkeypatch.setattr(_declaration, "_TEXTS", {})
+    path = tmp_path / "extension.toml"
+    path.write_text("one = 1\n", encoding="utf-8")
+    written = path.stat().st_mtime_ns
+    clock = [written]
+    monkeypatch.setattr(time, "time_ns", lambda: clock[0])
+
+    # Within the tick a second write may keep the modification time.
+    assert _declaration._text(path) == "one = 1\n"
+    path.write_text("two = 2\n", encoding="utf-8")
+    os.utime(path, ns=(written, written))
+    assert _declaration._text(path) == "two = 2\n"
+
+    clock[0] = written + _declaration._RACY_MTIME_WINDOW_NS
+    assert _declaration._text(path) == "two = 2\n"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", _refused)
+        assert _declaration._text(path) == "two = 2\n"
+    path.write_text("six = 6\n", encoding="utf-8")
+    _bump_mtime(path)
+    assert _declaration._text(path) == "six = 6\n"
+
+
+def _refused(path: Path, *_args: Any, **_kwargs: Any) -> str:
+    raise AssertionError(f"{path} was read again")
+
+
+def test_the_affected_packages_and_the_neighbours_come_from_one_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each consumer's references need every member's roots, asked once for all."""
+    skip_unless_installed("python")
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    names = ("base", "one", "two", "three")
+    for name in names:
+        package = root / "packages" / name
+        (package / "src" / name).mkdir(parents=True)
+        (package / "src" / name / "__init__.py").write_text("", encoding="utf-8")
+        (package / "tests").mkdir()
+        (package / "tests" / f"test_{name}.py").write_text(
+            "import base\n", encoding="utf-8"
+        )
+        extra = (
+            ""
+            if name == "base"
+            else '[project.optional-dependencies]\ntest = ["base"]\n'
+        )
+        (package / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1.0"\n{extra}',
+            encoding="utf-8",
+        )
+    packages = discover_packages(root)
+    assert {pkg.name for pkg in packages} == set(names)
+
+    scans: list[Path] = []
+    walk = _roots.package_directories
+
+    def counted(where: Path, *args: Any, **kwargs: Any) -> Any:
+        scans.append(where)
+        return walk(where, *args, **kwargs)
+
+    asked: list[str] = []
+    roots = _lifecycle.module_roots
+
+    def asking(package: Package) -> tuple[str, ...]:
+        asked.append(package.path)
+        return roots(package)
+
+    monkeypatch.setattr(_roots, "package_directories", counted)
+    monkeypatch.setattr(_lifecycle, "module_roots", asking)
+    scope = _graph.affected_from_paths(
+        root, packages, ["packages/base/src/base/__init__.py"]
+    )
+    assert scope is not None
+    assert {pkg.path for pkg in scope.packages} == {f"packages/{n}" for n in names}
+    assert len(scans) <= 1
+    assert sorted(asked) == sorted(set(asked))
+
+    # Outside a scope nothing is held: each call asks the members again.
+    asked.clear()
+    assert _packages.neighbours(packages) == _packages.neighbours(packages)
+    assert len(asked) == 2 * len(names)
+
+
+def test_one_lock_text_is_parsed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every cached job of a workflow asks for the same lock's hash."""
+    _graph.uv_external_lock_hash.cache_clear()
+    parses: list[str] = []
+
+    def counted(text: str) -> dict[str, Any]:
+        parses.append(text)
+        return _toml.parse_toml_text(text)
+
+    monkeypatch.setattr(_graph, "parse_toml_text", counted)
+    locks = [
+        f'version = 1\n[[package]]\nname = "x"\nversion = "{version}"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        for version in ("1", "2")
+    ]
+    first = [_graph.uv_external_lock_hash(text) for text in locks]
+    assert first[0] != first[1]
+    assert [_graph.uv_external_lock_hash(text) for text in locks] == first
+    assert parses == locks
 
 
 def test_fragment_plan_avoids_redundant_template_reads_renders_and_splices(

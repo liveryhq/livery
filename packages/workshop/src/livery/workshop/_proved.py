@@ -89,6 +89,7 @@ if TYPE_CHECKING:
     from livery.workshop._influence import InputEntry
     from livery.workshop._packages import Package
     from livery.workshop._phases import PhaseContext
+    from livery.workshop._proved_backend import PartReader
     from livery.workshop._queries import ProvedPartsValidRows
     from livery.workshop._steps import StepRecord
 
@@ -2711,43 +2712,60 @@ def put_proved_part(
 ) -> str:
     """Store an opaque *payload* for *extension* under *unit* and *row_key*.
 
-    When *local* is true and *extension* is ``"coverage"``, writes into the
-    local strongroom v2 `CoverageStore` under `.workshop/strongroom/` without
-    touching `.git/`. Returns ``""`` on success or an error description.
+    When *local* is true, writes into the unified local `StrongroomProvedBackend`
+    under `.workshop/strongroom/` without touching `.git/`. Returns ``""`` on
+    success or an error description.
     """
-    from livery.workshop._ci_context import run_context, state_store
+    from livery.workshop._ci_context import run_context
 
-    if local and extension == "coverage":
-        if not unit or not row_key:
-            return "refusing: unit and row key are required"
-        from livery.workshop._local_strongroom import CoverageStore
+    if not extension:
+        return "refusing: extension name is required"
+    if not unit or not row_key:
+        return "refusing: unit and row key are required"
 
-        CoverageStore.for_checkout(root).put_part(unit, row_key, payload)
-        return ""
+    if local:
+        from livery.workshop._proved_backend import (
+            PartEnvelope,
+            StrongroomProvedBackend,
+        )
+
+        return StrongroomProvedBackend.for_checkout(root).put_parts(
+            extension,
+            [
+                PartEnvelope(
+                    namespace=extension,
+                    unit=unit,
+                    key=row_key,
+                    payload=dict(payload),
+                )
+            ],
+            base=base or MAIN,
+            leg=leg or "local",
+        )
 
     active_run = run_context()
     if active_run is not None and active_run.is_fork_pr:
         return ""
 
-    if not extension:
-        return "refusing: extension name is required"
     if not base:
         return "refusing: base branch is required"
     if not leg:
         return "refusing: leg label is required"
-    if not unit or not row_key:
-        return "refusing: unit and row key are required"
-    series = proved_parts_series(extension, base, leg)
-    file_name = f"{git.slug(unit)}.json"
-    row = {
-        "unit": unit,
-        "key": row_key,
-        "payload": dict(payload),
-    }
-    return series.put(
-        state_store(root),
-        {file_name: row},
-        message=message or f"proved-parts: {extension}/{base}/{leg} {unit}",
+    from livery.workshop._proved_backend import GitProvedBackend, PartEnvelope
+
+    del message
+    return GitProvedBackend(root).put_parts(
+        extension,
+        [
+            PartEnvelope(
+                namespace=extension,
+                unit=unit,
+                key=row_key,
+                payload=dict(payload),
+            )
+        ],
+        base=base,
+        leg=leg,
     )
 
 
@@ -2763,28 +2781,44 @@ def read_proved_part(
 ) -> dict[str, Any] | None:
     """Read an opaque payload stored by `put_proved_part` for *unit* at *row_key*.
 
-    When *local* is true and *extension* is ``"coverage"``, reads from the
-    local strongroom v2 `CoverageStore` under `.workshop/strongroom/`.
+    When *local* is true, reads from the unified local `StrongroomProvedBackend`
+    under `.workshop/strongroom/`.
     """
-    from livery.workshop._ci_context import state_store
-
-    if local and extension == "coverage":
-        if not unit or not row_key:
-            return None
-        from livery.workshop._local_strongroom import CoverageStore
-
-        return CoverageStore.for_checkout(root).get_part(unit, row_key=row_key)
-
-    if not extension or not base or not leg or not unit or not row_key:
+    if not extension or not unit or not row_key:
         return None
-    series = proved_parts_series(extension, base, leg)
-    found, why = series.row(state_store(root), f"{git.slug(unit)}.json")
-    if why or found is None:
+    if local:
+        from livery.workshop._proved_backend import StrongroomProvedBackend
+
+        bases = tuple(dict.fromkeys((base or "local", "local", MAIN)))
+        env = StrongroomProvedBackend.for_checkout(root).get_part(
+            extension,
+            unit,
+            key=row_key,
+            bases=bases,
+            leg=leg or "local",
+        )
+        return (
+            dict(env.payload)
+            if (env is not None and isinstance(env.payload, Mapping))
+            else None
+        )
+
+    if not base or not leg:
         return None
-    if str(found.data.get("key", "")) != row_key:
-        return None
-    payload = found.data.get("payload")
-    return dict(payload) if isinstance(payload, dict) else None
+    from livery.workshop._proved_backend import GitProvedBackend
+
+    env = GitProvedBackend(root).get_part(
+        extension,
+        unit,
+        key=row_key,
+        bases=(base,),
+        leg=leg,
+    )
+    return (
+        dict(env.payload)
+        if (env is not None and isinstance(env.payload, Mapping))
+        else None
+    )
 
 
 #: The remote keyed family: one ref per base branch and platform leg,
@@ -4937,6 +4971,108 @@ class UnitDecision:
     matched_branches: tuple[str, ...] = ()
 
 
+def active_required_part_namespaces(
+    root: Path, *, leg: str = ""
+) -> dict[str, tuple[frozenset[str], frozenset[str] | None]]:
+    """Return active required `proved-parts` namespaces for *root* on *leg*.
+
+    Maps ``namespace -> (contributing_extensions, valid_unit_slugs_or_None)``.
+    Reads only mounted workspace extensions and `PROVED_PARTS_VALID_ROWS`
+    without naming any specific extension in the base.
+    """
+    if not (root / "workshop.toml").is_file():
+        return {}
+    from livery.workshop._extensions import contributions_for, extension_names
+    from livery.workshop._queries import PROVED_PARTS_VALID_ROWS, answer
+
+    try:
+        listed = frozenset(extension_names(root))
+        providers = answer(root, PROVED_PARTS_VALID_ROWS)
+    except Exception:
+        return {}
+    if not providers:
+        return {}
+    active: dict[str, tuple[frozenset[str], frozenset[str] | None]] = {}
+    for ns, valid_fn in sorted(providers.items()):
+        if ns not in listed:
+            continue
+        contributors = frozenset(contributions_for(ns, root))
+        if not contributors:
+            continue
+        valid_slugs: frozenset[str] | None = None
+        if leg:
+            try:
+                raw_rows = valid_fn(root, leg=leg)
+            except Exception:
+                raw_rows = None
+            if raw_rows is not None:
+                valid_slugs = frozenset(
+                    name.rsplit(".", 1)[0] for name in raw_rows if name
+                )
+        active[ns] = (contributors, valid_slugs)
+    return active
+
+
+def _part_readers(root: Path) -> Mapping[str, PartReader]:
+    """Each listed extension's check that it still reads a stored part."""
+    if not (root / "workshop.toml").is_file():
+        return {}
+    from livery.workshop._queries import PROVED_PARTS_READABLE, answer
+
+    return answer(root, PROVED_PARTS_READABLE) or {}
+
+
+def _resolve_part_bases_for_decision(
+    root: Path,
+    run: RunContext | None,
+    *,
+    part_bases: Sequence[str] | None = None,
+    extra_bases: Sequence[str] = (),
+    store: git.StateStore | None = None,
+) -> tuple[str, ...]:
+    """Ordered `(branch, *extra_bases, 'main')` bases for required-part checks."""
+    if part_bases is not None:
+        ordered = [
+            MAIN if clean == MAIN else clean
+            for b in part_bases
+            if (clean := b.strip().removeprefix("refs/heads/"))
+        ]
+        if MAIN not in ordered:
+            ordered.append(MAIN)
+        return tuple(dict.fromkeys(ordered))
+    if run is None or run.is_fork_pr:
+        return (MAIN,)
+    base = leg_base(run)
+    resolved_extra = _resolve_extra_bases(
+        root, run, extra_bases=extra_bases, store=store
+    )
+    ordered_bases: list[str] = []
+    if base and base != MAIN:
+        ordered_bases.append(base)
+    for eb in resolved_extra:
+        if eb not in ordered_bases and eb != MAIN:
+            ordered_bases.append(eb)
+    ordered_bases.append(MAIN)
+    return tuple(ordered_bases)
+
+
+def _select_backend_for_parts(
+    root: Path,
+    *,
+    run: RunContext | None,
+    store: git.StateStore | None,
+    backend: Any = None,
+) -> Any:
+    """Resolve the `ProvedBackend` to query for required `parts`."""
+    if backend is not None:
+        return backend
+    from livery.workshop._proved_backend import select_proved_backend
+
+    return select_proved_backend(
+        root, store=store, local=(run is None and store is None)
+    )
+
+
 def decide_units(
     ctx: PhaseContext,
     *,
@@ -4946,20 +5082,32 @@ def decide_units(
     platform: Platform,
     exact_image: bool,
     fp_cache: FingerprintContext | None = None,
+    required_parts: Sequence[str] | None = None,
+    backend: Any = None,
+    part_bases: Sequence[str] | None = None,
+    extra_bases: Sequence[str] = (),
+    leg: str = "",
+    before: datetime | None = None,
+    run: RunContext | None = None,
+    store: git.StateStore | None = None,
+    items_by_step: Mapping[str, Mapping[str, tuple[str, ...]]] | None = None,
+    installed_dists: Mapping[str, str] | None = None,
 ) -> UnitDecision:
-    """Decide which *candidate_units* are proved green and which must run."""
+    """Decide which *candidate_units* are proved green and hold all required `parts`."""
     cache = (
         fp_cache
         if fp_cache is not None
         else FingerprintContext.for_root(ctx.root, ctx.packages)
     )
     proved_ids: set[str] = set()
+    proved_records: dict[str, tuple[StepRecord, str, str]] = {}
     running: list[tuple[StepRecord, str, str]] = []
-    copied: list[Observation] = []
-    matched_branches: set[str] = set()
+    copied_by_unit: dict[str, tuple[str, Observation]] = {}
     branches = branch_rows or {}
 
-    cur_desc = HermeticDescriptor.capture(ctx.root, platform=platform)
+    cur_desc = HermeticDescriptor.capture(
+        ctx.root, platform=platform, installed_dists=installed_dists
+    )
     desc_memo: dict[bytes, HermeticDescriptor | None] = {}
     pair_memo: dict[Any, tuple[bool, str]] = {}
 
@@ -4997,6 +5145,7 @@ def decide_units(
             )
             if l_ok:
                 proved_ids.add(unit)
+                proved_records[unit] = (record, target, fp)
                 continue
             if local_reason in ("flaky", f"verdict is {RED}"):
                 running.append((record, target, local_reason))
@@ -5013,6 +5162,7 @@ def decide_units(
         )
         if ok:
             proved_ids.add(unit)
+            proved_records[unit] = (record, target, fp)
             continue
         if remote_pairs:
             combined = (*own, *(row for _, row in remote_pairs))
@@ -5049,42 +5199,190 @@ def decide_units(
                             best = (base_key, row, entry)
                 if best is not None:
                     base_key, row, entry = best
-                    matched_branches.add(base_key)
                     rec_desc = (
                         cur_desc
                         if entry.hermetic_fp == cur_desc.hermetic_fp
                         else row.resolve_descriptor(entry.hermetic_fp)
                     )
-                    copied.append(
-                        Observation(
-                            step=record.name,
-                            target=target,
-                            verdict=GREEN,
-                            fingerprint=fp,
-                            platform=(
-                                rec_desc.platform if rec_desc is not None else platform
-                            ),
-                            run=entry.run,
-                            sha=entry.sha,
-                            branch=entry.branch or base_key,
-                            attempt=entry.attempt,
-                            trigger=entry.trigger,
-                            when=entry.when,
-                            hermetic_descriptor=rec_desc,
-                        )
+                    obs = Observation(
+                        step=record.name,
+                        target=target,
+                        verdict=GREEN,
+                        fingerprint=fp,
+                        platform=(
+                            rec_desc.platform if rec_desc is not None else platform
+                        ),
+                        run=entry.run,
+                        sha=entry.sha,
+                        branch=entry.branch or base_key,
+                        attempt=entry.attempt,
+                        trigger=entry.trigger,
+                        when=entry.when,
+                        hermetic_descriptor=rec_desc,
                     )
+                    copied_by_unit[unit] = (base_key, obs)
                     proved_ids.add(unit)
+                    proved_records[unit] = (record, target, fp)
                     continue
             reason = b_reason
         elif local_rows and not own:
             reason = local_reason
         running.append((record, target, reason))
 
+    # Required parts validity check across proved candidates (single pass).
+    eff_leg = leg or (leg_key(run) if run is not None else "")
+    check_parts = bool(required_parts) or (
+        proved_ids and (run is not None or backend is not None)
+    )
+    if check_parts and proved_ids:
+        from livery.workshop._shard import platform_leg
+
+        base_leg = platform_leg(eff_leg) if eff_leg else "local"
+        if required_parts is not None:
+            ns_specs: dict[str, tuple[frozenset[str] | None, frozenset[str] | None]] = {
+                ns: (None, None) for ns in required_parts if ns
+            }
+        else:
+            auto_ns = active_required_part_namespaces(ctx.root, leg=base_leg)
+            ns_specs = {
+                ns: (contribs, slugs) for ns, (contribs, slugs) in auto_ns.items()
+            }
+        if ns_specs:
+            part_backend = _select_backend_for_parts(
+                ctx.root, run=run, store=store, backend=backend
+            )
+            eff_bases = _resolve_part_bases_for_decision(
+                ctx.root,
+                run,
+                part_bases=part_bases,
+                extra_bases=extra_bases,
+                store=store,
+            )
+            pkg_targets = sorted(
+                {tgt for _rec, tgt, _fp in proved_records.values() if tgt != "."}
+            )
+            unit_key_map = (
+                proved_unit_keys(ctx.root, ctx.packages, pkg_targets, cache=cache)
+                if pkg_targets
+                else {}
+            )
+            step_items_map: Mapping[str, Mapping[str, tuple[str, ...]]] = (
+                items_by_step if items_by_step is not None else {}
+            )
+            if not step_items_map and any(
+                slugs is not None for _c, slugs in ns_specs.values()
+            ):
+                from livery.workshop._packages import workspace_suite
+                from livery.workshop._sdk_host import discover_step_units_map
+
+                ws_s = workspace_suite(ctx.root)
+                all_s = (*ctx.packages, ws_s) if ws_s is not None else ctx.packages
+                step_items_map = discover_step_units_map(
+                    ctx.root, all_s, phase="test", leg=base_leg
+                )
+
+            readers = _part_readers(ctx.root)
+            for ns, (contributors, valid_slugs) in sorted(ns_specs.items()):
+                whole_queries: dict[str, str] = {}
+                whole_owners: dict[str, list[str]] = {}
+                item_suite_owners: dict[tuple[str, str], tuple[str, ...]] = {}
+
+                for uid in sorted(proved_ids):
+                    rec, tgt, fp = proved_records[uid]
+                    if contributors is not None and (
+                        rec.phase != "test" or rec.extension not in contributors
+                    ):
+                        continue
+                    tgt_slug = git.slug(tgt)
+                    if valid_slugs is None or tgt_slug in valid_slugs:
+                        part_key = unit_key_map.get(tgt) or fp
+                        whole_queries[tgt] = part_key
+                        whole_owners.setdefault(tgt, []).append(uid)
+                    else:
+                        suite_items = step_items_map.get(rec.name, {}).get(tgt, ())
+                        relevant_items = tuple(
+                            it for it in suite_items if git.slug(it) in valid_slugs
+                        )
+                        if relevant_items:
+                            item_suite_owners[(uid, rec.name)] = relevant_items
+
+                present_whole = (
+                    part_backend.has_parts(
+                        ns,
+                        whole_queries,
+                        bases=eff_bases,
+                        leg=base_leg,
+                        before=before,
+                        readable=readers.get(ns),
+                    )
+                    if whole_queries
+                    else frozenset()
+                )
+                demoted: set[str] = set()
+                for tgt, uids in whole_owners.items():
+                    if tgt not in present_whole:
+                        for uid in uids:
+                            if uid in proved_ids:
+                                demoted.add(uid)
+                                rec, t_val, _ = proved_records[uid]
+                                running.append(
+                                    (rec, t_val, f"missing required part: {ns}")
+                                )
+
+                if item_suite_owners:
+                    by_step_items: dict[str, list[str]] = {}
+                    for (_uid, step_name), rel_items in item_suite_owners.items():
+                        by_step_items.setdefault(step_name, []).extend(rel_items)
+                    step_item_fps: dict[str, dict[str, str]] = {}
+                    leg_run_ctx = (
+                        replace(run, leg=base_leg)
+                        if run is not None and base_leg != "local"
+                        else run
+                    )
+                    for step_name, all_rel in sorted(by_step_items.items()):
+                        dedup_rel = tuple(dict.fromkeys(all_rel))
+                        sel_items, sel_why = shadow_select_items(
+                            ctx.root,
+                            dedup_rel,
+                            step=step_name,
+                            run=leg_run_ctx,
+                            store=store,
+                            exact_image=exact_image,
+                            platform=platform,
+                            bases=eff_bases,
+                            before=before,
+                            installed_dists=installed_dists,
+                            packages=ctx.packages,
+                            required_parts=(ns,),
+                            backend=part_backend,
+                        )
+                        if sel_why:
+                            step_item_fps[step_name] = {}
+                        else:
+                            step_item_fps[step_name] = dict(sel_items.fingerprints)
+                    for (uid, step_name), rel_items in sorted(
+                        item_suite_owners.items()
+                    ):
+                        if uid not in proved_ids or uid in demoted:
+                            continue
+                        fps_map = step_item_fps.get(step_name, {})
+                        if any(it not in fps_map for it in rel_items):
+                            demoted.add(uid)
+                            rec, t_val, _ = proved_records[uid]
+                            running.append((rec, t_val, f"missing required part: {ns}"))
+
+                if demoted:
+                    proved_ids.difference_update(demoted)
+                    for uid in demoted:
+                        copied_by_unit.pop(uid, None)
+
+    matched_branches = sorted({b for b, _ in copied_by_unit.values()})
+    copied = [obs for _, obs in copied_by_unit.values()]
     return UnitDecision(
         proved=frozenset(proved_ids),
         running=tuple(running),
         copied=tuple(copied),
-        matched_branches=tuple(sorted(matched_branches)),
+        matched_branches=tuple(matched_branches),
     )
 
 
@@ -5973,6 +6271,8 @@ def shadow_select_items(
     installed_dists: Mapping[str, str] | None = None,
     unrecorded_fallback: str | None = None,
     packages: Sequence[Package] | None = None,
+    required_parts: Sequence[str] | None = None,
+    backend: Any = None,
 ) -> tuple[ItemSelection, str]:
     """Compute which *items* existing proved rows would select or skip.
 
@@ -6133,6 +6433,85 @@ def shadow_select_items(
             fingerprints[item] = fp
         else:
             selected.append(item)
+
+    # Check required active parts on proved items in one batched backend query.
+    check_item_parts = (
+        bool(skipped)
+        and required_parts != ()
+        and (
+            required_parts is not None or active_run is not None or backend is not None
+        )
+    )
+    if check_item_parts:
+        from livery.workshop import _extensions, _steps
+        from livery.workshop._shard import platform_leg
+
+        eff_leg = (
+            platform_leg(active_run.leg)
+            if active_run is not None and active_run.leg
+            else "local"
+        )
+        if required_parts is not None:
+            item_ns_specs: dict[str, frozenset[str] | None] = {
+                ns: None for ns in required_parts if ns
+            }
+        else:
+            step_rec = _steps.steps_by_name().get(step) or _extensions.installed_record(
+                step
+            )
+            step_ext = step_rec.extension if step_rec is not None else ""
+            step_phase = step_rec.phase if step_rec is not None else ""
+            auto_ns = active_required_part_namespaces(root, leg=eff_leg)
+            item_ns_specs = {
+                ns: slugs
+                for ns, (contribs, slugs) in auto_ns.items()
+                if step_phase == "test" and step_ext in contribs
+            }
+        if item_ns_specs:
+            part_backend = _select_backend_for_parts(
+                root, run=active_run, store=store, backend=backend
+            )
+            eff_bases = _resolve_part_bases_for_decision(
+                root,
+                active_run,
+                part_bases=bases,
+                extra_bases=extra_bases,
+                store=store,
+            )
+            missing_by_item: dict[str, str] = {}
+            readers = _part_readers(root)
+            for ns, valid_slugs in sorted(item_ns_specs.items()):
+                to_check = {
+                    it: fingerprints[it]
+                    for it in skipped
+                    if it not in missing_by_item
+                    and (valid_slugs is None or git.slug(it) in valid_slugs)
+                }
+                if not to_check:
+                    continue
+                present = part_backend.has_parts(
+                    ns,
+                    to_check,
+                    bases=eff_bases,
+                    leg=eff_leg,
+                    before=before,
+                    readable=readers.get(ns),
+                )
+                for it in to_check:
+                    if it not in present:
+                        missing_by_item[it] = f"missing required part: {ns}"
+            if missing_by_item:
+                kept_skipped: list[str] = []
+                for it in skipped:
+                    if it in missing_by_item:
+                        reasons[it] = missing_by_item[it]
+                        fingerprints.pop(it, None)
+                    else:
+                        kept_skipped.append(it)
+                skipped = kept_skipped
+                skipped_set = set(skipped)
+                selected = [it for it in normalized if it not in skipped_set]
+
     return (
         ItemSelection(
             selected=tuple(selected),
@@ -6229,6 +6608,7 @@ def proved_item_keys(
         installed_dists=installed_dists,
         unrecorded_fallback=unrecorded_fallback,
         packages=packages,
+        required_parts=(),
     )
     return dict(selection.fingerprints), why
 
@@ -6665,8 +7045,17 @@ def active_escaped_packages(
 
 
 def _read_toolroom_versions(root: Path) -> dict[str, str]:
-    """Pinned tool versions (with graph digests and system/host receipt answers)."""
+    """Each tool's version with the digests that say which build of it runs.
+
+    A tool ``toolroom.lock`` pins by download takes its digests from the
+    lock, for every host at once, and never from this machine's receipts.
+    Jobs install only the tools they use, and some install none, so a
+    receipt's digest would give one checkout a different key on each of
+    them. Receipts supply the rest: a tool the lock pins no download for,
+    and what a host's own tool answered.
+    """
     out: dict[str, str] = {}
+    pinned: set[str] = set()
     lock = root / "toolroom.lock"
     if lock.is_file():
         try:
@@ -6682,6 +7071,14 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
                 digest = (
                     str(graph.get("digest", "")) if isinstance(graph, Mapping) else ""
                 )
+                hosts = entry.get("hosts")
+                if isinstance(hosts, Mapping) and hosts:
+                    pinned.add(str(name))
+                    downloads = json.dumps(
+                        hosts, sort_keys=True, separators=(",", ":"), default=str
+                    )
+                    built = hashlib.sha256(downloads.encode("utf-8")).hexdigest()
+                    digest = f"{digest}:{built}" if digest else built
                 out[str(name)] = f"{version}:{digest}" if digest else version
     with contextlib.suppress(Exception):
         from livery.toolroom import Env
@@ -6695,7 +7092,7 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
                 parts.append(base_val)
             r_dig: object = getattr(receipt, "digest", None)
             r_digest = r_dig if isinstance(r_dig, str) else ""
-            if r_digest and r_digest not in base_val:
+            if r_digest and r_name not in pinned and r_digest not in base_val:
                 parts.append(r_digest)
             r_ans: object = getattr(receipt, "answered", None)
             answered = r_ans if isinstance(r_ans, str) else ""
@@ -8017,18 +8414,26 @@ class FingerprintContext:
         return pairs
 
     def is_item_step(self, step_name: str) -> bool:
-        """Whether *step_name* selects per-item via recorded `ItemReadSet`s."""
+        """Whether *step_name* decomposes into units via ``scope = 'unit'``."""
         if self._item_steps is None:
-            if (self.root / "workshop.toml").is_file():
-                from livery.workshop._queries import TEST_ITEMS, answer
+            from livery.workshop import _extensions, _steps
 
+            found_steps: set[str] = {
+                rec.name
+                for rec in _steps.steps_by_name().values()
+                if rec.scope == _steps.UNIT
+            }
+            if (self.root / "workshop.toml").is_file():
                 try:
-                    listers = answer(self.root, TEST_ITEMS)
+                    for ext in _extensions.extension_names(self.root):
+                        decl = _extensions.installed_declaration(ext)
+                        if decl is not None:
+                            for rec in decl.additions.steps:
+                                if rec.scope == _steps.UNIT:
+                                    found_steps.add(rec.name)
                 except Exception:
-                    listers = {}
-                self._item_steps = frozenset(listers)
-            else:
-                self._item_steps = frozenset()
+                    pass
+            self._item_steps = frozenset(found_steps)
         return step_name in self._item_steps
 
     def target_extension_set(
@@ -8420,7 +8825,7 @@ def step_fingerprint(
                     hashlib.sha256(payload.encode("utf-8")).hexdigest(),
                 )
 
-    # Item-tracked steps (answered by ``ci.test-items``) include
+    # Unit-scoped steps (declaring ``scope = "unit"``) include
     # ``toolroom.lock``'s digest in their unit key so any tool pin bump wakes
     # up per-item selection, which then re-runs only items whose
     # ``native_tools`` pin moved.
@@ -9542,10 +9947,14 @@ _PARTS_KEPT_STAMP = "%Y%m%dT%H%M%SZ"
 
 
 def _parse_kept_part_name(name: str) -> tuple[datetime, str, str] | None:
-    """Parse ``<stamp>.<closure>.<slug>.json`` into ``(when, closure, slug)``."""
-    if not name.endswith(".json"):
+    """Parse ``<stamp>.<closure>.<slug>.(json|cbor)`` into ``(when, closure, slug)``."""
+    if name.endswith(".cbor"):
+        stem = name.removesuffix(".cbor")
+    elif name.endswith(".json"):
+        stem = name.removesuffix(".json")
+    else:
         return None
-    pieces = name.removesuffix(".json").split(".")
+    pieces = stem.split(".")
     if len(pieces) != 3 or not pieces[1] or not pieces[2]:
         return None
     try:
@@ -9773,17 +10182,86 @@ def _resolve_valid_rows_lookup(
     return _lookup
 
 
+def _decode_part_blob_any(raw: bytes | str) -> Mapping[str, Any] | None:
+    """Decode either a JSON or compact CBOR `proved-parts` row into a mapping."""
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return None
+        return parsed if isinstance(parsed, Mapping) else None
+    stripped = raw.lstrip()
+    if stripped.startswith(b"{"):
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None
+        return parsed if isinstance(parsed, Mapping) else None
+    with contextlib.suppress(Exception):
+        from livery.strongroom import cbor
+
+        decoded = cbor.decode(raw)
+        if isinstance(decoded, Mapping):
+            norm: dict[str, Any] = dict(decoded)
+            if "k" in norm and "closure" not in norm:
+                norm["closure"] = norm["k"]
+            if "u" in norm and "unit" not in norm:
+                norm["unit"] = norm["u"]
+            if "p" in norm and "parts" not in norm:
+                p_val = norm["p"]
+                if isinstance(p_val, Mapping) and "parts" in p_val:
+                    norm["parts"] = p_val["parts"]
+                else:
+                    norm["parts"] = p_val
+            if "r" in norm and "run" not in norm:
+                norm["run"] = norm["r"]
+            if "t" in norm and "since" not in norm:
+                norm["since"] = norm["t"]
+            if "b" in norm and "blob_refs" not in norm:
+                norm["blob_refs"] = norm["b"]
+            return norm
+    return None
+
+
+def _restamp_part_blob_any(raw: bytes | str, promoted_since: str) -> bytes | str | None:
+    """Return *raw* stamped with `since = promoted_since` in its native format."""
+    if isinstance(raw, str) or raw.lstrip().startswith(b"{"):
+        text = raw if isinstance(raw, str) else raw.decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(parsed, Mapping):
+            return None
+        stamped = dict(parsed)
+        stamped["since"] = promoted_since
+        encoded_json = json.dumps(stamped, sort_keys=True)
+        return encoded_json if isinstance(raw, str) else encoded_json.encode()
+    with contextlib.suppress(Exception):
+        from livery.strongroom import cbor
+
+        decoded = cbor.decode(raw)
+        if isinstance(decoded, Mapping):
+            stamped_cbor = dict(decoded)
+            if "v" in stamped_cbor and "k" in stamped_cbor:
+                stamped_cbor["t"] = promoted_since
+            else:
+                stamped_cbor["since"] = promoted_since
+            return cbor.encode(stamped_cbor)
+    return None
+
+
 def _merge_parts_entries_for_promotion(
     existing: dict[str, bytes],
     incoming: dict[str, bytes],
-    read_text: Callable[[bytes], str],
+    read_text: Callable[[bytes], Any],
     *,
     stamp: str,
     now: datetime | None = None,
     preserve_newer_run: bool = False,
     valid_rows: Collection[str] | None = None,
     stamp_since: bool = False,
-) -> tuple[dict[str, bytes], dict[str, str]]:
+) -> tuple[dict[str, bytes], dict[str, Any]]:
     """Merge branch ``proved-parts`` blob OIDs onto ``main`` without rewriting blobs.
 
     Current rows (top-level files with a single dot) in *incoming* replace
@@ -9805,7 +10283,7 @@ def _merge_parts_entries_for_promotion(
         name for name in incoming if "/" not in name and name.count(".") == 1
     }
     current_rows: dict[str, bytes] = {}
-    new_texts: dict[str, str] = {}
+    new_texts: dict[str, Any] = {}
     new_decoded: dict[str, Mapping[str, Any]] = {}
     kept_rows: dict[str, bytes] = {}
     nested_rows: dict[str, bytes] = {}
@@ -9816,11 +10294,7 @@ def _merge_parts_entries_for_promotion(
     def _decode(oid: bytes) -> Mapping[str, Any] | None:
         if oid in decoded_cache:
             return decoded_cache[oid]
-        try:
-            parsed = json.loads(read_text(oid))
-        except ValueError:
-            parsed = None
-        result = parsed if isinstance(parsed, Mapping) else None
+        result = _decode_part_blob_any(read_text(oid))
         decoded_cache[oid] = result
         return result
 
@@ -9889,11 +10363,13 @@ def _merge_parts_entries_for_promotion(
             if existing.get(name) == oid or not stamp_since:
                 current_rows[name] = oid
             else:
+                raw_obj = read_text(oid)
+                restamped = _restamp_part_blob_any(raw_obj, promoted_since)
                 inc_data = _decode(oid)
-                if isinstance(inc_data, Mapping):
+                if restamped is not None and isinstance(inc_data, Mapping):
                     stamped = dict(inc_data)
                     stamped["since"] = promoted_since
-                    new_texts[name] = json.dumps(stamped, sort_keys=True)
+                    new_texts[name] = restamped
                     new_decoded[name] = stamped
                 else:
                     current_rows[name] = oid
@@ -10202,20 +10678,16 @@ def sweep_proved_store(
 
     def _parse_named_row(
         row_name: str,
-        files_map: Mapping[str, str] | None,
+        files_map: Mapping[str, bytes] | None,
         cache: dict[str, Mapping[str, Any] | None],
     ) -> Mapping[str, Any] | None:
         if row_name in cache:
             return cache[row_name]
-        text = (files_map or {}).get(row_name)
-        if text is None:
+        raw_val = (files_map or {}).get(row_name)
+        if raw_val is None:
             cache[row_name] = None
             return None
-        try:
-            loaded = json.loads(text)
-        except ValueError:
-            loaded = None
-        res = loaded if isinstance(loaded, Mapping) else None
+        res = _decode_part_blob_any(raw_val)
         cache[row_name] = res
         return res
 
@@ -10224,7 +10696,7 @@ def sweep_proved_store(
 
     def _iter_surviving_rows(
         ref: str,
-        files_map: dict[str, str],
+        files_map: dict[str, bytes],
         cache: dict[str, Mapping[str, Any] | None],
         current_names: Sequence[str],
         kept_names: Sequence[str],
@@ -10234,7 +10706,9 @@ def sweep_proved_store(
             yield _parse_named_row(name, files_map, cache)
         if not non_current_wanted:
             return
-        kept_read = git.read(target_store, ref, only=non_current_wanted.__contains__)
+        kept_read = git.read_bytes(
+            target_store, ref, only=non_current_wanted.__contains__
+        )
         if kept_read.failed or kept_read.files is None:
             yield None
             return
@@ -10273,8 +10747,10 @@ def sweep_proved_store(
                 for pkg in ws_pkgs:
                     if (pkg.directory / "tests").is_dir():
                         live_suite_slugs.add(f"{git.slug(pkg.path)}.json")
+                        live_suite_slugs.add(f"{git.slug(pkg.path)}.cbor")
                 if workspace_suite(root) is not None:
                     live_suite_slugs.add(f"{git.slug(WORKSPACE_TESTS)}.json")
+                    live_suite_slugs.add(f"{git.slug(WORKSPACE_TESTS)}.cbor")
 
     def _keep_degraded_counterpart(
         row_name: str, parsed_row: Mapping[str, Any] | None
@@ -10323,10 +10799,10 @@ def sweep_proved_store(
             blob_names = tuple(
                 name for name in listing.names if name.startswith(PARTS_BLOBS_PREFIX)
             )
-            raw_files: dict[str, str] | None = None
+            raw_files: dict[str, bytes] | None = None
             if blob_names or stale_current:
                 wanted = _is_current_part if blob_names else stale_current.__contains__
-                raw_rows = git.read(target_store, series.ref, only=wanted)
+                raw_rows = git.read_bytes(target_store, series.ref, only=wanted)
                 if raw_rows.failed or raw_rows.files is None:
                     continue
                 raw_files = dict(raw_rows.files)
@@ -10605,18 +11081,18 @@ def promote_proved_tree_to_main(
         preserve_newer_run: bool,
         valid_rows: Collection[str] | None = None,
     ) -> Callable[
-        [dict[str, bytes], dict[str, bytes], Callable[[bytes], str]],
-        tuple[dict[str, bytes], dict[str, str]],
+        [dict[str, bytes], dict[str, bytes], Callable[[bytes], bytes]],
+        tuple[dict[str, bytes], Mapping[str, bytes | str]],
     ]:
         def _merge_parts(
             existing: dict[str, bytes],
             incoming: dict[str, bytes],
-            read_text: Callable[[bytes], str],
-        ) -> tuple[dict[str, bytes], dict[str, str]]:
+            read_blob: Callable[[bytes], bytes],
+        ) -> tuple[dict[str, bytes], Mapping[str, bytes | str]]:
             return _merge_parts_entries_for_promotion(
                 existing,
                 incoming,
-                read_text,
+                read_blob,
                 stamp=stamp,
                 now=promotion_moment,
                 preserve_newer_run=preserve_newer_run,
@@ -10719,7 +11195,7 @@ def promote_proved_tree_to_main(
                             f"proved-parts({ext}): promote {src_slug}"
                             f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
                         ),
-                        merge=_make_parts_merger(
+                        merge_bytes=_make_parts_merger(
                             preserve_newer_run=not is_final_source,
                             valid_rows=(
                                 _valid_rows_for(ext, leg_slug)

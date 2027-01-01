@@ -375,7 +375,7 @@ def workspace_entries(start: Path | None = None) -> tuple[tuple[str, str], ...]:
 
 def workspace_names(start: Path | None = None) -> tuple[str, ...]:
     """The extensions ``[workspace] extensions`` lists, in its order."""
-    return tuple(name for name, _ in workspace_entries(start))
+    return tuple(listing(_spelling(entry)).name for entry in _listed(start))
 
 
 def installed_declaration(

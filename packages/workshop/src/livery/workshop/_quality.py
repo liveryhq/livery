@@ -371,7 +371,7 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
             if (
                 run is not None
                 and ctx.shard.count > 1
-                and "shard" in outcome.record.flags
+                and outcome.record.scope == _steps.UNIT
                 and outcome.verdict != _proved.RED
             ):
                 deferred.append(obs)
@@ -730,6 +730,8 @@ def _proved_decision(
             branch_rows=branch_rows,
             platform=plat,
             exact_image=run is not None and shard == ONE and not has_pinned_scope,
+            run=run,
+            leg=run.leg if run is not None else "",
         )
         eff_base = base or "main"
         if decision.proved:
@@ -944,8 +946,8 @@ def _record_skipped_whole_packages(
     """Record whole-package suites and selectable items skipped via proved verdicts."""
     from livery.workshop import _proved
     from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
-    from livery.workshop._queries import TEST_ITEMS, answer
     from livery.workshop._runners import filter_test_files_for_leg
+    from livery.workshop._sdk_host import discover_step_units_map
 
     unit_by_path: dict[str, Package] = {pkg.path: pkg for pkg in packages}
     if any(rec.phase == "test" and tgt == WORKSPACE_TESTS for rec, tgt in candidates):
@@ -977,14 +979,18 @@ def _record_skipped_whole_packages(
         and _proved.unit_id(rec.name, tgt) in skip_units
     ]
     if skipped_selectable:
-        listers = answer(root, TEST_ITEMS)
+        target_suites = [
+            unit_by_path[tgt]
+            for tgt in dict.fromkeys(tgt for _, tgt in skipped_selectable)
+            if tgt in unit_by_path
+        ]
+        by_step = discover_step_units_map(root, target_suites, phase="test")
         fps = known_item_fingerprints or {}
         for step_name, tgt in skipped_selectable:
-            lister = listers.get(step_name)
-            if lister is None:
+            items = [it for it in by_step.get(step_name, {}).get(tgt, ()) if it != tgt]
+            if not items:
                 continue
             suite_pkg = unit_by_path[tgt]
-            items = list(lister(suite_pkg))
             if items and leg:
                 items = list(
                     filter_test_files_for_leg(root, suite_pkg, items, leg=leg)[0]

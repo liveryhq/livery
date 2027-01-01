@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -120,108 +119,49 @@ def test_discover_suites_handles_corrupt_contract_and_suite_errors(
 
 
 def test_judge_test_marks_skipped_when_nothing_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
     """judge_test marks the unit skipped when suites or runner are absent or omitted."""
-    pkg = Package(
-        tmp_path / "packages" / "a",
-        "packages/a",
-        "demo-a",
-        (),
-        extensions=("python",),
-    )
-    ctx = PhaseContext(root=tmp_path, packages=(pkg,))
+    from livery.workshop import _steps as registry
+    from livery.workshop._extensions import declaration, register_declared
+    from livery.workshop._sdk_host import invoke_step_body
 
-    # 1. No suites selected -> marked skipped.
-    monkeypatch.setattr(_steps, "scoped_packages", lambda _c, _s: ())
-    monkeypatch.setattr(_steps, "scoped_suite", lambda _c, _s: None)
-    flag = [False]
-    tok = _UNIT_SKIPPED.set(flag)
-    try:
-        _steps.judge_test(ctx)
-    finally:
-        _UNIT_SKIPPED.reset(tok)
-    assert flag == [True]
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["pytest", "python"]\n',
+        encoding="utf-8",
+    )
+    found = declaration("pytest")
+    assert found is not None
+    state = registry.snapshot()
+    request.addfinalizer(lambda: registry.restore(state))
+    register_declared("pytest", found.additions)
+    step = registry.step_for("test.pytest")
 
-    # 2. No SUITE_RUNNER answer -> marked skipped.
-    monkeypatch.setattr(_steps, "scoped_packages", lambda _c, _s: (pkg,))
-    monkeypatch.setattr(_steps, "answer", lambda _r, _q: None)
-    flag2 = [False]
-    tok2 = _UNIT_SKIPPED.set(flag2)
-    try:
-        _steps.judge_test(ctx)
-    finally:
-        _UNIT_SKIPPED.reset(tok2)
-    assert flag2 == [True]
+    def _run(ctx: PhaseContext) -> tuple[bool, dict[str, str]]:
+        skipped = [False]
+        verdicts: dict[str, str] = {}
+        skip_token = _UNIT_SKIPPED.set(skipped)
+        verdict_token = _UNIT_TARGET_VERDICTS.set(verdicts)
+        try:
+            invoke_step_body(ctx, step, _steps.judge_test)
+        finally:
+            _UNIT_SKIPPED.reset(skip_token)
+            _UNIT_TARGET_VERDICTS.reset(verdict_token)
+        return skipped[0], verdicts
 
-    # 3. Every suite omitted by test routes -> unit marked skipped + target skipped.
-    routed_pkg = Package(
-        tmp_path / "packages" / "a",
-        "packages/a",
-        "demo-a",
-        (),
-        extensions=("python",),
-        test_routes=(object(),),  # type: ignore[arg-type]
-    )
-    monkeypatch.setattr(_steps, "scoped_packages", lambda _c, _s: (routed_pkg,))
-    monkeypatch.setattr(_steps, "answer", lambda _r, _q: lambda *_a, **_kw: None)
-    monkeypatch.setattr(_steps, "step_option", lambda *_a, **_kw: True)
-    monkeypatch.setattr(_steps, "contributions_for", lambda *_a, **_kw: ())
-    monkeypatch.setattr(_steps, "_collected", lambda _s: ("tests/test_a.py",))
-    monkeypatch.setattr(
-        _steps,
-        "filter_routed_files",
-        lambda _c, _s, _b, announce=True: ((), ("tests/test_a.py",)),
-    )
-    flag3 = [False]
-    verdicts3: dict[str, str] = {}
-    tok3 = _UNIT_SKIPPED.set(flag3)
-    vtok3 = _UNIT_TARGET_VERDICTS.set(verdicts3)
-    try:
-        _steps.judge_test(ctx)
-    finally:
-        _UNIT_SKIPPED.reset(tok3)
-        _UNIT_TARGET_VERDICTS.reset(vtok3)
-    assert flag3 == [True]
-    assert verdicts3 == {"packages/a": "skipped"}
+    pkg_dir = tmp_path / "packages" / "a"
+    (pkg_dir / "tests").mkdir(parents=True)
+    (pkg_dir / "tests" / "test_a.py").write_text("def test_a(): pass\n")
+    pkg = Package(pkg_dir, "packages/a", "demo-a", (), extensions=("python",))
 
-    # 4. Empty ctx.tests entry skips both routed and unrouted suites.
-    ctx_empty_routed = PhaseContext(
-        root=tmp_path, packages=(routed_pkg,), tests={"packages/a": ()}
-    )
-    flag4 = [False]
-    verdicts4: dict[str, str] = {}
-    tok4 = _UNIT_SKIPPED.set(flag4)
-    vtok4 = _UNIT_TARGET_VERDICTS.set(verdicts4)
-    try:
-        _steps.judge_test(ctx_empty_routed)
-    finally:
-        _UNIT_SKIPPED.reset(tok4)
-        _UNIT_TARGET_VERDICTS.reset(vtok4)
-    assert flag4 == [True]
-    assert verdicts4 == {"packages/a": "skipped"}
+    # 1. No suite in the run.
+    assert _run(PhaseContext(root=tmp_path, packages=()))[0]
 
-    plain_pkg = Package(
-        tmp_path / "packages" / "b",
-        "packages/b",
-        "demo-b",
-        (),
-        extensions=("python",),
-    )
-    monkeypatch.setattr(_steps, "scoped_packages", lambda _c, _s: (plain_pkg,))
-    ctx_empty_plain = PhaseContext(
-        root=tmp_path, packages=(plain_pkg,), tests={"packages/b": ()}
-    )
-    flag5 = [False]
-    verdicts5: dict[str, str] = {}
-    tok5 = _UNIT_SKIPPED.set(flag5)
-    vtok5 = _UNIT_TARGET_VERDICTS.set(verdicts5)
-    try:
-        _steps.judge_test(ctx_empty_plain)
-    finally:
-        _UNIT_SKIPPED.reset(tok5)
-        _UNIT_TARGET_VERDICTS.reset(vtok5)
-    assert flag5 == [True]
-    assert verdicts5 == {"packages/b": "skipped"}
-    assert isinstance(ctx.root, Path)
-    assert Any is not None
+    # 2. Nothing answers with a runner.
+    with monkeypatch.context() as patched:
+        patched.setattr(_steps, "answer", lambda _r, _q: None)
+        assert _run(PhaseContext(root=tmp_path, packages=(pkg,)))[0]
+
+    # 3. The run names the package with no test file of it.
+    empty = PhaseContext(root=tmp_path, packages=(pkg,), tests={"packages/a": ()})
+    assert _run(empty) == (True, {"packages/a": "skipped"})

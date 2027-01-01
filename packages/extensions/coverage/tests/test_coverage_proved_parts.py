@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from extensions_coverage_meter import part, stored_unit
+from extensions_coverage_meter import fold, part, stored_unit
 from extensions_coverage_seeds import (  # noqa: F401
     Seeds,
     _seed_home,
@@ -21,18 +21,13 @@ from livery.extensions.coverage import _floors as coverage_floors
 from livery.extensions.coverage import _leg as coverage_leg
 from livery.extensions.coverage import _record as coverage_record
 from livery.extensions.coverage import _union as coverage_union
-from livery.workshop import (
-    LegScope,
-    Package,
-    _ci_context,
-    _proved,
-    _steps,
-    proved_unit_keys,
-)
+from livery.extensions.coverage._format import FORMAT
+from livery.workshop import LegScope, Package, _ci_context, _proved, _steps
 from livery.workshop._footprint import file_digest
 from livery.workshop._packages import Edge
 from livery.workshop._phases import PhaseContext
-from livery.workshop._scope import VERIFIED, write_marker
+from livery.workshop._proved import proved_unit_keys
+from livery.workshop._scope import VERIFIED
 
 UBUNTU = "test-ubuntu-latest-3.14"
 MACOS = "test-macos-latest-3.14"
@@ -61,6 +56,14 @@ def _package(root: Path, name: str, depends: tuple[str, ...] = ()) -> Package:
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\nversion = "0"\n'
     )
+    if depends:
+        # The host reads the edges from the contract on disk.
+        (directory / "workshop.toml").write_text(
+            "".join(
+                f'[[depends]]\npath = "packages/{dep}"\nkind = "build"\nfloor = "0"\n'
+                for dep in depends
+            )
+        )
     return Package(
         directory=directory,
         path=f"packages/{name}",
@@ -174,12 +177,12 @@ def _record_proved_green(
     return keys
 
 
-def test_a_row_with_no_part_is_proved_and_the_union_measures_its_unit(
+def test_a_green_row_with_no_coverage_part_runs_its_unit_again(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_test_step: _steps.StepRecord,
 ) -> None:
-    """A proved row lacking a coverage part stays proved; coverage measures its unit."""
+    """A green row with no coverage part runs its unit again; with one it skips."""
     base, top = _packages(work)
     packages = (base, top)
     plat = _proved.Platform(os="ubuntu-latest", image="ubuntu24:1", python="3.14.0")
@@ -219,39 +222,49 @@ def test_a_row_with_no_part_is_proved_and_the_union_measures_its_unit(
         == ""
     )
 
-    # 1. The proved decision marks BOTH units proved (the row with no part is proved).
+    # 1. Without a required part, the proved decision marks both units proved.
     ctx = PhaseContext(root=work, packages=packages)
     primary, branch_rows, why = _proved.lookup_proved_rows_for_decision(
         work, run=run, platform=plat
     )
     assert why == ""
-    decision = _proved.decide_units(
-        ctx,
-        candidate_units=[(fake_test_step, base.path), (fake_test_step, top.path)],
-        primary_rows=primary,
-        branch_rows=branch_rows,
-        platform=plat,
-        exact_image=True,
-    )
+
+    def _decide(required: tuple[str, ...]) -> _proved.UnitDecision:
+        return _proved.decide_units(
+            ctx,
+            candidate_units=[(fake_test_step, base.path), (fake_test_step, top.path)],
+            primary_rows=primary,
+            branch_rows=branch_rows,
+            platform=plat,
+            exact_image=True,
+            required_parts=required,
+            run=run,
+            leg=UBUNTU,
+        )
+
+    decision = _decide(())
     assert decision.running == ()
     assert decision.proved == frozenset(
         {f"{fake_test_step.name}@packages/base", f"{fake_test_step.name}@packages/top"}
     )
 
-    # 2. Coverage top_up finds base's part under its proved row key and
-    #    measures ONLY top (the unit whose proved row has no part).
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
-    ran: list[tuple[str, ...]] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda phase, units: ran.append(tuple(u.path for u in units)),
-    )
-    write_marker(work, VERIFIED, leg=UBUNTU)
-    measured_marker = coverage_leg.top_up(
-        work, packages, LegScope(VERIFIED, (), UBUNTU)
-    )
-    assert ran == [("packages/top",)]
-    assert measured_marker == LegScope(coverage_leg.MEASURED, ("packages/top",), UBUNTU)
+    # 2. With coverage required, base keeps its proof, since its part is stored
+    #    under its proved key, and top alone runs.
+    required = _decide(("coverage",))
+    assert required.proved == frozenset({f"{fake_test_step.name}@packages/base"})
+    assert [(target, why) for _step, target, why in required.running] == [
+        ("packages/top", "missing required part: coverage")
+    ]
+
+    #    A stored part in a format this workshop does not read is no part.
+    monkeypatch.setattr(coverage_record, "FORMAT", FORMAT + 1)
+    stale = _decide(("coverage",))
+    assert stale.proved == frozenset()
+    assert {(target, why) for _step, target, why in stale.running} == {
+        ("packages/base", "missing required part: coverage"),
+        ("packages/top", "missing required part: coverage"),
+    }
+    monkeypatch.setattr(coverage_record, "FORMAT", FORMAT)
 
     # 3. After top is measured, the union combines top's fresh part with base's
     #    stored part from proved-parts/coverage/main and judges both packages.
@@ -371,27 +384,36 @@ def test_every_unit_proved_runs_nothing_and_unions_three_platforms_identically(
     assert full_figures == {"packages/base": 100.0, "packages/top": 100.0}
 
     # Second run on the same tree: every unit is proved on all three platforms,
-    # top_up runs NOTHING on any leg, and the 3-platform union reports the
-    # exact same figure for every package.
-    ran: list[Any] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda phase, units: ran.append((phase, units)),
-    )
+    # no leg runs one, and the 3-platform union reports the exact same figure
+    # for every package.
+    ctx = PhaseContext(root=work, packages=packages)
     skipped_legs: list[coverage_record.Leg] = []
-    for leg_label, _plat, _lines in legs_and_lines:
+    for leg_label, plat, _lines in legs_and_lines:
         leg_run = _ci_context.RunContext(
             "gitea", "5001", "push", "refs/heads/main", leg=leg_label
         )
         monkeypatch.setattr(
             _ci_context, "run_context", lambda environ=None, _r=leg_run: _r
         )
-        marker = LegScope(VERIFIED, (), leg_label)
-        assert coverage_leg.top_up(work, packages, marker) == marker
+        primary, branch_rows, why = _proved.lookup_proved_rows_for_decision(
+            work, run=leg_run, platform=plat
+        )
+        assert why == ""
+        decision = _proved.decide_units(
+            ctx,
+            candidate_units=[(fake_test_step, pkg.path) for pkg in packages],
+            primary_rows=primary,
+            branch_rows=branch_rows,
+            platform=plat,
+            exact_image=True,
+            required_parts=("coverage",),
+            run=leg_run,
+            leg=leg_label,
+        )
+        assert decision.running == ()
         skipped_legs.append(
             coverage_record.Leg(git.slug(leg_label), leg_label, VERIFIED, (), {})
         )
-    assert ran == []
 
     gate_skip = _ci_context.RunContext(
         "gitea", "5001", "push", "refs/heads/main", leg="gate"
@@ -436,7 +458,8 @@ def test_prose_edit_keeps_proved_row_key_and_avoids_remeasurement(
         coverage_record.closure_id(work, packages, base) != before_keys["packages/base"]
     )
     assert proved_unit_keys(work, packages, ["packages/base"]) == before_keys
-    assert coverage_leg.unrecorded(work, run, packages, (base,), bases=("main",)) == ()
+    stored = coverage_record.recorded(work, leg=UBUNTU)
+    assert stored.at("packages/base", before_keys["packages/base"]) is not None
 
 
 def _selection_on_base(work: Path) -> tuple[Package, str, str]:
@@ -463,17 +486,10 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
 ) -> None:
     """Narrowed selection=on run carries proved item parts and matches full coverage."""
     from livery.extensions.coverage import _parts as coverage_parts
-    from livery.workshop import (
-        TEST_ITEMS,
-        WORKSPACE_TESTS,
-        Shard,
-        answer,
-        leave_shard,
-        read_ran_items,
-        record_ran_items,
-    )
-    from livery.workshop._proved import clear_ran_items
+    from livery.workshop import WORKSPACE_TESTS, Shard, answer
+    from livery.workshop._proved import clear_ran_items, record_ran_items
     from livery.workshop._scope import FULL
+    from livery.workshop._shard import leave_shard
 
     base, item_one, item_two = _selection_on_base(work)
     packages = (base,)
@@ -505,13 +521,11 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
     calls: list[list[dict[str, Any]]] = []
 
     def _fake_answer(target: Any, query: Any) -> Any:
-        if query == TEST_ITEMS:
-            return {"test.pytest": lambda _p: (item_one, item_two)}
         if query == coverage_parts.MEASURERS:
             return {"arcs": _FakeMeasurer(calls)}
         return orig_answer(target, query)
 
-    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr(coverage_parts, "answer", _fake_answer)
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
 
     # Verify expand_units deduplication, empty fallback, request_for, and sharding.
@@ -603,14 +617,7 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
     record_ran_items(
         work, ran={item_two: fp_two}, skipped={item_one: fp_one}, narrowed=True
     )
-    top_up_calls: list[Any] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda *a, **kw: top_up_calls.append((a, kw)),
-    )
     full_marker = LegScope(FULL, (), UBUNTU)
-    assert coverage_leg.top_up(work, packages, full_marker) == full_marker
-    assert top_up_calls == []
 
     calls.clear()
     coverage_leg.gather_leg(work, packages, marker=full_marker)
@@ -657,42 +664,14 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
     empty_key_leaf = captured_leaves[-1]
     assert empty_key_leaf["item_keys"] == {item_one: owner_key, item_two: owner_key}
 
-    # 4. Verified scope top_up carries items strictly by unified proved_item_keys:
-    #    when both items are proved, carries both without measuring; when only
-    #    item_one is proved, carries item_one and measures item_two.
-    clear_ran_items(work)
-    monkeypatch.setattr(
-        "livery.workshop.proved_item_keys",
-        lambda root, items, **kw: ({item_one: fp_one, item_two: fp_two}, ""),
-    )
-    monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
-    verified_marker = LegScope(VERIFIED, (), UBUNTU)
-    assert coverage_leg.top_up(work, packages, verified_marker) == verified_marker
-    assert read_ran_items(work).skipped == {item_one: fp_one, item_two: fp_two}
-    assert top_up_calls == []
 
-    monkeypatch.setattr(
-        "livery.workshop.proved_item_keys",
-        lambda root, items, **kw: ({item_one: fp_one}, ""),
-    )
-    clear_ran_items(work)
-    measured = coverage_leg.top_up(work, packages, verified_marker)
-    assert measured == LegScope(coverage_leg.MEASURED, ("packages/base",), UBUNTU)
-    assert read_ran_items(work).skipped == {item_one: fp_one}
-    assert top_up_calls == [
-        (("test", (base,)), {"tests": {"packages/base": (item_two,)}})
-    ]
-
-
-def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
+def test_items_are_listed_once_and_the_union_handles_item_keys(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Missing item coverage part tops up only that item; fold and ABSENT work."""
+    """Items are listed once across steps; folding and absent legs handle item keys."""
     from livery.footman import Failed
-    from livery.workshop import TEST_ITEMS, ItemSelection, answer, record_ran_items
-    from livery.workshop._proved import clear_ran_items
-    from livery.workshop._scope import AFFECTED, FULL
+    from livery.workshop._scope import FULL
 
     base, item_one, item_two = _selection_on_base(work)
     packages = (base,)
@@ -718,86 +697,19 @@ def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
         == ""
     )
 
-    orig_answer = answer
-
-    def _answer_two_listers(target: Any, query: Any) -> Any:
-        if query == TEST_ITEMS:
-            return {
-                "a.pytest": lambda _p: (item_one, item_two),
-                "b.pytest": lambda _p: (item_one,),
-            }
-        return orig_answer(target, query)
-
-    monkeypatch.setattr("livery.workshop.answer", _answer_two_listers)
-    # Deduplication across listers + fallback when lister returns empty.
+    # Two steps run item_one, so the host names it under both.
+    listed = {
+        "a.pytest": {"packages/base": [item_one, item_two]},
+        "b.pytest": {"packages/base": [item_one]},
+    }
+    monkeypatch.setattr(
+        coverage_leg, "_host_parts_op", lambda _root, _op, _payload=None: listed
+    )
     expanded = coverage_leg.expand_units(work, (base,))
     assert [u.path for u in expanded] == [item_one, item_two]
 
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
-    calls: list[tuple[Any, Any]] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda *a, **kw: calls.append((a, kw)),
-    )
-
-    # 1. Full scope with both items live-skipped: only item_two lacks a coverage part.
-    clear_ran_items(work)
-    record_ran_items(work, skipped={item_one: fp_one, item_two: fp_two}, narrowed=True)
-    assert coverage_leg.top_up(work, packages, LegScope(FULL, (), UBUNTU)) == LegScope(
-        FULL, (), UBUNTU
-    )
-    assert calls == [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
-
-    # 2. Full scope where skipped items don't match any selection=on unit: no-op.
-    calls.clear()
-    clear_ran_items(work)
-    record_ran_items(work, skipped={"packages/other/tests/test_z.py": "9" * 64})
-    assert coverage_leg.top_up(work, packages, LegScope(FULL, (), UBUNTU)) == LegScope(
-        FULL, (), UBUNTU
-    )
-    assert calls == []
-
-    # 2b. Full scope where ONLY item_two (no part) was skipped -> carried_keys is empty.
-    calls.clear()
-    clear_ran_items(work)
-    record_ran_items(work, skipped={item_two: fp_two}, narrowed=True)
-    assert coverage_leg.top_up(work, packages, LegScope(FULL, (), UBUNTU)) == LegScope(
-        FULL, (), UBUNTU
-    )
-    assert calls == [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
-
-    # 3. Affected scope with unlabelled leg: tops up both items of unaffected base.
-    calls.clear()
-    unlabelled = _ci_context.RunContext(
-        "gitea", "7102", "push", "refs/heads/main", leg=""
-    )
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: unlabelled)
-    clear_ran_items(work)
-    widened = coverage_leg.top_up(work, packages, LegScope(AFFECTED, (), ""))
-    assert widened == LegScope(AFFECTED, ("packages/base",), "")
-    assert calls == [
-        (("test", (base,)), {"tests": {"packages/base": (item_one, item_two)}})
-    ]
-
-    # 3b. Whole-package suite recorded in ran_state.skipped is checked by top_up
-    # and excluded from gather_leg (carried cleanly by combine_union).
-    whole_pkg = Package(
-        name="whole",
-        path="packages/whole",
-        directory=work / "packages/whole",
-        extensions=("python",),
-        depends=(),
-        test_selection="off",
-    )
-    (whole_pkg.directory / "tests").mkdir(parents=True, exist_ok=True)
-    calls.clear()
-    clear_ran_items(work)
-    record_ran_items(work, skipped={whole_pkg.path: "a" * 64})
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: unlabelled)
-    coverage_leg.top_up(work, (whole_pkg,), LegScope(AFFECTED, (whole_pkg.path,), ""))
-    assert calls == [(("test", (whole_pkg,)), {})]
-
-    # 4. fold_leg merges item-keys across shards and rejects conflicting keys.
+    monkeypatch.undo()
+    # 1. The fold merges item-keys across shards and rejects conflicting keys.
     s1 = {
         "leg": f"{UBUNTU}-1of2",
         "scope": FULL,
@@ -809,22 +721,20 @@ def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
         "item-keys": {item_one: fp_one},
     }
     s2 = {**s1, "leg": f"{UBUNTU}-2of2", "item-keys": {item_two: fp_two}}
-    folded = coverage_record.fold_leg([s1, s2])
+    folded = fold([s1, s2])
     assert folded["item-keys"] == {item_one: fp_one, item_two: fp_two}
-    # Also exercise fold_leg defensive handling of non-dict units/facts/parts.
-    assert (
-        coverage_record.fold_leg(
-            [
-                {**s1, "units": "none", "facts": "none"},
-                {**s2, "units": {"bad": "not-a-dict", "empty": {"closure": "c"}}},
-            ]
-        )["units"]["empty"]["parts"]
-        == []
+    # Units or facts that are no map, and a unit that is none, are left out.
+    odd = fold(
+        [
+            {**s1, "units": "none", "facts": "none"},
+            {**s2, "units": {"bad": "not-a-dict", "empty": {"closure": "c"}}},
+        ]
     )
+    assert set(odd["units"]) == {"empty"} and odd["facts"] == {}
     with pytest.raises(ValueError, match="has item key"):
-        coverage_record.fold_leg([s1, {**s2, "item-keys": {item_one: "f" * 64}}])
+        fold([s1, {**s2, "item-keys": {item_one: "f" * 64}}])
 
-    # 5. combine_union fails on missing item key for a present leg.
+    # 2. combine_union fails on missing item key for a present leg.
     gate_run = _ci_context.RunContext(
         "gitea", "7101", "push", "refs/heads/main", leg="gate"
     )
@@ -844,7 +754,7 @@ def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
     with pytest.raises((SystemExit, Failed), match="no proved item key"):
         coverage_union.combine_union(work, packages)
 
-    # 6. ABSENT leg skips items with no per-item record cleanly (no fallback
+    # 3. ABSENT leg skips items with no per-item record cleanly (no fallback
     #    to package-level rows); measured legs alone judge the package.
     unit_two = stored_unit(
         item_two,
@@ -886,151 +796,16 @@ def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
     assert coverage_union.combine_union(work, packages) == packages
     assert coverage_floors.measured_coverage(work, packages) == {"packages/base": 100.0}
 
-    # Empty lister fallback keeps package unit whole.
-    monkeypatch.setattr(
-        "livery.workshop.answer",
-        lambda target, query: (
-            {"test.pytest": lambda _p: ()}
-            if query == TEST_ITEMS
-            else orig_answer(target, query)
-        ),
-    )
-    assert [u.path for u in coverage_leg.expand_units(work, (base,))] == [
-        "packages/base"
-    ]
-    # Keep ItemSelection imported use checked cleanly.
-    assert ItemSelection(selected=(), skipped=(), reasons={}).fingerprints == {}
 
-
-def test_top_up_on_main_push_carries_items_from_proving_branch_on_affected_scope(
+def test_unrecorded_item_reuses_coverage_while_its_closure_is_unchanged(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On main push with affected scope, top_up checks marker.branch's record too."""
-    from livery.workshop import TEST_ITEMS, answer, read_ran_items
-    from livery.workshop._proved import clear_ran_items
-    from livery.workshop._scope import AFFECTED
-
-    base, item_one, item_two = _selection_on_base(work)
-    packages = (base,)
-    fp_one = "3" * 64
-    fp_two = "4" * 64
-    branch = "feat/proving-pr"
-    pr_run = _ci_context.RunContext(
-        "gitea",
-        "7200",
-        "pull_request",
-        "refs/pull/12/merge",
-        head_ref=branch,
-        leg=UBUNTU,
-    )
-    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setenv("GITEA_ACTIONS", "true")
-    monkeypatch.setenv("GITHUB_RUN_ID", pr_run.run_id)
-    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
-
-    # Seed both item coverage parts ONLY on the PR branch's record, NOT on main.
-    unit_one = stored_unit(
-        item_one,
-        [part(work, item_one, {"packages/base/src/base/mod.py": [1, 2, 3]})],
-        closure=fp_one,
-        run="7200",
-    )
-    unit_two = stored_unit(
-        item_two,
-        [part(work, item_two, {"packages/base/src/base/mod.py": [1, 2, 4, 5, 6]})],
-        closure=fp_two,
-        run="7200",
-    )
-    assert (
-        coverage_record.put_record(
-            work,
-            pr_run,
-            leg=UBUNTU,
-            base=branch,
-            fresh={item_one: unit_one, item_two: unit_two},
-        )
-        == ""
-    )
-
-    orig_answer = answer
-    monkeypatch.setattr(
-        "livery.workshop.answer",
-        lambda target, query: (
-            {"test.pytest": lambda _p: (item_one, item_two)}
-            if query == TEST_ITEMS
-            else orig_answer(target, query)
-        ),
-    )
-
-    # Simulate main push: run.head_ref is "", marker.scope is "affected", and
-    # marker.branch names the PR branch whose proved rows satisfied packages/base.
-    main_run = _ci_context.RunContext(
-        "gitea", "7201", "push", "refs/heads/main", leg=UBUNTU
-    )
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: main_run)
-
-    seen_bases: list[tuple[str, ...]] = []
-
-    def _fake_proved_keys(
-        root: Path,
-        items: Any,
-        *,
-        step: str,
-        run: Any = None,
-        bases: Any = None,
-        **kw: Any,
-    ) -> tuple[dict[str, str], str]:
-        seen_bases.append(tuple(bases or ()))
-        return {item_one: fp_one, item_two: fp_two}, ""
-
-    monkeypatch.setattr("livery.workshop.proved_item_keys", _fake_proved_keys)
-
-    seen_fetches: list[tuple[str, ...]] = []
-    real_snapshot = git.remote_snapshot
-
-    def _spy_snapshot(store: Any, *, fetch: Any = (), **kw: Any) -> Any:
-        seen_fetches.append(tuple(fetch))
-        return real_snapshot(store, fetch=fetch, **kw)
-
-    monkeypatch.setattr("livery.git.remote_snapshot", _spy_snapshot)
-
-    calls: list[tuple[Any, Any]] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda *a, **kw: calls.append((a, kw)),
-    )
-
-    clear_ran_items(work)
-    marker = LegScope(AFFECTED, (), UBUNTU, branch=branch)
-    result = coverage_leg.top_up(work, packages, marker)
-    assert result == marker
-    assert calls == []
-    assert seen_bases == [(branch, "main")]
-    assert any(
-        any(f"proved-parts/coverage/{git.slug(branch)}/" in p for p in fetch)
-        for fetch in seen_fetches
-    )
-    assert read_ran_items(work).skipped == {item_one: fp_one, item_two: fp_two}
-
-
-def test_unrecorded_item_reuses_coverage_deterministically_without_top_up(
-    work: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unrecorded item keys on fallback_fingerprint alone and avoids top-up loops."""
+    """An unrecorded item stays skipped while its fallback fingerprint holds."""
     from datetime import UTC, datetime, timedelta
 
-    from livery.workshop import (
-        TEST_ITEMS,
-        ItemReadSet,
-        answer,
-        read_ran_items,
-        unrecorded_fallback_fingerprint,
-    )
-    from livery.workshop._proved import clear_ran_items
+    from livery.workshop import ItemReadSet
+    from livery.workshop._proved import unrecorded_fallback_fingerprint
 
     base, item_one, item_two = _selection_on_base(work)
     packages = (base,)
@@ -1139,17 +914,6 @@ def test_unrecorded_item_reuses_coverage_deterministically_without_top_up(
         == ""
     )
 
-    orig_answer = answer
-    monkeypatch.setattr(
-        "livery.workshop.answer",
-        lambda target, query: (
-            {"test.pytest": lambda _p: (item_one, item_two)}
-            if query == TEST_ITEMS
-            else orig_answer(target, query)
-        ),
-    )
-    monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
-
     pr_run = _ci_context.RunContext(
         "gitea",
         "7301",
@@ -1159,44 +923,32 @@ def test_unrecorded_item_reuses_coverage_deterministically_without_top_up(
         leg=UBUNTU,
     )
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: pr_run)
-    calls: list[tuple[Any, Any]] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda *a, **kw: calls.append((a, kw)),
-    )
 
-    # 1. top_up reuses item_one directly via unified key K without re-running it,
-    #    while refusing item_two (no fallback_fingerprint -> unproved).
-    clear_ran_items(work)
-    marker = LegScope(VERIFIED, (), UBUNTU)
-    measured = coverage_leg.top_up(work, packages, marker)
-    assert measured == LegScope(coverage_leg.MEASURED, ("packages/base",), UBUNTU)
-    assert calls == [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
-    assert read_ran_items(work).skipped == {item_one: key_one}
+    def _select() -> _proved.ItemSelection:
+        selection, why = _proved.shadow_select_items(
+            work,
+            (item_one, item_two),
+            step="test.pytest",
+            run=pr_run,
+            platform=plat,
+            packages=packages,
+            unrecorded_fallback="closure",
+            required_parts=("coverage",),
+        )
+        assert why == ""
+        return selection
 
-    # 2. planned_top_up_items agrees: 0 extra for item_one, reports item_two.
-    assert coverage_leg.planned_top_up_items(
-        work,
-        leg=UBUNTU,
-        suites=packages,
-        selected=frozenset(),
-        skipped_fingerprints={},
-        scope="nothing",
-        scope_packages=(),
-        run=pr_run,
-        extra_bases=(),
-    ) == (item_two,)
+    # 1. item_one is skipped on key K, whose part is stored; item_two has no
+    #    fallback fingerprint, so it is unproved and runs.
+    selection = _select()
+    assert selection.selected == (item_two,)
+    assert dict(selection.fingerprints) == {item_one: key_one}
 
-    # 3. Once item_one's fallback package closure changes, item_one is no longer proved.
+    # 2. Once item_one's fallback package closure changes, item_one runs too.
     (work / "packages" / "base" / "src" / "base" / "mod.py").write_text(
         "def f(flag: int) -> int:\n    return flag + 99\n", encoding="utf-8"
     )
-    calls.clear()
-    clear_ran_items(work)
-    coverage_leg.top_up(work, packages, marker)
-    assert calls == [
-        (("test", (base,)), {"tests": {"packages/base": (item_one, item_two)}})
-    ]
+    assert _select().selected == (item_one, item_two)
 
 
 def test_combine_union_skips_when_plan_verified_head_tree(
@@ -1268,38 +1020,6 @@ def test_combine_union_skips_under_main_check_never(
     assert coverage_union.combine_union(work, packages) == ()
 
 
-def test_top_up_disables_item_selection_during_measurement_and_restores_env(
-    work: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    fake_test_step: _steps.StepRecord,
-) -> None:
-    """top_up disables item selection via run_phase_over without mutating os.environ."""
-    import os
-
-    from livery.workshop import item_selection_disabled
-    from livery.workshop._proved import NO_SELECT_VARIABLE
-
-    packages = _packages(work)
-    run = _ci_context.RunContext("gitea", "9101", "push", "refs/heads/main", leg=UBUNTU)
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
-
-    seen: list[tuple[bool, str | None]] = []
-
-    def fake_walk(ctx: Any, **kwargs: Any) -> None:
-        seen.append((item_selection_disabled(), os.environ.get(NO_SELECT_VARIABLE)))
-
-    monkeypatch.setattr("livery.workshop._quality.walk", fake_walk)
-    monkeypatch.setattr("livery.workshop._quality.workspace_root", lambda: work)
-    monkeypatch.setattr("livery.workshop._quality._context", lambda **kwargs: object())
-
-    monkeypatch.delenv(NO_SELECT_VARIABLE, raising=False)
-    assert item_selection_disabled() is False
-    coverage_leg.top_up(work, packages, LegScope(VERIFIED, (), UBUNTU))
-    assert seen == [(True, None)]
-    assert item_selection_disabled() is False
-    assert NO_SELECT_VARIABLE not in os.environ
-
-
 def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1314,15 +1034,8 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
         row_name,
         unit_fields,
     )
-    from livery.workshop import (
-        TEST_ITEMS,
-        ItemReadSet,
-        answer,
-        read_ran_items,
-        record_ran_items,
-        state_store,
-    )
-    from livery.workshop._proved import clear_ran_items
+    from livery.workshop import ItemReadSet, answer, state_store
+    from livery.workshop._proved import clear_ran_items, record_ran_items
     from livery.workshop._scope import AFFECTED, FULL
 
     base, item_one, item_two = _selection_on_base(work)
@@ -1374,13 +1087,11 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
             return out
 
     def _fake_answer(target: Any, query: Any) -> Any:
-        if query == TEST_ITEMS:
-            return {"test.pytest": lambda _p: (item_one, item_two)}
         if query == coverage_parts.MEASURERS:
             return {"arcs": _FakeMeasurer()}
         return orig_answer(target, query)
 
-    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr(coverage_parts, "answer", _fake_answer)
 
     # 1. Seed proved/main/<leg> vouching for both base items before checkout_time.
     when_before = (datetime.now(UTC) - timedelta(minutes=10)).isoformat(
@@ -1445,41 +1156,6 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
     assert full_leaf["units"][item_one].closure == fp_one
     assert "owner_closure" not in unit_fields(full_leaf["units"][item_one])
 
-    # fold_leg strips any legacy owner_closure carried by an older shard file.
-    legacy_s1 = {
-        "leg": f"{UBUNTU}-1of2",
-        "scope": FULL,
-        "packages": [],
-        "run": "8001",
-        "forge": "gitea",
-        "units": {
-            item_one: {
-                **unit_fields(full_leaf["units"][item_one]),
-                "owner_closure": "stale-owner-closure",
-            }
-        },
-        "facts": {},
-        "item-keys": {item_one: fp_one},
-    }
-    legacy_s2 = {
-        "leg": f"{UBUNTU}-2of2",
-        "scope": FULL,
-        "packages": [],
-        "run": "8001",
-        "forge": "gitea",
-        "units": {
-            item_two: {
-                **unit_fields(full_leaf["units"][item_two]),
-                "owner_closure": "stale-owner-closure",
-            }
-        },
-        "facts": {},
-        "item-keys": {item_two: fp_two},
-    }
-    folded = coverage_record.fold_leg([legacy_s1, legacy_s2])
-    assert "owner_closure" not in folded["units"][item_one]
-    assert "owner_closure" not in folded["units"][item_two]
-
     gate_main = _ci_context.RunContext(
         "gitea", "8001", "push", "refs/heads/main", leg="gate"
     )
@@ -1534,48 +1210,10 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
         == ""
     )
 
-    # 3. Sharded leg: planned_top_up_items AND sharded top_up both plan 0 extra
-    #    items even though legacy owner_closure differs from current package closure.
+    # 3. Sharded leg: both items stay skipped with their parts, even though the
+    #    legacy owner_closure differs from the current package closure.
     future_checkout = datetime.now(UTC) + timedelta(minutes=5)
-    monkeypatch.setattr("livery.workshop.checkout_time", lambda _r: future_checkout)
     branch = "feat/sharded-reuse"
-    pr_plan_run = _ci_context.RunContext(
-        "gitea",
-        "8002",
-        "pull_request",
-        "refs/pull/42/merge",
-        head_ref=branch,
-        leg="",
-    )
-    assert (
-        coverage_leg.planned_top_up_items(
-            work,
-            leg=UBUNTU,
-            suites=packages,
-            selected=frozenset(),
-            skipped_fingerprints={},
-            scope=AFFECTED,
-            scope_packages=("packages/top",),
-            run=pr_plan_run,
-            extra_bases=(),
-        )
-        == ()
-    )
-    assert (
-        coverage_leg.planned_top_up_items(
-            work,
-            leg=f"{UBUNTU}-1of3",
-            suites=packages,
-            selected=frozenset(),
-            skipped_fingerprints={},
-            scope=AFFECTED,
-            scope_packages=("packages/top",),
-            run=pr_plan_run,
-            extra_bases=(),
-        )
-        == ()
-    )
-
     sharded_run = _ci_context.RunContext(
         "gitea",
         "8002",
@@ -1586,16 +1224,26 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
     )
     monkeypatch.setenv("GITHUB_RUN_ID", sharded_run.run_id)
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: sharded_run)
-    top_up_calls: list[Any] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda *a, **kw: top_up_calls.append((a, kw)),
-    )
+
+    def _select() -> _proved.ItemSelection:
+        selection, why = _proved.shadow_select_items(
+            work,
+            (item_one, item_two),
+            step="test.pytest",
+            run=sharded_run,
+            platform=plat,
+            before=future_checkout,
+            packages=packages,
+            required_parts=("coverage",),
+        )
+        assert why == ""
+        return selection
+
+    selection = _select()
+    assert selection.selected == ()
+    assert dict(selection.fingerprints) == {item_one: fp_one, item_two: fp_two}
     clear_ran_items(work)
-    affected_marker = LegScope(AFFECTED, ("packages/top",), f"{UBUNTU}-1of3")
-    assert coverage_leg.top_up(work, packages, affected_marker) == affected_marker
-    assert top_up_calls == []
-    assert read_ran_items(work).skipped == {item_one: fp_one, item_two: fp_two}
+    record_ran_items(work, skipped=selection.fingerprints, narrowed=True)
 
     # 4. gather_leg + combine_union reuse main's rows and NEVER carry stale
     #    owner_closure onto the branch record.
@@ -1658,20 +1306,16 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
 
     # 5. Editing item_two invalidates ONLY item_two; no owner_closure fallback skips it.
     (work / item_two).write_text("def test_two() -> None:\n    assert 2 == 2\n")
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: sharded_run)
-    clear_ran_items(work)
-    coverage_leg.top_up(work, packages, affected_marker)
-    assert top_up_calls == [
-        (("test", (base,)), {"tests": {"packages/base": (item_two,)}})
-    ]
-    assert read_ran_items(work).skipped == {item_one: fp_one}
+    edited = _select()
+    assert edited.selected == (item_two,)
+    assert dict(edited.fingerprints) == {item_one: fp_one}
 
 
-def test_top_up_record_item_observations_spools_into_proved_sharded(
+def test_item_observations_join_the_leg_spool_beside_unit_observations(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Item observations recorded during top_up spool into proved-sharded.json."""
+    """Item observations join the leg's unit observations in proved-sharded.json."""
     import json
 
     from livery.workshop import _metrics
@@ -1707,7 +1351,7 @@ def test_top_up_record_item_observations_spools_into_proved_sharded(
         leg=_proved.leg_key(run),
     )
 
-    # Now record item observations as pytest does inside coverage.leg top_up().
+    # Now record item observations as pytest does for a selected item.
     rs = _proved.ItemReadSet(files={"packages/base/src/base/mod.py": "a" * 64})
     why = _proved.record_item_observations(
         work,
@@ -1722,20 +1366,14 @@ def test_top_up_record_item_observations_spools_into_proved_sharded(
     assert targets == {"packages/base", "packages/base/tests/test_one.py"}
 
 
-def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
+def test_every_shard_selects_the_same_items_though_main_moves_mid_run(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Sharded top_up bounds proved and coverage reads at checkout_time cleanly."""
+    """Every shard selects the same items though main moves while the run is going."""
     from datetime import UTC, datetime, timedelta
 
-    from livery.workshop import (
-        TEST_ITEMS,
-        ItemReadSet,
-        answer,
-    )
-    from livery.workshop._proved import clear_ran_items, read_ran_items
-    from livery.workshop._scope import AFFECTED, NOTHING
+    from livery.workshop import ItemReadSet
 
     base, item_one, item_two = _selection_on_base(work)
     packages = (base,)
@@ -1765,7 +1403,6 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
     before_bound = now - timedelta(minutes=10)
     checkout_bound = now - timedelta(minutes=5)
     after_bound = now - timedelta(minutes=1)
-    monkeypatch.setattr("livery.workshop.checkout_time", lambda _r: checkout_bound)
 
     # Seed proved/main/<leg> AND coverage/main/<leg> BEFORE checkout_bound:
     # item_one is proved at fp_one; item_two is absent.
@@ -1813,20 +1450,7 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
         == ""
     )
 
-    orig_answer = answer
-    monkeypatch.setattr(
-        "livery.workshop.answer",
-        lambda target, query: (
-            {"test.pytest": lambda _p: (item_one, item_two)}
-            if query == TEST_ITEMS
-            else orig_answer(target, query)
-        ),
-    )
-    monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
-
-    def _run_shard(
-        shard_leg: str, marker: LegScope
-    ) -> tuple[LegScope, list[Any], dict[str, str]]:
+    def _run_shard(shard_leg: str) -> _proved.ItemSelection:
         shard_run = _ci_context.RunContext(
             "gitea",
             "8301",
@@ -1836,20 +1460,21 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
             leg=shard_leg,
         )
         monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: shard_run)
-        monkeypatch.setattr("livery.workshop.ci_run", lambda: shard_run)
-        calls: list[Any] = []
-        monkeypatch.setattr(
-            "livery.workshop.run_phase_over",
-            lambda *a, **kw: calls.append((a, kw)),
+        selection, why = _proved.shadow_select_items(
+            work,
+            (item_one, item_two),
+            step="test.pytest",
+            run=shard_run,
+            platform=plat,
+            before=checkout_bound,
+            packages=packages,
+            required_parts=("coverage",),
         )
-        clear_ran_items(work)
-        measured = coverage_leg.top_up(work, packages, marker)
-        return measured, calls, dict(read_ran_items(work).skipped)
+        assert why == ""
+        return selection
 
     # 1. Shard 1of2 runs BEFORE a concurrent merge advances proved/main & coverage/main.
-    affected_1, calls_1, keys_1 = _run_shard(
-        f"{UBUNTU}-1of2", LegScope(AFFECTED, (".",), f"{UBUNTU}-1of2")
-    )
+    first = _run_shard(f"{UBUNTU}-1of2")
 
     # Simulate a mid-run merge landing on main AFTER checkout_bound: writes new
     # fp_one_new and fp_two_new to proved/main and replaces coverage/main rows.
@@ -1919,67 +1544,36 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
 
     # Shard 2of2 runs AFTER the mid-run merge; checkout_bound hides post-bound
     # entries in both proved/main and coverage/main so both shards agree identically.
-    affected_2, calls_2, keys_2 = _run_shard(
-        f"{UBUNTU}-2of2", LegScope(AFFECTED, (".",), f"{UBUNTU}-2of2")
-    )
-    expected_call = [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
-    assert calls_1 == calls_2 == expected_call
-    assert keys_1 == keys_2 == {item_one: fp_one}
-    assert affected_1.scope == affected_2.scope == AFFECTED
-    assert affected_1.packages == affected_2.packages == ("packages/base", ".")
+    second = _run_shard(f"{UBUNTU}-2of2")
+    assert first == second
+    assert first.selected == (item_two,)
+    assert dict(first.fingerprints) == {item_one: fp_one}
 
-    # Fold both shards' payloads cleanly with matching scope, packages, item-keys.
-    folded = coverage_record.fold_leg(
-        [
-            {
-                "leg": f"{UBUNTU}-1of2",
-                "scope": affected_1.scope,
-                "packages": list(affected_1.packages),
-                "run": "8301",
-                "forge": "gitea",
-                "units": {},
-                "facts": {},
-                "item-keys": keys_1,
-            },
-            {
-                "leg": f"{UBUNTU}-2of2",
-                "scope": affected_2.scope,
-                "packages": list(affected_2.packages),
-                "run": "8301",
-                "forge": "gitea",
-                "units": {},
-                "facts": {},
-                "item-keys": keys_2,
-            },
-        ]
+    # Without the bound, the moved main proves both items at their new keys.
+    unbounded, why = _proved.shadow_select_items(
+        work,
+        (item_one, item_two),
+        step="test.pytest",
+        run=merge_run,
+        platform=plat,
+        packages=packages,
+        required_parts=("coverage",),
     )
-    assert folded["packages"] == [".", "packages/base"]
-    assert folded["item-keys"] == {item_one: fp_one}
-
-    # 2. NOTHING scope: both shards agree identically and transition to MEASURED.
-    nothing_1, ncalls_1, nkeys_1 = _run_shard(
-        f"{UBUNTU}-1of2", LegScope(NOTHING, (), f"{UBUNTU}-1of2")
-    )
-    nothing_2, ncalls_2, nkeys_2 = _run_shard(
-        f"{UBUNTU}-2of2", LegScope(NOTHING, (), f"{UBUNTU}-2of2")
-    )
-    assert ncalls_1 == ncalls_2 == expected_call
-    assert nkeys_1 == nkeys_2 == {item_one: fp_one}
-    assert nothing_1.scope == nothing_2.scope == coverage_leg.MEASURED
-    assert nothing_1.packages == nothing_2.packages == ("packages/base",)
+    assert why == ""
+    assert unbounded.selected == ()
 
 
 def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Empty skipped key on a hybrid ``selection='on'`` suite resolves proved key."""
+    """A skipped hybrid item is carried by its key, and coverage.py reduces nothing."""
     import json
 
     from extensions_coverage_meter import GCOV
     from livery.extensions.coverage import _parts as coverage_parts
-    from livery.workshop import TEST_ITEMS, answer, record_ran_items
-    from livery.workshop._proved import clear_ran_items
+    from livery.workshop import answer
+    from livery.workshop._proved import clear_ran_items, record_ran_items
     from livery.workshop._scope import AFFECTED
 
     core_rs = Package(
@@ -1997,6 +1591,9 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     (core_rs.directory / "src" / "lib.rs").write_text(
         "pub fn ok() -> i32 { 1 }\n", encoding="utf-8"
     )
+    (core_rs.directory / "workshop.toml").write_text(
+        '[tests]\nselection = "off"\n', encoding="utf-8"
+    )
 
     py_rs = Package(
         directory=work / "packages" / "py-rs",
@@ -2011,6 +1608,12 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     (py_rs.directory / "tests").mkdir(parents=True, exist_ok=True)
     (py_rs.directory / "src" / "py_rs" / "__init__.py").write_text(
         "X = 1\n", encoding="utf-8"
+    )
+    (py_rs.directory / "pyproject.toml").write_text(
+        '[project]\nname = "example-py-rs"\nversion = "0"\n', encoding="utf-8"
+    )
+    (py_rs.directory / "workshop.toml").write_text(
+        '[tests]\nselection = "on"\n', encoding="utf-8"
     )
     (work / py_item).write_text("def test_ok():\n    pass\n", encoding="utf-8")
     (work / "tests").mkdir(parents=True, exist_ok=True)
@@ -2081,17 +1684,11 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
             raise AssertionError("coverage.py arcs reduction must not run")
 
     def _fake_answer(target: Any, query: Any) -> Any:
-        if query == TEST_ITEMS:
-            return {"test.pytest": lambda p: (py_item,) if p.path == py_rs.path else ()}
         if query == coverage_parts.MEASURERS:
             return {"arcs": _RefusingArcs()}
         return orig_answer(target, query)
 
-    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
-    monkeypatch.setattr(
-        "livery.workshop.proved_item_keys",
-        lambda *_a, **_kw: ({py_item: fp_py}, ""),
-    )
+    monkeypatch.setattr(coverage_parts, "answer", _fake_answer)
 
     # Write native part left by test.nextest for core-rs; leave zero .coverage.* files.
     native_dir = work / coverage_parts.PARTS / "llvm-cov"
@@ -2100,16 +1697,10 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
         json.dumps(core_part), encoding="utf-8"
     )
 
-    top_up_calls: list[Any] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda *a, **kw: top_up_calls.append((a, kw)),
-    )
-
-    # Case A: main record holds py_item at proved_item_keys key and tests at ws_key;
+    # Case A: main's record holds py_item at its key and tests at ws_key;
     # gather_leg preserves whole-unit "" skip marker for coverage.union.
     clear_ran_items(work)
-    record_ran_items(work, skipped={py_item: "", "tests": ""})
+    record_ran_items(work, skipped={py_item: fp_py, "tests": ""})
     captured_leaves: list[dict[str, Any]] = []
     orig_leave = coverage_record.leave_run
 
@@ -2119,10 +1710,7 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
 
     monkeypatch.setattr(coverage_record, "leave_run", _spy_leave)
     affected = LegScope(AFFECTED, (core_rs.path, py_rs.path), UBUNTU)
-    updated = coverage_leg.top_up(work, packages, affected)
-    assert updated == affected
-    assert top_up_calls == []
-    coverage_leg.gather_leg(work, packages, marker=updated)
+    coverage_leg.gather_leg(work, packages, marker=affected)
     leaf = captured_leaves[-1]
     assert set(leaf["units"]) == {"packages/core-rs"}
     assert leaf["item_keys"] == {py_item: fp_py, "tests": ""}
@@ -2154,23 +1742,17 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     )
     assert coverage_union.combine_union(work, packages) == packages
 
-    # Case B: main record lacks py_item at the new key -> top_up runs py_item alone.
-    # On a sibling shard that did not run py_item, gather_leg omits unresolved
-    # per-item "" markers while keeping whole-unit "" markers, so ci.fold sees
-    # no item-key conflict between shards.
+    # Case B: another shard runs py_item. This shard omits its unresolved per-item
+    # "" marker and keeps the whole-unit "" marker, so ci.fold sees no item-key
+    # conflict between shards.
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard, _metrics, leave_shard
+    from livery.workshop import Shard, _metrics
+    from livery.workshop._shard import leave_shard
 
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
-    monkeypatch.setattr(
-        "livery.workshop.proved_item_keys",
-        lambda *_a, **_kw: ({py_item: "f" * 64}, ""),
-    )
     clear_ran_items(work)
     record_ran_items(work, skipped={py_item: "", "tests": ""})
-    coverage_leg.top_up(work, packages, affected)
-    assert top_up_calls == [(("test", (py_rs,)), {"tests": {py_rs.path: (py_item,)}})]
 
     leave_shard(
         work,
@@ -2184,24 +1766,23 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     coverage_leg.gather_leg(work, packages, marker=affected)
     sibling_leaf = captured_leaves[-1]
     assert sibling_leaf["item_keys"] == {"tests": ""}
-    shard_one = json.loads(
-        (work / _metrics.LEG_SPOOL / coverage_record.RUN_FILE).read_text(
-            encoding="utf-8"
-        )
+    shard_one, why = _metrics.read_leg_cbor(
+        work / _metrics.LEG_SPOOL, coverage_record.RUN_FILE
     )
+    assert why == "" and shard_one is not None
     shard_two = {
         **shard_one,
         "units": {py_item: stored_unit(py_item, [py_part], closure="f" * 64)},
         "item-keys": {py_item: "f" * 64, "tests": ""},
     }
-    folded = coverage_record.fold_leg([shard_one, shard_two])
+    folded = fold([shard_one, shard_two])
     assert folded["item-keys"] == {py_item: "f" * 64, "tests": ""}
 
 
-def test_missing_states_hits_kept_ring_and_promotion_stamps_since(
+def test_a_kept_row_answers_its_closure_and_promotion_stamps_since(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """_missing_states hits record.kept via record.at, and promotion stamps since."""
+    """Record.at answers from a kept row, and promotion stamps since."""
     from datetime import UTC, datetime, timedelta
 
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -2296,12 +1877,8 @@ def test_missing_states_hits_kept_ring_and_promotion_stamps_since(
     # Unbounded read sees new_key in current units AND hits old_key in kept ring!
     latest_rec = coverage_record.recorded(work, leg=UBUNTU, base="main")
     assert latest_rec.units[unit_path].closure == new_key
-    assert (
-        coverage_leg._missing_states(
-            {"main": latest_rec}, ("main",), unit_path, old_key
-        )
-        is None
-    )
+    kept = latest_rec.at(unit_path, old_key)
+    assert kept is not None and kept.closure == old_key
 
     # Checkout-bounded read at t_checkout ignores the mid-run promotion (even though
     # pr_unit was originally measured at t_branch < t_checkout) and restores old_key!

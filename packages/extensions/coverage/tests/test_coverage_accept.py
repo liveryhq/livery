@@ -22,6 +22,7 @@ from livery.extensions.coverage import _tasks as coverage_tasks
 from livery.extensions.coverage import _union as coverage_union
 from livery.workshop import LegScope, RunContext
 from livery.workshop._packages import Package
+from livery.workshop._scope import write_marker
 
 
 def _record(written: list[dict[str, object]]) -> Callable[..., str]:
@@ -173,31 +174,21 @@ def _outside_ci(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_the_leg_gathers_its_parts_under_the_scope_its_top_up_measured(
+def test_the_leg_gathers_its_parts_under_the_scope_its_gate_left(
     rig: tuple[Package, Package], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gate = LegScope("affected", ("packages/x",), "check-a")
-    widened = LegScope("affected", ("packages/x", "packages/y"), "check-a")
-    monkeypatch.setattr("livery.workshop.leg_scope", lambda root: gate)
-    topped: list[tuple[Path, tuple[str, ...], LegScope]] = []
     gathered: list[tuple[Path, tuple[str, ...], LegScope | None]] = []
-
-    def _top_up(
-        root: Path, packages: tuple[Package, ...], marker: LegScope
-    ) -> LegScope:
-        topped.append((root, tuple(package.path for package in packages), marker))
-        return widened
 
     def _gather(
         root: Path, packages: tuple[Package, ...], *, marker: LegScope | None = None
     ) -> None:
         gathered.append((root, tuple(package.path for package in packages), marker))
 
-    monkeypatch.setattr(coverage_leg, "top_up", _top_up)
     monkeypatch.setattr(coverage_leg, "gather_leg", _gather)
+    write_marker(tmp_path, gate.scope, gate.packages, leg=gate.leg)
     coverage_tasks.coverage_leg()
-    assert topped == [(tmp_path, ("packages/x", "packages/y"), gate)]
-    assert gathered == [(tmp_path, ("packages/x", "packages/y"), widened)]
+    assert gathered == [(tmp_path, ("packages/x", "packages/y"), gate)]
 
 
 def test_the_union_outside_ci_refuses_and_lists_no_store(

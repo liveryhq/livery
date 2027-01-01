@@ -28,6 +28,7 @@ from livery.workshop._packages import Package
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import (
     BASE_EXTENSION,
+    UNIT,
     WORKSPACE,
     StepRecord,
     answering,
@@ -1194,7 +1195,7 @@ def _probed(record: StepRecord, packages: tuple[Package, ...]) -> bool:
     """Whether the probe workspace gives *record* something to judge."""
     from livery.workshop._composition import extension_set
 
-    if record.scope == WORKSPACE:
+    if record.scope in (WORKSPACE, UNIT):
         return True
     return any(
         set(record.extensions) & set(extension_set(package)) for package in packages

@@ -261,12 +261,12 @@ def _marks_read(root: Path, packages: tuple[Package, ...]) -> Mapping[str, Mark]
 def _proving_branch(root: Path, store: git.StateStore) -> str:
     """Return the proved-record branch for ``HEAD``'s git tree, or ``""``."""
     from livery.git import remote_snapshot
-    from livery.workshop import TREES, head_tree_id, read_proved_tree
+    from livery.workshop import head_tree_id, read_proved_tree
 
     tree_id = head_tree_id(root)
     if not tree_id:
         return ""
-    with remote_snapshot(store, fetch=(TREES.name,)):
+    with remote_snapshot(store, fetch=("proved/trees",)):
         proved, why = read_proved_tree(root, tree_id, store=store)
     if why or proved is None or not proved.branch:
         return ""

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,10 @@ from livery.extensions.coverage._leg import (
     leg_units_of,
     suites_that_ran,
     units_of,
+)
+from livery.extensions.coverage._record import (
+    _host_parts_op,
+    _is_queue_branch,
 )
 from livery.extensions.coverage._record import (
     put_record as _DEFAULT_PUT_RECORD,
@@ -39,13 +44,63 @@ if TYPE_CHECKING:
     from livery.workshop import Package, RunContext
 
 
+@dataclass(frozen=True)
+class _RanScope:
+    """Scope marker passed to `suites_that_ran` during union verification."""
+
+    scope: str
+    packages: tuple[str, ...]
+    leg: str = ""
+
+
 #: The scope of a leg a pull request did not run: every suite carried.
 ABSENT = "absent"
 
 
+def _read_plan_shards(root: Path, run_id: str) -> tuple[dict[str, int], str]:
+    resp = _host_parts_op(root, f"plan-shards:{run_id}")
+    if not isinstance(resp, Mapping):
+        return {}, "unavailable"
+    raw = resp.get("shards")
+    shards = (
+        {str(k): int(v) for k, v in raw.items()} if isinstance(raw, Mapping) else {}
+    )
+    return shards, str(resp.get("error") or "")
+
+
+def _read_plan_degraded(
+    root: Path, run_id: str, *, expected_tree: str = ""
+) -> tuple[tuple[str, ...], str]:
+    resp = _host_parts_op(root, f"plan-degraded:{run_id}:{expected_tree}")
+    if not isinstance(resp, Mapping):
+        return (), "unavailable"
+    raw = resp.get("runners")
+    runners = tuple(str(x) for x in raw) if isinstance(raw, list) else ()
+    return runners, str(resp.get("error") or "")
+
+
+def _runner_info(root: Path) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+    resp = _host_parts_op(root, "runner-info")
+    if not isinstance(resp, Mapping):
+        return (), {}
+    raw_opt = resp.get("targeted_optional")
+    targeted = tuple(str(x) for x in raw_opt) if isinstance(raw_opt, list) else ()
+    raw_pr = resp.get("package_runners")
+    pkg_runners = (
+        {
+            str(k): tuple(str(x) for x in v)
+            for k, v in raw_pr.items()
+            if isinstance(v, list)
+        }
+        if isinstance(raw_pr, Mapping)
+        else {}
+    )
+    return targeted, pkg_runners
+
+
 def _platform_neutral_planned_legs(root: Path, run: RunContext) -> set[str] | None:
     """Return planned leg labels when ``plan.json`` narrowed to platform-neutral."""
-    from livery.workshop import head_tree_id, read_narrowed_plan, read_shard_plan
+    from livery.workshop import head_tree_id, read_narrowed_plan
 
     if not run.run_id:
         return None
@@ -57,7 +112,7 @@ def _platform_neutral_planned_legs(root: Path, run: RunContext) -> set[str] | No
         or narrowed.tree != head_tree_id(root)
     ):
         return None
-    planned, plan_why = read_shard_plan(root, run.run_id)
+    planned, plan_why = _read_plan_shards(root, run.run_id)
     if plan_why or not planned:
         return None
     return set(planned)
@@ -88,11 +143,8 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
         is_platform_neutral,
         optional_check_legs,
         read_contract,
-        read_degraded_runners,
         read_narrowed_plan,
-        read_shard_plan,
         runner_of_leg,
-        targeted_optional_runners,
     )
 
     if not (root / "workshop.toml").is_file():
@@ -101,7 +153,8 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     opt_legs = optional_check_legs(root)
     packages = discover_packages(root)
     if opt_legs:
-        targeted = set(targeted_optional_runners(root, packages))
+        targeted_opt, _ = _runner_info(root)
+        targeted = set(targeted_opt)
         opt_legs = [leg for leg in opt_legs if runner_of_leg(leg) in targeted]
     every = [*base_every, *opt_legs]
     due = list(base_every)
@@ -115,7 +168,7 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
             and narrowed.tree != head_tree_id(root)
         )
         if not narrowed_stale:
-            raw_planned, plan_why = read_shard_plan(root, run.run_id)
+            raw_planned, plan_why = _read_plan_shards(root, run.run_id)
             if not plan_why and raw_planned:
                 planned_map = raw_planned
     if planned_map is not None:
@@ -136,7 +189,7 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     if is_degradable_run(run.event, run.ref):
         degraded_names: set[str] = set()
         if run.run_id:
-            planned_degraded, _plan_why = read_degraded_runners(
+            planned_degraded, _plan_why = _read_plan_degraded(
                 root, run.run_id, expected_tree=head_tree_id(root)
             )
             degraded_names.update(planned_degraded)
@@ -344,7 +397,6 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         unit_keys,
     )
     from livery.workshop import (
-        LegScope,
         ci_run,
         head_tree_id,
         is_main_push,
@@ -584,7 +636,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         elif leg.scope == ABSENT:
             pass
         elif leg.scope in ("full", "affected", MEASURED):
-            ran_scope = LegScope(leg.scope, leg.packages, leg=leg.label)
+            ran_scope = _RanScope(leg.scope, leg.packages, leg=leg.label)
             expected = expand_units(
                 root, suites_that_ran(ran_scope, root, packages), leg=leg.label
             )
@@ -1027,7 +1079,6 @@ def _leave_ratchet_candidates(
 ) -> None:
     """Spool ``auto-ratchet`` raise candidates onto ``ProvedTree.ratchet_series``."""
     from livery.extensions.coverage import _floors, _marks
-    from livery.workshop import leave_ratchet_series
 
     ratcheted: list[tuple[Package, _floors.FloorPolicy]] = []
     for package in packages:
@@ -1065,7 +1116,11 @@ def _leave_ratchet_candidates(
                 "epsilon": float(policy.epsilon),
             }
     if candidates:
-        leave_ratchet_series(root, _marks.SERIES.name, candidates)
+        _host_parts_op(
+            root,
+            "leave-ratchet",
+            {"series": _marks.SERIES.name, "candidates": candidates},
+        )
 
 
 def _write_merged(
@@ -1286,18 +1341,20 @@ def _preload_records(
     overhead on single-leg union runs unless *always* is true (for example
     partial persistence, which still benefits from a single batched fetch).
     """
-    from livery.extensions.coverage._record import EXTENSION
-    from livery.workshop import proved_parts_prefixes, state_store
+    from livery.extensions.coverage._record import _PROVED_PARTS_KEYED, EXTENSION
+    from livery.workshop import state_store
 
     labels = [leg.label for leg in legs if leg.label and not leg.why]
     if not labels or (not always and len(labels) <= 1):
         return {}
     wanted_bases = tuple(dict.fromkeys((*bases, *([target] if target else ()))))
     pairs = [(base, label) for label in labels for base in wanted_bases]
+    ext_slug = git.slug(EXTENSION)
+    fetch_prefs = tuple(
+        f"{_PROVED_PARTS_KEYED.prefix}{ext_slug}/{git.slug(b)}/" for b in wanted_bases
+    )
     with (
-        git.remote_snapshot(
-            state_store(root), fetch=proved_parts_prefixes(EXTENSION, wanted_bases)
-        ),
+        git.remote_snapshot(state_store(root), fetch=fetch_prefs),
         ThreadPoolExecutor(max_workers=min(len(pairs), 6)) as pool,
     ):
         loaded = list(
@@ -1378,13 +1435,12 @@ def _record_bases(root: Path, run: RunContext) -> tuple[tuple[str, ...], str]:
     from livery.extensions.coverage._record import MAIN, record_bases
     from livery.workshop import (
         QUEUE_BATCHES,
-        is_queue_branch,
         read_batch_provenance,
         state_store,
         verified_branch,
     )
 
-    if run.event == "push" and is_queue_branch(run.ref) and not run.is_fork_pr:
+    if run.event == "push" and _is_queue_branch(run.ref) and not run.is_fork_pr:
         branch = run.ref.removeprefix("refs/heads/")
         with git.remote_snapshot(state_store(root), fetch=(QUEUE_BATCHES.name,)):
             prov, prov_why = read_batch_provenance(root, branch)
@@ -1429,11 +1485,9 @@ def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -
         is_platform_neutral,
         main_check_policy,
         optional_check_legs,
-        package_all_runners,
         read_contract,
         root_runners,
         runner_of_leg,
-        targeted_optional_runners,
     )
 
     if not (root / "workshop.toml").is_file():
@@ -1448,11 +1502,12 @@ def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -
         return True
     base_every = check_legs(root)
     configured = set(root_runners(ci_cfg if isinstance(ci_cfg, dict) else {}))
+    targeted_opt, pkg_runners = _runner_info(root)
     if len(configured) > 1 and any(
         is_platform_neutral(pkg)
         or (
             isinstance(ci_cfg, dict)
-            and bool(configured - set(package_all_runners(pkg, ci_cfg)))
+            and bool(configured - set(pkg_runners.get(pkg.path, ())))
         )
         for pkg in packages
     ):
@@ -1461,7 +1516,7 @@ def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -
     if opt_legs:
         if policy == "if-unproved":
             return True
-        targeted = set(targeted_optional_runners(root, packages))
+        targeted = set(targeted_opt)
         if any(runner_of_leg(leg) in targeted for leg in opt_legs):
             return True
     del base_every

@@ -38,7 +38,7 @@ from livery.workshop.testing import (
     Subject,
     materialise_test_env,
 )
-from livery.workshop_sdk import ExecResult
+from livery.workshop_sdk import ExecResult, StepInput
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -302,6 +302,29 @@ def test_junit_parsing_and_shard_fold() -> None:
 
 def _invoke_nextest(ctx: PhaseContext) -> None:
     invoke_step_body(ctx, steps_by_name()["test.nextest"], _steps.run_nextest)
+
+
+def test_only_packages_owning_a_crate_are_units(tmp_path: Path) -> None:
+    # The workspace's own tests hold the root's extensions, rust among
+    # them, and own no crate: cargo refuses a package it does not know.
+    for directory in ("packages/one", "packages/many/crates/inner"):
+        (tmp_path / directory).mkdir(parents=True)
+        (tmp_path / directory / "Cargo.toml").write_text("[package]\n")
+    (tmp_path / "tests").mkdir()
+    step = StepInput(
+        target=".",
+        config={
+            "scoped_packages": [
+                {"path": path, "name": path, "extensions": ["rust"]}
+                for path in ("packages/one", "packages/many", "tests")
+            ]
+        },
+    )
+    with bind_workshop_host(tmp_path, extension="nextest"):
+        assert _steps.discover_nextest_units(step) == (
+            "packages/one",
+            "packages/many",
+        )
 
 
 def test_run_nextest_mocked_sharding_crates_ci_spool_and_refusals(
@@ -1391,7 +1414,7 @@ def test_coverage_collection_unit_edges_and_refusals(
         ),
     )
     monkeypatch.setattr(_steps, "_in_ci_run", lambda: False)
-    monkeypatch.setattr(_steps, "_collect_rust_coverage", lambda *a: None)
+    monkeypatch.setattr(_steps, "_collect_rust_coverage", lambda *a: {})
 
     monkeypatch.setattr(_steps, "_exec_cmd", lambda *a, **kw: ExecResult(0))
     _invoke_nextest(PhaseContext(root=root, packages=(pkg,), shard=Shard(2, 2)))

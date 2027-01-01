@@ -294,12 +294,11 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
             )
         )
 
-    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
-
     monkeypatch.setattr(
-        _plan,
-        "answer",
-        lambda _r, q: {"test.pytest": _lister} if q == _TEST_ITEMS else {},
+        "livery.workshop._sdk_host.discover_step_units_map",
+        lambda _r, suites, **_kw: {
+            "test.pytest": {s.path: _lister(s) for s in suites if _lister(s)}
+        },
     )
 
     # Seed proved green item rows and durations on main for all 3 platforms.
@@ -636,12 +635,11 @@ def test_plan_ci_fails_open_on_dispatch_cold_store_and_escaped_package(
             sorted(f"{suite.path}/tests/{p.name}" for p in base.glob("test_*.py"))
         )
 
-    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
-
     monkeypatch.setattr(
-        _plan,
-        "answer",
-        lambda _r, q: {"test.pytest": _lister} if q == _TEST_ITEMS else {},
+        "livery.workshop._sdk_host.discover_step_units_map",
+        lambda _r, suites, **_kw: {
+            "test.pytest": {s.path: _lister(s) for s in suites if _lister(s)}
+        },
     )
 
     # 1. Cold proved store -> fails open to max_shards (macos=2, windows=4).
@@ -742,12 +740,11 @@ def test_plan_ci_pins_shard_scopes_and_shards_align_against_mid_run_proved_drift
             sorted(f"{suite.path}/tests/{p.name}" for p in base.glob("test_*.py"))
         )
 
-    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
-
     monkeypatch.setattr(
-        _plan,
-        "answer",
-        lambda _r, q: {"test.pytest": _lister} if q == _TEST_ITEMS else {},
+        "livery.workshop._sdk_host.discover_step_units_map",
+        lambda _r, suites, **_kw: {
+            "test.pytest": {s.path: _lister(s) for s in suites if _lister(s)}
+        },
     )
     pr_run = RunContext(
         "github",

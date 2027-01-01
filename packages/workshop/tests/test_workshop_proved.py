@@ -925,10 +925,10 @@ def test_flaky_unit_on_member_branch_is_never_skipped_on_batch_run(
         BatchProvenance,
         ItemReadSet,
         flaky_failing_units,
-        shadow_select_items,
         write_batch_provenance,
     )
     from livery.workshop._ci_context import RunContext
+    from livery.workshop._proved import shadow_select_items
 
     _, clones = _bare_and_clones(tmp_path, 1)
     clone = clones[0]
@@ -1457,3 +1457,66 @@ def test_platform_runtimes_generalization_and_v1_compat(tmp_path: Path) -> None:
     assert listed is not None
     assert ("main", "static") in listed
     assert ("main", "test-ubuntu-latest-3-14") in listed
+
+
+def test_a_locked_tools_version_is_the_same_whatever_the_machine_installed(
+    tmp_path: Path,
+) -> None:
+    import platform
+
+    from livery.strongroom import Digest
+    from livery.toolroom import LOCK_FILE, Env, Lock, Locked, ToolReceipt, host_key
+
+    host = host_key(platform.system(), platform.machine())
+    other = "windows-x64" if host != "windows-x64" else "linux-x64"
+
+    def checkout(name: str, *, elsewhere: str = "b" * 64) -> Path:
+        root = tmp_path / name
+        root.mkdir()
+        downloads = {
+            host: Digest("sha256", "a" * 64),
+            other: Digest("sha256", elsewhere),
+        }
+        Lock(
+            hosts=tuple(sorted(downloads)),
+            tools={
+                "rust": Locked(version="1.0", hosts=downloads),
+                "docker": Locked(version="2.0"),
+            },
+        ).save(root / LOCK_FILE)
+        return root
+
+    def install(root: Path, tool: str, version: str, digest: str) -> None:
+        env = Env.for_project(root)
+        env.write_receipts(
+            {
+                **env.receipts(),
+                tool: ToolReceipt(
+                    tool=tool,
+                    version=version,
+                    host=host,
+                    kind="download",
+                    mode="path",
+                    tool_dir=str(root),
+                    paths=(str(root),),
+                    digest=digest,
+                ),
+            },
+            host=host,
+        )
+
+    # A job that installs no tool and one that installed it agree: a
+    # record one of them wrote is found by the other.
+    bare, installed = checkout("bare"), checkout("installed")
+    install(installed, "rust", "1.0", f"sha256:{'a' * 64}")
+    install(installed, "docker", "2.0", f"sha256:{'c' * 64}")
+    without = _proved._read_toolroom_versions(bare)
+    having = _proved._read_toolroom_versions(installed)
+    assert without["rust"].startswith("1.0:")
+    assert having["rust"] == without["rust"]
+    # The lock pins no download for docker, so its receipt says which one runs.
+    assert without["docker"] == "2.0"
+    assert having["docker"] == f"2.0:sha256:{'c' * 64}"
+    # The same version locked at another download is another build of it.
+    moved = _proved._read_toolroom_versions(checkout("moved", elsewhere="d" * 64))
+    assert moved["rust"] != without["rust"]

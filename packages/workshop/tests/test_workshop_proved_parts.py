@@ -8,20 +8,15 @@ from pathlib import Path
 import pytest
 
 from livery import git
-from livery.workshop import (
-    Package,
-    _proved,
-    _series,
-    _steps,
-    proved_parts_prefixes,
-    proved_parts_series,
-    proved_unit_keys,
-)
+from livery.workshop import Package, _proved, _series, _steps
 from livery.workshop._influence import InputEntry, Inputs
 from livery.workshop._phases import PhaseContext
 from livery.workshop._proved import (
     PROVED_PARTS,
+    proved_parts_prefixes,
+    proved_parts_series,
     proved_unit_key,
+    proved_unit_keys,
     put_proved_part,
     read_proved_part,
 )

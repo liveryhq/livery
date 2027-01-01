@@ -110,12 +110,12 @@ are [livery.workshop.check_legs][], each shard spelled by a
 [livery.workshop.platform_leg][] and ``shard_of``
 split. A shard's share of the items a test step partitions, pytest's
 test files, is what [livery.workshop.partition][] packs from the medians
-[livery.workshop.read_durations][] takes over the platform leg's rows
+``read_durations`` takes over the platform leg's rows
 in the ``DURATIONS`` family, bounded by
 [livery.workshop.checkout_time][]; the set it partitioned has the
-digest [livery.workshop.files_digest][], and the shard leaves what it
-ran with [livery.workshop.leave_shard][], a
-``ShardMarker`` that [livery.workshop.read_shard][]
+digest ``files_digest``, and the shard leaves what it
+ran with ``leave_shard``, a
+``ShardMarker`` that ``read_shard``
 reads back. Of a set of
 units, each a member's suite or the workspace's own tests at
 [livery.workshop.WORKSPACE_TESTS][], [livery.workshop.tested][] keeps
@@ -266,17 +266,9 @@ if TYPE_CHECKING:
     from livery.workshop._footprint import Footprint as Footprint
     from livery.workshop._footprint import ItemReadSet as ItemReadSet
     from livery.workshop._footprint import PieceDigester as PieceDigester
-    from livery.workshop._footprint import (
-        decode_footprint_cbor as decode_footprint_cbor,
-    )
     from livery.workshop._footprint import digest_piece as digest_piece
     from livery.workshop._footprint import dir_listing_digest as dir_listing_digest
-    from livery.workshop._footprint import (
-        encode_footprint_cbor as encode_footprint_cbor,
-    )
-    from livery.workshop._footprint import footprint_matches as footprint_matches
     from livery.workshop._footprint import inside as inside
-    from livery.workshop._footprint import json_section_digest as json_section_digest
     from livery.workshop._footprint import normalize_relpath as normalize_relpath
     from livery.workshop._footprint import toml_section_digest as toml_section_digest
     from livery.workshop._footprint import tracked_repo_paths as tracked_repo_paths
@@ -386,75 +378,29 @@ if TYPE_CHECKING:
         record_target_verdicts as record_target_verdicts,
     )
     from livery.workshop._phases import run_phase as run_phase
-    from livery.workshop._plan import read_run_plan as read_run_plan
     from livery.workshop._plan import write_run_plan as write_run_plan
     from livery.workshop._prose import AGENT as AGENT
     from livery.workshop._prose import HUMAN as HUMAN
     from livery.workshop._prose import Prose as Prose
     from livery.workshop._prose import guidance as guidance
-    from livery.workshop._proved import HERMETIC_RING_LIMIT as HERMETIC_RING_LIMIT
-    from livery.workshop._proved import HERMETIC_SCHEMA as HERMETIC_SCHEMA
     from livery.workshop._proved import PROVED_FAMILY as PROVED_FAMILY
     from livery.workshop._proved import QUEUE_BATCHES as QUEUE_BATCHES
     from livery.workshop._proved import QUEUE_BRANCH_PREFIX as QUEUE_BRANCH_PREFIX
-    from livery.workshop._proved import TREES as TREES
     from livery.workshop._proved import BatchProvenance as BatchProvenance
-    from livery.workshop._proved import HermeticDescriptor as HermeticDescriptor
-    from livery.workshop._proved import HermeticToolInfo as HermeticToolInfo
-    from livery.workshop._proved import ItemSelection as ItemSelection
     from livery.workshop._proved import ProvedTree as ProvedTree
-    from livery.workshop._proved import (
-        active_escaped_packages as active_escaped_packages,
-    )
     from livery.workshop._proved import base_proved as base_proved
-    from livery.workshop._proved import detect_item_escapes as detect_item_escapes
-    from livery.workshop._proved import (
-        diff_hermetic_descriptors as diff_hermetic_descriptors,
-    )
-    from livery.workshop._proved import (
-        explain_item_hermetic_diffs as explain_item_hermetic_diffs,
-    )
     from livery.workshop._proved import flaky_failing_units as flaky_failing_units
     from livery.workshop._proved import head_tree_id as head_tree_id
-    from livery.workshop._proved import hermetic_blob_name as hermetic_blob_name
-    from livery.workshop._proved import hermetic_matches as hermetic_matches
     from livery.workshop._proved import is_queue_branch as is_queue_branch
     from livery.workshop._proved import (
         is_superseded_batch_member as is_superseded_batch_member,
     )
     from livery.workshop._proved import is_tree_proved as is_tree_proved
     from livery.workshop._proved import (
-        item_selection_disabled as item_selection_disabled,
-    )
-    from livery.workshop._proved import leave_ratchet_series as leave_ratchet_series
-    from livery.workshop._proved import (
-        native_tool_versions_for as native_tool_versions_for,
-    )
-    from livery.workshop._proved import (
         promote_proved_tree_to_main as promote_proved_tree_to_main,
     )
-    from livery.workshop._proved import proved_item_keys as proved_item_keys
-    from livery.workshop._proved import proved_parts_prefixes as proved_parts_prefixes
-    from livery.workshop._proved import proved_parts_series as proved_parts_series
-    from livery.workshop._proved import proved_unit_keys as proved_unit_keys
     from livery.workshop._proved import read_batch_provenance as read_batch_provenance
     from livery.workshop._proved import read_proved_tree as read_proved_tree
-    from livery.workshop._proved import read_ran_items as read_ran_items
-    from livery.workshop._proved import record_escapes as record_escapes
-    from livery.workshop._proved import (
-        record_item_observations as record_item_observations,
-    )
-    from livery.workshop._proved import record_ran_items as record_ran_items
-    from livery.workshop._proved import (
-        record_selection_measure as record_selection_measure,
-    )
-    from livery.workshop._proved import shadow_select_items as shadow_select_items
-    from livery.workshop._proved import (
-        unrecorded_fallback_fingerprint as unrecorded_fallback_fingerprint,
-    )
-    from livery.workshop._proved import (
-        unrecorded_fallback_mode as unrecorded_fallback_mode,
-    )
     from livery.workshop._proved import (
         write_batch_provenance as write_batch_provenance,
     )
@@ -497,7 +443,6 @@ if TYPE_CHECKING:
     from livery.workshop._queries import PUBLIC_MODULES as PUBLIC_MODULES
     from livery.workshop._queries import STATUS_VERDICT as STATUS_VERDICT
     from livery.workshop._queries import SUBMIT_ARM as SUBMIT_ARM
-    from livery.workshop._queries import TEST_ITEMS as TEST_ITEMS
     from livery.workshop._queries import WORKSPACE_LOCKS as WORKSPACE_LOCKS
     from livery.workshop._queries import ArmHandler as ArmHandler
     from livery.workshop._queries import ChangeRequest as ChangeRequest
@@ -553,22 +498,18 @@ if TYPE_CHECKING:
     from livery.workshop._scope import LegScope as LegScope
     from livery.workshop._scope import leg_scope as leg_scope
     from livery.workshop._scope import verified_branch as verified_branch
+    from livery.workshop._sdk_host import bind_workshop_host as bind_workshop_host
     from livery.workshop._series import mirrored_prefixes as mirrored_prefixes
     from livery.workshop._series import mirrored_series as mirrored_series
     from livery.workshop._shard import ONE as ONE
     from livery.workshop._shard import Shard as Shard
     from livery.workshop._shard import checkout_time as checkout_time
-    from livery.workshop._shard import files_digest as files_digest
-    from livery.workshop._shard import leave_shard as leave_shard
     from livery.workshop._shard import partition as partition
     from livery.workshop._shard import platform_leg as platform_leg
     from livery.workshop._shard import (
         read_degraded_runners as read_degraded_runners,
     )
-    from livery.workshop._shard import read_durations as read_durations
     from livery.workshop._shard import read_narrowed_plan as read_narrowed_plan
-    from livery.workshop._shard import read_shard as read_shard
-    from livery.workshop._shard import read_shard_plan as read_shard_plan
     from livery.workshop._shard import read_verified_plan as read_verified_plan
     from livery.workshop._shell import coding_agent as coding_agent
     from livery.workshop._shell import launch_shell as launch_shell
@@ -666,8 +607,6 @@ __all__ = [
     "EXIT_TIMEOUT",
     "EXIT_UNREACHABLE",
     "GOVERNED_PATHS",
-    "HERMETIC_RING_LIMIT",
-    "HERMETIC_SCHEMA",
     "HIDDEN_DISTS_VARIABLE",
     "HUMAN",
     "JOB_BUILT_MEMBERS",
@@ -697,8 +636,6 @@ __all__ = [
     "START_PATH_VARIABLE",
     "STATUS_VERDICT",
     "SUBMIT_ARM",
-    "TEST_ITEMS",
-    "TREES",
     "TRIGGER_VARIABLE",
     "WORKSPACE_LOCKS",
     "WORKSPACE_TESTS",
@@ -716,10 +653,7 @@ __all__ = [
     "FollowTimedOut",
     "Footprint",
     "ForgeUnreachable",
-    "HermeticDescriptor",
-    "HermeticToolInfo",
     "ItemReadSet",
-    "ItemSelection",
     "JobWatch",
     "LegScope",
     "ManifestEdge",
@@ -754,7 +688,6 @@ __all__ = [
     "WorkspaceLock",
     "__version__",
     "active_degraded_runners",
-    "active_escaped_packages",
     "active_step_env",
     "admin_repository",
     "allowed_runners",
@@ -763,6 +696,7 @@ __all__ = [
     "apply_security_warning_banner",
     "assert_configuration",
     "base_proved",
+    "bind_workshop_host",
     "build_release",
     "build_release_dists",
     "build_repository_graph",
@@ -784,15 +718,12 @@ __all__ = [
     "contract_config",
     "contributions_for",
     "current_version",
-    "decode_footprint_cbor",
     "dependencies_closure",
     "dependencies_cooldown",
     "dependencies_exclude_newer_allow",
     "deploy_destinations",
     "deployed_tool",
     "derive_version",
-    "detect_item_escapes",
-    "diff_hermetic_descriptors",
     "digest_piece",
     "dir_listing_digest",
     "discover_packages",
@@ -801,21 +732,17 @@ __all__ = [
     "drop_chain",
     "drop_run",
     "effective_package_contract",
-    "encode_footprint_cbor",
     "ensure_fresh_desk_mirror",
     "event_payload",
-    "explain_item_hermetic_diffs",
     "explain_privileged_diff",
     "extension_governance",
     "extension_set",
-    "files_digest",
     "filter_packages_for_leg",
     "filter_test_files_for_leg",
     "fix_files",
     "flaky_failing_units",
     "follow",
     "follow_run",
-    "footprint_matches",
     "forge_kind",
     "forge_repository",
     "forge_token",
@@ -830,8 +757,6 @@ __all__ = [
     "guidance",
     "has_isolated_test",
     "head_tree_id",
-    "hermetic_blob_name",
-    "hermetic_matches",
     "hermetic_step_env",
     "holds_runtime_language",
     "index_target",
@@ -846,14 +771,10 @@ __all__ = [
     "is_superseded_batch_member",
     "is_tree_proved",
     "isolated_test",
-    "item_selection_disabled",
-    "json_section_digest",
     "latest_released",
     "launch_shell",
     "leave_leg_file",
-    "leave_ratchet_series",
     "leave_section",
-    "leave_shard",
     "leg_scope",
     "listing",
     "load_contract",
@@ -869,7 +790,6 @@ __all__ = [
     "merge_in_progress",
     "mirrored_prefixes",
     "mirrored_series",
-    "native_tool_versions_for",
     "nearest_extensions",
     "neighbours",
     "node_id",
@@ -893,10 +813,6 @@ __all__ = [
     "probe_upgrade_exclude_newer_args",
     "promote_proved_tree_to_main",
     "proved_decision",
-    "proved_item_keys",
-    "proved_parts_prefixes",
-    "proved_parts_series",
-    "proved_unit_keys",
     "publish_package",
     "publish_release",
     "pull_request_for",
@@ -906,17 +822,12 @@ __all__ = [
     "read_contract",
     "read_degraded_runners",
     "read_deploy_policy",
-    "read_durations",
     "read_leg_json",
     "read_manifest",
     "read_narrowed_plan",
     "read_package_contract",
     "read_proved_tree",
-    "read_ran_items",
     "read_rendered",
-    "read_run_plan",
-    "read_shard",
-    "read_shard_plan",
     "read_toml_section",
     "read_verified_plan",
     "receipt_member",
@@ -924,10 +835,6 @@ __all__ = [
     "reconcile_schedules",
     "record_about",
     "record_diagnostic",
-    "record_escapes",
-    "record_item_observations",
-    "record_ran_items",
-    "record_selection_measure",
     "record_stack",
     "registry",
     "release_manifest_path",
@@ -956,7 +863,6 @@ __all__ = [
     "scoped_suite",
     "scripts_dir",
     "selected_files",
-    "shadow_select_items",
     "shipped_content",
     "sources",
     "sparse_file_bytes",
@@ -984,8 +890,6 @@ __all__ = [
     "undeployed",
     "unit_test_reach",
     "unjudged",
-    "unrecorded_fallback_fingerprint",
-    "unrecorded_fallback_mode",
     "upload_release_assets",
     "validate_workshop_version",
     "venv_python",
@@ -1034,13 +938,9 @@ _EXPORTS: dict[str, str] = {
     "FollowTimedOut": "livery.workshop._verdict",
     "ForgeUnreachable": "livery.workshop._verdict",
     "GOVERNED_PATHS": "livery.workshop._governance",
-    "HERMETIC_RING_LIMIT": "livery.workshop._proved",
-    "HERMETIC_SCHEMA": "livery.workshop._proved",
     "HUMAN": "livery.workshop._prose",
     "Footprint": "livery.workshop._footprint",
     "HIDDEN_DISTS_VARIABLE": "livery.workshop._extensions",
-    "HermeticDescriptor": "livery.workshop._proved",
-    "HermeticToolInfo": "livery.workshop._proved",
     "ItemReadSet": "livery.workshop._footprint",
     "ManifestEdge": "livery.workshop._graph",
     "ManifestIdentity": "livery.workshop._queries",
@@ -1049,7 +949,6 @@ _EXPORTS: dict[str, str] = {
     "RepositoryGraph": "livery.workshop._graph",
     "SubTarget": "livery.workshop._graph",
     "build_repository_graph": "livery.workshop._graph",
-    "ItemSelection": "livery.workshop._proved",
     "JOB_BUILT_MEMBERS": "livery.workshop._queries",
     "JobWatch": "livery.workshop._verdict",
     "LOCAL_RUNNER_VARIABLE": "livery.workshop._runners",
@@ -1090,9 +989,7 @@ _EXPORTS: dict[str, str] = {
     "Shard": "livery.workshop._shard",
     "SourceReferences": "livery.workshop._packages",
     "SyncBranchHook": "livery.workshop._queries",
-    "TEST_ITEMS": "livery.workshop._queries",
     "TOMLDecodeError": "livery.workshop._toml",
-    "TREES": "livery.workshop._proved",
     "TRIGGER_VARIABLE": "livery.workshop._roots",
     "TomlView": "livery.workshop._toml",
     "ToolReceipt": "livery.workshop._tools",
@@ -1104,7 +1001,6 @@ _EXPORTS: dict[str, str] = {
     "WorkspaceLock": "livery.workshop._queries",
     "active_degraded_runners": "livery.workshop._degrade",
     "is_degradable_run": "livery.workshop._degrade",
-    "active_escaped_packages": "livery.workshop._proved",
     "active_step_env": "livery.workshop._phases",
     "admin_repository": "livery.workshop._forge_lane",
     "allowed_runners": "livery.workshop._runners",
@@ -1113,6 +1009,7 @@ _EXPORTS: dict[str, str] = {
     "apply_security_warning_banner": "livery.workshop._governance",
     "assert_configuration": "livery.workshop._governance",
     "base_proved": "livery.workshop._proved",
+    "bind_workshop_host": "livery.workshop._sdk_host",
     "build_release": "livery.workshop._lifecycle",
     "build_release_dists": "livery.workshop._publish",
     "cancel_superseded_runs": "livery.workshop._ci_tasks",
@@ -1138,14 +1035,8 @@ _EXPORTS: dict[str, str] = {
     "deploy_destinations": "livery.workshop._destinations",
     "deployed_tool": "livery.workshop._tools",
     "derive_version": "livery.workshop._versions",
-    "decode_footprint_cbor": "livery.workshop._footprint",
-    "detect_item_escapes": "livery.workshop._proved",
-    "diff_hermetic_descriptors": "livery.workshop._proved",
     "digest_piece": "livery.workshop._footprint",
-    "encode_footprint_cbor": "livery.workshop._footprint",
-    "footprint_matches": "livery.workshop._footprint",
     "inside": "livery.workshop._footprint",
-    "json_section_digest": "livery.workshop._footprint",
     "normalize_relpath": "livery.workshop._footprint",
     "toml_section_digest": "livery.workshop._footprint",
     "workspace_piece_digesters": "livery.workshop._footprint",
@@ -1167,11 +1058,9 @@ _EXPORTS: dict[str, str] = {
     "drop_run": "livery.workshop._traces",
     "ensure_fresh_desk_mirror": "livery.workshop._sync",
     "event_payload": "livery.workshop._ci_context",
-    "explain_item_hermetic_diffs": "livery.workshop._proved",
     "explain_privileged_diff": "livery.workshop._governance",
     "extension_governance": "livery.workshop._governance",
     "extension_set": "livery.workshop._composition",
-    "files_digest": "livery.workshop._shard",
     "filter_packages_for_leg": "livery.workshop._runners",
     "filter_test_files_for_leg": "livery.workshop._runners",
     "fix_files": "livery.workshop._quality",
@@ -1192,8 +1081,6 @@ _EXPORTS: dict[str, str] = {
     "guidance": "livery.workshop._prose",
     "has_isolated_test": "livery.workshop._lifecycle",
     "head_tree_id": "livery.workshop._proved",
-    "hermetic_blob_name": "livery.workshop._proved",
-    "hermetic_matches": "livery.workshop._proved",
     "hermetic_step_env": "livery.workshop._env_tasks",
     "holds_runtime_language": "livery.workshop._packages",
     "index_target": "livery.workshop._publish",
@@ -1206,13 +1093,10 @@ _EXPORTS: dict[str, str] = {
     "is_superseded_batch_member": "livery.workshop._proved",
     "is_tree_proved": "livery.workshop._proved",
     "isolated_test": "livery.workshop._lifecycle",
-    "item_selection_disabled": "livery.workshop._proved",
     "latest_released": "livery.workshop._versions",
     "launch_shell": "livery.workshop._shell",
     "leave_leg_file": "livery.workshop._metrics",
-    "leave_ratchet_series": "livery.workshop._proved",
     "leave_section": "livery.workshop._metrics",
-    "leave_shard": "livery.workshop._shard",
     "leg_scope": "livery.workshop._scope",
     "listing": "livery.workshop._extensions",
     "load_contract": "livery.workshop._contract",
@@ -1228,7 +1112,6 @@ _EXPORTS: dict[str, str] = {
     "merge_in_progress": "livery.workshop._rebase",
     "mirrored_prefixes": "livery.workshop._series",
     "mirrored_series": "livery.workshop._series",
-    "native_tool_versions_for": "livery.workshop._proved",
     "nearest_extensions": "livery.workshop._composition",
     "neighbours": "livery.workshop._packages",
     "open_toml": "livery.workshop._toml",
@@ -1249,10 +1132,6 @@ _EXPORTS: dict[str, str] = {
     "probe_upgrade_exclude_newer_args": "livery.workshop._dependencies",
     "promote_proved_tree_to_main": "livery.workshop._proved",
     "proved_decision": "livery.workshop._quality",
-    "proved_item_keys": "livery.workshop._proved",
-    "proved_parts_prefixes": "livery.workshop._proved",
-    "proved_parts_series": "livery.workshop._proved",
-    "proved_unit_keys": "livery.workshop._proved",
     "publish_package": "livery.workshop._lifecycle",
     "publish_release": "livery.workshop._publish",
     "pull_request_for": "livery.workshop._forge_lane",
@@ -1265,16 +1144,11 @@ _EXPORTS: dict[str, str] = {
     "rewrite_package_scalar": "livery.workshop._contract",
     "read_degraded_runners": "livery.workshop._shard",
     "read_deploy_policy": "livery.workshop._destinations",
-    "read_run_plan": "livery.workshop._plan",
-    "read_durations": "livery.workshop._shard",
     "read_leg_json": "livery.workshop._metrics",
     "read_manifest": "livery.workshop._publish",
     "read_narrowed_plan": "livery.workshop._shard",
     "read_proved_tree": "livery.workshop._proved",
-    "read_ran_items": "livery.workshop._proved",
     "read_rendered": "livery.workshop._fragment_engine",
-    "read_shard": "livery.workshop._shard",
-    "read_shard_plan": "livery.workshop._shard",
     "read_toml_section": "livery.workshop._toml",
     "read_verified_plan": "livery.workshop._shard",
     "receipt_member": "livery.workshop._packages",
@@ -1282,10 +1156,6 @@ _EXPORTS: dict[str, str] = {
     "reconcile_schedules": "livery.workshop._governance",
     "record_about": "livery.workshop._traces",
     "record_diagnostic": "livery.workshop._diagnostics",
-    "record_escapes": "livery.workshop._proved",
-    "record_item_observations": "livery.workshop._proved",
-    "record_ran_items": "livery.workshop._proved",
-    "record_selection_measure": "livery.workshop._proved",
     "record_stack": "livery.workshop._stack",
     "record_target_verdicts": "livery.workshop._phases",
     "registry": "livery.workshop._registries",
@@ -1314,7 +1184,6 @@ _EXPORTS: dict[str, str] = {
     "scoped_suite": "livery.workshop._steps",
     "scripts_dir": "livery.workshop._pythons",
     "selected_files": "livery.workshop._steps",
-    "shadow_select_items": "livery.workshop._proved",
     "shipped_content": "livery.workshop._extensions",
     "sources": "livery.workshop._tools",
     "sparse_file_bytes": "livery.workshop._packages",
@@ -1339,8 +1208,6 @@ _EXPORTS: dict[str, str] = {
     "undeployed": "livery.workshop._tools",
     "unit_test_reach": "livery.workshop._graph",
     "unjudged": "livery.workshop._contract",
-    "unrecorded_fallback_fingerprint": "livery.workshop._proved",
-    "unrecorded_fallback_mode": "livery.workshop._proved",
     "upload_release_assets": "livery.workshop._release_store",
     "validate_workshop_version": "livery.workshop._isolated",
     "venv_python": "livery.workshop._pythons",

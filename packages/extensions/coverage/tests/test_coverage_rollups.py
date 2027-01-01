@@ -10,7 +10,13 @@ from typing import Any
 
 import pytest
 
-from extensions_coverage_meter import COVERAGE_PY, GCOV, part, stored_unit
+from extensions_coverage_meter import (
+    COVERAGE_PY,
+    GCOV,
+    part,
+    stored_unit,
+    write_run_file,
+)
 from extensions_coverage_seeds import (  # noqa: F401
     Seeds,
     _seed_home,
@@ -136,30 +142,6 @@ def _item_unit(
     return _record.Unit(item_path, closure, run_id, sha, (kept,), facts)
 
 
-def _answer_items(monkeypatch: pytest.MonkeyPatch) -> None:
-    import livery.workshop as _ws
-    from livery.workshop import TEST_ITEMS, answer
-
-    _ = _ws.answer
-    _ = _ws.ci_run
-    real_answer = answer
-
-    def _lister(pkg: Package) -> tuple[str, ...]:
-        tests_dir = pkg.directory / "tests"
-        if not tests_dir.is_dir():
-            return ()
-        return tuple(
-            f"{pkg.path}/tests/{p.name}" for p in sorted(tests_dir.glob("test_*.py"))
-        )
-
-    def _patched(root: Path, query: Any) -> Any:
-        if query == TEST_ITEMS:
-            return {"test.fake": _lister}
-        return real_answer(root, query)
-
-    monkeypatch.setattr("livery.workshop.answer", _patched)
-
-
 def _stage_leg(
     root: Path,
     run: _ci_context.RunContext,
@@ -187,9 +169,7 @@ def _stage_leg(
     }
     if item_keys:
         payload["item-keys"] = dict(sorted(item_keys.items()))
-    (leg_dir / _record.RUN_FILE).write_text(
-        json.dumps(payload, sort_keys=True), encoding="utf-8"
-    )
+    write_run_file(leg_dir, payload)
 
 
 def _clear_run_legs(root: Path) -> None:
@@ -299,7 +279,6 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
     """PR union reuses rollups with 0 item reads and matches full-fold output."""
     skip_unless_installed("docs")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    _answer_items(monkeypatch)
     base, top = _packages(work)
     packages = (base, top)
     sha = git.head_sha(work)
@@ -624,7 +603,6 @@ def test_rollup_edge_cases_invalidation_revert_and_absent_paths(
     """Cover lazy record helpers, revert invalidation, absent paths, and errors."""
     skip_unless_installed("docs")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    _answer_items(monkeypatch)
     base, top = _packages(work)
     packages = (base, top)
     sha = git.head_sha(work)

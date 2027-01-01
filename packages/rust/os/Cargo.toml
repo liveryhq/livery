@@ -2,7 +2,7 @@
 # workspace's own. Edit it directly: nothing rewrites it.
 [package]
 name = "livery-os"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 description = "Atomic file writes, cheap copies, process locks and user directories on Linux, macOS and Windows."

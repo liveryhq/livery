@@ -381,16 +381,16 @@ def provider_of(
         places.append(str(Path(spec.origin).parent))
     if not places:
         return ""
-    targets = (
+    held = dict(
         resolved_packages
         if resolved_packages is not None
-        else tuple((package.directory.resolve(), package.path) for package in packages)
+        else ((package.directory.resolve(), package.path) for package in packages)
     )
     for place in places:
         resolved = Path(place).resolve()
-        for pkg_dir, pkg_path in targets:
-            if resolved.is_relative_to(pkg_dir):
-                return pkg_path
+        for directory in (resolved, *resolved.parents):
+            if directory in held:
+                return held[directory]
     return ""
 
 

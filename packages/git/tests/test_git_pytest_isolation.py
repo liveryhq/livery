@@ -233,3 +233,34 @@ def test_bare_of_templates(tmp_path):
 """
     )
     _run(pytester).assert_outcomes(passed=1)
+
+
+def test_git_starts_no_maintenance_after_a_commit_a_push_or_a_fetch(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Git's own trace names every process each command starts, those of
+    # the receiving side of the push among them.
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    pytester.makepyfile(
+        GIT_HELPER
+        + """
+import json
+
+
+def test_one_process_less(tmp_path, monkeypatch):
+    trace = tmp_path / "trace.jsonl"
+    git("init", "-q", "--bare", str(tmp_path / "origin.git"))
+    git("clone", "-q", str(tmp_path / "origin.git"), str(tmp_path / "work"))
+    work = tmp_path / "work"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+    git("commit", "-q", "--allow-empty", "-m", "first", cwd=work)
+    git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
+    git("fetch", "-q", "origin", "main", cwd=work)
+    events = [json.loads(line) for line in trace.read_text("utf-8").splitlines()]
+    started = [e["argv"] for e in events if e["event"] == "child_start"]
+    assert any(argv[0].startswith("git-receive-pack") for argv in started)
+    assert any(argv[0].startswith("git-upload-pack") for argv in started)
+    assert [argv for argv in started if {"maintenance", "gc"} & set(argv)] == []
+"""
+    )
+    _run(pytester).assert_outcomes(passed=1)

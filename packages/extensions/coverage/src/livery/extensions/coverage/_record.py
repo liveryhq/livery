@@ -43,9 +43,8 @@ so a test has one index in its unit's rows on every leg, and the legs'
 rows keep a line's set alike wherever the same tests reached it. Reach
 for
 `recorded` to read a record on a leg, `leave_run` to leave a leg's
-parts for its write, `fold_leg` to fold the files a platform's shards
-left into the platform leg's one, `run_legs` to read them in the gate
-job, and `put_record` to write the record. A read of a record parses its
+parts for its write, `run_legs` to read every leg's in the gate job,
+and `put_record` to write the record. A read of a record parses its
 current rows and the facts they name alone, and names its kept rows,
 reading one only when the union asks for it.
 """
@@ -88,17 +87,21 @@ from livery.extensions.coverage._format import (
     stored,
 )
 from livery.workshop import (
+    QUEUE_BRANCH_PREFIX,
     WORKSPACE_TESTS,
     Package,
     RunContext,
     TOMLDecodeError,
-    is_queue_branch,
+    bind_workshop_host,
     parse_toml_text,
     platform_leg,
-    proved_parts_prefixes,
-    proved_parts_series,
-    proved_unit_keys,
     state_store,
+)
+from livery.workshop_sdk import (
+    answer as sdk_answer,
+)
+from livery.workshop_sdk import (
+    is_host_bound,
 )
 
 #: Extension key under which coverage keeps its parts in the proved-parts family.
@@ -128,20 +131,42 @@ ROLLUPS = "rollups/"
 #: name as its base instead, written by that branch's own runs.
 MAIN = "main"
 
-#: The file a check leg leaves for its one write, which puts it on the
-#: leg's per-run ref beside its timing half: the scope its gate ran and
-#: the parts of every suite it ran.
-RUN_FILE = "coverage.json"
+#: Compact CBOR file a check leg leaves for its per-run ref beside its timing row.
+RUN_FILE = "coverage.cbor"
 
 #: The root files whose identity every suite's key carries: a pin
 #: change is a dependency change for every suite, whichever package
 #: the closure walks.
 ROOT_PINS = ("pyproject.toml", "uv.lock")
 
+_PROVED_PARTS_KEYED = git.Keyed(
+    "proved-parts",
+    ("extension", "base", "leg"),
+    schema=SCHEMA,
+    linger=timedelta(days=1),
+    blobs="blobs/",
+)
+
+
+def _is_queue_branch(ref_or_branch: str) -> bool:
+    """Whether *ref_or_branch* names an ephemeral merge-queue batch branch."""
+    return ref_or_branch.removeprefix("refs/heads/").startswith(QUEUE_BRANCH_PREFIX)
+
+
+def _host_parts_op(
+    root: Path, op: str, payload: Mapping[str, Any] | None = None
+) -> Any:
+    """Ask the host for ``workshop.parts:<op>``, binding one for *root* when none is."""
+    query = f"workshop.parts:{op}"
+    if is_host_bound():
+        return sdk_answer(query, payload=payload)
+    with bind_workshop_host(root):
+        return sdk_answer(query, payload=payload)
+
 
 def record_series(leg: str, base: str = MAIN) -> git.Series:
     """The proved-parts series holding *base*'s coverage parts on *leg*."""
-    return proved_parts_series(EXTENSION, base, leg, schema=SCHEMA)
+    return _PROVED_PARTS_KEYED.series(EXTENSION, base, platform_leg(leg))
 
 
 def facts_file(name: str) -> str:
@@ -514,17 +539,11 @@ def record_bases(branch: str, *, extra_bases: Sequence[str] = ()) -> tuple[str, 
 
 
 def record_prefixes(branch: str, *, extra_bases: Sequence[str] = ()) -> tuple[str, ...]:
-    """The refs of the records a run reads: *branch*, *extra_bases*, then main's.
-
-    A check leg and the gate job hand them to
-    [livery.git.remote_snapshot][] as the refs to bring when the block
-    opens: one prefix per base `record_bases` names, spelled in full
-    under ``proved-parts/coverage/<branch>/``, so a run fetches the records
-    it reads and no other branch's, while a leg asking what is
-    proved fetches ``proved/`` alone and never fetches coverage parts.
-    """
-    return proved_parts_prefixes(
-        EXTENSION, record_bases(branch, extra_bases=extra_bases)
+    """The refs of the records a run reads: *branch*, *extra_bases*, then main's."""
+    bases = record_bases(branch, extra_bases=extra_bases)
+    ext = git.slug(EXTENSION)
+    return tuple(
+        f"{_PROVED_PARTS_KEYED.prefix}{ext}/{git.slug(base)}/" for base in bases
     )
 
 
@@ -971,9 +990,17 @@ def unit_keys(
     root: Path, packages: tuple[Package, ...], units: Sequence[Package]
 ) -> dict[str, str]:
     """The proved row key for each unit, falling back to `closure_id` without steps."""
-    proved = proved_unit_keys(root, packages, [unit.path for unit in units])
+    proved: dict[str, str] = {}
+    if (root / "workshop.toml").is_file() and units:
+        raw_ans = _host_parts_op(
+            root,
+            "unit-keys",
+            {"targets": [u.path for u in units], "phase": "test"},
+        )
+        if isinstance(raw_ans, Mapping):
+            proved = {str(k): str(v) for k, v in raw_ans.items()}
     return {
-        unit.path: proved[unit.path] or closure_id(root, packages, unit)
+        unit.path: proved.get(unit.path) or closure_id(root, packages, unit)
         for unit in units
     }
 
@@ -1186,19 +1213,7 @@ def leave_run(
     units: Mapping[str, Unit],
     item_keys: Mapping[str, str] | None = None,
 ) -> str:
-    """Leave *leg*'s scope and measured *units* for its one write; ``""`` or why not.
-
-    The one file carries the scope the leg's gate ran, the packages a
-    narrowed gate named, every unit's parts, and the fixed facts they
-    name, each once, so the gate job reads a leg's whole fact in one
-    read and the parts go with the ref when the run's metrics are
-    collected. It lands in the leg's spool
-    ([livery.workshop.leave_leg_file][]), and the leg's last entry,
-    ``ci.leg``, puts it on the leg's per-run ref beside the timing row,
-    so a leg writes its ref once.
-    """
-    from livery.workshop import leave_leg_file
-
+    """Leave *leg*'s scope and measured *units* as compact CBOR; ``""`` or why not."""
     if not leg:
         return "refusing: the leg has no label, so its parts have no key"
     row: dict[str, Any] = {
@@ -1212,121 +1227,8 @@ def leave_run(
     }
     if item_keys:
         row["item-keys"] = dict(sorted(item_keys.items()))
-    leave_leg_file(root, RUN_FILE, row)
+    _host_parts_op(root, f"leave-leg-cbor-doc:{RUN_FILE}", row)
     return ""
-
-
-def fold_leg(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Answer ``ci.fold`` for `RUN_FILE`: one platform leg's file from its *shards*'.
-
-    Each shard of a platform ran a slice of the test files and left
-    the parts of the suites it reached; together they are one leg's
-    measurement. The folded file names the platform leg
-    ([livery.workshop.platform_leg][]), the shards' one scope and
-    packages, and every unit any shard measured, its parts every
-    shard's concatenated in shard order: a unit one shard measured and
-    another did not is measured. The fixed facts are every shard's,
-    each name once, since a name is its content's digest.
-
-    Raises:
-        ValueError: When the shards' files are not one leg's, naming
-            what differs: legs of two platforms, two scopes, two
-            package lists, or a unit at two closures.
-    """
-    if not shards:
-        raise ValueError("no shard left its coverage file; nothing to fold")
-    legs = {str(shard.get("leg", "") or "") for shard in shards}
-    platforms = {platform_leg(leg) for leg in legs}
-    if len(platforms) > 1:
-        raise ValueError(
-            f"the files belong to {len(platforms)} platforms"
-            f" ({', '.join(sorted(platforms))}); a fold is one platform's"
-        )
-    scopes = {str(shard.get("scope", "") or "") for shard in shards}
-    if len(scopes) > 1:
-        raise ValueError(
-            f"the shards measured different scopes ({', '.join(sorted(scopes))});"
-            " a platform's shards run one gate"
-        )
-    packages = {
-        tuple(
-            sorted(str(item) for item in cast("list[Any]", shard.get("packages") or []))
-        )
-        for shard in shards
-    }
-    if len(packages) > 1:
-        shown = "; ".join(", ".join(held) or "none" for held in sorted(packages))
-        raise ValueError(
-            f"the shards named different packages ({shown}); a platform's shards"
-            " run one gate"
-        )
-    units: dict[str, dict[str, Any]] = {}
-    facts: dict[str, Any] = {}
-    item_keys: dict[str, str] = {}
-    for shard in shards:
-        raw_units: Any = shard.get("units")
-        if isinstance(raw_units, dict):
-            for path, raw in sorted(cast("dict[str, Any]", raw_units).items()):
-                if not isinstance(raw, dict):
-                    continue
-                entry = cast("dict[str, Any]", raw)
-                parts: Any = entry.get("parts")
-                held = units.get(path)
-                if held is None:
-                    units[path] = {
-                        **{k: v for k, v in entry.items() if k != "owner_closure"},
-                        "unit": path,
-                        "parts": [],
-                    }
-                    held = units[path]
-                elif str(held.get("closure", "")) != str(entry.get("closure", "")):
-                    raise ValueError(
-                        f"{path} is measured at closure"
-                        f" {str(held.get('closure', ''))[:12]} by one shard and"
-                        f" {str(entry.get('closure', ''))[:12]} by another; a"
-                        " platform's shards measure one closure"
-                    )
-                if isinstance(parts, list):
-                    cast("list[Any]", held["parts"]).extend(parts)
-        raw_facts: Any = shard.get("facts")
-        if isinstance(raw_facts, dict):
-            for name, content in cast("dict[str, Any]", raw_facts).items():
-                facts.setdefault(name, content)
-        raw_item_keys: Any = shard.get("item-keys")
-        if isinstance(raw_item_keys, dict):
-            for path, fp in sorted(cast("dict[str, Any]", raw_item_keys).items()):
-                key = str(fp)
-                if path in item_keys and item_keys[path] != key:
-                    raise ValueError(
-                        f"{path} has item key {item_keys[path][:12]} on one shard and"
-                        f" {key[:12]} on another; a platform's shards measure one"
-                        " checkout"
-                    )
-                item_keys[path] = key
-    first = shards[0]
-    folded: dict[str, Any] = {
-        "leg": next(iter(platforms)) if platforms else "",
-        "scope": next(iter(scopes)) if scopes else "",
-        "packages": list(next(iter(packages))) if packages else [],
-        "run": first.get("run", ""),
-        "forge": first.get("forge", ""),
-        "units": units,
-        "facts": facts,
-    }
-    if item_keys:
-        folded["item-keys"] = item_keys
-    return folded
-
-
-def folders(
-    root: Path,
-) -> dict[str, Callable[[Sequence[Mapping[str, Any]]], dict[str, Any]]]:
-    """Answer ``ci.fold``: the gate job folds `RUN_FILE` with `fold_leg`.
-
-    The answer is the same in every workspace, so *root* is not read.
-    """
-    del root
-    return {RUN_FILE: fold_leg}
 
 
 def valid_row_names(root: Path, *, leg: str) -> frozenset[str] | None:
@@ -1347,6 +1249,20 @@ def valid_row_names(root: Path, *, leg: str) -> frozenset[str] | None:
     return frozenset(row_name(unit.path) for unit in units)
 
 
+def readable_part(payload: Mapping[str, Any]) -> bool:
+    """Whether the coverage part in *payload* is in the format this workshop reads."""
+    if payload.get("schema", SCHEMA) != SCHEMA:
+        return False
+    unit, _why = _parse_unit({"parts": payload.get("parts")}, path="unit")
+    return unit is not None
+
+
+def part_readers(root: Path) -> dict[str, Callable[[Mapping[str, Any]], bool]]:
+    """Answer ``ci.proved-parts.readable`` for `EXTENSION`."""
+    del root
+    return {EXTENSION: readable_part}
+
+
 def valid_rows_providers(
     root: Path,
 ) -> dict[str, Callable[..., frozenset[str] | None]]:
@@ -1356,24 +1272,20 @@ def valid_rows_providers(
 
 
 def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
-    """Every check leg's coverage file collected under ``.workshop/run-legs/``.
-
-    A leg directory that carries no readable coverage file is returned
-    as a ``Leg`` whose ``why`` names the leg and file so the union
-    refuses an incomplete or malformed run loudly.
-    """
-    from livery.workshop import RUN_LEGS, read_leg_json, run_leg_dirs
-
+    """Every check leg's compact CBOR coverage file collected."""
     del run
+    raw_entries = _host_parts_op(root, f"run-legs:{EXTENSION}")
     legs: list[Leg] = []
-    for slug, leg_dir in run_leg_dirs(root):
-        if slug == "static":
+    for entry in raw_entries if isinstance(raw_entries, list) else ():
+        if not isinstance(entry, Mapping):
             continue
-        found, why = read_leg_json(leg_dir, RUN_FILE)
+        slug = str(entry.get("slug") or "")
+        why = str(entry.get("why") or "")
+        found = entry.get("data")
         if why:
             legs.append(Leg(slug, "", "", (), {}, why=why))
             continue
-        if found is None:
+        if not isinstance(found, Mapping):
             legs.append(
                 Leg(
                     slug,
@@ -1381,23 +1293,24 @@ def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
                     "",
                     (),
                     {},
-                    why=f"{RUN_LEGS}/{slug} carries no {RUN_FILE}",
+                    why=f".workshop/run-legs/{slug} carries no {RUN_FILE}",
                 )
             )
             continue
         raw_units = found.get("units")
         raw_facts = found.get("facts")
-        facts = raw_facts if isinstance(raw_facts, dict) else {}
+        facts = dict(raw_facts) if isinstance(raw_facts, Mapping) else {}
         units: dict[str, Unit] = {}
-        if isinstance(raw_units, dict):
+        if isinstance(raw_units, Mapping):
             for path, raw in raw_units.items():
-                unit, _why = _parse_unit(raw, path=str(path), facts=facts)
+                raw_dict = dict(raw) if isinstance(raw, Mapping) else raw
+                unit, _why = _parse_unit(raw_dict, path=str(path), facts=facts)
                 if unit is not None:
                     units[unit.path] = unit
         raw_item_keys = found.get("item-keys")
         item_keys = (
             {str(k): str(v) for k, v in raw_item_keys.items()}
-            if isinstance(raw_item_keys, dict)
+            if isinstance(raw_item_keys, Mapping)
             else {}
         )
         legs.append(
@@ -1801,7 +1714,7 @@ def put_record(
         return "refusing: a fork pull request is read-only and never writes records"
     if not base:
         return "refusing: no branch to write a record for"
-    if base == MAIN and (run.event != "push" or is_queue_branch(run.ref)):
+    if base == MAIN and (run.event != "push" or _is_queue_branch(run.ref)):
         return (
             f"refusing: a {run.event or 'local'} run reads {MAIN}'s record"
             " and never writes it"
@@ -1810,7 +1723,7 @@ def put_record(
         is_own_pr = run.event == "pull_request" and run.head_ref == base
         is_own_queue_push = (
             run.event == "push"
-            and is_queue_branch(run.ref)
+            and _is_queue_branch(run.ref)
             and run.ref.removeprefix("refs/heads/") == base
         )
         if not (is_own_pr or is_own_queue_push):

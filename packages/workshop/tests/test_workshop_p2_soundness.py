@@ -290,7 +290,9 @@ def test_binary_root_file_fails_open_without_unicode_crash(
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
-    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map", lambda *_a, **_kw: {}
+    )
 
     git.run(work, "checkout", "-q", "-b", "chore/binary-root")
     (work / "logo.bin").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x80")
@@ -385,7 +387,9 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         base_ref="main",
         head_ref="feat/site-unproved",
     )
-    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map", lambda *_a, **_kw: {}
+    )
     _plan.plan_ci(work, run=site_run, store=store)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: site_run)
     repo_site = _fake_repo(

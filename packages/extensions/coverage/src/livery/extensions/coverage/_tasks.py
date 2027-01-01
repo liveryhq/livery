@@ -29,26 +29,25 @@ def _root() -> Path:
 
 @coverage_group.task(name="leg", hidden=True)
 def coverage_leg() -> None:
-    """Leave this leg's suites' parts for its write, measuring the unrecorded first.
+    """Gather the parts of every suite this leg ran and leave them for its write.
 
     The check leg's entry, after the gate and before the leg's own
-    write, ``ci.leg``. When the gate ran narrowed or skipped, the
-    suites no record can supply at their current closure run first,
-    measured. Then each suite the leg ran gets its parts in the line
-    format, the ones its measurer left and the ones the reductions make
-    of the run's data, and they are left, with the scope the leg
-    measured, for the leg's write, which puts them on the leg's per-run
-    ref beside the timing row; each suite's size prints raw and
-    gzipped. Refuses when a leg that ran its suites left no part of
-    any, or a reduction refuses, and when the parts could not be left,
-    so a leg that measured is never judged as an empty union.
+    write, ``ci.leg``. Each suite the leg ran gets its parts in the
+    line format, the ones its measurer left and the ones the reductions
+    make of the run's data. They are left as compact CBOR, with the
+    scope the leg measured, and each suite's size prints raw and
+    gzipped. The gate itself runs a unit whose green record lacks a
+    coverage part, so nothing is measured here. Refuses when a leg that
+    ran its suites left no part of any, or a reduction refuses, and when
+    the parts could not be left, so a leg that measured is never judged
+    as an empty union.
     """
-    from livery.extensions.coverage._leg import gather_leg, top_up
+    from livery.extensions.coverage._leg import gather_leg
     from livery.workshop import leg_scope
 
     root = _root()
     packages = discover_packages(root)
-    gather_leg(root, packages, marker=top_up(root, packages, leg_scope(root)))
+    gather_leg(root, packages, marker=leg_scope(root))
 
 
 @coverage_group.task(name="union", hidden=True)
@@ -76,8 +75,8 @@ def coverage_union() -> None:
     from livery.git import remote_snapshot
     from livery.workshop import (
         QUEUE_BATCHES,
+        QUEUE_BRANCH_PREFIX,
         ci_run,
-        is_queue_branch,
         leave_section,
         state_store,
     )
@@ -94,7 +93,9 @@ def coverage_union() -> None:
     if run is not None:
         if run.is_fork_pr:
             fetch_prefixes = (f"run/{run.run_id}/", *record_prefixes(""))
-        elif run.event == "push" and is_queue_branch(run.ref):
+        elif run.event == "push" and run.ref.removeprefix("refs/heads/").startswith(
+            QUEUE_BRANCH_PREFIX
+        ):
             queue_branch = run.ref.removeprefix("refs/heads/")
             fetch_prefixes = (
                 f"run/{run.run_id}/",

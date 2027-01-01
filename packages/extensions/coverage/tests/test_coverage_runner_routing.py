@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 from pathlib import Path
 
 import pytest
 
+from extensions_coverage_meter import write_run_file
 from livery import git
 from livery.extensions.coverage import _format as cov_format
 from livery.extensions.coverage import _leg as cov_leg
@@ -96,10 +96,10 @@ def _stored_unit_for(
     return cov_leg._stored_unit([part], pkg_path, closure, run_id, sha)
 
 
-def test_leg_units_and_with_unstored_suites_filter_by_runner(
+def test_leg_units_and_suites_that_ran_filter_by_runner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """leg_units_of, suites_that_ran, and with_unstored_suites scope per leg runner."""
+    """leg_units_of and suites_that_ran scope per leg runner."""
     work, store = _make_routed_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     pkgs = discover_packages(work)
@@ -135,13 +135,6 @@ def test_leg_units_and_with_unstored_suites_filter_by_runner(
         )
     ] == ["packages/core"]
 
-    # with_unstored_suites on test-linux-gpu-3.14 never asks for packages/core.
-    gpu_run = RunContext(
-        "github", "10", "pull_request", "refs/pull/1/merge", leg="test-linux-gpu-3.14"
-    )
-    cuda_pkg = next(p for p in pkgs if p.path == "packages/cuda")
-    assert cov_leg.with_unstored_suites(work, gpu_run, pkgs, (cuda_pkg,)) == (cuda_pkg,)
-
 
 def _write_run_leg_coverage(
     work: Path,
@@ -166,7 +159,7 @@ def _write_run_leg_coverage(
     }
     leg_dir = work / ".workshop" / "run-legs" / git.slug(leg)
     leg_dir.mkdir(parents=True, exist_ok=True)
-    (leg_dir / cov_record.RUN_FILE).write_text(json.dumps(payload), encoding="utf-8")
+    write_run_file(leg_dir, payload)
 
 
 def test_combine_union_with_disjoint_optional_runner_and_absent_carry(
@@ -547,19 +540,9 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     assert pr_unioned is not None
     assert set(pr_unioned.files[src_file].entry.counts.keys()) == {1, 2, 3}
 
-    # 5. planned_top_up_items on test-linux-gpu-3.14 only considers gpu_item!
-    extra = cov_leg.planned_top_up_items(
-        work,
-        leg="test-linux-gpu-3.14",
-        suites=pkgs,
-        selected=frozenset(),
-        skipped_fingerprints={gpu_item: "fp-different"},
-        scope="full",
-        scope_packages=(),
-        run=pr_run,
-        extra_bases=(),
-    )
-    assert extra == (gpu_item,)
+    # 5. The GPU leg's units are the items routed to it alone.
+    gpu_units = cov_leg.expand_units(work, pkgs, leg="test-linux-gpu-3.14")
+    assert [unit.path for unit in gpu_units] == [gpu_item]
 
 
 def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(

@@ -10,25 +10,23 @@ import pytest
 
 from livery import git
 from livery.extensions.pytest import _runner as pytest_runner
-from livery.extensions.pytest import _slice as pytest_slice
-from livery.workshop import (
-    ItemSelection,
-    RunContext,
-    discover_packages,
-    head_tree_id,
-)
+from livery.workshop import RunContext, discover_packages, head_tree_id
+from livery.workshop import _steps as registry
+from livery.workshop._extensions import declaration, register_declared
 from livery.workshop._phases import PhaseContext
 from livery.workshop._plan import (
     LegPlan,
     RunPlan,
     write_run_plan,
 )
+from livery.workshop._proved import ItemSelection
+from livery.workshop._sdk_host import _prepare_unit_step_execution
 
 
 def test_pytest_shard_consumes_run_plan_without_refetching_refs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
-    """_slice.share and _runner.run_items read RunPlan without re-fetching."""
+    """The engine and _runner.run_items read RunPlan without re-fetching."""
     work = tmp_path / "work"
     pkg = work / "packages" / "alpha"
     (pkg / "src").mkdir(parents=True)
@@ -36,7 +34,7 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
     (work / "workshop.toml").write_text(
         "[workspace]\n"
         'name = "demo"\n'
-        "extensions = []\n\n"
+        'extensions = ["python"]\n\n'
         "[ci]\n"
         'runners = ["ubuntu-latest"]\n'
         'python-versions = ["3.14"]\n',
@@ -49,6 +47,9 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
     (pkg / "workshop.toml").write_text(
         'name = "demo-alpha"\n[tests]\nselection = "on"\n',
         encoding="utf-8",
+    )
+    (pkg / "pyproject.toml").write_text(
+        '[project]\nname = "demo-alpha"\nversion = "0.1.0"\n', encoding="utf-8"
     )
     (pkg / "src" / "alpha.py").write_text("VALUE = 'alpha'\n", encoding="utf-8")
     (pkg / "tests" / "test_alpha.py").write_text(
@@ -104,17 +105,24 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
     def _forbid(*_a: Any, **_kw: Any) -> Any:
         raise AssertionError("shard must not re-fetch")
 
-    monkeypatch.setattr(pytest_slice, "read_durations", _forbid)
-    monkeypatch.setattr(pytest_runner, "shadow_select_items", _forbid)
-    monkeypatch.setattr(pytest_runner, "active_escaped_packages", _forbid)
-    monkeypatch.setattr(pytest_slice, "ci_run", lambda: run)
+    monkeypatch.setattr("livery.workshop._shard.read_durations", _forbid)
+    monkeypatch.setattr("livery.workshop._proved.shadow_select_items", _forbid)
+    monkeypatch.setattr("livery.workshop._proved.active_escaped_packages", _forbid)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: run)
     monkeypatch.setattr(pytest_runner, "ci_run", lambda: run)
 
     packages = discover_packages(work)
     alpha = next(p for p in packages if p.path == "packages/alpha")
     ctx = PhaseContext(root=work, packages=packages, trigger="pull-request")
-    shared = pytest_slice.share(ctx, (alpha,), step="test.pytest")
-    assert shared["packages/alpha"] == ("packages/alpha/tests/test_alpha.py",)
+    found = declaration("pytest")
+    assert found is not None
+    before = registry.snapshot()
+    request.addfinalizer(lambda: registry.restore(before))
+    register_declared("pytest", found.additions)
+    step = registry.step_for("test.pytest")
+    _suites, units, state = _prepare_unit_step_execution(ctx, step, (alpha,))
+    assert units == ("packages/alpha/tests/test_alpha.py",)
+    assert state["durations"] == {"packages/alpha/tests/test_alpha.py": 1.2}
 
     outcomes = pytest_runner.run_items(
         work,
@@ -127,14 +135,16 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
     assert outcomes[0].verdict == "green"
 
     # ci_item_runner reads RunPlan durations without re-fetching read_durations.
-    monkeypatch.setattr(pytest_runner, "read_durations", _forbid)
+    monkeypatch.setattr("livery.workshop._shard.read_durations", _forbid)
     monkeypatch.setattr(
         pytest_runner, "_record_package_verdicts", lambda *_a, **_kw: None
     )
     monkeypatch.setattr(
-        pytest_runner, "record_item_observations", lambda *_a, **_kw: ("", ())
+        "livery.workshop._proved.record_item_observations", lambda *_a, **_kw: ("", ())
     )
-    monkeypatch.setattr(pytest_runner, "record_ran_items", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "livery.workshop._proved.record_ran_items", lambda *_a, **_kw: None
+    )
     clean_env = {
         k: v
         for k, v in os.environ.items()
@@ -182,14 +192,7 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
     )
     write_run_plan(work, fallback_plan)
     monkeypatch.setattr(
-        pytest_slice, "read_durations", lambda *_a, **_kw: ({}, 0.0, (), "")
-    )
-    monkeypatch.setattr(
-        pytest_runner, "read_durations", lambda *_a, **_kw: ({}, 0.0, (), "")
-    )
-    monkeypatch.setattr(
-        pytest_runner,
-        "shadow_select_items",
+        "livery.workshop._proved.shadow_select_items",
         lambda *_a, **_kw: (
             ItemSelection(
                 selected=("packages/alpha/tests/test_alpha.py",),
@@ -200,9 +203,24 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
         ),
     )
     monkeypatch.setattr(
-        pytest_runner, "active_escaped_packages", lambda *_a, **_kw: (frozenset(), "")
+        "livery.workshop._proved.active_escaped_packages",
+        lambda *_a, **_kw: (frozenset(), ""),
     )
-    assert pytest_slice.share(ctx, (alpha,), step="test.pytest")["packages/alpha"] == (
+    monkeypatch.setattr(
+        "livery.workshop._shard.read_durations", lambda *_a, **_kw: ({}, 0.0, (), "")
+    )
+    monkeypatch.setattr(
+        "livery.workshop._proved.shadow_select_items",
+        lambda *_a, **_kw: (
+            ItemSelection(
+                selected=("packages/alpha/tests/test_alpha.py",),
+                skipped=(),
+                reasons={"packages/alpha/tests/test_alpha.py": "unproved"},
+            ),
+            "",
+        ),
+    )
+    assert _prepare_unit_step_execution(ctx, step, (alpha,))[1] == (
         "packages/alpha/tests/test_alpha.py",
     )
     fallback_outcomes = pytest_runner.run_items(

@@ -34,7 +34,9 @@ class HostBindings(Protocol):
         """Return sorted directory entries at normalized *relpath*."""
         ...
 
-    def answer(self, query: str, target: str) -> Any:
+    def answer(
+        self, query: str, target: str, *, payload: Mapping[str, Any] | None = None
+    ) -> Any:
         """Answer declarative or host-mediated *query* for normalized *target*."""
         ...
 
@@ -200,12 +202,16 @@ def list_dir(relpath: str = ".") -> tuple[DirEntry, ...]:
     return tuple(ctx.host.list_dir(norm))
 
 
-def answer(query: str, target: str = ".") -> Any:
+def answer(
+    query: str, target: str = ".", *, payload: Mapping[str, Any] | None = None
+) -> Any:
     """Request the CBOR-serializable answer for *query* on *target*.
 
     Args:
         query: Non-empty query identifier (for example ``"python.module-roots"``).
         target: Workspace-relative package path or ``"."`` for workspace queries.
+        payload: CBOR-serializable arguments of a host operation. It is data,
+            never read as a path, and no refusal repeats its values.
 
     Returns:
         Cloned CBOR-serializable query answer returned by the host.
@@ -213,8 +219,8 @@ def answer(query: str, target: str = ".") -> Any:
     Raises:
         SdkError: With ``code="unbound_host"`` when no host is bound,
             ``code="invalid_path"`` when *target* is invalid, or
-            ``code="invalid_payload"`` when *query* is empty or the host answer
-            is not CBOR-serializable.
+            ``code="invalid_payload"`` when *query* is empty, or when *payload*
+            or the host answer is not CBOR-serializable.
     """
     ctx = _require_context()
     if not isinstance(query, str) or not query:
@@ -223,7 +229,12 @@ def answer(query: str, target: str = ".") -> Any:
             code="invalid_payload",
         )
     norm_target = normalize_relpath(target)
-    raw = ctx.host.answer(query, norm_target)
+    data = (
+        None
+        if payload is None
+        else _clone_cbor_mapping(payload, context=f"answer({query!r}) payload")
+    )
+    raw = ctx.host.answer(query, norm_target, payload=data)
     return _clone_cbor_value(raw, context=f"answer({query!r})")
 
 

@@ -60,7 +60,7 @@ def _noop(ctx: PhaseContext) -> None:
 
 
 def test_a_record_with_an_unknown_scope_or_narrowing_refuses(restored_registries):
-    with pytest.raises(_FAILURES, match="scope is 'workspace' or 'package'"):
+    with pytest.raises(_FAILURES, match="scope is 'workspace', 'package' or 'unit'"):
         register_step(StepRecord("odd", "lint", _noop, scope="sometimes"))
     with pytest.raises(_FAILURES, match="narrowing is 'paths', 'packages' or 'none'"):
         register_step(StepRecord("odd", "lint", _noop, narrowing="somehow"))

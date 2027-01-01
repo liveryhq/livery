@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import hashlib
 import inspect
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, is_dataclass
 from pathlib import Path
@@ -996,8 +997,18 @@ class WorkshopSdkHost:
                 code="exec_failed",
             )
 
-    def answer(self, query: str, target: str = ".") -> Any:
+    def answer(
+        self,
+        query: str,
+        target: str = ".",
+        *,
+        payload: Mapping[str, Any] | None = None,
+    ) -> Any:
         """Answer built-in ``workshop.*`` host queries or declared extension queries."""
+        if query.startswith("workshop.parts:"):
+            return _handle_workshop_parts_query(self.root, query, payload or {})
+        if query.startswith("workshop.unit-ops:"):
+            return _handle_workshop_unit_ops_query(self.root, query, payload or {})
         norm_target = normalize_relpath(target)
         if query.startswith("workshop."):
             return self._answer_builtin(query, norm_target)
@@ -1603,7 +1614,7 @@ def bind_workshop_host(
     offline: bool = False,
     scoped_packages: Sequence[Package] = (),
 ) -> Generator[WorkshopSdkHost]:
-    """Bind a [WorkshopSdkHost][] in ``contextvars`` with declared capabilities."""
+    """Bind a `WorkshopSdkHost` in ``contextvars`` with declared capabilities."""
     store_read, store_write = _extension_capabilities(extension)
     host = WorkshopSdkHost(
         root,
@@ -1644,6 +1655,589 @@ def _callable_expects_sdk_step(fn: Callable[..., Any]) -> bool:
     return first.name in ("step", "step_input", "inp", "request")
 
 
+def _owner_suite_for_unit(unit: str, suites: Sequence[Package]) -> Package | None:
+    """Resolve the owning `Package` in *suites* for *unit*, or ``None``."""
+    by_path = {s.path: s for s in suites}
+    if unit in by_path:
+        return by_path[unit]
+    best: Package | None = None
+    for suite in suites:
+        prefix = f"{suite.path}/"
+        if unit.startswith(prefix) and (
+            best is None or len(suite.path) > len(best.path)
+        ):
+            best = suite
+    if best is not None:
+        return best
+    if "::" in unit:
+        crate_head = unit.split("::", 1)[0].replace("_", "-")
+        for suite in suites:
+            s_name = (suite.name or Path(suite.path).name).replace("_", "-")
+            p_tail = Path(suite.path).name.replace("_", "-")
+            if crate_head in (s_name, p_tail) or s_name.endswith(f"-{crate_head}"):
+                return suite
+    return None
+
+
+def discover_step_units_for_suites(
+    root: Path,
+    record: StepRecord,
+    suites: Sequence[Package],
+    *,
+    ctx: PhaseContext | None = None,
+    leg: str = "",
+) -> dict[str, tuple[str, ...]]:
+    """Discover units for a ``scope == 'unit'`` *record* grouped by suite path."""
+    from livery.workshop._declaration import Reference as DeclRef
+    from livery.workshop._packages import WORKSPACE_TESTS
+    from livery.workshop._queries import Query
+    from livery.workshop._queries import answer as ws_answer
+    from livery.workshop._runners import filter_test_files_for_leg
+    from livery.workshop._steps import (
+        UNIT,
+        UnitsQuery,
+        judges_unit,
+        option_value,
+        root_option_value,
+    )
+
+    if record.scope != UNIT or record.units is None or not suites:
+        return {}
+    eligible: list[Package] = []
+    for suite in suites:
+        if not judges_unit(record, suite):
+            continue
+        if suite.path == WORKSPACE_TESTS:
+            if not root_option_value(record, root, "enabled"):
+                continue
+        elif not option_value(record, suite, "enabled"):
+            continue
+        eligible.append(suite)
+    if not eligible:
+        return {}
+
+    grouped: dict[str, list[str]] = {}
+    if isinstance(record.units, UnitsQuery):
+        q_handle: Query[tuple[str, ...]] = Query(record.units.query)
+        for suite in eligible:
+            raw_ans = ws_answer(suite, q_handle)
+            items = [x.strip() for x in (raw_ans or ()) if x.strip()]
+            if items:
+                grouped[suite.path] = list(dict.fromkeys(items))
+    else:
+        fn = (
+            record.units.resolve()
+            if isinstance(record.units, DeclRef)
+            else record.units
+        )
+        if not callable(fn):
+            return {}
+        list_units = cast("Callable[[object], Iterable[object] | None]", fn)
+        if _callable_expects_sdk_step(fn):
+            allowed_tools = (
+                _extension_allowed_tools(
+                    root, record.extension, record.tools, scoped_packages=eligible
+                )
+                if record.extension
+                else None
+            )
+            with bind_workshop_host(
+                root,
+                extension=record.extension,
+                allowed_tools=allowed_tools,
+                offline=ctx.offline if ctx is not None else False,
+                scoped_packages=eligible,
+            ) as host:
+                cfg = host.scoped_config(package=None, record=record)
+                cfg["scoped_packages"] = [
+                    package_to_info(root, p).to_data() for p in eligible
+                ]
+                all_pkgs = ctx.packages if ctx is not None else tuple(eligible)
+                cfg["all_packages"] = [
+                    package_to_info(root, p).to_data() for p in all_pkgs
+                ]
+                cfg["arguments"] = list(ctx.arguments) if ctx is not None else []
+                cfg["trigger"] = ctx.trigger if ctx is not None else ""
+                step_inp = StepInput(
+                    target=".",
+                    units=tuple(p.path for p in eligible),
+                    files=ctx.files if ctx is not None else (),
+                    config=cfg,
+                    fix_mode=ctx.fix if ctx is not None else False,
+                )
+                raw_units = list_units(step_inp)
+        else:
+            raw_list: list[str] = []
+            for suite in eligible:
+                raw_list.extend(str(x) for x in (list_units(suite) or ()))
+            raw_units = raw_list
+
+        for raw_u in raw_units or ():
+            u_str = str(raw_u).strip()
+            if not u_str:
+                continue
+            owner = _owner_suite_for_unit(u_str, eligible)
+            if owner is not None:
+                bucket = grouped.setdefault(owner.path, [])
+                if u_str not in bucket:
+                    bucket.append(u_str)
+
+    if leg and record.phase == "test":
+        suite_by_path = {s.path: s for s in eligible}
+        filtered: dict[str, tuple[str, ...]] = {}
+        for sp, items in grouped.items():
+            suite_obj = suite_by_path.get(sp)
+            file_items = [it for it in items if it != sp and "::" not in it]
+            if suite_obj is not None and suite_obj.test_routes and file_items:
+                kept, _ = filter_test_files_for_leg(
+                    root, suite_obj, file_items, leg=leg
+                )
+                if kept:
+                    filtered[sp] = tuple(sorted(kept))
+            else:
+                filtered[sp] = tuple(sorted(items))
+        return filtered
+
+    return {sp: tuple(sorted(items)) for sp, items in grouped.items() if items}
+
+
+def discover_step_units_map(
+    root: Path,
+    suites: Sequence[Package],
+    *,
+    phase: str | None = "test",
+    ctx: PhaseContext | None = None,
+    leg: str = "",
+) -> dict[str, dict[str, tuple[str, ...]]]:
+    """Discover each ``scope == 'unit'`` step's units, grouped by suite path."""
+    from livery.workshop import _extensions, _steps
+    from livery.workshop._contract import CONTRACT
+
+    records: dict[str, StepRecord] = {
+        rec.name: rec
+        for rec in _steps.steps_by_name().values()
+        if rec.scope == _steps.UNIT and (phase is None or rec.phase == phase)
+    }
+    if (root / CONTRACT).is_file():
+        try:
+            for ext in _extensions.extension_names(root):
+                decl = _extensions.installed_declaration(ext)
+                if decl is None:
+                    continue
+                for rec in decl.additions.steps:
+                    if (
+                        rec.scope == _steps.UNIT
+                        and (phase is None or rec.phase == phase)
+                        and rec.name not in records
+                    ):
+                        records[rec.name] = rec
+        except Exception:
+            pass
+    out: dict[str, dict[str, tuple[str, ...]]] = {}
+    for step_name, rec in sorted(records.items()):
+        by_suite = discover_step_units_for_suites(root, rec, suites, ctx=ctx, leg=leg)
+        if by_suite:
+            out[step_name] = by_suite
+    return out
+
+
+def spool_leg_unit_parts_cbor(
+    root: Path,
+    namespace: str,
+    unit_entries: Mapping[str, Mapping[str, Any]],
+    *,
+    facts: Mapping[str, Any] | None = None,
+    blobs: Mapping[str, bytes] | None = None,
+    item_keys: Mapping[str, str] | None = None,
+    leg: str = "",
+    scope: str = "",
+    packages: Sequence[str] = (),
+    run_id: str = "",
+    forge: str = "",
+) -> Path:
+    """Merge *unit_entries* for *namespace* into the leg's ``proved-parts.cbor``."""
+    from livery.strongroom import cbor
+    from livery.workshop._fold import PROVED_PARTS_SPOOL_FILE
+    from livery.workshop._metrics import LEG_SPOOL, leave_leg_cbor
+
+    spool_path = root / LEG_SPOOL / PROVED_PARTS_SPOOL_FILE
+    existing: dict[str, Any] = {}
+    if spool_path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            decoded = cbor.decode(spool_path.read_bytes())
+            if isinstance(decoded, dict):
+                existing = dict(decoded)
+
+    ns_map_raw = existing.get("namespaces")
+    ns_map: dict[str, dict[str, Any]] = (
+        {str(k): dict(v) for k, v in ns_map_raw.items() if isinstance(v, Mapping)}
+        if isinstance(ns_map_raw, Mapping)
+        else {}
+    )
+    bucket = ns_map.setdefault(
+        namespace, {"units": {}, "blobs": {}, "facts": {}, "item-keys": {}}
+    )
+    b_units = dict(bucket.get("units") or {})
+    for u_path, u_data in sorted(unit_entries.items()):
+        b_units[u_path] = dict(u_data)
+    bucket["units"] = b_units
+
+    if facts:
+        b_facts = dict(bucket.get("facts") or {})
+        for f_key, f_val in facts.items():
+            b_facts.setdefault(f_key, f_val)
+        bucket["facts"] = b_facts
+    if blobs:
+        b_blobs = dict(bucket.get("blobs") or {})
+        for b_key, b_val in blobs.items():
+            b_blobs.setdefault(b_key, b_val)
+        bucket["blobs"] = b_blobs
+    if item_keys:
+        b_ikeys = dict(bucket.get("item-keys") or {})
+        for ik, iv in item_keys.items():
+            b_ikeys[ik] = iv
+        bucket["item-keys"] = b_ikeys
+
+    doc_out: dict[str, Any] = {
+        "v": 1,
+        "leg": leg or str(existing.get("leg", "")),
+        "scope": scope or str(existing.get("scope", "")),
+        "packages": list(packages)
+        if packages
+        else list(existing.get("packages") or []),
+        "run": run_id or str(existing.get("run", "")),
+        "forge": forge or str(existing.get("forge", "")),
+        "namespaces": ns_map,
+    }
+    return leave_leg_cbor(root, PROVED_PARTS_SPOOL_FILE, doc_out)
+
+
+def _footprint_from_reads_meta(reads_meta: Mapping[str, Any]) -> Footprint | None:
+    """Decode the serialized `Footprint` in ``UnitResult.reads``, if present."""
+    from livery.workshop._footprint import Footprint, decode_footprint_cbor
+
+    raw_cbor = reads_meta.get("footprint_cbor")
+    if isinstance(raw_cbor, (bytes, bytearray, memoryview)):
+        return decode_footprint_cbor(bytes(raw_cbor))
+    raw_fp = reads_meta.get("footprint")
+    if isinstance(raw_fp, Mapping):
+        return Footprint.from_dict(raw_fp)
+    return None
+
+
+def _prepare_unit_step_execution(
+    view: PhaseContext,
+    record: StepRecord,
+    scoped: Sequence[Package],
+) -> tuple[tuple[Package, ...], tuple[str, ...], dict[str, Any]]:
+    """Prepare a unit step's suites, its selected or sharded units, and its state."""
+    from livery.workshop._ci_context import ci_run
+    from livery.workshop._packages import WORKSPACE_TESTS
+    from livery.workshop._phases import record_target_verdicts
+    from livery.workshop._plan import read_run_plan
+    from livery.workshop._proved import (
+        ItemSelection,
+        active_escaped_packages,
+        head_tree_id,
+        item_selection_disabled,
+        shadow_select_items,
+    )
+    from livery.workshop._runners import (
+        LOCAL_RUNNER_VARIABLE,
+        filter_test_files_for_leg,
+    )
+    from livery.workshop._shard import (
+        checkout_time,
+        files_digest,
+        leave_shard,
+        partition,
+        platform_leg,
+        read_durations,
+    )
+    from livery.workshop._steps import scoped_suite
+
+    members = (
+        tuple(p for p in scoped if p.path not in view.examples)
+        if record.phase == "test"
+        else tuple(scoped)
+    )
+    ws_unit = (
+        scoped_suite(view, record.name)
+        if record.phase == "test" and view.package is None
+        else None
+    )
+    suites = (*members, ws_unit) if ws_unit is not None else members
+    if not suites:
+        return (), (), {"is_sub_unit": False}
+
+    by_suite = discover_step_units_for_suites(view.root, record, suites, ctx=view)
+    all_suite_paths = {s.path for s in suites}
+    all_raw_units = [u for items in by_suite.values() for u in items]
+    if all_raw_units:
+        is_sub_unit = any(u not in all_suite_paths for u in all_raw_units)
+    else:
+        is_sub_unit = (
+            bool(view.tests)
+            or view.shard.count > 1
+            or (record.phase != "test" and record.units is not None)
+        )
+    if not is_sub_unit:
+        # A suite the step finds nothing in, such as the workspace's own
+        # tests for a step that runs crates, is not the step's to run.
+        owning = tuple(s for s in suites if s.path in by_suite) or suites
+        return owning, tuple(s.path for s in owning), {"is_sub_unit": False}
+
+    run = ci_run()
+    has_explicit_pos_args = any(
+        not w.startswith("-")
+        and bool(w.split("::", 1)[0])
+        and (view.root / w.split("::", 1)[0]).exists()
+        for w in view.arguments
+    )
+
+    candidate_by_suite: dict[str, tuple[str, ...]] = {}
+    omitted_suites: set[str] = set()
+    for suite in suites:
+        if suite.path in view.tests:
+            named = view.tests[suite.path]
+            if not named:
+                omitted_suites.add(suite.path)
+                continue
+            base_items = tuple(sorted(named))
+        else:
+            base_items = by_suite.get(suite.path, ())
+        if not base_items:
+            continue
+        file_like = all("::" not in it and it != suite.path for it in base_items)
+        if suite.test_routes and file_like:
+            bypass_local = run is None and (
+                bool(view.tests.get(suite.path)) or has_explicit_pos_args
+            )
+            if not bypass_local:
+                kept, skipped_routed = filter_test_files_for_leg(
+                    view.root, suite, base_items, run=run
+                )
+                if run is None and skipped_routed:
+                    print(
+                        f"  {record.name}: {suite.path} skips {len(skipped_routed)}"
+                        f" routed test file(s) on this host (set"
+                        f" {LOCAL_RUNNER_VARIABLE}=<runner> or pass paths"
+                        " explicitly to run)"
+                    )
+                if skipped_routed and not kept:
+                    omitted_suites.add(suite.path)
+                    continue
+                base_items = kept
+        if base_items:
+            candidate_by_suite[suite.path] = base_items
+
+    if omitted_suites:
+        record_target_verdicts(dict.fromkeys(sorted(omitted_suites), "skipped"))
+
+    all_candidates = tuple(
+        u for s in suites for u in candidate_by_suite.get(s.path, ())
+    )
+    if not all_candidates and view.shard.count <= 1:
+        if record.phase == "test" and not view.tests and not omitted_suites:
+            return suites, tuple(s.path for s in suites), {"is_sub_unit": False}
+        return (
+            suites,
+            (),
+            {
+                "is_sub_unit": True,
+                "all_candidates": (),
+                "selected_units": (),
+                "skipped_fps": {},
+                "selection": None,
+                "omitted_suites": omitted_suites,
+            },
+        )
+
+    is_scheduled = view.trigger in ("audit", "scheduled")
+    no_select = (
+        item_selection_disabled()
+        or is_scheduled
+        or bool(view.files)
+        or bool(view.tests)
+        or has_explicit_pos_args
+    )
+
+    run_plan = None
+    leg_plan = None
+    if run is not None and run.run_id and run.leg:
+        run_plan, _ = read_run_plan(
+            view.root, run.run_id, expected_tree=head_tree_id(view.root)
+        )
+        if run_plan is not None:
+            leg_plan = run_plan.legs.get(platform_leg(run.leg))
+
+    selected_units: tuple[str, ...] = all_candidates
+    skipped_fps: dict[str, str] = {}
+    selection_obj: ItemSelection | None = None
+
+    if not no_select:
+        if leg_plan is not None and record.name in leg_plan.selected_items:
+            planned_set = set(leg_plan.selected_items.get(record.name, ()))
+            selected_units = tuple(u for u in all_candidates if u in planned_set)
+            plan_fps = leg_plan.skipped_fingerprints.get(record.name, {})
+            skipped_units_list = tuple(
+                u for u in all_candidates if u not in planned_set
+            )
+            skipped_fps = {u: plan_fps.get(u, "") for u in skipped_units_list}
+            selection_obj = ItemSelection(
+                selected=selected_units,
+                skipped=skipped_units_list,
+                reasons={
+                    **dict.fromkeys(selected_units, "planned"),
+                    **dict.fromkeys(skipped_units_list, "proved"),
+                },
+                fingerprints=skipped_fps,
+            )
+        else:
+            escaped: frozenset[str] = (
+                frozenset(run_plan.escaped_packages)
+                if run_plan is not None
+                else active_escaped_packages(view.root)[0]
+            )
+            suite_by_path = {s.path: s for s in suites}
+            selectable_items: list[str] = []
+            forced_items: set[str] = set()
+            for sp, s_items in candidate_by_suite.items():
+                s_obj = suite_by_path.get(sp)
+                is_selectable = (
+                    True
+                    if record.phase != "test"
+                    else (
+                        s_obj is not None
+                        and (s_obj.test_selection == "on" or sp == WORKSPACE_TESTS)
+                        and sp not in escaped
+                    )
+                )
+                if is_selectable:
+                    selectable_items.extend(s_items)
+                else:
+                    forced_items.update(s_items)
+            if selectable_items:
+                bound_sel = None
+                if run is not None and view.shard.count > 1:
+                    with contextlib.suppress(Exception):
+                        bound_sel = checkout_time(view.root)
+                sel, why = shadow_select_items(
+                    view.root,
+                    selectable_items,
+                    step=record.name,
+                    run=run,
+                    before=bound_sel,
+                    packages=view.packages,
+                )
+                if not why:
+                    selection_obj = sel
+                    sel_set = set(sel.selected) | forced_items
+                    selected_units = tuple(u for u in all_candidates if u in sel_set)
+                    skipped_fps = dict(sel.fingerprints)
+    elif is_scheduled:
+        sel_sched, why_sched = shadow_select_items(
+            view.root,
+            all_candidates,
+            step=record.name,
+            run=run,
+            packages=view.packages,
+            required_parts=(),
+        )
+        if not why_sched:
+            selection_obj = sel_sched
+
+    assigned_units = selected_units
+    durations_map: dict[str, float] = {}
+    if view.shard.count > 1:
+        bound = checkout_time(view.root)
+        leg = run.leg if run is not None else ""
+        dur_head = 0.0
+        dur_rows: tuple[str, ...] = ()
+        dur_why = ""
+        unit_noun = "test file" if record.phase == "test" else "unit"
+        if not leg:
+            print(
+                f"  {record.name}: no leg names a durations series here;"
+                f" every {unit_noun} weighs the same"
+            )
+        elif leg_plan is not None and leg_plan.durations_loaded:
+            durations_map = dict(leg_plan.durations)
+            dur_head = leg_plan.duration_head
+            dur_rows = tuple(leg_plan.duration_rows)
+            if not dur_rows:
+                print(
+                    f"  {record.name}: no durations row of {platform_leg(leg)}"
+                    f" before {bound.isoformat(timespec='seconds')};"
+                    f" every {unit_noun} weighs the same"
+                )
+        else:
+            loaded_d, dur_head, dur_rows, dur_why = read_durations(
+                view.root, leg, before=bound
+            )
+            if dur_why:
+                print(
+                    f"  {record.name}: the durations of {platform_leg(leg)} could"
+                    f" not be read ({dur_why}); the first shard runs every"
+                    f" {unit_noun}"
+                )
+            else:
+                durations_map = dict(loaded_d)
+                if not dur_rows:
+                    print(
+                        f"  {record.name}: no durations row of {platform_leg(leg)}"
+                        f" before {bound.isoformat(timespec='seconds')};"
+                        f" every {unit_noun} weighs the same"
+                    )
+        if leg and dur_why:
+            assigned_units = selected_units if view.shard.first else ()
+            recorded_rows: tuple[str, ...] = ()
+        else:
+            slices = partition(
+                selected_units, durations_map, view.shard.count, head=dur_head
+            )
+            assigned_units = slices[view.shard.index - 1]
+            recorded_rows = dur_rows
+        selected_set = set(selected_units)
+        partitioned_suites = tuple(
+            path
+            for path, names in candidate_by_suite.items()
+            if any(name in selected_set for name in names)
+        )
+        leave_shard(
+            view.root,
+            shard=view.shard,
+            digest=files_digest(selected_units),
+            items=assigned_units,
+            suites=partitioned_suites,
+            rows=recorded_rows,
+            before=bound,
+            attempt=run.attempt if run is not None else "",
+        )
+        print(
+            f"  {record.name}: shard {view.shard} runs"
+            f" {len(assigned_units) or 'none'} of {len(selected_units)}"
+            f" {unit_noun}(s)"
+        )
+    elif run is not None and leg_plan is not None and leg_plan.durations_loaded:
+        durations_map = dict(leg_plan.durations)
+
+    return (
+        suites,
+        assigned_units,
+        {
+            "is_sub_unit": True,
+            "all_candidates": all_candidates,
+            "selected_units": selected_units,
+            "assigned_units": assigned_units,
+            "skipped_fps": skipped_fps,
+            "selection": selection_obj,
+            "durations": durations_map,
+            "is_scheduled": is_scheduled,
+        },
+    )
+
+
 def invoke_step_body(
     view: PhaseContext,
     record: StepRecord,
@@ -1651,10 +2245,11 @@ def invoke_step_body(
     *,
     fixing: bool = False,
 ) -> Footprint:
-    """Execute *body* under a bound [WorkshopSdkHost][] (SDK and legacy steps)."""
+    """Execute *body* under a bound `WorkshopSdkHost` (SDK and legacy steps)."""
+    from livery.workshop._footprint import Footprint
     from livery.workshop._metrics import leave_leg_file
     from livery.workshop._phases import mark_unit_skipped, record_target_verdicts
-    from livery.workshop._steps import PACKAGE, scoped_packages
+    from livery.workshop._steps import PACKAGE, UNIT, scoped_packages
 
     is_sdk_step = _callable_expects_sdk_step(body)
     if view.package is not None:
@@ -1669,9 +2264,35 @@ def invoke_step_body(
     else:
         scoped = view.judged
 
+    unit_state: dict[str, Any] = {"is_sub_unit": False}
+    precomputed_units: tuple[str, ...] | None = None
+    effective_scoped = scoped
+    if is_sdk_step and record.scope == UNIT and not fixing and not view.fix:
+        unit_suites, precomputed_units, unit_state = _prepare_unit_step_execution(
+            view, record, scoped
+        )
+        if unit_suites:
+            effective_scoped = unit_suites
+        if unit_state.get("is_sub_unit") and not precomputed_units:
+            _finalize_unit_step_results(
+                view,
+                record,
+                (),
+                effective_scoped,
+                unit_state,
+                default_footprint=Footprint(),
+                record_target_verdicts=record_target_verdicts,
+            )
+            if not unit_state.get("skipped_fps"):
+                mark_unit_skipped()
+            return Footprint()
+
     allowed_tools = (
         _extension_allowed_tools(
-            view.root, record.extension, record.tools, scoped_packages=scoped
+            view.root,
+            record.extension,
+            record.tools,
+            scoped_packages=effective_scoped,
         )
         if record.extension
         else None
@@ -1681,7 +2302,7 @@ def invoke_step_body(
         extension=record.extension,
         allowed_tools=allowed_tools,
         offline=view.offline,
-        scoped_packages=scoped,
+        scoped_packages=effective_scoped,
     ) as host:
         if not is_sdk_step:
             body(view)
@@ -1696,11 +2317,13 @@ def invoke_step_body(
         cfg["shard"] = {"index": view.shard.index, "count": view.shard.count}
         cfg["selection"] = list(view.selection)
         cfg["scoped_packages"] = [
-            package_to_info(view.root, p).to_data() for p in scoped
+            package_to_info(view.root, p).to_data() for p in effective_scoped
         ]
         cfg["all_packages"] = [
             package_to_info(view.root, p).to_data() for p in view.packages
         ]
+        if unit_state.get("durations"):
+            cfg["durations"] = dict(unit_state["durations"])
 
         phase_inputs: dict[str, Any] = {}
         for key in record.reads:
@@ -1712,7 +2335,14 @@ def invoke_step_body(
             if view.package is not None and view.selection
             else view.files
         )
-        units = tuple(p.path for p in scoped) if record.scope != PACKAGE else (target,)
+        if precomputed_units is not None:
+            units = precomputed_units
+        else:
+            units = (
+                tuple(p.path for p in effective_scoped)
+                if record.scope != PACKAGE
+                else (target,)
+            )
         step_input = StepInput(
             target=target,
             units=units,
@@ -1746,6 +2376,7 @@ def invoke_step_body(
         except SdkError as err:
             fail(f"{record.name}: {err}")
 
+        host_fp = host.recorder.to_footprint()
         _apply_step_return(
             view,
             record,
@@ -1753,8 +2384,11 @@ def invoke_step_body(
             mark_unit_skipped=mark_unit_skipped,
             record_target_verdicts=record_target_verdicts,
             leave_leg_file=leave_leg_file,
+            suites=effective_scoped,
+            unit_state=unit_state,
+            default_footprint=host_fp,
         )
-        return host.recorder.to_footprint()
+        return host_fp
 
 
 def _apply_provided_values(
@@ -1784,6 +2418,343 @@ def _apply_provided_values(
             view.provide(key, val)
 
 
+def _persist_unit_parts(
+    root: Path,
+    results: Sequence[UnitResult],
+    *,
+    unit_keys: Mapping[str, str],
+    run: Any,
+) -> None:
+    """Store CBOR `UnitResult.parts`: Strongroom at a desk, the leg spool in CI."""
+    from livery.workshop._proved_backend import (
+        PartEnvelope,
+        StrongroomProvedBackend,
+        decode_part_cbor,
+    )
+    from livery.workshop._scope import leg_scope
+
+    has_parts = any(bool(res.parts) for res in results)
+    if not has_parts:
+        return
+
+    by_ns: dict[str, dict[str, dict[str, Any]]] = {}
+    facts_by_ns: dict[str, dict[str, Any]] = {}
+    envelopes_by_ns: dict[str, list[PartEnvelope]] = {}
+    blobs_by_ns: dict[str, dict[str, bytes]] = {}
+    item_keys_by_ns: dict[str, dict[str, str]] = {}
+
+    head_sha = ""
+    if run is not None:
+        head_sha = str(getattr(run, "head_sha", "") or "")
+        if not head_sha:
+            with contextlib.suppress(Exception):
+                head_sha = git.head_sha(root)
+
+    for res in results:
+        if not res.parts or res.status == "skipped":
+            continue
+        v_key = unit_keys.get(res.unit, "")
+        for ns, raw_part in res.parts.items():
+            decoded = decode_part_cbor(raw_part)
+            part_facts: dict[str, Any] = {}
+            blob_refs: tuple[str, ...] = ()
+            if (
+                isinstance(decoded, Mapping)
+                and "parts" in decoded
+                and isinstance(decoded.get("parts"), list)
+            ):
+                entry_parts = list(decoded["parts"])
+                raw_f = decoded.get("facts")
+                if isinstance(raw_f, Mapping):
+                    part_facts = {str(fk): fv for fk, fv in raw_f.items()}
+                    blob_refs = tuple(sorted(part_facts))
+                eff_key = str(decoded.get("closure") or v_key or "unkeyed")
+                unit_entry: dict[str, Any] = {
+                    "unit": res.unit,
+                    "closure": eff_key,
+                    "key": eff_key,
+                    "run": str(getattr(run, "run_id", "") or "")
+                    if run is not None
+                    else "",
+                    "sha": head_sha,
+                    "parts": entry_parts,
+                }
+            else:
+                eff_key = v_key or "unkeyed"
+                entry_parts = (
+                    [dict(p) for p in decoded if isinstance(p, Mapping)]
+                    if isinstance(decoded, list)
+                    else ([dict(decoded)] if isinstance(decoded, Mapping) else [])
+                )
+                unit_entry = {
+                    "unit": res.unit,
+                    "closure": eff_key,
+                    "key": eff_key,
+                    "run": str(getattr(run, "run_id", "") or "")
+                    if run is not None
+                    else "",
+                    "sha": head_sha,
+                    "parts": entry_parts if entry_parts else [],
+                    "payload": decoded,
+                }
+
+            by_ns.setdefault(ns, {})[res.unit] = unit_entry
+            if part_facts:
+                ns_f = facts_by_ns.setdefault(ns, {})
+                ns_b = blobs_by_ns.setdefault(ns, {})
+                for fk, fv in part_facts.items():
+                    ns_f.setdefault(fk, fv)
+                    ns_b.setdefault(
+                        f"facts/{fk}.json",
+                        json.dumps(fv, sort_keys=True, separators=(",", ":")).encode(
+                            "utf-8"
+                        ),
+                    )
+            if v_key:
+                item_keys_by_ns.setdefault(ns, {})[res.unit] = v_key
+            envelopes_by_ns.setdefault(ns, []).append(
+                PartEnvelope(
+                    namespace=ns,
+                    unit=res.unit,
+                    key=eff_key,
+                    payload=unit_entry,
+                    blob_refs=tuple(f"facts/{fk}.json" for fk in blob_refs),
+                    run=str(getattr(run, "run_id", "") or "")
+                    if run is not None
+                    else "",
+                    sha=head_sha,
+                )
+            )
+
+    if run is None:
+        if (root / ".git").exists():
+            sr = StrongroomProvedBackend.for_checkout(root)
+            for ns, envs in sorted(envelopes_by_ns.items()):
+                sr.put_parts(
+                    ns,
+                    envs,
+                    blobs=blobs_by_ns.get(ns),
+                    base="main",
+                    leg="local",
+                )
+        return
+
+    marker = leg_scope(root)
+    active_leg = marker.leg or str(getattr(run, "leg", "") or "")
+    for ns, entries in sorted(by_ns.items()):
+        spool_leg_unit_parts_cbor(
+            root,
+            ns,
+            entries,
+            facts=facts_by_ns.get(ns),
+            blobs=blobs_by_ns.get(ns),
+            item_keys=item_keys_by_ns.get(ns),
+            leg=active_leg,
+            scope=marker.scope,
+            packages=marker.packages,
+            run_id=str(getattr(run, "run_id", "") or ""),
+            forge=str(getattr(run, "forge", "") or ""),
+        )
+
+
+def _finalize_unit_step_results(
+    view: PhaseContext,
+    record: StepRecord,
+    results: Sequence[UnitResult],
+    suites: Sequence[Package],
+    unit_state: Mapping[str, Any],
+    *,
+    default_footprint: Footprint,
+    record_target_verdicts: Callable[[Mapping[str, str]], None],
+) -> list[str]:
+    """Persist what *results* recorded: footprints, escapes, durations and parts."""
+    from livery.workshop._ci_context import ci_run
+    from livery.workshop._footprint import Footprint
+    from livery.workshop._proved import (
+        detect_item_escapes,
+        proved_unit_keys,
+        record_escapes,
+        record_item_observations,
+        record_ran_items,
+        record_selection_measure,
+    )
+    from livery.workshop._steps import UNIT
+
+    run = ci_run()
+    is_sub_unit = bool(unit_state.get("is_sub_unit"))
+    skipped_fps: dict[str, str] = dict(unit_state.get("skipped_fps") or {})
+    selection_obj = unit_state.get("selection")
+    is_scheduled = bool(unit_state.get("is_scheduled"))
+
+    failures: list[str] = []
+    ran_fps: dict[str, str] = {}
+    to_record: list[tuple[str, str, Footprint]] = []
+    durations_sec: dict[str, float] = {}
+    red_units: list[str] = []
+
+    for res in results:
+        if res.duration_ms > 0:
+            durations_sec[res.unit] = round(res.duration_ms / 1000.0, 3)
+        fp_obj = _footprint_from_reads_meta(res.reads)
+        if (
+            fp_obj is None
+            and is_sub_unit
+            and len(results) == 1
+            and default_footprint != Footprint()
+        ):
+            fp_obj = default_footprint
+        disable_rec = bool(res.reads.get("disable_recording"))
+        repeat_verdicts = res.reads.get("repeat_verdicts")
+        if res.status == "failed":
+            red_units.append(res.unit)
+            failures.append(res.message or f"{record.name} failed on {res.unit}")
+        if is_sub_unit:
+            if res.status == "skipped" or fp_obj is None:
+                ran_fps[res.unit] = ""
+            else:
+                fp_hex = (
+                    ""
+                    if fp_obj.unrecorded and not fp_obj.fallback_fingerprint
+                    else fp_obj.fingerprint()
+                )
+                ran_fps[res.unit] = fp_hex
+                if not disable_rec and not bool(res.reads.get("already_recorded")):
+                    if isinstance(repeat_verdicts, (list, tuple)) and repeat_verdicts:
+                        for r_verd in repeat_verdicts:
+                            to_record.append((res.unit, str(r_verd), fp_obj))
+                    else:
+                        v_str = "red" if res.status == "failed" else "green"
+                        to_record.append((res.unit, v_str, fp_obj))
+
+    if is_sub_unit and is_scheduled and selection_obj is not None and red_units:
+        escapes = detect_item_escapes(
+            view.root,
+            step=record.name,
+            selection=selection_obj,
+            red_items=red_units,
+            packages=suites,
+        )
+        if escapes:
+            esc_by_item = {esc.item: esc for esc in escapes}
+            record_escapes(view.root, escapes, local=run is None)
+            for esc in escapes:
+                changed = ", ".join(esc.changed_files) or "(unknown)"
+                print(
+                    f"  ESCAPE: {esc.unit} proved green but failed on scheduled"
+                    f" audit (changed: {changed}); putting {esc.package} back to"
+                    " whole runs"
+                )
+
+            def described(res: UnitResult) -> str:
+                escape = esc_by_item.get(res.unit)
+                if escape is None:
+                    return res.message or f"{record.name} failed on {res.unit}"
+                changed = ", ".join(escape.changed_files) or "unknown"
+                return f"{res.unit} (ESCAPE: changed {changed})"
+
+            failures = [described(res) for res in results if res.status == "failed"]
+
+    if to_record:
+        why = record_item_observations(
+            view.root, record.name, to_record, local=run is None
+        )
+        if why and "not a git repository" not in why:
+            print(f"  proved (items): {why}")
+
+    if is_sub_unit and record.phase == "test" and (ran_fps or skipped_fps):
+        record_ran_items(
+            view.root,
+            ran=ran_fps,
+            skipped=skipped_fps,
+            narrowed=bool(skipped_fps),
+        )
+
+    if (
+        is_sub_unit
+        and run is not None
+        and selection_obj is not None
+        and not is_scheduled
+    ):
+        record_selection_measure(
+            view.root,
+            run=run,
+            selection=selection_obj,
+            durations=durations_sec,
+            step=record.name,
+            trigger=view.trigger,
+        )
+
+    if durations_sec and run is None and (view.root / ".git").exists():
+        from livery.workshop._proved_backend import StrongroomProvedBackend
+
+        with contextlib.suppress(Exception):
+            StrongroomProvedBackend.for_checkout(view.root).write_durations(
+                "local", durations_sec
+            )
+
+    # Resolve validity keys for any `UnitResult.parts`.
+    if any(bool(r.parts) for r in results):
+        part_unit_keys = dict(ran_fps)
+        pkg_units_needed = [
+            r.unit for r in results if r.parts and not part_unit_keys.get(r.unit)
+        ]
+        if pkg_units_needed:
+            computed = proved_unit_keys(
+                view.root, view.packages, pkg_units_needed, phase=record.phase
+            )
+            for u_p, k_p in computed.items():
+                if k_p:
+                    part_unit_keys[u_p] = k_p
+        _persist_unit_parts(view.root, results, unit_keys=part_unit_keys, run=run)
+
+    # Attribute verdicts to owning packages when units are sub-package items/harnesses,
+    # or directly when units are package paths.
+    if record.scope == UNIT and is_sub_unit:
+        per_pkg: dict[str, set[str]] = {}
+        res_by_unit = {r.unit: r.status for r in results}
+        all_cands: Sequence[str] = unit_state.get("all_candidates") or tuple(
+            r.unit for r in results
+        )
+        for cand in all_cands:
+            owner = _owner_suite_for_unit(cand, suites)
+            if owner is None:
+                continue
+            status = res_by_unit.get(cand)
+            if status is None:
+                v_pkg = "green" if cand in skipped_fps else "skipped"
+            elif status == "failed":
+                v_pkg = "red"
+            elif status == "skipped":
+                v_pkg = "skipped"
+            else:
+                v_pkg = "green"
+            per_pkg.setdefault(owner.path, set()).add(v_pkg)
+        pkg_verdicts: dict[str, str] = {}
+        for pkg_path, seen in per_pkg.items():
+            if "red" in seen:
+                pkg_verdicts[pkg_path] = "red"
+            elif "green" in seen:
+                pkg_verdicts[pkg_path] = "green"
+            else:
+                pkg_verdicts[pkg_path] = "skipped"
+        if pkg_verdicts:
+            record_target_verdicts(pkg_verdicts)
+    elif results and (
+        len(results) > 1 or (results[0].unit != "." and view.package is None)
+    ):
+        direct_verdicts = {
+            r.unit: (
+                "skipped"
+                if r.status == "skipped"
+                else ("red" if r.status == "failed" else "green")
+            )
+            for r in results
+        }
+        record_target_verdicts(direct_verdicts)
+
+    return failures
+
+
 def _apply_step_return(
     view: PhaseContext,
     record: StepRecord,
@@ -1792,7 +2763,12 @@ def _apply_step_return(
     mark_unit_skipped: Callable[[], None],
     record_target_verdicts: Callable[[Mapping[str, str]], None],
     leave_leg_file: Callable[[Path, str, Mapping[str, Any]], Any],
+    suites: Sequence[Package] = (),
+    unit_state: Mapping[str, Any] | None = None,
+    default_footprint: Footprint | None = None,
 ) -> None:
+    from livery.workshop._footprint import Footprint
+
     if raw_res is None:
         return
     if isinstance(raw_res, Mapping):
@@ -1821,11 +2797,20 @@ def _apply_step_return(
         return
 
     if not results:
-        mark_unit_skipped()
+        if unit_state and unit_state.get("is_sub_unit"):
+            _finalize_unit_step_results(
+                view,
+                record,
+                (),
+                suites,
+                unit_state,
+                default_footprint=default_footprint or Footprint(),
+                record_target_verdicts=record_target_verdicts,
+            )
+        if not (unit_state and unit_state.get("skipped_fps")):
+            mark_unit_skipped()
         return
 
-    verdicts: dict[str, str] = {}
-    failures: list[str] = []
     all_skipped = True
     for res in results:
         reads_meta = res.reads
@@ -1839,22 +2824,574 @@ def _apply_step_return(
             for fname, payload in reads_meta["leg_files"].items():
                 if isinstance(payload, Mapping):
                     leave_leg_file(view.root, str(fname), payload)
-        if res.status == "skipped":
-            verdicts[res.unit] = "skipped"
-        elif res.status == "failed":
+        if res.status != "skipped":
             all_skipped = False
-            verdicts[res.unit] = "red"
-            failures.append(res.message or f"{record.name} failed on {res.unit}")
-        else:
-            all_skipped = False
-            verdicts[res.unit] = "green"
 
-    if len(results) > 1 or (results[0].unit != "." and view.package is None):
-        record_target_verdicts(verdicts)
+    failures = _finalize_unit_step_results(
+        view,
+        record,
+        results,
+        suites or view.judged,
+        unit_state or {},
+        default_footprint=default_footprint or Footprint(),
+        record_target_verdicts=record_target_verdicts,
+    )
+    custom_fail = next(
+        (
+            str(res.reads["fail_message"])
+            for res in results
+            if isinstance(res.reads.get("fail_message"), str)
+            and res.reads["fail_message"]
+        ),
+        "",
+    )
+    if custom_fail:
+        fail(custom_fail)
     if failures:
         fail("\n".join(failures))
-    if all_skipped:
+    if all_skipped and not (unit_state and unit_state.get("skipped_fps")):
         mark_unit_skipped()
+
+
+def _handle_workshop_parts_query(
+    root: Path, query: str, spec: Mapping[str, Any]
+) -> Any:
+    """Host-supplied compact CBOR `proved-parts` & folded leg parts operations."""
+    from livery.strongroom import cbor
+    from livery.workshop._ci_context import state_store
+    from livery.workshop._contract import CONTRACT
+    from livery.workshop._fold import PROVED_PARTS_SPOOL_FILE
+    from livery.workshop._metrics import (
+        LEG_SPOOL,
+        RUN_LEGS,
+        leave_leg_cbor,
+        read_leg_cbor,
+        run_leg_dirs,
+    )
+    from livery.workshop._packages import discover_packages
+    from livery.workshop._proved import (
+        PROVED_PARTS,
+        proved_parts_prefixes,
+        proved_parts_series,
+        proved_unit_keys,
+        read_ran_items,
+    )
+    from livery.workshop._shard import (
+        platform_leg,
+        read_degraded_runners,
+        read_shard,
+        read_shard_plan,
+    )
+
+    op = query.removeprefix("workshop.parts:")
+    if op.startswith("prefixes:"):
+        rest = op.removeprefix("prefixes:")
+        ns, _, raw_bases = rest.partition(":")
+        bases = [b for b in raw_bases.split(",") if b]
+        return list(proved_parts_prefixes(ns, bases))
+    if op.startswith("ref:"):
+        rest = op.removeprefix("ref:")
+        ns, _, tail = rest.partition(":")
+        base, _, leg = tail.partition(":")
+        return proved_parts_series(ns, base or "main", leg).ref
+    if op == "unit-keys":
+        pkgs = discover_packages(root) if (root / CONTRACT).is_file() else ()
+        targets = [str(t) for t in spec.get("targets", ())]
+        phase = str(spec.get("phase") or "test")
+        return proved_unit_keys(root, pkgs, targets, phase=phase)
+    if op == "ran-items":
+        ran_state = read_ran_items(root)
+        return {
+            "ran": dict(ran_state.ran),
+            "skipped": dict(ran_state.skipped),
+            "narrowed": ran_state.narrowed,
+        }
+    if op == "shard-info":
+        rec, why = read_shard(root)
+        if why:
+            return {"error": why}
+        if rec is None:
+            return {"record": None}
+        return {
+            "record": {
+                "shard": {
+                    "index": rec.shard.index,
+                    "count": rec.shard.count,
+                    "first": rec.shard.first,
+                },
+                "suites": list(rec.suites),
+                "items": list(rec.items),
+            }
+        }
+    if op.startswith("plan-shards:"):
+        run_id = op.removeprefix("plan-shards:")
+        planned, why = read_shard_plan(root, run_id)
+        return {"shards": dict(planned) if planned else {}, "error": why}
+    if op.startswith("plan-degraded:"):
+        rest = op.removeprefix("plan-degraded:")
+        run_id, _, exp_tree = rest.partition(":")
+        deg, why = read_degraded_runners(root, run_id, expected_tree=exp_tree)
+        return {"runners": list(deg), "error": why}
+    if op.startswith("discover-units"):
+        phase = op.partition(":")[2] or "test"
+        leg = str(spec.get("leg") or "")
+        pkgs = discover_packages(root) if (root / CONTRACT).is_file() else ()
+        from livery.workshop._packages import workspace_suite
+
+        ws_s = workspace_suite(root)
+        suites = (*pkgs, ws_s) if ws_s is not None else pkgs
+        raw_map = discover_step_units_map(root, suites, phase=phase, leg=leg)
+        return {
+            step: {sp: list(items) for sp, items in by_s.items()}
+            for step, by_s in raw_map.items()
+        }
+    if op.startswith("spooled-leg:"):
+        ns = op.removeprefix("spooled-leg:")
+        spool_path = root / LEG_SPOOL / PROVED_PARTS_SPOOL_FILE
+        if not spool_path.is_file():
+            return None
+        with contextlib.suppress(OSError, ValueError):
+            doc = cbor.decode(spool_path.read_bytes())
+            if isinstance(doc, Mapping):
+                ns_map = doc.get("namespaces")
+                if isinstance(ns_map, Mapping) and ns in ns_map:
+                    return ns_map[ns]
+        return None
+    if op.startswith("leave-leg-cbor-doc:"):
+        leave_leg_cbor(root, op.removeprefix("leave-leg-cbor-doc:"), spec)
+        return True
+    if op.startswith("run-legs:"):
+        ns = op.removeprefix("run-legs:")
+        cbor_fname = f"{ns}.cbor"
+        out_legs: list[dict[str, Any]] = []
+        for slug, leg_dir in run_leg_dirs(root):
+            if slug == "static":
+                continue
+            # 1. Dedicated compact CBOR file (<ns>.cbor).
+            if (leg_dir / cbor_fname).is_file():
+                found_cbor, why = read_leg_cbor(leg_dir, cbor_fname)
+                out_legs.append(
+                    {"slug": slug, "data": found_cbor, "why": why, "format": "cbor"}
+                )
+                continue
+            # 2. Engine-folded multi-namespace proved-parts.cbor.
+            if (leg_dir / PROVED_PARTS_SPOOL_FILE).is_file():
+                found_pp, why = read_leg_cbor(leg_dir, PROVED_PARTS_SPOOL_FILE)
+                if why:
+                    out_legs.append({"slug": slug, "data": None, "why": why})
+                    continue
+                if found_pp is not None:
+                    ns_map = found_pp.get("namespaces")
+                    if isinstance(ns_map, Mapping) and isinstance(
+                        ns_map.get(ns), Mapping
+                    ):
+                        ns_doc = dict(ns_map[ns])
+                        merged_doc = {
+                            "leg": found_pp.get("leg", ""),
+                            "scope": found_pp.get("scope", ""),
+                            "packages": found_pp.get("packages", []),
+                            "run": found_pp.get("run", ""),
+                            "forge": found_pp.get("forge", ""),
+                            **ns_doc,
+                        }
+                        out_legs.append(
+                            {
+                                "slug": slug,
+                                "data": merged_doc,
+                                "why": "",
+                                "format": "cbor",
+                            }
+                        )
+                        continue
+            out_legs.append(
+                {
+                    "slug": slug,
+                    "data": None,
+                    "why": f"{RUN_LEGS}/{slug} carries no {cbor_fname}",
+                }
+            )
+        return out_legs
+    if op == "read-tree":
+        ns = str(spec["namespace"])
+        base = str(spec["base"])
+        leg = platform_leg(str(spec["leg"]))
+        mode = str(spec.get("mode") or "all")
+        names_filter = {str(x) for x in (spec.get("names") or ())}
+        series = PROVED_PARTS.series(
+            git.slug(ns),
+            "main" if base == "main" else git.slug(base),
+            git.slug(leg),
+        )
+        store = state_store(root)
+        cbor_or_json = (".cbor", ".json")
+        selectors: dict[str, Callable[[str], bool]] = {
+            "names": lambda name: name in names_filter,
+            "rollups": lambda name: (
+                name.startswith("rollups/") and name.endswith(cbor_or_json)
+            ),
+            "current": lambda name: (
+                "/" not in name and name.count(".") == 1 and name.endswith(cbor_or_json)
+            ),
+        }
+        found = git.read_bytes(store, series.ref, only=selectors.get(mode))
+        if found.failed:
+            return {"failed": True, "reason": found.reason}
+        if found.files is None:
+            return {"failed": False, "files": {}, "when": "", "unread": []}
+        import base64
+
+        loaded_set = set(found.files)
+        unread = sorted(f for f in (found.names or ()) if f not in loaded_set)
+        encoded_files = {
+            fname: base64.b64encode(raw_b).decode("ascii")
+            for fname, raw_b in found.files.items()
+        }
+        ref_when = ""
+        if found.sha:
+            with contextlib.suppress(Exception):
+                ref_when = git.run(
+                    store.root, "log", "-1", "--format=%cI", found.sha
+                ).strip()
+        return {
+            "failed": False,
+            "files": encoded_files,
+            "when": ref_when,
+            "unread": unread,
+        }
+    if op == "write-tree":
+        import base64
+
+        ns = str(spec["namespace"])
+        base = str(spec["base"])
+        leg = platform_leg(str(spec["leg"]))
+        series = PROVED_PARTS.series(
+            git.slug(ns),
+            "main" if base == "main" else git.slug(base),
+            git.slug(leg),
+        )
+        store = state_store(root)
+        raw_files: dict[str, str | bytes] = {
+            str(fname): base64.b64decode(str(b64).encode("ascii"))
+            for fname, b64 in (spec.get("files") or {}).items()
+        }
+        removed = [str(r) for r in (spec.get("remove") or ())]
+        msg = str(spec.get("message") or f"proved-parts({ns})")
+        return git.put(store, series.ref, raw_files, remove=removed, message=msg)
+    if op == "leave-ratchet":
+        from livery.workshop._proved import leave_ratchet_series
+
+        leave_ratchet_series(
+            root,
+            str(spec["series"]),
+            {str(k): dict(v) for k, v in (spec.get("candidates") or {}).items()},
+        )
+        return True
+    if op == "leg-suites":
+        from livery.workshop._packages import workspace_suite
+        from livery.workshop._runners import filter_packages_for_leg, suite_runs_on_leg
+        from livery.workshop._steps import tested
+
+        leg_val = str(spec.get("leg") or "")
+        include_routes = bool(spec.get("include_test_routes", True))
+        wanted_paths = {str(p) for p in (spec.get("suites") or ())}
+        pkgs = discover_packages(root) if (root / CONTRACT).is_file() else ()
+        suites_in = tuple(p for p in pkgs if p.path in wanted_paths)
+        ws_u = workspace_suite(root)
+        own_tested = tested((ws_u,)) if ws_u is not None else ()
+        if not leg_val:
+            return {
+                "kept": [p.path for p in suites_in],
+                "own_tests": [u.path for u in own_tested],
+                "suite_runs_on_leg": True,
+            }
+        kept_pkgs = filter_packages_for_leg(
+            root, suites_in, leg=leg_val, include_test_routes=include_routes
+        )
+        ws_runs = suite_runs_on_leg(root, leg=leg_val)
+        return {
+            "kept": [p.path for p in kept_pkgs],
+            "own_tests": [u.path for u in own_tested] if ws_runs else [],
+            "suite_runs_on_leg": ws_runs,
+        }
+    if op == "runner-info":
+        from livery.workshop._contract import read_contract
+        from livery.workshop._runners import (
+            package_all_runners,
+            targeted_optional_runners,
+        )
+
+        pkgs = discover_packages(root) if (root / CONTRACT).is_file() else ()
+        ci_cfg = (
+            (read_contract(root).get("ci") or {}) if (root / CONTRACT).is_file() else {}
+        )
+        ci_tbl = ci_cfg if isinstance(ci_cfg, Mapping) else {}
+        return {
+            "targeted_optional": list(targeted_optional_runners(root, pkgs)),
+            "package_runners": {
+                p.path: list(package_all_runners(p, ci_tbl)) for p in pkgs
+            },
+        }
+    raise SdkError(f"unknown workshop.parts operation {op!r}", code="invalid_payload")
+
+
+def _handle_workshop_unit_ops_query(
+    root: Path, query: str, spec: Mapping[str, Any]
+) -> Any:
+    """Host-supplied unit execution, selection, footprint, and escape operations."""
+    from livery.workshop._ci_context import ci_run, state_store
+    from livery.workshop._contract import CONTRACT
+    from livery.workshop._env_tasks import test_item_env
+    from livery.workshop._footprint import Footprint
+    from livery.workshop._graph import build_repository_graph, unit_test_reach
+    from livery.workshop._packages import (
+        WORKSPACE_TESTS,
+        discover_packages,
+        workspace_suite,
+    )
+    from livery.workshop._phases import active_step_env
+    from livery.workshop._plan import read_run_plan
+    from livery.workshop._proved import (
+        ItemSelection,
+        active_escaped_packages,
+        detect_item_escapes,
+        head_tree_id,
+        item_selection_disabled,
+        native_tool_versions_for,
+        record_escapes,
+        record_item_observations,
+        record_ran_items,
+        record_selection_measure,
+        shadow_select_items,
+        unrecorded_fallback_fingerprint,
+        unrecorded_fallback_mode,
+    )
+    from livery.workshop._shard import checkout_time, platform_leg, read_durations
+
+    def _all_suites() -> tuple[Package, ...]:
+        pkgs: tuple[Package, ...] = ()
+        if (root / "packages").is_dir() or (root / CONTRACT).is_file():
+            with contextlib.suppress(ValueError, OSError):
+                pkgs = discover_packages(root)
+        ws_s = None
+        with contextlib.suppress(ValueError, OSError):
+            ws_s = workspace_suite(root)
+        return (*pkgs, ws_s) if ws_s is not None else pkgs
+
+    def _opt_store(spec: Mapping[str, Any]) -> git.StateStore | None:
+        raw_sr = spec.get("store_root")
+        return state_store(Path(str(raw_sr))) if raw_sr else None
+
+    op = query.removeprefix("workshop.unit-ops:")
+    if op == "step-env":
+        cur = active_step_env()
+        return dict(cur) if cur is not None else None
+    if op == "item-env":
+        pkg_dir = Path(str(spec["pkg_dir"])) if spec.get("pkg_dir") else None
+        return test_item_env(
+            root,
+            {str(k): str(v) for k, v in (spec.get("base_env") or {}).items()},
+            declared_env=tuple(str(x) for x in (spec.get("declared_env") or ())),
+            pkg_dir=pkg_dir,
+        )
+    if op == "tool-versions":
+        tools = [str(x) for x in (spec.get("tools") or ())]
+        return dict(native_tool_versions_for(root, tools))
+    if op == "fallback-mode":
+        return unrecorded_fallback_mode(root)
+    if op == "fallback-fp":
+        suites = _all_suites()
+        return unrecorded_fallback_fingerprint(
+            root,
+            str(spec["item"]),
+            mode=str(spec.get("mode") or "closure"),
+            packages=suites,
+        )
+    if op == "selection-disabled":
+        return item_selection_disabled(
+            {str(k): str(v) for k, v in (spec.get("env") or {}).items()}
+        )
+    if op == "unit-reach":
+        suites = _all_suites()
+        members = tuple(p for p in suites if p.path != WORKSPACE_TESTS)
+        if not (root / CONTRACT).is_file() or not members:
+            return {"workspace_reach": [], "by_owner": {}}
+        full_graph = build_repository_graph(root, members)
+        return {
+            "workspace_reach": sorted(full_graph.nodes),
+            "by_owner": {
+                p.path: sorted(unit_test_reach(full_graph, p)) for p in members
+            },
+        }
+    if op == "durations":
+        run = ci_run()
+        if run is None or not run.leg:
+            return {"durations": {}, "head": 0.0, "rows": [], "why": ""}
+        run_plan, _ = read_run_plan(root, run.run_id, expected_tree=head_tree_id(root))
+        lp = run_plan.legs.get(platform_leg(run.leg)) if run_plan is not None else None
+        if lp is not None and lp.durations_loaded:
+            return {
+                "durations": dict(lp.durations),
+                "head": lp.duration_head,
+                "rows": list(lp.duration_rows),
+                "why": "",
+            }
+        loaded, head, rows, why = read_durations(
+            root, run.leg, before=checkout_time(root)
+        )
+        return {
+            "durations": dict(loaded),
+            "head": head,
+            "rows": list(rows),
+            "why": why,
+        }
+    if op == "select-items":
+        ordered = tuple(str(x) for x in (spec.get("items") or ()))
+        step_name = str(spec.get("step") or "")
+        is_audit = bool(spec.get("audit", False))
+        fb_mode = str(spec.get("fallback_mode") or unrecorded_fallback_mode(root))
+        store = _opt_store(spec)
+        suites = _all_suites()
+        active_run = ci_run()
+        if not is_audit and active_run is not None and active_run.leg:
+            run_plan, _ = read_run_plan(
+                root, active_run.run_id, expected_tree=head_tree_id(root)
+            )
+            if run_plan is not None:
+                lp = run_plan.legs.get(platform_leg(active_run.leg))
+                if lp is not None and step_name in lp.selected_items:
+                    sel_set = set(lp.selected_items[step_name])
+                    sel_items = [it for it in ordered if it in sel_set]
+                    skip_items = [it for it in ordered if it not in sel_set]
+                    fps = dict(lp.skipped_fingerprints.get(step_name, {}))
+                    reasons = {
+                        it: ("proved" if it in skip_items else "planned")
+                        for it in ordered
+                    }
+                    return {
+                        "selected": sel_items,
+                        "skipped": skip_items,
+                        "reasons": reasons,
+                        "fingerprints": fps,
+                        "escaped_packages": sorted(run_plan.escaped_packages),
+                        "used_plan": True,
+                        "why": "",
+                    }
+        bound = None
+        if active_run is not None and active_run.shard.count > 1:
+            with contextlib.suppress(git.GitError):
+                bound = checkout_time(root)
+        sel, shadow_why = shadow_select_items(
+            root,
+            ordered,
+            step=step_name,
+            run=active_run,
+            store=store,
+            before=bound,
+            unrecorded_fallback=fb_mode,
+            packages=suites,
+        )
+        if shadow_why:
+            return {"why": shadow_why}
+        esc_pkgs, _ = active_escaped_packages(root, store=store)
+        return {
+            "selected": list(sel.selected),
+            "skipped": list(sel.skipped),
+            "reasons": dict(sel.reasons),
+            "fingerprints": dict(sel.fingerprints),
+            "escaped_packages": sorted(esc_pkgs),
+            "used_plan": False,
+            "why": "",
+        }
+    if op == "record-observations":
+        store = _opt_store(spec)
+        step_name = str(spec["step"])
+        is_local = bool(spec.get("local", False))
+        entries = [
+            (
+                str(entry["unit"]),
+                str(entry["verdict"]),
+                Footprint.from_dict(entry["footprint"]),
+            )
+            for entry in (spec.get("items") or ())
+        ]
+        return record_item_observations(
+            root, step_name, entries, local=is_local, store=store
+        )
+    if op == "record-ran-items":
+        record_ran_items(
+            root,
+            ran={str(k): str(v) for k, v in (spec.get("ran") or {}).items()}
+            if "ran" in spec
+            else None,
+            skipped={str(k): str(v) for k, v in (spec.get("skipped") or {}).items()}
+            if "skipped" in spec
+            else None,
+            narrowed=bool(spec.get("narrowed")),
+        )
+        return True
+    if op == "detect-record-escapes":
+        store = _opt_store(spec)
+        raw_sel = spec["selection"]
+        sel_obj = ItemSelection(
+            selected=tuple(str(x) for x in (raw_sel.get("selected") or ())),
+            skipped=tuple(str(x) for x in (raw_sel.get("skipped") or ())),
+            reasons={str(k): str(v) for k, v in (raw_sel.get("reasons") or {}).items()},
+            fingerprints={
+                str(k): str(v) for k, v in (raw_sel.get("fingerprints") or {}).items()
+            },
+        )
+        escapes = detect_item_escapes(
+            root,
+            step=str(spec["step"]),
+            selection=sel_obj,
+            red_items=[str(x) for x in (spec.get("red_items") or ())],
+            packages=_all_suites(),
+            store=store,
+        )
+        esc_why = ""
+        if escapes:
+            esc_why = record_escapes(
+                root, escapes, local=bool(spec.get("local", False)), store=store
+            )
+        return {
+            "escapes": [
+                {
+                    "unit": esc.unit,
+                    "item": esc.item,
+                    "package": esc.package,
+                    "changed_files": list(esc.changed_files),
+                }
+                for esc in escapes
+            ],
+            "why": esc_why,
+        }
+    if op == "record-measure":
+        active_run = ci_run()
+        if active_run is None:
+            return ""
+        store = _opt_store(spec)
+        raw_sel = spec["selection"]
+        sel_obj = ItemSelection(
+            selected=tuple(str(x) for x in (raw_sel.get("selected") or ())),
+            skipped=tuple(str(x) for x in (raw_sel.get("skipped") or ())),
+            reasons={str(k): str(v) for k, v in (raw_sel.get("reasons") or {}).items()},
+            fingerprints={
+                str(k): str(v) for k, v in (raw_sel.get("fingerprints") or {}).items()
+            },
+        )
+        return record_selection_measure(
+            root,
+            run=active_run,
+            selection=sel_obj,
+            durations={
+                str(k): float(v) for k, v in (spec.get("durations") or {}).items()
+            },
+            step=str(spec["step"]),
+            store=store,
+        )
+    raise SdkError(
+        f"unknown workshop.unit-ops operation {op!r}", code="invalid_payload"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3318,7 +4855,7 @@ def extension_for_task_handle(task_handle: object) -> str:
 
 @contextmanager
 def bind_for_cli_task(task_handle: object) -> Generator[None]:
-    """Bind [WorkshopSdkHost][] around Footman CLI tasks in a workspace."""
+    """Bind `WorkshopSdkHost` around Footman CLI tasks in a workspace."""
     from livery.workshop._extensions import workspace_root
 
     if is_host_bound():

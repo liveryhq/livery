@@ -47,6 +47,7 @@ class MemoryHost:
         answers: Mutable mapping of ``(query, normalized_target)`` to answers.
         exec_handler: Optional callback invoked for each ``exec_tool`` request.
         allowed_tools: Optional allowlist of tool names permitted in ``argv[0]``.
+        answer_payloads: Recorded ``(query, payload)`` pairs in call order.
         exec_requests: Recorded ``ExecRequest`` records in call order.
         logs: Recorded ``(level, message)`` pairs in call order.
         series: Nested ``{series: {row_key: row_dict}}`` in-memory series store.
@@ -95,6 +96,7 @@ class MemoryHost:
             for path, target in symlinks.items():
                 self.symlinks[_normalize_file_key(path)] = target
         self.answers: dict[tuple[str, str], Any] = {}
+        self.answer_payloads: list[tuple[str, dict[str, Any]]] = []
         if answers is not None:
             for (query, target), value in answers.items():
                 self.set_answer(query, value, target=target)
@@ -204,8 +206,19 @@ class MemoryHost:
 
         return tuple(entries[name] for name in sorted(entries))
 
-    def answer(self, query: str, target: str = ".") -> Any:
-        """Return the configured answer for ``(query, target)``, or ``None``."""
+    def answer(
+        self,
+        query: str,
+        target: str = ".",
+        *,
+        payload: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """Return the configured answer for ``(query, target)``, or ``None``.
+
+        A given *payload* is recorded in ``answer_payloads``.
+        """
+        if payload is not None:
+            self.answer_payloads.append((query, dict(payload)))
         norm_target = normalize_relpath(target)
         val = self.answers.get((query, norm_target))
         return _clone_cbor_value(val, context=f"answers[{query!r}]")

@@ -938,9 +938,17 @@ def read(root: Path, *, cap: int = 0) -> Balance:
     blob scans) alongside selection measures and the root contract's ``[ci]
     runners``, ``[ci] shards`` and ``[ci] shards-max``. *cap* is ``--max``,
     zero for the contract's cap. An unreadable series prints its reason
-    and proposes nothing; an empty one says so.
+    and proposes nothing; an empty one says so. Every series is read
+    through one listing of the store: a leg without a row is then absent
+    at no cost, where a live read asks the remote twice.
     """
     target_store = state_store(root)
+    with git.remote_snapshot(target_store):
+        return _read(root, target_store, cap=cap)
+
+
+def _read(root: Path, target_store: git.StateStore, *, cap: int) -> Balance:
+    """`read`'s answer from *target_store*."""
     target_runners = _target_runners_if_readable(root)
 
     def _enough_metrics(seen_rows: Sequence[git.Row]) -> bool:
@@ -1516,16 +1524,15 @@ def _affected_closures(packages: Sequence[Any]) -> dict[str, frozenset[str]]:
 
 def _count_suite_items(root: Path, pkg: Any) -> int:
     """Count selectable test items in *pkg*'s suite."""
-    from livery.workshop._queries import TEST_ITEMS, QueryError, answer
+    from livery.workshop._sdk_host import discover_step_units_map
 
-    try:
-        listers = answer(root, TEST_ITEMS)
-    except QueryError:
-        listers = {}
-    if listers:
+    by_step = discover_step_units_map(root, (pkg,), phase="test")
+    if by_step:
         seen: set[str] = set()
-        for _step_name, lister in sorted(listers.items()):
-            seen.update(lister(pkg))
+        for by_suite in by_step.values():
+            for item in by_suite.get(pkg.path, ()):
+                if item != pkg.path:
+                    seen.add(item)
         if seen:
             return len(seen)
     tests_dir = pkg.directory / "tests"
