@@ -1124,6 +1124,39 @@ def test_a_tree_rebuilt_at_one_version_installs_its_own_code(tmp_path: Path) -> 
     assert 'version = "0.1.0"\n' in (member / "pyproject.toml").read_text()
 
 
+def test_a_source_directory_named_build_is_in_the_wheel(tmp_path: Path) -> None:
+    # ``build`` and ``dist`` at the package's root are outputs and stay
+    # out of the copy; the same names inside ``src`` are source.
+    import zipfile
+
+    from livery.workshop._packages import discover_packages
+
+    skip_unless_installed("python")
+    _member(tmp_path, "probe")
+    member = tmp_path / "packages" / "probe"
+    with (member / "pyproject.toml").open("a") as handle:
+        handle.write(
+            'requires-python = ">=3.11"\n'
+            "[build-system]\n"
+            'requires = ["uv_build>=0.7"]\n'
+            'build-backend = "uv_build"\n'
+        )
+    for part in ("", "build", "dist"):
+        module = member / "src" / "livery_probe" / part / "__init__.py"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text("")
+    (package,) = discover_packages(tmp_path)
+    clean = _e2e.build_content_named(package, tmp_path, tmp_path / "clean")
+    with zipfile.ZipFile(clean) as wheel:
+        names = set(wheel.namelist())
+    assert {"livery_probe/build/__init__.py", "livery_probe/dist/__init__.py"} <= names
+    for output in ("build", "dist"):
+        (member / output).mkdir()
+        (member / output / "left-over.txt").write_text("an earlier build\n")
+    again = _e2e.build_content_named(package, tmp_path, tmp_path / "again")
+    assert again.name == clean.name
+
+
 def test_dev_pins_read_this_commits_newest_wheel(tmp_path: Path) -> None:
     for member in MEMBERS:
         _wheel(tmp_path, member, "0.2.0.dev96+feat.289.loop.9f8f0d0.20260907", age=60)

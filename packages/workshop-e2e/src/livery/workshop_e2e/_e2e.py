@@ -1130,12 +1130,11 @@ def build_content_named(package: Package, root: Path, out: Path) -> Path:
 
     import livery.tools as toolroom
 
-    skipped = shutil.ignore_patterns(
-        ".venv", "dist", "build", "__pycache__", "_docs", "*.egg-info"
-    )
     with tempfile.TemporaryDirectory() as scratch:
         copy = Path(scratch) / "copy" / package.member
-        shutil.copytree(package.directory, copy, ignore=skipped)
+        shutil.copytree(
+            package.directory, copy, ignore=_skips_outputs(package.directory)
+        )
         _stamp_content(replace(package, directory=copy), root)
         built = Path(scratch) / "built"
         toolroom.uv.opts(cwd=root, recorded=False)(
@@ -1144,6 +1143,24 @@ def build_content_named(package: Package, root: Path, out: Path) -> Path:
         (wheel,) = built.glob("*.whl")
         out.mkdir(parents=True, exist_ok=True)
         return Path(shutil.copy2(wheel, out / wheel.name))
+
+
+def _skips_outputs(directory: Path) -> Callable[[str, list[str]], set[str]]:
+    """A `shutil.copytree` filter that leaves out what builds and tools wrote.
+
+    ``build`` and ``dist`` are outputs only at the top of *directory*,
+    where the build tools write them. Deeper, they are source: a module
+    path may have a part named ``build``.
+    """
+    anywhere = shutil.ignore_patterns(".venv", "__pycache__", "_docs", "*.egg-info")
+
+    def skipped(folder: str, names: list[str]) -> set[str]:
+        found = set(anywhere(folder, names))
+        if Path(folder) == directory:
+            found |= {"build", "dist"} & set(names)
+        return found
+
+    return skipped
 
 
 def _stamp_content(package: Package, root: Path) -> None:
