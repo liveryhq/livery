@@ -18,25 +18,22 @@ from typing import Any
 from livery.extensions.pytest._guard import FLAG
 from livery.extensions.pytest._runner import collect_engine_unit_results
 from livery.footman import Failed
-from livery.workshop import (
+from livery.workshop_sdk import (
     WORKSPACE_TESTS,
     Edge,
     Package,
-    PhaseContext,
     Query,
-    answer,
-    contributions_for,
-    discover_packages,
-    scoped_packages,
-    step_option,
-    workspace_suite,
-)
-from livery.workshop_sdk import (
     StepInput,
     UnitResult,
-)
-from livery.workshop_sdk import (
-    answer as sdk_answer,
+    ask,
+    claimed_files,
+    contributions_for,
+    discover_packages,
+    packages_reached_by_tests,
+    scoped_packages,
+    step_option,
+    workspace_dir,
+    workspace_suite,
 )
 
 #: The name a workspace lists this extension by.
@@ -78,7 +75,7 @@ def _collected_dir(base: Path, prefix: str) -> tuple[str, ...]:
 
 def discover_pytest_units(step: StepInput) -> tuple[str, ...]:
     """Enumerate repository-relative pytest test files across scoped suites."""
-    root = Path(str(sdk_answer("workshop.workspace-dir")))
+    root = workspace_dir()
     raw_scoped = step.config.get("scoped_packages")
     found: list[str] = []
     for item in raw_scoped if isinstance(raw_scoped, list) else ():
@@ -166,12 +163,12 @@ def _owner_suite_path(unit: str, suites: Sequence[Package]) -> str | None:
 
 def judge_test(step: StepInput) -> tuple[UnitResult, ...] | UnitResult:
     """Run engine-selected pytest units via ``python.test.runner``."""
-    root = Path(str(sdk_answer("workshop.workspace-dir")))
+    root = workspace_dir()
     suites = _resolve_suites(root, step)
     if not suites:
         print(f"  {TEST}: no python package and no workspace tests to run")
         return UnitResult(unit=step.target, status="skipped")
-    run = answer(root, SUITE_RUNNER)
+    run = ask(root, SUITE_RUNNER)
     if run is None:
         print(
             f"  {TEST}: runs nothing; nothing answers {SUITE_RUNNER.name}, which"
@@ -270,38 +267,21 @@ def judge_test(step: StepInput) -> tuple[UnitResult, ...] | UnitResult:
     return UnitResult(unit=step.target, status="ok", reads={"already_recorded": True})
 
 
-def _claimed_example_files(ctx: PhaseContext, package: Package) -> tuple[str, ...]:
-    """Return absolute claimed example files for *package* when *ctx.files* is set."""
-    if not ctx.files:
-        return ()
-    entries = (ctx.catalogue or {}).get(package.path, ())
-    return tuple(
-        str(package.directory / rel)
-        for rel, cat in entries
-        if cat == "example" and Path(rel).suffix in (".py", ".pyi")
-    )
-
-
-def judge_examples(ctx: PhaseContext) -> None:
+def judge_examples(step: StepInput) -> UnitResult:
     """Run the documentation examples of each package the run reaches."""
-    packages = tuple(
-        package
-        for package in scoped_packages(ctx, EXAMPLES)
-        if not (
-            ctx.scoped
-            and package.path in ctx.tests
-            and package.path not in ctx.examples
-        )
-    )
-    if not packages:
-        return
-    run = answer(ctx.root, EXAMPLES_RUNNER)
-    for package in packages:
-        if run is None:
+    root = workspace_dir()
+    left_out = packages_reached_by_tests()
+    packages = tuple(p for p in scoped_packages() if p.path not in left_out)
+    run = ask(root, EXAMPLES_RUNNER) if packages else None
+    if run is None:
+        for package in packages:
             print(
                 f"  examples: {package.path} skips (nothing answers"
                 f" {EXAMPLES_RUNNER.name})"
             )
-            continue
-        named = _claimed_example_files(ctx, package)
-        run(package, ctx.root, named, ("-p", EXAMPLES_PLUGIN, FLAG, *ctx.arguments))
+        return UnitResult(unit=step.target, status="skipped")
+    arguments = tuple(str(word) for word in step.config.get("arguments", ()))
+    for package in packages:
+        named = tuple(str(path) for path in claimed_files(package))
+        run(package, root, named, ("-p", EXAMPLES_PLUGIN, FLAG, *arguments))
+    return UnitResult(unit=step.target, status="ok")

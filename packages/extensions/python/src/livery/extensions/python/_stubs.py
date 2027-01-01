@@ -11,19 +11,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from livery.footman import Failed, fail, prog
-from livery.toolroom import (
-    CatalogueError,
-    LockError,
-    Stubbed,
-    TableError,
-    check_target_stubs,
-    parse_stub_targets,
-    read_table,
-    target_stubs_current,
-    write_target_stubs,
+from livery.footman import Failed, prog
+from livery.workshop_sdk import (
+    ToolStubs,
+    check_tool_stubs,
+    tool_stub_directory,
+    tool_stubs_current,
+    write_tool_stubs,
 )
-from livery.workshop import store_home
 
 TYPINGS = "typings"
 """Default directory under the repository root holding Python tool stubs."""
@@ -34,7 +29,6 @@ TYPINGS_PACKAGE = ("livery", "tools_stubs")
 __all__ = [
     "TYPINGS",
     "TYPINGS_PACKAGE",
-    "Stubbed",
     "check_hooks",
     "check_stubs",
     "current_hooks",
@@ -49,16 +43,13 @@ __all__ = [
 ]
 
 
+#: The language the stubs are written in.
+LANGUAGE = "python"
+
+
 def _python_stubs_dir_rel(root: Path) -> str:
-    """Return the configured Python stub directory, or ``TYPINGS`` when unset."""
-    try:
-        table = read_table(root)
-        targets = parse_stub_targets(table)
-    except TableError:
-        return TYPINGS
-    if "python" in targets:
-        return targets["python"]
-    return TYPINGS
+    """The configured Python stub directory; empty when stubs are turned off."""
+    return tool_stub_directory(root, LANGUAGE, default=TYPINGS)
 
 
 def typings_dir(root: Path) -> Path:
@@ -88,23 +79,18 @@ def stubs_present(root: Path) -> int:
     return sum(1 for path in directory.glob("*.pyi") if path.stem != "__init__")
 
 
-def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
+def write_stubs(root: Path, *, offline: bool = False) -> ToolStubs:
     """Write the `.pyi` stubs of the locked tools for the Python target."""
-    banner = (
-        f"Rendered by `{prog()} toolroom.restub`: the handles this workspace\n"
-        "locks. Do not edit by hand."
+    return write_tool_stubs(
+        root,
+        LANGUAGE,
+        default=TYPINGS,
+        banner=(
+            f"Rendered by `{prog()} toolroom.restub`: the handles this workspace\n"
+            "locks. Do not edit by hand."
+        ),
+        offline=offline,
     )
-    try:
-        return write_target_stubs(
-            root,
-            "python",
-            home=store_home(),
-            default_dir=TYPINGS,
-            offline=offline,
-            banner=banner,
-        )
-    except (TableError, LockError, CatalogueError) as error:
-        fail(str(error))
 
 
 def stub_lines(root: Path, *, offline: bool = False, strict: bool = True) -> list[str]:
@@ -133,7 +119,7 @@ def stub_lines(root: Path, *, offline: bool = False, strict: bool = True) -> lis
 
 def check_stubs(root: Path) -> tuple[list[str], list[str]]:
     """Verify Python stubs for `fm env.check`; returns ``(ok_lines, problems)``."""
-    held, out_rel, problem = check_target_stubs(root, "python", default_dir=TYPINGS)
+    held, out_rel, problem = check_tool_stubs(root, LANGUAGE, default=TYPINGS)
     if not out_rel:
         return [], []
     if problem:
@@ -146,7 +132,7 @@ def check_stubs(root: Path) -> tuple[list[str], list[str]]:
 
 def stubs_current(root: Path) -> str:
     """Return why Python stubs are missing for this host's lock, or empty if current."""
-    return target_stubs_current(root, "python", default_dir=TYPINGS)
+    return tool_stubs_current(root, LANGUAGE, default=TYPINGS)
 
 
 def post_sync_hooks(

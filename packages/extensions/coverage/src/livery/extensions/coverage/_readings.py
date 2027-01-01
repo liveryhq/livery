@@ -34,10 +34,15 @@ from xml.etree import ElementTree
 
 from livery.extensions.coverage._format import pack_set
 from livery.footman import fail
-from livery.workshop import Query, answer
+from livery.workshop_sdk import (
+    Query,
+    ask,
+)
 
 if TYPE_CHECKING:
-    from livery.workshop import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
 
 #: Where a measured test run leaves each package's part, under a
@@ -278,7 +283,7 @@ def from_llvm_json(text: str, *, package: Package | None = None) -> dict[str, Re
         Failed: when *text* is not llvm-cov's JSON export, naming why.
     """
     if package is not None:
-        for transform in answer(package, LLVM_FILTERS):
+        for transform in ask(package, LLVM_FILTERS):
             text = transform(text)
     try:
         document = json.loads(text)

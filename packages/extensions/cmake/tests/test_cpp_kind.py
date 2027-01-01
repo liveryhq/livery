@@ -179,7 +179,7 @@ def _package(directory: Path, name: str, *extensions: str) -> Package:
 
 def _undeployed(tool: str) -> str:
     """The workshop's refusal for *tool*, a tool of the store not on PATH."""
-    from livery.workshop import undeployed
+    from livery.workshop._tools import undeployed
 
     with pytest.raises(_FAILURES) as taught:
         undeployed(tool)
@@ -1133,7 +1133,7 @@ def test_cmake_package_preset_builds_and_tests_without_conan(tmp_path: Path) -> 
     )
     materialise_test_env(tmp_path, REPO_ROOT, wanted, offline=True)
     package = _package(destination, "acme-pure", "cmake", "cpp")
-    from livery.workshop import deployed_tool
+    from livery.workshop._tools import deployed_tool
 
     ninja_bin = deployed_tool(tmp_path, "ninja")
     _cmake.configure(package, (f"-DCMAKE_MAKE_PROGRAM={ninja_bin}",))
@@ -1191,8 +1191,7 @@ def test_run_ctest_oserror_and_live_dotnet_coverage_receipt(
 ) -> None:
     """Cover _run_ctest OSError refusal and live dotnet_coverage receipt paths."""
     import livery.tools as tools
-    from livery.workshop import ToolReceipt
-    from livery.workshop._tools import this_host
+    from livery.workshop._tools import ToolReceipt, this_host
 
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     pkg_dir = tmp_path / "packages" / "native"

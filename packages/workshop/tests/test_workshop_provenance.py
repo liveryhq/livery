@@ -118,7 +118,7 @@ def test_format_header_shapes() -> None:
 
 
 def test_an_extensions_header_carries_its_own_lines_in_its_files_style() -> None:
-    from livery.workshop import generated_header
+    from livery.workshop_sdk import generated_header
 
     lines = ("Written by acme.site.", "Edit its source, never this file.")
     assert generated_header("//", lines) == (

@@ -18,7 +18,7 @@ Every digest inside CBOR objects and control records is a raw 32-byte `bstr(32)`
 - [prolly.md](prolly.md): `SRP1` content-defined sorted maps (`MapKind`) with parent aggregates.
 - [version.md](version.md): `SRV1` immutable version objects and ordered headers.
 - [recipe.md](recipe.md): `SRR1` unified recipes for chunks, slices, literals, holes, and spans.
-- [chunkers.md](chunkers.md): `fixed` and normalized `fastcdc` with pinned gear table.
+- [chunkers.md](chunkers.md): `fixed` and `fastcdc` (FastCDC 2020) with every constant.
 - [refs.md](refs.md): single-head MVCC namespaces, 32-byte raw heads, uniform `[digest, ?meta]` candidates, and single-namespace `commit_refs`.
 - [records.md](records.md): `Tombstone`, `TierListing`, `WriterLease`, `PrunedCut`, `ViewMarker`, `ViewRecord`, and `StatCache`.
 - [pack.md](pack.md): `.pack` (`SRPACK\x00\x01`, including wire-only `PACK_FLAG_THIN`) and `.idx` (`SRPIDX\x00\x01`) binary layouts.

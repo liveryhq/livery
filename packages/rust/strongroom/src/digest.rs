@@ -48,9 +48,25 @@ pub(crate) const fn make_crc_table(poly: u32) -> [u32; 256] {
     table
 }
 
+pub(crate) const fn make_crc32c_tables() -> [[u32; 256]; 8] {
+    let mut tables = [CRC32C_TABLE; 8];
+    let mut n = 1usize;
+    while n < 8 {
+        let mut i = 0usize;
+        while i < 256 {
+            tables[n][i] = crc32c_table_step(tables[n - 1][i], 0);
+            i += 1;
+        }
+        n += 1;
+    }
+    tables
+}
+
 pub(crate) const CRC32C_POLY: u32 = 0x82F6_3B78;
 pub(crate) const CRC32_IEEE_POLY: u32 = 0xEDB8_8320;
 const CRC32C_TABLE: [u32; 256] = make_crc_table(CRC32C_POLY);
+/// Table `n` has the checksum of a byte that `n` zero bytes follow.
+pub(crate) const CRC32C_TABLES: &[[u32; 256]; 8] = &make_crc32c_tables();
 const CRC32_IEEE_TABLE: [u32; 256] = make_crc_table(CRC32_IEEE_POLY);
 
 #[inline]
@@ -65,10 +81,37 @@ pub(crate) const fn crc32_ieee_table_step(crc: u32, byte: u8) -> u32 {
     CRC32_IEEE_TABLE[idx] ^ (crc >> 8)
 }
 
+/// Advance a CRC-32C over eight bytes at once, as eight calls of [`crc32c_table_step`] do.
+#[inline]
+pub(crate) const fn crc32c_word_step(crc: u32, word: &[u8; 8]) -> u32 {
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = *word;
+    let low = crc ^ u32::from_le_bytes([b0, b1, b2, b3]);
+    CRC32C_TABLES[7][(low & 0xFF) as usize]
+        ^ CRC32C_TABLES[6][((low >> 8) & 0xFF) as usize]
+        ^ CRC32C_TABLES[5][((low >> 16) & 0xFF) as usize]
+        ^ CRC32C_TABLES[4][(low >> 24) as usize]
+        ^ CRC32C_TABLES[3][b4 as usize]
+        ^ CRC32C_TABLES[2][b5 as usize]
+        ^ CRC32C_TABLES[1][b6 as usize]
+        ^ CRC32C_TABLES[0][b7 as usize]
+}
+
 /// Compute the Castagnoli CRC-32C checksum of `data` (used in `.idx` and `verified.log`).
+///
+/// Every byte of a pack payload goes through this, so it takes eight bytes per step.
 #[inline]
 pub const fn crc32c(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
+    #[cfg(not(kani))]
+    let data = {
+        let (words, rest) = data.as_chunks::<8>();
+        let mut i = 0usize;
+        while i < words.len() {
+            crc = crc32c_word_step(crc, &words[i]);
+            i += 1;
+        }
+        rest
+    };
     let mut i = 0usize;
     while i < data.len() {
         #[cfg(kani)]
@@ -430,48 +473,52 @@ pub(crate) fn digest_of(data: &[u8], algorithm: Algorithm) -> Result<Digest> {
 
 /// Stream `reader` to EOF in bounded 1 MiB chunks and return its [`Digest`].
 pub fn digest_stream(mut reader: impl Read, algorithm: Algorithm) -> Result<Digest> {
-    algorithm.ensure_enabled()?;
+    let mut hasher = StreamHasher::new(algorithm)?;
     let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
-    match algorithm {
-        Algorithm::Sha256 => {
-            let mut hasher = Sha256::new();
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => hasher.update(&buf[..n]),
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(err) => return Err(StoreError::io("digest_stream", "<stream>", err)),
-                }
-            }
-            Ok(Digest::from_array_unchecked(
-                Algorithm::Sha256,
-                hasher.finalize().into(),
-            ))
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(StoreError::io("digest_stream", "<stream>", err)),
         }
-        Algorithm::Blake3 => {
+    }
+    Ok(Digest::from_array_unchecked(algorithm, hasher.finalize()))
+}
+
+/// Computes a digest from bytes that arrive in parts.
+pub(crate) enum StreamHasher {
+    Sha256(Sha256),
+    #[cfg(feature = "blake3")]
+    Blake3(Box<blake3::Hasher>),
+}
+
+impl StreamHasher {
+    pub(crate) fn new(algorithm: Algorithm) -> Result<Self> {
+        match algorithm.ensure_enabled()? {
+            Algorithm::Sha256 => Ok(Self::Sha256(Sha256::new())),
             #[cfg(feature = "blake3")]
-            {
-                let mut hasher = blake3::Hasher::new();
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            hasher.update(&buf[..n]);
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(err) => return Err(StoreError::io("digest_stream", "<stream>", err)),
-                    }
-                }
-                Ok(Digest::from_array_unchecked(
-                    Algorithm::Blake3,
-                    *hasher.finalize().as_bytes(),
-                ))
-            }
+            Algorithm::Blake3 => Ok(Self::Blake3(Box::default())),
             #[cfg(not(feature = "blake3"))]
-            {
-                let _ = (&mut reader, &mut buf);
-                unreachable!("ensure_enabled rejected disabled blake3")
+            Algorithm::Blake3 => unreachable!("ensure_enabled rejected disabled blake3"),
+        }
+    }
+
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        match self {
+            Self::Sha256(hasher) => hasher.update(data),
+            #[cfg(feature = "blake3")]
+            Self::Blake3(hasher) => {
+                hasher.update(data);
             }
+        }
+    }
+
+    pub(crate) fn finalize(self) -> [u8; DIGEST_SIZE] {
+        match self {
+            Self::Sha256(hasher) => hasher.finalize().into(),
+            #[cfg(feature = "blake3")]
+            Self::Blake3(hasher) => *hasher.finalize().as_bytes(),
         }
     }
 }

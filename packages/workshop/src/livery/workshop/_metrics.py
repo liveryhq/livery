@@ -218,6 +218,7 @@ def read_leg_json(
 def read_leg_cbor(leg_dir: Path, filename: str) -> tuple[dict[str, Any] | None, str]:
     """Read *filename* in *leg_dir* as a CBOR mapping; ``(None, '')`` if absent."""
     from livery.strongroom import cbor
+    from livery.workshop._sealed import open_bundle
 
     path = leg_dir / filename
     if not path.is_file():
@@ -229,7 +230,10 @@ def read_leg_cbor(leg_dir: Path, filename: str) -> tuple[dict[str, Any] | None, 
         return None, f"{rel} does not parse ({error})"
     if not isinstance(decoded, dict):
         return None, f"{rel} is not a CBOR map"
-    return decoded, ""
+    try:
+        return open_bundle(decoded), ""
+    except ValueError as error:
+        return None, f"{rel} does not parse ({error})"
 
 
 def read_leg_cbor_files(leg_dir: Path) -> tuple[dict[str, bytes], str]:
@@ -312,9 +316,15 @@ def leave_leg_file(root: Path, name: str, data: Mapping[str, Any]) -> Path:
 
 
 def leave_leg_cbor(root: Path, name: str, data: bytes | Mapping[str, Any]) -> Path:
-    """Leave compact CBOR *data* in the leg's spool as *name*."""
+    """Leave compact CBOR *data* in the leg's spool as *name*.
+
+    Each unit and each fact of a map is sealed
+    ([livery.workshop._sealed.seal_bundle][]), so the fold of the shards
+    moves them without reading them.
+    """
     from livery.strongroom import cbor
     from livery.workshop._local_strongroom import to_cbor_value
+    from livery.workshop._sealed import seal_bundle
 
     spool = root / LEG_SPOOL
     spool.mkdir(parents=True, exist_ok=True)
@@ -322,7 +332,7 @@ def leave_leg_cbor(root: Path, name: str, data: bytes | Mapping[str, Any]) -> Pa
     raw = (
         data
         if isinstance(data, (bytes, bytearray, memoryview))
-        else cbor.encode(to_cbor_value(data))
+        else cbor.encode(to_cbor_value(seal_bundle(data)))
     )
     path.write_bytes(raw)
     return path

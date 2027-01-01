@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import random
 import re
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from livery.extensions.coverage import _format as fmt
 from livery.extensions.coverage._format import (
     Branch,
@@ -894,6 +899,38 @@ def test_readings_at_two_digests_merge_the_current_and_name_the_other() -> None:
         "packages/x/a.py: left out the reading of tests by coverage.py 7.16.2 on"
         " CPython 3.14 at unread content;"
     )
+
+
+def test_readings_that_share_collections_merge_as_ones_that_do_not() -> None:
+    """A shared collection is merged once, and one that holds runs each time."""
+    never = (Branch(2, 3, 0, 0, "never jumped"),)
+    taken = (Branch(2, 3, 0, 1, "never jumped"),)
+    uncalled = (Region("function", "f", 1, frozenset({2}), 0),)
+    called = (Region("function", "f", 1, frozenset({2}), 3),)
+
+    def readings(copied: Callable[[Any], Any]) -> list[Part]:
+        return [
+            _reading(
+                unit,
+                counts={1: 1},
+                excluded=copied(frozenset({8, 9})),
+                spans=copied(((3, 4),)),
+                branches=copied(branches),
+                regions=copied(regions),
+            )
+            for unit, branches, regions in (
+                ("a", never, uncalled),
+                ("b", never, uncalled),
+                ("c", taken, called),
+                ("d", taken, called),
+            )
+        ]
+
+    shared = fmt.merge(readings(lambda value: value))
+    assert shared == fmt.merge(readings(copy.deepcopy))
+    entry = shared.files["packages/x/a.py"].entry
+    assert entry.branches == (Branch(2, 3, 0, 2, "never jumped"),)
+    assert entry.regions == (Region("function", "f", 1, frozenset({2}), 6),)
 
 
 def test_readings_of_two_runtimes_never_merge() -> None:

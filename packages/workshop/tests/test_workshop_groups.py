@@ -7,12 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop import (
-    Package,
-    discover_packages,
-    package_directories,
-    workspace_suite,
-)
+from livery.workshop import Package, discover_packages, workspace_suite
 from livery.workshop._contract import contract_paths
 from livery.workshop._packages import (
     member_depth,
@@ -21,7 +16,7 @@ from livery.workshop._packages import (
     release_tag,
     verify_workspace,
 )
-from livery.workshop._roots import package_of
+from livery.workshop._roots import package_directories, package_of
 from livery.workshop._scaffolding import derived
 
 _FAILURES = (BaseException,)

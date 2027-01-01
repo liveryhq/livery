@@ -9,9 +9,23 @@
   - Staged buffers and temp files remain private to the `WriteBatch` until
     `commit()` or `commit_refs()`; dropping or calling `abort(self)` on an
     uncommitted batch cleans up its staging with zero cross-batch side effects.
-  - On commit, `.roots` flushes durably before sealing, and staged small objects
-    roll across one or more immutable `.pack`/`.idx` files split at
+  - On commit, `.roots` flushes durably before sealing, and the objects staged for
+    packs go in one or more immutable `.pack`/`.idx` files split at
     `policy.pack_target` (`64 MiB`).
+  - A batch compresses an object for a pack when it stages it, and keeps at most
+    `policy.pack_target` of those payloads in memory. Before it goes over that, it
+    writes them to a pack file in `index/writers/`. The commit moves these files
+    into `objects/pack/` and writes their `.idx` files.
+  - A batch also keeps the bytes of a packed object that was already stored, because
+    a sweep that started earlier can still remove it. When these bytes reach
+    `policy.pack_target`, the batch takes the seal lock, drops those that are still
+    stored, and stages the others.
+  - On a tier that is not a `LocalTier` there is no place for such a file, and the
+    objects for packs stay in memory until the commit.
+  - A commit that fails between two packs leaves the first in `objects/pack/`
+    without an index record. The next commit of the same objects uses it, and an
+    index rebuild finds it.
+  - A file that a commit moves gets the time of the commit as its modification time.
   - Every structured object a batch stages records the stored objects it names in
     `.roots`. Under the seal lock the batch checks that each recorded object is
     still there, and refuses the commit with `object_missing` when one is gone.
@@ -94,6 +108,9 @@
     `.pack`/`.idx` files durably first, swaps `index/midx` atomically second,
     and unlinks superseded packs last, with `index/removing` in place as in
     `sweep`.
+  - Reads one pack at a time and writes each new pack to `index/writers/` when it is
+    full, so that only publishing needs the seal lock. With a dictionary or deltas it
+    keeps the plain bytes of every object it rewrites in memory instead.
 - **`Store::evict(digest, EvictScope)` and `Store::erase(digest, ...)`:**
   - `evict` removes local copies only if it has just seen another one.
     `EvictScope::LooseOnly` accepts a copy in a local pack that it reads and

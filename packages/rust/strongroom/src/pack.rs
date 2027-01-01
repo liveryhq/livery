@@ -235,7 +235,6 @@ impl PackInputEntry {
     }
 
     /// Return the uncompressed byte size.
-    #[cfg(all(test, feature = "fs"))]
     #[inline]
     pub(crate) const fn plain_size(&self) -> u64 {
         self.plain_size
@@ -248,7 +247,6 @@ impl PackInputEntry {
     }
 
     /// Return the payload [`Encoding`].
-    #[cfg(all(test, feature = "fs"))]
     #[inline]
     pub(crate) const fn encoding(&self) -> Encoding {
         self.encoding
@@ -372,7 +370,7 @@ pub(crate) fn try_u32_count(len: usize, what: &str) -> Result<u32> {
     })
 }
 
-fn build_idx_from_rows(
+pub(crate) fn build_idx_from_rows(
     mut rows: Vec<IdxEntry>,
     pack_digest: [u8; DIGEST_SIZE],
     algorithm: Algorithm,
@@ -411,6 +409,41 @@ fn build_idx_from_rows(
     Ok(buf)
 }
 
+/// Encode the header of a pack with `count` entries.
+pub(crate) fn pack_header(flags: u16, count: u32) -> [u8; PACK_HEADER_SIZE] {
+    let mut header = [0u8; PACK_HEADER_SIZE];
+    header[..8].copy_from_slice(MAGIC_PACK);
+    header[8..10].copy_from_slice(&flags.to_be_bytes());
+    header[12..].copy_from_slice(&count.to_be_bytes());
+    header
+}
+
+/// Append the record of `entry` to `buf`, whose first byte is at `base` in the pack, and
+/// return its index row.
+pub(crate) fn append_pack_record(buf: &mut Vec<u8>, base: u64, entry: &PackInputEntry) -> IdxEntry {
+    let start = buf.len();
+    buf.push(entry.kind_hint);
+    buf.push(entry.encoding.to_u8());
+    buf.push(entry.flags);
+    buf.push(u8::from(entry.ref_digest.is_some()));
+    buf.extend_from_slice(&entry.plain_size.to_be_bytes());
+    buf.extend_from_slice(&(entry.payload.len() as u64).to_be_bytes());
+    if let Some(ref_d) = &entry.ref_digest {
+        buf.extend_from_slice(ref_d);
+    }
+    buf.extend_from_slice(&entry.payload);
+    let pad = pad_len_8(buf.len() - start);
+    buf.extend_from_slice(&[0u8; ENTRY_ALIGN][..pad]);
+    IdxEntry {
+        digest: entry.digest,
+        offset: base + start as u64,
+        plain_size: entry.plain_size,
+        crc32c: crc32c(&entry.payload),
+        encoding: entry.encoding,
+        flags: entry.flags,
+    }
+}
+
 pub(crate) fn build_wire_pack_with_rows(
     entries: &[PackInputEntry],
     flags: u16,
@@ -446,39 +479,11 @@ pub(crate) fn build_wire_pack_with_rows(
     }
 
     let mut pack_buf = Vec::with_capacity(PACK_HEADER_SIZE + entries.len() * 64 + DIGEST_SIZE);
-    pack_buf.extend_from_slice(MAGIC_PACK);
-    pack_buf.extend_from_slice(&flags.to_be_bytes());
-    pack_buf.extend_from_slice(&0u16.to_be_bytes());
-    pack_buf.extend_from_slice(&count.to_be_bytes());
-
-    let mut idx_rows = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let offset = pack_buf.len() as u64;
-        let has_ref = u8::from(entry.ref_digest.is_some());
-        pack_buf.push(entry.kind_hint);
-        pack_buf.push(entry.encoding.to_u8());
-        pack_buf.push(entry.flags);
-        pack_buf.push(has_ref);
-        pack_buf.extend_from_slice(&entry.plain_size.to_be_bytes());
-        pack_buf.extend_from_slice(&(entry.payload.len() as u64).to_be_bytes());
-        if let Some(ref_d) = &entry.ref_digest {
-            pack_buf.extend_from_slice(ref_d);
-        }
-        pack_buf.extend_from_slice(&entry.payload);
-        let raw_len = (pack_buf.len() as u64 - offset) as usize;
-        let pad = pad_len_8(raw_len);
-        if pad > 0 {
-            pack_buf.extend_from_slice(&[0u8; 8][..pad]);
-        }
-        idx_rows.push(IdxEntry {
-            digest: entry.digest,
-            offset,
-            plain_size: entry.plain_size,
-            crc32c: crc32c(&entry.payload),
-            encoding: entry.encoding,
-            flags: entry.flags,
-        });
-    }
+    pack_buf.extend_from_slice(&pack_header(flags, count));
+    let idx_rows = entries
+        .iter()
+        .map(|entry| append_pack_record(&mut pack_buf, 0, entry))
+        .collect();
 
     let pack_digest = compute_digest_bytes(&pack_buf, algorithm)?;
     pack_buf.extend_from_slice(&pack_digest);

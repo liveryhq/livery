@@ -16,14 +16,7 @@ from livery.forge import Asset, Repository
 from livery.forge.testing import FakeForge
 from livery.git.testing import seeded
 from livery.strongroom import digest_of
-from livery.workshop import (
-    CompositeRegistry,
-    Package,
-    RegistryTarget,
-    ReleaseRegistry,
-    restore_release_assets,
-    upload_release_assets,
-)
+from livery.workshop import Package
 from livery.workshop._publish import (
     DIST_MANIFEST,
     isolated_publish_release,
@@ -32,10 +25,14 @@ from livery.workshop._publish import (
 )
 from livery.workshop._release_store import (
     RELEASE_MANIFEST_ASSET,
+    ReleaseRegistry,
     build_release_manifest,
     parse_release_manifest,
+    restore_release_assets,
+    upload_release_assets,
     verify_asset_digest,
 )
+from livery.workshop_sdk import CompositeRegistry, RegistryTarget
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -138,8 +135,12 @@ def _wire_fake(
     for other_owner, other_name in extra_repos:
         fake.create_repo(other_owner, other_name)
     repository = fake.repository(owner, repo_name)
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: repository)
-    monkeypatch.setattr("livery.workshop.this_forge", lambda _r, **_kw: fake)
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_repository", lambda _r: repository
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_forge", lambda _r, **_kw: fake
+    )
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_forge", lambda _r, **_kw: fake
     )

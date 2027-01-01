@@ -1,6 +1,6 @@
 # Verification
 
-`src/lib.rs` has six proofs for the Kani model checker. Each one checks a function for
+`src/lib.rs` has seven proofs for the Kani model checker. Each one checks a function for
 every possible input within the stated bounds, where a test checks a few. Run them with
 `fm lint.kani`.
 
@@ -14,6 +14,9 @@ every possible input within the stated bounds, where a test checks a few. Run th
   `(raw_len + pad) % 8 == 0`) across all non-overflowing `usize` lengths and calls the crate's
   `build_fanout_from_first_bytes` and `fanout_bucket_bounds` helpers over symbolic sorted
   first-byte sequences (`#[kani::unwind(260)]`).
+- `proof_fastcdc_pair_step_matches_two_single_steps`: proves that the chunker's two-byte
+  step judges and returns the same hashes as two one-byte steps, across all
+  `(u64, u64, u64)` hash and gear values and every mask that leaves bit 63 clear.
 - `proof_prolly_boundary_hierarchy`: proves `SRP1` content-defined boundary hierarchy
   (`is_prolly_boundary_hash(level, h, mask) => is_prolly_boundary_hash(level - 1, h, mask)`)
   and `MAX_PROLLY_LEVEL` / zero-mask termination across all `(u32, u8, u32)` inputs.

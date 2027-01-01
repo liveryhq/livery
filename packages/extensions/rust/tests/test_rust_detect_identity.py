@@ -6,8 +6,16 @@ from pathlib import Path
 
 import pytest
 
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
 from livery.extensions.rust import _answers, _conan, _lock, _manifest
-from livery.workshop import ManifestEdge, ManifestIdentity, Package
+from livery.workshop._sdk_host import bind_workshop_host
+from livery.workshop_sdk import (
+    ManifestEdge,
+    ManifestIdentity,
+    Package,
+)
 
 
 def test_rust_package_detect_and_identity(
@@ -52,12 +60,12 @@ def test_rust_package_detect_and_identity(
     # Sparse crates/* fallback for both package_detect and primary_cargo_dir.
     ghost = root / "packages" / "ghost"
     monkeypatch.setattr(_answers, "__name__", _answers.__name__)
-    monkeypatch.setattr("livery.workshop.is_sparse_checkout", lambda _r: True)
+    monkeypatch.setattr("livery.workshop._packages.is_sparse_checkout", lambda _r: True)
     monkeypatch.setattr(
         "livery.extensions.rust._manifest.is_sparse_checkout", lambda _r: True
     )
     monkeypatch.setattr(
-        "livery.workshop.sparse_head_blobs",
+        "livery.workshop._packages.sparse_head_blobs",
         lambda _r, **_k: {
             "packages/ghost/crates/c1/Cargo.toml": (
                 b'[package]\nname = "c1"\nversion = "0.1.0"\n'
@@ -84,7 +92,9 @@ def test_rust_package_detect_and_identity(
     assert _answers.package_identity(detached) is None
 
     empty_pkg = Package(directory=empty, path="packages/empty", name="", depends=())
-    monkeypatch.setattr("livery.workshop.is_sparse_checkout", lambda _r: False)
+    monkeypatch.setattr(
+        "livery.workshop._packages.is_sparse_checkout", lambda _r: False
+    )
     monkeypatch.setattr(
         "livery.extensions.rust._manifest.is_sparse_checkout", lambda _r: False
     )
@@ -204,9 +214,10 @@ def test_rust_manifest_edges_lock_piece_and_conan_helpers(
         '[package]\nname = "crate_b"\nversion = "0.1.0"\n', encoding="utf-8"
     )
     pkg_a = Package(directory=dir_a, path="packages/a", name="crate_a", depends=())
-    assert _manifest.manifest_edges(pkg_a) == (
-        ManifestEdge(target="packages/b", kind="runtime", floor=""),
-    )
+    # The host bound so far discovered the workspace before these two existed.
+    with bind_workshop_host(root, extension="rust"):
+        edges = _manifest.manifest_edges(pkg_a)
+    assert edges == (ManifestEdge(target="packages/b", kind="runtime", floor=""),)
 
     monkeypatch.setattr(_manifest, "extension_set", lambda _p: frozenset({"rust"}))
     assert (

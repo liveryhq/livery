@@ -28,7 +28,7 @@ import json
 import shutil
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 from livery.extensions.docs._navblocks import (
     GENERATED_DIR,
@@ -36,10 +36,15 @@ from livery.extensions.docs._navblocks import (
     write_nav_block,
 )
 from livery.footman import fail
-from livery.workshop import Package, discover_packages, read_toml_section
-
-if TYPE_CHECKING:
-    from livery.workshop import PhaseContext
+from livery.workshop_sdk import (
+    Package,
+    StepInput,
+    UnitResult,
+    discover_packages,
+    judged,
+    read_toml_file,
+    workspace_dir,
+)
 
 #: The nav marker block the reference generator owns in a providing
 #: package's ``nav.toml``.
@@ -89,7 +94,7 @@ def advertised_providers(package: Package) -> list[str]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return []
-    table = read_toml_section(pyproject, "project.entry-points.footman.tasks")
+    table = read_toml_file(pyproject, "project.entry-points.footman.tasks")
     if not isinstance(table, dict):
         return []
     return sorted(str(name) for name in table)
@@ -303,7 +308,7 @@ def generate_task_reference(root: Path) -> list[str]:
     return sorted(rendered)
 
 
-def task_reference_run(ctx: PhaseContext) -> None:
+def task_reference_run(step: StepInput) -> UnitResult:
     """Render every providing package's task reference: the docs phase's step.
 
     An index per group and a page per public task into each owner's
@@ -311,8 +316,9 @@ def task_reference_run(ctx: PhaseContext) -> None:
     them, and the alias tree the runner's task links go through
     refreshed (`generate_task_reference`).
     """
-    rendered = generate_task_reference(ctx.root)
+    rendered = generate_task_reference(workspace_dir())
     if rendered:
         print(f"  task reference for {', '.join(rendered)}")
     else:
         print("  no workspace package provides tasks")
+    return judged(step)

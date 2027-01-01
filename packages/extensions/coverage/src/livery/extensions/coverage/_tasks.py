@@ -13,18 +13,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated
 
-from livery.footman import doc, fail, group
-from livery.workshop import discover_packages, workspace_root
+from livery.footman import cwd, doc, fail, group
+from livery.workshop_sdk import discover_packages, find_workspace_root
 
 coverage_group = group("coverage", help="The measured union and its floors")
 
 
 def _root() -> Path:
     """The workspace root; refuses outside a workspace."""
-    root = workspace_root()
-    if root is None:
+    found = find_workspace_root(str(cwd().resolve()))
+    if found is None:
         raise ValueError("no workspace: no workshop.toml above the working directory")
-    return root
+    return Path(found)
 
 
 @coverage_group.task(name="leg", hidden=True)
@@ -43,7 +43,7 @@ def coverage_leg() -> None:
     as an empty union.
     """
     from livery.extensions.coverage._leg import gather_leg
-    from livery.workshop import leg_scope
+    from livery.workshop_sdk import leg_scope
 
     root = _root()
     packages = discover_packages(root)
@@ -69,7 +69,7 @@ def coverage_union() -> None:
     """
     from livery.extensions.coverage._floors import enforce_coverage
     from livery.extensions.coverage._union import combine_union
-    from livery.workshop import leave_section
+    from livery.workshop_sdk import leave_section
 
     root = _root()
     judged = combine_union(root, discover_packages(root))

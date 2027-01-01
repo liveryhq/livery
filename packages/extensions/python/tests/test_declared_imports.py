@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from livery.extensions.python import _installed
 from livery.extensions.python._declared import manifest, problems
 from livery.extensions.python._installed import (
@@ -17,7 +20,8 @@ from livery.extensions.python._installed import (
 )
 from livery.extensions.python._parse import RuleContext
 from livery.footman import prog
-from livery.workshop._packages import Package, discover_packages
+from livery.workshop import discover_packages
+from livery.workshop_sdk import Package
 
 SOURCE = "packages/core/src/acme/core/__init__.py"
 MANIFEST = "packages/core/pyproject.toml"
@@ -307,8 +311,9 @@ def test_the_layering_step_refuses_over_the_files_a_run_reaches(
     from dataclasses import replace
 
     from livery.footman import Failed
-    from livery.workshop import Changes, PhaseContext, _steps
+    from livery.workshop import PhaseContext, _steps
     from livery.workshop._extensions import installed_declaration, register_declared
+    from livery.workshop._influence import Changes
     from livery.workshop._steps import step_for
 
     monkeypatch.setattr(_installed, "installed", lambda: _INSTALLED)

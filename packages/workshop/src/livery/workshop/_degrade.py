@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from livery.workshop._contract import load_contract
+from livery.workshop_sdk import is_degradable_run as is_degradable_run
 
 #: Forge CI variable and environment variable name holding degraded runners.
 SKIP_RUNNERS_VAR = "LIVERY_SKIP_RUNNERS"
@@ -267,21 +268,3 @@ def active_degraded_runners(
     opt_matched = tuple(entry for entry in matched if entry.runner in set(opt_runners))
     _kept, skipped_default = apply_degraded_runners(runners, default_matched, warn=warn)
     return (*skipped_default, *opt_matched)
-
-
-def is_degradable_run(event: str, ref: str = "") -> bool:
-    """Whether a CI run (*event*, *ref*) honours ``LIVERY_SKIP_RUNNERS``.
-
-    Pull requests, batched merge-queue push runs (``livery-queue/**``), and
-    ``main`` pushes may bypass degraded runners; tag pushes, other branches,
-    scheduled runs, and manual dispatches always ignore degraded mode.
-    """
-    if event == "pull_request":
-        return True
-    if event == "push" and ref:
-        if ref in ("main", "refs/heads/main"):
-            return True
-        from livery.workshop._proved import is_queue_branch
-
-        return is_queue_branch(ref)
-    return False

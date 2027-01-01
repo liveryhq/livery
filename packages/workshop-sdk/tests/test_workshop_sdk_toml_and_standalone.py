@@ -14,9 +14,12 @@ from livery.workshop_sdk import (
     ExecRequest,
     ExecResult,
     LogLevel,
+    Package,
+    Query,
     SdkError,
     TOMLDecodeError,
     bind_host,
+    extract_dotted_toml,
     find_workspace_root,
     is_host_bound,
     load_standalone_contract,
@@ -25,13 +28,11 @@ from livery.workshop_sdk import (
 )
 from livery.workshop_sdk._standalone import (
     _default_cache_root,
-    _find_enclosing_root,
     _git_remote_url,
     _host_qualifier,
     _parse_remote_target,
     _resolve_git_dir,
 )
-from livery.workshop_sdk._toml import _extract_section
 from livery.workshop_sdk.testing import MemoryHost
 
 
@@ -49,11 +50,11 @@ def test_is_host_bound_and_vfs_toml_helpers() -> None:
     with pytest.raises(TOMLDecodeError):
         parse_toml_text("not = [valid")
 
-    assert _extract_section({"a": 1}, "") == (True, {"a": 1})
-    assert _extract_section({"a": 1}, "a.b") == (False, None)
-    assert _extract_section({"a": {"b.c": 7}}, "a.b.c") == (True, 7)
-    assert _extract_section({"a": {"b": 7}}, "a.c") == (False, None)
-    assert _extract_section({"a": {"b": 7}}, "x") == (False, None)
+    assert extract_dotted_toml({"a": 1}, "") == (True, {"a": 1})
+    assert extract_dotted_toml({"a": 1}, "a.b") == (False, None)
+    assert extract_dotted_toml({"a": {"b.c": 7}}, "a.b.c") == (True, 7)
+    assert extract_dotted_toml({"a": {"b": 7}}, "a.c") == (False, None)
+    assert extract_dotted_toml({"a": {"b": 7}}, "x") == (False, None)
 
     host = MemoryHost(
         files={
@@ -123,6 +124,9 @@ def test_is_host_bound_and_vfs_toml_helpers() -> None:
         ) -> None:
             self._inner.write_series(series, rows, message=message)
 
+        def ask(self, subject: Package | Path, query: Query[Any]) -> Any:
+            return self._inner.ask(subject, query)
+
         def read_toml_section(
             self, relpath: str, section: str = "", *, default: Any = None
         ) -> Any:
@@ -157,7 +161,6 @@ def test_find_workspace_root_walks_packages_and_nested_trees(tmp_path: Path) -> 
     isolated = tmp_path / "no_ws" / "sub"
     isolated.mkdir(parents=True)
     # Walk from tmp_path when no ancestor has workshop.toml (tmp_path is under /tmp).
-    assert _find_enclosing_root(str(isolated)) is None
     assert find_workspace_root(str(isolated)) is None
 
     ws = tmp_path / "repo"
@@ -178,6 +181,20 @@ def test_find_workspace_root_walks_packages_and_nested_trees(tmp_path: Path) -> 
     assert find_workspace_root(str(pkg)) == str(ws)
     assert find_workspace_root(str(src_file)) == str(ws)
     assert find_workspace_root(str(deep_pkg)) == str(ws)
+
+    # A workspace checked out inside another one is its own, wherever the
+    # outer contract says packages live.
+    inner = ws / ".claude" / "worktrees" / "feature"
+    inner.mkdir(parents=True)
+    (inner / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
+    assert find_workspace_root(str(inner)) == str(inner)
+    (ws / "workshop.toml").write_text(
+        '[workspace]\npackage-roots = [".claude"]\n', encoding="utf-8"
+    )
+    assert find_workspace_root(str(inner)) == str(ws)
+    assert find_workspace_root(str(pkg)) == str(pkg)
+    (ws / "workshop.toml").write_text("[workspace", encoding="utf-8")
+    assert find_workspace_root(str(pkg)) == str(ws)
 
     # Orphan package under packages/ with no enclosing root returns the package dir.
     orphan = tmp_path / "orphan" / "packages" / "solo"

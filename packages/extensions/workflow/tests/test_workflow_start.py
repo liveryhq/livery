@@ -495,8 +495,10 @@ def test_workspace_without_issues_exposes_no_issue_tasks_and_passes_check(
     tmp_path: Path,
 ) -> None:
     """A workspace without ``issues`` mounts no ``issue.*`` tasks and passes check."""
-    from livery.workshop import extension_governance
-    from livery.workshop._governance import governance_manifest_file
+    from livery.workshop._governance import (
+        extension_governance,
+        governance_manifest_file,
+    )
     from livery.workshop._templates import apply_generated, apply_project
 
     ws = tmp_path / "no-issues-ws"

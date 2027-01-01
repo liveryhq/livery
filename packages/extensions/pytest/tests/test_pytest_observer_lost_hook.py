@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from extensions_pytest_observer import (
     _bare_and_clone,
     _ci_store,

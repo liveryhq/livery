@@ -240,7 +240,7 @@ def _lines(root: Path) -> dict[str, dict[str, dict[int, int]]]:
 
 def _undeployed(tool: str) -> str:
     """The workshop's refusal for *tool*, a tool of the store not on PATH."""
-    from livery.workshop import undeployed
+    from livery.workshop._tools import undeployed
 
     with pytest.raises(Failed) as taught:
         undeployed(tool)
@@ -629,7 +629,7 @@ def test_the_msvc_measurer_refuses_when_no_ctest_is_on_path_for_the_collector(
 def test_the_msvc_measurer_refuses_a_ctest_report_that_is_not_xml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop import ToolReceipt
+    from livery.workshop._tools import ToolReceipt
 
     store = _programs(tmp_path / "store", "ctest")
     from livery.workshop._tools import tool_env

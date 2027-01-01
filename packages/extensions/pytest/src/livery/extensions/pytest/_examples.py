@@ -34,7 +34,9 @@ def _make_collector() -> object:
     """Build the collector plugin lazily so importing this module needs no pytest."""
     import pytest
 
-    from livery.workshop import is_example
+    from livery.workshop_sdk import (
+        is_example,
+    )
 
     class ExampleItem(pytest.Item):
         """The run of one example file in a fresh module namespace."""

@@ -24,7 +24,7 @@ from pathlib import Path
 
 from livery import git
 from livery.forge import ForgeError, Repository, Unsupported
-from livery.workshop import TOMLDecodeError, read_toml_section
+from livery.workshop import TOMLDecodeError, read_toml_file
 
 #: Reserved workflow branches live under this prefix.
 WORKFLOW_PREFIX = "workflow/"
@@ -36,7 +36,7 @@ def workspace_package_roots(root: Path) -> tuple[str, ...]:
     if not contract_file.is_file():
         return ("packages",)
     try:
-        raw = read_toml_section(contract_file, "workspace.package-roots")
+        raw = read_toml_file(contract_file, "workspace.package-roots")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ("packages",)
     if isinstance(raw, list) and raw:

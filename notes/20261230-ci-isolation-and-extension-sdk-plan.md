@@ -77,8 +77,8 @@ Depends on: Phase 1
 - [x] `fm check` passes green.
 - [x] `fm test packages/workshop packages/extensions/pytest packages/extensions/nextest packages/extensions/coverage packages/extensions/kani` passes green proving: both backends pass the same conformance tests (`test_workshop_proved_backend.py`); a green verdict missing a required `"coverage"` part is scheduled once in `RunPlan` without `top_up()` or a shard-side `git fetch refs/workshop/*`; a stored part in a format the workshop no longer reads counts as missing, so its unit runs again; `ci.fold` unions CBOR coverage parts without reparsing JSON trees; and `CoverageStore`, `_slice.py`, `SETS_FILE` and `ci.test-items` are gone.
 - [x] Every `proved`/shard symbol that no extension's source imports is absent from `livery.workshop.__all__` (`37` removed).
-- [ ] The `33` exports left from `_proved.py`, `_shard.py` and `_footprint.py` leave `livery.workshop.__all__` as their last importers move to `livery-workshop-sdk` (Phase 6).
-- [ ] Editing one Rust module narrows `lint.kani` to reachable `#[kani::proof]` harnesses, and multiple harnesses of one crate split across shards and compile once per shard with repeated `--exact --harness` flags. Kani runs in no CI run for now, so this speeds up a desk gate alone. `lint.kani` needs `leave_shard` to keep one record per step first: today the record holds one step's units, and `test.pytest` is the one step that writes it.
+- [x] The `33` exports left from `_proved.py`, `_shard.py` and `_footprint.py` leave `livery.workshop.__all__` as their last importers move to `livery-workshop-sdk` (Phase 6), apart from those `issues`, `queue` and `workflow` still read; the allowlist in `tests/test_extension_imports.py` names them.
+- [ ] Editing one Rust module narrows `lint.kani` to reachable `#[kani::proof]` harnesses, and multiple harnesses of one crate split across shards and compile once per shard with repeated `--exact --harness` flags. Kani runs in no CI run for now, so this speeds up a desk gate alone. A shard's record now holds every step that divides its items, so `lint.kani` can add to it beside `test.pytest`.
 - [x] `fm docs.build` passes green.
 
 ---
@@ -143,7 +143,7 @@ Depends on: Phase 4
 
 ### Phase 6: Migrate `python`, `rust`, `pytest`, `coverage`, and `docs` to `livery-workshop-sdk` (`34` of `37` decoupled) and lock down `livery.workshop.__all__`
 
-Status: pending
+Status: done, except the package count of a strongroom edit (open question 4)
 Depends on: Phase 5
 
 #### Deliverables
@@ -151,11 +151,29 @@ Depends on: Phase 5
 - Delete all retired Tier-1 duplicate exports (`read_contract`, `effective_package_contract`, `read_package_contract`, `load_contract`, `deployed_tool`, `try_deployed_tool`, `undeployed`, `tool_receipts`, `store_home`, `package_file_bytes`, `sparse_file_bytes`, `sparse_head_blobs`, `is_sparse_checkout`, `scoped_packages`, `scoped_files`, `selected_files`, `generated_header`, and any other symbol unused by `{issues, queue, workflow}`) from `livery.workshop.__all__`, and pin the remaining `__all__` allowlist in `tests/test_extension_imports.py`.
 - Verify `affected_from_paths` on a `packages/strongroom/src/` edit selects `<= 12` packages (down from `44`).
 
+#### What it is now
+- **One definition of each shared type and helper.** The value types and pure helpers live in `packages/workshop-sdk`. `livery.workshop` imports the same objects, so `isinstance` and `==` hold across both.
+- **Questions to the host.** What needs workspace state is asked with `answer("workshop.<question>", payload=...)`, through one guest function per question in the SDK. `packages/workshop/src/livery/workshop/_sdk_questions.py` answers each with the workshop's own function.
+- **The host is bound in three places:** the verb and query dispatch of the workshop, each call of a function an extension's declaration names (`_declaration.Reference`), and `open_host(root)` for a child process. A question with no host raises `SdkError(code="unbound_host")`.
+- **A bound host discovers the packages once,** and again only when the files they came from change (names, sizes and modification times of the root, the group directories and the package directories). A landed test requires that a package added between two answers is seen. In a sparse checkout, a commit made while a host is bound is not seen for packages that are not on disk.
+- **`livery.workshop.__all__` has `173` exports, from `314`.** A test pins the list, and that each export has a reader outside the package. `PhaseContext`, `run_phase_over` and `apply_project` are read only by program text, an example script or a repository outside this one; the test lists them separately.
+- **The native extensions use the SDK's `Package` and `Edge`.** `maturin`, `nanobind`, `scikit-build-core` and `cmake` had their own look-alike records, which a question to the host refuses.
+- **What differs from contract 2.** Frozen SDK value records cross `answer` as they are, not as CBOR. `ask(subject, query)` can return an object or a callable of the extension that answers. Both need their own change before a WASM guest can run.
+
+#### What a source edit reaches, of `56` packages
+| Edit under `src/` of | Packages before | Through source before | Packages now | Through source now |
+|---|---|---|---|---|
+| `packages/strongroom` | `44` | `23` | `44` | `9` |
+| `packages/workshop` | `40` | `19` | `40` | `5` |
+| `packages/workshop-sdk` | `42` | `29` | `42` | `29` |
+
+The total does not fall: the tests of `34` extensions still mount the workshop, so their suites run on a workshop edit. `<= 12` holds for the packages reached through source and not for the total, so the acceptance line stays open (`Open` #4). Reaching it for the total means extension suites that run against `livery.workshop_sdk.testing` instead of the workshop.
+
 #### Acceptance
-- [ ] `fm check` passes green.
-- [ ] `fm test tests/test_extension_imports.py packages/workshop packages/extensions/python packages/extensions/rust packages/extensions/pytest packages/extensions/coverage packages/extensions/docs` passes green asserting `34` of `37` extensions have zero `livery-workshop` runtime dependencies, the `__all__` allowlist holds, and `affected_from_paths` selects `<= 12` packages on a `packages/strongroom/src/` edit.
-- [ ] `fm workflow.release.rehearse` passes green.
-- [ ] `fm docs.build` passes green.
+- [x] `fm check` passes green.
+- [ ] `fm test tests/test_extension_imports.py packages/workshop packages/extensions/python packages/extensions/rust packages/extensions/pytest packages/extensions/coverage packages/extensions/docs` passes green asserting `34` of `37` extensions have zero `livery-workshop` runtime dependencies, the `__all__` allowlist holds, and `affected_from_paths` selects `<= 12` packages on a `packages/strongroom/src/` edit. Every suite named here passes and the allowlist holds; the package count does not (`Open` #4).
+- [x] `fm workflow.release.rehearse` passes green (`53` of `53` packages).
+- [x] `fm docs.build` passes green.
 
 ---
 
@@ -194,9 +212,11 @@ Nothing temporary is left.
 - **2027-01-01:** Kani runs in no CI run for now, `audit` included, because its proofs took 5 to 12 minutes on the legs that ran them (`fm ci.timings`). The root contract sets `[phases.lint.kani] ci = false`, an option every step carries; `fm check` still proves at a desk. This overrides the CI side of the Kani deliverables in Phases 2 and 7 until the open question below is answered.
 - **2027-01-01:** A host operation takes its arguments as `payload` on `livery.workshop_sdk.answer`, apart from `target`. A target is a path, so it is normalized and a refusal repeats it; a payload can carry a process environment, so it passes unchanged and no refusal repeats its values.
 - **2027-01-01:** A stored part the workshop cannot read counts as missing (query `ci.proved-parts.readable`), so a change of a part's format makes its units run again instead of refusing every pull request.
+- **2027-01-01:** The plan names the proved keys of the packages a leg leaves out, and not only of those it runs, because the coverage union finds each test file's stored part by that key. When a left-out package has no measurement at its closure, a branch's union uses the record's last one: the run of the merge before may still be measuring it, and a pull request must not go red for that. A line the change touched is dropped from an older measurement, so it still goes red. `main` refuses as before.
 - **2027-01-01:** One CI job, `legs`, runs every leg the plan names. The steps with `variants = []` run on `base` legs, and the gate job compares the legs the forge lists with the plan's names. A split of `base` moves whole steps, never one step's files, and adds a leg only when the recorded seconds say it saves at least 60.
 - **2027-01-01:** A wheel tested alone runs in a venv that belongs to no workspace. A step there keeps the `PATH` entries inside the machine's own tool store and no others. Without this, the steps of Phase 1's isolated environment found neither `uv` nor `ruff`, and the release legs of `python` and `ruff` failed. The conformance kit judges a step's binary only where the tool records are present.
 - **2027-01-01:** A CI job's first sync prints each Windows drive's filesystem and trusts a ReFS Dev Drive this machine does not trust (`_windows_drive.py`), without fsutil's `/f`, which takes the volume offline while files on it are open. This replaces the reading of 2026-12-30 that `D:\` is ReFS: on `windows-latest` it is NTFS, block cloning is refused there, and the tool store links instead. Windows filesystem code is tested on real drives, the runner's NTFS one and a Dev Drive the test creates, and not against a fake Windows API.
+- **2027-01-01:** In a leg's bundle each unit and each fact is one byte string, JSON where JSON can hold it, and an extension's own file is not repeated in `proved-parts.cbor`. The gate job folds the shards without opening a unit unless two shards measured it. Before this, Phase 2's gate job decoded 18 to 29 MB of CBOR per shard in Python up to four times, and its recorded time went from a median of 107 s to 417 s.
 
 ## Open
 
@@ -204,3 +224,4 @@ Nothing temporary is left.
 2. **Whether `audit` proves with Kani (Owner: Willem):** `ci = false` keeps the step out of every CI run. Decide later whether the scheduled `audit` runs it.
 3. **Whether `typecheck.mypy` runs on each OS (Owner: Willem):** the decision of 2026-12-30 moves it to `variants = ["os"]`. Today it checks all three platforms on Linux. On each OS it would start a macOS and a Windows leg for a change that needs Linux alone. It keeps `variants = []` and its `matrix` until this is answered.
 4. **Test the filesystem code on NTFS and on a real Dev Drive (Owner: Willem):** run Strongroom's `_rungs.py` and `_views.py` tests, and those of `packages/rust/os`, on both, in place of the fake `kernel32` in `packages/strongroom/tests/test_views.py`. `test_workshop_windows_drive.py` has the fixture. Measured on `windows-latest` on 2027-01-01 with other tests running: creating and formatting a dynamic 25 GB or 60 GB drive took 7 to 10 s, of which the format was about 3 s, and the file took 373 MB. `clone_windows` gave the right bytes at every size from 0 to 60 MB, but 60 MB took 420 to 460 ms, where a copy took 40 to 80 ms and a hardlink 0.1 ms (Issue `#2622`). Writing 2,000 small files took 0.4 to 0.5 s on the Dev Drive and 0.9 to 9 s on `D:\`. Measure a whole Windows leg on a Dev Drive before deciding whether CI should make one.
+4. **What the `<= 12` packages of Phase 6 count (Owner: Willem):** A `packages/strongroom/src/` edit reaches `9` packages through source and `35` more through their tests alone, `44` in all, so the acceptance line as written is not met. Decide whether the limit counts source alone, or whether extension suites move off the workshop onto `livery.workshop_sdk.testing`.

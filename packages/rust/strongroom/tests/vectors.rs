@@ -360,9 +360,6 @@ fn vector_escape_and_chunkers() {
     }
 
     let chk_doc = load_json("chunkers");
-    let sample: Vec<u8> = (0..100_000usize)
-        .map(|i| ((i * 131 + 17) & 0xFF) as u8)
-        .collect();
     for case in chk_doc["refusals"].as_array().unwrap() {
         let err = if case["chunker"].as_str().unwrap() == "fixed" {
             fixed_chunks(1, case["chunk_size"].as_u64().unwrap() as usize).unwrap_err()
@@ -377,39 +374,73 @@ fn vector_escape_and_chunkers() {
         };
         assert_eq!(err.code(), case["code"].as_str().unwrap());
     }
+    let size_of = |case: &serde_json::Value, key: &str| case[key].as_u64().unwrap() as usize;
+    let mut cut_kinds = [false; 3];
     for case in chk_doc["cases"].as_array().unwrap() {
+        let input = chunker_input(case["input"].as_str().unwrap(), size_of(case, "input_len"));
         let ranges = if case["chunker"].as_str().unwrap() == "fixed" {
-            fixed_chunks(sample.len(), case["chunk_size"].as_u64().unwrap() as usize).unwrap()
+            fixed_chunks(input.len(), size_of(case, "chunk_size")).unwrap()
         } else {
-            let min_s = case["min_size"].as_u64().unwrap() as usize;
-            let avg_s = case["avg_size"].as_u64().unwrap() as usize;
-            let max_s = case["max_size"].as_u64().unwrap() as usize;
+            let (min_s, avg_s, max_s) = (
+                size_of(case, "min_size"),
+                size_of(case, "avg_size"),
+                size_of(case, "max_size"),
+            );
+            let direct = fastcdc_chunks(&input, min_s, avg_s, max_s).unwrap();
             let stream_chunks: Vec<Vec<u8>> =
-                FastCdcStream::new(sample.as_slice(), min_s, avg_s, max_s, 7777)
+                FastCdcStream::new(input.as_slice(), min_s, avg_s, max_s, 7777)
                     .unwrap()
                     .map(|r| r.unwrap())
                     .collect();
-            let direct = fastcdc_chunks(&sample, min_s, avg_s, max_s).unwrap();
             assert_eq!(stream_chunks.len(), direct.len());
             for (chunk, &(off, sz)) in stream_chunks.iter().zip(direct.iter()) {
-                assert_eq!(chunk.as_slice(), &sample[off..off + sz]);
+                assert_eq!(chunk.as_slice(), &input[off..off + sz]);
+            }
+            for &(off, sz) in &direct {
+                cut_kinds[0] |= off + sz < input.len() && sz < avg_s;
+                cut_kinds[1] |= off + sz < input.len() && sz >= avg_s && sz < max_s;
+                cut_kinds[2] |= sz == max_s;
             }
             direct
         };
-        let expected: Vec<(usize, usize)> = case["ranges"]
+        let sizes: Vec<usize> = ranges.iter().map(|&(_, size)| size).collect();
+        let expected: Vec<usize> = case["sizes"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|pair| {
-                let arr = pair.as_array().unwrap();
-                (
-                    arr[0].as_u64().unwrap() as usize,
-                    arr[1].as_u64().unwrap() as usize,
-                )
-            })
+            .map(|size| size.as_u64().unwrap() as usize)
             .collect();
-        assert_eq!(ranges, expected);
+        assert_eq!(sizes, expected, "{}", case["name"]);
+        let mut next = 0;
+        for (offset, size) in ranges {
+            assert_eq!(offset, next);
+            next = offset + size;
+        }
+        assert_eq!(next, input.len());
     }
+    assert_eq!(
+        cut_kinds, [true; 3],
+        "the vectors have a strict, a loose and a max_size cut"
+    );
+}
+
+/// Build a chunker vector's input as `spec/chunkers.md` defines it.
+fn chunker_input(kind: &str, len: usize) -> Vec<u8> {
+    if kind == "zeros" {
+        return vec![0; len];
+    }
+    assert_eq!(kind, "counter");
+    let mut input = Vec::with_capacity(len + 32);
+    for i in 0u64.. {
+        if input.len() >= len {
+            break;
+        }
+        let mut block = b"strongroom-chunker-vector:".to_vec();
+        block.extend_from_slice(&i.to_be_bytes());
+        input.extend_from_slice(digest_of(&block, Algorithm::Sha256).unwrap().as_bytes());
+    }
+    input.truncate(len);
+    input
 }
 
 #[cfg(feature = "zstd")]

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import livery.footman as footman
 from livery.extensions.rust._toolchain import resolve_rust_tool, rust_env
 from livery.footman import fail
-from livery.workshop import TOMLDecodeError, read_toml_section
+from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -374,7 +374,7 @@ def _crate_has_build_script(crate_dir: Path) -> bool:
     manifest = crate_dir / "Cargo.toml"
     if manifest.is_file():
         try:
-            build_val = read_toml_section(manifest, "package.build")
+            build_val = read_toml_file(manifest, "package.build")
         except (OSError, TOMLDecodeError, UnicodeDecodeError):
             return False
         if build_val not in (None, False):
@@ -645,7 +645,7 @@ def verify_split_object_equivalence(
             if cdir is not None and (cdir / "Cargo.toml").is_file():
                 try:
                     cname = str(
-                        read_toml_section(cdir / "Cargo.toml", "package.name") or ""
+                        read_toml_file(cdir / "Cargo.toml", "package.name") or ""
                     )
                     if cname:
                         affected_crates.add(cname)

@@ -1321,7 +1321,7 @@ def test_entry_honours_enforced_deploy_and_deploy_destination_seam(
     """Tier-1 cloudflare._entry honours workshop-config [enforced.deploy]."""
     import subprocess
 
-    from livery.workshop import resolve_destinations
+    from livery.workshop._destinations import resolve_destinations
     from livery.workshop._forge_config import CACHE_DIR_ENV
     from livery.workshop_sdk import DeployTarget
 

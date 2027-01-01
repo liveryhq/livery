@@ -9,15 +9,9 @@ from pathlib import Path
 import pytest
 
 from livery import git
-from livery.workshop import (
-    _proved,
-    _quality,
-    _scope,
-    _shard,
-    leg_scope,
-    verified_branch,
-)
+from livery.workshop import _proved, _quality, _scope, _shard, verified_branch
 from livery.workshop._ci_context import RunContext
+from livery.workshop._scope import leg_scope
 
 
 def _root(tmp_path: Path, ci: str, listed: str = "[]") -> Path:

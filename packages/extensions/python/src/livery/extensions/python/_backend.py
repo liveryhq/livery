@@ -23,7 +23,8 @@ import livery.footman as footman
 import livery.tools as tools
 from livery.footman import fail
 from livery.tools import pytest
-from livery.workshop import (
+from livery.workshop_sdk import (
+    ChangeSet,
     Neighbours,
     Package,
     Query,
@@ -31,17 +32,11 @@ from livery.workshop import (
     TOMLDecodeError,
     open_toml,
     parse_toml_text,
-    read_toml_section,
+    read_toml_file,
 )
 
 if TYPE_CHECKING:
-    from livery.workshop import (
-        Changes,
-        ManifestEdge,
-        PartRule,
-        RegistryTarget,
-        SubTarget,
-    )
+    from livery.workshop_sdk import ManifestEdge, PartRule, RegistryTarget, SubTarget
 
 #: The name a package lists this extension by.
 EXTENSION = "python"
@@ -197,7 +192,7 @@ def raise_floors(package: Package, floors: Mapping[str, str]) -> list[str]:
     """
     if not floors:
         return []
-    from livery.workshop import discover_packages
+    from livery.workshop_sdk import discover_packages
 
     names = {
         member.name: floors[member.path]
@@ -265,14 +260,14 @@ def run_examples(
     Pytest over the package's ``docs/examples/`` directory, or over
     *files* alone when every one of them is an example, whose files
     the pytest extension's examples plugin collects
-    ([livery.workshop.is_example][]), from the workspace root so
+    ([livery.workshop_sdk.is_example][]), from the workspace root so
     the workspace's pytest configuration applies. A named file that is
     no example, the examples' ``conftest.py``, is every example's
     setup, so the whole directory runs. Captured and printed on a red
     exit, so a runner's log carries the failing example's file and
     line; a package without examples says so and passes.
     """
-    from livery.workshop import is_example
+    from livery.workshop_sdk import is_example
 
     if not examples_of(package):
         print(f"  examples: {package.path} has none")
@@ -385,7 +380,7 @@ def _wants_single_session(args: tuple[str, ...]) -> bool:
 
 def _resolve_trigger(trigger: str, env: Mapping[str, str]) -> str:
     """Resolve and validate the active CI trigger from *trigger* or *env*."""
-    from livery.workshop import TRIGGER_VARIABLE
+    from livery.workshop_sdk import TRIGGER_VARIABLE
 
     resolved = trigger or env.get(TRIGGER_VARIABLE, "") or "pull-request"
     if resolved not in TRIGGER_MARKERS:
@@ -494,9 +489,9 @@ def _apply_session_config(
     root: Path, env: Mapping[str, str], pytest_args: tuple[str, ...]
 ) -> tuple[dict[str, str], tuple[str, ...]]:
     """Apply optional ``python.test.session-config`` hook to a single-session run."""
-    from livery.workshop import answer as _answer
+    from livery.workshop_sdk import ask
 
-    hook = _answer(root, SESSION_CONFIG)
+    hook = ask(root, SESSION_CONFIG)
     if hook is None:
         return dict(env), pytest_args
     return hook(env, pytest_args)
@@ -508,10 +503,10 @@ def _extra_test_env(
     """Collect extra environment variables from ``python.test.env`` providers."""
     if not (root / "workshop.toml").is_file():
         return {}
-    from livery.workshop import answer as _answer
+    from livery.workshop_sdk import ask
 
     extra: dict[str, str] = {}
-    for hook in _answer(root, TEST_ENV_HOOKS):
+    for hook in ask(root, TEST_ENV_HOOKS):
         extra.update(hook(root, packages, measured))
     return extra
 
@@ -618,7 +613,7 @@ def run_test(
     packages no pytest starts, since one handed no path would collect
     the whole configuration.
     """
-    from livery.workshop import (
+    from livery.workshop_sdk import (
         TRIGGER_VARIABLE,
         WORKSPACE_TESTS,
         mark_unit_skipped,
@@ -669,7 +664,7 @@ def run_test(
         mark_unit_skipped()
         return
     pytest_args = _apply_trigger_marker(pytest_args, effective_trigger)
-    from livery.workshop import ci_run
+    from livery.workshop_sdk import ci_run
 
     extra_env = _extra_test_env(root, packages, measured=measured)
     if extra_env:
@@ -696,10 +691,10 @@ def run_test(
         # where a streamed one shares the runner's and a control
         # event a worker raises would interrupt the runner too.
         armed = {**env, METER: str(root / COVERAGE_CONFIG)} if measured else env
-        from livery.workshop import answer as _answer
+        from livery.workshop_sdk import ask
 
         item_runner = (
-            _answer(root, ITEM_RUNNER) if not explicit and not single_session else None
+            ask(root, ITEM_RUNNER) if not explicit and not single_session else None
         )
         if item_runner is not None and item_dirs:
             if session_dirs:
@@ -781,10 +776,10 @@ def run_test(
                 print(result.stderr, end="")
                 fail(f"pytest exited {result.code}")
     else:
-        from livery.workshop import answer as _answer
+        from livery.workshop_sdk import ask
 
         desk_item_runner = (
-            _answer(root, ITEM_RUNNER)
+            ask(root, ITEM_RUNNER)
             if not explicit
             and not single_session
             and any(p.test_selection == "on" for p in packages)
@@ -867,9 +862,9 @@ def run_test(
     if run is None and measured:
         import inspect
 
-        from livery.workshop import answer
+        from livery.workshop_sdk import ask
 
-        preview = answer(root, PREVIEW)
+        preview = ask(root, PREVIEW)
         if preview is not None:
             narrowed = bool(
                 explicit
@@ -928,7 +923,7 @@ def _declared_modules(package: Package) -> tuple[str, ...]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return ()
-    declared = read_toml_section(pyproject, "tool.uv.build-backend.module-name")
+    declared = read_toml_file(pyproject, "tool.uv.build-backend.module-name")
     if isinstance(declared, str):
         return (declared,)
     if isinstance(declared, list):
@@ -961,7 +956,7 @@ def scripts(package: Package) -> tuple[str, ...]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return ()
-    scripts = read_toml_section(pyproject, "project.scripts", default={})
+    scripts = read_toml_file(pyproject, "project.scripts", default={})
     return tuple(str(name) for name in scripts) if isinstance(scripts, Mapping) else ()
 
 
@@ -977,7 +972,7 @@ def run_script(
         Failed: when the environment holds no script of that name,
             naming the directory and the verb that installs it.
     """
-    from livery.workshop import scripts_dir
+    from livery.workshop_sdk import scripts_dir
 
     directory = scripts_dir(root / ".venv")
     script = directory / (f"{name}.exe" if sys.platform == "win32" else name)
@@ -1029,7 +1024,7 @@ PYTEST = "pytest"
 PYTEST_STEPS = ("test.pytest", "examples.pytest")
 
 
-def plugin_reaches(changes: Changes) -> dict[str, tuple[str, tuple[str, ...]]]:
+def plugin_reaches(changes: ChangeSet) -> dict[str, tuple[str, tuple[str, ...]]]:
     """Each changed path pytest loads as a plugin, to why, and every member pytest runs.
 
     pytest loads every module a member's ``pyproject.toml`` names in a
@@ -1042,7 +1037,7 @@ def plugin_reaches(changes: Changes) -> dict[str, tuple[str, tuple[str, ...]]]:
     differ from the earlier tree's. Empty when no changed path widens.
     """
     from livery.extensions.python._parse import dotted_name
-    from livery.workshop import discover_packages
+    from livery.workshop_sdk import discover_packages
 
     packages = discover_packages(changes.root)
     removed = frozenset(changes.removed())
@@ -1117,7 +1112,7 @@ def _pytest_members(packages: tuple[Package, ...]) -> tuple[str, ...]:
     or every member when it names none, unless the member turned it
     off.
     """
-    from livery.workshop import extension_set, step_extensions, step_option
+    from livery.workshop_sdk import extension_set, step_extensions, step_option
 
     named = {step: frozenset(step_extensions(step)) for step in PYTEST_STEPS}
     return tuple(
@@ -1159,7 +1154,7 @@ def _extra_distributions(package: Package) -> frozenset[str]:
     if not pyproject.is_file():
         return frozenset()
     opt_deps = (
-        read_toml_section(pyproject, "project.optional-dependencies", default={}) or {}
+        read_toml_file(pyproject, "project.optional-dependencies", default={}) or {}
     )
     found = set()
     for requirements in opt_deps.values() if isinstance(opt_deps, Mapping) else ():
@@ -1247,7 +1242,7 @@ def _extra_siblings(
     *around* avoids rediscovering the workspace when the caller already
     computed its neighbour map.
     """
-    from livery.workshop import discover_packages, neighbours
+    from livery.workshop_sdk import discover_packages, neighbours
 
     extras = _extra_distributions(package)
     if not extras:
@@ -1278,7 +1273,7 @@ TEST_EXTRA = "test"
 
 def _read_manifest_data(package: Package) -> Mapping[str, Any]:
     """Parse *package*'s ``pyproject.toml`` from disk or a sparse ``HEAD`` cone."""
-    from livery.workshop import is_sparse_checkout, sparse_file_bytes
+    from livery.workshop_sdk import is_sparse_checkout, sparse_file_bytes
 
     pyproject = package.directory / "pyproject.toml"
     if pyproject.is_file():
@@ -1339,7 +1334,7 @@ def _project_table(package: Package) -> dict[str, Any]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return {}
-    project = read_toml_section(pyproject, "project", default={})
+    project = read_toml_file(pyproject, "project", default={})
     return cast("dict[str, Any]", project) if isinstance(project, dict) else {}
 
 
@@ -1378,7 +1373,7 @@ def declare_requirement(
     """
     import re as _re
 
-    from livery.workshop import extension_set
+    from livery.workshop_sdk import extension_set
 
     if EXTENSION not in extension_set(dependency):
         return None
@@ -1451,7 +1446,7 @@ def declare_test_requirement(
             its test extra is spelled in a form the edit does not take,
             naming the manifest.
     """
-    from livery.workshop import extension_set
+    from livery.workshop_sdk import extension_set
 
     if EXTENSION not in extension_set(dependency):
         return None
@@ -1672,7 +1667,7 @@ def build(package: Package, root: Path, *, epoch: int = 0) -> Path:
             alone, and a package with compiled code lists the extension
             that builds a wheel for each platform.
     """
-    from livery.workshop import read_package_contract
+    from livery.workshop_sdk import read_package_contract
 
     if "wheels" in read_package_contract(package):
         fail(
@@ -1712,7 +1707,7 @@ def build(package: Package, root: Path, *, epoch: int = 0) -> Path:
 
 def publish_to_releases(package: Package, root: Path, *, version: str) -> bool:
     """Attach ``dist/*`` and a sealed release manifest to *package*'s forge release."""
-    from livery.workshop import upload_release_assets
+    from livery.workshop_sdk import upload_release_assets
 
     dists = sorted(
         path
@@ -1732,7 +1727,7 @@ def restore_from_releases(
     The verified files land directly in *dest* so callers can install them with
     ``uv pip install --find-links <dest> <name>==<version>`` without an HTTP index.
     """
-    from livery.workshop import restore_release_assets
+    from livery.workshop_sdk import restore_release_assets
 
     return restore_release_assets(
         root,
@@ -1853,7 +1848,7 @@ def _index_args(root: Path) -> tuple[str, ...]:
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
         return ()
-    indexes = read_toml_section(pyproject, "tool.uv.index", default=[])
+    indexes = read_toml_file(pyproject, "tool.uv.index", default=[])
     args: list[str] = []
     for entry in (indexes if isinstance(indexes, list) else []) or []:
         url = str(entry.get("url") or "")
@@ -1968,7 +1963,7 @@ def _direct_requirements(package: Package) -> tuple[str, ...]:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return ()
-    deps = read_toml_section(pyproject, "project.dependencies", default=[])
+    deps = read_toml_file(pyproject, "project.dependencies", default=[])
     return tuple(
         str(requirement)
         for requirement in (deps if isinstance(deps, list) else []) or []
@@ -2001,7 +1996,7 @@ def _python_entry_point_groups(package: Package) -> dict[str, tuple[str, ...]]:
     if not pyproject.is_file():
         return {}
     try:
-        ep_groups = read_toml_section(pyproject, "project.entry-points", default={})
+        ep_groups = read_toml_file(pyproject, "project.entry-points", default={})
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return {}
     if not isinstance(ep_groups, dict):
@@ -2025,11 +2020,7 @@ def _python_entry_point_groups(package: Package) -> dict[str, tuple[str, ...]]:
 
 def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
     """Extract sibling dependency edges from *package*'s ``pyproject.toml``."""
-    from livery.workshop import (
-        ManifestEdge,
-        holds_runtime_language,
-        raw_packages,
-    )
+    from livery.workshop_sdk import ManifestEdge, holds_runtime_language, raw_packages
 
     data = _read_manifest_data(package)
     if not data:
@@ -2117,7 +2108,7 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
 
 def subtargets(package: Package) -> tuple[SubTarget, ...]:
     """Autodetect plugin sub-targets from ``[project.entry-points]``."""
-    from livery.workshop import (
+    from livery.workshop_sdk import (
         ManifestEdge,
         PartRule,
         SubTarget,
@@ -2174,7 +2165,7 @@ def subtargets(package: Package) -> tuple[SubTarget, ...]:
 
 def part_rules(package: Package) -> tuple[PartRule, ...]:
     """Autodetect ``test-harness`` file ownership from ``pytest11`` entry points."""
-    from livery.workshop import PartRule
+    from livery.workshop_sdk import PartRule
 
     ep_groups = _python_entry_point_groups(package)
     patterns: list[str] = []
@@ -2240,7 +2231,7 @@ def dependency_test_dirs(root: Path, package_dir: Path) -> tuple[Path, ...]:
     ``[[depends]]`` and ``pyproject.toml`` sibling requirements (with ``test``
     extra followed 1 hop from the lead package).
     """
-    from livery.workshop import package_directories
+    from livery.workshop_sdk import package_directories
 
     resolved_root = root.resolve()
     lead = package_dir.resolve()
@@ -2250,7 +2241,7 @@ def dependency_test_dirs(root: Path, package_dir: Path) -> tuple[Path, ...]:
         pkg_name = ""
         if wt.is_file():
             try:
-                raw_name = read_toml_section(wt, "name")
+                raw_name = read_toml_file(wt, "name")
             except (OSError, TOMLDecodeError, UnicodeDecodeError):
                 raw_name = None
             if isinstance(raw_name, str) and raw_name:
@@ -2259,7 +2250,7 @@ def dependency_test_dirs(root: Path, package_dir: Path) -> tuple[Path, ...]:
             py = pkg_dir / "pyproject.toml"
             if py.is_file():
                 try:
-                    raw_py_name = read_toml_section(py, "project.name")
+                    raw_py_name = read_toml_file(py, "project.name")
                 except (OSError, TOMLDecodeError, UnicodeDecodeError):
                     raw_py_name = None
                 if isinstance(raw_py_name, str) and raw_py_name:
@@ -2276,7 +2267,7 @@ def dependency_test_dirs(root: Path, package_dir: Path) -> tuple[Path, ...]:
         contract_file = current / "workshop.toml"
         if contract_file.is_file():
             try:
-                depends = read_toml_section(contract_file, "depends")
+                depends = read_toml_file(contract_file, "depends")
             except (OSError, TOMLDecodeError, UnicodeDecodeError):
                 depends = None
             if isinstance(depends, list):
@@ -2334,7 +2325,7 @@ def _leg_env(
         and entry != workspace_venv
         and not entry.startswith(workspace_venv + os.sep)
     ]
-    from livery.workshop import scripts_dir
+    from livery.workshop_sdk import scripts_dir
 
     env["PATH"] = os.pathsep.join([str(scripts_dir(venv)), *kept])
     env["VIRTUAL_ENV"] = str(venv)
@@ -2365,8 +2356,7 @@ def _install_target(package: Package, wheel: Path) -> str:
     pyproject = package.directory / "pyproject.toml"
     if pyproject.is_file():
         extras = (
-            read_toml_section(pyproject, "project.optional-dependencies", default={})
-            or {}
+            read_toml_file(pyproject, "project.optional-dependencies", default={}) or {}
         )
         if isinstance(extras, Mapping) and "test" in extras:
             return f"{package.name}[test] @ {wheel.resolve().as_uri()}"
@@ -2565,7 +2555,7 @@ def _run_isolated_leg(
     from livery.extensions.python import _wheels
 
     with tempfile.TemporaryDirectory() as scratch:
-        from livery.workshop import venv_python
+        from livery.workshop_sdk import venv_python
 
         venv = Path(scratch) / "venv"
         python = venv_python(venv)
@@ -2727,7 +2717,7 @@ def _routed_test_ignores(root: Path, package: Package) -> tuple[list[str], bool]
     tests = package.directory / "tests"
     if not package.test_routes or not tests.is_dir():
         return [], True
-    from livery.workshop import ci_run, filter_test_files_for_leg
+    from livery.workshop_sdk import ci_run, filter_test_files_for_leg
 
     candidates = tuple(
         sorted(

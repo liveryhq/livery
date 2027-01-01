@@ -17,6 +17,7 @@ refused before any test runs, naming each module and the name it wants.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -28,7 +29,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
-    from livery.workshop import ManifestEdge, Package
+    from livery.workshop_sdk import (
+        ManifestEdge,
+        Package,
+    )
 
 #: Default directory workspace packages live under, relative to the root.
 _PACKAGES_DIR = "packages"
@@ -197,9 +201,22 @@ def offenders(root: Path) -> list[tuple[Path, str]]:
     (``extensions_widgets_``); with multiple or custom package roots
     the prefix includes the root too (``apps_auth_``, ``libs_auth_``).
     """
-    from livery.workshop import package_directories
+    return _offenders_in(root, _every_package(root))
 
-    return _offenders_in(root, package_directories(root))
+
+def _every_package(root: Path) -> tuple[Path, ...]:
+    """The directory of every package of *root*; empty without a package root.
+
+    Every pytest session in the environment loads this plugin, a project that
+    is no workspace included. Such a session imports neither the SDK nor the
+    workshop, and the packages a test may import need not include them.
+    """
+    if not any(directory.is_dir() for directory in _package_root_dirs(root)):
+        return ()
+    from livery.workshop_sdk import open_host, package_directories
+
+    with open_host(root):
+        return package_directories(root)
 
 
 def _package_root_dirs(
@@ -324,7 +341,10 @@ def _targets_outside_packages(
 
 def _read_toml_quiet(path: Path) -> dict[str, object]:
     """Read *path* as TOML via the workshop gateway, returning ``{}`` on error."""
-    from livery.workshop import TOMLDecodeError, open_toml
+    from livery.workshop_sdk import (
+        TOMLDecodeError,
+        open_toml,
+    )
 
     if not path.is_file():
         return {}
@@ -373,7 +393,11 @@ def _synthetic_packages_and_edges(
     root: Path, targets: Sequence[Path]
 ) -> tuple[tuple[Package, ...], dict[str, tuple[ManifestEdge, ...]]]:
     """Build tolerant `Package` records and `ManifestEdge`s for unjudged repos."""
-    from livery.workshop import Edge, ManifestEdge, Package
+    from livery.workshop_sdk import (
+        Edge,
+        ManifestEdge,
+        Package,
+    )
 
     resolved_root = root.resolve()
     pkg_dirs: dict[Path, str] = {}
@@ -468,10 +492,8 @@ def _synthetic_packages_and_edges(
 
 def _raw_discovered_package_dirs(root: Path) -> tuple[Path, ...]:
     """Package directories under configured roots without requiring valid manifests."""
-    from livery.workshop import package_directories
-
     try:
-        return package_directories(root)
+        return _every_package(root)
     except (ValueError, OSError):
         return ()
 
@@ -485,60 +507,33 @@ def test_reach_packages(root: Path, targets: Sequence[Path]) -> tuple[Path, ...]
     if not any(_manifest_has_dependencies(target) for target in resolved_targets):
         return tuple(sorted(set(resolved_targets), key=lambda path: path.as_posix()))
 
-    from livery.workshop import (
-        PART_CONFIG,
-        PART_SOURCE,
-        PART_TESTS,
-        build_repository_graph,
-        discover_packages,
-        node_id,
-    )
+    from livery.workshop_sdk import open_host, tested_packages
 
-    with _observer.paused():
+    starts: list[str] = []
+    for resolved_target in resolved_targets:
+        with contextlib.suppress(ValueError):
+            starts.append(resolved_target.relative_to(resolved_root).as_posix())
+    with _observer.paused(), open_host(resolved_root):
         try:
-            packages = discover_packages(resolved_root)
-            graph = build_repository_graph(resolved_root, packages, harness_map={})
+            tested = tested_packages(resolved_root, starts)
         except Exception as exc:
             if (
                 not isinstance(exc, (ValueError, OSError))
                 and type(exc).__name__ != "Failed"
             ):
                 raise
-            syn_pkgs, syn_edges = _synthetic_packages_and_edges(
+            packages, edges = _synthetic_packages_and_edges(
                 resolved_root, resolved_targets
             )
-            graph = build_repository_graph(
-                resolved_root,
-                syn_pkgs,
-                manifest_edges=syn_edges,
-                harness_map={},
+            tested = tested_packages(
+                resolved_root, starts, packages=packages, edges=edges
             )
-    known_pkgs = {pkg.path for pkg in graph.packages}
-    target_rels: dict[str, Path] = {}
-    seeds: list[str] = []
-    for resolved_target in resolved_targets:
-        try:
-            rel = resolved_target.relative_to(resolved_root).as_posix()
-        except ValueError:
-            continue
-        target_rels[rel] = resolved_target
-        seeds.append(node_id(rel, PART_TESTS))
-    reached = graph.reach(seeds, purpose="test") if seeds else frozenset()
     found: set[Path] = set(resolved_targets)
-    allowed_parts = (PART_TESTS, PART_SOURCE, PART_CONFIG)
-    for nid in reached:
-        owner, sep, part = nid.rpartition(":")
-        if not sep or owner == "." or part not in allowed_parts:
-            continue
-        pkg_owner = owner
-        if pkg_owner not in known_pkgs:
-            while "/" in pkg_owner:
-                pkg_owner = pkg_owner.rsplit("/", 1)[0]
-                if pkg_owner in known_pkgs:
-                    break
-        candidate = (resolved_root / pkg_owner).resolve()
-        if candidate.is_dir():
-            found.add(candidate)
+    for reached in tested.values():
+        for path in reached:
+            candidate = (resolved_root / path).resolve()
+            if candidate.is_dir():
+                found.add(candidate)
     return tuple(sorted(found, key=lambda path: path.as_posix()))
 
 
@@ -562,9 +557,7 @@ def _test_sys_paths(
         or not resolved_scoped
         or _targets_outside_packages(root, args, roots=roots)
     ):
-        from livery.workshop import package_directories
-
-        packages: tuple[Path, ...] = package_directories(root)
+        packages = _every_package(root)
     else:
         packages = test_reach_packages(root, resolved_scoped)
     return tuple(

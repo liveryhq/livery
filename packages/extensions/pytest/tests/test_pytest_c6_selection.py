@@ -8,11 +8,14 @@ from pathlib import Path
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from livery import git
 from livery.extensions.pytest import _runner
 from livery.git.testing import seeded
-from livery.workshop import Package, RunContext
 from livery.workshop._proved import ItemSelection
+from livery.workshop_sdk import Package, RunContext
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test",

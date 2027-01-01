@@ -13,9 +13,14 @@ from pathlib import Path
 import pytest
 
 import livery.tools as tools
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from extensions_python_traced import traced
 from livery.extensions.python._backend import publish_wheels
-from livery.workshop import Package
+from livery.workshop_sdk import (
+    Package,
+)
 
 TOKEN = "s3cret-token-value"
 

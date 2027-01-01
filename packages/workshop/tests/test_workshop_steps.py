@@ -82,7 +82,7 @@ def test_step_option_refuses_a_step_no_installed_extension_declares_naming_it(
     restored_registries, tmp_path: Path
 ) -> None:
     from livery.footman import prog
-    from livery.workshop import step_enabled, step_extensions, step_option
+    from livery.workshop._steps import step_enabled, step_extensions, step_option
 
     package = _package(tmp_path, "one", "python")
     refusal = (
@@ -105,7 +105,7 @@ def test_step_option_refuses_a_step_no_installed_extension_declares_naming_it(
 def test_selected_files_refuses_a_context_that_names_no_step(tmp_path: Path) -> None:
     # A context built by hand names no step, so the question has no
     # subject; a step's run is handed one that does.
-    from livery.workshop import selected_files
+    from livery.workshop._steps import selected_files
 
     with pytest.raises(_FAILURES, match=r"names none: .* sets PhaseContext\.step"):
         selected_files(PhaseContext(root=tmp_path, packages=()))
@@ -114,8 +114,8 @@ def test_selected_files_refuses_a_context_that_names_no_step(tmp_path: Path) -> 
 def test_a_step_is_handed_a_context_naming_it_and_asks_what_it_judges(
     restored_registries, tmp_path: Path
 ) -> None:
-    from livery.workshop import Changes, selected_files
-    from livery.workshop._influence import InputEntry, Inputs
+    from livery.workshop._influence import Changes, InputEntry, Inputs
+    from livery.workshop._steps import selected_files
 
     seen: list[tuple[str, frozenset[str] | None]] = []
 
@@ -478,8 +478,12 @@ reads = [{ category = "source" }]
 def test_step_option_answers_from_the_installed_declaration_while_nothing_is_mounted(
     restored_registries, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop import step_enabled, step_extensions, step_option
-    from livery.workshop._steps import Option
+    from livery.workshop._steps import (
+        Option,
+        step_enabled,
+        step_extensions,
+        step_option,
+    )
 
     fake_extensions(tmp_path, monkeypatch, depth=_DECLARED)
     (tmp_path / "workshop.toml").write_text("[workspace]\n")

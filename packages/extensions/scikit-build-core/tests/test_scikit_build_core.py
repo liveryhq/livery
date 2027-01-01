@@ -21,7 +21,6 @@ from livery.extensions.scikit.build.core import _build, _ci, _editable, _tasks
 from livery.footman import Context, Failed
 from livery.footman import _registry as footman_registry
 from livery.workshop import (
-    COMPILE_COMMANDS,
     JOB_BUILT_MEMBERS,
     Package,
     PhaseContext,
@@ -33,6 +32,7 @@ from livery.workshop._ci_generate import _actions_workflow, _facts
 from livery.workshop._entry import entry_script
 from livery.workshop._extensions import mount_extensions
 from livery.workshop._phases import _Shared
+from livery.workshop._queries import COMPILE_COMMANDS
 from livery.workshop._sdk_host import (
     WorkshopSdkHost,
     bind_workshop_host,

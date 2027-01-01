@@ -29,15 +29,14 @@ from livery.extensions.docs._config import (
 from livery.extensions.docs._contract import docs_table, project_name
 from livery.extensions.docs._navblocks import GENERATED_DIR
 from livery.extensions.docs._overrides import EXTENSION_ASSETS, extension_assets
-from livery.workshop import (
+from livery.workshop_sdk import (
     Package,
     TOMLDecodeError,
-    answer,
+    ask,
     discover_packages,
     effective_package_contract,
     read_contract,
-    read_package_contract,
-    read_toml_section,
+    read_toml_file,
 )
 
 #: Schema version tag folded into every computed docs input digest.
@@ -49,7 +48,7 @@ def _zensical_version(root: Path) -> str:
     lock = root / "uv.lock"
     if lock.is_file():
         try:
-            packages = read_toml_section(lock, "package")
+            packages = read_toml_file(lock, "package")
         except (OSError, TOMLDecodeError, UnicodeDecodeError):
             packages = None
         if isinstance(packages, list):
@@ -371,7 +370,7 @@ def docs_input_digest(root: Path) -> str:
     )
 
     packages = discover_packages(root)
-    members_policy = answer(root, MEMBERS)
+    members_policy = ask(root, MEMBERS)
     include_private = members_policy == ALL_MEMBERS
     _hash_json(
         hasher,
@@ -379,7 +378,7 @@ def docs_input_digest(root: Path) -> str:
         {"members": members_policy, "theme": theme_values(root)},
     )
     scope = Scope(root, packages)
-    for ext_name, writer in answer(root, CONFIG):
+    for ext_name, writer in ask(root, CONFIG):
         _hash_json(hasher, f"config:{ext_name}", writer(scope))
     _hash_json(hasher, "development", development_content(root))
     for ext_name, assets_dir in extension_assets(root):
@@ -407,10 +406,7 @@ def docs_input_digest(root: Path) -> str:
     active_digesters = page_digesters(root, packages)
     active_pkg_digesters = package_digesters(root, packages)
     for package in packages:
-        own_contract = read_package_contract(package)
-        eff_contract = effective_package_contract(
-            root, package, package_contract=own_contract
-        )
+        eff_contract = effective_package_contract(root, package)
         raw_pkg_docs = eff_contract.get("docs")
         pkg_docs = raw_pkg_docs if isinstance(raw_pkg_docs, Mapping) else {}
         raw_pkg_phases = eff_contract.get("phases")

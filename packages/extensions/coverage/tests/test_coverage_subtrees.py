@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from livery.extensions.coverage import _floors
 from livery.footman import Failed
 from livery.workshop import discover_packages

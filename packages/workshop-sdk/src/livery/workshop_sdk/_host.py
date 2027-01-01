@@ -6,7 +6,9 @@ from collections.abc import Collection, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Protocol, TypeVar, final
+from importlib.metadata import entry_points
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, final
 
 from livery.workshop_sdk._errors import SdkError
 from livery.workshop_sdk._path import normalize_relpath, validate_series_name
@@ -20,7 +22,19 @@ from livery.workshop_sdk._types import (
     validate_log_level,
 )
 
+if TYPE_CHECKING:
+    from livery.workshop_sdk._packages import Package
+    from livery.workshop_sdk._queries import Query
+
 _H = TypeVar("_H", bound="HostBindings")
+_T = TypeVar("_T")
+
+HOST_ENTRY_POINTS = "livery.workshop_sdk.hosts"
+"""The entry point group a distribution names its host under.
+
+The entry is a function that takes a workspace's root and returns a
+context manager that binds the host; `open_host` calls it.
+"""
 
 
 class HostBindings(Protocol):
@@ -38,6 +52,10 @@ class HostBindings(Protocol):
         self, query: str, target: str, *, payload: Mapping[str, Any] | None = None
     ) -> Any:
         """Answer declarative or host-mediated *query* for normalized *target*."""
+        ...
+
+    def ask(self, subject: Package | Path, query: Query[_T]) -> _T:
+        """The installed extensions' answer to *query* about *subject*."""
         ...
 
     def exec_tool(self, request: ExecRequest) -> ExecResult:
@@ -80,6 +98,12 @@ _ACTIVE_CONTEXT: ContextVar[_BoundHostContext | None] = ContextVar(
 def is_host_bound() -> bool:
     """Return whether a workshop host is currently bound in ``contextvars``."""
     return _ACTIVE_CONTEXT.get() is not None
+
+
+def bound_host() -> HostBindings | None:
+    """The workshop host bound in the current context, or ``None``."""
+    ctx = _ACTIVE_CONTEXT.get()
+    return None if ctx is None else ctx.host
 
 
 def _require_context() -> _BoundHostContext:
@@ -132,6 +156,35 @@ def bind_host(
         yield host
     finally:
         _ACTIVE_CONTEXT.reset(token)
+
+
+@contextmanager
+def open_host(root: Path) -> Generator[None]:
+    """Keep the bound host, or bind the installed one for the workspace at *root*.
+
+    The workshop binds a host before it calls an extension, so only code
+    that something else starts needs this: a plugin another program loads
+    in a process of its own, or a thread that did not copy the context.
+
+    Args:
+        root: The workspace the host answers about.
+
+    Raises:
+        SdkError: With ``code="unbound_host"`` when no host is bound and no
+            installed distribution provides one.
+    """
+    if is_host_bound():
+        yield
+        return
+    for entry in entry_points(group=HOST_ENTRY_POINTS):
+        with entry.load()(root):
+            yield
+        return
+    raise SdkError(
+        "no workshop host is bound and none is installed;"
+        " install livery-workshop beside this extension",
+        code="unbound_host",
+    )
 
 
 def read_file(relpath: str) -> bytes | None:
@@ -236,6 +289,24 @@ def answer(
     )
     raw = ctx.host.answer(query, norm_target, payload=data)
     return _clone_cbor_value(raw, context=f"answer({query!r})")
+
+
+def ask(subject: Package | Path, query: Query[_T]) -> _T:
+    """Ask the installed extensions *query* about *subject*.
+
+    The answer comes as the extensions gave it, combined by the rule the
+    query declares. It may hold functions and objects, which `answer`
+    does not pass on.
+
+    Args:
+        subject: The package the question is about, or the workspace's
+            root for a question about the workspace.
+        query: The question, typed by its answer.
+
+    Raises:
+        SdkError: With ``code="unbound_host"`` when no host is bound.
+    """
+    return _require_context().host.ask(subject, query)
 
 
 def exec_tool(request: ExecRequest) -> ExecResult:

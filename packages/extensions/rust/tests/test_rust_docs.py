@@ -13,9 +13,15 @@ import pytest
 
 import livery.extensions.rust as rust
 import livery.footman as footman
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
+from extensions_rust_host import (
+    run_step,
+)
 from livery.extensions.rust import _docs
 from livery.footman import Failed
-from livery.workshop import Package, PhaseContext
+from livery.workshop import PhaseContext
 from livery.workshop._ci_generate import base_tool_subset
 from livery.workshop._extensions import (
     declaration,
@@ -43,6 +49,9 @@ from livery.workshop._triggers import (
     snapshot as snapshot_triggers,
 )
 from livery.workshop.testing import CLAUSES, Clause, Subject, materialise_test_env
+from livery.workshop_sdk import (
+    Package,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -219,7 +228,7 @@ def test_failed_cargo_doc_refuses_cleanly(
 
     monkeypatch.setattr(footman, "run", fail_run)
     with pytest.raises(Failed, match="cargo doc exited 1:\nbroken rustdoc invocation"):
-        _docs.rustdoc_run(PhaseContext(root=tmp_path, packages=(pkg,)))
+        run_step(PhaseContext(root=tmp_path, packages=(pkg,)), _docs.rustdoc_run)
 
     assert seen_packages == [(pkg,)]
     argv, env = seen[0]
@@ -370,8 +379,8 @@ def test_documented_crates_variants_and_multi_package_isolation(
     assert written == ["cli-rs", "multi-rs"]
 
     # Empty workspace / no-package run skips cleanly via rustdoc_run
-    _docs.rustdoc_run(PhaseContext(root=tmp_path, packages=()))
-    _docs.rustdoc_run(PhaseContext(root=tmp_path, packages=(py_pkg,)))
+    run_step(PhaseContext(root=tmp_path, packages=()), _docs.rustdoc_run)
+    run_step(PhaseContext(root=tmp_path, packages=(py_pkg,)), _docs.rustdoc_run)
 
     # Package digester tracks Cargo.toml, build.rs, src/*.rs, and opt-outs.
     digester = _docs.package_digester(tmp_path)(tmp_path, (py_pkg, empty_pkg, bin_pkg))
@@ -505,8 +514,8 @@ def test_live_rustdoc_and_zensical_docs_build_end_to_end(
         with registry.capture():
             mount_extensions(root)
         monkeypatch.chdir(root)
-        monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
-        monkeypatch.setattr(docs_site, "guidance", lambda _r, _a: [])
+        monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
+        monkeypatch.setattr(docs_site, "human_guidance", lambda _r: ())
 
         docs_site.docs_build()
 

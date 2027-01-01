@@ -16,6 +16,9 @@ from typing import Any
 
 import pytest
 
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from livery.extensions.docs import _site
 from livery.extensions.docs._site import (
     RELEASES,
@@ -32,8 +35,8 @@ from livery.extensions.docs._site import (
     zensical_config,
 )
 from livery.footman import Failed
-from livery.workshop import Package
-from livery.workshop._packages import discover_packages
+from livery.workshop import discover_packages
+from livery.workshop_sdk import Package
 
 _FAILURES = (SystemExit, Failed)
 
@@ -280,7 +283,7 @@ def test_an_unreleased_entry_the_notes_cannot_write_leaves_the_page_the_file(
     changelog = root / "packages" / "core" / "CHANGELOG.md"
     changelog.write_text("# Changelog\n\n## [0.1.0]\n\n- first\n")
     monkeypatch.setattr(
-        "livery.workshop.release_notes",
+        "livery.extensions.docs._site.release_notes",
         lambda at: _Notes(RuntimeError("the remote is unreachable")),
     )
     assert changelog_page(root, _package(root, "core")) == changelog.read_text()
@@ -409,7 +412,9 @@ def test_an_unreleased_entry_lands_before_the_first_release_or_after_the_title(
     core = _package(root, "core")
     changelog = root / "packages" / "core" / "CHANGELOG.md"
     unreleased = "## [Unreleased]\n\n- coming\n"
-    monkeypatch.setattr("livery.workshop.release_notes", lambda at: _Notes(unreleased))
+    monkeypatch.setattr(
+        "livery.extensions.docs._site.release_notes", lambda at: _Notes(unreleased)
+    )
     changelog.write_text("# Changelog\n\n## [0.1.0]\n\n- first\n")
     page = changelog_page(root, core)
     assert page is not None
@@ -475,7 +480,9 @@ def test_changelog_pages_run_offline_cache_unchanged_packages_and_invalidate_cle
                 raise RuntimeError("transient cliff error")
             return f"## [Unreleased]\n\n- change in {package.member}\n"
 
-    monkeypatch.setattr("livery.workshop.release_notes", lambda _at: _CountingNotes())
+    monkeypatch.setattr(
+        "livery.extensions.docs._site.release_notes", lambda _at: _CountingNotes()
+    )
 
     # 1. Cold build: both packages run with offline=True and populate cache.
     assert generate_changelog_pages(root) == ["bare", "core"]
@@ -592,7 +599,9 @@ def test_changelog_pages_run_offline_cache_unchanged_packages_and_invalidate_cle
         def entry(self, _r: Path, pkg: Package) -> str:
             return f"## [Unreleased]\n\n- legacy {pkg.member}\n"
 
-    monkeypatch.setattr("livery.workshop.release_notes", lambda _at: _LegacyNotes())
+    monkeypatch.setattr(
+        "livery.extensions.docs._site.release_notes", lambda _at: _LegacyNotes()
+    )
     assert "legacy bare" in (changelog_page(root, bare_pkg, full=True) or "")
 
     # Cache write OSError (e.g. parent path is a regular file) is absorbed.

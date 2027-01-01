@@ -26,9 +26,10 @@ from livery.extensions.coverage import _format as fmt
 from livery.extensions.coverage._parts import PARTS
 from livery.extensions.coverage._record import RUN_FILE, Unit
 from livery.strongroom import cbor
-from livery.workshop import Package, platform_leg
 from livery.workshop._fold import union_cbor_part_bundles
 from livery.workshop._local_strongroom import to_cbor_value
+from livery.workshop._sealed import open_bundle, seal_bundle
+from livery.workshop_sdk import Package, platform_leg
 
 #: The fake measurer's declaration.
 METER = """
@@ -159,7 +160,7 @@ def leave_part(
 
 def write_run_file(leg_dir: Path, row: Mapping[str, Any]) -> None:
     """Write *row* in *leg_dir* as the coverage file a leg leaves for the gate job."""
-    (leg_dir / RUN_FILE).write_bytes(cbor.encode(to_cbor_value(row)))
+    (leg_dir / RUN_FILE).write_bytes(cbor.encode(to_cbor_value(seal_bundle(row))))
 
 
 def fold(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -167,7 +168,7 @@ def fold(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     platform = platform_leg(str(shards[0]["leg"])) if shards else ""
     folded = cbor.decode(union_cbor_part_bundles(platform, shards))
     assert isinstance(folded, dict)
-    return folded
+    return open_bundle(folded)
 
 
 def stored_unit(

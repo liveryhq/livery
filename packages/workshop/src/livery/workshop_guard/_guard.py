@@ -131,7 +131,7 @@ def _clear_walk_caches() -> None:
         forget = getattr(contract, "forget_contracts", None)
         if callable(forget):
             forget()
-    toml_mod = sys.modules.get("livery.workshop._toml")
+    toml_mod = sys.modules.get("livery.workshop_sdk._toml_files")
     if toml_mod is not None:
         clear_toml = getattr(toml_mod, "clear_toml_cache", None)
         if callable(clear_toml):

@@ -28,14 +28,20 @@ from livery.extensions.rust._toolchain import (
     rust_env,
 )
 from livery.footman import fail
-from livery.workshop import (
+from livery.workshop_sdk import (
     TRIGGER_VARIABLE,
     Package,
-    PhaseContext,
+    RegistryTarget,
+    StepInput,
+    UnitResult,
     contributions_for,
-    load_contract,
-    mark_unit_skipped,
+    judged,
+    provided,
+    read_package_contract,
     scoped_packages,
+    step_package,
+    step_reads,
+    workspace_dir,
 )
 
 if TYPE_CHECKING:
@@ -70,9 +76,7 @@ def _package_cross_targets(
     root: Path, package: Package
 ) -> tuple[_CrossTargetSpec, ...]:
     """Return declared cross-compilation targets for *package* in *root*."""
-    contract_path = package.directory / "workshop.toml"
-    contract = load_contract(contract_path) if contract_path.is_file() else {}
-    rust_tbl = contract.get("rust")
+    rust_tbl = read_package_contract(package).get("rust")
     if isinstance(rust_tbl, Mapping) and "targets" in rust_tbl:
         raw_targets = cast("list[object]", rust_tbl["targets"])
         specs: list[_CrossTargetSpec] = []
@@ -110,17 +114,21 @@ def _check_cross_targets(
     unstable: tuple[str, ...],
     packages: Sequence[Package],
     extra_args: Sequence[str] = (),
-) -> None:
-    """Run ``cargo check --locked --target <triple>`` for declared cross-targets."""
+) -> str:
+    """Run ``cargo check --locked --target <triple>`` for declared cross-targets.
+
+    Returns what the first failing target printed, or an empty string when
+    every target compiles.
+    """
     if any(arg == "--target" or arg.startswith("--target=") for arg in extra_args):
-        return
+        return ""
     by_spec: dict[_CrossTargetSpec, list[str]] = {}
     for pkg in packages:
         pkg_crates = crate_names_of(pkg)
         for spec in _package_cross_targets(root, pkg):
             by_spec.setdefault(spec, []).extend(pkg_crates)
     if not by_spec:
-        return
+        return ""
 
     rustlib_dir = cargo.parent.parent / "lib" / "rustlib"
     cross_env = dict(rust_env(root, packages=packages))
@@ -158,127 +166,120 @@ def _check_cross_targets(
         )
         if res.code != 0:
             detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
-            fail(f"cargo check --target {spec.target} exited {res.code}:\n{detail}")
+            return f"cargo check --target {spec.target} exited {res.code}:\n{detail}"
+    return ""
 
 
-def build_cargo(ctx: PhaseContext) -> None:
+def _skipped(step: StepInput) -> UnitResult:
+    """The result of a step that found no crate to work on."""
+    return UnitResult(unit=step.target, status="skipped")
+
+
+def build_cargo(step: StepInput) -> UnitResult:
     """Run ``cargo build --locked --all-targets`` over scoped Rust packages."""
-    targets: Sequence[Package] = (
-        (ctx.package,)
-        if ctx.package is not None
-        else scoped_packages(ctx, "build.cargo")
-    )
+    root = workspace_dir()
+    arguments = tuple(step.config["arguments"])
+    targets = scoped_packages()
     crates = _crates_for(targets)
     if not crates:
-        mark_unit_skipped()
-        return
-    _cache.restore_cargo_inputs(ctx.root, targets)
-    cargo = resolve_rust_tool(ctx.root, "cargo")
-    pkg_flags = [arg for crate in crates for arg in ("-p", crate)]
-    unstable = cargo_unstable_cli_args(ctx.root)
+        return _skipped(step)
+    _cache.restore_cargo_inputs(root, targets)
+    cargo = resolve_rust_tool(root, "cargo")
+    unstable = cargo_unstable_cli_args(root)
     cmd = [
         str(cargo),
         *unstable,
         "build",
         "--locked",
         "--all-targets",
-        *pkg_flags,
-        *ctx.arguments,
+        *(arg for crate in crates for arg in ("-p", crate)),
+        *arguments,
     ]
-    env = rust_env(ctx.root, packages=targets)
-    if _coverage_active(ctx.root):
-        apply_coverage_env(ctx.root, env, ctx.arguments)
+    env = rust_env(root, packages=targets)
+    if _coverage_active(root):
+        apply_coverage_env(root, env, arguments)
         env.setdefault("LLVM_PROFILE_FILE", os.devnull)
-    res = footman.run(
-        cmd,
-        cwd=ctx.root,
-        env=env,
-        nofail=True,
-        recorded=False,
-    )
+    res = footman.run(cmd, cwd=root, env=env, nofail=True, recorded=False)
     if res.code != 0:
         detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
-        fail(f"cargo build exited {res.code}:\n{detail}")
-    _check_cross_targets(ctx.root, cargo, unstable, targets, ctx.arguments)
-    _cache.snapshot_cargo_inputs(ctx.root, targets)
-    _targets.collect_target_dep_footprints(ctx.root)
+        return judged(step, f"cargo build exited {res.code}:\n{detail}")
+    refusal = _check_cross_targets(root, cargo, unstable, targets, arguments)
+    if refusal:
+        return judged(step, refusal)
+    _cache.snapshot_cargo_inputs(root, targets)
+    _targets.collect_target_dep_footprints(root)
     if os.environ.get(TRIGGER_VARIABLE, "") in ("audit", "scheduled"):
-        _splitter.verify_split_object_equivalence(ctx.root)
+        _splitter.verify_split_object_equivalence(root)
+    return judged(step)
 
 
-def lint_rustdoc(ctx: PhaseContext) -> None:
+def lint_rustdoc(step: StepInput) -> UnitResult:
     """Run ``cargo doc --no-deps --locked`` with ``RUSTDOCFLAGS=-D warnings``."""
-    targets = scoped_packages(ctx, "lint.rustdoc")
+    root = workspace_dir()
+    targets = scoped_packages()
     crates = _crates_for(targets)
     if not crates:
-        mark_unit_skipped()
-        return
-    cargo = resolve_rust_tool(ctx.root, "cargo")
-    env = rust_env(ctx.root, packages=targets)
+        return _skipped(step)
+    env = rust_env(root, packages=targets)
     existing = env.get("RUSTDOCFLAGS", "").strip()
     if "-D warnings" not in existing:
         env["RUSTDOCFLAGS"] = f"{existing} -D warnings".strip()
-    pkg_flags = [arg for crate in crates for arg in ("-p", crate)]
-    unstable = cargo_unstable_cli_args(ctx.root)
     cmd = [
-        str(cargo),
-        *unstable,
+        str(resolve_rust_tool(root, "cargo")),
+        *cargo_unstable_cli_args(root),
         "doc",
         "--no-deps",
         "--locked",
-        *pkg_flags,
-        *ctx.arguments,
+        *(arg for crate in crates for arg in ("-p", crate)),
+        *step.config["arguments"],
     ]
-    res = footman.run(
-        cmd,
-        cwd=ctx.root,
-        env=env,
-        nofail=True,
-        recorded=False,
-    )
+    res = footman.run(cmd, cwd=root, env=env, nofail=True, recorded=False)
     if res.code != 0:
         detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
-        fail(f"cargo doc exited {res.code}:\n{detail}")
+        return judged(step, f"cargo doc exited {res.code}:\n{detail}")
+    return judged(step)
 
 
-def stamp_rust(ctx: PhaseContext) -> None:
+def stamp_rust(step: StepInput) -> UnitResult:
     """Write *version* into ``Cargo.toml`` files and raise sibling floors."""
-    version = cast("str", ctx.read("version"))
-    floors = cast("Mapping[str, str]", ctx.read("floors"))
-    ctx.provide("rust-changed", _manifest.stamp(ctx.member, version, floors))
+    changed = _manifest.stamp(
+        step_package(step), str(step_reads(step, "version")), step_reads(step, "floors")
+    )
+    return provided(step, {"rust-changed": changed})
 
 
-def build_rust(ctx: PhaseContext) -> None:
+def build_rust(step: StepInput) -> UnitResult:
     """Package the isolated ``.crate`` and ``.cargo-publish.json`` into ``dist/``."""
-    if not _answers.is_cargo_publishable(ctx.member):
-        return
-    epoch = cast("int", ctx.read("epoch"))
-    ctx.provide(
-        "cargo-distributions", _release.build_release(ctx.member, ctx.root, epoch=epoch)
+    package = step_package(step)
+    if not _answers.is_cargo_publishable(package):
+        return judged(step)
+    built = _release.build_release(
+        package, workspace_dir(), epoch=int(step_reads(step, "epoch"))
     )
+    return provided(step, {"cargo-distributions": str(built)})
 
 
-def isolated_test_rust(ctx: PhaseContext) -> None:
+def isolated_test_rust(step: StepInput) -> UnitResult:
     """Validate the packaged ``.crate`` at ``floor``, ``latest``, or ``head``."""
-    resolution = cast("str", ctx.read("resolution"))
-    dirs = tuple(Path(path) for path in cast("list[Path]", ctx.read("release-dirs")))
+    root = workspace_dir()
     resolved = _release.isolated_test(
-        ctx.member, ctx.root, release_dirs=dirs, resolution=resolution
+        step_package(step),
+        root,
+        release_dirs=tuple(root / path for path in step_reads(step, "release-dirs")),
+        resolution=str(step_reads(step, "resolution")),
     )
-    ctx.provide("resolved", dict(resolved))
+    return provided(step, {"resolved": dict(resolved)})
 
 
-def publish_rust(ctx: PhaseContext) -> None:
+def publish_rust(step: StepInput) -> UnitResult:
     """Upload prebuilt Cargo distributions to *registry-target*."""
-    if not _answers.is_cargo_publishable(ctx.member):
-        return
-    from livery.workshop import RegistryTarget
-
-    version = cast("str", ctx.read("version"))
-    target = RegistryTarget.from_table(
-        cast("Mapping[str, object]", ctx.read("registry-target"))
-    )
+    package = step_package(step)
+    if not _answers.is_cargo_publishable(package):
+        return judged(step)
     published = _publish.publish_artifact(
-        ctx.member, ctx.root, version=version, target=target
+        package,
+        workspace_dir(),
+        version=str(step_reads(step, "version")),
+        target=RegistryTarget.from_table(step_reads(step, "registry-target")),
     )
-    ctx.provide("rust-published", published)
+    return provided(step, {"rust-published": published})

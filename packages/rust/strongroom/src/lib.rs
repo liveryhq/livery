@@ -29,6 +29,7 @@ mod midx_store;
 mod nfc;
 mod objects;
 mod pack;
+mod pack_stage;
 mod policy;
 mod prolly;
 mod prolly_map;
@@ -55,7 +56,7 @@ pub use batch::WriteBatch;
 pub use bundle::{DEFAULT_MAX_DELTA_BASE_BYTES, ExportOptions, ImportReport};
 pub use chunkers::{
     DEFAULT_FASTCDC_AVG, DEFAULT_FASTCDC_MAX, DEFAULT_FASTCDC_MIN, DEFAULT_FIXED_CHUNK,
-    FastCdcStream, MIN_FIXED_CHUNK, fastcdc_chunks, fixed_chunks,
+    FastCdcStream, MAX_FASTCDC_AVG, MIN_FIXED_CHUNK, fastcdc_chunks, fixed_chunks,
 };
 pub use compact::{CompactOptions, CompactReport, DEFAULT_DELTA_WINDOW, DEFAULT_DICT_SIZE};
 pub use compression::{DEFAULT_MAX_PACK_ENTRY_BYTES, Encoding, MAX_DELTA_WINDOW_BYTES};
@@ -186,6 +187,7 @@ mod tests;
 mod kani_proofs {
     use super::internals::*;
     use super::*;
+    use crate::chunkers::roll_pair;
     use crate::dag::{
         DAG_BLOOM_HASHES, DAG_HEADER_SIZE, DAG_LOOKUP_SIZE, DAG_MAX_BLOOM_KEYS, DAG_ROW_SIZE,
         bloom_bit_index, bloom_byte_len, dag_section_offsets,
@@ -253,6 +255,21 @@ mod kani_proofs {
             assert!((sorted[idx] == probe) == in_bucket);
             idx += 1;
         }
+    }
+
+    #[kani::proof]
+    fn proof_fastcdc_pair_step_matches_two_single_steps() {
+        let hash: u64 = kani::any();
+        let gear_a: u64 = kani::any();
+        let gear_b: u64 = kani::any();
+        let mask: u64 = kani::any();
+        kani::assume(mask >> 63 == 0);
+
+        let one = (hash << 1).wrapping_add(gear_a);
+        let two = (one << 1).wrapping_add(gear_b);
+        let (first, both) = roll_pair(hash, gear_a << 1, gear_b);
+        assert!((first & (mask << 1) == 0) == (one & mask == 0));
+        assert!(both == two);
     }
 
     #[kani::proof]

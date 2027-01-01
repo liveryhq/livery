@@ -8,10 +8,13 @@ from typing import Any
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from livery import git
 from livery.extensions.pytest import _runner as pytest_runner
-from livery.workshop import RunContext, discover_packages, head_tree_id
 from livery.workshop import _steps as registry
+from livery.workshop import discover_packages
 from livery.workshop._extensions import declaration, register_declared
 from livery.workshop._phases import PhaseContext
 from livery.workshop._plan import (
@@ -19,8 +22,9 @@ from livery.workshop._plan import (
     RunPlan,
     write_run_plan,
 )
-from livery.workshop._proved import ItemSelection
+from livery.workshop._proved import ItemSelection, head_tree_id
 from livery.workshop._sdk_host import _prepare_unit_step_execution
+from livery.workshop_sdk import RunContext
 
 
 def test_pytest_shard_consumes_run_plan_without_refetching_refs(

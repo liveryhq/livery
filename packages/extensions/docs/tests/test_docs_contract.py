@@ -11,6 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from extensions_docs_workspace import fake_extensions
 from livery.extensions.docs import _contract
 from livery.extensions.docs._contract import (
@@ -21,7 +24,7 @@ from livery.extensions.docs._contract import (
 from livery.extensions.docs._site import theme_values
 from livery.extensions.docs._theme import THEME_DEFAULT
 from livery.footman import Failed
-from livery.workshop._packages import discover_packages
+from livery.workshop import discover_packages
 
 _FAILURES = (SystemExit, Failed)
 

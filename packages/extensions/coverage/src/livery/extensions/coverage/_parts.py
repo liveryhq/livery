@@ -39,10 +39,17 @@ from livery.extensions.coverage._format import (
     encode,
 )
 from livery.footman import fail
-from livery.workshop import Query, answer
+from livery.workshop_sdk import (
+    Query,
+    ask,
+    extension_set,
+    holds_runtime_language,
+)
 
 if TYPE_CHECKING:
-    from livery.workshop import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
 #: Where a measurer leaves the parts it read inside its own step, one
 #: file per unit, under a directory named after the measurer.
@@ -131,7 +138,7 @@ def reductions(
     their parts. A reduction that answers another number of parts, or a part
     of another unit, stops the caller.
     """
-    for name, reduction in sorted(answer(root, MEASURERS).items()):
+    for name, reduction in sorted(ask(root, MEASURERS).items()):
         if name in but:
             continue
         source = f"the {name} reduction of this leg's data"
@@ -174,8 +181,6 @@ def other_parts(
 
 def is_python_package(package: Package) -> bool:
     """Whether *package* holds the Python runtime language extension."""
-    from livery.workshop import holds_runtime_language
-
     return holds_runtime_language(package)
 
 
@@ -186,8 +191,6 @@ def is_cpp_package(package: Package) -> bool:
         return True
     if is_py:
         return False
-    from livery.workshop import extension_set
-
     composed = extension_set(package)
     return "cmake" in composed or "cpp" in composed
 
@@ -196,8 +199,6 @@ def is_rust_package(package: Package) -> bool:
     """Whether *package* holds the Rust build extension."""
     if "rust" in package.extensions:
         return True
-    from livery.workshop import extension_set
-
     return "rust" in extension_set(package)
 
 

@@ -684,7 +684,7 @@ def _has_explicit_package_roots(root: Path) -> bool:
     contract = root / "workshop.toml"
     if not contract.is_file():
         return False
-    from livery.workshop._toml import TOMLDecodeError, open_toml
+    from livery.workshop_sdk import TOMLDecodeError, open_toml
 
     try:
         view = open_toml(contract)

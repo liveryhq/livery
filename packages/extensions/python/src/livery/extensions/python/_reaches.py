@@ -24,33 +24,42 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING
 
-from livery.footman import fail
-from livery.workshop import selected_files
+from livery.workshop_sdk import (
+    StepInput,
+    UnitResult,
+    selected_files,
+    step_packages,
+    workspace_dir,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from livery.extensions.python._parse import ParsedModule, RuleContext
-    from livery.workshop import Package, PhaseContext
+    from livery.workshop_sdk import Package
 
 #: Where the allowance lives in the root contract.
 ALLOWANCE = "[[python.private-reaches]]"
 
 
-def private_reaches(ctx: PhaseContext) -> None:
+def private_reaches(step: StepInput) -> UnitResult:
     """The step: refuse each reach outside the allowance, and each unused entry.
 
-    The files the run reaches ([livery.workshop.selected_files][]) are
+    The files the run reaches ([livery.workshop_sdk.selected_files][]) are
     judged over the one parse; an unused entry is judged on a run over
     every source alone.
     """
-    from livery.extensions.python._parse import RuleContext, parsed_modules
+    from livery.extensions.python._parse import (
+        RuleContext,
+        parsed_modules,
+        rule_result,
+    )
 
-    files = selected_files(ctx)
-    context = RuleContext(root=ctx.root, packages=ctx.packages, files=files)
-    found = problems(parsed_modules(ctx.root, ctx.packages, files), context)
-    if found:
-        fail("the sources break the private-reaches rule:\n  " + "\n  ".join(found))
+    context = RuleContext(
+        root=workspace_dir(), packages=step_packages(), files=selected_files()
+    )
+    modules = parsed_modules(context.root, context.packages, context.files)
+    return rule_result(step, "private-reaches", problems(modules, context))
 
 
 def problems(modules: tuple[ParsedModule, ...], context: RuleContext) -> list[str]:
@@ -106,7 +115,7 @@ def scan(
 
 def allowance(root: Path) -> dict[tuple[str, str], str]:
     """The root contract's allowed reaches: each distribution and private, to why."""
-    from livery.workshop import read_contract
+    from livery.workshop_sdk import read_contract
 
     table = read_contract(root).get("python", {})
     entries = table.get("private-reaches", []) if isinstance(table, dict) else []
@@ -119,12 +128,12 @@ def allowance(root: Path) -> dict[tuple[str, str], str]:
 
 def _owners(packages: tuple[Package, ...]) -> dict[str, str]:
     """Each module root a distribution ships, to the distribution."""
-    from livery.workshop import MODULE_ROOTS, answer
+    from livery.workshop_sdk import MODULE_ROOTS, ask
 
     return {
         root: package.name
         for package in packages
-        for root in answer(package, MODULE_ROOTS)
+        for root in ask(package, MODULE_ROOTS)
     }
 
 

@@ -104,8 +104,8 @@ def npm_cooldown_args(
 ) -> tuple[str, ...]:
     """Return npm ``--before`` flags matching ``[dependencies] exclude-newer``."""
     del root
-    target = "." if now is None else now.isoformat()
-    cutoff = str(answer("workshop.dependencies-cooldown-cutoff", target) or "")
+    asked = {} if now is None else {"now": now.isoformat()}
+    cutoff = str(answer("workshop.dependencies-cooldown-cutoff", payload=asked) or "")
     return ("--before", cutoff) if cutoff else ()
 
 

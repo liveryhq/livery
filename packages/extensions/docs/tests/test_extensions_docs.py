@@ -18,6 +18,9 @@ from typing import cast
 
 import pytest
 
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from livery.workshop.testing import CLAUSES, Clause
 
 ROOT = Path(__file__).resolve().parents[4]

@@ -74,7 +74,9 @@ def _forge(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeForge, Repository]:
     repository = fake.repository(OWNER, REPO)
     # Each name is patched where it is read: the conan extension reads the
     # public name, the registry ladder the private one.
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repository)
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_repository", lambda _root: repository
+    )
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_repository", lambda _root: repository
     )
@@ -413,7 +415,7 @@ def test_restore_from_foreign_conan_release_repository(
         assets={cache_file: b"foreign-bytes"},
     )
     foreign.release.upload_asset(tag, RELEASE_MANIFEST_ASSET, encoded)
-    monkeypatch.setattr("livery.workshop.this_forge", lambda _root: fake)
+    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _root: fake)
 
     seen: list[bytes] = []
 

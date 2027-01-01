@@ -30,7 +30,6 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 from xml.etree import ElementTree
@@ -59,15 +58,6 @@ from livery.workshop_sdk import (
     parse_toml_text,
     read_file,
 )
-
-
-@dataclass(frozen=True)
-class _PkgView:
-    directory: Path
-    path: str
-    name: str
-    extensions: tuple[str, ...] = ()
-
 
 #: Where the gate's cmake configure lands, under the package.
 #: conan's own cmake_layout also builds under build/, so one

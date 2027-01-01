@@ -878,6 +878,11 @@ fn import_entries(
             }
             let kind_hint = kind_hint_of(&entry.plain);
             let _ = batch.put_raw(&entry.plain, Some(&entry.digest), kind_hint)?;
+            if kind_hint == KIND_HINT_STRUCTURED
+                && let Ok(recipe) = Recipe::decode(&entry.plain)
+            {
+                batch.pack_chunks(&recipe)?;
+            }
             imported += 1;
             Ok(())
         },

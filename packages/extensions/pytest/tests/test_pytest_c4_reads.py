@@ -10,14 +10,20 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from livery import git
 from livery.extensions.pytest import _observer, _runner
-from livery.workshop import ItemReadSet, Package, answer
+from livery.workshop._footprint import ItemReadSet
 from livery.workshop._proved import item_read_set_matches, shadow_select_items
+from livery.workshop._sdk_host import bind_workshop_host
+from livery.workshop_sdk import Package, ask
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -238,13 +244,14 @@ def test_files_that_end_together_work_out_a_shared_answer_once(
             tmp_path,
             "packages/demo/tests/test_a.py",
             package=package,
-            digesters={},
             fallback_cache=fallback,
             extra_cache=extra,
         ).fallback_fingerprint
 
     with ThreadPoolExecutor(3) as pool:
-        digests = set(pool.map(_merge, range(3)))
+        # Each thread runs in the test's context, which binds the host.
+        ends = [pool.submit(copy_context().run, _merge, n) for n in range(3)]
+        digests = {end.result() for end in ends}
     assert asked == (["reads", "fallback-fp"] if unrecorded else ["reads"])
     assert digests == ({"digest"} if unrecorded else {""})
 
@@ -273,8 +280,6 @@ def test_runner_config_reads_tracks_configs_and_ancestor_conftest(
     tmp_path: Path,
 ) -> None:
     """Runner config reads track pytest configs/conftests and piece-scope manifests."""
-    from livery.workshop import workspace_piece_digesters
-
     (tmp_path / "pytest.toml").write_text("[pytest]\n")
     pkg_dir = tmp_path / "packages" / "demo"
     (pkg_dir / "tests" / "sub").mkdir(parents=True)
@@ -302,7 +307,6 @@ def test_runner_config_reads_tracks_configs_and_ancestor_conftest(
     pieces, piece_absent = _runner.runner_config_pieces(
         tmp_path,
         package=pkg,
-        digesters=workspace_piece_digesters(tmp_path),
     )
     assert ("packages/demo/workshop.toml", "depends") in pieces
     assert ("packages/demo/pyproject.toml", "dependency-names") in pieces
@@ -491,9 +495,11 @@ def test_git_read_escapes_without_declaration_and_selects_with_tests_reads(
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "declare [tests] reads")
 
-    outcomes2 = _runner.run_items(
-        repo, [item_rel], max_workers=1, record=True, local=True, store=store
-    )
+    # The next run is another step's, which has a host of its own.
+    with bind_workshop_host(repo):
+        outcomes2 = _runner.run_items(
+            repo, [item_rel], max_workers=1, record=True, local=True, store=store
+        )
     assert outcomes2[0].verdict == "green"
     assert outcomes2[0].read_set is not None
     assert "packages/demo/fixtures/banner.txt" in outcomes2[0].read_set.files
@@ -519,7 +525,7 @@ def test_extension_test_reads_handles_missing_contract_empty_and_dedup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.extensions.pytest import _runner
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
     pkg = Package(
         path="packages/demo",
@@ -533,13 +539,13 @@ def test_extension_test_reads_handles_missing_contract_empty_and_dedup(
 
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     # Empty providers -> empty.
-    monkeypatch.setattr(_runner, "answer", lambda _r, _q: ())
+    monkeypatch.setattr(_runner, "ask", lambda _r, _q: ())
     assert _runner._extension_test_reads(tmp_path, pkg) == ()  # pyright: ignore[reportPrivateUsage]
 
     # Multiple providers deduplicate overlapping patterns in order.
     monkeypatch.setattr(
         _runner,
-        "answer",
+        "ask",
         lambda _r, _q: (
             lambda _root, _pkg: ("//a.hpp", "//b.hpp"),
             lambda _root, _pkg: ("//b.hpp", "//c.hpp"),
@@ -576,9 +582,9 @@ def test_a_run_asks_for_a_package_s_extra_reads_once(
     def answering(root: Path, query: object) -> object:
         if query is _runner.EXTRA_TEST_READS:
             return (given,)
-        return answer(root, query)  # type: ignore[arg-type]
+        return ask(root, query)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(_runner, "answer", answering)
+    monkeypatch.setattr(_runner, "ask", answering)
     outcomes = _runner.run_items(tmp_path, items, max_workers=1)
 
     assert [outcome.verdict for outcome in outcomes] == ["green"] * 3
@@ -643,8 +649,6 @@ def test_runner_config_pieces_and_run_items_edge_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover missing manifests, subtarget stripping, and package_roots fallbacks."""
-    from livery.workshop import workspace_piece_digesters
-
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "ws"\nextensions = []\n', encoding="utf-8"
     )
@@ -668,7 +672,6 @@ def test_runner_config_pieces_and_run_items_edge_branches(
         tmp_path,
         package=bare_pkg,
         reached_packages=(dep_pkg, dep_no_py_pkg),
-        digesters=workspace_piece_digesters(tmp_path),
     )
     assert "packages/bare/workshop.toml" in absent
     assert "packages/bare/pyproject.toml" in absent
@@ -710,22 +713,9 @@ def test_runner_config_pieces_and_run_items_edge_branches(
         lambda _r: (_ for _ in ()).throw(OSError("bad")),
     )
 
-    class _GraphWithSub:
-        nodes: frozenset[str] = frozenset()
-        edges: tuple[object, ...] = ()
-        packages: tuple[Package, ...] = ()
-
-        def reach(self, _seed: str, *, purpose: str = "test") -> frozenset[str]:
-            del purpose
-            return frozenset(
-                {
-                    "packages/a/plugin:footman.tasks:source",
-                    "packages/other/sub:source",
-                }
-            )
-
+    monkeypatch.setattr(_runner, "harness_packages", lambda _r: frozenset())
     monkeypatch.setattr(
-        _runner, "build_repository_graph", lambda *_a, **_kw: _GraphWithSub()
+        _runner, "tested_packages", lambda _r, _starts: {"packages/a": ()}
     )
     monkeypatch.setattr(_runner, "ensure_pth", lambda: None)
     monkeypatch.setattr(

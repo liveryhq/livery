@@ -12,6 +12,9 @@ from typing import Any
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import (
     fold,
     missing_parts,
@@ -27,7 +30,7 @@ from livery.git.testing import counting_spawns, seeded
 from livery.strongroom import cbor
 from livery.workshop import _ci_context
 from livery.workshop._ci_context import state_store
-from livery.workshop._packages import Edge, Package
+from livery.workshop_sdk import Edge, Package
 
 LEG = "test-linux-3.14"
 RUN = _ci_context.RunContext("gitea", "1013", "push", "refs/heads/main", leg=LEG)
@@ -221,8 +224,13 @@ def test_a_leg_without_a_label_neither_puts_nor_reads(work: Path) -> None:
 def test_a_legs_timing_row_rides_the_one_write_of_its_per_run_ref(
     work: Path, tmp_path: Path
 ) -> None:
-    from livery.workshop import RUN_LEGS, read_leg_json
-    from livery.workshop._metrics import ROW_FILE, put_leg, read_leg_cbor
+    from livery.workshop._metrics import (
+        ROW_FILE,
+        RUN_LEGS,
+        put_leg,
+        read_leg_cbor,
+        read_leg_json,
+    )
 
     why = coverage_record.leave_run(
         work, RUN, leg=LEG, scope="full", packages=(), units={}
@@ -249,9 +257,9 @@ def test_the_drop_takes_the_legs_measured_lines_with_its_half(
     # artifact directory; collect reads them without deleting them, and
     # drop_leg_dir removes the bundle.
     from livery.forge.testing import FakeForge
-    from livery.workshop import RUN_LEGS
     from livery.workshop._metrics import (
         ROW_FILE,
+        RUN_LEGS,
         collect,
         drop_leg_dir,
         put_leg,
@@ -458,7 +466,7 @@ def test_a_shards_label_reads_its_platforms_record(work: Path) -> None:
     base, top = _packages(work)
     key = coverage_record.closure_id(work, (base, top), base)
     fresh = {"packages/base": _unit("packages/base", closure=key)}
-    from livery.workshop import checkout_time
+    from livery.workshop._shard import checkout_time
 
     prior = checkout_time(work) - timedelta(seconds=10)
     assert coverage_record.put_record(work, RUN, leg=LEG, fresh=fresh, now=prior) == ""
@@ -582,8 +590,7 @@ def test_a_row_that_is_not_a_unit_is_skipped_named_and_stale(work: Path) -> None
 def test_a_per_run_ref_without_the_file_or_with_a_foreign_one_is_named(
     work: Path,
 ) -> None:
-    from livery.workshop import RUN_LEGS
-    from livery.workshop._metrics import ROW_FILE, write_leg_bundle
+    from livery.workshop._metrics import ROW_FILE, RUN_LEGS, write_leg_bundle
 
     slug = git.slug(LEG)
     leg_dir = write_leg_bundle(work, LEG, {ROW_FILE: {"job": "check"}})
@@ -1486,7 +1493,7 @@ def test_the_stored_rows_are_every_recorded_unit_and_the_misses_are_named(
 
 
 def test_the_workspace_tests_are_a_unit_keyed_by_the_tree(work: Path) -> None:
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import Package
 
     base, top = _packages(work)
     from livery.workshop._packages import workspace_suite

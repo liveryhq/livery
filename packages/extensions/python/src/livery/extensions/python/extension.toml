@@ -38,7 +38,7 @@ executables = "livery.extensions.python._answers:executables"
 "graph.part-rules" = "livery.extensions.python._answers:part_rules"
 "graph.subtargets" = "livery.extensions.python._answers:subtargets"
 "graph.piece-digesters" = "livery.extensions.python._answers:piece_digesters"
-"package.detect" = "livery.extensions.python._answers:package_detect"
+"package.detect" = { value = { all-files = ["pyproject.toml"] } }
 "package.identity" = "livery.extensions.python._answers:package_identity"
 
 # Who prints a machine's coverage preview after its suites ran, a query
@@ -231,7 +231,7 @@ reads = [
 widens = [{ set = "graph" }]
 
 # Workshop, extensions, and root tasks.py must route TOML reads through
-# livery.workshop._toml so section accesses emit livery.piece.* audit events.
+# livery.workshop_sdk._toml_files so section accesses emit livery.piece.* audit events.
 [phases.lint.toml-reads]
 main = "livery.extensions.python._toml_reads:toml_reads"
 variants = []

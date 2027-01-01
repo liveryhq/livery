@@ -21,9 +21,13 @@ import pytest
 
 import livery.footman as footman
 import livery.tools as toolroom
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from extensions_python_workspace import member
 from livery.footman import Failed
-from livery.workshop import Package, discover_packages, scripts_dir
+from livery.workshop import discover_packages
+from livery.workshop_sdk import Package, scripts_dir
 
 
 def _package(

@@ -10,10 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from livery.extensions.python._interface import digest_python_source_piece
-from livery.workshop import (
+from livery.workshop_sdk import (
     PieceDigester,
     TOMLDecodeError,
-    normalize_relpath,
+    clean_relpath,
     parse_toml_text,
     toml_section_digest,
 )
@@ -133,7 +133,7 @@ def digest_uv_lock_piece(root: Path, path: str, piece: str, content: bytes) -> s
     packages and global lock settings.
     """
     del root, path
-    from livery.workshop import parse_lock_closures
+    from livery.workshop_sdk import parse_lock_closures
 
     try:
         text = content.decode("utf-8")
@@ -142,7 +142,7 @@ def digest_uv_lock_piece(root: Path, path: str, piece: str, content: bytes) -> s
     closures = parse_lock_closures(text)
     if closures is None:
         return hashlib.sha256(content).hexdigest()
-    norm_piece = normalize_relpath(piece)
+    norm_piece = clean_relpath(piece)
     nodes = closures.members.get(norm_piece)
     if nodes is None:
         nodes = closures.dist_closure(piece)

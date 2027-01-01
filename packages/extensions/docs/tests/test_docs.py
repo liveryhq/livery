@@ -9,6 +9,9 @@ from typing import Any
 import pytest
 
 from extensions_docs_api_pages import write_api_pages
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from extensions_docs_workspace import (
     composed_groups,
     docs_jobs,  # noqa: F401
@@ -23,8 +26,9 @@ from livery.extensions.docs._site import (
     zensical_config,
 )
 from livery.footman import Failed
+from livery.workshop import discover_packages
 from livery.workshop._declaration import DeclarationError
-from livery.workshop._packages import discover_packages
+from livery.workshop_sdk import RunContext
 
 _FAILURES = (SystemExit, Failed)
 
@@ -449,7 +453,7 @@ def test_the_nav_carries_releases_and_changelogs(tmp_path: Path) -> None:
 def test_removed_docs_publish_refuses_as_unknown_key(tmp_path: Path) -> None:
     import pytest
 
-    from livery.workshop import read_contract
+    from livery.workshop_sdk import read_contract
 
     root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
@@ -466,7 +470,7 @@ def test_docs_destination_providers_dry_run_and_execute(
         deploy_container_destination,
         deploy_ssh_destination,
     )
-    from livery.workshop import ResolvedDestination
+    from livery.workshop._destinations import ResolvedDestination
 
     root = _workspace(tmp_path)
     calls: list[str] = []
@@ -1094,14 +1098,14 @@ def test_the_workspace_script_is_listed_last_while_it_exists(tmp_path: Path) -> 
 def extensioned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A workspace listing the base and a theme extension whose content is faked."""
     from livery.extensions.docs import _overrides
-    from livery.workshop import shipped_content as real
+    from livery.workshop_sdk import shipped_content as real
 
     root = _workspace(tmp_path, docs_table='extensions = ["acme.theme", "python"]\n')
     content = tmp_path / "acme-theme-content"
     (content / "docs" / "assets").mkdir(parents=True)
     (content / "docs" / "assets" / "theme.css").write_text("body { color: red }\n")
 
-    def faked(start: Path | None = None) -> tuple[tuple[str, Path], ...]:
+    def faked(start: Path) -> tuple[tuple[str, Path], ...]:
         return (*real(start), ("acme.theme", content))
 
     monkeypatch.setattr(_overrides, "shipped_content", faked)
@@ -1379,7 +1383,7 @@ def test_a_missing_report_states_the_absence_and_stays_green(
 
     # A desk's build, wherever the test runs: on a push to main the
     # page frames the tree the gate job renders later instead.
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     root = _workspace(tmp_path)
     _declare_generators(
         root, "core", 'coverage = [{ label = "Python", path = "htmlcov" }]\n'
@@ -1393,7 +1397,6 @@ def test_a_missing_report_states_the_absence_and_stays_green(
 def test_on_a_push_the_page_frames_a_tree_the_gate_job_renders_later(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from types import SimpleNamespace
 
     from livery.extensions.docs import _site as _docs
     from livery.workshop import PhaseContext
@@ -1405,7 +1408,12 @@ def test_on_a_push_the_page_frames_a_tree_the_gate_job_renders_later(
     )
     # No site built yet: nothing to refresh, and no tree to frame.
     assert _docs.refresh_site_coverage(root) == []
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: SimpleNamespace(event="push"))
+    monkeypatch.setattr(
+        "livery.workshop._ci_context.ci_run",
+        lambda: RunContext(
+            forge="github", run_id="1", event="push", ref="refs/heads/main"
+        ),
+    )
     assert _docs.generate_coverage_pages(root) == ["core"]
     page = (root / "packages/core/docs/_generated/coverage.md").read_text()
     assert 'src="coverage/python/index.html"' in page
@@ -1450,7 +1458,7 @@ def test_a_workspace_that_lists_no_page_drawer_states_the_absence(
 
     install_meter(tmp_path, monkeypatch)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: None)
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     root = _workspace(tmp_path)
     _declare_generators(
         root, "core", 'coverage = [{ label = "Python", path = "htmlcov" }]\n'
@@ -2156,7 +2164,8 @@ def test_docs_build_and_publish_fast_exit_on_superseded_batch_member(
 ) -> None:
     """Superseded batch-member pushes on main fast-exit docs.build and docs.publish."""
     from livery.extensions.docs._site import docs_build, docs_publish
-    from livery.workshop import ProvedTree, RunContext
+    from livery.workshop import ProvedTree
+    from livery.workshop_sdk import RunContext
 
     root = _workspace(tmp_path)
     monkeypatch.chdir(root)

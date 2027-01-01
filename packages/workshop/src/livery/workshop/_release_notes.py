@@ -15,45 +15,14 @@ naming both.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
-from livery.workshop._queries import Query, answer
+from livery.workshop._queries import answer
+from livery.workshop_sdk import RELEASE_NOTES as RELEASE_NOTES
+from livery.workshop_sdk import ReleaseNotes as ReleaseNotes
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from livery.workshop._packages import Package
-
-
-class ReleaseNotes(Protocol):
-    """What a release-notes provider answers."""
-
-    def entry(self, root: Path, package: Package, version: str = "") -> str:
-        """The notes the commits since *package*'s last release earn.
-
-        Headed by *version* when one is given, as unreleased otherwise;
-        empty when nothing unreleased touches the package.
-        """
-        ...
-
-    def record(self, package: Package, version: str, entry: str) -> list[str]:
-        """Write *version*'s *entry* into *package*'s history.
-
-        An empty *entry* records a placeholder for a person to write.
-        Returns the files changed, each with a note for the reader,
-        empty when the history already holds the version's entry.
-        """
-        ...
-
-    def verify(self, package: Package, version: str) -> list[str]:
-        """The problems with *version*'s recorded notes; empty when sound."""
-        ...
-
-
-#: The release notes' provider, a workspace-level query the base
-#: declares; the extension that writes the history answers it with a
-#: function called with the workspace root.
-RELEASE_NOTES: Query[ReleaseNotes | None] = Query("release-notes")
 
 
 def release_notes(root: Path) -> ReleaseNotes | None:

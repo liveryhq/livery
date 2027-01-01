@@ -32,7 +32,7 @@ from livery.forge import ForgeError, PullRequest, Repository
 from livery.workshop import (
     TOMLDecodeError,
     forge_kind,
-    read_toml_section,
+    read_toml_file,
     record_stack,
     state_store,
 )
@@ -136,7 +136,7 @@ def _configured_worktrees_dir(main_root: Path) -> str:
     if not contract.is_file():
         return ""
     try:
-        raw = read_toml_section(contract, "workspace.worktrees-dir")
+        raw = read_toml_file(contract, "workspace.worktrees-dir")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ""
     return raw.strip() if isinstance(raw, str) else ""

@@ -899,9 +899,8 @@ impl Store {
 
     /// Return a verified local read-only file path for `digest`.
     ///
-    /// - Loose objects (`> pack_threshold`) resolve directly to
-    ///   `objects/<algorithm>/<xx>/<rest>`.
-    /// - Packed objects (`<= pack_threshold`) extract on demand into
+    /// - Loose objects resolve directly to `objects/<algorithm>/<xx>/<rest>`.
+    /// - Packed objects, which include the chunks of a chunked file, extract on demand into
     ///   `index/extracted/<hex>` (`0o444`, zero `.x` suffix on any OS).
     /// - Reference [`crate::FolderSource`] mirrors answer directly without copying.
     #[cfg(feature = "fs")]

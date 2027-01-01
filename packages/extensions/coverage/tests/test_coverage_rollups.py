@@ -10,6 +10,9 @@ from typing import Any
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import (
     COVERAGE_PY,
     GCOV,
@@ -23,8 +26,8 @@ from livery import git
 from livery.extensions.coverage import _format, _leg, _pages, _parts, _record, _union
 from livery.footman import Failed
 from livery.git.testing import seeded
-from livery.workshop import Package, _ci_context, state_store
-from livery.workshop._packages import Edge
+from livery.workshop import _ci_context, state_store
+from livery.workshop_sdk import Edge, Package
 
 UBUNTU = "test-ubuntu-latest-3.14"
 MACOS = "test-macos-latest-3.14"
@@ -148,7 +151,7 @@ def _stage_leg(
     units: dict[str, _record.Unit],
     item_keys: dict[str, str],
 ) -> None:
-    from livery.workshop import RUN_LEGS
+    from livery.workshop._metrics import RUN_LEGS
 
     slug = git.slug(leg)
     leg_dir = root / RUN_LEGS / slug
@@ -171,7 +174,7 @@ def _stage_leg(
 def _clear_run_legs(root: Path) -> None:
     import shutil
 
-    from livery.workshop import RUN_LEGS
+    from livery.workshop._metrics import RUN_LEGS
 
     shutil.rmtree(root / RUN_LEGS, ignore_errors=True)
 
@@ -269,6 +272,33 @@ def test_rollup_parsing_building_and_clamping_edge_cases(tmp_path: Path) -> None
     assert rolled_c.parts[0]["files"][mod_rel]["counts"] == [[1, 4], [2, 6]]
 
 
+def test_the_union_decodes_no_part_a_rollup_was_built_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parts `build_rollup` decoded are read by the union as they are."""
+    mod_rel = "packages/a/src/a/mod.py"
+    (tmp_path / mod_rel).parent.mkdir(parents=True)
+    (tmp_path / mod_rel).write_text("if x:\n    y = 1\n", encoding="utf-8")
+    units = {
+        path: stored_unit(path, [part(tmp_path, path, {mod_rel: [1, 2]})], closure=path)
+        for path in ("packages/a/tests/test_1.py", "packages/a/tests/test_2.py")
+    }
+    decoded: dict[tuple[int, int], _format.Part] = {}
+    assert _record.build_rollup("packages/a", units, parts_cache=decoded) is not None
+    assert {found.unit for found in decoded.values()} == set(units)
+
+    merged = [(unit, "the run") for unit in units.values()]
+    _union._write_merged(tmp_path, merged)
+    expected = (tmp_path / _parts.UNION).read_bytes()
+
+    def refused(*args: object, **kwargs: object) -> _format.Part:
+        raise AssertionError("a part was decoded twice")
+
+    monkeypatch.setattr(_format, "from_stored", refused)
+    _union._write_merged(tmp_path, merged, decoded=decoded)
+    assert (tmp_path / _parts.UNION).read_bytes() == expected
+
+
 def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlcov(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -288,7 +318,7 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
 
     # 1. Main push writes full unit rows + per-package rollups on ubuntu & macos.
     main_run = _ci_context.RunContext("gitea", "100", "push", "refs/heads/main")
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: main_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: main_run)
     monkeypatch.setattr(
         "livery.extensions.coverage._union._moved_on", lambda *a, **kw: ("", "")
     )
@@ -395,7 +425,7 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
         assert "reached" not in parsed_r["parts"][0]["files"][base_mod]
 
     # Verify htmlcov renders test-file contexts from main's record with rollups.
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     assert _pages.draw(work, merged=True) == ["base", "top"]
     base_html = (work / "packages" / "base" / "htmlcov").glob("*.html")
     combined_html = "\n".join(p.read_text(encoding="utf-8") for p in base_html)
@@ -423,7 +453,7 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
         head_ref="feat/top",
         head_sha=pr_sha,
     )
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: pr_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: pr_run)
     pr_keys = {base_a: "ka1", base_b: "kb1", top_a: "kt1-new", top_b: "kt2-new"}
     pr_ubuntu_units = {
         top_a: _item_unit(
@@ -508,7 +538,7 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
         item_keys=keys,
     )
     merge_run = _ci_context.RunContext("gitea", "102", "push", "refs/heads/main")
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: merge_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: merge_run)
     monkeypatch.setattr(
         _union, "_record_bases", lambda _r, _run: (("feat/top", "main"), "main")
     )
@@ -568,7 +598,7 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
     from livery.workshop._shard import write_plan_meta
 
     write_plan_meta(work, pr_run.run_id, {UBUNTU: 1})
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: pr_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: pr_run)
     monkeypatch.setattr(
         _union,
         "_record_bases",
@@ -582,7 +612,7 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
         head_ref="feat/legacy",
         head_sha=pr_sha,
     )
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: pr_legacy_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: pr_legacy_run)
     write_plan_meta(work, "103", {UBUNTU: 1})
     assert _union.combine_union(work, packages) == packages
     legacy_union = _parts.read_union(work)
@@ -992,7 +1022,7 @@ def test_rollup_edge_cases_invalidation_revert_and_absent_paths(
     )
     with monkeypatch.context() as mp:
         mp.setenv("LIVERY_SKIP_RUNNERS", "macos-latest@2099-01-01T00:00:00Z")
-        mp.setattr("livery.workshop.ci_run", lambda: pr_deg_run)
+        mp.setattr("livery.workshop._ci_context.ci_run", lambda: pr_deg_run)
         mp.setattr(
             "livery.extensions.coverage._union._moved_on", lambda *a, **kw: ("", "")
         )
@@ -1070,7 +1100,7 @@ def test_rollup_edge_cases_invalidation_revert_and_absent_paths(
     from livery.workshop._shard import write_plan_meta
 
     write_plan_meta(work, pr_run.run_id, {UBUNTU: 1})
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: pr_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: pr_run)
     monkeypatch.setattr(
         "livery.extensions.coverage._union._moved_on", lambda *a, **kw: ("", "")
     )

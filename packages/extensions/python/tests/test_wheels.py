@@ -13,9 +13,14 @@ import pytest
 
 import livery.footman as footman
 import livery.tools as tools
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from livery.extensions.python import _backend, _wheels
 from livery.footman import Failed
-from livery.workshop import Package
+from livery.workshop_sdk import (
+    Package,
+)
 
 
 def _pkg(
@@ -386,7 +391,7 @@ def test_audit_stable_wheels_and_abi3audit_resolution(
     abi3.write_bytes(b"")
 
     # Receipt variants + strict refusal (no ambient PATH fallback).
-    from livery.workshop import ToolReceipt
+    from livery.workshop._tools import ToolReceipt
 
     exe = "abi3audit.exe" if sys.platform == "win32" else "abi3audit"
     monkeypatch.setattr(shutil, "which", lambda _name: None)
@@ -785,7 +790,7 @@ def test_cmake_pass_env_abi3_and_extra_test_env_hooks(
     orig_answer = workshop.answer
     seen_env: dict[str, str] = {}
     monkeypatch.setattr(
-        "livery.workshop.answer",
+        "livery.workshop._queries.answer",
         lambda target, query: (
             (lambda _root, _pkgs, _m: {"MATURIN_TEST_HOOK": "armed"},)
             if query == _backend.TEST_ENV_HOOKS

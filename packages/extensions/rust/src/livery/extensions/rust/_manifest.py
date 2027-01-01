@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import livery.footman as footman
 from livery.extensions.rust._toolchain import (
@@ -14,19 +14,23 @@ from livery.extensions.rust._toolchain import (
     rust_toolchain_env,
 )
 from livery.footman import fail
-from livery.workshop import (
+from livery.workshop_sdk import (
     ManifestEdge,
     Package,
-    PhaseContext,
     RequirementWriter,
+    StepInput,
     TOMLDecodeError,
+    UnitResult,
     extension_set,
     is_sparse_checkout,
     open_toml,
     parse_toml_text,
     raw_packages,
     sparse_head_blobs,
+    step_package,
+    step_reads,
     within_semver_caret,
+    workspace_dir,
 )
 
 if TYPE_CHECKING:
@@ -641,10 +645,15 @@ def run_executable(
     return res.code
 
 
-def run_step(ctx: PhaseContext) -> None:
+def run_step(step: StepInput) -> UnitResult:
     """Workshop ``run.rust`` phase entry point."""
-    exe = cast("str", ctx.read("executable"))
-    ctx.exit(run_executable(ctx.member, ctx.root, exe, ctx.arguments))
+    code = run_executable(
+        step_package(step),
+        workspace_dir(),
+        str(step_reads(step, "executable")),
+        tuple(step.config["arguments"]),
+    )
+    return UnitResult(unit=step.target, status="ok", reads={"exit_code": code})
 
 
 def _replace_package_version(text: str, version: str, manifest: Path) -> str:

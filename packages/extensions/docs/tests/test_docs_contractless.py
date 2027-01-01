@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from livery.extensions.docs._contract import package_generators
 from livery.extensions.docs._packages_page import declared_place, write_packages_page
 from livery.extensions.docs._site import package_coverage_reports, package_docs_extras

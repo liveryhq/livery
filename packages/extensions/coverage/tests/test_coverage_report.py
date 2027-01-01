@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from livery.extensions.coverage import _floors, _format, _parts, _tasks
 from livery.footman import Failed
 from livery.workshop import discover_packages
@@ -261,7 +264,7 @@ def test_coverage_report_across_languages_filters_and_refusals(
         _floors.format_report(root, all_suites, paths=("packages/does-not-exist",))
 
     # 5. Task verb `fm coverage.report` prints the formatted lines.
-    monkeypatch.setattr(_tasks, "workspace_root", lambda: root)
+    monkeypatch.setattr(_tasks, "find_workspace_root", lambda _start: root)
     _tasks.coverage_report("packages/native")
     out = capsys.readouterr().out
     assert "packages/native/src/calc.cpp" in out
@@ -274,10 +277,10 @@ def test_rust_build_rs_excluded_from_coverage(
     """Cargo build scripts (``build.rs``) never dilute runtime Rust coverage."""
     from types import SimpleNamespace
 
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
     monkeypatch.setattr(
-        "livery.workshop.category_of",
+        "livery.workshop._categories.category_of",
         lambda _pkg, rel: SimpleNamespace(
             name="source" if str(rel).endswith(".rs") else "other"
         ),

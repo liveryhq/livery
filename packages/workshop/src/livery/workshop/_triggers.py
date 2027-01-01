@@ -2262,7 +2262,7 @@ def unread_by_the_job(root: Path, trigger: str, job: str) -> str:
     request's run in a workspace declaring ``[ci] affected-legs``, the
     terms the check legs narrow on: a push, a dispatch, the clock and a
     person's own run always run every entry. The changes are the run's
-    own ([livery.workshop.ci_changes][]), read the way the check legs
+    own ([livery.workshop._quality.ci_changes][]), read the way the check legs
     read them, and the inputs select as a step's do, so a change to
     the sources of the extension that contributed the job runs it.
     """
@@ -3794,7 +3794,7 @@ def _shard_legs(
 def check_shards(root: Path) -> list[str]:
     """Name the shard legs the gate produces, split as ``[ci] shards`` says.
 
-    One leg per runner and Python [livery.workshop.check_legs][] names,
+    One leg per runner and Python [livery.workshop._triggers.check_legs][] names,
     spelled as that leg, ``check-<os>-<python>``, for a count of one,
     the count of every runner the table does not name; and
     ``check-<os>-<python>-<i>of<n>`` for each of the ``n`` shards

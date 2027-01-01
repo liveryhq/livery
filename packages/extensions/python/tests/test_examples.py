@@ -6,9 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from livery.extensions.python import _backend as _python
 from livery.footman import Failed
-from livery.workshop._packages import Package
+from livery.workshop_sdk import (
+    Package,
+)
 
 MARKER = "example"
 
@@ -34,7 +39,7 @@ def _package(tmp_path: Path) -> Package:
     directory = tmp_path / "packages" / "x"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "pyproject.toml").write_text('[project]\nname = "acme-x"\n')
-    from livery.workshop._packages import discover_packages
+    from livery.workshop import discover_packages
 
     (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     return next(p for p in discover_packages(tmp_path) if p.path == "packages/x")

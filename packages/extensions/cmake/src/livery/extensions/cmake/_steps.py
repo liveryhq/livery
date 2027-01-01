@@ -6,10 +6,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from livery.extensions.cmake import _build
-from livery.workshop_sdk import StepInput, UnitResult, answer
+from livery.workshop_sdk import Package, StepInput, UnitResult, answer
 
 
-def _step_pkg(step: StepInput) -> tuple[Path, _build._PkgView | None]:
+def _step_pkg(step: StepInput) -> tuple[Path, Package | None]:
     root = Path(str(answer("workshop.workspace-dir")))
     scoped = step.config.get("scoped_packages")
     if not isinstance(scoped, list) or not scoped or not isinstance(scoped[0], Mapping):
@@ -22,10 +22,11 @@ def _step_pkg(step: StepInput) -> tuple[Path, _build._PkgView | None]:
     pkg_dir = Path(raw_dir) if isinstance(raw_dir, str) and raw_dir else (root / rel)
     raw_exts = info.get("extensions")
     exts = tuple(str(e) for e in (raw_exts if isinstance(raw_exts, list) else ()))
-    return root, _build._PkgView(
+    return root, Package(
         directory=pkg_dir,
         path=rel,
         name=str(info.get("name", "")),
+        depends=(),
         extensions=exts,
     )
 

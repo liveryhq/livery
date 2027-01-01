@@ -6,15 +6,24 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 import livery.footman as footman
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from livery.extensions.pytest import _layout, _observer
-from livery.workshop import (
+from livery.workshop._footprint import (
     ItemReadSet,
-    open_toml,
-    read_toml_section,
+    footprint_matches,
     workspace_piece_digesters,
 )
-from livery.workshop._footprint import footprint_matches
+from livery.workshop._sdk_host import bind_workshop_host
+from livery.workshop_sdk import (
+    PieceDigester,
+    open_toml,
+    read_toml_file,
+)
 
 
 def _fresh_observer(root: Path, out_dir: Path) -> _observer._ProcessObserver:
@@ -152,7 +161,9 @@ def test_piece_promotion_and_coexistence_with_raw_whole_file_reads(
     assert list(raw.pieces) == [("c.toml", "workspace")]
 
 
-def test_piece_only_file_mid_test_mutation_marks_unrecorded(tmp_path: Path) -> None:
+def test_piece_only_file_mid_test_mutation_marks_unrecorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutating, deleting, or corrupting piece-only traces handles every edge case."""
     import json
 
@@ -207,24 +218,21 @@ def test_piece_only_file_mid_test_mutation_marks_unrecorded(tmp_path: Path) -> N
         encoding="utf-8",
     )
     (out_edge / "alive-1-0.flag").write_text("1", encoding="utf-8")
-    raw_edge = _observer.collect_raw_reads(
-        out_edge,
-        root,
-        "test_m.py",
-        digesters={
-            ".toml": lambda _r, p, _k, _c: (
-                "unreadable" if p == "unreadable.toml" else "ok"
-            )
-        },
-    )
+
+    def _as(toml: PieceDigester) -> None:
+        monkeypatch.setattr(
+            "livery.workshop._footprint.workspace_piece_digesters",
+            lambda _root: {".toml": toml},
+        )
+
+    _as(lambda _r, p, _k, _c: "unreadable" if p == "unreadable.toml" else "ok")
+    with bind_workshop_host(root):
+        raw_edge = _observer.collect_raw_reads(out_edge, root, "test_m.py")
     assert "ghost.toml" in raw_edge.absent
     (root / "unreadable.toml").write_text("x = 1\n", encoding="utf-8")
-    raw_unread = _observer.collect_raw_reads(
-        out_edge,
-        root,
-        "test_m.py",
-        digesters={".toml": lambda _r, _p, _k, _c: "unreadable"},
-    )
+    _as(lambda _r, _p, _k, _c: "unreadable")
+    with bind_workshop_host(root):
+        raw_unread = _observer.collect_raw_reads(out_edge, root, "test_m.py")
     assert raw_unread.unrecorded
 
 
@@ -261,7 +269,7 @@ def test_lower_layer_and_layout_piece_brackets_emit_narrow_pieces(
     assert _layout._manifest_has_dependencies(pkg) is True
     _ = footman.project_builtins(root)
     _ = open_toml(root / "workshop.toml")["workspace"]["package-roots"]
-    assert read_toml_section(root / "workshop.toml", "workspace.package-roots") == [
+    assert read_toml_file(root / "workshop.toml", "workspace.package-roots") == [
         "packages"
     ]
 

@@ -23,7 +23,7 @@ train and ``fm run`` run a package's lifecycle phases through it
 ([livery.workshop._lifecycle][]), the steps those of the package's set
 ([livery.workshop._phases.phase_steps][]); ``fm sync`` runs the sync
 phase's registered steps through it over the workspace, and
-[livery.workshop.run_phase][] those of any phase the gate never runs,
+[livery.workshop._phases.run_phase][] those of any phase the gate never runs,
 first removing what a step that stopped running declared it writes.
 Each step receives the one context, [livery.workshop.PhaseContext][].
 
@@ -336,7 +336,7 @@ class PhaseContext:
             for ``pull-request``.
         shard: The shard of a sharded check leg this run is, as
             ``fm check --shard`` or the leg's label names it
-            ([livery.workshop.Shard][]); one shard of one for a run
+            ([livery.workshop_sdk.Shard][]); one shard of one for a run
             that is not split. A step that declares ``shard`` among
             its flags runs its share of it, and the walk runs every
             other step on the first shard alone
@@ -373,7 +373,7 @@ class PhaseContext:
         offline: Whether the run must not touch the network (for
             example ``fm sync --offline``).
         include_workspace_tests: Whether steps that call
-            [livery.workshop.scoped_suite][] include the workspace's own
+            `livery.workshop._steps.scoped_suite` include the workspace's own
             ``tests/`` suite. True by default;
             [livery.workshop.run_phase_over][] sets it to False unless
             ``WORKSPACE_TESTS`` is among the explicitly requested units.
@@ -540,9 +540,13 @@ class PhaseContext:
         """Every key steps provided for this context's unit, in write order."""
         return dict(self._shared.values.get(self._unit(), {}))
 
+    def declared_step(self) -> StepRecord | None:
+        """The running step's record; None outside a walk's step."""
+        return self._steps.get(self.step)
+
     def _running(self) -> StepRecord:
         """The running step's record; refuses outside a walk's step."""
-        record = self._steps.get(self.step)
+        record = self.declared_step()
         if record is None:
             raise PhaseError(
                 f"{self.step or 'this step'} is not a step of the walk that built"
@@ -571,13 +575,13 @@ def resolve_providers(
 
     For each phase, when multiple steps declare the same step name or provide
     the same output key, the extensions that no other competing provider
-    requires win ([livery.workshop._composition.nearest_extensions][]). Any
+    requires win ([livery.workshop_sdk.nearest_extensions][]). Any
     step whose extension is required by a competing provider is dropped and
     recorded in ``superseded`` as ``step_name -> (winner_step_name, key)``.
     Unrelated competing providers are both kept so `phase_problems` refuses
     them naming both.
     """
-    from livery.workshop._composition import nearest_extensions
+    from livery.workshop_sdk import nearest_extensions
 
     dropped: set[int] = set()
     superseded: dict[str, tuple[str, str]] = {}

@@ -9,6 +9,7 @@ from typing import Any, Literal, TypeAlias, cast, final
 
 from livery.workshop_sdk._errors import SdkError
 from livery.workshop_sdk._path import normalize_relpath
+from livery.workshop_sdk._records import is_value_record
 
 EntryKind: TypeAlias = Literal["file", "dir", "symlink"]
 """Filesystem entry kind reported by [livery.workshop_sdk.DirEntry][]."""
@@ -135,6 +136,8 @@ def _clone_cbor_value(value: Any, *, context: str) -> Any:
         ]
     if isinstance(value, Mapping):
         return _clone_cbor_mapping(value, context=context)
+    if is_value_record(value):
+        return value
     raise SdkError(
         f"{context} contains non-CBOR value of type {type(value).__name__}",
         code="invalid_payload",

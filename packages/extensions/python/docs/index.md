@@ -136,7 +136,7 @@ the files a narrowed run reaches or every source:
   console group on Windows; callers must use `livery.footman.alive(pid)`.
 - `lint.toml-reads`: raw `tomllib` imports under `src` and root `tasks.py`
   across `livery.workshop` and `livery.extensions.*` are refused outside
-  `livery.workshop._toml` (and audited `pytest11` bootstrap helpers), so
+  `livery.workshop_sdk._toml_files` (and audited `pytest11` bootstrap helpers), so
   manifest reads emit `sys.audit("livery.piece.*", ...)` events instead of
   poisoning per-item footprints with whole-file `workshop.toml` and
   `pyproject.toml` dependencies.

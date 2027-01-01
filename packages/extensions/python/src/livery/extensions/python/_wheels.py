@@ -19,10 +19,10 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import livery.footman as footman
 import livery.tools as tools
 from livery.footman import fail
-from livery.workshop import read_toml_section
+from livery.workshop_sdk import read_toml_file
 
 if TYPE_CHECKING:
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
 #: Supported ``[wheels] abi`` modes.
 WHEEL_ABIS: tuple[str, ...] = ("per-interpreter", "stable", "mixed")
@@ -105,7 +105,7 @@ def parse_cibw_pythons(cibw_build: str) -> list[str]:
 
 def declared_wheel_abi(package: Package) -> WheelAbi:
     """The ``[wheels] abi`` declared for *package*, defaulting to ``"mixed"``."""
-    from livery.workshop import effective_package_contract
+    from livery.workshop_sdk import effective_package_contract
 
     try:
         ws_root: Path | None = package.root
@@ -123,7 +123,7 @@ def requires_python_floor(package: Package) -> tuple[int, int] | None:
     pyproject = package.directory / "pyproject.toml"
     if not pyproject.is_file():
         return None
-    spec = read_toml_section(pyproject, "project.requires-python")
+    spec = read_toml_file(pyproject, "project.requires-python")
     if not isinstance(spec, str):
         return None
     match = _REQ_PY_RE.search(spec)
@@ -134,7 +134,7 @@ def requires_python_floor(package: Package) -> tuple[int, int] | None:
 
 def _matrix_for_package(package: Package, root: Path) -> list[str]:
     """Workspace ``python_matrix(root)`` filtered to *package*'s ``requires-python``."""
-    from livery.workshop import python_matrix
+    from livery.workshop_sdk import python_matrix
 
     matrix = python_matrix(root)
     floor = requires_python_floor(package)
@@ -454,7 +454,7 @@ def _is_stable_wheel(wheel: Path) -> bool:
 
 def _resolve_abi3audit(root: Path) -> str:
     """Resolve the ``abi3audit`` executable strictly from tool receipts."""
-    from livery.workshop import try_deployed_tool
+    from livery.workshop_sdk import try_deployed_tool
 
     found = try_deployed_tool(root, "abi3audit")
     if found is not None:

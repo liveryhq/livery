@@ -12,12 +12,15 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import missing_parts, part, stored_unit
 from extensions_coverage_seeds import pushed
 from livery.extensions.coverage import _record as coverage_record
 from livery.git.testing import seeded
 from livery.workshop import _ci_context
-from livery.workshop._packages import Edge, Package
+from livery.workshop_sdk import Edge, Package
 
 UBUNTU = "test-ubuntu-latest-3.14"
 WINDOWS = "test-windows-latest-3.14"

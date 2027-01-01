@@ -1176,9 +1176,10 @@ def _merge_cbor_part_entries(
 def union_cbor_part_bundles(
     platform: str, shards: Sequence[bytes | Mapping[str, Any]]
 ) -> bytes:
-    """Union compact CBOR part bundles across shards without reparsing JSON trees."""
+    """Union the shards' CBOR part bundles, opening a unit only when two hold it."""
     from livery.strongroom import cbor
     from livery.workshop._local_strongroom import to_cbor_value
+    from livery.workshop._sealed import opened, seal_bundle, sealed
 
     if not shards:
         raise ValueError("no shard left its part bundle; nothing to fold")
@@ -1189,7 +1190,7 @@ def union_cbor_part_bundles(
         )
         if not isinstance(item, Mapping):
             raise ValueError("shard CBOR part bundle is not a map")
-        decoded_shards.append(item)
+        decoded_shards.append(seal_bundle(item))
 
     legs = {
         str(s.get("leg", "") or "")
@@ -1243,14 +1244,16 @@ def union_cbor_part_bundles(
             raw_units = ns_doc.get("units")
             if isinstance(raw_units, Mapping):
                 for u_path, u_val in sorted(raw_units.items()):
-                    if not isinstance(u_val, Mapping):
+                    if not isinstance(u_val, bytes):
                         continue
                     u_str = str(u_path)
                     if u_str not in units_map:
-                        units_map[u_str] = dict(u_val)
+                        units_map[u_str] = u_val
                     else:
-                        units_map[u_str] = _merge_cbor_part_entries(
-                            units_map[u_str], u_val, unit=u_str
+                        units_map[u_str] = sealed(
+                            _merge_cbor_part_entries(
+                                opened(units_map[u_str]), opened(u_val), unit=u_str
+                            )
                         )
             raw_blobs = ns_doc.get("blobs")
             if isinstance(raw_blobs, Mapping):

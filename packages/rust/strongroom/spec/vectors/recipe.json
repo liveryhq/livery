@@ -6,6 +6,71 @@
       "total_size": 1629
     }
   ],
+  "nesting": [
+    {
+      "name": "one-chunk",
+      "segments": "counter",
+      "segment_count": 1,
+      "root": "30219983c0cef9088141738cc7a195caf4a30717aeba64e9dbd4ed5691c08a39",
+      "total_size": 16384,
+      "levels": 1,
+      "recipes": 1
+    },
+    {
+      "name": "shortest-group",
+      "segments": "counter",
+      "segment_count": 64,
+      "root": "a6e7b0daa3fa438335ae603ac36d11e69c662f3cb242bb82dbeb8386f1523e51",
+      "total_size": 8903167,
+      "levels": 1,
+      "recipes": 1
+    },
+    {
+      "name": "one-level",
+      "segments": "counter",
+      "segment_count": 100,
+      "root": "9735758f7ad412cd336b2e7990b8710bde469789ab6b6126e3caf89a2d3eea67",
+      "total_size": 13557979,
+      "levels": 1,
+      "recipes": 1
+    },
+    {
+      "name": "two-levels",
+      "segments": "counter",
+      "segment_count": 2000,
+      "root": "b03caff5f9f567ed87eb890e7dec80d59fe9dde75fa538a4e3077c0b8a7291bb",
+      "total_size": 277915185,
+      "levels": 2,
+      "recipes": 7
+    },
+    {
+      "name": "three-levels",
+      "segments": "counter",
+      "segment_count": 150000,
+      "root": "ee160fd7f1590ad71b1c7d2e25ba5453945c77c7dc749f438190ce653c62a39b",
+      "total_size": 20888706196,
+      "levels": 3,
+      "recipes": 444
+    },
+    {
+      "name": "repeated-chunk",
+      "segments": "repeated",
+      "segment_count": 2500,
+      "root": "79d2c0fb3a5c565e9601a52ee81d50de623039a56d58f281f2f80cffe28fc511",
+      "total_size": 40960000,
+      "levels": 2,
+      "recipes": 4
+    },
+    {
+      "name": "full-last-group",
+      "segments": "repeated",
+      "segment_count": 2048,
+      "root": "8f0ca61a7933e44daa7237795d2960cdc70f1ea5443947d2e06ea3e629587b28",
+      "total_size": 33554432,
+      "levels": 2,
+      "recipes": 3
+    }
+  ],
   "refusals": [
     {
       "name": "bad-magic",
