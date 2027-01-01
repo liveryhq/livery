@@ -3229,7 +3229,9 @@ def test_the_gate_job_brings_the_run_s_refs_and_the_two_records_it_reads(
 
     monkeypatch.setattr(coverage_tasks, "workspace_root", lambda: tmp_path)
     monkeypatch.setattr(coverage_tasks, "discover_packages", lambda root: ())
-    monkeypatch.setattr(coverage_union, "combine_union", lambda root, packages: ())
+    monkeypatch.setattr(
+        coverage_union, "_combine_union", lambda root, packages, run: ()
+    )
     brought: list[tuple[str, ...]] = []
 
     def _snapshot(
@@ -3243,20 +3245,39 @@ def test_the_gate_job_brings_the_run_s_refs_and_the_two_records_it_reads(
     monkeypatch.setattr(
         "livery.workshop._ci_context.run_context", lambda environ=None: runs[0]
     )
-    # Outside CI nothing is brought: the union refuses on its own.
-    coverage_tasks.coverage_union()
+    # Outside CI nothing is brought: the union refuses.
+    with pytest.raises(Failed, match="outside CI there is no run"):
+        coverage_tasks.coverage_union()
     assert brought == []
-    # Main's run names no head branch: its legs' refs and main's record.
-    runs[0] = RunContext("gitea", "8", "push", "refs/heads/main")
-    coverage_tasks.coverage_union()
-    assert brought == [("run/8/", git.NAMESPACE + "proved-parts/coverage/main/")]
-    # A pull request's run: its legs' refs, its branch's record and main's.
-    runs[0] = RunContext(
-        "gitea", "9", "pull_request", "refs/pull/3/merge", head_ref="feat/x"
+    # Main's run names no head branch. A fork has no record of its own. A
+    # merge queue batch reads what the batch holds as well as its record.
+    runs_of_a_job = (
+        RunContext("gitea", "8", "push", "refs/heads/main"),
+        RunContext(
+            "gitea", "9", "pull_request", "refs/pull/3/merge", head_ref="feat/x"
+        ),
+        RunContext(
+            "gitea",
+            "10",
+            "pull_request",
+            "refs/pull/4/merge",
+            head_ref="feat/x",
+            is_fork_pr=True,
+        ),
+        RunContext("gitea", "11", "push", "refs/heads/livery-queue/batch-1"),
     )
-    coverage_tasks.coverage_union()
-    assert brought[-1] == (
-        "run/9/",
-        git.NAMESPACE + "proved-parts/coverage/feat-x/",
-        git.NAMESPACE + "proved-parts/coverage/main/",
-    )
+    for run in runs_of_a_job:
+        runs[0] = run
+        coverage_tasks.coverage_union()
+    records = git.NAMESPACE + "proved-parts/coverage/"
+    assert brought == [
+        ("run/8/", records + "main/"),
+        ("run/9/", records + "feat-x/", records + "main/"),
+        ("run/10/", records + "main/"),
+        (
+            "run/11/",
+            "queue/batches",
+            records + "livery-queue-batch-1/",
+            records + "main/",
+        ),
+    ]

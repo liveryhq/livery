@@ -13,6 +13,7 @@ import yaml
 
 from livery import git
 from livery.forge import Job, Run
+from livery.git.testing import counting_spawns
 from livery.workshop import (
     _ci_generate,
     _ci_tasks,
@@ -233,13 +234,13 @@ def test_one_classification_renders_the_workflows_once(
 def test_classify_changes_input_driven_tiers(tmp_path: Path) -> None:
     """Every path category maps accurately from registered inputs and neutrality.
 
-    The tree stands still from the first classification to the last, so
-    one scan serves them all.
+    The tree and the store stand still from the first classification to
+    the last, so one scan and one listing serve them all.
     """
     from workshop_installed import skip_unless_installed
 
     skip_unless_installed("astro", "docs", "rumdl", "mkdocstrings")
-    work, _store = _init_narrowing_workspace(
+    work, store = _init_narrowing_workspace(
         tmp_path, extra_extensions=("docs", "rumdl", "mkdocstrings")
     )
     packages = _packages.discover_packages(work)
@@ -257,7 +258,7 @@ def test_classify_changes_input_driven_tiers(tmp_path: Path) -> None:
     (work / "docs" / "assets" / "og.svg").write_text("<svg/>\n", encoding="utf-8")
     (work / "zensical.toml").write_text("site_name = 'demo'\n", encoding="utf-8")
     (work / "README.md").write_text("# Demo\n", encoding="utf-8")
-    with _provenance._workspace_scan_cache(work):
+    with _provenance._workspace_scan_cache(work), git.remote_snapshot(store):
         _assert_tiers(work, packages)
 
 
@@ -604,7 +605,10 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
         ref="refs/heads/feat/astro-page",
         head_sha=pr_sha,
     )
-    _m_disp, planned_disp = _plan.plan_ci(work, run=dispatch_run, store=store)
+    # It reads no proof, so it lists no remote.
+    with counting_spawns() as spawned:
+        _m_disp, planned_disp = _plan.plan_ci(work, run=dispatch_run, store=store)
+    assert spawned["git ls-remote"] == 0, spawned
     assert set(planned_disp) == set(_plan.main_expected_legs(work))
 
 
@@ -934,7 +938,7 @@ def test_is_tree_proved_refusals_and_happy_paths(
         )
         == ""
     )
-    assert _proved.is_tree_proved(work, tree, store=store, fetch=False) is False
+    assert _proved.is_tree_proved(work, tree, store=store) is False
 
     # Refusal: degraded stamp even when leg list is populated.
     assert (
@@ -950,7 +954,7 @@ def test_is_tree_proved_refusals_and_happy_paths(
         )
         == ""
     )
-    assert _proved.is_tree_proved(work, tree, store=store, fetch=False) is False
+    assert _proved.is_tree_proved(work, tree, store=store) is False
 
     # Happy path: direct non-degraded stamp covering all configured legs.
     assert (
@@ -965,7 +969,7 @@ def test_is_tree_proved_refusals_and_happy_paths(
         )
         == ""
     )
-    assert _proved.is_tree_proved(work, tree, store=store, fetch=False) is True
+    assert _proved.is_tree_proved(work, tree, store=store) is True
 
     # Happy path: batch-member referencing a valid non-degraded direct batch_tree.
     member_tree = "b" * 40
@@ -982,7 +986,7 @@ def test_is_tree_proved_refusals_and_happy_paths(
         )
         == ""
     )
-    assert _proved.is_tree_proved(work, member_tree, store=store, fetch=False) is True
+    assert _proved.is_tree_proved(work, member_tree, store=store) is True
 
     # Refusal: active escape invalidates proved-tree fast-path.
     escape = _proved.Escape(
@@ -995,7 +999,7 @@ def test_is_tree_proved_refusals_and_happy_paths(
         when=datetime.now(UTC).isoformat(),
     )
     assert _proved.record_escapes(work, [escape], store=store) == ""
-    assert _proved.is_tree_proved(work, tree, store=store, fetch=False) is False
+    assert _proved.is_tree_proved(work, tree, store=store) is False
 
 
 def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
@@ -1187,9 +1191,13 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         head_sha=neutral_sha,
     )
     out_neutral = tmp_path / "queue_neutral.txt"
-    matrix_n, planned_n = _plan.plan_ci(
-        work, run=neutral_run, output=out_neutral, store=store
-    )
+    # The tree's proof, the batch, the recorded items and the proved rows
+    # are four reads of the store, and one listing of its remote.
+    with counting_spawns() as spawned:
+        matrix_n, planned_n = _plan.plan_ci(
+            work, run=neutral_run, output=out_neutral, store=store
+        )
+    assert spawned["git ls-remote"] == 1, spawned
     assert planned_n == {"test-ubuntu-latest-3.14": 1}
     assert [entry["os"] for entry in legs_of(matrix_n, "test")] == ["ubuntu-latest"]
     assert legs_of(matrix_n, "base")

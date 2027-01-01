@@ -767,6 +767,26 @@ def test_a_write_lists_the_remote_once_however_much_it_reads_first(work: Path) -
     assert (spawned["git"], spawned["git ls-remote"], spawned["git push"]) == (2, 1, 1)
 
 
+def test_a_record_is_read_at_one_commit_though_another_run_drops_it_between(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines = {"packages/base/src/b.py": "1"}
+    fresh = {"packages/base": _unit("packages/base", lines=lines)}
+    assert coverage_record.put_record(work, RUN, leg=LEG, fresh=fresh) == ""
+    ref = coverage_record.record_ref(LEG)
+    read_facts = coverage_record._read_facts
+
+    def _after_a_drop(*args: Any) -> str:
+        # Another run drops the record between its rows and their facts.
+        _git(work, "push", "-q", "origin", f":{ref}")
+        return read_facts(*args)
+
+    monkeypatch.setattr(coverage_record, "_read_facts", _after_a_drop)
+    found = coverage_record.recorded(work, leg=LEG)
+    assert not found.failed and not found.skipped
+    assert found.units == fresh
+
+
 def test_the_record_prefixes_are_the_head_branch_s_and_main_s_and_no_other() -> None:
     # A run reads two records, its head branch's and main's, so a check
     # leg and the gate job bring those two and no other branch's.

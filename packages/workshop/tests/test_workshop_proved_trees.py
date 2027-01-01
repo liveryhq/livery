@@ -1377,20 +1377,21 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
     _ci_tasks._stamp_green_tree(work, green_jobs)  # type: ignore[arg-type]
 
     # Verify proved/trees stamps: T2 direct, T1 batch-member -> T2, T0 still direct.
-    st_t2, why_t2 = _proved.read_proved_tree(work, t2_tree, store=store)
-    assert why_t2 == "" and st_t2 is not None
-    assert st_t2.kind == "direct"
-    assert st_t2.batch_tree == ""
+    with git.remote_snapshot(store):
+        st_t2, why_t2 = _proved.read_proved_tree(work, t2_tree, store=store)
+        assert why_t2 == "" and st_t2 is not None
+        assert st_t2.kind == "direct"
+        assert st_t2.batch_tree == ""
 
-    st_t1, why_t1 = _proved.read_proved_tree(work, t1_tree, store=store)
-    assert why_t1 == "" and st_t1 is not None
-    assert st_t1.kind == "batch-member"
-    assert st_t1.batch_tree == t2_tree
+        st_t1, why_t1 = _proved.read_proved_tree(work, t1_tree, store=store)
+        assert why_t1 == "" and st_t1 is not None
+        assert st_t1.kind == "batch-member"
+        assert st_t1.batch_tree == t2_tree
 
-    st_t0, why_t0 = _proved.read_proved_tree(work, t0_tree, store=store)
-    assert why_t0 == "" and st_t0 is not None
-    assert st_t0.kind == "direct"
-    assert st_t0.branch == "feat-existing"
+        st_t0, why_t0 = _proved.read_proved_tree(work, t0_tree, store=store)
+        assert why_t0 == "" and st_t0 is not None
+        assert st_t0.kind == "direct"
+        assert st_t0.branch == "feat-existing"
 
     # --- 1. Check out intermediate commit M1 (T1, superseded on origin/main by M2) ---
     git.run(work, "checkout", "--quiet", m1_sha)
@@ -1422,14 +1423,15 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
     )
 
     # NO premature promotion to main!
-    for leg in all_legs:
-        main_proved = _proved.FAMILY.series(_proved.MAIN, git.slug(leg)).rows(store)
-        assert not main_proved.failed
-        assert main_proved.rows == ()
-        main_parts = git.read(
-            store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
-        )
-        assert main_parts.files is None
+    with git.remote_snapshot(store):
+        for leg in all_legs:
+            main_proved = _proved.FAMILY.series(_proved.MAIN, git.slug(leg)).rows(store)
+            assert not main_proved.failed
+            assert main_proved.rows == ()
+            main_parts = git.read(
+                store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+            )
+            assert main_parts.files is None
 
     # ci.fold early-outs cleanly without promoting.
     _fold.fold_run(work, m1_run)
@@ -1512,18 +1514,19 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
     assert "docs" not in started(m2_lines)
 
     # Tip M2 promoted batch proved rows AND coverage proved-parts to main!
-    for leg in all_legs:
-        main_proved = _proved.FAMILY.series(_proved.MAIN, git.slug(leg)).rows(store)
-        assert not main_proved.failed
-        assert any(
-            r.data.get("target") == "packages/alpha/tests/test_one.py"
-            for r in main_proved.rows
-        )
-        promoted_parts = git.read(
-            store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
-        )
-        assert promoted_parts.files is not None
-        assert "blobs/facts/batchfact.json" in promoted_parts.files
+    with git.remote_snapshot(store):
+        for leg in all_legs:
+            main_proved = _proved.FAMILY.series(_proved.MAIN, git.slug(leg)).rows(store)
+            assert not main_proved.failed
+            assert any(
+                r.data.get("target") == "packages/alpha/tests/test_one.py"
+                for r in main_proved.rows
+            )
+            promoted_parts = git.read(
+                store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+            )
+            assert promoted_parts.files is not None
+            assert "blobs/facts/batchfact.json" in promoted_parts.files
 
 
 def test_promote_batch_tree_carries_forward_member_extra_bases_rows_and_parts(
