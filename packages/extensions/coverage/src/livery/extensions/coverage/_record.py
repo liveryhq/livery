@@ -1078,8 +1078,12 @@ def build_rollup(
     facts_cache: MutableMapping[Any, Any] | None = None,
     stored_facts_cache: MutableMapping[tuple[Any, ...], tuple[str, dict[str, Any]]]
     | None = None,
+    parts_cache: MutableMapping[tuple[int, int], Part] | None = None,
 ) -> Rollup | None:
     """Fold *units* of *package_path* into one ``contexts = false`` stored `Rollup`.
+
+    Each part decoded is left in *parts_cache* for the union to read, under
+    the ids of the stored part and its unit's facts, which *units* hold.
 
     Returns ``None`` when any constituent part fails to decode or when
     constituent units disagree on a file's content digest (leaving that
@@ -1100,6 +1104,8 @@ def build_rollup(
             except PartError:
                 return None
             decoded.append(part)
+            if parts_cache is not None:
+                parts_cache[id(raw), id(unit.facts)] = part
     if not decoded:
         return Rollup(package_path, unit_keys_map, (), {})
     combined = merge(decoded, contexts=False)
