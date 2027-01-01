@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-launchers"
-version = "0.1.4"
+version = "0.1.5"
 description = "Double-clickable shell and VS Code launchers at the repository root for Windows, macOS, and Linux, plus setup.ps1 for Windows PowerShell."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -25,8 +25,8 @@ dependencies = []
 
 [project.optional-dependencies]
 test = [
-    "livery-footman>=0.67.3,<0.68.0a0",
-    "livery-workshop>=0.24.0,<0.25.0a0",
+    "livery-footman>=0.67.4,<0.68.0a0",
+    "livery-workshop>=0.25.0,<0.26.0a0",
 ]
 
 [project.urls]
