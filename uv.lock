@@ -1869,7 +1869,7 @@ test = [{ name = "livery-extensions-docs", editable = "packages/extensions/docs"
 
 [[package]]
 name = "livery-extensions-mkdocstrings"
-version = "0.4.4"
+version = "0.5.0"
 source = { editable = "packages/extensions/mkdocstrings" }
 dependencies = [
     { name = "livery-extensions-docs" },
