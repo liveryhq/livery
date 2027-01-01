@@ -72,6 +72,8 @@ def test_the_surface_is_declared() -> None:
     import livery.extensions.python as python_module
 
     assert python_module.__all__ == [
+        "DEFAULT_MANYLINUX",
+        "DEFAULT_MUSLLINUX",
         "WheelPass",
         "__version__",
         "audit_stable_wheels",

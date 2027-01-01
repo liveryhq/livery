@@ -44,15 +44,13 @@ class _SiblingDep:
 
 @dataclass(frozen=True)
 class CargoOverlay:
-    """Environment overrides and extra Linux mounts for a ``path``-aside build.
+    """Environment overrides for a ``path``-aside build.
 
     Attributes:
         env: Environment variables exported to ``maturin`` / ``cargo``.
-        mounts: Extra host directories requiring container mounts on Linux.
     """
 
     env: Mapping[str, str]
-    mounts: tuple[Path, ...] = ()
 
 
 def is_cargo_publishable(package: Any) -> bool:
@@ -559,61 +557,14 @@ def _write_cargo_home_overlay(
         (cargo_home / "config.toml").write_text("".join(lines), encoding="utf-8")
 
 
-def _link_cargo_caches(overlay_cargo_home: Path) -> tuple[Path, ...]:
+def _link_cargo_caches(overlay_cargo_home: Path) -> None:
     """Symlink host Cargo ``registry`` and ``git`` caches into *overlay_cargo_home*."""
     base = Path(os.environ.get("CARGO_HOME") or (Path.home() / ".cargo"))
-    linked_sources: list[Path] = []
     for sub in ("registry", "git"):
         src = base / sub
         dst = overlay_cargo_home / sub
         if src.is_dir() and not dst.exists():
             dst.symlink_to(src, target_is_directory=True)
-            linked_sources.append(src.resolve())
-    return tuple(linked_sources)
-
-
-def _workspace_lints_toml(root_cargo: Path) -> str:
-    """Render ``[workspace.lints.*]`` from *root_cargo* as ``[lints.*]``."""
-    if not root_cargo.is_file():
-        return ""
-    text = root_cargo.read_text("utf-8")
-    headers = list(_HEADER_RE.finditer(text))
-    blocks: list[str] = []
-    for idx, hdr in enumerate(headers):
-        name = hdr.group(1).strip()
-        if not name.startswith("workspace.lints."):
-            continue
-        end = headers[idx + 1].start() if idx + 1 < len(headers) else len(text)
-        body_lines = [
-            line
-            for line in text[hdr.end() : end].splitlines()
-            if not line.lstrip().startswith("# -- workshop:")
-        ]
-        body = "\n".join(body_lines).strip()
-        blocks.append(f"[{name.removeprefix('workspace.')}]\n{body}\n")
-    return "\n".join(blocks)
-
-
-def _inline_workspace_lints(manifest: Path, root_cargo: Path) -> str | None:
-    """Replace ``[lints] workspace = true`` in *manifest* with ``[lints.*]``."""
-    original = manifest.read_text("utf-8")
-    try:
-        data = parse_toml_text(original)
-    except TOMLDecodeError:
-        return None
-    lints = data.get("lints")
-    if not (isinstance(lints, dict) and lints.get("workspace") is True):
-        return None
-    rendered = _workspace_lints_toml(root_cargo)
-    headers = list(_HEADER_RE.finditer(original))
-    for idx, hdr in enumerate(headers):
-        if hdr.group(1).strip() == "lints":
-            end = headers[idx + 1].start() if idx + 1 < len(headers) else len(original)
-            suffix = "\n" if rendered and end < len(original) else ""
-            updated = original[: hdr.start()] + rendered + suffix + original[end:]
-            manifest.write_text(updated, encoding="utf-8")
-            return original
-    return None
 
 
 @contextmanager
@@ -623,7 +574,6 @@ def cargo_paths_aside(
     *,
     pinned_floors: Mapping[str, str] | None = None,
     wave_crates: Mapping[str, Path] | None = None,
-    standalone: bool = False,
 ) -> Generator[CargoOverlay]:
     """Set ``publish = true`` workspace Cargo ``path`` deps aside for release."""
     pkg = _ci.as_package_shim(package, root)
@@ -632,12 +582,6 @@ def cargo_paths_aside(
     saved_lock: bytes | None = None
     has_lock = False
     try:
-        own_manifest = pkg.directory / "Cargo.toml"
-        if standalone and own_manifest.is_file():
-            prev_lints = _inline_workspace_lints(own_manifest, root / "Cargo.toml")
-            if prev_lints is not None:
-                saved_files.setdefault(own_manifest, prev_lints)
-
         siblings = _sibling_deps(root, pkg)
         pub_deps = [dep for dep in siblings if dep.publishable]
         if not pub_deps:
@@ -717,17 +661,11 @@ def cargo_paths_aside(
                 registries=registries,
                 registry_name=use_named_reg,
             )
-            cache_mounts = _link_cargo_caches(overlay_cargo_home)
+            _link_cargo_caches(overlay_cargo_home)
             env_out: dict[str, str] = {"CARGO_HOME": str(overlay_cargo_home)}
             if use_named_reg and registries and registries[0]["token"]:
                 env_out["CARGO_REGISTRIES_LIVERY_TOKEN"] = registries[0]["token"]
-            mounts: list[Path] = [scratch, *cache_mounts]
-            for reg in registries:
-                u = reg["url"]
-                local_cand = Path(u.removeprefix("local-registry://"))
-                if local_cand.is_dir():
-                    mounts.append(local_cand.resolve())
-            yield CargoOverlay(env=env_out, mounts=tuple(mounts))
+            yield CargoOverlay(env=env_out)
     finally:
         for path, text in saved_files.items():
             path.write_text(text, encoding="utf-8")

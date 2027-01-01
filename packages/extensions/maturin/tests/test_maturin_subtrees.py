@@ -9,7 +9,7 @@ import pytest
 from extensions_maturin_host import _bind_maturin_sdk_host as _bind_maturin_sdk_host
 from livery.extensions.maturin import _ci
 from livery.footman import Failed
-from livery.workshop import Package, discover_packages
+from livery.workshop import discover_packages
 
 
 def _write_maturin_pkg(root: Path, rel_path: str, *, contract: str = "") -> Path:
@@ -52,18 +52,14 @@ def test_maturin_inherits_subtree_policy(tmp_path: Path) -> None:
     (root / "workshop.toml").write_text(
         '[workspace]\nname = "demo"\nextensions = ["maturin"]\n\n'
         '[subtrees."packages/rs".maturin]\n'
-        'wheel-platforms = ["ubuntu-latest", "macos-latest"]\n'
-        'wheel-builder = "host"\n',
+        'wheel-platforms = ["ubuntu-latest", "macos-latest"]\n',
         encoding="utf-8",
     )
     _write_maturin_pkg(root, "packages/rs/bind")
     _write_maturin_pkg(
         root,
         "packages/rs/override",
-        contract=(
-            '[maturin]\nwheel-platforms = ["windows-latest"]\n'
-            'wheel-builder = "cibuildwheel"\n'
-        ),
+        contract='[maturin]\nwheel-platforms = ["windows-latest"]\n',
     )
     _write_py_pkg(root, "packages/rs/pure")
     _write_py_pkg(
@@ -77,24 +73,12 @@ def test_maturin_inherits_subtree_policy(tmp_path: Path) -> None:
         "ubuntu-latest",
         "macos-latest",
     ]
-    assert _ci.declared_wheel_builder(pkgs["packages/rs/bind"]) == "host"
 
     assert _ci.declared_wheel_platforms(pkgs["packages/rs/override"]) == [
         "windows-latest"
     ]
-    assert _ci.declared_wheel_builder(pkgs["packages/rs/override"]) == "cibuildwheel"
 
     # Pure sibling ignores inherited subtree [maturin] wheel-platforms.
     assert _ci.declared_wheel_platforms(pkgs["packages/rs/pure"]) == []
     with pytest.raises(Failed, match="holds no maturin"):
         _ci.declared_wheel_platforms(pkgs["packages/rs/bad-pure"])
-
-    # Detached package fallback branch.
-    detached = Package(
-        directory=tmp_path / "nowhere",
-        path="packages/nowhere",
-        name="nowhere",
-        depends=(),
-        extensions=("maturin",),
-    )
-    assert _ci.declared_wheel_builder(detached) == "cibuildwheel"

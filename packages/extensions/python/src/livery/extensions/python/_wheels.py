@@ -30,10 +30,10 @@ WHEEL_ABIS: tuple[str, ...] = ("per-interpreter", "stable", "mixed")
 #: Default ``[wheels] abi`` mode when undeclared.
 DEFAULT_WHEEL_ABI: WheelAbi = "mixed"
 
-#: Minimum manylinux container baseline for ``cibuildwheel`` glibc legs.
+#: The oldest glibc a Linux wheel runs on, as its platform tag says it.
 DEFAULT_MANYLINUX: str = "manylinux_2_28"
 
-#: Minimum musllinux container baseline for ``cibuildwheel`` musl legs.
+#: The oldest musl a Linux wheel runs on, as its platform tag says it.
 DEFAULT_MUSLLINUX: str = "musllinux_1_2"
 
 WheelAbi = Literal["per-interpreter", "stable", "mixed"]

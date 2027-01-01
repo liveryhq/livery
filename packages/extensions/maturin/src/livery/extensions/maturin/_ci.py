@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import livery.extensions.rust as rust
 from livery.footman import fail
@@ -30,11 +30,6 @@ EXTENSION = "maturin"
 
 #: Package contract keys under ``[maturin]``.
 WHEEL_PLATFORMS_KEY = "wheel-platforms"
-WHEEL_BUILDER_KEY = "wheel-builder"
-
-#: Supported wheel builder strategies.
-WheelBuilder = Literal["cibuildwheel", "host"]
-WHEEL_BUILDERS: tuple[WheelBuilder, ...] = ("cibuildwheel", "host")
 
 #: Release job name declared under ``[ci.jobs.release]``.
 JOB = "maturin-wheels"
@@ -226,12 +221,6 @@ def declared_wheel_platforms(package: Any) -> list[str]:
             fail(f"{where} entry {label!r} is not a runner label")
         labels.append(str(label))
     return labels
-
-
-def declared_wheel_builder(package: Any) -> WheelBuilder:
-    """Wheel builder from ``[maturin] wheel-builder`` (default ``"cibuildwheel"``)."""
-    raw = _effective_table(package).get(WHEEL_BUILDER_KEY, "cibuildwheel")
-    return "host" if raw == "host" else "cibuildwheel"
 
 
 def job_built_members(root: Path | str = ".") -> dict[str, str]:

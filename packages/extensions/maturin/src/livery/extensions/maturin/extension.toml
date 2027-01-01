@@ -17,7 +17,8 @@
 # - phases.typecheck.maturin-stubtest verifying _native.pyi via python -m mypy.stubtest;
 # - isolated release builds (phases.build.maturin) across [wheels] abi
 #   modes (mixed default, stable with abi3 >= 3.8 / abi3t >= 3.15, or
-#   per-interpreter), refusing wheels with none-any or livery/__init__.py,
+#   per-interpreter), linked with zig on Linux so a wheel built on any
+#   distribution runs on glibc 2.28, refusing wheels with none-any or livery/__init__.py,
 #   auditing stable wheels with abi3audit, and handling publish = true
 #   vs publish = false sibling Cargo dependencies cleanly;
 # - [for.coverage] LLVM .profraw reduction under pytest so Python and
@@ -32,7 +33,7 @@ plugin = "livery.extensions.maturin"
 requires = ["python", "rust"]
 
 [toolroom]
-requires = ["abi3audit"]
+requires = ["abi3audit", "zig@linux"]
 
 [capabilities]
 binaries = [
@@ -140,12 +141,6 @@ doc = "how a maturin package builds its platform wheels"
 types = ["strs"]
 inheritable = true
 doc = "the runner labels that build the package's platform wheels, one leg of the release's maturin-wheels job each; required in a package that holds maturin"
-
-[contract.package.maturin.wheel-builder]
-types = ["str"]
-values = ["cibuildwheel", "host"]
-inheritable = true
-doc = "how platform wheels are built: cibuildwheel (default) or host (uv build --wheel)"
 
 [ci.jobs.release.maturin-wheels]
 entries = ["maturin.wheels"]

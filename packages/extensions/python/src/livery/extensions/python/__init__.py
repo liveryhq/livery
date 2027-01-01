@@ -32,6 +32,12 @@ if TYPE_CHECKING:
         run_isolated_test as run_isolated_test,
     )
     from livery.extensions.python._backend import stamp as stamp
+    from livery.extensions.python._wheels import (
+        DEFAULT_MANYLINUX as DEFAULT_MANYLINUX,
+    )
+    from livery.extensions.python._wheels import (
+        DEFAULT_MUSLLINUX as DEFAULT_MUSLLINUX,
+    )
     from livery.extensions.python._wheels import WheelPass as WheelPass
     from livery.extensions.python._wheels import (
         audit_stable_wheels as audit_stable_wheels,
@@ -60,6 +66,8 @@ if TYPE_CHECKING:
 __version__: str = _distribution_version("livery-extensions-python")
 
 __all__ = [
+    "DEFAULT_MANYLINUX",
+    "DEFAULT_MUSLLINUX",
     "WheelPass",
     "__version__",
     "audit_stable_wheels",
@@ -79,6 +87,8 @@ __all__ = [
 
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
+    "DEFAULT_MANYLINUX": "livery.extensions.python._wheels",
+    "DEFAULT_MUSLLINUX": "livery.extensions.python._wheels",
     "WheelPass": "livery.extensions.python._wheels",
     "audit_stable_wheels": "livery.extensions.python._wheels",
     "cibw_build_set": "livery.extensions.python._wheels",
