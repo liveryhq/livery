@@ -1087,6 +1087,16 @@ pub(crate) fn encode_dag_log_rows(rows: &[DagRow]) -> Result<Vec<u8>> {
 
 /// Decode all valid CRC32C-framed `DagRow` entries from `index/dag.log` above `base_count`.
 pub(crate) fn decode_dag_log(data: &[u8], base_count: u32) -> DagOverlay {
+    decode_dag_log_prefix(data, base_count).0
+}
+
+/// Byte length of the valid records at the start of `index/dag.log`. Anything after it is
+/// a record whose writer stopped part way.
+pub(crate) fn dag_log_valid_len(data: &[u8], base_count: u32) -> usize {
+    decode_dag_log_prefix(data, base_count).1
+}
+
+fn decode_dag_log_prefix(data: &[u8], base_count: u32) -> (DagOverlay, usize) {
     let mut overlay = DagOverlay::with_base_count(base_count);
     let mut pos = 0usize;
     let allowed_flags = DAG_FLAG_BLOOM_ALL | DAG_FLAG_SHALLOW_BOUNDARY;
@@ -1157,7 +1167,7 @@ pub(crate) fn decode_dag_log(data: &[u8], base_count: u32) -> DagOverlay {
         });
         pos = payload_end + 4;
     }
-    overlay
+    (overlay, pos)
 }
 
 /// Stream-fold `overlay_rows` (`row_id = base.entry_count()..`) into `base` without

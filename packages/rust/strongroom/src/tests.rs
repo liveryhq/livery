@@ -46,6 +46,23 @@ mod store;
 #[cfg(feature = "fs")]
 mod trees;
 
+/// Undo the read-only seal on `path`, so a test can damage it.
+#[cfg(feature = "fs")]
+fn make_writable(path: &std::path::Path) {
+    let mut perms = std::fs::metadata(path).expect("stat").permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(0o644);
+    }
+    #[cfg(not(unix))]
+    #[expect(clippy::permissions_set_readonly_false)]
+    {
+        perms.set_readonly(false);
+    }
+    std::fs::set_permissions(path, perms).expect("chmod");
+}
+
 #[test]
 fn fastcdc_gear_table_matches_pinned_sha256() {
     assert_eq!(

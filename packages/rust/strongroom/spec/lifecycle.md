@@ -38,7 +38,11 @@
     the live bitset) before unlinking any loose file.
   - Skips `NotFound` on concurrently removed records and fails closed on any
     corrupt or unreadable `refs/<namespace>`, `WriterLease`, `.roots` log,
-    `ViewRecord`, or missing reachable structured node.
+    `ViewRecord`, view directory, or missing reachable structured node.
+  - Keeps the objects of a view whose directory does not exist and lists it in
+    `SweepReport::missing_views`, because a volume that is not mounted looks the
+    same as a deleted directory. `SweepOptions::forget_missing_views` drops the
+    record instead.
   - When `dry_run = false`, also prunes unreferenced `index/extracted/<hex>`
     files and unreachable `index/dag` entries.
 - **`Store::compact(&CompactOptions)`:**

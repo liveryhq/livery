@@ -1304,6 +1304,14 @@ impl Store {
 
     /// Mark live objects from namespace heads, `opts.extra_roots`, tracked views, and
     /// active `index/writers/*.roots` leases, reclaiming unreachable objects and packs.
+    ///
+    /// A view whose directory does not exist keeps its objects and is listed in
+    /// [`SweepReport::missing_views`], unless [`SweepOptions::forget_missing_views`] is set.
+    ///
+    /// # Errors
+    ///
+    /// Fails without reclaiming anything when a ref, a writer lease, a view record or a view
+    /// directory cannot be read, because what they keep alive is then unknown.
     pub fn sweep(&self, opts: &SweepOptions) -> Result<SweepReport> {
         self.sweep_with_probe(opts, None)
     }
@@ -1323,6 +1331,7 @@ impl Store {
             opts.grace_ns,
             &raw_roots,
             opts.dry_run,
+            opts.forget_missing_views,
             proc_start_probe,
         )
     }

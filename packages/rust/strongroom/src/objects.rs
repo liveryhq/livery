@@ -10,7 +10,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
 #[cfg(feature = "fs")]
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 #[cfg(feature = "fs")]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,7 +31,8 @@ use sha2::{Digest as _, Sha256};
 use crate::compression::compress_zstd;
 use crate::compression::{Encoding, compress_with_bypass};
 use crate::dag::{
-    DagFileReader, DagOverlay, DagRow, DagView, decode_dag_log, prune_dag_locked, update_dag_locked,
+    DagFileReader, DagRow, DagView, dag_log_valid_len, decode_dag_log, prune_dag_locked,
+    update_dag_locked,
 };
 #[cfg(feature = "fs")]
 use crate::digest::digest_stream;
@@ -51,7 +52,7 @@ use crate::midx::{
 };
 use crate::midx_store::{
     MIDX_LOG_FOLD_THRESHOLD, MidxFileReader, MidxOverlay, NewSealedPack, RandomAccess,
-    decode_midx_log, encode_midx_log_delta, fold_midx_streaming,
+    decode_midx_log, encode_midx_log_delta, fold_midx_streaming, midx_log_valid_len,
 };
 use crate::pack::{
     MAX_PACK_REF_DEPTH, PackIndex, PackInputEntry, build_pack_and_idx, decode_idx,
@@ -536,6 +537,9 @@ impl FileStamp {
     }
 }
 
+/// How often a read of the index files starts again because a writer replaced them.
+const INDEX_READ_RETRIES: usize = 16;
+
 #[derive(Copy, Clone, PartialEq, Eq)]
 struct IndexStamp {
     #[cfg(feature = "fs")]
@@ -554,14 +558,20 @@ struct MidxState {
     reader: Option<Arc<MidxFileReader>>,
     overlay: Arc<MidxOverlay>,
     stamp: Option<IndexStamp>,
-    raw_log_cache: Vec<u8>,
+}
+
+/// The index files as read once. `complete` is `false` when one of them could not be read,
+/// and such a copy is used once but not cached.
+struct LoadedMidx {
+    reader: Option<Arc<MidxFileReader>>,
+    overlay: MidxOverlay,
+    complete: bool,
 }
 
 #[derive(Default)]
 struct DagState {
     view: Option<Arc<DagView>>,
     stamp: Option<IndexStamp>,
-    raw_log_cache: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -1060,57 +1070,37 @@ impl ObjectEngine {
         st.reader = None;
     }
 
+    /// Return the index as it is on disk, reusing the cached copy while its stamp matches.
+    ///
+    /// A writer in another thread or process can replace the files between two reads here,
+    /// so the files are read again until their stamp is the same before and after. The copy
+    /// is cached under the stamp taken before the read: if the files are newer than that,
+    /// the next call sees a different stamp and reads again.
     fn refresh_midx_view(&self) -> (Option<Arc<MidxFileReader>>, Arc<MidxOverlay>) {
-        let cur_stamp =
-            self.compute_index_stamp("index/midx", "index/midx.log", Some("index/verified.log"));
+        let mut stamp = self.midx_stamp();
         {
             let st = self.midx_state.lock().expect("midx mutex");
-            if st.stamp == Some(cur_stamp) {
+            if st.stamp == Some(stamp) {
                 return (st.reader.clone(), Arc::clone(&st.overlay));
             }
         }
 
-        let reader_opt = if cur_stamp.base_len.is_some() {
-            RandomAccess::open_tier(
-                &self.tier,
-                #[cfg(feature = "fs")]
-                self.local.as_ref(),
-                "index/midx",
-            )
-            .and_then(MidxFileReader::from_random_access)
-            .ok()
-            .map(Arc::new)
-        } else {
-            None
-        };
-
-        let mut overlay = MidxOverlay::default();
-        let raw_log = if reader_opt.is_some() && cur_stamp.log_len.is_some() {
-            self.tier_get_optional("index/midx.log")
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        if !raw_log.is_empty() {
-            let (packs, loose) = decode_midx_log(&raw_log);
-            for p in &packs {
-                overlay.insert_pack(p);
+        let mut loaded = self.read_midx_files(&stamp);
+        for _ in 0..INDEX_READ_RETRIES {
+            let after = self.midx_stamp();
+            if after == stamp {
+                break;
             }
-            for (d, sz, kh) in loose {
-                overlay.insert_loose(d, sz, kh);
-            }
+            stamp = after;
+            loaded = self.read_midx_files(&stamp);
         }
-        if cur_stamp.vlog_len.is_some()
-            && let Ok(Some(raw_vlog)) = self.tier_get_optional("index/verified.log")
-        {
-            for (d, sz, kh) in decode_verified_log(&raw_vlog) {
-                overlay.insert_loose(d, sz, kh);
-            }
-        }
+        let LoadedMidx {
+            reader,
+            overlay,
+            complete,
+        } = loaded;
 
-        if let Some(ref reader) = reader_opt {
+        if let Some(ref reader) = reader {
             let mut active: BTreeSet<&str> =
                 reader.pack_names().iter().map(String::as_str).collect();
             for (_, p_opt) in overlay.entries.values() {
@@ -1125,15 +1115,116 @@ impl ObjectEngine {
                 .retain(|k, _| active.contains(k.as_str()));
         }
 
-        let post_stamp =
-            self.compute_index_stamp("index/midx", "index/midx.log", Some("index/verified.log"));
-        let overlay_arc = Arc::new(overlay);
+        let overlay = Arc::new(overlay);
         let mut st = self.midx_state.lock().expect("midx mutex");
-        st.reader = reader_opt.clone();
-        st.overlay = Arc::clone(&overlay_arc);
-        st.raw_log_cache = raw_log;
-        st.stamp = Some(post_stamp);
-        (reader_opt, overlay_arc)
+        st.reader = reader.clone();
+        st.overlay = Arc::clone(&overlay);
+        st.stamp = complete.then_some(stamp);
+        (reader, overlay)
+    }
+
+    fn midx_stamp(&self) -> IndexStamp {
+        self.compute_index_stamp("index/midx", "index/midx.log", Some("index/verified.log"))
+    }
+
+    fn read_midx_files(&self, stamp: &IndexStamp) -> LoadedMidx {
+        let mut complete = true;
+        let reader = if stamp.base_len.is_some() {
+            let opened = RandomAccess::open_tier(
+                &self.tier,
+                #[cfg(feature = "fs")]
+                self.local.as_ref(),
+                "index/midx",
+            )
+            .and_then(MidxFileReader::from_random_access);
+            complete &= opened.is_ok();
+            opened.ok().map(Arc::new)
+        } else {
+            None
+        };
+
+        let mut read_log = |present: bool, key: &str| -> Vec<u8> {
+            if !present {
+                return Vec::new();
+            }
+            let raw = self.tier_get_optional(key);
+            complete &= raw.is_ok();
+            raw.ok().flatten().unwrap_or_default()
+        };
+        let raw_log = read_log(
+            reader.is_some() && stamp.log_len.is_some(),
+            "index/midx.log",
+        );
+        let raw_vlog = read_log(stamp.vlog_len.is_some(), "index/verified.log");
+
+        let mut overlay = MidxOverlay::default();
+        let (packs, loose) = decode_midx_log(&raw_log);
+        for p in &packs {
+            overlay.insert_pack(p);
+        }
+        for (d, sz, kh) in loose {
+            overlay.insert_loose(d, sz, kh);
+        }
+        for (d, sz, kh) in decode_verified_log(&raw_vlog) {
+            overlay.insert_loose(d, sz, kh);
+        }
+        LoadedMidx {
+            reader,
+            overlay,
+            complete,
+        }
+    }
+
+    /// Append `chunk` to an index log (caller holds `index/seal.lock`).
+    ///
+    /// Readers stop at the first record that is not valid. `valid_len` finds where that is,
+    /// and a partial record left there by a writer that died is cut off first, because every
+    /// record after it would be invisible.
+    fn append_index_log_locked(
+        &self,
+        key: &str,
+        chunk: &[u8],
+        valid_len: impl Fn(&[u8]) -> usize,
+    ) -> Result<()> {
+        #[cfg(feature = "fs")]
+        if let Some(ref lt) = self.local {
+            let index_dir = lt.root().join("index");
+            io_at(fs::create_dir_all(&index_dir), "create_dir_all", &index_dir)?;
+            let log_path = lt.root().join(key);
+            // Not append mode: cutting the file needs plain write access on Windows.
+            let mut f = io_at(
+                OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .read(true)
+                    .write(true)
+                    .open(&log_path),
+                "open_index_log",
+                &log_path,
+            )?;
+            let mut existing = Vec::new();
+            io_at(f.read_to_end(&mut existing), "read_index_log", &log_path)?;
+            let valid = valid_len(&existing);
+            if valid < existing.len() {
+                io_at(f.set_len(valid as u64), "truncate_index_log", &log_path)?;
+                io_at(
+                    f.seek(SeekFrom::Start(valid as u64)),
+                    "seek_index_log",
+                    &log_path,
+                )?;
+            }
+            if let Err(err) = f.write_all(chunk) {
+                let _ = f.set_len(valid as u64);
+                return Err(StoreError::io("write_index_log", &log_path, err));
+            }
+            sync_file(&f, self.durability.to_os_durability())?;
+            return Ok(());
+        }
+        let mut combined = self.tier_get_optional(key)?.unwrap_or_default();
+        combined.truncate(valid_len(&combined));
+        combined.extend_from_slice(chunk);
+        self.tier.put(key, &combined, false, None)?;
+        Ok(())
     }
 
     pub(crate) fn lookup_midx(
@@ -1158,7 +1249,7 @@ impl ObjectEngine {
     }
 
     pub(crate) fn open_dag_view(&self) -> Result<Arc<DagView>> {
-        let cur_stamp = self.compute_index_stamp("index/dag", "index/dag.log", None);
+        let cur_stamp = self.dag_stamp();
         {
             let st = self.dag_state.lock().expect("dag mutex");
             if st.stamp == Some(cur_stamp)
@@ -1174,9 +1265,32 @@ impl ObjectEngine {
         self.open_dag_view()
     }
 
+    /// Read `index/dag` and `index/dag.log`, with the same stamp rules as
+    /// `refresh_midx_view`.
     fn reload_dag_view_uncached(&self) -> Result<Arc<DagView>> {
-        let cur_stamp = self.compute_index_stamp("index/dag", "index/dag.log", None);
-        let base_opt = if cur_stamp.base_len.is_some() {
+        let mut stamp = self.dag_stamp();
+        let mut loaded = self.read_dag_files(&stamp);
+        for _ in 0..INDEX_READ_RETRIES {
+            let after = self.dag_stamp();
+            if after == stamp {
+                break;
+            }
+            stamp = after;
+            loaded = self.read_dag_files(&stamp);
+        }
+        let view = Arc::new(loaded?);
+        let mut st = self.dag_state.lock().expect("dag mutex");
+        st.view = Some(Arc::clone(&view));
+        st.stamp = Some(stamp);
+        Ok(view)
+    }
+
+    fn dag_stamp(&self) -> IndexStamp {
+        self.compute_index_stamp("index/dag", "index/dag.log", None)
+    }
+
+    fn read_dag_files(&self, stamp: &IndexStamp) -> Result<DagView> {
+        let base = if stamp.base_len.is_some() {
             let io = RandomAccess::open_tier(
                 &self.tier,
                 #[cfg(feature = "fs")]
@@ -1190,33 +1304,22 @@ impl ObjectEngine {
         } else {
             None
         };
-        if base_opt.is_none() && cur_stamp.log_len.is_some() {
+        if base.is_none() && stamp.log_len.is_some() {
             return Err(StoreError::format(
                 FormatErrorKind::Truncated,
                 "orphaned index/dag.log without index/dag base file",
             ));
         }
-        let base_count = base_opt.as_ref().map_or(0, |b| b.entry_count());
-        let raw_log = if cur_stamp.log_len.is_some() {
+        let base_count = base.as_ref().map_or(0, |b| b.entry_count());
+        let raw_log = if stamp.log_len.is_some() {
             self.tier_get_optional("index/dag.log")?.unwrap_or_default()
         } else {
             Vec::new()
         };
-        let overlay = if raw_log.is_empty() {
-            DagOverlay::with_base_count(base_count)
-        } else {
-            decode_dag_log(&raw_log, base_count)
-        };
-        let post_stamp = self.compute_index_stamp("index/dag", "index/dag.log", None);
-        let view = Arc::new(DagView {
-            base: base_opt,
-            overlay,
-        });
-        let mut st = self.dag_state.lock().expect("dag mutex");
-        st.view = Some(Arc::clone(&view));
-        st.raw_log_cache = raw_log;
-        st.stamp = Some(post_stamp);
-        Ok(view)
+        Ok(DagView {
+            base,
+            overlay: decode_dag_log(&raw_log, base_count),
+        })
     }
 
     pub(crate) fn clear_dag_files_locked(&self) -> Result<()> {
@@ -1225,7 +1328,6 @@ impl ObjectEngine {
         let mut st = self.dag_state.lock().expect("dag mutex");
         st.view = None;
         st.stamp = None;
-        st.raw_log_cache.clear();
         Ok(())
     }
 
@@ -1236,7 +1338,6 @@ impl ObjectEngine {
             let mut st = self.dag_state.lock().expect("dag mutex");
             st.view = None;
             st.stamp = None;
-            st.raw_log_cache.clear();
         }
         let _ = self.reload_dag_view_uncached()?;
         Ok(())
@@ -1247,55 +1348,26 @@ impl ObjectEngine {
         log_chunk: &[u8],
         added_rows: &[DagRow],
     ) -> Result<()> {
-        let wrote_local = {
-            #[cfg(feature = "fs")]
-            if let Some(ref lt) = self.local {
-                let index_dir = lt.root().join("index");
-                io_at(fs::create_dir_all(&index_dir), "create_dir_all", &index_dir)?;
-                let log_path = index_dir.join("dag.log");
-                let mut f = io_at(
-                    OpenOptions::new().create(true).append(true).open(&log_path),
-                    "open_dag_log",
-                    &log_path,
-                )?;
-                io_at(f.write_all(log_chunk), "write_dag_log", &log_path)?;
-                sync_file(&f, self.durability.to_os_durability())?;
-                true
-            } else {
-                false
-            }
-            #[cfg(not(feature = "fs"))]
-            {
-                false
-            }
-        };
-        if !wrote_local {
-            let combined = {
-                let st = self.dag_state.lock().expect("dag mutex");
-                let mut buf = st.raw_log_cache.clone();
-                buf.extend_from_slice(log_chunk);
-                buf
-            };
-            self.tier.put("index/dag.log", &combined, false, None)?;
+        // The new row ids count from this view, so it must be the one on disk, not a copy
+        // that a reader thread cached earlier.
+        let prev = self.open_dag_view()?;
+        let base_count = prev.base.as_ref().map_or(0, |b| b.entry_count());
+        self.append_index_log_locked("index/dag.log", log_chunk, |raw| {
+            dag_log_valid_len(raw, base_count)
+        })?;
+        let stamp = self.dag_stamp();
+        let mut overlay = prev.overlay.clone();
+        let start = prev.total_count();
+        for (i, r) in added_rows.iter().enumerate() {
+            overlay.by_digest.insert(r.digest, start + (i as u32));
+            overlay.rows.push(r.clone());
         }
-        let post_stamp = self.compute_index_stamp("index/dag", "index/dag.log", None);
         let mut st = self.dag_state.lock().expect("dag mutex");
-        st.raw_log_cache.extend_from_slice(log_chunk);
-        if let Some(prev_view) = st.view.take() {
-            let mut next_overlay = prev_view.overlay.clone();
-            let start = prev_view.total_count();
-            for (i, r) in added_rows.iter().enumerate() {
-                next_overlay.by_digest.insert(r.digest, start + (i as u32));
-                next_overlay.rows.push(r.clone());
-            }
-            st.view = Some(Arc::new(DagView {
-                base: prev_view.base.clone(),
-                overlay: next_overlay,
-            }));
-            st.stamp = Some(post_stamp);
-        } else {
-            st.stamp = None;
-        }
+        st.view = Some(Arc::new(DagView {
+            base: prev.base.clone(),
+            overlay,
+        }));
+        st.stamp = Some(stamp);
         Ok(())
     }
 
@@ -1697,8 +1769,7 @@ impl ObjectEngine {
             && overlay.len() + added_count < MIDX_LOG_FOLD_THRESHOLD;
 
         if can_append_l0 {
-            let chunk = encode_midx_log_delta(new_packs, new_loose);
-            self.append_midx_log_bytes_locked(&chunk, new_packs, new_loose)?;
+            self.append_midx_log_bytes_locked(reader_opt, &overlay, new_packs, new_loose)?;
         } else if force_fold
             || !exclude_packs.is_empty()
             || !exclude_loose.is_empty()
@@ -1720,56 +1791,30 @@ impl ObjectEngine {
         Ok(())
     }
 
+    /// Append to `index/midx.log` and cache the result. `reader` and `overlay` are the index
+    /// as read under the seal lock: a reader thread can put an older copy in the cache at
+    /// any time, so the cached one is no base to extend.
     fn append_midx_log_bytes_locked(
         &self,
-        chunk: &[u8],
+        reader: Option<Arc<MidxFileReader>>,
+        overlay: &MidxOverlay,
         new_packs: &[NewSealedPack],
         new_loose: &[([u8; DIGEST_SIZE], u64, u8)],
     ) -> Result<()> {
-        let wrote_local = {
-            #[cfg(feature = "fs")]
-            if let Some(ref lt) = self.local {
-                let index_dir = lt.root().join("index");
-                io_at(fs::create_dir_all(&index_dir), "create_dir_all", &index_dir)?;
-                let log_path = index_dir.join("midx.log");
-                let mut f = io_at(
-                    OpenOptions::new().create(true).append(true).open(&log_path),
-                    "open_midx_log",
-                    &log_path,
-                )?;
-                io_at(f.write_all(chunk), "write_midx_log", &log_path)?;
-                sync_file(&f, self.durability.to_os_durability())?;
-                true
-            } else {
-                false
-            }
-            #[cfg(not(feature = "fs"))]
-            {
-                false
-            }
-        };
-        if !wrote_local {
-            let combined = {
-                let st = self.midx_state.lock().expect("midx mutex");
-                let mut buf = st.raw_log_cache.clone();
-                buf.extend_from_slice(chunk);
-                buf
-            };
-            self.tier.put("index/midx.log", &combined, false, None)?;
-        }
-        let post_stamp =
-            self.compute_index_stamp("index/midx", "index/midx.log", Some("index/verified.log"));
-        let mut st = self.midx_state.lock().expect("midx mutex");
-        st.raw_log_cache.extend_from_slice(chunk);
-        let mut next_overlay = (*st.overlay).clone();
+        let chunk = encode_midx_log_delta(new_packs, new_loose);
+        self.append_index_log_locked("index/midx.log", &chunk, midx_log_valid_len)?;
+        let stamp = self.midx_stamp();
+        let mut next_overlay = overlay.clone();
         for p in new_packs {
             next_overlay.insert_pack(p);
         }
         for &(d, sz, kh) in new_loose {
             next_overlay.insert_loose(d, sz, kh);
         }
+        let mut st = self.midx_state.lock().expect("midx mutex");
+        st.reader = reader;
         st.overlay = Arc::new(next_overlay);
-        st.stamp = Some(post_stamp);
+        st.stamp = Some(stamp);
         Ok(())
     }
 
@@ -1840,7 +1885,6 @@ impl ObjectEngine {
             let mut st = self.midx_state.lock().expect("midx mutex");
             st.reader = None;
             st.overlay = Arc::new(MidxOverlay::default());
-            st.raw_log_cache.clear();
             st.stamp = None;
         }
         let _ = self.refresh_midx_view();

@@ -1240,6 +1240,40 @@ fn create_test_dir_symlink(target: &Path, link: &Path) -> bool {
 }
 
 #[test]
+fn replacing_a_read_only_file_works_and_leaves_its_other_links_sealed() {
+    let dir = TempDir::new("replace-readonly");
+    let sealed = dir.path().join("sealed.bin");
+    let other = dir.path().join("other.bin");
+    fs::write(&sealed, b"old").unwrap();
+    fs::hard_link(&sealed, &other).unwrap();
+    seal_readonly(&sealed).unwrap();
+    let read_only = |path: &Path| fs::metadata(path).unwrap().permissions().readonly();
+
+    // A replacement that fails leaves the target as it was.
+    let missing = dir.path().join("missing");
+    assert_eq!(
+        replace_atomic(&missing, &sealed).unwrap_err().code(),
+        "io_pair"
+    );
+    assert_eq!(fs::read(&sealed).unwrap(), b"old");
+    assert!(read_only(&sealed) && read_only(&other));
+
+    // The new file keeps the old one's permissions; the other link keeps everything.
+    atomic_write(&sealed, b"new", Durability::Os).unwrap();
+    assert_eq!(fs::read(&sealed).unwrap(), b"new");
+    assert_eq!(fs::read(&other).unwrap(), b"old");
+    assert!(read_only(&sealed) && read_only(&other));
+
+    // A file with no other link.
+    remove_sealed_all(&other).unwrap();
+    assert!(replace_atomic(&missing, &sealed).is_err());
+    assert!(read_only(&sealed));
+    atomic_write(&sealed, b"newer", Durability::Os).unwrap();
+    assert_eq!(fs::read(&sealed).unwrap(), b"newer");
+    assert!(read_only(&sealed));
+}
+
+#[test]
 fn seal_readonly_and_remove_sealed_all_preserve_hardlinks_and_clean_trees() {
     assert_eq!(sealed_posix_file_mode(0o644), 0o444);
     assert_eq!(sealed_posix_file_mode(0o755), 0o555);

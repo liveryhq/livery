@@ -1365,11 +1365,15 @@ fn scrub_bypasses_plain_cache_and_reports_multiple_corrupt_packs() {
     for ent in fs::read_dir(&pack_dir).unwrap() {
         let p = ent.unwrap().path();
         if p.extension().and_then(|s| s.to_str()) == Some("pack") {
+            let mut perms = fs::metadata(&p).unwrap().permissions();
             #[cfg(unix)]
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o644);
+            #[cfg(not(unix))]
+            #[expect(clippy::permissions_set_readonly_false)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+                perms.set_readonly(false);
             }
+            fs::set_permissions(&p, perms).unwrap();
             let mut bytes = fs::read(&p).unwrap();
             let mid = bytes.len() / 2;
             bytes[mid] ^= 0xFF;
@@ -1523,4 +1527,133 @@ fn hostile_oversized_pack_and_4000_line_diff3_stay_memory_bounded() {
     let clean_merged = diff3_text_merge(&base_text, &clean_ours, &clean_theirs).unwrap();
     assert!(clean_merged.starts_with(b"ours-head-edit\n"));
     assert!(clean_merged.ends_with(b"theirs-tail-ed\n"));
+}
+
+/// Commit one blob in a tree, check it out at `at`, and leave the view as the only thing
+/// that keeps the objects.
+fn view_as_only_root(store: &Store, at: &Path) -> (String, Digest) {
+    let mut b = store.batch().unwrap();
+    let blob = b.put(b"kept by a view").unwrap();
+    let tree = Tree::new(vec![
+        TreeEntry::blob("f.txt", 14, *blob.as_bytes()).unwrap(),
+    ])
+    .unwrap();
+    let root = b.put_tree(&tree).unwrap();
+    b.commit().unwrap();
+    let (view, _) = store.view(root, at, &ViewOptions::default()).unwrap();
+    (view.id().to_owned(), blob)
+}
+
+/// Sweep options under which the age of an object protects nothing.
+fn sweep_ignoring_age() -> SweepOptions {
+    let mut opts = SweepOptions::default();
+    opts.grace_ns = -60_000_000_000;
+    opts
+}
+
+#[cfg(unix)]
+#[test]
+fn sweep_refuses_when_a_view_directory_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("unreadable-view");
+    let store = new_store(tmp.path().join("store"), Vec::new());
+    let parent = tmp.path().join("locked");
+    fs::create_dir_all(&parent).unwrap();
+    let (id, blob) = view_as_only_root(&store, &parent.join("work"));
+
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+    // The superuser can search every directory, so there is nothing to refuse.
+    let locked = fs::symlink_metadata(parent.join("work")).is_err();
+    let mut forget = sweep_ignoring_age();
+    forget.forget_missing_views = true;
+    let plain = store.sweep(&sweep_ignoring_age());
+    let forgetting = store.sweep(&forget);
+    let removed = store.open_view(&id).unwrap().remove();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+    if locked {
+        assert_eq!(plain.unwrap_err().code(), "io");
+        assert_eq!(forgetting.unwrap_err().code(), "io");
+        assert_eq!(removed.unwrap_err().code(), "io");
+        assert_eq!(store.views().unwrap().len(), 1);
+        assert_eq!(store.get(blob).unwrap(), b"kept by a view");
+    }
+}
+
+#[test]
+fn sweep_keeps_a_missing_view_until_told_to_forget_it() {
+    let tmp = TempDir::new("missing-view");
+    let store = new_store(tmp.path().join("store"), Vec::new());
+    let volume = tmp.path().join("volume");
+    fs::create_dir_all(&volume).unwrap();
+    let (id, blob) = view_as_only_root(&store, &volume.join("work"));
+
+    // The volume goes away and comes back.
+    let elsewhere = tmp.path().join("elsewhere");
+    fs::rename(&volume, &elsewhere).unwrap();
+    let report = store.sweep(&sweep_ignoring_age()).unwrap();
+    assert_eq!(report.missing_views, std::slice::from_ref(&id));
+    assert!(report.reclaimed_digests.is_empty());
+    fs::rename(&elsewhere, &volume).unwrap();
+
+    let report = store.sweep(&sweep_ignoring_age()).unwrap();
+    assert!(report.missing_views.is_empty());
+    let view = store.open_view(volume.join("work")).unwrap();
+    assert!(
+        view.status(&mut StatusOptions::default())
+            .unwrap()
+            .is_clean()
+    );
+    assert_eq!(store.get(blob).unwrap(), b"kept by a view");
+
+    // Now it is gone for good.
+    remove_sealed_all(&volume).unwrap();
+    let mut forget = sweep_ignoring_age();
+    forget.forget_missing_views = true;
+    let report = store.sweep(&forget).unwrap();
+    assert_eq!(report.missing_views, [id]);
+    assert!(store.views().unwrap().is_empty());
+    assert_eq!(store.state(blob).unwrap(), ObjectState::Absent);
+}
+
+#[test]
+fn a_commit_that_moved_the_head_succeeds_when_its_history_cut_cannot_be_written() {
+    let tmp = TempDir::new("cut-fails");
+    let ns = Namespace::new(
+        "windowed",
+        NamespaceConfig::new(
+            MutationMode::Volatile,
+            MergeMode::Conflict,
+            HistoryMode::Window,
+            Some(1),
+            DurabilityMode::None,
+            Profile::Portable,
+            Vec::new(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let store = new_store(tmp.path().join("store"), vec![ns]);
+    let commit = |data: &[u8]| {
+        let mut b = store.batch().unwrap();
+        let d = b.put(data).unwrap();
+        b.set_ref("k", d, BTreeMap::new(), RefExpect::Any).unwrap();
+        b.commit_refs("windowed", &RefCommitOptions::default())
+    };
+    let hex = |raw: &[u8]| -> String { raw.iter().map(|b| format!("{b:02x}")).collect() };
+
+    // A directory where the next commit's cut file goes makes that write fail.
+    let first = commit(b"one").unwrap();
+    let cut = store.root().join("index/pruned").join(format!(
+        "{}--{}.cbor",
+        hex(b"windowed"),
+        hex(first.as_bytes())
+    ));
+    fs::create_dir_all(cut.join("in-the-way")).unwrap();
+
+    let second = commit(b"two").unwrap();
+    assert!(cut.is_dir(), "the cut must have had this name");
+    assert_ne!(first, second);
+    commit(b"three").unwrap();
 }

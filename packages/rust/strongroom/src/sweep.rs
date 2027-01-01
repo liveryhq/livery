@@ -56,6 +56,13 @@ pub struct SweepOptions {
     pub dry_run: bool,
     /// Grace window in nanoseconds subtracted from active writer lease epochs.
     pub grace_ns: i64,
+    /// Forget views whose directory does not exist, so that their objects can be
+    /// reclaimed.
+    ///
+    /// `false` by default, because a directory on a volume that is not mounted looks the
+    /// same as a deleted one. Such views keep their objects and are listed in
+    /// [`SweepReport::missing_views`].
+    pub forget_missing_views: bool,
 }
 
 impl SweepOptions {
@@ -82,6 +89,11 @@ pub struct SweepReport {
     pub kept_digests: BTreeSet<Digest>,
     /// Object digests reclaimed by sweep.
     pub reclaimed_digests: BTreeSet<Digest>,
+    /// Ids of the views whose directory does not exist, in sorted order.
+    ///
+    /// Their objects are kept unless [`SweepOptions::forget_missing_views`] is set. To
+    /// forget one view, open it by id and call [`View::remove`](crate::View::remove).
+    pub missing_views: Vec<String>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -518,19 +530,58 @@ pub(crate) struct ScannedRoots {
     pub(crate) ns_heads: Vec<(String, [u8; DIGEST_SIZE])>,
     pub(crate) unscoped_roots: Vec<([u8; DIGEST_SIZE], WalkTag)>,
     pub(crate) stale_view_keys: Vec<String>,
+    pub(crate) missing_views: BTreeSet<String>,
+}
+
+/// Whether a tracked view's directory can be read at its recorded path.
+#[cfg(feature = "fs")]
+enum ViewPresence {
+    /// A directory is there.
+    Present,
+    /// Nothing is there. The view was deleted, or its volume is not mounted.
+    Missing,
+    /// Something other than a directory took its place.
+    Replaced,
+}
+
+/// Look for a tracked view at its recorded path.
+///
+/// An error that says nothing about whether the view exists, such as a parent directory
+/// without search permission, is returned: the caller must not reclaim the view's objects.
+#[cfg(feature = "fs")]
+fn probe_view_dir(at: &Path) -> Result<ViewPresence> {
+    match fs::metadata(at) {
+        Ok(meta) if meta.is_dir() => Ok(ViewPresence::Present),
+        Ok(_) => Ok(ViewPresence::Replaced),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(ViewPresence::Missing)
+        }
+        Err(err) => Err(StoreError::io("stat_view", at, err)),
+    }
 }
 
 /// Scan `refs/*` and `index/views/*.cbor` through `engine.tier()`, skipping only
 /// concurrently deleted (`NotFound` / `MissingObject`) files and **failing closed** on any
-/// unreadable or corrupt ref head, `ViewRecord`, or live `.strongroom-view` marker
-/// (`spec/lifecycle.md`).
+/// unreadable or corrupt ref head, `ViewRecord`, view directory, or live
+/// `.strongroom-view` marker (`spec/lifecycle.md`).
+///
+/// A view whose directory does not exist stays a root and is listed in `missing_views`,
+/// unless `forget_missing_views` makes it stale.
 pub(crate) fn scan_refs_and_views(
     engine: &ObjectEngine,
     refs: Option<&RefEngine>,
     seen_heads: &mut BTreeSet<SeenNsHead>,
     seen_views: &mut BTreeSet<SeenViewKey>,
+    #[cfg_attr(not(feature = "fs"), allow(unused_variables))] forget_missing_views: bool,
 ) -> Result<ScannedRoots> {
     let mut ns_heads = Vec::new();
+    #[cfg_attr(not(feature = "fs"), allow(unused_mut))]
+    let mut missing_views = BTreeSet::new();
     let mut unscoped_roots = Vec::new();
     #[cfg_attr(not(feature = "fs"), allow(unused_mut))]
     let mut stale_view_keys = Vec::new();
@@ -596,9 +647,21 @@ pub(crate) fn scan_refs_and_views(
         #[cfg(feature = "fs")]
         if engine.local_tier().is_some() {
             let at_path = Path::new(view_rec.at());
-            if fs::symlink_metadata(at_path).is_err() {
-                stale_view_keys.push(rec_key);
-                continue;
+            match probe_view_dir(at_path)? {
+                ViewPresence::Present => {}
+                ViewPresence::Replaced => {
+                    stale_view_keys.push(rec_key);
+                    continue;
+                }
+                ViewPresence::Missing => {
+                    missing_views.insert(view_rec.id().to_owned());
+                    if forget_missing_views {
+                        stale_view_keys.push(rec_key);
+                    } else {
+                        push_view_record_roots(&view_rec, None, seen_views, &mut unscoped_roots);
+                    }
+                    continue;
+                }
             }
             let marker_path = at_path.join(VIEW_MARKER_NAME);
             let Some(m_raw) = crate::objects::read_optional_bytes(&marker_path)? else {
@@ -609,41 +672,55 @@ pub(crate) fn scan_refs_and_views(
             if marker.view_id() == view_rec.id()
                 && marker.store_id() == engine.manifest().store_id()
             {
-                let rec_tree_raw = *view_rec.tree().as_bytes();
-                let key = (view_rec.id().to_owned(), *marker.root(), rec_tree_raw);
-                if seen_views.insert(key) {
-                    unscoped_roots.push((*marker.root(), WalkTag::Directory));
-                    if &rec_tree_raw != marker.root() {
-                        unscoped_roots.push((rec_tree_raw, WalkTag::Directory));
-                    }
-                    for conflict in view_rec.conflicts().values() {
-                        for term in conflict.removes().iter().chain(conflict.adds().iter()) {
-                            if let Some(tag) = tag_for_entry_kind(term.kind())
-                                && let Some(d) = term.digest()
-                            {
-                                unscoped_roots.push((*d, tag));
-                            }
-                        }
-                    }
-                }
+                push_view_record_roots(
+                    &view_rec,
+                    Some(marker.root()),
+                    seen_views,
+                    &mut unscoped_roots,
+                );
             } else {
                 stale_view_keys.push(rec_key);
             }
             continue;
         }
 
-        let rec_tree_raw = *view_rec.tree().as_bytes();
-        let key = (view_rec.id().to_owned(), rec_tree_raw, rec_tree_raw);
-        if seen_views.insert(key) {
-            unscoped_roots.push((rec_tree_raw, WalkTag::Directory));
-        }
+        push_view_record_roots(&view_rec, None, seen_views, &mut unscoped_roots);
     }
 
     Ok(ScannedRoots {
         ns_heads,
         unscoped_roots,
         stale_view_keys,
+        missing_views,
     })
+}
+
+/// Add everything a view record names to `roots`: the tree on disk (`marker_root`, when
+/// its marker was read), the recorded tree, and the objects of its open conflicts.
+fn push_view_record_roots(
+    rec: &ViewRecord,
+    marker_root: Option<&[u8; DIGEST_SIZE]>,
+    seen_views: &mut BTreeSet<SeenViewKey>,
+    roots: &mut Vec<([u8; DIGEST_SIZE], WalkTag)>,
+) {
+    let rec_tree = *rec.tree().as_bytes();
+    let on_disk = marker_root.copied().unwrap_or(rec_tree);
+    if !seen_views.insert((rec.id().to_owned(), on_disk, rec_tree)) {
+        return;
+    }
+    roots.push((on_disk, WalkTag::Directory));
+    if on_disk != rec_tree {
+        roots.push((rec_tree, WalkTag::Directory));
+    }
+    for conflict in rec.conflicts().values() {
+        for term in conflict.removes().iter().chain(conflict.adds().iter()) {
+            if let Some(tag) = tag_for_entry_kind(term.kind())
+                && let Some(d) = term.digest()
+            {
+                roots.push((*d, tag));
+            }
+        }
+    }
 }
 
 #[cfg(feature = "fs")]
@@ -756,6 +833,7 @@ pub(crate) fn sweep(
     grace_ns: i64,
     extra_roots: &[[u8; DIGEST_SIZE]],
     dry_run: bool,
+    forget_missing_views: bool,
     proc_start_probe: Option<ProcStartProbe<'_>>,
 ) -> Result<SweepReport> {
     for root_d in extra_roots {
@@ -777,9 +855,14 @@ pub(crate) fn sweep(
     let mut seen_heads: BTreeSet<SeenNsHead> = BTreeSet::new();
     let mut seen_views: BTreeSet<SeenViewKey> = BTreeSet::new();
     let mut seen_writer_roots: BTreeSet<[u8; DIGEST_SIZE]> = BTreeSet::new();
-    let scanned = scan_refs_and_views(engine, Some(refs), &mut seen_heads, &mut seen_views)?;
+    let scanned = scan_refs_and_views(
+        engine,
+        Some(refs),
+        &mut seen_heads,
+        &mut seen_views,
+        forget_missing_views,
+    )?;
     let mut unscoped_roots = scanned.unscoped_roots;
-    let mut stale_view_keys = scanned.stale_view_keys;
 
     for (wd, tag) in writer_roots {
         if seen_writer_roots.insert(wd) && engine.has_local(&wd) {
@@ -831,9 +914,15 @@ pub(crate) fn sweep(
         let (late_cutoff, late_writer_roots) =
             scan_writer_leases_and_roots(engine, grace_ns, true, proc_start_probe)?;
         cutoff_ns = cutoff_ns.min(late_cutoff);
-        let late_scanned =
-            scan_refs_and_views(engine, Some(refs), &mut seen_heads, &mut seen_views)?;
-        stale_view_keys.extend(late_scanned.stale_view_keys);
+        // The answer under the lock decides which views are stale or missing: a view that was
+        // absent in the first scan can be back by now.
+        let late_scanned = scan_refs_and_views(
+            engine,
+            Some(refs),
+            &mut seen_heads,
+            &mut seen_views,
+            forget_missing_views,
+        )?;
         let mut late_unscoped = late_scanned.unscoped_roots;
         for (wd, tag) in late_writer_roots {
             if seen_writer_roots.insert(wd) && engine.has_local(&wd) {
@@ -857,10 +946,8 @@ pub(crate) fn sweep(
         live_set.extend(collect_live_set(&midx, &bitset, &marked_extra));
 
         if !dry_run {
-            stale_view_keys.sort();
-            stale_view_keys.dedup();
-            for stale_key in stale_view_keys {
-                engine.tier().remove(&stale_key, None)?;
+            for stale_key in &late_scanned.stale_view_keys {
+                engine.tier().remove(stale_key, None)?;
             }
         }
 
@@ -983,6 +1070,7 @@ pub(crate) fn sweep(
             live_digests: wrap(live_set),
             kept_digests: wrap(kept_raw),
             reclaimed_digests: wrap(reclaimed_raw),
+            missing_views: late_scanned.missing_views.into_iter().collect(),
         })
     })();
     seal_guard.release();

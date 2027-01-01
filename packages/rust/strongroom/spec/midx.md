@@ -6,8 +6,8 @@ rebuilds in one scan of `objects/`.
 
 ## Layout (`SRMIDX\x00\x01`)
 
-1. 16-byte header: magic (8B `b"SRMIDX\x00\x01"`), `flags: u16` (0),
-   `pack_count: u16`, `entry_count: u32`.
+1. 16-byte header: magic (8B `b"SRMIDX\x00\x01"`), `pack_count: u32`,
+   `entry_count: u32`.
 2. Pack filename table (`u16` length + UTF-8 bytes) for `pack_id` `1..pack_count`.
    `pack_id = 0` is reserved for verified loose whole files.
 3. 256-entry big-endian `u32` fanout table (1,024 bytes) keyed by `digest[0]`

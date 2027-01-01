@@ -764,8 +764,10 @@ impl<'a> View<'a> {
     /// directory via [`livery_os::remove_sealed_all`], and delete `index/views/<id>.cbor`.
     pub fn remove(self) -> Result<()> {
         let at_path = self.path();
-        if fs::symlink_metadata(at_path).is_ok() {
-            remove_view_dir(at_path, self.id())?;
+        match fs::symlink_metadata(at_path) {
+            Ok(_) => remove_view_dir(at_path, self.id())?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(StoreError::io("stat_view", at_path, err)),
         }
         self.store
             .engine()

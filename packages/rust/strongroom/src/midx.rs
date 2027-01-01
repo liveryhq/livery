@@ -7,10 +7,13 @@ use crate::pack::{FANOUT_BYTES, FANOUT_SIZE, try_u32_count, verify_binary_traile
 
 /// 8-byte binary magic header for `index/midx` (`b"SRMIDX\x00\x01"`).
 pub(crate) const MAGIC_MIDX: &[u8; 8] = b"SRMIDX\x00\x01";
-/// Fixed 16-byte `midx` header size (`magic:8 + flags:u16 + pack_count:u16 + entry_count:u32`).
+/// Fixed 16-byte `midx` header size (`magic:8 + pack_count:u32 + entry_count:u32`).
 pub(crate) const MIDX_HEADER_SIZE: usize = 16;
 /// Fixed 24-byte `midx` row size (`pack_id:u32 + offset_or_size:u64 + plain_size:u64 + kind_hint:u8 + flags:u8 + reserved:u16`).
 pub(crate) const MIDX_ROW_SIZE: usize = 24;
+/// Smallest encoded pack name: a `u16` length and one byte. Bounds the allocation that a
+/// corrupt `pack_count` can ask for.
+pub(crate) const MIN_PACK_NAME_BYTES: usize = 3;
 /// Sentinel `pack_id` (`0`) marking verified loose objects in `midx`.
 pub(crate) const LOOSE_PACK_ID: u32 = 0;
 /// Fixed 45-byte record size in `index/verified.log` (`digest:32 + size:u64 + kind_hint:u8 + crc32c:u32`).
@@ -207,12 +210,7 @@ pub(crate) fn build_midx<S: AsRef<str>>(
     records: &[MidxRecord],
     algorithm: Algorithm,
 ) -> Result<Vec<u8>> {
-    let pack_count = u16::try_from(pack_names.len()).map_err(|_| {
-        StoreError::format(
-            FormatErrorKind::OutOfRange,
-            "midx pack_names exceeds 65535 entries",
-        )
-    })?;
+    let pack_count = try_u32_count(pack_names.len(), "midx pack names")?;
     let entry_count = try_u32_count(records.len(), "midx records")?;
     for name in pack_names {
         let s = name.as_ref();
@@ -224,7 +222,7 @@ pub(crate) fn build_midx<S: AsRef<str>>(
         }
     }
 
-    let max_pack_id = u32::from(pack_count);
+    let max_pack_id = pack_count;
     let mut ordered = records.to_vec();
     ordered.sort_by_key(|r| r.digest);
 
@@ -260,7 +258,6 @@ pub(crate) fn build_midx<S: AsRef<str>>(
         + DIGEST_SIZE;
     let mut buf = Vec::with_capacity(total_len);
     buf.extend_from_slice(MAGIC_MIDX);
-    buf.extend_from_slice(&0u16.to_be_bytes());
     buf.extend_from_slice(&pack_count.to_be_bytes());
     buf.extend_from_slice(&entry_count.to_be_bytes());
     for name in pack_names {
@@ -302,18 +299,11 @@ pub(crate) fn decode_midx(data: &[u8], algorithm: Algorithm) -> Result<MultiPack
             "midx magic must be b\"SRMIDX\\x00\\x01\"",
         ));
     }
-    let flags = u16::from_be_bytes([body[8], body[9]]);
-    let pack_count = u16::from_be_bytes([body[10], body[11]]) as usize;
+    let pack_count = u32::from_be_bytes([body[8], body[9], body[10], body[11]]) as usize;
     let entry_count = u32::from_be_bytes([body[12], body[13], body[14], body[15]]) as usize;
-    if flags != 0 {
-        return Err(StoreError::format(
-            FormatErrorKind::UnsupportedFlags,
-            format!("midx has unsupported flags {flags:#x}"),
-        ));
-    }
 
     let mut cursor = MIDX_HEADER_SIZE;
-    let mut pack_names = Vec::with_capacity(pack_count);
+    let mut pack_names = Vec::with_capacity(pack_count.min(body.len() / MIN_PACK_NAME_BYTES));
     for _ in 0..pack_count {
         if cursor + 2 > body.len() {
             return Err(StoreError::format(

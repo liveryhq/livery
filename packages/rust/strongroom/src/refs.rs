@@ -515,6 +515,20 @@ impl RefEngine {
         Ok(out)
     }
 
+    /// Record the history-window cut for a head that has already moved.
+    ///
+    /// A failure is dropped on purpose. The commit is durable, so returning an error would
+    /// make the caller retry it. Without this cut, sweep keeps older versions for longer,
+    /// and the namespace's next commit records a newer cut.
+    fn record_window_cut_after_commit(
+        &self,
+        namespace: &str,
+        steps: u64,
+        head_digest: &[u8; DIGEST_SIZE],
+    ) {
+        let _ = self.record_window_cut(namespace, steps, head_digest);
+    }
+
     pub(crate) fn record_window_cut(
         &self,
         namespace: &str,
@@ -810,7 +824,7 @@ pub(crate) fn commit_batch_refs(
             if let Some(steps) = cfg.history_window() {
                 store
                     .ref_engine()
-                    .record_window_cut(namespace, steps, &ver_d)?;
+                    .record_window_cut_after_commit(namespace, steps, &ver_d);
             }
             Ok(batch.engine().wrap_digest(ver_d))
         })();
@@ -1136,7 +1150,7 @@ pub(crate) fn commit_batch_refs(
         if let Some(steps) = cfg.history_window() {
             store
                 .ref_engine()
-                .record_window_cut(namespace, steps, &ver_digest)?;
+                .record_window_cut_after_commit(namespace, steps, &ver_digest);
         }
         Ok(batch.engine().wrap_digest(ver_digest))
     })();

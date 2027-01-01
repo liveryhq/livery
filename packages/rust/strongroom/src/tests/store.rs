@@ -1493,11 +1493,13 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
                 extra_roots: extra_roots.clone(),
                 dry_run: true,
                 grace_ns: -5_000_000_000,
+                forget_missing_views: false,
             },
             Some(&probe_mismatch),
         )
         .unwrap();
     assert!(dry_rep.deleted_loose >= 1);
+    assert_eq!(dry_rep.missing_views, ["gone-id"]);
     assert!(dry_rep.deleted_packs >= 1);
     assert!(dry_rep.reclaimed_digests.contains(&dead_loose));
     assert!(dry_rep.reclaimed_digests.contains(&dead_ver));
@@ -1565,6 +1567,7 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
                 extra_roots: extra_roots.clone(),
                 dry_run: false,
                 grace_ns: -5_000_000_000,
+                forget_missing_views: true,
             },
             Some(&rescan_probe),
         )
@@ -1823,11 +1826,7 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
     let ref_good_d = put_one(&ref_mirror, b"reference-loose-payload-good");
     let ref_bad_d = put_one(&ref_mirror, b"reference-loose-payload-corrupt");
     let ref_bad_p = ref_mirror.path(ref_bad_d).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&ref_bad_p, fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    make_writable(&ref_bad_p);
     fs::write(&ref_bad_p, b"tampered-bytes").unwrap();
 
     let copy_mirror = make_store(tmp.path().join("copy-mirror"));
@@ -2005,11 +2004,7 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
     assert!(clean_scrub.corrupt.is_empty());
     let loose_victim = put_one(&store, &[b'V'; 200]);
     let victim_path = store.path(loose_victim).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&victim_path, fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    make_writable(&victim_path);
     fs::write(&victim_path, vec![b'X'; 200]).unwrap();
     let bad_scrub = store.scrub().unwrap();
     assert_eq!(bad_scrub.corrupt, vec![loose_victim]);
@@ -3187,12 +3182,8 @@ fn views_lockstep_cursor_filters_quarantine_aliases_conflicts_and_sparse() {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&v_ro_conf_path, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::set_permissions(
-            v_ro_conf_path.join("c_txt"),
-            fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
     }
+    make_writable(&v_ro_conf_path.join("c_txt"));
     fs::write(v_ro_conf_path.join("c_txt"), b"resolved cleanly\n").unwrap();
     seal_readonly(v_ro_conf_path.join("c_txt")).unwrap();
     seal_readonly(&v_ro_conf_path).unwrap();
@@ -3668,6 +3659,7 @@ fn compact_duplicate_packs_view_rescue_and_sweep_unindexed_roots() {
         None,
         &mut BTreeSet::new(),
         &mut BTreeSet::new(),
+        false,
     )
     .unwrap();
 
@@ -4282,12 +4274,8 @@ fn bundle_frontier_prolly_transitions_and_view_conflict_resolution_matrix() {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&v_ro_cf_path, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::set_permissions(
-            v_ro_cf_path.join("t_no_base.txt"),
-            fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
     }
+    make_writable(&v_ro_cf_path.join("t_no_base.txt"));
     fs::write(v_ro_cf_path.join("t_no_base.txt"), b"clean-resolved\n").unwrap();
     #[cfg(unix)]
     {

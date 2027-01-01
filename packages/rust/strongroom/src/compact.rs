@@ -518,7 +518,8 @@ pub(crate) fn compact(
                 scan_writer_leases_and_roots(engine, opts.grace_ns, true, None)?;
             let mut seen_heads = BTreeSet::new();
             let mut seen_views = BTreeSet::new();
-            let scanned = scan_refs_and_views(engine, refs, &mut seen_heads, &mut seen_views)?;
+            let scanned =
+                scan_refs_and_views(engine, refs, &mut seen_heads, &mut seen_views, false)?;
             let cuts_by_ns = load_pruned_cuts_by_namespace(engine)?;
             let midx = engine.merge_or_rebuild_midx_locked(
                 &[],

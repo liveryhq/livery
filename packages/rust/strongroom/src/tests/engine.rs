@@ -50,21 +50,6 @@ fn with_sha256_trailer(mut body: Vec<u8>) -> Vec<u8> {
     body
 }
 
-fn make_writable(path: &Path) {
-    let mut perms = fs::metadata(path).expect("stat").permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        perms.set_mode(0o644);
-    }
-    #[cfg(not(unix))]
-    #[expect(clippy::permissions_set_readonly_false)]
-    {
-        perms.set_readonly(false);
-    }
-    fs::set_permissions(path, perms).expect("chmod");
-}
-
 struct FailingReader {
     prefix: Vec<u8>,
     offset: usize,
@@ -440,14 +425,15 @@ fn midx_records_build_decode_and_vlog_refusals() {
     assert_eq!(populated.lookup(&d1), Some(r_pack1));
     assert_eq!(populated.iter().count(), 3);
 
+    // More packs than fit in 16 bits.
+    let many_names: Vec<String> = (0..70_000).map(|i| format!("{i}.pack")).collect();
+    let in_last = MidxRecord::new(d1, 70_000, 16, 1, 0, 0).unwrap();
+    let many_bytes = build_midx(&many_names, &[in_last], Algorithm::Sha256).unwrap();
+    let many = decode_midx(&many_bytes, Algorithm::Sha256).unwrap();
+    assert_eq!(many.pack_names(), many_names);
+    assert_eq!(many.lookup(&d1), Some(in_last));
+
     // `build_midx` refusals.
-    let too_many_packs = vec!["p.pack"; 65_536];
-    assert_eq!(
-        build_midx(&too_many_packs, &[], Algorithm::Sha256)
-            .unwrap_err()
-            .code(),
-        "out_of_range"
-    );
     assert_eq!(
         build_midx(&[""], &[], Algorithm::Sha256)
             .unwrap_err()
@@ -501,13 +487,14 @@ fn midx_records_build_decode_and_vlog_refusals() {
         "bad_magic"
     );
 
-    let mut bad_flags = empty_bytes[..empty_bytes.len() - DIGEST_SIZE].to_vec();
-    bad_flags[9] = 1;
+    // A pack count far beyond the file's length is refused, without allocating for it.
+    let mut huge_count = empty_bytes[..empty_bytes.len() - DIGEST_SIZE].to_vec();
+    huge_count[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
     assert_eq!(
-        decode_midx(&with_sha256_trailer(bad_flags), Algorithm::Sha256)
+        decode_midx(&with_sha256_trailer(huge_count), Algorithm::Sha256)
             .unwrap_err()
             .code(),
-        "unsupported_flags"
+        "truncated"
     );
 
     // Truncated pack name length (`pack_count = 1`, no bytes after header).
@@ -1399,7 +1386,12 @@ fn tier_sources_urls_local_and_fake_backends() {
     );
     assert_eq!(
         local.head("a/file.bin/not-a-dir", None).unwrap_err().code(),
-        "io"
+        // Windows reports a path below a regular file as absent.
+        if cfg!(windows) {
+            "object_missing"
+        } else {
+            "io"
+        }
     );
 
     // `list` prefix filtering, invalid prefix, and regular-file root error.
@@ -2300,9 +2292,10 @@ fn midx_store_wire_packs_and_internal_pack_midx_vectors() {
     let mut bad_magic = m_bytes1.clone();
     bad_magic[0] = b'X';
     assert_eq!(write_and_open_err("magic", &bad_magic), "bad_magic");
-    let mut bad_flags = m_bytes1.clone();
-    bad_flags[8] = 1;
-    assert_eq!(write_and_open_err("flags", &bad_flags), "unsupported_flags");
+    let mut huge_count = vec![0u8; MIDX_HEADER_SIZE + FANOUT_BYTES + DIGEST_SIZE];
+    huge_count[..8].copy_from_slice(MAGIC_MIDX);
+    huge_count[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(write_and_open_err("count", &huge_count), "invalid_format");
 
     let mut bad_utf8 = m_bytes1.clone();
     bad_utf8[18] = 0xFF;
@@ -4459,26 +4452,27 @@ fn midx_random_access_log_recovery_and_streaming_fold_refusals() {
     fs::write(&base_midx_path, &base_midx_bytes).unwrap();
     let base_reader = MidxFileReader::open(&base_midx_path).unwrap();
 
-    let too_many_packs: Vec<NewSealedPack> = (0..65_536u32)
+    // More packs than fit in 16 bits fold, and the file reader opens the result.
+    let many_packs: Vec<NewSealedPack> = (0..70_000u32)
         .map(|i| NewSealedPack {
             pack_name: format!("p{i}.pack"),
             entries: Vec::new(),
         })
         .collect();
-    assert_eq!(
-        fold_midx_streaming(
-            &base_reader,
-            &too_many_packs,
-            &[],
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            |_| true,
-            Algorithm::Sha256,
-        )
-        .unwrap_err()
-        .code(),
-        "out_of_range"
-    );
+    let many_bytes = fold_midx_streaming(
+        &base_reader,
+        &many_packs,
+        &[],
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        |_| true,
+        Algorithm::Sha256,
+    )
+    .unwrap();
+    let many_path = tmp.path().join("many-packs");
+    fs::write(&many_path, &many_bytes).unwrap();
+    let many_reader = MidxFileReader::open(&many_path).unwrap();
+    assert!(many_reader.pack_names().len() >= many_packs.len());
     let empty_name_pack = NewSealedPack {
         pack_name: String::new(),
         entries: Vec::new(),

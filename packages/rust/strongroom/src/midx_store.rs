@@ -15,7 +15,9 @@ use livery_os::{OsError, open_readonly_shared, read_exact_at as os_read_exact_at
 
 use crate::digest::{Algorithm, DIGEST_SIZE, compute_digest_bytes, crc32c};
 use crate::error::{FormatErrorKind, Result, StoreError};
-use crate::midx::{LOOSE_PACK_ID, MAGIC_MIDX, MIDX_HEADER_SIZE, MIDX_ROW_SIZE, MidxRecord};
+use crate::midx::{
+    LOOSE_PACK_ID, MAGIC_MIDX, MIDX_HEADER_SIZE, MIDX_ROW_SIZE, MIN_PACK_NAME_BYTES, MidxRecord,
+};
 #[cfg(all(test, feature = "fs"))]
 use crate::midx::{MultiPackIndex, build_midx, decode_midx};
 use crate::pack::{
@@ -288,6 +290,17 @@ pub(crate) type LooseLogEntry = ([u8; DIGEST_SIZE], u64, u8);
 /// Decode all valid CRC32C-framed records from `index/midx.log`, stopping cleanly at any
 /// torn tail record.
 pub(crate) fn decode_midx_log(data: &[u8]) -> (Vec<NewSealedPack>, Vec<LooseLogEntry>) {
+    let (packs, loose, _) = decode_midx_log_prefix(data);
+    (packs, loose)
+}
+
+/// Byte length of the valid records at the start of `index/midx.log`. Anything after it is
+/// a record whose writer stopped part way.
+pub(crate) fn midx_log_valid_len(data: &[u8]) -> usize {
+    decode_midx_log_prefix(data).2
+}
+
+fn decode_midx_log_prefix(data: &[u8]) -> (Vec<NewSealedPack>, Vec<LooseLogEntry>, usize) {
     let mut packs = Vec::new();
     let mut loose = Vec::new();
     let mut pos = 0usize;
@@ -406,7 +419,7 @@ pub(crate) fn decode_midx_log(data: &[u8]) -> (Vec<NewSealedPack>, Vec<LooseLogE
             _ => break,
         }
     }
-    (packs, loose)
+    (packs, loose, pos)
 }
 
 /// Zero-`mmap` `index/midx` reader caching only header, pack table, and 256-entry fanout
@@ -446,19 +459,13 @@ impl MidxFileReader {
                 "midx magic must be b\"SRMIDX\\x00\\x01\"",
             ));
         }
-        let flags = u16::from_be_bytes([hdr[8], hdr[9]]);
-        let pack_count = u16::from_be_bytes([hdr[10], hdr[11]]) as usize;
+        let pack_count = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
         let entry_count = u32::from_be_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]);
-        if flags != 0 {
-            return Err(StoreError::format(
-                FormatErrorKind::UnsupportedFlags,
-                format!("midx header flags {flags:#x} are non-zero"),
-            ));
-        }
 
         let body_len = file_len - (DIGEST_SIZE as u64);
         let mut cursor = MIDX_HEADER_SIZE as u64;
-        let mut pack_names = Vec::with_capacity(pack_count);
+        let mut pack_names =
+            Vec::with_capacity(pack_count.min(body_len as usize / MIN_PACK_NAME_BYTES));
         for _ in 0..pack_count {
             if cursor + 2 > body_len {
                 return Err(StoreError::format(
@@ -703,12 +710,7 @@ pub(crate) fn fold_midx_streaming(
         }
     }
     let pack_names: Vec<String> = pack_name_set.into_iter().collect();
-    let pack_count = u16::try_from(pack_names.len()).map_err(|_| {
-        StoreError::format(
-            FormatErrorKind::OutOfRange,
-            "midx pack_names exceeds 65535 entries",
-        )
-    })?;
+    let pack_count = try_u32_count(pack_names.len(), "midx pack names")?;
     for name in &pack_names {
         if name.is_empty() || u16::try_from(name.len()).is_err() {
             return Err(StoreError::format(
@@ -844,7 +846,6 @@ pub(crate) fn fold_midx_streaming(
 
     let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(MAGIC_MIDX);
-    out.extend_from_slice(&0u16.to_be_bytes());
     out.extend_from_slice(&pack_count.to_be_bytes());
     out.extend_from_slice(&entry_count.to_be_bytes());
     for name in &pack_names {
