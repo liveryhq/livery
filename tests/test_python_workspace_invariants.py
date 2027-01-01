@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -9,8 +10,16 @@ import pytest
 from livery.extensions.python._declared import manifest, problems
 from livery.extensions.python._parse import RuleContext
 from livery.workshop import discover_packages
+from livery.workshop._packages import discover_packages_cache
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _one_discovery() -> Generator[None]:
+    """Discover this checkout's packages once: no test here changes them."""
+    with discover_packages_cache():
+        yield
 
 
 def _in_this_checkout() -> None:

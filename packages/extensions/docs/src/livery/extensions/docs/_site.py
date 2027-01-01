@@ -510,19 +510,22 @@ WORKSPACE_CSS = ("assets/site.css",)
 WORKSPACE_JS = ("assets/site.js",)
 
 
-def abbreviation_files(root: Path) -> list[str]:
+def abbreviation_files(
+    root: Path, packages: tuple[Package, ...] | None = None
+) -> list[str]:
     """Every package's committed glossary, for the site-wide append.
 
     ``docs/includes/abbreviations.md`` per package, as paths relative
     to *root*. Tooltips are site-wide, so a term two packages define
     differently refuses naming the term and both packages; the same
-    definition twice is allowed.
+    definition twice is allowed. *packages* are the workspace's, for a
+    caller that has discovered them.
     """
     import re
 
     definitions: dict[str, tuple[str, str]] = {}
     files: list[str] = []
-    for package in discover_packages(root):
+    for package in discover_packages(root) if packages is None else packages:
         glossary = package.directory / "docs" / "includes" / "abbreviations.md"
         if not glossary.is_file():
             continue
@@ -612,7 +615,7 @@ def stage_extension_assets(root: Path) -> list[str]:
     return staged
 
 
-def _extra_asset_lines(root: Path) -> list[str]:
+def _extra_asset_lines(root: Path, packages: tuple[Package, ...]) -> list[str]:
     """``extra_css`` and ``extra_javascript`` for the whole site.
 
     The css in cascade order: every extension's staged sheets in extension
@@ -627,7 +630,7 @@ def _extra_asset_lines(root: Path) -> list[str]:
         for sheet in sorted(assets.glob("*.css"))
     ]
     js: list[str] = []
-    for package in discover_packages(root):
+    for package in packages:
         declared_css, declared_js = package_docs_extras(package)
         prefix = f"packages/{package.member}/"
         css += [prefix + _published(entry) for entry in declared_css]
@@ -683,7 +686,9 @@ def _theme_lines(theme: dict[str, object]) -> list[str]:
     return lines
 
 
-def _extension_block(root: Path, *, relative_to: str = ".") -> list[str]:
+def _extension_block(
+    root: Path, packages: tuple[Package, ...], *, relative_to: str = "."
+) -> list[str]:
     """The markdown extension set, the standard every site carries.
 
     ``relative_to`` prefixes the repo-anchored paths (snippet homes,
@@ -692,10 +697,9 @@ def _extension_block(root: Path, *, relative_to: str = ".") -> list[str]:
     """
     anchor = "" if relative_to == "." else relative_to.rstrip("/") + "/"
     snippet_paths = [relative_to] + [
-        f"{anchor}packages/{package.member}/_generated"
-        for package in discover_packages(root)
+        f"{anchor}packages/{package.member}/_generated" for package in packages
     ]
-    appended = [f"{anchor}{path}" for path in abbreviation_files(root)]
+    appended = [f"{anchor}{path}" for path in abbreviation_files(root, packages)]
     lines = [
         "",
         "# Markdown extensions: the workshop's standard set.",
@@ -773,23 +777,20 @@ def zensical_config(root: Path) -> str:
     for page in _root_pages(root):
         label = "Home" if page == "index.md" else _label(page)
         lines.append(f'    {{ "{label}" = "{page}" }},')
-    if any(
-        (package.directory / "CHANGELOG.md").is_file()
-        for package in discover_packages(root)
-    ):
+    packages = discover_packages(root)
+    if any((package.directory / "CHANGELOG.md").is_file() for package in packages):
         # Committed state only: the tags are absent in a shallow CI
         # clone, and a nav derived from them would make the same
         # contract render differently per checkout. The landing page
         # links its own year archives at build time instead.
         lines.append('    { "Releases" = "releases/index.md" },')
     lines += development_nav_lines(root)
-    packages = discover_packages(root)
     lines += packages_nav_lines(packages)
     lines.append(f"    {NAV_END}")
     lines.append("]")
-    lines += _extra_asset_lines(root)
+    lines += _extra_asset_lines(root, packages)
     lines += _theme_lines(theme_values(root))
-    lines += _extension_block(root)
+    lines += _extension_block(root, packages)
     return joined("\n".join(lines) + "\n", Scope(root, packages))
 
 
@@ -1642,7 +1643,7 @@ def scoped_config(root: Path, package: Package) -> str:
     lines += _package_section(package)
     lines.append("]")
     lines += _theme_lines(theme_values(root))
-    lines += _extension_block(root, relative_to=preview_root)
+    lines += _extension_block(root, discover_packages(root), relative_to=preview_root)
     scope = Scope(
         root,
         (package,),
