@@ -598,7 +598,7 @@ def test_the_release_candidates_are_read_again_only_when_the_base_moves(
     assert asked == ["log"] * 2
 
 
-def test_looking_a_commit_up_starts_no_git_and_finds_one_that_arrives(
+def test_looking_a_commit_up_starts_no_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _init_repo_no_remote(tmp_path)
