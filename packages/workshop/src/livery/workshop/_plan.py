@@ -2921,27 +2921,33 @@ def _evaluate_leg_plan(
                 step_selected: set[str] = set()
                 step_fps: dict[str, str] = {}
                 selectable: list[str] = []
+                # A suite the leg leaves out runs no item, but the coverage
+                # union finds each item's recorded part by its proved key, so
+                # the plan names those keys too.
+                left_out: list[str] = []
                 for suite_path, suite_items in by_suite.items():
                     if not suite_items:
                         continue
+                    suite = suite_by_path.get(suite_path)
+                    by_item = (
+                        suite is not None
+                        and suite.test_selection == "on"
+                        and suite_path not in escaped
+                    )
                     if (
                         unit_id(step_name, suite_path) in skipped_units
                         and suite_path not in woke_by_readset
                     ):
-                        continue
-                    suite = suite_by_path.get(suite_path)
-                    if (
-                        suite is not None
-                        and suite.test_selection == "on"
-                        and suite_path not in escaped
-                    ):
+                        if by_item:
+                            left_out.extend(suite_items)
+                    elif by_item:
                         selectable.extend(suite_items)
                     else:
                         step_selected.update(suite_items)
-                if selectable:
+                if selectable or left_out:
                     sel, why = shadow_select_items(
                         root,
-                        selectable,
+                        [*selectable, *left_out],
                         step=step_name,
                         run=leg_run,
                         store=store,
@@ -2956,7 +2962,7 @@ def _evaluate_leg_plan(
                     if why:
                         step_selected.update(selectable)
                     else:
-                        step_selected.update(sel.selected)
+                        step_selected.update(set(sel.selected).difference(left_out))
                         for item in sel.skipped:
                             if item in sel.fingerprints:
                                 step_fps[item] = sel.fingerprints[item]

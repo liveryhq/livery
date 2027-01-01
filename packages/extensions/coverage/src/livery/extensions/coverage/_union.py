@@ -334,7 +334,10 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     judged. A unit no record can supply
     refuses by name: a leg skips a suite only when a record holds it,
     so a miss here is a leg that narrowed without the records, or a
-    record moved on since, never a smaller union. Every unit's parts
+    record moved on since, never a smaller union. A suite a branch's leg
+    left out because the change does not reach it is the exception: the
+    record's last measurement stands in when none exists at its closure.
+    Every unit's parts
     merge by the line format's rules: one file's readings merge at the
     content the checkout holds and by one measurer, a reading at an
     earlier content the checkout's object store holds is carried
@@ -760,7 +763,26 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         carried_counterparts: set[str] = set()
         for suite in pending:
             key = leg.item_keys.get(suite.path, "") if suite.item else keys[suite.path]
-            if suite.item and not key and leg.scope != ABSENT:
+            # A branch's leg names the packages it ran, and the change does not
+            # reach one it left out. When no base holds such a suite at its
+            # closure, the run that measures it there may still be going, so
+            # the record's last measurement stands in.
+            last: tuple[str, Unit] | None = None
+            if (
+                leg.scope in ("affected", "nothing")
+                and suite.owner.path not in leg.packages
+                and not is_main_push(run)
+            ):
+                last = next(
+                    (
+                        (base, row)
+                        for base in bases
+                        if (row := _read_leg_record(base).units.get(suite.path))
+                        is not None
+                    ),
+                    None,
+                )
+            if suite.item and not key and leg.scope != ABSENT and last is None:
                 fail(
                     f"leg {leg.label}: no proved item key for {suite.path}; a leg"
                     " skips a test item only when its proved row and coverage"
@@ -852,13 +874,19 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                         f" {suite.path} yet; the merge trigger measures it"
                     )
                     continue
-                fail(
-                    f"leg {leg.label}: no record holds {suite.path} at closure"
-                    f" {key[:12]} ({', '.join(states)}). A leg skips a suite"
-                    " only when a record holds it at the suite's closure, and"
-                    " a record keeps a row it moved on from for a day, so this"
-                    " leg narrowed without the records, or the run outlived"
-                    " that day; a run of the full gate measures it again."
+                if last is None:
+                    fail(
+                        f"leg {leg.label}: no record holds {suite.path} at closure"
+                        f" {key[:12]} ({', '.join(states)}). A leg skips a suite"
+                        " only when a record holds it at the suite's closure, and"
+                        " a record keeps a row it moved on from for a day, so this"
+                        " leg narrowed without the records, or the run outlived"
+                        " that day; a run of the full gate measures it again."
+                    )
+                carried[suite.path] = last
+                kept = (
+                    f", at closure {last[1].closure[:12]} since the change does"
+                    " not reach it"
                 )
             if counterpart_handled:
                 continue

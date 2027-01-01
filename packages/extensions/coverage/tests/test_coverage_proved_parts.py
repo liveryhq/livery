@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -795,6 +796,75 @@ def test_items_are_listed_once_and_the_union_handles_item_keys(
     )
     assert coverage_union.combine_union(work, packages) == packages
     assert coverage_floors.measured_coverage(work, packages) == {"packages/base": 100.0}
+
+
+@pytest.mark.parametrize("by_item", [True, False])
+def test_a_package_the_change_does_not_reach_keeps_its_last_measurement(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    by_item: bool,
+) -> None:
+    """A branch's leg that left a package out is no refusal while main measures it."""
+    from livery.footman import Failed
+    from livery.workshop._scope import AFFECTED
+
+    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", "7200")
+    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
+    base, item_one, item_two = _selection_on_base(work)
+    if not by_item:
+        base = dataclasses.replace(base, test_selection="shadow")
+    units = (item_one, item_two) if by_item else (base.path,)
+    main_run = _ci_context.RunContext(
+        "gitea", "7200", "push", "refs/heads/main", leg=UBUNTU
+    )
+    fresh = {
+        name: stored_unit(
+            name,
+            [part(work, name, {"packages/base/src/base/mod.py": [1, 2, 3, 4, 5, 6]})],
+            closure="0" * 64,
+            run="7200",
+        )
+        for name in units
+    }
+    assert coverage_record.put_record(work, main_run, leg=UBUNTU, fresh=fresh) == ""
+    monkeypatch.setattr(
+        coverage_union, "expected_legs", lambda root, r: ([UBUNTU], [UBUNTU])
+    )
+    monkeypatch.setattr(coverage_union, "_moved_on", lambda root, r, b: ("", ""))
+
+    def _union(run: _ci_context.RunContext, ran: tuple[str, ...]) -> Any:
+        monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
+        leg = coverage_record.Leg(git.slug(UBUNTU), UBUNTU, AFFECTED, ran, {})
+        monkeypatch.setattr(coverage_record, "run_legs", lambda root, r: ([leg], ""))
+        return coverage_union.combine_union(work, (base,))
+
+    branch = _ci_context.RunContext(
+        "gitea",
+        "7201",
+        "pull_request",
+        "refs/pull/9/merge",
+        head_ref="feat/elsewhere",
+        leg="gate",
+    )
+    push = _ci_context.RunContext(
+        "gitea", "7202", "push", "refs/heads/main", leg="gate"
+    )
+    # The package the leg ran, and any package on main, still need their key.
+    with pytest.raises((SystemExit, Failed), match="its ref lacks"):
+        _union(branch, ("packages/base",))
+    with pytest.raises(
+        (SystemExit, Failed), match=r"no proved item key|no record holds"
+    ):
+        _union(push, ())
+
+    assert _union(branch, ()) == (base,)
+    assert "since the change does not reach it" in capsys.readouterr().out
+    assert coverage_floors.measured_coverage(work, (base,)) == {"packages/base": 100.0}
 
 
 def test_unrecorded_item_reuses_coverage_while_its_closure_is_unchanged(
