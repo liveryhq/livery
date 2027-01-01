@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import shutil
 import sys
@@ -42,12 +43,19 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 def _toolchain_gap() -> str:
-    """Why the armed leg cannot run here; empty when it can."""
+    """Why a native build cannot run here; empty when it can."""
     missing = [t for t in ("cc", "c++") if shutil.which(t) is None]
     if missing:
         return f"host toolchain incomplete: {', '.join(missing)} missing"
     if not (REPO_ROOT / "toolroom.lock").is_file():
         return "toolroom.lock missing at repo root"
+    if sys.platform == "win32":
+        return "MSVC arming on this runner is unverified"
+    return ""
+
+
+def _cibuildwheel_gap() -> str:
+    """Why cibuildwheel cannot run here; empty when it can."""
     if sys.platform == "linux" and shutil.which("docker") is None:
         return "docker unavailable (cibuildwheel needs it for manylinux)"
     if sys.platform == "darwin":
@@ -63,14 +71,12 @@ def _toolchain_gap() -> str:
                 f"cibuildwheel on macOS needs {framework}"
                 " or passwordless sudo to install it"
             )
-    if sys.platform == "win32":
-        return "MSVC arming on this runner is unverified"
     return ""
 
 
 @pytest.fixture
 def build_rig(tmp_path: Path) -> None:
-    """Skip unless this host can run an armed native build in *tmp_path*.
+    """Skip unless this host can build a native package in *tmp_path*.
 
     A fixture rather than a marker, because the second half of the
     question is about the workspace the test builds in: a temporary
@@ -539,9 +545,9 @@ def _consume_the_library(package: Package) -> None:
     """Make the rendered extension call the sibling Conan library at HEAD.
 
     Replaces the template's Conan Center ``fmt`` requirement with the
-    first-party sibling so the wheel build proves Conan + CMake +
-    ``conanws.yml`` + ``cibuildwheel`` + isolated import without paying a
-    cold third-party download and compile inside the Docker container
+    first-party sibling so the wheel builds prove Conan + CMake +
+    ``conanws.yml`` without paying a cold third-party download and
+    compile, inside the Docker container or on the host
     (``test_the_rendered_extension_configures_from_its_preset`` still
     proves unmodified ``fmt/[>=11.0]`` resolution on the host).
     """
@@ -597,34 +603,67 @@ def _consume_the_library(package: Package) -> None:
     )
 
 
-# The build is the suite's largest cost, and it is the only proof that
-# the native kinds build on every platform; proved-selection runs it on
-# pull requests whenever affected.
-def test_the_wheel_is_platform_tagged_and_imports(
-    build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The extension links the first-party sibling library via ``conanws.yml``.
-
-    The library beside the extension resolves from its source at HEAD
-    through the workspace's ``conanws.yml`` and the isolated leg calls
-    it. The conan home is the test's own, so the packages it builds
-    never reach the machine's cache, and nothing is registered in it.
-    """
+def _extension_beside_its_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Package:
+    """The rendered extension, calling the rendered library through conanws.yml."""
     from livery.extensions.conan import _package as _conan
 
     monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
     _render_library(tmp_path)
     package = _render_chain(tmp_path)
     _consume_the_library(package)
-    workspace = _conan.workspace_file(tmp_path)
-    (tmp_path / _conan.WORKSPACE_FILE).write_text(workspace)
+    (tmp_path / _conan.WORKSPACE_FILE).write_text(_conan.workspace_file(tmp_path))
+    return package
+
+
+def _build_on_the_host(package: Package) -> None:
+    """Have *package* build its wheels with uv, not with cibuildwheel."""
+    contract = package.directory / "workshop.toml"
+    text = contract.read_text("utf-8")
+    assert text.count("[nanobind]\n") == 1
+    contract.write_text(
+        text.replace("[nanobind]\n", '[nanobind]\nwheel-builder = "host"\n'),
+        encoding="utf-8",
+    )
+
+
+# cibuildwheel and the isolated leg are separate tests, so the isolated leg keeps
+# the two minutes one test may take.
+def test_cibuildwheel_tags_the_wheel_for_the_platform(
+    build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cibuildwheel builds the extension against the library beside it.
+
+    The library resolves from its source at HEAD through the workspace's
+    ``conanws.yml``, inside the build container on Linux.
+    """
+    if gap := _cibuildwheel_gap():
+        pytest.skip(gap)
+    # A Linux build starts a container and installs Conan in it, and CI runs a
+    # changed test file five times at once, so a healthy test outlasts pytest's
+    # own watchdog. The package's `[tests] item-timeout` still ends a hung file.
+    faulthandler.cancel_dump_traceback_later()
+    package = _extension_beside_its_library(tmp_path, monkeypatch)
     dist = _build.build_dist(package, tmp_path)
     wheels = sorted(dist.glob("*.whl"))
     assert wheels, "cibuildwheel produced no wheel"
     assert all("none-any" not in wheel.name for wheel in wheels)
     assert list(dist.glob("*.tar.gz")), "the sdist is missing"
-    # The isolated leg installs the wheel into a fresh venv and runs
-    # the package's tests there; the test imports the compiled module.
+
+
+def test_the_installed_wheel_imports_and_calls_the_library_beside_it(
+    build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The isolated leg runs the package's tests against the installed wheel.
+
+    The package's own test imports the compiled module and calls the library.
+    The conan home is the test's own, so the packages it builds never reach the
+    machine's cache, and nothing is registered in it.
+    """
+    package = _extension_beside_its_library(tmp_path, monkeypatch)
+    _build_on_the_host(package)
+    _build.build_dist(package, tmp_path)
     resolved = _python.run_isolated_test(package, tmp_path)
     assert "acme-ext" in resolved
     # The workspace file alone resolved the library: the home holds no
@@ -1055,8 +1094,8 @@ def test_the_floor_leg_pins_conan_to_the_floor_and_tests_that_wheel(
     assert "floor leg green against acme-geometry 0.1.0" in capsys.readouterr().out
 
 
-# The build is a second cibuildwheel run and two conan creates;
-# proved-selection runs it on pull requests whenever affected.
+# Two conan creates and a wheel build, on the host: the leg treats the floor the
+# same whatever builds the wheel.
 def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1101,6 +1140,7 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
 
     extension = _render_chain(tmp_path)
     _consume_the_library(extension)
+    _build_on_the_host(extension)
     native = extension.directory / "src" / "acme" / "ext" / "_native.cpp"
     native.write_text(
         native.read_text().replace(
