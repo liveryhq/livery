@@ -3,4 +3,6 @@
 path = "junit.xml"
 
 # -- workshop: region config, yours to edit; the render keeps it --
+[profile.default]
+fail-fast = false
 # -- workshop: end config --

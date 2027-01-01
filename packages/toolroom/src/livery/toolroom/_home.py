@@ -294,6 +294,8 @@ class Home:
                 entry["digest"] = bytes.fromhex(rec.digest.split(":", 1)[1])
             if rec.tree:
                 entry["tree"] = bytes.fromhex(rec.tree.split(":", 1)[1])
+            if rec.tool_dir and rec.source == "store":
+                entry["view"] = Path(rec.tool_dir).name
             tools_map[name] = entry
         doc: dict[str, cbor.Value] = {
             "env_dir": str(env_dir.resolve()),
@@ -402,6 +404,10 @@ class Home:
                             and len(tree_raw) == _SHA256_BYTES
                         ):
                             extra_roots.add(tree_raw)
+                        view_name = entry.get("view")
+                        if isinstance(view_name, str) and view_name:
+                            live_views.add(view_name)
+                            live_delegated.add(view_name)
                         version = entry.get("version")
                         if isinstance(version, str) and version:
                             live_views.add(f"{name}@{version}")

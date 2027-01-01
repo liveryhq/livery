@@ -29,9 +29,11 @@ def _workspace(tmp_path: Path, toml_text: str) -> Path:
 
 
 def test_python_and_conan_trusted_publishing_wire_oidc_and_refuse_on_gitea(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     skip_unless_installed("conan")
+    # Without a token in the environment, connecting to GitHub runs `gh`.
+    monkeypatch.setenv("GITHUB_TOKEN", "unused")
     gh_root = _workspace(
         tmp_path / "gh",
         '[workspace]\nextensions = ["python", "conan"]\n\n'

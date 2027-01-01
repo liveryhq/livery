@@ -33,6 +33,14 @@ FORBIDDEN_TOOLCHAIN_FILES: tuple[str, ...] = ("rust-toolchain.toml", "rust-toolc
 #: Relative path of the Rust toolchain receipt written during `fm sync`.
 RECEIPT_REL = Path(".workshop") / "receipts" / "toolchain" / "rust.json"
 
+#: Prefix of separate target standard library records in `toolroom`.
+RUST_STD_PREFIX = "rust_std_"
+
+
+def _target_tool_name(target: str) -> str:
+    """Return the `toolroom` record name for cross-target *target*."""
+    return f"{RUST_STD_PREFIX}{target.strip().replace('-', '_')}"
+
 
 @dataclass(frozen=True)
 class ToolchainReceipt:

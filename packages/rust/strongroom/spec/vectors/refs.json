@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {
+      "name": "raw-head-and-refs-map",
+      "namespace": "tools",
+      "head_hex": "90d0823ba669ca73821f6ce1f337ce50a056d1835c63d08411304bfd60daa5ea",
+      "version_hex": "8644535256315820d39a9abbe0f789a3e4bfe6d26a37a6c2258d339d18673a8aed218c0ebf85145380a0f68182626f706b636f6d6d69745f72656673",
+      "refs_map_leaf_hex": "84445352503102008182446d61696e81825820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bba1646e6f74656772656c65617365",
+      "refs_map_digest_hex": "d39a9abbe0f789a3e4bfe6d26a37a6c2258d339d18673a8aed218c0ebf851453"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "hex-text-head-refused",
+      "head_hex": "356533363964653532316336353439653731393865373731666437353837353132303037353765633039663063383335323061323937313432356237373531320a",
+      "code": "invalid_digest"
+    }
+  ]
+}

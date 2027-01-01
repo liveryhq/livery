@@ -1,0 +1,57 @@
+{
+  "scenarios": [
+    {
+      "name": "write-once-refuses-overwrite-meta-change-and-delete",
+      "policy": {"mutation": "write-once", "merge": "conflict", "history": "full", "durability": "os"},
+      "steps": [
+        {"op": "set", "key": "v1", "blob": "first", "meta": {"tag": "ga"}},
+        {"op": "set", "key": "v1", "blob": "first", "meta": {"tag": "ga"}},
+        {"op": "set", "key": "v1", "blob": "first", "meta": {"tag": "patched"}, "expect_error": "WriteOnceRefused", "expect_code": "write_once_refused"},
+        {"op": "set", "key": "v1", "blob": "second", "expect_error": "WriteOnceRefused", "expect_code": "write_once_refused"},
+        {"op": "delete", "key": "v1", "expect_error": "WriteOnceRefused", "expect_code": "write_once_refused"},
+        {"op": "get", "key": "v1", "expect_blob": "first", "expect_meta": {"tag": "ga"}}
+      ]
+    },
+    {
+      "name": "monotone-requires-fast-forward-allows-meta-update-and-refuses-delete",
+      "policy": {"mutation": "monotone", "merge": "conflict", "history": "full", "durability": "os"},
+      "steps": [
+        {"op": "set_version", "key": "main", "tree_blob": "r1", "meta": {"stage": "alpha"}},
+        {"op": "set_same_target_meta", "key": "main", "meta": {"stage": "beta"}},
+        {"op": "set_version", "key": "main", "tree_blob": "r2", "parent_of": "main"},
+        {"op": "set_version", "key": "main", "tree_blob": "diverged", "expect_error": "NotFastForward", "expect_code": "not_fast_forward"},
+        {"op": "delete", "key": "main", "expect_error": "RefProtected", "expect_code": "ref_protected"}
+      ]
+    },
+    {
+      "name": "volatile-allows-overwrite-exact-cas-and-delete",
+      "policy": {"mutation": "volatile", "merge": "lww", "history": "none", "durability": "os"},
+      "steps": [
+        {"op": "set", "key": "tool", "blob": "old", "meta": {"rev": 1}},
+        {"op": "set_exact", "key": "tool", "blob": "new", "expect_blob": "old", "expect_meta": {"rev": 2}, "expect_error": "RefConflict", "expect_code": "ref_conflict"},
+        {"op": "set_exact", "key": "tool", "blob": "new", "expect_blob": "old", "expect_meta": {"rev": 1}, "meta": {"rev": 2}},
+        {"op": "get", "key": "tool", "expect_blob": "new", "expect_meta": {"rev": 2}},
+        {"op": "delete", "key": "tool"},
+        {"op": "get", "key": "tool", "expect_none": true}
+      ]
+    },
+    {
+      "name": "map-union-merges-clean-maps-and-refuses-meta",
+      "policy": {"mutation": "volatile", "merge": "map-union", "history": "full", "durability": "os"},
+      "steps": [
+        {"op": "set_map", "key": "index", "entries": {"a": "1"}, "meta": {"illegal": true}, "expect_error": "Format", "expect_code": "invalid_policy"},
+        {"op": "set_map", "key": "index", "entries": {"a": "1"}, "save_base": true},
+        {"op": "set_map", "key": "index", "entries": {"a": "1", "b": "2"}},
+        {"op": "set_map_from_base", "key": "index", "entries": {"a": "1", "c": "3"}},
+        {"op": "get_map", "key": "index", "expect_entries": {"a": "1", "b": "2", "c": "3"}}
+      ]
+    },
+    {
+      "name": "contended-ref-lock-reports-lock-timeout",
+      "policy": {"mutation": "volatile", "merge": "lww", "history": "full", "durability": "os"},
+      "steps": [
+        {"op": "contend_lock", "key": "locked", "blob": "blocked", "expect_error": "LockTimeout", "expect_code": "lock_timeout"}
+      ]
+    }
+  ]
+}

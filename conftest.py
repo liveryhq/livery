@@ -44,8 +44,8 @@ def clear_leaked_lazy_exports() -> None:
             module.__dict__.pop(exported, None)
 
 
-@pytest.fixture(autouse=True)
-def _clear_leaked_lazy_exports() -> Generator[None]:
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown() -> Generator[None]:
     """Remove lazy ``_EXPORTS`` names pytest's ``monkeypatch`` wrote on teardown.
 
     Livery packages serve ``_EXPORTS`` through PEP 562 ``__getattr__``
@@ -53,8 +53,13 @@ def _clear_leaked_lazy_exports() -> Generator[None]:
     private module is visible through the public package. ``pytest``'s
     ``MonkeyPatch.setattr`` reads ``getattr(pkg, name)`` and writes that
     value directly into ``pkg.__dict__`` on undo, which shadows
-    ``__getattr__`` and leaks a fake permanently into the xdist worker
-    whenever the private module was patched first.
+    ``__getattr__`` for every later test in the same process.
+
+    A hook and not a fixture: a plugin's fixture may request
+    ``monkeypatch`` before any fixture of this file is set up, and the
+    undo then runs after this file's fixtures have finished.
     """
-    yield
-    clear_leaked_lazy_exports()
+    try:
+        return (yield)
+    finally:
+        clear_leaked_lazy_exports()

@@ -30,7 +30,7 @@ import sys
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from io import BytesIO
@@ -38,7 +38,9 @@ from pathlib import Path
 from typing import ClassVar, NamedTuple
 
 from livery.strongroom import (
+    BlockStore,
     Digest,
+    EngineBlockStore,
     ErasedObject,
     IntegrityError,
     MissingObject,
@@ -48,6 +50,8 @@ from livery.strongroom import (
     ViewRecord,
     cbor,
     digest_of,
+    prolly_build_from_sorted,
+    prolly_range_iter,
 )
 from livery.strongroom import (
     PolicyDenied as _StrongroomPolicyDenied,
@@ -254,6 +258,7 @@ class SupplyRequest:
     version_args: tuple[str, ...] = ()
     exclude_path_dirs: tuple[Path, ...] = ()
     entry_points: tuple[str, ...] = ()
+    materialize_view: bool = True
 
 
 @dataclass(frozen=True)
@@ -868,6 +873,7 @@ class Store:
         version_args: tuple[str, ...] = (),
         exclude_path_dirs: tuple[Path, ...] = (),
         entry_points: tuple[str, ...] = (),
+        materialize_view: bool = True,
     ) -> Ensured:
         """Supply *name* at *version* from *deployment* or through its installer.
 
@@ -946,6 +952,7 @@ class Store:
                 version_args=version_args,
                 exclude_path_dirs=exclude_path_dirs,
                 entry_points=entry_points,
+                materialize_view=materialize_view,
             )
 
     def supply_many(
@@ -1035,6 +1042,7 @@ class Store:
                     version_args=req.version_args,
                     exclude_path_dirs=req.exclude_path_dirs,
                     entry_points=req.entry_points,
+                    materialize_view=req.materialize_view,
                 )
             except PolicyDenied:
                 raise
@@ -1103,6 +1111,7 @@ class Store:
         version_args: tuple[str, ...] = (),
         exclude_path_dirs: tuple[Path, ...] = (),
         entry_points: tuple[str, ...] = (),
+        materialize_view: bool = True,
     ) -> Ensured:
         if kind in DOWNLOAD_KINDS:
             if deployment is None:
@@ -1110,7 +1119,13 @@ class Store:
                     f"{name}: a {kind} needs its deployment to be supplied",
                     code="deployment_required",
                 )
-            return self._supply_download(name, kind, version, deployment)
+            return self._supply_download(
+                name,
+                kind,
+                version,
+                deployment,
+                materialize_view=materialize_view,
+            )
         if kind == "pypi":
             if installer_exe is None:
                 raise StoreError(
@@ -1169,13 +1184,22 @@ class Store:
         )
 
     def _probe_download(
-        self, name: str, version: str, deployment: Deployment
+        self,
+        name: str,
+        version: str,
+        deployment: Deployment,
+        *,
+        materialize_view: bool = True,
     ) -> Ensured | None:
         dep_digest = deployment.digest()
         tool_dir = self.home.tool_dir(name, version, dep_digest)
         key = _tool_key(name, version, deployment)
         tree = self._objects.ref(TOOLS, key)
-        if tree is None or self._view_of(tool_dir) is None or not tool_dir.is_dir():
+        if tree is None:
+            return None
+        if materialize_view and (
+            self._view_of(tool_dir) is None or not tool_dir.is_dir()
+        ):
             return None
         # The tree is present for this deployment alone: a ref made from
         # another layout of the version, or one that recorded none, is
@@ -1183,13 +1207,23 @@ class Store:
         made_from = self._objects.record(TOOLS, key)
         if made_from is None or made_from.meta.get(DEPLOYMENT) != str(dep_digest):
             return None
+        if not materialize_view and self._objects.state(tree) != "present":
+            return None
         return Ensured(name, version, False, tool_dir, deployment, tree)
 
     def _supply_download(
-        self, name: str, kind: str, version: str, deployment: Deployment
+        self,
+        name: str,
+        kind: str,
+        version: str,
+        deployment: Deployment,
+        *,
+        materialize_view: bool = True,
     ) -> Ensured:
         self._progress(Event(name, version, "probe"))
-        present = self._probe_download(name, version, deployment)
+        present = self._probe_download(
+            name, version, deployment, materialize_view=materialize_view
+        )
         if present is not None:
             return present
         dep_digest = deployment.digest()
@@ -1198,7 +1232,8 @@ class Store:
         existing_tree = self._objects.ref(TOOLS, key)
         existing_record = self._objects.record(TOOLS, key)
         if (
-            existing_tree is not None
+            materialize_view
+            and existing_tree is not None
             and existing_record is not None
             and existing_record.meta.get(DEPLOYMENT) == str(dep_digest)
         ):
@@ -1240,8 +1275,99 @@ class Store:
             self._objects.set_ref(
                 TOOLS, key, tree.digest(), previous=current, by=BY, meta=produced
             )
-        self._populate_view(name, version, tree.digest(), tool_dir)
+        if materialize_view:
+            self._populate_view(name, version, tree.digest(), tool_dir)
         return Ensured(name, version, True, tool_dir, deployment, tree.digest())
+
+    def overlay_ensured(self, base: Ensured, overlays: Sequence[Ensured]) -> Ensured:
+        """Overlay *overlays*' Strongroom trees onto *base* and materialise one view."""
+        if not overlays:
+            return base
+        if base.tree is None or any(ov.tree is None for ov in overlays):
+            raise StoreError(
+                f"{base.name}: overlay_ensured requires store-backed download trees",
+                code="deployment_required",
+            )
+        ordered_overlays = sorted(overlays, key=lambda item: item.name)
+        composite_digest = digest_of(
+            cbor.encode(
+                {
+                    "base": [
+                        base.name,
+                        base.version,
+                        str(base.deployment.digest()),
+                    ],
+                    "overlays": [
+                        [ov.name, str(ov.deployment.digest())]
+                        for ov in ordered_overlays
+                    ],
+                }
+            )
+        )
+        key = f"{base.name}@{base.version}-{short_digest(composite_digest)}"
+        tool_dir = self.home.tool_dir(base.name, base.version, composite_digest)
+        waiting = partial(
+            self._progress,
+            Event(base.name, base.version, "wait", "another process overlays it"),
+        )
+        with exclusive(
+            self.home.lock(base.name, base.version, composite_digest),
+            waiting=waiting,
+        ):
+            existing_tree = self._objects.ref(TOOLS, key)
+            made_from = self._objects.record(TOOLS, key)
+            if (
+                existing_tree is not None
+                and made_from is not None
+                and made_from.meta.get(DEPLOYMENT) == str(composite_digest)
+            ):
+                if self._view_of(tool_dir) is not None and tool_dir.is_dir():
+                    return Ensured(
+                        base.name,
+                        base.version,
+                        base.installed or any(ov.installed for ov in ordered_overlays),
+                        tool_dir,
+                        base.deployment,
+                        existing_tree,
+                    )
+                if self._objects.state(existing_tree) == "present":
+                    self._populate_view(
+                        base.name, base.version, existing_tree, tool_dir
+                    )
+                    self._progress(
+                        Event(base.name, base.version, "install", str(existing_tree))
+                    )
+                    return Ensured(
+                        base.name,
+                        base.version,
+                        True,
+                        tool_dir,
+                        base.deployment,
+                        existing_tree,
+                    )
+            adapter = EngineBlockStore(self._objects.engine)
+            merged_raw = bytes.fromhex(base.tree.encoded)
+            for ov in ordered_overlays:
+                assert ov.tree is not None
+                _, merged_raw = _overlay_directory_nodes(
+                    adapter, merged_raw, bytes.fromhex(ov.tree.encoded)
+                )
+            merged_tree = Digest("sha256", merged_raw.hex())
+            current = self._objects.ref(TOOLS, key)
+            produced: dict[str, cbor.Value] = {DEPLOYMENT: str(composite_digest)}
+            self._objects.set_ref(
+                TOOLS, key, merged_tree, previous=current, by=BY, meta=produced
+            )
+            self._populate_view(base.name, base.version, merged_tree, tool_dir)
+            self._progress(Event(base.name, base.version, "install", str(merged_tree)))
+            return Ensured(
+                base.name,
+                base.version,
+                True,
+                tool_dir,
+                base.deployment,
+                merged_tree,
+            )
 
     def _populate_view(
         self, name: str, version: str, tree_digest: Digest, tool_dir: Path
@@ -2409,6 +2535,86 @@ def _probe_mismatch(
     if unmet:
         return f"does not satisfy {', '.join(unmet)}"
     return ""
+
+
+_KIND_TREE = 2
+_KIND_LARGE_DIR = 5
+_DIR_KINDS = (_KIND_TREE, _KIND_LARGE_DIR)
+_SIZED_KINDS = (0, 1, 2, 4, 5)
+_MAX_FLAT_ENTRIES = 256
+_MAX_FLAT_BYTES = 16384
+_SCHEMA_DIRECTORY = 1
+
+
+def _read_directory_node(
+    adapter: BlockStore, raw_digest: bytes
+) -> dict[str, list[cbor.Value]]:
+    decoded = cbor.decode(adapter.get_node(raw_digest))
+    entries: dict[str, list[cbor.Value]] = {}
+    if isinstance(decoded, list) and len(decoded) == 4 and decoded[0] == b"SRT1":
+        raw_rows = decoded[3]
+        assert isinstance(raw_rows, list)
+        for row in raw_rows:
+            assert isinstance(row, list) and len(row) >= 2 and isinstance(row[1], str)
+            entries[row[1]] = [row[0], *row[2:]]
+        return entries
+    for key_bytes, val in prolly_range_iter(adapter, raw_digest):
+        assert isinstance(val, list)
+        entries[key_bytes.decode("utf-8")] = list(val)
+    return entries
+
+
+def _write_directory_node(
+    adapter: BlockStore, entries: Mapping[str, list[cbor.Value]]
+) -> tuple[int, bytes]:
+    ordered = sorted(entries.items(), key=lambda item: item[0].encode("utf-8"))
+    if len(ordered) <= _MAX_FLAT_ENTRIES:
+        byte_total = sum(
+            val[1]
+            for _, val in ordered
+            if len(val) >= 2
+            and type(val[0]) is int
+            and val[0] in _SIZED_KINDS
+            and type(val[1]) is int
+        )
+        rows: list[cbor.Value] = [[val[0], name, *val[1:]] for name, val in ordered]
+        candidate = cbor.encode([b"SRT1", len(ordered), byte_total, rows])
+        if len(candidate) <= _MAX_FLAT_BYTES:
+            return _KIND_TREE, adapter.put_node(candidate)
+    pairs: list[tuple[bytes, cbor.Value]] = [
+        (name.encode("utf-8"), val) for name, val in ordered
+    ]
+    return (
+        _KIND_LARGE_DIR,
+        prolly_build_from_sorted(adapter, pairs, schema_id=_SCHEMA_DIRECTORY),
+    )
+
+
+def _overlay_directory_nodes(
+    adapter: BlockStore, base_raw: bytes, overlay_raw: bytes
+) -> tuple[int, bytes]:
+    if base_raw == overlay_raw:
+        decoded = cbor.decode(adapter.get_node(base_raw))
+        is_flat = (
+            isinstance(decoded, list) and len(decoded) == 4 and decoded[0] == b"SRT1"
+        )
+        return (_KIND_TREE if is_flat else _KIND_LARGE_DIR), base_raw
+    merged = _read_directory_node(adapter, base_raw)
+    for name, ov_val in _read_directory_node(adapter, overlay_raw).items():
+        base_val = merged.get(name)
+        if (
+            base_val is not None
+            and base_val[0] in _DIR_KINDS
+            and ov_val[0] in _DIR_KINDS
+        ):
+            base_sub = base_val[2]
+            ov_sub = ov_val[2]
+            assert isinstance(base_sub, bytes) and isinstance(ov_sub, bytes)
+            sub_kind, sub_raw = _overlay_directory_nodes(adapter, base_sub, ov_sub)
+            merged[name] = [sub_kind, 0, sub_raw]
+        else:
+            merged[name] = ov_val
+    return _write_directory_node(adapter, merged)
 
 
 def _merge_tree(source: Path, destination: Path) -> None:

@@ -21,7 +21,16 @@ During `fm sync`, `sync.rust` verifies the host C linker via `cpp`,
 probes `rustc -vV` and `cargo -V`, and records the active toolchain
 metadata at `.workshop/receipts/toolchain/rust.json`.
 
+Optional cross-compilation target standard libraries (such as
+`rust_std_wasm32_unknown_unknown` for `wasm32-unknown-unknown`) ship as
+separate `toolroom` `extends = "rust"` component records rather than
+bloating every host `rust` install. When a workspace or package declares
+a `rust_std_*` requirement in `[toolroom] requires`, `toolroom` locks it
+to the exact `rust` version, overlays its Strongroom tree directly into
+the materialised `rust` sysroot view, and `build.cargo` verifies declared
+`[toolchain.rust] targets` or per-package `[[rust.targets]]`.
+
 See [Build & CI Optimisation](build-and-ci.md) for defaults covering target
 narrowing, inline-test piece splitting, `.d` dep-info footprints, the
-stable-Cargo content-mtime cache, and opt-in
+stable-Cargo content-mtime cache, cross-compilation targets, and opt-in
 `[toolchain.rust] unstable-cargo-flags`.
