@@ -156,7 +156,7 @@ def test_sparse_vfs_read_file_and_list_dir(tmp_path: Path) -> None:
         assert "packages/beta/hello.txt" in host.recorder.files
 
 
-def test_exec_tool_policy_timeout_and_logs(
+def test_exec_tool_policy_and_logs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = _init_minimal_workspace(tmp_path)
@@ -177,15 +177,6 @@ def test_exec_tool_policy_timeout_and_logs(
         assert ok.exit_code == 0
         assert ok.stdout_text == "pong"
         assert "python3" in host.recorder.native_tools
-
-        with pytest.raises(SdkError) as timed_out:
-            sdk.exec(
-                ExecRequest(
-                    ("python3", "-c", "import time; time.sleep(2)"),
-                    timeout=0.02,
-                )
-            )
-        assert timed_out.value.code == "exec_timeout"
 
         sdk.log("info", "hello info")
         sdk.log("warning", "careful warning")

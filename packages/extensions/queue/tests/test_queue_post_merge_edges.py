@@ -342,10 +342,10 @@ def test_uncut_releases_promotion_traces_and_housekeeping_edges(
 
     # record_landing_traces empty shas + fallback batch_tip_sha lookup + ForgeError.
     assert record_landing_traces(root, repo, base_branch="main", landed_shas=()) == ()
-    monkeypatch.setattr(
-        "livery.extensions.queue._post_merge.record_about",
-        lambda *_a, **_k: "",
-    )
+    for writer in ("record_about", "record_about_runs"):
+        monkeypatch.setattr(
+            f"livery.extensions.queue._post_merge.{writer}", lambda *_a, **_k: ""
+        )
     monkeypatch.setattr(
         repo.checks,
         "runs",

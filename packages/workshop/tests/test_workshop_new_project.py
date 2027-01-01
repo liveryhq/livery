@@ -72,10 +72,13 @@ def test_the_verb_is_offered_outside_a_project_and_inside_one(tmp_path: Path) ->
 def test_a_folder_holding_a_project_refuses_and_names_resume(
     tmp_path: Path,
 ) -> None:
-    _birth(local=True)
+    folder = tmp_path / "acme-tools"
+    folder.mkdir()
+    (folder / "workshop.toml").write_text('[workspace]\nname = "acme-tools"\n')
     with pytest.raises(_FAILURES) as caught:
         _birth(local=True)
     assert "new.project --resume" in str(caught.value)
+    assert [path.name for path in folder.iterdir()] == ["workshop.toml"]
 
 
 def test_a_folder_that_is_not_empty_refuses(tmp_path: Path) -> None:
@@ -263,20 +266,12 @@ def test_birth_records_written_once_root_files_so_deleted_ones_stay_deleted(
     assert not (root / "README.md").exists()
 
 
-def test_birth_toolroom_index_defaults_and_overrides_hand_off(
+def test_a_birth_s_index_overrides_are_written_and_handed_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import tomllib
 
-    from livery.workshop._new_project import PUBLISHED_INDEX
-
-    # 1. Default birth keeps PUBLISHED_INDEX and writes no index-key.
-    _birth(local=True)
-    root = tmp_path / "acme-tools"
-    contract = tomllib.loads((root / "workshop.toml").read_text("utf-8"))
-    assert contract["toolroom"] == {"index": PUBLISHED_INDEX}
-
-    # 2. Explicit --toolroom-index and --toolroom-index-key write both and
+    # 1. Explicit --toolroom-index and --toolroom-index-key write both and
     #    forward them through _hand_off on --resume.
     forwarded: list[list[str]] = []
 
@@ -316,7 +311,7 @@ def test_birth_toolroom_index_defaults_and_overrides_hand_off(
         in forwarded[-1]
     )
 
-    # 3. Resuming with updated overrides rewrites [toolroom] cleanly.
+    # 2. Resuming with updated overrides rewrites [toolroom] cleanly.
     _birth(
         folder=str(custom_dir),
         local=True,

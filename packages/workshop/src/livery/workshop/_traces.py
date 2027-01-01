@@ -34,7 +34,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -532,56 +532,79 @@ def _extract_about_runs(data: Mapping[str, Any]) -> dict[str, dict[str, str]]:
     return out
 
 
-def _merge_about_commit(
-    commit: str,
-) -> Callable[[dict[str, str], dict[str, str]], dict[str, str]]:
-    """Merge runs for *commit* into one consolidated row under its newest name."""
-
-    def _merge(existing: dict[str, str], incoming: dict[str, str]) -> dict[str, str]:
-        merged = dict(existing)
-        prior_runs: dict[str, dict[str, str]] = {}
-        matched_names: list[str] = []
-        for name in list(merged):
-            if not _matches_about_commit(name, commit):
-                continue
-            matched_names.append(name)
+def _merge_about(existing: dict[str, str], incoming: dict[str, str]) -> dict[str, str]:
+    """Merge each commit's incoming row with its stored ones, under its newest name."""
+    merged = dict(existing)
+    for name, text in incoming.items():
+        try:
+            loaded = json.loads(text)
+        except ValueError:
+            merged[name] = text
+            continue
+        commit = str(loaded.get("commit") or "") if isinstance(loaded, dict) else ""
+        if not commit:
+            merged[name] = text
+            continue
+        runs: dict[str, dict[str, str]] = {}
+        names = [name]
+        for stored in [n for n in merged if _matches_about_commit(n, commit)]:
+            names.append(stored)
             try:
-                loaded = json.loads(merged.pop(name))
+                prior = json.loads(merged.pop(stored))
             except ValueError:
                 continue
-            if isinstance(loaded, dict):
-                prior_runs.update(_extract_about_runs(loaded))
-        for name, text in incoming.items():
-            matched_names.append(name)
-            try:
-                loaded = json.loads(text)
-            except ValueError:
-                merged[name] = text
-                continue
-            if isinstance(loaded, dict):
-                combined = {**prior_runs, **_extract_about_runs(loaded)}
-                target_name = max(matched_names)
-                payload = {**loaded, "commit": commit, "runs": combined}
-                merged[target_name] = json.dumps(payload, sort_keys=True)
-            else:
-                merged[name] = text
-        return merged
+            if isinstance(prior, dict):
+                runs.update(_extract_about_runs(prior))
+        runs.update(_extract_about_runs(loaded))
+        merged[max(names)] = json.dumps({**loaded, "runs": runs}, sort_keys=True)
+    return merged
 
-    return _merge
+
+@dataclass(frozen=True)
+class AboutRun:
+    """One run that ran on one commit, as `ABOUT` keeps it."""
+
+    commit: str
+    run_id: str
+    event: str
+    ref: str
 
 
 def record_about(root: Path, commit: str, run_id: str, *, event: str, ref: str) -> str:
     """Write *run_id* onto `ABOUT` as having run on *commit*; ``""`` or refusal."""
-    row_name = _about_row_name(run_id, commit)
-    row_data: dict[str, Any] = {
-        "commit": commit,
-        "runs": {run_id: {"run": run_id, "event": event, "ref": ref}},
-    }
+    return record_about_runs(root, (AboutRun(commit, run_id, event, ref),))
+
+
+def record_about_runs(root: Path, found: Sequence[AboutRun]) -> str:
+    """Write every run of *found* onto `ABOUT` in one push; ``""`` or refusal.
+
+    All are written or none. A commit keeps one row for all its runs,
+    named for the newest.
+    """
+    by_commit: dict[str, dict[str, dict[str, str]]] = {}
+    for run in found:
+        by_commit.setdefault(run.commit, {})[run.run_id] = {
+            "run": run.run_id,
+            "event": run.event,
+            "ref": run.ref,
+        }
+    if not by_commit:
+        return ""
+    if len(found) == 1:
+        what = f"run {found[0].run_id} ran on {found[0].commit[:12]}"
+    else:
+        what = f"{len(found)} runs on {len(by_commit)} commit(s)"
     return ABOUT.put(
         state_store(root),
-        {row_name: row_data},
-        message=f"about: run {run_id} ran on {commit[:12]}",
-        merge=_merge_about_commit(commit),
+        {
+            max(_about_row_name(run_id, commit) for run_id in runs): {
+                "commit": commit,
+                "runs": runs,
+            }
+            for commit, runs in by_commit.items()
+        },
+        message=f"about: {what}",
+        merge=_merge_about,
     )
 
 
