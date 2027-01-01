@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from livery import git
+from livery.git.testing import seeded
 from livery.workshop import _proved, _quality, _steps, _sync
 from livery.workshop._ci_context import RunContext
 from livery.workshop._influence import InputEntry, Inputs
@@ -17,9 +18,9 @@ from livery.workshop._phases import PhaseContext
 from livery.workshop._shard import ONE
 
 
-def _init_git_ws(tmp_path: Path) -> tuple[Path, Path]:
-    bare = tmp_path / "origin.git"
-    ws = tmp_path / "ws"
+def _build_git_ws(base: Path) -> None:
+    bare = base / "origin.git"
+    ws = base / "ws"
     subprocess.run(
         ["git", "init", "--bare", "--initial-branch=main", str(bare)],
         check=True,
@@ -58,6 +59,12 @@ def _init_git_ws(tmp_path: Path) -> tuple[Path, Path]:
         check=True,
         capture_output=True,
     )
+
+
+def _init_git_ws(tmp_path: Path) -> tuple[Path, Path]:
+    seeded(_build_git_ws, tmp_path)
+    bare = tmp_path / "origin.git"
+    ws = tmp_path / "ws"
     return bare, ws
 
 

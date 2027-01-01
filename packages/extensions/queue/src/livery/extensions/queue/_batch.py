@@ -1542,10 +1542,6 @@ def _heal_rendered_manifest_tree(
         return git.run(root, "write-tree", env=env).strip()
 
 
-#: The commits `GitBatchBuilder` has seen in each clone.
-_PRESENT: set[tuple[Path, str]] = set()
-
-
 class GitBatchBuilder:
     """Pure-git `BatchBuilder` operating strictly in ``.git/objects``.
 
@@ -1573,19 +1569,13 @@ class GitBatchBuilder:
         self._committer = committer
 
     def _has_object(self, sha: str) -> bool:
-        """Whether *sha* is already present in this clone's object database.
-
-        A commit that is there stays there, so git is asked once for it; a
-        fetch can bring one that is not, so its absence is never kept.
-        """
+        """Whether *sha* is already present in this clone's object database."""
         if not sha:
             return False
-        if (self._root, sha) in _PRESENT:
-            return True
-        res = git.call(self._root, "cat-file", "-e", f"{sha}^{{commit}}")
-        if res.code == 0:
-            _PRESENT.add((self._root, sha))
-        return res.code == 0
+        try:
+            return git.holds_commit(self._root, sha)
+        except git.GitError:
+            return False
 
     def _ensure_commit(self, sha: str, ref: str = "") -> bool:
         """Fetch *ref* (or *sha*) if *sha* is missing locally; True when present."""

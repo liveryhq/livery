@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop._govern_entry import run_govern
 from livery.workshop._isolated import isolated_command
 from livery.workshop._publish import (
@@ -28,17 +29,21 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _init_repo(root: Path) -> str:
-    root.mkdir(parents=True, exist_ok=True)
-    _git(root, "init", "-b", "main")
-    _git(root, "config", "user.name", "Test")
-    _git(root, "config", "user.email", "test@example.com")
-    (root / "workshop.toml").write_text(
+def _build_repo(base: Path) -> None:
+    base.mkdir(parents=True, exist_ok=True)
+    _git(base, "init", "-b", "main")
+    _git(base, "config", "user.name", "Test")
+    _git(base, "config", "user.email", "test@example.com")
+    (base / "workshop.toml").write_text(
         '[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n\n'
         '[owners]\nusers = ["alice"]\napprovals = 1\n'
     )
-    _git(root, "add", "workshop.toml")
-    _git(root, "commit", "-m", "chore: init")
+    _git(base, "add", "workshop.toml")
+    _git(base, "commit", "-m", "chore: init")
+
+
+def _init_repo(root: Path) -> str:
+    seeded(_build_repo, root)
     return _git(root, "rev-parse", "HEAD").strip()
 
 

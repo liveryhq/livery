@@ -11,6 +11,7 @@ from livery import git
 from livery.extensions.workflow._submit import submit_flow
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop._forge_lane import ForkContext, fork_context, origin_owner
 
 UPSTREAM_OWNER = "willemkokke"
@@ -47,6 +48,29 @@ def _wire_fork_pushes(
     monkeypatch.setattr(git, "push_force", push_force)
 
 
+def _seed_fork_rig(base: Path, *, contract_owner: str) -> None:
+    upstream_bare = base / "upstream.git"
+    fork_bare = base / "fork.git"
+    upstream_bare.mkdir(parents=True)
+    fork_bare.mkdir(parents=True)
+    _git(upstream_bare, "init", "--bare", "--initial-branch=main")
+    _git(fork_bare, "init", "--bare", "--initial-branch=main")
+
+    seed = base / "seed"
+    _git(base, "clone", str(upstream_bare), str(seed))
+    (seed / "workshop.toml").write_text(
+        f'[forge]\nkind = "github"\nowner = "{contract_owner}"\n',
+        encoding="utf-8",
+    )
+    _git(seed, "add", ".")
+    _git(seed, "commit", "-m", "chore: seed")
+    _git(seed, "push", "-u", "origin", "main")
+    _git(seed, "push", str(fork_bare), "main:main")
+
+    clone = base / "clone"
+    _git(base, "clone", str(fork_bare), str(clone))
+
+
 def _build_fork_rig(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -57,27 +81,11 @@ def _build_fork_rig(
     contract_owner: str = UPSTREAM_OWNER,
 ) -> tuple[FakeForge, Path, Path, Path]:
     """Create bare upstream + fork repos, a contributor clone, and a FakeForge."""
+    seeded(_seed_fork_rig, tmp_path, contract_owner=contract_owner)
     upstream_bare = tmp_path / "upstream.git"
     fork_bare = tmp_path / "fork.git"
-    upstream_bare.mkdir(parents=True)
-    fork_bare.mkdir(parents=True)
-    _git(upstream_bare, "init", "--bare", "--initial-branch=main")
-    _git(fork_bare, "init", "--bare", "--initial-branch=main")
-
-    seed = tmp_path / "seed"
-    _git(tmp_path, "clone", str(upstream_bare), str(seed))
-    (seed / "workshop.toml").write_text(
-        f'[forge]\nkind = "github"\nowner = "{contract_owner}"\n',
-        encoding="utf-8",
-    )
-    _git(seed, "add", ".")
-    _git(seed, "commit", "-m", "chore: seed")
-    _git(seed, "push", "-u", "origin", "main")
-    _git(seed, "push", str(fork_bare), "main:main")
-    seed_sha = _git(seed, "rev-parse", "HEAD")
-
+    seed_sha = _git(tmp_path / "seed", "rev-parse", "HEAD")
     clone = tmp_path / "clone"
-    _git(tmp_path, "clone", str(fork_bare), str(clone))
     # Point origin (and optionally upstream) at realistic forge URLs while
     # routing actual git fetch/push locally via git's insteadOf config.
     _git(clone, "remote", "set-url", "origin", fork_url)

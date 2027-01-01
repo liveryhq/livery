@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from livery import git
+from livery.git.testing import seeded
 from livery.workshop import Package, _proved, _series, _steps
 from livery.workshop._influence import InputEntry, Inputs
 from livery.workshop._phases import PhaseContext
@@ -28,11 +29,11 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _repo(tmp_path: Path) -> Path:
-    origin = tmp_path / "origin.git"
+def _build_repo(base: Path) -> None:
+    origin = base / "origin.git"
     origin.mkdir()
     _git(origin, "init", "--bare", "-q")
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
     _git(work, "config", "user.email", "test@example.com")
@@ -55,6 +56,11 @@ def _repo(tmp_path: Path) -> Path:
     _git(work, "add", ".")
     _git(work, "commit", "-q", "-m", "init")
     _git(work, "push", "-q", "-u", "origin", "main")
+
+
+def _repo(tmp_path: Path) -> Path:
+    seeded(_build_repo, tmp_path)
+    work = tmp_path / "work"
     return work
 
 

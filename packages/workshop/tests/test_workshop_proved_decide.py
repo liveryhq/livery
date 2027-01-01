@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from livery import git
+from livery.git.testing import seeded
 from livery.workshop import _proved, _quality, _scope, _steps
 from livery.workshop._ci_context import RunContext
 from livery.workshop._footprint import file_digest
@@ -35,13 +36,12 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _make_workspace(tmp_path: Path) -> tuple[Path, Path]:
-    """Bare origin + clone with three packages: base, consumer(->base), alone."""
-    bare = tmp_path / "origin.git"
+def _build_workspace(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     _git(bare, "init", "--bare", "-q", "-b", "main")
-    clone = tmp_path / "work"
-    _git(tmp_path, "clone", "-q", str(bare), str(clone))
+    clone = base / "work"
+    _git(base, "clone", "-q", str(bare), str(clone))
     (clone / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     (clone / "pyproject.toml").write_text('[project]\nname = "demo"\n')
 
@@ -69,6 +69,13 @@ def _make_workspace(tmp_path: Path) -> tuple[Path, Path]:
     _git(clone, "add", ".")
     _git(clone, "commit", "-q", "-m", "seed workspace")
     _git(clone, "push", "-q", "-u", "origin", "main")
+
+
+def _make_workspace(tmp_path: Path) -> tuple[Path, Path]:
+    """Bare origin + clone with three packages: base, consumer(->base), alone."""
+    seeded(_build_workspace, tmp_path)
+    bare = tmp_path / "origin.git"
+    clone = tmp_path / "work"
     return bare, clone
 
 

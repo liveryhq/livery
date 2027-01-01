@@ -16,6 +16,7 @@ import yaml
 import livery.footman as footman
 from livery import git
 from livery.forge import Job, Repository, Run
+from livery.git.testing import seeded
 from livery.workshop import _fold, _metrics, _plan, _proved, _shard
 from livery.workshop._ci_context import RunContext
 from livery.workshop._ci_generate import generate
@@ -45,20 +46,19 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _make_workspace_with_remote(
-    tmp_path: Path,
+def _build_workspace_with_remote(
+    base: Path,
     *,
     num_items: int = 20,
     shared_count: int = 5,
     selection: str = "on",
-) -> tuple[Path, git.StateStore, str]:
-    """Create a sharded workspace cloned from a bare remote with alpha package."""
-    bare = tmp_path / "origin.git"
+) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     _git(bare, "init", "--bare", "-q", "-b", "main")
 
-    work = tmp_path / "work"
-    _git(tmp_path, "clone", "-q", str(bare), str(work))
+    work = base / "work"
+    _git(base, "clone", "-q", str(bare), str(work))
     _git(work, "checkout", "-q", "-b", "main")
     (work / "workshop.toml").write_text(
         '[workspace]\nname = "demo"\nextensions = ["pytest", "python"]\n\n'
@@ -93,6 +93,24 @@ def _make_workspace_with_remote(
     _git(work, "add", ".")
     _git(work, "commit", "-q", "-m", "seed workspace")
     _git(work, "push", "-q", "-u", "origin", "main")
+
+
+def _make_workspace_with_remote(
+    tmp_path: Path,
+    *,
+    num_items: int = 20,
+    shared_count: int = 5,
+    selection: str = "on",
+) -> tuple[Path, git.StateStore, str]:
+    """Create a sharded workspace cloned from a bare remote with alpha package."""
+    seeded(
+        _build_workspace_with_remote,
+        tmp_path,
+        num_items=num_items,
+        shared_count=shared_count,
+        selection=selection,
+    )
+    work = tmp_path / "work"
     sha = _git(work, "rev-parse", "HEAD")
     store = git.StateStore(
         work,

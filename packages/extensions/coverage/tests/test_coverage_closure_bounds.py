@@ -14,14 +14,9 @@ from typing import Any
 import pytest
 
 from extensions_coverage_meter import stored_unit
-from extensions_coverage_seeds import (  # noqa: F401
-    Seeds,
-    _seed_home,
-    pushed,
-    read_files,
-    seed_copier,
-)
+from extensions_coverage_seeds import read_files
 from livery.extensions.coverage import _record as coverage_record
+from livery.git.testing import seeded
 from livery.workshop import _ci_context
 from livery.workshop._ci_context import state_store
 from livery.workshop._packages import Edge, Package, workspace_suite
@@ -166,21 +161,22 @@ def _root_lock(
     return "\n".join(parts) + "\n"
 
 
-def _init_repo(tmp_path: Path) -> tuple[Path, tuple[Package, Package, Package]]:
-    origin = tmp_path / "origin.git"
-    origin.mkdir()
-    _git(origin, "init", "--bare", "-q", "-b", "main")
-    work = tmp_path / "work"
-    work.mkdir()
-    _git(work, "init", "-q", "-b", "main")
-    _git(work, "config", "user.email", "test@example.com")
-    _git(work, "config", "user.name", "Test")
-    _git(work, "config", "commit.gpgsign", "false")
+def _packages(work: Path) -> tuple[Package, Package, Package]:
+    return (
+        _make_package(work, "alpha"),
+        _make_package(work, "beta"),
+        _make_package(work, "gamma", depends=("alpha",)),
+    )
+
+
+def _build_repo(base: Path) -> None:
+    origin = base / "origin.git"
+    _git(base, "init", "--bare", "-q", "-b", "main", str(origin))
+    work = base / "work"
+    _git(base, "init", "-q", "-b", "main", str(work))
     _git(work, "remote", "add", "origin", str(origin))
 
-    alpha = _make_package(work, "alpha")
-    beta = _make_package(work, "beta")
-    gamma = _make_package(work, "gamma", depends=("alpha",))
+    _packages(work)
     (work / "tests").mkdir()
     (work / "tests" / "test_ws.py").write_text("def test_ws(): pass\n")
     (work / "pyproject.toml").write_text(_root_pyproject(), encoding="utf-8")
@@ -188,7 +184,11 @@ def _init_repo(tmp_path: Path) -> tuple[Path, tuple[Package, Package, Package]]:
     _git(work, "add", ".")
     _git(work, "commit", "-qm", "seed workspace")
     _git(work, "push", "-qu", "origin", "main")
-    return work, (alpha, beta, gamma)
+
+
+def _init_repo(tmp_path: Path) -> tuple[Path, tuple[Package, Package, Package]]:
+    work = seeded(_build_repo, tmp_path) / "work"
+    return work, _packages(work)
 
 
 def _part(path: str, lines: dict[str, str] | None = None) -> dict[str, Any]:

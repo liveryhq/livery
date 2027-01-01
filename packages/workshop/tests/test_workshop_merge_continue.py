@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop import _rebase
 from livery.workshop._fragment_engine import receipt_of
 
@@ -23,13 +24,12 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _init_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """Create a bare origin and two clones (``work`` and ``other``) with a workspace."""
-    origin = tmp_path / "origin.git"
-    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+def _build_repo(base: Path) -> None:
+    origin = base / "origin.git"
+    _git(base, "init", "--bare", "-b", "main", str(origin))
 
-    work = tmp_path / "work"
-    _git(tmp_path, "clone", str(origin), str(work))
+    work = base / "work"
+    _git(base, "clone", str(origin), str(work))
     for key, value in (
         ("user.name", "Dev"),
         ("user.email", "dev@livery.local"),
@@ -61,8 +61,8 @@ def _init_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
     _git(work, "commit", "-m", "chore: initial workspace")
     _git(work, "push", "-u", "origin", "main")
 
-    other = tmp_path / "other"
-    _git(tmp_path, "clone", str(origin), str(other))
+    other = base / "other"
+    _git(base, "clone", str(origin), str(other))
     for key, value in (
         ("user.name", "Maintainer"),
         ("user.email", "maintainer@livery.local"),
@@ -70,6 +70,13 @@ def _init_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
     ):
         _git(other, "config", key, value)
 
+
+def _init_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Create a bare origin and two clones (``work`` and ``other``) with a workspace."""
+    seeded(_build_repo, tmp_path)
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    other = tmp_path / "other"
     return work, other, origin
 
 

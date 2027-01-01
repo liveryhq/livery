@@ -13,6 +13,7 @@ from livery import git
 from livery.footman import Failed
 from livery.forge import Job
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop._ci_context import SNAPSHOT_VARIABLE, RunContext
 from livery.workshop._ci_tasks import _stamp_green_tree, degrade_flow
 from livery.workshop._degrade import (
@@ -49,17 +50,15 @@ from livery.workshop._proved import (
 from livery.workshop._shard import read_degraded_runners, read_shard_plan
 
 
-def _git_workspace(
-    tmp_path: Path,
+def _build_git_workspace(
+    base: Path,
     *,
-    runners: list[str] | None = None,
-    pr_runners: list[str] | None = None,
-    shards: dict[str, int] | None = None,
-    extensions: list[str] | None = None,
-) -> tuple[Path, git.StateStore]:
-    """Create a real git workspace with bare origin and state store."""
-    bare = tmp_path / "origin.git"
-    root = tmp_path / "ws"
+    runners: list[str] | None,
+    shards: dict[str, int] | None,
+    extensions: list[str] | None,
+) -> None:
+    bare = base / "origin.git"
+    root = base / "ws"
     subprocess.run(
         ["git", "init", "--bare", "--initial-branch=main", str(bare)],
         check=True,
@@ -113,6 +112,25 @@ def _git_workspace(
         check=True,
         capture_output=True,
     )
+
+
+def _git_workspace(
+    tmp_path: Path,
+    *,
+    runners: list[str] | None = None,
+    pr_runners: list[str] | None = None,
+    shards: dict[str, int] | None = None,
+    extensions: list[str] | None = None,
+) -> tuple[Path, git.StateStore]:
+    """Create a real git workspace with bare origin and state store."""
+    seeded(
+        _build_git_workspace,
+        tmp_path,
+        runners=runners,
+        shards=shards,
+        extensions=extensions,
+    )
+    root = tmp_path / "ws"
     store = git.StateStore(
         root,
         in_ci=True,
