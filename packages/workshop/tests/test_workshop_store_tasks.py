@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -173,7 +174,9 @@ def test_show_prints_rows_newest_first_compactly_or_as_json(work: Path) -> None:
     assert git.put(state_store(work), _metrics.SERIES.ref, junk, message="junk") == ""
     lines = _store_tasks.show_flow(work, "metrics")
     assert lines[0] == f"  {_metrics.SERIES.ref}: 1 row(s)"
-    assert lines[1].startswith("  00000000000000000007.json  2026")
+    name, written = lines[1].split()
+    assert name == "00000000000000000007.json"
+    assert datetime.fromisoformat(written).tzinfo is not None
     assert lines[2] == f"    forge: gitea, run: 7, sha: {'b' * 40}"
     assert lines[3] == "  junk: does not parse; skipped"
     (text,) = _store_tasks.show_flow(work, "metrics", as_json=True)
