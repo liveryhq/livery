@@ -8,6 +8,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -76,11 +77,9 @@ def _small_files(at: Path) -> str:
     return f"write {wrote * 1000:.0f} ms, remove {removed * 1000:.0f} ms"
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows drives")
-def test_what_the_drives_are(tmp_path: Path) -> None:
-    """Print the filesystem, the trust, and what a clone costs on each drive."""
+def _measure(lines: list[str], tmp_path: Path) -> None:
     names = ("RUNNER_TEMP", "TEMP", "TMPDIR", "UV_CACHE_DIR", "FOOTMAN_DATA_DIR")
-    lines = [f"{name}={os.environ.get(name)}" for name in (*names, "CONAN_HOME")]
+    lines += [f"{name}={os.environ.get(name)}" for name in (*names, "CONAN_HOME")]
     lines += [f"tmp_path={tmp_path}", f"python={sys.base_prefix}"]
     lines += [f"git={shutil.which('git')}", f"uv={shutil.which('uv')}"]
     lines += [f"{drive} {_volume(drive)}" for drive in ("C:", "D:")]
@@ -117,7 +116,7 @@ def test_what_the_drives_are(tmp_path: Path) -> None:
             lines.append(
                 f"{size} {name}: {_tried(act, source, tmp_path / f'{name}-{size}')}"
             )
-    other = Path(r"C:\livery-probe")
+    other = Path(tempfile.mkdtemp(dir="C:\\"))
     for turn in range(2):
         lines.append(
             f"2000 small files {turn} on D: {_small_files(tmp_path / 'small')}"
@@ -146,4 +145,20 @@ def test_what_the_drives_are(tmp_path: Path) -> None:
         )
         took = time.perf_counter() - start
         lines.append(f"uv {mode or 'its default'} {turn}: {took:.2f} s {said[:330]}")
-    raise AssertionError("PROBE\n" + "\n".join(lines))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows drives")
+def test_what_the_drives_are(tmp_path: Path) -> None:
+    """Print the filesystem, the trust, and what a clone costs on each drive."""
+    lines: list[str] = []
+    try:
+        _measure(lines, tmp_path)
+    except Exception as error:
+        lines.append(f"stopped: {error!r}")
+    first = Path("C:\\") / "livery-probe-first.txt"
+    try:
+        with first.open("x", encoding="utf-8") as out:
+            out.write("\n".join(lines))
+    except FileExistsError:
+        pass
+    raise AssertionError("PROBE\n" + first.read_text(encoding="utf-8"))
