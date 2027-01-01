@@ -478,7 +478,9 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
     monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
-    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map", lambda *_a, **_kw: {}
+    )
     _stamp_main_proved(work, store)
 
     git.run(work, "checkout", "-q", "-b", "feat/astro-page")
@@ -948,7 +950,9 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
-    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map", lambda *_a, **_kw: {}
+    )
 
     base_sha = git.head_sha(work)
     git.run(work, "checkout", "-q", "-b", "livery-queue/batch-proved01")
@@ -1084,7 +1088,9 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
-    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map", lambda *_a, **_kw: {}
+    )
     _stamp_main_proved(work, store)
     base_sha = git.head_sha(work)
     all_legs = _plan.main_expected_legs(work)
@@ -1351,7 +1357,6 @@ def test_record_skipped_whole_packages_includes_unit_skipped_selectable_items(
     """Unit-skipped ``selection='on'`` test steps record their items for coverage."""
     from livery.workshop import _packages as _pkgs
     from livery.workshop import _quality
-    from livery.workshop._queries import TEST_ITEMS
 
     work = tmp_path / "ws"
     (work / "packages" / "py-rs" / "tests").mkdir(parents=True)
@@ -1408,12 +1413,14 @@ def test_record_skipped_whole_packages_includes_unit_skipped_selectable_items(
         "tests": ("tests/test_root.py",),
     }
     monkeypatch.setattr(
-        "livery.workshop._queries.answer",
-        lambda _root, query: (
-            {"test.pytest": lambda pkg: listed.get(pkg.path, ())}
-            if query == TEST_ITEMS
-            else {}
-        ),
+        "livery.workshop._sdk_host.discover_step_units_map",
+        lambda _root, suites, **_kw: {
+            "test.pytest": {
+                pkg.path: listed.get(pkg.path, ())
+                for pkg in suites
+                if listed.get(pkg.path, ())
+            }
+        },
     )
     _proved.clear_ran_items(work)
     _quality._record_skipped_whole_packages(

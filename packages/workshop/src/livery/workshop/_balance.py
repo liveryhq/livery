@@ -1516,16 +1516,15 @@ def _affected_closures(packages: Sequence[Any]) -> dict[str, frozenset[str]]:
 
 def _count_suite_items(root: Path, pkg: Any) -> int:
     """Count selectable test items in *pkg*'s suite."""
-    from livery.workshop._queries import TEST_ITEMS, QueryError, answer
+    from livery.workshop._sdk_host import discover_step_units_map
 
-    try:
-        listers = answer(root, TEST_ITEMS)
-    except QueryError:
-        listers = {}
-    if listers:
+    by_step = discover_step_units_map(root, (pkg,), phase="test")
+    if by_step:
         seen: set[str] = set()
-        for _step_name, lister in sorted(listers.items()):
-            seen.update(lister(pkg))
+        for by_suite in by_step.values():
+            for item in by_suite.get(pkg.path, ()):
+                if item != pkg.path:
+                    seen.add(item)
         if seen:
             return len(seen)
     tests_dir = pkg.directory / "tests"

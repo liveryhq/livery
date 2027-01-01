@@ -12,14 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from extensions_coverage_meter import part, stored_unit
+from extensions_coverage_meter import missing_parts, part, stored_unit
 from extensions_coverage_seeds import (  # noqa: F401
     Seeds,
     _seed_home,
     pushed,
     seed_copier,
 )
-from livery.extensions.coverage import _leg as coverage_leg
 from livery.extensions.coverage import _record as coverage_record
 from livery.workshop import _ci_context
 from livery.workshop._packages import Edge, Package
@@ -27,7 +26,6 @@ from livery.workshop._packages import Edge, Package
 UBUNTU = "test-ubuntu-latest-3.14"
 WINDOWS = "test-windows-latest-3.14"
 RUN_U = _ci_context.RunContext("gitea", "3001", "push", "refs/heads/main", leg=UBUNTU)
-RUN_W = _ci_context.RunContext("gitea", "3002", "push", "refs/heads/main", leg=WINDOWS)
 
 
 @pytest.fixture(autouse=True)
@@ -122,10 +120,7 @@ def test_pin_unchanged_unit_reuses_recorded_measurement_at_matching_closure(
         == ""
     )
     # base matches its recorded closure; top has no measurement and must run.
-    missing = coverage_leg.unrecorded(
-        work, RUN_U, (base, top), (base, top), bases=("main",)
-    )
-    assert missing == (top,)
+    assert missing_parts(work, (base, top), (base, top), leg=UBUNTU) == (top,)
     assert base_key != top_key
 
 
@@ -145,13 +140,8 @@ def test_pin_records_stay_isolated_per_platform_leg(work: Path) -> None:
         )
         == ""
     )
-    assert (
-        coverage_leg.unrecorded(work, RUN_U, (base, top), (base,), bases=("main",))
-        == ()
-    )
-    assert coverage_leg.unrecorded(
-        work, RUN_W, (base, top), (base,), bases=("main",)
-    ) == (base,)
+    assert missing_parts(work, (base, top), (base,), leg=UBUNTU) == ()
+    assert missing_parts(work, (base, top), (base,), leg=WINDOWS) == (base,)
 
 
 def test_pin_kept_row_serves_in_flight_closure_during_grace_window(
@@ -215,6 +205,4 @@ def test_pin_moved_closure_forces_remeasurement(work: Path) -> None:
     _git(work, "commit", "-q", "-m", "feat: move base")
     new_key = coverage_record.closure_id(work, (base, top), base)
     assert new_key != old_key
-    assert coverage_leg.unrecorded(
-        work, RUN_U, (base, top), (base,), bases=("main",)
-    ) == (base,)
+    assert missing_parts(work, (base, top), (base,), leg=UBUNTU) == (base,)

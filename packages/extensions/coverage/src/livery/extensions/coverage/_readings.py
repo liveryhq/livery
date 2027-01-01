@@ -976,6 +976,17 @@ def build_part(
     }
 
 
+def stored_part(raw_part: Mapping[str, Any], *, source: str = "part") -> bytes:
+    """Encode *raw_part* as the bytes of ``UnitResult.parts["coverage"]``.
+
+    The host decodes them and stores the part as compact CBOR.
+    """
+    from livery.extensions.coverage._format import decode, stored
+
+    kept, named = stored(decode(raw_part, source=source))
+    return json.dumps({"parts": [kept], "facts": named}).encode("utf-8")
+
+
 def write_part(
     root: Path, package_path: str, readings: Mapping[str, Reading], family: str
 ) -> Path:

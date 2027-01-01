@@ -12,7 +12,13 @@ from typing import Any
 
 import pytest
 
-from extensions_coverage_meter import read_parts, stored_unit
+from extensions_coverage_meter import (
+    fold,
+    missing_parts,
+    read_parts,
+    stored_unit,
+    write_run_file,
+)
 from extensions_coverage_seeds import (  # noqa: F401
     Seeds,
     _seed_home,
@@ -23,6 +29,7 @@ from extensions_coverage_seeds import (  # noqa: F401
 from livery import git
 from livery.extensions.coverage import _format as fmt
 from livery.extensions.coverage import _record as coverage_record
+from livery.strongroom import cbor
 from livery.workshop import _ci_context
 from livery.workshop._ci_context import state_store
 from livery.workshop._packages import Edge, Package
@@ -221,7 +228,7 @@ def test_a_legs_timing_row_rides_the_one_write_of_its_per_run_ref(
 ) -> None:
     from extensions_coverage_workspace import counting_spawns
     from livery.workshop import RUN_LEGS, read_leg_json
-    from livery.workshop._metrics import ROW_FILE, put_leg
+    from livery.workshop._metrics import ROW_FILE, put_leg, read_leg_cbor
 
     why = coverage_record.leave_run(
         work, RUN, leg=LEG, scope="full", packages=(), units={}
@@ -237,14 +244,14 @@ def test_a_legs_timing_row_rides_the_one_write_of_its_per_run_ref(
     leg_dir = work / RUN_LEGS / git.slug(LEG)
     row, why = read_leg_json(leg_dir, ROW_FILE)
     assert why == "" and row is not None and row["total_ms"] == 12.0
-    lines, why = read_leg_json(leg_dir, coverage_record.RUN_FILE)
+    lines, why = read_leg_cbor(leg_dir, coverage_record.RUN_FILE)
     assert why == "" and lines is not None and lines["scope"] == "full"
 
 
 def test_the_drop_takes_the_legs_measured_lines_with_its_half(
     work: Path, tmp_path: Path
 ) -> None:
-    # The leg writes both row.json and coverage.json into its local leg
+    # The leg writes both row.json and coverage.cbor into its local leg
     # artifact directory; collect reads them without deleting them, and
     # drop_leg_dir removes the bundle.
     from livery.forge.testing import FakeForge
@@ -270,12 +277,12 @@ def test_the_drop_takes_the_legs_measured_lines_with_its_half(
     _lines, why = put_leg(work, RUN, job="check (a, b)", label=LEG, trace=trace)
     assert why == ""
     leg_dir = work / RUN_LEGS / git.slug(LEG)
-    assert {p.name for p in leg_dir.glob("*.json")} == {
+    assert {p.name for p in leg_dir.iterdir()} == {
         ROW_FILE,
         coverage_record.RUN_FILE,
     }
     collect(work, repo, RUN, sha="b" * 40)
-    assert {p.name for p in leg_dir.glob("*.json")} == {
+    assert {p.name for p in leg_dir.iterdir()} == {
         ROW_FILE,
         coverage_record.RUN_FILE,
     }
@@ -290,8 +297,8 @@ def test_the_fold_of_the_legs_file_refuses_two_platforms_scopes_packages_or_clos
     # Refusals first, each naming what differs.
     base, top = _packages(work)
     del base, top
-    with pytest.raises(ValueError, match="no shard left its coverage file"):
-        coverage_record.fold_leg([])
+    with pytest.raises(ValueError, match="no shard left its part bundle"):
+        fold([])
     shard = {
         "leg": f"{LEG}-1of2",
         "scope": "full",
@@ -302,18 +309,18 @@ def test_the_fold_of_the_legs_file_refuses_two_platforms_scopes_packages_or_clos
         "facts": {},
     }
     with pytest.raises(ValueError, match="belong to 2 platforms"):
-        coverage_record.fold_leg([shard, {**shard, "leg": "test-macos-3.14-2of2"}])
+        fold([shard, {**shard, "leg": "test-macos-3.14-2of2"}])
     with pytest.raises(ValueError, match=r"different scopes \(affected, full\)"):
-        coverage_record.fold_leg([shard, {**shard, "scope": "affected"}])
+        fold([shard, {**shard, "scope": "affected"}])
     with pytest.raises(ValueError, match=r"different packages \(none; packages/top\)"):
-        coverage_record.fold_leg([shard, {**shard, "packages": ["packages/top"]}])
+        fold([shard, {**shard, "packages": ["packages/top"]}])
     moved = coverage_record.unit_fields(_unit("packages/base", closure="b" * 64))
     with pytest.raises(
         ValueError,
         match=rf"packages/base is measured at closure {'a' * 12} by one shard and"
         rf" {'b' * 12} by another",
     ):
-        coverage_record.fold_leg([shard, {**shard, "units": {"packages/base": moved}}])
+        fold([shard, {**shard, "units": {"packages/base": moved}}])
 
 
 def test_the_fold_concatenates_the_shards_parts_per_unit_under_the_platform_leg(
@@ -341,7 +348,7 @@ def test_the_fold_concatenates_the_shards_parts_per_unit_under_the_platform_leg(
         },
         "facts": coverage_record.units_facts([second, top]),
     }
-    folded = coverage_record.fold_leg([one, two])
+    folded = fold([one, two])
     # The platform leg, the one scope and packages, every unit any shard
     # measured, its parts in shard order; a unit one shard measured is
     # measured.
@@ -360,19 +367,6 @@ def test_the_fold_concatenates_the_shards_parts_per_unit_under_the_platform_leg(
         folded["units"]["packages/base"], facts=folded["facts"]
     )
     assert why == "" and unit is not None and len(unit.parts) == 2
-    # The answer to the fold query names the leg's file.
-    assert coverage_record.folders(work) == {
-        coverage_record.RUN_FILE: coverage_record.fold_leg
-    }
-
-
-def test_the_fold_query_is_answered_while_coverage_is_listed(tmp_path: Path) -> None:
-    from livery.workshop import Query, answer
-
-    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["coverage"]\n')
-    query: Query[dict[str, object]] = Query("ci.fold")
-    folders = answer(tmp_path, query)
-    assert folders == {coverage_record.RUN_FILE: coverage_record.fold_leg}
 
 
 def test_the_puts_refuse_outside_ci(
@@ -467,10 +461,6 @@ def test_an_absent_record_is_no_units_and_an_unreachable_store_names_its_reason(
 
 
 def test_a_shards_label_reads_its_platforms_record(work: Path) -> None:
-    from dataclasses import replace
-
-    from livery.extensions.coverage._leg import unrecorded
-
     base, top = _packages(work)
     key = coverage_record.closure_id(work, (base, top), base)
     fresh = {"packages/base": _unit("packages/base", closure=key)}
@@ -483,15 +473,12 @@ def test_a_shards_label_reads_its_platforms_record(work: Path) -> None:
     held = coverage_record.recorded(work, leg=f"{LEG}-2of2")
     assert not held.failed and held.units == fresh
     assert held == coverage_record.recorded(work, leg=LEG)
-    shard = replace(RUN, leg=f"{LEG}-2of2")
-    assert unrecorded(work, shard, (base, top), (base,), bases=("main",)) == ()
+    assert missing_parts(work, (base, top), (base,), leg=f"{LEG}-2of2") == ()
 
 
 def test_a_row_of_the_old_schema_is_a_miss_and_the_unit_is_measured_afresh(
-    work: Path, capsys: pytest.CaptureFixture[str]
+    work: Path,
 ) -> None:
-    from livery.extensions.coverage._leg import unrecorded
-
     base, top = _packages(work)
     key = coverage_record.closure_id(work, (base, top), base)
     # Rows of arcs, written before the record held parts: the current
@@ -515,12 +502,8 @@ def test_a_row_of_the_old_schema_is_a_miss_and_the_unit_is_measured_afresh(
     # lets it go, and the union never carries it.
     assert held.expired(datetime.now(UTC)) == [f"packages-base.{key}.json"]
     assert held.at("packages/base", key) is None
-    # The leg asks the record and finds no measurement: the suite runs.
-    assert unrecorded(work, RUN, (base, top), (base,), bases=("main",)) == (base,)
-    assert (
-        "coverage store: packages/base runs, nothing to reuse (on this leg main's"
-        " record holds no measurement of it)" in capsys.readouterr().out
-    )
+    # The decision finds no part it can read: the suite runs.
+    assert missing_parts(work, (base, top), (base,), leg=LEG) == (base,)
     # The first write of the new schema replaces the row by name and
     # lets the kept one go.
     fresh = {"packages/base": _unit("packages/base", closure=key)}
@@ -614,14 +597,14 @@ def test_a_per_run_ref_without_the_file_or_with_a_foreign_one_is_named(
     assert why == "" and len(legs) == 1
     assert legs[0].key == slug and legs[0].units == {}
     assert legs[0].why == f"{RUN_LEGS}/{slug} carries no {coverage_record.RUN_FILE}"
-    (leg_dir / coverage_record.RUN_FILE).write_text(
-        json.dumps({"schema": 99}), encoding="utf-8"
-    )
-    legs, _why = coverage_record.run_legs(work, RUN)
-    assert (
-        legs[0].why.startswith(f"{RUN_LEGS}/{slug}/{coverage_record.RUN_FILE}")
-        and "schema 99" in legs[0].why
-    )
+    named = f"{RUN_LEGS}/{slug}/{coverage_record.RUN_FILE}"
+    for content, said in (
+        (cbor.encode(["units"]), f"{named} is not a CBOR map"),
+        (b"{}", f"{named} does not parse"),
+    ):
+        (leg_dir / coverage_record.RUN_FILE).write_bytes(content)
+        legs, _why = coverage_record.run_legs(work, RUN)
+        assert legs[0].why.startswith(said) and legs[0].units == {}
 
 
 def test_the_closure_id_refuses_a_directory_head_lacks(work: Path) -> None:
@@ -726,7 +709,7 @@ def test_a_legs_lines_ride_its_per_run_ref_and_go_with_it(work: Path) -> None:
     )
     assert why == ""
     leg_dir = work / _metrics.RUN_LEGS / git.slug(LEG)
-    assert {p.name for p in leg_dir.glob("*.json")} == {coverage_record.RUN_FILE}
+    assert {p.name for p in leg_dir.iterdir()} == {coverage_record.RUN_FILE}
     legs, why = coverage_record.run_legs(work, RUN)
     assert why == "" and len(legs) == 1
     leg = legs[0]
@@ -1165,7 +1148,7 @@ def test_a_legs_file_without_a_units_table_or_with_a_row_that_is_no_unit_holds_n
 
     for units in (["packages/base"], {"packages/base": {"unit": "packages/base"}}):
         row = {"leg": LEG, "scope": "full", "units": units}
-        write_leg_bundle(work, LEG, {coverage_record.RUN_FILE: row})
+        write_run_file(write_leg_bundle(work, LEG, {}), row)
         legs, why = coverage_record.run_legs(work, RUN)
         assert why == ""
         assert [(leg.label, leg.scope, leg.units, leg.why) for leg in legs] == [
@@ -1647,51 +1630,6 @@ def test_recorded_before_bound_replays_snapshot_across_concurrent_writes(
     assert naive_snap.units["packages/moved"].closure == c0
     assert "packages/naive" in naive_snap.units
     assert "packages/badstamp" not in naive_snap.units
-
-
-def test_unrecorded_bounds_sharded_leg_reads_by_checkout_time(
-    work: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from livery.extensions.coverage import _leg
-    from livery.workshop import checkout_time
-
-    base, top = _packages(work)
-    seen: list[datetime | None] = []
-    real_recorded = coverage_record.recorded
-
-    def spy_recorded(
-        root: Path,
-        *,
-        leg: str,
-        base: str = coverage_record.MAIN,
-        before: datetime | None = None,
-    ) -> coverage_record.Record:
-        seen.append(before)
-        return real_recorded(root, leg=leg, base=base, before=before)
-
-    monkeypatch.setattr(coverage_record, "recorded", spy_recorded)
-
-    unsharded = _ci_context.RunContext(
-        "github", "10", "pull_request", "refs/pull/1/merge", leg=LEG
-    )
-    _leg.unrecorded(work, unsharded, (base, top), (base,), bases=("main",))
-    assert seen == [None]
-
-    seen.clear()
-    sharded = _ci_context.RunContext(
-        "github",
-        "10",
-        "pull_request",
-        "refs/pull/1/merge",
-        leg=f"{LEG}-1of3",
-    )
-    _leg.unrecorded(work, sharded, (base, top), (base,), bases=("main",))
-    assert seen == [checkout_time(work)]
-
-    # Outside a git repository, checkout_time fails and the read falls open.
-    seen.clear()
-    _leg.unrecorded(work.parent, sharded, (base, top), (base,), bases=("main",))
-    assert seen == [None]
 
 
 def test_warm_kept_batch_preloads_kept_rows_and_handles_store_failures(

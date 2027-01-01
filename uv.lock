@@ -1591,6 +1591,7 @@ dependencies = [
     { name = "livery-footman" },
     { name = "livery-git" },
     { name = "livery-workshop" },
+    { name = "livery-workshop-sdk" },
     { name = "pygments" },
 ]
 
@@ -1603,6 +1604,7 @@ test = [
     { name = "livery-extensions-pytest" },
     { name = "livery-extensions-python" },
     { name = "livery-forge" },
+    { name = "livery-strongroom" },
 ]
 
 [package.dev-dependencies]
@@ -1621,7 +1623,9 @@ requires-dist = [
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", marker = "extra == 'test'", editable = "packages/forge" },
     { name = "livery-git", editable = "packages/git" },
+    { name = "livery-strongroom", marker = "extra == 'test'", editable = "packages/strongroom" },
     { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
     { name = "pygments", specifier = ">=2.21.0" },
     { name = "types-pygments", marker = "extra == 'dev'" },
 ]
@@ -2099,6 +2103,7 @@ version = "0.9.0"
 source = { editable = "packages/extensions/pytest" }
 dependencies = [
     { name = "livery-workshop" },
+    { name = "livery-workshop-sdk" },
 ]
 
 [package.optional-dependencies]
@@ -2127,6 +2132,7 @@ requires-dist = [
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-git", marker = "extra == 'test'", editable = "packages/git" },
     { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
     { name = "pytest", marker = "extra == 'examples'", specifier = ">=8.0" },
 ]
 provides-extras = ["coverage", "examples", "test"]

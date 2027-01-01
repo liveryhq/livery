@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from livery.extensions.pytest import _slice as pytest_slice
-from livery.extensions.pytest import _steps as pytest_steps
 from livery.extensions.python import _backend as _python
 from livery.workshop import (
     LOCAL_RUNNER_VARIABLE,
@@ -19,6 +18,7 @@ from livery.workshop import (
 )
 from livery.workshop import _steps as registry
 from livery.workshop._packages import TestRoute
+from livery.workshop._sdk_host import invoke_step_body
 
 Call = tuple[tuple[str, ...], dict[str, object]]
 
@@ -31,6 +31,13 @@ def _watch(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
 
     monkeypatch.setattr(_python, "run_test", run_test)
     return calls
+
+
+def _run_step(ctx: PhaseContext) -> None:
+    record = registry.step_for("test.pytest")
+    invoke_step_body(
+        replace(ctx, step=record.name, phase=record.phase), record, record.run
+    )
 
 
 def _make_routed_workspace(
@@ -117,9 +124,9 @@ def test_judge_test_unsharded_filters_by_ci_leg_and_omits_empty_package(
     ci_linux = RunContext(
         "github", "1", "pull_request", "refs/pull/1/merge", leg="check-linux-3.14"
     )
-    monkeypatch.setattr("livery.extensions.pytest._slice.ci_run", lambda: ci_linux)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: ci_linux)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: ci_linux)
-    pytest_steps.judge_test(PhaseContext(root=root, packages=(pkg,)))
+    _run_step(PhaseContext(root=root, packages=(pkg,)))
     assert len(calls) == 1
     assert calls[0][1]["selection"] == {
         "packages/ml": ("packages/ml/tests/test_cpu.py",)
@@ -130,9 +137,9 @@ def test_judge_test_unsharded_filters_by_ci_leg_and_omits_empty_package(
     ci_gpu = RunContext(
         "github", "1", "pull_request", "refs/pull/1/merge", leg="check-linux-gpu-3.14"
     )
-    monkeypatch.setattr("livery.extensions.pytest._slice.ci_run", lambda: ci_gpu)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: ci_gpu)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: ci_gpu)
-    pytest_steps.judge_test(PhaseContext(root=root, packages=(pkg,)))
+    _run_step(PhaseContext(root=root, packages=(pkg,)))
     assert len(calls) == 1
     assert calls[0][1]["selection"] == {
         "packages/ml": ("packages/ml/tests/gpu/test_cuda.py",)
@@ -140,7 +147,7 @@ def test_judge_test_unsharded_filters_by_ci_leg_and_omits_empty_package(
 
     # 3. CI run with ctx.tests still enforces route filtering!
     calls.clear()
-    pytest_steps.judge_test(
+    _run_step(
         PhaseContext(
             root=root,
             packages=(pkg,),
@@ -162,18 +169,20 @@ def test_judge_test_unsharded_filters_by_ci_leg_and_omits_empty_package(
         tmp_path / "only_gpu", with_cpu=False, with_gpu=True, with_coreml=False
     )
     calls.clear()
-    monkeypatch.setattr("livery.extensions.pytest._slice.ci_run", lambda: ci_linux)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: ci_linux)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: ci_linux)
-    pytest_steps.judge_test(PhaseContext(root=root2, packages=(gpu_only,)))
+    _run_step(PhaseContext(root=root2, packages=(gpu_only,)))
     assert calls == []
 
     # And on check-linux-gpu-3.14, zero files are skipped so it runs cleanly!
-    monkeypatch.setattr("livery.extensions.pytest._slice.ci_run", lambda: ci_gpu)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: ci_gpu)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: ci_gpu)
-    pytest_steps.judge_test(PhaseContext(root=root2, packages=(gpu_only,)))
+    _run_step(PhaseContext(root=root2, packages=(gpu_only,)))
     assert len(calls) == 1
     assert calls[0][1]["packages"] == (gpu_only,)
-    assert calls[0][1]["selection"] == {}
+    assert calls[0][1]["selection"] == {
+        gpu_only.path: (f"{gpu_only.path}/tests/gpu/test_cuda.py",)
+    }
 
 
 def test_judge_test_sharded_partitions_only_leg_routed_files(
@@ -192,23 +201,23 @@ def test_judge_test_sharded_partitions_only_leg_routed_files(
         "refs/pull/1/merge",
         leg="check-linux-gpu-3.14-1of2",
     )
-    monkeypatch.setattr("livery.extensions.pytest._slice.ci_run", lambda: ci_gpu)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: ci_gpu)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: ci_gpu)
     monkeypatch.setattr(
-        "livery.extensions.pytest._slice.checkout_time",
+        "livery.workshop._shard.checkout_time",
         lambda _r: datetime(2026, 12, 12, tzinfo=UTC),
     )
     monkeypatch.setattr(
-        "livery.extensions.pytest._slice.read_durations",
+        "livery.workshop._shard.read_durations",
         lambda _r, _leg, before=None: ({}, 0.0, ("r1",), ""),
     )
     recorded: list[tuple[str, ...]] = []
     monkeypatch.setattr(
-        "livery.extensions.pytest._slice.leave_shard",
+        "livery.workshop._shard.leave_shard",
         lambda _r, **kw: recorded.append(tuple(kw["items"])),
     )
 
-    pytest_steps.judge_test(PhaseContext(root=root, packages=(pkg,), shard=Shard(1, 2)))
+    _run_step(PhaseContext(root=root, packages=(pkg,), shard=Shard(1, 2)))
     assert len(calls) == 1
     assert calls[0][1]["selection"] == {
         "packages/ml": ("packages/ml/tests/gpu/test_cuda.py",)
@@ -226,7 +235,7 @@ def test_local_route_skip_notice_fm_runner_opt_in_and_explicit_cli_override(
     del registered
     root, pkg = _make_routed_workspace(tmp_path)
     calls = _watch(monkeypatch)
-    monkeypatch.setattr("livery.extensions.pytest._slice.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: None)
     monkeypatch.delenv(LOCAL_RUNNER_VARIABLE, raising=False)
     monkeypatch.setattr(
@@ -235,7 +244,7 @@ def test_local_route_skip_notice_fm_runner_opt_in_and_explicit_cli_override(
     )
 
     # 1. Local default on Linux: skips gpu (optional) and coreml (macos), prints notice.
-    pytest_steps.judge_test(PhaseContext(root=root, packages=(pkg,)))
+    _run_step(PhaseContext(root=root, packages=(pkg,)))
     out = capsys.readouterr().out
     assert len(calls) == 1
     assert calls[0][1]["selection"] == {
@@ -246,7 +255,7 @@ def test_local_route_skip_notice_fm_runner_opt_in_and_explicit_cli_override(
     # 2. Local with FM_RUNNER=linux-gpu: runs ONLY gpu/test_cuda.py.
     calls.clear()
     monkeypatch.setenv(LOCAL_RUNNER_VARIABLE, "linux-gpu")
-    pytest_steps.judge_test(PhaseContext(root=root, packages=(pkg,)))
+    _run_step(PhaseContext(root=root, packages=(pkg,)))
     assert len(calls) == 1
     assert calls[0][1]["selection"] == {
         "packages/ml": ("packages/ml/tests/gpu/test_cuda.py",)
@@ -255,7 +264,7 @@ def test_local_route_skip_notice_fm_runner_opt_in_and_explicit_cli_override(
     # 3. Local with explicit ctx.tests path does NOT drop the requested GPU test.
     calls.clear()
     monkeypatch.delenv(LOCAL_RUNNER_VARIABLE, raising=False)
-    pytest_steps.judge_test(
+    _run_step(
         PhaseContext(
             root=root,
             packages=(pkg,),
@@ -273,7 +282,7 @@ def test_local_route_skip_notice_fm_runner_opt_in_and_explicit_cli_override(
         tmp_path / "cli_gpu", with_cpu=False, with_gpu=True, with_coreml=False
     )
     calls.clear()
-    pytest_steps.judge_test(
+    _run_step(
         PhaseContext(
             root=root2,
             packages=(gpu_only,),
@@ -283,9 +292,11 @@ def test_local_route_skip_notice_fm_runner_opt_in_and_explicit_cli_override(
     assert len(calls) == 1
     assert calls[0][1]["packages"] == (gpu_only,)
 
-    # 5. Non-existent positional args and empty file tuples keep branches covered.
-    assert pytest_slice._has_explicit_args(root, ("-k", "nonexistent_expr")) is False
-    assert pytest_slice.filter_routed_files(PhaseContext(root=root), pkg, ()) == (
-        (),
-        (),
+    # 5. A positional argument that names no file leaves the routes in force.
+    calls.clear()
+    _run_step(
+        PhaseContext(root=root, packages=(pkg,), arguments=("-k", "nonexistent_expr"))
     )
+    assert calls[0][1]["selection"] == {
+        "packages/ml": ("packages/ml/tests/test_cpu.py",)
+    }

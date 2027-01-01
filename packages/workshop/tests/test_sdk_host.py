@@ -327,6 +327,21 @@ def test_a_bound_host_sees_a_package_added_between_two_answers(tmp_path: Path) -
         assert sdk.answer("workshop.package", "packages/beta")["name"] == "beta"
 
 
+@pytest.mark.parametrize("family", ["workshop.unit-ops", "workshop.parts"])
+def test_an_unknown_host_operation_refuses_without_its_payload(
+    tmp_path: Path, family: str
+) -> None:
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n', encoding="utf-8"
+    )
+    with (
+        _sdk_host.bind_workshop_host(tmp_path),
+        pytest.raises(SdkError, match=f"unknown {family} operation 'nothing'") as no,
+    ):
+        sdk.answer(f"{family}:nothing", payload={"env": {"TOKEN": "s3cret"}})
+    assert "s3cret" not in str(no.value)
+
+
 def test_a_query_discovers_once_however_many_packages_it_asks_about(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

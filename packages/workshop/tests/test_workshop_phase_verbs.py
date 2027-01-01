@@ -92,8 +92,7 @@ def test_a_flag_no_verb_offers_refuses(registry: None) -> None:
     with pytest.raises(
         _FAILURES,
         match=re.escape(
-            "step 'lint.odd' reads verbose, which no verb offers; the flags are"
-            " trigger, shard"
+            "step 'lint.odd' reads verbose, which no verb offers; the flags are trigger"
         ),
     ):
         register_step(StepRecord("odd", "lint", _idle, flags=("verbose",)))
@@ -400,12 +399,33 @@ def test_a_verb_offers_the_shard_where_a_step_reads_it(
         del names, paths
         calls.append(flags)
 
+    from livery.workshop._steps import UNIT
+
     monkeypatch.setattr(_quality, "run_steps", run_steps)
-    register_step(StepRecord("alone", "probe", _idle, flags=("shard",)))
-    register_step(StepRecord("pointed", "probe", _idle, flags=("trigger", "shard")))
-    register_step(StepRecord("fixed", "probe", _idle, fix=_idle, flags=("shard",)))
+    register_step(StepRecord("alone", "probe", _idle, scope=UNIT, units=lambda _s: ()))
     register_step(
-        StepRecord("whole", "probe", _idle, fix=_idle, flags=("trigger", "shard"))
+        StepRecord(
+            "pointed",
+            "probe",
+            _idle,
+            scope=UNIT,
+            units=lambda _s: (),
+            flags=("trigger",),
+        )
+    )
+    register_step(
+        StepRecord("fixed", "probe", _idle, fix=_idle, scope=UNIT, units=lambda _s: ())
+    )
+    register_step(
+        StepRecord(
+            "whole",
+            "probe",
+            _idle,
+            fix=_idle,
+            scope=UNIT,
+            units=lambda _s: (),
+            flags=("trigger",),
+        )
     )
     register_step(StepRecord("plain", "probe", _idle, fix=_idle))
     root = Group("root")

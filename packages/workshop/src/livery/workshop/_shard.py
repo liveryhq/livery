@@ -15,14 +15,14 @@ seconds, the first shard's sum starting at the head, so every shard of
 a run computes the same partition from the same set, the same
 durations and the same head, and every item lands in exactly one
 shard. The durations and the head are the medians
-[livery.workshop.read_durations][] takes over the newest rows of the
+[livery.workshop._shard.read_durations][] takes over the newest rows of the
 platform leg's series in the [livery.workshop._shard.DURATIONS][] family,
 bounded by the checkout's committer time
 ([livery.workshop.checkout_time][]) so a row written while the run is
 in flight reaches no shard. A shard leaves what it partitioned in
 `SHARD_FILE`, under the checkout's ``.workshop/`` directory
-([livery.workshop.leave_shard][]), and the gate job reads it back
-([livery.workshop.read_shard][]) to prove the shards of a platform
+([livery.workshop._shard.leave_shard][]), and the gate job reads it back
+([livery.workshop._shard.read_shard][]) to prove the shards of a platform
 partitioned one set from one row.
 """
 
@@ -381,7 +381,7 @@ class ShardMarker:
     Attributes:
         shard: The shard the leg ran as.
         digest: The digest of the set it partitioned,
-            [livery.workshop.files_digest][] of every item of every
+            [livery.workshop._shard.files_digest][] of every item of every
             shard.
         items: The items this shard ran, in packing order; pytest's
             are test files.

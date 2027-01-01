@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from livery.extensions.coverage._readings import line_counts as line_counts
     from livery.extensions.coverage._readings import relativise as relativise
     from livery.extensions.coverage._readings import remove_parts as remove_parts
+    from livery.extensions.coverage._readings import stored_part as stored_part
     from livery.extensions.coverage._readings import within as within
     from livery.extensions.coverage._readings import write_part as write_part
 
@@ -56,6 +57,7 @@ __all__ = [
     "line_counts",
     "relativise",
     "remove_parts",
+    "stored_part",
     "within",
     "write_part",
 ]
@@ -78,6 +80,7 @@ _EXPORTS: dict[str, str] = {
     "line_counts": "livery.extensions.coverage._readings",
     "relativise": "livery.extensions.coverage._readings",
     "remove_parts": "livery.extensions.coverage._readings",
+    "stored_part": "livery.extensions.coverage._readings",
     "within": "livery.extensions.coverage._readings",
     "write_part": "livery.extensions.coverage._readings",
 }

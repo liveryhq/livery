@@ -139,14 +139,13 @@ def test_shadow_item_selection_runs_all_items_and_records_measures(
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: run1)
     monkeypatch.setattr(_runner, "ci_run", lambda: run1)
 
-    from livery.workshop import ItemSelection
+    from livery.workshop._proved import ItemSelection
 
     # Refusal / fallback first: shadow lookup failure and measure write failure
     # never abort the test run; every item still executes.
     with monkeypatch.context() as mp:
         mp.setattr(
-            _runner,
-            "shadow_select_items",
+            "livery.workshop._proved.shadow_select_items",
             lambda root, its, **kw: (
                 ItemSelection(
                     selected=tuple(its),
@@ -170,8 +169,7 @@ def test_shadow_item_selection_runs_all_items_and_records_measures(
 
     with monkeypatch.context() as mp:
         mp.setattr(
-            _runner,
-            "record_selection_measure",
+            "livery.workshop._proved.record_selection_measure",
             lambda *a, **kw: "measures write refused",
         )
         outcomes_mfail = _runner.run_items(

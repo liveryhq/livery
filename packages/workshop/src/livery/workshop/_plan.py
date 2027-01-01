@@ -77,6 +77,7 @@ from livery.workshop._proved import (
     _installed_distributions,
     _known_runners_for_root,
     active_escaped_packages,
+    active_required_part_namespaces,
     affected_recorded_items,
     current_platform,
     decide_units,
@@ -93,7 +94,6 @@ from livery.workshop._proved import (
     unit_id,
 )
 from livery.workshop._pythons import gate_pythons
-from livery.workshop._queries import LEG_EXTRA_ITEMS, TEST_ITEMS, answer
 from livery.workshop._runners import (
     allowed_runners,
     effective_package_runners,
@@ -1116,6 +1116,12 @@ def _selected_items_for_leg(
                 branch_rows=branch_rows,
                 platform=target_platform,
                 exact_image=False,
+                run=leg_run,
+                store=store,
+                extra_bases=extra_bases,
+                leg=leg,
+                items_by_step=items_by_step,
+                installed_dists=installed_dists,
             )
             skipped_units.update(decision.proved)
             if changed_paths and skipped_units:
@@ -2355,6 +2361,12 @@ def _optional_runner_needed(
                 branch_rows=branch_rows,
                 platform=target_platform,
                 exact_image=False,
+                run=leg_run,
+                store=store,
+                extra_bases=extra_bases,
+                leg=leg,
+                items_by_step=items_by_step,
+                installed_dists=installed_dists,
             )
             if not decision.running:
                 return (
@@ -2509,7 +2521,6 @@ def _evaluate_leg_plan(
     ws_suite: Package | None,
     suites: tuple[Package, ...],
     items_by_step: Mapping[str, Mapping[str, tuple[str, ...]]],
-    extra_item_providers: Mapping[str, Any],
     ci: Mapping[str, Any],
     primary_runner: str,
     policy: RunPolicy,
@@ -2563,6 +2574,7 @@ def _evaluate_leg_plan(
     proving_branch = ""
     candidates: list[tuple[Any, str]] = []
     woke_by_readset: set[str] = set()
+    missing_part_pkgs: set[str] = set()
     readset_store_error = False
 
     if policy.use_proved:
@@ -2596,8 +2608,19 @@ def _evaluate_leg_plan(
                     branch_rows=branch_rows,
                     platform=target_platform,
                     exact_image=False,
+                    run=leg_run,
+                    store=store,
+                    extra_bases=policy.extra_bases,
+                    leg=leg,
+                    items_by_step=items_by_step,
+                    installed_dists=installed_dists,
                 )
                 skipped_units.update(decision.proved)
+                missing_part_pkgs.update(
+                    tgt
+                    for _rec, tgt, why_r in decision.running
+                    if why_r.startswith("missing required part:")
+                )
                 if decision.copied:
                     proving_branch = next(
                         (
@@ -2709,6 +2732,7 @@ def _evaluate_leg_plan(
             if (
                 tgt in target_reach
                 or tgt in woke_by_readset
+                or tgt in missing_part_pkgs
                 or _step_diff_moved_globally(
                     fp_cache, rec, tgt, diff_scope, changed_set, eff_before
                 )
@@ -2870,42 +2894,11 @@ def _evaluate_leg_plan(
                     skipped_fps_by_step[step_name] = step_fps
 
     selected_tuple = tuple(sorted(selected_all))
-    extra_items: set[str] = set()
-    if extra_item_providers and leg_suites and (max_shards > 1 or scope_name != "full"):
-        for provider_name, provider in sorted(extra_item_providers.items()):
-            try:
-                found_extra = provider(
-                    root,
-                    leg=leg,
-                    suites=leg_suites,
-                    selected=frozenset(selected_tuple),
-                    skipped_fingerprints=flat_skipped_fps,
-                    scope=scope_name,
-                    scope_packages=scope_pkgs,
-                    run=active_run,
-                    extra_bases=policy.extra_bases,
-                )
-            except Exception as error:
-                print(
-                    f"  plan: {leg}: extra-items provider {provider_name}"
-                    f" failed ({error})"
-                )
-                continue
-            extra_items.update(item for item in found_extra if item not in selected_all)
-
-    leg_suite_paths = {s.path for s in leg_suites}
-    extra_pkg_paths = extra_items & leg_suite_paths
-    extra_item_paths = extra_items - extra_pkg_paths
-    sizing_items = (
-        tuple(sorted(selected_all | extra_item_paths))
-        if extra_item_paths
-        else selected_tuple
-    )
+    sizing_items = selected_tuple
     sizing_suites = {
         s.path
         for s in leg_suites
-        if s.path in extra_pkg_paths
-        or any(item.startswith(f"{s.path}/") for item in sizing_items)
+        if any(item == s.path or item.startswith(f"{s.path}/") for item in sizing_items)
     }
     tool_pkgs = tuple(sorted(set(scope_pkgs) | sizing_suites))
 
@@ -2977,7 +2970,7 @@ def _evaluate_leg_plan(
         note,
         len(selected_tuple),
         len(leg_all_items),
-        len(extra_items),
+        0,
         tool_pkgs,
     )
 
@@ -3379,23 +3372,25 @@ def plan_run(
         has_split or (bool(opt_runners) and has_test_routes) or policy.use_proved
     )
     if collect_items:
-        listers = answer(ws_root, TEST_ITEMS)
-        for step_name, lister in sorted(listers.items()):
-            by_suite: dict[str, tuple[str, ...]] = {}
-            for suite in suites:
-                found_items = tuple(sorted(lister(suite)))
-                if found_items:
-                    by_suite[suite.path] = found_items
-            if by_suite:
-                items_by_step[step_name] = by_suite
+        from livery.workshop._sdk_host import discover_step_units_map
 
+        discovered_map = discover_step_units_map(ws_root, suites, phase="test")
+        for step_name, by_suite in sorted(discovered_map.items()):
+            sub_items = {
+                sp: tuple(sorted(it for it in items if it != sp))
+                for sp, items in by_suite.items()
+            }
+            sub_items = {sp: items for sp, items in sub_items.items() if items}
+            if sub_items:
+                items_by_step[step_name] = sub_items
+
+    active_part_ns = (
+        tuple(sorted(active_required_part_namespaces(ws_root)))
+        if policy.use_proved
+        else ()
+    )
     needs_snapshot = (
         bool(opt_runners) or policy.use_proved or (has_split and bool(items_by_step))
-    )
-    extra_item_providers = (
-        answer(ws_root, LEG_EXTRA_ITEMS)
-        if (has_split and items_by_step) or policy.use_proved
-        else {}
     )
     snapshot_ctx = (
         git.remote_snapshot(
@@ -3405,7 +3400,7 @@ def plan_run(
                 versions,
                 run,
                 extra_bases=policy.extra_bases,
-                extra_part_namespaces=tuple(sorted(extra_item_providers)),
+                extra_part_namespaces=active_part_ns,
             ),
         )
         if needs_snapshot
@@ -3528,7 +3523,6 @@ def plan_run(
                 ws_suite=ws_suite,
                 suites=suites,
                 items_by_step=items_by_step,
-                extra_item_providers=extra_item_providers,
                 ci=ci,
                 primary_runner=primary_runner,
                 policy=policy,

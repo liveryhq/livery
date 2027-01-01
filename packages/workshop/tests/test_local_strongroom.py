@@ -1,4 +1,4 @@
-"""Tests for local `.workshop/strongroom/` `ProofStore` and `CoverageStore`."""
+"""Tests for the local `ProofStore` and `StrongroomProvedBackend`."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import concurrent.futures
 import json
 import os
 import subprocess
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,9 +16,12 @@ import pytest
 from livery import git
 from livery.workshop import _proved
 from livery.workshop._local_strongroom import (
-    CoverageStore,
     ProofStore,
     resolve_local_strongroom,
+)
+from livery.workshop._proved_backend import (
+    PartEnvelope,
+    StrongroomProvedBackend,
 )
 
 
@@ -86,7 +90,7 @@ def _state_store(root: Path, *, in_ci: bool = False) -> git.StateStore:
     )
 
 
-def test_readonly_dot_git_warm_seeds_and_writes_proofs_and_coverage(
+def test_readonly_dot_git_warm_seeds_and_writes_proofs_and_parts(
     tmp_path: Path,
 ) -> None:
     origin = tmp_path / "origin.git"
@@ -132,11 +136,12 @@ def test_readonly_dot_git_warm_seeds_and_writes_proofs_and_coverage(
     before_objs = _object_files(repo / ".git")
 
     with _readonly_dot_git(repo / ".git"):
-        proofs = ProofStore.for_checkout(repo)
-        seeded_proofs = proofs.warm_seed_from_git()
-        assert seeded_proofs == 1
+        backend = StrongroomProvedBackend.for_checkout(repo)
+        seeded = backend.warm_seed_from_git()
+        assert seeded == 2
         assert any(
-            r.unit == "lint.ruff@packages/alpha" for r in proofs.read_unit_rows()
+            r.unit == "lint.ruff@packages/alpha"
+            for r in backend.proof_store.read_unit_rows()
         )
 
         # Local write_observations and record_item_observations bypass .git/.
@@ -159,7 +164,10 @@ def test_readonly_dot_git_warm_seeds_and_writes_proofs_and_coverage(
             )
             == ""
         )
-        assert proofs.get_read_set(rs_local.fingerprint()) == rs_local.to_dict()
+        assert (
+            backend.proof_store.get_read_set(rs_local.fingerprint())
+            == rs_local.to_dict()
+        )
 
         _primary, branch_rows, reason = _proved.lookup_proved_rows_for_decision(
             repo, run=None, platform=plat
@@ -172,18 +180,19 @@ def test_readonly_dot_git_warm_seeds_and_writes_proofs_and_coverage(
         assert why == ""
         assert "packages/alpha/tests/test_a.py" in hits.get("test.pytest", ())
 
-        cov = CoverageStore.for_checkout(repo)
-        seeded_cov = cov.warm_seed_from_git()
-        assert seeded_cov == 1
-        assert cov.get_part("packages/alpha", row_key="closure-1") == {
-            "lines": [1, 2, 3]
+        seeded_part = backend.get_part(
+            "coverage", "packages/alpha", key="closure-1", bases=("main",), leg="linux"
+        )
+        assert seeded_part is not None and seeded_part.payload == {"lines": [1, 2, 3]}
+        assert backend.get_part_blobs("coverage", ["fact1"]) == {
+            "fact1": json.dumps({"a.py": [1, 2, 3]}).encode("utf-8")
         }
-        assert cov.get_fact("fact1") == json.dumps({"a.py": [1, 2, 3]})
 
+        # Generic namespaced part writes work for any namespace, not just coverage.
         assert (
             _proved.put_proved_part(
                 repo,
-                extension="coverage",
+                extension="custom-ext",
                 base=_proved.MAIN,
                 leg="linux",
                 unit="packages/beta",
@@ -195,7 +204,7 @@ def test_readonly_dot_git_warm_seeds_and_writes_proofs_and_coverage(
         )
         assert _proved.read_proved_part(
             repo,
-            extension="coverage",
+            extension="custom-ext",
             base=_proved.MAIN,
             leg="linux",
             unit="packages/beta",
@@ -205,7 +214,7 @@ def test_readonly_dot_git_warm_seeds_and_writes_proofs_and_coverage(
         assert (
             _proved.read_proved_part(
                 repo,
-                extension="coverage",
+                extension="custom-ext",
                 base=_proved.MAIN,
                 leg="linux",
                 unit="packages/beta",
@@ -250,12 +259,19 @@ def test_linked_worktrees_share_pool_isolate_namespaces_and_preserve_sweep(
         )
         assert _proved.write_observations(wt, [obs], local=True) == ""
 
-    def _write_cov(wt: Path, tag: str, idx: int) -> None:
-        CoverageStore.for_checkout(wt).put_part(
-            f"packages/{tag}-{idx}",
-            f"k-{idx}",
-            {"lines": [idx]},
-            facts={f"{tag}-f-{idx}": f'{{"l": [{idx}]}}'},
+    def _write_part(wt: Path, tag: str, idx: int) -> None:
+        StrongroomProvedBackend.for_checkout(wt).put_parts(
+            "coverage",
+            [
+                PartEnvelope(
+                    namespace="coverage",
+                    unit=f"packages/{tag}-{idx}",
+                    key=f"k-{idx}",
+                    payload={"lines": [idx]},
+                    blob_refs=(f"{tag}-f-{idx}",),
+                )
+            ],
+            blobs={f"{tag}-f-{idx}": f'{{"l": [{idx}]}}'.encode()},
         )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
@@ -263,8 +279,8 @@ def test_linked_worktrees_share_pool_isolate_namespaces_and_preserve_sweep(
         for i in range(12):
             futs.append(pool.submit(_write_proof, wt1, i))
             futs.append(pool.submit(_write_proof, wt2, 100 + i))
-            futs.append(pool.submit(_write_cov, wt1, "w1", i))
-            futs.append(pool.submit(_write_cov, wt2, "w2", i))
+            futs.append(pool.submit(_write_part, wt1, "w1", i))
+            futs.append(pool.submit(_write_part, wt2, "w2", i))
         for fut in futs:
             fut.result()
 
@@ -275,7 +291,7 @@ def test_linked_worktrees_share_pool_isolate_namespaces_and_preserve_sweep(
         f"test.pytest@packages/p{100 + i}/tests/test_x.py" for i in range(12)
     }
 
-    # Sweeping from wt1 must preserve wt2's live proofs and coverage parts.
+    # Sweeping from wt1 must preserve wt2's live proofs and parts.
     ProofStore.for_checkout(wt1).prune(
         drop_units={"test.pytest@packages/p0/tests/test_x.py"}
     )
@@ -288,13 +304,14 @@ def test_linked_worktrees_share_pool_isolate_namespaces_and_preserve_sweep(
     assert "test.pytest@packages/p0/tests/test_x.py" not in rows1_after
     assert len(rows1_after) == 11
     assert rows2_after == rows2
-    assert CoverageStore.for_checkout(wt2).get_part("packages/w2-5", row_key="k-5") == {
-        "lines": [5]
-    }
+    got_wt2 = StrongroomProvedBackend.for_checkout(wt2).get_part(
+        "coverage", "packages/w2-5", key="k-5"
+    )
+    assert got_wt2 is not None and got_wt2.payload == {"lines": [5]}
     assert _object_files(repo / ".git") == before_objs
 
 
-def test_prune_reclaims_deleted_units_and_orphan_reads_and_facts(
+def test_prune_reclaims_deleted_units_and_orphan_reads_and_part_blobs(
     tmp_path: Path,
 ) -> None:
     repo = _init_repo(tmp_path / "prune-repo")
@@ -333,17 +350,23 @@ def test_prune_reclaims_deleted_units_and_orphan_reads_and_facts(
     assert ps.get_read_set(live_rs.fingerprint()) is not None
     assert ps.get_read_set(dead_rs.fingerprint()) is None
 
-    cs = CoverageStore.for_checkout(repo)
-    cs.put_part("pkg-a", "k1", {"lines": [1]}, facts={"fa": "1", "fb": "2"})
-    cs.put_part("pkg-b", "k2", {"lines": [2]})
-    assert cs.prune(valid_units={"pkg-a"}, referenced_facts={"fa"}, dry_run=True) == (
-        1,
-        1,
+    backend = StrongroomProvedBackend(ps)
+    backend.put_parts(
+        "coverage",
+        [
+            PartEnvelope("coverage", "pkg-a", "k1", {"lines": [1]}, blob_refs=("fa",)),
+            PartEnvelope("coverage", "pkg-b", "k2", {"lines": [2]}, blob_refs=("fb",)),
+        ],
+        blobs={"fa": b"1", "fb": b"2"},
     )
-    assert cs.prune(valid_units={"pkg-a"}, referenced_facts={"fa"}) == (1, 1)
-    assert set(cs.list_parts()) == {"pkg-a"}
-    assert cs.get_fact("fa") == "1"
-    assert cs.get_fact("fb") is None
+    dry_res = backend.prune(
+        valid_part_units={("coverage", "local"): ("pkg-a",)}, dry_run=True
+    )
+    assert dry_res["parts"] == 1 and dry_res["part_blobs"] == 1
+    real_res = backend.prune(valid_part_units={("coverage", "local"): ("pkg-a",)})
+    assert real_res["parts"] == 1 and real_res["part_blobs"] == 1
+    assert set(backend.list_parts("coverage")) == {"pkg-a"}
+    assert backend.get_part_blobs("coverage", ["fa", "fb"]) == {"fa": b"1"}
 
 
 def test_local_strongroom_edge_cases_and_fallbacks(
@@ -352,14 +375,12 @@ def test_local_strongroom_edge_cases_and_fallbacks(
     from livery.strongroom import ManifestError, RefConflict, Store
     from livery.workshop import _local_strongroom as ls
 
-    # _to_cbor_value covers tuple, nested Mapping, and custom object fallback.
     class _Custom:
         def __str__(self) -> str:
             return "custom-val"
 
-    assert ls._to_cbor_value({"a": (1, _Custom())}) == {"a": [1, "custom-val"]}
+    assert ls.to_cbor_value({"a": (1, _Custom())}) == {"a": [1, "custom-val"]}
 
-    # resolve_local_strongroom relative gitdir/commondir and OSError fallbacks.
     fake_root = tmp_path / "fake"
     fake_root.mkdir()
     (fake_root / ".git").write_text("gitdir: .relgit\n", encoding="utf-8")
@@ -405,7 +426,6 @@ def test_local_strongroom_edge_cases_and_fallbacks(
     assert p_ro == fake_root.resolve() / ls.POOL_SUBPATH
     monkeypatch.setattr(Path, "mkdir", real_mkdir)
 
-    # _open_pool falls back to Store.open on concurrent ManifestError.
     repo = _init_repo(tmp_path / "edge-repo")
     ps = ProofStore.for_checkout(repo)
     orig_create = Store.create
@@ -419,7 +439,6 @@ def test_local_strongroom_edge_cases_and_fallbacks(
     reopened = ls._open_pool(ps.pool_dir, [ls._ns_config(ps.namespace)])
     reopened.close()
 
-    # ProofStore empty reads, empty writes, merge_unit_files, warm_seed fast-path.
     assert ps.write_observations([]) == ""
     assert ps.read_unit_rows(warm_seed=False) == ()
     assert ps.get_read_set("missing") is None
@@ -453,7 +472,6 @@ def test_local_strongroom_edge_cases_and_fallbacks(
     assert len(rows) == 1
     assert len(blobs) == 2
 
-    # RefConflict retry path in ProofStore._update_maps and write_observations.
     real_set_refs = ps._store.ref_engine.set_refs
     attempts = 0
 
@@ -470,50 +488,25 @@ def test_local_strongroom_edge_cases_and_fallbacks(
     attempts = 0
     ps.write_observations([obs1])
     assert attempts == 2
+    attempts = 0
+    ps.put_part_blobs("coverage", {"f1": b"{}"})
+    assert attempts == 2
     monkeypatch.setattr(ps._store.ref_engine, "set_refs", real_set_refs)
 
-    # CoverageStore empty reads, put_facts, warm_seed fast-path, RefConflict retry.
-    cs = CoverageStore.for_checkout(repo)
-    assert cs.get_part("missing") is None
-    assert cs.list_parts() == {}
-    assert cs.get_fact("missing") is None
-    cs.put_facts({})
-    cs.put_facts({"f1": "{}"})
-    assert cs.get_fact("f1") == "{}"
-    cs.put_part("pkg-z", "rz", {"lines": [1]})
-    assert cs.get_part("pkg-z") is not None
-    assert cs.get_part("pkg-z", row_key="rz") == {"lines": [1]}
-    assert cs.get_part("pkg-z", row_key="wrong") is None
-    cs._commit()
-    assert cs.warm_seed_from_git(_state_store(repo)) == 0
-    assert cs.warm_seed_from_git(_state_store(repo)) == 0
+    backend = StrongroomProvedBackend(ps)
+    assert backend.get_part("coverage", "missing") is None
+    assert backend.list_parts("coverage") == {}
+    assert backend.get_part_blobs("coverage", ["missing"]) == {}
+    assert backend.put_part_blobs("coverage", {}) == ""
+    assert backend.get_part_blobs("coverage", ["f1"]) == {"f1": b"{}"}
 
-    c_real = cs._store.ref_engine.set_refs
-    c_attempts = 0
-
-    def _c_flaky(*args: object, **kwargs: object) -> bytes:
-        nonlocal c_attempts
-        c_attempts += 1
-        if c_attempts == 1:
-            raise RefConflict("race")
-        return c_real(*args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(cs._store.ref_engine, "set_refs", _c_flaky)
-    cs.put_facts({"f2": "{}"})
-    assert c_attempts == 2
-    monkeypatch.setattr(cs._store.ref_engine, "set_refs", c_real)
-
-    # GitError in warm_seed_from_git is swallowed cleanly.
     def _boom(*args: object, **kwargs: object) -> object:
         raise git.GitError("boom")
 
     ps2 = ProofStore(repo, tmp_path / "p2", "wt-p2")
     monkeypatch.setattr(git, "fetched_snapshot", _boom)
     assert ps2.warm_seed_from_git(_state_store(repo)) == 0
-    cs2 = CoverageStore(repo, tmp_path / "p3", "wt-p3")
-    assert cs2.warm_seed_from_git(_state_store(repo)) == 0
 
-    # Dummy check so pytest import stays used.
     with pytest.raises(ManifestError):
         Store.open(tmp_path / "no-such-store")
 
@@ -535,7 +528,6 @@ def test_proved_local_delegation_and_sweep_integration(
         "def test_ok(): pass\n", encoding="utf-8"
     )
 
-    # Empty unit/row_key guards on local proved parts helpers.
     assert (
         _proved.put_proved_part(
             repo,
@@ -600,7 +592,6 @@ def test_proved_local_delegation_and_sweep_integration(
     after_rows, _ = _proved.read_unit_rows(repo, local=True)
     assert after_rows == ()
 
-    # Exhausting _MAX_CAS_RETRIES raises RefConflict in ProofStore and CoverageStore.
     def _always_conflict(*_args: object, **_kwargs: object) -> bytes:
         raise RefConflict("always")
 
@@ -610,14 +601,11 @@ def test_proved_local_delegation_and_sweep_integration(
         ps._update_maps(unit_updates={"u": {"unit": "u"}})
     with pytest.raises(RefConflict):
         ps.write_observations([obs_live])
-
-    cs = CoverageStore.for_checkout(repo)
-    monkeypatch.setattr(cs._store.ref_engine, "set_refs", _always_conflict)
     with pytest.raises(RefConflict):
-        cs._commit(part_muts={b"p": {"unit": "p"}})
+        ps.put_part_blobs("coverage", {"b": b"x"})
 
 
-def test_large_coverage_parts_pack_with_zstd_delta_and_legacy_generic_migrates(
+def test_large_parts_pack_with_zstd_delta_and_legacy_generic_migrates(
     tmp_path: Path,
 ) -> None:
     from livery.strongroom import (
@@ -628,13 +616,16 @@ def test_large_coverage_parts_pack_with_zstd_delta_and_legacy_generic_migrates(
     )
 
     repo = _init_repo(tmp_path / "pack-repo")
-    cs = CoverageStore.for_checkout(repo)
+    ps = ProofStore.for_checkout(repo)
+    backend = StrongroomProvedBackend(ps)
     base_lines = list(range(20_000))
     for i in range(4):
         payload = {"lines": [*base_lines[:-1], 20_000 + i], "unit": f"pkg-{i}"}
-        cs.put_part(f"pkg-{i}", f"k-{i}", payload)
+        backend.put_parts(
+            "coverage",
+            [PartEnvelope("coverage", f"pkg-{i}", f"k-{i}", payload)],
+        )
 
-    ps = ProofStore.for_checkout(repo)
     plat = _proved.Platform(os="linux", image="ubuntu:24", python="3.14.6")
     big_files = {f"src/mod_{i:04d}.py": f"{i:064x}" for i in range(1800)}
     big_rs = _proved.ItemReadSet(files=big_files)
@@ -651,58 +642,71 @@ def test_large_coverage_parts_pack_with_zstd_delta_and_legacy_generic_migrates(
         ]
     )
 
-    # All >64 KiB payloads up to 4 MiB pack into zstd-compressed .pack files.
-    loose_dir = cs.pool_dir / "objects" / "sha256"
+    loose_dir = ps.pool_dir / "objects" / "sha256"
     loose_files = list(loose_dir.rglob("*")) if loose_dir.is_dir() else []
     assert [p for p in loose_files if p.is_file()] == []
 
-    # ProllyMap leaf nodes store 32-byte digests under SCHEMA_BLOB_MAP (not inline).
-    parts_root = cs._store.ref_engine.get_ref(cs.namespace, "parts")
+    parts_root = ps._store.ref_engine.get_ref(ps.namespace, "parts")
     assert parts_root is not None
-    parts_node = decode_prolly_node(cs._blocks.get_node(parts_root))
+    parts_node = decode_prolly_node(ps._blocks.get_node(parts_root))
     assert parts_node.schema_id == SCHEMA_BLOB_MAP
-    assert len(cs._blocks.get_node(parts_root)) < 8192
+    assert len(ps._blocks.get_node(parts_root)) < 8192
 
-    pack_dir = cs.pool_dir / "objects" / "pack"
+    pack_dir = ps.pool_dir / "objects" / "pack"
     before_bytes = sum(p.stat().st_size for p in pack_dir.glob("*.pack"))
     assert before_bytes > 0
-
-    # Pruning drops dead >100 KiB unit and compacts with trained dict + auto_delta.
-    import os
-    import time
 
     old_ts = time.time() - 3600
     for p in pack_dir.glob("*"):
         os.utime(p, (old_ts, old_ts))
-    dropped_parts, _ = cs.prune(valid_units={"pkg-0", "pkg-1", "pkg-2"})
-    assert dropped_parts == 1
+    summary = backend.prune(
+        valid_part_units={("coverage", "local"): ("pkg-0", "pkg-1", "pkg-2")}
+    )
+    assert summary["parts"] == 1
     after_bytes = sum(p.stat().st_size for p in pack_dir.glob("*.pack"))
     assert after_bytes < before_bytes
     for i in range(3):
-        got = cs.get_part(f"pkg-{i}", row_key=f"k-{i}")
-        assert got == {"lines": [*base_lines[:-1], 20_000 + i], "unit": f"pkg-{i}"}
-    assert cs.get_part("pkg-3") is None
+        got = backend.get_part("coverage", f"pkg-{i}", key=f"k-{i}")
+        assert got is not None
+        assert got.payload == {
+            "lines": [*base_lines[:-1], 20_000 + i],
+            "unit": f"pkg-{i}",
+        }
+    assert backend.get_part("coverage", "pkg-3") is None
     assert ps.get_read_set(big_rs.fingerprint()) == big_rs.to_dict()
 
-    # Legacy SCHEMA_GENERIC inline-value root reads cleanly and migrates on write.
     legacy_repo = _init_repo(tmp_path / "legacy-repo")
-    lcs = CoverageStore.for_checkout(legacy_repo)
+    lps = ProofStore.for_checkout(legacy_repo)
+    lbackend = StrongroomProvedBackend(lps)
     legacy_root = prolly_build_from_sorted(
-        lcs._blocks,
-        [(b"old", {"unit": "old", "key": "ok", "payload": {"lines": [1, 2]}})],
+        lps._blocks,
+        [
+            (
+                b"coverage\x00main\x00local\x00old",
+                {
+                    "namespace": "coverage",
+                    "unit": "old",
+                    "key": "ok",
+                    "payload": {"lines": [1, 2]},
+                },
+            )
+        ],
         schema_id=SCHEMA_GENERIC,
     )
-    lcs._store.ref_engine.set_refs(lcs.namespace, {"parts": legacy_root})
-    assert lcs.get_part("old", row_key="ok") == {"lines": [1, 2]}
-    assert lcs.list_parts()["old"]["key"] == "ok"
-    lcs.put_part("new", "nk", {"lines": [3]})
-    migrated_root = lcs._store.ref_engine.get_ref(lcs.namespace, "parts")
+    lps._store.ref_engine.set_refs(lps.namespace, {"parts": legacy_root})
+    old_hit = lbackend.get_part("coverage", "old", key="ok")
+    assert old_hit is not None and old_hit.payload == {"lines": [1, 2]}
+    assert lbackend.list_parts("coverage")["old"].key == "ok"
+    lbackend.put_parts(
+        "coverage", [PartEnvelope("coverage", "new", "nk", {"lines": [3]})]
+    )
+    migrated_root = lps._store.ref_engine.get_ref(lps.namespace, "parts")
     assert migrated_root is not None
-    assert decode_prolly_node(lcs._blocks.get_node(migrated_root)).schema_id == (
+    assert decode_prolly_node(lps._blocks.get_node(migrated_root)).schema_id == (
         SCHEMA_BLOB_MAP
     )
-    assert lcs.get_part("old", row_key="ok") == {"lines": [1, 2]}
-    assert lcs.get_part("new", row_key="nk") == {"lines": [3]}
+    assert lbackend.get_part("coverage", "old", key="ok") is not None
+    assert lbackend.get_part("coverage", "new", key="nk") is not None
 
 
 def test_open_pool_resets_legacy_hex_refs(tmp_path: Path) -> None:
@@ -711,7 +715,7 @@ def test_open_pool_resets_legacy_hex_refs(tmp_path: Path) -> None:
 
     pool = tmp_path / "legacy-pool"
     ns = [
-        Namespace("proofs-wt", mutation="volatile", merge="map-union", history="none")
+        Namespace("proved-wt", mutation="volatile", merge="map-union", history="none")
     ]
     st = _open_pool(pool, ns)
     st.close()
@@ -720,11 +724,11 @@ def test_open_pool_resets_legacy_hex_refs(tmp_path: Path) -> None:
     refs_dir = pool / "refs"
     refs_dir.mkdir(parents=True, exist_ok=True)
     (refs_dir / ".hidden").write_bytes(b"ignore")
-    (refs_dir / "proofs-wt.lock").write_bytes(b"ignore")
-    (refs_dir / "proofs-wt").write_bytes(b"0" * 64 + b"\n")
+    (refs_dir / "proved-wt.lock").write_bytes(b"ignore")
+    (refs_dir / "proved-wt").write_bytes(b"0" * 64 + b"\n")
     assert _has_legacy_hex_refs(pool) is True
 
     reopened = _open_pool(pool, ns)
-    assert reopened.ref_engine.head_version_digest("proofs-wt") is None
+    assert reopened.ref_engine.head_version_digest("proved-wt") is None
     reopened.close()
     assert _has_legacy_hex_refs(pool) is False

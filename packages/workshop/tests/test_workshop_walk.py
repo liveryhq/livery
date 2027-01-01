@@ -90,8 +90,10 @@ def test_a_later_shard_leaves_a_step_without_the_flag_to_the_first(
     # A step that reads the shard runs its share on every shard; one
     # that does not runs whole, so the first shard runs it alone and
     # every other shard says it left it there.
+    from livery.workshop._steps import UNIT
+
     register_step(StepRecord("whole", "lint", _idle))
-    register_step(StepRecord("share", "lint", _idle, flags=("shard",)))
+    register_step(StepRecord("share", "lint", _idle, scope=UNIT, units=lambda _s: ()))
     names = ("lint.whole", "lint.share")
     assert on_this_shard(names, PhaseContext(root=tmp_path, shard=Shard(2, 3))) == (
         "lint.share",

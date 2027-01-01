@@ -12,7 +12,8 @@ import pytest
 
 from livery import git
 from livery.extensions.pytest import _runner
-from livery.workshop import ItemReadSet, RunContext, shadow_select_items
+from livery.workshop import ItemReadSet, RunContext
+from livery.workshop._proved import shadow_select_items
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test",

@@ -10,18 +10,17 @@ listing nothing measures for is dormant and named.
 from __future__ import annotations
 
 import configparser
-import json
 import subprocess
 import sys
 import tomllib
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from livery.extensions.pytest import _slice as pytest_slice
 from livery.extensions.python import _backend as _python
 from livery.workshop import (
     Package,
@@ -30,12 +29,11 @@ from livery.workshop import (
     RunContext,
     Shard,
     answer,
-    files_digest,
     partition,
-    read_shard,
 )
 from livery.workshop import _steps as registry
-from livery.workshop._shard import ONE, ShardMarker
+from livery.workshop._sdk_host import invoke_step_body
+from livery.workshop._shard import ONE, ShardMarker, files_digest, read_shard
 
 if TYPE_CHECKING:
     from livery.workshop._composition import Lookup
@@ -87,6 +85,9 @@ def _member(
         (directory / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
     options: tuple[tuple[str, tuple[tuple[str, object], ...]], ...] = ()
     if serial:
+        (directory / "workshop.toml").write_text(
+            "[phases.test.pytest]\nparallel = false\n"
+        )
         options = (("phases.test.pytest", (("parallel", False),)),)
     return Package(
         directory=directory,
@@ -139,6 +140,14 @@ def _watch_examples(monkeypatch: pytest.MonkeyPatch) -> list[Ran]:
 
     monkeypatch.setattr(_python, "run_examples", run_examples)
     return ran
+
+
+def _run_step(ctx: PhaseContext) -> None:
+    """Run ``test.pytest`` over *ctx* as the gate does: the engine picks its units."""
+    record = registry.step_for("test.pytest")
+    invoke_step_body(
+        replace(ctx, step=record.name, phase=record.phase), record, record.run
+    )
 
 
 def _paths(call: Call) -> tuple[str, ...]:
@@ -520,7 +529,7 @@ def test_with_no_suite_to_run_no_pytest_starts(
     registered: None,
 ) -> None:
     calls = _watch(monkeypatch)
-    registry.step_for("test.pytest").run(PhaseContext(root=tmp_path, packages=()))
+    _run_step(PhaseContext(root=tmp_path, packages=()))
     assert calls == []
     assert "test.pytest: no python package and no workspace tests" in (
         capsys.readouterr().out
@@ -539,8 +548,7 @@ def test_a_root_listing_no_python_runs_no_suite_of_its_own_tests_and_says_why(
     _workspace(tmp_path, '["pytest"]')
     one = _member(tmp_path, "one")
     (tmp_path / "tests").mkdir()
-    step = registry.step_for("test.pytest")
-    step.run(PhaseContext(root=tmp_path, packages=(one,)))
+    _run_step(PhaseContext(root=tmp_path, packages=(one,)))
     assert calls == []
     assert (
         "  test.pytest: runs nothing; nothing answers python.test.runner"
@@ -548,7 +556,7 @@ def test_a_root_listing_no_python_runs_no_suite_of_its_own_tests_and_says_why(
     )
     # Once the root lists python, its own tests run beside the member's.
     _workspace(tmp_path, '["pytest", "python"]')
-    step.run(PhaseContext(root=tmp_path, packages=(one,)))
+    _run_step(PhaseContext(root=tmp_path, packages=(one,)))
     assert _paths(calls[-1]) == ("packages/one", "tests")
 
 
@@ -565,14 +573,13 @@ def test_the_test_step_runs_nothing_and_says_why_while_nothing_answers_its_runne
     # suite the step reaches.
     lib = _member(tmp_path, "lib", extensions=("cmake",))
     (tmp_path / "tests").mkdir()
-    step = registry.step_for("test.pytest")
 
     def unanswered(root: Path, query: object) -> None:
         del root, query
 
     with monkeypatch.context() as patched:
         patched.setattr("livery.extensions.pytest._steps.answer", unanswered)
-        step.run(PhaseContext(root=tmp_path, packages=(lib,)))
+        _run_step(PhaseContext(root=tmp_path, packages=(lib,)))
     assert calls == []
     out = capsys.readouterr().out
     assert "test.pytest: packages/lib skips (not a python package)" in out
@@ -582,7 +589,7 @@ def test_the_test_step_runs_nothing_and_says_why_while_nothing_answers_its_runne
         " python"
     ) in out
     # The root's python answers, and the workspace's own tests run alone.
-    step.run(PhaseContext(root=tmp_path, packages=(lib,)))
+    _run_step(PhaseContext(root=tmp_path, packages=(lib,)))
     assert [_paths(call) for call in calls] == [("tests",)]
 
 
@@ -631,7 +638,7 @@ def test_pytest_hands_the_suites_to_python_s_runner(
         trigger="merge",
         arguments=("-k", "name"),
     )
-    registry.step_for("test.pytest").run(ctx)
+    _run_step(ctx)
     assert calls == [
         (
             ("--as-livery", "-k", "name"),
@@ -665,7 +672,7 @@ def test_the_suites_run_measured_while_pytest_measures_for_coverage(
         (tmp_path / "workshop.toml").write_text(
             CONTRACT + f"extensions = {extensions}\n"
         )
-        registry.step_for("test.pytest").run(ctx)
+        _run_step(ctx)
         assert calls[-1][1]["measured"] is measured, extensions
 
 
@@ -677,7 +684,7 @@ def test_a_whole_run_runs_every_suite_in_one_call(
     one, two = _member(tmp_path, "one"), _member(tmp_path, "two")
     (tmp_path / "tests").mkdir()
     ctx = PhaseContext(root=tmp_path, packages=(one, two), trigger="scheduled")
-    registry.step_for("test.pytest").run(ctx)
+    _run_step(ctx)
     assert len(calls) == 1
     arguments, options = calls[0]
     assert arguments == ("--as-livery",)
@@ -693,7 +700,7 @@ def test_a_suite_that_is_not_worker_safe_runs_alone_under_one_worker(
     _workspace(tmp_path)
     one, two = _member(tmp_path, "one"), _member(tmp_path, "two", serial=True)
     ctx = PhaseContext(root=tmp_path, packages=(one, two))
-    registry.step_for("test.pytest").run(ctx)
+    _run_step(ctx)
     # Each call collects its own packages, so neither runs the other's.
     assert [(_paths(call), call[0]) for call in calls] == [
         (("packages/one",), ("--as-livery",)),
@@ -704,7 +711,7 @@ def test_a_suite_that_is_not_worker_safe_runs_alone_under_one_worker(
     calls.clear()
     words = ("-k", "name", "-n", "4")
     ctx = PhaseContext(root=tmp_path, packages=(one, two), arguments=words)
-    registry.step_for("test.pytest").run(ctx)
+    _run_step(ctx)
     assert [(_paths(call), call[0]) for call in calls] == [
         (("packages/one",), ("--as-livery", *words)),
         (("packages/two",), ("--as-livery", *words, "-n", "0")),
@@ -725,7 +732,7 @@ def test_a_scoped_run_skips_a_suite_whose_examples_alone_changed(
         tests=tests,
         examples=("packages/two",),
     )
-    registry.step_for("test.pytest").run(ctx)
+    _run_step(ctx)
     assert [_paths(call) for call in calls] == [("packages/one",)]
     assert calls[0][1]["selection"] == tests
 
@@ -748,7 +755,7 @@ def test_a_run_over_named_files_runs_the_suites_holding_one_it_claims(
         files=named,
         catalogue=catalogue,
     )
-    registry.step_for("test.pytest").run(ctx)
+    _run_step(ctx)
     assert [_paths(call) for call in calls] == [("packages/one",)]
 
 
@@ -801,7 +808,7 @@ def test_the_examples_run_by_python_s_runner(
 # test files. The fallbacks first: a store that cannot be read and a
 # leg with no durations row leave every file to the first shard; a
 # suite with no file in the share is left out of the call. Then the
-# partition, the serial suite, one shard of one, and the top-up.
+# partition, the serial suite, and one shard of one.
 
 #: The bound every shard of a run reads the durations under: the
 #: checkout's committer time, which the stand-in answers.
@@ -836,10 +843,10 @@ def _sharded(
         asked.append((leg, before))
         return dict(durations or {}), head, tuple(rows), reason
 
-    monkeypatch.setattr(pytest_slice, "read_durations", read_durations)
-    monkeypatch.setattr(pytest_slice, "checkout_time", lambda root: BOUND)
+    monkeypatch.setattr("livery.workshop._shard.read_durations", read_durations)
+    monkeypatch.setattr("livery.workshop._shard.checkout_time", lambda root: BOUND)
     run = RunContext("gitea", "7", "push", "refs/heads/main", leg=leg) if ci else None
-    monkeypatch.setattr(pytest_slice, "ci_run", lambda: run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: run)
     return asked
 
 
@@ -860,8 +867,11 @@ def _selection(call: Call) -> dict[str, tuple[str, ...]]:
     return cast("dict[str, tuple[str, ...]]", selection)
 
 
-def test_the_test_step_reads_the_shard_flag(registered: None) -> None:
-    assert registry.step_for("test.pytest").flags == ("trigger", "shard")
+def test_the_test_step_runs_units_the_workshop_shards(registered: None) -> None:
+    step = registry.step_for("test.pytest")
+    assert step.scope == registry.UNIT
+    assert step.units is not None
+    assert step.flags == ("trigger",)
 
 
 def test_an_unreadable_durations_store_leaves_every_test_file_to_the_first_shard(
@@ -879,8 +889,7 @@ def test_an_unreadable_durations_store_leaves_every_test_file_to_the_first_shard
     (two.directory / "tests" / "helper.py").write_text("")
     down = f"the durations/{LEG} series could not be read: down"
     asked = _sharded(monkeypatch, reason=down, leg=f"{LEG}-2of2")
-    step = registry.step_for("test.pytest")
-    step.run(PhaseContext(root=tmp_path, packages=(one, two), shard=Shard(2, 2)))
+    _run_step(PhaseContext(root=tmp_path, packages=(one, two), shard=Shard(2, 2)))
     out = capsys.readouterr().out
     # The second shard runs nothing and says why; its record names no
     # row, so the gate job's proof sees the leg ran unsharded.
@@ -897,7 +906,7 @@ def test_an_unreadable_durations_store_leaves_every_test_file_to_the_first_shard
     assert left.digest == files_digest(files) and left.before == BOUND
     # The first shard runs every file in one call, and records them.
     _sharded(monkeypatch, reason=down, leg=f"{LEG}-1of2")
-    step.run(PhaseContext(root=tmp_path, packages=(one, two), shard=Shard(1, 2)))
+    _run_step(PhaseContext(root=tmp_path, packages=(one, two), shard=Shard(1, 2)))
     assert "  test.pytest: shard 1of2 runs 3 of 3 test file(s)\n" in (
         capsys.readouterr().out
     )
@@ -923,11 +932,10 @@ def test_with_no_durations_row_before_the_bound_shards_split_equally(
     _workspace(tmp_path)
     one = _member(tmp_path, "one")
     files = _tests_of(one, "test_a.py", "test_b.py")
-    step = registry.step_for("test.pytest")
     # A readable series with no row before the bound is the first run
     # of a sharded leg: every file weighs 1.0s and shards split evenly.
     _sharded(monkeypatch, durations={}, rows=(), leg=f"{LEG}-2of2")
-    step.run(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(2, 2)))
+    _run_step(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(2, 2)))
     out = capsys.readouterr().out
     assert [_selection(call) for call in calls] == [{"packages/one": (files[1],)}]
     assert (
@@ -938,9 +946,8 @@ def test_with_no_durations_row_before_the_bound_shards_split_equally(
     assert why2 == "" and left2 is not None
     assert left2.items == (files[1],) and left2.rows == ()
     calls.clear()
-    (tmp_path / ".workshop" / "pytest-shard.json").unlink(missing_ok=True)
     _sharded(monkeypatch, durations={}, rows=(), leg=f"{LEG}-1of2")
-    step.run(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(1, 2)))
+    _run_step(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(1, 2)))
     assert [_selection(call) for call in calls] == [{"packages/one": (files[0],)}]
     left, why = read_shard(tmp_path)
     assert why == "" and left is not None
@@ -967,8 +974,7 @@ def test_a_suite_with_no_file_in_the_share_is_left_out_of_the_call(
     rows = ("r2.json", "r1.json")
     weights = {a: 100.0, c: 1.0, d: 1.0}
     _sharded(monkeypatch, durations=weights, rows=rows, leg=f"{LEG}-2of2")
-    step = registry.step_for("test.pytest")
-    step.run(PhaseContext(root=tmp_path, packages=packages, shard=Shard(2, 2)))
+    _run_step(PhaseContext(root=tmp_path, packages=packages, shard=Shard(2, 2)))
     assert [(_paths(call), _selection(call)) for call in calls] == [
         (("packages/two",), {"packages/two": (c, d)})
     ]
@@ -983,14 +989,14 @@ def test_a_suite_with_no_file_in_the_share_is_left_out_of_the_call(
     assert left.suites == ("packages/one", "packages/two")
     calls.clear()
     _sharded(monkeypatch, durations=weights, rows=rows, leg=f"{LEG}-1of2")
-    step.run(PhaseContext(root=tmp_path, packages=packages, shard=Shard(1, 2)))
+    _run_step(PhaseContext(root=tmp_path, packages=packages, shard=Shard(1, 2)))
     assert [(_paths(call), _selection(call)) for call in calls] == [
         (("packages/one",), {"packages/one": (a,)})
     ]
     # More shards than files: the surplus shard runs nothing and says so.
     calls.clear()
     _sharded(monkeypatch, durations=weights, rows=rows, leg=f"{LEG}-4of4")
-    step.run(PhaseContext(root=tmp_path, packages=packages, shard=Shard(4, 4)))
+    _run_step(PhaseContext(root=tmp_path, packages=packages, shard=Shard(4, 4)))
     assert calls == []
     assert "  test.pytest: shard 4of4 runs none of 3 test file(s)\n" in (
         capsys.readouterr().out
@@ -1009,16 +1015,15 @@ def test_the_first_shard_s_slice_starts_at_the_rows_head(
     a, b, c = _tests_of(one, "test_a.py", "test_b.py", "test_c.py")
     weights = {a: 4.0, b: 3.0, c: 2.0}
     rows = ("r1.json",)
-    step = registry.step_for("test.pytest")
     # A head larger than every file together leaves the first shard none.
     _sharded(monkeypatch, durations=weights, head=50.0, rows=rows, leg=f"{LEG}-1of2")
-    step.run(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(1, 2)))
+    _run_step(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(1, 2)))
     assert calls == []
     assert "  test.pytest: shard 1of2 runs none of 3 test file(s)\n" in (
         capsys.readouterr().out
     )
     _sharded(monkeypatch, durations=weights, head=50.0, rows=rows, leg=f"{LEG}-2of2")
-    step.run(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(2, 2)))
+    _run_step(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(2, 2)))
     assert [_selection(call) for call in calls] == [{"packages/one": (a, b, c)}]
     # Without a head the first shard takes the 4 s file. A head of 3 s
     # sends the 4 s file to the second shard, the 3 s file onto the
@@ -1026,7 +1031,7 @@ def test_the_first_shard_s_slice_starts_at_the_rows_head(
     for head, mine in ((0.0, (a,)), (3.0, (b,))):
         calls.clear()
         _sharded(monkeypatch, durations=weights, head=head, rows=rows)
-        step.run(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(1, 2)))
+        _run_step(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(1, 2)))
         assert [_selection(call) for call in calls] == [{"packages/one": mine}]
 
 
@@ -1046,11 +1051,10 @@ def test_two_shards_hand_the_runner_complementary_shares_of_every_test_file(
     every = (a, b, n, x, c, w)
     durations = {a: 5.0, b: 3.0, x: 2.0, c: 4.0, w: 1.0}  # n is unseen
     rows = ("r2.json", "r1.json")
-    step = registry.step_for("test.pytest")
     records: list[ShardMarker] = []
     for index in (1, 2):
         _sharded(monkeypatch, durations=durations, rows=rows, leg=f"{LEG}-{index}of2")
-        step.run(
+        _run_step(
             PhaseContext(root=tmp_path, packages=(one, two), shard=Shard(index, 2))
         )
         left, why = read_shard(tmp_path)
@@ -1100,7 +1104,7 @@ def test_a_serial_suite_is_sliced_and_still_runs_under_one_worker(
     ctx = PhaseContext(
         root=tmp_path, packages=(one, two), shard=Shard(1, 2), arguments=words
     )
-    registry.step_for("test.pytest").run(ctx)
+    _run_step(ctx)
     assert [(_paths(call), call[0], _selection(call)) for call in calls] == [
         (("packages/one",), ("--as-livery", *words), {"packages/one": (a,)}),
         (("packages/two",), ("--as-livery", *words, "-n", "0"), {"packages/two": (c,)}),
@@ -1123,13 +1127,12 @@ def test_one_shard_of_one_hands_the_runner_the_suites_whole_and_reads_no_store(
         ),
     )
     for ctx in contexts:
-        registry.step_for("test.pytest").run(ctx)
-        # The run's own selection, the same object, and no record left.
-        assert calls[-1][1]["selection"] is tests
+        _run_step(ctx)
+        # The run's own selection, and no record left.
+        assert calls[-1][1]["selection"] == tests
         assert _paths(calls[-1]) == ("packages/one",)
     assert asked == []
     assert read_shard(tmp_path) == (None, "")
-    assert not (tmp_path / pytest_slice.SETS_FILE).exists()
 
 
 def test_without_a_leg_the_share_is_by_name_alone_and_no_store_is_read(
@@ -1142,7 +1145,6 @@ def test_without_a_leg_the_share_is_by_name_alone_and_no_store_is_read(
     _workspace(tmp_path)
     one = _member(tmp_path, "one")
     a, b, c = _tests_of(one, "test_a.py", "test_b.py", "test_c.py")
-    step = registry.step_for("test.pytest")
     # Outside CI, and in a CI process with no leg label: every file
     # weighs the same, so the files alternate by name.
     for ci, leg in ((False, ""), (True, "")):
@@ -1150,7 +1152,7 @@ def test_without_a_leg_the_share_is_by_name_alone_and_no_store_is_read(
         asked = _sharded(
             monkeypatch, durations={a: 100.0}, rows=("r1.json",), ci=ci, leg=leg
         )
-        step.run(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(2, 2)))
+        _run_step(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(2, 2)))
         out = capsys.readouterr().out
         assert asked == []
         assert [_selection(call) for call in calls] == [{"packages/one": (b,)}]
@@ -1173,13 +1175,12 @@ def test_the_share_takes_the_run_s_selection_when_it_names_files(
     one = _member(tmp_path, "one")
     a, b = _tests_of(one, "test_a.py", "test_b.py")
     tests = {"packages/one": (a,)}
-    step = registry.step_for("test.pytest")
     # The changed test file alone stands for the suite: b is not
     # partitioned, so the second shard has nothing of the suite.
     _sharded(
         monkeypatch, durations={a: 1.0, b: 1.0}, rows=("r1.json",), leg=f"{LEG}-2of2"
     )
-    step.run(
+    _run_step(
         PhaseContext(
             root=tmp_path,
             packages=(one,),
@@ -1196,7 +1197,7 @@ def test_the_share_takes_the_run_s_selection_when_it_names_files(
     _sharded(
         monkeypatch, durations={a: 1.0, b: 1.0}, rows=("r1.json",), leg=f"{LEG}-1of2"
     )
-    step.run(
+    _run_step(
         PhaseContext(
             root=tmp_path,
             packages=(one,),
@@ -1206,120 +1207,6 @@ def test_the_share_takes_the_run_s_selection_when_it_names_files(
         )
     )
     assert [_selection(call) for call in calls] == [{"packages/one": (a,)}]
-
-
-def test_a_second_run_of_the_step_on_the_shard_adds_to_its_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
-) -> None:
-    _watch(monkeypatch)
-    _workspace(tmp_path)
-    one, two = _member(tmp_path, "one"), _member(tmp_path, "two")
-    a, b = _tests_of(one, "test_a.py", "test_b.py")
-    c, d = _tests_of(two, "test_c.py", "test_d.py")
-    durations = dict.fromkeys((a, b, c, d), 4.0)
-    rows = ("r1.json",)
-    step = registry.step_for("test.pytest")
-    sets = tmp_path / pytest_slice.SETS_FILE
-
-    def run(subset: tuple[Package, ...]) -> None:
-        step.run(
-            PhaseContext(
-                root=tmp_path, packages=(one, two), subset=subset, shard=Shard(2, 2)
-            )
-        )
-
-    def left() -> tuple[tuple[str, ...], str, tuple[str, ...]]:
-        record, why = read_shard(tmp_path)
-        assert why == "" and record is not None
-        return record.items, record.digest, record.suites
-
-    # A record of another shard, another bound or other rows, or one
-    # that does not read, is replaced, never added to.
-    _sharded(monkeypatch, durations=durations, rows=rows, leg=f"{LEG}-2of2")
-    sets.parent.mkdir(parents=True)
-    key = {
-        "shard": "2of2",
-        "before": BOUND.isoformat(),
-        "rows": list(rows),
-        "head": 0.0,
-    }
-    for stale in (
-        "{not json",
-        json.dumps([1, 2]),
-        json.dumps({**key, "shard": "1of2", "set": [a], "files": [a]}),
-        json.dumps({**key, "rows": ["r9.json"], "set": [a], "files": [a]}),
-        json.dumps({**key, "set": "a", "files": [a], "suites": ["packages/one"]}),
-        json.dumps({**key, "set": [a], "files": [1], "suites": ["packages/one"]}),
-        json.dumps({**key, "set": [a], "files": [a], "suites": "packages/one"}),
-        json.dumps({**key, "set": [a], "files": [a]}),
-    ):
-        sets.write_text(stale)
-        run((one,))
-        assert left() == ((b,), files_digest((a, b)), ("packages/one",))
-    # The gate's run over one, then the top-up's run over two on the
-    # same shard: the record holds both slices and the digest of both
-    # sets, as one partition of one set.
-    run((one,))
-    assert left() == ((b,), files_digest((a, b)), ("packages/one",))
-    both = ("packages/one", "packages/two")
-    run((two,))
-    assert left() == ((b, d), files_digest((a, b, c, d)), both)
-    # Running it again adds nothing.
-    run((two,))
-    assert left() == ((b, d), files_digest((a, b, c, d)), both)
-    # The first shard's record is its own.
-    _sharded(monkeypatch, durations=durations, rows=rows, leg=f"{LEG}-1of2")
-    step.run(
-        PhaseContext(
-            root=tmp_path, packages=(one, two), subset=(one,), shard=Shard(1, 2)
-        )
-    )
-    assert left() == ((a,), files_digest((a, b)), ("packages/one",))
-
-
-def test_every_run_of_the_step_keeps_files_pinned_and_balances_selected_subset(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
-) -> None:
-    # The gate runs one member and the workspace's own tests; the top-up
-    # then runs another member and the workspace's tests again. Previously
-    # partitioned files stay pinned to their original shard on the second run
-    # while newly added files pack cleanly across shards, so every file lands
-    # on exactly one shard without unselected workspace packages skewing the
-    # active shard balance.
-    _watch(monkeypatch)
-    _workspace(tmp_path, '["pytest", "python"]')
-    one, two = _member(tmp_path, "one"), _member(tmp_path, "two")
-    a, b = _tests_of(one, "test_a.py", "test_b.py")
-    (c,) = _tests_of(two, "test_c.py")
-    (tmp_path / "tests").mkdir()
-    for name in ("test_w1.py", "test_w2.py"):
-        (tmp_path / "tests" / name).write_text("")
-    w1, w2 = "tests/test_w1.py", "tests/test_w2.py"
-    durations = {a: 10.0, b: 1.0, c: 1.0, w1: 5.0, w2: 5.0}
-    step = registry.step_for("test.pytest")
-    ran: list[set[str]] = []
-    digests: list[str] = []
-    for index in (1, 2):
-        _sharded(
-            monkeypatch, durations=durations, rows=("r1.json",), leg=f"{LEG}-{index}of2"
-        )
-        (tmp_path / pytest_slice.SETS_FILE).unlink(missing_ok=True)
-        for subset in ((one,), (two,)):
-            step.run(
-                PhaseContext(
-                    root=tmp_path,
-                    packages=(one, two),
-                    subset=subset,
-                    shard=Shard(index, 2),
-                )
-            )
-        record, why = read_shard(tmp_path)
-        assert why == "" and record is not None
-        ran.append(set(record.items))
-        digests.append(record.digest)
-    assert not ran[0] & ran[1]
-    assert ran[0] | ran[1] == {a, b, c, w1, w2}
-    assert digests[0] == digests[1]
 
 
 def test_narrowed_selection_packs_selected_items_without_unselected_skew(
@@ -1333,15 +1220,13 @@ def test_narrowed_selection_packs_selected_items_without_unselected_skew(
     # Heavy unselected files in package two would push both files of package
     # one onto the same shard if packing included all workspace files.
     durations = {a: 50.0, b: 50.0, c: 200.0, d: 200.0}
-    step = registry.step_for("test.pytest")
     per_shard: list[tuple[str, ...]] = []
     for index in (1, 2):
         calls.clear()
         _sharded(
             monkeypatch, durations=durations, rows=("r1.json",), leg=f"{LEG}-{index}of2"
         )
-        (tmp_path / pytest_slice.SETS_FILE).unlink(missing_ok=True)
-        step.run(
+        _run_step(
             PhaseContext(
                 root=tmp_path,
                 packages=(one, two),
@@ -1351,69 +1236,6 @@ def test_narrowed_selection_packs_selected_items_without_unselected_skew(
         )
         per_shard.append(_selection(calls[0])["packages/one"])
     assert per_shard == [(a,), (b,)]
-
-
-def test_the_top_up_runs_through_the_step_and_is_sliced_by_the_same_partition(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    registered: None,
-) -> None:
-    from livery.extensions.coverage import _leg as coverage_leg
-    from livery.extensions.coverage import _record as coverage_record
-    from livery.workshop import LegScope
-
-    calls = _watch(monkeypatch)
-    _workspace(tmp_path)
-    one, two = _member(tmp_path, "one"), _member(tmp_path, "two")
-    a, b = _tests_of(one, "test_a.py", "test_b.py")
-    c, d = _tests_of(two, "test_c.py", "test_d.py")
-    durations = dict.fromkeys((a, b, c, d), 4.0)
-    leg = f"{LEG}-2of2"
-    run = RunContext("gitea", "7", "push", "refs/heads/main", leg=leg)
-    _sharded(monkeypatch, durations=durations, rows=("r1.json",), leg=leg)
-    monkeypatch.setattr("livery.workshop._quality.workspace_root", lambda: tmp_path)
-    monkeypatch.setattr("livery.workshop._quality._packages", lambda: (one, two))
-    monkeypatch.setattr(
-        "livery.workshop._ci_context.run_context", lambda environ=None: run
-    )
-    monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
-    monkeypatch.setattr(
-        coverage_record,
-        "recorded",
-        lambda root, *, leg, base="main": coverage_record.Record({}),
-    )
-    # The gate's narrowed run over one, on the second shard.
-    step = registry.step_for("test.pytest")
-    step.run(
-        PhaseContext(
-            root=tmp_path, packages=(one, two), subset=(one,), shard=Shard(2, 2)
-        )
-    )
-    assert [_selection(call) for call in calls] == [{"packages/one": (b,)}]
-    # The coverage leg's top-up runs two, which no record supplies,
-    # through the test phase: the step reads the leg's shard, hands the
-    # runner two's share alone, and adds it to the shard's record.
-    marker = LegScope("affected", ("packages/one",), leg, "b" * 40)
-    measured = coverage_leg.top_up(tmp_path, (one, two), marker)
-    out = capsys.readouterr().out
-    assert "  measuring: packages/two run for their lines alone\n" in out
-    assert [_selection(call) for call in calls] == [
-        {"packages/one": (b,)},
-        {"packages/two": (d,)},
-    ]
-    assert measured.packages == ("packages/one", "packages/two")
-    left, why = read_shard(tmp_path)
-    assert why == "" and left is not None
-    assert left.items == (b, d) and left.digest == files_digest((a, b, c, d))
-    # The leg then leaves parts for both suites, each with a file in the share.
-    assert [
-        unit.path
-        for unit in coverage_leg.suites_that_ran(measured, tmp_path, (one, two))
-    ] == [
-        "packages/one",
-        "packages/two",
-    ]
 
 
 # --- a change to a module pytest loads as a plugin -------------------------------
@@ -1567,7 +1389,13 @@ def test_pytest_path_targeting_narrows_files_folders_packages_and_mixtures(
     calls.clear()
     _quality.run_steps(("test.pytest",), ("packages/one",))
     assert _paths(calls[-1]) == ("packages/one",)
-    assert calls[-1][1]["selection"] == {}
+    assert calls[-1][1]["selection"] == {
+        "packages/one": (
+            "packages/one/tests/sub/test_sub.py",
+            "packages/one/tests/test_a.py",
+            "packages/one/tests/test_b.py",
+        )
+    }
 
     # Single workspace test file: runs only that workspace test file.
     calls.clear()
@@ -1617,7 +1445,12 @@ def test_pytest_path_targeting_narrows_files_folders_packages_and_mixtures(
     _quality.run_steps(("test.pytest",), arguments=("-k", "name"))
     assert calls[-1][0] == ("--as-livery", "-k", "name")
     assert _paths(calls[-1]) == ("packages/one", "packages/two", "tests")
-    assert calls[-1][1]["selection"] == {}
+    selection = _selection(calls[-1])
+    assert {path: len(files) for path, files in selection.items()} == {
+        "packages/one": 3,
+        "packages/two": 3,
+        "tests": 3,
+    }
 
     # Raw `-- <pytest args>` combined with a narrowed test file passes both.
     calls.clear()

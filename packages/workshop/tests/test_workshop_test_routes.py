@@ -637,13 +637,6 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
     work, store = _init_ml_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
 
-    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
-
-    monkeypatch.setattr(
-        _plan,
-        "answer",
-        lambda _r, q: {"test.pytest": _collected_for_test} if q == _TEST_ITEMS else {},
-    )
     state = _steps.snapshot()
     try:
         monkeypatch.setattr(_steps, "_STEPS", {})
@@ -652,9 +645,9 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
                 "pytest",
                 "test",
                 lambda _ctx: None,
-                scope=WORKSPACE,
+                scope=_steps.UNIT,
+                units=_collected_for_test,
                 extensions=("python",),
-                flags=("shard",),
             )
         )
 
@@ -752,7 +745,7 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
 
         # PR 3: sharded legs evaluate per-leg routed item counts cleanly.
         (work / "workshop.toml").write_text(
-            '[workspace]\nname = "demo"\nextensions = []\n\n'
+            '[workspace]\nname = "demo"\nextensions = ["python"]\n\n'
             "[ci]\n"
             'runners = ["linux", "macos"]\n'
             'optional-runners = ["linux-gpu"]\n'

@@ -402,30 +402,6 @@ class FoldPartialHandler(Protocol):
         ...
 
 
-class LegExtraItems(Protocol):
-    """Report extra test items a leg entry will run beyond gate selection.
-
-    Used by ``fm ci.legs`` when sizing shards so a leg with substantial
-    uncached measurement work does not shrink to a single shard.
-    """
-
-    def __call__(
-        self,
-        root: Path,
-        *,
-        leg: str,
-        suites: tuple[Package, ...],
-        selected: frozenset[str],
-        skipped_fingerprints: Mapping[str, str],
-        scope: str,
-        scope_packages: tuple[str, ...],
-        run: RunContext | None,
-        extra_bases: tuple[str, ...],
-    ) -> tuple[str, ...]:
-        """Return root-relative extra test items that will run on *leg*."""
-        ...
-
-
 class ProvedPartsValidRows(Protocol):
     """Report valid current proved-parts row file names for a platform leg.
 
@@ -771,24 +747,19 @@ FOLDERS: Query[Mapping[str, Folder]] = Query("ci.fold")
 #: to fold while other platforms folded cleanly), keyed by extension name.
 FOLD_PARTIAL: Query[Mapping[str, FoldPartialHandler]] = Query("ci.fold.partial")
 
-#: What test items each package holds for a shardable test step, by step
-#: name: each callable takes a [livery.workshop.Package][] and returns
-#: sorted root-relative test item paths. Used by ``fm ci.legs`` to size
-#: shards to the selected items without naming any test runner in the base.
-TEST_ITEMS: Query[Mapping[str, Callable[[Package], tuple[str, ...]]]] = Query(
-    "ci.test-items"
-)
-
-#: Extra test items a leg entry will run beyond gate selection, keyed by each
-#: answering extension's proved-parts namespace. Used by ``fm ci.legs`` to
-#: prefetch proved-parts and size shards accurately.
-LEG_EXTRA_ITEMS: Query[Mapping[str, LegExtraItems]] = Query("ci.leg.extra-items")
-
 #: Valid current proved-parts row file names for a platform leg at HEAD, keyed
 #: by each answering extension's proved-parts namespace. Used when promoting
 #: branch ``proved-parts`` onto ``main`` to prune deleted or retired units.
 PROVED_PARTS_VALID_ROWS: Query[Mapping[str, ProvedPartsValidRows]] = Query(
     "ci.proved-parts.valid-rows"
+)
+
+#: Whether an extension can still read a stored part, from its payload,
+#: keyed by the extension's proved-parts namespace. A part it cannot read
+#: counts as missing, so the gate runs the unit again; without an answer
+#: every stored part counts.
+PROVED_PARTS_READABLE: Query[Mapping[str, Callable[[Mapping[str, Any]], bool]]] = Query(
+    "ci.proved-parts.readable"
 )
 
 #: What one answer to `REACHES` says of a change: each changed path it

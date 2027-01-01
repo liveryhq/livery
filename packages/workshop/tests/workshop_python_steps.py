@@ -32,6 +32,7 @@ from livery.workshop._shard import ONE, Shard
 from livery.workshop._steps import (
     PACKAGES,
     PATHS,
+    UNIT,
     Option,
     StepRecord,
     register_step,
@@ -175,7 +176,9 @@ def records() -> tuple[StepRecord, ...]:
             "fake",
             "test",
             _test_run,
-            flags=("trigger", "shard"),
+            scope=UNIT,
+            units=lambda _suite: (),
+            flags=("trigger",),
             narrowing=PACKAGES,
             extensions=("python",),
             tools=("fake",),

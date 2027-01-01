@@ -18,11 +18,11 @@ from livery.workshop import (
     _proved,
     _steps,
     discover_packages,
-    shadow_select_items,
     state_store,
     write_batch_provenance,
 )
 from livery.workshop._phases import PhaseContext
+from livery.workshop._proved import shadow_select_items
 from livery.workshop._steps import PACKAGE, StepRecord, register_step
 
 
@@ -348,24 +348,24 @@ def test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only(
     ]
 
     # plan_legs narrows to ONLY the cross-cutting item and shrinks shards 4 -> 1!
-    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
-
-    def _fake_answer(_root: Path, query: Any) -> dict[str, Any]:
-        if query != _TEST_ITEMS:
-            return {}
-
-        def _lister(suite: Any) -> tuple[str, ...]:
+    def _fake_discover(
+        _root: Path, suites: Any, **_kwargs: Any
+    ) -> dict[str, dict[str, tuple[str, ...]]]:
+        by_s: dict[str, tuple[str, ...]] = {}
+        for suite in suites:
             if suite.path == "packages/alpha":
-                return (alpha_test,)
-            if suite.path == "packages/beta":
-                return (beta_test,)
-            if suite.path == "packages/gamma":
-                return (gamma_test,)
-            return (cross_test,)
+                by_s[suite.path] = (alpha_test,)
+            elif suite.path == "packages/beta":
+                by_s[suite.path] = (beta_test,)
+            elif suite.path == "packages/gamma":
+                by_s[suite.path] = (gamma_test,)
+            else:
+                by_s[suite.path] = (cross_test,)
+        return {test_step.name: by_s}
 
-        return {test_step.name: _lister}
-
-    monkeypatch.setattr(_plan, "answer", _fake_answer)
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map", _fake_discover
+    )
     gh_out = tmp_path / "batch_legs_out.txt"
     _matrix, planned = _plan.plan_ci(
         work,
@@ -538,12 +538,12 @@ def test_overlapping_member_branches_reselect_affected_items_on_batch_run(
     )
 
 
-def test_plan_legs_accounts_for_extra_items_and_prefetches_proved_parts(
+def test_plan_legs_schedules_missing_required_parts_and_prefetches_proved_parts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Extra items reported by ci.leg.extra-items prevent shrinking to 1 shard."""
+    """Green verdicts missing a required part are scheduled once in RunPlan."""
     work, store = _init_multi_package_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
     sha = git.head_sha(work)
@@ -571,62 +571,111 @@ def test_plan_legs_accounts_for_extra_items_and_prefetches_proved_parts(
 
     all_items = tuple(f"packages/alpha/tests/test_{i}.py" for i in range(8))
 
-    def _lister(suite: Any) -> tuple[str, ...]:
-        return all_items if suite.path == "packages/alpha" else ()
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map",
+        lambda _r, suites, **_kw: {
+            "test.pytest": {
+                s.path: all_items for s in suites if s.path == "packages/alpha"
+            }
+        },
+    )
+    # Seed green proved rows for all 8 items, but the required part for item 0 only.
+    from livery.workshop._proved_backend import GitProvedBackend, PartEnvelope
 
-    def _extra_provider(*_args: Any, **_kwargs: Any) -> tuple[str, ...]:
-        return all_items[1:]
-
-    def _broken_provider(*_args: Any, **_kwargs: Any) -> tuple[str, ...]:
-        raise RuntimeError("transient read error")
-
-    from livery.workshop._queries import LEG_EXTRA_ITEMS as _LEG_EXTRA_ITEMS
-    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
+    plat = _proved.Platform(os="Linux", image="20261201.1", python="3.14.3")
+    observations: list[_proved.Observation] = []
+    for it in all_items:
+        it_path = work / it
+        it_path.parent.mkdir(parents=True, exist_ok=True)
+        it_path.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+        rs = _proved.ItemReadSet(
+            files={it: hashlib.sha256(it_path.read_bytes()).hexdigest()}
+        )
+        observations.append(
+            _proved.Observation(
+                step="test.pytest",
+                target=it,
+                verdict=_proved.GREEN,
+                fingerprint=rs.fingerprint(),
+                platform=plat,
+                run="400",
+                sha=sha,
+                branch="main",
+                trigger="merge",
+                read_set=rs,
+            )
+        )
+    backend = GitProvedBackend(work, store=store)
+    assert backend.write_observations(observations, base="main", leg=leg) == ""
+    assert (
+        backend.put_parts(
+            "coverage",
+            [
+                PartEnvelope(
+                    namespace="coverage",
+                    unit=all_items[0],
+                    key=observations[0].fingerprint,
+                    payload={"parts": []},
+                )
+            ],
+            base="main",
+            leg=leg,
+        )
+        == ""
+    )
 
     monkeypatch.setattr(
-        _plan,
-        "answer",
-        lambda _r, q: (
-            {"test.pytest": _lister}
-            if q == _TEST_ITEMS
-            else {"ext-parts": _extra_provider, "broken": _broken_provider}
-            if q == _LEG_EXTRA_ITEMS
-            else {}
-        ),
-    )
-    from livery.workshop._proved import ItemSelection as _ItemSelection
-
-    monkeypatch.setattr(
-        _plan,
-        "shadow_select_items",
-        lambda *_a, **_kw: (
-            _ItemSelection(
-                selected=(all_items[0],),
-                skipped=all_items[1:],
-                reasons={
-                    i: ("selected" if i == all_items[0] else "proved")
-                    for i in all_items
-                },
-            ),
-            "",
-        ),
+        _proved,
+        "active_required_part_namespaces",
+        lambda _r, **_kw: {
+            "coverage": (
+                frozenset({"pytest"}),
+                frozenset(git.slug(it) for it in all_items),
+            )
+        },
     )
     monkeypatch.setattr(
         _plan,
-        "read_durations",
-        lambda *_a, **_kw: (dict.fromkeys(all_items, 60.0), "", 1, ""),
+        "active_required_part_namespaces",
+        lambda _r, **_kw: {
+            "coverage": (
+                frozenset({"pytest"}),
+                frozenset(git.slug(it) for it in all_items),
+            )
+        },
     )
+    from livery.workshop import _steps as _st
 
-    _matrix, planned = _plan.plan_ci(
-        work,
-        run=pr_run,
-        store=store,
-        record=False,
-    )
-    out = capsys.readouterr().out
-    assert planned == {leg: 4}
-    assert "(+7 extra)" in out
-    assert "extra-items provider broken failed (transient read error)" in out
+    saved_steps = _st.snapshot()
+    try:
+        _st.register_step(
+            _st.StepRecord(
+                "pytest",
+                "test",
+                lambda _ctx: None,
+                scope=_st.UNIT,
+                units=lambda _s: all_items,
+                extension="pytest",
+                extensions=("python",),
+            )
+        )
+        monkeypatch.setattr(
+            _plan,
+            "read_durations",
+            lambda *_a, **_kw: (dict.fromkeys(all_items, 60.0), 0.0, ("r1.json",), ""),
+        )
+
+        _matrix, planned = _plan.plan_ci(
+            work,
+            run=pr_run,
+            store=store,
+            record=False,
+        )
+        out = capsys.readouterr().out
+        assert planned == {leg: 4}
+        assert "7 of 8 item(s) selected -> 4 of 4 shard(s)" in out
+    finally:
+        _st.restore(saved_steps)
 
 
 def test_balance_readings_reads_tail_only_via_only_filter(
@@ -1458,18 +1507,19 @@ def test_deploy_watch_paths_exclude_test_only_dependencies(
         _destinations.restore(dest_saved)
 
 
-def test_platform_neutral_single_shard_includes_top_up_tool_subset(
+def test_platform_neutral_single_shard_includes_missing_part_tool_subset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Single-shard platform-neutral PRs still query ci.leg.extra-items for tools."""
+    """Single-shard platform-neutral PRs include tools for missing-part packages."""
     from livery.workshop import _graph, _plan
-    from livery.workshop._queries import LEG_EXTRA_ITEMS as _LEG_EXTRA_ITEMS
+    from livery.workshop import _steps as _st
+    from livery.workshop._phases import PhaseContext
 
     work, store = _init_multi_package_repo(tmp_path)
     (work / "workshop.toml").write_text(
         "[workspace]\n"
         'name = "demo"\n'
-        "extensions = []\n\n"
+        'extensions = ["python"]\n\n'
         "[ci]\n"
         'runners = ["ubuntu-latest", "macos-latest"]\n'
         'python-versions = ["3.14"]\n'
@@ -1489,56 +1539,101 @@ def test_platform_neutral_single_shard_includes_top_up_tool_subset(
         'name = "demo-gamma"\n[toolroom]\nrequires = ["typos"]\n',
         encoding="utf-8",
     )
+    for name in ("alpha", "beta", "gamma"):
+        (work / "packages" / name / "pyproject.toml").write_text(
+            f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
     (work / "tests" / "test_cross.py").unlink()
     (work / "tests").rmdir()
     git.run(work, "add", "-A")
     git.run(work, "commit", "-m", "chore: configure platform-neutral tool test")
 
-    from livery.workshop import answer as real_answer
+    saved_steps = _st.snapshot()
+    try:
+        test_rec = _st.StepRecord(
+            "pytest",
+            "test",
+            lambda _ctx: None,
+            scope=_st.PACKAGE,
+            extension="pytest",
+            extensions=("python",),
+        )
+        _st.register_step(test_rec)
+        graph = _graph.build_repository_graph(work)
+        leg = "test-ubuntu-latest-3.14"
+        plat = _proved.Platform(os="ubuntu-latest", image="", python="3.14")
+        ctx = PhaseContext(root=work, packages=graph.packages)
+        sha = git.head_sha(work)
+        obs = [
+            _proved.Observation(
+                step="test.pytest",
+                target=pkg.path,
+                verdict=_proved.GREEN,
+                fingerprint=_proved.step_fingerprint(test_rec, ctx, pkg.path),
+                platform=plat,
+                run="100",
+                sha=sha,
+                branch="main",
+                trigger="merge",
+            )
+            for pkg in graph.packages
+        ]
+        assert (
+            _proved.write_observations(work, obs, base="main", leg=leg, store=store)
+            == ""
+        )
 
-    beta_item = "packages/beta/tests/test_beta.py"
+        # beta and gamma are proved green, but lack the required "coverage" parts.
+        monkeypatch.setattr(
+            _proved,
+            "active_required_part_namespaces",
+            lambda _r, **_kw: {
+                "coverage": (
+                    frozenset({"pytest"}),
+                    frozenset({git.slug("packages/beta"), git.slug("packages/gamma")}),
+                )
+            },
+        )
+        monkeypatch.setattr(
+            _plan,
+            "active_required_part_namespaces",
+            lambda _r, **_kw: {
+                "coverage": (
+                    frozenset({"pytest"}),
+                    frozenset({git.slug("packages/beta"), git.slug("packages/gamma")}),
+                )
+            },
+        )
 
-    def _extra_provider(*_args: Any, **_kwargs: Any) -> tuple[str, ...]:
-        return (beta_item, "packages/gamma")
-
-    monkeypatch.setattr(
-        _plan,
-        "answer",
-        lambda r, q: (
-            {"coverage": _extra_provider}
-            if q == _LEG_EXTRA_ITEMS
-            else real_answer(r, q)
-        ),
-    )
-
-    graph = _graph.build_repository_graph(work)
-    tree = _proved.head_tree_id(work)
-    pr_run = RunContext(
-        forge="github",
-        run_id="pn-tools-1",
-        event="pull_request",
-        ref="refs/pull/42/merge",
-        head_sha=git.head_sha(work),
-        base_ref="main",
-        head_ref="feat/alpha-only",
-        pull_request=42,
-    )
-    plan = _plan.plan_run(
-        graph,
-        tree,
-        store,
-        _plan.RunPolicy(
-            platform_neutral_mode="primary",
-            use_proved=True,
-            use_diff_narrowing=True,
-            changed_paths=("packages/alpha/src/alpha.py",),
-        ),
-        root=work,
-        run=pr_run,
-        trigger="pull-request",
-    )
-    lp = plan.legs["test-ubuntu-latest-3.14"]
-    assert plan.tier == "platform-neutral"
-    assert lp.shards == 1
-    assert "mypy" in lp.sync_tools
-    assert "typos" in lp.sync_tools
+        tree = _proved.head_tree_id(work)
+        pr_run = RunContext(
+            forge="github",
+            run_id="pn-tools-1",
+            event="pull_request",
+            ref="refs/pull/42/merge",
+            head_sha=sha,
+            base_ref="main",
+            head_ref="feat/alpha-only",
+            pull_request=42,
+        )
+        plan = _plan.plan_run(
+            graph,
+            tree,
+            store,
+            _plan.RunPolicy(
+                platform_neutral_mode="primary",
+                use_proved=True,
+                use_diff_narrowing=True,
+                changed_paths=("packages/alpha/src/alpha.py",),
+            ),
+            root=work,
+            run=pr_run,
+            trigger="pull-request",
+        )
+        lp = plan.legs["test-ubuntu-latest-3.14"]
+        assert plan.tier == "platform-neutral"
+        assert lp.shards == 1
+        assert "mypy" in lp.sync_tools
+        assert "typos" in lp.sync_tools
+    finally:
+        _st.restore(saved_steps)

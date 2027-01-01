@@ -14,10 +14,12 @@ api-version = 1
 # the workspace's venv, so the step serves the test phase's tree side.
 [phases.test.pytest]
 main = "livery.extensions.pytest._steps:judge_test"
+scope = "unit"
+units = "livery.extensions.pytest._steps:discover_pytest_units"
 isolated = false
 extensions = ["python"]
 tools = ["pytest"]
-flags = ["trigger", "shard"]
+flags = ["trigger"]
 
 [phases.test.pytest.inputs]
 reads = [
@@ -55,7 +57,6 @@ reads = [{ category = "example", suffixes = [".py", ".pyi"] }]
 # Per-item CI runner: runs each test file in its own process, longest
 # first, with the .pth observer hook recording per-item read-sets.
 [queries]
-"ci.test-items" = "livery.extensions.pytest._slice:item_listers"
 "python.test.item-runner" = "livery.extensions.pytest._runner:item_runner"
 "python.test.session-config" = "livery.extensions.pytest._runner:session_config"
 

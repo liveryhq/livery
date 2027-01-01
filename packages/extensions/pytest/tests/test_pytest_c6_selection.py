@@ -10,7 +10,8 @@ import pytest
 
 from livery import git
 from livery.extensions.pytest import _runner
-from livery.workshop import ItemSelection, Package, RunContext
+from livery.workshop import Package, RunContext
+from livery.workshop._proved import ItemSelection
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -153,18 +154,27 @@ def test_run_items_all_skipped_in_ci_records_measure_and_handles_errors(
     run = RunContext(
         "github", "8101", "push", "refs/heads/main", leg="check-ubuntu-latest-3.14"
     )
-    monkeypatch.setattr(_runner, "shadow_select_items", lambda *a, **kw: (sel, ""))
     monkeypatch.setattr(
-        _runner, "active_escaped_packages", lambda *a, **kw: (frozenset(), "")
+        "livery.workshop._proved.shadow_select_items",
+        lambda *a, **kw: (sel, ""),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._proved.active_escaped_packages",
+        lambda *a, **kw: (frozenset(), ""),
     )
     monkeypatch.setattr(_runner, "ci_run", lambda: run)
-    monkeypatch.setattr(_runner, "record_selection_measure", lambda *a, **kw: "")
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: run)
+    monkeypatch.setattr(
+        "livery.workshop._proved.record_selection_measure",
+        lambda *a, **kw: "",
+    )
 
     assert _runner.run_items(repo, [item], shadow=True, select=True) == ()
 
     # Measure write error logs cleanly without failing.
     monkeypatch.setattr(
-        _runner, "record_selection_measure", lambda *a, **kw: "measure err"
+        "livery.workshop._proved.record_selection_measure",
+        lambda *a, **kw: "measure err",
     )
     assert _runner.run_items(repo, [item], shadow=True, select=True) == ()
     assert "measures: measure err" in capsys.readouterr().out
@@ -378,10 +388,12 @@ def test_scheduled_audit_catches_escape_names_unit_and_file_and_puts_pkg_whole(
     assert set(started) == {item_git, item_ok}
 
     # 4. Also cover record_escapes write-error warning path in audit mode.
-    monkeypatch.setattr(_runner, "record_escapes", lambda *a, **kw: "escape write err")
     monkeypatch.setattr(
-        _runner,
-        "shadow_select_items",
+        "livery.workshop._proved.record_escapes",
+        lambda *a, **kw: "escape write err",
+    )
+    monkeypatch.setattr(
+        "livery.workshop._proved.shadow_select_items",
         lambda *a, **kw: (
             ItemSelection(
                 selected=(), skipped=(item_git, item_ok), reasons={item_git: "proved"}
@@ -399,17 +411,31 @@ def test_scheduled_audit_catches_escape_names_unit_and_file_and_puts_pkg_whole(
     assert "proved (escapes): escape write err" in capsys.readouterr().out
 
 
-def test_slice_item_listers_answers_ci_test_items(tmp_path: Path) -> None:
-    """item_listers answers ci.test-items with pytest's suite file collector."""
-    from livery.extensions.pytest import _slice
+def test_the_step_s_units_are_the_test_files_of_each_suite(tmp_path: Path) -> None:
+    """The step's units are the test files pytest collects, by suite."""
+    from livery.workshop._extensions import declaration
+    from livery.workshop._sdk_host import discover_step_units_for_suites
 
-    listers = _slice.item_listers(tmp_path)
-    assert list(listers) == ["test.pytest"]
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["pytest", "python"]\n'
+    )
     pkg_dir = tmp_path / "packages" / "demo"
     (pkg_dir / "tests").mkdir(parents=True)
     (pkg_dir / "tests" / "test_one.py").write_text("def test_x(): pass\n")
-    pkg = Package(path="packages/demo", directory=pkg_dir, name="demo", depends=())
-    assert listers["test.pytest"](pkg) == ("packages/demo/tests/test_one.py",)
+    (pkg_dir / "tests" / "conftest.py").write_text("")
+    pkg = Package(
+        path="packages/demo",
+        directory=pkg_dir,
+        name="demo",
+        depends=(),
+        extensions=("python",),
+    )
+    found = declaration("pytest")
+    assert found is not None
+    step = next(rec for rec in found.additions.steps if rec.name == "test.pytest")
+    assert discover_step_units_for_suites(tmp_path, step, (pkg,)) == {
+        "packages/demo": ("packages/demo/tests/test_one.py",)
+    }
 
 
 def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_select(
@@ -417,8 +443,7 @@ def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_sele
 ) -> None:
     """Metered run_items isolates COVERAGE_FILE per item and logs ran items."""
     from livery.extensions.pytest import _coverage
-    from livery.workshop import read_ran_items
-    from livery.workshop._proved import NO_SELECT_VARIABLE
+    from livery.workshop._proved import NO_SELECT_VARIABLE, read_ran_items
 
     repo = _clone_workspace(tmp_path)
     (repo / "packages" / "demo" / "tests").mkdir(parents=True)

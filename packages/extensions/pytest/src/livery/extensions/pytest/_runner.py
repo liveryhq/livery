@@ -12,6 +12,7 @@ failure.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import json
 import os
@@ -24,16 +25,17 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from livery.extensions.pytest._coverage import (
     DATA_FILE,
     ITEM_MARKER,
     METER,
+    _Reducer,
     item_coverage_dir,
 )
 from livery.extensions.pytest._guard import FLAG as GUARD_FLAG
@@ -55,56 +57,80 @@ from livery.workshop import (
     PART_TESTS,
     TRIGGER_VARIABLE,
     WORKSPACE_TESTS,
-    ItemReadSet,
-    ItemSelection,
+    Footprint,
     Package,
     PieceDigester,
     Query,
-    RepositoryGraph,
     RunContext,
     TOMLDecodeError,
-    active_escaped_packages,
-    active_step_env,
     answer,
+    bind_workshop_host,
     build_repository_graph,
-    checkout_time,
     ci_run,
-    detect_item_escapes,
     digest_piece,
     dir_listing_digest,
     discover_packages,
     effective_package_contract,
     extension_set,
-    head_tree_id,
     inside,
     installed_declaration,
-    item_selection_disabled,
-    native_tool_versions_for,
     node_id,
     package_directories,
     package_roots,
-    platform_leg,
-    read_durations,
-    read_run_plan,
     read_toml_section,
-    record_escapes,
-    record_item_observations,
-    record_ran_items,
-    record_selection_measure,
     record_target_verdicts,
     scripts_dir,
-    shadow_select_items,
     tool_receipts,
     tracked_repo_paths,
-    unit_test_reach,
-    unrecorded_fallback_fingerprint,
-    unrecorded_fallback_mode,
     workspace_piece_digesters,
     workspace_suite,
+)
+from livery.workshop_sdk import (
+    UnitResult,
+    is_host_bound,
+)
+from livery.workshop_sdk import (
+    answer as sdk_answer,
 )
 
 if TYPE_CHECKING:
     from livery import git
+
+
+@dataclass(frozen=True)
+class _ItemSelection:
+    """Host-resolved item selection outcome for standalone `run_items` calls."""
+
+    selected: tuple[str, ...]
+    skipped: tuple[str, ...]
+    reasons: Mapping[str, str] = field(default_factory=dict)
+    fingerprints: Mapping[str, str] = field(default_factory=dict)
+
+
+_ENGINE_RESULT_COLLECTOR: contextvars.ContextVar[list[UnitResult] | None] = (
+    contextvars.ContextVar("livery_pytest_engine_results", default=None)
+)
+
+
+@contextlib.contextmanager
+def collect_engine_unit_results() -> Generator[list[UnitResult]]:
+    """Activate an in-memory `UnitResult` collector for engine-managed `judge_test`."""
+    bucket: list[UnitResult] = []
+    token = _ENGINE_RESULT_COLLECTOR.set(bucket)
+    try:
+        yield bucket
+    finally:
+        _ENGINE_RESULT_COLLECTOR.reset(token)
+
+
+def _host_unit_op(root: Path, op: str, payload: Mapping[str, Any] | None = None) -> Any:
+    """Ask the host for ``workshop.unit-ops:<op>``, binding *root*'s when none is."""
+    query = f"workshop.unit-ops:{op}"
+    if is_host_bound():
+        return sdk_answer(query, payload=payload)
+    with bind_workshop_host(root):
+        return sdk_answer(query, payload=payload)
+
 
 #: Pytest exit code when no tests were collected for the file at this trigger.
 EXIT_NO_TESTS = 5
@@ -337,7 +363,7 @@ class ItemOutcome:
         verdict: ``"green"``, ``"red"``, or ``"skipped"`` (when not collected).
         stdout: Captured standard output.
         stderr: Captured standard error.
-        read_set: Recorded `ItemReadSet`, or ``None`` when no tests collected.
+        read_set: Recorded `Footprint`, or ``None`` when no tests collected.
         duration: Wall-clock duration in seconds for this item's process.
         repeats: How many repeat processes ran for this item.
         repeat_verdicts: Verdict of each repeat process in execution order.
@@ -354,7 +380,7 @@ class ItemOutcome:
     verdict: str
     stdout: str
     stderr: str
-    read_set: ItemReadSet | None
+    read_set: Footprint | None
     duration: float
     repeats: int = 1
     repeat_verdicts: tuple[str, ...] = ()
@@ -400,7 +426,7 @@ def _changed_test_items(
     return frozenset(normalized & changed)
 
 
-def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
+def _union_read_sets(read_sets: Sequence[Footprint]) -> Footprint:
     """Merge read-sets from repeats of the same item on the same tree."""
     files: dict[str, str] = {}
     absent: set[str] = set()
@@ -426,7 +452,7 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
         unrecorded = unrecorded or rs.unrecorded
         if rs.fallback_fingerprint and not fallback_fp:
             fallback_fp = rs.fallback_fingerprint
-    return ItemReadSet(
+    return Footprint(
         files=files,
         absent=tuple(sorted(absent - set(files))),
         dirs=dirs,
@@ -882,7 +908,7 @@ def _merge_extra_reads(
     digesters: Mapping[str, PieceDigester] | None = None,
     fallback_mode: str = "closure",
     fallback_cache: dict[str, str] | None = None,
-) -> ItemReadSet:
+) -> Footprint:
     """Combine hook-observed *raw* reads with runner configs and ``[tests] reads``."""
     cfg_files, cfg_absent = runner_config_reads(root, item, package=package)
     resolved_digesters = (
@@ -916,28 +942,41 @@ def _merge_extra_reads(
         )
     )
     dirs = {**raw.dirs, **decl_dirs}
-    fallback_fp = (
-        unrecorded_fallback_fingerprint(
-            root,
-            item,
-            mode=fallback_mode,
-            packages=packages,
-            fallback_cache=fallback_cache,
-        )
-        if raw.unrecorded
-        else ""
-    )
+    del packages
+    fallback_fp = ""
+    if raw.unrecorded:
+        cache_key = f"{fallback_mode}:{package.path if package is not None else item}"
+        if fallback_cache is not None and cache_key in fallback_cache:
+            fallback_fp = fallback_cache[cache_key]
+        else:
+            fallback_fp = str(
+                _host_unit_op(
+                    root,
+                    "fallback-fp",
+                    {"item": item, "mode": fallback_mode},
+                )
+            )
+            if fallback_cache is not None:
+                fallback_cache[cache_key] = fallback_fp
     pieces = {
         **{k: v for k, v in raw.pieces.items() if k[0] not in files},
         **cfg_pieces,
     }
-    return ItemReadSet(
+    tool_versions: dict[str, str] = (
+        cast(
+            "dict[str, str]",
+            _host_unit_op(root, "tool-versions", {"tools": list(raw.native_tools)}),
+        )
+        if raw.native_tools
+        else {}
+    )
+    return Footprint(
         files=files,
         absent=absent,
         dirs=dirs,
         dists=raw.dists,
         native_tools=raw.native_tools,
-        native_tool_versions=native_tool_versions_for(root, raw.native_tools),
+        native_tool_versions=tool_versions,
         unrecorded=raw.unrecorded,
         fallback_fingerprint=fallback_fp,
         pieces=pieces,
@@ -1512,7 +1551,7 @@ def _run_one_item(
     precomputed_sys_paths: tuple[str, ...] | None = None,
     allowed_repo_prefixes: tuple[str, ...] | None = None,
     hidden_dists: str = "",
-    reach_graph: RepositoryGraph | None = None,
+    reach_graph: Any = None,
     unit_reach: frozenset[str] | None = None,
     fallback_mode: str = "closure",
     fallback_cache: dict[str, str] | None = None,
@@ -1552,16 +1591,19 @@ def _run_one_item(
         if package is not None and package.path != WORKSPACE_TESTS
         else None
     )
-    from livery.workshop import test_item_env
-
-    env = pin_blas_threads(
-        test_item_env(
+    item_env_map = cast(
+        "dict[str, str]",
+        _host_unit_op(
             root,
-            base_env,
-            declared_env=declared_env,
-            pkg_dir=pkg_dir,
-        )
+            "item-env",
+            {
+                "base_env": dict(base_env),
+                "declared_env": list(declared_env),
+                "pkg_dir": str(pkg_dir) if pkg_dir is not None else "",
+            },
+        ),
     )
+    env = pin_blas_threads(item_env_map)
     home_dir = item_scratch / "home"
     home_dir.mkdir(parents=True, exist_ok=True)
     (home_dir / ".gitconfig").write_text(
@@ -1779,7 +1821,7 @@ def _filter_selected_items(
     ordered: Sequence[str],
     *,
     packages: Sequence[Package],
-    selection: ItemSelection,
+    selection: Any,
     escaped_pkgs: frozenset[str],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Split *ordered* into ``(to_run, skipped_live)`` by ``[tests] selection``."""
@@ -1833,6 +1875,7 @@ def run_items(
     on_start: Callable[[str], None] | None = None,
     repeat_items: frozenset[str] = frozenset(),
     repeat_count: int = CHANGED_ITEM_REPEATS,
+    _engine_managed: bool = False,
 ) -> tuple[ItemOutcome, ...]:
     """Run every test file in *items* in its own observed pytest process.
 
@@ -1852,57 +1895,43 @@ def run_items(
         return ()
     packages = _discover_suites(root)
 
-    fallback_mode = unrecorded_fallback_mode(root)
-    selection: ItemSelection | None = None
+    fallback_mode = str(_host_unit_op(root, "fallback-mode"))
+    selection: _ItemSelection | None = None
     planned_escaped: frozenset[str] | None = None
-    if shadow or select or audit:
-        active_run = ci_run()
-        used_plan = False
-        if not audit and active_run is not None and active_run.leg:
-            run_plan, _plan_why = read_run_plan(
-                root, active_run.run_id, expected_tree=head_tree_id(root)
-            )
-            if run_plan is not None:
-                lp = run_plan.legs.get(platform_leg(active_run.leg))
-                if lp is not None and step in lp.selected_items:
-                    sel_set = set(lp.selected_items[step])
-                    sel_items = tuple(item for item in ordered if item in sel_set)
-                    skip_items = tuple(item for item in ordered if item not in sel_set)
-                    fps = dict(lp.skipped_fingerprints.get(step, {}))
-                    reasons = {
-                        item: ("proved" if item in skip_items else "planned")
-                        for item in ordered
-                    }
-                    selection = ItemSelection(
-                        selected=sel_items,
-                        skipped=skip_items,
-                        reasons=reasons,
-                        fingerprints=fps,
-                    )
-                    planned_escaped = frozenset(run_plan.escaped_packages)
-                    used_plan = True
-        if not used_plan:
-            bound = None
-            if active_run is not None and active_run.shard.count > 1:
-                from livery import git as _git
-
-                try:
-                    bound = checkout_time(root)
-                except _git.GitError:
-                    bound = None
-            selection, shadow_why = shadow_select_items(
+    store_root_str = str(store.root) if store is not None else ""
+    if not _engine_managed and (shadow or select or audit):
+        sel_resp = cast(
+            "dict[str, Any]",
+            _host_unit_op(
                 root,
-                ordered,
-                step=step,
-                run=active_run,
-                store=store,
-                before=bound,
-                unrecorded_fallback=fallback_mode,
-                packages=packages,
+                "select-items",
+                {
+                    "items": list(ordered),
+                    "step": step,
+                    "audit": audit,
+                    "fallback_mode": fallback_mode,
+                    "store_root": store_root_str,
+                },
+            ),
+        )
+        shadow_why = str(sel_resp.get("why") or "")
+        if shadow_why:
+            print(f"  proved (shadow items): {shadow_why}")
+        else:
+            selection = _ItemSelection(
+                selected=tuple(str(x) for x in (sel_resp.get("selected") or ())),
+                skipped=tuple(str(x) for x in (sel_resp.get("skipped") or ())),
+                reasons={
+                    str(k): str(v) for k, v in (sel_resp.get("reasons") or {}).items()
+                },
+                fingerprints={
+                    str(k): str(v)
+                    for k, v in (sel_resp.get("fingerprints") or {}).items()
+                },
             )
-            if shadow_why:
-                print(f"  proved (shadow items): {shadow_why}")
-                selection = None
+            planned_escaped = frozenset(
+                str(x) for x in (sel_resp.get("escaped_packages") or ())
+            )
         if selection is not None and shadow:
             print(
                 f"  proved (shadow items): would run"
@@ -1913,11 +1942,8 @@ def run_items(
     to_run: tuple[str, ...] = ordered
     skipped_live: tuple[str, ...] = ()
     skipped_fps: dict[str, str] = {}
-    if select and not audit and selection is not None:
-        if planned_escaped is not None:
-            escaped_pkgs = planned_escaped
-        else:
-            escaped_pkgs, _esc_why = active_escaped_packages(root, store=store)
+    if not _engine_managed and select and not audit and selection is not None:
+        escaped_pkgs = planned_escaped or frozenset()
         to_run, skipped_live = _filter_selected_items(
             ordered,
             packages=packages,
@@ -1930,15 +1956,28 @@ def run_items(
             if item in selection.fingerprints
         }
         if not to_run:
-            record_ran_items(root, skipped=skipped_fps, narrowed=bool(skipped_live))
-            if shadow and (active_run := ci_run()) is not None:
-                measure_why = record_selection_measure(
-                    root,
-                    run=active_run,
-                    selection=selection,
-                    durations={},
-                    step=step,
-                    store=store,
+            _host_unit_op(
+                root,
+                "record-ran-items",
+                {"skipped": skipped_fps, "narrowed": bool(skipped_live)},
+            )
+            if shadow and ci_run() is not None:
+                measure_why = str(
+                    _host_unit_op(
+                        root,
+                        "record-measure",
+                        {
+                            "step": step,
+                            "selection": {
+                                "selected": list(selection.selected),
+                                "skipped": list(selection.skipped),
+                                "reasons": dict(selection.reasons),
+                                "fingerprints": dict(selection.fingerprints),
+                            },
+                            "durations": {},
+                            "store_root": store_root_str,
+                        },
+                    )
                 )
                 if measure_why:
                     print(f"  measures: {measure_why}")
@@ -1949,13 +1988,16 @@ def run_items(
     item_args = _item_pytest_args(root, pytest_args)
     resolved_root = str(root.resolve())
     nested_on_active_root = _is_active_observed_root(resolved_root)
-    if nested_on_active_root and record:
+    if nested_on_active_root and record and not _engine_managed:
         raise RuntimeError(
             "run_items(..., record=True) refused on active outer observed workspace"
         )
-    raw_env: Mapping[str, str] = (
-        (active_step_env() or os.environ) if env is None else env
+    step_env_opt = (
+        cast("dict[str, str] | None", _host_unit_op(root, "step-env"))
+        if env is None
+        else None
     )
+    raw_env: Mapping[str, str] = (step_env_opt or os.environ) if env is None else env
     if nested_on_active_root:
         raw_env = {
             **{
@@ -2004,10 +2046,10 @@ def run_items(
     sys_paths_by_owner: dict[str, tuple[str, ...]] = {}
     allowed_prefixes_by_owner: dict[str, tuple[str, ...]] = {}
     hidden_dists_by_owner: dict[str, str] = {}
-    unit_reach_by_owner: dict[str, frozenset[str]] = {}
+    unit_reach_by_owner: dict[str, frozenset[str] | None] = {}
     allowed_tools_by_owner: dict[str, frozenset[str]] = {}
     tool_policy = _ToolReachPolicy.build(root, base_env)
-    full_graph: RepositoryGraph | None = None
+    full_graph: Any = None
     workspace_reach: frozenset[str] | None = None
     if (root / "workshop.toml").is_file():
         try:
@@ -2025,7 +2067,20 @@ def run_items(
     if (root / "workshop.toml").is_file() and member_pkgs:
         by_path = {pkg.path: pkg for pkg in member_pkgs}
         full_graph = build_repository_graph(root, member_pkgs)
-        workspace_reach = full_graph.nodes
+        reach_info = cast(
+            "dict[str, Any]",
+            _host_unit_op(root, "unit-reach"),
+        )
+        raw_ws_reach = reach_info.get("workspace_reach")
+        workspace_reach = (
+            frozenset(str(x) for x in raw_ws_reach)
+            if isinstance(raw_ws_reach, list)
+            else full_graph.nodes
+        )
+        raw_reach_by_owner = reach_info.get("by_owner")
+        reach_map = (
+            raw_reach_by_owner if isinstance(raw_reach_by_owner, Mapping) else {}
+        )
         harness_suffix = f":{PART_TEST_HARNESS}"
         harness_owner_paths = {
             edge.target[: -len(harness_suffix)]
@@ -2077,7 +2132,12 @@ def run_items(
                 }
             )
             hidden_dists_by_owner[pkg.path] = ",".join(hidden_names)
-            unit_reach_by_owner[pkg.path] = unit_test_reach(full_graph, pkg)
+            owner_reach_list = reach_map.get(pkg.path)
+            unit_reach_by_owner[pkg.path] = (
+                frozenset(str(x) for x in owner_reach_list)
+                if isinstance(owner_reach_list, list)
+                else workspace_reach
+            )
             allowed_tools_by_owner[pkg.path] = _declared_tool_reach_for_package(
                 root, pkg, ordered_reached
             )
@@ -2172,6 +2232,10 @@ def run_items(
                         hash_seed=seed,
                         coverage_file=item_cov_files.get(item),
                         resolved_root=resolved_root,
+                        tool_policy=tool_policy,
+                        allowed_tools=allowed_tools_by_owner.get(
+                            owner_path, default_allowed_tools
+                        ),
                     )
                     return slot, rep, outcome, item_profile
                 finally:
@@ -2204,24 +2268,38 @@ def run_items(
         for i in range(len(to_run))
     ]
     outcomes = tuple(_aggregate_repeats(runs) for runs in per_item_runs)
+    if _engine_managed:
+        return outcomes
     if audit and selection is not None:
         red_items = [o.item for o in outcomes if o.verdict == "red"]
-        escapes = detect_item_escapes(
-            root,
-            step=step,
-            selection=selection,
-            red_items=red_items,
-            packages=packages,
-            store=store,
+        esc_resp = cast(
+            "dict[str, Any]",
+            _host_unit_op(
+                root,
+                "detect-record-escapes",
+                {
+                    "step": step,
+                    "local": local,
+                    "store_root": store_root_str,
+                    "red_items": red_items,
+                    "selection": {
+                        "selected": list(selection.selected),
+                        "skipped": list(selection.skipped),
+                        "reasons": dict(selection.reasons),
+                        "fingerprints": dict(selection.fingerprints),
+                    },
+                },
+            ),
         )
-        if escapes:
-            esc_by_item = {esc.item: esc for esc in escapes}
-            esc_why = record_escapes(root, escapes, local=local, store=store)
-            for esc in escapes:
-                changed = ", ".join(esc.changed_files) or "(unknown)"
+        raw_escapes = esc_resp.get("escapes") or []
+        esc_why = str(esc_resp.get("why") or "")
+        if raw_escapes:
+            esc_by_item = {str(esc["item"]): esc for esc in raw_escapes}
+            for esc in raw_escapes:
+                changed = ", ".join(esc.get("changed_files") or ()) or "(unknown)"
                 print(
-                    f"  ESCAPE: {esc.unit} proved green but failed on scheduled"
-                    f" audit (changed: {changed}); putting {esc.package} back to"
+                    f"  ESCAPE: {esc['unit']} proved green but failed on scheduled"
+                    f" audit (changed: {changed}); putting {esc['package']} back to"
                     " whole runs"
                 )
             if esc_why:
@@ -2239,7 +2317,9 @@ def run_items(
                     repeats=o.repeats,
                     repeat_verdicts=o.repeat_verdicts,
                     escaped=True,
-                    escape_changed=esc_by_item[o.item].changed_files,
+                    escape_changed=tuple(
+                        str(x) for x in (esc_by_item[o.item].get("changed_files") or ())
+                    ),
                     deselected=o.deselected,
                 )
                 if o.item in esc_by_item
@@ -2248,7 +2328,7 @@ def run_items(
             )
     effective_record = record and not _args_disable_recording(cleaned_args, base_env)
     ran_fps: dict[str, str] = {}
-    to_record: list[tuple[str, str, ItemReadSet]] = []
+    to_record: list[tuple[str, str, Footprint]] = []
     for runs in per_item_runs:
         collected_runs = [o for o in runs if o.collected and o.read_set is not None]
         if not collected_runs or any(o.deselected for o in collected_runs):
@@ -2271,7 +2351,25 @@ def run_items(
             for o in collected_runs:
                 to_record.append((o.item, o.verdict, shared_rs))
     if to_record:
-        why = record_item_observations(root, step, to_record, local=local, store=store)
+        why = str(
+            _host_unit_op(
+                root,
+                "record-observations",
+                {
+                    "step": step,
+                    "local": local,
+                    "store_root": store_root_str,
+                    "items": [
+                        {
+                            "unit": u,
+                            "verdict": v,
+                            "footprint": rs.to_dict(),
+                        }
+                        for u, v, rs in to_record
+                    ],
+                },
+            )
+        )
         if why:
             print(f"  proved (items): {why}")
         else:
@@ -2279,21 +2377,33 @@ def run_items(
             suffix = f" ({unrec} unrecorded)" if unrec else ""
             print(f"  proved (items): recorded {len(to_record)} item(s){suffix}")
     if not nested_on_active_root:
-        record_ran_items(
+        _host_unit_op(
             root,
-            ran=ran_fps,
-            skipped=skipped_fps,
-            narrowed=bool(skipped_live),
+            "record-ran-items",
+            {
+                "ran": ran_fps,
+                "skipped": skipped_fps,
+                "narrowed": bool(skipped_live),
+            },
         )
-    if shadow and selection is not None and (active_run := ci_run()) is not None:
+    if shadow and selection is not None and ci_run() is not None:
         item_durations = {o.item: o.duration for o in outcomes}
-        measure_why = record_selection_measure(
-            root,
-            run=active_run,
-            selection=selection,
-            durations=item_durations,
-            step=step,
-            store=store,
+        measure_why = str(
+            _host_unit_op(
+                root,
+                "record-measure",
+                {
+                    "step": step,
+                    "selection": {
+                        "selected": list(selection.selected),
+                        "skipped": list(selection.skipped),
+                        "reasons": dict(selection.reasons),
+                        "fingerprints": dict(selection.fingerprints),
+                    },
+                    "durations": item_durations,
+                    "store_root": store_root_str,
+                },
+            )
         )
         if measure_why:
             print(f"  measures: {measure_why}")
@@ -2370,6 +2480,86 @@ def item_runner(root: Path) -> Callable[..., list[str]]:
     return ci_item_runner
 
 
+def _closure_prefixes_for(
+    packages: Sequence[Package], owner: Package | None
+) -> list[str] | None:
+    """Dependency closure prefixes for *owner*, or ``None`` for root tests."""
+    if owner is None or owner.path == WORKSPACE_TESTS:
+        return None
+    by_path = {pkg.path: pkg for pkg in packages if pkg.path != WORKSPACE_TESTS}
+    seen: dict[str, None] = {}
+    stack = [owner]
+    while stack:
+        cur = stack.pop()
+        if cur.path in seen:
+            continue
+        seen[cur.path] = None
+        for edge in cur.depends:
+            dep = by_path.get(edge.path)
+            if dep is not None and dep.path not in seen:
+                stack.append(dep)
+    return [f"{path}/" for path in sorted(seen)]
+
+
+def _reduce_item_coverage_parts(
+    root: Path,
+    outcomes: Sequence[ItemOutcome],
+    packages: Sequence[Package],
+) -> dict[str, bytes]:
+    """Reduce per-item coverage.py data to stored ``UnitResult.parts['coverage']``."""
+    from livery.extensions.pytest._coverage import (
+        _file_reached,
+        _load_coverage_data,
+        _unit_arcs,
+    )
+
+    try:
+        from livery.extensions.coverage import stored_part
+    except ImportError:  # pragma: no cover
+        return {}
+
+    collected = [o for o in outcomes if o.collected]
+    if not collected:
+        return {}
+    item_files: dict[str, list[Path]] = {}
+    for outcome in collected:
+        cov_dir = item_coverage_dir(root, outcome.item)
+        paths = sorted(cov_dir.glob(f"{DATA_FILE}.*")) if cov_dir.is_dir() else []
+        if paths:
+            item_files[outcome.item] = paths
+    if not item_files:
+        return {}
+
+    reducer = _Reducer(root)
+    parts_by_item: dict[str, bytes] = {}
+    for idx, outcome in enumerate(collected):
+        measured = item_files.get(outcome.item)
+        if not measured:
+            continue
+        owner = _package_for_item(outcome.item, packages)
+        within_prefixes = _closure_prefixes_for(packages, owner)
+        unit_req: dict[str, Any] = {
+            "unit": outcome.item,
+            "tests": f"{outcome.item}::",
+        }
+        if within_prefixes is not None:
+            unit_req["within"] = within_prefixes
+        source = _load_coverage_data(measured)
+        try:
+            named = bool(set(source.measured_contexts()) - {""})
+            name, files, reached = _unit_arcs(
+                source, root, unit_req, idx, contexts=named
+            )
+        finally:
+            source.close(force=True)
+        if not named and files:
+            reached = _file_reached(files, name)
+            named = True
+        raw_part = reducer.part_from_arcs(name, files, reached if named else None)
+        parts_by_item[outcome.item] = stored_part(raw_part, source=outcome.item)
+    return parts_by_item
+
+
 def ci_item_runner(
     *pytest_args: str,
     dirs: tuple[str, ...],
@@ -2389,28 +2579,23 @@ def ci_item_runner(
     run = ci_run()
     durations: dict[str, float] = {}
     if run is not None and run.leg:
-        run_plan, _plan_why = read_run_plan(
-            root, run.run_id, expected_tree=head_tree_id(root)
-        )
-        lp = run_plan.legs.get(platform_leg(run.leg)) if run_plan is not None else None
-        if lp is not None and lp.durations_loaded:
-            durations = dict(lp.durations)
-        else:
-            loaded, _head, _rows, _why = read_durations(
-                root, run.leg, before=checkout_time(root)
-            )
-            durations = dict(loaded)
+        dur_resp = cast("dict[str, Any]", _host_unit_op(root, "durations"))
+        raw_d = dur_resp.get("durations")
+        if isinstance(raw_d, Mapping):
+            durations = {str(k): float(v) for k, v in raw_d.items()}
     is_scheduled = env.get(TRIGGER_VARIABLE, os.environ.get(TRIGGER_VARIABLE, "")) in (
         "audit",
         "scheduled",
     )
-    no_select = item_selection_disabled(env)
+    no_select = bool(_host_unit_op(root, "selection-disabled", {"env": dict(env)}))
     changed_items = _changed_test_items(root, items, run)
     if changed_items:
         print(
             f"  proved (repeats): repeating {len(changed_items)} changed item(s)"
             f" {CHANGED_ITEM_REPEATS}x with distinct PYTHONHASHSEED"
         )
+    collector = _ENGINE_RESULT_COLLECTOR.get()
+    engine_managed = collector is not None
     outcomes = run_items(
         root,
         items,
@@ -2418,15 +2603,18 @@ def ci_item_runner(
         env=env,
         durations=durations,
         max_workers=1 if serial else None,
-        record=True,
+        record=not engine_managed,
         local=run is None,
-        shadow=run is not None,
-        select=not is_scheduled and not no_select,
-        audit=is_scheduled,
+        shadow=run is not None and not engine_managed,
+        select=not is_scheduled and not no_select and not engine_managed,
+        audit=is_scheduled and not engine_managed,
         repeat_items=changed_items,
+        _engine_managed=engine_managed,
     )
-    _record_package_verdicts(root, items, outcomes)
+    if not engine_managed:
+        _record_package_verdicts(root, items, outcomes)
     failures: list[str] = []
+    fail_desc_by_item: dict[str, str] = {}
     for outcome in outcomes:
         if outcome.verdict == "red":
             if outcome.flaky:
@@ -2442,12 +2630,50 @@ def ci_item_runner(
                 print(outcome.stderr, end="")
             if outcome.escaped:
                 changed_desc = ", ".join(outcome.escape_changed) or "unknown"
-                failures.append(f"{outcome.item} (ESCAPE: changed {changed_desc})")
+                desc = f"{outcome.item} (ESCAPE: changed {changed_desc})"
             elif outcome.flaky:
                 passed = sum(1 for v in outcome.repeat_verdicts if v == "green")
-                failures.append(
-                    f"{outcome.item} (flaky: {passed}/{outcome.repeats} green)"
-                )
+                desc = f"{outcome.item} (flaky: {passed}/{outcome.repeats} green)"
             else:
-                failures.append(f"{outcome.item} (exit {outcome.code})")
+                desc = f"{outcome.item} (exit {outcome.code})"
+            failures.append(desc)
+            fail_desc_by_item[outcome.item] = desc
+
+    if collector is not None:
+        cleaned_args = _strip_xdist_args(pytest_args)
+        disable_rec = _args_disable_recording(cleaned_args, env)
+        packages = _discover_suites(root)
+        cov_parts = (
+            _reduce_item_coverage_parts(root, outcomes, packages)
+            if env.get(METER)
+            else {}
+        )
+        for outcome in outcomes:
+            status: Literal["ok", "failed", "skipped"] = (
+                "skipped"
+                if not outcome.collected
+                else ("failed" if outcome.verdict == "red" else "ok")
+            )
+            reads_meta: dict[str, Any] = {
+                "disable_recording": disable_rec or outcome.deselected,
+            }
+            if outcome.read_set is not None:
+                reads_meta["footprint"] = outcome.read_set.to_dict()
+            if outcome.repeat_verdicts:
+                reads_meta["repeat_verdicts"] = list(outcome.repeat_verdicts)
+            parts_map = (
+                {"coverage": cov_parts[outcome.item]}
+                if outcome.item in cov_parts
+                else {}
+            )
+            collector.append(
+                UnitResult(
+                    unit=outcome.item,
+                    status=status,
+                    duration_ms=max(0, round(outcome.duration * 1000)),
+                    message=fail_desc_by_item.get(outcome.item, ""),
+                    reads=reads_meta,
+                    parts=parts_map,
+                )
+            )
     return failures
