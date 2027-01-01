@@ -16,4 +16,6 @@ Each ref namespace carries an orthogonal `NamespaceConfig` CBOR map:
 `pack_target = 67108864`, `min_savings_pct = 5`, `zstd_level = 3`, optional
 opt-in `chunk_threshold` omitted on the wire when `None`;
 `DEFAULT_CHUNK_THRESHOLD = 4194304` is provided as a recommended opt-in value)
-with a default `NamespaceConfig`.
+with a default `NamespaceConfig`. A policy outside these bounds is refused:
+`pack_target >= 4096`, `min_savings_pct <= 100`, `zstd_level` from 1 to 22, and
+`chunk_threshold >= 1` when it is present.

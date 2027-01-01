@@ -73,7 +73,7 @@ impl Version {
         &self.parents
     }
 
-    /// Borrow named attachment digests (such as `"ref_meta"`).
+    /// Borrow named attachment digests.
     #[inline]
     pub const fn attachments(&self) -> &BTreeMap<String, [u8; DIGEST_SIZE]> {
         &self.attachments

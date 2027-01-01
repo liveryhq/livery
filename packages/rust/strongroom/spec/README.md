@@ -9,6 +9,8 @@ as the byte-exact contract for the native Rust `livery-strongroom` crate.
 All structured objects encode with deterministic CBOR ([cbor.md](../../cbor/spec/cbor.md))
 using integer-only schemas and 4-byte ASCII magic tags at array element `0`.
 Every digest inside CBOR objects and control records is a raw 32-byte `bstr(32)`.
+[strongroom.cddl](strongroom.cddl) gives the shape of every CBOR object and record in
+CDDL (RFC 8610). The pages below state the rules that a shape cannot carry.
 
 ## Documents
 

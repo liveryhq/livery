@@ -687,7 +687,8 @@ impl WriterLease {
     }
 }
 
-/// Local shallow-history cut marker stored under `index/pruned/<hex>.cbor`.
+/// Local shallow-history cut marker stored under
+/// `index/pruned/<ns_hex>--<ver_hex>.cbor`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PrunedCut {
     version_digest: [u8; DIGEST_SIZE],
