@@ -23,6 +23,7 @@ from livery.workshop import (
     PROVED_FAMILY,
     SECURITY_SENSITIVE_LABEL,
     SECURITY_WARNING_MARKER,
+    AboutRun,
     ProvedTree,
     apply_security_warning_banner,
     changelog_at,
@@ -38,6 +39,7 @@ from livery.workshop import (
     read_manifest,
     read_proved_tree,
     record_about,
+    record_about_runs,
     root_runners,
     runs_about,
     state_store,
@@ -755,36 +757,20 @@ def record_landing_traces(
         if chosen is not None:
             batch_run_id = str(chosen.id)
 
+    # A landing writes its links in one push, however many commits landed.
+    found: list[AboutRun] = []
     lines: list[str] = []
-    with unjudged():
-        for sha in targets:
-            if queue_run_id:
-                with contextlib.suppress(git.GitError, OSError, Failed):
-                    refused = record_about(
-                        root,
-                        sha,
-                        queue_run_id,
-                        event=queue_event,
-                        ref=base_branch,
-                    )
-                    if not refused:
-                        lines.append(
-                            f"  trace: linked queue run {queue_run_id} to {sha[:12]}"
-                        )
-            if batch_run_id and batch_run_id != queue_run_id:
-                with contextlib.suppress(git.GitError, OSError, Failed):
-                    refused = record_about(
-                        root,
-                        sha,
-                        batch_run_id,
-                        event="push",
-                        ref=batch_ref,
-                    )
-                    if not refused:
-                        lines.append(
-                            f"  trace: linked batch run {batch_run_id} to {sha[:12]}"
-                        )
-    return tuple(lines)
+    for sha in targets:
+        if queue_run_id:
+            found.append(AboutRun(sha, queue_run_id, queue_event, base_branch))
+            lines.append(f"  trace: linked queue run {queue_run_id} to {sha[:12]}")
+        if batch_run_id and batch_run_id != queue_run_id:
+            found.append(AboutRun(sha, batch_run_id, "push", batch_ref))
+            lines.append(f"  trace: linked batch run {batch_run_id} to {sha[:12]}")
+    with unjudged(), contextlib.suppress(git.GitError, OSError, Failed):
+        if not record_about_runs(root, found):
+            return tuple(lines)
+    return ()
 
 
 def _committed_workflow_files(root: Path, ref: str) -> tuple[str, ...]:

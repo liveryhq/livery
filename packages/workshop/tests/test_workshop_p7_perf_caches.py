@@ -317,6 +317,55 @@ def test_a_declaration_s_text_is_read_again_only_after_the_file_moves(
     assert _declaration._text(path) == "six = 6\n"
 
 
+def test_held_declarations_ask_the_disk_once_and_drop_what_they_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open block keeps each file and each absence; the next one asks again."""
+    path = tmp_path / _declaration.FILE
+    path.write_text("one = 1\n", encoding="utf-8")
+    located: list[str] = []
+    read: list[Path] = []
+    checked = _declaration._checked_text
+
+    def locate(package: str) -> Path | None:
+        located.append(package)
+        return tmp_path if package == "present" else None
+
+    def counted(file: Path) -> str:
+        read.append(file)
+        return checked(file)
+
+    monkeypatch.setattr(_declaration, "directory", locate)
+    monkeypatch.setattr(_declaration, "_checked_text", counted)
+
+    with _declaration.held_declarations():
+        # A block inside another shares its answers and leaves it open.
+        with _declaration.held_declarations():
+            assert _declaration.declaration_file("present") == path
+            assert _declaration.declaration_file("absent") is None
+            assert _declaration._text(path) == "one = 1\n"
+        path.write_text("three = 3\n", encoding="utf-8")
+        assert _declaration.declaration_file("present") == path
+        assert _declaration.declaration_file("absent") is None
+        assert _declaration._text(path) == "one = 1\n"
+    assert located == ["present", "absent"]
+    assert read == [path]
+
+    assert _declaration._text(path) == "three = 3\n"
+    path.unlink()
+    assert _declaration.declaration_file("present") is None
+    assert located == ["present", "absent", "present"]
+
+
+def test_a_contract_evaluation_holds_the_declarations_until_it_ends() -> None:
+    """A walk that raises still drops what it read."""
+    assert _declaration._HELD is None
+    with pytest.raises(KeyError), _contract.contract_eval_cache():
+        assert _declaration._HELD is not None
+        raise KeyError("the walk failed")
+    assert _declaration._HELD is None
+
+
 def _refused(path: Path, *_args: Any, **_kwargs: Any) -> str:
     raise AssertionError(f"{path} was read again")
 

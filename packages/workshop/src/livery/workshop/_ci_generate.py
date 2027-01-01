@@ -4826,13 +4826,14 @@ def _gitlab_document(
 
 def generate(root: Path) -> dict[str, str]:
     """Every generated CI file for *root*'s CI host, by path."""
+    from livery.workshop._contract import contract_eval_cache
     from livery.workshop._entry import entry_script
     from livery.workshop._isolated import isolated_pin_files
     from livery.workshop._packages import discover_packages_cache
     from livery.workshop._provenance import generated_header
 
     prog = footman.prog()
-    with discover_packages_cache(), _one_generation_graph():
+    with contract_eval_cache(), discover_packages_cache(), _one_generation_graph():
         everything = emitted_triggers(root)
         facts = _facts(root, everything)
         host_kind = cast("CIHostKind", facts["ci_host"])

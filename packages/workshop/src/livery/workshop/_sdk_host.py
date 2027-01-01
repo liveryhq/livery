@@ -4236,10 +4236,12 @@ def normalize_query_answer(
         config_writer = cast("Callable[..., Any]", value)
 
         def _bound_config_writer(*args: Any, **kwargs: Any) -> Any:
+            from livery.workshop._contract import contract_eval_cache
             from livery.workshop._packages import discover_packages_cache
 
             # The writer asks the host about every package it writes for.
             with (
+                contract_eval_cache(),
                 discover_packages_cache(),
                 bind_workshop_host(root, extension=extension),
             ):
