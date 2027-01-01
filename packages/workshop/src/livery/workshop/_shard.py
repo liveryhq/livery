@@ -32,9 +32,10 @@ import hashlib
 import json
 import re
 import statistics
+import threading
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -410,6 +411,8 @@ class ShardMarker:
             without the key. Two shards of one platform from two
             attempts partitioned from the record as it was each time,
             which the fold names when their partitions differ.
+        sets: The digest of what each step partitioned, by the step's
+            name; empty for a record no step has added to.
     """
 
     shard: Shard
@@ -419,6 +422,11 @@ class ShardMarker:
     before: datetime
     suites: tuple[str, ...] = ()
     attempt: str = ""
+    sets: Mapping[str, str] = field(default_factory=dict[str, str])
+
+
+#: Held while a step adds to the record: a gate runs its steps in threads.
+_SHARD_RECORD = threading.Lock()
 
 
 def marker_fields(marker: ShardMarker) -> dict[str, Any]:
@@ -431,6 +439,7 @@ def marker_fields(marker: ShardMarker) -> dict[str, Any]:
         "before": marker.before.isoformat(),
         "suites": list(marker.suites),
         "attempt": marker.attempt,
+        "sets": dict(sorted(marker.sets.items())),
     }
 
 
@@ -453,6 +462,7 @@ def parse_marker(loaded: Any, *, source: str) -> tuple[ShardMarker | None, str]:
     before = _moment(stamp)
     if before is None:
         return None, f"{source}: {stamp!r} is not a time"
+    sets = loaded.get("sets")
     return ShardMarker(
         shard=shard,
         digest=str(loaded.get("digest", "") or ""),
@@ -461,6 +471,9 @@ def parse_marker(loaded: Any, *, source: str) -> tuple[ShardMarker | None, str]:
         before=before,
         suites=tuple(str(name) for name in loaded.get("suites", []) or []),
         attempt=str(loaded.get("attempt", "") or ""),
+        sets={str(step): str(digest) for step, digest in sets.items()}
+        if isinstance(sets, dict)
+        else {},
     ), ""
 
 
@@ -477,6 +490,9 @@ def leave_shard(
 ) -> Path:
     """Leave the shard's record in `SHARD_FILE` at *root*, for the gate job's proof.
 
+    It replaces any record already there; a step of a running gate uses
+    [livery.workshop._shard.add_to_shard][] instead.
+
     *suites* names the units whose items are in the set; a unit
     left out ran whole on the first shard. *attempt* is the run's
     attempt the shard ran in, the run context's; empty when unknown.
@@ -492,6 +508,74 @@ def leave_shard(
         shard, digest, tuple(items), tuple(rows), before, tuple(suites), attempt
     )
     path.write_text(json.dumps(marker_fields(marker), sort_keys=True), encoding="utf-8")
+    return path
+
+
+def add_to_shard(
+    root: Path,
+    *,
+    step: str,
+    shard: Shard,
+    partitioned: Iterable[str],
+    items: Iterable[str],
+    rows: Iterable[str],
+    before: datetime,
+    suites: Iterable[str] = (),
+    attempt: str = "",
+) -> Path:
+    """Add what *step* partitioned to the shard's record in `SHARD_FILE`.
+
+    Several steps of one gate divide their items over the shards, at the
+    same time, and the shard has one record. So a step adds its items,
+    suites and rows to those already there, and the record's digest covers
+    the set of every step. A step with nothing to divide leaves the digest
+    as it is. A record of another shard or attempt, or one that *step* has
+    already added to, is an earlier gate's and is replaced.
+
+    Args:
+        root: The checkout.
+        step: The step's name, like ``test.pytest``.
+        shard: The shard the leg runs as.
+        partitioned: Every item *step* divided, over every shard.
+        items: The items of *partitioned* this shard runs.
+        rows: The durations rows the division read, newest first.
+        before: The bound the rows were read under.
+        suites: The units whose items are in *partitioned*.
+        attempt: The run's attempt; empty when unknown.
+
+    Returns:
+        The path of the file left.
+    """
+    with _SHARD_RECORD:
+        held, _why = read_shard(root)
+        if (
+            held is None
+            or held.shard != shard
+            or held.attempt != attempt
+            or step in held.sets
+        ):
+            held = ShardMarker(shard, files_digest(()), (), (), before, (), attempt)
+        sets = {**held.sets, step: files_digest(partitioned)}
+        divided = {name: one for name, one in sets.items() if one != files_digest(())}
+        marker = ShardMarker(
+            shard,
+            # One step's set keeps its own digest, so the record reads the
+            # same whether or not a step with nothing to divide ran beside it.
+            next(iter(divided.values()), files_digest(()))
+            if len(divided) < 2
+            else files_digest(f"{name} {one}" for name, one in divided.items()),
+            tuple(dict.fromkeys((*held.items, *items))),
+            tuple(dict.fromkeys((*held.rows, *rows))),
+            before,
+            tuple(sorted({*held.suites, *suites})),
+            attempt,
+            sets,
+        )
+        path = root / SHARD_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(marker_fields(marker), sort_keys=True), encoding="utf-8"
+        )
     return path
 
 

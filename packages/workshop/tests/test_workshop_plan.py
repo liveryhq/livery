@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -26,19 +25,20 @@ from livery.workshop._phases import PhaseContext
 from livery.workshop._proved import shadow_select_items
 from livery.workshop._steps import PACKAGE, StepRecord, register_step
 from workshop_plans import legs_of, started
+from workshop_seeds import process_seed
 
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+def _build_multi_package_repo(base: Path) -> None:
     """Create a workspace with alpha, beta, gamma packages and workspace tests."""
-    bare = tmp_path / "origin.git"
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
     git.run(work, "config", "user.name", "Test User")
@@ -83,6 +83,12 @@ def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    """The workspace `_build_multi_package_repo` makes, copied for this test."""
+    process_seed("plan-rig", _build_multi_package_repo, tmp_path)
+    work = tmp_path / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store
 
@@ -1245,6 +1251,111 @@ def test_monotonic_union_footprint_woken_unit_survives_pinned_scope(
         _steps.restore(saved)
 
 
+def test_a_suite_skipped_whole_keeps_the_keys_of_its_proved_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan names a skipped suite's proved keys and selects none of its items.
+
+    Coverage refuses an item recorded as skipped without the key of its proved
+    row. An item with no valid row gets no key, and the plan leaves it skipped.
+    """
+    from livery.workshop import _graph
+
+    work, store = _init_multi_package_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    contract = work / "workshop.toml"
+    contract.write_text(
+        contract.read_text(encoding="utf-8") + "affected-legs = true\n",
+        encoding="utf-8",
+    )
+    git.run(work, "commit", "-am", "chore: narrow the legs")
+    sha = git.head_sha(work)
+    platform = _proved.Platform(os="ubuntu-latest", image="", python="3.14")
+    items = {
+        name: f"packages/{name}/tests/test_{name}.py"
+        for name in ("alpha", "beta", "gamma")
+    }
+    proved = ItemReadSet(files={items["beta"]: _sha(work / items["beta"])})
+    stale = ItemReadSet(files={items["gamma"]: "0" * 64})
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map",
+        lambda _root, suites, **_kw: {
+            "test.pytest": {
+                suite.path: (items[Path(suite.path).name],)
+                for suite in suites
+                if Path(suite.path).name in items
+            }
+        },
+    )
+    monkeypatch.setattr(
+        "livery.workshop._composition.extension_set", lambda _package: ("demo",)
+    )
+    saved = _steps.snapshot()
+    try:
+        step = StepRecord(
+            "pytest", "test", lambda _ctx: None, scope=PACKAGE, extensions=("demo",)
+        )
+        register_step(step)
+        assert (
+            _proved.write_observations(
+                work,
+                [
+                    _proved.Observation(
+                        step=step.name,
+                        target=items[name],
+                        verdict=_proved.GREEN,
+                        fingerprint=read_set.fingerprint(),
+                        platform=platform,
+                        run="10",
+                        sha=sha,
+                        branch="main",
+                        read_set=read_set,
+                    )
+                    for name, read_set in (("beta", proved), ("gamma", stale))
+                ],
+                base=_proved.MAIN,
+                leg="test-ubuntu-latest-3.14",
+                store=store,
+            )
+            == ""
+        )
+        changed = "packages/alpha/src/alpha.py"
+        (work / changed).write_text("VALUE = 2\n", encoding="utf-8")
+        git.run(work, "commit", "-am", "feat: move alpha")
+        plan = _plan.plan_run(
+            _graph.build_repository_graph(work),
+            _proved.head_tree_id(work),
+            store,
+            _plan.RunPolicy(
+                platform_neutral_mode="primary",
+                use_proved=True,
+                use_diff_narrowing=True,
+                changed_paths=(changed,),
+                before_ref=sha,
+            ),
+            root=work,
+            run=RunContext(
+                forge="github",
+                run_id="11",
+                event="pull_request",
+                ref="refs/pull/4/merge",
+                head_sha=git.head_sha(work),
+                base_ref="main",
+            ),
+            trigger="pull-request",
+        )
+    finally:
+        _steps.restore(saved)
+    leg = plan.legs["test-ubuntu-latest-3.14"]
+    assert leg.packages == ("packages/alpha",)
+    assert _proved.unit_id(step.name, "packages/beta") in leg.skip_units
+    assert _proved.unit_id(step.name, "packages/gamma") in leg.skip_units
+    assert leg.selected_items == {step.name: (items["alpha"],)}
+    assert leg.skipped_fingerprints == {
+        step.name: {items["beta"]: proved.fingerprint()}
+    }
+
+
 def test_shard_consumes_run_plan_without_refetching_refs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1648,92 +1759,3 @@ def test_platform_neutral_single_shard_includes_missing_part_tool_subset(
         assert "typos" in lp.sync_tools
     finally:
         _st.restore(saved_steps)
-
-
-def test_a_left_out_package_still_names_its_items_proved_keys(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The coverage union finds a left-out package's parts by the plan's keys."""
-    from workshop_installed import skip_unless_installed
-
-    skip_unless_installed("python", "pytest")
-
-    from livery.footman import _registry as footman_registry
-    from livery.workshop import _extensions, _graph
-
-    work, store = _init_multi_package_repo(tmp_path)
-    (work / "workshop.toml").write_text(
-        "[workspace]\n"
-        'name = "demo"\n'
-        'extensions = ["python", "pytest"]\n\n'
-        "[ci]\n"
-        'runners = ["ubuntu-latest"]\n'
-        'python-versions = ["3.14"]\n',
-        encoding="utf-8",
-    )
-    for name in ("alpha", "beta", "gamma"):
-        (work / "packages" / name / "pyproject.toml").write_text(
-            f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n', encoding="utf-8"
-        )
-    (work / "tests" / "test_cross.py").unlink()
-    (work / "tests").rmdir()
-    git.run(work, "add", "-A")
-    git.run(work, "commit", "-m", "chore: python packages")
-    alpha, beta, gamma = (
-        f"packages/{name}/tests/test_{name}.py" for name in ("alpha", "beta", "gamma")
-    )
-
-    # main proved beta's file; the run that proves gamma's is still going.
-    def _rows(
-        _root: Path, items: Sequence[str], **_kw: Any
-    ) -> tuple[_proved.ItemSelection, str]:
-        proved = tuple(item for item in items if item == beta)
-        return (
-            _proved.ItemSelection(
-                selected=tuple(item for item in items if item != beta),
-                skipped=proved,
-                reasons={},
-                fingerprints=dict.fromkeys(proved, "b" * 64),
-            ),
-            "",
-        )
-
-    monkeypatch.setattr(_plan, "shadow_select_items", _rows)
-    monkeypatch.setattr(_extensions, "workspace_root", lambda start=None: work)
-    monkeypatch.setattr(_plan, "_step_diff_moved_globally", lambda *_args, **_kw: False)
-    graph = _graph.build_repository_graph(work)
-    sha = git.head_sha(work)
-    saved = _steps.snapshot()
-    try:
-        with footman_registry.capture():
-            _extensions.mount_extensions(work)
-        plan = _plan.plan_run(
-            graph,
-            _proved.head_tree_id(work),
-            store,
-            _plan.RunPolicy(
-                use_proved=True,
-                use_diff_narrowing=True,
-                changed_paths=("packages/alpha/src/alpha.py",),
-                before_ref=sha,
-            ),
-            root=work,
-            run=RunContext(
-                forge="github",
-                run_id="left-out-1",
-                event="pull_request",
-                ref="refs/pull/42/merge",
-                head_sha=sha,
-                base_ref="main",
-                head_ref="feat/alpha-only",
-                pull_request=42,
-            ),
-            trigger="pull-request",
-        )
-    finally:
-        _steps.restore(saved)
-    leg = plan.legs["test-ubuntu-latest-3.14"]
-    assert leg.packages == ("packages/alpha",)
-    assert leg.selected_items == {"test.pytest": (alpha,)}
-    assert leg.skipped_fingerprints == {"test.pytest": {beta: "b" * 64}}
-    assert f"test.pytest@{gamma.partition('/tests/')[0]}" in leg.skip_units

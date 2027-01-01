@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -42,10 +43,11 @@ from livery.workshop._runners import (
 )
 from livery.workshop._steps import PACKAGE, StepRecord, register_step
 from workshop_plans import legs_of
+from workshop_seeds import process_seed
 
 
-def _init_repo(
-    tmp_path: Path,
+def _build_repo(
+    base: Path,
     *,
     root_ci: str = (
         'runners = ["linux", "windows", "macos"]\n'
@@ -57,12 +59,12 @@ def _init_repo(
     packages: dict[str, str] | None = None,
     with_ws_tests: bool = True,
     with_owners: bool = False,
-) -> tuple[Path, git.StateStore]:
-    bare = tmp_path / "origin.git"
+) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
     git.run(work, "config", "user.name", "Test User")
@@ -122,6 +124,16 @@ def _init_repo(
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_repo(tmp_path: Path, **options: Any) -> tuple[Path, git.StateStore]:
+    """The workspace `_build_repo` makes with *options*, copied for this test."""
+    process_seed(
+        f"runner-routing-rig-{zlib.crc32(repr(options).encode()):08x}",
+        lambda base: _build_repo(base, **options),
+        tmp_path,
+    )
+    work = tmp_path / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store
 

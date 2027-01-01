@@ -19,6 +19,7 @@ from livery.workshop import (
 from livery.workshop import _steps as registry
 from livery.workshop._packages import TestRoute
 from livery.workshop._sdk_host import invoke_step_body
+from livery.workshop._shard import read_shard
 
 Call = tuple[tuple[str, ...], dict[str, object]]
 
@@ -211,18 +212,14 @@ def test_judge_test_sharded_partitions_only_leg_routed_files(
         "livery.workshop._shard.read_durations",
         lambda _r, _leg, before=None: ({}, 0.0, ("r1",), ""),
     )
-    recorded: list[tuple[str, ...]] = []
-    monkeypatch.setattr(
-        "livery.workshop._shard.leave_shard",
-        lambda _r, **kw: recorded.append(tuple(kw["items"])),
-    )
-
     _run_step(PhaseContext(root=root, packages=(pkg,), shard=Shard(1, 2)))
     assert len(calls) == 1
     assert calls[0][1]["selection"] == {
         "packages/ml": ("packages/ml/tests/gpu/test_cuda.py",)
     }
-    assert recorded == [("packages/ml/tests/gpu/test_cuda.py",)]
+    left, _ = read_shard(root)
+    assert left is not None
+    assert left.items == ("packages/ml/tests/gpu/test_cuda.py",)
 
 
 def test_local_route_skip_notice_fm_runner_opt_in_and_explicit_cli_override(

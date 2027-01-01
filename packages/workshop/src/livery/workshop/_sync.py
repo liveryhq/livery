@@ -83,13 +83,10 @@ def resolve_receipts(root: Path) -> bool:
         PurePosixPath(path).name != RENDERED_MANIFEST for path in unmerged
     ):
         return False
-    for path in unmerged:
+    for path, stages in git.staged_texts(root, unmerged).items():
         directory = (root / path).parent
         merged = merge_receipt_books(
-            *(
-                receipts_book_from(git.staged_text(root, path, stage))
-                for stage in (1, 2, 3)
-            ),
+            *(receipts_book_from(text or "") for text in stages),
             beside=directory,
         )
         write_receipts(directory, merged)

@@ -1947,9 +1947,8 @@ def _prepare_unit_step_execution(
         filter_test_files_for_leg,
     )
     from livery.workshop._shard import (
+        add_to_shard,
         checkout_time,
-        files_digest,
-        leave_shard,
         partition,
         platform_leg,
         read_durations,
@@ -2204,10 +2203,11 @@ def _prepare_unit_step_execution(
             for path, names in candidate_by_suite.items()
             if any(name in selected_set for name in names)
         )
-        leave_shard(
+        add_to_shard(
             view.root,
+            step=record.name,
             shard=view.shard,
-            digest=files_digest(selected_units),
+            partitioned=selected_units,
             items=assigned_units,
             suites=partitioned_suites,
             rows=recorded_rows,

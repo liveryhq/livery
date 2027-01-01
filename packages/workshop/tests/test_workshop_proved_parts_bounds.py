@@ -5,11 +5,8 @@ Refusals, edge cases, and CI safety invariants come first.
 
 from __future__ import annotations
 
-import atexit
 import json
-import shutil
 import subprocess
-import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -22,18 +19,7 @@ from livery.workshop._ci_context import RunContext
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import PACKAGE, StepRecord
-from workshop_seeds import copy_seed
-
-_SEED_HOME: Path | None = None
-
-
-def _seed_home_dir() -> Path:
-    global _SEED_HOME
-    if _SEED_HOME is None:
-        _SEED_HOME = Path(tempfile.mkdtemp(prefix="livery-bounds-seed-"))
-        atexit.register(shutil.rmtree, _SEED_HOME, True)
-    return _SEED_HOME
-
+from workshop_seeds import process_seed
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -95,9 +81,7 @@ def _build_bounds_seed(base: Path) -> None:
 
 
 def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
-    dest = copy_seed(
-        _seed_home_dir(), "bounds-rig", _build_bounds_seed, tmp_path / "rig"
-    )
+    dest = process_seed("bounds-rig", _build_bounds_seed, tmp_path / "rig")
     work = dest / "work"
     store = git.StateStore(
         work,

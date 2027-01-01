@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import configparser
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -87,6 +88,8 @@ from livery.workshop._variants import BUILTIN as BUILTIN_VARIANTS
 from livery.workshop._variants import DEFAULT as DEFAULT_VARIANTS
 
 if TYPE_CHECKING:
+    from importlib.metadata import Distribution
+
     from livery.workshop._ci_context import RunContext
     from livery.workshop._graph import LockClosures, Node
     from livery.workshop._influence import InputEntry
@@ -1080,11 +1083,33 @@ def _item_read_set_matches_cached(
 
 
 def _installed_distributions() -> dict[str, str]:
-    """Installed third-party distribution versions keyed by normalized name."""
+    """Installed third-party distribution versions keyed by normalized name.
+
+    Reading them parses the metadata of every distribution, and a plan
+    asks several times. An install, an upgrade and a removal each add or
+    drop an entry in a directory on ``sys.path``, which moves that
+    directory's modification time, so an answer stands while none moves.
+    """
     import importlib.metadata
 
+    stamps: list[tuple[str, int]] = []
+    for entry in sys.path:
+        try:
+            stamps.append((entry, os.stat(entry or ".").st_mtime_ns))
+        except OSError:
+            stamps.append((entry, 0))
+    return dict(_distributions_at(tuple(stamps), importlib.metadata.distributions))
+
+
+@functools.lru_cache(maxsize=4)
+def _distributions_at(
+    stamps: tuple[tuple[str, int], ...],
+    distributions: Callable[[], Iterable[Distribution]],
+) -> Mapping[str, str]:
+    """What *distributions* lists while ``sys.path`` stands as *stamps* says."""
+    del stamps
     out: dict[str, str] = {}
-    for dist in importlib.metadata.distributions():
+    for dist in distributions():
         name = dist.name
         if name:
             out[name.lower().replace("_", "-")] = dist.version

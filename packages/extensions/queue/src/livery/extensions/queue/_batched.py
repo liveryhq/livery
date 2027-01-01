@@ -399,8 +399,8 @@ def _write_slots(
     message: str,
 ) -> None:
     """Persist *slots* while preserving recorded recent evictions and red trees."""
-    current = state_store.read()
-    state_store.write(current.with_slots(slots), message=message)
+    with state_store.listed():
+        state_store.write(state_store.read().with_slots(slots), message=message)
 
 
 def _record_eviction(state_store: BatchStateStore, entry: QueueEntry) -> None:
@@ -417,11 +417,11 @@ def _record_eviction(state_store: BatchStateStore, entry: QueueEntry) -> None:
         reason=entry.detail,
         evicted_at=datetime.now(UTC).isoformat(timespec="seconds"),
     )
-    current = state_store.read()
-    state_store.write(
-        current.with_eviction(record),
-        message=f"queue: recorded {action} for PR #{entry.pr_number}",
-    )
+    with state_store.listed():
+        state_store.write(
+            state_store.read().with_eviction(record),
+            message=f"queue: recorded {action} for PR #{entry.pr_number}",
+        )
 
 
 def _record_red_tree(
@@ -442,11 +442,11 @@ def _record_red_tree(
         detail=detail,
         recorded_at=datetime.now(UTC).isoformat(timespec="seconds"),
     )
-    current = state_store.read()
-    state_store.write(
-        current.with_red_tree(record),
-        message=f"queue: recorded red tree {tip_tree[:12]} ({active.batch_id})",
-    )
+    with state_store.listed():
+        state_store.write(
+            state_store.read().with_red_tree(record),
+            message=f"queue: recorded red tree {tip_tree[:12]} ({active.batch_id})",
+        )
 
 
 def _prune_queued(
@@ -529,12 +529,13 @@ def _retire_slots(
         builder.delete_branch(active.branch)
     if downstream:
         _cancel_slots(repo, downstream, builder=builder, cancel_runs=True)
-    if state_store.read().slots:
-        _write_slots(
-            state_store,
-            (),
-            message=f"queue: cleared batch {active.batch_id} ({reason})",
-        )
+    with state_store.listed():
+        if state_store.read().slots:
+            _write_slots(
+                state_store,
+                (),
+                message=f"queue: cleared batch {active.batch_id} ({reason})",
+            )
 
 
 def _format_batch_role(
@@ -889,14 +890,15 @@ def _land_batch(
 
     if landing.pushed:
         builder.delete_branch(landing.branch)
-    if not downstream_slots and state_store.read().slots:
-        _write_slots(
-            state_store,
-            (),
-            message=(
-                f"queue: cleared batch {landing.batch_id} (landed {landed_count} PR(s))"
-            ),
-        )
+    if not downstream_slots:
+        landed = f"landed {landed_count} PR(s)"
+        with state_store.listed():
+            if state_store.read().slots:
+                _write_slots(
+                    state_store,
+                    (),
+                    message=f"queue: cleared batch {landing.batch_id} ({landed})",
+                )
     if landed_count > 0:
         post_land_housekeeping(
             repo,
@@ -1095,19 +1097,20 @@ def _launch_batch_outcome(
             created_at=datetime.now(UTC).isoformat(timespec="seconds"),
             pushed=not is_proved,
         )
-        if batch.pushed:
-            state_store.write_provenance(batch_provenance_for(batch))
-            builder.push_branch(batch.branch, batch.tip_sha)
         new_slots = (*existing_slots, batch)
         slot_index = len(new_slots)
-        _write_slots(
-            state_store,
-            new_slots,
-            message=(
-                f"queue: started slot {slot_index} batch {batch.batch_id}"
-                f" ({len(batch.members)} PR(s))"
-            ),
-        )
+        with state_store.listed():
+            if batch.pushed:
+                state_store.write_provenance(batch_provenance_for(batch))
+                builder.push_branch(batch.branch, batch.tip_sha)
+            _write_slots(
+                state_store,
+                new_slots,
+                message=(
+                    f"queue: started slot {slot_index} batch {batch.batch_id}"
+                    f" ({len(batch.members)} PR(s))"
+                ),
+            )
         role = _format_batch_role(
             slot_index,
             batch,

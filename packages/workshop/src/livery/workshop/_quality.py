@@ -2036,10 +2036,10 @@ def _leave_empty_share(root: Path, shard: Shard, *, attempt: str = "") -> None:
     record, finds nothing affected, or reaches no suite leaves this one
     instead: no item, no durations row, the checkout's time as the
     bound, the same on every shard of the platform, so the fold folds
-    the platform's skipped shards into one skipped leg. The test step's
-    own record replaces it when the step runs. One shard of one leaves
-    none. *attempt* is the run's attempt, recorded as the test step
-    records it.
+    the platform's skipped shards into one skipped leg. Each step that
+    divides its items over the shards adds to it when the step runs. One shard of
+    one leaves none. *attempt* is the run's attempt, recorded as the
+    steps record it.
     """
     if shard == ONE:
         return

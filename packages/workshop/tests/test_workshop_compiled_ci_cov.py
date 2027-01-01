@@ -1380,8 +1380,6 @@ def test_publish_entry_materialise_and_sweep_edges(
     assert _sweep._has_any_lock(common, []) is False
 
     def _sweep_git_call(_r: Path, *args: str, **_kw: object) -> SimpleNamespace:
-        if args[:2] == ("rev-parse", "--git-common-dir"):
-            return SimpleNamespace(code=0, stdout=str(common) + "\n")
         if args[:2] == ("rev-list", "--objects"):
             return SimpleNamespace(code=0, stdout="deadbeef path/a\n")
         if args and args[0] == "cat-file":
@@ -1393,6 +1391,7 @@ def test_publish_entry_materialise_and_sweep_edges(
         return SimpleNamespace(code=1, stdout="")
 
     monkeypatch.setattr(git, "call", _sweep_git_call)
+    monkeypatch.setattr(git, "git_dirs", lambda _root: git.GitDirs(common, common))
     monkeypatch.setattr(git, "other_active_leases", lambda *_a, **_kw: False)
     monkeypatch.setattr(_sweep, "CRUFT_MIN_OBJECTS_BYTES", 100)
     monkeypatch.setattr(_sweep, "CRUFT_MIN_UNREACHABLE_BYTES", 100)

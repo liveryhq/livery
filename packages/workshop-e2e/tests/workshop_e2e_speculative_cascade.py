@@ -1,7 +1,6 @@
 """A red speculative train cancels what it carried, bisects, and rebuilds.
 
-Drives real git repositories against a FakeForge, in the Gitea lane and the
-GitLab lane.
+Drives real git repositories against a FakeForge, in the lane its caller names.
 """
 
 from __future__ import annotations
@@ -35,8 +34,7 @@ from workshop_e2e_speculative import (
 )
 
 
-@pytest.mark.parametrize("kind", ["gitea", "gitlab"])
-def test_e2e_speculative_cascade_cancel_bisect_and_rebuild(
+def prove_the_cascade(
     kind: Literal["gitea", "gitlab"], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Train #1 failure cancels Train #2, bisects/evicts culprit, rebuilds & lands."""

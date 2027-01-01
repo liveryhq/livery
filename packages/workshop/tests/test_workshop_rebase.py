@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import atexit
 import json
-import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -15,17 +12,7 @@ from livery.footman import Failed
 from livery.workshop import _rebase
 from livery.workshop._fragment_engine import receipt_of
 from livery.workshop._rebase import rebase, rebase_branch
-from workshop_seeds import copy_seed
-
-_SEED_HOME: Path | None = None
-
-
-def _seed_home_dir() -> Path:
-    global _SEED_HOME
-    if _SEED_HOME is None:
-        _SEED_HOME = Path(tempfile.mkdtemp(prefix="livery-rebase-seed-"))
-        atexit.register(shutil.rmtree, _SEED_HOME, True)
-    return _SEED_HOME
+from workshop_seeds import process_seed
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -92,9 +79,7 @@ def _build_rebase_seed(base: Path) -> None:
 
 def _init_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
     """Create a bare origin and two clones (``work`` and ``other``) with a workspace."""
-    dest = copy_seed(
-        _seed_home_dir(), "rebase-rig", _build_rebase_seed, tmp_path / "rig"
-    )
+    dest = process_seed("rebase-rig", _build_rebase_seed, tmp_path / "rig")
     return dest / "work", dest / "other", dest / "origin.git"
 
 

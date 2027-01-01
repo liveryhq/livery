@@ -75,24 +75,19 @@ class RebaseResult:
     skipped_generated: tuple[tuple[str, str], ...] = ()
 
 
-def _git_path(root: Path, name: str) -> Path:
-    """Resolve a git metadata path (worktree-safe via ``rev-parse --git-path``)."""
-    raw = git.run(root, "rev-parse", "--git-path", name).strip()
-    path = Path(raw)
-    return path if path.is_absolute() else root / path
+#: A conflicted path's text at index stages 1, 2 and 3; ``None`` for an absent side.
+_Stages = Mapping[str, tuple[str | None, str | None, str | None]]
 
 
 def _rebase_in_progress(root: Path) -> bool:
     """Whether *root* (including a linked worktree) has a rebase in progress."""
-    return (
-        _git_path(root, "rebase-merge").exists()
-        or _git_path(root, "rebase-apply").exists()
-    )
+    own = git.git_dirs(root).own
+    return (own / "rebase-merge").exists() or (own / "rebase-apply").exists()
 
 
 def merge_in_progress(root: Path) -> bool:
     """Whether *root* (including a linked worktree) has a merge in progress."""
-    return _git_path(root, "MERGE_HEAD").is_file()
+    return (git.git_dirs(root).own / "MERGE_HEAD").is_file()
 
 
 _merge_in_progress = merge_in_progress
@@ -101,7 +96,7 @@ _merge_in_progress = merge_in_progress
 def _in_progress_rebase_branch(root: Path) -> str:
     """The branch name recorded for an in-progress rebase, or '(rebase)'."""
     for state_dir in ("rebase-merge", "rebase-apply"):
-        head_name = _git_path(root, f"{state_dir}/head-name")
+        head_name = git.git_dirs(root).own / state_dir / "head-name"
         if head_name.is_file():
             raw = head_name.read_text(encoding="utf-8").strip()
             return raw.removeprefix("refs/heads/") or "(rebase)"
@@ -111,7 +106,7 @@ def _in_progress_rebase_branch(root: Path) -> str:
 def _in_progress_rebase_onto(root: Path) -> str:
     """The target commit recorded for an in-progress rebase, or 'base'."""
     for state_dir in ("rebase-merge", "rebase-apply"):
-        onto = _git_path(root, f"{state_dir}/onto")
+        onto = git.git_dirs(root).own / state_dir / "onto"
         if onto.is_file():
             raw = onto.read_text(encoding="utf-8").strip()
             if raw:
@@ -119,14 +114,20 @@ def _in_progress_rebase_onto(root: Path) -> str:
     return "base"
 
 
-def _manifest_paths(root: Path, unmerged: Sequence[str]) -> list[str]:
-    """Every ``.workshop-rendered`` path tracked in *root* or listed in *unmerged*."""
+def _tracked_paths(root: Path) -> list[str]:
+    """Every path in the index of *root*, as git lists them."""
+    return [line for line in git.run(root, "ls-files").splitlines() if line]
+
+
+def _manifest_paths(
+    root: Path, unmerged: Sequence[str], tracked: Sequence[str]
+) -> list[str]:
+    """Every ``.workshop-rendered`` path in *tracked* or listed in *unmerged*."""
     from livery.workshop._fragment_engine import RENDERED_MANIFEST
 
     found: set[str] = set()
-    tracked = git.run(root, "ls-files")
-    for line in tracked.splitlines():
-        if line and PurePosixPath(line).name == RENDERED_MANIFEST:
+    for line in tracked:
+        if PurePosixPath(line).name == RENDERED_MANIFEST:
             found.add(line)
     for path in unmerged:
         if PurePosixPath(path).name == RENDERED_MANIFEST:
@@ -137,7 +138,7 @@ def _manifest_paths(root: Path, unmerged: Sequence[str]) -> list[str]:
 
 
 def _managed_rendered_paths(
-    root: Path, unmerged: Sequence[str]
+    root: Path, stages: _Stages, tracked: Sequence[str]
 ) -> tuple[set[str], dict[str, str]]:
     """Every kept rendered path across all ``.workshop-rendered`` manifests.
 
@@ -151,17 +152,15 @@ def _managed_rendered_paths(
     """
     from livery.workshop._fragment_engine import read_receipts, receipts_book_from
 
-    unmerged_set = set(unmerged)
     managed: set[str] = set()
     manifest_of: dict[str, str] = {}
-    for mpath in _manifest_paths(root, unmerged):
+    for mpath in _manifest_paths(root, list(stages), tracked):
         parent = PurePosixPath(mpath).parent.as_posix()
         prefix = "" if parent in ("", ".") else f"{parent}/"
         keys: set[str] = set()
-        if mpath in unmerged_set:
-            for stage in (1, 2, 3):
-                book = receipts_book_from(git.staged_text(root, mpath, stage))
-                keys.update(book.rendered.keys())
+        if mpath in stages:
+            for text in stages[mpath]:
+                keys.update(receipts_book_from(text or "").rendered.keys())
         else:
             keys.update(read_receipts((root / mpath).parent).rendered.keys())
         for name in keys:
@@ -171,13 +170,12 @@ def _managed_rendered_paths(
     return managed, manifest_of
 
 
-def _contract_conflicts(root: Path, unmerged: Sequence[str]) -> list[str]:
+def _contract_conflicts(
+    root: Path, unmerged: Sequence[str], tracked: Sequence[str]
+) -> list[str]:
     """Conflicted or unparseable ``workshop.toml`` files in *root*."""
     broken: set[str] = {p for p in unmerged if PurePosixPath(p).name == CONTRACT}
-    tracked = git.run(root, "ls-files")
-    candidates = {
-        line for line in tracked.splitlines() if PurePosixPath(line).name == CONTRACT
-    }
+    candidates = {line for line in tracked if PurePosixPath(line).name == CONTRACT}
     if (root / CONTRACT).is_file():
         candidates.add(CONTRACT)
     for rel in sorted(candidates):
@@ -200,9 +198,8 @@ def _toml_manifest_conflicts(
     broken: set[str] = {
         p for p in remaining_unmerged if PurePosixPath(p).name == filename
     }
-    tracked = git.run(root, "ls-files")
     candidates = {
-        line for line in tracked.splitlines() if PurePosixPath(line).name == filename
+        line for line in _tracked_paths(root) if PurePosixPath(line).name == filename
     }
     if (root / filename).is_file():
         candidates.add(filename)
@@ -237,7 +234,7 @@ def _extension_locks(root: Path, *, contract_ok: bool) -> tuple[WorkspaceLock, .
 
 
 def _emitted_generated_paths(
-    root: Path, unmerged: Sequence[str], *, contract_ok: bool
+    root: Path, stages: _Stages, *, contract_ok: bool
 ) -> set[str]:
     """Emitted workshop paths (CI workflows, CODEOWNERS, governance manifest)."""
     from livery.workshop._ci_generate import GENERATED_MARK, retired_files
@@ -252,20 +249,18 @@ def _emitted_generated_paths(
             return found
         except Exception:
             pass
-    for path in unmerged:
-        if path == GOVERNANCE_MANIFEST:
+    for path, (_base, ours, theirs) in stages.items():
+        if path == GOVERNANCE_MANIFEST or any(
+            (text or "").startswith(GENERATED_MARK) for text in (ours, theirs)
+        ):
             found.add(path)
-            continue
-        for stage in (2, 3):
-            text = git.staged_text(root, path, stage)
-            if text.startswith(GENERATED_MARK):
-                found.add(path)
-                break
     return found
 
 
-def _merge_file_regions(root: Path, path: str) -> tuple[bool, dict[str, str]]:
-    """Three-way merge user-owned ``workshop:region`` blocks in *path*.
+def _merge_file_regions(
+    stages: tuple[str | None, str | None, str | None],
+) -> tuple[bool, dict[str, str]]:
+    """Three-way merge a file's user-owned ``workshop:region`` blocks across *stages*.
 
     Returns:
         ``(ok, merged_regions)``. ``ok`` is False when both sides edited the
@@ -273,9 +268,9 @@ def _merge_file_regions(root: Path, path: str) -> tuple[bool, dict[str, str]]:
     """
     from livery.workshop._regions import regions_in
 
-    base_r = {r.name: r.content for r in regions_in(git.staged_text(root, path, 1))}
-    ours_r = {r.name: r.content for r in regions_in(git.staged_text(root, path, 2))}
-    theirs_r = {r.name: r.content for r in regions_in(git.staged_text(root, path, 3))}
+    base_r, ours_r, theirs_r = (
+        {r.name: r.content for r in regions_in(text or "")} for text in stages
+    )
     names = sorted({*ours_r, *theirs_r})
     if not names:
         return True, {}
@@ -311,11 +306,12 @@ def _splice_region_contents(text: str, kept: Mapping[str, str]) -> str:
     return "\n".join(out)
 
 
-def _checkout_clean_base(root: Path, path: str) -> None:
+def _checkout_clean_base(root: Path, path: str, stages: _Stages) -> None:
     """Place stage 2 (ours) on disk for *path*, falling back to stage 3."""
-    if git.call(root, "cat-file", "-e", f":2:{path}").code == 0:
+    _base, ours, theirs = stages[path]
+    if ours is not None:
         git.run(root, "checkout", "--ours", "--", path)
-    elif git.call(root, "cat-file", "-e", f":3:{path}").code == 0:
+    elif theirs is not None:
         git.run(root, "checkout", "--theirs", "--", path)
     else:
         (root / path).unlink(missing_ok=True)
@@ -471,14 +467,12 @@ def _is_manifest_or_lock(path: str) -> bool:
     return path == "uv.lock" or _is_manifest_path(path)
 
 
-def _staged_manifests_changed(root: Path, filename: str = PROJECT_FILE) -> bool:
-    """Whether any manifest named *filename* has staged changes in the index."""
+def _staged_names(root: Path) -> set[str]:
+    """The file name, without its folder, of every path with staged changes."""
     res = git.call(root, "diff", "--cached", "--name-only")
     if res.code != 0:
-        return False
-    return any(
-        PurePosixPath(line).name == filename for line in res.stdout.splitlines() if line
-    )
+        return set()
+    return {PurePosixPath(line).name for line in res.stdout.splitlines() if line}
 
 
 def _both_sides_touched_lock_or_manifest(
@@ -701,7 +695,6 @@ def resolve_generated_conflicts(
     """
     from livery.workshop._fragment_engine import (
         RENDERED_MANIFEST,
-        Receipts,
         merge_receipt_books,
         receipts_book_from,
         write_receipts,
@@ -709,9 +702,12 @@ def resolve_generated_conflicts(
     from livery.workshop._uv import run_uv
 
     unmerged_set = set(unmerged)
-    contract_bad = _contract_conflicts(root, unmerged)
-    managed_rendered, manifest_of = _managed_rendered_paths(root, unmerged)
-    emitted_set = _emitted_generated_paths(root, unmerged, contract_ok=not contract_bad)
+    # Every stage is read here, before anything is staged: staging drops them.
+    stages = git.staged_texts(root, unmerged)
+    tracked = _tracked_paths(root)
+    contract_bad = _contract_conflicts(root, unmerged, tracked)
+    managed_rendered, manifest_of = _managed_rendered_paths(root, stages, tracked)
+    emitted_set = _emitted_generated_paths(root, stages, contract_ok=not contract_bad)
 
     receipt_conflicts = [
         path for path in unmerged if PurePosixPath(path).name == RENDERED_MANIFEST
@@ -727,7 +723,7 @@ def resolve_generated_conflicts(
         if path in receipt_conflicts or path == "uv.lock" or path in ext_lock_files:
             continue
         if path in managed_rendered or path in emitted_set:
-            ok, regions = _merge_file_regions(root, path)
+            ok, regions = _merge_file_regions(stages[path])
             if not ok:
                 authored.append(path)
             else:
@@ -754,27 +750,15 @@ def resolve_generated_conflicts(
                 continue
             directory = (root / mpath).parent
             merged = merge_receipt_books(
-                *(
-                    receipts_book_from(git.staged_text(root, mpath, stage))
-                    for stage in (1, 2, 3)
-                ),
+                *(receipts_book_from(text or "") for text in stages[mpath]),
                 beside=directory,
             )
             write_receipts(directory, merged)
             git.add(root, mpath)
             resolved.append(mpath)
     else:
-        # Read all conflicted receipt stages before staging any files.
-        receipt_stages: dict[str, tuple[Receipts, Receipts, Receipts]] = {
-            mpath: (
-                receipts_book_from(git.staged_text(root, mpath, 1)),
-                receipts_book_from(git.staged_text(root, mpath, 2)),
-                receipts_book_from(git.staged_text(root, mpath, 3)),
-            )
-            for mpath in receipt_conflicts
-        }
         for path in generated_content:
-            _checkout_clean_base(root, path)
+            _checkout_clean_base(root, path, stages)
             path_regions = merged_regions_by_path.get(path)
             if path_regions and (root / path).is_file():
                 current_text = (root / path).read_text(encoding="utf-8")
@@ -783,9 +767,12 @@ def resolve_generated_conflicts(
                     encoding="utf-8",
                     newline="\n",
                 )
-        for mpath, books in receipt_stages.items():
+        for mpath in receipt_conflicts:
             directory = (root / mpath).parent
-            merged = merge_receipt_books(*books, beside=directory)
+            merged = merge_receipt_books(
+                *(receipts_book_from(text or "") for text in stages[mpath]),
+                beside=directory,
+            )
             write_receipts(directory, merged)
 
         gen_resolved, gen_skipped, dirty_manifests = (
@@ -811,7 +798,9 @@ def resolve_generated_conflicts(
                 git.add(root, mpath)
 
     manifest_regenerated = any(_is_manifest_path(path) for path in resolved)
-    manifest_staged = _staged_manifests_changed(root)
+    # Only lock files are staged after this, so one reading serves every handler.
+    staged_names = _staged_names(root)
+    manifest_staged = PROJECT_FILE in staged_names
     manifest_skipped = any(_is_manifest_path(path) for path, _ in skipped)
     refresh_non_conflict_lock = (
         not lock_conflict
@@ -831,7 +820,7 @@ def resolve_generated_conflicts(
                 )
             )
         else:
-            _checkout_clean_base(root, "uv.lock")
+            _checkout_clean_base(root, "uv.lock", stages)
             uv_args = ("lock", "--offline") if offline else ("lock",)
             try:
                 run_uv(*uv_args, root=root)
@@ -875,7 +864,7 @@ def resolve_generated_conflicts(
         mf = handler.manifest_name
         ext_conflict = lf in unmerged_set
         mf_regenerated = any(PurePosixPath(p).name == mf for p in resolved)
-        mf_staged = _staged_manifests_changed(root, mf)
+        mf_staged = mf in staged_names
         mf_skipped = any(PurePosixPath(p).name == mf for p, _ in skipped)
         refresh_ext = (
             not ext_conflict
@@ -889,7 +878,7 @@ def resolve_generated_conflicts(
             if bad_mf:
                 skipped.append((lf, f"{', '.join(bad_mf)} has an unresolved conflict"))
             else:
-                _checkout_clean_base(root, lf)
+                _checkout_clean_base(root, lf, stages)
                 try:
                     handler.write(root, offline=offline)
                 except Failed as error:
@@ -1192,7 +1181,7 @@ def _continue_merge(root: Path, *, offline: bool = False) -> RebaseResult:
     prog = footman.prog()
     branch = git.current_branch(root) or "(merge)"
     before = git.head_sha(root)
-    merge_head_file = _git_path(root, "MERGE_HEAD")
+    merge_head_file = git.git_dirs(root).own / "MERGE_HEAD"
     raw_head = merge_head_file.read_text(encoding="utf-8").strip()
     theirs = raw_head.splitlines()[0].strip() if raw_head else ""
     onto = theirs[:12] if theirs else "base"
