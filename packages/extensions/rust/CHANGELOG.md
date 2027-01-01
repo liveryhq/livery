@@ -4,6 +4,22 @@ All notable changes to livery-extensions-rust are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Retire _fragments.py and convert 7 extensions to zero-LOC config-only by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+- Add livery-strongroom crate, wasm32 target stdlib, and toolroom extends overlays by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+- Build test repositories once per process, and look up a commit without git by @willemkokke
+
+### Fixed
+
+- Read trees, conflicts and commits once, and count a moved privileged file by @willemkokke
+
 ## [0.2.0] - 2026-12-31
 
 ### Added
