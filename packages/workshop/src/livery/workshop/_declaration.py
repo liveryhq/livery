@@ -733,9 +733,9 @@ def _locate(package: str) -> Path | None:
 
 
 #: What an open `held_declarations` block has read: each package's
-#: declaration file, None for one without, and each file's text. None
-#: while no block is open.
-_HELD: tuple[dict[str, Path | None], dict[Path, str]] | None = None
+#: declaration file, None for one without, each file's text, and the
+#: workspace each path belongs to. None while no block is open.
+_HELD: tuple[dict[str, Path | None], dict[Path, str], dict[Path, Path]] | None = None
 
 
 @contextmanager
@@ -752,11 +752,22 @@ def held_declarations() -> Generator[None]:
     if _HELD is not None:
         yield
         return
-    _HELD = ({}, {})
+    _HELD = ({}, {}, {})
     try:
         yield
     finally:
         _HELD = None
+
+
+def held_roots() -> dict[Path, Path] | None:
+    """The workspace each path belongs to, as found in the open block; None outside one.
+
+    `livery.workshop._extensions.workspace_root` fills it. One walk asks for
+    the same workspace hundreds of times, and each search resolves the path
+    and looks for a contract in every directory above it.
+    """
+    held = _HELD
+    return None if held is None else held[2]
 
 
 def declaration_file(package: str) -> Path | None:

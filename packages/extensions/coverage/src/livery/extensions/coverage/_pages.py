@@ -246,12 +246,16 @@ def _marks_read(root: Path, packages: tuple[Package, ...]) -> Mapping[str, Mark]
     the pages name the mode without its value, as a machine's preview
     does. A store that cannot be read is None too.
     """
-    from livery.extensions.coverage._floors import coverage_policy
+    from livery.extensions.coverage._floors import coverage_policy, root_contract_of
     from livery.extensions.coverage._marks import marks
 
+    root_contract = root_contract_of(root)
     ratcheted = any(
         policy is not None and policy.ratchet
-        for policy in (coverage_policy(package) for package in packages)
+        for policy in (
+            coverage_policy(package, root_contract=root_contract)
+            for package in packages
+        )
     )
     if not ratcheted:
         return None

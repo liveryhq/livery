@@ -142,8 +142,19 @@ def test_shadow_item_selection_runs_all_items_and_records_measures(
     from livery.workshop._proved import ItemSelection
 
     # Refusal / fallback first: shadow lookup failure and measure write failure
-    # never abort the test run; every item still executes.
+    # never abort the test run; every item still executes. What each item's own
+    # process does is not in question here, so none starts.
+    started: list[str] = []
+
+    def _stand_in(
+        root: Path, item: str, scratch: Path, **_known: object
+    ) -> _runner.ItemOutcome:
+        """Answer green for *item* without a pytest process, noting it started."""
+        started.append(item)
+        return _runner.ItemOutcome(item, 0, True, "green", "", "", None, 0.01)
+
     with monkeypatch.context() as mp:
+        mp.setattr(_runner, "_run_one_item", _stand_in)
         mp.setattr(
             "livery.workshop._proved.shadow_select_items",
             lambda root, its, **kw: (
@@ -165,6 +176,7 @@ def test_shadow_item_selection_runs_all_items_and_records_measures(
             store=store,
         )
         assert len(outcomes_failopen) == 2
+        assert sorted(started) == items
         assert "proved (shadow items): store offline" in capsys.readouterr().out
 
     with monkeypatch.context() as mp:
@@ -172,6 +184,8 @@ def test_shadow_item_selection_runs_all_items_and_records_measures(
             "livery.workshop._proved.record_selection_measure",
             lambda *a, **kw: "measures write refused",
         )
+        mp.setattr(_runner, "_run_one_item", _stand_in)
+        started.clear()
         outcomes_mfail = _runner.run_items(
             clone,
             items,
@@ -182,6 +196,7 @@ def test_shadow_item_selection_runs_all_items_and_records_measures(
             store=store,
         )
         assert len(outcomes_mfail) == 2
+        assert sorted(started) == items
         assert "measures: measures write refused" in capsys.readouterr().out
 
     # Seed main's proved item rows in run #1 (no prior rows -> 2/2 selected).

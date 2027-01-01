@@ -131,6 +131,19 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
     assert len(outcomes) == 1
     assert outcomes[0].verdict == "green"
 
+    # The rest is about which items start, and on what reads, so the item's own
+    # pytest process is not started again.
+    started: list[str] = []
+
+    def _stand_in(
+        root: Path, item: str, scratch: Path, **_known: object
+    ) -> pytest_runner.ItemOutcome:
+        """Answer green for *item* without a pytest process, noting it started."""
+        started.append(item)
+        return pytest_runner.ItemOutcome(item, 0, True, "green", "", "", None, 0.01)
+
+    monkeypatch.setattr(pytest_runner, "_run_one_item", _stand_in)
+
     # ci_item_runner reads RunPlan durations without re-fetching read_durations.
     monkeypatch.setattr("livery.workshop._shard.read_durations", _forbid)
     monkeypatch.setattr(
@@ -235,6 +248,8 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
         )
         == []
     )
+    # Both engine runs and the fallback started the one item, and nothing else.
+    assert started == ["packages/alpha/tests/test_alpha.py"] * 3
 
 
 def test_pytest_per_item_timeout_and_as_completed_streaming(
