@@ -25,6 +25,7 @@ from livery.extensions.agents._tasks import (
     stop,
 )
 from livery.footman import Failed
+from livery.workshop import _prose
 from livery.workshop._prose import Prose, repository_fragments
 from livery.workshop._sync import sync_workspace
 
@@ -43,6 +44,19 @@ _SHIPPED_HOOKS = CONTENT / "hooks.json"
 #: `.agents/hooks/` copies are what a sync delivers, so a checkout that
 #: never synced has none.
 _SHIM = CONTENT / "hooks" / "fm-hook.sh"
+
+
+#: How a sync lists a workspace's verbs: it starts the runner there.
+_LIST_VERBS = _prose.composed_tree
+
+
+@pytest.fixture(autouse=True)
+def _verbs_unlisted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sync here starts no runner: the verbs' rule carries the extensions alone.
+
+    `test_a_sync_lists_the_verbs_the_runner_answers_there` starts one.
+    """
+    monkeypatch.setattr(_prose, "composed_tree", lambda root: None)
 
 
 def _workspace(
@@ -332,6 +346,22 @@ def test_a_rendered_fragment_lands_under_its_header_and_leaves_with_its_record(
     )
     assert not delivered.exists()
     assert ".agents/rules/08-compositions.present.md" not in local_receipts(root)
+
+
+def test_a_sync_lists_the_verbs_the_runner_answers_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path, extra='[agents]\nenabled = ["claude"]\n')
+    delivered = root / ".claude" / "rules" / "07-verbs.extensions.md"
+    # Without a listing first: the extensions' blocks stand alone.
+    sync_workspace(root)
+    assert "## agents\n" in delivered.read_text()
+    assert "- footman.doctor: doctor\n" not in delivered.read_text()
+    # No project here mounts the workshop, so the runner answers its own.
+    monkeypatch.setattr(_prose, "composed_tree", _LIST_VERBS)
+    sync_workspace(root)
+    assert "## agents\n" in delivered.read_text()
+    assert "- footman.doctor: doctor\n" in delivered.read_text()
 
 
 def test_a_newly_listed_extension_s_block_arrives_at_the_next_sync(

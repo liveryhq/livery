@@ -920,7 +920,7 @@ def test_store_facade_pid_probes_and_views_edges(
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = srv.server_address[1]
-    thr = threading.Thread(target=srv.serve_forever, daemon=True)
+    thr = threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True)
     thr.start()
     try:
         hint = OriginHint(payload_d, f"http://127.0.0.1:{port}/obj")

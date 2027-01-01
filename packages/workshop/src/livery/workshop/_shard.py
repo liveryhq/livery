@@ -382,8 +382,7 @@ def checkout_time(root: Path) -> datetime:
     Raises:
         GitError: When HEAD names no commit.
     """
-    spelled = git.run(root, "log", "-1", "--format=%cI", "HEAD").strip()
-    return datetime.fromisoformat(spelled)
+    return git.commit_time(root)
 
 
 @dataclass(frozen=True)

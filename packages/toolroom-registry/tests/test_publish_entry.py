@@ -177,7 +177,7 @@ def _fake_r2_and_public_server(state: _FakeR2Bucket) -> Iterator[tuple[str, str]
             self._send_json(200, {"success": True, "result": None})
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
     try:
@@ -1380,7 +1380,7 @@ def test_sign_and_publish_unions_remote_listing(
             self.wfile.write(body)
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ListingHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     index_url = f"http://127.0.0.1:{server.server_port}/idx"
 

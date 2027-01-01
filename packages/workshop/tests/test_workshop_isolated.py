@@ -991,7 +991,7 @@ def test_tier1_pin_file_ignores_root_uv_toml_and_rejects_hash_tampering(
             del format, args
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _IndexHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     index_url = f"http://127.0.0.1:{server.server_port}"
 

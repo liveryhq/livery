@@ -93,7 +93,7 @@ a feature has no example — "cover everything" enforced, not aspirational.
   defaultless ask fails with footman's own taught message. getpass is
   patched for secrets (unmasked in a dialog — disclosed). Under
   `_FM_PLAYGROUND_SIM` the answers come from a canned queue
-  (`_FM_PLAYGROUND_PROMPTS`), so rehearsals drive the same seam; gallery
+  (`_fm_prompt_queue`), so rehearsals drive the same seam; gallery
   commands may declare `prompts`. The Input example (`release`) shows
   ask-when-unanswered and supplied-means-silent. Verified against the
   released 0.40.0 wheel. An in-page modal (instead of the native

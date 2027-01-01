@@ -88,7 +88,7 @@ def test_keepalive_pool_reuses_single_socket_across_sequential_requests_and_404s
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
 
     events: list[tuple[str, str, int, float]] = []
@@ -341,7 +341,7 @@ def test_keepalive_multithreaded_concurrency_and_unsupported_url(
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     opener = KeepAliveOpener(max_idle_per_origin=2)
     try:

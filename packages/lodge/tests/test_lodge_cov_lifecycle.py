@@ -683,6 +683,11 @@ def test_docker_up_down_remove_restart_summary_and_logs_edges(
     )
     monkeypatch.setattr(docker_mod, "BINARY", lambda _t, _n, **_kw: fake_exe)
     monkeypatch.setattr(docker_mod, "HTTP_OK", lambda *_a, **_kw: True)
+
+    def refused(*_a: Any, **_kw: Any) -> Any:
+        raise urllib.error.URLError(ConnectionRefusedError())
+
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
     monkeypatch.setattr(docker_mod, "ALIVE", lambda _p: False)
     monkeypatch.setattr(docker_mod, "SPAWN", lambda *_a, **_kw: 52001)
     monkeypatch.setattr(docker_mod, "STOP", lambda _p, **_kw: True)

@@ -223,7 +223,7 @@ def test_remote_packed_source_fetch_local_and_http(tmp_path: Path) -> None:
         functools.partial(_RangeHandler, directory=str(origin_dict_dir)),
     )
     port = httpd.server_address[1]
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         skips: list[str] = []

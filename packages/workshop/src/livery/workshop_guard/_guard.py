@@ -123,9 +123,9 @@ def _clear_walk_caches() -> None:
     """Clear process-wide walk caches for modules already loaded in this process."""
     entries = sys.modules.get("livery.footman._entries")
     if entries is not None:
-        clear = getattr(entries, "clear_entry_points_cache", None)
-        if callable(clear):
-            clear()
+        forget_scans = getattr(entries, "forget_scans", None)
+        if callable(forget_scans):
+            forget_scans()
     contract = sys.modules.get("livery.workshop._contract")
     if contract is not None:
         forget = getattr(contract, "forget_contracts", None)

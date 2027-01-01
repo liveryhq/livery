@@ -10,6 +10,8 @@ import stat
 import subprocess
 import sys
 import tomllib
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -963,11 +965,14 @@ def test_http_probes_and_mount_create_credential_wrappers(
 ) -> None:
     from livery.lodge import _mount as mount_mod
     from livery.lodge._host import _default_forge, _healthy, _token_works
-    from livery.lodge._proc import free_port
 
     del isolated_lodge_env
-    unused = free_port()
-    dead_url = f"http://127.0.0.1:{unused}"
+
+    def refused(*_a: Any, **_kw: Any) -> Any:
+        raise urllib.error.URLError(ConnectionRefusedError())
+
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    dead_url = "http://127.0.0.1:1"
     assert _healthy(dead_url) is False
     assert _token_works(dead_url, "") is False
     assert _token_works(dead_url, "tok") is False

@@ -1340,8 +1340,10 @@ class WorkshopSdkHost:
         if query == "workshop.git-head-epoch":
             where = self.root if target == "." else self.root / target
             sha = git.head_sha(where)
-            raw_ts = git.run(where, "log", "-1", "--format=%ct", sha).strip()
-            return {"sha": sha, "epoch": int(raw_ts or "0")}
+            return {
+                "sha": sha,
+                "epoch": int(git.commit_time(where, sha).timestamp()),
+            }
         if query == "workshop.python-matrix":
             from livery.workshop._pythons import python_matrix
 

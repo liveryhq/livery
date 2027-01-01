@@ -1517,27 +1517,53 @@ def _words(result: tools.Result) -> str:
     return (result.stderr or result.stdout).strip() or "no output"
 
 
-def _ref_exists(store: StateStore, ref: str) -> tuple[bool | None, str]:
-    """Whether *ref* is on the remote; ``None`` when the probe cannot say."""
-    probe = _git(store.root, "ls-remote", "origin", ref)
-    if probe.code != 0:
-        return None, _words(probe)
-    return bool(probe.stdout.strip()), ""
+def _pattern_of(ref: str) -> str:
+    """A fetch pattern that matches *ref*, and in practice no other ref.
+
+    The star stands inside the last part of the name, where it matches
+    nothing at all in *ref* itself. What stands before it is what the
+    server lists by, so a long start keeps the listing short. A last part
+    too short to split keeps whole, and the star stands before its slash.
+    """
+    parent, _, leaf = ref.rpartition("/")
+    if len(leaf) < 4:
+        return f"{parent}*/{leaf}"
+    cut = len(leaf) // 2
+    return f"{parent}/{leaf[:cut]}*{leaf[cut:]}"
 
 
-_FETCH_HEAD_GUARD = threading.Lock()
-_FETCH_HEAD_LOCKS: dict[Path, threading.Lock] = {}
+def _fetch_ref(store: StateStore, ref: str) -> tuple[str | None, str]:
+    """Bring the remote *ref*'s commit; its sha or ``None``, and why it failed.
 
-
-def _fetch_head_lock(root: Path) -> threading.Lock:
-    """Per-checkout lock serializing live single-ref ``FETCH_HEAD`` fetches."""
-    key = root.resolve()
-    with _FETCH_HEAD_GUARD:
-        lock = _FETCH_HEAD_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _FETCH_HEAD_LOCKS[key] = lock
-        return lock
+    One trip answers all three cases. Git refuses to fetch a name the
+    remote lacks, which its exit code does not tell from a remote it cannot
+    reach, but a pattern that matches nothing is a fetch that succeeds and
+    brings nothing. So the ref is fetched by a pattern into a scratch ref:
+    a failure is a failure, and a scratch ref that is not there is absence.
+    The star's own text lands in the middle of the scratch ref's name, so
+    another ref the pattern matches gets a name that cannot be this one's.
+    """
+    scratch = _scratch_ref()
+    fetched = _git(
+        store.root,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-prune",
+        "--no-write-fetch-head",
+        *_no_filter_flags(store.root),
+        "origin",
+        f"+{_pattern_of(ref)}:{scratch.decode()}-*-at",
+    )
+    try:
+        with _objects.opened(store.root) as repo:
+            landed = _objects.refs_under(repo, scratch)
+    except _objects.NotGitRepository:
+        landed = {}
+    _drop_scratch_refs(store, [name.encode() for name in landed])
+    if fetched.code != 0:
+        return None, _words(fetched)
+    return landed.get(f"{scratch.decode()}--at"), ""
 
 
 def _resolve_sha(
@@ -1570,24 +1596,8 @@ def _resolve_sha(
         if why:
             return listed, True, why
         return sha, False, ""
-    with _fetch_head_lock(store.root):
-        fetched = _git(
-            store.root,
-            "fetch",
-            "--quiet",
-            *_no_filter_flags(store.root),
-            "origin",
-            ref,
-        )
-        if fetched.code != 0:
-            exists, why = _ref_exists(store, ref)
-            if exists is False:
-                return None, False, ""
-            return None, True, why or _words(fetched)
-        head = _fetch_head(store)
-    if not head:
-        return None, True, "FETCH_HEAD was empty after fetch"
-    return head, False, ""
+    sha, why = _fetch_ref(store, ref)
+    return sha, bool(why), why
 
 
 def read(
@@ -1599,13 +1609,12 @@ def read(
 ) -> Read:
     """Read *ref*'s files, saying whether a miss is absence or failure.
 
-    A remote ref is fetched from origin: the fetch lands in
-    ``FETCH_HEAD`` and creates no local ref, so a checkout accrues
-    only unreachable objects git's own gc prunes. A failed fetch is a
-    failure only when the ref is there: a ref that does not exist
-    also fails the fetch, and that is the ordinary first-run case. A
-    remote that cannot answer the probe either counts as failed: an
-    unreachable forge must never read as "there was never a stamp".
+    A remote ref is fetched from origin in one trip, which says whether the
+    ref is there as well: a ref the remote lacks is absence, the ordinary
+    first-run case, and a fetch git refuses is a failure with git's words.
+    An unreachable forge must never read as "there was never a stamp". No
+    local ref is left behind, so a checkout accrues only unreachable
+    objects git's own gc prunes.
     A local ref, or one of the mirror under `FETCHED_NAMESPACE`, is
     read from the checkout's own git directory: a missing ref is
     absence, and anything else git refuses is a failure with git's
@@ -1634,19 +1643,6 @@ def read_bytes(
     if failed or sha is None:
         return ReadBytes(None, sha, failed=failed, reason=reason)
     return _tree_bytes(store, sha, only)
-
-
-def _fetch_head(store: StateStore) -> str:
-    """The commit the last fetch left in ``FETCH_HEAD``, read from the file."""
-    with _objects.opened(store.root) as repo:
-        path = Path(repo.controldir(), "FETCH_HEAD")
-    for attempt_idx in range(25):
-        text = path.read_text("utf-8", "replace").strip()
-        if text:
-            return text.split()[0]
-        if attempt_idx < 24:
-            time.sleep(0.002)
-    return ""
 
 
 def _tree_bytes(

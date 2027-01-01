@@ -557,7 +557,9 @@ def _serve_sparse_cargo_registry(
             json.dumps({"dl": f"{base_url}/{crate_name}/{{crate}}-{{version}}.crate"}),
             encoding="utf-8",
         )
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=server.serve_forever, args=(0.01,), daemon=True
+        )
         thread.start()
         try:
             yield base_url

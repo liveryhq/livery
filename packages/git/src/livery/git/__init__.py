@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from livery.git._ops import clean as clean
     from livery.git._ops import commit_all as commit_all
     from livery.git._ops import commit_message as commit_message
+    from livery.git._ops import commit_time as commit_time
     from livery.git._ops import commit_tree as commit_tree
     from livery.git._ops import commits_since as commits_since
     from livery.git._ops import config_get as config_get
@@ -219,6 +220,7 @@ __all__ = [
     "clean",
     "commit_all",
     "commit_message",
+    "commit_time",
     "commit_tree",
     "commits_since",
     "config_environment",
@@ -366,6 +368,7 @@ _EXPORTS: dict[str, str] = {
     "clean": "livery.git._ops",
     "commit_all": "livery.git._ops",
     "commit_message": "livery.git._ops",
+    "commit_time": "livery.git._ops",
     "commit_tree": "livery.git._ops",
     "commits_since": "livery.git._ops",
     "config_environment": "livery.git._environment",

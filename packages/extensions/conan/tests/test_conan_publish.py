@@ -577,6 +577,14 @@ _CONAN_GAP = _conan_rig_gap()
 needs_conan = pytest.mark.skipif(bool(_CONAN_GAP), reason=_CONAN_GAP)
 
 
+@pytest.fixture(scope="module")
+def built_library() -> Iterator[Path]:
+    """Where the first test to build the library keeps it for the others."""
+    kept = Path(tempfile.mkdtemp(prefix="cl"))
+    yield kept
+    shutil.rmtree(kept, ignore_errors=True)
+
+
 @pytest.fixture
 def conan_homes() -> Iterator[Callable[[], Path]]:
     """Make conan homes under a short root, each removed afterwards.
@@ -599,9 +607,14 @@ def conan_homes() -> Iterator[Callable[[], Path]]:
 
 
 def _render_library(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path, built: Path
 ) -> Package:
-    """A rendered cpp-conan package, built into an isolated CONAN_HOME."""
+    """A rendered cpp-conan package, built into an isolated CONAN_HOME.
+
+    The first call builds it and keeps a copy in *built*, and a later one
+    copies that. A conan home names its own folders relatively, so a copy of
+    it works wherever it is.
+    """
     monkeypatch.setenv("CONAN_HOME", str(home))
     if not (tmp_path / "workshop.toml").is_file():
         (tmp_path / "workshop.toml").write_text(
@@ -611,6 +624,14 @@ def _render_library(
             encoding="utf-8",
         )
     destination = tmp_path / "packages" / "geometry"
+    package = _package(destination, "acme-geometry", "cmake", "conan")
+    from livery.workshop.testing import materialise_test_env
+
+    materialise_test_env(tmp_path, REPO_ROOT, ("cmake", "ninja", "conan"), offline=True)
+    if (built / "home").is_dir():
+        shutil.copytree(built / "package", destination, dirs_exist_ok=True)
+        shutil.copytree(built / "home", home, symlinks=True, dirs_exist_ok=True)
+        return package
     seed_into(
         destination,
         "cpp-package",
@@ -624,12 +645,9 @@ def _render_library(
             "project_name": "acme",
         },
     )
-    from livery.workshop.testing import materialise_test_env
-
-    materialise_test_env(tmp_path, REPO_ROOT, ("cmake", "ninja", "conan"), offline=True)
-    package = _package(destination, "acme-geometry", "cmake", "conan")
-
     _conan.build(package, tmp_path)
+    shutil.copytree(destination, built / "package")
+    shutil.copytree(home, built / "home", symlinks=True)
     return package
 
 
@@ -638,9 +656,10 @@ def test_the_folder_target_round_trips(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     conan_homes: Callable[[], Path],
+    built_library: Path,
 ) -> None:
     skip_unless_installed("cmake")
-    package = _render_library(tmp_path, monkeypatch, conan_homes())
+    package = _render_library(tmp_path, monkeypatch, conan_homes(), built_library)
     share = tmp_path / "share"
     assert _conan.publish(package, str(share), version="0.1.0", local=True)
     registry = _conan.ConanRegistry(
@@ -674,6 +693,7 @@ def test_the_rig_conan_registry_round_trips(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     conan_homes: Callable[[], Path],
+    built_library: Path,
 ) -> None:
     skip_unless_installed("cmake")
     import os
@@ -687,7 +707,7 @@ def test_the_rig_conan_registry_round_trips(
         urllib.request.urlopen(url, timeout=3)
     except OSError:
         pytest.skip(f"the rig at {url} is not answering")
-    package = _render_library(tmp_path, monkeypatch, conan_homes())
+    package = _render_library(tmp_path, monkeypatch, conan_homes(), built_library)
     remote = f"{url.rstrip('/')}/api/packages/livery-admin/conan"
     monkeypatch.setenv("CONAN_LOGIN_USERNAME", "livery-admin")
     monkeypatch.setenv("CONAN_PASSWORD", token)
@@ -744,6 +764,7 @@ def test_two_saved_caches_holding_one_package_restore_and_upload(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     conan_homes: Callable[[], Path],
+    built_library: Path,
 ) -> None:
     """Two hosts' files can hold one package, and both restore into one cache.
 
@@ -755,7 +776,7 @@ def test_two_saved_caches_holding_one_package_restore_and_upload(
     skip_unless_installed("cmake")
     import json
 
-    package = _render_library(tmp_path, monkeypatch, conan_homes())
+    package = _render_library(tmp_path, monkeypatch, conan_homes(), built_library)
     saved = _conan.save_cache(package, "0.1.0", package.directory / "dist")
     other = next(
         host

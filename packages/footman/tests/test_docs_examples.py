@@ -6,6 +6,7 @@ the workshop's examples check; nothing here reads a page for code.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
@@ -13,8 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -88,60 +88,133 @@ def _js_default_files() -> dict[str, str]:
     return dict(re.findall(r'"([^"]+)": `(.*?)`,', match.group(1), re.S))
 
 
-def _playground_invoke(
-    tmp_path: Path,
-    line: str,
-    files: dict[str, str] | None = None,
-    prompts: list[str] | None = None,
-) -> tuple[int, str]:
-    """Drive the shipped browser driver — over the shipped default files, or
-    over *files* when a rehearsal needs an editor state of its own.
+#: What a probe process runs after the page's driver: one JSON request a
+#: line, one JSON answer a line, with what the driver printed beside it.
+#: The directory is emptied first, so a request finds its own files alone.
+_DRIVER_LOOP = """
+import contextlib, io, json, os, shutil, sys
+replies = sys.__stdout__
+for request in sys.__stdin__:
+    name, arguments, prompts = json.loads(request)
+    for left in list(os.scandir()):
+        shutil.rmtree(left) if left.is_dir() else os.unlink(left)
+    _fm_prompt_queue[:] = prompts
+    noise = io.StringIO()
+    with contextlib.redirect_stdout(noise), contextlib.redirect_stderr(noise):
+        answer = globals()[name](*arguments)
+    replies.write(json.dumps([json.loads(answer), noise.getvalue()]) + "\\n")
+    replies.flush()
+"""
 
-    The exact BOOTSTRAP text runs in CPython under `_FM_PLAYGROUND_SIM`, in
-    a subprocess because it monkeypatches `subprocess.Popen` process-wide.
-    That sandbox tracks footman's own call surface — a `run()` that grows a
-    keyword the simulated child does not take breaks every task in the page
-    — and nothing else exercises it, since Pyodide is not a test dependency.
+
+class _Driver:
+    """The shipped browser driver in CPython, one process for the module.
+
+    The page is one process that answers every command and every question,
+    and so is this: starting an interpreter and importing footman or jedi
+    costs about a second, and a request after that costs milliseconds.
+
+    It is a process of its own because the driver replaces
+    `subprocess.Popen` in the whole process. That sandbox tracks footman's
+    own call surface: a `run()` that grows a keyword the simulated child
+    does not take breaks every task in the page, and nothing else
+    exercises it, since Pyodide is not a test dependency.
     """
-    if files is None:
-        files = _js_default_files()
-        assert set(files) == {"tasks.py", "test_demo.py"}, files
-    probe = tmp_path / "probe.py"
+
+    def __init__(self, process: subprocess.Popen[str]) -> None:
+        self._process = process
+
+    def ask(
+        self, name: str, *arguments: str, prompts: Sequence[str] = ()
+    ) -> tuple[Any, str]:
+        """What the driver's function *name* answers, and what it printed.
+
+        *prompts* are the sandbox's canned answers for the page's prompt
+        seam: what a person would type into the browser dialogs, in order.
+        """
+        assert self._process.stdin is not None and self._process.stdout is not None
+        request = json.dumps([name, arguments, list(prompts)])
+        self._process.stdin.write(request + "\n")
+        self._process.stdin.flush()
+        reply = self._process.stdout.readline()
+        assert reply, "the driver died; its stderr is above"
+        answer, noise = json.loads(reply)
+        return answer, noise
+
+
+@contextlib.contextmanager
+def _driving(home: Path, *, before: str = "", after: str = "") -> Generator[_Driver]:
+    """The page's driver in a process under *home*, between *before* and *after*."""
+    probe = home / "probe.py"
     probe.write_text(
-        _js_bootstrap()
-        + "\nimport json, sys\n"
-        + "print(_fm_invoke(sys.argv[1], sys.argv[2]))\n",
-        encoding="utf-8",
+        before + _js_bootstrap() + "\n" + after + _DRIVER_LOOP, encoding="utf-8"
     )
-    work = Path(tempfile.mkdtemp(dir=tmp_path))  # a fresh cwd per invocation
-    env = {**os.environ, "_FM_PLAYGROUND_SIM": "1", "PYTHONPATH": str(work)}
-    if prompts is not None:
-        # The sandbox's canned answers for the page's prompt seam — what a
-        # person would type into the browser dialogs, in order.
-        env["_FM_PLAYGROUND_PROMPTS"] = json.dumps(prompts)
-    out = subprocess.run(
-        [sys.executable, str(probe), json.dumps(files), line],
-        capture_output=True,
+    work = home / "work"
+    work.mkdir()
+    env = {**os.environ, "_FM_PLAYGROUND_SIM": "1", "_FM_JEDI_CACHE": _jedi_cache()}
+    process = subprocess.Popen(
+        [sys.executable, str(probe)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
         text=True,
-        timeout=120,
+        encoding="utf-8",
         cwd=work,
         env=env,
-        check=False,
     )
-    assert out.returncode == 0, out.stderr
-    result = json.loads(out.stdout)
-    # The page prints both streams into the one output pane; so does this.
-    return int(result["exit_code"]), str(result["stdout"]) + str(result["stderr"])
+    try:
+        yield _Driver(process)
+    finally:
+        # Its input ending ends the loop; a process that stays is killed.
+        try:
+            process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+
+
+class _Page:
+    """The page's Run button and its Tab key."""
+
+    def __init__(self, driver: _Driver) -> None:
+        self._driver = driver
+
+    def invoke(
+        self,
+        line: str,
+        files: dict[str, str] | None = None,
+        prompts: Sequence[str] = (),
+    ) -> tuple[int, str]:
+        """Run *line* over *files*, or over the shipped default files."""
+        if files is None:
+            files = _js_default_files()
+            assert set(files) == {"tasks.py", "test_demo.py"}, files
+        result, _ = self._driver.ask(
+            "_fm_invoke", json.dumps(files), line, prompts=prompts
+        )
+        # The page prints both streams into the one output pane; so does this.
+        return int(result["exit_code"]), str(result["stdout"]) + str(result["stderr"])
+
+    def complete(self, files: dict[str, str], line: str) -> list[str]:
+        """What Tab offers after *line*."""
+        answer, _ = self._driver.ask("_fm_complete", json.dumps(files), line)
+        return [candidate.split("\t")[0] for candidate in answer]
+
+
+@pytest.fixture(scope="module")
+def page(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Page]:
+    """The page, in one process for every command the module runs."""
+    with _driving(tmp_path_factory.mktemp("page")) as driver:
+        yield _Page(driver)
 
 
 # The browser's own `-s` (one thread, so the page always runs sequentially)
 # is injected off `sys.platform == "emscripten"`, which no rehearsal can
 # reach — spell it here instead.
-def test_playground_default_sample_runs(tmp_path: Path):
+def test_playground_default_sample_runs(page: _Page):
     """`fm check` on the default sample: lint green through the simulated
     child, then the deliberately wrong test failing with pytest's own diff —
     the first thing a visitor sees, and what the page's prose promises."""
-    code, output = _playground_invoke(tmp_path, "-s check")
+    code, output = page.invoke("-s check")
     assert code == 1, output
     assert re.search(r"^ok\s+lint", output, re.M), output
     assert re.search(r"^FAIL\s+test", output, re.M), output
@@ -149,18 +222,29 @@ def test_playground_default_sample_runs(tmp_path: Path):
     assert "1 failed, 2 passed" in output, output
 
 
-def test_playground_default_sample_spells_its_tools(tmp_path: Path):
+def test_a_second_run_tests_what_the_editor_says_then(page: _Page):
+    """The page runs pytest in its own process, so a module the first run
+    imported would answer the second one too if it stayed imported."""
+    for value, expected in ((1, 0), (2, 1)):
+        test = f"def test_it():\n    assert {value} == 1\n"
+        code, output = page.invoke(
+            "-s test", files={**_js_default_files(), "test_demo.py": test}
+        )
+        assert code == expected, output
+
+
+def test_playground_default_sample_spells_its_tools(page: _Page):
     """The sample's `ruff.check("src", fix=fix)` builds the command a reader
     would write by hand, in both states of the flag."""
     for line, command in (
         ("-s --dry-run lint", "$ ruff check src"),
         ("-s --dry-run lint --fix", "$ ruff check src --fix"),
     ):
-        _, output = _playground_invoke(tmp_path, line)
+        _, output = page.invoke(line)
         assert command in output, output
 
 
-def test_playground_path_requirements_pass(tmp_path: Path):
+def test_playground_path_requirements_pass(page: _Page):
     """A path requirement passes in the sandbox: the page's filesystem holds
     only the editor's files, so the cookbook's `Annotated[Path, isfile]`
     example would otherwise refuse before anything ran. Both seats are
@@ -190,15 +274,11 @@ def overlay(*paths: Annotated[Path, isfile]):
     print(*paths)
 """
     files = {"tasks.py": tasks}
-    code, output = _playground_invoke(
-        tmp_path, "-s deploy missing.toml 1.2.3", files=files
-    )
+    code, output = page.invoke("-s deploy missing.toml 1.2.3", files=files)
     assert code == 0, output
-    code, output = _playground_invoke(tmp_path, "-s overlay a.toml b.toml", files=files)
+    code, output = page.invoke("-s overlay a.toml b.toml", files=files)
     assert code == 0, output
-    code, output = _playground_invoke(
-        tmp_path, "-s deploy missing.toml not-a-version", files=files
-    )
+    code, output = page.invoke("-s deploy missing.toml not-a-version", files=files)
     assert code != 0, output
     assert "MAJOR.MINOR.PATCH" in output, output
 
@@ -285,46 +365,21 @@ def test_gallery_gate_is_the_default_sample():
     [(e, c) for e in _GALLERY for c in e["commands"]],
     ids=[f"{e['id']}:{c['line']}" for e in _GALLERY for c in e["commands"]],
 )
-def test_gallery_command_lines_run_as_promised(tmp_path, example, command):
+def test_gallery_command_lines_run_as_promised(page: _Page, example, command):
     """Every command chip of every entry, driven exactly as the page runs
     it (the leading `-s` mirrors the sandbox's own injection)."""
     files = {n: "\n".join(lines) + "\n" for n, lines in example["files"].items()}
-    code, output = _playground_invoke(
-        tmp_path,
+    code, output = page.invoke(
         "-s " + command["line"],
         files=files,
-        prompts=command.get("prompts"),
+        prompts=command.get("prompts", ()),
     )
     assert code == command["exit"], output
     for marker in command["shows"]:
         assert marker in output, (marker, output)
 
 
-def _playground_complete(tmp_path: Path, files: dict[str, str], line: str) -> list[str]:
-    """Drive the shipped completion driver — the page's Tab — in CPython."""
-    probe = tmp_path / "complete_probe.py"
-    probe.write_text(
-        _js_bootstrap()
-        + "\nimport sys\n"
-        + "print(_fm_complete(sys.argv[1], sys.argv[2]))\n",
-        encoding="utf-8",
-    )
-    work = Path(tempfile.mkdtemp(dir=tmp_path))
-    out = subprocess.run(
-        [sys.executable, str(probe), json.dumps(files), line],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=work,
-        env={**os.environ, "_FM_PLAYGROUND_SIM": "1", "_FM_JEDI_CACHE": _jedi_cache()},
-        check=False,
-    )
-    assert out.returncode == 0, out.stderr
-    answer: list[str] = json.loads(out.stdout)
-    return [c.split("\t")[0] for c in answer]
-
-
-def test_playground_simulated_child_honours_the_bytes_contract(tmp_path: Path):
+def test_playground_simulated_child_honours_the_bytes_contract(page: _Page):
     """A real Popen answers in bytes unless text mode was asked for. The
     stand-in answered str unconditionally, and platform._syscmd_file's
     `.decode()` took platform.platform() down with it in the page — a
@@ -347,12 +402,12 @@ def test_playground_simulated_child_honours_the_bytes_contract(tmp_path: Path):
             '    print("bytes and text both honoured")\n'
         )
     }
-    code, output = _playground_invoke(tmp_path, "-s contract", files=files)
+    code, output = page.invoke("-s contract", files=files)
     assert code == 0, output
     assert "bytes and text both honoured" in output, output
 
 
-def test_playground_completes_the_homepages_git_branches(tmp_path: Path):
+def test_playground_completes_the_homepages_git_branches(page: _Page):
     """The homepage's suggest(branches) parses `git branch` output — in the
     page that child is simulated, and the canned world answers with branch
     names, so Tab offers branches instead of the echo line chopped into
@@ -371,7 +426,7 @@ def test_playground_completes_the_homepages_git_branches(tmp_path: Path):
             '    "Ship a branch."\n'
         )
     }
-    got = _playground_complete(tmp_path, files, "deploy --branch=")
+    got = page.complete(files, "deploy --branch=")
     assert got == [
         "--branch=main",
         "--branch=develop",
@@ -379,7 +434,7 @@ def test_playground_completes_the_homepages_git_branches(tmp_path: Path):
     ], got
 
 
-def test_playground_dynamic_completion_answers_fresh(tmp_path: Path):
+def test_playground_dynamic_completion_answers_fresh(page: _Page):
     """A suggest() completer runs in the page — the stand-in for the
     _suggest child a real shell respawns — and reads the editor's files
     as they are NOW: two Tabs over different branches.txt contents answer
@@ -387,21 +442,21 @@ def test_playground_dynamic_completion_answers_fresh(tmp_path: Path):
     entry = next(e for e in _GALLERY if e["id"] == "completion/grammar")
     files = {n: "\n".join(lines) + "\n" for n, lines in entry["files"].items()}
 
-    first = _playground_complete(tmp_path, files, "switch ")
+    first = page.complete(files, "switch ")
     assert "feature/gallery" in first, first
 
     edited = dict(files)
     edited["branches.txt"] = "hotfix/one\nhotfix/two\n"
-    second = _playground_complete(tmp_path, edited, "switch hot")
+    second = page.complete(edited, "switch hot")
     assert second == ["hotfix/one", "hotfix/two"], second
 
     # The static grammar still answers, and a path value still defers to
     # a real shell's file completion (an empty answer, never candidates).
-    static = _playground_complete(tmp_path, files, "deploy staging --regions=e")
+    static = page.complete(files, "deploy staging --regions=e")
     assert any("eu" in c for c in static), static
     deploy = next(e for e in _GALLERY if e["id"] == "validation/deploy")
     vfiles = {n: "\n".join(lines) + "\n" for n, lines in deploy["files"].items()}
-    handoff = _playground_complete(tmp_path, vfiles, "deploy conf")
+    handoff = page.complete(vfiles, "deploy conf")
     assert handoff == [], handoff
 
 
@@ -541,42 +596,14 @@ def test_the_playground_installs_the_newest_stubs_from_the_index_and_refuses_a_b
     assert not (target / "stubs" / "bare.pyi").exists()
 
 
-#: What the probe process runs after the page's driver: one JSON request a
-#: line, one JSON answer a line, with what the driver printed to stderr.
-_EDITOR_LOOP = """
-import contextlib, io, json, os, sys
-import jedi.settings
-jedi.settings.cache_directory = os.environ["_FM_JEDI_CACHE"]
-replies = sys.__stdout__
-for line in sys.__stdin__:
-    name, source, row, column = json.loads(line)
-    noise = io.StringIO()
-    with contextlib.redirect_stdout(noise), contextlib.redirect_stderr(noise):
-        answer = globals()[name]("{}", source, str(row), str(column))
-    replies.write(json.dumps([json.loads(answer), noise.getvalue()]) + "\\n")
-    replies.flush()
-"""
-
-
 class _Editor:
-    """The shipped editor functions in CPython, one process for the module.
+    """The shipped editor functions, asked at a place in a buffer."""
 
-    The page is one process that answers every question, and so is this:
-    starting an interpreter and importing jedi costs over a second, and a
-    question after that costs milliseconds.
-    """
-
-    def __init__(self, process: subprocess.Popen[str]) -> None:
-        self._process = process
+    def __init__(self, driver: _Driver) -> None:
+        self._driver = driver
 
     def _ask(self, name: str, source: str, line: int, column: int) -> tuple[Any, str]:
-        assert self._process.stdin is not None and self._process.stdout is not None
-        self._process.stdin.write(json.dumps([name, source, line, column]) + "\n")
-        self._process.stdin.flush()
-        reply = self._process.stdout.readline()
-        assert reply, "the editor probe died; its stderr is above"
-        answer, noise = json.loads(reply)
-        return answer, noise
+        return self._driver.ask(name, "{}", source, str(line), str(column))
 
     def complete(
         self, source: str, line: int, column: int
@@ -615,34 +642,16 @@ def editor(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Editor]:
     )
     index = home / "index"
     _write_index(index, {"ruff": {"0.9.0": {}, "0.16.0": _RUFF_SURFACE}, "bare": {}})
-    probe = home / "probe.py"
-    probe.write_text(
-        f"import sys\nsys.path.insert(0, {str(home / 'pkg')!r})\n"
-        + _js_bootstrap()
-        + f"\n_fm_install_stubs({index.as_uri()!r})\n"
-        + _EDITOR_LOOP,
-        encoding="utf-8",
-    )
-    work = home / "work"
-    work.mkdir()
-    process = subprocess.Popen(
-        [sys.executable, str(probe)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        cwd=work,
-        env={**os.environ, "_FM_PLAYGROUND_SIM": "1", "_FM_JEDI_CACHE": _jedi_cache()},
-    )
-    try:
-        yield _Editor(process)
-    finally:
-        # Its input ending ends the loop; a process that stays is killed.
-        try:
-            process.communicate(timeout=30)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.communicate()
+    with _driving(
+        home,
+        before=f"import sys\nsys.path.insert(0, {str(home / 'pkg')!r})\n",
+        after=(
+            f"_fm_install_stubs({index.as_uri()!r})\n"
+            "import jedi.settings\n"
+            'jedi.settings.cache_directory = os.environ["_FM_JEDI_CACHE"]\n'
+        ),
+    ) as driver:
+        yield _Editor(driver)
 
 
 def test_playground_editor_completion_carries_docstrings(editor: _Editor):

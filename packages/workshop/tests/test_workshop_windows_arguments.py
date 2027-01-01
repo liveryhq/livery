@@ -74,7 +74,9 @@ def test_no_git_revision_in_the_sources_carries_a_caret() -> None:
     found = [
         f"{path.relative_to(SRC)}:{line}: {text!r}"
         for path in sorted(SRC.rglob("*.py"))
-        for line, text in _literals(ast.parse(path.read_text("utf-8")))
+        # A file without a caret holds no finding, and most hold none.
+        if "^" in (source := path.read_text("utf-8"))
+        for line, text in _literals(ast.parse(source))
         if _CARET.search(text)
     ]
     assert found == []

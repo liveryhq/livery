@@ -9,7 +9,7 @@ import pytest
 
 from livery import git
 from livery.extensions.pytest import _observer, _runner
-from livery.workshop import ItemReadSet, Package
+from livery.workshop import ItemReadSet, Package, answer
 from livery.workshop._proved import item_read_set_matches, shadow_select_items
 
 _ENV = {
@@ -439,6 +439,43 @@ def test_extension_test_reads_handles_missing_contract_empty_and_dedup(
         "//b.hpp",
         "//c.hpp",
     )
+
+
+def test_a_run_asks_for_a_package_s_extra_reads_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two items of one package share its patterns, and another package asks anew."""
+    (tmp_path / "workshop.toml").write_text("[workspace]\n")
+    (tmp_path / "pytest.toml").write_text("[pytest]\n")
+    items: list[str] = []
+    for member, names in (("one", ("test_a", "test_b")), ("two", ("test_c",))):
+        tests = tmp_path / "packages" / member / "tests"
+        tests.mkdir(parents=True)
+        (tests.parent / "workshop.toml").write_text(f'name = "acme-{member}"\n')
+        (tests.parent / "input.txt").write_text(member)
+        for name in names:
+            (tests / f"{name}.py").write_text("def test_it():\n    pass\n")
+            items.append(f"packages/{member}/tests/{name}.py")
+    asked: list[str] = []
+
+    def given(_root: Path, package: Package) -> tuple[str, ...]:
+        asked.append(package.path)
+        return (f"//{package.path}/input.txt",)
+
+    def answering(root: Path, query: object) -> object:
+        if query is _runner.EXTRA_TEST_READS:
+            return (given,)
+        return answer(root, query)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(_runner, "answer", answering)
+    outcomes = _runner.run_items(tmp_path, items, max_workers=1)
+
+    assert [outcome.verdict for outcome in outcomes] == ["green"] * 3
+    assert sorted(asked) == ["packages/one", "packages/two"]
+    for outcome in outcomes:
+        package = outcome.item.split("/tests/")[0]
+        assert outcome.read_set is not None
+        assert f"{package}/input.txt" in outcome.read_set.files
 
 
 def test_native_tool_versions_recorded_merged_and_invalidated_on_lock_bump(

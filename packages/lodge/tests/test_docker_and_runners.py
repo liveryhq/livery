@@ -5,6 +5,8 @@ from __future__ import annotations
 import socket
 import stat
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +142,13 @@ def docker_lodge_env(
     monkeypatch.setattr(preview_mod, "ALIVE", _fake_alive)
     monkeypatch.setattr(preview_mod, "STOP", _fake_stop)
     monkeypatch.setattr(preview_mod, "HEALTHY", lambda _url: True)
+
+    # GitLab's runner tags are asked for over HTTP. Nobody listens on the
+    # port, and Windows takes two seconds to say so for each address.
+    def refused(*_a: Any, **_kw: Any) -> Any:
+        raise urllib.error.URLError(ConnectionRefusedError())
+
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
     return fake_forge, docker_calls, spawned
 
 

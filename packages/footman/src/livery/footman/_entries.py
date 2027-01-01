@@ -14,13 +14,17 @@ hot path never asks, and never pays for it.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from importlib.metadata import EntryPoint
+    from collections.abc import Iterator
+    from importlib.metadata import Distribution, EntryPoint
 
-    _PathStamps = tuple[tuple[int, int, int] | None, ...]
+    _PathStamp = tuple[int, int, int] | None
+    _PathStamps = tuple[_PathStamp, ...]
+    _Offer = tuple[str, tuple[EntryPoint, ...]]
     _ScanRecord = tuple[
         _PathStamps,
         tuple[EntryPoint, ...],
@@ -36,6 +40,15 @@ _BY_GROUP: dict[str, tuple[EntryPoint, ...]] = {}
 _OFFERED_BY: dict[tuple[str, str, str], str] = {}
 _SCANS_BY_PATH: dict[tuple[str, ...], _ScanRecord] = {}
 _MAX_PATH_SCANS = 32
+
+#: What each directory on the path offers, with the stamp it was read at:
+#: every distribution's name and entry points. A task run puts its project's
+#: directory on the path, and the installed distributions stay as they were.
+#: A directory that offers none is left out, since reading it again is cheap.
+_OFFERED_IN: dict[str, tuple[_PathStamp, tuple[_Offer, ...]]] = {}
+
+#: The header that names a distribution, which its metadata has once.
+_NAME_HEADER = re.compile(r"^Name:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _STDLIB_DISTRIBUTIONS: object | None = None
 _STDLIB_ENTRY_POINTS: object | None = None
 
@@ -90,21 +103,16 @@ def _index_groups(scan: tuple[EntryPoint, ...]) -> dict[str, tuple[EntryPoint, .
 
 def _sys_path_stamps(path_key: tuple[str, ...]) -> _PathStamps:
     """Stat stamps for every entry in *path_key* so added dists invalidate cache."""
-    stamps: list[tuple[int, int, int] | None] = []
-    cwd: str | None = None
-    for entry in path_key:
-        target = entry
-        if not target:
-            if cwd is None:
-                cwd = os.getcwd()
-            target = cwd
-        try:
-            found = os.stat(target)
-        except OSError:
-            stamps.append(None)
-        else:
-            stamps.append((found.st_dev, found.st_ino, found.st_mtime_ns))
-    return tuple(stamps)
+    return tuple(_path_stamp(entry) for entry in path_key)
+
+
+def _path_stamp(entry: str) -> _PathStamp:
+    """The stat stamp of one path *entry*; None when nothing is there."""
+    try:
+        found = os.stat(entry or os.curdir)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino, found.st_mtime_ns
 
 
 def installed_entry_points(group: str | None = None) -> tuple[EntryPoint, ...]:
@@ -114,7 +122,8 @@ def installed_entry_points(group: str | None = None) -> tuple[EntryPoint, ...]:
     path entry's directory stat so temporary ``sys.path`` edits (such as
     loading a workspace ``tasks.py``) and restoring ``sys.path`` reuse prior
     scans without re-walking ``site-packages``, while new distributions
-    installed into an existing directory invalidate automatically. When
+    installed into an existing directory invalidate automatically. A path
+    this process has not seen reads only the directories it has not read. When
     ``importlib.metadata.distributions`` or ``importlib.metadata.entry_points``
     is monkeypatched, the cache is bypassed so patched metadata is visible
     immediately. A process that installs a distribution and must see it calls
@@ -181,11 +190,11 @@ def _scan() -> tuple[EntryPoint, ...]:
     whose no-argument form on Python 3.11 returns groups by name: the
     same entry points on every supported Python. A distribution
     installed twice is read once, the copy earlier on the path, as the
-    standard library reads it.
+    standard library reads it. A directory an earlier scan read, and that has
+    not changed, answers from that scan.
     """
     global _STDLIB_DISTRIBUTIONS, _STDLIB_ENTRY_POINTS
     import importlib.metadata
-    import re
 
     _, _STDLIB_DISTRIBUTIONS = _is_stdlib_attr(
         importlib.metadata, "distributions", _STDLIB_DISTRIBUTIONS
@@ -197,16 +206,65 @@ def _scan() -> tuple[EntryPoint, ...]:
     seen: set[str] = set()
     found: list[EntryPoint] = []
     _OFFERED_BY.clear()
-    for dist in importlib.metadata.distributions():
-        given = dist.metadata["Name"] or ""
+    for given, entries in _offers():
         name = re.sub(r"[-_.]+", "-", given).lower()
         if name in seen:
             continue
         seen.add(name)
-        for entry in dist.entry_points:
+        for entry in entries:
             found.append(entry)
             _OFFERED_BY.setdefault((entry.group, entry.name, entry.value), given)
     return tuple(found)
+
+
+def _offers() -> Iterator[_Offer]:
+    """Each installed distribution's name and entry points, in path order.
+
+    The path is read one directory at a time, so a directory that has not
+    changed is read once per process. That holds while the path alone says
+    what is installed: with another finder of distributions in place, or with
+    ``distributions`` patched, everything is asked each time.
+    """
+    import importlib.metadata
+    from importlib.machinery import PathFinder
+
+    finders = [
+        finder
+        for finder in sys.meta_path
+        if getattr(finder, "find_distributions", None) is not None
+    ]
+    if _metadata_patch_state()[0] or finders != [PathFinder]:
+        for dist in importlib.metadata.distributions():
+            yield dist.metadata["Name"] or "", tuple(dist.entry_points)
+        return
+    for entry in dict.fromkeys(sys.path):
+        stamp = _path_stamp(entry)
+        held = _OFFERED_IN.get(entry)
+        if held is not None and held[0] == stamp:
+            yield from held[1]
+            continue
+        _OFFERED_IN.pop(entry, None)
+        if stamp is None:
+            continue
+        offers = tuple(
+            (_name_of(dist), tuple(dist.entry_points))
+            for dist in importlib.metadata.distributions(path=[entry])
+        )
+        if offers:
+            _OFFERED_IN[entry] = (stamp, offers)
+        yield from offers
+
+
+def _name_of(dist: Distribution) -> str:
+    """The name *dist*'s metadata gives it; empty when it gives none.
+
+    Read from the header's own line: ``dist.metadata`` parses the whole file,
+    the long description included, as an e-mail message, and a scan asks it of
+    every installed distribution.
+    """
+    text = dist.read_text("METADATA") or ""
+    named = _NAME_HEADER.search(text.partition("\n\n")[0])
+    return named[1] if named else dist.metadata["Name"] or ""
 
 
 def distribution_of(entry: EntryPoint) -> str:
@@ -226,8 +284,14 @@ def distribution_of(entry: EntryPoint) -> str:
     return (getattr(dist, "name", "") or "") if dist is not None else ""
 
 
-def clear_entry_points_cache() -> None:
-    """Clear every cached entry-point scan and group index in this process."""
+def forget_scans() -> None:
+    """Forget every scan, and keep what each unchanged directory offers.
+
+    What a test session calls between two tests: a scan one test faked, or
+    made on a path of its own, never answers for the next, and the installed
+    distributions are still read once per process. A directory that changed
+    is read again, since each is held with its stamp.
+    """
     global _SCAN, _FROM_SCAN, _SCAN_SYS_PATH, _INDEXED_SCAN, _BY_GROUP
     _SCAN = None
     _FROM_SCAN = None
@@ -236,6 +300,12 @@ def clear_entry_points_cache() -> None:
     _BY_GROUP = {}
     _OFFERED_BY.clear()
     _SCANS_BY_PATH.clear()
+
+
+def clear_entry_points_cache() -> None:
+    """Forget every scan, and what each directory on the path offers."""
+    forget_scans()
+    _OFFERED_IN.clear()
 
 
 def rescan_entry_points() -> None:

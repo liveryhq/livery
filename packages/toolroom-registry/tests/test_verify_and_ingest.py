@@ -548,6 +548,7 @@ def test_fake_vendor_gather_verify_assemble_and_index_build_pipeline(
     v2_url = origin + "v2.0.0/demo-linux-x86_64.zip"
     v3_url = origin + "v3.0.0/demo-linux-x86_64.zip"
     vendor_files = {
+        origin + "v1.0.0/demo-linux-x64.zip": v1_zip,
         v2_url: v2_zip,
         v2_url + ".sha256": f"{v2_sha}  demo-linux-x86_64.zip\n".encode(),
         v3_url: v3_zip,
@@ -565,6 +566,7 @@ def test_fake_vendor_gather_verify_assemble_and_index_build_pipeline(
 
     monkeypatch.setattr(_provision, "assets_for", fake_assets_for)
     monkeypatch.setattr(_artifacts, "_fetch", lambda u: vendor_files[u])
+    monkeypatch.setattr("livery.toolroom._engine.download", vendor_files.__getitem__)
 
     # 1. Fake gather discovers 2.0.0 (valid) and 3.0.0 (fails checksum).
     monkeypatch.setattr(

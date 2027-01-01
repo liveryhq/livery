@@ -943,9 +943,10 @@ def test_newest_reports_exclude_newer_over_empty_artifact_deltas(
 def test_supply_many_cancels_in_flight_on_policy_denied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import concurrent.futures
     import threading
 
-    from livery.toolroom import PolicyDenied, SupplyRequest
+    from livery.toolroom import PolicyDenied, StoreError, SupplyRequest
 
     started = threading.Event()
     release = threading.Event()
@@ -953,13 +954,24 @@ def test_supply_many_cancels_in_flight_on_policy_denied(
 
     def _fake_supply(name: str, *_args: Any, **_kwargs: Any) -> Any:
         if name == "deny":
-            started.wait(timeout=2.0)
+            started.wait(timeout=30)
             raise PolicyDenied("HTTP 403", status=403)
         started.set()
-        release.wait(timeout=2.0)
-        raise AssertionError("slow task should have been canceled")
+        release.wait(timeout=30)
+        raise StoreError("released", code="released")
+
+    cancel = concurrent.futures.Future.cancel
+
+    asked: list[bool] = []
+
+    def _cancel(future: concurrent.futures.Future[Any]) -> bool:
+        # A started supply runs to its end, so the slow one is let go here.
+        asked.append(True)
+        release.set()
+        return cancel(future)
 
     monkeypatch.setattr(store, "supply", _fake_supply)
+    monkeypatch.setattr(concurrent.futures.Future, "cancel", _cancel)
     try:
         with pytest.raises(PolicyDenied) as raised:
             store.supply_many(
@@ -971,4 +983,5 @@ def test_supply_many_cancels_in_flight_on_policy_denied(
             )
     finally:
         release.set()
+    assert asked == [True]
     assert raised.value.code == "policy_denied"
