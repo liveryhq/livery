@@ -11,12 +11,14 @@ or git hooks.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import tempfile
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -612,6 +614,10 @@ class BatchStateStore(Protocol):
         """Persist *provenance* to ``refs/workshop/queue/batches``."""
         ...
 
+    def listed(self) -> AbstractContextManager[None]:
+        """Answer the reads and writes inside from one look at the remote."""
+        ...
+
 
 class BatchBuilder(Protocol):
     """Pure-git synthesis and remote branch boundary for batched queue runs."""
@@ -665,6 +671,10 @@ class MemoryBatchStateStore:
         """Append *provenance* to the recorded list."""
         self.provenances.append(provenance)
 
+    def listed(self) -> AbstractContextManager[None]:
+        """Do nothing: the state is in memory."""
+        return contextlib.nullcontext()
+
 
 class GitBatchStateStore:
     """Git-backed `BatchStateStore` writing to ``refs/workshop/queue/*``."""
@@ -692,6 +702,23 @@ class GitBatchStateStore:
     def write_provenance(self, provenance: BatchProvenance) -> None:
         """Write *provenance* to ``refs/workshop/queue/batches``."""
         write_batch_provenance(self._root, provenance, store=self._store)
+
+    @contextlib.contextmanager
+    def listed(self) -> Generator[None]:
+        """Answer the reads and writes inside from one listing of the remote.
+
+        Alone, a read lists the remote and a write fetches the ref before it
+        pushes, so a change to the state costs three round trips and costs
+        two here. Each push still compares with the commit that was listed
+        and lists again when another writer moved it. A listing that cannot
+        open leaves each read and write to its own.
+        """
+        with contextlib.ExitStack() as stack:
+            with contextlib.suppress(git.GitError, OSError):
+                stack.enter_context(
+                    git.remote_snapshot(self._store, fetch=(QUEUE_STATE.name,))
+                )
+            yield
 
 
 def _extract_conflict_paths(output: str) -> tuple[str, ...]:
@@ -762,10 +789,10 @@ def _changed_paths(root: Path, base_sha: str, target_sha: str) -> frozenset[str]
     """Paths modified between *base_sha* and *target_sha*; empty when unavailable."""
     if not base_sha or base_sha == target_sha:
         return frozenset()
-    res = git.call(root, "diff", "--name-only", base_sha, target_sha)
-    if res.code != 0:
+    try:
+        return frozenset(git.paths_between(root, base_sha, target_sha))
+    except git.GitError:
         return frozenset()
-    return frozenset(line.strip() for line in res.stdout.splitlines() if line.strip())
 
 
 def _dual_edited_generated_workflows(
@@ -1515,6 +1542,10 @@ def _heal_rendered_manifest_tree(
         return git.run(root, "write-tree", env=env).strip()
 
 
+#: The commits `GitBatchBuilder` has seen in each clone.
+_PRESENT: set[tuple[Path, str]] = set()
+
+
 class GitBatchBuilder:
     """Pure-git `BatchBuilder` operating strictly in ``.git/objects``.
 
@@ -1542,10 +1573,18 @@ class GitBatchBuilder:
         self._committer = committer
 
     def _has_object(self, sha: str) -> bool:
-        """Whether *sha* is already present in this clone's object database."""
+        """Whether *sha* is already present in this clone's object database.
+
+        A commit that is there stays there, so git is asked once for it; a
+        fetch can bring one that is not, so its absence is never kept.
+        """
         if not sha:
             return False
+        if (self._root, sha) in _PRESENT:
+            return True
         res = git.call(self._root, "cat-file", "-e", f"{sha}^{{commit}}")
+        if res.code == 0:
+            _PRESENT.add((self._root, sha))
         return res.code == 0
 
     def _ensure_commit(self, sha: str, ref: str = "") -> bool:
@@ -1600,12 +1639,12 @@ class GitBatchBuilder:
             return None
         if not self._ensure_commit(pr.head_sha, resolved_head_ref):
             return None
-        res = git.call(self._root, "diff", "--name-only", f"{base_sha}...{pr.head_sha}")
-        if res.code != 0:
+        try:
+            return frozenset(
+                git.paths_between(self._root, base_sha, pr.head_sha, since_fork=True)
+            )
+        except git.GitError:
             return None
-        return frozenset(
-            line.strip() for line in res.stdout.splitlines() if line.strip()
-        )
 
     def is_up_to_date(self, base_sha: str, pr: PullRequest) -> bool:
         """True when *base_sha* is an ancestor of *pr.head_sha*."""

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
+import livery.footman as footman
 import livery.workshop.testing
 from livery.workshop import _categories, _steps
 from livery.workshop._fragment_engine import (
@@ -27,7 +30,8 @@ from livery.workshop._steps import (
     step_for,
     steps_by_name,
 )
-from livery.workshop.testing import CLAUSES, Subject, judge
+from livery.workshop.testing import CLAUSES, Subject, _conformance, judge
+from livery.workshop.testing._import_probe import ANSWER
 
 EXTENSION = "acme.extension"
 
@@ -50,6 +54,19 @@ def _no_real_extensions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_entries, "_scan", lambda: scanned)
     monkeypatch.setattr(_entries, "_SCAN", None)
     read_afresh(monkeypatch)
+
+
+def _count_runs(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Every process footman starts from here on, by its command line."""
+    started: list[list[str]] = []
+    run = footman.run
+
+    def counted(argv: list[str], **options: Any) -> Any:
+        started.append(argv)
+        return run(argv, **options)
+
+    monkeypatch.setattr(footman, "run", counted)
+    return started
 
 
 @pytest.fixture
@@ -314,6 +331,7 @@ def test_each_reference_s_module_is_judged_alone_whatever_its_siblings_do(
     (package / "_pure.py").write_text(f'print("loaded")\n\n\n{judged}')
     declaration = package / "extension.toml"
     monkeypatch.syspath_prepend(str(tmp_path))
+    started = _count_runs(monkeypatch)
 
     def broken(*modules: str) -> dict[str, str]:
         declaration.write_text(
@@ -332,16 +350,54 @@ def test_each_reference_s_module_is_judged_alone_whatever_its_siblings_do(
             if f"acme_kit_probed.{module}," in line
         }
 
-    alive = ("_registers", "_imports", "_raises", "_pure")
-    found = broken(*alive)
-    assert set(found) == {"_registers", "_imports", "_raises"}
+    found = broken("_registers", "_imports", "_dies", "_raises", "_pure")
+    assert set(found) == {"_registers", "_imports", "_dies", "_raises"}
     assert "register_step" in found["_registers"]
     assert "register_step" in found["_imports"]
     assert "its import fails: RuntimeError: no such tool" in found["_raises"]
-    # A module that ends the process takes no other's answer with it.
-    with_death = broken("_dies", *alive)
-    assert {k: v for k, v in with_death.items() if k != "_dies"} == found
-    assert "its import fails: 3" in with_death["_dies"]
+    # A module that ends the process takes no other's answer with it, and
+    # the modules already answered for are not asked again.
+    assert "its import ends the process: exit 3" in found["_dies"]
+    assert len(started) == 3
+
+
+def test_a_process_that_dies_is_blamed_on_the_module_that_ends_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probed: list[tuple[str, ...]] = []
+
+    def run(argv: list[str], **_options: Any) -> Any:
+        # ``dies`` ends the probe at once, ``later`` as it closes, and ``trap``
+        # at the next module, which is not to blame.
+        modules = tuple(argv[argv.index("acme") + 1 :])
+        probed.append(modules)
+        lines: list[str] = []
+        code = 4 if "later" in modules else 0
+        for index, module in enumerate(modules):
+            if module == "dies" or "trap" in modules[:index]:
+                code = 3
+                break
+            answer = {"module": module, "registered": [], "error": ""}
+            lines.append(f"{ANSWER}{json.dumps(answer)}")
+        return SimpleNamespace(code=code, stdout="\n".join(lines), stderr="")
+
+    monkeypatch.setattr(footman, "run", run)
+    ends = "its import ends the process: exit"
+
+    def judged(*modules: str) -> dict[str, list[str]]:
+        probed.clear()
+        return _conformance._registered_by_imports("acme", modules)  # pyright: ignore[reportPrivateUsage]
+
+    assert judged("dies", "a", "b") == {"dies": [f"{ends} 3"], "a": [], "b": []}
+    assert probed == [("dies", "a", "b"), ("a", "b")]
+    assert judged("a", "b", "dies") == {"a": [], "b": [], "dies": [f"{ends} 3"]}
+    assert probed == [("a", "b", "dies"), ("dies",)]
+    # Every module answered, so the one that ends it late is found alone.
+    assert judged("later", "a") == {"later": [f"{ends} 4"], "a": []}
+    assert probed == [("later", "a"), ("later",), ("a",)]
+    # The one it stopped at lives when it comes first, so those before it are asked.
+    assert judged("trap", "a") == {"trap": [], "a": []}
+    assert probed == [("trap", "a"), ("a",), ("trap",)]
 
 
 def test_a_job_entry_naming_a_task_the_extension_does_not_define_breaks_the_clause(

@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import atexit
 import dataclasses
 import json
-import shutil
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,17 +13,7 @@ import pytest
 from livery import git
 from livery.workshop import _ci_tasks, _fold, _plan, _proved, _shard
 from livery.workshop._ci_context import RunContext, state_store
-from workshop_seeds import copy_seed
-
-_SEED_HOME: Path | None = None
-
-
-def _seed_home_dir() -> Path:
-    global _SEED_HOME
-    if _SEED_HOME is None:
-        _SEED_HOME = Path(tempfile.mkdtemp(prefix="livery-proved-trees-seed-"))
-        atexit.register(shutil.rmtree, _SEED_HOME, True)
-    return _SEED_HOME
+from workshop_seeds import process_seed
 
 
 def _build_remote_repo_seed(base: Path) -> None:
@@ -73,9 +60,7 @@ def _build_remote_repo_seed(base: Path) -> None:
 
 def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
     """Create a minimal workspace repository with a local bare ``origin`` remote."""
-    dest = copy_seed(
-        _seed_home_dir(), "remote-repo", _build_remote_repo_seed, tmp_path / "rig"
-    )
+    dest = process_seed("remote-repo", _build_remote_repo_seed, tmp_path / "rig")
     work = dest / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store

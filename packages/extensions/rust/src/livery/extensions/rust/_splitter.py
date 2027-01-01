@@ -74,6 +74,21 @@ _CFG_TEST_RE = re.compile(r"^\s*cfg\s*\(\s*test\s*\)\s*$")
 _CFG_ALL_TEST_RE = re.compile(r"^\s*cfg\s*\(\s*all\s*\(\s*test\s*(?:,|\))")
 _TEST_ATTR_RE = re.compile(r"^\s*test\s*$")
 
+#: What a scan stops at outside code: a raw string, a quote, a comment. A
+#: scan jumps from one stop to the next, because a crate's sources are
+#: read for every digest and a loop over their bytes takes seconds.
+_STOPS = rb"(?<![0-9A-Za-z_])[bc]?r#*\"|[\"']|//|/\*"
+_STOP_RE = re.compile(_STOPS)
+_BALANCED_RES = {
+    (0x5B, 0x5D): re.compile(_STOPS + rb"|[\[\]]"),
+    (0x7B, 0x7D): re.compile(_STOPS + rb"|[{}]"),
+}
+_ITEM_RE = re.compile(_STOPS + rb"|[()\[\];{]")
+_STRING_REST_RE = re.compile(rb'(?:[^"\\]++|\\.)*+', flags=re.DOTALL)
+_BLOCK_EDGE_RE = re.compile(rb"/\*|\*/")
+_IN_LINE_RE = re.compile(rb"[^\r\n]")
+_SPACE_RE = re.compile(rb"[ \t\r\n]*+")
+
 
 @dataclass(frozen=True)
 class _AttrSpan:
@@ -132,230 +147,111 @@ def _scan_raw_string(data: bytes, start: int) -> int | None:
     return n if pos == -1 else pos + len(closing)
 
 
+def _comment_end(data: bytes, start: int) -> int:
+    """Return exclusive end index of the comment at *start*, its newline left out."""
+    if data.startswith(b"//", start):
+        end = data.find(b"\n", start)
+        return len(data) if end == -1 else end
+    depth = 1
+    for edge in _BLOCK_EDGE_RE.finditer(data, start + 2):
+        depth += 1 if edge.group() == b"/*" else -1
+        if depth == 0:
+            return edge.end()
+    return len(data)
+
+
+def _past(data: bytes, stop: re.Match[bytes]) -> int:
+    """Return the index after the literal or comment that begins at *stop*."""
+    start, token = stop.start(), stop.group()
+    if token in (b"//", b"/*"):
+        return _comment_end(data, start)
+    if token == b'"':
+        rest = _STRING_REST_RE.match(data, start + 1)
+        end = start + 1 if rest is None else rest.end()
+        return end + 1 if data.startswith(b'"', end) else len(data)
+    if token == b"'":  # a lifetime such as 'a or 'static has no end of its own
+        return _is_char_literal_end(data, start) or start + 1
+    return _scan_raw_string(data, start) or len(data)
+
+
+def _is_doc_comment(data: bytes, start: int) -> bool:
+    """Whether the comment at *start* is ``///``, ``//!``, ``/**`` or ``/*!``."""
+    third, fourth = data[start + 2 : start + 3], data[start + 3 : start + 4]
+    if third == b"!":
+        return True
+    if data.startswith(b"//", start):
+        return third == b"/" and fourth != b"/"
+    return third == b"*" and fourth not in (b"*", b"/")
+
+
 def mask_non_doc_comments(content: bytes) -> bytes:
     """Replace non-doc Rust comments with ASCII spaces, keeping lines and columns."""
-    out = bytearray(content)
-    n = len(content)
-    i = 0
-    while i < n:
-        ch = content[i]
-        # Raw strings: r"...", br#"..."#, cr#"..."#
-        if ch in (0x72, 0x62, 0x63):
-            prev_ident = i > 0 and (
-                content[i - 1 : i].isalnum() or content[i - 1] == 0x5F
-            )
-            if not prev_ident:
-                end = _scan_raw_string(content, i)
-                if end is not None:
-                    i = end
-                    continue
-        # Normal / byte / C strings
-        if ch == 0x22:  # "
-            i += 1
-            while i < n:
-                cur = content[i]
-                i += 1
-                if cur == 0x5C and i < n:
-                    i += 1
-                elif cur == 0x22:
-                    break
-            continue
-        # Char / byte literals (skip lifetimes like 'a / 'static)
-        if ch == 0x27:  # '
-            end = _is_char_literal_end(content, i)
-            if end is not None:
-                i = end
-                continue
-            i += 1
-            continue
-        # Comments: // and /* (preserving doc comments ///, //!, /**, /*!)
-        if ch == 0x2F and i + 1 < n:
-            nxt = content[i + 1]
-            if nxt == 0x2F:
-                third = content[i + 2] if i + 2 < n else -1
-                fourth = content[i + 3] if i + 3 < n else -1
-                is_doc = (third == 0x21) or (third == 0x2F and fourth != 0x2F)
-                j = i + 2
-                while j < n and content[j] != 0x0A:
-                    j += 1
-                if not is_doc:
-                    for k in range(i, j):
-                        if out[k] != 0x0D:
-                            out[k] = 0x20
-                i = j
-                continue
-            if nxt == 0x2A:
-                third = content[i + 2] if i + 2 < n else -1
-                fourth = content[i + 3] if i + 3 < n else -1
-                is_doc = (third == 0x21) or (
-                    third == 0x2A and fourth not in (0x2A, 0x2F)
-                )
-                depth = 1
-                j = i + 2
-                while j < n and depth > 0:
-                    if content[j] == 0x2F and j + 1 < n and content[j + 1] == 0x2A:
-                        depth += 1
-                        j += 2
-                    elif content[j] == 0x2A and j + 1 < n and content[j + 1] == 0x2F:
-                        depth -= 1
-                        j += 2
-                    else:
-                        j += 1
-                if not is_doc:
-                    for k in range(i, j):
-                        if out[k] not in (0x0A, 0x0D):
-                            out[k] = 0x20
-                i = j
-                continue
-        i += 1
-    return bytes(out)
+    parts: list[bytes] = []
+    kept = pos = 0
+    while (stop := _STOP_RE.search(content, pos)) is not None:
+        start, pos = stop.start(), _past(content, stop)
+        if stop.group() in (b"//", b"/*") and not _is_doc_comment(content, start):
+            parts.append(content[kept:start])
+            parts.append(_IN_LINE_RE.sub(b" ", content[start:pos]))
+            kept = pos
+    parts.append(content[kept:])
+    return b"".join(parts)
 
 
 def _skip_ws_and_doc_comments(data: bytes, pos: int) -> int:
     """Advance *pos* past ASCII whitespace and Rust doc comments."""
-    n = len(data)
-    i = pos
-    while i < n:
-        ch = data[i]
-        if ch in (0x20, 0x09, 0x0A, 0x0D):
-            i += 1
-            continue
-        if ch == 0x2F and i + 1 < n and data[i + 1] == 0x2F:
-            while i < n and data[i] != 0x0A:
-                i += 1
-            continue
-        if ch == 0x2F and i + 1 < n and data[i + 1] == 0x2A:
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                if data[i] == 0x2F and i + 1 < n and data[i + 1] == 0x2A:
-                    depth += 1
-                    i += 2
-                elif data[i] == 0x2A and i + 1 < n and data[i + 1] == 0x2F:
-                    depth -= 1
-                    i += 2
-                else:
-                    i += 1
-            continue
-        break
-    return i
+    while True:
+        space = _SPACE_RE.match(data, pos)
+        pos = pos if space is None else space.end()
+        if not data.startswith((b"//", b"/*"), pos):
+            return pos
+        pos = _comment_end(data, pos)
 
 
 def _scan_balanced(data: bytes, open_idx: int, open_ch: int, close_ch: int) -> int:
     """Return index immediately after matching *close_ch*, or ``len(data)``."""
-    n = len(data)
+    stops = _BALANCED_RES[open_ch, close_ch]
+    opening, closing = bytes((open_ch,)), bytes((close_ch,))
     depth = 1
-    i = open_idx + 1
-    while i < n and depth > 0:
-        ch = data[i]
-        if ch in (0x72, 0x62, 0x63):
-            prev_ident = i > 0 and (data[i - 1 : i].isalnum() or data[i - 1] == 0x5F)
-            if not prev_ident:
-                end = _scan_raw_string(data, i)
-                if end is not None:
-                    i = end
-                    continue
-        if ch == 0x22:
-            i += 1
-            while i < n:
-                cur = data[i]
-                i += 1
-                if cur == 0x5C and i < n:
-                    i += 1
-                elif cur == 0x22:
-                    break
-            continue
-        if ch == 0x27:
-            end = _is_char_literal_end(data, i)
-            i = end if end is not None else i + 1
-            continue
-        if ch == 0x2F and i + 1 < n and data[i + 1] == 0x2F:
-            while i < n and data[i] != 0x0A:
-                i += 1
-            continue
-        if ch == 0x2F and i + 1 < n and data[i + 1] == 0x2A:
-            c_depth = 1
-            i += 2
-            while i < n and c_depth > 0:
-                if data[i] == 0x2F and i + 1 < n and data[i + 1] == 0x2A:
-                    c_depth += 1
-                    i += 2
-                elif data[i] == 0x2A and i + 1 < n and data[i + 1] == 0x2F:
-                    c_depth -= 1
-                    i += 2
-                else:
-                    i += 1
-            continue
-        if ch == open_ch:
+    pos = open_idx + 1
+    while (stop := stops.search(data, pos)) is not None:
+        token = stop.group()
+        if token == opening:
             depth += 1
-        elif ch == close_ch:
+            pos = stop.end()
+        elif token == closing:
             depth -= 1
+            pos = stop.end()
             if depth == 0:
-                return i + 1
-        i += 1
-    return n
+                return pos
+        else:
+            pos = _past(data, stop)
+    return len(data)
 
 
 def _scan_item_end(data: bytes, start: int) -> int:
     """Return exclusive end index of a Rust item starting at *start*."""
-    n = len(data)
-    i = start
-    paren = 0
-    bracket = 0
-    while i < n:
-        ch = data[i]
-        if ch in (0x72, 0x62, 0x63):
-            prev_ident = i > 0 and (data[i - 1 : i].isalnum() or data[i - 1] == 0x5F)
-            if not prev_ident:
-                end = _scan_raw_string(data, i)
-                if end is not None:
-                    i = end
-                    continue
-        if ch == 0x22:
-            i += 1
-            while i < n:
-                cur = data[i]
-                i += 1
-                if cur == 0x5C and i < n:
-                    i += 1
-                elif cur == 0x22:
-                    break
-            continue
-        if ch == 0x27:
-            end = _is_char_literal_end(data, i)
-            i = end if end is not None else i + 1
-            continue
-        if ch == 0x2F and i + 1 < n and data[i + 1] == 0x2F:
-            while i < n and data[i] != 0x0A:
-                i += 1
-            continue
-        if ch == 0x2F and i + 1 < n and data[i + 1] == 0x2A:
-            c_depth = 1
-            i += 2
-            while i < n and c_depth > 0:
-                if data[i] == 0x2F and i + 1 < n and data[i + 1] == 0x2A:
-                    c_depth += 1
-                    i += 2
-                elif data[i] == 0x2A and i + 1 < n and data[i + 1] == 0x2F:
-                    c_depth -= 1
-                    i += 2
-                else:
-                    i += 1
-            continue
-        if ch == 0x28:
+    pos = start
+    paren = bracket = 0
+    while (stop := _ITEM_RE.search(data, pos)) is not None:
+        token = stop.group()
+        pos = stop.end()
+        if token == b"(":
             paren += 1
-        elif ch == 0x29:
+        elif token == b")":
             paren = max(0, paren - 1)
-        elif ch == 0x5B:
+        elif token == b"[":
             bracket += 1
-        elif ch == 0x5D:
+        elif token == b"]":
             bracket = max(0, bracket - 1)
-        elif ch == 0x3B and paren == 0 and bracket == 0:  # ;
-            return i + 1
-        elif ch == 0x7B and paren == 0 and bracket == 0:  # {
-            return _scan_balanced(data, i, 0x7B, 0x7D)
-        i += 1
-    return n
+        elif token in (b";", b"{"):
+            if paren == 0 and bracket == 0:
+                if token == b";":
+                    return pos
+                return _scan_balanced(data, stop.start(), 0x7B, 0x7D)
+        else:
+            pos = _past(data, stop)
+    return len(data)
 
 
 def _attr_name(body: str) -> str:
@@ -486,6 +382,54 @@ def _crate_has_build_script(crate_dir: Path) -> bool:
     return False
 
 
+def _cfg_test_mods(content: bytes) -> tuple[tuple[str, str | None], ...]:
+    """Each ``#[cfg(test)] mod name;`` in *content*: its name, and its ``path``."""
+    masked = mask_non_doc_comments(content)
+    found: list[tuple[str, str | None]] = []
+    pos = 0
+    seg_len = len(masked)
+    while pos < seg_len:
+        cur = _skip_ws_and_doc_comments(masked, pos)
+        if cur >= seg_len:
+            break
+        attrs, after_attrs = _parse_attr_sequence(masked, cur)
+        body_start = _skip_ws_and_doc_comments(masked, after_attrs if attrs else cur)
+        if body_start >= seg_len:
+            break
+        item_end = _scan_item_end(masked, body_start)
+        outer_attrs = [a for a in attrs if not a.inner]
+        has_test = any(_is_test_attr(a.body) for a in outer_attrs)
+        all_inert = all(_is_inert_item_attr(a.body) for a in outer_attrs)
+        if has_test and all_inert:
+            decl_text = masked[body_start:item_end].decode("utf-8", errors="replace")
+            decl_match = _MOD_DECL_RE.match(decl_text)
+            if decl_match is not None:
+                overrides = (_PATH_ATTR_RE.search(attr.body) for attr in outer_attrs)
+                path = next((m.group(1) for m in overrides if m is not None), None)
+                found.append((decl_match.group(1), path))
+        pos = item_end
+    return tuple(found)
+
+
+_DECLARED: dict[tuple[Path, int, int], tuple[tuple[str, str | None], ...]] = {}
+
+
+def _declared_test_mods(rs_file: Path) -> tuple[tuple[str, str | None], ...]:
+    """`_cfg_test_mods` of *rs_file*, read once for its path, size and time.
+
+    Digesting one source asks which files of its crate are tests alone,
+    so without this a crate is read whole for each of its sources.
+    """
+    try:
+        status = rs_file.stat()
+        key = (rs_file, status.st_size, status.st_mtime_ns)
+        if key not in _DECLARED:
+            _DECLARED[key] = _cfg_test_mods(rs_file.read_bytes())
+    except OSError:
+        return ()
+    return _DECLARED[key]
+
+
 def discover_cfg_test_mod_files(crate_dir: Path) -> tuple[str, ...]:
     """Return crate-relative paths of files declared under ``#[cfg(test)] mod``."""
     src_dir = crate_dir / "src"
@@ -493,68 +437,33 @@ def discover_cfg_test_mod_files(crate_dir: Path) -> tuple[str, ...]:
         return ()
     found: set[str] = set()
     for rs_file in sorted(src_dir.rglob("*.rs"), key=lambda p: p.as_posix()):
-        try:
-            masked = mask_non_doc_comments(rs_file.read_bytes())
-        except OSError:
-            continue
-        pos = 0
-        seg_len = len(masked)
-        while pos < seg_len:
-            cur = _skip_ws_and_doc_comments(masked, pos)
-            if cur >= seg_len:
-                break
-            attrs, after_attrs = _parse_attr_sequence(masked, cur)
-            body_start = _skip_ws_and_doc_comments(
-                masked, after_attrs if attrs else cur
-            )
-            if body_start >= seg_len:
-                break
-            item_end = _scan_item_end(masked, body_start)
-            outer_attrs = [a for a in attrs if not a.inner]
-            has_test = any(_is_test_attr(a.body) for a in outer_attrs)
-            all_inert = all(_is_inert_item_attr(a.body) for a in outer_attrs)
-            if has_test and all_inert:
-                decl_text = masked[body_start:item_end].decode(
-                    "utf-8", errors="replace"
-                )
-                decl_match = _MOD_DECL_RE.match(decl_text)
-                if decl_match is not None:
-                    mod_name = decl_match.group(1)
-                    path_override: str | None = None
-                    for attr in outer_attrs:
-                        p_match = _PATH_ATTR_RE.search(attr.body)
-                        if p_match is not None:
-                            path_override = p_match.group(1)
-                            break
-                    parent = rs_file.parent
-                    if path_override is not None:
-                        candidates = [(parent / path_override).resolve()]
-                    else:
-                        stem = rs_file.stem
-                        sub_dir = (
-                            parent if stem in ("lib", "main", "mod") else parent / stem
-                        )
-                        candidates = [
-                            (sub_dir / f"{mod_name}.rs").resolve(),
-                            (sub_dir / mod_name / "mod.rs").resolve(),
-                        ]
-                    for cand in candidates:
-                        try:
-                            rel = cand.relative_to(crate_dir.resolve()).as_posix()
-                        except ValueError:
-                            continue
-                        if cand.is_file():
-                            found.add(rel)
-                        if rel.endswith("/mod.rs"):
-                            found.add(rel.removesuffix("mod.rs") + "**")
-                        elif rel.endswith(".rs"):
-                            sibling_dir = cand.with_suffix("")
-                            if sibling_dir.is_dir():
-                                sub_rel = sibling_dir.relative_to(
-                                    crate_dir.resolve()
-                                ).as_posix()
-                                found.add(f"{sub_rel}/**")
-            pos = item_end
+        for mod_name, path_override in _declared_test_mods(rs_file):
+            parent = rs_file.parent
+            if path_override is not None:
+                candidates = [(parent / path_override).resolve()]
+            else:
+                stem = rs_file.stem
+                sub_dir = parent if stem in ("lib", "main", "mod") else parent / stem
+                candidates = [
+                    (sub_dir / f"{mod_name}.rs").resolve(),
+                    (sub_dir / mod_name / "mod.rs").resolve(),
+                ]
+            for cand in candidates:
+                try:
+                    rel = cand.relative_to(crate_dir.resolve()).as_posix()
+                except ValueError:
+                    continue
+                if cand.is_file():
+                    found.add(rel)
+                if rel.endswith("/mod.rs"):
+                    found.add(rel.removesuffix("mod.rs") + "**")
+                elif rel.endswith(".rs"):
+                    sibling_dir = cand.with_suffix("")
+                    if sibling_dir.is_dir():
+                        sub_rel = sibling_dir.relative_to(
+                            crate_dir.resolve()
+                        ).as_posix()
+                        found.add(f"{sub_rel}/**")
     return tuple(sorted(found))
 
 

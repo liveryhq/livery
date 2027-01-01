@@ -88,9 +88,7 @@ def _run_check() -> None:
 
 def _merge_message_text(root: Path) -> str:
     """The non-comment text of git's ``MERGE_MSG`` file, or empty if absent."""
-    raw_path = git.run(root, "rev-parse", "--git-path", "MERGE_MSG").strip()
-    path = Path(raw_path)
-    target = path if path.is_absolute() else root / path
+    target = git.git_dirs(root).own / "MERGE_MSG"
     if not target.is_file():
         return ""
     lines = [

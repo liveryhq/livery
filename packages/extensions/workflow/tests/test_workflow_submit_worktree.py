@@ -620,16 +620,16 @@ def test_a_worktree_swept_while_the_tidy_runs_still_finishes_clean(
     assert f"the worktree {wt} is gone already" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("error", [FileNotFoundError, NotADirectoryError])
-def test_the_tidy_reads_either_platforms_error_as_a_sweep_only_when_the_tree_is_gone(
+@pytest.mark.parametrize("error", [FileNotFoundError, NotADirectoryError, git.GitError])
+def test_the_tidy_reads_every_error_as_a_sweep_only_when_the_tree_is_gone(
     rig: tuple[FakeForge, Path],
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    error: type[OSError],
+    error: type[Exception],
 ) -> None:
     # Each platform's error, forced on every platform: the CI legs
-    # meet only their own.
+    # meet only their own. The last is an in-process reader's.
     from livery.extensions.workflow import _submit
 
     fake, _ = rig

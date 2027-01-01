@@ -2882,27 +2882,35 @@ def _evaluate_leg_plan(
                 step_selected: set[str] = set()
                 step_fps: dict[str, str] = {}
                 selectable: list[str] = []
+                # A suite skipped whole runs none of its items, and the leg
+                # still records each one as skipped. Coverage accepts that
+                # record only with the key of the item's proved row, so the
+                # plan carries those keys too.
+                unit_skipped: set[str] = set()
                 for suite_path, suite_items in by_suite.items():
                     if not suite_items:
                         continue
+                    suite = suite_by_path.get(suite_path)
+                    narrows = (
+                        suite is not None
+                        and suite.test_selection == "on"
+                        and suite_path not in escaped
+                    )
                     if (
                         unit_id(step_name, suite_path) in skipped_units
                         and suite_path not in woke_by_readset
                     ):
+                        if narrows:
+                            unit_skipped.update(suite_items)
                         continue
-                    suite = suite_by_path.get(suite_path)
-                    if (
-                        suite is not None
-                        and suite.test_selection == "on"
-                        and suite_path not in escaped
-                    ):
+                    if narrows:
                         selectable.extend(suite_items)
                     else:
                         step_selected.update(suite_items)
-                if selectable:
+                if selectable or unit_skipped:
                     sel, why = shadow_select_items(
                         root,
-                        selectable,
+                        [*selectable, *sorted(unit_skipped)],
                         step=step_name,
                         run=leg_run,
                         store=store,
@@ -2917,7 +2925,9 @@ def _evaluate_leg_plan(
                     if why:
                         step_selected.update(selectable)
                     else:
-                        step_selected.update(sel.selected)
+                        step_selected.update(
+                            item for item in sel.selected if item not in unit_skipped
+                        )
                         for item in sel.skipped:
                             if item in sel.fingerprints:
                                 step_fps[item] = sel.fingerprints[item]

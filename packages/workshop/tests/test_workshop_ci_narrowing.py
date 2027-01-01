@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,20 +25,21 @@ from livery.workshop import (
 )
 from livery.workshop._ci_context import RunContext, state_store
 from livery.workshop._ci_generate import generate
+from workshop_seeds import process_seed
 
 
-def _init_narrowing_workspace(
-    tmp_path: Path,
+def _build_narrowing_workspace(
+    base: Path,
     *,
     with_queue: bool = True,
     extra_extensions: tuple[str, ...] = (),
-) -> tuple[Path, git.StateStore]:
+) -> None:
     """Create a multi-runner sharded workspace with python and neutral packages."""
-    bare = tmp_path / "origin.git"
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
     git.run(work, "config", "user.name", "Test User")
@@ -134,6 +136,18 @@ def _init_narrowing_workspace(
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init workspace")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_narrowing_workspace(
+    tmp_path: Path, **options: Any
+) -> tuple[Path, git.StateStore]:
+    """`_build_narrowing_workspace`'s rig with *options*, copied for this test."""
+    process_seed(
+        f"narrowing-rig-{zlib.crc32(repr(options).encode()):08x}",
+        lambda base: _build_narrowing_workspace(base, **options),
+        tmp_path,
+    )
+    work = tmp_path / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store
 

@@ -848,3 +848,59 @@ def test_step_fingerprint_caches_providers_distributions_and_closure_digests(
         )
     finally:
         _steps.restore(state)
+
+
+def test_the_installed_distributions_are_read_again_only_after_an_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plan asks several times, and one answer parses every distribution."""
+    import importlib.metadata
+
+    site = tmp_path / "site"
+
+    def install(name: str, version: str) -> None:
+        info = site / f"{name}-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n")
+
+    install("Acme_Kit", "1.0")
+    monkeypatch.setattr(sys, "path", [str(tmp_path / "absent"), str(site)])
+    reads: list[int] = []
+    listing = importlib.metadata.distributions
+
+    def counted() -> Any:
+        reads.append(1)
+        return listing()
+
+    monkeypatch.setattr(importlib.metadata, "distributions", counted)
+    answer = _proved._installed_distributions()
+    assert answer == {"acme-kit": "1.0"}
+    answer.clear()
+    assert _proved._installed_distributions() == {"acme-kit": "1.0"}
+    assert len(reads) == 1
+
+    install("acme_other", "2.0")
+    _bump_mtime(site)
+    assert _proved._installed_distributions() == {
+        "acme-kit": "1.0",
+        "acme-other": "2.0",
+    }
+    assert len(reads) == 2
+
+
+def test_the_longest_prefix_owns_a_name() -> None:
+    """Members share a namespace, and a longer name is no child of a shorter one."""
+    around = _packages.Neighbours(
+        owners={
+            "acme": "packages/base",
+            "acme.kit": "packages/kit",
+            "acme.kit.extra": "packages/extra",
+        },
+        by_path={},
+    )
+    assert around.owner_of("other.kit") == ""
+    assert around.owner_of("") == ""
+    assert around.owner_of("acme.kitten.Cat") == "packages/base"
+    assert around.owner_of("acme.kit") == "packages/kit"
+    assert around.owner_of("acme.kit.tool") == "packages/kit"
+    assert around.owner_of("acme.kit.extra.deep.Name") == "packages/extra"

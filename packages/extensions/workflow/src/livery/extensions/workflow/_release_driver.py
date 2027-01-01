@@ -194,12 +194,33 @@ def _patch_bump(version: str) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
+class _Earned:
+    """What each package last released and the version its commits earn, read once.
+
+    One act asks for the same package several times: to pick the members,
+    to widen them, and to plan them. Hand one of these through the act
+    while the tags and ``HEAD`` stand still.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._of: dict[str, tuple[str, str]] = {}
+
+    def of(self, package: Package) -> tuple[str, str]:
+        """*package*'s newest released version, or empty, and its derived one."""
+        from livery.extensions.workflow._release import _last_released
+
+        if package.path not in self._of:
+            released = _last_released(self._root, package)
+            derived = derive_version(self._root, package, released=released)
+            self._of[package.path] = (released, derived)
+        return self._of[package.path]
+
+
 def _unreleased_publish_false_siblings(
-    root: Path, members: tuple[Package, ...]
+    root: Path, members: tuple[Package, ...], earned: _Earned
 ) -> tuple[Package, ...]:
     """Return transitive ``publish = false`` deps of *members* with unreleased work."""
-    from livery.extensions.workflow._release import _last_released
-
     if not members or not hasattr(members[0], "path"):
         return ()
     by_path = {pkg.path: pkg for pkg in discover_packages(root)}
@@ -216,8 +237,7 @@ def _unreleased_publish_false_siblings(
                 continue
             seen.add(dep.path)
             if not dep.publish and workshop.answer(dep, workshop.CURRENT_VERSION):
-                released = _last_released(root, dep)
-                derived = derive_version(root, dep, released=released)
+                released, derived = earned.of(dep)
                 if not released or (derived and derived != released):
                     added.append(dep)
             queue.append(dep)
@@ -225,7 +245,7 @@ def _unreleased_publish_false_siblings(
 
 
 def widen_breaking_members(
-    root: Path, members: tuple[Package, ...]
+    root: Path, members: tuple[Package, ...], *, earned: _Earned | None = None
 ) -> tuple[Package, ...]:
     """Widen *members* for caret crossings and unreleased ``publish = false`` deps.
 
@@ -237,21 +257,13 @@ def widen_breaking_members(
     bundled ``publish = false`` sibling dependency with unreleased commits also
     joins so it is co-tagged and covered by receipt tags and ``movement_check``.
     """
-    from livery.extensions.workflow._release import _last_released
-
     if not members or not hasattr(members[0], "path"):
         return members
+    earned = earned or _Earned(root)
     all_releasable = releasable_members(root)
     planned: dict[str, str] = {}
-    natural: dict[str, tuple[str, str]] = {}
-    for pkg in (*members, *(p for p in all_releasable if p not in members)):
-        if pkg.path in natural:
-            continue
-        released = _last_released(root, pkg)
-        derived = derive_version(root, pkg, released=released)
-        natural[pkg.path] = (released, derived)
     for pkg in members:
-        released, derived = natural[pkg.path]
+        released, derived = earned.of(pkg)
         if derived and derived != released:
             planned[pkg.path] = derived
 
@@ -261,7 +273,7 @@ def widen_breaking_members(
         for candidate in all_releasable:
             if candidate.path in planned:
                 continue
-            released, derived = natural[candidate.path]
+            released, derived = earned.of(candidate)
             if not released:
                 continue
             crossed = any(
@@ -285,14 +297,16 @@ def widen_breaking_members(
         if candidate.path in planned and candidate.path not in seen:
             chosen.append(candidate)
             seen.add(candidate.path)
-    for dep in _unreleased_publish_false_siblings(root, tuple(chosen)):
+    for dep in _unreleased_publish_false_siblings(root, tuple(chosen), earned):
         if dep.path not in seen:
             chosen.append(dep)
             seen.add(dep.path)
     return order_topologically(tuple(chosen))
 
 
-def unreleased_members(root: Path) -> tuple[Package, ...]:
+def unreleased_members(
+    root: Path, *, earned: _Earned | None = None
+) -> tuple[Package, ...]:
     """Releasable workspace members with unreleased commits, in dependency order.
 
     Fetches origin's tags first so every receipt a wave cut is visible,
@@ -301,32 +315,31 @@ def unreleased_members(root: Path) -> tuple[Package, ...]:
     bundled ``publish = false`` sibling dependency has unreleased commits,
     widened with any published dependents whose SemVer caret ceiling is crossed).
     """
-    from livery.extensions.workflow._release import _last_released
-
     fresh_receipts(root)
+    earned = earned or _Earned(root)
     all_pkgs = discover_packages(root)
     unreleased_bundled: set[str] = set()
     for pkg in all_pkgs:
         if not pkg.publish and workshop.answer(pkg, workshop.CURRENT_VERSION):
-            rel_ver = _last_released(root, pkg)
-            drv_ver = derive_version(root, pkg, released=rel_ver)
+            rel_ver, drv_ver = earned.of(pkg)
             if not rel_ver or (drv_ver and drv_ver != rel_ver):
                 unreleased_bundled.add(pkg.path)
 
     unreleased: list[Package] = []
     for package in releasable_members(root):
-        released = _last_released(root, package)
-        derived = derive_version(root, package, released=released)
+        released, derived = earned.of(package)
         bundled_moved = any(
             edge.kind != "tool" and edge.path in unreleased_bundled
             for edge in package.depends
         )
         if (derived and derived != released) or bundled_moved:
             unreleased.append(package)
-    return widen_breaking_members(root, tuple(unreleased))
+    return widen_breaking_members(root, tuple(unreleased), earned=earned)
 
 
-def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, ...]:
+def derive_plans(
+    root: Path, members: tuple[Package, ...], *, earned: _Earned | None = None
+) -> tuple[MemberPlan, ...]:
     """Each member's next version, every member refused when unchanged.
 
     Runs before the branch is cut, from read-only state: a refusal
@@ -340,16 +353,14 @@ def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, 
     release cutting, and judging by it would strand that release (the
     same rule livery.extensions.workflow._release.prepare_release keeps).
     """
-    from livery.extensions.workflow._release import _last_released
-
-    widened = widen_breaking_members(root, members)
+    earned = earned or _Earned(root)
+    widened = widen_breaking_members(root, members, earned=earned)
     by_path = {pkg.path: pkg for pkg in widened}
     plans: list[MemberPlan] = []
     planned: dict[str, str] = {}
     unchanged: list[str] = []
     for package in widened:
-        released = _last_released(root, package)
-        derived = derive_version(root, package, released=released)
+        released, derived = earned.of(package)
         if derived and derived != released:
             planned[package.path] = derived
             plans.append(MemberPlan(package=package, version=derived))
@@ -762,9 +773,7 @@ def verify_set(root: Path, plans: tuple[MemberPlan, ...]) -> None:
 
 def _rehearsal_receipt_path(root: Path) -> Path:
     """Per-worktree git-dir path for the local release rehearsal receipt."""
-    raw = Path(git.run(root, "rev-parse", "--git-dir").strip())
-    git_dir = raw if raw.is_absolute() else (root / raw)
-    return git_dir / "workshop" / "release-rehearsal.json"
+    return git.git_dirs(root).own / "workshop" / "release-rehearsal.json"
 
 
 def _artifact_digests(root: Path, plans: tuple[MemberPlan, ...]) -> dict[str, str]:
@@ -1582,7 +1591,8 @@ def local_release(
     from livery.extensions.workflow._release import build_if_served
 
     fresh_receipts(root)
-    widened = widen_breaking_members(root, members)
+    earned = _Earned(root)
+    widened = widen_breaking_members(root, members, earned=earned)
     if len(widened) > len(members):
         added = [p.member for p in widened if p not in members]
         print(f"  widened for breaking bump: {', '.join(added)}")
@@ -1590,7 +1600,7 @@ def local_release(
     _require_unchanged(root, members)
     clean_before = git.is_clean(root)
     head_sha = git.head_sha(root)
-    plans = derive_plans(root, members)
+    plans = derive_plans(root, members, earned=earned)
     print("  act: local; nothing leaves this machine")
     floor_changes: list[str] = []
     try:
