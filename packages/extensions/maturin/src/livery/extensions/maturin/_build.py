@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import os
+import platform
 import shlex
 import shutil
 import sys
 import sysconfig
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn, cast
 
 import livery.extensions.python as python
 import livery.extensions.rust as rust
-from livery.extensions.maturin import _ci, _container
+from livery.extensions.maturin import _ci
 from livery.extensions.maturin._cargo_deps import cargo_paths_aside
-from livery.extensions.maturin._ci import WheelBuilder, declared_wheel_builder
 from livery.footman import fail
 from livery.workshop_sdk import (
     ExecRequest,
@@ -29,40 +30,28 @@ from livery.workshop_sdk import (
     parse_toml_text,
 )
 
-#: cibuildwheel range resolved by ``uv tool run``.
-CIBUILDWHEEL = "cibuildwheel>=3.0,<4"
-
 #: Minimum PyO3 GIL limited-API version.
 PYO3_ABI3_MIN: tuple[int, int] = (3, 8)
 
 #: Minimum PyO3 free-threaded stable-ABI version (``3.14t`` stays per-interpreter).
 PYO3_ABI3T_MIN: tuple[int, int] = (3, 15)
 
-_MACOS_FRAMEWORK_VERSIONS = Path("/Library/Frameworks/Python.framework/Versions")
+#: The oldest macOS a wheel runs on, by machine: rustc's own minimum, which C
+#: code compiled by a build script follows only when it is exported.
+MACOS_DEPLOYMENT_TARGETS: dict[str, str] = {"arm64": "11.0", "x86_64": "10.12"}
 
 
-def _effective_wheel_builder(
-    declared: WheelBuilder,
-    passes: Sequence[python.WheelPass],
-    *,
-    platform: str = sys.platform,
-    env: Mapping[str, str] | None = None,
-    framework_versions: Path = _MACOS_FRAMEWORK_VERSIONS,
-) -> WheelBuilder:
-    """Fall back to ``"host"`` on non-CI macOS desks lacking ``Python.framework``."""
-    if declared == "host":
-        return "host"
-    active_env = os.environ if env is None else env
-    if platform != "darwin" or active_env.get("CI", "").strip():
-        return "cibuildwheel"
-    required = {
-        ver.rstrip("t")
-        for wp in passes
-        for ver in ((wp.build_python,) if wp.kind in ("abi3", "abi3t") else wp.pythons)
-    }
-    if all((framework_versions / ver).is_dir() for ver in required):
-        return "cibuildwheel"
-    return "host"
+@dataclass(frozen=True)
+class LinuxTarget:
+    """One Linux C library a wheel is linked for.
+
+    Attributes:
+        compatibility: The platform tag's prefix, like ``manylinux_2_28``.
+        triple: The Rust target to cross-compile to; empty for the host's own.
+    """
+
+    compatibility: str
+    triple: str = ""
 
 
 def build(step_input: StepInput) -> UnitResult:
@@ -129,21 +118,27 @@ def _declared_maturin_features(package: Any) -> list[str]:
 
 
 def _maturin_pass_env(
-    package: Any, wheel_pass: python.WheelPass, env: Mapping[str, str]
+    package: Any,
+    target: LinuxTarget | None,
+    wheel_pass: python.WheelPass,
+    env: Mapping[str, str],
 ) -> dict[str, str]:
-    """Configure ``MATURIN_PEP517_ARGS`` for one ``abi3`` or per-interpreter pass."""
+    """Configure ``MATURIN_PEP517_ARGS`` for one pass, linked for *target* on Linux."""
     pass_env = dict(env)
-    user_features = _declared_maturin_features(package)
+    args: list[str] = []
+    if target is not None:
+        args += ["--zig", "--compatibility", target.compatibility]
+        if target.triple:
+            # The build's interpreter runs on the host's C library, so maturin
+            # is told the version to build for and uses its own description.
+            args += ["--target", target.triple, "-i", wheel_pass.build_python]
+    features = _declared_maturin_features(package)
     if wheel_pass.kind in ("abi3", "abi3t"):
-        features = [*user_features, abi3_cargo_feature(wheel_pass.py_api)]
-        args = ["--features", ",".join(features)]
-        existing = pass_env.get("MATURIN_PEP517_ARGS", "").strip()
-        extra = shlex.join(args)
-        pass_env["MATURIN_PEP517_ARGS"] = (
-            f"{existing} {extra}".strip() if existing else extra
-        )
-    elif user_features:
-        args = ["--features", ",".join(user_features)]
+        features.append(abi3_cargo_feature(wheel_pass.py_api))
+        args = [*shlex.split(pass_env.get("MATURIN_PEP517_ARGS", "")), *args]
+    if features:
+        args += ["--features", ",".join(features)]
+    if args:
         pass_env["MATURIN_PEP517_ARGS"] = shlex.join(args)
     else:
         pass_env.pop("MATURIN_PEP517_ARGS", None)
@@ -207,6 +202,58 @@ def _musl_loader_present() -> bool:
     return any(Path("/lib").glob("ld-musl-*.so.1"))
 
 
+def _workspace_relpath(root: Path) -> str:
+    ws_dir = Path(str(answer("workshop.workspace-dir"))).resolve()
+    resolved = root.resolve()
+    if not resolved.is_relative_to(ws_dir):
+        return "."
+    return resolved.relative_to(ws_dir).as_posix() or "."
+
+
+def _configured_rust_targets(root: Path) -> tuple[str, ...]:
+    """The targets ``[toolchain.rust] targets`` in *root* adds to the host's own."""
+    if not (root / "workshop.toml").is_file():
+        return ()
+    found: Any = answer("workshop.contract", _workspace_relpath(root))
+    for key in ("toolchain", "rust", "targets"):
+        found = found.get(key) if isinstance(found, Mapping) else None
+    return tuple(str(target) for target in found) if isinstance(found, list) else ()
+
+
+def linux_targets(root: Path, *, host_only: bool = False) -> tuple[LinuxTarget, ...]:
+    """The C libraries a Linux runner links *root*'s wheels for, its own first.
+
+    A glibc runner also builds musl wheels when ``[toolchain.rust] targets``
+    names the musl target of its own machine, unless *host_only*.
+    """
+    if host_is_musl():
+        return (LinuxTarget(python.DEFAULT_MUSLLINUX),)
+    targets = [LinuxTarget(python.DEFAULT_MANYLINUX)]
+    musl = f"{platform.machine()}-unknown-linux-musl"
+    if not host_only and musl in _configured_rust_targets(root):
+        targets.append(LinuxTarget(python.DEFAULT_MUSLLINUX, triple=musl))
+    return tuple(targets)
+
+
+def _zig(root: Path) -> str:
+    """The locked ``zig`` executable, refusing when it is not installed."""
+    rel = _workspace_relpath(root)
+    found = answer("workshop.tool-path:zig:zig", rel)
+    if isinstance(found, str) and found:
+        return str(Path(found).resolve())
+    return cast("NoReturn", answer("workshop.undeployed:zig"))
+
+
+def _platform_env(root: Path) -> dict[str, str]:
+    """What makes a wheel run on older systems than the one that builds it."""
+    if sys.platform.startswith("linux"):
+        return {"CARGO_ZIGBUILD_ZIG_PATH": _zig(root)}
+    if sys.platform == "darwin":
+        oldest = MACOS_DEPLOYMENT_TARGETS[platform.machine()]
+        return {"MACOSX_DEPLOYMENT_TARGET": oldest}
+    return {}
+
+
 def build_wheels(
     package: Any,
     root: Path,
@@ -214,7 +261,6 @@ def build_wheels(
     *,
     epoch: int = 0,
     one_host_wheel: bool = False,
-    builder: WheelBuilder | None = None,
     pinned_floors: Mapping[str, str] | None = None,
     wave_crates: Mapping[str, Path] | None = None,
 ) -> dict[str, str]:
@@ -227,17 +273,16 @@ def build_wheels(
         abi3t_min=PYO3_ABI3T_MIN,
         one_host_wheel=one_host_wheel,
     )
-    chosen_builder = (
-        _effective_wheel_builder(declared_wheel_builder(pkg), passes)
-        if builder is None
-        else builder
+    targets: tuple[LinuxTarget | None, ...] = (
+        linux_targets(root, host_only=one_host_wheel)
+        if sys.platform.startswith("linux")
+        else (None,)
     )
     with cargo_paths_aside(
         pkg,
         root,
         pinned_floors=pinned_floors,
         wave_crates=wave_crates,
-        standalone=chosen_builder != "host",
     ) as overlay:
         env = dict(os.environ)
         for k, v in rust.rust_toolchain_env(root).items():
@@ -245,18 +290,8 @@ def build_wheels(
                 env["PATH"] = v
             else:
                 env.setdefault(k, v)
-        if chosen_builder != "host":
-            env.update(
-                _container.rust_environment(
-                    root,
-                    extra_mounts=overlay.mounts,
-                    cargo_home_override=(
-                        Path(overlay.env["CARGO_HOME"])
-                        if "CARGO_HOME" in overlay.env
-                        else None
-                    ),
-                )
-            )
+        for k, v in _platform_env(root).items():
+            env.setdefault(k, v)
         env.pop("PYO3_PYTHON", None)
         env.pop("CARGO_REGISTRY_INDEX", None)
         env.pop("CARGO_REGISTRY_TOKEN", None)
@@ -264,26 +299,31 @@ def build_wheels(
         if epoch:
             env["SOURCE_DATE_EPOCH"] = str(epoch)
 
-        if not env.get("CIBW_SKIP", "").strip():
-            env.pop("CIBW_SKIP", None)
-        if _container.musl_target_configured(root):
-            cibw_skip = ""
-        elif host_is_musl():
-            cibw_skip = "*-manylinux_*"
-        else:
-            cibw_skip = "*-musllinux_*"
-
-        last_env = python.run_wheel_passes(
-            pkg,
-            passes,
-            dist,
-            env=env,
-            builder=chosen_builder,
-            cibuildwheel=CIBUILDWHEEL,
-            cibw_skip=cibw_skip,
-            one_host_wheel=one_host_wheel,
-            pass_env_fn=partial(_maturin_pass_env, pkg),
-        )
+        last_env = env
+        for target in targets:
+            # A cross build names one interpreter version, so each has its pass.
+            target_passes = (
+                tuple(
+                    replace(wheel_pass, pythons=(version,), build_python=version)
+                    for wheel_pass in passes
+                    for version in (
+                        wheel_pass.pythons
+                        if wheel_pass.kind == "per-interpreter"
+                        else (wheel_pass.build_python,)
+                    )
+                )
+                if target is not None and target.triple
+                else passes
+            )
+            last_env = python.run_wheel_passes(
+                pkg,
+                target_passes,
+                dist,
+                env=env,
+                builder="host",
+                one_host_wheel=one_host_wheel,
+                pass_env_fn=partial(_maturin_pass_env, pkg, target),
+            )
     assert_wheels_valid(pkg, dist)
     python.audit_stable_wheels(pkg, root, dist)
     return last_env

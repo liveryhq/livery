@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import os
+import platform
 import subprocess
 import sys
 import tomllib
@@ -12,7 +13,7 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -27,9 +28,8 @@ from extensions_maturin_workspace import (
 from extensions_maturin_workspace import (
     seed_into,
 )
-from livery.extensions.maturin import _build, _ci, _container, _stamp, _stubtest, _tasks
-from livery.footman import Context, Group
-from livery.toolroom import Home
+from livery.extensions.maturin import _build, _ci, _stamp, _stubtest, _tasks
+from livery.footman import Group
 from livery.workshop import Package, discover_packages
 from livery.workshop.testing import CLAUSES, Clause, Subject
 
@@ -43,17 +43,12 @@ def _refusal(action: Callable[[], object]) -> str:
     return str(caught.value)
 
 
-def _ctx(**env: str) -> Context:
-    return cast("Context", SimpleNamespace(env=dict(env)))
-
-
 def _make_maturin_member(
     root: Path,
     name: str = "ext",
     *,
     pkg_dir_rel: str = "ext",
     wheel_platforms: str = '["ubuntu-latest"]',
-    wheel_builder: str = "",
     wheels_abi: str = "",
     requires_python: str = ">=3.11",
     module_name: str = "acme.ext._native",
@@ -63,18 +58,13 @@ def _make_maturin_member(
     pkg_dir = root / "packages" / pkg_dir_rel
     src_pkg = pkg_dir / "src" / "acme" / "ext"
     src_pkg.mkdir(parents=True, exist_ok=True)
-    extra_maturin = f'wheel-builder = "{wheel_builder}"\n' if wheel_builder else ""
     extra_wheels = f'\n[wheels]\nabi = "{wheels_abi}"\n' if wheels_abi else ""
     dep_blocks = "".join(
         f'\n[[depends]]\npath = "{p}"\nkind = "{k}"\nfloor = "{f}"\n'
         for p, k, f in (depends or ())
     )
     (pkg_dir / "workshop.toml").write_text(
-        f"{dep_blocks}"
-        f"\n[maturin]\n"
-        f"wheel-platforms = {wheel_platforms}\n"
-        f"{extra_maturin}"
-        f"{extra_wheels}",
+        f"{dep_blocks}\n[maturin]\nwheel-platforms = {wheel_platforms}\n{extra_wheels}",
         encoding="utf-8",
     )
     feat_line = (
@@ -145,7 +135,7 @@ def test_maturin_distribution_and_declaration_surface() -> None:
     assert decl is not None
     assert decl.requires == ("python", "rust")
     assert decl.plugin == "livery.extensions.maturin"
-    assert decl.tools == ("abi3audit",)
+    assert decl.tools == ("abi3audit", "zig@linux")
     assert isinstance(_tasks.maturin, Group)
     assert str(decl.queries["job-built-members"]).endswith(":job_built_members")
     assert str(decl.queries["version-files"]).endswith(":version_files")
@@ -278,23 +268,12 @@ def test_wheel_platforms_validation_runners_and_job_built_members(
 
     (ext / "workshop.toml").write_text(
         "[maturin]\n"
-        'wheel-platforms = ["ubuntu-latest", "macos-latest", "ubuntu-latest"]\n'
-        'wheel-builder = "host"\n',
+        'wheel-platforms = ["ubuntu-latest", "macos-latest", "ubuntu-latest"]\n',
         encoding="utf-8",
     )
     assert _ci.wheel_runners(tmp_path) == ["ubuntu-latest", "macos-latest"]
     assert _ci.has_wheel_runners(tmp_path) is True
     assert _ci.job_built_members(tmp_path) == {"packages/ext": "maturin-wheels"}
-    ghost = Package(
-        directory=tmp_path / "ghost",
-        path="packages/ghost",
-        name="ghost",
-        depends=(),
-        extensions=("maturin",),
-    )
-    assert _ci.declared_wheel_builder(ghost) == "cibuildwheel"
-    ext_pkg = next(p for p in discover_packages(tmp_path) if p.name == "ext")
-    assert _ci.declared_wheel_builder(ext_pkg) == "host"
 
 
 @pytest.mark.usefixtures("maturin_jobs")
@@ -334,7 +313,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
 ) -> None:
     """Exercise ``maturin.wheels``, ``host_build``, ``.crate`` packing, and floors."""
     monkeypatch.setattr("livery.extensions.maturin._tasks.workspace_root", lambda: None)
-    assert "no workspace" in _refusal(lambda: _tasks.maturin_wheels(_ctx()))
+    assert "no workspace" in _refusal(_tasks.maturin_wheels)
 
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["maturin"]\n'
@@ -372,11 +351,8 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
         "livery.workshop.discover_release",
         lambda _r, _ref: ((pkgs["acme-plain"], "0.1.0"),),
     )
-    ctx = _ctx()
-    _tasks.maturin_wheels(ctx)
+    _tasks.maturin_wheels()
     assert "no maturin members in this release" in capsys.readouterr().out
-    assert "CIBW_BUILD" in ctx.env
-    assert "CIBW_SKIP" not in ctx.env
 
     # 2. Pre-existing dist/*.crate + release build + floor proof via one_host_wheel.
     (core_dir / "dist").mkdir()
@@ -435,7 +411,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
     monkeypatch.setattr(_build, "build_wheels", _fake_build_wheels)
     monkeypatch.setattr(python, "run_isolated_test", _record_isolated)
 
-    _tasks.maturin_wheels(_ctx())
+    _tasks.maturin_wheels()
     out = capsys.readouterr().out
     assert "acme-ext:" in out
     assert "proving floor acme_core = 0.1.0 with one host wheel" in out
@@ -487,7 +463,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
     assert wheel_calls == []
 
 
-# --- _build, ABI modes, wheel checks, _container ----------------------------
+# --- _build, ABI modes, wheel checks ----------------------------------------
 
 
 def test_abi3_features_pass_env_and_wheel_planning_modes(tmp_path: Path) -> None:
@@ -532,18 +508,33 @@ def test_abi3_features_pass_env_and_wheel_planning_modes(tmp_path: Path) -> None
     assert _build._declared_maturin_features(pkg) == ["serde"]
 
     abi3_pass = python.WheelPass("abi3", ("3.12", "3.13", "3.14"), "3.12", "cp312")
-    env1 = _build._maturin_pass_env(pkg, abi3_pass, {"MATURIN_PEP517_ARGS": "--locked"})
+    env1 = _build._maturin_pass_env(
+        pkg, None, abi3_pass, {"MATURIN_PEP517_ARGS": "--locked"}
+    )
     assert env1["MATURIN_PEP517_ARGS"] == "--locked --features serde,pyo3/abi3-py312"
 
     per_pass = python.WheelPass("per-interpreter", ("3.14t",), "3.14t", "")
-    env2 = _build._maturin_pass_env(pkg, per_pass, {"MATURIN_PEP517_ARGS": "stale"})
+    env2 = _build._maturin_pass_env(
+        pkg, None, per_pass, {"MATURIN_PEP517_ARGS": "stale"}
+    )
     assert env2["MATURIN_PEP517_ARGS"] == "--features serde"
 
     plain_pkg = _make_maturin_member(
         tmp_path, name="ext2", pkg_dir_rel="ext2", requires_python=">=3.12"
     )
     assert "MATURIN_PEP517_ARGS" not in _build._maturin_pass_env(
-        plain_pkg, per_pass, {"MATURIN_PEP517_ARGS": "stale"}
+        plain_pkg, None, per_pass, {"MATURIN_PEP517_ARGS": "stale"}
+    )
+    glibc = _build.LinuxTarget("manylinux_2_28")
+    env3 = _build._maturin_pass_env(pkg, glibc, abi3_pass, {})
+    assert env3["MATURIN_PEP517_ARGS"] == (
+        "--zig --compatibility manylinux_2_28 --features serde,pyo3/abi3-py312"
+    )
+    musl = _build.LinuxTarget("musllinux_1_2", triple="x86_64-unknown-linux-musl")
+    env4 = _build._maturin_pass_env(plain_pkg, musl, per_pass, {})
+    assert env4["MATURIN_PEP517_ARGS"] == (
+        "--zig --compatibility musllinux_1_2"
+        " --target x86_64-unknown-linux-musl -i 3.14t"
     )
 
     mixed = python.plan_wheel_passes(
@@ -651,11 +642,11 @@ def test_assert_wheels_valid_refuses_pure_and_namespace_init(tmp_path: Path) -> 
 def test_build_wheels_build_dist_and_phase_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exercise ``build``, ``build_wheels`` (host/cibw/musl), and ``build_dist``."""
+    """Wheels are linked for each platform, and ``build_dist`` adds the sdist."""
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["maturin"]\n', encoding="utf-8"
     )
-    pkg = _make_maturin_member(tmp_path, wheel_builder="host", requires_python=">=3.11")
+    pkg = _make_maturin_member(tmp_path, requires_python=">=3.11")
     monkeypatch.setattr(
         rust,
         "rust_toolchain_env",
@@ -671,19 +662,21 @@ def test_build_wheels_build_dist_and_phase_entry(
         *,
         env: dict[str, str],
         builder: str,
-        cibw_skip: str,
         one_host_wheel: bool,
-        **_kw: Any,
+        pass_env_fn: Callable[..., dict[str, str]],
     ) -> dict[str, str]:
         captured_calls.append(
             {
                 "passes": passes,
                 "builder": builder,
-                "cibw_skip": cibw_skip,
                 "one_host_wheel": one_host_wheel,
                 "epoch": env.get("SOURCE_DATE_EPOCH"),
                 "path": env.get("PATH"),
-                "env_cibw_skip": env.get("CIBW_SKIP"),
+                "zig": env.get("CARGO_ZIGBUILD_ZIG_PATH"),
+                "macos": env.get("MACOSX_DEPLOYMENT_TARGET"),
+                "args": [
+                    pass_env_fn(wp, env).get("MATURIN_PEP517_ARGS", "") for wp in passes
+                ],
             }
         )
         _write_wheel(
@@ -711,12 +704,13 @@ def test_build_wheels_build_dist_and_phase_entry(
         ),
     )
 
-    # Host build on non-musl skips musllinux; blank CIBW_SKIP is stripped so
-    # run_wheel_passes applies cibw_skip while explicit overrides survive.
     from livery.workshop_sdk import PackageInfo, StepInput
 
     monkeypatch.setattr(_build, "host_is_musl", lambda: False)
-    monkeypatch.setenv("CIBW_SKIP", "")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("MACOSX_DEPLOYMENT_TARGET", raising=False)
+    monkeypatch.delenv("CARGO_ZIGBUILD_ZIG_PATH", raising=False)
     build_res = _build.build(
         StepInput(
             target=pkg.path,
@@ -734,32 +728,50 @@ def test_build_wheels_build_dist_and_phase_entry(
         )
     )
     assert build_res.reads == {"provides": {"python-distributions": f"{pkg.path}/dist"}}
-    assert captured_calls[-1]["cibw_skip"] == "*-musllinux_*"
-    assert captured_calls[-1]["env_cibw_skip"] is None
+    assert captured_calls[-1]["builder"] == "host"
+    assert captured_calls[-1]["path"] == "/custom/bin"
+    assert captured_calls[-1]["macos"] == "10.12"
+    assert captured_calls[-1]["zig"] is None
+    assert not any("--zig" in args for args in captured_calls[-1]["args"])
     assert captured_calls[-1]["epoch"] == "1700000000"
     assert audited == [pkg.directory / "dist"]
 
-    # Musl host skips manylinux; configured musl clears skip; cibuildwheel sets env.
-    monkeypatch.setattr(_build, "host_is_musl", lambda: True)
-    monkeypatch.setattr(
-        _container,
-        "rust_environment",
-        lambda _r, **_kw: {"CARGO_HOME": str(tmp_path / "ch")},
-    )
-    monkeypatch.setenv("CIBW_SKIP", "pp*")
-    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist2", builder="cibuildwheel")
-    assert captured_calls[-1]["cibw_skip"] == "*-manylinux_*"
-    assert captured_calls[-1]["env_cibw_skip"] == "pp*"
-    assert captured_calls[-1]["path"] == "/custom/bin"
-    monkeypatch.delenv("CIBW_SKIP")
+    # Windows links with its own compiler and needs neither.
+    monkeypatch.setattr(sys, "platform", "win32")
+    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist-win")
+    assert captured_calls[-1]["macos"] is captured_calls[-1]["zig"] is None
 
+    # Linux links with the locked zig for the oldest glibc.
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(_build, "_zig", lambda _r: "/tools/zig")
+    captured_calls.clear()
+    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist2")
+    (glibc_call,) = captured_calls
+    assert glibc_call["zig"] == "/tools/zig"
+    assert all(
+        args.startswith("--zig --compatibility manylinux_2_28")
+        for args in glibc_call["args"]
+    )
+
+    # A configured musl target of this machine adds musl wheels, a version a pass.
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["maturin"]\n'
         '[toolchain.rust]\ntargets = ["x86_64-unknown-linux-musl"]\n',
         encoding="utf-8",
     )
-    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist3", builder="cibuildwheel")
-    assert captured_calls[-1]["cibw_skip"] == ""
+    captured_calls.clear()
+    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist3")
+    assert len(captured_calls) == 2
+    musl_call = captured_calls[1]
+    assert all(wp.pythons == (wp.build_python,) for wp in musl_call["passes"])
+    assert all(
+        f"--target x86_64-unknown-linux-musl -i {wp.build_python}" in args
+        for wp, args in zip(musl_call["passes"], musl_call["args"], strict=True)
+    )
+    # A floor proof runs its wheel here, so it builds for this host alone.
+    captured_calls.clear()
+    _build.build_wheels(pkg, tmp_path, pkg.directory / "dist4", one_host_wheel=True)
+    assert len(captured_calls) == 1
 
     sdist_code[0] = 2
     assert "uv build --sdist (ext) exited 2" in _refusal(
@@ -767,179 +779,50 @@ def test_build_wheels_build_dist_and_phase_entry(
     )
 
 
-def test_effective_wheel_builder_macos_desk_fallback(
+def test_linux_targets_follow_the_host_and_the_configured_rust_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fall back to host builder on non-CI macOS desks missing framework pythons."""
-    abi3_pass = (
-        python.WheelPass(
-            kind="abi3", pythons=("3.11", "3.12"), build_python="3.11", py_api="cp311"
-        ),
-    )
-    mixed_passes = (
-        *abi3_pass,
-        python.WheelPass(
-            kind="per-interpreter", pythons=("3.14t",), build_python="3.14t"
-        ),
-    )
-
-    assert (
-        _build._effective_wheel_builder(
-            "host", abi3_pass, platform="darwin", env={}, framework_versions=tmp_path
-        )
-        == "host"
-    )
-    assert (
-        _build._effective_wheel_builder(
-            "cibuildwheel",
-            abi3_pass,
-            platform="linux",
-            env={},
-            framework_versions=tmp_path,
-        )
-        == "cibuildwheel"
-    )
-    assert (
-        _build._effective_wheel_builder(
-            "cibuildwheel",
-            abi3_pass,
-            platform="darwin",
-            env={"CI": "true"},
-            framework_versions=tmp_path,
-        )
-        == "cibuildwheel"
-    )
-    assert (
-        _build._effective_wheel_builder(
-            "cibuildwheel",
-            mixed_passes,
-            platform="darwin",
-            env={},
-            framework_versions=tmp_path,
-        )
-        == "host"
-    )
-    (tmp_path / "3.11").mkdir()
-    assert (
-        _build._effective_wheel_builder(
-            "cibuildwheel",
-            mixed_passes,
-            platform="darwin",
-            env={},
-            framework_versions=tmp_path,
-        )
-        == "host"
-    )
-    (tmp_path / "3.14").mkdir()
-    assert (
-        _build._effective_wheel_builder(
-            "cibuildwheel",
-            mixed_passes,
-            platform="darwin",
-            env={},
-            framework_versions=tmp_path,
-        )
-        == "cibuildwheel"
-    )
-
-    # Also exercise builder=None resolution through build_wheels.
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    (ws / "workshop.toml").write_text(
+    """A musl host builds musl; a glibc host adds only its own machine's musl."""
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(_build, "host_is_musl", lambda: False)
+    glibc = _build.LinuxTarget("manylinux_2_28")
+    assert _build.linux_targets(tmp_path) == (glibc,)
+    contract = tmp_path / "workshop.toml"
+    contract.write_text(
         '[workspace]\nname = "acme"\nextensions = ["maturin"]\n', encoding="utf-8"
     )
-    pkg = _make_maturin_member(
-        ws, wheel_builder="cibuildwheel", requires_python=">=3.11"
+    assert _build.linux_targets(tmp_path) == (glibc,)
+    contract.write_text(
+        '[workspace]\nname = "acme"\nextensions = ["maturin"]\n'
+        '[toolchain.rust]\ntargets = ["x86_64-unknown-linux-musl"]\n',
+        encoding="utf-8",
     )
-    monkeypatch.setattr(
-        rust,
-        "rust_toolchain_env",
-        lambda _r: {"PATH": "/custom/bin", "RUSTC": "/custom/bin/rustc"},
-    )
-    seen_builders: list[str] = []
-
-    def _fake_run(
-        _pkg: Package,
-        _passes: tuple[python.WheelPass, ...],
-        dist: Path,
-        *,
-        env: dict[str, str],
-        builder: str,
-        **_kw: Any,
-    ) -> dict[str, str]:
-        seen_builders.append(builder)
-        _write_wheel(
-            dist,
-            "ext-0.2.0-cp311-abi3-macosx_14_0_arm64.whl",
-            {"acme/ext/__init__.py": "", "acme/ext/_native.so": ""},
-        )
-        return dict(env)
-
-    monkeypatch.setattr(python, "run_wheel_passes", _fake_run)
-    monkeypatch.setattr(python, "audit_stable_wheels", lambda _p, _r, _d: None)
-    monkeypatch.setattr(_build, "_effective_wheel_builder", lambda _d, _p: "host")
-    _build.build_wheels(pkg, ws, pkg.directory / "dist-auto", builder=None)
-    assert seen_builders == ["host"]
+    assert _build.linux_targets(tmp_path) == (glibc,)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    musl = _build.LinuxTarget("musllinux_1_2", triple="x86_64-unknown-linux-musl")
+    assert _build.linux_targets(tmp_path) == (glibc, musl)
+    assert _build.linux_targets(tmp_path, host_only=True) == (glibc,)
+    monkeypatch.setattr(_build, "host_is_musl", lambda: True)
+    assert _build.linux_targets(tmp_path) == (_build.LinuxTarget("musllinux_1_2"),)
 
 
-def test_container_mounts_and_rust_environment_linux_and_darwin(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify container mount deduplication, musl detection, and Linux/Darwin env."""
-    root = tmp_path / "ws"
-    root.mkdir()
-    sub = root / "sub"
-    sub.mkdir()
-    other = tmp_path / "other"
-    other.mkdir()
-    expected_mounts = (
-        f"-v {root.as_posix()}:{root.as_posix()} "
-        f"-v {other.as_posix()}:{other.as_posix()}"
-    )
-    assert _container.container_mounts([sub, root, other]) == expected_mounts
-    assert _container.musl_target_configured(root) is False
+def test_zig_is_the_locked_one_and_a_missing_one_refuses(tmp_path: Path) -> None:
+    """The linker comes from the tool store alone, never from PATH."""
+    from livery.workshop_sdk import bind_host
+    from livery.workshop_sdk.testing import MemoryHost
 
-    home = Home(tmp_path / "store")
-    cargo_bin_dir = tmp_path / "rust-dir" / "bin"
-    cargo_bin_dir.mkdir(parents=True)
-    cargo_bin = cargo_bin_dir / "cargo"
-    monkeypatch.setattr(_container, "store_home", lambda: home)
-    monkeypatch.setattr(rust, "resolve_rust_tool", lambda _r, _t: cargo_bin)
-    monkeypatch.setattr(
-        _container,
-        "tool_receipts",
-        lambda _r: {"rust": SimpleNamespace(tool_dir=str(tmp_path / "rust-dir"))},
-    )
-
-    cargo_home = tmp_path / "cargo-home"
-    monkeypatch.setenv("CARGO_HOME", str(cargo_home))
-    monkeypatch.setattr(sys, "platform", "darwin")
-    assert _container.rust_environment(root) == {
-        "CARGO_HOME": str(cargo_home.resolve())
+    held = tmp_path / "zig"
+    answers: dict[tuple[str, str], Any] = {
+        ("workshop.workspace-dir", "."): str(tmp_path),
+        ("workshop.tool-path:zig:zig", "."): str(held),
+        ("workshop.undeployed:zig", "."): "refused",
     }
-
-    extra = tmp_path / "extra"
-    extra.mkdir()
-    monkeypatch.setattr(sys, "platform", "linux")
-    linux_env = _container.rust_environment(
-        root, extra_mounts=(extra,), pass_env_vars=("EXTRA_VAR",)
-    )
-    engine = linux_env["CIBW_CONTAINER_ENGINE"]
-    assert engine.startswith("docker; create_args: ")
-    assert f"-v {root.resolve().as_posix()}:{root.resolve().as_posix()}" in engine
-    assert (
-        f"-v {home.root.resolve().as_posix()}:{home.root.resolve().as_posix()}"
-        in engine
-    )
-    assert (
-        f"-v {cargo_home.resolve().as_posix()}:{cargo_home.resolve().as_posix()}"
-        in engine
-    )
-    assert f"-v {extra.resolve().as_posix()}:{extra.resolve().as_posix()}" in engine
-    assert cargo_bin_dir.resolve().as_posix() in linux_env["CIBW_ENVIRONMENT_LINUX"]
-    assert linux_env["CIBW_ENVIRONMENT_PASS_LINUX"] == (
-        "MATURIN_PEP517_ARGS CARGO_REGISTRIES_LIVERY_TOKEN EXTRA_VAR"
-    )
+    with bind_host(MemoryHost(answers=answers)):
+        assert _build._zig(tmp_path) == str(held.resolve())
+        assert _build._workspace_relpath(tmp_path.parent) == "."
+    answers[("workshop.tool-path:zig:zig", ".")] = None
+    with bind_host(MemoryHost(answers=answers)):
+        assert _build._zig(tmp_path) == "refused"
 
 
 # --- _stamp & _stubtest -----------------------------------------------------
