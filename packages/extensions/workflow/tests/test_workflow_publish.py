@@ -1,41 +1,23 @@
-"""The publish wave, forced: refusals, receipts, overlap, the diamond.
+"""What the release driver reads from a release squash and its uncut receipts.
 
-Build and upload are stubbed at their seams; the wave's own edges,
-eligibility by receipt, failure isolation, walk-past, the probes and
-backstops, are what these force.
+A receipt is the tag a member gets once it is published. A squash some of
+whose receipts are missing is a wave that died, which a later run finds,
+finishes or takes over. Nothing here builds or uploads.
 """
 
 from __future__ import annotations
 
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
 
+from livery import git
 from livery.footman import Failed
-from livery.workshop._packages import Package, discover_packages
+from livery.workshop._packages import discover_packages
 from workshop_seeds import Seeds, _seed_home, seed_copier  # noqa: F401
 
 _FAILURES = (SystemExit, Failed)
-
-
-class LedgerRegistry:
-    """A registry whose answers and probe timing the test scripts."""
-
-    def __init__(self) -> None:
-        self.served: dict[str, set[str]] = {}
-        self.probes: list[tuple[float, str]] = []
-        self.delay = 0.0
-
-    def serve(self, name: str, version: str) -> None:
-        self.served.setdefault(name, set()).add(version)
-
-    def versions(self, name: str) -> tuple[str, ...]:
-        self.probes.append((time.monotonic(), name))
-        if self.delay:
-            time.sleep(self.delay)
-        return tuple(sorted(self.served.get(name, set())))
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -87,15 +69,7 @@ def _squash(root: Path, members: tuple[str, ...], *, mined_at: str = "") -> str:
         (root / "packages" / member / "CHANGELOG.md").write_text(
             "# Changelog\n\n## [0.3.0]\n\n- x\n"
         )
-    point = mined_at or (
-        subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    )
+    point = mined_at or git.head_sha(root)
     payload = _member_list(root, members, mined_at=point)
     _git(root, "add", "-A")
     _git(
@@ -108,13 +82,7 @@ def _squash(root: Path, members: tuple[str, ...], *, mined_at: str = "") -> str:
     )
     # The squash lives on the base: the recovery walks origin/main.
     _git(root, "push", "-q", "origin", "HEAD:main")
-    return subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    return git.head_sha(root)
 
 
 def _seed(base: Path) -> None:
@@ -135,34 +103,9 @@ def _seed(base: Path) -> None:
 
 
 @pytest.fixture
-def train(seeds: Seeds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A squashed release of a diamond: base, two legs, an apex."""
-    root = seeds("publish", _seed) / "ws"
-    registry = LedgerRegistry()
-    starts: dict[str, float] = {}
-    spans: dict[str, tuple[float, float]] = {}
-
-    def _fake_build(package: Package, _root: Path, *, epoch: int = 0) -> Path:
-        starts[package.directory.name] = time.monotonic()
-        time.sleep(0.05)
-        dist = package.directory / "dist"
-        dist.mkdir(exist_ok=True)
-        # The identity guard reads real filenames, so the stub
-        # leaves a pure-tagged wheel where a python build would.
-        wheel = package.name.replace("-", "_")
-        (dist / f"{wheel}-0.3.0-py3-none-any.whl").touch()
-        return dist
-
-    def _fake_publish(package: Package, _root: Path, **kwargs: object) -> bool:
-        name = package.directory.name
-        registry.serve(package.name, "0.3.0")
-        spans[name] = (starts[name], time.monotonic())
-        return True
-
-    monkeypatch.setattr("livery.workshop._lifecycle.build_release", _fake_build)
-    monkeypatch.setattr("livery.workshop._lifecycle.publish", _fake_publish)
-    monkeypatch.setattr("livery.workshop._publish.PROBE_POLL", 0.01, raising=False)
-    return root, registry, spans
+def train(seeds: Seeds) -> Path:
+    """The workspace of a diamond to release: base, two legs, an apex."""
+    return seeds("publish", _seed) / "ws"
 
 
 def test_pending_release_wave_sees_only_an_unwaved_squash(train) -> None:
@@ -171,7 +114,7 @@ def test_pending_release_wave_sees_only_an_unwaved_squash(train) -> None:
     # name the recovery.
     from livery.extensions.workflow._release_driver import pending_release_wave
 
-    root, _registry, _spans = train
+    root = train
     assert pending_release_wave(root) is None
     sha = _squash(root, ("base", "left"))
     pending = pending_release_wave(root)
@@ -205,7 +148,7 @@ def test_abandon_refuses_without_a_died_wave_and_prepares_over_one(
     from livery.extensions.workflow import _release_driver
     from livery.extensions.workflow._release_driver import pending_release_waves
 
-    root, _registry, _spans = train
+    root = train
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
     )
@@ -245,7 +188,7 @@ def test_abandon_refuses_without_a_died_wave_and_prepares_over_one(
 def test_a_later_release_squash_takes_over_a_packages_uncut_receipt(train) -> None:
     from livery.extensions.workflow._release_driver import pending_release_waves
 
-    root, _registry, _spans = train
+    root = train
     older = _squash(root, ("base", "left"))
     newer = _squash(root, ("left",))
     # The older squash keeps what no later squash names; the later one
@@ -261,7 +204,7 @@ def test_uncut_receipts_are_matched_to_the_requested_set(train) -> None:
     # recovery for it, so the requested release goes ahead.
     from livery.extensions.workflow._release_driver import uncut_in_set
 
-    root = train[0]
+    root = train
     by_name = {p.directory.name: p for p in discover_packages(root)}
     missing = ("packages/base/v0.3.0", "packages/left/v0.3.0")
     assert uncut_in_set(missing, (by_name["right"],)) == ()
@@ -283,7 +226,7 @@ def test_the_recovery_finds_the_requested_sets_own_uncut_squash(train) -> None:
         pending_release_waves,
     )
 
-    root, _registry, _spans = train
+    root = train
     by_name = {p.directory.name: p for p in discover_packages(root)}
     assert pending_release_wave_for(root, (by_name["base"],)) is None
     older = _squash(root, ("base",))
@@ -309,7 +252,7 @@ def test_the_member_pairs_name_each_member_from_its_contract_at_the_ref(
 ) -> None:
     from livery.extensions.workflow._release_driver import member_pairs_at
 
-    root, _registry, _spans = train
+    root = train
     assert member_pairs_at(root, "HEAD") is None
     _member_list(root, ("base", "nowhere"))
     _git(root, "add", "-A")
@@ -329,7 +272,7 @@ def test_abandon_keeps_unchanged_members_and_no_prove_skips_legs(
     from livery.extensions.workflow import _release, _release_driver
     from livery.extensions.workflow._release_driver import ReleaseDriver
 
-    root, _registry, _spans = train
+    root = train
     older = _squash(root, ("base", "left"))
     # Touch only `left` after the abandoned squash so `base` is kept.
     (root / "packages" / "left" / "changed.txt").write_text("fix\n", encoding="utf-8")

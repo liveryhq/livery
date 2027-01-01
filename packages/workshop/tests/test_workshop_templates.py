@@ -597,38 +597,31 @@ def test_no_runtime_string_spells_the_default_brand() -> None:
     # non-docstring string is a regression this pin catches. The
     # docstrings document with the default spelling on purpose.
     import ast
-    import io
-    import tokenize
 
     source_dir = ROOT / "packages" / "workshop" / "src" / "livery" / "workshop"
     offenders: list[str] = []
     for path in sorted(source_dir.rglob("*.py")):
-        source = path.read_text()
-        if "`fm " not in source and "    fm " not in source:
+        source = path.read_text(encoding="utf-8")
+        if "`fm " not in source:
             continue
-        docstrings: set[tuple[int, int]] = set()
+        docstrings: set[ast.expr] = set()
+        spelled: list[ast.Constant] = []
         for node in ast.walk(ast.parse(source)):
             if isinstance(
                 node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
             ):
-                body = node.body
-                if body and isinstance(body[0], ast.Expr):
-                    value = body[0].value
-                    if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                        docstrings.add((value.lineno, value.col_offset))
-        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-            if (
-                tok.type == tokenize.STRING
-                and "`fm " in tok.string
-                and (tok.start[0], tok.start[1]) not in docstrings
+                if node.body and isinstance(node.body[0], ast.Expr):
+                    docstrings.add(node.body[0].value)
+            elif (
+                # The fixed parts of an f-string are constants of their own.
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and "`fm " in node.value
             ):
-                offenders.append(f"{path.name}:{tok.start[0]}")
-            # FSTRING_MIDDLE arrived with 3.12's f-string tokens; on
-            # an older tokenize the STRING arm above already covers
-            # f-strings whole.
-            middle = getattr(tokenize, "FSTRING_MIDDLE", None)
-            if middle is not None and tok.type == middle and "`fm " in tok.string:
-                offenders.append(f"{path.name}:{tok.start[0]}")
+                spelled.append(node)
+        offenders += [
+            f"{path.name}:{node.lineno}" for node in spelled if node not in docstrings
+        ]
     assert offenders == [], offenders
 
 
