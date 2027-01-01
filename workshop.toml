@@ -97,12 +97,12 @@ enabled = true
 [phases.docs.task-reference]
 enabled = true
 
+# Kani proves at a desk only: its proofs take 5 to 12 minutes on a CI leg.
+[phases.lint.kani]
+ci = false
+
 [phases.typecheck.ty]
 check-tests = false
-
-# The proofs take about 21 minutes of a CI job; run `fm lint.kani` on a machine.
-[phases.lint.kani]
-in-ci = false
 
 [phases.typecheck.pyrefly]
 check-tests = false

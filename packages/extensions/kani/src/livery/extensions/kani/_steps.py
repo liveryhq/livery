@@ -155,11 +155,6 @@ def _ci_changed_paths(
     return None
 
 
-def _proves_in_ci(package: _PkgLike) -> bool:
-    """Return the package's ``in-ci`` option: whether CI runs its proofs."""
-    return answer("workshop.step-option:lint.kani:in-ci", package.path) is not False
-
-
 def _narrow_crates(
     root: Path,
     members: Sequence[_PkgLike],
@@ -278,8 +273,6 @@ def kani_check(step: StepInput) -> UnitResult:
         for item in (raw_scoped if isinstance(raw_scoped, list) else ())
         if isinstance(item, Mapping)
     )
-    if run is not None:
-        scoped = tuple(pkg for pkg in scoped if _proves_in_ci(pkg))
     if not scoped:
         return UnitResult(unit=step.target, status="skipped")
 

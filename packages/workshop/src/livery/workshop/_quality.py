@@ -277,6 +277,8 @@ def walk(
         between()
     if not judge:
         return
+    for name in _steps.kept_out_of_ci(ctx):
+        print(f"  {name}: not run in CI (ci = false in workshop.toml)")
     if not record_proved:
         walk_steps(
             ctx,

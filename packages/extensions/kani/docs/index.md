@@ -22,17 +22,17 @@ binary with:
   `RUSTC_BOOTSTRAP`, sets `CARGO_NET_OFFLINE=true`, and prepends Kani's bundled
   `toolchain/bin` directory to `PATH`.
 
-Proofs can take many minutes. To run them on a machine only, set `in-ci = false` in
-the workspace's `workshop.toml`, or in one package's:
-
-```toml
-[phases.lint.kani]
-in-ci = false
-```
-
-Otherwise, in CI, `lint.kani` runs on Linux legs (`sys.platform == "linux"`) and narrows
+In CI, `lint.kani` runs on Linux legs (`sys.platform == "linux"`) and narrows
 pull-request and `livery-queue/*` batch runs to Cargo crates reachable from changed
 Rust files. Changes to root `Cargo.toml`, `Cargo.lock`, `workshop.toml`,
 `toolroom.lock`, `.cargo/`, `packages/extensions/kani/`, or
 `packages/extensions/rust/` widen back to all crates with proofs, as do `audit`,
 `scheduled`, and `workflow_dispatch` runs.
+
+Proofs can take several minutes per run. To prove at a desk only, set this in the root
+`workshop.toml`; CI then neither runs the step nor installs Kani:
+
+```toml
+[phases.lint.kani]
+ci = false
+```
