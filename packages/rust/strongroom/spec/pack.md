@@ -11,12 +11,18 @@
    `has_ref: u8` (`0|1`), `plain_size: u64`, `payload_len: u64`, optional
    `ref_digest: 32B` (same-pack base when `header.flags == 0`; same-pack or
    receiver-local external base when `header.flags == PACK_FLAG_THIN`),
-   `payload`, zero padding to 8 bytes.
+   `payload`, zero padding to 8 bytes. `has_ref` is `1` for encodings `2` and
+   `3` and `0` for encodings `0` and `1`; readers refuse any other combination.
 3. 32-byte address-space trailer digest over all preceding bytes.
 
 Every on-disk `objects/pack/*.pack` file and every static HTTP/R2 tier pack is
 strictly self-contained (`flags == 0`); on-disk `.pack` readers reject
 `flags != 0` with `FormatError(code="unsupported_flags")`.
+
+An entry with encoding `2` or `3` names its base by `ref_digest`, and the base
+can name a base of its own. A chain has at most `16` references
+(`MAX_PACK_REF_DEPTH`). Writers store the next object whole, and readers refuse
+a longer chain with `FormatError(code="max_depth")`.
 
 ## `.idx` (`SRPIDX\x00\x01`)
 
@@ -54,6 +60,10 @@ CRC-32C uses the reflected Castagnoli polynomial `0x82F63B78`.
   - Default `ExportOptions { thin: false, .. }` encodes the missing closure into
     a self-contained `flags = 0` `.pack` with zero external delta bases (or a
     valid 0-entry `.pack` when nothing is missing).
+  - Refuses an object above `StoreOptions::max_pack_entry_bytes` with
+    `FormatError(code="out_of_range")`, naming the object, its size and the
+    limit, because a receiver with the same limit refuses the whole pack.
+    `max_delta_base_bytes` is capped by the same limit.
   - When `ExportOptions { thin: true, max_delta_base_bytes, .. }` is set
     (default `max_delta_base_bytes = 8 MiB`), sets header `flags = PACK_FLAG_THIN`
     (`0x0002`) and pairs modified blobs `(old_digest, new_digest)` discovered at
@@ -73,6 +83,10 @@ CRC-32C uses the reflected Castagnoli polynomial `0x82F63B78`.
     when `kind_hint == KIND_HINT_STRUCTURED`, streaming landed entries without
     holding the entire decompressed pack in RAM and updating `index/dag`
     synchronously when `SRV1` versions land.
+  - Decodes each base together with everything that depends on it before the next
+    base, and reads external bases one at a time. Memory holds one reference
+    chain: the base in use, the entry being decoded, and at most `64 MiB` of the
+    bases below them. Bases dropped to stay within that are decoded again.
   - Self-contained (`flags == 0`) packs refuse external `ref_digest` bases with
     `FormatError(code="missing_ref_target")`.
   - Thin (`PACK_FLAG_THIN`) packs resolve external `ref_digest` bases from the

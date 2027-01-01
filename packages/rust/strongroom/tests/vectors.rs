@@ -8,6 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use livery_cbor::Value;
+use livery_strongroom::internals::*;
 use livery_strongroom::*;
 
 fn vectors_dir() -> PathBuf {
@@ -270,8 +271,12 @@ fn vector_public_records_and_refs() {
         let kind = case["kind"].as_str().unwrap();
         let raw = unhex(case["hex"].as_str().unwrap());
         if let Some(res) = decode_public_record_by_kind(kind, &raw) {
-            let reencoded = res.unwrap();
-            assert_eq!(reencoded, raw, "record case {}", case["name"]);
+            // An optional key that a reader does not know is not written again.
+            let expected = match case.get("reencoded") {
+                Some(hex) => unhex(hex.as_str().unwrap()),
+                None => raw,
+            };
+            assert_eq!(res.unwrap(), expected, "record case {}", case["name"]);
         }
     }
 

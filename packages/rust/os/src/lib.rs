@@ -11,6 +11,7 @@
 //!   [`read_bytes_retry`], and [`unlink_retry`].
 //! - **Shared random-offset I/O:** [`open_readonly_shared`], [`read_at`], and
 //!   [`read_exact_at`].
+//! - **Change detection without reading:** [`FileStamp`].
 //! - **Four-tier CoW and hardlink materialisation:** [`clone_file`], [`clone_tree`],
 //!   [`CloneMode`], and [`MadeRung`].
 //! - **Read-only sealing and safe teardown:** [`seal_readonly`] and [`remove_sealed_all`].
@@ -64,6 +65,7 @@ mod io;
 mod lock;
 mod qos;
 mod seal;
+mod stamp;
 mod time;
 
 pub use atomic::{
@@ -78,6 +80,7 @@ pub use host::{
 pub use io::{open_readonly_shared, read_at, read_exact_at};
 pub use lock::{LockFile, LockOptions, process_alive, process_start_time};
 pub use seal::{remove_sealed_all, seal_readonly};
+pub use stamp::FileStamp;
 pub use time::UtcTimestamp;
 
 /// Lower priority for background maintenance, compaction, or watch worker threads.

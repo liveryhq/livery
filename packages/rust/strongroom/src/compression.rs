@@ -2,14 +2,10 @@
 //! bounded streaming decompression, pure-Rust `ruzstd` fallback, and SHA-256-keyed
 //! compiled dictionary caching (`spec/compression.md`).
 
-#[cfg(feature = "zstd")]
-use std::collections::HashMap;
 use std::fmt;
 use std::io::Read;
 #[cfg(feature = "zstd")]
-use std::io::Write;
-#[cfg(feature = "zstd")]
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 #[cfg(all(feature = "zstd", not(test)))]
 use ruzstd as _;
@@ -58,6 +54,7 @@ const RAW_DICT_SEED_HEADER: [u8; 28] = [
 /// Pack entry payload encoding discriminant (`0..=3`).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Encoding {
     /// Uncompressed raw bytes (`0`).
     #[default]
@@ -121,15 +118,73 @@ impl fmt::Display for Encoding {
     }
 }
 
+/// Most compiled dictionaries that one cache keeps.
 #[cfg(feature = "zstd")]
-type DecDictMap = HashMap<[u8; 32], Arc<zstd::dict::DecoderDictionary<'static>>>;
+const DICT_CACHE_ENTRIES: usize = 32;
+/// Most memory that the compiled dictionaries of one cache take.
 #[cfg(feature = "zstd")]
-type EncDictMap = HashMap<([u8; 32], i32), Arc<zstd::dict::EncoderDictionary<'static>>>;
+const DICT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Compiled dictionaries in order of last use, the oldest first.
+///
+/// Dictionaries arrive in packs from other machines, so the cache drops the oldest ones to
+/// stay within [`DICT_CACHE_ENTRIES`] and [`DICT_CACHE_BYTES`].
+#[cfg(feature = "zstd")]
+pub(crate) struct DictCache<K, V> {
+    entries: Vec<(K, Arc<V>, usize)>,
+}
 
 #[cfg(feature = "zstd")]
-static DEC_DICT_CACHE: OnceLock<Mutex<DecDictMap>> = OnceLock::new();
+impl<K: PartialEq, V> DictCache<K, V> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    pub(crate) fn get(&mut self, key: &K) -> Option<Arc<V>> {
+        let at = self.entries.iter().position(|(k, _, _)| k == key)?;
+        let entry = self.entries.remove(at);
+        let value = Arc::clone(&entry.1);
+        self.entries.push(entry);
+        Some(value)
+    }
+
+    /// Keep `value`, which takes `bytes` of memory. A value above the limit is not kept.
+    pub(crate) fn insert(&mut self, key: K, value: Arc<V>, bytes: usize) {
+        self.entries.retain(|(k, _, _)| *k != key);
+        if bytes > DICT_CACHE_BYTES {
+            return;
+        }
+        self.entries.push((key, value, bytes));
+        while self.entries.len() > DICT_CACHE_ENTRIES || self.bytes() > DICT_CACHE_BYTES {
+            self.entries.remove(0);
+        }
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.entries.iter().map(|(_, _, bytes)| bytes).sum()
+    }
+
+    #[cfg(all(test, feature = "fs"))]
+    pub(crate) const fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 #[cfg(feature = "zstd")]
-static ENC_DICT_CACHE: OnceLock<Mutex<EncDictMap>> = OnceLock::new();
+type DecoderDicts = DictCache<[u8; 32], zstd_safe::DDict<'static>>;
+#[cfg(feature = "zstd")]
+type EncoderDicts = DictCache<([u8; 32], i32), zstd_safe::CDict<'static>>;
+
+#[cfg(feature = "zstd")]
+static DECODER_DICTS: Mutex<DecoderDicts> = Mutex::new(DictCache::new());
+#[cfg(feature = "zstd")]
+static ENCODER_DICTS: Mutex<EncoderDicts> = Mutex::new(DictCache::new());
 
 #[cfg(feature = "zstd")]
 fn sha256_key(bytes: &[u8]) -> [u8; 32] {
@@ -138,43 +193,48 @@ fn sha256_key(bytes: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
-#[cfg(feature = "zstd")]
-fn cached_decoder_dict(dict_bytes: &[u8]) -> Arc<zstd::dict::DecoderDictionary<'static>> {
-    let key = sha256_key(dict_bytes);
-    let mutex = DEC_DICT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(existing) = mutex.lock().expect("dec dict lock").get(&key) {
-        return Arc::clone(existing);
-    }
-    let compiled = Arc::new(zstd::dict::DecoderDictionary::copy(dict_bytes));
-    let mut guard = mutex.lock().expect("dec dict lock");
-    Arc::clone(guard.entry(key).or_insert(compiled))
+fn malformed_dict_err() -> StoreError {
+    compression_msg_err("malformed zstd dictionary")
 }
 
 #[cfg(feature = "zstd")]
-fn cached_encoder_dict(
-    dict_bytes: &[u8],
-    level: i32,
-) -> Arc<zstd::dict::EncoderDictionary<'static>> {
-    let key = (sha256_key(dict_bytes), level);
-    let mutex = ENC_DICT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(existing) = mutex.lock().expect("enc dict lock").get(&key) {
-        return Arc::clone(existing);
+fn cached_decoder_dict(dict_bytes: &[u8]) -> Result<Arc<zstd_safe::DDict<'static>>> {
+    let key = sha256_key(dict_bytes);
+    if let Some(existing) = DECODER_DICTS.lock().expect("dec dict lock").get(&key) {
+        return Ok(existing);
     }
-    let compiled = Arc::new(zstd::dict::EncoderDictionary::copy(dict_bytes, level));
-    let mut guard = mutex.lock().expect("enc dict lock");
-    Arc::clone(guard.entry(key).or_insert(compiled))
+    let compiled =
+        Arc::new(zstd_safe::DDict::try_create(dict_bytes).ok_or_else(malformed_dict_err)?);
+    DECODER_DICTS.lock().expect("dec dict lock").insert(
+        key,
+        Arc::clone(&compiled),
+        compiled.sizeof(),
+    );
+    Ok(compiled)
+}
+
+#[cfg(feature = "zstd")]
+fn cached_encoder_dict(dict_bytes: &[u8], level: i32) -> Result<Arc<zstd_safe::CDict<'static>>> {
+    let key = (sha256_key(dict_bytes), level);
+    if let Some(existing) = ENCODER_DICTS.lock().expect("enc dict lock").get(&key) {
+        return Ok(existing);
+    }
+    let compiled =
+        Arc::new(zstd_safe::CDict::try_create(dict_bytes, level).ok_or_else(malformed_dict_err)?);
+    ENCODER_DICTS.lock().expect("enc dict lock").insert(
+        key,
+        Arc::clone(&compiled),
+        compiled.sizeof(),
+    );
+    Ok(compiled)
 }
 
 /// Clear the process-wide compiled zstd dictionary caches.
 pub fn clear_compression_caches() {
     #[cfg(feature = "zstd")]
     {
-        if let Some(m) = DEC_DICT_CACHE.get() {
-            m.lock().expect("dec dict lock").clear();
-        }
-        if let Some(m) = ENC_DICT_CACHE.get() {
-            m.lock().expect("enc dict lock").clear();
-        }
+        DECODER_DICTS.lock().expect("dec dict lock").clear();
+        ENCODER_DICTS.lock().expect("enc dict lock").clear();
     }
 }
 
@@ -273,7 +333,7 @@ pub(crate) fn check_zstd_frame_window(data: &[u8], max_window_bytes: u64) -> Res
 fn run_pure_frame_decoder(
     mut dec: FrameDecoder,
     data: &[u8],
-    force_raw_prefix: bool,
+    force_dict: Option<u32>,
     max_window_bytes: u64,
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
@@ -288,8 +348,9 @@ fn run_pure_frame_decoder(
         check_zstd_frame_window(slice, max_window_bytes)?;
         let mut cursor = slice;
         dec.reset(&mut cursor).map_err(compression_msg_err)?;
-        if force_raw_prefix {
-            dec.force_dict(0).map_err(compression_msg_err)?;
+        // A frame need not name its dictionary, so the decoder is told which one applies.
+        if let Some(id) = force_dict {
+            dec.force_dict(id).map_err(compression_msg_err)?;
         }
         while !dec.is_finished() {
             dec.decode_blocks(&mut cursor, BlockDecodingStrategy::UptoBlocks(1))
@@ -324,7 +385,7 @@ pub(crate) fn decompress_zstd_pure_bounded(data: &[u8], max_bytes: usize) -> Res
         return Ok(Vec::new());
     }
     let max_win = (max_bytes as u64).clamp(MAX_DELTA_WINDOW_BYTES, MAX_PURE_ZSTD_WINDOW_BYTES);
-    run_pure_frame_decoder(FrameDecoder::new(), data, false, max_win, max_bytes)
+    run_pure_frame_decoder(FrameDecoder::new(), data, None, max_win, max_bytes)
 }
 
 /// Pure-Rust `ruzstd` dictionary frame decoder bounded to `max_bytes`.
@@ -339,18 +400,16 @@ pub(crate) fn decompress_zstd_dict_pure_bounded(
     }
     let max_win = (max_bytes as u64).clamp(MAX_DELTA_WINDOW_BYTES, MAX_PURE_ZSTD_WINDOW_BYTES);
     let mut dec = FrameDecoder::new();
-    let force_raw = match Dictionary::decode_dict(dict_bytes) {
-        Ok(formatted) => {
-            dec.add_dict(formatted).map_err(compression_msg_err)?;
-            false
-        }
-        Err(_) => {
-            dec.add_dict(build_pure_raw_prefix_dict(dict_bytes))
-                .map_err(compression_msg_err)?;
-            true
-        }
+    // Bytes that do not start as a formatted dictionary are raw content.
+    let is_formatted = dict_bytes.len() >= 8 && dict_bytes[..4] == RAW_DICT_SEED_HEADER[..4];
+    let dict = if is_formatted {
+        Dictionary::decode_dict(dict_bytes).map_err(|_| malformed_dict_err())?
+    } else {
+        build_pure_raw_prefix_dict(dict_bytes)
     };
-    run_pure_frame_decoder(dec, data, force_raw, max_win, max_bytes)
+    let id = dict.id;
+    dec.add_dict(dict).map_err(compression_msg_err)?;
+    run_pure_frame_decoder(dec, data, Some(id), max_win, max_bytes)
 }
 
 /// Pure-Rust `ruzstd` raw-prefix delta decoder bounded to `WindowLogMax(24)` (`16 MiB`)
@@ -364,13 +423,43 @@ pub(crate) fn decompress_zstd_delta_pure_bounded(
     let mut dec = FrameDecoder::new();
     dec.add_dict(build_pure_raw_prefix_dict(prefix_bytes))
         .map_err(compression_msg_err)?;
-    run_pure_frame_decoder(dec, data, true, MAX_DELTA_WINDOW_BYTES, max_bytes)
+    run_pure_frame_decoder(dec, data, Some(0), MAX_DELTA_WINDOW_BYTES, max_bytes)
 }
 
-/// Compress `data` as a standalone zstd frame at `level`.
+/// Largest window log of the frames this crate writes (`16 MiB`).
+#[cfg(feature = "zstd")]
+const MAX_ENCODE_WINDOW_LOG: u32 = 24;
+
+/// Create a compression context for `level` whose frames the pure-Rust decoder accepts.
+///
+/// Levels 20 to 22 use a `32 MiB` or larger window by default, which that decoder refuses.
+#[cfg(feature = "zstd")]
+fn bounded_window_cctx(level: i32) -> Result<zstd_safe::CCtx<'static>> {
+    let mut cctx = zstd_safe::CCtx::create();
+    cctx.set_parameter(zstd_safe::CParameter::CompressionLevel(level))
+        .map_err(compression_code_err)?;
+    if level >= 20 {
+        cctx.set_parameter(zstd_safe::CParameter::WindowLog(MAX_ENCODE_WINDOW_LOG))
+            .map_err(compression_code_err)?;
+    }
+    Ok(cctx)
+}
+
+/// Compress `data` into one frame with the parameters and dictionary set on `cctx`.
+#[cfg(feature = "zstd")]
+fn compress_frame(cctx: &mut zstd_safe::CCtx<'_>, data: &[u8]) -> Result<Vec<u8>> {
+    let mut out = vec![0u8; zstd_safe::compress_bound(data.len())];
+    let written = cctx
+        .compress2(&mut out, data)
+        .map_err(compression_code_err)?;
+    out.truncate(written);
+    Ok(out)
+}
+
+/// Compress `data` as a standalone zstd frame at `level`, with a window of at most `16 MiB`.
 #[cfg(feature = "zstd")]
 pub fn compress_zstd(data: &[u8], level: i32) -> Result<Vec<u8>> {
-    zstd::stream::encode_all(data, level).map_err(compression_msg_err)
+    compress_frame(&mut bounded_window_cctx(level)?, data)
 }
 
 /// Decompress a standalone zstd frame bounded to `max_bytes`.
@@ -441,15 +530,47 @@ pub fn train_dictionary<S: AsRef<[u8]>>(samples: &[S], dict_size: usize) -> Resu
     zstd::dict::from_samples(samples, dict_size).map_err(compression_msg_err)
 }
 
-/// Compress `data` against a trained zstd dictionary `dict_bytes`.
+/// Compress `data` against a trained zstd dictionary `dict_bytes`, with a window of at most
+/// `16 MiB`. A malformed dictionary is a `compression_error`.
 #[cfg(feature = "zstd")]
 pub fn compress_zstd_dict(data: &[u8], dict_bytes: &[u8], level: i32) -> Result<Vec<u8>> {
-    let dict = cached_encoder_dict(dict_bytes, level);
-    let mut out = Vec::new();
-    let mut enc = zstd::stream::Encoder::with_prepared_dictionary(&mut out, &dict)
-        .map_err(compression_msg_err)?;
-    enc.write_all(data).map_err(compression_msg_err)?;
-    enc.finish().map_err(compression_msg_err)?;
+    let dict = cached_encoder_dict(dict_bytes, level)?;
+    let mut cctx = bounded_window_cctx(level)?;
+    cctx.ref_cdict(&dict).map_err(compression_code_err)?;
+    compress_frame(&mut cctx, data)
+}
+
+/// Decompress every frame in `data` with the dictionary or prefix set on `dctx`, bounded to
+/// `max_bytes`.
+#[cfg(feature = "zstd")]
+fn decompress_frames(
+    dctx: &mut zstd_safe::DCtx<'_>,
+    data: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let mut in_buf = zstd_safe::InBuffer::around(data);
+    let mut out = Vec::with_capacity(max_bytes.min(INITIAL_DECODE_RESERVE_CAP));
+    let mut chunk = [0u8; 16_384];
+    loop {
+        let prev_in = in_buf.pos();
+        let mut out_buf = zstd_safe::OutBuffer::around(&mut chunk);
+        let last_hint = dctx
+            .decompress_stream(&mut out_buf, &mut in_buf)
+            .map_err(compression_code_err)?;
+        let written = out_buf.pos();
+        if out.len().saturating_add(written) > max_bytes {
+            return Err(size_limit_err(max_bytes));
+        }
+        out.extend_from_slice(&chunk[..written]);
+        if last_hint == 0 && in_buf.pos() == data.len() {
+            break;
+        }
+        if written == 0 && in_buf.pos() == prev_in {
+            return Err(compression_msg_err(
+                "zstd frame ended before frame completion",
+            ));
+        }
+    }
     Ok(out)
 }
 
@@ -461,10 +582,13 @@ pub(crate) fn decompress_zstd_dict_bounded(
 ) -> Result<Vec<u8>> {
     #[cfg(feature = "zstd")]
     {
-        let dict = cached_decoder_dict(dict_bytes);
-        let dec = zstd::stream::read::Decoder::with_prepared_dictionary(data, &dict)
-            .map_err(compression_msg_err)?;
-        read_bounded_stream(dec, max_bytes)
+        if data.is_empty() {
+            return Ok(Vec::new());
+        }
+        let dict = cached_decoder_dict(dict_bytes)?;
+        let mut dctx = zstd_safe::DCtx::create();
+        dctx.ref_ddict(&dict).map_err(compression_code_err)?;
+        decompress_frames(&mut dctx, data, max_bytes)
     }
     #[cfg(not(feature = "zstd"))]
     {
@@ -473,7 +597,7 @@ pub(crate) fn decompress_zstd_dict_bounded(
 }
 
 /// Decompress `data` against a trained zstd dictionary `dict_bytes` (bounded to
-/// [`DEFAULT_MAX_PACK_ENTRY_BYTES`]).
+/// [`DEFAULT_MAX_PACK_ENTRY_BYTES`]). A malformed dictionary is a `compression_error`.
 pub fn decompress_zstd_dict(data: &[u8], dict_bytes: &[u8]) -> Result<Vec<u8>> {
     let cap = usize::try_from(DEFAULT_MAX_PACK_ENTRY_BYTES).unwrap_or(usize::MAX);
     decompress_zstd_dict_bounded(data, dict_bytes, cap)
@@ -508,13 +632,7 @@ pub fn compress_zstd_delta(data: &[u8], prefix_bytes: &[u8], level: i32) -> Resu
     }
     cctx.ref_prefix(prefix_bytes)
         .map_err(compression_code_err)?;
-    let bound = zstd_safe::compress_bound(data.len());
-    let mut out = vec![0u8; bound];
-    let written = cctx
-        .compress2(&mut out, data)
-        .map_err(compression_code_err)?;
-    out.truncate(written);
-    Ok(out)
+    compress_frame(&mut cctx, data)
 }
 
 /// Decompress a zstd raw-prefix delta frame `data` against `prefix_bytes`, bounded to
@@ -534,30 +652,7 @@ pub(crate) fn decompress_zstd_delta_bounded(
             .map_err(compression_code_err)?;
         dctx.ref_prefix(prefix_bytes)
             .map_err(compression_code_err)?;
-        let mut in_buf = zstd_safe::InBuffer::around(data);
-        let mut out = Vec::with_capacity(max_bytes.min(INITIAL_DECODE_RESERVE_CAP));
-        let mut chunk = [0u8; 16_384];
-        loop {
-            let prev_in = in_buf.pos();
-            let mut out_buf = zstd_safe::OutBuffer::around(&mut chunk);
-            let last_hint = dctx
-                .decompress_stream(&mut out_buf, &mut in_buf)
-                .map_err(compression_code_err)?;
-            let written = out_buf.pos();
-            if out.len().saturating_add(written) > max_bytes {
-                return Err(size_limit_err(max_bytes));
-            }
-            out.extend_from_slice(&chunk[..written]);
-            if last_hint == 0 && in_buf.pos() == data.len() {
-                break;
-            }
-            if written == 0 && in_buf.pos() == prev_in {
-                return Err(compression_msg_err(
-                    "zstd delta frame ended before frame completion",
-                ));
-            }
-        }
-        Ok(out)
+        decompress_frames(&mut dctx, data, max_bytes)
     }
     #[cfg(not(feature = "zstd"))]
     {

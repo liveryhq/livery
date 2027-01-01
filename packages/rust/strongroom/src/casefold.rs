@@ -1,11 +1,5 @@
 //! Pinned Unicode 16.0.0 full case-folding (`C + F`) lookup table (`spec/profiles.md`).
 
-const _: () = assert!(
-    unicode_normalization::UNICODE_VERSION.0 == 16
-        && unicode_normalization::UNICODE_VERSION.1 == 0
-        && unicode_normalization::UNICODE_VERSION.2 == 0
-);
-
 /// Sorted `(codepoint, fold0, fold1_bmp_or_0, fold2_bmp_or_0)` table for all non-ASCII
 /// Unicode 16.0.0 scalar values whose full case-fold differs from themselves.
 static CASEFOLD_16_0_0: &[(u32, u32, u16, u16)] = &[

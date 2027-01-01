@@ -1,7 +1,7 @@
 //! Unified high-level [`Store`] facade composing [`WriteBatch`], [`ObjectReader`],
 //! [`Map`], and (under `#[cfg(feature = "fs")]`) [`View`] over content-addressed `.pack`
 //! storage, incremental `index/midx`, disposable `index/dag`, and wait-free MVCC ref
-//! namespaces (`layout = 1`).
+//! namespaces.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -22,7 +22,7 @@ use crate::bundle::{ExportOptions, ImportReport, export_pack, import_pack, missi
 use crate::compact::{CompactOptions, CompactReport, compact};
 use crate::compression::DEFAULT_MAX_PACK_ENTRY_BYTES;
 use crate::dag::{first_parent_may_touch, merge_base};
-use crate::diff::{TreeDiffEntry, check_required_annotations, diff_trees_scoped, prefetch};
+use crate::diff::{DiffOptions, TreeDiffEntry, check_required_annotations, diff_trees, prefetch};
 #[cfg(feature = "fs")]
 use crate::digest::digest_stream;
 use crate::digest::{Algorithm, DIGEST_SIZE, Digest};
@@ -31,30 +31,31 @@ use crate::escape::{Profile, validate_name};
 #[cfg(all(feature = "fs", feature = "http"))]
 use crate::http::{HttpMethod, fetch_url};
 #[cfg(feature = "http")]
-use crate::http::{HttpTier, MAX_HTTP_REDIRECTS};
+use crate::http::{HttpTier, HttpTierOptions};
 use crate::manifest::{MANIFEST_NAME, Manifest};
 use crate::map::Map;
-use crate::merge::MergeResult;
+use crate::merge::{MergeOptions, MergeResult};
 use crate::objects::{
-    ClockFn, EvictScope, ObjectEngine, ObjectLocation, ObjectReader, ObjectStat, default_clock_fn,
+    ClockFn, EngineLimits, EvictScope, ObjectEngine, ObjectLocation, ObjectReader, ObjectStat,
+    default_clock_fn,
 };
 use crate::policy::{DurabilityMode, NamespaceConfig, StoragePolicy};
 use crate::records::{Subject, TierListing, Tombstone};
 #[cfg(feature = "fs")]
-use crate::records::{ViewMarker, ViewRecord};
+use crate::records::{ViewRecord, validate_view_id};
 use crate::refs::{DEFAULT_REF_LOCK_TIMEOUT, NamespaceOp, RefEngine, RefEntry};
 use crate::sweep::{ProcStartProbe, SweepOptions, SweepReport, WalkTag, sweep, walk_reachable};
+#[cfg(all(feature = "fs", feature = "http"))]
+use crate::tier::too_long_error;
 #[cfg(feature = "fs")]
 use crate::tier::{FillPolicy, LocalTier, OriginHint};
-use crate::tier::{Grant, HttpSource, ObjectMeta, Source, Tier, TierCapabilities};
+use crate::tier::{Grant, HttpSource, ObjectMeta, Source, SourceLimits, Tier, TierCapabilities};
 #[cfg(feature = "fs")]
 use crate::views::{
-    VIEW_MARKER_NAME, View, ViewOptions, ViewStats, canonicalize_view_target_path, create_view_at,
-    object_path_or_extract,
+    View, ViewOptions, ViewStats, canonicalize_view_target_path, check_same_view,
+    check_view_objects, create_view_at, has_view_marker, object_path_or_extract, read_view_marker,
+    view_record_key,
 };
-
-#[cfg(feature = "fs")]
-const VIEWS_INDEX_DIR: &str = "views";
 
 /// Thread-safe callback receiving human-readable diagnostics when a remote or mirror source
 /// is skipped or unreachable.
@@ -62,6 +63,7 @@ pub type ProgressSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Lifecycle presence state of an object [`Digest`] inside a [`Store`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ObjectState {
     /// Object is locally present (packed or loose).
     Present,
@@ -165,11 +167,20 @@ pub struct StoreOptions {
     pub profile: Option<Profile>,
     /// Optional explicit filesystem durability override.
     pub durability: Option<DurabilityMode>,
-    /// Maximum wait time when acquiring `refs/<namespace>.lock` (`5s` by default).
+    /// Maximum wait time when acquiring `refs/<namespace>.lock` (`60s` by default).
     pub ref_lock_timeout: Duration,
+    /// Maximum wait time when acquiring `index/seal.lock` (`60s` by default).
+    ///
+    /// Commits, sweeps, compactions and erasures take this lock in turn. A compaction holds
+    /// it while it writes its packs, so a store with much to compact needs a longer wait. A
+    /// commit that gives up loses what its batch staged.
+    pub index_lock_timeout: Duration,
     /// Maximum uncompressed byte size permitted for any single `.pack` entry during pack
     /// reads and `import_pack` (`256 MiB` on native targets, `32 MiB` on `wasm32`).
     pub max_pack_entry_bytes: u64,
+    /// Most bytes accepted from [`StoreOptions::sources`] and [`StoreOptions::extra_tiers`] in
+    /// one reply.
+    pub source_limits: SourceLimits,
     pub(crate) clock: Option<ClockFn>,
 }
 
@@ -185,7 +196,9 @@ impl fmt::Debug for StoreOptions {
             .field("profile", &self.profile)
             .field("durability", &self.durability)
             .field("ref_lock_timeout", &self.ref_lock_timeout)
+            .field("index_lock_timeout", &self.index_lock_timeout)
             .field("max_pack_entry_bytes", &self.max_pack_entry_bytes)
+            .field("source_limits", &self.source_limits)
             .field("has_custom_clock", &self.clock.is_some())
             .finish()
     }
@@ -203,7 +216,9 @@ impl Default for StoreOptions {
             profile: None,
             durability: None,
             ref_lock_timeout: DEFAULT_REF_LOCK_TIMEOUT,
+            index_lock_timeout: crate::objects::DEFAULT_LOCK_TIMEOUT,
             max_pack_entry_bytes: DEFAULT_MAX_PACK_ENTRY_BYTES,
+            source_limits: SourceLimits::default(),
             clock: None,
         }
     }
@@ -213,6 +228,25 @@ impl StoreOptions {
     /// Construct default [`StoreOptions`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn engine_limits(&self) -> Result<EngineLimits> {
+        let threshold = self.policy.pack_threshold();
+        if threshold > self.max_pack_entry_bytes {
+            return Err(StoreError::format(
+                FormatErrorKind::InvalidPolicy,
+                format!(
+                    "pack_threshold {threshold} is over max_pack_entry_bytes {}, so the store \
+                     could not read its own packs",
+                    self.max_pack_entry_bytes
+                ),
+            ));
+        }
+        Ok(EngineLimits {
+            max_pack_entry_bytes: self.max_pack_entry_bytes,
+            lock_timeout: self.index_lock_timeout,
+            sources: self.source_limits,
+        })
     }
 
     /// Inject a custom host clock returning Unix epoch nanoseconds for writer leases,
@@ -233,6 +267,7 @@ impl StoreOptions {
 
 /// Summary of a verified landed object (`digest`, `size`, `fresh`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Landed {
     /// Verified content [`Digest`].
     pub digest: Digest,
@@ -244,6 +279,7 @@ pub struct Landed {
 
 /// Outcome report returned by [`Store::scrub`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ScrubReport {
     /// Number of indexed objects verified end-to-end.
     pub checked: usize,
@@ -262,15 +298,9 @@ impl ReportingTier {
     fn report_unreachable(&self, err: &StoreError) {
         (self.progress)(&format!("{}: {err}", self.label));
     }
-}
 
-impl Tier for ReportingTier {
-    fn capabilities(&self) -> TierCapabilities {
-        self.inner.capabilities()
-    }
-
-    fn get(&self, key: &str, grant: Option<&Grant>) -> Result<Vec<u8>> {
-        match self.inner.get(key, grant) {
+    fn report_get(&self, key: &str, reply: Result<Vec<u8>>) -> Result<Vec<u8>> {
+        match reply {
             Ok(b) => Ok(b),
             Err(err @ StoreError::MissingObject { .. }) => {
                 if let Some(ref http) = self.http_source {
@@ -284,6 +314,20 @@ impl Tier for ReportingTier {
             }
             Err(other) => Err(other),
         }
+    }
+}
+
+impl Tier for ReportingTier {
+    fn capabilities(&self) -> TierCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn get(&self, key: &str, grant: Option<&Grant>) -> Result<Vec<u8>> {
+        self.report_get(key, self.inner.get(key, grant))
+    }
+
+    fn get_at_most(&self, key: &str, max_len: u64, grant: Option<&Grant>) -> Result<Vec<u8>> {
+        self.report_get(key, self.inner.get_at_most(key, max_len, grant))
     }
 
     fn get_range(
@@ -374,7 +418,6 @@ impl Tier for ReportingTier {
 pub(crate) fn build_backends(
     sources: &[Source],
     extra_tiers: &[Arc<dyn Tier>],
-    algorithm: Algorithm,
     durability: DurabilityMode,
     progress: Option<&ProgressSink>,
 ) -> Result<Vec<Arc<dyn Tier>>> {
@@ -401,14 +444,13 @@ pub(crate) fn build_backends(
             Source::Http(http) => {
                 #[cfg(feature = "http")]
                 {
-                    let backend: Arc<dyn Tier> = Arc::new(HttpTier::new(
-                        http.base_url(),
-                        http.connect_timeout(),
-                        None,
-                        MAX_HTTP_REDIRECTS,
-                        crate::tier::DEFAULT_COALESCE_GAP,
-                        algorithm,
-                    )?);
+                    let options = HttpTierOptions {
+                        connect_timeout: http.connect_timeout(),
+                        transfer_timeout: http.transfer_timeout(),
+                        ..HttpTierOptions::default()
+                    };
+                    let backend: Arc<dyn Tier> =
+                        Arc::new(HttpTier::new(http.base_url(), &options)?);
                     if let Some(sink) = progress {
                         out.push(Arc::new(ReportingTier {
                             label: http.describe(),
@@ -422,7 +464,7 @@ pub(crate) fn build_backends(
                 }
                 #[cfg(not(feature = "http"))]
                 {
-                    let _ = (http, algorithm);
+                    let _ = http;
                     return Err(StoreError::Unreachable {
                         status: None,
                         message: "http support is disabled in this build".to_owned(),
@@ -447,7 +489,23 @@ pub(crate) fn build_backends(
     Ok(out)
 }
 
-/// Content-addressed Strongroom store (`layout = 1`).
+/// Order the failures of several mirrors by how much they tell the caller: wrong bytes, a
+/// denied request, a mirror that did not answer, and last a mirror without the object.
+#[cfg(feature = "fs")]
+fn fetch_failure_rank(err: &StoreError) -> u8 {
+    match err {
+        StoreError::Integrity { .. } | StoreError::Format { .. } => 3,
+        StoreError::PolicyDenied { .. } => 2,
+        StoreError::Unreachable {
+            status: Some(404 | 410),
+            ..
+        }
+        | StoreError::MissingObject { .. } => 0,
+        _ => 1,
+    }
+}
+
+/// Content-addressed store for files, directory trees and versioned data.
 ///
 /// `Store` is the read, inspection, maintenance, and factory handle of the 5-handle API:
 /// - All object, tree, map, and ref mutations go through [`Store::batch`] -> [`WriteBatch`].
@@ -505,6 +563,10 @@ impl Store {
 
     /// Create a new Strongroom store inside any [`Tier`] (such as [`crate::MemoryTier`],
     /// [`crate::LocalTier`], or a custom OPFS/R2 `Tier`).
+    ///
+    /// The store has no lock files here, so only one handle may write to `tier` at a time.
+    /// Two handles that write can overwrite each other's index and refs. Threads can share
+    /// one handle.
     pub fn create_in(
         tier: Arc<dyn Tier>,
         algorithm: Algorithm,
@@ -517,7 +579,6 @@ impl Store {
         let backends = build_backends(
             &options.sources,
             &options.extra_tiers,
-            algorithm,
             eff_durability,
             options.progress.as_ref(),
         )?;
@@ -530,13 +591,17 @@ impl Store {
             options.policy.clone(),
             backends,
             options.durability,
-            options.max_pack_entry_bytes,
+            options.engine_limits()?,
             options.resolved_clock(),
         )?);
         Self::from_parts(engine, options)
     }
 
     /// Open an existing Strongroom store inside any [`Tier`].
+    ///
+    /// The store has no lock files here, so only one handle may write to `tier` at a time.
+    /// Two handles that write can overwrite each other's index and refs. Threads can share
+    /// one handle.
     pub fn open_in(tier: Arc<dyn Tier>, options: &StoreOptions) -> Result<Self> {
         let raw = tier.get(MANIFEST_NAME, None).map_err(|err| match err {
             StoreError::MissingObject { .. } => StoreError::Manifest {
@@ -560,7 +625,6 @@ impl Store {
         let backends = build_backends(
             &options.sources,
             &options.extra_tiers,
-            manifest.algorithm(),
             eff_durability,
             options.progress.as_ref(),
         )?;
@@ -572,7 +636,7 @@ impl Store {
             options.policy.clone(),
             backends,
             options.durability,
-            options.max_pack_entry_bytes,
+            options.engine_limits()?,
             options.resolved_clock(),
         )?);
         Self::from_parts(engine, options)
@@ -592,7 +656,6 @@ impl Store {
         let backends = build_backends(
             &options.sources,
             &options.extra_tiers,
-            algorithm,
             eff_durability,
             options.progress.as_ref(),
         )?;
@@ -606,7 +669,7 @@ impl Store {
             options.policy.clone(),
             backends,
             options.durability,
-            options.max_pack_entry_bytes,
+            options.engine_limits()?,
             options.resolved_clock(),
         )?);
         Self::from_parts(engine, options)
@@ -639,7 +702,6 @@ impl Store {
         let backends = build_backends(
             &options.sources,
             &options.extra_tiers,
-            manifest.algorithm(),
             eff_durability,
             options.progress.as_ref(),
         )?;
@@ -652,7 +714,7 @@ impl Store {
             options.policy.clone(),
             backends,
             options.durability,
-            options.max_pack_entry_bytes,
+            options.engine_limits()?,
             options.resolved_clock(),
         )?);
         Self::from_parts(engine, options)
@@ -773,6 +835,10 @@ impl Store {
 
     /// Read and verify the full raw uncompressed byte payload of `digest` without
     /// auto-expanding `SRR1` recipes.
+    ///
+    /// An object that is not here is read from the configured sources, in order, and saved.
+    /// It is held in memory as a whole, and [`StoreOptions::source_limits`] sets how large it
+    /// may be.
     pub fn get(&self, digest: Digest) -> Result<Vec<u8>> {
         let raw = self.raw_digest(digest)?;
         self.engine.get(&raw, None)
@@ -877,87 +943,135 @@ impl Store {
             return Ok(ref_path);
         }
 
-        match self.engine.get(&raw, None) {
-            Ok(_) => return self.path(digest),
-            Err(err @ StoreError::PolicyDenied { .. }) => return Err(err),
-            Err(err @ StoreError::Integrity { .. }) => {
-                if self.offline || (origin.is_none() && !self.has_origin_for(digest)) {
-                    return Err(err);
-                }
-            }
-            Err(StoreError::MissingObject { .. }) => {}
+        let mut failure = match self.engine.ensure_local(&raw) {
+            Ok(()) => return self.path(digest),
+            Err(StoreError::MissingObject { .. }) => None,
+            Err(
+                err @ (StoreError::Integrity { .. }
+                | StoreError::Format { .. }
+                | StoreError::Unreachable { .. }),
+            ) => Some(err),
             Err(other) => return Err(other),
-        }
+        };
 
         if !self.offline {
-            let mut hints: Vec<&OriginHint> = Vec::new();
-            if let Some(explicit) = origin
-                && explicit.digest() == digest
-            {
-                hints.push(explicit);
-            }
-            for src in &self.sources {
-                if let Source::Origin(h) = src
-                    && h.digest() == digest
-                {
-                    hints.push(h);
-                }
-            }
+            let configured = self.sources.iter().filter_map(|source| match source {
+                Source::Origin(hint) => Some(hint),
+                _ => None,
+            });
+            let hints = origin
+                .into_iter()
+                .chain(configured)
+                .filter(|hint| hint.digest() == digest);
             for hint in hints {
-                #[cfg(feature = "http")]
-                {
-                    match fetch_url(
-                        hint.url(),
-                        HttpMethod::Get,
-                        hint.connect_timeout(),
-                        hint.transfer_timeout(),
-                        &[],
-                    ) {
-                        Ok(mut resp) => {
-                            let mut batch = self.batch()?;
-                            let _ = batch.put_unchunked_stream(
-                                &mut resp,
-                                Some(&raw),
-                                crate::objects::KIND_HINT_BLOB,
-                            )?;
-                            batch.commit()?;
-                            return self.path(digest);
-                        }
-                        Err(err @ StoreError::Unreachable { .. }) => {
-                            if let Some(ref sink) = self.progress {
-                                sink(&format!("{}: {err}", hint.url()));
-                            }
-                            continue;
-                        }
-                        Err(other) => return Err(other),
-                    }
+                let Some(err) = self.fetch_origin(&raw, hint)? else {
+                    return self.path(digest);
+                };
+                if let Some(ref sink) = self.progress {
+                    sink(&format!("{}: {err}", hint.url()));
                 }
-                #[cfg(not(feature = "http"))]
-                {
-                    if let Some(ref sink) = self.progress {
-                        sink(&format!(
-                            "{}: http support is disabled in this build",
-                            hint.url()
-                        ));
-                    }
-                    return Err(StoreError::Unreachable {
-                        status: None,
-                        message: "http support is disabled in this build".to_owned(),
-                    });
+                let known = failure.as_ref().map_or(0, fetch_failure_rank);
+                if fetch_failure_rank(&err) > known {
+                    failure = Some(err);
                 }
             }
         }
 
-        Err(StoreError::MissingObject {
+        Err(failure.unwrap_or_else(|| StoreError::MissingObject {
             message: format!("object {digest} is absent"),
-        })
+        }))
     }
 
-    #[cfg(feature = "fs")]
-    fn has_origin_for(&self, digest: Digest) -> bool {
-        self.sources
-            .iter()
-            .any(|s| matches!(s, Source::Origin(h) if h.digest() == digest))
+    /// Store the object behind one origin URL. Returns what was wrong with the origin, if
+    /// anything, so that the caller can ask the next one. A failure of the store itself is an
+    /// `Err`.
+    #[cfg(all(feature = "fs", feature = "http"))]
+    fn fetch_origin(
+        &self,
+        digest: &[u8; DIGEST_SIZE],
+        hint: &OriginHint,
+    ) -> Result<Option<StoreError>> {
+        /// Remembers the error that ended a response body, which tells it apart from an
+        /// error of the local disk.
+        struct Body {
+            response: crate::http::FetchedResponse,
+            /// Bytes that may still arrive.
+            left: u64,
+            error: Option<BodyError>,
+        }
+
+        enum BodyError {
+            Broken(String),
+            TooLong,
+        }
+
+        impl std::io::Read for Body {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let read = self.response.read(buf);
+                match &read {
+                    Ok(count) => match self.left.checked_sub(*count as u64) {
+                        Some(left) => self.left = left,
+                        None => {
+                            self.error = Some(BodyError::TooLong);
+                            return Err(std::io::Error::other("the body is too long"));
+                        }
+                    },
+                    Err(err) if err.kind() != std::io::ErrorKind::Interrupted => {
+                        self.error = Some(BodyError::Broken(err.to_string()));
+                    }
+                    Err(_) => {}
+                }
+                read
+            }
+        }
+
+        let response = match fetch_url(
+            hint.url(),
+            HttpMethod::Get,
+            hint.connect_timeout(),
+            hint.transfer_timeout(),
+            &[],
+        ) {
+            Ok(response) => response,
+            Err(err) => return Ok(Some(err)),
+        };
+        let max_len = self.engine.source_limits().origin_bytes;
+        let mut body = Body {
+            response,
+            left: max_len,
+            error: None,
+        };
+        let mut batch = self.batch()?;
+        let stored =
+            batch.put_unchunked_stream(&mut body, Some(digest), crate::objects::KIND_HINT_BLOB);
+        match stored {
+            Ok(_) => {
+                batch.commit()?;
+                Ok(None)
+            }
+            Err(err @ StoreError::Integrity { .. }) => Ok(Some(err)),
+            Err(err) => match body.error {
+                Some(BodyError::Broken(reason)) => Ok(Some(StoreError::Unreachable {
+                    status: None,
+                    message: format!("{}: body ended early: {reason}", hint.url()),
+                })),
+                Some(BodyError::TooLong) => Ok(Some(too_long_error(hint.url(), max_len))),
+                None => Err(err),
+            },
+        }
+    }
+
+    #[cfg(all(feature = "fs", not(feature = "http")))]
+    #[expect(clippy::unused_self, clippy::unnecessary_wraps)]
+    fn fetch_origin(
+        &self,
+        _digest: &[u8; DIGEST_SIZE],
+        _hint: &OriginHint,
+    ) -> Result<Option<StoreError>> {
+        Ok(Some(StoreError::Unreachable {
+            status: None,
+            message: "http support is disabled in this build".to_owned(),
+        }))
     }
 
     /// Return all indexed local object [`Digest`]s in sorted order.
@@ -1041,16 +1155,20 @@ impl Store {
         first_parent_may_touch(&self.engine, &raw_v, rel_path)
     }
 
-    /// Compute the recursive structural diff transforming `old_tree` into `new_tree`.
+    /// Compute the recursive structural diff transforming `old_tree` into `new_tree`, in path
+    /// order.
+    ///
+    /// A few objects can name a directory many times, so the result can be far larger than
+    /// the trees. [`DiffOptions::max_entries`] limits it.
     pub fn diff_trees(
         &self,
         old_tree: Option<Digest>,
         new_tree: Option<Digest>,
-        paths: Option<&[String]>,
+        options: &DiffOptions,
     ) -> Result<Vec<TreeDiffEntry>> {
         let old_raw = old_tree.map(|d| self.raw_digest(d)).transpose()?;
         let new_raw = new_tree.map(|d| self.raw_digest(d)).transpose()?;
-        diff_trees_scoped(&self.engine, old_raw.as_ref(), new_raw.as_ref(), paths)
+        diff_trees(&self.engine, old_raw.as_ref(), new_raw.as_ref(), options)
     }
 
     /// Perform a conflict-preserving algebraic 3-way merge of directory trees and commit
@@ -1060,10 +1178,10 @@ impl Store {
         base_tree: Option<Digest>,
         ours_tree: Digest,
         theirs_tree: Digest,
-        text_merge: bool,
+        options: &MergeOptions,
     ) -> Result<MergeResult> {
         let mut batch = self.batch()?;
-        let res = batch.merge_trees(base_tree, ours_tree, theirs_tree, text_merge)?;
+        let res = batch.merge_trees(base_tree, ours_tree, theirs_tree, options)?;
         batch.commit()?;
         Ok(res)
     }
@@ -1074,10 +1192,10 @@ impl Store {
         &self,
         ours_version: Digest,
         theirs_version: Digest,
-        text_merge: bool,
+        options: &MergeOptions,
     ) -> Result<MergeResult> {
         let mut batch = self.batch()?;
-        let res = batch.merge_versions(ours_version, theirs_version, text_merge)?;
+        let res = batch.merge_versions(ours_version, theirs_version, options)?;
         batch.commit()?;
         Ok(res)
     }
@@ -1133,13 +1251,8 @@ impl Store {
     // ---- Zero-copy Views (`#[cfg(feature = "fs")]`) ----
 
     #[cfg(feature = "fs")]
-    fn view_record_rel_key(view_id: &str) -> String {
-        format!("index/{VIEWS_INDEX_DIR}/{view_id}.cbor")
-    }
-
-    #[cfg(feature = "fs")]
     pub(crate) fn save_view_record(&self, rec: &ViewRecord) -> Result<()> {
-        let rel_key = Self::view_record_rel_key(rec.id());
+        let rel_key = view_record_key(rec.id());
         self.engine
             .tier()
             .put(&rel_key, &rec.encode(), false, None)?;
@@ -1149,6 +1262,11 @@ impl Store {
     /// Materialise `tree` at checkout path `at` using parallel staged zero-copy placement,
     /// record a canonical absolute path in `index/views/<id>.cbor`, and return
     /// `(View, ViewStats)`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses, before `at` exists, a malformed or used [`ViewOptions::id`], a root entry
+    /// named like the view marker, and a symlink that leads out of the view.
     #[cfg(feature = "fs")]
     pub fn view(
         &self,
@@ -1158,99 +1276,215 @@ impl Store {
     ) -> Result<(View<'_>, ViewStats)> {
         let raw_root = self.raw_digest(tree)?;
         let canon_at = canonicalize_view_target_path(at.as_ref())?;
+        if let Some(id) = opts.id.as_deref() {
+            self.check_new_view_id(id, &canon_at)?;
+        }
         let profile = opts
             .profile
             .or_else(|| self.manifest().profile())
             .unwrap_or(Profile::Portable);
-        let (marker, stats) = create_view_at(
-            &self.engine,
-            &raw_root,
-            &canon_at,
-            opts.writable,
-            profile,
-            opts.max_workers,
-            opts.id.as_deref(),
-            opts.paths.as_deref(),
-            opts.materialize_sides,
-        )?;
-        let at_str = canon_at.to_string_lossy().into_owned();
+        // The view's record is what keeps its objects, and it is written last.
+        let _lease = self.keep_during_view(raw_root)?;
+        let (marker, stats) = create_view_at(&self.engine, &raw_root, &canon_at, profile, opts)?;
         let rec = ViewRecord::new(
             marker.view_id(),
-            at_str.clone(),
+            canon_at.to_string_lossy(),
             tree,
-            opts.writable,
-            marker.paths().to_vec(),
+            marker.settings().clone(),
             marker.conflicts().clone(),
         )?;
         self.save_view_record(&rec)?;
-        for old in self.views()? {
-            if old.at() == at_str && old.id() != rec.id() {
-                self.engine
-                    .tier()
-                    .remove(&Self::view_record_rel_key(old.id()), None)?;
-            }
+        Ok((View::new(self, rec), stats))
+    }
+
+    /// Refuse a caller's view `id` that is malformed or belongs to a view elsewhere.
+    ///
+    /// The record is read by key, so an id that differs only by case also counts as in use
+    /// where the store's file system ignores case.
+    #[cfg(feature = "fs")]
+    fn check_new_view_id(&self, id: &str, at: &Path) -> Result<()> {
+        validate_view_id(id)?;
+        let Some(raw) = self.engine.tier_get_optional(&view_record_key(id))? else {
+            return Ok(());
+        };
+        let rec = ViewRecord::decode(&raw, self.algorithm())?;
+        if rec.id() == id && Path::new(rec.at()) == at {
+            return Ok(());
         }
-        Ok((View::new(self, rec, profile, opts.materialize_sides), stats))
+        Err(StoreError::format(
+            FormatErrorKind::ViewExists,
+            format!(
+                "view id {id:?} is in use by the view at {}; remove or forget that view, or \
+                 pick another id",
+                rec.at()
+            ),
+        ))
+    }
+
+    /// Refuse to open the directory `found` under `rec` while the view is still at the path
+    /// that `rec` has.
+    ///
+    /// A copy of a view directory carries the marker of the original. Every operation on the
+    /// handle would act on one of the two, and the caller cannot tell which. Without the
+    /// original the directory was moved.
+    #[cfg(feature = "fs")]
+    fn check_not_a_copy(&self, rec: &ViewRecord, found: &Path) -> Result<()> {
+        let recorded = Path::new(rec.at());
+        let original = match fs::canonicalize(recorded) {
+            Ok(original) if original != found => original,
+            Ok(_) => return Ok(()),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(());
+            }
+            Err(err) => return Err(StoreError::io("canonicalize", recorded, err)),
+        };
+        match read_view_marker(&self.engine, &original) {
+            Ok(marker) if marker.view_id() == rec.id() => Err(StoreError::format(
+                FormatErrorKind::ViewMismatch,
+                format!(
+                    "{} is a copy of view {:?}, which is at {}",
+                    found.display(),
+                    rec.id(),
+                    original.display()
+                ),
+            )),
+            Ok(_) => Ok(()),
+            Err(err) if matches!(err.code(), "view_missing" | "view_mismatch") => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Return the record of the view whose marker is in the directory `at`, and save it when
+    /// the store has none or an older one.
+    #[cfg(feature = "fs")]
+    fn record_of_marked_dir(&self, at: &Path) -> Result<ViewRecord> {
+        let id = read_view_marker(&self.engine, at)?.view_id().to_owned();
+        let saved = match self.engine.tier_get_optional(&view_record_key(&id))? {
+            Some(raw) => Some(ViewRecord::decode(&raw, self.algorithm())?),
+            None => None,
+        };
+        // An update writes the marker before the record. Read in the other order, the marker
+        // is never the older one.
+        let marker = read_view_marker(&self.engine, at)?;
+        let current = ViewRecord::new(
+            marker.view_id(),
+            at.to_string_lossy(),
+            self.to_digest(*marker.root()),
+            marker.settings().clone(),
+            marker.conflicts().clone(),
+        )?;
+        let Some(saved) = saved else {
+            // Nothing kept the objects of this view, and the new record has to.
+            let _lease = self.keep_during_view(*marker.root())?;
+            check_view_objects(&self.engine, &marker).map_err(|err| match err {
+                StoreError::MissingObject { message } => StoreError::MissingObject {
+                    message: format!(
+                        "the view at {} has no record in this store, and {message}; collect can \
+                         still store its files",
+                        at.display()
+                    ),
+                },
+                other => other,
+            })?;
+            self.save_view_record(&current)?;
+            return Ok(current);
+        };
+        check_same_view(&marker, &saved)?;
+        self.check_not_a_copy(&saved, at)?;
+        if current != saved {
+            self.save_view_record(&current)?;
+        }
+        Ok(current)
+    }
+
+    /// Keep `tree` and what it names until the returned batch is dropped.
+    ///
+    /// A sweep that started earlier is over when this returns, so an object it deleted is
+    /// absent before the view reads it, not after.
+    #[cfg(feature = "fs")]
+    pub(crate) fn keep_during_view(&self, tree: [u8; DIGEST_SIZE]) -> Result<WriteBatch<'_>> {
+        let mut lease = self.batch()?;
+        let _ = lease.record_and_verify_existing_local(tree)?;
+        Ok(lease)
     }
 
     /// Open an existing tracked [`View`] by checkout directory path or view ID.
+    ///
+    /// A view whose directory was moved is opened at its new path, which the record then
+    /// keeps. A view that has no record in this store gets one again when everything it shows
+    /// is still stored.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`FormatErrorKind::ViewMismatch`] when the directory belongs to another
+    /// store, is a copy of a view that is still in place, or does not have the settings that
+    /// were recorded, and when several views are recorded at a path that has none. Fails with
+    /// [`StoreError::MissingObject`] when the view has no record and an object it shows is no
+    /// longer stored.
     #[cfg(feature = "fs")]
     pub fn open_view(&self, id_or_path: impl AsRef<Path>) -> Result<View<'_>> {
         let p = id_or_path.as_ref();
-        let alg = self.algorithm();
-        let profile = self.manifest().profile().unwrap_or(Profile::Portable);
-
-        let marker_path = p.join(VIEW_MARKER_NAME);
-        if marker_path.is_file() {
-            let canon_p = canonicalize_view_target_path(p)?;
-            let marker = ViewMarker::decode(&read_bytes_retry(&marker_path)?)?;
-            if marker.store_id() != self.manifest().store_id() {
-                return Err(StoreError::format(
-                    FormatErrorKind::ViewMismatch,
-                    format!("view {} belongs to a different store", p.display()),
-                ));
-            }
-            let rec_key = Self::view_record_rel_key(marker.view_id());
-            let rec = if let Some(raw) = self.engine.tier_get_optional(&rec_key)? {
-                ViewRecord::decode(&raw, alg)?
-            } else {
-                ViewRecord::new(
-                    marker.view_id(),
-                    canon_p.to_string_lossy().into_owned(),
-                    self.to_digest(*marker.root()),
-                    marker.writable(),
-                    marker.paths().to_vec(),
-                    marker.conflicts().clone(),
-                )?
-            };
-            return Ok(View::new(self, rec, profile, false));
+        if has_view_marker(p) {
+            let canon_p =
+                fs::canonicalize(p).map_err(|err| StoreError::io("canonicalize", p, err))?;
+            return Ok(View::new(self, self.record_of_marked_dir(&canon_p)?));
         }
 
         let key = p.to_string_lossy();
-        if !key.contains('/')
-            && !key.contains('\\')
-            && let Some(raw) = self
-                .engine
-                .tier_get_optional(&Self::view_record_rel_key(&key))?
+        if validate_view_id(&key).is_ok()
+            && let Some(raw) = self.engine.tier_get_optional(&view_record_key(&key))?
         {
-            let rec = ViewRecord::decode(&raw, alg)?;
-            return Ok(View::new(self, rec, profile, false));
+            let rec = ViewRecord::decode(&raw, self.algorithm())?;
+            if rec.id() == key {
+                return Ok(View::new(self, rec));
+            }
         }
         let canon_opt = canonicalize_view_target_path(p)
             .ok()
             .map(|cp| cp.to_string_lossy().into_owned());
-        for rec in self.views()? {
-            if rec.at() == key
-                || rec.id() == key
-                || canon_opt.as_deref().is_some_and(|ck| rec.at() == ck)
-            {
-                return Ok(View::new(self, rec, profile, false));
-            }
+        let mut found = self.views()?;
+        found.retain(|rec| rec.at() == key || canon_opt.as_deref() == Some(rec.at()));
+        if found.len() > 1 {
+            let ids: Vec<&str> = found.iter().map(ViewRecord::id).collect();
+            return Err(StoreError::format(
+                FormatErrorKind::ViewMismatch,
+                format!(
+                    "{} is no view, and the views {} are recorded there; open one by its id",
+                    p.display(),
+                    ids.join(", ")
+                ),
+            ));
         }
-        Err(StoreError::format(
-            FormatErrorKind::ViewMissing,
-            format!("no view recorded at {}", p.display()),
-        ))
+        found.pop().map(|rec| View::new(self, rec)).ok_or_else(|| {
+            StoreError::format(
+                FormatErrorKind::ViewMissing,
+                format!("no view recorded at {}", p.display()),
+            )
+        })
+    }
+
+    /// Delete the record of view `id` and return whether there was one.
+    ///
+    /// The directory of the view stays as it is. Its objects are no longer kept, so the next
+    /// [`Store::sweep`] can delete them. Use this for a view in
+    /// [`SweepReport::missing_views`] that is gone for good, and [`View::remove`] to delete a
+    /// view with its directory.
+    #[cfg(feature = "fs")]
+    pub fn forget_view(&self, id: &str) -> Result<bool> {
+        validate_view_id(id)?;
+        let key = view_record_key(id);
+        // Not a read of the key: where case is ignored, that also finds another id.
+        let records = self.engine.tier().list("index/views/", None)?;
+        if !records.iter().any(|meta| meta.key() == key) {
+            return Ok(false);
+        }
+        self.engine.tier().remove(&key, None)?;
+        Ok(true)
     }
 
     /// List all tracked [`ViewRecord`]s recorded under `index/views/*.cbor`.
@@ -1288,8 +1522,31 @@ impl Store {
         prefetch(&self.engine, &raw, paths)
     }
 
-    /// Reclaim recoverable local cache copies of `digest` under `scope`, returning
-    /// `Ok(true)` if any local file or packed entry was removed.
+    /// Remove local copies of `digest` that another copy can replace, returning `Ok(true)` if
+    /// any local file or packed entry was removed.
+    ///
+    /// Before it removes anything, this asks the configured sources whether one of them has
+    /// the object now:
+    ///
+    /// - A copy in a pack of the source is read and verified.
+    /// - A loose copy in the source only has to have the right size. Its bytes are not read,
+    ///   so a source that damaged the file without changing its length goes unnoticed.
+    /// - A source that does not answer, denies the request, or has a `strongroom.cbor` that
+    ///   cannot be read does not count.
+    ///
+    /// With [`EvictScope::LooseOnly`] a copy in a local pack is enough, if it can be read and
+    /// verified. Without another copy nothing is removed and the result is `Ok(false)`.
+    ///
+    /// Nothing keeps the source from deleting its copy afterwards, so evict only what the
+    /// source will keep, for example because a ref there needs it.
+    ///
+    /// Many evictions in a row read the listing of a source about once in 5 seconds and not
+    /// once for each object. An object that a source with such a recent listing received
+    /// since then can therefore be kept.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `digest` is erased, and if a source is this store.
     pub fn evict(&self, digest: Digest, scope: EvictScope) -> Result<bool> {
         let raw = self.raw_digest(digest)?;
         self.engine.evict(&raw, scope)

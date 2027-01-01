@@ -23,5 +23,19 @@ Pack entries carry one of four encoding codes:
   untrusted wire packs cannot trigger `128 MiB` (`windowLog = 27`) per-frame
   allocations.
 
-Readers reuse thread-local `zstd` decompression contexts and cache decoded
-dictionaries keyed by SHA-256 of their bytes.
+## Window Bounds for `zstd` and `zstd-dict`
+
+Writers use a window of at most `16 MiB` (`WindowLog = 24`) at every level, because
+the pure-Rust decoder refuses larger ones. This changes levels `20` to `22`
+only, whose default window is larger.
+
+## Dictionaries
+
+A `zstd-dict` base that is at least 8 bytes long and starts with the magic
+`37 A4 30 EC` is a formatted dictionary, and readers refuse a malformed one with
+`compression_error`. Any other base is raw content.
+
+Each call creates its own zstd context. Compiled dictionaries are cached for the
+process by the SHA-256 of their bytes, and encoder dictionaries by their level
+too. Each of the two caches keeps at most `32` dictionaries and `16 MiB`, and
+drops the one that was used longest ago.

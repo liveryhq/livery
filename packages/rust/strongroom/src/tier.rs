@@ -31,11 +31,70 @@ use crate::policy::DurabilityMode;
 pub const DEFAULT_COALESCE_GAP: u64 = 4096;
 /// Default connect timeout (`3` seconds) for [`HttpSource`] and [`OriginHint`].
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-/// Default transfer timeout (`60` seconds) for [`HttpSource`] and [`OriginHint`].
+/// Default transfer timeout (`60` seconds) for [`HttpSource`] and [`OriginHint`]: the longest
+/// wait for a response, and then for the next bytes of its body.
 pub const DEFAULT_TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Operations and filesystem semantics supported by a [`Tier`].
+/// Default for [`SourceLimits::object_bytes`] and `HttpTierOptions::max_body_bytes` (`4 GiB`,
+/// or `512 MiB` on 32-bit targets).
+pub const DEFAULT_MAX_SOURCE_OBJECT_BYTES: u64 = if cfg!(target_pointer_width = "32") {
+    512 << 20
+} else {
+    4 << 30
+};
+/// Default for [`SourceLimits::index_bytes`] (`1 GiB`, or `256 MiB` on 32-bit targets).
+pub const DEFAULT_MAX_SOURCE_INDEX_BYTES: u64 = if cfg!(target_pointer_width = "32") {
+    256 << 20
+} else {
+    1 << 30
+};
+/// Default for [`SourceLimits::origin_bytes`] (`64 GiB`).
+pub const DEFAULT_MAX_ORIGIN_BYTES: u64 = 64 << 30;
+
+/// Most bytes that a store accepts from its sources in one reply.
+///
+/// A source decides how much it sends, so each limit holds while the reply arrives. What a
+/// range or a pack entry may take follows from the index of the pack and from
+/// [`StoreOptions::max_pack_entry_bytes`], and a `strongroom.cbor` may have 64 KiB.
+///
+/// [`StoreOptions::max_pack_entry_bytes`]: crate::StoreOptions::max_pack_entry_bytes
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct SourceLimits {
+    /// Largest loose object read from a [`Source`] or an extra tier. Such an object is read
+    /// into memory as a whole.
+    pub object_bytes: u64,
+    /// Largest `listing.cbor` and largest pack index (`.idx`). A pack index has 56 bytes for
+    /// each object, and a listing about 150 bytes for each pack and 34 for each loose object.
+    pub index_bytes: u64,
+    /// Largest object written to disk from an [`OriginHint`] URL.
+    pub origin_bytes: u64,
+}
+
+impl Default for SourceLimits {
+    fn default() -> Self {
+        Self {
+            object_bytes: DEFAULT_MAX_SOURCE_OBJECT_BYTES,
+            index_bytes: DEFAULT_MAX_SOURCE_INDEX_BYTES,
+            origin_bytes: DEFAULT_MAX_ORIGIN_BYTES,
+        }
+    }
+}
+
+/// The error for a reply that passes its limit.
+pub(crate) fn too_long_error(what: &str, max_len: u64) -> StoreError {
+    StoreError::format(
+        FormatErrorKind::OutOfRange,
+        format!("{what} is longer than the limit of {max_len} bytes"),
+    )
+}
+
+/// Operations and filesystem semantics supported by a [`Tier`].
+///
+/// Other crates start from [`TierCapabilities::default`], which supports every operation on a
+/// local medium, and set the fields that differ.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct TierCapabilities {
     /// Supports random-offset `get_range` / `get_ranges` reads.
     pub random_read: bool,
@@ -47,7 +106,8 @@ pub struct TierCapabilities {
     pub list_prefix: bool,
     /// Objects reside on a directly addressable local filesystem path.
     pub local_path: bool,
-    /// Underlying storage is remote or network-mounted.
+    /// Underlying storage is remote or network-mounted. Opening a store asks such a source
+    /// for nothing.
     pub network_fs: bool,
 }
 
@@ -66,9 +126,26 @@ impl Default for TierCapabilities {
 
 /// Opaque authorization headers threaded through tier operations and stripped on
 /// cross-origin redirects.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+///
+/// `Debug` shows the header names and hides the values.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct Grant {
     headers: Vec<(String, String)>,
+}
+
+impl fmt::Debug for Grant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Redacted;
+        impl fmt::Debug for Redacted {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("<redacted>")
+            }
+        }
+        f.write_str("Grant ")?;
+        f.debug_map()
+            .entries(self.headers.iter().map(|(name, _)| (name, Redacted)))
+            .finish()
+    }
 }
 
 impl Grant {
@@ -128,6 +205,7 @@ impl ObjectMeta {
 /// Fill behavior when a read hits a [`FolderSource`] (`#[cfg(feature = "fs")]`).
 #[cfg(feature = "fs")]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FillPolicy {
     /// Land a verified copy of the object into the local store (`"copy"`).
     #[default]
@@ -213,7 +291,7 @@ impl FolderSource {
     }
 }
 
-/// HTTP base URL serving a Strongroom `layout = 1` directory over static HTTP/HTTPS.
+/// HTTP base URL that serves the files of a store over static HTTP/HTTPS.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HttpSource {
     base_url: String,
@@ -229,6 +307,9 @@ impl HttpSource {
     }
 
     /// Construct and validate an [`HttpSource`] with explicit connect and transfer timeouts.
+    ///
+    /// `transfer_timeout` is the longest wait for a response, and then for the next bytes of
+    /// its body. It does not limit how long a whole body takes.
     pub fn with_timeouts(
         base_url: impl Into<String>,
         connect_timeout: Duration,
@@ -255,7 +336,7 @@ impl HttpSource {
         self.connect_timeout
     }
 
-    /// Return the per-read transfer timeout.
+    /// Return the longest wait for a response, and then for the next bytes of its body.
     #[inline]
     pub const fn transfer_timeout(&self) -> Duration {
         self.transfer_timeout
@@ -294,6 +375,9 @@ impl OriginHint {
     }
 
     /// Construct and validate an [`OriginHint`] with explicit connect and transfer timeouts.
+    ///
+    /// `transfer_timeout` is the longest wait for a response, and then for the next bytes of
+    /// its body. It does not limit how long a whole body takes.
     pub fn with_timeouts(
         digest: Digest,
         url: impl Into<String>,
@@ -328,7 +412,7 @@ impl OriginHint {
         self.connect_timeout
     }
 
-    /// Return the per-read transfer timeout.
+    /// Return the longest wait for a response, and then for the next bytes of its body.
     #[inline]
     pub const fn transfer_timeout(&self) -> Duration {
         self.transfer_timeout
@@ -342,6 +426,7 @@ impl OriginHint {
 
 /// Configured read-through or explicit fetch source attached to a `Store`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Source {
     /// Local or shared folder in Strongroom layout (`#[cfg(feature = "fs")]`).
     #[cfg(feature = "fs")]
@@ -692,6 +777,19 @@ pub trait Tier: Send + Sync {
     /// Fetch the complete byte payload of `key`.
     fn get(&self, key: &str, grant: Option<&Grant>) -> Result<Vec<u8>>;
 
+    /// Fetch the complete byte payload of `key`, and fail with the code `out_of_range` if it
+    /// is longer than `max_len`.
+    ///
+    /// The default checks the length after [`Tier::get`] has read everything. A tier that
+    /// reads from a place it does not trust overrides this and stops at the limit.
+    fn get_at_most(&self, key: &str, max_len: u64, grant: Option<&Grant>) -> Result<Vec<u8>> {
+        let data = self.get(key, grant)?;
+        if data.len() as u64 > max_len {
+            return Err(too_long_error(&format!("object {key:?}"), max_len));
+        }
+        Ok(data)
+    }
+
     /// Fetch `length` bytes starting at `offset` inside `key`.
     fn get_range(
         &self,
@@ -835,7 +933,12 @@ impl LocalTier {
     /// When `if_none_match` is `true` and `key` already exists with matching byte length,
     /// unlinks `src_staging` and returns `Ok(false)`. If `key` exists with a different
     /// (truncated/corrupt) byte length, replaces it atomically and returns `Ok(true)`.
-    pub fn place_file(&self, src_staging: &Path, key: &str, if_none_match: bool) -> Result<bool> {
+    pub(crate) fn place_file(
+        &self,
+        src_staging: &Path,
+        key: &str,
+        if_none_match: bool,
+    ) -> Result<bool> {
         let _guard = self.write_lock.lock().expect("local tier write mutex");
         let target = self.target(key)?;
         let parent = target
@@ -922,6 +1025,13 @@ impl Tier for LocalTier {
     fn get(&self, key: &str, _grant: Option<&Grant>) -> Result<Vec<u8>> {
         let target = self.target(key)?;
         read_bytes_retry(&target).map_err(|err| map_missing_os_err(key, err))
+    }
+
+    fn get_at_most(&self, key: &str, max_len: u64, grant: Option<&Grant>) -> Result<Vec<u8>> {
+        if self.head(key, grant)?.size() > max_len {
+            return Err(too_long_error(&format!("object {key:?}"), max_len));
+        }
+        self.get(key, grant)
     }
 
     fn get_range(
@@ -1070,6 +1180,7 @@ impl Tier for LocalTier {
 /// Unseeded read or byte-range hole miss captured by [`MemoryTier::take_missing_reads`]
 /// during a Sans-IO replay step.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct TierReadRequest {
     /// Slash-separated tier object key that missed.
     pub key: String,

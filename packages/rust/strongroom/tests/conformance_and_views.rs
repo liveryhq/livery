@@ -18,13 +18,12 @@ use livery_cbor::Value;
 use livery_os::{LockFile, LockOptions, remove_sealed_all};
 use livery_strongroom::{
     Algorithm, Annotation, AnnotationRule, CollectOptions, ConflictTerm, DEFAULT_MIN_SAVINGS_PCT,
-    DEFAULT_PACK_TARGET, DEFAULT_PACK_THRESHOLD, DEFAULT_ZSTD_LEVEL, DiffKind, Digest, DirKind,
-    DiskEntryKind, DurabilityMode, EntryKind, ExportOptions, FillPolicy, FilterDecision,
-    FolderSource, GlobWalkFilter, HistoryMode, MapKind, MergeMode, MutationMode, Namespace,
-    NamespaceConfig, ObjectState, PACK_FLAG_THIN, Profile, QuarantinedPath, RefCommitOptions,
-    RefExpect, SimplifiedConflict, Source, StatusOptions, StoragePolicy, Store, StoreOptions,
-    SweepOptions, Tree, TreeEntry, TreeRef, Version, ViewOptions, WalkFilter,
-    simplify_conflict_terms,
+    DEFAULT_PACK_TARGET, DEFAULT_PACK_THRESHOLD, DEFAULT_ZSTD_LEVEL, DiffKind, DiffOptions, Digest,
+    DirKind, DiskEntryKind, DurabilityMode, EntryKind, ExportOptions, FillPolicy, FilterDecision,
+    FolderSource, GlobWalkFilter, HistoryMode, MapKind, MergeMode, MergeOptions, MutationMode,
+    Namespace, NamespaceConfig, ObjectState, PACK_FLAG_THIN, Profile, RefCommitOptions, RefExpect,
+    SimplifiedConflict, Source, StatusOptions, StoragePolicy, Store, StoreOptions, SweepOptions,
+    Tree, TreeEntry, TreeRef, Version, ViewOptions, WalkFilter, simplify_conflict_terms,
 };
 use serde_json::Value as JsonValue;
 
@@ -229,7 +228,11 @@ fn merge_and_diff_golden_vectors() {
         assert_eq!(new_col.kind, DirKind::Large);
 
         let diffs = store
-            .diff_trees(Some(old_col.digest), Some(new_col.digest), None)
+            .diff_trees(
+                Some(old_col.digest),
+                Some(new_col.digest),
+                &DiffOptions::default(),
+            )
             .expect("diff_trees");
         assert!(
             diffs
@@ -264,7 +267,12 @@ fn merge_and_diff_golden_vectors() {
         let text_merge = mc["text_merge"].as_bool().expect("text_merge");
 
         let report = store
-            .merge_trees(base_root, ours_root, theirs_root, text_merge)
+            .merge_trees(
+                base_root,
+                ours_root,
+                theirs_root,
+                &MergeOptions::new().with_text_merge(text_merge),
+            )
             .unwrap_or_else(|e| panic!("merge case {name} failed: {e}"));
 
         let expected_conflicts: Vec<String> = mc["conflicts"]
@@ -1054,7 +1062,12 @@ fn thin_packs_dag_bloom_frontier_and_lockstep_walk_filter_quarantine() {
 
     let mut b_merge = sender.batch().unwrap();
     let merged_tree = b_merge
-        .merge_trees(Some(t_v1.digest), t_v2.digest, t_side.digest, true)
+        .merge_trees(
+            Some(t_v1.digest),
+            t_v2.digest,
+            t_side.digest,
+            &MergeOptions::new().with_text_merge(true),
+        )
         .unwrap();
     assert!(merged_tree.conflicts.is_empty());
     let receipt_d = b_merge.put(b"signed-merge-receipt").unwrap();
@@ -1198,17 +1211,16 @@ fn thin_packs_dag_bloom_frontier_and_lockstep_walk_filter_quarantine() {
         "ignored untracked node_modules/ must prune before enter_dir/readdir, entered: {:?}",
         rec_filter.entered
     );
+    let quarantined: Vec<_> = st
+        .quarantined
+        .iter()
+        .map(|q| (q.path.as_str(), q.reason.as_str()))
+        .collect();
     assert_eq!(
-        st.quarantined,
-        vec![
-            QuarantinedPath {
-                path: ".env.secret".to_owned(),
-                reason: "secret file pattern".to_owned(),
-            },
-            QuarantinedPath {
-                path: "dump.core".to_owned(),
-                reason: "exceeds 100-byte cap".to_owned(),
-            },
+        quarantined,
+        [
+            (".env.secret", "secret file pattern"),
+            ("dump.core", "exceeds 100-byte cap"),
         ]
     );
 

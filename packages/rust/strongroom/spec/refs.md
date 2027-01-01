@@ -60,7 +60,7 @@ on metadata-carrying refs.
   `Version.tree` and `attachments` with `parents = [current_head]` (or `[]` when
   empty) under `refs/<namespace>.lock`.
 - `Store::merge_base(v1, v2)` and `monotone` fast-forward checks traverse
-  `index/dag` (`SRDAG\x00\x01`, [dag.md](dag.md)) via a `(generation, row_id)`
+  `index/dag` (`SRDAG\x00\x00\x01`, [dag.md](dag.md)) via a `(generation, row_id)`
   max-heap priority queue (disabling generation-floor cutoffs whenever a
   `generation == 0` `DAG_FLAG_SHALLOW_BOUNDARY` node sits on the active frontier
   and respecting `index/pruned/*.cbor` cuts, falling back to `SRV1` CBOR reads

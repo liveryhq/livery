@@ -45,6 +45,7 @@ const _: () = assert!(is_canonical_key_order(&[
 
 /// Mutation rule governing ref updates inside a namespace.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MutationMode {
     /// Ref key may be bound once; rebinding to a different digest is refused.
     WriteOnce,
@@ -100,6 +101,7 @@ impl FromStr for MutationMode {
 
 /// Merge strategy applied when concurrent ref updates race on a namespace.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MergeMode {
     /// Last-writer-wins over the namespace `ProllyMap`.
     Lww,
@@ -155,6 +157,7 @@ impl FromStr for MergeMode {
 
 /// Version-history retention policy for a namespace.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum HistoryMode {
     /// Keep the full `SRV1` parent DAG.
     #[default]
@@ -210,6 +213,7 @@ impl FromStr for HistoryMode {
 
 /// Flush and fsync durability policy applied on store writes.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DurabilityMode {
     /// Full hardware flush (`F_FULLFSYNC` on macOS, `fsync` + parent dir sync elsewhere).
     #[default]

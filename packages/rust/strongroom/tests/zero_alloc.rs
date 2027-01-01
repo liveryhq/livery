@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use livery_cbor::Value;
+use livery_strongroom::internals::ProllyNodeRef;
 use livery_strongroom::{
-    Algorithm, EntryKind, MapKind, MemoryTier, Profile, ProllyNodeRef, Store, StoreOptions, Tree,
-    TreeEntry, TreeRef,
+    Algorithm, EntryKind, MapKind, MemoryTier, Profile, Store, StoreOptions, Tree, TreeEntry,
+    TreeRef,
 };
 
 struct CountingAlloc;

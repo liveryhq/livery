@@ -13,7 +13,7 @@ use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::Profile;
 use crate::objects::ObjectEngine;
 use crate::prolly::{
-    MapKind, ProllyChild, ProllyInternal, ProllyLeaf, ProllyNode, ProllyNodeRef,
+    MapKind, ProllyChild, ProllyChildRef, ProllyInternal, ProllyLeaf, ProllyNode, ProllyNodeRef,
     decode_prolly_node, is_prolly_boundary,
 };
 use crate::tree::{EntryKind, MAX_FLAT_TREE_ENTRIES, Tree, TreeEntry};
@@ -118,6 +118,7 @@ impl BlockStore for MemoryBlockStore {
 /// [`WriteBatch::edit_map`](crate::WriteBatch::edit_map) or
 /// [`Map::edit`](crate::Map::edit).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum MapMutation {
     /// Insert or overwrite `key` with `value`.
     Set {
@@ -158,6 +159,7 @@ impl MapMutation {
 
 /// Classification of a key-level difference between two maps or directory trees.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DiffKind {
     /// Key was absent in the old map/tree and added in the new one.
     Added,
@@ -208,6 +210,7 @@ impl FromStr for DiffKind {
 
 /// One key-level difference returned by [`Map::diff`](crate::Map::diff).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct DiffEntry {
     /// Raw map key bytes.
     pub key: Vec<u8>,
@@ -240,9 +243,169 @@ fn encoded_pair_bytes(key: &[u8], val: &Value) -> u64 {
     (key.len() + val_len) as u64
 }
 
-fn load_node(store: &dyn BlockStore, digest: &[u8; DIGEST_SIZE]) -> Result<ProllyNode> {
-    let raw = store.get_block(digest)?;
-    decode_prolly_node(&raw)
+/// Deepest chain of maps nested as values of other maps that a `map-union` merge follows.
+const MAX_NESTED_MAP_DEPTH: usize = 32;
+
+/// Add two entry counts or byte totals that untrusted nodes state.
+fn add_totals(left: u64, right: u64) -> Result<u64> {
+    left.checked_add(right).ok_or_else(|| {
+        StoreError::format(
+            FormatErrorKind::OutOfRange,
+            "prolly subtree totals add up to more than 64 bits",
+        )
+    })
+}
+
+/// Return the `(entry count, byte total)` that `view` holds or states for its children.
+fn node_totals(view: &ProllyNodeRef<'_>) -> Result<(u64, u64)> {
+    let mut count = 0u64;
+    let mut bytes = 0u64;
+    for (k, v) in view.iter_leaf() {
+        count += 1;
+        bytes += (k.len() + v.len()) as u64;
+    }
+    for ch in view.iter_children() {
+        count = add_totals(count, ch.subtree_count)?;
+        bytes = add_totals(bytes, ch.subtree_bytes)?;
+    }
+    Ok((count, bytes))
+}
+
+/// What a parent node states about one of its children.
+#[derive(Clone, Debug)]
+struct ChildClaim {
+    digest: [u8; DIGEST_SIZE],
+    map_kind: MapKind,
+    level: u8,
+    /// Every key below the child sorts after this key. `None` on the leftmost path.
+    after: Option<Vec<u8>>,
+    max_key: Vec<u8>,
+    count: u64,
+    bytes: u64,
+}
+
+impl ChildClaim {
+    /// Record what the internal node `parent` states about `child`, whose keys sort after
+    /// `after`.
+    fn new(parent: &ProllyNodeRef<'_>, child: &ProllyChildRef<'_>, after: Option<&[u8]>) -> Self {
+        Self {
+            digest: *child.child,
+            map_kind: parent.map_kind(),
+            level: parent.level() - 1,
+            after: after.map(<[u8]>::to_vec),
+            max_key: child.max_key.to_vec(),
+            count: child.subtree_count,
+            bytes: child.subtree_bytes,
+        }
+    }
+
+    /// Record what `parent` states about each of its children, given that every key of
+    /// `parent` sorts after `after`.
+    fn all_of(parent: &ProllyNodeRef<'_>, after: Option<&[u8]>) -> Vec<Self> {
+        let mut out = Vec::with_capacity(parent.len());
+        let mut after = after;
+        for child in parent.iter_children() {
+            out.push(Self::new(parent, &child, after));
+            after = Some(child.max_key);
+        }
+        out
+    }
+
+    /// Refuse `node` unless it is what the parent states.
+    fn check(&self, node: &ProllyNodeRef<'_>) -> Result<()> {
+        if node.map_kind() != self.map_kind {
+            return Err(StoreError::format(
+                FormatErrorKind::InvalidFormat,
+                format!(
+                    "prolly child {} has map_kind {}, its parent has {}",
+                    hex_encode(&self.digest),
+                    node.map_kind(),
+                    self.map_kind
+                ),
+            ));
+        }
+        if node.level() != self.level {
+            return Err(StoreError::format(
+                FormatErrorKind::InvalidFormat,
+                format!(
+                    "prolly child {} has level {}, one below its parent is {}",
+                    hex_encode(&self.digest),
+                    node.level(),
+                    self.level
+                ),
+            ));
+        }
+        let mut first: Option<&[u8]> = None;
+        let mut last: Option<&[u8]> = None;
+        let keys = node
+            .iter_leaf()
+            .map(|(k, _)| k)
+            .chain(node.iter_children().map(|ch| ch.max_key));
+        for key in keys {
+            first = first.or(Some(key));
+            last = Some(key);
+        }
+        let starts_in_range = match (first, self.after.as_deref()) {
+            (Some(f), Some(after)) => f > after,
+            _ => true,
+        };
+        if last != Some(self.max_key.as_slice()) || !starts_in_range {
+            return Err(StoreError::format(
+                FormatErrorKind::InvalidKey,
+                format!(
+                    "prolly child {} holds keys outside the range its parent states",
+                    hex_encode(&self.digest)
+                ),
+            ));
+        }
+        let (count, bytes) = node_totals(node)?;
+        if count != self.count || bytes != self.bytes {
+            return Err(StoreError::format(
+                FormatErrorKind::SizeMismatch,
+                format!(
+                    "prolly child {} holds {count} entries in {bytes} bytes, its parent states \
+                     {} in {}",
+                    hex_encode(&self.digest),
+                    self.count,
+                    self.bytes
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A node to visit: a root, or a child with what its parent states about it.
+#[derive(Clone, Debug)]
+enum NodeAt {
+    Root([u8; DIGEST_SIZE]),
+    Child(ChildClaim),
+}
+
+impl NodeAt {
+    const fn digest(&self) -> &[u8; DIGEST_SIZE] {
+        match self {
+            Self::Root(digest) => digest,
+            Self::Child(claim) => &claim.digest,
+        }
+    }
+
+    /// Return the key that every key below this node sorts after.
+    fn after(&self) -> Option<&[u8]> {
+        match self {
+            Self::Root(_) => None,
+            Self::Child(claim) => claim.after.as_deref(),
+        }
+    }
+
+    /// Validate `raw` and check it against what the parent states.
+    fn open<'r>(&self, raw: &'r [u8]) -> Result<ProllyNodeRef<'r>> {
+        let view = ProllyNodeRef::new(raw)?;
+        if let Self::Child(claim) = self {
+            claim.check(&view)?;
+        }
+        Ok(view)
+    }
 }
 
 pub(crate) fn prolly_empty_root(
@@ -306,8 +469,8 @@ fn build_internal_levels(
 
         for ch in children {
             let is_bound = is_prolly_boundary(level, ch.max_key(), mask);
-            group_count += ch.subtree_count();
-            group_bytes += ch.subtree_bytes();
+            group_count = add_totals(group_count, ch.subtree_count())?;
+            group_bytes = add_totals(group_bytes, ch.subtree_bytes())?;
             group.push(ch);
             if is_bound {
                 let max_key = group.last().expect("non-empty group").max_key().to_vec();
@@ -352,41 +515,28 @@ pub(crate) fn prolly_build_from_sorted(
 
 /// Return `(entry_count, byte_total, root_map_kind)` for an `SRP1` root in `O(1)` root
 /// block read.
+///
+/// The totals are the ones the root states. A walk checks them against the nodes it visits.
 pub(crate) fn prolly_stats(
     store: &dyn BlockStore,
     root: &[u8; DIGEST_SIZE],
 ) -> Result<(u64, u64, MapKind)> {
     let raw = store.get_block(root)?;
     let view = ProllyNodeRef::new(&raw)?;
-    let mk = view.map_kind();
-    if view.level() == 0 {
-        let mut bytes = 0u64;
-        for (k, v) in view.iter_leaf() {
-            bytes += (k.len() + v.len()) as u64;
-        }
-        Ok((view.len() as u64, bytes, mk))
-    } else {
-        let mut count = 0u64;
-        let mut bytes = 0u64;
-        for ch in view.iter_children() {
-            count += ch.subtree_count;
-            bytes += ch.subtree_bytes;
-        }
-        Ok((count, bytes, mk))
-    }
+    let (count, bytes) = node_totals(&view)?;
+    Ok((count, bytes, view.map_kind()))
 }
 
-/// Look up `key` in `O(log N)` block reads using zero-allocation [`ProllyNodeRef`] node
-/// scans.
+/// Look up `key` in `O(log N)` block reads.
 pub(crate) fn prolly_get(
     store: &dyn BlockStore,
     root: &[u8; DIGEST_SIZE],
     key: &[u8],
 ) -> Result<Option<Value>> {
-    let mut cur = *root;
+    let mut cur = NodeAt::Root(*root);
     loop {
-        let raw = store.get_block(&cur)?;
-        let view = ProllyNodeRef::new(&raw)?;
+        let raw = store.get_block(cur.digest())?;
+        let view = cur.open(&raw)?;
         if view.level() == 0 {
             let Some(val_raw) = view.lookup_leaf(key) else {
                 return Ok(None);
@@ -394,54 +544,53 @@ pub(crate) fn prolly_get(
             let val = livery_cbor::decode(val_raw).expect("pre-validated prolly leaf value");
             return Ok(Some(val));
         }
-        let Some(child) = view.lookup_child(key) else {
+        let mut after = cur.after();
+        let mut found = None;
+        for child in view.iter_children() {
+            if child.max_key >= key {
+                found = Some(ChildClaim::new(&view, &child, after));
+                break;
+            }
+            after = Some(child.max_key);
+        }
+        let Some(next) = found else {
             return Ok(None);
         };
-        cur = *child.child;
+        cur = NodeAt::Child(next);
     }
 }
 
+/// Append every `(key, value)` pair in `[start, end)` below `nodes`, which are in key order.
 fn collect_range(
     store: &dyn BlockStore,
-    node_digest: &[u8; DIGEST_SIZE],
+    nodes: Vec<NodeAt>,
     start: Option<&[u8]>,
     end: Option<&[u8]>,
     out: &mut Vec<(Vec<u8>, Value)>,
 ) -> Result<()> {
-    let raw = store.get_block(node_digest)?;
-    let view = ProllyNodeRef::new(&raw)?;
-    if view.level() == 0 {
+    let mut stack = nodes;
+    stack.reverse();
+    while let Some(node) = stack.pop() {
+        if let (Some(e), Some(after)) = (end, node.after())
+            && after >= e
+        {
+            break;
+        }
+        let raw = store.get_block(node.digest())?;
+        let view = node.open(&raw)?;
         for (k, v_raw) in view.iter_leaf() {
-            if let Some(s) = start
-                && k < s
-            {
+            if start.is_some_and(|s| k < s) {
                 continue;
             }
-            if let Some(e) = end
-                && k >= e
-            {
+            if end.is_some_and(|e| k >= e) {
                 break;
             }
             let val = livery_cbor::decode(v_raw).expect("pre-validated prolly leaf value");
             out.push((k.to_vec(), val));
         }
-        return Ok(());
-    }
-    let mut prev_max: Option<&[u8]> = None;
-    for ch in view.iter_children() {
-        if let Some(s) = start
-            && ch.max_key < s
-        {
-            prev_max = Some(ch.max_key);
-            continue;
-        }
-        if let (Some(e), Some(pm)) = (end, prev_max)
-            && pm >= e
-        {
-            break;
-        }
-        collect_range(store, ch.child, start, end, out)?;
-        prev_max = Some(ch.max_key);
+        let mut children = ChildClaim::all_of(&view, node.after());
+        children.retain(|ch| start.is_none_or(|s| ch.max_key.as_slice() >= s));
+        stack.extend(children.into_iter().rev().map(NodeAt::Child));
     }
     Ok(())
 }
@@ -459,7 +608,7 @@ pub(crate) fn prolly_range(
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    collect_range(store, root, start, end, &mut out)?;
+    collect_range(store, vec![NodeAt::Root(*root)], start, end, &mut out)?;
     Ok(out)
 }
 
@@ -470,10 +619,10 @@ pub(crate) fn prolly_rank(
     root: &[u8; DIGEST_SIZE],
     mut index: u64,
 ) -> Result<Option<(Vec<u8>, Value)>> {
-    let mut cur = *root;
+    let mut cur = NodeAt::Root(*root);
     loop {
-        let raw = store.get_block(&cur)?;
-        let view = ProllyNodeRef::new(&raw)?;
+        let raw = store.get_block(cur.digest())?;
+        let view = cur.open(&raw)?;
         if view.level() == 0 {
             let idx_usize = usize::try_from(index).unwrap_or(usize::MAX);
             let Some((k, v_raw)) = view.iter_leaf().nth(idx_usize) else {
@@ -482,18 +631,20 @@ pub(crate) fn prolly_rank(
             let val = livery_cbor::decode(v_raw).expect("pre-validated prolly leaf value");
             return Ok(Some((k.to_vec(), val)));
         }
-        let mut found_child = None;
+        let mut after = cur.after();
+        let mut found = None;
         for ch in view.iter_children() {
             if index < ch.subtree_count {
-                found_child = Some(*ch.child);
+                found = Some(ChildClaim::new(&view, &ch, after));
                 break;
             }
             index -= ch.subtree_count;
+            after = Some(ch.max_key);
         }
-        let Some(next) = found_child else {
+        let Some(next) = found else {
             return Ok(None);
         };
-        cur = next;
+        cur = NodeAt::Child(next);
     }
 }
 
@@ -511,7 +662,7 @@ pub(crate) fn prolly_verify_tree(
         digest: &[u8; DIGEST_SIZE],
         expected_kind: Option<MapKind>,
     ) -> Result<VerifiedSubtree> {
-        let node = load_node(store, digest)?;
+        let node = decode_prolly_node(&store.get_block(digest)?)?;
         let mk = node.map_kind();
         if let Some(exp) = expected_kind
             && mk != exp
@@ -555,8 +706,8 @@ pub(crate) fn prolly_verify_tree(
                             "prolly child max_key disagrees with child node maximum key",
                         ));
                     }
-                    total_c += c_cnt;
-                    total_b += c_bytes;
+                    total_c = add_totals(total_c, c_cnt)?;
+                    total_b = add_totals(total_b, c_bytes)?;
                     last_max = Some(ch.max_key().to_vec());
                 }
                 Ok((total_c, total_b, last_max, mk, lvl))
@@ -626,146 +777,218 @@ fn flush_internal_group(
         .expect("non-empty internal group")
         .max_key()
         .to_vec();
-    let count: u64 = grp.iter().map(ProllyChild::subtree_count).sum();
-    let bytes: u64 = grp.iter().map(ProllyChild::subtree_bytes).sum();
+    let mut count = 0u64;
+    let mut bytes = 0u64;
+    for child in &grp {
+        count = add_totals(count, child.subtree_count())?;
+        bytes = add_totals(bytes, child.subtree_bytes())?;
+    }
     let node = ProllyInternal::new(map_kind, level, grp)?;
     let digest = store.put_block(&node.encode())?;
     ProllyChild::new(max_key, digest, count, bytes)
 }
 
-fn mutate_subtree(
+/// Merge `muts` and the carried left neighbour into one leaf, returning the leaves it
+/// becomes.
+fn mutate_leaf(
     store: &mut dyn BlockStore,
-    node_digest: &[u8; DIGEST_SIZE],
+    leaf: &ProllyLeaf,
     map_kind: MapKind,
     muts: &[(&[u8], Option<&Value>)],
     mask: u32,
     carries: &mut SeamCarries,
     is_tree_rightmost: bool,
-) -> Result<(u8, Vec<ProllyChild>)> {
-    let node = load_node(store, node_digest)?;
-    if node.map_kind() != map_kind {
-        return Err(StoreError::format(
-            FormatErrorKind::InvalidFormat,
-            format!(
-                "prolly root map_kind {} does not match requested {}",
-                node.map_kind(),
-                map_kind
-            ),
-        ));
-    }
-    match node {
-        ProllyNode::Leaf(leaf) => {
-            let mut combined = std::mem::take(&mut carries.leaves);
-            combined.extend_from_slice(leaf.entries());
+) -> Result<Vec<ProllyChild>> {
+    let mut combined = std::mem::take(&mut carries.leaves);
+    combined.extend_from_slice(leaf.entries());
 
-            let mut merged: Vec<(Vec<u8>, Value)> = Vec::with_capacity(combined.len() + muts.len());
-            let mut i = 0usize;
-            let mut j = 0usize;
-            while i < combined.len() && j < muts.len() {
-                match combined[i].0.as_slice().cmp(muts[j].0) {
-                    std::cmp::Ordering::Less => {
-                        merged.push(combined[i].clone());
-                        i += 1;
-                    }
-                    std::cmp::Ordering::Equal => {
-                        if let Some(val) = muts[j].1 {
-                            merged.push((muts[j].0.to_vec(), val.clone()));
-                        }
-                        i += 1;
-                        j += 1;
-                    }
-                    std::cmp::Ordering::Greater => {
-                        if let Some(val) = muts[j].1 {
-                            merged.push((muts[j].0.to_vec(), val.clone()));
-                        }
-                        j += 1;
-                    }
-                }
+    let mut merged: Vec<(Vec<u8>, Value)> = Vec::with_capacity(combined.len() + muts.len());
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < combined.len() && j < muts.len() {
+        match combined[i].0.as_slice().cmp(muts[j].0) {
+            std::cmp::Ordering::Less => {
+                merged.push(combined[i].clone());
+                i += 1;
             }
-            merged.extend_from_slice(&combined[i..]);
-            for &(k, val_opt) in &muts[j..] {
-                if let Some(val) = val_opt {
-                    merged.push((k.to_vec(), val.clone()));
+            std::cmp::Ordering::Equal => {
+                if let Some(val) = muts[j].1 {
+                    merged.push((muts[j].0.to_vec(), val.clone()));
                 }
+                i += 1;
+                j += 1;
             }
-
-            let mut out_leaves = Vec::new();
-            let mut seg: Vec<(Vec<u8>, Value)> = Vec::new();
-            let mut seg_bytes = 0u64;
-            for (k, v) in merged {
-                let is_bound = is_prolly_boundary(0, &k, mask);
-                seg_bytes += encoded_pair_bytes(&k, &v);
-                seg.push((k, v));
-                if is_bound {
-                    let mk = seg.last().expect("non-empty leaf chunk").0.clone();
-                    let cnt = seg.len() as u64;
-                    let leaf_node = ProllyLeaf::new(map_kind, std::mem::take(&mut seg))?;
-                    let d = store.put_block(&leaf_node.encode()?)?;
-                    out_leaves.push(ProllyChild::new(mk, d, cnt, seg_bytes)?);
-                    seg_bytes = 0;
+            std::cmp::Ordering::Greater => {
+                if let Some(val) = muts[j].1 {
+                    merged.push((muts[j].0.to_vec(), val.clone()));
                 }
+                j += 1;
             }
-            if !seg.is_empty() {
-                if is_tree_rightmost {
-                    let mk = seg.last().expect("non-empty tail leaf").0.clone();
-                    let cnt = seg.len() as u64;
-                    let leaf_node = ProllyLeaf::new(map_kind, seg)?;
-                    let d = store.put_block(&leaf_node.encode()?)?;
-                    out_leaves.push(ProllyChild::new(mk, d, cnt, seg_bytes)?);
-                } else {
-                    carries.leaves = seg;
-                }
-            }
-            Ok((0, out_leaves))
         }
-        ProllyNode::Internal(internal) => {
-            let level = internal.level();
-            carries.ensure_level(level);
-            let children = internal.children();
-            let mut out_nodes: Vec<ProllyChild> = Vec::with_capacity(children.len() + 2);
-            let mut m_idx = 0usize;
+    }
+    merged.extend_from_slice(&combined[i..]);
+    for &(k, val_opt) in &muts[j..] {
+        if let Some(val) = val_opt {
+            merged.push((k.to_vec(), val.clone()));
+        }
+    }
 
-            for (c_idx, ch) in children.iter().enumerate() {
-                let is_last = c_idx + 1 == children.len();
-                let child_rightmost = is_tree_rightmost && is_last;
-                let start_m = m_idx;
-                while m_idx < muts.len() && (is_last || muts[m_idx].0 <= ch.max_key()) {
-                    m_idx += 1;
-                }
-                let slice = &muts[start_m..m_idx];
+    let mut out_leaves = Vec::new();
+    let mut seg: Vec<(Vec<u8>, Value)> = Vec::new();
+    let mut seg_bytes = 0u64;
+    for (k, v) in merged {
+        let is_bound = is_prolly_boundary(0, &k, mask);
+        seg_bytes += encoded_pair_bytes(&k, &v);
+        seg.push((k, v));
+        if is_bound {
+            let mk = seg.last().expect("non-empty leaf chunk").0.clone();
+            let cnt = seg.len() as u64;
+            let leaf_node = ProllyLeaf::new(map_kind, std::mem::take(&mut seg))?;
+            let d = store.put_block(&leaf_node.encode()?)?;
+            out_leaves.push(ProllyChild::new(mk, d, cnt, seg_bytes)?);
+            seg_bytes = 0;
+        }
+    }
+    if !seg.is_empty() {
+        if is_tree_rightmost {
+            let mk = seg.last().expect("non-empty tail leaf").0.clone();
+            let cnt = seg.len() as u64;
+            let leaf_node = ProllyLeaf::new(map_kind, seg)?;
+            let d = store.put_block(&leaf_node.encode()?)?;
+            out_leaves.push(ProllyChild::new(mk, d, cnt, seg_bytes)?);
+        } else {
+            carries.leaves = seg;
+        }
+    }
+    Ok(out_leaves)
+}
 
-                if slice.is_empty() && !carries.has_carry_below(level) {
-                    push_child_at_level(
-                        store,
-                        map_kind,
-                        level,
-                        ch.clone(),
-                        mask,
-                        carries,
-                        &mut out_nodes,
-                    )?;
-                    continue;
-                }
+/// An internal node whose children are being rewritten from left to right.
+struct MutateFrame {
+    level: u8,
+    children: Vec<ChildClaim>,
+    next_child: usize,
+    /// Position in the sorted mutations of the first one that no earlier child covers.
+    next_mut: usize,
+    /// End of the mutations this node covers.
+    end_mut: usize,
+    is_tree_rightmost: bool,
+    out: Vec<ProllyChild>,
+}
 
-                let (_, sub_children) = mutate_subtree(
+/// Rewrite the tree at `root` with the sorted `muts`, returning the root's level and the
+/// nodes that replace it. Open nodes wait on a heap stack.
+fn mutate_tree(
+    store: &mut dyn BlockStore,
+    root: &[u8; DIGEST_SIZE],
+    map_kind: MapKind,
+    muts: &[(&[u8], Option<&Value>)],
+    mask: u32,
+    carries: &mut SeamCarries,
+) -> Result<(u8, Vec<ProllyChild>)> {
+    let mut frames: Vec<MutateFrame> = Vec::new();
+    let mut visit = Some((NodeAt::Root(*root), 0usize..muts.len(), true));
+    loop {
+        let mut done: Option<(u8, Vec<ProllyChild>)> = None;
+        if let Some((node, range, is_tree_rightmost)) = visit.take() {
+            let raw = store.get_block(node.digest())?;
+            let view = node.open(&raw)?;
+            if view.map_kind() != map_kind {
+                return Err(StoreError::format(
+                    FormatErrorKind::InvalidFormat,
+                    format!(
+                        "prolly root map_kind {} does not match requested {map_kind}",
+                        view.map_kind()
+                    ),
+                ));
+            }
+            if let ProllyNode::Leaf(leaf) = view.to_node() {
+                let slice = &muts[range];
+                let leaves = mutate_leaf(
                     store,
-                    ch.child(),
+                    &leaf,
                     map_kind,
                     slice,
                     mask,
                     carries,
-                    child_rightmost,
+                    is_tree_rightmost,
                 )?;
-                for sc in sub_children {
-                    push_child_at_level(store, map_kind, level, sc, mask, carries, &mut out_nodes)?;
+                done = Some((0, leaves));
+            } else {
+                carries.ensure_level(view.level());
+                frames.push(MutateFrame {
+                    level: view.level(),
+                    children: ChildClaim::all_of(&view, node.after()),
+                    next_child: 0,
+                    next_mut: range.start,
+                    end_mut: range.end,
+                    is_tree_rightmost,
+                    out: Vec::with_capacity(view.len() + 2),
+                });
+            }
+        }
+
+        // Give each finished node to its parent until a parent has another child to open.
+        while visit.is_none() {
+            let Some(top) = frames.last_mut() else {
+                return Ok(done.take().expect("a walk ends with the root's result"));
+            };
+            if let Some((_, replacements)) = done.take() {
+                for child in replacements {
+                    push_child_at_level(
+                        store,
+                        map_kind,
+                        top.level,
+                        child,
+                        mask,
+                        carries,
+                        &mut top.out,
+                    )?;
                 }
             }
-
-            if is_tree_rightmost && !carries.internals[usize::from(level)].is_empty() {
-                let rem = std::mem::take(&mut carries.internals[usize::from(level)]);
-                out_nodes.push(flush_internal_group(store, map_kind, level, rem)?);
+            if let Some(child) = top.children.get(top.next_child) {
+                let is_last = top.next_child + 1 == top.children.len();
+                top.next_child += 1;
+                let first = top.next_mut;
+                while top.next_mut < top.end_mut
+                    && (is_last || muts[top.next_mut].0 <= child.max_key.as_slice())
+                {
+                    top.next_mut += 1;
+                }
+                if first == top.next_mut && !carries.has_carry_below(top.level) {
+                    let kept = ProllyChild::new(
+                        child.max_key.clone(),
+                        child.digest,
+                        child.count,
+                        child.bytes,
+                    )?;
+                    push_child_at_level(
+                        store,
+                        map_kind,
+                        top.level,
+                        kept,
+                        mask,
+                        carries,
+                        &mut top.out,
+                    )?;
+                    continue;
+                }
+                visit = Some((
+                    NodeAt::Child(child.clone()),
+                    first..top.next_mut,
+                    top.is_tree_rightmost && is_last,
+                ));
+                continue;
             }
-            Ok((level, out_nodes))
+            let mut finished = frames.pop().expect("the frame just inspected");
+            let open_group = &mut carries.internals[usize::from(finished.level)];
+            if finished.is_tree_rightmost && !open_group.is_empty() {
+                let rest = std::mem::take(open_group);
+                finished
+                    .out
+                    .push(flush_internal_group(store, map_kind, finished.level, rest)?);
+            }
+            done = Some((finished.level, finished.out));
         }
     }
 }
@@ -800,7 +1023,7 @@ pub(crate) fn prolly_apply_mutations(
     };
 
     if deduped.is_empty() {
-        let node = load_node(store, existing_root)?;
+        let node = decode_prolly_node(&store.get_block(existing_root)?)?;
         if node.map_kind() != map_kind {
             return Err(StoreError::format(
                 FormatErrorKind::InvalidFormat,
@@ -812,28 +1035,27 @@ pub(crate) fn prolly_apply_mutations(
 
     let ordered_muts: Vec<(&[u8], Option<&Value>)> = deduped.into_iter().collect();
     let mut carries = SeamCarries::new();
-    let (level, top_nodes) = mutate_subtree(
+    let (level, top_nodes) = mutate_tree(
         store,
         existing_root,
         map_kind,
         &ordered_muts,
         mask,
         &mut carries,
-        true,
     )?;
     if top_nodes.is_empty() {
         return prolly_empty_root(store, map_kind);
     }
     if top_nodes.len() == 1 {
-        let mut cur = *top_nodes[0].child();
+        let mut cur = NodeAt::Root(*top_nodes[0].child());
         loop {
-            let n = load_node(store, &cur)?;
-            match n {
-                ProllyNode::Internal(i) if i.children().len() == 1 => {
-                    cur = *i.children()[0].child();
-                }
-                _ => return Ok(cur),
+            let raw = store.get_block(cur.digest())?;
+            let view = cur.open(&raw)?;
+            if view.level() == 0 || view.len() != 1 {
+                return Ok(*cur.digest());
             }
+            let only = ChildClaim::all_of(&view, None).remove(0);
+            cur = NodeAt::Child(only);
         }
     }
     build_internal_levels(store, map_kind, top_nodes, level.saturating_add(1), mask)
@@ -900,18 +1122,64 @@ fn diff_leaf_slices(
     }
 }
 
-fn collect_chain(
-    store: &dyn BlockStore,
-    digests: &[[u8; DIGEST_SIZE]],
-) -> Result<Vec<(Vec<u8>, Value)>> {
-    let mut out = Vec::new();
-    for d in digests {
-        collect_range(store, d, None, None, &mut out)?;
-    }
-    Ok(out)
+/// One part of a map diff that is still to do. Parts are done in key order.
+enum DiffStep {
+    /// Two nodes that cover the same key range.
+    Pair(NodeAt, NodeAt),
+    /// Runs of children that cover the same key range with different node boundaries.
+    Runs(Vec<ChildClaim>, Vec<ChildClaim>),
 }
 
-fn diff_fast(
+/// Match the children of two internal nodes of one level into steps, in key order,
+/// leaving out children that are the same on both sides.
+fn pair_children(old: Vec<ChildClaim>, new: Vec<ChildClaim>) -> Vec<DiffStep> {
+    let mut steps = Vec::new();
+    let mut old = old.into_iter().peekable();
+    let mut new = new.into_iter().peekable();
+    // Both sides have covered every key up to the start of the next step.
+    let mut aligned = true;
+    while old.peek().is_some() || new.peek().is_some() {
+        if aligned
+            && let (Some(o), Some(n)) = (old.peek(), new.peek())
+            && o.max_key == n.max_key
+        {
+            let same = o.digest == n.digest;
+            let (Some(o), Some(n)) = (old.next(), new.next()) else {
+                break;
+            };
+            if !same {
+                steps.push(DiffStep::Pair(NodeAt::Child(o), NodeAt::Child(n)));
+            }
+            continue;
+        }
+        let mut old_run: Vec<ChildClaim> = old.next().into_iter().collect();
+        let mut new_run: Vec<ChildClaim> = new.next().into_iter().collect();
+        loop {
+            let (Some(o), Some(n)) = (old_run.last(), new_run.last()) else {
+                aligned = false;
+                break;
+            };
+            let side = match o.max_key.cmp(&n.max_key) {
+                std::cmp::Ordering::Equal => break,
+                std::cmp::Ordering::Less => (&mut old, &mut old_run),
+                std::cmp::Ordering::Greater => (&mut new, &mut new_run),
+            };
+            let Some(next) = side.0.next() else {
+                aligned = false;
+                break;
+            };
+            side.1.push(next);
+        }
+        if !aligned {
+            old_run.extend(old.by_ref());
+            new_run.extend(new.by_ref());
+        }
+        steps.push(DiffStep::Runs(old_run, new_run));
+    }
+    steps
+}
+
+fn diff_nodes(
     store: &dyn BlockStore,
     old_root: &[u8; DIGEST_SIZE],
     new_root: &[u8; DIGEST_SIZE],
@@ -920,111 +1188,61 @@ fn diff_fast(
     if old_root == new_root {
         return Ok(());
     }
-    let old_node = load_node(store, old_root)?;
-    let new_node = load_node(store, new_root)?;
-
-    match (&old_node, &new_node) {
-        (ProllyNode::Leaf(ol), ProllyNode::Leaf(nl)) => {
-            diff_leaf_slices(ol.entries(), nl.entries(), out);
-            Ok(())
-        }
-        (ProllyNode::Internal(oi), ProllyNode::Internal(ni)) if oi.level() == ni.level() => {
-            let oc = oi.children();
-            let nc = ni.children();
-            let mut i = 0usize;
-            let mut j = 0usize;
-            while i < oc.len() || j < nc.len() {
-                if i < oc.len() && j < nc.len() {
-                    let o_lo = if i == 0 {
-                        None
-                    } else {
-                        Some(oc[i - 1].max_key())
-                    };
-                    let n_lo = if j == 0 {
-                        None
-                    } else {
-                        Some(nc[j - 1].max_key())
-                    };
-                    if o_lo == n_lo && oc[i].max_key() == nc[j].max_key() {
-                        if oc[i].child() != nc[j].child() {
-                            diff_fast(store, oc[i].child(), nc[j].child(), out)?;
+    let mut stack = vec![DiffStep::Pair(
+        NodeAt::Root(*old_root),
+        NodeAt::Root(*new_root),
+    )];
+    while let Some(step) = stack.pop() {
+        let (old_nodes, new_nodes) = match step {
+            DiffStep::Runs(o, n) => (
+                o.into_iter().map(NodeAt::Child).collect(),
+                n.into_iter().map(NodeAt::Child).collect(),
+            ),
+            DiffStep::Pair(old_at, new_at) => {
+                let old_raw = store.get_block(old_at.digest())?;
+                let new_raw = store.get_block(new_at.digest())?;
+                let old_view = old_at.open(&old_raw)?;
+                let new_view = new_at.open(&new_raw)?;
+                if old_view.level() == new_view.level() {
+                    match (old_view.to_node(), new_view.to_node()) {
+                        (ProllyNode::Leaf(ol), ProllyNode::Leaf(nl)) => {
+                            diff_leaf_slices(ol.entries(), nl.entries(), out);
                         }
-                        i += 1;
-                        j += 1;
-                        continue;
+                        _ => stack.extend(
+                            pair_children(
+                                ChildClaim::all_of(&old_view, old_at.after()),
+                                ChildClaim::all_of(&new_view, new_at.after()),
+                            )
+                            .into_iter()
+                            .rev(),
+                        ),
                     }
+                    continue;
                 }
-
-                let mut o_digests = Vec::new();
-                let mut n_digests = Vec::new();
-                let mut o_end: Option<&[u8]> = None;
-                let mut n_end: Option<&[u8]> = None;
-                if i < oc.len() {
-                    o_digests.push(*oc[i].child());
-                    o_end = Some(oc[i].max_key());
-                    i += 1;
-                }
-                if j < nc.len() {
-                    n_digests.push(*nc[j].child());
-                    n_end = Some(nc[j].max_key());
-                    j += 1;
-                }
-                while let (Some(oe), Some(ne)) = (o_end, n_end) {
-                    if oe == ne {
-                        break;
-                    }
-                    if oe < ne {
-                        if i >= oc.len() {
-                            break;
-                        }
-                        o_digests.push(*oc[i].child());
-                        o_end = Some(oc[i].max_key());
-                        i += 1;
-                    } else {
-                        if j >= nc.len() {
-                            break;
-                        }
-                        n_digests.push(*nc[j].child());
-                        n_end = Some(nc[j].max_key());
-                        j += 1;
-                    }
-                }
-                if let (Some(oe), Some(ne)) = (o_end, n_end)
-                    && oe != ne
-                {
-                    while i < oc.len() {
-                        o_digests.push(*oc[i].child());
-                        i += 1;
-                    }
-                    while j < nc.len() {
-                        n_digests.push(*nc[j].child());
-                        j += 1;
-                    }
-                }
-                let o_items = collect_chain(store, &o_digests)?;
-                let n_items = collect_chain(store, &n_digests)?;
-                diff_leaf_slices(&o_items, &n_items, out);
+                (vec![old_at], vec![new_at])
             }
-            Ok(())
-        }
-        _ => {
-            let o_items = prolly_range(store, old_root, None, None)?;
-            let n_items = prolly_range(store, new_root, None, None)?;
-            diff_leaf_slices(&o_items, &n_items, out);
-            Ok(())
-        }
+        };
+        let mut old_items = Vec::new();
+        let mut new_items = Vec::new();
+        collect_range(store, old_nodes, None, None, &mut old_items)?;
+        collect_range(store, new_nodes, None, None, &mut new_items)?;
+        diff_leaf_slices(&old_items, &new_items, out);
     }
+    Ok(())
 }
 
-/// Compute `O(k log N)` subtree-skipping [`DiffEntry`] records transforming `old_root`
-/// into `new_root`.
+/// Compute the sorted [`DiffEntry`] records that transform `old_root` into `new_root`.
+///
+/// Children that both sides share are skipped, so the cost follows the change and the
+/// height. Two roots of different heights share no level to compare, so both maps are read
+/// in full.
 pub(crate) fn prolly_diff(
     store: &dyn BlockStore,
     old_root: &[u8; DIGEST_SIZE],
     new_root: &[u8; DIGEST_SIZE],
 ) -> Result<Vec<DiffEntry>> {
     let mut out = Vec::new();
-    diff_fast(store, old_root, new_root, &mut out)?;
+    diff_nodes(store, old_root, new_root, &mut out)?;
     Ok(out)
 }
 
@@ -1036,7 +1254,8 @@ fn value_as_digest32(val: &Value) -> Option<[u8; DIGEST_SIZE]> {
     }
 }
 
-/// Three-way merge `left_root` and `right_root` against `base_root` in `O(k log N)`.
+/// Three-way merge `left_root` and `right_root` against `base_root`, at the cost of two
+/// [`prolly_diff`] calls and one edit.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prolly_merge(
     store: &mut dyn BlockStore,
@@ -1045,9 +1264,41 @@ pub(crate) fn prolly_merge(
     right_root: &[u8; DIGEST_SIZE],
     map_kind: MapKind,
     policy: ProllyMergePolicy,
-    mut conflict_resolver: Option<ConflictResolver<'_>>,
+    conflict_resolver: Option<ConflictResolver<'_>>,
     mask: u32,
 ) -> Result<[u8; DIGEST_SIZE]> {
+    merge_nested(
+        store,
+        base_root,
+        left_root,
+        right_root,
+        map_kind,
+        policy,
+        conflict_resolver,
+        mask,
+        0,
+    )
+}
+
+/// Merge a map that is `depth` maps below the one the caller named.
+#[allow(clippy::too_many_arguments)]
+fn merge_nested(
+    store: &mut dyn BlockStore,
+    base_root: &[u8; DIGEST_SIZE],
+    left_root: &[u8; DIGEST_SIZE],
+    right_root: &[u8; DIGEST_SIZE],
+    map_kind: MapKind,
+    policy: ProllyMergePolicy,
+    mut conflict_resolver: Option<ConflictResolver<'_>>,
+    mask: u32,
+    depth: usize,
+) -> Result<[u8; DIGEST_SIZE]> {
+    if depth > MAX_NESTED_MAP_DEPTH {
+        return Err(StoreError::format(
+            FormatErrorKind::MaxDepth,
+            format!("map-union merge reaches more than {MAX_NESTED_MAP_DEPTH} nested maps"),
+        ));
+    }
     if left_root == right_root || right_root == base_root {
         return Ok(*left_root);
     }
@@ -1122,7 +1373,7 @@ pub(crate) fn prolly_merge(
                                 Some(bd) => bd,
                                 None => prolly_empty_root(store, child_kind)?,
                             };
-                            let merged_sub = prolly_merge(
+                            let merged_sub = merge_nested(
                                 store,
                                 &nested_base,
                                 &ld32,
@@ -1131,6 +1382,7 @@ pub(crate) fn prolly_merge(
                                 ProllyMergePolicy::MapUnion,
                                 None,
                                 mask,
+                                depth + 1,
                             )?;
                             muts.push(MapMutation::set(key, Value::Bytes(merged_sub.to_vec())));
                         } else {
@@ -1208,6 +1460,13 @@ pub(crate) fn iter_directory(
     let raw = store.get_block(root_digest)?;
     if is_flat_tree_bytes(&raw) {
         return Ok(Tree::decode(&raw, Profile::Permissive)?.entries().to_vec());
+    }
+    let map_kind = ProllyNodeRef::new(&raw)?.map_kind();
+    if map_kind != MapKind::Directory {
+        return Err(StoreError::format(
+            FormatErrorKind::InvalidFormat,
+            format!("expected a prolly directory, found map_kind {map_kind}"),
+        ));
     }
     let pairs = prolly_range(store, root_digest, None, None)?;
     let mut out = Vec::with_capacity(pairs.len());

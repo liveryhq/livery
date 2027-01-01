@@ -15,13 +15,14 @@ use std::time::{Duration, SystemTime};
 
 use livery_cbor::{Value, Writer};
 use livery_os::remove_sealed_all;
+use livery_strongroom::internals::pad_len_8;
 use livery_strongroom::{
     Algorithm, CollectOptions, CompactOptions, Digest, DurabilityMode, Encoding, EntryKind,
     ExportOptions, FillPolicy, FolderSource, HistoryMode, KIND_HINT_BLOB, MAGIC_PACK, MergeMode,
     MutationMode, Namespace, NamespaceConfig, ObjectState, PACK_HEADER_SIZE, Profile,
     RefCommitOptions, RefExpect, Source, StatusOptions, StoragePolicy, Store, StoreOptions,
     Subject, SubjectKind, SweepOptions, Tree, TreeEntry, Version, ViewOptions,
-    compute_digest_bytes, diff3_text_merge, pad_len_8,
+    compute_digest_bytes, diff3_text_merge,
 };
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -1057,6 +1058,14 @@ fn concurrent_threads_read_commit_compact_and_sweep_without_transient_misses() {
     }
     let live_items = Arc::new(live_items);
 
+    /// Stops the other threads when its thread ends, so a failure in one ends the test.
+    struct StopOnExit(Arc<AtomicBool>);
+    impl Drop for StopOnExit {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     let stop = Arc::new(AtomicBool::new(false));
     let barrier = Arc::new(Barrier::new(6));
     let mut handles = Vec::new();
@@ -1088,8 +1097,9 @@ fn concurrent_threads_read_commit_compact_and_sweep_without_transient_misses() {
     {
         let st = Arc::clone(&store);
         let bar = Arc::clone(&barrier);
-        let done = Arc::clone(&stop);
+        let done = StopOnExit(Arc::clone(&stop));
         handles.push(thread::spawn(move || {
+            let _done = done;
             bar.wait();
             for seq in 0..30u32 {
                 let mut b = st.batch().unwrap();
@@ -1109,7 +1119,6 @@ fn concurrent_threads_read_commit_compact_and_sweep_without_transient_misses() {
                     b.commit().unwrap();
                 }
             }
-            done.store(true, Ordering::Relaxed);
             30
         }));
     }
@@ -1469,7 +1478,8 @@ fn hostile_oversized_pack_and_4000_line_diff3_stay_memory_bounded() {
 
     #[cfg(feature = "zstd")]
     {
-        let bomb_zstd = livery_strongroom::compress_zstd(&vec![0u8; 2 * 1024 * 1024], 1).unwrap();
+        let bomb_zstd =
+            livery_strongroom::internals::compress_zstd(&vec![0u8; 2 * 1024 * 1024], 1).unwrap();
         assert!(bomb_zstd.len() < 1024);
 
         let mut hostile_pack = Vec::new();

@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use livery_cbor::{ArrayWriter, ItemKind, Reader, Writer};
-use unicode_normalization::is_nfc;
 
 use crate::cbor_util::{read_uint, sort_by_canonical_key, validate_cbor};
 use crate::digest::DIGEST_SIZE;
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::{Profile, validate_name};
+use crate::nfc::is_nfc;
 
 /// 4-byte CBOR magic tag identifying a flat directory tree (`b"SRT1"`).
 pub const MAGIC_TREE: &[u8; 4] = b"SRT1";
@@ -23,6 +23,7 @@ pub const MAX_FLAT_TREE_BYTES: usize = 16_384;
 /// Discriminant tag for an entry inside an `SRT1` tree or `SRP1` directory leaf.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum EntryKind {
     /// Regular non-executable file (`0`).
     Blob = 0,
@@ -818,6 +819,7 @@ impl ConflictTerm {
 
 /// Canonical outcome of algebraic 1-for-1 conflict multiset cancellation.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SimplifiedConflict {
     /// No positive terms remain (deleted or pure removal).
     Deleted,

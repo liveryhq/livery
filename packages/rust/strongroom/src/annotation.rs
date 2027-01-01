@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use livery_cbor::{ItemKind, Value, Writer};
-use unicode_normalization::is_nfc;
 
 use crate::cbor_util::{read_digest32, sort_by_canonical_key, validate_cbor, write_value_checked};
 use crate::digest::DIGEST_SIZE;
 use crate::error::{FormatErrorKind, Result, StoreError};
+use crate::nfc::is_nfc;
 
 /// 4-byte CBOR magic tag identifying an annotation object (`b"SRA1"`).
 pub const MAGIC_ANNOTATION: &[u8; 4] = b"SRA1";

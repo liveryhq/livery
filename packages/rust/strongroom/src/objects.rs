@@ -14,19 +14,22 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 #[cfg(feature = "fs")]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-#[cfg(feature = "fs")]
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "fs")]
 use livery_os::{
-    LockFile, LockOptions, open_readonly_shared, process_start_time, read_at as os_read_at,
-    read_bytes_retry, remove_sealed_all, seal_readonly, sync_file, unlink_retry,
+    FileStamp, LockFile, LockOptions, open_readonly_shared, process_start_time,
+    read_at as os_read_at, read_bytes_retry, remove_sealed_all, seal_readonly, sync_file,
+    unlink_retry,
 };
 use sha2::{Digest as _, Sha256};
 
+#[cfg(feature = "fs")]
+use crate::bundle::kind_hint_possible;
+use crate::bundle::{child_digests_tagged, kind_hint_of};
 #[cfg(feature = "zstd")]
 use crate::compression::compress_zstd;
 use crate::compression::{Encoding, compress_with_bypass};
@@ -44,7 +47,7 @@ use crate::digest::{
 use crate::digest::{BAO_CHUNK_LEN, build_bao_outboard, verify_bao_slice};
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::Profile;
-use crate::manifest::{LAYOUT_VERSION, MANIFEST_NAME, Manifest};
+use crate::manifest::{LAYOUT_VERSION, MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest};
 #[cfg(feature = "fs")]
 use crate::midx::encode_verified_log_entry;
 use crate::midx::{
@@ -62,7 +65,8 @@ use crate::pack::{
 use crate::policy::{DurabilityMode, StoragePolicy};
 use crate::recipe::{Recipe, RecipeSegment};
 use crate::records::{SubjectKind, TierListing, Tombstone, WriterLease};
-use crate::tier::{Grant, Tier};
+use crate::sweep::WalkTag;
+use crate::tier::{Grant, SourceLimits, Tier};
 #[cfg(feature = "fs")]
 use crate::tier::{LocalTier, io_at};
 use crate::version::Version;
@@ -156,14 +160,15 @@ pub(crate) fn random_hex_id_with_clock(byte_len: usize, now_ns: u64) -> String {
     hex_encode(&full[..byte_len.min(32)])
 }
 
-/// Scope of recoverable local cache copies reclaimed by [`Store::evict`](crate::Store::evict).
+/// Which local copies [`Store::evict`](crate::Store::evict) removes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum EvictScope {
-    /// Evict loose, extracted, and Bao outboard copies only when the object remains
-    /// recoverable from a local `.pack` or a configured remote [`Tier`](crate::Tier).
+    /// Evict loose, extracted, and Bao outboard copies, if the object is also in a local
+    /// `.pack` or in a source.
     LooseOnly,
-    /// Evict all local copies (loose, extracted, Bao outboard, and packed entries) only
-    /// when the object remains recoverable from a configured remote [`Tier`](crate::Tier).
+    /// Evict all local copies (loose, extracted, Bao outboard, and packed entries), if the
+    /// object is also in a source.
     All,
 }
 
@@ -186,6 +191,7 @@ impl fmt::Display for EvictScope {
 
 /// Storage residency tier of an object inside a [`Store`](crate::Store).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ObjectLocation {
     /// Stored inside a sealed `.pack` file under `objects/pack/`.
     Packed,
@@ -498,43 +504,18 @@ impl PackPlainCache {
     }
 }
 
-#[cfg(feature = "fs")]
-#[derive(Copy, Clone, PartialEq, Eq)]
-struct FileStamp {
-    len: u64,
-    mtime_ns: i128,
-    ctime_ns: i128,
-    ino: u64,
-}
+/// Structured objects that the last sweep or compact kept without reaching them: sorted
+/// digests, then the digest of those bytes.
+const UNREACHED_KEY: &str = "index/unreached";
 
-#[cfg(feature = "fs")]
-impl FileStamp {
-    fn of(path: &Path) -> Option<Self> {
-        let meta = fs::metadata(path).ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        let mtime_ns = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos() as i128)
-            .unwrap_or(0);
-        #[cfg(unix)]
-        let (ctime_ns, ino) = {
-            use std::os::unix::fs::MetadataExt;
-            let c = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
-            (c, meta.ino())
-        };
-        #[cfg(not(unix))]
-        let (ctime_ns, ino) = (0i128, 0u64);
-        Some(Self {
-            len: meta.len(),
-            mtime_ns,
-            ctime_ns,
-            ino,
-        })
-    }
+/// Exists while a sweep or compact removes files that the index no longer lists.
+const REMOVING_KEY: &str = "index/removing";
+
+/// What [`UNREACHED_KEY`] says.
+enum Unreached {
+    Digests(Vec<[u8; DIGEST_SIZE]>),
+    /// The file is damaged.
+    Unknown,
 }
 
 /// How often a read of the index files starts again because a writer replaced them.
@@ -604,9 +585,98 @@ impl PackFileCache {
 
 type SourcePackRecord = (String, Arc<PackIndex>, Arc<[u64]>);
 
+/// Shortest time between two reads of the `listing.cbor` of one source. An object that the
+/// known packs do not hold can be in a pack published since the last read.
+const LISTING_REFRESH_NS: u64 = 5_000_000_000;
+
+/// Deepest chain of `Span` segments that a recipe read follows.
+pub(crate) const MAX_RECIPE_DEPTH: usize = 64;
+
+/// The packs of one source as its listing named them.
+struct SourceListing {
+    packs: Vec<SourcePackRecord>,
+    damaged: Option<String>,
+    read_at_ns: u64,
+}
+
+/// The packs of one source whose index could be read.
+struct SourcePacks {
+    packs: Vec<SourcePackRecord>,
+    /// Why the last damaged pack index could not be decoded.
+    damaged: Option<String>,
+    /// The error of a pack index that the source did not send. Another read can succeed, so
+    /// the packs are not kept.
+    unread: Option<StoreError>,
+}
+
+/// What kept sources from answering for an object.
+#[derive(Default)]
+struct SourceFailures {
+    /// The last source that answered with bytes that are not the object.
+    corruption: Option<StoreError>,
+    /// The last source that did not answer.
+    unreachable: Option<StoreError>,
+}
+
+impl SourceFailures {
+    /// Keep `err` and go on to the next place to look. A denied request ends the search.
+    fn record(&mut self, err: StoreError) -> Result<()> {
+        match err {
+            StoreError::PolicyDenied { .. } => return Err(err),
+            StoreError::MissingObject { .. } => {}
+            StoreError::Unreachable { .. } => self.unreachable = Some(err),
+            _ => self.corruption = Some(err),
+        }
+        Ok(())
+    }
+}
+
+/// Most bytes that a pack entry of `plain_size` takes: its header, its base digest, and a
+/// payload that compression made a little longer.
+const fn max_entry_span(plain_size: u64) -> u64 {
+    plain_size
+        .saturating_add(plain_size / 128)
+        .saturating_add(1024)
+}
+
+/// Return `true` when no response came back at all, so another request would fail too.
+fn is_connection_failure(err: &StoreError) -> bool {
+    matches!(err, StoreError::Unreachable { status: None, .. })
+}
+
+/// What a search of one source's packs found.
+enum PackSearch {
+    Found(Vec<u8>, u8),
+    Absent,
+    /// A pack that the listing names is gone, so the listing is out of date.
+    Stale,
+    /// The source cannot be reached.
+    Down,
+}
+
+/// What the manifest of a source says about it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum SourceIdentity {
+    /// The source is this store.
+    Same,
+    /// The source is another store.
+    Other,
+    /// The source has no manifest.
+    NoManifest,
+    /// The source answered with something that is not a manifest, or refused to answer.
+    Unreadable,
+}
+
+fn self_source_error() -> StoreError {
+    StoreError::Manifest {
+        message: "refusing to use this store as its own source".to_owned(),
+    }
+}
+
 #[derive(Default)]
 struct SourceIndexCache {
-    by_source: HashMap<usize, Vec<SourcePackRecord>>,
+    identity: HashMap<usize, SourceIdentity>,
+    by_source: HashMap<usize, SourceListing>,
     pack_map: HashMap<(usize, String), SourcePackRecord>,
     pack_sizes: HashMap<(usize, String), u64>,
 }
@@ -636,7 +706,7 @@ pub(crate) struct ObjectEngine {
     manifest: Manifest,
     policy: StoragePolicy,
     durability: DurabilityMode,
-    max_pack_entry_bytes: u64,
+    limits: EngineLimits,
     clock: ClockFn,
     sources: Vec<Arc<dyn Tier>>,
     seal_thread_lock: Mutex<()>,
@@ -646,6 +716,44 @@ pub(crate) struct ObjectEngine {
     dag_state: Mutex<DagState>,
     pack_cache: Mutex<PackFileCache>,
     source_cache: Mutex<SourceIndexCache>,
+}
+
+/// Limits an engine works under.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct EngineLimits {
+    /// Largest plain size of one pack entry.
+    pub(crate) max_pack_entry_bytes: u64,
+    /// Longest wait for `index/seal.lock`.
+    #[cfg_attr(not(feature = "fs"), expect(dead_code))]
+    pub(crate) lock_timeout: Duration,
+    /// Most bytes read from a source in one reply.
+    pub(crate) sources: SourceLimits,
+}
+
+impl Default for EngineLimits {
+    fn default() -> Self {
+        Self {
+            max_pack_entry_bytes: crate::compression::DEFAULT_MAX_PACK_ENTRY_BYTES,
+            lock_timeout: DEFAULT_LOCK_TIMEOUT,
+            sources: SourceLimits::default(),
+        }
+    }
+}
+
+/// Default for the longest wait for a lock of a store.
+///
+/// The operating system releases a lock when its holder exits, so a wait this long means
+/// that the holder is alive and busy, for example with a compaction.
+pub(crate) const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Whether reading an object from a source depends on saving it here.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum SaveFetched {
+    /// The caller wants the bytes.
+    IfPossible,
+    /// The caller wants the object in this store.
+    #[cfg_attr(not(feature = "fs"), expect(dead_code))]
+    Required,
 }
 
 impl fmt::Debug for ObjectEngine {
@@ -661,7 +769,7 @@ impl fmt::Debug for ObjectEngine {
 }
 
 impl ObjectEngine {
-    #[expect(clippy::too_many_arguments)]
+    #[cfg_attr(feature = "fs", expect(clippy::too_many_arguments))]
     fn build(
         tier: Arc<dyn Tier>,
         #[cfg(feature = "fs")] local: Option<LocalTier>,
@@ -669,7 +777,7 @@ impl ObjectEngine {
         policy: StoragePolicy,
         sources: Vec<Arc<dyn Tier>>,
         durability: Option<DurabilityMode>,
-        max_pack_entry_bytes: u64,
+        limits: EngineLimits,
         clock: ClockFn,
     ) -> Result<Self> {
         manifest.algorithm().ensure_enabled()?;
@@ -681,7 +789,7 @@ impl ObjectEngine {
             manifest,
             policy,
             durability: eff_durability,
-            max_pack_entry_bytes,
+            limits,
             clock,
             sources,
             seal_thread_lock: Mutex::new(()),
@@ -692,7 +800,7 @@ impl ObjectEngine {
             pack_cache: Mutex::new(PackFileCache::default()),
             source_cache: Mutex::new(SourceIndexCache::default()),
         };
-        engine.check_self_sources()?;
+        engine.check_local_sources()?;
         let _ = engine.refresh_midx_view();
         Ok(engine)
     }
@@ -706,7 +814,7 @@ impl ObjectEngine {
         policy: StoragePolicy,
         sources: Vec<Arc<dyn Tier>>,
         durability: Option<DurabilityMode>,
-        max_pack_entry_bytes: u64,
+        limits: EngineLimits,
         clock: ClockFn,
     ) -> Result<Self> {
         algorithm.ensure_enabled()?;
@@ -753,14 +861,14 @@ impl ObjectEngine {
             policy,
             sources,
             durability,
-            max_pack_entry_bytes,
+            limits,
             clock,
         )?;
         let _ = engine.rebuild_index()?;
         Ok(engine)
     }
 
-    #[expect(clippy::too_many_arguments)]
+    #[cfg_attr(feature = "fs", expect(clippy::too_many_arguments))]
     pub(crate) fn open_in(
         tier: Arc<dyn Tier>,
         #[cfg(feature = "fs")] local: Option<LocalTier>,
@@ -768,7 +876,7 @@ impl ObjectEngine {
         policy: StoragePolicy,
         sources: Vec<Arc<dyn Tier>>,
         durability: Option<DurabilityMode>,
-        max_pack_entry_bytes: u64,
+        limits: EngineLimits,
         clock: ClockFn,
     ) -> Result<Self> {
         manifest.algorithm().ensure_enabled()?;
@@ -780,7 +888,7 @@ impl ObjectEngine {
             policy,
             sources,
             durability,
-            max_pack_entry_bytes,
+            limits,
             clock,
         )?;
         if engine.tier.capabilities().list_prefix && engine.tier.capabilities().conditional_put {
@@ -845,7 +953,7 @@ impl ObjectEngine {
             policy,
             sources,
             durability,
-            crate::compression::DEFAULT_MAX_PACK_ENTRY_BYTES,
+            EngineLimits::default(),
             default_clock_fn(),
         )
     }
@@ -879,7 +987,7 @@ impl ObjectEngine {
             policy,
             sources,
             durability,
-            crate::compression::DEFAULT_MAX_PACK_ENTRY_BYTES,
+            EngineLimits::default(),
             default_clock_fn(),
         )
     }
@@ -943,7 +1051,13 @@ impl ObjectEngine {
 
     #[inline]
     pub(crate) const fn max_pack_entry_bytes(&self) -> u64 {
-        self.max_pack_entry_bytes
+        self.limits.max_pack_entry_bytes
+    }
+
+    #[cfg(all(feature = "fs", feature = "http"))]
+    #[inline]
+    pub(crate) const fn source_limits(&self) -> &SourceLimits {
+        &self.limits.sources
     }
 
     #[inline]
@@ -974,35 +1088,83 @@ impl ObjectEngine {
         self.tier.head(key, None).ok().map(|m| m.size())
     }
 
-    fn check_self_sources(&self) -> Result<()> {
-        for source in &self.sources {
-            let raw = match source.get(MANIFEST_NAME, None) {
-                Ok(b) => b,
-                Err(
-                    StoreError::MissingObject { .. }
-                    | StoreError::Unreachable { .. }
-                    | StoreError::PolicyDenied { .. },
-                ) => continue,
-                Err(other) => return Err(other),
-            };
-            let remote = Manifest::decode(&raw)?;
-            if remote.store_id() == self.manifest.store_id() {
-                return Err(StoreError::Manifest {
-                    message: "refusing to configure store as its own source".to_owned(),
-                });
+    /// Refuse a local source that is this store.
+    ///
+    /// A source on a network is asked on its first use instead, so that one that is slow,
+    /// down or answers nonsense does not keep the store from opening.
+    fn check_local_sources(&self) -> Result<()> {
+        for (source_idx, source) in self.sources.iter().enumerate() {
+            if !source.capabilities().network_fs
+                && matches!(
+                    self.ask_source_identity(source_idx, source.as_ref(), None),
+                    Ok(SourceIdentity::Same)
+                )
+            {
+                return Err(self_source_error());
             }
         }
         Ok(())
     }
 
+    /// Return what is known about the identity of a source, asking it on first use.
+    fn source_identity(
+        &self,
+        source_idx: usize,
+        source: &dyn Tier,
+        grant: Option<&Grant>,
+    ) -> Result<SourceIdentity> {
+        let known = self
+            .source_cache
+            .lock()
+            .expect("source cache mutex")
+            .identity
+            .get(&source_idx)
+            .copied();
+        match known {
+            Some(identity) => Ok(identity),
+            None => self.ask_source_identity(source_idx, source, grant),
+        }
+    }
+
+    /// Read the manifest of a source and keep what it says. A source that cannot be reached
+    /// is an error, and is asked again next time.
+    fn ask_source_identity(
+        &self,
+        source_idx: usize,
+        source: &dyn Tier,
+        grant: Option<&Grant>,
+    ) -> Result<SourceIdentity> {
+        let identity = match source.get_at_most(MANIFEST_NAME, MAX_MANIFEST_BYTES, grant) {
+            Ok(raw) => match Manifest::decode(&raw) {
+                Ok(remote) if remote.store_id() == self.manifest.store_id() => SourceIdentity::Same,
+                Ok(_) => SourceIdentity::Other,
+                Err(_) => SourceIdentity::Unreadable,
+            },
+            Err(StoreError::MissingObject { .. }) => SourceIdentity::NoManifest,
+            Err(err) if is_connection_failure(&err) => return Err(err),
+            Err(_) => SourceIdentity::Unreadable,
+        };
+        self.source_cache
+            .lock()
+            .expect("source cache mutex")
+            .identity
+            .insert(source_idx, identity);
+        Ok(identity)
+    }
+
     pub(crate) fn acquire_seal_lock(&self) -> Result<SealGuard<'_>> {
-        let guard = self.seal_thread_lock.lock().expect("seal thread mutex");
+        // The mutex guards no data, so a panic under it, for example in a caller's `Tier`,
+        // leaves nothing half done that the next holder could read.
+        let guard = self
+            .seal_thread_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         #[cfg(feature = "fs")]
         if let Some(ref lt) = self.local {
             let index_dir = lt.root().join("index");
             io_at(fs::create_dir_all(&index_dir), "create_dir_all", &index_dir)?;
             let opts = LockOptions {
-                timeout: Duration::from_secs(10),
+                timeout: self.limits.lock_timeout,
                 ..LockOptions::default()
             };
             let lock = LockFile::acquire(index_dir.join("seal.lock"), &opts)?;
@@ -1026,17 +1188,17 @@ impl ObjectEngine {
     ) -> IndexStamp {
         #[cfg(feature = "fs")]
         if let Some(ref lt) = self.local {
-            let root = lt.root();
-            let bf = FileStamp::of(&root.join(base_key));
-            let lf = FileStamp::of(&root.join(log_key));
-            let vf = vlog_key.and_then(|vk| FileStamp::of(&root.join(vk)));
+            let stamp = |key: &str| FileStamp::of(lt.root().join(key)).ok().flatten();
+            let bf = stamp(base_key);
+            let lf = stamp(log_key);
+            let vf = vlog_key.and_then(stamp);
             return IndexStamp {
                 base_fs: bf,
                 log_fs: lf,
                 vlog_fs: vf,
-                base_len: bf.map(|s| s.len),
-                log_len: lf.map(|s| s.len),
-                vlog_len: vf.map(|s| s.len),
+                base_len: bf.map(|s| s.len()),
+                log_len: lf.map(|s| s.len()),
+                vlog_len: vf.map(|s| s.len()),
             };
         }
         IndexStamp {
@@ -1479,6 +1641,198 @@ impl ObjectEngine {
             .is_some_and(|d| d.as_bytes() == expected)
     }
 
+    /// Whether the index lists `digest` as a blob although its bytes are structured.
+    pub(crate) fn is_labelled_blob(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        self.lookup_midx(digest)
+            .is_some_and(|(rec, _)| rec.kind_hint() != KIND_HINT_STRUCTURED)
+    }
+
+    /// Return the first of `digests` that is neither stored here nor erased (caller holds
+    /// `index/seal.lock`).
+    pub(crate) fn first_absent_locked<'d>(
+        &self,
+        digests: impl IntoIterator<Item = &'d [u8; DIGEST_SIZE]>,
+    ) -> Option<&'d [u8; DIGEST_SIZE]> {
+        let mut present_packs = HashSet::new();
+        digests.into_iter().find(|d| {
+            let is_packed = self.lookup_midx(d).is_some_and(|(_, pack)| {
+                pack.is_some_and(|name| {
+                    present_packs.contains(&name)
+                        || (self.pack_exists(&name) && present_packs.insert(name))
+                })
+            });
+            !is_packed && !self.has_local(d) && !self.is_erased(d)
+        })
+    }
+
+    /// Return an object that one of `roots` reaches and that is gone (caller holds
+    /// `index/seal.lock`).
+    ///
+    /// Only roots that the last sweep or compact did not reach are followed. What those
+    /// name can have been removed since, while they stayed because of other objects in
+    /// their pack. Everything else is complete, or was incomplete when it was stored.
+    ///
+    /// A store with sources can hold a tree without its files, so a file that is absent
+    /// there does not count as gone.
+    pub(crate) fn first_gone_below_locked(
+        &self,
+        roots: &HashSet<[u8; DIGEST_SIZE]>,
+    ) -> Result<Option<[u8; DIGEST_SIZE]>> {
+        let suspects = match self.read_unreached()? {
+            Unreached::Digests(listed) => roots
+                .iter()
+                .filter(|d| listed.binary_search(d).is_ok())
+                .copied()
+                .collect(),
+            Unreached::Unknown => roots.iter().copied().collect::<Vec<_>>(),
+        };
+        if suspects.is_empty() {
+            return Ok(None);
+        }
+        let cuts: BTreeSet<[u8; DIGEST_SIZE]> = crate::dag::load_pruned_cuts_by_namespace(self)?
+            .into_values()
+            .flatten()
+            .collect();
+        let mut seen: HashSet<[u8; DIGEST_SIZE]> = suspects.iter().copied().collect();
+        let mut work = suspects;
+        while let Some(digest) = work.pop() {
+            if !self.is_labelled_structured(&digest) {
+                continue;
+            }
+            let data = match self.get_local(&digest) {
+                Ok(data) => data,
+                Err(StoreError::ErasedObject { .. }) => continue,
+                Err(other) => return Err(other),
+            };
+            let mut children = child_digests_tagged(self, &digest, WalkTag::Directory, &data)?;
+            children.retain(|(child, _)| seen.insert(*child));
+            let must_be_here = children
+                .iter()
+                .filter(|(child, tag)| {
+                    let is_file = matches!(tag, WalkTag::LeafBlob | WalkTag::UntypedRoot);
+                    !cuts.contains(child) && !(is_file && !self.sources.is_empty())
+                })
+                .map(|(child, _)| child);
+            if let Some(gone) = self.first_absent_locked(must_be_here) {
+                return Ok(Some(*gone));
+            }
+            work.extend(children.into_iter().map(|(child, _)| child));
+        }
+        Ok(None)
+    }
+
+    fn is_labelled_structured(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        self.lookup_midx(digest)
+            .is_some_and(|(rec, _)| rec.kind_hint() == KIND_HINT_STRUCTURED)
+    }
+
+    fn read_unreached(&self) -> Result<Unreached> {
+        let Some(raw) = self.tier_get_optional(UNREACHED_KEY)? else {
+            return Ok(Unreached::Digests(Vec::new()));
+        };
+        let (rows, torn) = raw.as_chunks::<DIGEST_SIZE>();
+        match rows.split_last() {
+            Some((check, listed))
+                if torn.is_empty()
+                    && self.digest_of(&raw[..raw.len() - DIGEST_SIZE])? == *check =>
+            {
+                Ok(Unreached::Digests(listed.to_vec()))
+            }
+            _ => Ok(Unreached::Unknown),
+        }
+    }
+
+    /// Record the structured objects that stay although nothing leads to them (caller holds
+    /// `index/seal.lock`).
+    ///
+    /// This happens before their children are removed, so that a batch that names one of
+    /// them later looks below it.
+    pub(crate) fn write_unreached_locked(
+        &self,
+        unreached: BTreeSet<[u8; DIGEST_SIZE]>,
+    ) -> Result<()> {
+        if unreached.is_empty() {
+            return self.tier.remove(UNREACHED_KEY, None);
+        }
+        let mut raw: Vec<u8> = unreached.into_iter().flatten().collect();
+        let check = self.digest_of(&raw)?;
+        raw.extend_from_slice(&check);
+        self.tier.put(UNREACHED_KEY, &raw, false, None)?;
+        Ok(())
+    }
+
+    /// Add to what [`Self::write_unreached_locked`] recorded.
+    pub(crate) fn add_unreached_locked(
+        &self,
+        mut unreached: BTreeSet<[u8; DIGEST_SIZE]>,
+    ) -> Result<()> {
+        match self.read_unreached()? {
+            Unreached::Digests(listed) => {
+                unreached.extend(listed);
+                self.write_unreached_locked(unreached)
+            }
+            // Every object is under suspicion already.
+            Unreached::Unknown => Ok(()),
+        }
+    }
+
+    /// Say that files are about to be removed that the index no longer lists.
+    pub(crate) fn mark_removal_started(&self) -> Result<()> {
+        self.tier.put(REMOVING_KEY, b"", false, None)?;
+        Ok(())
+    }
+
+    pub(crate) fn mark_removal_finished(&self) -> Result<()> {
+        self.tier.remove(REMOVING_KEY, None)
+    }
+
+    /// List the files that a sweep or compact left behind when it was killed, so that this
+    /// sweep can remove them, and return the new index. `None` when nothing was left behind
+    /// (caller holds `index/seal.lock`).
+    pub(crate) fn index_left_behind_locked(&self) -> Result<Option<MultiPackIndex>> {
+        if self.tier_head_len(REMOVING_KEY).is_none() {
+            return Ok(None);
+        }
+        // A pack is written before its `.idx` and removed before it, so this belongs to none.
+        let listed = self.tier.list("objects/pack/", None)?;
+        let keys: HashSet<&str> = listed.iter().map(|meta| meta.key()).collect();
+        for key in &keys {
+            if let Some(stem) = key.strip_suffix(".idx")
+                && !keys.contains(format!("{stem}.pack").as_str())
+            {
+                self.tier.remove(key, None)?;
+            }
+        }
+        let midx = self.full_rebuild_midx_locked(&BTreeSet::new(), &BTreeSet::new())?;
+        self.mark_removal_finished()?;
+        Ok(Some(midx))
+    }
+
+    /// Remove a pack and its `.idx`, which the index no longer lists.
+    pub(crate) fn remove_pack(&self, pack_name: &str) -> Result<()> {
+        self.close_pack_cache(pack_name);
+        let stem = pack_name.strip_suffix(".pack").unwrap_or(pack_name);
+        self.tier
+            .remove(&format!("objects/pack/{pack_name}"), None)?;
+        self.tier.remove(&format!("objects/pack/{stem}.idx"), None)
+    }
+
+    /// Rebuild the index if it lists one of `digests` in a pack that is gone (caller holds
+    /// `index/seal.lock`).
+    pub(crate) fn drop_vanished_packs_locked<'d>(
+        &self,
+        digests: impl IntoIterator<Item = &'d [u8; DIGEST_SIZE]>,
+    ) -> Result<()> {
+        let packs: HashSet<String> = digests
+            .into_iter()
+            .filter_map(|d| self.lookup_midx(d)?.1)
+            .collect();
+        if packs.iter().any(|name| !self.pack_exists(name)) {
+            self.full_rebuild_midx_locked(&BTreeSet::new(), &BTreeSet::new())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_local(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
         self.stat_raw(digest).location().is_present()
     }
@@ -1915,16 +2269,10 @@ impl ObjectEngine {
 
         for (pos, (pack_name, pack_key, _pack_sz)) in pack_keys.into_iter().enumerate() {
             let pack_id = u32::try_from(pos + 1).expect("pack count fits u32");
-            let stem = pack_name.strip_suffix(".pack").unwrap_or(&pack_name);
-            let idx_key = format!("objects/pack/{stem}.idx");
-            let idx = if let Some(idx_raw) = self.tier_get_optional(&idx_key)? {
-                decode_idx(&idx_raw, self.manifest.algorithm())?
-            } else {
-                let pack_raw = self.tier.get(&pack_key, None)?;
-                let idx_bytes = rebuild_idx_from_pack(&pack_raw, self.manifest.algorithm())?;
-                self.tier.put(&idx_key, &idx_bytes, true, None)?;
-                decode_idx(&idx_bytes, self.manifest.algorithm())?
-            };
+            let idx = decode_idx(
+                &self.pack_idx_bytes_locked(&pack_name)?,
+                self.manifest.algorithm(),
+            )?;
             let pack_io = RandomAccess::open_tier(
                 &self.tier,
                 #[cfg(feature = "fs")]
@@ -1942,6 +2290,11 @@ impl ObjectEngine {
                 } else {
                     0
                 };
+                // An object can be in two packs under different labels. The structured one
+                // counts, because sweep follows the references of nothing else.
+                let kh = records_by_digest
+                    .get(&row.digest)
+                    .map_or(kh, |known| kh.max(known.kind_hint()));
                 records_by_digest.insert(
                     row.digest,
                     MidxRecord::new(row.digest, pack_id, row.offset, row.plain_size, kh, 0)?,
@@ -1964,15 +2317,24 @@ impl ObjectEngine {
                     message: format!("loose object {key} digest mismatch"),
                 });
             }
-            if !exclude_loose.contains(&digest)
-                && !self.is_erased(&digest)
-                && !records_by_digest.contains_key(&digest)
-            {
-                records_by_digest.insert(
-                    digest,
-                    MidxRecord::loose(digest, data.len() as u64, KIND_HINT_BLOB),
-                );
+            if exclude_loose.contains(&digest) || self.is_erased(&digest) {
+                continue;
             }
+            // A loose file carries no label, so its bytes decide.
+            let kh = kind_hint_of(&data);
+            let record = match records_by_digest.get(&digest) {
+                None => MidxRecord::loose(digest, data.len() as u64, kh),
+                Some(packed) if packed.kind_hint() < kh => MidxRecord::new(
+                    digest,
+                    packed.pack_id(),
+                    packed.offset_or_size(),
+                    packed.plain_size(),
+                    kh,
+                    0,
+                )?,
+                Some(_) => continue,
+            };
+            records_by_digest.insert(digest, record);
         }
 
         let records: Vec<MidxRecord> = records_by_digest.into_values().collect();
@@ -2138,7 +2500,7 @@ impl ObjectEngine {
             ));
         }
         let span_u64 = slice_end - entry_offset;
-        if span_u64 > self.max_pack_entry_bytes.saturating_add(128) {
+        if span_u64 > self.limits.max_pack_entry_bytes.saturating_add(128) {
             return Err(StoreError::format(
                 FormatErrorKind::OutOfRange,
                 format!("pack {pack_name} entry compressed span exceeds max_pack_entry_bytes"),
@@ -2225,7 +2587,7 @@ impl ObjectEngine {
             hdr.plain_size,
             payload,
             ref_arc.as_deref(),
-            self.max_pack_entry_bytes,
+            self.limits.max_pack_entry_bytes,
         )?;
         if &self.digest_of(&plain)? != digest {
             return Err(StoreError::Integrity {
@@ -2364,13 +2726,18 @@ impl ObjectEngine {
         Ok(sz)
     }
 
+    /// Return the packs of a source, reading its listing if `refresh` is set or the listing
+    /// is not known yet.
+    ///
+    /// A pack index that cannot be read hides only its own pack. A listing that could not be
+    /// read is an error and is not kept, so the next call reads it again.
     fn source_packs(
         &self,
         source_idx: usize,
         source: &dyn Tier,
         grant: Option<&Grant>,
         refresh: bool,
-    ) -> Result<Vec<SourcePackRecord>> {
+    ) -> Result<SourcePacks> {
         if !refresh
             && let Some(cached) = self
                 .source_cache
@@ -2378,19 +2745,21 @@ impl ObjectEngine {
                 .expect("source cache mutex")
                 .by_source
                 .get(&source_idx)
-                .cloned()
         {
-            return Ok(cached);
+            return Ok(SourcePacks {
+                packs: cached.packs.clone(),
+                damaged: cached.damaged.clone(),
+                unread: None,
+            });
         }
 
+        let max_index = self.limits.sources.index_bytes;
+        let read_at_ns = self.now_ns();
         let mut pack_names = Vec::new();
         if source.capabilities().list_prefix {
             let listed = match source.list("objects/pack/", grant) {
                 Ok(v) => v,
-                Err(err @ StoreError::PolicyDenied { .. }) => return Err(err),
-                Err(StoreError::MissingObject { .. } | StoreError::Unreachable { .. }) => {
-                    Vec::new()
-                }
+                Err(StoreError::MissingObject { .. }) => Vec::new(),
                 Err(other) => return Err(other),
             };
             for meta in listed {
@@ -2401,12 +2770,9 @@ impl ObjectEngine {
             }
             pack_names.sort();
         } else {
-            let raw_listing = match source.get("listing.cbor", grant) {
+            let raw_listing = match source.get_at_most("listing.cbor", max_index, grant) {
                 Ok(v) => v,
-                Err(err @ StoreError::PolicyDenied { .. }) => return Err(err),
-                Err(StoreError::MissingObject { .. } | StoreError::Unreachable { .. }) => {
-                    Vec::new()
-                }
+                Err(StoreError::MissingObject { .. }) => Vec::new(),
                 Err(other) => return Err(other),
             };
             if !raw_listing.is_empty() {
@@ -2432,17 +2798,32 @@ impl ObjectEngine {
         };
 
         let mut loaded = Vec::with_capacity(missing_names.len());
+        let mut damaged: Option<String> = None;
+        let mut unread: Option<StoreError> = None;
         for name in missing_names {
             let pack_key = format!("objects/pack/{name}");
             let stem = name.strip_suffix(".pack").unwrap_or(&name);
             let idx_key = format!("objects/pack/{stem}.idx");
-            let idx_raw = match source.get(&idx_key, grant) {
-                Ok(v) => v,
+            let read = source
+                .get_at_most(&idx_key, max_index, grant)
+                .and_then(|raw| decode_idx(&raw, self.manifest.algorithm()));
+            let idx = match read {
+                Ok(idx) => idx,
+                Err(StoreError::MissingObject { .. }) => continue,
                 Err(err @ StoreError::PolicyDenied { .. }) => return Err(err),
-                Err(StoreError::MissingObject { .. } | StoreError::Unreachable { .. }) => continue,
-                Err(other) => return Err(other),
+                Err(err @ StoreError::Unreachable { .. }) => {
+                    let is_down = is_connection_failure(&err);
+                    unread = Some(err);
+                    if is_down {
+                        break;
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    damaged = Some(format!("pack index {idx_key} is damaged: {err}"));
+                    continue;
+                }
             };
-            let idx = decode_idx(&idx_raw, self.manifest.algorithm())?;
             let mut offsets: Vec<u64> = idx.iter().map(|r| r.offset).collect();
             offsets.sort_unstable();
             loaded.push((name, (pack_key, Arc::new(idx), Arc::<[u64]>::from(offsets))));
@@ -2452,12 +2833,47 @@ impl ObjectEngine {
         for (name, rec) in loaded {
             sc.pack_map.insert((source_idx, name), rec);
         }
-        let entries: Vec<SourcePackRecord> = pack_names
+        let packs: Vec<SourcePackRecord> = pack_names
             .iter()
             .filter_map(|name| sc.pack_map.get(&(source_idx, name.clone())).cloned())
             .collect();
-        sc.by_source.insert(source_idx, entries.clone());
-        Ok(entries)
+        if unread.is_none() {
+            let listing = SourceListing {
+                packs: packs.clone(),
+                damaged: damaged.clone(),
+                read_at_ns,
+            };
+            sc.by_source.insert(source_idx, listing);
+        }
+        Ok(SourcePacks {
+            packs,
+            damaged,
+            unread,
+        })
+    }
+
+    /// Return `true` when the listing of a source may be read again after a miss.
+    ///
+    /// A source that lists its own keys answers from live state and is always asked again. A
+    /// static `listing.cbor` is read at most once in [`LISTING_REFRESH_NS`].
+    fn may_refresh_listing(&self, source_idx: usize, source: &dyn Tier) -> bool {
+        source.capabilities().list_prefix || self.is_listing_old(source_idx)
+    }
+
+    /// Return `true` when the listing of a source was read at least [`LISTING_REFRESH_NS`]
+    /// ago.
+    fn is_listing_old(&self, source_idx: usize) -> bool {
+        let now = self.now_ns();
+        self.source_cache
+            .lock()
+            .expect("source cache mutex")
+            .by_source
+            .get(&source_idx)
+            .is_some_and(|listing| {
+                // A clock that went backwards says nothing about the age of the listing.
+                now.checked_sub(listing.read_at_ns)
+                    .is_none_or(|age| age >= LISTING_REFRESH_NS)
+            })
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -2495,6 +2911,18 @@ impl ObjectEngine {
                 format!("truncated remote pack entry in {pack_key} (length {length} < 20 bytes)"),
             ));
         }
+        // The index and the size of the pack come from the source too.
+        let max_plain = self.limits.max_pack_entry_bytes;
+        if row.plain_size > max_plain {
+            return Err(StoreError::format(
+                FormatErrorKind::OutOfRange,
+                format!(
+                    "entry in {pack_key} has {} bytes, over max_pack_entry_bytes {max_plain}",
+                    row.plain_size
+                ),
+            ));
+        }
+        let length = length.min(max_entry_span(row.plain_size));
         let raw = source.get_range(pack_key, row.offset, length, grant)?;
         let hdr = decode_pack_entry_header(&raw, 0, None)?;
         if hdr.encoding != row.encoding || hdr.plain_size != row.plain_size {
@@ -2551,7 +2979,7 @@ impl ObjectEngine {
             hdr.plain_size,
             payload,
             ref_bytes.as_deref(),
-            self.max_pack_entry_bytes,
+            self.limits.max_pack_entry_bytes,
         )?;
         if plain.len() as u64 != row.plain_size || &self.digest_of(&plain)? != digest {
             return Err(StoreError::Integrity {
@@ -2571,87 +2999,188 @@ impl ObjectEngine {
         digest: &[u8; DIGEST_SIZE],
         grant: Option<&Grant>,
         refresh: bool,
-        last_corruption: &mut Option<StoreError>,
-    ) -> Result<Option<(Vec<u8>, u8)>> {
-        let packs = match self.source_packs(source_idx, source, grant, refresh) {
-            Ok(p) => p,
-            Err(err @ StoreError::PolicyDenied { .. }) => return Err(err),
-            Err(err @ StoreError::Integrity { .. }) => {
-                *last_corruption = Some(err);
-                return Ok(None);
+        failures: &mut SourceFailures,
+    ) -> Result<PackSearch> {
+        let SourcePacks {
+            packs,
+            damaged,
+            unread,
+        } = match self.source_packs(source_idx, source, grant, refresh) {
+            Ok(found) => found,
+            Err(err) => {
+                let is_down = is_connection_failure(&err);
+                failures.record(err)?;
+                return Ok(if is_down {
+                    PackSearch::Down
+                } else {
+                    PackSearch::Absent
+                });
             }
-            Err(other) => return Err(other),
         };
+        if let Some(message) = damaged {
+            failures.corruption = Some(StoreError::Integrity { message });
+        }
+        let mut outcome = PackSearch::Absent;
+        if let Some(err) = unread {
+            if is_connection_failure(&err) {
+                outcome = PackSearch::Down;
+            }
+            failures.record(err)?;
+        }
         for (pack_key, idx, offsets) in packs {
             match self.read_remote_pack_entry(
                 source_idx, source, &pack_key, &idx, &offsets, digest, grant, 0,
             ) {
-                Ok(Some(found)) => return Ok(Some(found)),
+                Ok(Some((data, kind_hint))) => return Ok(PackSearch::Found(data, kind_hint)),
                 Ok(None) => {}
-                Err(err @ StoreError::PolicyDenied { .. }) => return Err(err),
-                Err(err @ StoreError::Integrity { .. }) => {
-                    *last_corruption = Some(err);
-                    return Ok(None);
+                Err(StoreError::MissingObject { .. }) => outcome = PackSearch::Stale,
+                Err(err) => {
+                    let is_down = is_connection_failure(&err);
+                    failures.record(err)?;
+                    if is_down {
+                        return Ok(PackSearch::Down);
+                    }
                 }
-                Err(StoreError::MissingObject { .. } | StoreError::Unreachable { .. }) => {
-                    return Ok(None);
-                }
-                Err(other) => return Err(other),
             }
         }
-        Ok(None)
+        Ok(outcome)
     }
 
-    pub(crate) fn is_recoverable_from_sources(&self, digest: &[u8; DIGEST_SIZE]) -> Result<bool> {
-        if self.sources.is_empty() {
-            return Ok(false);
-        }
-        let key = self.loose_key(digest);
+    /// Return `true` when a source shows now that it has the object `digest`, of `size` bytes
+    /// when that is known.
+    ///
+    /// Nothing that was learned earlier is enough, because the source may have deleted the
+    /// object since. A source that fails to answer does not have the object.
+    pub(crate) fn is_confirmed_by_sources(
+        &self,
+        digest: &[u8; DIGEST_SIZE],
+        size: Option<u64>,
+    ) -> Result<bool> {
         for (source_idx, source) in self.sources.iter().enumerate() {
-            if source.head(&key, None).is_ok() {
-                return Ok(true);
+            let source = source.as_ref();
+            // A source without a manifest at hand could be this store, so ask such a source
+            // each time.
+            let identity = match self.source_identity(source_idx, source, None) {
+                Ok(SourceIdentity::NoManifest | SourceIdentity::Unreadable) => {
+                    self.ask_source_identity(source_idx, source, None)
+                }
+                known => known,
+            };
+            match identity {
+                Ok(SourceIdentity::Same) => return Err(self_source_error()),
+                Ok(SourceIdentity::Other | SourceIdentity::NoManifest) => {}
+                Ok(SourceIdentity::Unreadable) | Err(_) => continue,
             }
-            if source.capabilities().random_read
-                && let Ok(packs) = self.source_packs(source_idx, source.as_ref(), None, false)
-                && packs.iter().any(|(_, idx, _)| idx.lookup(digest).is_some())
-            {
+            if self.is_confirmed_by_source(source_idx, source, digest, size) {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
+    /// Return `true` when one source has `digest` in a pack or as a loose file.
+    ///
+    /// A packed copy is read and verified. That also shows that the known listing still
+    /// holds for this pack, so one listing serves many objects. Of a loose copy, which can
+    /// be large, only the size is compared.
+    fn is_confirmed_by_source(
+        &self,
+        source_idx: usize,
+        source: &dyn Tier,
+        digest: &[u8; DIGEST_SIZE],
+        size: Option<u64>,
+    ) -> bool {
+        if source.capabilities().random_read {
+            let search = |refresh: bool| {
+                let mut ignored = SourceFailures::default();
+                self.search_source_packs(source_idx, source, digest, None, refresh, &mut ignored)
+                    .unwrap_or(PackSearch::Absent)
+            };
+            let mut found = search(self.is_listing_old(source_idx));
+            if matches!(found, PackSearch::Stale) {
+                found = search(true);
+            }
+            match found {
+                PackSearch::Found(..) => return true,
+                PackSearch::Down => return false,
+                PackSearch::Absent | PackSearch::Stale => {}
+            }
+        }
+        // A larger object could not be read back.
+        source
+            .head(&self.loose_key(digest), None)
+            .is_ok_and(|meta| {
+                meta.size() <= self.limits.sources.object_bytes
+                    && size.is_none_or(|size| meta.size() == size)
+            })
+    }
+
+    fn save_fetched(
+        &self,
+        digest: &[u8; DIGEST_SIZE],
+        data: &[u8],
+        kind_hint: u8,
+        save: SaveFetched,
+    ) -> Result<()> {
+        match self.persist_fetched_object(digest, data, kind_hint) {
+            Err(err @ StoreError::ErasedObject { .. }) => Err(err),
+            Err(_) if save == SaveFetched::IfPossible => Ok(()),
+            other => other,
+        }
+    }
+
+    /// Ask each source for `digest` in order, and store and return the first verified copy.
+    ///
+    /// A source that fails does not keep the next one from being asked. Without a copy the
+    /// result is the last corrupt answer, else [`StoreError::Unreachable`] if a source did
+    /// not answer, else [`StoreError::MissingObject`]. A denied request ends the search, and
+    /// so does a source that is this store.
     fn fetch_from_sources(
         &self,
         digest: &[u8; DIGEST_SIZE],
         grant: Option<&Grant>,
+        save: SaveFetched,
     ) -> Result<Vec<u8>> {
         let key = self.loose_key(digest);
-        let mut last_corruption: Option<StoreError> = None;
+        let mut failures = SourceFailures::default();
 
         for (source_idx, source) in self.sources.iter().enumerate() {
-            if source.capabilities().random_read
-                && let Some((packed, kh)) = self.search_source_packs(
+            let source = source.as_ref();
+            match self.source_identity(source_idx, source, grant) {
+                Ok(SourceIdentity::Same) => return Err(self_source_error()),
+                Ok(_) => {}
+                Err(err) => {
+                    failures.record(err)?;
+                    continue;
+                }
+            }
+            let has_packs = source.capabilities().random_read;
+            let mut is_stale = false;
+            if has_packs {
+                match self.search_source_packs(
                     source_idx,
-                    source.as_ref(),
+                    source,
                     digest,
                     grant,
                     false,
-                    &mut last_corruption,
-                )?
-            {
-                self.persist_fetched_object(digest, &packed, kh)?;
-                return Ok(packed);
+                    &mut failures,
+                )? {
+                    PackSearch::Found(data, kind_hint) => {
+                        self.save_fetched(digest, &data, kind_hint.max(kind_hint_of(&data)), save)?;
+                        return Ok(data);
+                    }
+                    PackSearch::Absent => {}
+                    PackSearch::Stale => is_stale = true,
+                    PackSearch::Down => continue,
+                }
             }
-            let loose_hit = match source.get(&key, grant) {
-                Ok(data) => Some(data),
-                Err(err @ StoreError::PolicyDenied { .. }) => return Err(err),
-                Err(StoreError::MissingObject { .. } | StoreError::Unreachable { .. }) => None,
-                Err(other) => return Err(other),
-            };
-            if let Some(data) = loose_hit {
-                if &self.digest_of(&data)? != digest {
-                    last_corruption = Some(StoreError::Integrity {
+            match source.get_at_most(&key, self.limits.sources.object_bytes, grant) {
+                Ok(data) if &self.digest_of(&data)? == digest => {
+                    self.save_fetched(digest, &data, kind_hint_of(&data), save)?;
+                    return Ok(data);
+                }
+                Ok(_) => {
+                    failures.corruption = Some(StoreError::Integrity {
                         message: format!(
                             "source object {} failed digest verification",
                             hex_encode(digest)
@@ -2659,31 +3188,36 @@ impl ObjectEngine {
                     });
                     continue;
                 }
-                self.persist_fetched_object(digest, &data, KIND_HINT_BLOB)?;
-                return Ok(data);
+                Err(err) => {
+                    let is_down = is_connection_failure(&err);
+                    failures.record(err)?;
+                    if is_down {
+                        continue;
+                    }
+                }
             }
-            if source.capabilities().random_read
-                && source.capabilities().list_prefix
-                && let Some((packed, kh)) = self.search_source_packs(
+            if has_packs
+                && (is_stale || self.may_refresh_listing(source_idx, source))
+                && let PackSearch::Found(data, kind_hint) = self.search_source_packs(
                     source_idx,
-                    source.as_ref(),
+                    source,
                     digest,
                     grant,
                     true,
-                    &mut last_corruption,
+                    &mut failures,
                 )?
             {
-                self.persist_fetched_object(digest, &packed, kh)?;
-                return Ok(packed);
+                self.save_fetched(digest, &data, kind_hint.max(kind_hint_of(&data)), save)?;
+                return Ok(data);
             }
         }
 
-        if let Some(err) = last_corruption {
-            return Err(err);
-        }
-        Err(StoreError::MissingObject {
-            message: format!("object {} is absent", hex_encode(digest)),
-        })
+        Err(failures
+            .corruption
+            .or(failures.unreachable)
+            .unwrap_or_else(|| StoreError::MissingObject {
+                message: format!("object {} is absent", hex_encode(digest)),
+            }))
     }
 
     /// Read and whole-verify `digest` strictly from local storage (never consulting remote
@@ -2727,11 +3261,30 @@ impl ObjectEngine {
 
     /// Read and whole-verify the complete byte payload of `digest`, consulting configured
     /// read-through sources on a local miss.
+    ///
+    /// The bytes are verified before they are saved here, so a full disk or a lock timeout
+    /// while saving does not fail the read.
     pub(crate) fn get(&self, digest: &[u8; DIGEST_SIZE], grant: Option<&Grant>) -> Result<Vec<u8>> {
+        self.get_saving(digest, grant, SaveFetched::IfPossible)
+    }
+
+    /// Make `digest` present here, and fail when it cannot be saved.
+    #[cfg_attr(not(feature = "fs"), expect(dead_code))]
+    pub(crate) fn ensure_local(&self, digest: &[u8; DIGEST_SIZE]) -> Result<()> {
+        self.get_saving(digest, None, SaveFetched::Required)
+            .map(drop)
+    }
+
+    fn get_saving(
+        &self,
+        digest: &[u8; DIGEST_SIZE],
+        grant: Option<&Grant>,
+        save: SaveFetched,
+    ) -> Result<Vec<u8>> {
         match self.get_local(digest) {
             Ok(data) => Ok(data),
             Err(StoreError::MissingObject { .. }) if !self.sources.is_empty() => {
-                self.fetch_from_sources(digest, grant)
+                self.fetch_from_sources(digest, grant, save)
             }
             Err(other) => Err(other),
         }
@@ -2796,7 +3349,7 @@ impl ObjectEngine {
                                     ),
                                 });
                             }
-                            self.append_verified_log(digest, file_len, KIND_HINT_BLOB)?;
+                            self.append_verified_log(digest, file_len, loose_kind_hint(&loose)?)?;
                         }
                         return Ok(ObjectReader {
                             inner: ObjectReaderInner::LooseSha256 { file, path: loose },
@@ -2886,7 +3439,7 @@ impl ObjectEngine {
         }
 
         // 4. Remote fetch (never range-reading unverified remote sha256 blobs directly).
-        let fetched = self.fetch_from_sources(digest, None)?;
+        let fetched = self.fetch_from_sources(digest, None, SaveFetched::IfPossible)?;
         #[cfg(feature = "fs")]
         let loose_opt = self.local.as_ref().and_then(|lt| {
             let p = self.loose_path_in(lt, digest);
@@ -2927,6 +3480,8 @@ impl ObjectEngine {
         })
     }
 
+    /// Read `out.len()` bytes from `start` of the stream that `recipe` describes, following
+    /// at most [`MAX_RECIPE_DEPTH`] nested `Span` segments.
     pub(crate) fn read_recipe_slice(
         self: &Arc<Self>,
         recipe: &Recipe,
@@ -2935,6 +3490,24 @@ impl ObjectEngine {
         out: &mut [u8],
         grant: Option<&Grant>,
     ) -> Result<usize> {
+        self.read_nested_recipe_slice(recipe, ends, start, out, grant, 0)
+    }
+
+    fn read_nested_recipe_slice(
+        self: &Arc<Self>,
+        recipe: &Recipe,
+        ends: &[u64],
+        start: u64,
+        out: &mut [u8],
+        grant: Option<&Grant>,
+        depth: usize,
+    ) -> Result<usize> {
+        if depth > MAX_RECIPE_DEPTH {
+            return Err(StoreError::format(
+                FormatErrorKind::MaxDepth,
+                format!("recipe nests more than {MAX_RECIPE_DEPTH} span levels"),
+            ));
+        }
         if start >= recipe.total_size() || out.is_empty() {
             return Ok(0);
         }
@@ -2997,7 +3570,14 @@ impl ObjectEngine {
                         acc = acc.saturating_add(s.span_len());
                         child_ends.push(acc);
                     }
-                    let n = self.read_recipe_slice(&child, &child_ends, rel, dst, grant)?;
+                    let n = self.read_nested_recipe_slice(
+                        &child,
+                        &child_ends,
+                        rel,
+                        dst,
+                        grant,
+                        depth + 1,
+                    )?;
                     if n != take {
                         return Err(StoreError::Integrity {
                             message: format!(
@@ -3042,7 +3622,7 @@ impl ObjectEngine {
                     message: format!("loose object {} failed digest check", hex_encode(digest)),
                 });
             }
-            self.append_verified_log(digest, len, KIND_HINT_BLOB)?;
+            self.append_verified_log(digest, len, loose_kind_hint(&loose)?)?;
         }
         Ok(Some(loose))
     }
@@ -3102,7 +3682,32 @@ impl ObjectEngine {
         Ok(had_loose)
     }
 
-    /// Evict recoverable local cache copies of `digest` under `scope`
+    /// Return the length of the extracted copy of `digest`, if there is one.
+    fn extracted_len(&self, digest: &[u8; DIGEST_SIZE]) -> Option<u64> {
+        #[cfg(feature = "fs")]
+        if let Some(ref lt) = self.local {
+            return fs::metadata(self.extracted_path_in(lt, digest))
+                .ok()
+                .filter(fs::Metadata::is_file)
+                .map(|meta| meta.len());
+        }
+        let _ = digest;
+        None
+    }
+
+    /// Return `true` when a local pack holds `digest` and its bytes verify.
+    fn is_readable_from_pack(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        let Some((rec, Some(pack_name))) = self.lookup_midx(digest) else {
+            return false;
+        };
+        rec.pack_id() != LOOSE_PACK_ID
+            && self.pack_exists(&pack_name)
+            && self
+                .read_from_pack(&pack_name, rec.offset_or_size(), digest)
+                .is_ok_and(|found| found.is_some())
+    }
+
+    /// Evict local copies of `digest` under `scope` that another copy can replace
     /// (`spec/lifecycle.md`), returning `Ok(true)` if any local file or pack entry was
     /// removed.
     pub(crate) fn evict(&self, digest: &[u8; DIGEST_SIZE], scope: EvictScope) -> Result<bool> {
@@ -3111,24 +3716,31 @@ impl ObjectEngine {
                 message: format!("object {} is erased", hex_encode(digest)),
             });
         }
-        let in_remote = self.is_recoverable_from_sources(digest)?;
-        let in_local_pack = self
-            .lookup_midx(digest)
-            .is_some_and(|(rec, _)| rec.pack_id() != LOOSE_PACK_ID);
+        let stat = self.stat_raw(digest);
+        let extracted_len = self.extracted_len(digest);
+        let stored_size = stat.location().is_present().then_some(stat.size());
+        let Some(size) = stored_size.or(extracted_len) else {
+            return Ok(false);
+        };
         let has_loose = self.loose_exists(digest);
         let mut evicted_any = false;
 
         match scope {
             EvictScope::LooseOnly => {
-                #[cfg(feature = "fs")]
-                if let Some(ref lt) = self.local {
-                    let extracted = self.extracted_path_in(lt, digest);
-                    if extracted.is_file() && (has_loose || in_local_pack || in_remote) {
-                        remove_sealed_all(&extracted)?;
-                        evicted_any = true;
-                    }
+                if !has_loose && extracted_len.is_none() {
+                    return Ok(false);
                 }
-                if has_loose && (in_local_pack || in_remote) {
+                let has_other_copy = self.is_readable_from_pack(digest)
+                    || self.is_confirmed_by_sources(digest, Some(size))?;
+                #[cfg(feature = "fs")]
+                if let Some(ref lt) = self.local
+                    && extracted_len.is_some()
+                    && (has_loose || has_other_copy)
+                {
+                    remove_sealed_all(self.extracted_path_in(lt, digest))?;
+                    evicted_any = true;
+                }
+                if has_loose && has_other_copy {
                     let _ = self.remove_loose_and_caches(digest)?;
                     let mut ex_loose = BTreeSet::new();
                     ex_loose.insert(*digest);
@@ -3148,7 +3760,7 @@ impl ObjectEngine {
                 Ok(evicted_any)
             }
             EvictScope::All => {
-                if !in_remote {
+                if !self.is_confirmed_by_sources(digest, Some(size))? {
                     return Ok(false);
                 }
                 if has_loose {
@@ -3156,12 +3768,11 @@ impl ObjectEngine {
                     evicted_any = true;
                 } else {
                     #[cfg(feature = "fs")]
-                    if let Some(ref lt) = self.local {
-                        let extracted = self.extracted_path_in(lt, digest);
-                        if extracted.is_file() {
-                            remove_sealed_all(&extracted)?;
-                            evicted_any = true;
-                        }
+                    if let Some(ref lt) = self.local
+                        && extracted_len.is_some()
+                    {
+                        remove_sealed_all(self.extracted_path_in(lt, digest))?;
+                        evicted_any = true;
                     }
                 }
                 let guard = self.acquire_seal_lock()?;
@@ -3171,6 +3782,26 @@ impl ObjectEngine {
                 Ok(evicted_any || removed_from_packs)
             }
         }
+    }
+
+    /// Read the `.idx` of `pack_name`, and write it first when a writer died between the
+    /// pack and its `.idx`.
+    ///
+    /// Without the seal lock a missing `.idx` can also mean a commit in progress.
+    pub(crate) fn pack_idx_bytes_locked(&self, pack_name: &str) -> Result<Vec<u8>> {
+        let stem = pack_name.strip_suffix(".pack").unwrap_or(pack_name);
+        let idx_key = format!("objects/pack/{stem}.idx");
+        if let Some(raw) = self.tier_get_optional(&idx_key)? {
+            return Ok(raw);
+        }
+        let pack_raw = self.tier.get(&format!("objects/pack/{pack_name}"), None)?;
+        let raw = rebuild_idx_from_pack(
+            &pack_raw,
+            self.manifest.algorithm(),
+            self.limits.max_pack_entry_bytes,
+        )?;
+        self.tier.put(&idx_key, &raw, true, None)?;
+        Ok(raw)
     }
 
     fn rewrite_packs_removing_digest_locked(
@@ -3193,14 +3824,12 @@ impl ObjectEngine {
             if is_staged_or_hidden(&pack_name) || !pack_name.ends_with(".pack") {
                 continue;
             }
-            let stem = pack_name.strip_suffix(".pack").unwrap_or(&pack_name);
-            let idx_key = format!("objects/pack/{stem}.idx");
-            let pack_data = self.tier.get(key, None)?;
-            let idx_raw = self.tier.get(&idx_key, None)?;
+            let idx_raw = self.pack_idx_bytes_locked(&pack_name)?;
             let idx = decode_idx(&idx_raw, self.manifest.algorithm())?;
             if idx.lookup(digest).is_none() {
                 continue;
             }
+            let pack_data = self.tier.get(key, None)?;
             let mut survivors = Vec::with_capacity(idx.len().saturating_sub(1));
             for row in idx.iter() {
                 if &row.digest == digest || self.is_erased(&row.digest) {
@@ -3212,7 +3841,7 @@ impl ObjectEngine {
                     Some(&row.digest),
                     Some(&idx),
                     self.manifest.algorithm(),
-                    self.max_pack_entry_bytes,
+                    self.limits.max_pack_entry_bytes,
                 )?;
                 let (new_enc, new_payload) = match row.encoding {
                     Encoding::ZstdDict | Encoding::ZstdDelta => compress_with_bypass(
@@ -3235,10 +3864,16 @@ impl ObjectEngine {
                     }
                     Encoding::Plain => (Encoding::Plain, plain),
                 };
+                // The index can have a newer label than this pack: the same object can be in
+                // a later pack as structured.
                 let kh = pack_data
                     .get(usize::try_from(row.offset).unwrap_or(0))
                     .copied()
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                    .max(
+                        self.lookup_midx(&row.digest)
+                            .map_or(0, |(rec, _)| rec.kind_hint()),
+                    );
                 survivors.push(PackInputEntry::new(
                     row.digest,
                     new_payload,
@@ -3416,7 +4051,7 @@ impl ObjectEngine {
                     Some(&row.digest),
                     Some(&idx),
                     alg,
-                    self.max_pack_entry_bytes,
+                    self.limits.max_pack_entry_bytes,
                 )
                 .is_ok();
                 if !ok {
@@ -3485,6 +4120,19 @@ impl ObjectEngine {
         pcache.meta_order.clear();
         pcache.plain_cache.clear();
     }
+}
+
+/// `kind_hint` of a loose file. Only a file that starts like a structured object is read.
+#[cfg(feature = "fs")]
+fn loose_kind_hint(path: &Path) -> Result<u8> {
+    let mut head = [0u8; 6];
+    let mut file = open_readonly_shared(path)?;
+    let starts_structured = file.read_exact(&mut head).is_ok() && kind_hint_possible(&head);
+    drop(file);
+    if !starts_structured {
+        return Ok(KIND_HINT_BLOB);
+    }
+    Ok(kind_hint_of(&read_bytes_retry(path)?))
 }
 
 #[cfg(feature = "fs")]

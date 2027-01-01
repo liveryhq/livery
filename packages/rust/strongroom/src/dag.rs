@@ -3,13 +3,17 @@
 //! fold, iterative non-recursive rebuilds, generation-ordered max-heap `merge_base` and
 //! `is_ancestor` queries, and `first_parent_may_touch`.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 #[cfg(all(feature = "fs", test))]
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::digest::{Algorithm, DIGEST_SIZE, compute_digest_bytes, crc32_ieee, crc32c};
+use crate::diff::{DiffSink, TreeDiffEntry, walk_tree_diff};
+use crate::digest::{
+    Algorithm, DIGEST_SIZE, compute_digest_bytes, crc32_ieee, crc32c, hex_decode_exact, hex_encode,
+};
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::midx_store::RandomAccess;
 use crate::objects::{KIND_HINT_STRUCTURED, ObjectEngine};
@@ -18,6 +22,7 @@ use crate::pack::verify_binary_trailer;
 use crate::pack::{
     FANOUT_BYTES, FANOUT_SIZE, build_fanout_from_first_bytes, fanout_bucket_bounds, try_u32_count,
 };
+use crate::prolly_map::{BlockStore, ReadOnlyLocalBlockStore};
 use crate::records::PrunedCut;
 use crate::version::Version;
 
@@ -1353,31 +1358,149 @@ pub(crate) fn load_pruned_cuts_for_namespace(
     engine: &ObjectEngine,
     namespace: &str,
 ) -> Result<BTreeSet<[u8; DIGEST_SIZE]>> {
-    let mut by_ns = load_pruned_cuts_by_namespace(engine)?;
-    Ok(by_ns.remove(namespace).unwrap_or_default())
+    // The name of a cut file says which version it cuts at, so this reads no file. Every
+    // commit of a namespace with a history window adds a cut.
+    let prefix = pruned_cut_prefix(engine, namespace)?;
+    let listed = match engine.tier().list(&prefix, None) {
+        Ok(v) => v,
+        Err(StoreError::MissingObject { .. }) => return Ok(BTreeSet::new()),
+        Err(other) => return Err(other),
+    };
+    listed
+        .iter()
+        .filter_map(|meta| meta.key().strip_prefix(&prefix)?.strip_suffix(".cbor"))
+        .map(|hex| {
+            hex_decode_exact::<DIGEST_SIZE>(hex, false).ok_or_else(|| {
+                StoreError::format(
+                    FormatErrorKind::InvalidDigest,
+                    format!("cut file {prefix}{hex}.cbor does not name a version"),
+                )
+            })
+        })
+        .collect()
 }
 
+/// Longest namespace, in bytes, that a cut file is named after. Twice this, for the hex form,
+/// plus a digest stays under the 255 bytes that file systems allow.
+const MAX_NAMESPACE_IN_CUT_NAME: usize = 64;
+
+fn pruned_cut_prefix(engine: &ObjectEngine, namespace: &str) -> Result<String> {
+    let raw = namespace.as_bytes();
+    let part = if raw.len() <= MAX_NAMESPACE_IN_CUT_NAME {
+        hex_encode(raw)
+    } else {
+        format!(
+            "long-{}",
+            hex_encode(&compute_digest_bytes(raw, engine.algorithm())?)
+        )
+    };
+    Ok(format!("index/pruned/{part}--"))
+}
+
+/// Key of the file that says that the history of `namespace` ends at `version`.
+pub(crate) fn pruned_cut_key(
+    engine: &ObjectEngine,
+    namespace: &str,
+    version: &[u8; DIGEST_SIZE],
+) -> Result<String> {
+    Ok(format!(
+        "{}{}.cbor",
+        pruned_cut_prefix(engine, namespace)?,
+        hex_encode(version)
+    ))
+}
+
+/// Most blocks that one first-parent diff reads before the version gets
+/// [`DAG_FLAG_BLOOM_ALL`].
+const BLOOM_DIFF_MAX_BLOCKS: usize = 4096;
+
+/// Most block bytes that one first-parent diff reads before the version gets
+/// [`DAG_FLAG_BLOOM_ALL`].
+const BLOOM_DIFF_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Local blocks that stop answering once a diff has read its share.
+struct BudgetedBlocks<'a> {
+    inner: ReadOnlyLocalBlockStore<'a>,
+    blocks: Cell<usize>,
+    bytes: Cell<usize>,
+}
+
+impl BlockStore for BudgetedBlocks<'_> {
+    fn get_block(&self, digest: &[u8; DIGEST_SIZE]) -> Result<Vec<u8>> {
+        if self.blocks.get() == BLOOM_DIFF_MAX_BLOCKS || self.bytes.get() > BLOOM_DIFF_MAX_BYTES {
+            return Err(StoreError::format(
+                FormatErrorKind::OutOfRange,
+                "first-parent diff reads too many blocks for a path filter",
+            ));
+        }
+        let raw = self.inner.get_block(digest)?;
+        self.blocks.set(self.blocks.get() + 1);
+        self.bytes.set(self.bytes.get() + raw.len());
+        Ok(raw)
+    }
+
+    fn put_block(&mut self, data: &[u8]) -> Result<[u8; DIGEST_SIZE]> {
+        self.inner.put_block(data)
+    }
+}
+
+/// The keys of a path filter: changed paths, changed directories, and all their ancestors.
+#[derive(Default)]
+struct BloomPaths(BTreeSet<String>);
+
+impl BloomPaths {
+    fn insert(&mut self, path: &str) -> Result<()> {
+        insert_path_and_prefixes(&mut self.0, path);
+        if self.0.len() > DAG_MAX_BLOOM_KEYS {
+            return Err(StoreError::format(
+                FormatErrorKind::OutOfRange,
+                format!("more than {DAG_MAX_BLOOM_KEYS} changed paths"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl DiffSink for BloomPaths {
+    fn directory(&mut self, path: &str) -> Result<()> {
+        self.insert(path)
+    }
+
+    fn change(&mut self, entry: TreeDiffEntry) -> Result<()> {
+        self.insert(&entry.path)
+    }
+
+    fn kept(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// Build the path filter of a version, or return `None` when it must be
+/// [`DAG_FLAG_BLOOM_ALL`].
+///
+/// The diff stops as soon as it has too many keys or has read too much, because the caller
+/// holds `index/seal.lock` and the trees can come from another machine.
 fn compute_first_parent_bloom(
     engine: &ObjectEngine,
     parent_tree: &[u8; DIGEST_SIZE],
     child_tree: &[u8; DIGEST_SIZE],
 ) -> Option<Vec<u8>> {
-    if parent_tree == child_tree {
-        return Some(Vec::new());
-    }
-    let Ok(diffs) = crate::diff::diff_trees_local(engine, Some(parent_tree), Some(child_tree))
-    else {
-        return None;
+    let blocks = BudgetedBlocks {
+        inner: ReadOnlyLocalBlockStore::new(engine),
+        blocks: Cell::new(0),
+        bytes: Cell::new(0),
     };
-    let mut keys = BTreeSet::new();
-    for entry in diffs {
-        insert_path_and_prefixes(&mut keys, &entry.path);
-        if keys.len() > DAG_MAX_BLOOM_KEYS {
-            return None;
-        }
-    }
-    let vec_keys: Vec<String> = keys.into_iter().collect();
-    build_path_bloom(&vec_keys)
+    let mut paths = BloomPaths::default();
+    walk_tree_diff(
+        &blocks,
+        Some(parent_tree),
+        Some(child_tree),
+        &[],
+        &mut paths,
+    )
+    .ok()?;
+    let keys: Vec<String> = paths.0.into_iter().collect();
+    build_path_bloom(&keys)
 }
 
 /// Iteratively index `roots` (and any unindexed local `SRV1` ancestors) into `new_rows`

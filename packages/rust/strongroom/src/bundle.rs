@@ -4,6 +4,7 @@
 //! (`spec/pack.md`, `spec/dag.md`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::annotation::Annotation;
@@ -20,9 +21,9 @@ use crate::escape::Profile;
 use crate::midx_store::NewSealedPack;
 use crate::objects::{KIND_HINT_BLOB, KIND_HINT_STRUCTURED, ObjectEngine};
 use crate::pack::{
-    MAX_PACK_REF_DEPTH, PACK_FLAG_THIN, PackInputEntry, build_idx_for_decoded_pack,
-    build_pack_and_idx, build_wire_pack_with_rows, decode_idx, sanitize_delta_pairs,
-    stream_wire_pack,
+    ExternalBaseResolver, MAX_PACK_REF_DEPTH, PACK_FLAG_THIN, PackInputEntry,
+    build_idx_for_decoded_pack, build_pack_and_idx, build_wire_pack_with_rows, decode_idx,
+    sanitize_delta_pairs, stream_wire_pack,
 };
 use crate::prolly::{MapKind, ProllyNode, decode_prolly_node, decode_ref_candidates_raw};
 use crate::prolly_map::{ReadOnlyLocalBlockStore, is_flat_tree_bytes, prolly_get};
@@ -76,6 +77,7 @@ impl ExportOptions {
 
 /// Outcome report returned by [`Store::import_pack`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ImportReport {
     /// Number of object entries verified and imported from the `.pack` payload.
     pub imported: usize,
@@ -136,6 +138,32 @@ fn lookup_export_kind_hint(engine: &ObjectEngine, digest: &[u8; DIGEST_SIZE], da
     if let Some((rec, _)) = engine.lookup_midx(digest) {
         return rec.kind_hint();
     }
+    kind_hint_of(data)
+}
+
+/// Digests that the structured object `data` names directly.
+pub(crate) fn structured_children(
+    engine: &ObjectEngine,
+    digest: &[u8; DIGEST_SIZE],
+    data: &[u8],
+) -> Result<Vec<[u8; DIGEST_SIZE]>> {
+    // `Directory` rather than `UntypedRoot`: the caller knows that the bytes are structured,
+    // so the index has no say in it.
+    let tagged = child_digests_tagged(engine, digest, WalkTag::Directory, data)?;
+    Ok(tagged.into_iter().map(|(d, _)| d).collect())
+}
+
+/// Whether an object whose first bytes are `head` can be structured.
+#[cfg(feature = "fs")]
+pub(crate) fn kind_hint_possible(head: &[u8]) -> bool {
+    head.len() >= 6 && (0x81..=0x97).contains(&head[0]) && head[1] == 0x44
+}
+
+/// `kind_hint` that the bytes of an object call for.
+///
+/// Sweep follows the references of an object only when its hint says that it is structured,
+/// so bytes that arrive without a trusted hint get theirs from here.
+pub(crate) fn kind_hint_of(data: &[u8]) -> u8 {
     if has_valid_structured_magic(data) {
         KIND_HINT_STRUCTURED
     } else {
@@ -143,7 +171,7 @@ fn lookup_export_kind_hint(engine: &ObjectEngine, digest: &[u8; DIGEST_SIZE], da
     }
 }
 
-fn child_digests_tagged(
+pub(crate) fn child_digests_tagged(
     engine: &ObjectEngine,
     digest: &[u8; DIGEST_SIZE],
     tag: WalkTag,
@@ -330,11 +358,19 @@ impl ParsedBaseDir {
             return Ok(true);
         }
         let mut cur = *root;
+        let mut above: Option<u8> = None;
         loop {
             let raw = engine.get_local(&cur)?;
             match decode_prolly_node(&raw)? {
                 ProllyNode::Leaf(_) => return Ok(false),
                 ProllyNode::Internal(internal) => {
+                    if above.is_some_and(|level| internal.level() >= level) {
+                        return Err(StoreError::format(
+                            FormatErrorKind::InvalidFormat,
+                            format!("prolly child {} is not below its parent", hex_encode(&cur)),
+                        ));
+                    }
+                    above = Some(internal.level());
                     let pos = internal
                         .children()
                         .partition_point(|c| c.max_key() < max_key);
@@ -350,6 +386,26 @@ impl ParsedBaseDir {
             }
         }
     }
+}
+
+/// One step of collecting what a peer is missing. Steps wait on a heap stack, so the depth
+/// of a tree never reaches the thread's stack.
+enum CollectStep {
+    /// Collect a directory, leaving out what the base directories of the same path hold.
+    Directory {
+        target: [u8; DIGEST_SIZE],
+        bases: Vec<[u8; DIGEST_SIZE]>,
+    },
+    /// Collect a node of a large directory. `max_key` is `None` for its root.
+    LargeNode {
+        digest: [u8; DIGEST_SIZE],
+        max_key: Option<Vec<u8>>,
+        bases: Rc<Vec<ParsedBaseDir>>,
+    },
+    Entry(TreeEntry, Rc<Vec<ParsedBaseDir>>),
+    Closure([u8; DIGEST_SIZE], WalkTag),
+    /// Everything below this block is collected.
+    Emit([u8; DIGEST_SIZE]),
 }
 
 struct FrontierCollector<'a> {
@@ -405,10 +461,12 @@ impl<'a> FrontierCollector<'a> {
         Ok(())
     }
 
+    /// Push the steps that collect what `entry` names, unless a base has the same entry.
     fn process_directory_entry(
         &mut self,
         entry: &TreeEntry,
         loaded_bases: &[ParsedBaseDir],
+        steps: &mut Vec<CollectStep>,
     ) -> Result<()> {
         let mut matched_exact = false;
         let mut base_subdirs = Vec::new();
@@ -439,8 +497,10 @@ impl<'a> FrontierCollector<'a> {
 
         match entry.kind() {
             EntryKind::Tree | EntryKind::LargeDir => {
-                let sub_d = *entry.digest().expect("sized directory digest");
-                self.emit_dir_diff(sub_d, &base_subdirs)?;
+                steps.push(CollectStep::Directory {
+                    target: *entry.digest().expect("sized directory digest"),
+                    bases: base_subdirs,
+                });
             }
             EntryKind::Blob | EntryKind::Executable => {
                 let new_d = *entry.digest().expect("sized blob digest");
@@ -449,29 +509,32 @@ impl<'a> FrontierCollector<'a> {
                 {
                     self.delta_bases.entry(new_d).or_insert(old_d);
                 }
-                self.emit_object_closure(new_d, WalkTag::LeafBlob)?;
+                steps.push(CollectStep::Closure(new_d, WalkTag::LeafBlob));
             }
             EntryKind::ChunkedBlob | EntryKind::ChunkedExecutable => {
                 let rec_d = *entry.digest().expect("sized chunked recipe digest");
-                self.emit_object_closure(rec_d, WalkTag::Recipe)?;
+                steps.push(CollectStep::Closure(rec_d, WalkTag::Recipe));
             }
             EntryKind::Version => {
                 let ver_d = *entry.digest().expect("sized version digest");
-                self.emit_object_closure(ver_d, WalkTag::Version)?;
+                steps.push(CollectStep::Closure(ver_d, WalkTag::Version));
             }
             EntryKind::Conflict => {
-                for term in entry.removes().iter().chain(entry.adds().iter()) {
-                    if let Some(td) = term.digest() {
-                        if is_dir_kind(term.kind()) {
-                            self.emit_dir_diff(*td, &[])?;
-                        } else if matches!(term.kind(), EntryKind::Blob | EntryKind::Executable) {
-                            self.emit_object_closure(*td, WalkTag::LeafBlob)?;
-                        } else if term.kind().is_chunked() {
-                            self.emit_object_closure(*td, WalkTag::Recipe)?;
-                        } else {
-                            self.emit_object_closure(*td, WalkTag::Version)?;
+                for term in entry.removes().iter().chain(entry.adds()).rev() {
+                    let Some(&target) = term.digest() else {
+                        continue;
+                    };
+                    steps.push(match term.kind() {
+                        kind if is_dir_kind(kind) => CollectStep::Directory {
+                            target,
+                            bases: Vec::new(),
+                        },
+                        EntryKind::Blob | EntryKind::Executable => {
+                            CollectStep::Closure(target, WalkTag::LeafBlob)
                         }
-                    }
+                        kind if kind.is_chunked() => CollectStep::Closure(target, WalkTag::Recipe),
+                        _ => CollectStep::Closure(target, WalkTag::Version),
+                    });
                 }
             }
             EntryKind::Symlink
@@ -484,48 +547,54 @@ impl<'a> FrontierCollector<'a> {
         Ok(())
     }
 
-    fn emit_prolly_dir_node(
+    /// Push the steps that collect one node of a large directory.
+    fn open_large_node(
         &mut self,
-        node_digest: [u8; DIGEST_SIZE],
-        max_key_hint: Option<&[u8]>,
-        loaded_bases: &[ParsedBaseDir],
+        digest: [u8; DIGEST_SIZE],
+        max_key: Option<Vec<u8>>,
+        bases: Rc<Vec<ParsedBaseDir>>,
+        steps: &mut Vec<CollectStep>,
     ) -> Result<()> {
-        if self.emitted.contains(&node_digest) {
+        let in_bases = |key: &[u8]| -> Result<bool> {
+            for base in bases.iter() {
+                if base.contains_prolly_block(self.engine, &digest, key)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        if let Some(key) = &max_key
+            && in_bases(key)?
+        {
             return Ok(());
         }
-        if let Some(mk) = max_key_hint {
-            for bd in loaded_bases {
-                if bd.contains_prolly_block(self.engine, &node_digest, mk)? {
-                    return Ok(());
-                }
-            }
-        }
-        let raw = self.engine.get(&node_digest, None)?;
+        let raw = self.engine.get(&digest, None)?;
         match decode_prolly_node(&raw)? {
             ProllyNode::Internal(internal) => {
-                for child in internal.children() {
-                    self.emit_prolly_dir_node(*child.child(), Some(child.max_key()), loaded_bases)?;
-                }
+                steps.push(CollectStep::Emit(digest));
+                steps.extend(internal.children().iter().rev().map(|child| {
+                    CollectStep::LargeNode {
+                        digest: *child.child(),
+                        max_key: Some(child.max_key().to_vec()),
+                        bases: Rc::clone(&bases),
+                    }
+                }));
             }
             ProllyNode::Leaf(leaf) => {
-                if let Some((last_k, _)) = leaf.entries().last()
-                    && max_key_hint.is_none()
+                if max_key.is_none()
+                    && let Some((last, _)) = leaf.entries().last()
+                    && in_bases(last)?
                 {
-                    for bd in loaded_bases {
-                        if bd.contains_prolly_block(self.engine, &node_digest, last_k)? {
-                            return Ok(());
-                        }
-                    }
+                    return Ok(());
                 }
-                for (k, v) in leaf.entries() {
+                steps.push(CollectStep::Emit(digest));
+                for (k, v) in leaf.entries().iter().rev() {
                     let raw_v = livery_cbor::encode(v).expect("decoded prolly value re-encodes");
                     let entry = TreeEntry::decode_prolly_entry(k, &raw_v, Profile::Permissive)?;
-                    self.process_directory_entry(&entry, loaded_bases)?;
+                    steps.push(CollectStep::Entry(entry, Rc::clone(&bases)));
                 }
             }
         }
-        self.emitted.insert(node_digest);
-        self.order.push(node_digest);
         Ok(())
     }
 
@@ -536,28 +605,57 @@ impl<'a> FrontierCollector<'a> {
         target_dir: [u8; DIGEST_SIZE],
         base_dirs: &[[u8; DIGEST_SIZE]],
     ) -> Result<()> {
-        if self.emitted.contains(&target_dir) || base_dirs.contains(&target_dir) {
-            return Ok(());
-        }
-        let mut loaded_bases = Vec::with_capacity(base_dirs.len());
-        for &bd in base_dirs {
-            if self.engine.has_local(&bd) {
-                loaded_bases.push(ParsedBaseDir::load(self.engine, bd)?);
+        let mut steps = vec![CollectStep::Directory {
+            target: target_dir,
+            bases: base_dirs.to_vec(),
+        }];
+        while let Some(step) = steps.pop() {
+            match step {
+                CollectStep::Directory { target, bases } => {
+                    if self.emitted.contains(&target) || bases.contains(&target) {
+                        continue;
+                    }
+                    let mut loaded = Vec::with_capacity(bases.len());
+                    for base in bases {
+                        if self.engine.has_local(&base) {
+                            loaded.push(ParsedBaseDir::load(self.engine, base)?);
+                        }
+                    }
+                    let loaded = Rc::new(loaded);
+                    let raw = self.engine.get(&target, None)?;
+                    if is_flat_tree_bytes(&raw) {
+                        let tree = Tree::decode(&raw, Profile::Permissive)?;
+                        steps.push(CollectStep::Emit(target));
+                        steps.extend(
+                            tree.entries()
+                                .iter()
+                                .rev()
+                                .map(|e| CollectStep::Entry(e.clone(), Rc::clone(&loaded))),
+                        );
+                    } else {
+                        self.open_large_node(target, None, loaded, &mut steps)?;
+                    }
+                }
+                CollectStep::LargeNode {
+                    digest,
+                    max_key,
+                    bases,
+                } => {
+                    if !self.emitted.contains(&digest) {
+                        self.open_large_node(digest, max_key, bases, &mut steps)?;
+                    }
+                }
+                CollectStep::Entry(entry, bases) => {
+                    self.process_directory_entry(&entry, &bases, &mut steps)?;
+                }
+                CollectStep::Closure(digest, tag) => self.emit_object_closure(digest, tag)?,
+                CollectStep::Emit(digest) => {
+                    self.emitted.insert(digest);
+                    self.order.push(digest);
+                }
             }
         }
-
-        let raw = self.engine.get(&target_dir, None)?;
-        if is_flat_tree_bytes(&raw) {
-            let tree = Tree::decode(&raw, Profile::Permissive)?;
-            for entry in tree.entries() {
-                self.process_directory_entry(entry, &loaded_bases)?;
-            }
-            self.emitted.insert(target_dir);
-            self.order.push(target_dir);
-            Ok(())
-        } else {
-            self.emit_prolly_dir_node(target_dir, None, &loaded_bases)
-        }
+        Ok(())
     }
 }
 
@@ -652,8 +750,30 @@ pub(crate) fn missing_objects(
     Ok(order)
 }
 
+/// Refuse an object that is too large for a pack entry.
+fn check_export_size(
+    digest: &[u8; DIGEST_SIZE],
+    plain_len: u64,
+    max_entry_bytes: u64,
+) -> Result<()> {
+    if plain_len > max_entry_bytes {
+        return Err(StoreError::format(
+            FormatErrorKind::OutOfRange,
+            format!(
+                "cannot export object {} of {plain_len} bytes: a pack entry holds at most \
+                 {max_entry_bytes} bytes (StoreOptions::max_pack_entry_bytes)",
+                hex_encode(digest)
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Export a `.pack` stream containing the post-order closure of `want_roots` minus
 /// `have_roots` according to `opts`.
+///
+/// An object above the store's `max_pack_entry_bytes` is refused with `out_of_range`,
+/// because a receiver with the same limit refuses the whole pack.
 pub(crate) fn export_pack(
     engine: &Arc<ObjectEngine>,
     want_roots: &[[u8; DIGEST_SIZE]],
@@ -673,11 +793,19 @@ pub(crate) fn export_pack(
     let _ = &delta_bases;
 
     let policy = engine.policy();
+    let max_entry_bytes = engine.max_pack_entry_bytes();
+    #[cfg(feature = "zstd")]
+    let max_base_bytes = opts.max_delta_base_bytes.min(max_entry_bytes);
     let mut entries = Vec::with_capacity(missing.len());
 
     for digest in missing {
+        // The index knows the size of most objects before they are read.
+        if let Some((rec, _)) = engine.lookup_midx(&digest) {
+            check_export_size(&digest, rec.plain_size(), max_entry_bytes)?;
+        }
         let data = engine.get(&digest, None)?;
         let plain_len = data.len() as u64;
+        check_export_size(&digest, plain_len, max_entry_bytes)?;
         let kind_hint = lookup_export_kind_hint(engine, &digest, &data);
 
         #[cfg(feature = "zstd")]
@@ -685,7 +813,7 @@ pub(crate) fn export_pack(
             && let Some(&base_d) = delta_bases.get(&digest)
             && engine.has_local(&base_d)
             && let Ok(base_reader) = engine.open_object(&base_d)
-            && base_reader.len() <= opts.max_delta_base_bytes
+            && base_reader.len() <= max_base_bytes
             && let Ok(base_bytes) = engine.get_local(&base_d)
             && let Ok(delta_payload) = compress_zstd_delta(&data, &base_bytes, policy.zstd_level())
         {
@@ -725,6 +853,46 @@ pub(crate) fn export_pack(
     }
 }
 
+/// Import a pack by staging each of its entries, labelled by what its bytes are.
+fn import_entries(
+    store: &Store,
+    pack_bytes: &[u8],
+    resolver: ExternalBaseResolver<'_>,
+) -> Result<ImportReport> {
+    let engine = store.engine();
+    let mut batch = WriteBatch::new(store)?;
+    let mut imported = 0usize;
+    stream_wire_pack(
+        pack_bytes,
+        store.algorithm(),
+        engine.max_pack_entry_bytes(),
+        Some(resolver),
+        |entry| {
+            if engine.is_erased(&entry.digest) {
+                return Err(StoreError::ErasedObject {
+                    message: format!("cannot import erased object {}", hex_encode(&entry.digest)),
+                });
+            }
+            if entry.kind_hint == KIND_HINT_STRUCTURED {
+                validate_structured_strict(&entry.plain)?;
+            }
+            let kind_hint = kind_hint_of(&entry.plain);
+            let _ = batch.put_raw(&entry.plain, Some(&entry.digest), kind_hint)?;
+            imported += 1;
+            Ok(())
+        },
+    )?;
+    let pack_names = if imported == 0 {
+        Vec::new()
+    } else {
+        batch.seal_staged_objects()?
+    };
+    Ok(ImportReport {
+        imported,
+        pack_name: pack_names.into_iter().next(),
+    })
+}
+
 /// Verify end-to-end and import a self-contained (`flags == 0`) or wire-only thin
 /// (`flags == PACK_FLAG_THIN`) `.pack` payload into `store` with bounded streaming memory.
 ///
@@ -752,55 +920,25 @@ pub(crate) fn import_pack(store: &Store, pack_bytes: &[u8]) -> Result<ImportRepo
                 ),
             });
         }
+        let base_len = engine.open_object(ref_d)?.len();
+        if base_len > max_entry_bytes {
+            return Err(StoreError::format(
+                FormatErrorKind::OutOfRange,
+                format!(
+                    "thin pack base {} of {base_len} bytes exceeds maximum {max_entry_bytes} bytes",
+                    hex_encode(ref_d)
+                ),
+            ));
+        }
         engine.get_local(ref_d)
     };
 
     if is_thin {
-        let mut batch = WriteBatch::new(store)?;
-        let mut imported = 0usize;
-        let stream_res = stream_wire_pack(
-            pack_bytes,
-            alg,
-            max_entry_bytes,
-            Some(&mut resolver),
-            |entry| {
-                if engine.is_erased(&entry.digest) {
-                    return Err(StoreError::ErasedObject {
-                        message: format!(
-                            "cannot import erased object {}",
-                            hex_encode(&entry.digest)
-                        ),
-                    });
-                }
-                if entry.kind_hint == KIND_HINT_STRUCTURED {
-                    validate_structured_strict(&entry.plain)?;
-                }
-                let _ = batch.put_raw(&entry.plain, Some(&entry.digest), entry.kind_hint)?;
-                imported += 1;
-                Ok(())
-            },
-        );
-        if let Err(err) = stream_res {
-            batch.cleanup_lease_and_staging();
-            return Err(err);
-        }
-        if imported == 0 {
-            batch.cleanup_lease_and_staging();
-            return Ok(ImportReport {
-                imported: 0,
-                pack_name: None,
-            });
-        }
-        let res = batch.seal_staged_objects();
-        batch.cleanup_lease_and_staging();
-        let pack_names = res?;
-        return Ok(ImportReport {
-            imported,
-            pack_name: pack_names.into_iter().next(),
-        });
+        return import_entries(store, pack_bytes, &mut resolver);
     }
 
     let mut lease_batch = WriteBatch::new(store)?;
+    let mut mislabelled = false;
     let mut new_versions = Vec::new();
     let mut hints_by_digest: HashMap<[u8; DIGEST_SIZE], u8> = HashMap::new();
     let mut imported = 0usize;
@@ -824,6 +962,7 @@ pub(crate) fn import_pack(store: &Store, pack_bytes: &[u8]) -> Result<ImportRepo
                     new_versions.push((entry.digest, ver));
                 }
             }
+            mislabelled |= entry.kind_hint != kind_hint_of(&entry.plain);
             hints_by_digest.insert(entry.digest, entry.kind_hint);
             lease_batch.record_root_raw(entry.digest)?;
             imported += 1;
@@ -837,6 +976,12 @@ pub(crate) fn import_pack(store: &Store, pack_bytes: &[u8]) -> Result<ImportRepo
             return Err(err);
         }
     };
+
+    if mislabelled {
+        // This path stores the pack as it came, labels included, so write the entries again.
+        lease_batch.cleanup_lease_and_staging();
+        return import_entries(store, pack_bytes, &mut resolver);
+    }
 
     if imported == 0 {
         lease_batch.cleanup_lease_and_staging();

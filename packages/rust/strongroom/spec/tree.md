@@ -33,3 +33,10 @@ A flat directory tree encodes as a deterministic CBOR 4-element array:
   non-decreasing canonical CBOR byte order, and the two multisets are disjoint.
 - `16` block device, `17` char device: `[kind, name, major, minor]`.
 - `18` FIFO, `19` socket, `20` whiteout: `[kind, name]`.
+
+## Nesting Limit
+
+A walk over a directory tree (diff, merge, and the required annotation check)
+follows at most `1,024` levels below the root and refuses a
+deeper tree (`max_depth`). Walks keep their open directories on the heap, so the
+depth of a tree never reaches the thread's stack.

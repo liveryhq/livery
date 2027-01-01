@@ -1,22 +1,10 @@
-//! Content-addressed storage engine, sorted `ProllyMap`s, wait-free MVCC ref namespaces,
-//! commit-graph Bloom indexing, wire-only thin packs, and zero-copy views (`layout = 1`).
-//!
-//! `livery-strongroom` exposes a compact 5-handle API built on [`livery_cbor`] and (when
-//! the default-on `fs` feature is enabled) `livery_os`:
-//! - [`Store`]: open (`create_in` / `open_in` on any [`Tier`], or `create` / `open` on
-//!   host paths under `fs`), inspect, query refs/DAG/maps, transfer packs, and run
-//!   `sweep` / `compact` / `scrub`.
-//! - [`WriteBatch`]: private-staging transaction handle with `.roots` deduplication leases
-//!   for all object, directory, map, and single-namespace ref writes.
-//! - [`ObjectReader`]: verified random-offset reads (`SRR1` chunk recipes via
-//!   [`Store::open_recipe`] and `blake3` Bao slices) plus direct loose file passthrough via
-//!   `BackingSlice` under `fs`.
-//! - [`Map`]: read-only `SRP1` sorted map cursor (`get`, `range`, `rank`, `diff`, `edit`).
-//! - `View` (`#[cfg(feature = "fs")]`): zero-copy checkout handle (`status`, `update`,
-//!   `resolve_conflict`, `remove`).
-
+// The examples use directories, so without `fs` they are shown and not run.
+#![cfg_attr(any(feature = "fs", not(doctest)), doc = include_str!("../README.md"))]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+
+#[cfg_attr(any(feature = "fs", not(doctest)), doc = include_str!("guide.md"))]
+pub mod guide {}
 
 mod annotation;
 mod batch;
@@ -38,6 +26,7 @@ mod map;
 mod merge;
 mod midx;
 mod midx_store;
+mod nfc;
 mod objects;
 mod pack;
 mod policy;
@@ -54,6 +43,11 @@ mod version;
 #[cfg(feature = "fs")]
 mod views;
 
+// Values and errors of other crates that appear in this crate's signatures.
+pub use livery_cbor::{CodecError, Value};
+#[cfg(feature = "fs")]
+pub use livery_os::OsError;
+
 pub use annotation::{
     Annotation, AnnotationRule, MAGIC_ANNOTATION, resolve_annotation_claims, validate_prefix,
 };
@@ -64,17 +58,11 @@ pub use chunkers::{
     FastCdcStream, MIN_FIXED_CHUNK, fastcdc_chunks, fixed_chunks,
 };
 pub use compact::{CompactOptions, CompactReport, DEFAULT_DELTA_WINDOW, DEFAULT_DICT_SIZE};
-pub use compression::{
-    DEFAULT_MAX_PACK_ENTRY_BYTES, Encoding, MAX_DELTA_WINDOW_BYTES, clear_compression_caches,
-    compress_default_bypass, compress_with_bypass, decompress_zstd, decompress_zstd_delta,
-    decompress_zstd_dict,
-};
-#[cfg(feature = "zstd")]
-pub use compression::{compress_zstd, compress_zstd_delta, compress_zstd_dict, train_dictionary};
-pub use diff::{TreeDiffEntry, normalize_sparse_paths};
+pub use compression::{DEFAULT_MAX_PACK_ENTRY_BYTES, Encoding, MAX_DELTA_WINDOW_BYTES};
+pub use diff::{DiffOptions, TreeDiffEntry, normalize_sparse_paths};
 pub use digest::{
-    Algorithm, BAO_CHUNK_LEN, DIGEST_SIZE, Digest, STORE_ID_SIZE, compute_digest_bytes, crc32_ieee,
-    crc32c, digest_stream,
+    Algorithm, BAO_CHUNK_LEN, DIGEST_SIZE, Digest, STORE_ID_SIZE, compute_digest_bytes,
+    digest_stream,
 };
 
 /// Compute the content [`Digest`] of `data` under `algorithm`.
@@ -91,33 +79,31 @@ pub use escape::{
 };
 #[cfg(feature = "http")]
 pub use http::{
-    DEFAULT_HTTP_TIER_TIMEOUT, FetchedResponse, HttpMethod, HttpTier, MAX_HTTP_REDIRECTS, fetch_url,
+    DEFAULT_HTTP_TIER_TIMEOUT, FetchedResponse, HttpMethod, HttpTier, HttpTierOptions,
+    MAX_HTTP_REDIRECTS, fetch_url,
 };
 pub use manifest::{LAYOUT_VERSION, MANIFEST_NAME, Manifest};
 pub use map::Map;
-pub use merge::{DirKind, MAX_TEXT_MERGE_BYTES, MergeResult, diff3_text_merge};
+pub use merge::{DirKind, MAX_TEXT_MERGE_BYTES, MergeOptions, MergeResult, diff3_text_merge};
 #[cfg(feature = "fs")]
 pub use objects::BackingSlice;
 pub use objects::{
     ClockFn, EvictScope, KIND_HINT_BLOB, KIND_HINT_STRUCTURED, ObjectLocation, ObjectReader,
     ObjectStat, STREAM_CHUNK_SIZE,
 };
-pub use pack::{
-    ENTRY_ALIGN, FANOUT_BYTES, FANOUT_SIZE, IDX_ROW_SIZE, MAGIC_IDX, MAGIC_PACK,
-    MAX_PACK_REF_DEPTH, PACK_FLAG_THIN, PACK_HEADER_SIZE, pad_len_8,
-};
+pub use pack::{MAGIC_IDX, MAGIC_PACK, MAX_PACK_REF_DEPTH, PACK_FLAG_THIN, PACK_HEADER_SIZE};
 pub use policy::{
     DEFAULT_CHUNK_THRESHOLD, DEFAULT_MIN_SAVINGS_PCT, DEFAULT_PACK_TARGET, DEFAULT_PACK_THRESHOLD,
     DEFAULT_ZSTD_LEVEL, DurabilityMode, HistoryMode, MergeMode, MutationMode, NamespaceConfig,
     StoragePolicy,
 };
 pub use prolly::{
-    DEFAULT_BOUNDARY_MASK, MAGIC_PROLLY, MAX_PROLLY_LEVEL, MapKind, ProllyChildRef, ProllyNodeRef,
-    is_prolly_boundary, validate_ref_key,
+    DEFAULT_BOUNDARY_MASK, MAGIC_PROLLY, MAX_PROLLY_LEVEL, MapKind, validate_ref_key,
 };
 pub use prolly_map::{DiffEntry, DiffKind, MapMutation};
 pub use records::{
     Subject, SubjectKind, TierListing, Tombstone, ViewConflict, ViewMarker, ViewRecord,
+    ViewSettings,
 };
 pub use refs::{
     DEFAULT_REF_LOCK_TIMEOUT, NamespaceOp, RefCandidate, RefCommitOptions, RefEntry, RefExpect,
@@ -125,9 +111,10 @@ pub use refs::{
 pub use store::{Landed, Namespace, ObjectState, ProgressSink, ScrubReport, Store, StoreOptions};
 pub use sweep::{DEFAULT_GRACE_NS, LEASE_CLOCK_SKEW_NS, SweepOptions, SweepReport};
 pub use tier::{
-    DEFAULT_COALESCE_GAP, DEFAULT_CONNECT_TIMEOUT, DEFAULT_TRANSFER_TIMEOUT, FakeTier,
-    FakeTierStats, Grant, HttpSource, InjectedFault, MemoryTier, ObjectMeta, OriginHint, Source,
-    Tier, TierCapabilities, TierReadRequest, TierWrite, coalesce_ranges, validate_tier_key,
+    DEFAULT_COALESCE_GAP, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_ORIGIN_BYTES,
+    DEFAULT_MAX_SOURCE_INDEX_BYTES, DEFAULT_MAX_SOURCE_OBJECT_BYTES, DEFAULT_TRANSFER_TIMEOUT,
+    Grant, HttpSource, MemoryTier, ObjectMeta, OriginHint, Source, SourceLimits, Tier,
+    TierCapabilities, TierReadRequest, TierWrite, validate_tier_key,
 };
 #[cfg(feature = "fs")]
 pub use tier::{FillPolicy, FolderSource, LocalTier};
@@ -144,7 +131,27 @@ pub use views::{
     ViewStatus, WINDOWS_MAX_PATH, WalkFilter,
 };
 
+/// Parts that the tests of this crate reach from outside.
+///
+/// Nothing here belongs to the public API: any release can change or remove it.
+#[doc(hidden)]
+pub mod internals {
+    pub use crate::compression::{
+        clear_compression_caches, compress_default_bypass, compress_with_bypass, decompress_zstd,
+        decompress_zstd_delta, decompress_zstd_dict,
+    };
+    #[cfg(feature = "zstd")]
+    pub use crate::compression::{
+        compress_zstd, compress_zstd_delta, compress_zstd_dict, train_dictionary,
+    };
+    pub use crate::digest::{crc32_ieee, crc32c};
+    pub use crate::pack::{ENTRY_ALIGN, FANOUT_BYTES, FANOUT_SIZE, IDX_ROW_SIZE, pad_len_8};
+    pub use crate::prolly::{ProllyChildRef, ProllyNodeRef, is_prolly_boundary};
+    pub use crate::tier::{FakeTier, FakeTierStats, InjectedFault, coalesce_ranges};
+}
+
 const _: () = {
+    use internals::{FakeTier, ProllyNodeRef};
     struct AssertSendSync<T: Send + Sync>(core::marker::PhantomData<T>);
     let _ = (
         AssertSendSync::<StoreError>(core::marker::PhantomData),
@@ -177,6 +184,7 @@ mod tests;
 
 #[cfg(kani)]
 mod kani_proofs {
+    use super::internals::*;
     use super::*;
     use crate::dag::{
         DAG_BLOOM_HASHES, DAG_HEADER_SIZE, DAG_LOOKUP_SIZE, DAG_MAX_BLOOM_KEYS, DAG_ROW_SIZE,
@@ -291,7 +299,7 @@ mod kani_proofs {
 
     #[kani::proof]
     fn proof_dag_framing_and_bloom() {
-        // 1. Exhaustive verification of `SRDAG\x00\x01` section offset bounds across all
+        // 1. Exhaustive verification of `SRDAG\x00\x00\x01` section offset bounds across all
         // `u32` entry/octopus counts and `usize` Bloom slab sizes.
         let entry_count: u32 = kani::any();
         let extra_u32_count: u32 = kani::any();

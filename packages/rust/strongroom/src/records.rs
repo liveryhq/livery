@@ -6,12 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use livery_cbor::{ItemKind, Reader, Writer, is_canonical_key_order};
+use livery_cbor::{ItemKind, MapWriter, Reader, Writer, is_canonical_key_order};
 
 use crate::annotation::validate_prefix;
-use crate::cbor_util::{read_digest32, read_text, read_uint, sort_by_canonical_key, validate_cbor};
+use crate::cbor_util::{
+    read_digest32, read_text, read_uint, skip_unknown_key, sort_by_canonical_key, validate_cbor,
+};
 use crate::digest::{Algorithm, DIGEST_SIZE, Digest, STORE_ID_SIZE};
 use crate::error::{FormatErrorKind, Result, StoreError};
+use crate::escape::Profile;
 use crate::tree::{ConflictTerm, validate_conflict_terms};
 
 const _: () = assert!(is_canonical_key_order(&[
@@ -53,10 +56,12 @@ const _: () = assert!(is_canonical_key_order(&[
 const _: () = assert!(is_canonical_key_order(&[
     "root",
     "paths",
+    "profile",
     "view_id",
     "store_id",
     "writable",
     "conflicts",
+    "materialize_sides",
 ]));
 
 const _: () = assert!(is_canonical_key_order(&[
@@ -64,14 +69,17 @@ const _: () = assert!(is_canonical_key_order(&[
     "id",
     "tree",
     "paths",
+    "profile",
     "writable",
     "conflicts",
+    "materialize_sides",
 ]));
 
 const _: () = assert!(is_canonical_key_order(&["entries", "synced_at_ns"]));
 
 /// Identity slot discriminant carried by a [`Subject`] or [`Tombstone`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum SubjectKind {
     /// Human operator or author (`"person"`).
     Person,
@@ -296,12 +304,7 @@ impl Tombstone {
                 "superseded_by" => {
                     superseded_by = Some(read_digest32(val, "tombstone.superseded_by")?);
                 }
-                other => {
-                    return Err(StoreError::format(
-                        FormatErrorKind::InvalidKey,
-                        format!("tombstone has invalid key {other:?}"),
-                    ));
-                }
+                other => skip_unknown_key(other, val, "tombstone")?,
             }
         }
         map.finish().expect("validated tombstone map finish");
@@ -535,12 +538,7 @@ impl TierListing {
                     }
                     smap.finish().expect("validated listing.pack_sizes finish");
                 }
-                other => {
-                    return Err(StoreError::format(
-                        FormatErrorKind::InvalidKey,
-                        format!("listing has invalid key {other:?}"),
-                    ));
-                }
+                other => skip_unknown_key(other, val, "listing")?,
             }
         }
         map.finish().expect("validated listing map finish");
@@ -673,12 +671,7 @@ impl WriterLease {
                     writer_id = Some(read_text(val, "lease.writer_id", false)?.to_owned());
                 }
                 "proc_start" => proc_start = Some(read_uint(val, "lease.proc_start")?),
-                other => {
-                    return Err(StoreError::format(
-                        FormatErrorKind::InvalidKey,
-                        format!("lease has invalid key {other:?}"),
-                    ));
-                }
+                other => skip_unknown_key(other, val, "lease")?,
             }
         }
         map.finish().expect("validated lease map finish");
@@ -781,12 +774,7 @@ impl PrunedCut {
                 "version_digest" => {
                     version_digest = Some(read_digest32(val, "pruned.version_digest")?);
                 }
-                other => {
-                    return Err(StoreError::format(
-                        FormatErrorKind::InvalidKey,
-                        format!("pruned has invalid key {other:?}"),
-                    ));
-                }
+                other => skip_unknown_key(other, val, "pruned")?,
             }
         }
         map.finish().expect("validated pruned map finish");
@@ -923,12 +911,7 @@ impl ViewConflict {
                     marker_digest =
                         Some(read_digest32(val, &format!("{where_ctx}.marker_digest"))?);
                 }
-                other => {
-                    return Err(StoreError::format(
-                        FormatErrorKind::InvalidKey,
-                        format!("{where_ctx} has invalid key {other:?}"),
-                    ));
-                }
+                other => skip_unknown_key(other, val, where_ctx)?,
             }
         }
         map.finish().expect("validated view_conflict map finish");
@@ -941,6 +924,23 @@ impl ViewConflict {
         };
         Self::new(r, a, marker_digest)
     }
+}
+
+/// Longest view identifier in bytes.
+const MAX_VIEW_ID_LEN: usize = 64;
+
+/// Validate a view identifier: 1 to 64 characters of `[A-Za-z0-9_-]`.
+///
+/// The identifier is the file name of the view's record, so it cannot hold a separator.
+pub(crate) fn validate_view_id(id: &str) -> Result<()> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    if id.is_empty() || id.len() > MAX_VIEW_ID_LEN || !id.bytes().all(allowed) {
+        return Err(StoreError::format(
+            FormatErrorKind::InvalidFormat,
+            format!("view id {id:?} must be 1 to {MAX_VIEW_ID_LEN} characters of [A-Za-z0-9_-]"),
+        ));
+    }
+    Ok(())
 }
 
 fn check_sparse_paths(paths: &[String], where_ctx: &str) -> Result<()> {
@@ -1037,14 +1037,109 @@ fn write_conflicts_map(
     })
 }
 
+/// How a view was made, as its marker and its record both store it.
+///
+/// Every later operation on the view follows these settings. Only
+/// [`View::update`](crate::View::update) changes one of them: `paths`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ViewSettings {
+    /// Whether the files and directories are writable.
+    pub writable: bool,
+    /// The profile that decides how names are written to disk and read back.
+    pub profile: Profile,
+    /// Whether conflicts without a form on disk get a sidecar file for each side.
+    pub materialize_sides: bool,
+    /// Normalized sparse checkout prefixes, strictly sorted (empty for a full view).
+    pub paths: Vec<String>,
+}
+
+impl ViewSettings {
+    /// Construct the settings of a full view without sidecar files.
+    pub const fn new(writable: bool, profile: Profile) -> Self {
+        Self {
+            writable,
+            profile,
+            materialize_sides: false,
+            paths: Vec::new(),
+        }
+    }
+
+    /// Return the number of keys that store these settings.
+    fn key_count(&self) -> u64 {
+        if self.paths.is_empty() { 3 } else { 4 }
+    }
+
+    fn write_paths(
+        &self,
+        map: &mut MapWriter<'_>,
+    ) -> std::result::Result<(), livery_cbor::CodecError> {
+        if self.paths.is_empty() {
+            return Ok(());
+        }
+        map.write_array("paths", self.paths.len() as u64, |arr| {
+            for p in &self.paths {
+                arr.write_str(p)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Read a boolean from an already-validated [`Reader`].
+fn read_bool(reader: &mut Reader<'_>, where_ctx: &str) -> Result<bool> {
+    if reader.peek_kind().ok() != Some(ItemKind::Bool) {
+        return Err(StoreError::format(
+            FormatErrorKind::InvalidFormat,
+            format!("{where_ctx} must be a bool"),
+        ));
+    }
+    reader
+        .read_bool()
+        .map_err(|err| StoreError::invalid_cbor(where_ctx, err))
+}
+
+/// The [`ViewSettings`] keys read so far from a marker or record.
+#[derive(Default)]
+struct SettingsReader {
+    writable: Option<bool>,
+    profile: Option<Profile>,
+    materialize_sides: Option<bool>,
+    paths: Vec<String>,
+}
+
+impl SettingsReader {
+    /// Read the value of `key`, or skip or refuse a key that no marker or record has.
+    fn read(&mut self, key: &str, val: &mut Reader<'_>, where_ctx: &str) -> Result<()> {
+        let field = format!("{where_ctx}.{key}");
+        match key {
+            "writable" => self.writable = Some(read_bool(val, &field)?),
+            "profile" => self.profile = Some(Profile::parse(read_text(val, &field, false)?)?),
+            "materialize_sides" => self.materialize_sides = Some(read_bool(val, &field)?),
+            "paths" => self.paths = read_sparse_paths(val, &field)?,
+            other => skip_unknown_key(other, val, where_ctx)?,
+        }
+        Ok(())
+    }
+
+    /// Return the settings, or `None` when a required key is missing.
+    fn finish(self) -> Option<ViewSettings> {
+        Some(ViewSettings {
+            writable: self.writable?,
+            profile: self.profile?,
+            materialize_sides: self.materialize_sides?,
+            paths: self.paths,
+        })
+    }
+}
+
 /// Identity marker stored inside every materialised view at `.strongroom-view`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ViewMarker {
     view_id: String,
     root: [u8; DIGEST_SIZE],
     store_id: [u8; STORE_ID_SIZE],
-    writable: bool,
-    paths: Vec<String>,
+    settings: ViewSettings,
     conflicts: BTreeMap<String, ViewConflict>,
 }
 
@@ -1054,25 +1149,18 @@ impl ViewMarker {
         view_id: impl Into<String>,
         root: [u8; DIGEST_SIZE],
         store_id: [u8; STORE_ID_SIZE],
-        writable: bool,
-        paths: Vec<String>,
+        settings: ViewSettings,
         conflicts: BTreeMap<String, ViewConflict>,
     ) -> Result<Self> {
         let view_id = view_id.into();
-        if view_id.is_empty() {
-            return Err(StoreError::format(
-                FormatErrorKind::InvalidFormat,
-                "view_marker.view_id must not be empty",
-            ));
-        }
-        check_sparse_paths(&paths, "view_marker.paths")?;
+        validate_view_id(&view_id)?;
+        check_sparse_paths(&settings.paths, "view_marker.paths")?;
         check_conflicts_map(&conflicts, "view_marker.conflicts")?;
         Ok(Self {
             view_id,
             root,
             store_id,
-            writable,
-            paths,
+            settings,
             conflicts,
         })
     }
@@ -1095,16 +1183,34 @@ impl ViewMarker {
         &self.store_id
     }
 
+    /// Borrow the settings the view was made with.
+    #[inline]
+    pub const fn settings(&self) -> &ViewSettings {
+        &self.settings
+    }
+
     /// Return whether the view was materialised as writable.
     #[inline]
     pub const fn writable(&self) -> bool {
-        self.writable
+        self.settings.writable
+    }
+
+    /// Return the profile that decides how names are written to disk and read back.
+    #[inline]
+    pub const fn profile(&self) -> Profile {
+        self.settings.profile
+    }
+
+    /// Return whether conflicts without a form on disk get a sidecar file for each side.
+    #[inline]
+    pub const fn materialize_sides(&self) -> bool {
+        self.settings.materialize_sides
     }
 
     /// Borrow normalized sparse checkout prefixes (empty for a full view).
     #[inline]
     pub fn paths(&self) -> &[String] {
-        &self.paths
+        &self.settings.paths
     }
 
     /// Borrow recorded unresolved conflicts keyed by logical relative path.
@@ -1116,10 +1222,7 @@ impl ViewMarker {
     /// Encode this view marker as deterministic CBOR bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(160);
-        let mut count = 4u64;
-        if !self.paths.is_empty() {
-            count += 1;
-        }
+        let mut count = 3 + self.settings.key_count();
         if !self.conflicts.is_empty() {
             count += 1;
         }
@@ -1127,21 +1230,15 @@ impl ViewMarker {
         writer
             .write_map(count, |map| {
                 map.write_bytes("root", &self.root)?;
-                if !self.paths.is_empty() {
-                    map.write_array("paths", self.paths.len() as u64, |arr| {
-                        for p in &self.paths {
-                            arr.write_str(p)?;
-                        }
-                        Ok(())
-                    })?;
-                }
+                self.settings.write_paths(map)?;
+                map.write_str("profile", self.settings.profile.as_str())?;
                 map.write_str("view_id", &self.view_id)?;
                 map.write_bytes("store_id", &self.store_id)?;
-                map.write_bool("writable", self.writable)?;
+                map.write_bool("writable", self.settings.writable)?;
                 if !self.conflicts.is_empty() {
                     map.write_entry("conflicts", |w| write_conflicts_map(w, &self.conflicts))?;
                 }
-                Ok(())
+                map.write_bool("materialize_sides", self.settings.materialize_sides)
             })
             .expect("view_marker map");
         writer.finish().expect("view_marker writer finish");
@@ -1160,16 +1257,14 @@ impl ViewMarker {
         let mut map = reader.read_map().expect("validated view_marker map");
 
         let mut root = None;
-        let mut paths = Vec::new();
         let mut view_id = None;
         let mut store_id = None;
-        let mut writable = None;
+        let mut settings = SettingsReader::default();
         let mut conflicts = BTreeMap::new();
 
         while let Some((key, val)) = map.next_entry().expect("validated view_marker entry") {
             match key {
                 "root" => root = Some(read_digest32(val, "view_marker.root")?),
-                "paths" => paths = read_sparse_paths(val, "view_marker.paths")?,
                 "view_id" => {
                     view_id = Some(read_text(val, "view_marker.view_id", false)?.to_owned());
                 }
@@ -1189,22 +1284,8 @@ impl ViewMarker {
                     })?;
                     store_id = Some(arr);
                 }
-                "writable" => {
-                    if val.peek_kind().ok() != Some(ItemKind::Bool) {
-                        return Err(StoreError::format(
-                            FormatErrorKind::InvalidFormat,
-                            "view_marker.writable must be a bool",
-                        ));
-                    }
-                    writable = Some(val.read_bool().expect("validated view_marker.writable"));
-                }
                 "conflicts" => conflicts = read_conflicts_map(val, "view_marker.conflicts")?,
-                other => {
-                    return Err(StoreError::format(
-                        FormatErrorKind::InvalidKey,
-                        format!("view_marker has invalid key {other:?}"),
-                    ));
-                }
+                other => settings.read(other, val, "view_marker")?,
             }
         }
         map.finish().expect("validated view_marker map finish");
@@ -1212,13 +1293,15 @@ impl ViewMarker {
             .finish()
             .expect("validated view_marker reader finish");
 
-        let (Some(vid), Some(rt), Some(sid), Some(wr)) = (view_id, root, store_id, writable) else {
+        let (Some(vid), Some(rt), Some(sid), Some(settings)) =
+            (view_id, root, store_id, settings.finish())
+        else {
             return Err(StoreError::format(
                 FormatErrorKind::InvalidKey,
                 "view_marker is missing required keys",
             ));
         };
-        Self::new(vid, rt, sid, wr, paths, conflicts)
+        Self::new(vid, rt, sid, settings, conflicts)
     }
 }
 
@@ -1228,8 +1311,7 @@ pub struct ViewRecord {
     id: String,
     at: String,
     tree: Digest,
-    writable: bool,
-    paths: Vec<String>,
+    settings: ViewSettings,
     conflicts: BTreeMap<String, ViewConflict>,
 }
 
@@ -1239,18 +1321,18 @@ impl ViewRecord {
         id: impl Into<String>,
         at: impl Into<String>,
         tree: Digest,
-        writable: bool,
-        paths: Vec<String>,
+        settings: ViewSettings,
         conflicts: BTreeMap<String, ViewConflict>,
     ) -> Result<Self> {
-        check_sparse_paths(&paths, "view_record.paths")?;
+        let id = id.into();
+        validate_view_id(&id)?;
+        check_sparse_paths(&settings.paths, "view_record.paths")?;
         check_conflicts_map(&conflicts, "view_record.conflicts")?;
         Ok(Self {
-            id: id.into(),
+            id,
             at: at.into(),
             tree,
-            writable,
-            paths,
+            settings,
             conflicts,
         })
     }
@@ -1273,16 +1355,34 @@ impl ViewRecord {
         self.tree
     }
 
+    /// Borrow the settings the view was made with.
+    #[inline]
+    pub const fn settings(&self) -> &ViewSettings {
+        &self.settings
+    }
+
     /// Return whether the view was materialised as writable.
     #[inline]
     pub const fn writable(&self) -> bool {
-        self.writable
+        self.settings.writable
+    }
+
+    /// Return the profile that decides how names are written to disk and read back.
+    #[inline]
+    pub const fn profile(&self) -> Profile {
+        self.settings.profile
+    }
+
+    /// Return whether conflicts without a form on disk get a sidecar file for each side.
+    #[inline]
+    pub const fn materialize_sides(&self) -> bool {
+        self.settings.materialize_sides
     }
 
     /// Borrow normalized sparse checkout prefixes.
     #[inline]
     pub fn paths(&self) -> &[String] {
-        &self.paths
+        &self.settings.paths
     }
 
     /// Borrow unresolved conflicts keyed by logical relative path.
@@ -1294,10 +1394,7 @@ impl ViewRecord {
     /// Encode this view record as deterministic CBOR bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(256);
-        let mut count = 4u64;
-        if !self.paths.is_empty() {
-            count += 1;
-        }
+        let mut count = 3 + self.settings.key_count();
         if !self.conflicts.is_empty() {
             count += 1;
         }
@@ -1307,19 +1404,13 @@ impl ViewRecord {
                 map.write_str("at", &self.at)?;
                 map.write_str("id", &self.id)?;
                 map.write_bytes("tree", self.tree.as_bytes())?;
-                if !self.paths.is_empty() {
-                    map.write_array("paths", self.paths.len() as u64, |arr| {
-                        for p in &self.paths {
-                            arr.write_str(p)?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                map.write_bool("writable", self.writable)?;
+                self.settings.write_paths(map)?;
+                map.write_str("profile", self.settings.profile.as_str())?;
+                map.write_bool("writable", self.settings.writable)?;
                 if !self.conflicts.is_empty() {
                     map.write_entry("conflicts", |w| write_conflicts_map(w, &self.conflicts))?;
                 }
-                Ok(())
+                map.write_bool("materialize_sides", self.settings.materialize_sides)
             })
             .expect("view_record map");
         writer.finish().expect("view_record writer finish");
@@ -1341,8 +1432,7 @@ impl ViewRecord {
         let mut at = None;
         let mut id = None;
         let mut tree = None;
-        let mut paths = Vec::new();
-        let mut writable = None;
+        let mut settings = SettingsReader::default();
         let mut conflicts = BTreeMap::new();
 
         while let Some((key, val)) = map.next_entry().expect("validated view record entry") {
@@ -1353,23 +1443,8 @@ impl ViewRecord {
                     let bytes = read_digest32(val, "view_record.tree")?;
                     tree = Some(Digest::from_array_unchecked(algorithm, bytes));
                 }
-                "paths" => paths = read_sparse_paths(val, "view_record.paths")?,
-                "writable" => {
-                    if val.peek_kind().ok() != Some(ItemKind::Bool) {
-                        return Err(StoreError::format(
-                            FormatErrorKind::InvalidFormat,
-                            "view_record.writable must be a bool",
-                        ));
-                    }
-                    writable = Some(val.read_bool().expect("validated view_record.writable"));
-                }
                 "conflicts" => conflicts = read_conflicts_map(val, "view_record.conflicts")?,
-                other => {
-                    return Err(StoreError::format(
-                        FormatErrorKind::InvalidKey,
-                        format!("view record has invalid key {other:?}"),
-                    ));
-                }
+                other => settings.read(other, val, "view_record")?,
             }
         }
         map.finish().expect("validated view record map finish");
@@ -1377,13 +1452,14 @@ impl ViewRecord {
             .finish()
             .expect("validated view record reader finish");
 
-        let (Some(vid), Some(at_s), Some(tr), Some(wr)) = (id, at, tree, writable) else {
+        let (Some(vid), Some(at_s), Some(tr), Some(settings)) = (id, at, tree, settings.finish())
+        else {
             return Err(StoreError::format(
                 FormatErrorKind::InvalidKey,
                 "view record is missing required keys",
             ));
         };
-        Self::new(vid, at_s, tr, wr, paths, conflicts)
+        Self::new(vid, at_s, tr, settings, conflicts)
     }
 }
 

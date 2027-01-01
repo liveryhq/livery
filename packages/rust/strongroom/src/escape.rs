@@ -5,10 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::str::FromStr;
 
-use unicode_normalization::is_nfc;
-
 use crate::casefold::{casefold_str, char_changes_under_casefold};
 use crate::error::{FormatErrorKind, Result, StoreError};
+use crate::nfc::is_nfc;
 
 /// Maximum UTF-8 byte length of a single directory entry name (before and after `%XX`
 /// escaping).
@@ -16,6 +15,7 @@ pub const NAME_BUDGET: usize = 255;
 
 /// Filesystem profile governing allowed directory entry names.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Profile {
     /// Cross-platform portable profile banning Windows device names, trailing space/dot,
     /// control bytes, and `\:*?"<>|`.

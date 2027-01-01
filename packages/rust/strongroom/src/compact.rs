@@ -13,9 +13,9 @@ use crate::compression::{Encoding, compress_zstd_delta, compress_zstd_dict, trai
 use crate::dag::load_pruned_cuts_by_namespace;
 #[cfg(feature = "zstd")]
 use crate::digest::compute_digest_bytes;
-use crate::digest::{DIGEST_SIZE, Digest};
-use crate::error::Result;
-use crate::objects::{ObjectEngine, is_staged_or_hidden};
+use crate::digest::{DIGEST_SIZE, Digest, hex_encode};
+use crate::error::{Result, StoreError};
+use crate::objects::{KIND_HINT_STRUCTURED, ObjectEngine, is_staged_or_hidden};
 use crate::pack::{
     MAX_PACK_REF_DEPTH, PackInputEntry, decode_idx, pack_read_entry_bounded, sanitize_delta_pairs,
 };
@@ -32,6 +32,10 @@ pub const DEFAULT_DELTA_WINDOW: usize = 4;
 pub const DEFAULT_DICT_SIZE: usize = 8192;
 
 /// Configuration options controlling [`Store::compact`](crate::Store::compact).
+///
+/// A compaction keeps the plain bytes of every object it rewrites in memory. Packs of at
+/// least three quarters of the pack target that need no work are left alone, unless a
+/// dictionary or deltas are asked for.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct CompactOptions {
@@ -72,6 +76,7 @@ impl Default for CompactOptions {
 
 /// Outcome report returned by [`Store::compact`](crate::Store::compact).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct CompactReport {
     /// Number of `.pack` files present before compaction.
     pub packs_before: usize,
@@ -156,6 +161,34 @@ fn pack_is_fresh(
     started_ns >= effective_cutoff_ns
 }
 
+/// A pack as it was when the compaction started.
+struct ListedPack {
+    name: String,
+    key: String,
+    size: u64,
+    idx_bytes: Vec<u8>,
+}
+
+fn list_packs_locked(engine: &ObjectEngine) -> Result<Vec<ListedPack>> {
+    let mut packs = Vec::new();
+    for meta in engine.tier().list("objects/pack/", None)? {
+        let Some(name) = meta.key().strip_prefix("objects/pack/") else {
+            continue;
+        };
+        if name.contains('/') || is_staged_or_hidden(name) || !name.ends_with(".pack") {
+            continue;
+        }
+        packs.push(ListedPack {
+            name: name.to_owned(),
+            key: meta.key().to_owned(),
+            size: meta.size(),
+            idx_bytes: engine.pack_idx_bytes_locked(name)?,
+        });
+    }
+    packs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(packs)
+}
+
 /// Compact sealed `.pack` files, reclaiming dead entries, rolling output packs near
 /// `policy.pack_target()`, optionally training a shared `zstd` dictionary or prefix
 /// deltas, and holding `index/seal.lock` across a final live-roots rescan before swapping
@@ -165,17 +198,12 @@ pub(crate) fn compact(
     refs: Option<&RefEngine>,
     opts: &CompactOptions,
 ) -> Result<CompactReport> {
-    let mut pack_files: Vec<(String, String, u64)> = engine
-        .tier()
-        .list("objects/pack/", None)?
-        .into_iter()
-        .filter_map(|m| {
-            let name = m.key().strip_prefix("objects/pack/")?.to_owned();
-            (!name.contains('/') && !is_staged_or_hidden(&name) && name.ends_with(".pack"))
-                .then_some((name, m.key().to_owned(), m.size()))
-        })
-        .collect();
-    pack_files.sort_by(|a, b| a.0.cmp(&b.0));
+    // A commit writes a pack before its `.idx`, both under the seal lock, so this lists the
+    // packs under that lock too.
+    let listing_guard = engine.acquire_seal_lock()?;
+    let listed = list_packs_locked(engine);
+    listing_guard.release();
+    let pack_files = listed?;
     if pack_files.is_empty() {
         return Ok(CompactReport::default());
     }
@@ -211,20 +239,17 @@ pub(crate) fn compact(
         .collect();
     let raw_delta_pairs = sanitize_delta_pairs(&raw_delta_input, MAX_PACK_REF_DEPTH);
 
-    let mut bytes_before = 0u64;
-    for (pack_name, _, pack_size) in &pack_files {
-        let stem = pack_name.strip_suffix(".pack").unwrap_or(pack_name);
-        let i_sz = engine
-            .tier()
-            .head(&format!("objects/pack/{stem}.idx"), None)
-            .map(|m| m.size())
-            .unwrap_or(0);
-        bytes_before += pack_size + i_sz;
-    }
+    let bytes_before = pack_files
+        .iter()
+        .map(|p| p.size + p.idx_bytes.len() as u64)
+        .sum::<u64>();
 
     let alg = engine.algorithm();
     let policy = engine.policy();
     let max_entry_bytes = engine.max_pack_entry_bytes();
+    // A pack is closed before the entry that would take it over the target, so full packs are
+    // a little smaller than the target.
+    let full_pack = policy.pack_target() / 4 * 3;
     let allow_skip_full = !opts.train_dict && raw_delta_pairs.is_empty() && !opts.auto_delta;
 
     let mut plains: BTreeMap<[u8; DIGEST_SIZE], Vec<u8>> = BTreeMap::new();
@@ -235,11 +260,15 @@ pub(crate) fn compact(
     type RewrittenPackRow = (String, String, Vec<([u8; DIGEST_SIZE], u64)>);
     let mut rewritten_packs: Vec<RewrittenPackRow> = Vec::new();
 
-    for (pack_name, pack_key, pack_size) in &pack_files {
-        let stem = pack_name.strip_suffix(".pack").unwrap_or(pack_name);
-        let idx_key = format!("objects/pack/{stem}.idx");
-        let idx_bytes = engine.tier().get(&idx_key, None)?;
-        let idx = decode_idx(&idx_bytes, alg)?;
+    let mut must_rewrite = false;
+    for ListedPack {
+        name: pack_name,
+        key: pack_key,
+        size: pack_size,
+        idx_bytes,
+    } in &pack_files
+    {
+        let idx = decode_idx(idx_bytes, alg)?;
         let is_fresh =
             raw_live.is_some() && pack_is_fresh(engine, pack_key, effective_cutoff_ns, started_ns);
         let has_erased = idx.digests().iter().any(|d| engine.is_erased(d));
@@ -250,7 +279,7 @@ pub(crate) fn compact(
         let has_dup = idx.digests().iter().any(|d| seen_digests.contains(d));
 
         if (!has_erased && is_fresh)
-            || (allow_skip_full && *pack_size >= policy.pack_target() && !has_dead && !has_dup)
+            || (allow_skip_full && *pack_size >= full_pack && !has_dead && !has_dup)
         {
             kept_packs.insert(pack_name.clone());
             kept_bytes += *pack_size + idx_bytes.len() as u64;
@@ -258,7 +287,14 @@ pub(crate) fn compact(
             continue;
         }
 
-        let pack_data = engine.tier().get(pack_key, None)?;
+        let pack_data = match engine.tier().get(pack_key, None) {
+            Ok(data) => data,
+            // Another process compacted or swept it meanwhile, so what is still needed from
+            // it is in a pack that this run does not touch.
+            Err(StoreError::MissingObject { .. }) => continue,
+            Err(other) => return Err(other),
+        };
+        must_rewrite |= has_dead || has_dup;
         let mut omitted_in_this_pack = Vec::new();
         for row in idx.iter() {
             seen_digests.insert(row.digest);
@@ -271,6 +307,18 @@ pub(crate) fn compact(
                 omitted_in_this_pack.push((row.digest, row.offset));
                 continue;
             }
+            // The label in the pack can be older than the one in the index, and the same
+            // object can be in two packs under different labels. The structured one counts.
+            let kh = pack_data
+                .get(usize::try_from(row.offset).unwrap_or(0))
+                .copied()
+                .unwrap_or(0);
+            let known = hints.entry(row.digest).or_insert_with(|| {
+                engine
+                    .lookup_midx(&row.digest)
+                    .map_or(kh, |(rec, _)| rec.kind_hint())
+            });
+            *known = kh.max(*known);
             if plains.contains_key(&row.digest) {
                 continue;
             }
@@ -282,14 +330,16 @@ pub(crate) fn compact(
                 alg,
                 max_entry_bytes,
             )?;
-            let kh = pack_data
-                .get(usize::try_from(row.offset).unwrap_or(0))
-                .copied()
-                .unwrap_or(0);
             plains.insert(row.digest, plain);
-            hints.insert(row.digest, kh);
         }
         rewritten_packs.push((pack_name.clone(), pack_key.clone(), omitted_in_this_pack));
+    }
+
+    // One pack left with nothing to drop would come out as it is.
+    if allow_skip_full && !must_rewrite && rewritten_packs.len() == 1 {
+        let (name, _, _) = rewritten_packs.remove(0);
+        kept_bytes = bytes_before;
+        kept_packs.insert(name);
     }
 
     if rewritten_packs.is_empty() {
@@ -509,7 +559,7 @@ pub(crate) fn compact(
 
     let seal_guard = engine.acquire_seal_lock()?;
     let res = (|| -> Result<(usize, u64)> {
-        if raw_live.is_some()
+        if let Some(ref live) = raw_live
             && rewritten_packs
                 .iter()
                 .any(|(_, _, omitted)| !omitted.is_empty())
@@ -548,10 +598,21 @@ pub(crate) fn compact(
                 rescued_set.extend(part);
             }
 
+            let unreached = midx
+                .iter()
+                .filter(|rec| rec.kind_hint() == KIND_HINT_STRUCTURED)
+                .map(|rec| *rec.digest())
+                .filter(|d| !live.contains(d) && !rescued_set.contains(d));
+            engine.add_unreached_locked(unreached.collect())?;
+
             for (pack_name, pack_key, omitted) in &rewritten_packs {
                 if omitted.iter().any(|(d, _)| rescued_set.contains(d)) {
                     let stem = pack_name.strip_suffix(".pack").unwrap_or(pack_name);
-                    let pack_data = engine.tier().get(pack_key, None)?;
+                    let pack_data = match engine.tier().get(pack_key, None) {
+                        Ok(data) => data,
+                        Err(StoreError::MissingObject { .. }) => continue,
+                        Err(other) => return Err(other),
+                    };
                     let idx_raw = engine
                         .tier()
                         .get(&format!("objects/pack/{stem}.idx"), None)?;
@@ -572,7 +633,8 @@ pub(crate) fn compact(
                             let kh = pack_data
                                 .get(usize::try_from(off).unwrap_or(0))
                                 .copied()
-                                .unwrap_or(0);
+                                .unwrap_or(0)
+                                .max(midx.lookup(&d).map_or(0, |r| r.kind_hint()));
                             let (enc, pay) = compress_with_bypass(
                                 &plain,
                                 policy.zstd_level(),
@@ -599,8 +661,38 @@ pub(crate) fn compact(
             .into_iter()
             .filter(|e| !engine.is_erased(e.digest()))
             .collect();
+        // An erase since planning can have taken the base or the dictionary of an entry that
+        // stays. Such an entry is stored whole instead.
+        let staying: BTreeSet<[u8; DIGEST_SIZE]> =
+            live_entries.iter().map(|e| *e.digest()).collect();
+        let live_entries = live_entries
+            .into_iter()
+            .map(|e| match e.ref_digest() {
+                Some(base) if !staying.contains(base) => {
+                    let plain = &plains[e.digest()];
+                    let (enc, pay) =
+                        compress_with_bypass(plain, policy.zstd_level(), policy.min_savings_pct())?;
+                    let len = plain.len() as u64;
+                    PackInputEntry::new(*e.digest(), pay, len, e.kind_hint(), enc, None, 0)
+                }
+                _ => Ok(e),
+            })
+            .collect::<Result<Vec<_>>>()?;
         let batches = roll_pack_batches(live_entries, policy.pack_target());
         let written_packs = engine.seal_pack_batches_locked(&batches, false)?;
+        // The old packs go next, so every object that stays must be in a new one.
+        let written: BTreeSet<[u8; DIGEST_SIZE]> = written_packs
+            .iter()
+            .flat_map(|p| p.entries.iter().map(|(row, _)| row.digest))
+            .collect();
+        if let Some(lost) = staying.difference(&written).next() {
+            return Err(StoreError::Store {
+                message: format!(
+                    "compact left out live object {}; the old packs are kept",
+                    hex_encode(lost)
+                ),
+            });
+        }
         let mut pack_bytes_written = 0u64;
         for wp in &written_packs {
             let stem = wp.pack_name.strip_suffix(".pack").unwrap_or(&wp.pack_name);
@@ -627,6 +719,7 @@ pub(crate) fn compact(
             .filter(|name| !written_names.contains(*name))
             .cloned()
             .collect();
+        engine.mark_removal_started()?;
         let _ = engine.merge_or_rebuild_midx_locked(
             &written_packs,
             &to_delete,
@@ -634,15 +727,9 @@ pub(crate) fn compact(
             &[],
         )?;
         for old_name in &to_delete {
-            engine.close_pack_cache(old_name);
-            let stem = old_name.strip_suffix(".pack").unwrap_or(old_name);
-            engine
-                .tier()
-                .remove(&format!("objects/pack/{old_name}"), None)?;
-            engine
-                .tier()
-                .remove(&format!("objects/pack/{stem}.idx"), None)?;
+            engine.remove_pack(old_name)?;
         }
+        engine.mark_removal_finished()?;
         Ok((kept_packs.len() + written_names.len(), bytes_after))
     })();
     seal_guard.release();

@@ -29,7 +29,7 @@ use crate::compression::compress_with_bypass;
 use crate::digest::Blake3OutboardState;
 use crate::digest::{Algorithm, DIGEST_SIZE, Digest, hex_encode};
 use crate::error::{FormatErrorKind, Result, StoreError};
-use crate::merge::{MergeResult, merge_trees_in_batch, merge_versions_in_batch};
+use crate::merge::{MergeOptions, MergeResult, merge_trees_in_batch, merge_versions_in_batch};
 use crate::midx::LOOSE_PACK_ID;
 #[cfg(feature = "fs")]
 use crate::objects::STREAM_CHUNK_SIZE;
@@ -262,7 +262,7 @@ impl<'a> WriteBatch<'a> {
         Ok(())
     }
 
-    /// Record `digest` in `.roots`, flush durability, and fence against any in-flight
+    /// Record `digest` in `.roots`, make it visible to other handles, and fence against any in-flight
     /// `sweep()` or `compact()` holding `index/seal.lock`, returning `Ok(true)` only if
     /// `digest` is still physically present in the local store.
     pub(crate) fn record_and_verify_existing_local(
@@ -276,7 +276,11 @@ impl<'a> WriteBatch<'a> {
             return Ok(true);
         }
         self.record_root_raw(digest)?;
-        self.flush_roots_log()?;
+        // A root in the log file is visible to every sweep once it is written. Syncing it
+        // would only matter after a power loss, which ends this batch too.
+        if matches!(self.roots_log, RootsLog::Tier { .. }) {
+            self.flush_roots_log()?;
+        }
         let guard = self.engine().acquire_seal_lock()?;
         let st = self.engine().stat_raw(&digest);
         let present = match st.location() {
@@ -298,6 +302,58 @@ impl<'a> WriteBatch<'a> {
         };
         guard.release();
         Ok(present)
+    }
+
+    /// Record every object that a staged structured object names and that is already stored,
+    /// so that a sweep during this batch keeps it.
+    ///
+    /// The commit checks that they are still there. An object that is absent now is left
+    /// alone: a store may hold a tree without all of its files.
+    fn protect_children(&mut self, digest: &[u8; DIGEST_SIZE], data: &[u8]) -> Result<()> {
+        let engine = Arc::clone(self.engine());
+        for child in crate::bundle::structured_children(&engine, digest, data)? {
+            if !self.recorded_roots.contains(&child)
+                && !self.is_privately_staged(&child)
+                && engine.has_local(&child)
+            {
+                self.record_root_raw(child)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `digest` is stored as a blob and must be stored again as a structured object.
+    fn needs_relabel(&self, digest: &[u8; DIGEST_SIZE], kind_hint: u8) -> bool {
+        kind_hint == KIND_HINT_STRUCTURED && self.engine().is_labelled_blob(digest)
+    }
+
+    /// Refuse the commit when a recorded object is gone (caller holds `index/seal.lock`).
+    ///
+    /// A sweep that had already read the roots files when this batch recorded the object
+    /// does not know about it and deletes it. That sweep is over once this batch has the
+    /// lock, and a later one sees the record.
+    fn check_roots_locked(&self) -> Result<()> {
+        if let Some(gone) = self.engine().first_absent_locked(&self.recorded_roots) {
+            return Err(StoreError::MissingObject {
+                message: format!(
+                    "object {} was removed while this batch was open; stage it again",
+                    hex_encode(gone)
+                ),
+            });
+        }
+        match self
+            .engine()
+            .first_gone_below_locked(&self.recorded_roots)?
+        {
+            None => Ok(()),
+            Some(gone) => Err(StoreError::MissingObject {
+                message: format!(
+                    "this batch names an object that nothing kept, and a sweep removed {} \
+                     below it; stage or fetch that again",
+                    hex_encode(&gone)
+                ),
+            }),
+        }
     }
 
     /// Read an object visible to this batch (checking private staged buffers/files first,
@@ -354,6 +410,10 @@ impl<'a> WriteBatch<'a> {
             return Err(StoreError::ErasedObject {
                 message: format!("object {} is erased", hex_encode(&digest)),
             });
+        }
+
+        if kind_hint == KIND_HINT_STRUCTURED {
+            self.protect_children(&digest, data)?;
         }
 
         if (data.len() as u64) <= self.engine().policy().pack_threshold() {
@@ -559,7 +619,10 @@ impl<'a> WriteBatch<'a> {
             let lp = self.engine().loose_path_in(lt, &digest);
             lp.is_file() && !self.engine().file_matches_digest(&lp, &digest)
         });
-        if !loose_corrupt && self.record_and_verify_existing_local(digest)? {
+        if !loose_corrupt
+            && !self.needs_relabel(&digest, kind_hint)
+            && self.record_and_verify_existing_local(digest)?
+        {
             let _ = unlink_retry(&stage_path);
             return Ok((self.engine().wrap_digest(digest), total_size));
         }
@@ -639,7 +702,9 @@ impl<'a> WriteBatch<'a> {
             existing.kind_hint = existing.kind_hint.max(kind_hint);
             return Ok((self.engine().wrap_digest(digest), total_size));
         }
-        if self.record_and_verify_existing_local(digest)? {
+        if !self.needs_relabel(&digest, kind_hint)
+            && self.record_and_verify_existing_local(digest)?
+        {
             return Ok((self.engine().wrap_digest(digest), total_size));
         }
         self.staged_loose.insert(
@@ -767,6 +832,18 @@ impl<'a> WriteBatch<'a> {
 
     /// Walk `path`, ingesting new and modified files into this batch and returning the
     /// resulting [`CollectedTree`] (`#[cfg(feature = "fs")]`).
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`FormatErrorKind::InvalidName`] when the directory has a name that the
+    /// profile ([`CollectOptions::profile`]) cannot store, such as `aux.c` or `what?.md` under
+    /// [`Profile::Portable`](crate::Profile::Portable). The message lists the paths.
+    /// [`CollectOptions::skip_unstorable`] leaves such files out and reports them in
+    /// [`CollectedTree::quarantined`]. A [`WalkFilter`](crate::WalkFilter) that ignores or
+    /// quarantines a path decides about it first.
+    ///
+    /// Fails with [`StoreError::MissingObject`] when `path` is a view of some paths only and
+    /// its tree is no longer stored, because the entries that it leaves out are in that tree.
     #[cfg(feature = "fs")]
     pub fn collect(
         &mut self,
@@ -840,7 +917,7 @@ impl<'a> WriteBatch<'a> {
         base_tree: Option<Digest>,
         ours_tree: Digest,
         theirs_tree: Digest,
-        text_merge: bool,
+        options: &MergeOptions,
     ) -> Result<MergeResult> {
         let base_raw = match base_tree {
             Some(d) => Some(self.check_digest_algorithm(d, "merge_trees base_tree")?),
@@ -848,7 +925,13 @@ impl<'a> WriteBatch<'a> {
         };
         let ours_raw = self.check_digest_algorithm(ours_tree, "merge_trees ours_tree")?;
         let theirs_raw = self.check_digest_algorithm(theirs_tree, "merge_trees theirs_tree")?;
-        merge_trees_in_batch(self, base_raw.as_ref(), &ours_raw, &theirs_raw, text_merge)
+        merge_trees_in_batch(
+            self,
+            base_raw.as_ref(),
+            &ours_raw,
+            &theirs_raw,
+            options.text_merge,
+        )
     }
 
     /// Merge two `SRV1` versions using [`Store::merge_base`] and 3-way tree merging inside
@@ -857,12 +940,12 @@ impl<'a> WriteBatch<'a> {
         &mut self,
         ours_version: Digest,
         theirs_version: Digest,
-        text_merge: bool,
+        options: &MergeOptions,
     ) -> Result<MergeResult> {
         let ours_raw = self.check_digest_algorithm(ours_version, "merge_versions ours_version")?;
         let theirs_raw =
             self.check_digest_algorithm(theirs_version, "merge_versions theirs_version")?;
-        merge_versions_in_batch(self, &ours_raw, &theirs_raw, text_merge)
+        merge_versions_in_batch(self, &ours_raw, &theirs_raw, options.text_merge)
     }
 
     /// Queue a ref assignment `(key -> (target, meta))` guarded by compare-and-swap
@@ -985,6 +1068,12 @@ impl<'a> WriteBatch<'a> {
         let fallback_drained = std::mem::take(&mut self.dedup_small_fallback);
 
         if loose_drained.is_empty() && small_drained.is_empty() && fallback_drained.is_empty() {
+            if !self.recorded_roots.is_empty() {
+                let guard = engine.acquire_seal_lock()?;
+                let res = self.check_roots_locked();
+                guard.release();
+                res?;
+            }
             return Ok(Vec::new());
         }
 
@@ -1063,6 +1152,7 @@ impl<'a> WriteBatch<'a> {
             }
 
             // 3. Compress and roll staged small objects via `seal_pack_batches_locked`.
+            engine.drop_vanished_packs_locked(small_drained.keys())?;
             let mut to_pack: BTreeMap<[u8; DIGEST_SIZE], StagedSmall> = BTreeMap::new();
             for (d, item) in small_drained {
                 if item.kind_hint == KIND_HINT_STRUCTURED
@@ -1074,7 +1164,7 @@ impl<'a> WriteBatch<'a> {
                 let already_packed = engine
                     .lookup_midx(&d)
                     .is_some_and(|(rec, _)| rec.pack_id() != LOOSE_PACK_ID);
-                if !already_packed {
+                if !already_packed || self.needs_relabel(&d, item.kind_hint) {
                     to_pack.insert(d, item);
                 }
             }
@@ -1085,7 +1175,7 @@ impl<'a> WriteBatch<'a> {
                 {
                     new_versions.push((d, ver));
                 }
-                if !engine.has_local(&d) {
+                if !engine.has_local(&d) || self.needs_relabel(&d, item.kind_hint) {
                     to_pack.insert(d, item);
                 }
             }
@@ -1122,6 +1212,7 @@ impl<'a> WriteBatch<'a> {
                 &new_versions,
                 false,
             )?;
+            self.check_roots_locked()?;
             Ok(pack_names)
         })();
         guard.release();

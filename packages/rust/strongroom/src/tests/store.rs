@@ -1304,8 +1304,7 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
         v1.id(),
         sub_tree,
         *store.manifest().store_id(),
-        true,
-        Vec::new(),
+        ViewSettings::new(true, Profile::Portable),
         v1.conflicts().clone(),
     )
     .unwrap();
@@ -1327,8 +1326,7 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
         "badmarker-id",
         bad_marker_at.to_string_lossy().into_owned(),
         root_tree_dig,
-        true,
-        Vec::new(),
+        ViewSettings::new(true, Profile::Portable),
         BTreeMap::new(),
     )
     .unwrap();
@@ -1345,8 +1343,7 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
         "gone-id",
         gone_at.to_string_lossy().into_owned(),
         root_tree_dig,
-        true,
-        Vec::new(),
+        ViewSettings::new(true, Profile::Portable),
         BTreeMap::new(),
     )
     .unwrap();
@@ -1358,8 +1355,7 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
         "nomarker-id",
         no_marker_at.to_string_lossy().into_owned(),
         root_tree_dig,
-        true,
-        Vec::new(),
+        ViewSettings::new(true, Profile::Portable),
         BTreeMap::new(),
     )
     .unwrap();
@@ -1375,8 +1371,7 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
         "different-id",
         sub_tree,
         *store.manifest().store_id(),
-        true,
-        Vec::new(),
+        ViewSettings::new(true, Profile::Portable),
         BTreeMap::new(),
     )
     .unwrap();
@@ -1385,8 +1380,7 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
         "mismatch-id",
         mismatch_at.to_string_lossy().into_owned(),
         root_tree_dig,
-        true,
-        Vec::new(),
+        ViewSettings::new(true, Profile::Portable),
         BTreeMap::new(),
     )
     .unwrap();
@@ -1499,7 +1493,10 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
         )
         .unwrap();
     assert!(dry_rep.deleted_loose >= 1);
-    assert_eq!(dry_rep.missing_views, ["gone-id"]);
+    assert_eq!(
+        dry_rep.missing_views,
+        ["gone-id", "mismatch-id", "nomarker-id"]
+    );
     assert!(dry_rep.deleted_packs >= 1);
     assert!(dry_rep.reclaimed_digests.contains(&dead_loose));
     assert!(dry_rep.reclaimed_digests.contains(&dead_ver));
@@ -1584,6 +1581,7 @@ fn sweep_leases_reachability_views_fail_closed_extracted_and_rescan() {
     assert!(!writers_dir.join("reused-w.cbor").exists());
     assert!(!views_idx_dir.join("gone-id.cbor").exists());
     assert!(!views_idx_dir.join("mismatch-id.cbor").exists());
+    assert!(!views_idx_dir.join("nomarker-id.cbor").exists());
     assert!(extracted_dir.join(".stage.part").exists());
     assert!(extracted_dir.join(digest::hex_encode(&sub_blob)).exists());
     assert!(
@@ -1693,7 +1691,6 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
     let unwrapped = crate::store::build_backends(
         &[folder_src.clone(), origin_src.clone()],
         &extra_list,
-        Algorithm::Sha256,
         DurabilityMode::Os,
         None,
     )
@@ -1703,7 +1700,6 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
     let wrapped = crate::store::build_backends(
         &[folder_src, origin_src],
         &extra_list,
-        Algorithm::Sha256,
         DurabilityMode::Os,
         Some(&sink),
     )
@@ -1739,14 +1735,8 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
             message: "list unreachable".to_owned(),
         },
     );
-    let wrapped_lu = crate::store::build_backends(
-        &[],
-        &[lu_fake],
-        Algorithm::Sha256,
-        DurabilityMode::Os,
-        Some(&sink),
-    )
-    .unwrap();
+    let wrapped_lu =
+        crate::store::build_backends(&[], &[lu_fake], DurabilityMode::Os, Some(&sink)).unwrap();
     assert!(wrapped_lu[0].list("", None).is_err());
 
     let meb = ManifestErrTier;
@@ -2112,19 +2102,27 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
             .unwrap()
     );
     assert_eq!(
-        store.diff_trees(Some(t_a), Some(t_b), None).unwrap().len(),
+        store
+            .diff_trees(Some(t_a), Some(t_b), &DiffOptions::default())
+            .unwrap()
+            .len(),
         1
     );
     assert!(
         store
-            .merge_trees(Some(t_a), t_a, t_b, true)
+            .merge_trees(
+                Some(t_a),
+                t_a,
+                t_b,
+                &MergeOptions::new().with_text_merge(true)
+            )
             .unwrap()
             .conflicts
             .is_empty()
     );
     assert!(
         store
-            .merge_versions(v_base, v_child, true)
+            .merge_versions(v_base, v_child, &MergeOptions::new().with_text_merge(true))
             .unwrap()
             .conflicts
             .is_empty()
@@ -2140,6 +2138,10 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
     let (v_second, _) = store.view(t_a, &checkout, &ViewOptions::new()).unwrap();
     let second_id = v_second.id().to_owned();
     assert_ne!(first_id, second_id);
+    // The first view may have been moved, so its record stays until it is forgotten.
+    assert_eq!(store.views().unwrap().len(), 2);
+    assert!(store.forget_view(&first_id).unwrap());
+    assert!(!store.forget_view(&first_id).unwrap());
     assert_eq!(store.views().unwrap().len(), 1);
 
     let vdir = store.root().join("index").join("views");
@@ -2221,19 +2223,13 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
         let _ = crate::store::build_backends(
             std::slice::from_ref(&http_src),
             &[],
-            Algorithm::Sha256,
             DurabilityMode::Os,
             None,
         )
         .unwrap();
-        let http_wrapped = crate::store::build_backends(
-            &[http_src],
-            &[],
-            Algorithm::Sha256,
-            DurabilityMode::Os,
-            Some(&http_sink),
-        )
-        .unwrap();
+        let http_wrapped =
+            crate::store::build_backends(&[http_src], &[], DurabilityMode::Os, Some(&http_sink))
+                .unwrap();
         assert!(http_wrapped[0].get("objects/sha256/aa/bb", None).is_err());
         h_404.join().unwrap();
         assert!(
@@ -2336,7 +2332,7 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
                 .fetch(other_dig, Some(&mismatch_hint))
                 .unwrap_err()
                 .code(),
-            "object_missing"
+            "digest_mismatch"
         );
         assert_eq!(
             noprog_store.fetch(deny_dig, None).unwrap_err().code(),
@@ -2352,16 +2348,7 @@ fn store_facade_types_tiers_fetch_refs_maps_and_views() {
             nh_clone.lock().unwrap().push(m.to_owned());
         });
         let http_src = Source::Http(HttpSource::new("http://127.0.0.1:9").unwrap());
-        assert!(
-            crate::store::build_backends(
-                &[http_src],
-                &[],
-                Algorithm::Sha256,
-                DurabilityMode::Os,
-                None,
-            )
-            .is_err()
-        );
+        assert!(crate::store::build_backends(&[http_src], &[], DurabilityMode::Os, None).is_err());
         let nh_store = Store::create(
             tmp.path().join("no-http-store"),
             Algorithm::Sha256,
@@ -3127,10 +3114,10 @@ fn views_lockstep_cursor_filters_quarantine_aliases_conflicts_and_sparse() {
     let _ = resolve_conflict_at(
         store.engine(),
         &v_conf_path,
+        &read_view_marker(store.engine(), &v_conf_path).unwrap(),
         "tree_perm",
         ConflictChoice::Side(1),
         false,
-        Profile::Permissive,
     )
     .unwrap();
     v_conf
@@ -3698,8 +3685,17 @@ fn compact_duplicate_packs_view_rescue_and_sweep_unindexed_roots() {
     let _h_s0 = sb.commit_refs("heads", &RefCommitOptions::new()).unwrap();
 
     let mut sb2 = store.batch().unwrap();
-    // Record duplicate + absent digest in live writer `.roots`:
+    // A recorded object that is not stored refuses the commit.
     sb2.record_root_raw([0xFE; 32]).unwrap();
+    sb2.set_ref("p2", t_keep, BTreeMap::new(), RefExpect::Any)
+        .unwrap();
+    assert_eq!(
+        sb2.commit_refs("heads", &RefCommitOptions::new())
+            .unwrap_err()
+            .code(),
+        "object_missing"
+    );
+    let mut sb2 = store.batch().unwrap();
     sb2.set_ref("p2", t_keep, BTreeMap::new(), RefExpect::Any)
         .unwrap();
     let mut s_ropts = RefCommitOptions::new();
@@ -4254,19 +4250,19 @@ fn bundle_frontier_prolly_transitions_and_view_conflict_resolution_matrix() {
     let _ = resolve_conflict_at(
         store.engine(),
         &v_ro_cf_path,
+        &read_view_marker(store.engine(), &v_ro_cf_path).unwrap(),
         "a_dir_sym",
         ConflictChoice::Side(sym_side_idx),
         false,
-        Profile::Portable,
     )
     .unwrap();
     let _ = resolve_conflict_at(
         store.engine(),
         &v_ro_cf_path,
+        &read_view_marker(store.engine(), &v_ro_cf_path).unwrap(),
         "c_sub/sub_cf.txt",
         ConflictChoice::Delete,
         false,
-        Profile::Portable,
     )
     .unwrap();
     // Edit `t_no_base.txt` in-place to clean text, then `collect` on the read-only view!
@@ -4303,8 +4299,7 @@ fn bundle_frontier_prolly_transitions_and_view_conflict_resolution_matrix() {
         "ghost123",
         [0x79; 32],
         *store.manifest().store_id(),
-        true,
-        vec![],
+        ViewSettings::new(true, Profile::Portable),
         BTreeMap::from([("ghost_cf.txt".to_owned(), ghost_vc)]),
     )
     .unwrap();
@@ -4315,8 +4310,7 @@ fn bundle_frontier_prolly_transitions_and_view_conflict_resolution_matrix() {
         "ghost123",
         *empty_tree_d.as_bytes(),
         *store.manifest().store_id(),
-        true,
-        vec![],
+        ViewSettings::new(true, Profile::Portable),
         BTreeMap::from([(
             "ghost_cf.txt".to_owned(),
             ghost_marker.conflicts()["ghost_cf.txt"].clone(),
@@ -4324,11 +4318,11 @@ fn bundle_frontier_prolly_transitions_and_view_conflict_resolution_matrix() {
     )
     .unwrap();
     fs::write(v_ghost.join(VIEW_MARKER_NAME), ghost_marker_empty.encode()).unwrap();
-    let st_ghost = status_at(store.engine(), &v_ghost, Profile::Portable, None).unwrap();
+    let st_ghost = status_at(store.engine(), &v_ghost, &ghost_marker_empty, None).unwrap();
     assert_eq!(st_ghost.conflicts, vec!["ghost_cf.txt"]);
     // Now overwrite `ghost_cf.txt` with clean text (hits `Ordering::Less` resolved -> `modified` at `2177`!)
     fs::write(v_ghost.join("ghost_cf.txt"), b"resolved\n").unwrap();
-    let st_ghost2 = status_at(store.engine(), &v_ghost, Profile::Portable, None).unwrap();
+    let st_ghost2 = status_at(store.engine(), &v_ghost, &ghost_marker_empty, None).unwrap();
     assert_eq!(st_ghost2.modified, vec!["ghost_cf.txt"]);
     // Put conflict markers back + absent root `[0x79; 32]` and `collect(allow_conflicts: true)` -> hits `3348` AND `3160-3166`!
     fs::write(

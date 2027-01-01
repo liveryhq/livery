@@ -19,7 +19,7 @@ use livery_os::{process_alive, process_start_time, remove_sealed_all};
 
 use crate::annotation::Annotation;
 use crate::cbor_util::value_digest_32;
-use crate::dag::{load_pruned_cuts_by_namespace, prune_dag_locked};
+use crate::dag::{load_pruned_cuts_by_namespace, prune_dag_locked, pruned_cut_key};
 #[cfg(feature = "fs")]
 use crate::digest::hex_decode_exact;
 use crate::digest::{DIGEST_SIZE, Digest, hex_encode};
@@ -56,12 +56,11 @@ pub struct SweepOptions {
     pub dry_run: bool,
     /// Grace window in nanoseconds subtracted from active writer lease epochs.
     pub grace_ns: i64,
-    /// Forget views whose directory does not exist, so that their objects can be
+    /// Forget the views in [`SweepReport::missing_views`], so that their objects can be
     /// reclaimed.
     ///
-    /// `false` by default, because a directory on a volume that is not mounted looks the
-    /// same as a deleted one. Such views keep their objects and are listed in
-    /// [`SweepReport::missing_views`].
+    /// `false` by default, because a view that was moved, or is on a volume that is not
+    /// mounted, looks the same as a deleted one.
     pub forget_missing_views: bool,
 }
 
@@ -74,6 +73,7 @@ impl SweepOptions {
 
 /// Outcome report returned by [`Store::sweep`](crate::Store::sweep).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SweepReport {
     /// Number of reachable live objects marked from roots, heads, leases, and views.
     pub reachable_objects: usize,
@@ -89,10 +89,13 @@ pub struct SweepReport {
     pub kept_digests: BTreeSet<Digest>,
     /// Object digests reclaimed by sweep.
     pub reclaimed_digests: BTreeSet<Digest>,
-    /// Ids of the views whose directory does not exist, in sorted order.
+    /// Ids of the views that are not at their recorded path, in sorted order.
     ///
-    /// Their objects are kept unless [`SweepOptions::forget_missing_views`] is set. To
-    /// forget one view, open it by id and call [`View::remove`](crate::View::remove).
+    /// The directory was deleted or moved, its volume is not mounted, or something else has
+    /// its path now. [`Store::open_view`](crate::Store::open_view) on the new directory of a
+    /// moved view records its path. The objects of these views are kept unless
+    /// [`SweepOptions::forget_missing_views`] is set. To forget one view, call
+    /// [`Store::forget_view`](crate::Store::forget_view).
     pub missing_views: Vec<String>,
 }
 
@@ -203,8 +206,10 @@ pub(crate) fn scan_writer_leases_and_roots(
 
         if dead {
             if !dry_run {
-                engine.tier().remove(&key, None)?;
+                // The lease goes last: roots without a lease look like those of a writer
+                // whose lease was missed by the listing.
                 engine.tier().remove(&roots_key, None)?;
+                engine.tier().remove(&key, None)?;
             }
             continue;
         }
@@ -230,6 +235,18 @@ pub(crate) fn scan_writer_leases_and_roots(
 
     for orphan_roots_key in all_roots_keys {
         if handled_roots.contains(&orphan_roots_key) {
+            continue;
+        }
+        // A batch writes its lease first and removes it last, so either the listing missed
+        // the lease or the writer was killed while it cleaned up.
+        #[cfg(feature = "fs")]
+        if let Some(lt) = engine.local_tier()
+            && let Ok(meta) = fs::metadata(lt.root().join(&orphan_roots_key))
+            && file_mtime_ns(&meta) < now_ns - ABANDONED_STAGING_NS
+        {
+            if !dry_run {
+                engine.tier().remove(&orphan_roots_key, None)?;
+            }
             continue;
         }
         if let Some(roots_raw) = engine.tier_get_optional(&orphan_roots_key)? {
@@ -277,17 +294,42 @@ pub(crate) fn enqueue_tree_entry(entry: &TreeEntry, work: &mut Vec<([u8; DIGEST_
 
 pub(crate) type WalkOutcome = (BTreeSet<[u8; DIGEST_SIZE]>, Option<Vec<u8>>);
 
+/// What a walk does with a structured object that is not stored here.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum MissingNodes {
+    /// Fail: what it kept alive is unknown.
+    Refuse,
+    /// Go on without it. The roots of a batch or a view in progress can name objects that
+    /// are still to come from a source.
+    Skip,
+    /// Go on without it, and decide what is structured by its bytes, not by its label.
+    SkipAndInspect,
+}
+
+/// Where walks ended before they ran out of references.
+#[derive(Default)]
+struct WalkEnds {
+    /// Every version at which some namespace cut its history.
+    cuts: BTreeSet<[u8; DIGEST_SIZE]>,
+    /// The cuts that ended a walk. Without them a later walk fails on the missing parent.
+    met_cuts: BTreeSet<[u8; DIGEST_SIZE]>,
+    /// Whether a walk went on without an object that is not stored here.
+    skipped_missing: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_reachable_into(
     engine: &ObjectEngine,
     roots: &[([u8; DIGEST_SIZE], WalkTag)],
     pruned: &BTreeSet<[u8; DIGEST_SIZE]>,
     midx: Option<&MultiPackIndex>,
-    allow_missing: bool,
+    missing: MissingNodes,
     bitset: &mut Option<Vec<u8>>,
     marked_extra: &mut BTreeSet<[u8; DIGEST_SIZE]>,
     seen_unscoped: &mut HashSet<[u8; DIGEST_SIZE]>,
+    ends: &mut WalkEnds,
 ) -> Result<()> {
+    let inspect = missing == MissingNodes::SkipAndInspect;
     let mark = |digest: &[u8; DIGEST_SIZE],
                 bitset_opt: &mut Option<Vec<u8>>,
                 extra: &mut BTreeSet<[u8; DIGEST_SIZE]>| {
@@ -305,6 +347,7 @@ fn walk_reachable_into(
 
     while let Some((digest, tag)) = work.pop() {
         if tag == WalkTag::Version && pruned.contains(&digest) {
+            ends.met_cuts.insert(digest);
             continue;
         }
         if engine.is_erased(&digest) {
@@ -317,7 +360,7 @@ fn walk_reachable_into(
         }
 
         if tag == WalkTag::UntypedRoot
-            && !allow_missing
+            && !inspect
             && let Some(m) = midx
             && !m
                 .lookup(&digest)
@@ -340,7 +383,20 @@ fn walk_reachable_into(
         let data = match engine.get_local(&digest) {
             Ok(b) => b,
             Err(StoreError::ErasedObject { .. }) => continue,
-            Err(StoreError::MissingObject { .. }) if allow_missing => continue,
+            // The namespace that cut its history here let this version go, and a ref from
+            // elsewhere leads to a version after the cut.
+            Err(StoreError::MissingObject { .. })
+                if tag == WalkTag::Version && ends.cuts.contains(&digest) =>
+            {
+                ends.met_cuts.insert(digest);
+                continue;
+            }
+            Err(StoreError::MissingObject { .. }) if missing != MissingNodes::Refuse => {
+                ends.skipped_missing = true;
+                // Not seen: another root that needs this object must still fail on it.
+                seen_unscoped.remove(&digest);
+                continue;
+            }
             Err(other) => return Err(other),
         };
 
@@ -348,9 +404,7 @@ fn walk_reachable_into(
             let ver = Version::decode(&data)?;
             work.push((*ver.tree(), WalkTag::Directory));
             for parent in ver.parents() {
-                if !pruned.contains(parent) {
-                    work.push((*parent, WalkTag::Version));
-                }
+                work.push((*parent, WalkTag::Version));
             }
             for att_d in ver.attachments().values() {
                 work.push((*att_d, WalkTag::UntypedRoot));
@@ -382,7 +436,7 @@ fn walk_reachable_into(
                 }
             } else {
                 let node = decode_prolly_node(&data)?;
-                enqueue_prolly_node(node, allow_missing, &mut work)?;
+                enqueue_prolly_node(node, inspect, &mut work)?;
             }
         } else if data.starts_with(b"\x84\x44SRT1") {
             if let Ok(tree) = Tree::decode(&data, Profile::Permissive) {
@@ -392,15 +446,13 @@ fn walk_reachable_into(
             }
         } else if data.starts_with(b"\x84\x44SRP1") {
             if let Ok(node) = decode_prolly_node(&data) {
-                let _ = enqueue_prolly_node(node, allow_missing, &mut work);
+                let _ = enqueue_prolly_node(node, inspect, &mut work);
             }
         } else if data.starts_with(b"\x86\x44SRV1") {
             if let Ok(ver) = Version::decode(&data) {
                 work.push((*ver.tree(), WalkTag::Directory));
                 for parent in ver.parents() {
-                    if !pruned.contains(parent) {
-                        work.push((*parent, WalkTag::Version));
-                    }
+                    work.push((*parent, WalkTag::Version));
                 }
                 for att_d in ver.attachments().values() {
                     work.push((*att_d, WalkTag::UntypedRoot));
@@ -437,7 +489,7 @@ fn walk_reachable_into(
 
 fn enqueue_prolly_node(
     node: ProllyNode,
-    allow_missing: bool,
+    follow_generic: bool,
     work: &mut Vec<([u8; DIGEST_SIZE], WalkTag)>,
 ) -> Result<()> {
     match node {
@@ -474,7 +526,7 @@ fn enqueue_prolly_node(
                     work.push((d, WalkTag::UntypedRoot));
                 }
             }
-            MapKind::Generic if allow_missing => {
+            MapKind::Generic if follow_generic => {
                 for d in leaf
                     .entries()
                     .iter()
@@ -506,10 +558,15 @@ pub(crate) fn walk_reachable(
         roots,
         pruned,
         midx,
-        allow_missing,
+        if allow_missing {
+            MissingNodes::SkipAndInspect
+        } else {
+            MissingNodes::Refuse
+        },
         &mut bitset,
         &mut marked_extra,
         &mut seen_unscoped,
+        &mut WalkEnds::default(),
     )?;
 
     let mut live_set = marked_extra;
@@ -533,36 +590,34 @@ pub(crate) struct ScannedRoots {
     pub(crate) missing_views: BTreeSet<String>,
 }
 
-/// Whether a tracked view's directory can be read at its recorded path.
-#[cfg(feature = "fs")]
-enum ViewPresence {
-    /// A directory is there.
-    Present,
-    /// Nothing is there. The view was deleted, or its volume is not mounted.
-    Missing,
-    /// Something other than a directory took its place.
-    Replaced,
-}
-
-/// Look for a tracked view at its recorded path.
+/// Read the marker of the tracked view `rec` at its recorded path.
 ///
-/// An error that says nothing about whether the view exists, such as a parent directory
-/// without search permission, is returned: the caller must not reclaim the view's objects.
+/// `None` says that the view is not there: its directory was deleted or moved, its volume is
+/// not mounted, or something else has its path now. An error that says nothing about whether
+/// the view exists, such as a parent directory without search permission, is returned: the
+/// caller must not reclaim the view's objects.
 #[cfg(feature = "fs")]
-fn probe_view_dir(at: &Path) -> Result<ViewPresence> {
+fn read_marker_of(engine: &ObjectEngine, rec: &ViewRecord) -> Result<Option<ViewMarker>> {
+    let at = Path::new(rec.at());
     match fs::metadata(at) {
-        Ok(meta) if meta.is_dir() => Ok(ViewPresence::Present),
-        Ok(_) => Ok(ViewPresence::Replaced),
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(None),
         Err(err)
             if matches!(
                 err.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
             ) =>
         {
-            Ok(ViewPresence::Missing)
+            return Ok(None);
         }
-        Err(err) => Err(StoreError::io("stat_view", at, err)),
+        Err(err) => return Err(StoreError::io("stat_view", at, err)),
     }
+    let Some(raw) = crate::objects::read_optional_bytes(&at.join(VIEW_MARKER_NAME))? else {
+        return Ok(None);
+    };
+    let marker = ViewMarker::decode(&raw)?;
+    let is_own = marker.view_id() == rec.id() && marker.store_id() == engine.manifest().store_id();
+    Ok(is_own.then_some(marker))
 }
 
 /// Scan `refs/*` and `index/views/*.cbor` through `engine.tier()`, skipping only
@@ -570,7 +625,7 @@ fn probe_view_dir(at: &Path) -> Result<ViewPresence> {
 /// unreadable or corrupt ref head, `ViewRecord`, view directory, or live
 /// `.strongroom-view` marker (`spec/lifecycle.md`).
 ///
-/// A view whose directory does not exist stays a root and is listed in `missing_views`,
+/// A view that is not at its recorded path stays a root and is listed in `missing_views`,
 /// unless `forget_missing_views` makes it stale.
 pub(crate) fn scan_refs_and_views(
     engine: &ObjectEngine,
@@ -646,41 +701,20 @@ pub(crate) fn scan_refs_and_views(
 
         #[cfg(feature = "fs")]
         if engine.local_tier().is_some() {
-            let at_path = Path::new(view_rec.at());
-            match probe_view_dir(at_path)? {
-                ViewPresence::Present => {}
-                ViewPresence::Replaced => {
+            let marker = read_marker_of(engine, &view_rec)?;
+            if marker.is_none() {
+                missing_views.insert(view_rec.id().to_owned());
+                if forget_missing_views {
                     stale_view_keys.push(rec_key);
                     continue;
                 }
-                ViewPresence::Missing => {
-                    missing_views.insert(view_rec.id().to_owned());
-                    if forget_missing_views {
-                        stale_view_keys.push(rec_key);
-                    } else {
-                        push_view_record_roots(&view_rec, None, seen_views, &mut unscoped_roots);
-                    }
-                    continue;
-                }
             }
-            let marker_path = at_path.join(VIEW_MARKER_NAME);
-            let Some(m_raw) = crate::objects::read_optional_bytes(&marker_path)? else {
-                stale_view_keys.push(rec_key);
-                continue;
-            };
-            let marker = ViewMarker::decode(&m_raw)?;
-            if marker.view_id() == view_rec.id()
-                && marker.store_id() == engine.manifest().store_id()
-            {
-                push_view_record_roots(
-                    &view_rec,
-                    Some(marker.root()),
-                    seen_views,
-                    &mut unscoped_roots,
-                );
-            } else {
-                stale_view_keys.push(rec_key);
-            }
+            push_view_record_roots(
+                &view_rec,
+                marker.as_ref().map(ViewMarker::root),
+                seen_views,
+                &mut unscoped_roots,
+            );
             continue;
         }
 
@@ -723,6 +757,66 @@ fn push_view_record_roots(
     }
 }
 
+/// Remove the history cuts at which no walk ended.
+///
+/// Every commit of a namespace with a history window adds a cut in front of the last one.
+/// `cuts_by_ns` must have been read before the heads, so that the head of each cut was
+/// walked.
+fn prune_superseded_cuts(
+    engine: &ObjectEngine,
+    cuts_by_ns: &BTreeMap<String, BTreeSet<[u8; DIGEST_SIZE]>>,
+    met_cuts: &BTreeSet<[u8; DIGEST_SIZE]>,
+) -> Result<()> {
+    for (ns, cuts) in cuts_by_ns {
+        for cut in cuts.difference(met_cuts) {
+            engine
+                .tier()
+                .remove(&pruned_cut_key(engine, ns, cut)?, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// How long a staging file must have been left alone before a sweep removes it.
+#[cfg(feature = "fs")]
+const ABANDONED_STAGING_NS: i128 = 24 * 60 * 60 * 1_000_000_000;
+
+/// Remove staging files of writers that were killed.
+///
+/// A file that cannot be read or removed stays for the next sweep: it takes space and does
+/// no other harm.
+#[cfg(feature = "fs")]
+fn remove_abandoned_staging(engine: &ObjectEngine, cutoff_ns: i128) {
+    let Some(lt) = engine.local_tier() else {
+        return;
+    };
+    // A batch can be older than a day, and then its lease holds `cutoff_ns` back.
+    let limit = cutoff_ns.min(i128::from(engine.now_ns()) - ABANDONED_STAGING_NS);
+    let mut dirs: Vec<_> = ["objects", "index", "refs"]
+        .iter()
+        .map(|d| lt.root().join(d))
+        .collect();
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            let name = entry.file_name();
+            let staged = name
+                .to_str()
+                .is_some_and(|n| n.starts_with('.') && n.ends_with(".part"));
+            if staged && file_mtime_ns(&meta) < limit {
+                let _ = remove_sealed_all(entry.path());
+            } else if !staged && meta.is_dir() && name != "extracted" {
+                dirs.push(entry.path());
+            }
+        }
+    }
+}
+
 #[cfg(feature = "fs")]
 fn prune_unreferenced_extracted(
     engine: &ObjectEngine,
@@ -754,44 +848,81 @@ fn prune_unreferenced_extracted(
     Ok(())
 }
 
-#[expect(clippy::too_many_arguments)]
-fn mark_scanned_roots(
-    engine: &ObjectEngine,
-    ns_heads: &[(String, [u8; DIGEST_SIZE])],
-    unscoped_roots: &[([u8; DIGEST_SIZE], WalkTag)],
-    cuts_by_ns: &BTreeMap<String, BTreeSet<[u8; DIGEST_SIZE]>>,
-    midx: &MultiPackIndex,
-    bitset: &mut Option<Vec<u8>>,
-    marked_extra: &mut BTreeSet<[u8; DIGEST_SIZE]>,
-    seen_unscoped: &mut HashSet<[u8; DIGEST_SIZE]>,
-) -> Result<()> {
-    let empty_cuts = BTreeSet::new();
-    for (ns, head) in ns_heads {
-        let cuts = cuts_by_ns.get(ns).unwrap_or(&empty_cuts);
-        walk_reachable_into(
-            engine,
-            &[(*head, WalkTag::Version)],
-            cuts,
-            Some(midx),
-            false,
-            bitset,
-            marked_extra,
-            seen_unscoped,
-        )?;
-    }
-    if !unscoped_roots.is_empty() {
+/// What the two scans of a sweep have found to be live.
+struct SweepMarks {
+    /// One bit per object of the index, by its position there.
+    bitset: Option<Vec<u8>>,
+    /// Live objects that the index does not list.
+    extra: BTreeSet<[u8; DIGEST_SIZE]>,
+    /// Objects below refs and views. Everything that they name was read, so a later walk
+    /// can stop at them.
+    complete: HashSet<[u8; DIGEST_SIZE]>,
+    ends: WalkEnds,
+}
+
+impl SweepMarks {
+    /// Mark what refs, views and extra roots reach. An object that is missing is an error.
+    fn mark_roots(
+        &mut self,
+        engine: &ObjectEngine,
+        midx: &MultiPackIndex,
+        ns_heads: &[(String, [u8; DIGEST_SIZE])],
+        unscoped_roots: &[([u8; DIGEST_SIZE], WalkTag)],
+        cuts_by_ns: &BTreeMap<String, BTreeSet<[u8; DIGEST_SIZE]>>,
+    ) -> Result<()> {
+        self.ends.cuts.extend(cuts_by_ns.values().flatten());
+        let empty_cuts = BTreeSet::new();
+        for (ns, head) in ns_heads {
+            walk_reachable_into(
+                engine,
+                &[(*head, WalkTag::Version)],
+                cuts_by_ns.get(ns).unwrap_or(&empty_cuts),
+                Some(midx),
+                MissingNodes::Refuse,
+                &mut self.bitset,
+                &mut self.extra,
+                &mut self.complete,
+                &mut self.ends,
+            )?;
+        }
         walk_reachable_into(
             engine,
             unscoped_roots,
             &empty_cuts,
             Some(midx),
-            false,
-            bitset,
-            marked_extra,
-            seen_unscoped,
-        )?;
+            MissingNodes::Refuse,
+            &mut self.bitset,
+            &mut self.extra,
+            &mut self.complete,
+            &mut self.ends,
+        )
     }
-    Ok(())
+
+    /// Mark what the roots of writers reach, and say whether all of it is stored here.
+    ///
+    /// A part that is missing now can arrive at any time, so the next walk must not stop at
+    /// what `seen` holds unless this returned `true`.
+    fn mark_leases(
+        &mut self,
+        engine: &ObjectEngine,
+        midx: &MultiPackIndex,
+        roots: &[([u8; DIGEST_SIZE], WalkTag)],
+        seen: &mut HashSet<[u8; DIGEST_SIZE]>,
+    ) -> Result<bool> {
+        self.ends.skipped_missing = false;
+        walk_reachable_into(
+            engine,
+            roots,
+            &BTreeSet::new(),
+            Some(midx),
+            MissingNodes::Skip,
+            &mut self.bitset,
+            &mut self.extra,
+            seen,
+            &mut self.ends,
+        )?;
+        Ok(!self.ends.skipped_missing)
+    }
 }
 
 fn collect_live_set(
@@ -854,7 +985,6 @@ pub(crate) fn sweep(
 
     let mut seen_heads: BTreeSet<SeenNsHead> = BTreeSet::new();
     let mut seen_views: BTreeSet<SeenViewKey> = BTreeSet::new();
-    let mut seen_writer_roots: BTreeSet<[u8; DIGEST_SIZE]> = BTreeSet::new();
     let scanned = scan_refs_and_views(
         engine,
         Some(refs),
@@ -864,11 +994,6 @@ pub(crate) fn sweep(
     )?;
     let mut unscoped_roots = scanned.unscoped_roots;
 
-    for (wd, tag) in writer_roots {
-        if seen_writer_roots.insert(wd) && engine.has_local(&wd) {
-            unscoped_roots.push((wd, tag));
-        }
-    }
     let mut seen_extra = BTreeSet::new();
     for root_d in extra_roots {
         if !seen_extra.insert(*root_d) {
@@ -879,28 +1004,41 @@ pub(crate) fn sweep(
         }
     }
 
-    let mut bitset_opt = Some(vec![0u8; midx.len().div_ceil(8)]);
-    let mut marked_extra = BTreeSet::new();
-    let mut seen_unscoped = HashSet::new();
-    mark_scanned_roots(
+    let mut marks = SweepMarks {
+        bitset: Some(vec![0u8; midx.len().div_ceil(8)]),
+        extra: BTreeSet::new(),
+        complete: HashSet::new(),
+        ends: WalkEnds::default(),
+    };
+    marks.mark_roots(
         engine,
+        &midx,
         &scanned.ns_heads,
         &unscoped_roots,
         &cuts_by_ns,
-        &midx,
-        &mut bitset_opt,
-        &mut marked_extra,
-        &mut seen_unscoped,
     )?;
+    let mut seen_by_leases = HashSet::new();
+    let leases_complete = marks.mark_leases(engine, &midx, &writer_roots, &mut seen_by_leases)?;
     let mut live_set = collect_live_set(
         &midx,
-        bitset_opt.as_ref().expect("midx bitset"),
-        &marked_extra,
+        marks.bitset.as_ref().expect("midx bitset"),
+        &marks.extra,
     );
 
     let seal_guard = engine.acquire_seal_lock()?;
     let outcome = (|| -> Result<SweepReport> {
-        midx = engine.merge_or_rebuild_midx_locked(&[], &BTreeSet::new(), &BTreeSet::new(), &[])?;
+        let left_behind = if dry_run {
+            None
+        } else {
+            engine.index_left_behind_locked()?
+        };
+        midx = match left_behind {
+            Some(rebuilt) => rebuilt,
+            None => {
+                let none = BTreeSet::new();
+                engine.merge_or_rebuild_midx_locked(&[], &none, &BTreeSet::new(), &[])?
+            }
+        };
         all_before.extend(midx.digests().iter().copied());
         let mut bitset = vec![0u8; midx.len().div_ceil(8)];
         for d in &live_set {
@@ -908,7 +1046,7 @@ pub(crate) fn sweep(
                 bitset[ord >> 3] |= 1u8 << (ord & 7);
             }
         }
-        let mut locked_bitset_opt = Some(bitset);
+        marks.bitset = Some(bitset);
 
         cuts_by_ns = load_pruned_cuts_by_namespace(engine)?;
         let (late_cutoff, late_writer_roots) =
@@ -923,32 +1061,28 @@ pub(crate) fn sweep(
             &mut seen_views,
             forget_missing_views,
         )?;
-        let mut late_unscoped = late_scanned.unscoped_roots;
-        for (wd, tag) in late_writer_roots {
-            if seen_writer_roots.insert(wd) && engine.has_local(&wd) {
-                late_unscoped.push((wd, tag));
-            }
+        marks.mark_roots(
+            engine,
+            &midx,
+            &late_scanned.ns_heads,
+            &late_scanned.unscoped_roots,
+            &cuts_by_ns,
+        )?;
+        if !leases_complete {
+            seen_by_leases.clear();
         }
-
-        if !late_scanned.ns_heads.is_empty() || !late_unscoped.is_empty() {
-            mark_scanned_roots(
-                engine,
-                &late_scanned.ns_heads,
-                &late_unscoped,
-                &cuts_by_ns,
-                &midx,
-                &mut locked_bitset_opt,
-                &mut marked_extra,
-                &mut seen_unscoped,
-            )?;
-        }
-        let bitset = locked_bitset_opt.take().expect("locked midx bitset");
-        live_set.extend(collect_live_set(&midx, &bitset, &marked_extra));
+        let late_leases_complete =
+            marks.mark_leases(engine, &midx, &late_writer_roots, &mut seen_by_leases)?;
+        let bitset = marks.bitset.take().expect("locked midx bitset");
+        live_set.extend(collect_live_set(&midx, &bitset, &marks.extra));
 
         if !dry_run {
             for stale_key in &late_scanned.stale_view_keys {
                 engine.tier().remove(stale_key, None)?;
             }
+            prune_superseded_cuts(engine, &cuts_by_ns, &marks.ends.met_cuts)?;
+            #[cfg(feature = "fs")]
+            remove_abandoned_staging(engine, cutoff_ns);
         }
 
         let is_marked = |d: &[u8; DIGEST_SIZE]| -> bool {
@@ -972,12 +1106,6 @@ pub(crate) fn sweep(
                     object_older_than_cutoff(engine, &loose_key, cutoff_ns, started_ns)
                 {
                     reclaimed_loose.insert(*rec.digest());
-                    if !dry_run {
-                        engine.tier().remove(&loose_key, None)?;
-                        engine
-                            .tier()
-                            .remove(&engine.outboard_key(rec.digest()), None)?;
-                    }
                     deleted_loose += 1;
                     bytes_reclaimed += file_len;
                 }
@@ -1013,13 +1141,26 @@ pub(crate) fn sweep(
                 .unwrap_or(0);
             reclaimed_pack_ids.insert(pack_id as u32);
             reclaimed_pack_names.insert(pack_name.clone());
-            if !dry_run {
-                engine.close_pack_cache(pack_name);
-                engine.tier().remove(&pack_key, None)?;
-                engine.tier().remove(&idx_key, None)?;
-            }
             deleted_packs += 1;
             bytes_reclaimed += pack_len + idx_size;
+        }
+
+        if !dry_run {
+            let unreached = midx
+                .iter()
+                .filter(|rec| {
+                    rec.kind_hint() == KIND_HINT_STRUCTURED
+                        && !is_marked(rec.digest())
+                        && !reclaimed_loose.contains(rec.digest())
+                        && !reclaimed_pack_ids.contains(&rec.pack_id())
+                })
+                .map(|rec| *rec.digest());
+            let mut unreached: BTreeSet<_> = unreached.collect();
+            if !late_leases_complete {
+                // What lies below the missing part is unknown and can be removed here.
+                unreached.extend(late_writer_roots.iter().map(|(d, _)| *d));
+            }
+            engine.write_unreached_locked(unreached)?;
         }
 
         #[cfg(feature = "fs")]
@@ -1028,12 +1169,23 @@ pub(crate) fn sweep(
         }
 
         let (kept_raw, reclaimed_raw) = if !dry_run && (deleted_loose > 0 || deleted_packs > 0) {
+            // The index goes first. A sweep that stops in between leaves files that take
+            // space, and never an index that lists objects that are gone.
+            engine.mark_removal_started()?;
             let updated = engine.merge_or_rebuild_midx_locked(
                 &[],
                 &reclaimed_pack_names,
                 &reclaimed_loose,
                 &[],
             )?;
+            for digest in &reclaimed_loose {
+                engine.tier().remove(&engine.loose_key(digest), None)?;
+                engine.tier().remove(&engine.outboard_key(digest), None)?;
+            }
+            for pack_name in &reclaimed_pack_names {
+                engine.remove_pack(pack_name)?;
+            }
+            engine.mark_removal_finished()?;
             let kept: BTreeSet<[u8; DIGEST_SIZE]> = updated.digests().iter().copied().collect();
             let reclaimed: BTreeSet<[u8; DIGEST_SIZE]> =
                 all_before.difference(&kept).copied().collect();

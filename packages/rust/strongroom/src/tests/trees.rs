@@ -2366,12 +2366,12 @@ fn prolly_internal_vectors_block_stores_mutations_diff_merge_and_map_handle() {
     .unwrap();
     let enc_b12 = leaf_b12.encode().unwrap();
     let d_b12 = mem.put_block(&enc_b12).unwrap();
-    let ch_b12 = ProllyChild::new(b"b2".to_vec(), d_b12, 2, enc_b12.len() as u64).unwrap();
+    let ch_b12 = ProllyChild::new(b"b2".to_vec(), d_b12, 2, 6).unwrap();
     let mk_leaf_child = |mem: &mut dyn BlockStore, key: &[u8]| -> ProllyChild {
         let leaf = ProllyLeaf::new(MapKind::Generic, vec![(key.to_vec(), Value::Int(1))]).unwrap();
         let enc = leaf.encode().unwrap();
         let d = mem.put_block(&enc).unwrap();
-        ProllyChild::new(key.to_vec(), d, 1, enc.len() as u64).unwrap()
+        ProllyChild::new(key.to_vec(), d, 1, key.len() as u64 + 1).unwrap()
     };
     let c_b = mk_leaf_child(&mut mem, b"b");
     let c_c = mk_leaf_child(&mut mem, b"c");
@@ -2722,18 +2722,34 @@ fn diff_trees_sparse_paths_prolly_dirs_and_type_transitions() {
 
     let empty_dir = put_flat_dir(&store, vec![]);
     assert!(
-        diff_trees(engine, Some(&empty_dir), Some(&empty_dir))
-            .unwrap()
-            .is_empty()
+        diff_trees(
+            engine,
+            Some(&empty_dir),
+            Some(&empty_dir),
+            &DiffOptions::default()
+        )
+        .unwrap()
+        .is_empty()
     );
     assert_eq!(
-        diff_trees_scoped(engine, Some(&wrong_schema_root), Some(&empty_dir), None)
-            .unwrap_err()
-            .code(),
+        diff_trees(
+            engine,
+            Some(&wrong_schema_root),
+            Some(&empty_dir),
+            &DiffOptions::default()
+        )
+        .unwrap_err()
+        .code(),
         "invalid_format"
     );
 
-    let large_diffs = diff_trees_scoped(engine, Some(&large_old), Some(&large_new), None).unwrap();
+    let large_diffs = diff_trees(
+        engine,
+        Some(&large_old),
+        Some(&large_new),
+        &DiffOptions::default(),
+    )
+    .unwrap();
     assert_eq!(large_diffs.len(), 3);
     assert_eq!(large_diffs[0].kind, DiffKind::Removed);
     assert_eq!(large_diffs[1].kind, DiffKind::Modified);
@@ -2807,7 +2823,13 @@ fn diff_trees_sparse_paths_prolly_dirs_and_type_transitions() {
         ],
     );
 
-    let full_diffs = diff_trees_scoped(engine, Some(&root_old), Some(&root_new), None).unwrap();
+    let full_diffs = diff_trees(
+        engine,
+        Some(&root_old),
+        Some(&root_new),
+        &DiffOptions::default(),
+    )
+    .unwrap();
     assert!(
         full_diffs
             .iter()
@@ -2830,8 +2852,11 @@ fn diff_trees_sparse_paths_prolly_dirs_and_type_transitions() {
         "file_to_dir/inner".to_owned(),
         "rem_dir/inner/target.txt".to_owned(),
     ];
-    let sparse_diffs =
-        diff_trees_scoped(engine, Some(&root_old), Some(&root_new), Some(&sparse)).unwrap();
+    let only_sparse = DiffOptions {
+        paths: Some(sparse),
+        ..DiffOptions::default()
+    };
+    let sparse_diffs = diff_trees(engine, Some(&root_old), Some(&root_new), &only_sparse).unwrap();
     let sparse_paths: Vec<(&str, DiffKind)> = sparse_diffs
         .iter()
         .map(|e| (e.path.as_str(), e.kind))
@@ -2906,24 +2931,34 @@ fn diff3_text_merge_and_algebraic_tree_version_merges() {
             Some(empty_root),
             root_with_nested_conf,
             root_with_nested_conf,
-            true,
+            &MergeOptions::new().with_text_merge(true),
         )
         .unwrap();
     assert_eq!(rep_same.kind, DirKind::Flat);
     assert_eq!(rep_same.conflicts, vec!["pre_conf", "sub/pre_conf"]);
 
     let rep_bo = store
-        .merge_trees(Some(empty_root), empty_root, root_with_nested_conf, true)
+        .merge_trees(
+            Some(empty_root),
+            empty_root,
+            root_with_nested_conf,
+            &MergeOptions::new().with_text_merge(true),
+        )
         .unwrap();
     assert_eq!(rep_bo.conflicts, vec!["pre_conf", "sub/pre_conf"]);
     let rep_bt = store
-        .merge_trees(Some(empty_root), root_with_nested_conf, empty_root, true)
+        .merge_trees(
+            Some(empty_root),
+            root_with_nested_conf,
+            empty_root,
+            &MergeOptions::new().with_text_merge(true),
+        )
         .unwrap();
     assert_eq!(rep_bt.conflicts, vec!["pre_conf", "sub/pre_conf"]);
 
     let large_root = wrap(large_root_raw);
     let rep_large = store
-        .merge_trees(None, large_root, large_root, false)
+        .merge_trees(None, large_root, large_root, &MergeOptions::new())
         .unwrap();
     assert_eq!(rep_large.kind, DirKind::Large);
 
@@ -2982,7 +3017,12 @@ fn diff3_text_merge_and_algebraic_tree_version_merges() {
         ],
     ));
     let merged = store
-        .merge_trees(Some(base_dir), ours_dir, theirs_dir, true)
+        .merge_trees(
+            Some(base_dir),
+            ours_dir,
+            theirs_dir,
+            &MergeOptions::new().with_text_merge(true),
+        )
         .unwrap();
     let ro_bs = ReadOnlyBlockStore::new(store.engine());
     let merged_entries: BTreeMap<String, TreeEntry> =
@@ -3004,7 +3044,7 @@ fn diff3_text_merge_and_algebraic_tree_version_merges() {
     let v_dis2 = wrap(put_version(&store, t_b, vec![], "dis2"));
     assert!(
         store
-            .merge_versions(v_dis1, v_dis2, true)
+            .merge_versions(v_dis1, v_dis2, &MergeOptions::new().with_text_merge(true))
             .unwrap()
             .conflicts
             .is_empty()
@@ -3014,7 +3054,11 @@ fn diff3_text_merge_and_algebraic_tree_version_merges() {
     let v_r = put_version(&store, t_b, vec![v_root], "r");
     assert!(
         store
-            .merge_versions(wrap(v_l), wrap(v_r), true)
+            .merge_versions(
+                wrap(v_l),
+                wrap(v_r),
+                &MergeOptions::new().with_text_merge(true)
+            )
             .unwrap()
             .conflicts
             .is_empty()
@@ -3037,7 +3081,9 @@ fn diff3_text_merge_and_algebraic_tree_version_merges() {
     );
     let v_cc1 = wrap(put_version(&store, t_m1, vec![v_l, v_r], "cc1"));
     let v_cc2 = wrap(put_version(&store, t_m2, vec![v_l, v_r], "cc2"));
-    let rep_cc = store.merge_versions(v_cc1, v_cc2, true).unwrap();
+    let rep_cc = store
+        .merge_versions(v_cc1, v_cc2, &MergeOptions::new().with_text_merge(true))
+        .unwrap();
     assert!(rep_cc.conflicts.is_empty());
     assert_eq!(
         iter_directory(&ro_bs, rep_cc.tree.as_bytes())
@@ -3368,6 +3414,14 @@ fn refs_candidates_policies_cas_merges_history_restore_and_annotations() {
     );
 }
 
+/// Options that diff one path.
+fn only(path: &str) -> DiffOptions {
+    DiffOptions {
+        paths: Some(vec![path.to_owned()]),
+        ..DiffOptions::default()
+    }
+}
+
 #[test]
 fn diff3_text_merge_line_endings_myers_clusters_and_refusals() {
     // Empty, CRLF, bare CR, and no-trailing-newline inputs.
@@ -3596,45 +3650,60 @@ fn diff3_text_merge_line_endings_myers_clusters_and_refusals() {
         )
         .unwrap();
     let mr = mb
-        .merge_trees(Some(t_base), t_ours, t_theirs, true)
+        .merge_trees(
+            Some(t_base),
+            t_ours,
+            t_theirs,
+            &MergeOptions::new().with_text_merge(true),
+        )
         .unwrap();
     mb.commit().unwrap();
     assert_eq!(mr.conflicts, vec!["c_ob", "c_ot", "c_tb"]);
 
     assert!(
-        diff_trees_scoped(mstore.engine(), None, None, None)
+        diff_trees(mstore.engine(), None, None, &DiffOptions::default())
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        diff_trees_scoped(mstore.engine(), None, Some(t_base.as_bytes()), None)
-            .unwrap()
-            .len(),
-        4
-    );
-    assert_eq!(
-        diff_trees_scoped(mstore.engine(), Some(t_base.as_bytes()), None, None)
-            .unwrap()
-            .len(),
-        4
-    );
-    assert_eq!(
-        diff_trees_scoped(
+        diff_trees(
             mstore.engine(),
             None,
             Some(t_base.as_bytes()),
-            Some(&["dir/inner.txt".to_owned()]),
+            &DiffOptions::default()
+        )
+        .unwrap()
+        .len(),
+        4
+    );
+    assert_eq!(
+        diff_trees(
+            mstore.engine(),
+            Some(t_base.as_bytes()),
+            None,
+            &DiffOptions::default()
+        )
+        .unwrap()
+        .len(),
+        4
+    );
+    assert_eq!(
+        diff_trees(
+            mstore.engine(),
+            None,
+            Some(t_base.as_bytes()),
+            &only("dir/inner.txt"),
         )
         .unwrap()
         .len(),
         1
     );
     assert_eq!(
-        diff_trees_scoped(
+        diff_trees(
             mstore.engine(),
             Some(t_base.as_bytes()),
             None,
-            Some(&["c_ob".to_owned()]),
+            &only("c_ob"),
         )
         .unwrap()
         .len(),
@@ -5012,11 +5081,11 @@ fn ref_namespace_monotone_conflicts_annotations_and_shallow_history() {
         // Mark `ms2` itself in `index/pruned/` and attempt a staged update on `"tip"` -> hits `535`!
         let cut_ms2 = PrunedCut::new(*ms2.as_bytes(), "m", 2).unwrap();
         fs::write(
-            mstore
-                .root()
-                .join("index")
-                .join("pruned")
-                .join(format!("{}.cbor", digest::hex_encode(ms2.as_bytes()))),
+            mstore.root().join("index").join("pruned").join(format!(
+                "{}--{}.cbor",
+                digest::hex_encode(b"m"),
+                digest::hex_encode(ms2.as_bytes())
+            )),
             cut_ms2.encode(),
         )
         .unwrap();
@@ -5616,40 +5685,41 @@ fn dag_pruned_cuts_healing_erased_ancestors_and_frontier_queries() {
     fake.put("index/pruned/readme.txt", b"ignored", false, None)
         .unwrap();
     let cut_bytes = PrunedCut::new(d32(0x11), "heads", 1).unwrap().encode();
-    fake.put("index/pruned/valid.cbor", &cut_bytes, false, None)
-        .unwrap();
+    let cut_key = pruned_cut_key(fstore.engine(), "heads", &d32(0x11)).unwrap();
+    fake.put(&cut_key, &cut_bytes, false, None).unwrap();
     assert_eq!(
         load_pruned_cuts_for_namespace(fstore.engine(), "heads").unwrap(),
         BTreeSet::from([d32(0x11)])
     );
 
     fake.inject_fault(
-        "index/pruned/valid.cbor",
+        &cut_key,
         InjectedFault::Missing {
             message: "vanished".to_owned(),
         },
     );
     assert!(
-        load_pruned_cuts_for_namespace(fstore.engine(), "heads")
+        load_pruned_cuts_by_namespace(fstore.engine())
             .unwrap()
             .is_empty()
     );
     fake.inject_fault(
-        "index/pruned/valid.cbor",
+        &cut_key,
         InjectedFault::Unreachable {
             message: "io".to_owned(),
         },
     );
     assert_eq!(
-        load_pruned_cuts_for_namespace(fstore.engine(), "heads")
+        load_pruned_cuts_by_namespace(fstore.engine())
             .unwrap_err()
             .code(),
         "source_unavailable"
     );
-    fake.clear_fault("index/pruned/valid.cbor");
+    fake.clear_fault(&cut_key);
+    let cut_prefix = cut_key.split_inclusive("--").next().unwrap();
 
     fake.inject_fault(
-        "index/pruned/",
+        cut_prefix,
         InjectedFault::Missing {
             message: "no dir".to_owned(),
         },
@@ -5660,7 +5730,7 @@ fn dag_pruned_cuts_healing_erased_ancestors_and_frontier_queries() {
             .is_empty()
     );
     fake.inject_fault(
-        "index/pruned/",
+        cut_prefix,
         InjectedFault::Unreachable {
             message: "list io".to_owned(),
         },
@@ -5671,7 +5741,12 @@ fn dag_pruned_cuts_healing_erased_ancestors_and_frontier_queries() {
             .code(),
         "source_unavailable"
     );
-    fake.clear_fault("index/pruned/");
+    fake.clear_fault(cut_prefix);
+
+    fake.put(&format!("{cut_prefix}zz.cbor"), &cut_bytes, false, None)
+        .unwrap();
+    assert!(load_pruned_cuts_for_namespace(fstore.engine(), "heads").is_err());
+    fake.remove(&format!("{cut_prefix}zz.cbor"), None).unwrap();
 
     // Transport error during `index_versions_iterative`, `has_parent_edge_to_cut`, and `is_ancestor_with_cuts`.
     let mut fb = fstore.batch().unwrap();

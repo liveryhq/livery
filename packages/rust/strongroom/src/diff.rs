@@ -1,6 +1,11 @@
-//! Recursive structural diff over flat (`SRT1`) and prolly (`SRP1`) directory trees.
+//! Structural diff over flat (`SRT1`) and prolly (`SRP1`) directory trees.
+//!
+//! Trees come from other machines, so every walk keeps its open directories on the heap,
+//! refuses a nesting deeper than [`MAX_TREE_DEPTH`], and remembers directories that have
+//! nothing to report, since a small set of objects can name one directory many times.
 
-use std::collections::BTreeSet;
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::annotation::{Annotation, resolve_annotation_claims, validate_prefix};
 use crate::digest::DIGEST_SIZE;
@@ -8,10 +13,22 @@ use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::Profile;
 use crate::objects::ObjectEngine;
 use crate::prolly::{MapKind, decode_prolly_node};
-use crate::prolly_map::{
-    BlockStore, DiffKind, ReadOnlyBlockStore, ReadOnlyLocalBlockStore, iter_directory, prolly_diff,
-};
+use crate::prolly_map::{BlockStore, DiffKind, ReadOnlyBlockStore, iter_directory, prolly_diff};
 use crate::tree::{EntryKind, TreeEntry};
+
+/// Deepest directory nesting that a walk over a tree follows. The root has depth `0`.
+pub(crate) const MAX_TREE_DEPTH: usize = 1024;
+
+/// Refuse a directory nested deeper than [`MAX_TREE_DEPTH`].
+pub(crate) fn check_tree_depth(depth: usize) -> Result<()> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(StoreError::format(
+            FormatErrorKind::MaxDepth,
+            format!("directory tree nests more than {MAX_TREE_DEPTH} levels"),
+        ));
+    }
+    Ok(())
+}
 
 pub(crate) fn is_dir_kind(kind: EntryKind) -> bool {
     matches!(kind, EntryKind::Tree | EntryKind::LargeDir)
@@ -69,8 +86,24 @@ pub(crate) fn is_sparse_ancestor(rel_raw: &str, norm_paths: &[String]) -> bool {
     })
 }
 
+/// What [`Store::diff_trees`](crate::Store::diff_trees) reports.
+///
+/// The default reports every difference.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DiffOptions {
+    /// Report only these paths and what is below them. `None` reports all paths.
+    pub paths: Option<Vec<String>>,
+    /// Fail with the code `too_many_entries` when there are more differences than this.
+    ///
+    /// Trees share directories, so 20 small objects can name 262,144 files. Set a limit for
+    /// trees that come from someone else.
+    pub max_entries: Option<usize>,
+}
+
 /// One recursive path-level difference between two directory trees.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeDiffEntry {
     /// Slash-separated logical path relative to the tree root.
     pub path: String,
@@ -101,362 +134,233 @@ fn is_prolly_directory(adapter: &dyn BlockStore, root_digest: &[u8; DIGEST_SIZE]
     Ok(true)
 }
 
-enum DirDelta {
-    Added(TreeEntry),
-    Removed(TreeEntry),
-    Modified(TreeEntry, TreeEntry),
-}
+/// The entry of one name before and after a change. At least one side is present.
+type EntryChange = (Option<TreeEntry>, Option<TreeEntry>);
 
 fn decode_prolly_dir_val(key: &[u8], val: &livery_cbor::Value) -> Result<TreeEntry> {
     let raw = livery_cbor::encode(val).expect("decoded prolly value re-encodes");
     TreeEntry::decode_prolly_entry(key, &raw, Profile::Permissive)
 }
 
-fn dir_deltas(
-    adapter: &dyn BlockStore,
-    old_root: &[u8; DIGEST_SIZE],
-    new_root: &[u8; DIGEST_SIZE],
-) -> Result<Vec<(String, DirDelta)>> {
-    if is_prolly_directory(adapter, old_root)? && is_prolly_directory(adapter, new_root)? {
-        let diffs = prolly_diff(adapter, old_root, new_root)?;
-        let mut out = Vec::with_capacity(diffs.len());
-        for delta in diffs {
-            let item = match delta.kind {
-                DiffKind::Added => {
-                    let ne = decode_prolly_dir_val(
-                        &delta.key,
-                        delta.new_value.as_ref().expect("added value"),
-                    )?;
-                    (ne.name().to_owned(), DirDelta::Added(ne))
-                }
-                DiffKind::Removed => {
-                    let oe = decode_prolly_dir_val(
-                        &delta.key,
-                        delta.old_value.as_ref().expect("removed value"),
-                    )?;
-                    (oe.name().to_owned(), DirDelta::Removed(oe))
-                }
-                DiffKind::Modified => {
-                    let oe = decode_prolly_dir_val(
-                        &delta.key,
-                        delta.old_value.as_ref().expect("modified old value"),
-                    )?;
-                    let ne = decode_prolly_dir_val(
-                        &delta.key,
-                        delta.new_value.as_ref().expect("modified new value"),
-                    )?;
-                    (oe.name().to_owned(), DirDelta::Modified(oe, ne))
-                }
-            };
-            out.push(item);
-        }
-        return Ok(out);
-    }
-
-    let old_list = iter_directory(adapter, old_root)?;
-    let new_list = iter_directory(adapter, new_root)?;
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    let mut j = 0usize;
-    while i < old_list.len() || j < new_list.len() {
-        if i >= old_list.len() {
-            let e = &new_list[j];
-            out.push((e.name().to_owned(), DirDelta::Added(e.clone())));
-            j += 1;
-        } else if j >= new_list.len() {
-            let e = &old_list[i];
-            out.push((e.name().to_owned(), DirDelta::Removed(e.clone())));
-            i += 1;
-        } else {
-            let ok = old_list[i].name().as_bytes();
-            let nk = new_list[j].name().as_bytes();
-            if ok < nk {
-                let e = &old_list[i];
-                out.push((e.name().to_owned(), DirDelta::Removed(e.clone())));
-                i += 1;
-            } else if nk < ok {
-                let e = &new_list[j];
-                out.push((e.name().to_owned(), DirDelta::Added(e.clone())));
-                j += 1;
-            } else {
-                if old_list[i] != new_list[j] {
-                    out.push((
-                        old_list[i].name().to_owned(),
-                        DirDelta::Modified(old_list[i].clone(), new_list[j].clone()),
-                    ));
-                }
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn emit_subtree(
-    adapter: &dyn BlockStore,
-    dir_digest: &[u8; DIGEST_SIZE],
-    prefix: &str,
-    change_kind: DiffKind,
-    filter_sparse: bool,
-    norm_paths: &[String],
-    out: &mut Vec<TreeDiffEntry>,
-) -> Result<()> {
-    for entry in iter_directory(adapter, dir_digest)? {
-        let rel = if prefix.is_empty() {
-            entry.name().to_owned()
-        } else {
-            format!("{prefix}/{}", entry.name())
-        };
-        if filter_sparse && !norm_paths.is_empty() {
-            let matched = matches_sparse_target(&rel, norm_paths);
-            if is_dir_kind(entry.kind()) {
-                let ancestor = !matched && is_sparse_ancestor(&rel, norm_paths);
-                if !matched && !ancestor {
-                    continue;
-                }
-                let sub_d = entry.digest().expect("sized dir digest");
-                emit_subtree(adapter, sub_d, &rel, change_kind, ancestor, norm_paths, out)?;
-            } else if matched {
-                let (old, new) = if change_kind == DiffKind::Added {
-                    (None, Some(entry))
-                } else {
-                    (Some(entry), None)
-                };
-                out.push(TreeDiffEntry {
-                    path: rel,
-                    kind: change_kind,
-                    old,
-                    new,
-                });
-            }
-            continue;
-        }
-        if is_dir_kind(entry.kind()) {
-            let sub_d = entry.digest().expect("sized dir digest");
-            emit_subtree(adapter, sub_d, &rel, change_kind, false, norm_paths, out)?;
-        } else {
-            let (old, new) = if change_kind == DiffKind::Added {
-                (None, Some(entry))
-            } else {
-                (Some(entry), None)
-            };
-            out.push(TreeDiffEntry {
-                path: rel,
-                kind: change_kind,
-                old,
-                new,
-            });
-        }
-    }
-    Ok(())
-}
-
-fn walk_pair(
-    adapter: &dyn BlockStore,
-    old_d: &[u8; DIGEST_SIZE],
-    new_d: &[u8; DIGEST_SIZE],
-    prefix: &str,
-    norm_paths: &[String],
-    out: &mut Vec<TreeDiffEntry>,
-) -> Result<()> {
-    for (name, delta) in dir_deltas(adapter, old_d, new_d)? {
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let (matched, ancestor) = if !norm_paths.is_empty() {
-            let m = matches_sparse_target(&rel, norm_paths);
-            let a = !m && is_sparse_ancestor(&rel, norm_paths);
-            if !m && !a {
-                continue;
-            }
-            (m, a)
-        } else {
-            (true, false)
-        };
-
-        match delta {
-            DirDelta::Added(ne) => {
-                if is_dir_kind(ne.kind()) {
-                    let sub_d = ne.digest().expect("dir digest");
-                    emit_subtree(
-                        adapter,
-                        sub_d,
-                        &rel,
-                        DiffKind::Added,
-                        ancestor,
-                        norm_paths,
-                        out,
-                    )?;
-                } else if matched {
-                    out.push(TreeDiffEntry {
-                        path: rel,
-                        kind: DiffKind::Added,
-                        old: None,
-                        new: Some(ne),
-                    });
-                }
-            }
-            DirDelta::Removed(oe) => {
-                if is_dir_kind(oe.kind()) {
-                    let sub_d = oe.digest().expect("dir digest");
-                    emit_subtree(
-                        adapter,
-                        sub_d,
-                        &rel,
-                        DiffKind::Removed,
-                        ancestor,
-                        norm_paths,
-                        out,
-                    )?;
-                } else if matched {
-                    out.push(TreeDiffEntry {
-                        path: rel,
-                        kind: DiffKind::Removed,
-                        old: Some(oe),
-                        new: None,
-                    });
-                }
-            }
-            DirDelta::Modified(oe, ne) => {
-                if is_dir_kind(oe.kind()) && is_dir_kind(ne.kind()) {
-                    let od = oe.digest().expect("dir digest");
-                    let nd = ne.digest().expect("dir digest");
-                    if od != nd {
-                        walk_pair(adapter, od, nd, &rel, norm_paths, out)?;
-                    }
-                } else if is_dir_kind(oe.kind()) {
-                    let od = oe.digest().expect("dir digest");
-                    emit_subtree(
-                        adapter,
-                        od,
-                        &rel,
-                        DiffKind::Removed,
-                        ancestor,
-                        norm_paths,
-                        out,
-                    )?;
-                    if matched {
-                        out.push(TreeDiffEntry {
-                            path: rel,
-                            kind: DiffKind::Added,
-                            old: None,
-                            new: Some(ne),
-                        });
-                    }
-                } else if is_dir_kind(ne.kind()) {
-                    if matched {
-                        out.push(TreeDiffEntry {
-                            path: rel.clone(),
-                            kind: DiffKind::Removed,
-                            old: Some(oe),
-                            new: None,
-                        });
-                    }
-                    let nd = ne.digest().expect("dir digest");
-                    emit_subtree(
-                        adapter,
-                        nd,
-                        &rel,
-                        DiffKind::Added,
-                        ancestor,
-                        norm_paths,
-                        out,
-                    )?;
-                } else if matched {
-                    out.push(TreeDiffEntry {
-                        path: rel,
-                        kind: DiffKind::Modified,
-                        old: Some(oe),
-                        new: Some(ne),
-                    });
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn diff_trees_with_adapter(
+/// Return the entries that differ between two directories, in name order.
+fn changed_entries(
     adapter: &dyn BlockStore,
     old_root: Option<&[u8; DIGEST_SIZE]>,
     new_root: Option<&[u8; DIGEST_SIZE]>,
-    paths: Option<&[String]>,
-) -> Result<Vec<TreeDiffEntry>> {
-    let norm_paths = normalize_sparse_paths(paths)?;
-    if old_root.is_some() && old_root == new_root {
-        return Ok(Vec::new());
+) -> Result<Vec<EntryChange>> {
+    if let (Some(old), Some(new)) = (old_root, new_root)
+        && is_prolly_directory(adapter, old)?
+        && is_prolly_directory(adapter, new)?
+    {
+        let decode = |key: &[u8], val: Option<&livery_cbor::Value>| {
+            val.map(|v| decode_prolly_dir_val(key, v)).transpose()
+        };
+        return prolly_diff(adapter, old, new)?
+            .iter()
+            .map(|delta| {
+                Ok((
+                    decode(&delta.key, delta.old_value.as_ref())?,
+                    decode(&delta.key, delta.new_value.as_ref())?,
+                ))
+            })
+            .collect();
     }
+
+    let list = |root: Option<&[u8; DIGEST_SIZE]>| {
+        root.map_or_else(|| Ok(Vec::new()), |d| iter_directory(adapter, d))
+    };
+    let mut old = list(old_root)?.into_iter().peekable();
+    let mut new = list(new_root)?.into_iter().peekable();
     let mut out = Vec::new();
-    match (old_root, new_root) {
-        (None, None) => return Ok(Vec::new()),
-        (None, Some(nd)) => {
-            emit_subtree(
-                adapter,
-                nd,
-                "",
-                DiffKind::Added,
-                !norm_paths.is_empty(),
-                &norm_paths,
-                &mut out,
-            )?;
-        }
-        (Some(od), None) => {
-            emit_subtree(
-                adapter,
-                od,
-                "",
-                DiffKind::Removed,
-                !norm_paths.is_empty(),
-                &norm_paths,
-                &mut out,
-            )?;
-        }
-        (Some(od), Some(nd)) => {
-            walk_pair(adapter, od, nd, "", &norm_paths, &mut out)?;
+    loop {
+        let order = match (old.peek(), new.peek()) {
+            (None, None) => return Ok(out),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(o), Some(n)) => o.name().as_bytes().cmp(n.name().as_bytes()),
+        };
+        let change = match order {
+            Ordering::Less => (old.next(), None),
+            Ordering::Greater => (None, new.next()),
+            Ordering::Equal => (old.next(), new.next()),
+        };
+        if change.0 != change.1 {
+            out.push(change);
         }
     }
-    out.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
-    Ok(out)
+}
+
+/// Receives what a tree diff finds, in no particular order. An error ends the diff.
+pub(crate) trait DiffSink {
+    /// Take the path of a directory that exists on one side only or differs between the
+    /// sides. The root is not reported.
+    fn directory(&mut self, path: &str) -> Result<()>;
+
+    /// Take one changed entry that is not a directory.
+    fn change(&mut self, entry: TreeDiffEntry) -> Result<()>;
+
+    /// Return how many reports the sink has kept.
+    fn kept(&self) -> usize;
+}
+
+/// Collects the changed entries, up to a limit.
+struct DiffEntries {
+    found: Vec<TreeDiffEntry>,
+    max_entries: usize,
+}
+
+impl DiffSink for DiffEntries {
+    fn directory(&mut self, _path: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn change(&mut self, entry: TreeDiffEntry) -> Result<()> {
+        if self.found.len() == self.max_entries {
+            return Err(StoreError::format(
+                FormatErrorKind::TooManyEntries,
+                format!("trees differ in more than {} entries", self.max_entries),
+            ));
+        }
+        self.found.push(entry);
+        Ok(())
+    }
+
+    fn kept(&self) -> usize {
+        self.found.len()
+    }
+}
+
+/// The directory of one path before and after a change.
+type DirPair = (Option<[u8; DIGEST_SIZE]>, Option<[u8; DIGEST_SIZE]>);
+
+enum DiffStep {
+    Visit {
+        dirs: DirPair,
+        path: String,
+        depth: usize,
+        /// The sparse paths still select among the entries below. `false` means every entry
+        /// below is selected.
+        scoped: bool,
+    },
+    /// Everything below an unscoped pair is done. `kept` is the sink's count before it.
+    Close { dirs: DirPair, kept: usize },
+}
+
+/// Report every difference between `old_root` and `new_root` that `norm_paths` selects.
+///
+/// The work follows what the sink keeps: a pair of directories that reports nothing is
+/// visited once, however many paths lead to it.
+pub(crate) fn walk_tree_diff(
+    adapter: &dyn BlockStore,
+    old_root: Option<&[u8; DIGEST_SIZE]>,
+    new_root: Option<&[u8; DIGEST_SIZE]>,
+    norm_paths: &[String],
+    sink: &mut dyn DiffSink,
+) -> Result<()> {
+    if old_root == new_root {
+        return Ok(());
+    }
+    let mut silent: HashSet<DirPair> = HashSet::new();
+    let mut stack = vec![DiffStep::Visit {
+        dirs: (old_root.copied(), new_root.copied()),
+        path: String::new(),
+        depth: 0,
+        scoped: !norm_paths.is_empty(),
+    }];
+    while let Some(step) = stack.pop() {
+        let (dirs, path, depth, scoped) = match step {
+            DiffStep::Close { dirs, kept } => {
+                if sink.kept() == kept {
+                    silent.insert(dirs);
+                }
+                continue;
+            }
+            DiffStep::Visit {
+                dirs,
+                path,
+                depth,
+                scoped,
+            } => (dirs, path, depth, scoped),
+        };
+        if !scoped {
+            if silent.contains(&dirs) {
+                continue;
+            }
+            stack.push(DiffStep::Close {
+                dirs,
+                kept: sink.kept(),
+            });
+        }
+        check_tree_depth(depth)?;
+        if !path.is_empty() {
+            sink.directory(&path)?;
+        }
+        for (old, new) in changed_entries(adapter, dirs.0.as_ref(), dirs.1.as_ref())? {
+            let name = old.as_ref().or(new.as_ref()).map_or("", TreeEntry::name);
+            let rel = join_rel_path(&path, name);
+            let matched = !scoped || matches_sparse_target(&rel, norm_paths);
+            if !matched && !is_sparse_ancestor(&rel, norm_paths) {
+                continue;
+            }
+            let dir_of = |entry: &Option<TreeEntry>| {
+                entry
+                    .as_ref()
+                    .filter(|e| is_dir_kind(e.kind()))
+                    .map(|e| *e.digest().expect("directory entry carries digest"))
+            };
+            let sub_dirs = (dir_of(&old), dir_of(&new));
+            let old = old.filter(|_| sub_dirs.0.is_none());
+            let new = new.filter(|_| sub_dirs.1.is_none());
+            let kind = match (&old, &new) {
+                (Some(_), Some(_)) => Some(DiffKind::Modified),
+                (Some(_), None) => Some(DiffKind::Removed),
+                (None, Some(_)) => Some(DiffKind::Added),
+                (None, None) => None,
+            };
+            if matched && let Some(kind) = kind {
+                sink.change(TreeDiffEntry {
+                    path: rel.clone(),
+                    kind,
+                    old,
+                    new,
+                })?;
+            }
+            if sub_dirs.0 != sub_dirs.1 {
+                stack.push(DiffStep::Visit {
+                    dirs: sub_dirs,
+                    path: rel,
+                    depth: depth + 1,
+                    scoped: !matched,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Compute the recursive structural diff transforming `old_root` into `new_root` (either
 /// may be `None` for an empty tree), skipping identical subtrees in `O(1)` and using
 /// [`prolly_diff`] whenever both directories are `SRP1` roots.
-pub(crate) fn diff_trees_scoped(
-    engine: &ObjectEngine,
-    old_root: Option<&[u8; DIGEST_SIZE]>,
-    new_root: Option<&[u8; DIGEST_SIZE]>,
-    paths: Option<&[String]>,
-) -> Result<Vec<TreeDiffEntry>> {
-    let adapter = ReadOnlyBlockStore::new(engine);
-    diff_trees_with_adapter(&adapter, old_root, new_root, paths)
-}
-
-#[allow(dead_code)]
 pub(crate) fn diff_trees(
     engine: &ObjectEngine,
     old_root: Option<&[u8; DIGEST_SIZE]>,
     new_root: Option<&[u8; DIGEST_SIZE]>,
+    options: &DiffOptions,
 ) -> Result<Vec<TreeDiffEntry>> {
-    diff_trees_scoped(engine, old_root, new_root, None)
-}
-
-/// Compute the recursive structural diff using strictly local objects (never triggering
-/// remote source fetches; safe to call under `index/seal.lock`).
-pub(crate) fn diff_trees_local(
-    engine: &ObjectEngine,
-    old_root: Option<&[u8; DIGEST_SIZE]>,
-    new_root: Option<&[u8; DIGEST_SIZE]>,
-) -> Result<Vec<TreeDiffEntry>> {
-    let adapter = ReadOnlyLocalBlockStore::new(engine);
-    diff_trees_with_adapter(&adapter, old_root, new_root, None)
+    let norm_paths = normalize_sparse_paths(options.paths.as_deref())?;
+    let mut entries = DiffEntries {
+        found: Vec::new(),
+        max_entries: options.max_entries.unwrap_or(usize::MAX),
+    };
+    let adapter = ReadOnlyBlockStore::new(engine);
+    walk_tree_diff(&adapter, old_root, new_root, &norm_paths, &mut entries)?;
+    let mut out = entries.found;
+    out.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    Ok(out)
 }
 
 #[inline]
-fn join_rel_path(prefix: &str, name: &str) -> String {
+pub(crate) fn join_rel_path(prefix: &str, name: &str) -> String {
     if prefix.is_empty() {
         name.to_owned()
     } else {
@@ -544,45 +448,52 @@ pub(crate) fn check_required_annotations_blocks(
         return Ok(());
     }
 
-    fn walk(
-        adapter: &dyn BlockStore,
-        dir_digest: &[u8; DIGEST_SIZE],
-        rel_prefix: &str,
-        annotation: &Annotation,
-        required_keys: &[String],
-    ) -> Result<()> {
-        for entry in iter_directory(adapter, dir_digest)? {
-            let rel = join_rel_path(rel_prefix, entry.name());
-            if is_dir_kind(entry.kind()) {
-                walk(
-                    adapter,
-                    entry.digest().expect("dir digest"),
-                    &rel,
-                    annotation,
-                    required_keys,
-                )?;
-            } else if entry.kind().is_file() {
-                let claims = resolve_annotation_claims(annotation, &rel)?;
-                let missing: Vec<&str> = required_keys
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|k| !claims.contains_key(*k))
-                    .collect();
-                if !missing.is_empty() {
-                    return Err(StoreError::format(
-                        FormatErrorKind::MissingAnnotation,
-                        format!(
-                            "entry {rel:?} missing required annotation keys: {}",
-                            missing.join(", ")
-                        ),
-                    ));
-                }
-            }
+    // Claims only gain keys on the way down, so a directory with no rule below it gives
+    // every file in it the same keys. Such a directory needs one visit for each answer.
+    let mut seen: HashSet<([u8; DIGEST_SIZE], bool)> = HashSet::new();
+    let mut stack = vec![(
+        iter_directory(adapter, root_digest)?.into_iter(),
+        String::new(),
+    )];
+    while let Some((entries, path)) = stack.last_mut() {
+        let Some(entry) = entries.next() else {
+            stack.pop();
+            continue;
+        };
+        let rel = join_rel_path(path, entry.name());
+        let is_dir = is_dir_kind(entry.kind());
+        if !is_dir && !entry.kind().is_file() {
+            continue;
         }
-        Ok(())
+        let claims = resolve_annotation_claims(annotation, &rel)?;
+        let missing: Vec<&str> = required_keys
+            .iter()
+            .map(String::as_str)
+            .filter(|k| !claims.contains_key(*k))
+            .collect();
+        if is_dir {
+            let sub_dir = entry.digest().expect("directory entry carries digest");
+            let has_rule_below = annotation
+                .rules()
+                .iter()
+                .filter_map(|rule| rule.prefix().strip_prefix(rel.as_str()))
+                .any(|rest| rest.starts_with('/'));
+            if !has_rule_below && !seen.insert((*sub_dir, missing.is_empty())) {
+                continue;
+            }
+            check_tree_depth(stack.len())?;
+            stack.push((iter_directory(adapter, sub_dir)?.into_iter(), rel));
+        } else if !missing.is_empty() {
+            return Err(StoreError::format(
+                FormatErrorKind::MissingAnnotation,
+                format!(
+                    "entry {rel:?} missing required annotation keys: {}",
+                    missing.join(", ")
+                ),
+            ));
+        }
     }
-
-    walk(adapter, root_digest, "", annotation, required_keys)
+    Ok(())
 }
 
 pub(crate) fn check_required_annotations(

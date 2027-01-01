@@ -2,12 +2,12 @@
 //! directory trees, deterministic Myers line-level `diff3` text merge, and `SRV1` version
 //! merging (`spec/merge.md`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use crate::batch::{BatchBlockStore, WriteBatch};
 use crate::dag::merge_base;
-use crate::diff::is_dir_kind;
+use crate::diff::{check_tree_depth, is_dir_kind, join_rel_path};
 use crate::digest::{DIGEST_SIZE, Digest};
 use crate::error::Result;
 use crate::prolly::{DEFAULT_BOUNDARY_MASK, decode_prolly_node};
@@ -20,12 +20,33 @@ use crate::version::Version;
 /// Maximum input blob size (`16 MiB`) eligible for line-level `diff3` text merging.
 pub const MAX_TEXT_MERGE_BYTES: usize = 16 * 1024 * 1024;
 
+/// Most steps that one [`diff3_text_merge`] call spends on matching lines.
+///
+/// Matching takes time in the square of the number of changed lines, so a size limit alone
+/// does not bound it.
+const MAX_LINE_MATCH_STEPS: u64 = 1 << 25;
+
+/// Line matching used up [`MAX_LINE_MATCH_STEPS`].
+#[derive(Debug)]
+struct MatchLimitReached;
+
+/// The steps that are left for matching lines.
+struct MatchBudget(u64);
+
+impl MatchBudget {
+    fn spend(&mut self, steps: usize) -> std::result::Result<(), MatchLimitReached> {
+        self.0 = self.0.checked_sub(steps as u64).ok_or(MatchLimitReached)?;
+        Ok(())
+    }
+}
+
 fn is_blob_kind(kind: EntryKind) -> bool {
     matches!(kind, EntryKind::Blob | EntryKind::Executable)
 }
 
 /// Representation discriminant for a stored directory root (`SRT1` vs `SRP1`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DirKind {
     /// Flat `SRT1` directory (`<= 256` entries and `<= 16 KiB`).
     Flat,
@@ -67,9 +88,34 @@ impl fmt::Display for DirKind {
     }
 }
 
+/// How a merge treats files that both sides changed.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MergeOptions {
+    /// Merge the lines of text files that both sides changed. Without it such a file is a
+    /// conflict.
+    pub text_merge: bool,
+}
+
+impl MergeOptions {
+    /// Options that leave every file that both sides changed as a conflict.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set [`MergeOptions::text_merge`].
+    #[must_use]
+    pub const fn with_text_merge(mut self, text_merge: bool) -> Self {
+        self.text_merge = text_merge;
+        self
+    }
+}
+
 /// Outcome returned by [`Store::merge_trees`](crate::Store::merge_trees) and
 /// [`Store::merge_versions`](crate::Store::merge_versions).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct MergeResult {
     /// Merged root directory [`Digest`].
     pub tree: Digest,
@@ -122,7 +168,11 @@ fn split_lines_keepends(text: &str) -> Vec<&str> {
 /// Compute Myers shortest-edit-script matching index pairs `(src_idx, dst_idx)` between
 /// `src` and `dst` in `O(N + M)` space using Myers 1986 Section 4B linear-space
 /// divide-and-conquer over pre-hashed line tokens.
-fn myers_matches<'a>(src: &[&'a str], dst: &[&'a str]) -> Vec<(usize, usize)> {
+fn myers_matches(
+    src: &[&str],
+    dst: &[&str],
+    budget: &mut MatchBudget,
+) -> std::result::Result<Vec<(usize, usize)>, MatchLimitReached> {
     let mut prefix = 0usize;
     while prefix < src.len() && prefix < dst.len() && src[prefix] == dst[prefix] {
         prefix += 1;
@@ -165,13 +215,14 @@ fn myers_matches<'a>(src: &[&'a str], dst: &[&'a str]) -> Vec<(usize, usize)> {
             &mut vf,
             &mut vb,
             &mut matches,
-        );
+            budget,
+        )?;
     }
 
     for i in 0..suffix {
         matches.push((src.len() - suffix + i, dst.len() - suffix + i));
     }
-    matches
+    Ok(matches)
 }
 
 #[inline]
@@ -191,7 +242,8 @@ fn myers_linear_lcs(
     vf: &mut [isize],
     vb: &mut [isize],
     out: &mut Vec<(usize, usize)>,
-) {
+    budget: &mut MatchBudget,
+) -> std::result::Result<(), MatchLimitReached> {
     while !a.is_empty() && !b.is_empty() && lines_eq(a, ah, 0, b, bh, 0) {
         out.push((base_prefix + a_off, base_prefix + b_off));
         a = &a[1..];
@@ -224,7 +276,7 @@ fn myers_linear_lcs(
 
     if !a.is_empty()
         && !b.is_empty()
-        && let Some((x, y, u, v)) = find_middle_snake(a, ah, b, bh, vf, vb)
+        && let Some((x, y, u, v)) = find_middle_snake(a, ah, b, bh, vf, vb, budget)?
     {
         if x > 0 && y > 0 {
             myers_linear_lcs(
@@ -238,7 +290,8 @@ fn myers_linear_lcs(
                 vf,
                 vb,
                 out,
-            );
+                budget,
+            )?;
         }
         let snake_len = u - x;
         for s in 0..snake_len {
@@ -256,7 +309,8 @@ fn myers_linear_lcs(
                 vf,
                 vb,
                 out,
-            );
+                budget,
+            )?;
         }
     }
 
@@ -266,6 +320,7 @@ fn myers_linear_lcs(
             base_prefix + tail_b_start + s,
         ));
     }
+    Ok(())
 }
 
 /// Myers 1986 Section 4B bidirectional middle-snake finder (`O(N + M)` scratch slices).
@@ -278,7 +333,8 @@ fn find_middle_snake(
     bh: &[u32],
     vf: &mut [isize],
     vb: &mut [isize],
-) -> Option<(usize, usize, usize, usize)> {
+    budget: &mut MatchBudget,
+) -> std::result::Result<Option<(usize, usize, usize, usize)>, MatchLimitReached> {
     let n = a.len() as isize;
     let m = b.len() as isize;
     let max_sum = (n + m) as usize;
@@ -287,6 +343,7 @@ fn find_middle_snake(
     let odd = (delta & 1) != 0;
     let off = (max_d + 1) as usize;
     let width = 2 * off + 1;
+    budget.spend(width)?;
     vf[..width].fill(0);
     vb[..width].fill(0);
 
@@ -311,6 +368,7 @@ fn find_middle_snake(
                 y += 1;
             }
             vf[idx] = x;
+            budget.spend(1 + (x - x_start) as usize)?;
             let k_rev_match = delta - k;
             if odd && k_rev_match.abs() < d {
                 let b_idx = (k_rev_match + off as isize) as usize;
@@ -318,9 +376,14 @@ fn find_middle_snake(
                 if x >= bx {
                     let edit_d = 2 * d - 1;
                     if edit_d >= n + m {
-                        return None;
+                        return Ok(None);
                     }
-                    return Some((x_start as usize, y_start as usize, x as usize, y as usize));
+                    return Ok(Some((
+                        x_start as usize,
+                        y_start as usize,
+                        x as usize,
+                        y as usize,
+                    )));
                 }
             }
             k += 2;
@@ -346,6 +409,7 @@ fn find_middle_snake(
                 ry += 1;
             }
             vb[idx] = rx;
+            budget.spend(1 + (rx - rx_start) as usize)?;
             let fk = delta - k_rev;
             if !odd && fk.abs() <= d {
                 let f_idx = (fk + off as isize) as usize;
@@ -354,13 +418,13 @@ fn find_middle_snake(
                 if fx >= bx {
                     let edit_d = 2 * d;
                     if edit_d >= n + m {
-                        return None;
+                        return Ok(None);
                     }
                     let x0 = (n - rx) as usize;
                     let y0 = (m - ry) as usize;
                     let x1 = (n - rx_start) as usize;
                     let y1 = (m - ry_start) as usize;
-                    return Some((x0, y0, x1, y1));
+                    return Ok(Some((x0, y0, x1, y1)));
                 }
             }
             k_rev += 2;
@@ -369,8 +433,12 @@ fn find_middle_snake(
     }
 }
 
-fn extract_edits<'a>(src: &[&'a str], dst: &[&'a str]) -> Vec<LineEdit<'a>> {
-    let matches = myers_matches(src, dst);
+fn extract_edits<'a>(
+    src: &[&'a str],
+    dst: &[&'a str],
+    budget: &mut MatchBudget,
+) -> std::result::Result<Vec<LineEdit<'a>>, MatchLimitReached> {
+    let matches = myers_matches(src, dst, budget)?;
     let mut edits = Vec::new();
     let mut ai = 0usize;
     let mut bi = 0usize;
@@ -392,7 +460,7 @@ fn extract_edits<'a>(src: &[&'a str], dst: &[&'a str]) -> Vec<LineEdit<'a>> {
             replacement: dst[bi..].to_vec(),
         });
     }
-    edits
+    Ok(edits)
 }
 
 fn edits_overlap(a: &LineEdit<'_>, b: &LineEdit<'_>) -> bool {
@@ -428,7 +496,9 @@ fn apply_edits<'a>(
 /// Deterministic line-level 3-way UTF-8 text merge (`diff3`).
 ///
 /// Returns `Some(merged_bytes)` when edits are disjoint or identical, or `None` for
-/// binary (`NUL`), non-UTF-8, oversized (`> 16 MiB`), or overlapping conflicting edits.
+/// binary (`NUL`), non-UTF-8, oversized (`> 16 MiB`), or overlapping conflicting edits, and
+/// for texts that differ in so many lines that matching them passes a fixed step limit
+/// (`spec/merge.md`). Callers treat `None` as a conflict.
 pub fn diff3_text_merge(base: &[u8], ours: &[u8], theirs: &[u8]) -> Option<Vec<u8>> {
     if base.len().max(ours.len()).max(theirs.len()) > MAX_TEXT_MERGE_BYTES {
         return None;
@@ -444,8 +514,9 @@ pub fn diff3_text_merge(base: &[u8], ours: &[u8], theirs: &[u8]) -> Option<Vec<u
     let ours_lines = split_lines_keepends(ours_text);
     let theirs_lines = split_lines_keepends(theirs_text);
 
-    let ours_edits = extract_edits(&base_lines, &ours_lines);
-    let theirs_edits = extract_edits(&base_lines, &theirs_lines);
+    let mut budget = MatchBudget(MAX_LINE_MATCH_STEPS);
+    let ours_edits = extract_edits(&base_lines, &ours_lines, &mut budget).ok()?;
+    let theirs_edits = extract_edits(&base_lines, &theirs_lines, &mut budget).ok()?;
 
     let mut merged: Vec<&str> = Vec::with_capacity(base_lines.len() + 8);
     let mut base_pos = 0usize;
@@ -547,29 +618,6 @@ fn dir_kind(adapter: &dyn BlockStore, root_digest: &[u8; DIGEST_SIZE]) -> Result
     Ok(EntryKind::LargeDir)
 }
 
-fn collect_conflicts(
-    adapter: &dyn BlockStore,
-    root_digest: &[u8; DIGEST_SIZE],
-    prefix: &str,
-    out: &mut Vec<String>,
-) -> Result<()> {
-    for entry in iter_directory(adapter, root_digest)? {
-        let rel = if prefix.is_empty() {
-            entry.name().to_owned()
-        } else {
-            format!("{prefix}/{}", entry.name())
-        };
-        if entry.kind() == EntryKind::Conflict {
-            out.push(rel);
-        } else if is_dir_kind(entry.kind())
-            && let Some(sub_d) = entry.digest()
-        {
-            collect_conflicts(adapter, sub_d, &rel, out)?;
-        }
-    }
-    Ok(())
-}
-
 fn entry_terms(entry: Option<&TreeEntry>) -> Result<(Vec<ConflictTerm>, Vec<ConflictTerm>)> {
     let Some(e) = entry else {
         return Ok((Vec::new(), Vec::new()));
@@ -580,186 +628,295 @@ fn entry_terms(entry: Option<&TreeEntry>) -> Result<(Vec<ConflictTerm>, Vec<Conf
     Ok((Vec::new(), vec![ConflictTerm::from_tree_entry(e)?]))
 }
 
-fn merge_dir(
-    batch: &mut WriteBatch<'_>,
-    base_d: Option<&[u8; DIGEST_SIZE]>,
-    ours_d: &[u8; DIGEST_SIZE],
-    theirs_d: &[u8; DIGEST_SIZE],
-    prefix: &str,
+/// Base, ours and theirs directories of one path.
+type DirTriple = (
+    Option<[u8; DIGEST_SIZE]>,
+    [u8; DIGEST_SIZE],
+    [u8; DIGEST_SIZE],
+);
+
+/// The kind and digest of a merged directory.
+type MergedDir = (EntryKind, [u8; DIGEST_SIZE]);
+
+/// A directory to merge.
+struct DirMerge {
+    dirs: DirTriple,
+    path: String,
+    depth: usize,
+}
+
+/// A directory whose entries are being merged in name order.
+struct MergeFrame {
+    dirs: DirTriple,
+    path: String,
+    depth: usize,
+    /// The names that are left.
+    names: std::vec::IntoIter<String>,
+    base: BTreeMap<String, TreeEntry>,
+    ours: BTreeMap<String, TreeEntry>,
+    theirs: BTreeMap<String, TreeEntry>,
+    merged: Vec<TreeEntry>,
+    /// Name of the subdirectory whose merge this directory waits for.
+    waiting_for: String,
+    /// Number of conflicts reported before this directory.
+    conflicts_before: usize,
+}
+
+enum OpenedDir {
+    Done(MergedDir),
+    Entries(Box<MergeFrame>),
+}
+
+/// One 3-way tree merge. Directories whose merge reports no conflict are merged once,
+/// however many paths lead to them.
+struct TreeMerge<'m, 'b> {
+    batch: &'m mut WriteBatch<'b>,
     text_merge: bool,
-    conflicts: &mut Vec<String>,
-) -> Result<(EntryKind, [u8; DIGEST_SIZE])> {
-    if ours_d == theirs_d {
-        let bs = BatchBlockStore::new(batch);
-        collect_conflicts(&bs, ours_d, prefix, conflicts)?;
-        return Ok((dir_kind(&bs, ours_d)?, *ours_d));
-    }
-    if base_d == Some(ours_d) {
-        let bs = BatchBlockStore::new(batch);
-        collect_conflicts(&bs, theirs_d, prefix, conflicts)?;
-        return Ok((dir_kind(&bs, theirs_d)?, *theirs_d));
-    }
-    if base_d == Some(theirs_d) {
-        let bs = BatchBlockStore::new(batch);
-        collect_conflicts(&bs, ours_d, prefix, conflicts)?;
-        return Ok((dir_kind(&bs, ours_d)?, *ours_d));
-    }
+    conflicts: Vec<String>,
+    /// Directories with no conflict entry anywhere below them.
+    clean_dirs: HashSet<[u8; DIGEST_SIZE]>,
+    /// Results of the merges that reported no conflict.
+    clean_merges: HashMap<DirTriple, MergedDir>,
+}
 
-    let (base_map, ours_map, theirs_map) = {
-        let bs = BatchBlockStore::new(batch);
-        let b_map: BTreeMap<String, TreeEntry> = match base_d {
-            Some(bd) => iter_directory(&bs, bd)?
-                .into_iter()
-                .map(|e| (e.name().to_owned(), e))
-                .collect(),
-            None => BTreeMap::new(),
-        };
-        let o_map: BTreeMap<String, TreeEntry> = iter_directory(&bs, ours_d)?
-            .into_iter()
-            .map(|e| (e.name().to_owned(), e))
-            .collect();
-        let t_map: BTreeMap<String, TreeEntry> = iter_directory(&bs, theirs_d)?
-            .into_iter()
-            .map(|e| (e.name().to_owned(), e))
-            .collect();
-        (b_map, o_map, t_map)
-    };
-
-    let mut all_names: Vec<String> = base_map
-        .keys()
-        .chain(ours_map.keys())
-        .chain(theirs_map.keys())
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    all_names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-
-    let mut merged_entries = Vec::with_capacity(all_names.len());
-    for name in all_names {
-        let rel = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let b = base_map.get(&name);
-        let o = ours_map.get(&name);
-        let t = theirs_map.get(&name);
-
-        if o == t {
-            if let Some(oe) = o {
-                merged_entries.push(oe.clone());
-                if oe.kind() == EntryKind::Conflict {
-                    conflicts.push(rel);
-                } else if is_dir_kind(oe.kind())
-                    && let Some(sub_d) = oe.digest()
-                {
-                    let bs = BatchBlockStore::new(batch);
-                    collect_conflicts(&bs, sub_d, &rel, conflicts)?;
-                }
-            }
-            continue;
-        }
-        if o == b {
-            if let Some(te) = t {
-                merged_entries.push(te.clone());
-                if te.kind() == EntryKind::Conflict {
-                    conflicts.push(rel);
-                } else if is_dir_kind(te.kind())
-                    && let Some(sub_d) = te.digest()
-                {
-                    let bs = BatchBlockStore::new(batch);
-                    collect_conflicts(&bs, sub_d, &rel, conflicts)?;
-                }
-            }
-            continue;
-        }
-        if t == b {
-            if let Some(oe) = o {
-                merged_entries.push(oe.clone());
-                if oe.kind() == EntryKind::Conflict {
-                    conflicts.push(rel);
-                } else if is_dir_kind(oe.kind())
-                    && let Some(sub_d) = oe.digest()
-                {
-                    let bs = BatchBlockStore::new(batch);
-                    collect_conflicts(&bs, sub_d, &rel, conflicts)?;
-                }
-            }
-            continue;
-        }
-
-        if let (Some(oe), Some(te)) = (o, t)
-            && is_dir_kind(oe.kind())
-            && is_dir_kind(te.kind())
-            && b.is_none_or(|be| is_dir_kind(be.kind()))
+impl TreeMerge<'_, '_> {
+    /// Report the conflict entries in `entry` at `path` and everywhere below it.
+    fn collect_conflicts(&mut self, entry: &TreeEntry, path: String, depth: usize) -> Result<()> {
+        if entry.kind() == EntryKind::Conflict {
+            self.conflicts.push(path);
+        } else if is_dir_kind(entry.kind())
+            && let Some(dir) = entry.digest()
         {
-            let sub_base = b.and_then(TreeEntry::digest);
-            let (sub_kind, sub_d) = merge_dir(
-                batch,
-                sub_base,
-                oe.digest().expect("dir digest"),
-                te.digest().expect("dir digest"),
-                &rel,
-                text_merge,
-                conflicts,
-            )?;
-            merged_entries.push(TreeEntry::sized(sub_kind, &name, 0, sub_d)?);
-            continue;
+            self.collect_dir_conflicts(dir, path, depth)?;
         }
+        Ok(())
+    }
 
-        if text_merge
-            && let (Some(be), Some(oe), Some(te)) = (b, o, t)
-            && is_blob_kind(be.kind())
-            && is_blob_kind(oe.kind())
-            && is_blob_kind(te.kind())
-        {
-            let b_bytes = batch.get_visible(be.digest().expect("blob digest"))?;
-            let o_bytes = batch.get_visible(oe.digest().expect("blob digest"))?;
-            let t_bytes = batch.get_visible(te.digest().expect("blob digest"))?;
-            if let Some(merged_bytes) = diff3_text_merge(&b_bytes, &o_bytes, &t_bytes) {
-                let merged_digest = batch.put_raw(&merged_bytes, None, 0)?;
-                let merged_kind = if oe.kind() == te.kind() || oe.kind() != be.kind() {
-                    oe.kind()
-                } else {
-                    te.kind()
-                };
-                merged_entries.push(TreeEntry::sized(
-                    merged_kind,
-                    &name,
-                    merged_bytes.len() as u64,
-                    merged_digest,
-                )?);
+    fn collect_dir_conflicts(
+        &mut self,
+        root: &[u8; DIGEST_SIZE],
+        path: String,
+        depth: usize,
+    ) -> Result<()> {
+        enum Step {
+            Visit([u8; DIGEST_SIZE], String, usize),
+            Close([u8; DIGEST_SIZE], usize),
+        }
+        let blocks = BatchBlockStore::new(self.batch);
+        let mut stack = vec![Step::Visit(*root, path, depth)];
+        while let Some(step) = stack.pop() {
+            let (dir, path, depth) = match step {
+                Step::Close(dir, before) => {
+                    if self.conflicts.len() == before {
+                        self.clean_dirs.insert(dir);
+                    }
+                    continue;
+                }
+                Step::Visit(dir, path, depth) => (dir, path, depth),
+            };
+            if self.clean_dirs.contains(&dir) {
                 continue;
             }
-        }
-
-        let (b_rem, b_add) = entry_terms(b)?;
-        let (o_rem, o_add) = entry_terms(o)?;
-        let (t_rem, t_add) = entry_terms(t)?;
-        let mut neg = Vec::with_capacity(o_rem.len() + t_rem.len() + b_add.len());
-        neg.extend(o_rem);
-        neg.extend(t_rem);
-        neg.extend(b_add);
-        let mut pos = Vec::with_capacity(o_add.len() + t_add.len() + b_rem.len());
-        pos.extend(o_add);
-        pos.extend(t_add);
-        pos.extend(b_rem);
-
-        match simplify_conflict_terms(&neg, &pos) {
-            SimplifiedConflict::Deleted => {}
-            SimplifiedConflict::Resolved(term) => {
-                merged_entries.push(term.to_tree_entry(&name)?);
-            }
-            SimplifiedConflict::Conflict { removes, adds } => {
-                merged_entries.push(TreeEntry::conflict(&name, removes, adds)?);
-                conflicts.push(rel);
+            check_tree_depth(depth)?;
+            stack.push(Step::Close(dir, self.conflicts.len()));
+            for entry in iter_directory(&blocks, &dir)? {
+                if entry.kind() == EntryKind::Conflict {
+                    self.conflicts.push(join_rel_path(&path, entry.name()));
+                } else if is_dir_kind(entry.kind())
+                    && let Some(sub_dir) = entry.digest()
+                {
+                    let rel = join_rel_path(&path, entry.name());
+                    stack.push(Step::Visit(*sub_dir, rel, depth + 1));
+                }
             }
         }
+        Ok(())
     }
 
-    let mut bs = BatchBlockStore::new(batch);
-    write_directory(&mut bs, merged_entries, DEFAULT_BOUNDARY_MASK)
+    /// Answer a directory that one side decides alone, or load the entries of all sides.
+    fn open(&mut self, dir: DirMerge) -> Result<OpenedDir> {
+        let DirMerge { dirs, path, depth } = dir;
+        let (base, ours, theirs) = dirs;
+        if let Some(done) = self.clean_merges.get(&dirs) {
+            return Ok(OpenedDir::Done(*done));
+        }
+        check_tree_depth(depth)?;
+        let decided = if ours == theirs || base == Some(theirs) {
+            Some(ours)
+        } else if base == Some(ours) {
+            Some(theirs)
+        } else {
+            None
+        };
+        if let Some(dir) = decided {
+            self.collect_dir_conflicts(&dir, path, depth)?;
+            let kind = dir_kind(&BatchBlockStore::new(self.batch), &dir)?;
+            return Ok(OpenedDir::Done((kind, dir)));
+        }
+
+        let blocks = BatchBlockStore::new(self.batch);
+        let load = |dir: &[u8; DIGEST_SIZE]| -> Result<BTreeMap<String, TreeEntry>> {
+            Ok(iter_directory(&blocks, dir)?
+                .into_iter()
+                .map(|e| (e.name().to_owned(), e))
+                .collect())
+        };
+        let base = base.as_ref().map(load).transpose()?.unwrap_or_default();
+        let ours = load(&ours)?;
+        let theirs = load(&theirs)?;
+        let names: Vec<String> = base
+            .keys()
+            .chain(ours.keys())
+            .chain(theirs.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect();
+        Ok(OpenedDir::Entries(Box::new(MergeFrame {
+            dirs,
+            path,
+            depth,
+            merged: Vec::with_capacity(names.len()),
+            names: names.into_iter(),
+            base,
+            ours,
+            theirs,
+            waiting_for: String::new(),
+            conflicts_before: self.conflicts.len(),
+        })))
+    }
+
+    /// Merge the entries that are left in `frame`, up to the first subdirectory that needs
+    /// a merge of its own.
+    fn merge_entries(&mut self, frame: &mut MergeFrame) -> Result<Option<DirMerge>> {
+        for name in frame.names.by_ref() {
+            let rel = join_rel_path(&frame.path, &name);
+            let base = frame.base.remove(&name);
+            let ours = frame.ours.remove(&name);
+            let theirs = frame.theirs.remove(&name);
+
+            let decided = if ours == theirs || theirs == base {
+                Some(&ours)
+            } else if ours == base {
+                Some(&theirs)
+            } else {
+                None
+            };
+            if let Some(side) = decided {
+                if let Some(entry) = side {
+                    self.collect_conflicts(entry, rel, frame.depth + 1)?;
+                    frame.merged.push(entry.clone());
+                }
+                continue;
+            }
+
+            if let (Some(oe), Some(te)) = (&ours, &theirs)
+                && is_dir_kind(oe.kind())
+                && is_dir_kind(te.kind())
+                && base.as_ref().is_none_or(|be| is_dir_kind(be.kind()))
+            {
+                let dirs = (
+                    base.as_ref().and_then(TreeEntry::digest).copied(),
+                    *oe.digest().expect("dir digest"),
+                    *te.digest().expect("dir digest"),
+                );
+                frame.waiting_for = name;
+                return Ok(Some(DirMerge {
+                    dirs,
+                    path: rel,
+                    depth: frame.depth + 1,
+                }));
+            }
+
+            if self.text_merge
+                && let (Some(be), Some(oe), Some(te)) = (&base, &ours, &theirs)
+                && is_blob_kind(be.kind())
+                && is_blob_kind(oe.kind())
+                && is_blob_kind(te.kind())
+            {
+                let b_bytes = self.batch.get_visible(be.digest().expect("blob digest"))?;
+                let o_bytes = self.batch.get_visible(oe.digest().expect("blob digest"))?;
+                let t_bytes = self.batch.get_visible(te.digest().expect("blob digest"))?;
+                if let Some(merged_bytes) = diff3_text_merge(&b_bytes, &o_bytes, &t_bytes) {
+                    let merged_digest = self.batch.put_raw(&merged_bytes, None, 0)?;
+                    let merged_kind = if oe.kind() == te.kind() || oe.kind() != be.kind() {
+                        oe.kind()
+                    } else {
+                        te.kind()
+                    };
+                    frame.merged.push(TreeEntry::sized(
+                        merged_kind,
+                        &name,
+                        merged_bytes.len() as u64,
+                        merged_digest,
+                    )?);
+                    continue;
+                }
+            }
+
+            let (b_rem, b_add) = entry_terms(base.as_ref())?;
+            let (o_rem, o_add) = entry_terms(ours.as_ref())?;
+            let (t_rem, t_add) = entry_terms(theirs.as_ref())?;
+            let mut neg = Vec::with_capacity(o_rem.len() + t_rem.len() + b_add.len());
+            neg.extend(o_rem);
+            neg.extend(t_rem);
+            neg.extend(b_add);
+            let mut pos = Vec::with_capacity(o_add.len() + t_add.len() + b_rem.len());
+            pos.extend(o_add);
+            pos.extend(t_add);
+            pos.extend(b_rem);
+
+            match simplify_conflict_terms(&neg, &pos) {
+                SimplifiedConflict::Deleted => {}
+                SimplifiedConflict::Resolved(term) => {
+                    frame.merged.push(term.to_tree_entry(&name)?);
+                }
+                SimplifiedConflict::Conflict { removes, adds } => {
+                    frame
+                        .merged
+                        .push(TreeEntry::conflict(&name, removes, adds)?);
+                    self.conflicts.push(rel);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn run(&mut self, root: DirTriple) -> Result<MergedDir> {
+        let mut frames: Vec<Box<MergeFrame>> = Vec::new();
+        let mut next = Some(DirMerge {
+            dirs: root,
+            path: String::new(),
+            depth: 0,
+        });
+        let mut done: Option<MergedDir> = None;
+        loop {
+            if let Some(dir) = next.take() {
+                match self.open(dir)? {
+                    OpenedDir::Done(result) => done = Some(result),
+                    OpenedDir::Entries(frame) => frames.push(frame),
+                }
+            }
+            let Some(mut frame) = frames.pop() else {
+                return Ok(done.expect("a merge ends with the root's result"));
+            };
+            if let Some((kind, digest)) = done.take() {
+                let entry = TreeEntry::sized(kind, &frame.waiting_for, 0, digest)?;
+                frame.merged.push(entry);
+            }
+            next = self.merge_entries(&mut frame)?;
+            if next.is_some() {
+                frames.push(frame);
+                continue;
+            }
+            let mut blocks = BatchBlockStore::new(self.batch);
+            let result = write_directory(&mut blocks, frame.merged, DEFAULT_BOUNDARY_MASK)?;
+            if self.conflicts.len() == frame.conflicts_before {
+                self.clean_merges.insert(frame.dirs, result);
+            }
+            done = Some(result);
+        }
+    }
 }
 
 /// Perform a conflict-preserving algebraic 3-way merge of directory trees inside `batch`.
@@ -776,16 +933,15 @@ pub(crate) fn merge_trees_in_batch(
     batch.record_root_raw(*ours_root)?;
     batch.record_root_raw(*theirs_root)?;
 
-    let mut conflicts = Vec::new();
-    let (kind, out_digest) = merge_dir(
-        batch,
-        base_root,
-        ours_root,
-        theirs_root,
-        "",
+    let mut merge = TreeMerge {
+        batch: &mut *batch,
         text_merge,
-        &mut conflicts,
-    )?;
+        conflicts: Vec::new(),
+        clean_dirs: HashSet::new(),
+        clean_merges: HashMap::new(),
+    };
+    let (kind, out_digest) = merge.run((base_root.copied(), *ours_root, *theirs_root))?;
+    let mut conflicts = merge.conflicts;
     conflicts.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
     Ok(MergeResult {
         tree: Digest::from_array_unchecked(batch.engine().algorithm(), out_digest),

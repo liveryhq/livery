@@ -12,6 +12,30 @@
   - On commit, `.roots` flushes durably before sealing, and staged small objects
     roll across one or more immutable `.pack`/`.idx` files split at
     `policy.pack_target` (`64 MiB`).
+  - Every structured object a batch stages records the stored objects it names in
+    `.roots`. Under the seal lock the batch checks that each recorded object is
+    still there, and refuses the commit with `object_missing` when one is gone.
+  - An object that nothing leads to can outlive what it names, because a pack
+    stays while it has one live object. Sweep and compact list such structured
+    objects in `index/unreached`. When a batch has recorded one of them, the
+    commit also looks at everything below it, and refuses with `object_missing`
+    when something is gone. In a store with sources a file may be absent there,
+    but a tree, map node or version may not.
+  - The commit does not check other recorded objects for completeness. A store
+    can hold a tree that arrived without its files.
+  - Writers take `index/seal.lock` in turn and give up after
+    `StoreOptions::index_lock_timeout` (`60s`).
+- **One writing handle per tier that is not a `LocalTier`:**
+  - Only a `LocalTier` has lock files. On any other tier the locks work inside
+    one `Store` handle, so two handles that write can overwrite each other's
+    index and refs. Share one handle, or make sure by other means that one
+    writes at a time.
+- **`kind_hint` comes from the bytes:**
+  - Sweep follows references only from objects labelled as structured. Objects
+    that arrive from a source, a pack or an index rebuild get the label that
+    their bytes call for. Bytes stored first as a blob and then as a structured
+    object are labelled structured, and compaction, erasure and index rebuilds
+    keep that label.
 - **`ObjectReader::read_at` verification rules:**
   - `Store::open_object` reads raw object bytes without auto-expanding `SRR1`
     magic; `Store::open_recipe` opens explicit `SRR1` chunk-recipe readers.
@@ -36,29 +60,56 @@
   - Holds `index/seal.lock` across its final rescan of `refs/*`, `index/views/*`,
     and every live `index/writers/*.roots` (walking newly reachable closures into
     the live bitset) before unlinking any loose file.
+  - Follows the roots of writers again in the final rescan when something below
+    them was missing in the first one, because it can have arrived since.
+  - Accepts a missing parent version at which any namespace cut its history, so
+    a ref can keep a version whose older history is gone.
+  - Creates `index/removing`, writes the index without the objects that go,
+    removes their files, and then removes `index/removing`. A sweep that finds
+    that file from an earlier run rebuilds the index from a listing first, and
+    so finds the files that were left behind.
+  - Keeps the objects in a `.roots` file without a lease for a day, and then
+    removes the file.
   - Skips `NotFound` on concurrently removed records and fails closed on any
     corrupt or unreadable `refs/<namespace>`, `WriterLease`, `.roots` log,
     `ViewRecord`, view directory, or missing reachable structured node.
-  - Keeps the objects of a view whose directory does not exist and lists it in
-    `SweepReport::missing_views`, because a volume that is not mounted looks the
-    same as a deleted directory. `SweepOptions::forget_missing_views` drops the
-    record instead.
+  - Keeps the objects of a view that is not at its recorded path and lists it in
+    `SweepReport::missing_views`. That is a view whose path has no directory, has no
+    marker, or has the marker of another view. A view that was moved, or whose volume
+    is not mounted, looks the same as a deleted one. `SweepOptions::forget_missing_views`
+    deletes the records of all such views, and `Store::forget_view(id)` the record of one.
+  - A checkout or a view update holds a writer lease with the new tree as root
+    until the view record is written.
   - When `dry_run = false`, also prunes unreferenced `index/extracted/<hex>`
-    files and unreachable `index/dag` entries.
+    files, unreachable `index/dag` entries, history cuts at which no
+    walk ended, and staging files (`.*.part`) that are older than a day
+    and older than every live writer.
 - **`Store::compact(&CompactOptions)`:**
-  - Skips full zero-dead packs, rolls output packs at `policy.pack_target`,
-    trains zstd dictionaries, breaks cycles and bounds delta chains to
-    `<= MAX_PACK_REF_DEPTH` (`8`), holds `index/seal.lock` across a final rescan
-    of `refs/*`, `index/views/*`, and live `index/writers/*.roots`, refuses
-    tombstoned digests, writes replacement `.pack`/`.idx` files durably first,
-    swaps `index/midx` atomically second, and unlinks superseded packs last.
+  - Skips zero-dead packs of at least three quarters of `policy.pack_target`,
+    and a single smaller one when nothing else needs work. Rolls output packs at
+    `policy.pack_target`, trains zstd dictionaries, breaks cycles and bounds
+    delta chains to `<= MAX_PACK_REF_DEPTH` (`16`), holds `index/seal.lock`
+    across a final rescan of `refs/*`, `index/views/*`, and live
+    `index/writers/*.roots`, refuses tombstoned digests, writes replacement
+    `.pack`/`.idx` files durably first, swaps `index/midx` atomically second,
+    and unlinks superseded packs last, with `index/removing` in place as in
+    `sweep`.
 - **`Store::evict(digest, EvictScope)` and `Store::erase(digest, ...)`:**
-  - `evict` reclaims recoverable local copies (`EvictScope::LooseOnly` when
-    backed by a local pack or remote tier; `EvictScope::All` when backed by a
-    remote tier).
+  - `evict` removes local copies only if it has just seen another one.
+    `EvictScope::LooseOnly` accepts a copy in a local pack that it reads and
+    verifies, or a copy in a source. `EvictScope::All` accepts only a copy in a
+    source.
+  - A copy in a pack of a source counts if its bytes, read from the source now,
+    verify. A loose copy in a source counts if a `head` request now gives the
+    size of the object. A known pack list only says where to look: it is read
+    again if it is at least 5 s old, or if a pack that it names is gone.
+  - A source that does not answer, denies the request, or has an unreadable
+    `strongroom.cbor` does not count. A source that is this store is refused.
+  - `evict` does not keep the source from deleting its copy afterwards.
   - `erase` acquires `index/seal.lock`, writes a permanent `Tombstone` (blocking
     concurrent `WriteBatch` commits and `import_pack` from re-landing the erased
-    digest), propagates removal errors across loose, extracted, and outboard
+    digest), reads only the packs whose `.idx` lists the
+    digest, propagates removal errors across loose, extracted, and outboard
     copies, prunes `index/dag`, and rewrites any local pack containing the erased
     digest while preserving `kind_hint` on surviving entries (write-new ->
     swap-`midx` -> unlink-old).

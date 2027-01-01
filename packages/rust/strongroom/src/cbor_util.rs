@@ -98,6 +98,23 @@ pub(crate) fn read_text<'a>(
     Ok(s)
 }
 
+/// Start of the name of a record key that a reader may skip when it does not know it.
+const SKIPPABLE_KEY_PREFIX: &str = "opt_";
+
+/// Deal with the `key` that a record has and this version does not know: skip its value when
+/// the name says that this is safe, else refuse the record (`spec/records.md`).
+pub(crate) fn skip_unknown_key(key: &str, value: &mut Reader<'_>, where_ctx: &str) -> Result<()> {
+    if !key.starts_with(SKIPPABLE_KEY_PREFIX) {
+        return Err(StoreError::format(
+            FormatErrorKind::InvalidKey,
+            format!("{where_ctx} has the key {key:?}, which this version does not know"),
+        ));
+    }
+    value
+        .skip()
+        .map_err(|err| StoreError::invalid_cbor(where_ctx, err))
+}
+
 /// Sort string-keyed entries into canonical RFC 8949 section 4.2.1 CBOR map-key order.
 pub(crate) fn sort_by_canonical_key<V>(entries: &mut [(&str, V)]) {
     entries.sort_by(|(a, _), (b, _)| canonical_key_cmp(a.as_bytes(), b.as_bytes()));

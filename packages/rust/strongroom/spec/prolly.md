@@ -12,7 +12,25 @@ the root digest.
 - Internal (`1 <= level <= 255`):
   `[b"SRP1", map_kind, level, [[max_key, child_digest, subtree_count, subtree_bytes], ...]]`
   with at least one child, strictly increasing `max_key`, and
-  `subtree_count >= 1`.
+  `subtree_count >= 1`. `subtree_count` is the number of entries below the
+  child, and `subtree_bytes` is the sum of their key lengths and encoded value
+  lengths.
+
+## Reading a Child
+
+A node can come from another machine, so a reader checks each child it opens
+against the row that names it, and refuses the map when one of these is false:
+
+- The child has the parent's `map_kind`, and its `level` is the parent's
+  `level` minus one (`invalid_format`).
+- The child's last key is the row's `max_key`, and its first key sorts after
+  the `max_key` of the row before it (`invalid_key`).
+- The child's entry count and byte total are the row's `subtree_count` and
+  `subtree_bytes` (`size_mismatch`).
+
+The totals of one node add up to at most 64 bits (`out_of_range`). These rules
+make every key reachable by one path only, and the root's level bounds the
+depth of every walk.
 
 Zero-copy borrowed readers (`ProllyNodeRef<'a>`) scan entries sequentially via
 `livery_cbor::Reader<'a>` with zero heap allocations and early exit once
@@ -32,5 +50,10 @@ provides `O(log N)` block reads.
 - `3` (`MapKind::BlobMap`): blob map (`bstr -> 32-byte object digest`).
 
 Parent-pointer aggregates enable `O(log N)` positional `rank(i)` alongside
-`O(log N)` lookup, range scan, and `O(k log N)` subtree-skipping `diff` and
-3-way `merge`.
+`O(log N)` lookup and range scan. `diff` and the 3-way `merge` skip children
+that both sides share, which costs `O(k log N)` for `k` changed entries between
+roots of equal level. Roots of different levels share no level to compare, so a
+diff between them reads both maps in full.
+
+A `map-union` merge follows at most 32 maps nested as values of other maps and
+refuses a deeper nesting (`max_depth`).

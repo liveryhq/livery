@@ -110,6 +110,7 @@ fn error_kinds_codes_display_source_and_os_conversions() {
         (FormatErrorKind::ReservedName, "reserved_name"),
         (FormatErrorKind::SizeMismatch, "size_mismatch"),
         (FormatErrorKind::SymlinkEscape, "symlink_escape"),
+        (FormatErrorKind::TooManyEntries, "too_many_entries"),
         (FormatErrorKind::TrailerMismatch, "trailer_mismatch"),
         (FormatErrorKind::TrailingBytes, "trailing_bytes"),
         (FormatErrorKind::Truncated, "truncated"),
@@ -2254,9 +2255,15 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
 
     // ViewMarker validations and roundtrips.
     assert_eq!(
-        ViewMarker::new("", [1; 32], [2; 16], true, vec![], BTreeMap::new())
-            .unwrap_err()
-            .code(),
+        ViewMarker::new(
+            "",
+            [1; 32],
+            [2; 16],
+            view_settings(true, &[]),
+            BTreeMap::new()
+        )
+        .unwrap_err()
+        .code(),
         "invalid_format"
     );
     assert_eq!(
@@ -2264,8 +2271,7 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
             "v1",
             [1; 32],
             [2; 16],
-            true,
-            vec![String::new()],
+            view_settings(true, &[""]),
             BTreeMap::new()
         )
         .unwrap_err()
@@ -2277,8 +2283,7 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
             "v1",
             [1; 32],
             [2; 16],
-            true,
-            vec!["b".into(), "a".into()],
+            view_settings(true, &["b", "a"]),
             BTreeMap::new()
         )
         .unwrap_err()
@@ -2290,8 +2295,7 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
             "v1",
             [1; 32],
             [2; 16],
-            true,
-            vec![],
+            view_settings(true, &[]),
             BTreeMap::from([(String::new(), vc_none.clone())])
         )
         .unwrap_err()
@@ -2303,8 +2307,7 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
         "vid-1",
         [0x11; 32],
         [0x22; 16],
-        true,
-        vec!["a".into(), "src/lib.rs".into()],
+        view_settings(true, &["a", "src/lib.rs"]),
         BTreeMap::from([("a".into(), vc_some.clone()), ("b".into(), vc_none.clone())]),
     )
     .unwrap();
@@ -2316,12 +2319,18 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
     assert_eq!(vm_full.conflicts().len(), 2);
     assert_eq!(ViewMarker::decode(&vm_full.encode()).unwrap(), vm_full);
 
+    let mut settings = ViewSettings::new(false, Profile::Permissive);
+    settings.materialize_sides = true;
+    let vm_sides = ViewMarker::new("v", [0x11; 32], [0x22; 16], settings, BTreeMap::new()).unwrap();
+    assert_eq!(vm_sides.profile(), Profile::Permissive);
+    assert!(vm_sides.materialize_sides());
+    assert_eq!(ViewMarker::decode(&vm_sides.encode()).unwrap(), vm_sides);
+
     let vm_min = ViewMarker::new(
         "vid-2",
         [0x11; 32],
         [0x22; 16],
-        false,
-        vec![],
+        view_settings(false, &[]),
         BTreeMap::new(),
     )
     .unwrap();
@@ -2339,6 +2348,15 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
     );
     for (val, code) in [
         (cmap(&[("paths", Value::Int(1))]), "invalid_format"),
+        (cmap(&[("profile", Value::Int(1))]), "invalid_format"),
+        (
+            cmap(&[("profile", Value::Text("other".into()))]),
+            "unknown_profile",
+        ),
+        (
+            cmap(&[("materialize_sides", Value::Int(1))]),
+            "invalid_format",
+        ),
         (cmap(&[("store_id", Value::Int(1))]), "invalid_format"),
         (
             cmap(&[("store_id", Value::Bytes(vec![1; 5]))]),
@@ -2387,8 +2405,7 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
         "vid-1",
         "/tmp/checkout",
         tree_d,
-        true,
-        vec!["src".into()],
+        view_settings(true, &["src"]),
         BTreeMap::from([("src/lib.rs".into(), vc_some)]),
     )
     .unwrap();
@@ -2403,7 +2420,14 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
         vr_full
     );
 
-    let vr_min = ViewRecord::new("v2", "/tmp/c2", tree_d, false, vec![], BTreeMap::new()).unwrap();
+    let vr_min = ViewRecord::new(
+        "v2",
+        "/tmp/c2",
+        tree_d,
+        view_settings(false, &[]),
+        BTreeMap::new(),
+    )
+    .unwrap();
     assert_eq!(
         ViewRecord::decode(&vr_min.encode(), Algorithm::Sha256).unwrap(),
         vr_min
@@ -2510,6 +2534,34 @@ fn records_view_conflict_marker_record_and_stat_cache_all_branches() {
 }
 
 #[test]
+fn a_manifest_follows_the_rule_for_unknown_keys() {
+    let plain = Manifest::new(
+        Algorithm::Sha256,
+        LAYOUT_VERSION,
+        [7; 16],
+        Some(Profile::Portable),
+    )
+    .unwrap();
+    for (key, code) in [("opt_note", None), ("note", Some("invalid_key"))] {
+        let value = Reader::new(&plain.encode()).read_value().unwrap();
+        let mut map = value.into_map().unwrap();
+        map.insert(key, Value::Int(1));
+        let decoded = Manifest::decode(&cbor(&Value::Map(map)));
+        match code {
+            None => assert_eq!(decoded.unwrap(), plain),
+            Some(code) => assert_eq!(decoded.unwrap_err().code(), code),
+        }
+    }
+}
+
+/// Settings of a portable view without sidecar files.
+fn view_settings(writable: bool, paths: &[&str]) -> ViewSettings {
+    let mut settings = ViewSettings::new(writable, Profile::Portable);
+    settings.paths = paths.iter().map(|&p| p.to_owned()).collect();
+    settings
+}
+
+#[test]
 fn unicode_16_casefold_and_internal_codec_golden_vectors() {
     // ASCII, non-folding non-ASCII, 1-scalar fold, 2-scalar fold (`ß`, `İ`), and 3-scalar
     // fold (`ﬃ` -> `"ffi"`, `ΐ` -> `\u{03b9}\u{0308}\u{0301}`).
@@ -2566,7 +2618,12 @@ fn unicode_16_casefold_and_internal_codec_golden_vectors() {
                 ViewMarker::decode(&raw).unwrap_err()
             }
         };
-        assert_eq!(err.code(), case["code"].as_str().unwrap());
+        assert_eq!(
+            err.code(),
+            case["code"].as_str().unwrap(),
+            "{}",
+            case["name"]
+        );
     }
     for case in records_doc["cases"].as_array().unwrap() {
         let raw = unhex(case["hex"].as_str().unwrap());
@@ -2584,7 +2641,12 @@ fn unicode_16_casefold_and_internal_codec_golden_vectors() {
                 ViewMarker::decode(&raw).unwrap().encode()
             }
         };
-        assert_eq!(reencoded, raw);
+        // An optional key that a reader does not know is not written again.
+        let expected = match case.get("reencoded") {
+            Some(hex) => unhex(hex.as_str().unwrap()),
+            None => raw,
+        };
+        assert_eq!(reencoded, expected, "{}", case["name"]);
     }
 
     #[cfg(feature = "blake3")]
@@ -2728,7 +2790,7 @@ fn compression_pack_tier_http_and_tree_boundary_refusals() {
         build_wire_pack_with_rows(&[thin_entry], PACK_FLAG_THIN, Algorithm::Sha256).unwrap();
 
     let mut decoded_count = 0usize;
-    let mut on_decoded = |entry: DecodedWirePackEntry| -> Result<()> {
+    let mut on_decoded = |entry: &DecodedWirePackEntry| -> Result<()> {
         assert_eq!(entry.plain, thin_plain);
         decoded_count += 1;
         Ok(())
@@ -2772,7 +2834,7 @@ fn compression_pack_tier_http_and_tree_boundary_refusals() {
     // 4. HttpTier read-only CAS refusal without opening sockets.
     #[cfg(feature = "http")]
     {
-        let http_tier = HttpTier::with_defaults("http://127.0.0.1:9", Algorithm::Sha256).unwrap();
+        let http_tier = HttpTier::new("http://127.0.0.1:9", &HttpTierOptions::default()).unwrap();
         assert_eq!(
             http_tier
                 .cas("refs/main", None, &[0x11; 32], None)

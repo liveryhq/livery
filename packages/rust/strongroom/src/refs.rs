@@ -14,7 +14,7 @@ use livery_os::{LockFile, LockOptions};
 
 use crate::annotation::Annotation;
 use crate::batch::{BatchBlockStore, WriteBatch};
-use crate::dag::{is_ancestor_with_cuts, load_pruned_cuts_for_namespace};
+use crate::dag::{is_ancestor_with_cuts, load_pruned_cuts_for_namespace, pruned_cut_key};
 use crate::diff::check_required_annotations_blocks;
 use crate::digest::{DIGEST_SIZE, Digest, hex_encode};
 use crate::error::{FormatErrorKind, Result, StoreError};
@@ -32,12 +32,13 @@ use crate::prolly_map::{
 use crate::records::PrunedCut;
 use crate::version::Version;
 
-/// Default namespace lock acquisition timeout (`5` seconds).
-pub const DEFAULT_REF_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+/// Default namespace lock acquisition timeout (`60` seconds).
+pub const DEFAULT_REF_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One metadata-preserving candidate `[digest: bstr(32), ?meta: non_empty_map]` stored
 /// under a ref key in an `SRP1` [`MapKind::Refs`] namespace map.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct RefCandidate {
     /// 33-byte content [`Digest`] targeted by this candidate.
     pub target: Digest,
@@ -140,6 +141,7 @@ impl RefEntry {
 /// Compare-and-swap precondition for [`WriteBatch::set_ref`](crate::WriteBatch::set_ref)
 /// and [`WriteBatch::remove_ref`](crate::WriteBatch::remove_ref).
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub enum RefExpect {
     /// No compare-and-swap precondition.
     #[default]
@@ -200,6 +202,7 @@ impl RefCommitOptions {
 
 /// One `SRV1` operation entry returned by [`Store::namespace_history`](crate::Store::namespace_history).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct NamespaceOp {
     /// Digest of the `SRV1` [`Version`] object.
     pub version: Digest,
@@ -551,11 +554,7 @@ impl RefEngine {
             cur = first_parent;
         }
         let cut = PrunedCut::new(cur, namespace, self.engine.now_ns())?;
-        let rel_key = format!(
-            "index/pruned/{}--{}.cbor",
-            hex_encode(namespace.as_bytes()),
-            hex_encode(&cur)
-        );
+        let rel_key = pruned_cut_key(&self.engine, namespace, &cur)?;
         self.engine
             .tier()
             .put(&rel_key, &cut.encode(), false, None)?;

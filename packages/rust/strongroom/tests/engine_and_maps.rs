@@ -20,13 +20,13 @@ use livery_cbor::Value;
 use livery_os::remove_sealed_all;
 #[cfg(feature = "http")]
 use livery_strongroom::EvictScope;
+use livery_strongroom::internals::{FakeTier, InjectedFault, coalesce_ranges};
 use livery_strongroom::{
     Algorithm, CollectOptions, CompactOptions, DEFAULT_MIN_SAVINGS_PCT, DEFAULT_ZSTD_LEVEL,
-    DiffKind, DirKind, DurabilityMode, FakeTier, FillPolicy, FolderSource, Grant, InjectedFault,
-    LocalTier, MapKind, MapMutation, Namespace, NamespaceConfig, ObjectLocation, ObjectState,
-    Profile, RefCommitOptions, RefExpect, Source, StoragePolicy, Store, StoreError, StoreOptions,
-    Subject, SubjectKind, SweepOptions, Tier, TierCapabilities, ViewOptions, coalesce_ranges,
-    validate_tier_key,
+    DiffKind, DirKind, DurabilityMode, FillPolicy, FolderSource, Grant, LocalTier, MapKind,
+    MapMutation, Namespace, NamespaceConfig, ObjectLocation, ObjectState, Profile,
+    RefCommitOptions, RefExpect, Source, StoragePolicy, Store, StoreError, StoreOptions, Subject,
+    SubjectKind, SweepOptions, Tier, TierCapabilities, ViewOptions, validate_tier_key,
 };
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -417,7 +417,7 @@ fn http_tier_range_reads_evict_recovery_and_redirect_header_isolation() {
     use std::thread;
     use std::time::Duration;
 
-    use livery_strongroom::{HttpMethod, HttpTier, fetch_url};
+    use livery_strongroom::{HttpMethod, HttpTier, HttpTierOptions, fetch_url};
 
     let tmp = TempDir::new("http-tier");
     let origin_dir = tmp.path().join("origin");
@@ -551,17 +551,10 @@ fn http_tier_range_reads_evict_recovery_and_redirect_header_isolation() {
         ("X-Livery-Grant".to_owned(), "top-secret".to_owned()),
         ("Authorization".to_owned(), "Bearer api-only".to_owned()),
     ]);
-    let http_tier: Arc<dyn Tier> = Arc::new(
-        HttpTier::new(
-            format!("http://{api_addr}"),
-            Duration::from_secs(5),
-            Some(grant),
-            5,
-            4096,
-            Algorithm::Sha256,
-        )
-        .unwrap(),
-    );
+    let mut options = HttpTierOptions::default();
+    options.grant = Some(grant);
+    let http_tier: Arc<dyn Tier> =
+        Arc::new(HttpTier::new(format!("http://{api_addr}"), &options).unwrap());
 
     let mut replica_opts = StoreOptions::default();
     replica_opts.policy = policy;
@@ -600,8 +593,11 @@ fn http_tier_range_reads_evict_recovery_and_redirect_header_isolation() {
         );
     }
 
-    let direct_storage =
-        HttpTier::with_defaults(format!("http://{storage_addr}"), Algorithm::Sha256).unwrap();
+    let direct_storage = HttpTier::new(
+        format!("http://{storage_addr}"),
+        &HttpTierOptions::default(),
+    )
+    .unwrap();
     assert_eq!(
         direct_storage.get("denied", None).unwrap_err().code(),
         "policy_denied"

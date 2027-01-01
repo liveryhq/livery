@@ -1,8 +1,8 @@
-//! Root store manifest (`strongroom.cbor`, `layout = 1`, `spec/layout.md`).
+//! Root store manifest (`strongroom.cbor`, `spec/layout.md`).
 
 use livery_cbor::{ItemKind, Writer, is_canonical_key_order};
 
-use crate::cbor_util::validate_cbor;
+use crate::cbor_util::{skip_unknown_key, validate_cbor};
 use crate::digest::{Algorithm, STORE_ID_SIZE};
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::Profile;
@@ -11,6 +11,9 @@ use crate::escape::Profile;
 pub const MANIFEST_NAME: &str = "strongroom.cbor";
 /// Supported on-disk Strongroom layout version (`1`).
 pub const LAYOUT_VERSION: u64 = 1;
+
+/// Most bytes read from another place as a manifest. A manifest has about 100.
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 const _: () = assert!(is_canonical_key_order(&[
     "layout",
@@ -29,7 +32,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// Construct a validated [`Manifest`] for `layout = 1`.
+    /// Construct a validated [`Manifest`].
     pub fn new(
         algorithm: Algorithm,
         layout: u64,
@@ -167,12 +170,7 @@ impl Manifest {
                     let s = val.read_str().expect("validated manifest.algorithm");
                     algorithm = Some(Algorithm::parse_known(s)?);
                 }
-                other => {
-                    return Err(StoreError::format(
-                        FormatErrorKind::InvalidKey,
-                        format!("manifest has unexpected key {other:?}"),
-                    ));
-                }
+                other => skip_unknown_key(other, val, "manifest")?,
             }
         }
         map.finish().expect("validated manifest map finish");

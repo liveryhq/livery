@@ -1,3 +1,5 @@
+#[cfg(feature = "fs")]
+use super::internals::*;
 use super::*;
 #[cfg(feature = "fs")]
 use crate::batch::*;
@@ -41,10 +43,16 @@ use crate::views::*;
 mod codecs;
 #[cfg(feature = "fs")]
 mod engine;
+#[cfg(all(feature = "fs", feature = "zstd"))]
+mod input;
+#[cfg(feature = "fs")]
+mod lifecycle;
 #[cfg(feature = "fs")]
 mod store;
 #[cfg(feature = "fs")]
 mod trees;
+#[cfg(feature = "fs")]
+mod view_internals;
 
 /// Undo the read-only seal on `path`, so a test can damage it.
 #[cfg(feature = "fs")]

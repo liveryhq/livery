@@ -144,6 +144,7 @@ pub(crate) fn hex_decode_exact<const N: usize>(hex: &str, allow_upper: bool) -> 
 
 /// Registered cryptographic digest algorithm for a Strongroom address space.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Algorithm {
     /// Required SHA-256 (`"sha256"`).
     #[default]

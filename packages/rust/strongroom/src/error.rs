@@ -73,6 +73,8 @@ pub enum FormatErrorKind {
     SizeMismatch,
     /// Symlink target escapes the view root after real-path resolution.
     SymlinkEscape,
+    /// A result has more entries than the caller allowed.
+    TooManyEntries,
     /// Pack, idx, or midx trailer digest mismatch.
     TrailerMismatch,
     /// Unconsumed bytes follow the end of a pack body.
@@ -138,6 +140,7 @@ impl FormatErrorKind {
             Self::ReservedName => "reserved_name",
             Self::SizeMismatch => "size_mismatch",
             Self::SymlinkEscape => "symlink_escape",
+            Self::TooManyEntries => "too_many_entries",
             Self::TrailerMismatch => "trailer_mismatch",
             Self::TrailingBytes => "trailing_bytes",
             Self::Truncated => "truncated",

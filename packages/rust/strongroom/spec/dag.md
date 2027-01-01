@@ -1,6 +1,6 @@
 # Commit-Graph and Path-Bloom Index (`index/dag`)
 
-`index/dag` (`SRDAG\x00\x01`) is a disposable, atomically replaced binary table
+`index/dag` (`SRDAG\x00\x00\x01`) is a disposable, atomically replaced binary table
 indexing `SRV1` commit topology, topological generation numbers, root tree
 digests, and first-parent changed-path Bloom filters. Like `index/midx`,
 deleting `index/dag` (and its companion L0 delta `index/dag.log`) loses zero
@@ -12,7 +12,7 @@ removed entries during `sweep()` and `erase()`, and is queried via `RandomAccess
 (`livery_os::open_readonly_shared` + `read_exact_at` on `LocalTier`,
 `Tier::get_range` on non-`fs` tiers) with zero `unsafe` `mmap`.
 
-## Binary Layout (`SRDAG\x00\x01`)
+## Binary Layout (`SRDAG\x00\x00\x01`)
 
 1. **Header (`16` bytes, big-endian):**
    - `magic`: `b"SRDAG\x00\x00\x01"` (`8` bytes)
@@ -46,8 +46,9 @@ removed entries during `sweep()` and `erase()`, and is queried via `RandomAccess
    - `bloom_len`: `u16` (byte length of this row's Bloom slice in Section 6; `0`
      when `DAG_FLAG_BLOOM_ALL` is set or zero paths changed)
    - `flags`: `u16`:
-     - `0x0001 = DAG_FLAG_BLOOM_ALL` (set when `p0 == u32::MAX` or first-parent
-       changed paths + ancestor prefixes exceed `512`)
+     - `0x0001 = DAG_FLAG_BLOOM_ALL` (set when `p0 == u32::MAX`, when first-parent
+       changed paths + ancestor prefixes exceed `512`, or when the first-parent
+       diff fails or reads more than `4,096` blocks or `64 MiB`)
      - `0x0002 = DAG_FLAG_SHALLOW_BOUNDARY` (set when one or more declared
        `SRV1` parents sit on a `PrunedCut` shallow horizon)
 5. **Octopus extra-parent `u32` table (`4 + 4 * M` bytes, big-endian):**
@@ -58,6 +59,11 @@ removed entries during `sweep()` and `erase()`, and is queried via `RandomAccess
      setting `DAG_FLAG_BLOOM_ALL` merely because `>= 2` merge parents exist).
    - Collects every changed relative path (for example `"a/b/c.rs"`) together
      with every ancestor directory prefix (`"a"`, `"a/b"`).
+   - Collects every directory whose digest differs between the two trees or that
+     exists in one of them only. An added or removed empty directory is
+     therefore a key, although `diff_trees` reports no entry for it.
+   - Stops at the 513th key, so an import does not pay for the rest of a large
+     change.
    - Allocates `ceil((10 * key_count) / 8)` bytes (minimum `8` bytes when
      `1 <= key_count <= 512`; `0` bytes when `key_count == 0` with empty diff)
      and sets `k = 7` bits per UTF-8 key using double hashing
@@ -78,4 +84,5 @@ removed entries during `sweep()` and `erase()`, and is queried via `RandomAccess
   Normalizes `rel_path` (returning `Ok(true)` for empty/root queries, root
   commits, `DAG_FLAG_BLOOM_ALL`, or unindexed versions) and tests all `k = 7`
   Bloom bits in `O(1)` (`Ok(false)` guarantees `diff_trees(p0.tree, v.tree)` did
-  not touch `rel_path` or any descendant under `rel_path`).
+  not touch `rel_path` or any descendant under `rel_path`, and that no empty
+  directory was added or removed at or under `rel_path`).

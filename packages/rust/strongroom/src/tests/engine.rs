@@ -689,7 +689,8 @@ fn pack_and_idx_codecs_ref_chains_and_refusals() {
     assert!(empty_idx.digests().is_empty());
     assert_eq!(empty_idx.lookup(&[0x00; DIGEST_SIZE]), None);
     assert_eq!(
-        rebuild_idx_from_pack(&empty_pack, Algorithm::Sha256).unwrap(),
+        rebuild_idx_from_pack(&empty_pack, Algorithm::Sha256, DEFAULT_MAX_PACK_ENTRY_BYTES)
+            .unwrap(),
         empty_idx_bytes
     );
 
@@ -781,7 +782,7 @@ fn pack_and_idx_codecs_ref_chains_and_refusals() {
     .unwrap();
     let idx_4 = decode_idx(&idx_4_bytes, Algorithm::Sha256).unwrap();
     assert_eq!(
-        rebuild_idx_from_pack(&pack_4, Algorithm::Sha256).unwrap(),
+        rebuild_idx_from_pack(&pack_4, Algorithm::Sha256, DEFAULT_MAX_PACK_ENTRY_BYTES).unwrap(),
         idx_4_bytes
     );
     for (d, expected_plain) in [
@@ -911,12 +912,19 @@ fn pack_and_idx_codecs_ref_chains_and_refusals() {
         "invalid_format"
     );
     hdr_buf[3] = 1;
-    assert_eq!(
-        decode_pack_entry_header(&hdr_buf, 0, None)
-            .unwrap_err()
-            .code(),
-        "truncated"
-    );
+    for (encoding, expected) in [
+        (Encoding::Plain, "invalid_format"),
+        (Encoding::Zstd, "invalid_format"),
+        (Encoding::ZstdDelta, "truncated"),
+    ] {
+        hdr_buf[1] = encoding.to_u8();
+        assert_eq!(
+            decode_pack_entry_header(&hdr_buf, 0, None)
+                .unwrap_err()
+                .code(),
+            expected
+        );
+    }
     assert_eq!(
         decompress_pack_payload(Encoding::ZstdDict, 4, b"x", None)
             .unwrap_err()
@@ -1082,33 +1090,49 @@ fn pack_and_idx_codecs_ref_chains_and_refusals() {
 
     // `rebuild_idx_from_pack` refusal matrix.
     assert_eq!(
-        rebuild_idx_from_pack(&with_sha256_trailer(vec![0u8; 8]), Algorithm::Sha256)
-            .unwrap_err()
-            .code(),
+        rebuild_idx_from_pack(
+            &with_sha256_trailer(vec![0u8; 8]),
+            Algorithm::Sha256,
+            DEFAULT_MAX_PACK_ENTRY_BYTES
+        )
+        .unwrap_err()
+        .code(),
         "truncated"
     );
     let mut rb_bad_magic = empty_pack[..empty_pack.len() - DIGEST_SIZE].to_vec();
     rb_bad_magic[0] = b'X';
     assert_eq!(
-        rebuild_idx_from_pack(&with_sha256_trailer(rb_bad_magic), Algorithm::Sha256)
-            .unwrap_err()
-            .code(),
+        rebuild_idx_from_pack(
+            &with_sha256_trailer(rb_bad_magic),
+            Algorithm::Sha256,
+            DEFAULT_MAX_PACK_ENTRY_BYTES
+        )
+        .unwrap_err()
+        .code(),
         "bad_magic"
     );
     let mut rb_bad_flags = empty_pack[..empty_pack.len() - DIGEST_SIZE].to_vec();
     rb_bad_flags[9] = 1;
     assert_eq!(
-        rebuild_idx_from_pack(&with_sha256_trailer(rb_bad_flags), Algorithm::Sha256)
-            .unwrap_err()
-            .code(),
+        rebuild_idx_from_pack(
+            &with_sha256_trailer(rb_bad_flags),
+            Algorithm::Sha256,
+            DEFAULT_MAX_PACK_ENTRY_BYTES
+        )
+        .unwrap_err()
+        .code(),
         "unsupported_flags"
     );
     let mut rb_trailing = empty_pack[..empty_pack.len() - DIGEST_SIZE].to_vec();
     rb_trailing.extend_from_slice(&[0u8; 8]);
     assert_eq!(
-        rebuild_idx_from_pack(&with_sha256_trailer(rb_trailing), Algorithm::Sha256)
-            .unwrap_err()
-            .code(),
+        rebuild_idx_from_pack(
+            &with_sha256_trailer(rb_trailing),
+            Algorithm::Sha256,
+            DEFAULT_MAX_PACK_ENTRY_BYTES
+        )
+        .unwrap_err()
+        .code(),
         "trailing_bytes"
     );
 
@@ -1122,9 +1146,13 @@ fn pack_and_idx_codecs_ref_chains_and_refusals() {
     rb_dup.extend_from_slice(single_record);
     rb_dup.extend_from_slice(single_record);
     assert_eq!(
-        rebuild_idx_from_pack(&with_sha256_trailer(rb_dup), Algorithm::Sha256)
-            .unwrap_err()
-            .code(),
+        rebuild_idx_from_pack(
+            &with_sha256_trailer(rb_dup),
+            Algorithm::Sha256,
+            DEFAULT_MAX_PACK_ENTRY_BYTES
+        )
+        .unwrap_err()
+        .code(),
         "duplicate_entry"
     );
 
@@ -1139,9 +1167,13 @@ fn pack_and_idx_codecs_ref_chains_and_refusals() {
     rb_noref.extend_from_slice(&4u64.to_be_bytes());
     rb_noref.extend_from_slice(b"abcd");
     assert_eq!(
-        rebuild_idx_from_pack(&with_sha256_trailer(rb_noref), Algorithm::Sha256)
-            .unwrap_err()
-            .code(),
+        rebuild_idx_from_pack(
+            &with_sha256_trailer(rb_noref),
+            Algorithm::Sha256,
+            DEFAULT_MAX_PACK_ENTRY_BYTES
+        )
+        .unwrap_err()
+        .code(),
         "missing_ref_target"
     );
 
@@ -1157,9 +1189,13 @@ fn pack_and_idx_codecs_ref_chains_and_refusals() {
     rb_missing_base.extend_from_slice(&[0xAB; DIGEST_SIZE]);
     rb_missing_base.extend_from_slice(b"abcd");
     assert_eq!(
-        rebuild_idx_from_pack(&with_sha256_trailer(rb_missing_base), Algorithm::Sha256)
-            .unwrap_err()
-            .code(),
+        rebuild_idx_from_pack(
+            &with_sha256_trailer(rb_missing_base),
+            Algorithm::Sha256,
+            DEFAULT_MAX_PACK_ENTRY_BYTES
+        )
+        .unwrap_err()
+        .code(),
         "missing_ref_target"
     );
 }
@@ -1868,20 +1904,18 @@ fn http_loopback_redirects_statuses_ranges_and_caches() {
 
     // `HttpTier` complete API, status codes, ranges, fallback 200 slicing, and caches.
     assert_eq!(
-        HttpTier::with_defaults("ftp://bad", Algorithm::Sha256)
+        HttpTier::new("ftp://bad", &HttpTierOptions::default())
             .unwrap_err()
             .code(),
         "invalid_path"
     );
-    let dead_tier = HttpTier::new(
-        format!("http://{dead_addr}"),
-        tmo,
-        None,
-        2,
-        4096,
-        Algorithm::Sha256,
-    )
-    .unwrap();
+    let options = HttpTierOptions {
+        connect_timeout: tmo,
+        transfer_timeout: tmo,
+        max_redirects: 2,
+        ..HttpTierOptions::default()
+    };
+    let dead_tier = HttpTier::new(format!("http://{dead_addr}"), &options).unwrap();
     assert_eq!(
         dead_tier.get("ok", None).unwrap_err().code(),
         "source_unavailable"
@@ -1891,15 +1925,12 @@ fn http_loopback_redirects_statuses_ranges_and_caches() {
         ("X-Echo".to_owned(), "from-default".to_owned()),
         ("Range".to_owned(), "bytes=0-0".to_owned()),
     ]);
-    let tier = HttpTier::new(
-        format!("http://{addr}/"),
-        tmo,
-        Some(default_grant),
-        2,
-        16,
-        Algorithm::Sha256,
-    )
-    .unwrap();
+    let options = HttpTierOptions {
+        grant: Some(default_grant),
+        coalesce_gap: 16,
+        ..options
+    };
+    let tier = HttpTier::new(format!("http://{addr}/"), &options).unwrap();
     assert!(format!("{tier:?}").contains("HttpTier"));
     assert_eq!(tier.base_url(), format!("http://{addr}"));
     assert!(tier.capabilities().network_fs);
@@ -2013,7 +2044,8 @@ fn midx_store_wire_packs_and_internal_pack_midx_vectors() {
         let err = if case["kind"].as_str().unwrap() == "idx" {
             decode_idx(&raw, Algorithm::Sha256).unwrap_err()
         } else {
-            rebuild_idx_from_pack(&raw, Algorithm::Sha256).unwrap_err()
+            rebuild_idx_from_pack(&raw, Algorithm::Sha256, DEFAULT_MAX_PACK_ENTRY_BYTES)
+                .unwrap_err()
         };
         assert_eq!(err.code(), case["code"].as_str().unwrap());
     }
@@ -2021,7 +2053,8 @@ fn midx_store_wire_packs_and_internal_pack_midx_vectors() {
         let pack_b = unhex(case["pack_hex"].as_str().unwrap());
         let idx_b = unhex(case["idx_hex"].as_str().unwrap());
         assert_eq!(
-            rebuild_idx_from_pack(&pack_b, Algorithm::Sha256).unwrap(),
+            rebuild_idx_from_pack(&pack_b, Algorithm::Sha256, DEFAULT_MAX_PACK_ENTRY_BYTES)
+                .unwrap(),
             idx_b
         );
         let idx = decode_idx(&idx_b, Algorithm::Sha256).unwrap();
@@ -2088,7 +2121,7 @@ fn midx_store_wire_packs_and_internal_pack_midx_vectors() {
         "unsupported_flags"
     );
     assert_eq!(
-        rebuild_idx_from_pack(&wire_pack, Algorithm::Sha256)
+        rebuild_idx_from_pack(&wire_pack, Algorithm::Sha256, DEFAULT_MAX_PACK_ENTRY_BYTES)
             .unwrap_err()
             .code(),
         "unsupported_flags"
@@ -2484,17 +2517,13 @@ fn objects_batch_reader_recipes_caches_and_corruption_healing() {
             message: "corrupt remote manifest".to_owned(),
         },
     );
-    assert_eq!(
-        ObjectEngine::open(
-            store_dir.clone(),
-            auto_policy,
-            vec![fault_src],
-            Some(DurabilityMode::Os),
-        )
-        .unwrap_err()
-        .code(),
-        "digest_mismatch"
-    );
+    ObjectEngine::open(
+        store_dir.clone(),
+        auto_policy,
+        vec![fault_src],
+        Some(DurabilityMode::Os),
+    )
+    .unwrap();
 
     let empty_b = store.batch().unwrap();
     assert!(format!("{empty_b:?}").contains("WriteBatch"));
@@ -3010,7 +3039,11 @@ fn remote_packs_erase_rewrites_and_source_fault_matrix() {
     let caps_list = TierCapabilities::default();
     for (name, op, expected_code) in [
         ("list-denied", ScriptedOp::PolicyDenied, "policy_denied"),
-        ("list-unreach", ScriptedOp::Unreachable, "object_missing"),
+        (
+            "list-unreach",
+            ScriptedOp::Unreachable,
+            "source_unavailable",
+        ),
         ("list-integ", ScriptedOp::Integrity, "digest_mismatch"),
         ("list-store", ScriptedOp::StoreErr, "store_error"),
     ] {
@@ -3028,7 +3061,7 @@ fn remote_packs_erase_rewrites_and_source_fault_matrix() {
     };
     for (name, op, expected_code) in [
         ("l-denied", ScriptedOp::PolicyDenied, "policy_denied"),
-        ("l-unreach", ScriptedOp::Unreachable, "object_missing"),
+        ("l-unreach", ScriptedOp::Unreachable, "source_unavailable"),
         ("l-integ", ScriptedOp::Integrity, "digest_mismatch"),
     ] {
         let t = Arc::new(ScriptedTierBackend::new(caps_nolist));
@@ -3139,7 +3172,7 @@ fn remote_packs_erase_rewrites_and_source_fault_matrix() {
         run_with_sources("rng-unreach", vec![t_rng_unreach])
             .unwrap_err()
             .code(),
-        "object_missing"
+        "source_unavailable"
     );
 
     let t_short_pack = Arc::new(ScriptedTierBackend::new(caps_list));
@@ -4111,9 +4144,7 @@ fn memory_tier_batch_streaming_blake3_outboards_eviction_and_erasure() {
         Some([0x71; DIGEST_SIZE]),
         vec![(
             "message".to_owned(),
-            livery_cbor::Value::Text(
-                "initial memory-tier version exceeding 64-byte pack threshold".to_owned(),
-            ),
+            Value::Text("initial memory-tier version exceeding 64-byte pack threshold".to_owned()),
         )],
     )
     .unwrap();
@@ -4138,9 +4169,7 @@ fn memory_tier_batch_streaming_blake3_outboards_eviction_and_erasure() {
         Some([0x72; DIGEST_SIZE]),
         vec![(
             "message".to_owned(),
-            livery_cbor::Value::Text(
-                "second memory-tier version appending to dag.log and midx.log".to_owned(),
-            ),
+            Value::Text("second memory-tier version appending to dag.log and midx.log".to_owned()),
         )],
     )
     .unwrap();
@@ -4892,6 +4921,8 @@ fn pack_range_reader_seal_tombstones_and_scrub_corruption_attribution() {
     // Bounded `max_pack_entry_bytes` span check (`span_u64 > max_pack_entry_bytes + 128`).
     let mut tiny_opts = opts.clone();
     tiny_opts.max_pack_entry_bytes = 16;
+    tiny_opts.policy =
+        StoragePolicy::new(16, 1 << 20, 5, 3, NamespaceConfig::default(), None).unwrap();
     let tiny_tier: Arc<dyn Tier> = Arc::new(MemoryTier::new());
     let tiny_store =
         Store::create_in(Arc::clone(&tiny_tier), Algorithm::Sha256, &tiny_opts).unwrap();

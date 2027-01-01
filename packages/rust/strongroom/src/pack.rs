@@ -1,14 +1,16 @@
 //! Binary `.pack` (`SRPACK\x00\x01`) and `.idx` (`SRPIDX\x00\x01`) codecs and index
-//! reconstruction (`spec/packs.md`).
+//! reconstruction (`spec/pack.md`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+#[cfg(all(test, feature = "fs"))]
+use crate::compression::DEFAULT_MAX_PACK_ENTRY_BYTES;
 use crate::compression::{
-    DEFAULT_MAX_PACK_ENTRY_BYTES, Encoding, decompress_zstd_bounded, decompress_zstd_delta_bounded,
-    decompress_zstd_dict_bounded,
+    Encoding, decompress_zstd_bounded, decompress_zstd_delta_bounded, decompress_zstd_dict_bounded,
 };
 use crate::digest::{Algorithm, DIGEST_SIZE, compute_digest_bytes, crc32c};
 use crate::error::{FormatErrorKind, Result, StoreError};
+use crate::objects::KIND_HINT_STRUCTURED;
 
 /// 8-byte binary magic header for `.pack` files (`b"SRPACK\x00\x01"`).
 pub const MAGIC_PACK: &[u8; 8] = b"SRPACK\x00\x01";
@@ -80,58 +82,56 @@ pub(crate) fn sanitize_delta_pairs(
     if max_depth == 0 || pairs.is_empty() {
         return BTreeMap::new();
     }
-    // 1. Break self-edges and multi-node cycles deterministically.
-    let mut acyclic: BTreeMap<[u8; DIGEST_SIZE], [u8; DIGEST_SIZE]> = BTreeMap::new();
-    for (&child, &parent) in pairs {
-        if child == parent {
-            continue;
+    // 1. Cut each cycle at its largest child. Every node has at most one base, so one walk
+    // from each unseen node finds every cycle.
+    let mut cut: HashSet<[u8; DIGEST_SIZE]> = HashSet::new();
+    let mut walk_of: HashMap<[u8; DIGEST_SIZE], usize> = HashMap::with_capacity(pairs.len());
+    for (walk, &start) in pairs.keys().enumerate() {
+        let mut path = Vec::new();
+        let mut cur = start;
+        while let Some(&base) = pairs.get(&cur)
+            && !walk_of.contains_key(&cur)
+        {
+            walk_of.insert(cur, walk);
+            path.push(cur);
+            cur = base;
         }
-        let mut cur = parent;
-        let mut creates_cycle = false;
-        while let Some(&next) = acyclic.get(&cur) {
-            if next == child {
-                creates_cycle = true;
-                break;
-            }
-            cur = next;
-        }
-        if !creates_cycle {
-            acyclic.insert(child, parent);
+        if walk_of.get(&cur) == Some(&walk) {
+            let cycle = path.iter().skip_while(|node| **node != cur);
+            cut.extend(cycle.max());
         }
     }
 
-    // 2. Compute depth of each node and cut periodic anchor links so every surviving chain
-    // has depth `<= max_depth`.
-    fn effective_depth(
-        node: [u8; DIGEST_SIZE],
-        acyclic: &BTreeMap<[u8; DIGEST_SIZE], [u8; DIGEST_SIZE]>,
-        max_depth: usize,
-        memo: &mut HashMap<[u8; DIGEST_SIZE], (usize, Option<[u8; DIGEST_SIZE]>)>,
-    ) -> (usize, Option<[u8; DIGEST_SIZE]>) {
-        if let Some(&cached) = memo.get(&node) {
-            return cached;
-        }
-        let Some(&parent) = acyclic.get(&node) else {
-            memo.insert(node, (0, None));
-            return (0, None);
-        };
-        let (p_depth, _) = effective_depth(parent, acyclic, max_depth, memo);
-        let res = if p_depth >= max_depth {
-            // Reset chain at `node` (encoded whole) so subsequent children start at depth 1.
-            (0, None)
-        } else {
-            (p_depth + 1, Some(parent))
-        };
-        memo.insert(node, res);
-        res
-    }
-
-    let mut memo = HashMap::with_capacity(acyclic.len());
+    // 2. Store a node whole when its base already has `max_depth` bases below it, so the
+    // chain starts again there.
+    let mut depths: HashMap<[u8; DIGEST_SIZE], usize> = HashMap::with_capacity(pairs.len());
     let mut out = BTreeMap::new();
-    let keys: Vec<[u8; DIGEST_SIZE]> = acyclic.keys().copied().collect();
-    for k in keys {
-        if let (_, Some(p)) = effective_depth(k, &acyclic, max_depth, &mut memo) {
-            out.insert(k, p);
+    for &start in pairs.keys() {
+        let mut path = Vec::new();
+        let mut cur = start;
+        let mut depth = loop {
+            if let Some(&known) = depths.get(&cur) {
+                break known;
+            }
+            match pairs.get(&cur) {
+                Some(&base) if !cut.contains(&cur) => {
+                    path.push((cur, base));
+                    cur = base;
+                }
+                _ => {
+                    depths.insert(cur, 0);
+                    break 0;
+                }
+            }
+        };
+        while let Some((node, base)) = path.pop() {
+            if depth >= max_depth {
+                depth = 0;
+            } else {
+                depth += 1;
+                out.insert(node, base);
+            }
+            depths.insert(node, depth);
         }
     }
     out
@@ -486,7 +486,7 @@ pub(crate) fn build_wire_pack_with_rows(
 }
 
 /// Verify that every intra-pack reference chain in `entries` is acyclic and has depth
-/// `<= MAX_PACK_REF_DEPTH` (`8`) before sealing an on-disk `.pack` file.
+/// `<= MAX_PACK_REF_DEPTH` (`16`) before sealing an on-disk `.pack` file.
 pub(crate) fn validate_pack_ref_depths(entries: &[PackInputEntry]) -> Result<()> {
     let by_digest: HashMap<[u8; DIGEST_SIZE], &PackInputEntry> =
         entries.iter().map(|e| (e.digest, e)).collect();
@@ -673,6 +673,12 @@ pub(crate) fn decode_pack_entry_header(
     let encoding = Encoding::from_u8_with_kind(hdr[1], FormatErrorKind::UnknownKind)?;
     let flags = hdr[2];
     let has_ref = hdr[3];
+    if kind_hint > KIND_HINT_STRUCTURED {
+        return Err(StoreError::format(
+            FormatErrorKind::UnknownKind,
+            format!("pack entry header at offset {offset} has unknown kind_hint {kind_hint}"),
+        ));
+    }
     if flags != 0 {
         return Err(StoreError::format(
             FormatErrorKind::UnsupportedFlags,
@@ -683,6 +689,14 @@ pub(crate) fn decode_pack_entry_header(
         return Err(StoreError::format(
             FormatErrorKind::InvalidFormat,
             format!("pack entry header at offset {offset} has invalid has_ref {has_ref}"),
+        ));
+    }
+    if has_ref == 1 && !encoding.requires_ref() {
+        return Err(StoreError::format(
+            FormatErrorKind::InvalidFormat,
+            format!(
+                "pack entry header at offset {offset} names a base that {encoding} does not use"
+            ),
         ));
     }
     let plain_size = u64::from_be_bytes([
@@ -978,22 +992,168 @@ pub(crate) struct WirePackSummary {
     pub(crate) flags: u16,
     pub(crate) pack_digest: [u8; DIGEST_SIZE],
     pub(crate) idx_rows: Vec<IdxEntry>,
+    /// Most base bytes held at one time.
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "fs"), allow(dead_code))]
+    pub(crate) peak_base_bytes: usize,
 }
 
 pub(crate) type ExternalBaseResolver<'a> = &'a mut dyn FnMut(&[u8; DIGEST_SIZE]) -> Result<Vec<u8>>;
 
-/// Verify and stream-decode a wire `.pack` (`flags == 0` or `PACK_FLAG_THIN`), invoking
-/// `on_entry` as each entry resolves and retaining in memory only active delta/dictionary
-/// bases still referenced by unresolved children.
+/// Most bytes of delta and dictionary bases that [`stream_wire_pack`] keeps besides the
+/// base in use.
+const RETAINED_BASE_BYTES: usize = 64 * 1024 * 1024;
+
+/// One record of a wire pack: its offset, header and stored payload.
+type WireRecord<'p> = (u64, PackEntryHeader, &'p [u8]);
+
+/// Where the bytes of a base come from.
+enum BaseSource {
+    /// The record at this position. Its own base, if it has one, is the base before it on
+    /// the stack.
+    Record(usize),
+    /// An object that is not in the pack.
+    External([u8; DIGEST_SIZE]),
+}
+
+/// A base whose dependent records are being decoded.
+struct OpenBase {
+    source: BaseSource,
+    /// `None` after the bytes were dropped to stay within [`RETAINED_BASE_BYTES`].
+    bytes: Option<Vec<u8>>,
+    /// Length of the reference chain below this base.
+    depth: usize,
+    dependents: std::vec::IntoIter<usize>,
+}
+
+/// The stack of open bases. Each base on it is the base of the next one.
+struct BaseStack<'p, 'r> {
+    records: &'r [WireRecord<'p>],
+    max_entry_bytes: u64,
+    /// Most base bytes to hold besides the top base.
+    retained_bytes: usize,
+    bases: Vec<OpenBase>,
+    /// Most base bytes held at one time.
+    #[cfg(test)]
+    peak_bytes: usize,
+}
+
+impl BaseStack<'_, '_> {
+    fn decode(&self, position: usize, base: Option<&[u8]>) -> Result<Vec<u8>> {
+        let (_, hdr, payload) = &self.records[position];
+        decompress_pack_payload_bounded(
+            hdr.encoding,
+            hdr.plain_size,
+            payload,
+            base,
+            self.max_entry_bytes,
+        )
+    }
+
+    fn push(&mut self, base: OpenBase) {
+        self.bases.push(base);
+        self.drop_bytes_over_budget();
+    }
+
+    /// Drop the bytes of the lowest bases until the rest fit the budget. The top base keeps
+    /// its bytes.
+    fn drop_bytes_over_budget(&mut self) {
+        let held = |bases: &[OpenBase]| -> usize {
+            bases
+                .iter()
+                .filter_map(|b| b.bytes.as_ref().map(Vec::len))
+                .sum()
+        };
+        let Some((_, below)) = self.bases.split_last_mut() else {
+            return;
+        };
+        let mut total = held(below);
+        for base in below {
+            if total <= self.retained_bytes {
+                break;
+            }
+            total -= base.bytes.take().map_or(0, |b| b.len());
+        }
+        #[cfg(test)]
+        {
+            self.peak_bytes = self.peak_bytes.max(held(&self.bases));
+        }
+    }
+
+    /// Decode the bytes of the top base again if they were dropped.
+    fn restore_top(&mut self, resolver: Option<&mut ExternalBaseResolver<'_>>) -> Result<()> {
+        let Some(from) = self.bases.iter().rposition(|b| b.bytes.is_some()) else {
+            // Nothing is held, so start from the lowest base.
+            let bytes = match self.bases[0].source {
+                BaseSource::Record(position) => self.decode(position, None)?,
+                BaseSource::External(digest) => match resolver {
+                    Some(resolve) => resolve(&digest)?,
+                    None => return Err(unresolved_references()),
+                },
+            };
+            self.bases[0].bytes = Some(bytes);
+            return self.restore_top(None);
+        };
+        for at in from..self.bases.len() - 1 {
+            let BaseSource::Record(position) = self.bases[at + 1].source else {
+                return Err(unresolved_references());
+            };
+            let bytes = self.decode(position, self.bases[at].bytes.as_deref())?;
+            self.bases[at + 1].bytes = Some(bytes);
+            if at > from {
+                self.bases[at].bytes = None;
+            }
+        }
+        self.drop_bytes_over_budget();
+        Ok(())
+    }
+}
+
+fn unresolved_references() -> StoreError {
+    StoreError::format(
+        FormatErrorKind::MissingRefTarget,
+        "pack has unresolvable or cyclic dict/delta references",
+    )
+}
+
+/// Verify and decode a wire `.pack` (`flags == 0` or `PACK_FLAG_THIN`), invoking `on_entry`
+/// for each entry as it resolves.
+///
+/// Each base is followed by everything that depends on it, before the next base is decoded.
+/// Memory therefore holds one chain of at most [`MAX_PACK_REF_DEPTH`] bases, and of those at
+/// most [`RETAINED_BASE_BYTES`] besides the one in use, whatever the pack contains. Bases
+/// outside the pack are resolved one at a time.
 pub(crate) fn stream_wire_pack<F>(
     pack_data: &[u8],
     algorithm: Algorithm,
     max_entry_bytes: u64,
+    resolve_external: Option<ExternalBaseResolver<'_>>,
+    on_entry: F,
+) -> Result<WirePackSummary>
+where
+    F: FnMut(&DecodedWirePackEntry) -> Result<()>,
+{
+    stream_wire_pack_retaining(
+        pack_data,
+        algorithm,
+        max_entry_bytes,
+        RETAINED_BASE_BYTES,
+        resolve_external,
+        on_entry,
+    )
+}
+
+/// Run [`stream_wire_pack`] with `retained_bytes` in place of [`RETAINED_BASE_BYTES`].
+pub(crate) fn stream_wire_pack_retaining<F>(
+    pack_data: &[u8],
+    algorithm: Algorithm,
+    max_entry_bytes: u64,
+    retained_bytes: usize,
     mut resolve_external: Option<ExternalBaseResolver<'_>>,
     mut on_entry: F,
 ) -> Result<WirePackSummary>
 where
-    F: FnMut(DecodedWirePackEntry) -> Result<()>,
+    F: FnMut(&DecodedWirePackEntry) -> Result<()>,
 {
     let (body, pack_digest) = verify_binary_trailer(pack_data, algorithm, "pack")?;
     if body.len() < PACK_HEADER_SIZE {
@@ -1023,8 +1183,9 @@ where
         ));
     }
 
-    let mut raw_records = Vec::with_capacity(count.min(4096));
-    let mut ref_remaining: HashMap<[u8; DIGEST_SIZE], usize> = HashMap::new();
+    let mut raw_records: Vec<WireRecord<'_>> = Vec::with_capacity(count.min(4096));
+    let mut whole: Vec<usize> = Vec::new();
+    let mut dependents: HashMap<[u8; DIGEST_SIZE], Vec<usize>> = HashMap::new();
     let mut offset = PACK_HEADER_SIZE;
     for _ in 0..count {
         let (hdr, payload, next_offset) =
@@ -1039,7 +1200,11 @@ where
             ));
         }
         if let Some(ref_d) = hdr.ref_digest {
-            *ref_remaining.entry(ref_d).or_insert(0) += 1;
+            dependents.entry(ref_d).or_default().push(raw_records.len());
+        } else if hdr.encoding.requires_ref() {
+            return Err(unresolved_references());
+        } else {
+            whole.push(raw_records.len());
         }
         raw_records.push((offset as u64, hdr, payload));
         offset = next_offset;
@@ -1052,145 +1217,143 @@ where
     }
 
     let mut seen_digests: HashSet<[u8; DIGEST_SIZE]> = HashSet::with_capacity(count.min(4096));
-    let mut active_bases: HashMap<[u8; DIGEST_SIZE], (Vec<u8>, usize)> = HashMap::new();
-    let mut external: HashMap<[u8; DIGEST_SIZE], Vec<u8>> = HashMap::new();
     let mut idx_rows: Vec<IdxEntry> = Vec::with_capacity(count.min(4096));
-    let mut pending: Vec<usize> = (0..count).collect();
+    let mut stack = BaseStack {
+        records: &raw_records,
+        max_entry_bytes,
+        retained_bytes,
+        bases: Vec::new(),
+        #[cfg(test)]
+        peak_bytes: 0,
+    };
 
-    while !pending.is_empty() {
-        let mut progressed = false;
-        let mut next_pending = Vec::new();
-        for pos in pending {
-            let (entry_offset, ref hdr, payload) = raw_records[pos];
-            let (plain, depth, consumed_ref) = if hdr.encoding.requires_ref() {
-                let Some(ref_d) = hdr.ref_digest.as_ref() else {
-                    next_pending.push(pos);
-                    continue;
-                };
-                if let Some((rb, base_depth)) = active_bases.get(ref_d) {
-                    if *base_depth >= MAX_PACK_REF_DEPTH {
-                        return Err(StoreError::format(
-                            FormatErrorKind::MaxDepth,
-                            "pack delta reference chain exceeds maximum depth",
-                        ));
-                    }
-                    let p = decompress_pack_payload_bounded(
-                        hdr.encoding,
-                        hdr.plain_size,
-                        payload,
-                        Some(rb.as_slice()),
-                        max_entry_bytes,
-                    )?;
-                    (p, *base_depth + 1, Some(*ref_d))
-                } else if let Some(ext_rb) = external.get(ref_d) {
-                    let p = decompress_pack_payload_bounded(
-                        hdr.encoding,
-                        hdr.plain_size,
-                        payload,
-                        Some(ext_rb.as_slice()),
-                        max_entry_bytes,
-                    )?;
-                    (p, 1, Some(*ref_d))
-                } else {
-                    next_pending.push(pos);
-                    continue;
-                }
-            } else {
-                let p = decompress_pack_payload_bounded(
-                    hdr.encoding,
-                    hdr.plain_size,
-                    payload,
-                    None,
-                    max_entry_bytes,
-                )?;
-                (p, 0, None)
-            };
-
-            if let Some(used_ref) = consumed_ref
-                && let Some(rem) = ref_remaining.get_mut(&used_ref)
-            {
-                *rem = rem.saturating_sub(1);
-                if *rem == 0 {
-                    ref_remaining.remove(&used_ref);
-                    active_bases.remove(&used_ref);
-                    external.remove(&used_ref);
-                }
-            }
-
-            let digest = compute_digest_bytes(&plain, algorithm)?;
-            if !seen_digests.insert(digest) {
-                return Err(StoreError::format(
-                    FormatErrorKind::DuplicateEntry,
-                    "pack contains duplicate entry digest",
-                ));
-            }
-            if ref_remaining.get(&digest).copied().unwrap_or(0) > 0 {
-                active_bases.insert(digest, (plain.clone(), depth));
-            }
-            idx_rows.push(IdxEntry {
-                digest,
-                offset: entry_offset,
-                plain_size: hdr.plain_size,
-                crc32c: crc32c(payload),
-                encoding: hdr.encoding,
-                flags: 0,
-            });
-            on_entry(DecodedWirePackEntry {
-                digest,
-                kind_hint: hdr.kind_hint,
-                plain,
-            })?;
-            progressed = true;
-        }
-        if !progressed {
-            if flags == PACK_FLAG_THIN
-                && let Some(resolver) = resolve_external.as_deref_mut()
-            {
-                let mut fetched_external = false;
-                let mut first_missing_err: Option<StoreError> = None;
-                let mut probed_this_round: HashSet<[u8; DIGEST_SIZE]> = HashSet::new();
-                for &pos in &next_pending {
-                    let (_, ref hdr, _) = raw_records[pos];
-                    if hdr.encoding == Encoding::ZstdDelta
-                        && let Some(ref_d) = hdr.ref_digest.as_ref()
-                        && !seen_digests.contains(ref_d)
-                        && !external.contains_key(ref_d)
-                        && probed_this_round.insert(*ref_d)
-                    {
-                        match resolver(ref_d) {
-                            Ok(base_bytes) => {
-                                external.insert(*ref_d, base_bytes);
-                                fetched_external = true;
-                            }
-                            Err(err @ StoreError::MissingObject { .. }) => {
-                                if first_missing_err.is_none() {
-                                    first_missing_err = Some(err);
-                                }
-                            }
-                            Err(other) => return Err(other),
-                        }
-                    }
-                }
-                if fetched_external {
-                    pending = next_pending;
-                    continue;
-                }
-                if let Some(missing_err) = first_missing_err {
-                    return Err(missing_err);
-                }
-            }
+    // Verify one decoded record, report it, and open it as a base if others depend on it.
+    let mut finish = |stack: &mut BaseStack<'_, '_>,
+                      dependents: &mut HashMap<[u8; DIGEST_SIZE], Vec<usize>>,
+                      position: usize,
+                      depth: usize,
+                      plain: Vec<u8>|
+     -> Result<()> {
+        let (entry_offset, hdr, payload) = &raw_records[position];
+        let digest = compute_digest_bytes(&plain, algorithm)?;
+        if !seen_digests.insert(digest) {
             return Err(StoreError::format(
-                FormatErrorKind::MissingRefTarget,
-                "pack has unresolvable or cyclic dict/delta references",
+                FormatErrorKind::DuplicateEntry,
+                "pack contains duplicate entry digest",
             ));
         }
-        pending = next_pending;
+        idx_rows.push(IdxEntry {
+            digest,
+            offset: *entry_offset,
+            plain_size: hdr.plain_size,
+            crc32c: crc32c(payload),
+            encoding: hdr.encoding,
+            flags: 0,
+        });
+        let entry = DecodedWirePackEntry {
+            digest,
+            kind_hint: hdr.kind_hint,
+            plain,
+        };
+        on_entry(&entry)?;
+        if let Some(positions) = dependents.remove(&digest) {
+            stack.push(OpenBase {
+                source: BaseSource::Record(position),
+                bytes: Some(entry.plain),
+                depth,
+                dependents: positions.into_iter(),
+            });
+        }
+        Ok(())
+    };
+    let mut drain = |stack: &mut BaseStack<'_, '_>,
+                     dependents: &mut HashMap<[u8; DIGEST_SIZE], Vec<usize>>,
+                     mut resolver: Option<&mut ExternalBaseResolver<'_>>,
+                     mut start: Option<usize>|
+     -> Result<()> {
+        loop {
+            if let Some(position) = start.take() {
+                let plain = stack.decode(position, None)?;
+                finish(stack, dependents, position, 0, plain)?;
+            }
+            let Some(top) = stack.bases.last_mut() else {
+                return Ok(());
+            };
+            let Some(position) = top.dependents.next() else {
+                stack.bases.pop();
+                continue;
+            };
+            if top.depth >= MAX_PACK_REF_DEPTH {
+                return Err(StoreError::format(
+                    FormatErrorKind::MaxDepth,
+                    "pack delta reference chain exceeds maximum depth",
+                ));
+            }
+            let depth = top.depth + 1;
+            if top.bytes.is_none() {
+                stack.restore_top(resolver.as_deref_mut())?;
+            }
+            let top = stack.bases.last_mut().expect("the base just used");
+            let is_last = top.dependents.len() == 0;
+            let bytes = if is_last { top.bytes.take() } else { None };
+            let base = bytes
+                .as_deref()
+                .or_else(|| stack.bases.last().and_then(|b| b.bytes.as_deref()));
+            let plain = stack.decode(position, base)?;
+            drop(bytes);
+            finish(stack, dependents, position, depth, plain)?;
+        }
+    };
+
+    for &position in &whole {
+        drain(&mut stack, &mut dependents, None, Some(position))?;
     }
 
+    if flags == PACK_FLAG_THIN
+        && let Some(resolver) = resolve_external.as_mut()
+    {
+        let mut first_missing: Option<([u8; DIGEST_SIZE], StoreError)> = None;
+        for (_, hdr, _) in &raw_records {
+            let Some(base) = hdr.ref_digest else { continue };
+            if hdr.encoding != Encoding::ZstdDelta || !dependents.contains_key(&base) {
+                continue;
+            }
+            let bytes = match resolver(&base) {
+                Ok(bytes) => bytes,
+                // Another external base can still produce this one from inside the pack.
+                Err(err @ StoreError::MissingObject { .. }) => {
+                    first_missing.get_or_insert((base, err));
+                    continue;
+                }
+                Err(other) => return Err(other),
+            };
+            let positions = dependents.remove(&base).unwrap_or_default();
+            stack.push(OpenBase {
+                source: BaseSource::External(base),
+                bytes: Some(bytes),
+                depth: 0,
+                dependents: positions.into_iter(),
+            });
+            drain(&mut stack, &mut dependents, Some(&mut *resolver), None)?;
+        }
+        if !dependents.is_empty()
+            && let Some((_, err)) = first_missing
+        {
+            return Err(err);
+        }
+    }
+    if !dependents.is_empty() {
+        return Err(unresolved_references());
+    }
+
+    #[cfg(test)]
+    let peak_base_bytes = stack.peak_bytes;
     Ok(WirePackSummary {
         flags,
         pack_digest,
         idx_rows,
+        #[cfg(test)]
+        peak_base_bytes,
     })
 }
 
@@ -1223,7 +1386,7 @@ pub(crate) fn decode_wire_pack(
         DEFAULT_MAX_PACK_ENTRY_BYTES,
         resolve_external,
         |entry| {
-            entries.push(entry);
+            entries.push(entry.clone());
             Ok(())
         },
     )?;
@@ -1236,14 +1399,12 @@ pub(crate) fn decode_wire_pack(
 }
 
 /// Verify a self-contained `.pack` file (`flags == 0`) end-to-end and reconstruct its
-/// deterministic `.idx` bytes.
-pub(crate) fn rebuild_idx_from_pack(pack_data: &[u8], algorithm: Algorithm) -> Result<Vec<u8>> {
-    let summary = stream_wire_pack(
-        pack_data,
-        algorithm,
-        DEFAULT_MAX_PACK_ENTRY_BYTES,
-        None,
-        |_| Ok(()),
-    )?;
+/// deterministic `.idx` bytes, refusing entries above `max_entry_bytes`.
+pub(crate) fn rebuild_idx_from_pack(
+    pack_data: &[u8],
+    algorithm: Algorithm,
+    max_entry_bytes: u64,
+) -> Result<Vec<u8>> {
+    let summary = stream_wire_pack(pack_data, algorithm, max_entry_bytes, None, |_| Ok(()))?;
     build_idx_from_rows(summary.idx_rows, summary.pack_digest, algorithm)
 }

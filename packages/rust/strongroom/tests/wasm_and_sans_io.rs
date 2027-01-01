@@ -10,13 +10,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use livery_cbor::Value;
+use livery_strongroom::internals::{
+    FakeTier, compress_default_bypass, decompress_zstd, decompress_zstd_delta, decompress_zstd_dict,
+};
 use livery_strongroom::{
-    Algorithm, Annotation, AnnotationRule, CompactOptions, DiffKind, Encoding, EntryKind,
-    ExportOptions, FakeTier, HistoryMode, MapKind, MapMutation, MemoryTier, MergeMode,
-    MutationMode, Namespace, NamespaceConfig, ObjectState, RefCommitOptions, RefExpect,
-    StoragePolicy, Store, StoreOptions, Subject, SubjectKind, SweepOptions, Tier, TierCapabilities,
-    TierWrite, Tree, TreeEntry, Version, compress_default_bypass, decompress_zstd,
-    decompress_zstd_delta, decompress_zstd_dict,
+    Algorithm, Annotation, AnnotationRule, CompactOptions, DiffKind, DiffOptions, Encoding,
+    EntryKind, ExportOptions, HistoryMode, MapKind, MapMutation, MemoryTier, MergeMode,
+    MergeOptions, MutationMode, Namespace, NamespaceConfig, ObjectState, RefCommitOptions,
+    RefExpect, StoragePolicy, Store, StoreOptions, Subject, SubjectKind, SweepOptions, Tier,
+    TierCapabilities, TierWrite, Tree, TreeEntry, Version,
 };
 
 #[test]
@@ -200,7 +202,9 @@ fn memory_tier_store_full_lifecycle_without_host_filesystem() {
         )
         .unwrap();
 
-    let merged = b2.merge_versions(v2a, v2b, true).unwrap();
+    let merged = b2
+        .merge_versions(v2a, v2b, &MergeOptions::new().with_text_merge(true))
+        .unwrap();
     assert_eq!(merged.conflicts, vec!["README.md".to_owned()]);
     let v3 = b2
         .put_version(
@@ -223,7 +227,10 @@ fn memory_tier_store_full_lifecycle_without_host_filesystem() {
     assert!(store.first_parent_may_touch(v2a, "README.md").unwrap());
     assert!(!store.first_parent_may_touch(v2a, "assets.bin").unwrap());
     assert_eq!(
-        store.diff_trees(Some(t1), Some(t2b), None).unwrap().len(),
+        store
+            .diff_trees(Some(t1), Some(t2b), &DiffOptions::default())
+            .unwrap()
+            .len(),
         2
     );
 
@@ -530,12 +537,11 @@ fn memory_tier_fake_tier_and_chunked_executable_sans_io_edge_cases() {
     mem.seed_range("full.bin", 2, 6, b"CD".to_vec()).unwrap();
     assert_eq!(mem.get("full.bin", None).unwrap(), b"abCDef");
 
-    let restricted = MemoryTier::with_capabilities(TierCapabilities {
-        conditional_put: false,
-        cas: false,
-        list_prefix: false,
-        ..TierCapabilities::default()
-    });
+    let mut capabilities = TierCapabilities::default();
+    capabilities.conditional_put = false;
+    capabilities.cas = false;
+    capabilities.list_prefix = false;
+    let restricted = MemoryTier::with_capabilities(capabilities);
     assert_eq!(
         restricted.list("", None).unwrap_err().code(),
         "policy_denied"

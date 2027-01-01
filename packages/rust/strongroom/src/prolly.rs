@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use livery_cbor::{ItemKind, Reader, Value, Writer};
-use unicode_normalization::is_nfc;
 
 use crate::cbor_util::{
     read_digest32, read_uint, sort_by_canonical_key, validate_cbor, write_value_checked,
@@ -14,6 +13,7 @@ use crate::cbor_util::{
 use crate::digest::{DIGEST_SIZE, crc32_ieee};
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::Profile;
+use crate::nfc::is_nfc;
 use crate::tree::validate_prolly_directory_entry_raw;
 
 /// 4-byte CBOR magic tag identifying a prolly tree node (`b"SRP1"`).
@@ -26,6 +26,7 @@ pub const DEFAULT_BOUNDARY_MASK: u32 = 0x3F;
 /// Map kind discriminant (`0..=3`) stored inside every `SRP1` prolly node.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum MapKind {
     /// Generic sorted map (`bstr -> any`, `0`).
     Generic = 0,
@@ -656,7 +657,12 @@ impl ProllyNode {
 
 /// Decode and validate an `SRP1` leaf or internal node into an owned [`ProllyNode`].
 pub(crate) fn decode_prolly_node(data: &[u8]) -> Result<ProllyNode> {
-    let view = ProllyNodeRef::new(data)?;
+    Ok(ProllyNodeRef::new(data)?.to_node())
+}
+
+/// Copy the already validated node bytes in `view` into an owned [`ProllyNode`].
+fn own_validated_node(view: &ProllyNodeRef<'_>) -> ProllyNode {
+    let data = view.data;
     let map_kind = view.map_kind();
     let level = view.level();
     let mut reader = Reader::new(data);
@@ -689,7 +695,7 @@ pub(crate) fn decode_prolly_node(data: &[u8]) -> Result<ProllyNode> {
             entries.push((key, val));
         }
         p_arr.finish().expect("validated leaf payload finish");
-        return Ok(ProllyNode::Leaf(ProllyLeaf { map_kind, entries }));
+        return ProllyNode::Leaf(ProllyLeaf { map_kind, entries });
     }
 
     let mut children = Vec::with_capacity(p_arr.bounded_capacity());
@@ -725,11 +731,11 @@ pub(crate) fn decode_prolly_node(data: &[u8]) -> Result<ProllyNode> {
         });
     }
     p_arr.finish().expect("validated internal payload finish");
-    Ok(ProllyNode::Internal(ProllyInternal {
+    ProllyNode::Internal(ProllyInternal {
         map_kind,
         level,
         children,
-    }))
+    })
 }
 
 /// Zero-copy borrowed internal child pointer inside a [`ProllyNodeRef`].
@@ -1062,6 +1068,11 @@ impl<'a> ProllyNodeRef<'a> {
             entries_start,
             entries_end,
         })
+    }
+
+    /// Copy this node into an owned [`ProllyNode`].
+    pub(crate) fn to_node(self) -> ProllyNode {
+        own_validated_node(&self)
     }
 
     /// Return the node's [`MapKind`].
