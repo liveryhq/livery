@@ -30,8 +30,9 @@ until it is retired.
    source.
 3. **Cuts match `fastcdc::v2020` at `Normalization::Level2`** for every size the crate
    accepts and we accept.
-4. **Old recipes stay readable.** Reading never runs the chunker. A flat recipe written by
-   `0.1.0` still reads, sweeps, syncs and checks out.
+4. **Reading never runs the chunker.** A reader accepts any nesting of recipes that
+   `spec/recipe.md` allows, whatever rule grouped them. No store with files chunked by
+   `0.1.0` exists, so nothing is kept for one.
 5. **One file, one digest.** The same bytes at the same chunk sizes give the same root
    recipe, whatever the read size of the stream, the state of the store or the platform.
 6. **Memory stays bounded.** Ingest of one file uses memory that does not grow with the
@@ -225,12 +226,33 @@ Depends on: Phase 2
   have written it hours before.
 - **2027-01-01:** The space of single chunks comes back with `compact`. A sweep alone freed
   the loose ones before. `spec/layout.md` states it.
+- **2027-01-01, Willem:** No store written by `0.1.0` exists, so reading one is not a
+  requirement and needs no test.
+- **2027-01-01:** The default sizes stay 16, 64 and 256 KiB. Eight series of public files
+  were measured at average sizes from 8 KiB to 1 MiB, always with a quarter of the average
+  as minimum and four times the average as maximum: 20 versions of kernel source, Node,
+  Rust stable and nightly, torch, uv, a SQLite file edited in place, and Wikipedia text.
+  Stored size counts zstd level 3, recipes and index rows. The table gives it relative to
+  64 KiB, as a geometric mean over the series.
+
+  | Average size | 16 KiB | 32 KiB | 64 KiB | 128 KiB | 256 KiB |
+  | --- | --- | --- | --- | --- | --- |
+  | All versions | 106.6% | 102.3% | 100% | 97.5% | 96.9% |
+  | Versions after the first | 92.8% | 95.7% | 100% | 103.3% | 107.3% |
+  | SQLite, versions after the first | 71% | 80% | 100% | 132% | 177% |
+  | torch, versions after the first | 132% | 115% | 100% | 89% | 83% |
+
+  Small chunks find more repeats, and large chunks compress better. No size wins both, and
+  the neighbours of 64 KiB are within 5% of it on average. Other ratios of minimum and
+  maximum to the average were not measured.
 
 ## Open
 
-1. **Default sizes (Owner: Willem):** 16, 64 and 256 KiB come from before these fixes. A
-   run over larger public files decides whether they stay, before the format is frozen.
-2. **Chunks fetched by themselves (Owner: Willem):** a read that misses one chunk fetches
-   it and stores it alone: a loose file above `pack_threshold`, otherwise a pack with one
-   object. Reading a large file from a source this way makes many small files until the
-   next `compact`. A fetch that knows its recipe can collect the chunks in a batch.
+1. **Chunks fetched by themselves (Owner: Willem):** a checkout or read that misses chunks
+   fetches them one at a time and stores each alone: a loose file above `pack_threshold`,
+   otherwise a pack with one object. Each one takes a lease, the seal lock and an index
+   update. A 64 MiB file checked out through a folder source takes 18.6 s and leaves 1,035
+   files in `objects/` at the default durability (1.0 s with durability `os`). `compact`
+   then leaves 743, because it does not pack loose files. The same file through one
+   exported pack takes 0.7 s and leaves 2 files. The proposed fix: a checkout collects the
+   missing chunks of a recipe in a `PackStage` and publishes them together.
