@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0] - 2027-01-01
+
+### Added
+
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+
+### Fixed
+
+- Stop plans, generation and queue ticks repeating discovery and file reads by @willemkokke
+
 ## [0.7.1] - 2026-12-31
 
 ### Added
