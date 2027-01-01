@@ -1732,6 +1732,38 @@ def put_record(
                 f" request run, not a {run.event or 'local'} run of"
                 f" {run.head_ref or 'no branch'}"
             )
+    # One listing answers the record's read, its kept rows' read and the write.
+    with git.remote_snapshot(state_store(root), fetch=(record_ref(leg, base),)):
+        return _replace_record(
+            root,
+            run,
+            leg=leg,
+            fresh=fresh,
+            remove=remove,
+            base=base,
+            held=held,
+            now=now,
+            numbered_like=numbered_like,
+            run_contexts=run_contexts,
+            rollups=rollups,
+        )
+
+
+def _replace_record(
+    root: Path,
+    run: RunContext,
+    *,
+    leg: str,
+    fresh: Mapping[str, Unit],
+    remove: Iterable[str],
+    base: str,
+    held: Record | None,
+    now: datetime | None,
+    numbered_like: Mapping[str, Unit] | None,
+    run_contexts: Mapping[str, Mapping[str, Collection[str]]] | None,
+    rollups: Mapping[str, Rollup] | None,
+) -> str:
+    """Write what `put_record` was given, once the run is allowed to write it."""
     current = held if held is not None else recorded(root, leg=leg, base=base)
     if current.failed:
         return (

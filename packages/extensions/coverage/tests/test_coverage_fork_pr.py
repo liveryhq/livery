@@ -8,19 +8,14 @@ from pathlib import Path
 import pytest
 
 from extensions_coverage_meter import part, stored_unit
-from extensions_coverage_seeds import (  # noqa: F401
-    Seeds,
-    _seed_home,
-    pushed,
-    seed_copier,
-)
-from extensions_coverage_workspace import counting_spawns
+from extensions_coverage_seeds import pushed
 from livery import git
 from livery.extensions.coverage import _floors as coverage_floors
 from livery.extensions.coverage import _marks as coverage_marks
 from livery.extensions.coverage import _record as coverage_record
 from livery.extensions.coverage import _union as coverage_union
 from livery.footman import Failed
+from livery.git.testing import counting_spawns, seeded
 from livery.workshop import _ci_context, _metrics
 from livery.workshop._packages import Edge, Package
 
@@ -89,11 +84,11 @@ def _packages(root: Path) -> tuple[Package, Package]:
 
 
 def test_fork_pr_unions_main_record_with_leg_artifact_and_judges_floors_read_only(
-    seeds: Seeds,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    work = seeds("cov-fork", _build) / "work"
+    work = seeded(_build, tmp_path) / "work"
     base, top = _packages(work)
     packages = (base, top)
     head = _git(work, "rev-parse", "HEAD").strip()

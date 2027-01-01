@@ -10,6 +10,7 @@ import pytest
 from extensions_coverage_meter import write_run_file
 from livery import git
 from livery.extensions.coverage import _union as coverage_union
+from livery.git.testing import seeded
 from livery.workshop import (
     RunContext,
     discover_packages,
@@ -19,17 +20,14 @@ from livery.workshop import (
 from livery.workshop._shard import write_plan_meta
 
 
-def _make_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
-    bare = tmp_path / "origin.git"
+def _build_repo(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
-    git.run(work, "config", "user.name", "Test User")
-    git.run(work, "config", "user.email", "test@example.com")
-    git.run(work, "config", "commit.gpgsign", "false")
     git.run(work, "remote", "add", "origin", str(bare))
 
     (work / "workshop.toml").write_text(
@@ -60,8 +58,11 @@ def _make_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
-    store = dataclasses.replace(state_store(work), in_ci=True)
-    return work, store
+
+
+def _make_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    work = seeded(_build_repo, tmp_path) / "work"
+    return work, dataclasses.replace(state_store(work), in_ci=True)
 
 
 @pytest.mark.parametrize(

@@ -1348,7 +1348,7 @@ def test_the_assembler_brings_every_legs_trace_in_one_fetch(
     from typing import cast
 
     from livery.forge import Repository
-    from workshop_spawns import counting_spawns
+    from livery.git.testing import counting_spawns
 
     began = "2026-09-27T10:00:00Z"
     for leg in ("check", "docs", "gate"):

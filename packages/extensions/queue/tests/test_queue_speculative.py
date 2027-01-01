@@ -40,6 +40,7 @@ from livery.forge import (
     Repository,
 )
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop._governance import (
     collect_extension_governance,
     resolve_governance_rules,
@@ -140,13 +141,12 @@ def _push_batch_to_fake(
     return _on_push
 
 
-def _init_git_repo_with_remote(tmp_path: Path) -> tuple[Path, Path]:
-    """Create a bare origin repository and local clone seeded with main."""
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    bare = tmp_path / "origin.git"
-    work = tmp_path / "work"
-    git.run(tmp_path, "init", "--bare", "--initial-branch=main", str(bare))
-    git.run(tmp_path, "clone", str(bare), str(work))
+def _build_git_repo_with_remote(base: Path) -> None:
+    base.mkdir(parents=True, exist_ok=True)
+    bare = base / "origin.git"
+    work = base / "work"
+    git.run(base, "init", "--bare", "--initial-branch=main", str(bare))
+    git.run(base, "clone", str(bare), str(work))
     git.run(work, "config", "user.name", "Test Bot")
     git.run(work, "config", "user.email", "test@livery.invalid")
     git.run(work, "config", "commit.gpgsign", "false")
@@ -154,6 +154,13 @@ def _init_git_repo_with_remote(tmp_path: Path) -> tuple[Path, Path]:
     git.run(work, "add", "README.md")
     git.run(work, "commit", "-m", "chore: seed")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_git_repo_with_remote(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a bare origin repository and local clone seeded with main."""
+    seeded(_build_git_repo_with_remote, tmp_path)
+    bare = tmp_path / "origin.git"
+    work = tmp_path / "work"
     return bare, work
 
 

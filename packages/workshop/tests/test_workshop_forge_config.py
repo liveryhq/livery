@@ -10,6 +10,7 @@ import pytest
 
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop._ci_generate import (
     _job_enabled,
     disabled_deploy_jobs,
@@ -37,6 +38,18 @@ from livery.workshop._fragment_engine import (
 from livery.workshop._triggers import Job
 
 
+def _build_repo(base: Path) -> None:
+    subprocess.run(
+        ["git", "init", "-q", "--initial-branch=main", "."], cwd=base, check=True
+    )
+    for key, value in (
+        ("user.name", "Test"),
+        ("user.email", "t@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ):
+        subprocess.run(["git", "config", key, value], cwd=base, check=True)
+
+
 def _init_repo(
     path: Path,
     *,
@@ -44,18 +57,7 @@ def _init_repo(
     upstream: str = "",
     contract: str = '[workspace]\nname = "demo"\nextensions = ["python"]\n',
 ) -> Path:
-    path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["git", "init", "-q", "--initial-branch=main", str(path)], check=True
-    )
-    subprocess.run(["git", "-C", str(path), "config", "user.name", "Test"], check=True)
-    subprocess.run(
-        ["git", "-C", str(path), "config", "user.email", "t@example.invalid"],
-        check=True,
-    )
-    subprocess.run(
-        ["git", "-C", str(path), "config", "commit.gpgsign", "false"], check=True
-    )
+    seeded(_build_repo, path)
     if origin:
         subprocess.run(
             ["git", "-C", str(path), "remote", "add", "origin", origin], check=True
@@ -75,22 +77,8 @@ def _seed_cache_git(
     config_toml: str,
 ) -> tuple[Path, str]:
     repo_dir = cache_root.joinpath(qualifier, *owner.split("/"), "workshop-config")
-    repo_dir.mkdir(parents=True, exist_ok=True)
     if not (repo_dir / ".git").exists():
-        subprocess.run(
-            ["git", "init", "-q", "--initial-branch=main", str(repo_dir)], check=True
-        )
-        subprocess.run(
-            ["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True
-        )
-        subprocess.run(
-            ["git", "-C", str(repo_dir), "config", "user.email", "t@example.invalid"],
-            check=True,
-        )
-        subprocess.run(
-            ["git", "-C", str(repo_dir), "config", "commit.gpgsign", "false"],
-            check=True,
-        )
+        seeded(_build_repo, repo_dir)
     (repo_dir / CONFIG_FILE).write_text(config_toml, encoding="utf-8")
     subprocess.run(["git", "-C", str(repo_dir), "add", CONFIG_FILE], check=True)
     subprocess.run(

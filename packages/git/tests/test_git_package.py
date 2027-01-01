@@ -25,6 +25,7 @@ def test_the_public_surface_is_every_function_of_the_root() -> None:
         and getattr(value, "__module__", "") == module.__name__
     }
     constants = {
+        "testing",
         "__version__",
         "FETCHED",
         "WHOLE",

@@ -15,6 +15,7 @@ from livery import git
 from livery.footman import Failed
 from livery.forge import Conclusion, Repository, Run
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop._ci_context import state_store
 from livery.workshop._declaration import Declaration
 from livery.workshop_e2e import _e2e, _e2e_rows
@@ -1674,11 +1675,10 @@ def test_the_loop_refuses_a_branch_whose_release_verb_is_the_train(
     _e2e.require_dev_branch(root)
 
 
-def _main_repo(tmp_path: Path) -> Path:
-    """A seeded repository on main, as an audit's checkout stands."""
+def _build_main_repo(base: Path) -> None:
     import subprocess
 
-    root = tmp_path / "driver"
+    root = base / "driver"
     root.mkdir()
 
     def git(*args: str) -> None:
@@ -1693,6 +1693,12 @@ def _main_repo(tmp_path: Path) -> Path:
     (root / "seed.txt").write_text("x\n")
     git("add", "-A")
     git("commit", "-qm", "chore: seed")
+
+
+def _main_repo(tmp_path: Path) -> Path:
+    """A seeded repository on main, as an audit's checkout stands."""
+    seeded(_build_main_repo, tmp_path)
+    root = tmp_path / "driver"
     return root
 
 

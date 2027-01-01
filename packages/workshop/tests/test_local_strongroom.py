@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from livery import git
+from livery.git.testing import seeded
 from livery.workshop import _proved
 from livery.workshop._local_strongroom import (
     ProofStore,
@@ -36,15 +37,19 @@ def _git(cwd: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
+def _build_repo(base: Path) -> None:
+    base.mkdir(parents=True, exist_ok=True)
+    _git(base, "init", "-q", "-b", "main")
+    _git(base, "config", "user.name", "Test User")
+    _git(base, "config", "user.email", "test@example.com")
+    _git(base, "config", "commit.gpgsign", "false")
+    (base / "README.md").write_text("hello\n", encoding="utf-8")
+    _git(base, "add", "README.md")
+    _git(base, "commit", "-q", "-m", "init")
+
+
 def _init_repo(path: Path) -> Path:
-    path.mkdir(parents=True, exist_ok=True)
-    _git(path, "init", "-q", "-b", "main")
-    _git(path, "config", "user.name", "Test User")
-    _git(path, "config", "user.email", "test@example.com")
-    _git(path, "config", "commit.gpgsign", "false")
-    (path / "README.md").write_text("hello\n", encoding="utf-8")
-    _git(path, "add", "README.md")
-    _git(path, "commit", "-q", "-m", "init")
+    seeded(_build_repo, path)
     return path
 
 

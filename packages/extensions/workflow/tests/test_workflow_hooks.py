@@ -12,6 +12,7 @@ from livery.extensions.workflow import _hooks
 from livery.footman import Failed
 from livery.forge import ForgeError
 from livery.forge.testing import FakeForge
+from livery.git.testing import seeded
 from livery.workshop import ChangeRequest
 
 
@@ -21,9 +22,9 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _repo_rig(tmp_path: Path) -> tuple[Path, Path, FakeForge]:
-    bare = tmp_path / "origin.git"
-    root = tmp_path / "ws"
+def _build_repo_rig(base: Path) -> None:
+    bare = base / "origin.git"
+    root = base / "ws"
     subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
     subprocess.run(["git", "clone", "-q", str(bare), str(root)], check=True)
     _git(root, "config", "user.name", "Tester")
@@ -35,6 +36,11 @@ def _repo_rig(tmp_path: Path) -> tuple[Path, Path, FakeForge]:
     _git(root, "commit", "-q", "-m", "chore: seed")
     _git(root, "push", "-q", "-u", "origin", "main")
 
+
+def _repo_rig(tmp_path: Path) -> tuple[Path, Path, FakeForge]:
+    seeded(_build_repo_rig, tmp_path)
+    bare = tmp_path / "origin.git"
+    root = tmp_path / "ws"
     fake = FakeForge()
     fake.create_repo("acme", "ws", private=False)
     fake.push("acme", "ws", "main", sha=_git(root, "rev-parse", "HEAD"))

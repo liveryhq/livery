@@ -133,9 +133,14 @@ def unchanged_since_release(root: Path, package: Package) -> str:
     the derivation then answers the released version back. Empty for a
     package with unreleased changes, or one with no release yet.
     """
+    released, derived = _released_and_derived(root, package)
+    return released if derived == released else ""
+
+
+def _released_and_derived(root: Path, package: Package) -> tuple[str, str]:
+    """*package*'s released version, empty before its first, and the one earned now."""
     released = latest_released(git.tags(root)).get(package.path, "")
-    derived = derive_version(root, package, released=released)
-    return released if released and derived == released else ""
+    return released, derive_version(root, package, released=released)
 
 
 def dev_version(root: Path, package: Package, *, stamp: str = "") -> str:
@@ -159,9 +164,8 @@ def dev_version(root: Path, package: Package, *, stamp: str = "") -> str:
     leading zero, so a short sha such as ``0442877`` would read back
     as another commit's.
     """
-    released = unchanged_since_release(root, package)
-    derived = derive_version(root, package)
-    if released:
+    released, derived = _released_and_derived(root, package)
+    if derived == released:
         fail(
             f"nothing unreleased touches {package.name}: a dev build here"
             f" would carry the released code under {released}.dev<N>, which"

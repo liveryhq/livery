@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from livery.footman import Failed
+from livery.git.testing import seeded
 from livery.workshop._fragment_engine import Output, apply_untracked, tracked_local
 from livery.workshop._sync import stale_locks
 
@@ -19,8 +20,8 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True)
 
 
-def _repository(tmp_path: Path) -> Path:
-    root = tmp_path / "ws"
+def _build_repository(base: Path) -> None:
+    root = base / "ws"
     root.mkdir()
     _git(root, "init", "-q", "--initial-branch=main")
     (root / "local").mkdir()
@@ -28,6 +29,11 @@ def _repository(tmp_path: Path) -> Path:
     (root / "committed.txt").write_text("committed\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "seed")
+
+
+def _repository(tmp_path: Path) -> Path:
+    seeded(_build_repository, tmp_path)
+    root = tmp_path / "ws"
     return root
 
 
