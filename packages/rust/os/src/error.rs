@@ -3,10 +3,10 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Convenience result alias for [`livery-os`](crate) operations.
+/// The result of an operation in this crate.
 pub type Result<T> = std::result::Result<T, OsError>;
 
-/// Structured error returned by [`livery-os`](crate) primitives.
+/// The error every operation in this crate returns.
 ///
 /// [`OsError::code`] returns a closed `snake_case` machine-readable error code mapping
 /// 1:1 to every variant, [`OsError::io_error`] exposes any underlying [`std::io::Error`],
@@ -76,7 +76,7 @@ pub enum OsError {
         /// Static explanation of why the token was rejected.
         reason: &'static str,
     },
-    /// Host key, platform, architecture, or Linux libc could not be mapped to Livery's 8 hosts.
+    /// Host key, platform, architecture, or Linux libc is not one of the supported [`Host`](crate::Host)s.
     UnsupportedHost {
         /// Descriptive diagnostic of the unrecognised host metadata.
         detail: String,

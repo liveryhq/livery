@@ -1,5 +1,4 @@
-//! Canonical Livery 8-host classification and `<PREFIX>_DATA_DIR` / platform directory
-//! discovery matching `footman` and `toolroom`.
+//! Platform names such as `linux-x64`, and the user's data, cache and config directories.
 
 use std::env;
 use std::fmt;
@@ -8,7 +7,7 @@ use std::str::FromStr;
 
 use crate::error::{OsError, Result};
 
-/// Operating system family in Livery's closed host model.
+/// Operating system of a [`Host`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Platform {
     /// Linux (`glibc` or `musl`).
@@ -37,7 +36,7 @@ impl fmt::Display for Platform {
     }
 }
 
-/// CPU architecture in Livery's closed host model.
+/// CPU architecture of a [`Host`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Arch {
     /// 64-bit ARM (`aarch64` / `arm64`).
@@ -89,7 +88,10 @@ impl fmt::Display for LinuxLibc {
     }
 }
 
-/// Closed set of eight canonical Livery host keys in ASCII-sorted order.
+/// A supported combination of operating system, CPU architecture and, on Linux, C library.
+///
+/// Each has a short name such as `linux-x64`, useful in file names and download URLs.
+/// Variants are in the alphabetical order of those names.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Host {
     /// `linux-arm64` (`aarch64` Linux with `glibc`).
@@ -110,7 +112,7 @@ pub enum Host {
     WindowsX64,
 }
 
-/// All eight canonical Livery host keys in ASCII-sorted order.
+/// All eight hosts, in the alphabetical order of their names.
 pub const ALL_HOSTS: [Host; 8] = [
     Host::LinuxArm64,
     Host::LinuxArm64Musl,
@@ -122,7 +124,7 @@ pub const ALL_HOSTS: [Host; 8] = [
     Host::WindowsX64,
 ];
 
-/// Six standard default Livery host keys locked when `[toolroom] hosts` is omitted.
+/// The six hosts most projects support: every [`Host`] except the two `musl` ones.
 pub const DEFAULT_HOSTS: [Host; 6] = [
     Host::LinuxArm64,
     Host::LinuxX64,
@@ -143,7 +145,7 @@ const GLIBC_LOADERS_ARM64: &[&str] = &[
 ];
 
 impl Host {
-    /// Return the canonical Livery host key string (for example `"macos-arm64"`).
+    /// Return the host's name (for example `"macos-arm64"`).
     #[inline]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -158,7 +160,7 @@ impl Host {
         }
     }
 
-    /// Parse one of the eight canonical Livery host strings without allocating on failure.
+    /// Parse one of the eight host names without allocating on failure.
     #[inline]
     pub(crate) fn parse_opt(raw: &str) -> Option<Self> {
         match raw {
@@ -174,7 +176,7 @@ impl Host {
         }
     }
 
-    /// Parse one of the eight canonical Livery host strings.
+    /// Parse one of the eight host names.
     pub fn parse(raw: &str) -> Result<Self> {
         match Self::parse_opt(raw) {
             Some(host) => Ok(host),
@@ -312,7 +314,7 @@ impl Host {
     }
 
     /// Detect the current runtime [`Host`], honoring `<PREFIX>_HOST` when `env_prefix`
-    /// is provided (for example `Some("TOOLROOM")` reads `TOOLROOM_HOST`).
+    /// is provided (for example `Some("MYAPP")` reads `MYAPP_HOST`).
     pub fn detect_with_override(env_prefix: Option<&str>) -> Result<Self> {
         detect_host_with(
             env_prefix,
@@ -474,10 +476,9 @@ impl fmt::Display for DirKind {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DirLayout {
     /// Native OS conventions on macOS (`~/Library/...`) and Windows (`%LOCALAPPDATA%` /
-    /// `%APPDATA%`), and XDG on Linux (`toolroom` convention).
+    /// `%APPDATA%`), and XDG on Linux.
     Platform,
-    /// XDG environment variables and dotfile defaults across all platforms (`footman`
-    /// convention).
+    /// XDG environment variables and dotfile defaults on every platform.
     Xdg,
 }
 

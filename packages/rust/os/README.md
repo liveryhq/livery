@@ -1,94 +1,106 @@
 # livery-os
 
-Narrow cross-platform OS and filesystem foundation primitives for the Livery ecosystem.
+File and process operations that behave the same on Linux, macOS and Windows: replacing
+files safely, copying trees cheaply, locking between processes, and finding the right
+directory for your application's data.
 
-`livery-os` sits alongside `livery-cbor` and strictly below `livery-strongroom`,
-`livery-toolroom`, `livery-footman`, `tally`, and `paddock`. It depends only on minimal
-platform syscall bindings (`libc` on POSIX and `windows-sys` on Windows) with zero
-crypto, HTTP, serialization, or async runtime dependencies.
+The standard library gives you the basic calls. Using them correctly on three systems
+is the hard part: a crash halfway through a write leaves a broken file, Windows refuses
+to replace a file that a virus scanner has open, and a lock file left by a dead process
+blocks everyone. This crate handles those cases.
 
-## Capabilities
+## When to use it
 
-- **Atomic file and directory replacement:** Same-filesystem sibling `.part` staging
-  (`AtomicFile`, `AtomicDir`, `atomic_write`, `atomic_write_if_absent` using native
-  non-overwriting rename with `hard_link` and `O_EXCL` fallback), permission
-  preservation, 255-byte-safe staging names, explicit durability (`Durability::Os` vs
-  `Durability::Full` with macOS `F_FULLFSYNC` + plain `fsync` fallback, recursive
-  staged-tree sync, and Unix parent-directory sync), `sync_file`, and Windows
-  POSIX-semantics atomic replacement (`replace_atomic`, `read_bytes_retry`,
-  `unlink_retry`).
-- **Shared handles and lock-free random-offset reads:** `open_readonly_shared`
-  (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` on Windows) paired with
-  `read_at` and `read_exact_at` (`FileExt::read_at` on Unix, `FileExt::seek_read` on
-  Windows) so multi-threaded pack readers never block atomic renames or store sweeps.
-- **Four-tier CoW and hardlink materialisation:** `clone_file` and `clone_tree`
-  accepting `CloneMode` (`ReadOnly`, `ReadOnlyExecutable`, `Writable`) and returning the
-  `MadeRung` achieved (`Clone`, `Hardlink`, `Copy`) across macOS APFS `clonefile`
-  (single file and whole directory), Linux `ioctl(FICLONE)`, Windows ReFS
-  `FSCTL_DUPLICATE_EXTENTS_TO_FILE`, `std::fs::hard_link`, and staged buffered byte copy,
-  backed by a process-wide lock-free per-mount capability cache.
-- **Sealed read-only trees and safe teardown (`#2429`):** `seal_readonly` (`0o444`/`0o555`
-  files and bottom-up `0o555` directories on POSIX; `FILE_ATTRIBUTE_READONLY` on Windows)
-  and `remove_sealed_all` (restoring directory owner-write permissions top-down before
-  unlinking while preserving sealed permissions on surviving store-blob hardlinks across
-  both POSIX and Windows NTFS).
-- **Kernel lockfiles and PID-reuse-safe liveness (`#1200`):** `process_alive` and
-  `process_start_time` across macOS (`proc_pidinfo` `PROC_PIDTBSDINFO` detecting unreaped
-  zombies), Linux (`/proc/<pid>/stat` field 22 `starttime` after the last `')'`), and
-  Windows (`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetExitCodeProcess` +
-  `GetProcessTimes`), paired with `LockFile` and `LockOptions` (`std::fs::File::try_lock`
-  exclusive kernel file locks with Unix inode-identity verification, diagnostic
-  `LIVERY-LOCK-1` owner records, and automatic kernel release on process exit).
-- **Canonical 8-host and user-dir discovery:** Closed Livery 8-host detection (`Host`,
-  `Platform`, `Arch`, `LinuxLibc`, `ALL_HOSTS`, `DEFAULT_HOSTS`, including runtime `glibc`
-  loader probing for static-`musl` binaries on `glibc` Linux hosts) and `user_dir`
-  (`DirKind::Data | Cache | Config`, `DirLayout::Platform | Xdg`) honoring `<PREFIX>_*_DIR`
-  overrides across `toolroom` and `footman`.
-- **Polite background worker priority:** `set_background_qos()` using macOS
-  `QOS_CLASS_UTILITY`, Linux `setpriority` + best-effort `ioprio_set`, and Windows
-  `BELOW_NORMAL_PRIORITY_CLASS`.
-- **Kani-verified 20-byte RFC 3339 UTC timestamps:** `UtcTimestamp` validating and
-  converting exact 20-byte `YYYY-MM-DDTHH:MM:SSZ` timestamps across `0000..=9999` with an
-  order-preserving bijection onto Unix epoch seconds
-  (`UtcTimestamp::MIN_UNIX_SECS ..= UtcTimestamp::MAX_UNIX_SECS`).
+It fits command-line tools, build systems, package managers and caches that need to:
 
-## Structured errors and formal verification
+- **replace a file without readers ever seeing half of it**
+- **copy large directories quickly**, sharing disk space where the filesystem allows it
+- **let only one process at a time do something**, even if that process crashes
+- **protect files from accidental edits**, and still be able to delete them later
 
-`OsError` is `#[non_exhaustive]` with a closed `snake_case` `OsError::code()` contract
-and `OsError::io_error()` preserving the underlying `std::io::Error`.
+It is the wrong tool for async file access, for watching files, or for platforms other
+than the three above. It doesn't build for WebAssembly.
 
-`src/lib.rs` embeds eleven `#[cfg(kani)]` bounded model-checking proofs verified by
-`fm lint.kani`:
+## Install
 
-- `proof_retry_backoff_bounds_and_monotonicity`: overflow-free monotonicity and clamping
-  of the `1.5x` retry backoff across all `u64` inputs and bounded `0..=8` attempt steps
-  (`#[kani::unwind(10)]`).
-- `proof_truncate_utf8_bound_char_boundary`: UTF-8 staging filename truncation never
-  exceeds `max_bytes` or `s.len()` and always lands on a valid character boundary across
-  symbolic multi-byte strings (`#[kani::unwind(6)]`).
-- `proof_host_classification_bijection`: canonical ASCII ordering of `ALL_HOSTS` and
-  exact host string / parts classification bijection across all eight Livery hosts
-  (`#[kani::unwind(20)]`).
-- `proof_posix_pid_guard`: POSIX PID validation accepts strictly `1..=i32::MAX as u32` and
-  never emits `0` or a negative process-group `pid_t` across all `u32` inputs.
-- `proof_clone_cache_soundness`: per-mount CoW capability cache starts empty for every
-  `u64` device ID (including `0` and `u64::MAX`), records two insertions (including hash
-  collisions) losslessly, and never aliases any third distinct device ID
-  (`#[kani::unwind(6)]`).
-- `proof_linux_proc_stat_parser`: `/proc/<pid>/stat` parser never panics on arbitrary
-  symbolic 6-byte slices and recovers the exact symbolic 2-digit `starttime` across
-  arbitrary 3-byte adversarial `(comm)` names (`#[kani::unwind(52)]`).
-- `proof_lock_record_roundtrip_and_validation`: `LIVERY-LOCK-1` diagnostic record codec
-  rejects `pid == 0` and empty tokens, never panics on arbitrary symbolic 8-byte slices,
-  and round-trips `u8`-widened numeric fields (`0..=255`) and arbitrary binary owner
-  tokens (`0..=3` bytes) losslessly (`#[kani::unwind(16)]`).
-- `proof_utc_timestamp_unix_secs_and_era_split`: Euclidean `(days_since_0000, sod)` and
-  `(era, doe)` splits form exact bijections over `MIN_UNIX_SECS ..= MAX_UNIX_SECS` across
-  all `2^64` `i64` inputs.
-- `proof_utc_timestamp_civil_and_hms_bijection`: Howard Hinnant civil-date and `HH:MM:SS`
-  conversions form exact 1:1 bijections across `0000..=9999` and `0..86,400`.
-- `proof_utc_timestamp_order_isomorphism`: bytewise lexicographic order on `[u8; 20]` is
-  identical to chronological order on `i64` Unix epoch seconds (`#[kani::unwind(22)]`).
-- `proof_utc_timestamp_parse_bijection_and_no_panic`: `UtcTimestamp::from_bytes` rejects
-  every non-20-byte slice, never panics across all `2^160` 20-byte inputs, and round-trips
-  1:1 through `UtcTimestamp` formatting and `to_unix_secs`.
+```toml
+[dependencies]
+livery-os = "0.1"
+```
+
+## Example
+
+Take a lock, write a file safely and make a cheap copy of it:
+
+```rust,no_run
+use livery_os::{
+    CloneMode, Durability, LockFile, LockOptions, atomic_write, clone_file,
+};
+
+fn main() -> livery_os::Result<()> {
+    // Waits up to five seconds if another process has the lock.
+    let lock = LockFile::acquire("cache/.lock", &LockOptions::default())?;
+
+    // Readers see the old file or the new one, never a partial write.
+    atomic_write("cache/data.bin", b"contents", Durability::Os)?;
+
+    // Shares disk blocks if the filesystem can, and copies the bytes if not.
+    let how = clone_file("cache/data.bin", "work/data.bin", CloneMode::Writable)?;
+    println!("made the copy by {how}");
+
+    lock.release()?;
+    Ok(())
+}
+```
+
+## What is in it
+
+| You want to | Use |
+| --- | --- |
+| Replace a file in one step | `atomic_write`, or `AtomicFile` to write it in pieces |
+| Create a file only if it isn't there | `atomic_write_if_absent` |
+| Fill a directory, then publish it | `AtomicDir` |
+| Copy a file or directory tree cheaply | `clone_file`, `clone_tree` |
+| Make files read-only, and delete them later | `seal_readonly`, `remove_sealed_all` |
+| Allow one process at a time | `LockFile` |
+| Check whether a process is still the same one | `process_alive`, `process_start_time` |
+| Read parts of a file from several threads | `open_readonly_shared`, `read_exact_at` |
+| Find the data, cache or config directory | `user_dir` |
+| Name the current platform, such as `linux-x64` | `Host` |
+| Run background work at low priority | `set_background_qos` |
+| Store UTC times as text that sorts by time | `UtcTimestamp` |
+
+## Choosing the options
+
+**Durability.** `Durability::Os` protects against your program crashing. After a power
+cut, recent writes may be missing or damaged. `Durability::Full` also waits until the data is
+on the disk, which is much slower. Use it for data you cannot recreate.
+
+**Copies.** `CloneMode::Writable` gives you a file you can edit without affecting the
+original. `CloneMode::ReadOnly` may use a hard link, where both names are the same file
+on disk, so only use it for files nobody will change. The returned `MadeRung` says
+which method was used.
+
+**Directories.** `DirLayout::Platform` follows each system's own convention, such as
+`~/Library/Application Support` on macOS. `DirLayout::Xdg` uses `~/.local/share`,
+`~/.cache` and `~/.config` everywhere.
+
+## Good to know
+
+- Replacing a file is one step. Replacing an existing directory with
+  `AtomicDir::commit_replace` takes two, so for a moment the directory is missing.
+- `atomic_write` creates missing parent directories, and keeps the permissions of the
+  file it replaces. If the path is a symbolic link, the link itself is replaced.
+- The operating system releases a lock when its process ends, however it ends. The lock
+  file stays on disk, and that is normal: don't delete it.
+- `clone_file` and `clone_tree` refuse a destination that already exists.
+- `set_background_qos` affects the current thread on Linux and macOS, and the whole
+  process on Windows.
+- `OsError::code` returns a fixed name for each kind of error, and `OsError::io_error`
+  gives the original `std::io::Error` if there is one.
+- The only dependencies are `libc` on Unix and `windows-sys` on Windows. The crate uses
+  `unsafe` for system calls, and each use has a comment saying why it is sound.
+
+## License
+
+MIT or Apache-2.0, at your option.

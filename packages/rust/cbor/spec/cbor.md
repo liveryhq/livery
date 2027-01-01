@@ -2,11 +2,10 @@
 
 One value has one encoding. The encoding is RFC 8949 CBOR under its
 core deterministic encoding requirements (section 4.2.1), restricted
-to the values below. Every structured object the store hashes, and
-every envelope the fabric hashes, is encoded this way and named by the
-digest of the result. A decoder refuses every byte sequence that is
-not the deterministic encoding of a value in the subset, because a
-lenient decoder turns two byte sequences into one value, and one value
+to the values below. This makes the encoding fit for data that is
+hashed, signed or named by its digest. A decoder refuses every byte
+sequence that is not the deterministic encoding of a value in the
+subset, because a lenient decoder turns two byte sequences into one value, and one value
 with two byte sequences is one object with two names.
 
 Vectors: `vectors/cbor.json`.
@@ -80,9 +79,6 @@ and a producer must decide at its boundary:
 - A NaN carries a payload nowhere but in this encoding's refusal: a
   producer that emits any NaN encodes `f97e00`, and a consumer that
   needs a payload has no place to put it.
-
-The store's own formats carry integers only, so none of the three
-reaches them.
 
 ## CDDL
 
