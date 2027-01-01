@@ -20,9 +20,8 @@ strictly self-contained (`flags == 0`); on-disk `.pack` readers reject
 `flags != 0` with `FormatError(code="unsupported_flags")`.
 
 An entry with encoding `2` or `3` names its base by `ref_digest`, and the base
-can name a base of its own. A chain has at most `16` references
-(`MAX_PACK_REF_DEPTH`). Writers store the next object whole, and readers refuse
-a longer chain with `FormatError(code="max_depth")`.
+can name a base of its own. A chain has at most `16` references.
+Writers store the next object whole, and readers refuse a longer chain with `FormatError(code="max_depth")`.
 
 ## `.idx` (`SRPIDX\x00\x01`)
 
@@ -80,7 +79,7 @@ CRC-32C uses the reflected Castagnoli polynomial `0x82F63B78`.
     `32 MiB` `wasm32`, streaming output up to `plain_size + 1` without trusting
     unverified `plain_size` for initial allocation), content digests, tombstones
     (refusing erased digests with `ErasedObject`), and structured CBOR encodings
-    when `kind_hint == KIND_HINT_STRUCTURED`, streaming landed entries without
+    when `kind_hint == 1`, streaming landed entries without
     holding the entire decompressed pack in RAM and updating `index/dag`
     synchronously when `SRV1` versions land.
   - Decodes each base together with everything that depends on it before the next

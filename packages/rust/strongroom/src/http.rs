@@ -17,9 +17,9 @@ use crate::tier::{
 };
 
 /// Maximum number of HTTP redirects followed before refusing the chain (`5`).
-pub const MAX_HTTP_REDIRECTS: usize = 5;
+pub(crate) const MAX_HTTP_REDIRECTS: usize = 5;
 /// Default connect and transfer timeout (`10` seconds) for [`HttpTier`].
-pub const DEFAULT_HTTP_TIER_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const DEFAULT_HTTP_TIER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Times that one request is sent before its failure is reported.
 const MAX_ATTEMPTS: u32 = 3;
@@ -136,34 +136,6 @@ fn is_policy_denied_status(status: u16) -> bool {
     matches!(status, 401 | 403 | 451)
 }
 
-/// HTTP request verb accepted by [`fetch_url`].
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum HttpMethod {
-    /// `GET` request.
-    #[default]
-    Get,
-    /// `HEAD` request.
-    Head,
-}
-
-impl HttpMethod {
-    /// Return the uppercase HTTP verb (`"GET"` or `"HEAD"`).
-    #[inline]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Get => "GET",
-            Self::Head => "HEAD",
-        }
-    }
-}
-
-impl fmt::Display for HttpMethod {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 /// Open HTTP `200` response stream returned by [`fetch_url`].
 pub struct FetchedResponse {
     status: u16,
@@ -227,7 +199,7 @@ fn build_agent(connect_timeout: Duration, transfer_timeout: Duration) -> ureq::A
 /// never times out. Connection errors and the statuses `429` and `503` are tried up to three
 /// times in all. Reads from the returned body are not.
 ///
-/// Follows up to [`MAX_HTTP_REDIRECTS`] (`5`) `301`/`302`/`303`/`307`/`308` hops, stripping
+/// Follows up to `5` `301`/`302`/`303`/`307`/`308` hops, stripping
 /// `headers` whenever `(scheme, host, port)` leaves the initial origin. Maps `401`/`403`/`451`
 /// to [`StoreError::PolicyDenied`] and any connection error, redirect loop, or non-`200`
 /// final status to [`StoreError::Unreachable`].
@@ -236,7 +208,6 @@ fn build_agent(connect_timeout: Duration, transfer_timeout: Duration) -> ureq::A
 /// has enough.
 pub fn fetch_url(
     url: &str,
-    method: HttpMethod,
     connect_timeout: Duration,
     transfer_timeout: Duration,
     headers: &[(String, String)],
@@ -246,14 +217,13 @@ pub fn fetch_url(
         message: format!("{url}: {err}"),
     })?;
     let agent = build_agent(connect_timeout, transfer_timeout);
-    with_retries(|| open_url(&agent, url, &initial, method, headers))
+    with_retries(|| open_url(&agent, url, &initial, headers))
 }
 
 fn open_url(
     agent: &ureq::Agent,
     url: &str,
     initial: &ParsedHttpUrl,
-    method: HttpMethod,
     headers: &[(String, String)],
 ) -> AttemptResult<FetchedResponse> {
     let mut chain = vec![url.to_owned()];
@@ -262,10 +232,7 @@ fn open_url(
     loop {
         let active_url = current.format_url();
         let same_origin = current.origin == initial.origin;
-        let mut req = match method {
-            HttpMethod::Get => agent.get(&active_url),
-            HttpMethod::Head => agent.head(&active_url),
-        };
+        let mut req = agent.get(&active_url);
         if same_origin {
             for (k, v) in headers {
                 req = req.header(k, v);

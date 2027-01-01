@@ -11,7 +11,7 @@ use crate::nfc::is_nfc;
 
 /// Maximum UTF-8 byte length of a single directory entry name (before and after `%XX`
 /// escaping).
-pub const NAME_BUDGET: usize = 255;
+pub(crate) const NAME_BUDGET: usize = 255;
 
 /// Filesystem profile governing allowed directory entry names.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -22,7 +22,7 @@ pub enum Profile {
     #[default]
     Portable,
     /// Permissive POSIX profile banning only empty names, `.`, `..`, `/`, NUL, non-NFC,
-    /// and names longer than [`NAME_BUDGET`].
+    /// and names longer than `255` bytes of UTF-8.
     Permissive,
 }
 
@@ -123,7 +123,7 @@ pub(crate) fn is_windows_reserved_name(name: &str) -> bool {
 }
 
 /// Validate a single directory entry name under `profile`.
-pub fn validate_name(name: &str, profile: Profile) -> Result<&str> {
+pub(crate) fn validate_name(name: &str, profile: Profile) -> Result<&str> {
     if name.is_empty() {
         return Err(StoreError::format(
             FormatErrorKind::InvalidName,
@@ -207,7 +207,7 @@ pub fn escape_name_bytes(raw: &[u8], case_collision: bool) -> Result<String> {
 
 /// Escape `name` into a reversible Windows/POSIX-safe uppercase `%XX` form.
 ///
-/// Enforces [`NAME_BUDGET`] (`255` UTF-8 bytes) on the post-escape output.
+/// The escaped name has at most `255` bytes of UTF-8; a longer one is an error.
 pub fn escape_name(name: &str, case_collision: bool) -> Result<String> {
     validate_name(name, Profile::Permissive)?;
     let reserved = is_windows_reserved_name(name);

@@ -19,9 +19,9 @@ use crate::tree::validate_prolly_directory_entry_raw;
 /// 4-byte CBOR magic tag identifying a prolly tree node (`b"SRP1"`).
 pub const MAGIC_PROLLY: &[u8; 4] = b"SRP1";
 /// Maximum internal prolly tree level (`255`).
-pub const MAX_PROLLY_LEVEL: u8 = 255;
+pub(crate) const MAX_PROLLY_LEVEL: u8 = 255;
 /// Default rolling-hash boundary mask (`0x3F`, average fanout `64`).
-pub const DEFAULT_BOUNDARY_MASK: u32 = 0x3F;
+pub(crate) const DEFAULT_BOUNDARY_MASK: u32 = 0x3F;
 
 /// Map kind discriminant (`0..=3`) stored inside every `SRP1` prolly node.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -125,7 +125,7 @@ pub const fn is_prolly_boundary(level: u8, key: &[u8], mask: u32) -> bool {
 
 /// Validate a UTF-8 ref namespace key (`a/b/c`, NFC, no empty, `.`, `..`, or NUL
 /// segments).
-pub fn validate_ref_key(key: &[u8]) -> Result<&str> {
+pub(crate) fn validate_ref_key(key: &[u8]) -> Result<&str> {
     let text = std::str::from_utf8(key).map_err(|err| {
         StoreError::format(
             FormatErrorKind::InvalidUtf8,

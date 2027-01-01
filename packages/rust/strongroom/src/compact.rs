@@ -29,9 +29,9 @@ use crate::sweep::{
 };
 
 /// Default sliding-window width (`4`) for `auto_delta` candidate pairing.
-pub const DEFAULT_DELTA_WINDOW: usize = 4;
+pub(crate) const DEFAULT_DELTA_WINDOW: usize = 4;
 /// Default trained `zstd` dictionary byte budget (`8192`).
-pub const DEFAULT_DICT_SIZE: usize = 8192;
+pub(crate) const DEFAULT_DICT_SIZE: usize = 8192;
 
 /// Configuration options controlling [`Store::compact`](crate::Store::compact).
 ///
@@ -53,11 +53,12 @@ pub struct CompactOptions {
     pub delta_pairs: BTreeMap<Digest, Digest>,
     /// Automatically pair similar-sized entries within `delta_window` as depth-1 deltas.
     pub auto_delta: bool,
-    /// Sliding window size for `auto_delta` (`4`).
+    /// Sliding window size for `auto_delta` (`4` by default).
     pub delta_window: usize,
-    /// Target trained `zstd` dictionary size in bytes (`8192`).
+    /// Target trained `zstd` dictionary size in bytes (`8192` by default).
     pub dict_size: usize,
-    /// Grace period in nanoseconds subtracted from active writer lease epochs.
+    /// Grace period in nanoseconds subtracted from active writer lease epochs (`0` by
+    /// default).
     pub grace_ns: i64,
     /// Optional explicit nanosecond modification-time cutoff override.
     pub cutoff_ns: Option<i128>,

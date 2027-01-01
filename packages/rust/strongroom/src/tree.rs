@@ -182,7 +182,7 @@ impl fmt::Display for EntryKind {
 }
 
 /// Validate a relative Unicode NFC symlink target with no NUL bytes.
-pub fn check_symlink_target(target: &str) -> Result<&str> {
+pub(crate) fn check_symlink_target(target: &str) -> Result<&str> {
     if target.is_empty() {
         return Err(StoreError::format(
             FormatErrorKind::InvalidPath,
@@ -880,7 +880,7 @@ pub fn simplify_conflict_terms(
 }
 
 /// Validate canonical [`EntryKind::Conflict`] `removes` and `adds` term lists.
-pub fn validate_conflict_terms(
+pub(crate) fn validate_conflict_terms(
     removes: &[ConflictTerm],
     adds: &[ConflictTerm],
     prefix: &str,
@@ -1555,8 +1555,8 @@ impl Tree {
         self.entries.get(idx)
     }
 
-    /// Encode this flat tree as deterministic `SRT1` CBOR bytes, enforcing
-    /// [`MAX_FLAT_TREE_BYTES`] (`16384`).
+    /// Encode this flat tree as deterministic `SRT1` CBOR bytes, which must
+    /// not exceed `16384` bytes.
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut out = Vec::with_capacity(32 + self.entries.len() * 48);
         let mut writer = Writer::new(&mut out);

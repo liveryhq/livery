@@ -36,7 +36,7 @@ pub(crate) fn is_dir_kind(kind: EntryKind) -> bool {
 
 /// Validate, deduplicate, prune nested children, and UTF-8-sort sparse checkout path
 /// prefixes.
-pub fn normalize_sparse_paths(paths: Option<&[String]>) -> Result<Vec<String>> {
+pub(crate) fn normalize_sparse_paths(paths: Option<&[String]>) -> Result<Vec<String>> {
     let Some(list) = paths else {
         return Ok(Vec::new());
     };

@@ -10,11 +10,12 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use livery_strongroom::internals::fetch_url;
 use livery_strongroom::{
-    Algorithm, Digest, DurabilityMode, EvictScope, FillPolicy, FolderSource, Grant, HttpMethod,
-    HttpSource, HttpTier, HttpTierOptions, MemoryTier, NamespaceConfig, ObjectLocation, ObjectMeta,
+    Algorithm, Digest, DurabilityMode, EvictScope, FillPolicy, FolderSource, Grant, HttpSource,
+    HttpTier, HttpTierOptions, MemoryTier, NamespaceConfig, ObjectLocation, ObjectMeta,
     ObjectState, OriginHint, Source, StoragePolicy, Store, StoreError, StoreOptions, SweepOptions,
-    Tier, TierCapabilities, TierListing, fetch_url,
+    Tier, TierCapabilities, TierListing,
 };
 
 type Result<T> = std::result::Result<T, StoreError>;
@@ -345,7 +346,7 @@ fn a_busy_server_and_a_broken_connection_are_asked_again() {
         })
     });
     let url = format!("{}/k", server.url);
-    let mut reply = fetch_url(&url, HttpMethod::Get, PATIENT, PATIENT, &[]).unwrap();
+    let mut reply = fetch_url(&url, PATIENT, PATIENT, &[]).unwrap();
     let mut body = Vec::new();
     reply.read_to_end(&mut body).unwrap();
     assert_eq!(body, b"payload");
@@ -425,7 +426,7 @@ fn requests_ask_for_unencoded_bytes() {
     tier.get_range("range", 0, 4, None).unwrap();
     tier.head("head", None).unwrap();
     let url = format!("{}/url", server.url);
-    fetch_url(&url, HttpMethod::Get, PATIENT, PATIENT, &[]).unwrap();
+    fetch_url(&url, PATIENT, PATIENT, &[]).unwrap();
 
     let heads = server.heads.lock().unwrap();
     assert_eq!(heads.len(), 4);

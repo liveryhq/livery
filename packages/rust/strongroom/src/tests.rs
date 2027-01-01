@@ -2,6 +2,8 @@
 use super::internals::*;
 use super::*;
 #[cfg(feature = "fs")]
+use crate::annotation::{MAGIC_ANNOTATION, validate_prefix};
+#[cfg(feature = "fs")]
 use crate::batch::*;
 #[cfg(feature = "fs")]
 use crate::bundle::*;
@@ -10,9 +12,19 @@ use crate::casefold::*;
 #[cfg(feature = "fs")]
 use crate::compact::*;
 #[cfg(feature = "fs")]
+use crate::compression::DEFAULT_MAX_PACK_ENTRY_BYTES;
+#[cfg(all(feature = "fs", feature = "zstd"))]
+use crate::compression::MAX_DELTA_WINDOW_BYTES;
+#[cfg(feature = "fs")]
 use crate::dag::*;
 #[cfg(feature = "fs")]
 use crate::diff::*;
+#[cfg(all(feature = "fs", feature = "blake3"))]
+use crate::digest::{BAO_CHUNK_LEN, Blake3OutboardState};
+#[cfg(feature = "fs")]
+use crate::escape::validate_name;
+#[cfg(feature = "fs")]
+use crate::manifest::LAYOUT_VERSION;
 #[cfg(feature = "fs")]
 use crate::merge::*;
 #[cfg(feature = "fs")]
@@ -37,6 +49,13 @@ use crate::sweep::*;
 #[cfg(feature = "fs")]
 use crate::tier::*;
 #[cfg(feature = "fs")]
+use crate::tree::{
+    MAGIC_TREE, MAX_FLAT_TREE_BYTES, MAX_FLAT_TREE_ENTRIES, check_symlink_target,
+    validate_conflict_terms,
+};
+#[cfg(feature = "fs")]
+use crate::version::MAGIC_VERSION;
+#[cfg(feature = "fs")]
 use crate::views::*;
 
 #[cfg(feature = "fs")]
@@ -49,6 +68,7 @@ mod fetching;
 mod input;
 #[cfg(feature = "fs")]
 mod lifecycle;
+#[cfg(feature = "fs")]
 mod staging;
 #[cfg(feature = "fs")]
 mod store;

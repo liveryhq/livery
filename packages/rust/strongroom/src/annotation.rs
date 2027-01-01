@@ -14,7 +14,7 @@ use crate::nfc::is_nfc;
 pub const MAGIC_ANNOTATION: &[u8; 4] = b"SRA1";
 
 /// Validate a canonical relative path prefix (`""` or `"a/b"`).
-pub fn validate_prefix(prefix: &str) -> Result<&str> {
+pub(crate) fn validate_prefix(prefix: &str) -> Result<&str> {
     if prefix.is_empty() {
         return Ok(prefix);
     }

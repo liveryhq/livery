@@ -18,7 +18,7 @@ use crate::tree::{
 use crate::version::Version;
 
 /// Maximum input blob size (`16 MiB`) eligible for line-level `diff3` text merging.
-pub const MAX_TEXT_MERGE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_TEXT_MERGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Most steps that one [`diff3_text_merge`] call spends on matching lines.
 ///

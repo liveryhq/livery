@@ -699,7 +699,8 @@ impl StoragePolicy {
         })
     }
 
-    /// Return `pack_threshold`: the largest size in bytes of an object that goes in a pack.
+    /// Return `pack_threshold`: the largest size in bytes of an object that goes in a
+    /// pack (`65536` by default).
     ///
     /// The chunks and recipes of a chunked file go in packs whatever their size.
     #[inline]
@@ -707,7 +708,8 @@ impl StoragePolicy {
         self.pack_threshold
     }
 
-    /// Return `pack_target`: how many bytes of payload a pack has at most.
+    /// Return `pack_target`: how many bytes of payload a pack has at most (`64 MiB` by
+    /// default).
     ///
     /// A single larger object has a pack of its own. An open batch keeps up to this many
     /// bytes in memory before it writes a pack.
@@ -716,13 +718,14 @@ impl StoragePolicy {
         self.pack_target
     }
 
-    /// Return `min_savings_pct` (`0..=100`).
+    /// Return the least percentage that compression must save, `0..=100` (`5` by default).
+    /// Content that saves less is stored uncompressed.
     #[inline]
     pub const fn min_savings_pct(&self) -> u8 {
         self.min_savings_pct
     }
 
-    /// Return `zstd_level` (`1..=22`).
+    /// Return the zstd compression level, `1..=22` (`3` by default).
     #[inline]
     pub const fn zstd_level(&self) -> i32 {
         self.zstd_level
@@ -734,7 +737,8 @@ impl StoragePolicy {
         &self.default_namespace
     }
 
-    /// Return optional auto-chunking threshold in bytes.
+    /// Return the size in bytes from which files are split into chunks, or `None` (the default)
+    /// when none are. [`DEFAULT_CHUNK_THRESHOLD`] is the recommended size.
     #[inline]
     pub const fn chunk_threshold(&self) -> Option<u64> {
         self.chunk_threshold

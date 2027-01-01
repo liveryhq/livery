@@ -29,7 +29,7 @@ use crate::digest::{Algorithm, DIGEST_SIZE, Digest};
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::{Profile, validate_name};
 #[cfg(all(feature = "fs", feature = "http"))]
-use crate::http::{HttpMethod, fetch_url};
+use crate::http::fetch_url;
 #[cfg(feature = "http")]
 use crate::http::{HttpTier, HttpTierOptions};
 use crate::manifest::{MANIFEST_NAME, Manifest};
@@ -263,18 +263,6 @@ impl StoreOptions {
     pub(crate) fn resolved_clock(&self) -> ClockFn {
         self.clock.clone().unwrap_or_else(default_clock_fn)
     }
-}
-
-/// Summary of a verified landed object (`digest`, `size`, `fresh`).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct Landed {
-    /// Verified content [`Digest`].
-    pub digest: Digest,
-    /// Total uncompressed byte length.
-    pub size: u64,
-    /// `true` when newly written, or `false` when deduplicated against an existing object.
-    pub fresh: bool,
 }
 
 /// Outcome report returned by [`Store::scrub`].
@@ -1026,7 +1014,6 @@ impl Store {
 
         let response = match fetch_url(
             hint.url(),
-            HttpMethod::Get,
             hint.connect_timeout(),
             hint.transfer_timeout(),
             &[],
