@@ -197,14 +197,16 @@ def _scan_body(
 
 
 def _may_hold_a_hit(source: str) -> bool:
-    """Whether *source* spells a banned helper's name or an ``@`` after a character.
+    """Whether *source* spells what every finding holds, so most files need no parse.
 
-    Credentials in a URL end in ``@``, and something always precedes it
-    in the source: a brace, a quote or the secret. A decorator's ``@``
-    follows a space or a line break, so most files need no parse.
+    A finding is a banned helper's name, or credentials that end in
+    ``@`` beside the ``://`` of a URL or the name of a ``netloc``.
+    Something always precedes that ``@`` in the source: a brace, a
+    quote or the secret. A decorator's follows a space or a line break.
     """
-    return any(name in source for name in _BANNED_HELPER_NAMES) or bool(
-        re.search(r"\S@", source)
+    return any(name in source for name in _BANNED_HELPER_NAMES) or (
+        ("://" in source or "netloc" in source.lower())
+        and re.search(r"\S@", source) is not None
     )
 
 

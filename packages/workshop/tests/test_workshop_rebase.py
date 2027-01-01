@@ -105,6 +105,22 @@ def _staged(repo: Path) -> list[str]:
     return [line for line in out.splitlines() if line]
 
 
+def test_a_tracked_path_is_listed_once_and_as_it_is_written(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "\u65e5\u672c.txt").write_text("a\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    blob = _git(tmp_path, "hash-object", "-w", "\u65e5\u672c.txt").strip()
+    both_sides = "".join(f"100644 {blob} {side}\tuv.lock\n" for side in (2, 3))
+    subprocess.run(
+        ["git", "update-index", "--index-info"],
+        cwd=tmp_path,
+        input=both_sides.encode(),
+        check=True,
+    )
+    assert _unmerged(tmp_path) == ["uv.lock"]
+    assert _rebase._tracked_paths(tmp_path) == ["uv.lock", "\u65e5\u672c.txt"]
+
+
 def test_refuses_on_main_branch(tmp_path: Path) -> None:
     work, _other, _origin = _init_repo(tmp_path)
     with pytest.raises(Failed, match="origin/main"):

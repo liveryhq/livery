@@ -35,7 +35,7 @@ def _zip(path: Path, arcname: str, data: bytes) -> None:
 # --- tiers -------------------------------------------------------------------
 
 
-def test_only_takes_a_set_of_tools(tmp_path):
+def test_only_takes_a_set_of_tools(tmp_path, monkeypatch):
     """`only` accepts a comma-separated set of tools to provision.
 
     A gather drives the tiers from `uv` and `bun` and installs each
@@ -43,11 +43,21 @@ def test_only_takes_a_set_of_tools(tmp_path):
     Fetching the other 26 was work nothing read — and 26 more chances
     for a dropped connection to cost a platform its observations.
     """
+    installed = []
+
+    def fake_run(argv, *, env):
+        installed.append(argv[-1])
+        return True
+
+    monkeypatch.setattr(_provision, "_run", fake_run)
     drivers = (Driver("ruff"), Driver("uv"), Driver("bun"))
     outcomes = _provision.provision(drivers, tmp_path / "p", only="uv,bun")
     assert sorted(o.key for o in outcomes) == ["bun", "uv"]
+    assert sorted(installed) == ["bun", "uv"]
     # and one name still means one tool
-    assert [o.key for o in _provision.provision(drivers, tmp_path / "p", only="ruff")]
+    installed.clear()
+    outcomes = _provision.provision(drivers, tmp_path / "p", only="ruff")
+    assert [o.key for o in outcomes] == installed == ["ruff"]
 
 
 def test_a_spent_fetch_is_a_provision_error_naming_the_url(tmp_path, monkeypatch):

@@ -847,8 +847,8 @@ def _ancestor_dirs(paths: Iterable[str]) -> frozenset[str]:
 def tracked_repo_paths(root: Path) -> tuple[frozenset[str], frozenset[str]]:
     """Return ``(tracked_files, tracked_dirs)`` for git repo *root*.
 
-    Returns empty sets when *root* is not a git repository or ``git ls-files``
-    cannot run. Cached per resolved root and git index stat stamp.
+    Returns empty sets when *root* is not a git repository. Cached per resolved
+    root and git index stat stamp.
     """
     if not (root / ".git").exists():
         return frozenset(), frozenset()
@@ -858,13 +858,12 @@ def tracked_repo_paths(root: Path) -> tuple[frozenset[str], frozenset[str]]:
         cached = _TRACKED_CACHE.get(resolved)
         if cached is not None and cached[0] == stamp:
             return cached[1], cached[2]
-    res = git.call(resolved, "ls-files", "-z", "--cached")
-    if res.code != 0:
+    try:
+        listed = git.index_paths(resolved)
+    except git.GitError:
         return frozenset(), frozenset()
     tracked_files = frozenset(
-        norm
-        for raw in res.stdout.split("\0")
-        if raw and (norm := normalize_relpath(raw))
+        norm for raw in listed if (norm := normalize_relpath(raw))
     )
     tracked_dirs = _ancestor_dirs(tracked_files)
     if stamp is not None:

@@ -292,18 +292,10 @@ def test_dir_listing_digest_and_tracked_paths(
     assert _TRACKED_CACHE == {}
     monkeypatch.undo()
 
-    # git ls-files failure returns empty sets.
-    orig_call = git.call
-    monkeypatch.setattr(
-        git,
-        "call",
-        lambda *_a, **_k: type(
-            "_Res", (), {"code": 1, "stdout": "", "stderr": "err"}
-        )(),
-    )
-    _TRACKED_CACHE.clear()
-    assert tracked_repo_paths(repo) == (frozenset(), frozenset())
-    monkeypatch.setattr(git, "call", orig_call)
+    # A .git that is no repository returns empty sets.
+    broken = tmp_path / "broken"
+    (broken / ".git").mkdir(parents=True)
+    assert tracked_repo_paths(broken) == (frozenset(), frozenset())
 
     # Unreadable directory listing returns "unreadable".
     def _bad_iterdir(self: Path) -> object:

@@ -1780,7 +1780,7 @@ def tracked_local(root: Path, outputs: Sequence[Output]) -> list[str]:
     if not local:
         return []
     try:
-        return sorted(set(git.ls_files(root, *local)) & set(local))
+        return sorted(git.index_paths(root) & set(local))
     except git.GitError:
         return []
 

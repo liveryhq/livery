@@ -115,8 +115,8 @@ def _in_progress_rebase_onto(root: Path) -> str:
 
 
 def _tracked_paths(root: Path) -> list[str]:
-    """Every path in the index of *root*, as git lists them."""
-    return [line for line in git.run(root, "ls-files").splitlines() if line]
+    """Every path in the index of *root*, an unmerged one once, sorted."""
+    return sorted(git.index_paths(root))
 
 
 def _manifest_paths(
