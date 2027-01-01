@@ -1279,7 +1279,7 @@ source = { editable = "packages/ci" }
 
 [[package]]
 name = "livery-extensions-agents"
-version = "0.2.4"
+version = "0.2.5"
 source = { editable = "packages/extensions/agents" }
 dependencies = [
     { name = "livery-footman" },
