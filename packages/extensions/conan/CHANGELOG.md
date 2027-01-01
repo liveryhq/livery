@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.1] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+
+### Fixed
+
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.4.0] - 2026-12-31
 
 ### Added
