@@ -24,7 +24,6 @@ use crate::chunkers::{
     DEFAULT_FASTCDC_AVG, DEFAULT_FASTCDC_MAX, DEFAULT_FASTCDC_MIN, FastCdcStream,
 };
 use crate::compact::roll_pack_batches;
-use crate::compression::compress_with_bypass;
 #[cfg(feature = "blake3")]
 use crate::digest::Blake3OutboardState;
 use crate::digest::{Algorithm, DIGEST_SIZE, Digest, hex_encode};
@@ -35,11 +34,13 @@ use crate::midx::LOOSE_PACK_ID;
 use crate::objects::STREAM_CHUNK_SIZE;
 use crate::objects::{KIND_HINT_BLOB, KIND_HINT_STRUCTURED, ObjectEngine, ObjectLocation};
 use crate::pack::PackInputEntry;
+use crate::pack_stage::{PackStage, encode_entry};
 use crate::prolly::{DEFAULT_BOUNDARY_MASK, MapKind};
 use crate::prolly_map::{
     BlockStore, MapMutation, prolly_apply_mutations, prolly_build_from_sorted,
 };
 #[cfg(feature = "fs")]
+use crate::recipe::RecipeBuilder;
 use crate::recipe::{Recipe, RecipeSegment};
 use crate::records::WriterLease;
 use crate::refs::{RefCommitOptions, RefExpect, StagedRefOp, commit_batch_refs};
@@ -51,9 +52,11 @@ use crate::version::Version;
 #[cfg(feature = "fs")]
 use crate::views::{CollectOptions, CollectedTree, collect_into_batch};
 
-#[derive(Clone)]
-struct StagedSmall {
-    plain: Arc<[u8]>,
+/// An object that was already stored when this batch staged it.
+///
+/// A sweep can remove it before the commit, so the bytes stay until it is known to be there.
+struct StoredObject {
+    plain: Vec<u8>,
     kind_hint: u8,
 }
 
@@ -90,8 +93,13 @@ pub struct WriteBatch<'a> {
     lease_path: Option<PathBuf>,
     roots_log: RootsLog,
     recorded_roots: HashSet<[u8; DIGEST_SIZE]>,
-    staged_small: BTreeMap<[u8; DIGEST_SIZE], StagedSmall>,
-    dedup_small_fallback: HashMap<[u8; DIGEST_SIZE], StagedSmall>,
+    /// Objects that go in packs.
+    packed: PackStage,
+    /// Objects that were already stored, with `fallback_bytes` of plain bytes in total.
+    dedup_small_fallback: HashMap<[u8; DIGEST_SIZE], StoredObject>,
+    fallback_bytes: u64,
+    /// The versions among the packed objects, for `index/dag`.
+    staged_versions: BTreeMap<[u8; DIGEST_SIZE], Version>,
     staged_loose: BTreeMap<[u8; DIGEST_SIZE], StagedLoose>,
     staged_refs: BTreeMap<String, StagedRefOp>,
     #[cfg(feature = "fs")]
@@ -103,8 +111,9 @@ impl fmt::Debug for WriteBatch<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WriteBatch")
             .field("batch_id", &self.batch_id)
-            .field("staged_small_len", &self.staged_small.len())
+            .field("staged_small_len", &self.packed.pending_len())
             .field("staged_loose_len", &self.staged_loose.len())
+            .field("staged_in_packs_len", &self.packed.written_len())
             .field("staged_refs_len", &self.staged_refs.len())
             .field("finished", &self.finished)
             .finish_non_exhaustive()
@@ -117,6 +126,7 @@ impl<'a> WriteBatch<'a> {
         let batch_id = engine.random_hex_id(16);
         let lease_rel = format!("index/writers/{batch_id}.cbor");
         let roots_rel = format!("index/writers/{batch_id}.roots");
+        let packed = PackStage::new(engine, &batch_id);
 
         #[cfg(feature = "fs")]
         let (pid, proc_start) = {
@@ -165,8 +175,10 @@ impl<'a> WriteBatch<'a> {
                     file: roots_file,
                 },
                 recorded_roots: HashSet::new(),
-                staged_small: BTreeMap::new(),
+                packed,
                 dedup_small_fallback: HashMap::new(),
+                fallback_bytes: 0,
+                staged_versions: BTreeMap::new(),
                 staged_loose: BTreeMap::new(),
                 staged_refs: BTreeMap::new(),
                 stage_seq: 0,
@@ -189,8 +201,10 @@ impl<'a> WriteBatch<'a> {
                 dirty: false,
             },
             recorded_roots: HashSet::new(),
-            staged_small: BTreeMap::new(),
+            packed,
             dedup_small_fallback: HashMap::new(),
+            fallback_bytes: 0,
+            staged_versions: BTreeMap::new(),
             staged_loose: BTreeMap::new(),
             staged_refs: BTreeMap::new(),
             #[cfg(feature = "fs")]
@@ -269,10 +283,7 @@ impl<'a> WriteBatch<'a> {
         &mut self,
         digest: [u8; DIGEST_SIZE],
     ) -> Result<bool> {
-        if self.staged_small.contains_key(&digest)
-            || self.staged_loose.contains_key(&digest)
-            || self.dedup_small_fallback.contains_key(&digest)
-        {
+        if self.is_staged(&digest) {
             return Ok(true);
         }
         self.record_root_raw(digest)?;
@@ -282,26 +293,32 @@ impl<'a> WriteBatch<'a> {
             self.flush_roots_log()?;
         }
         let guard = self.engine().acquire_seal_lock()?;
-        let st = self.engine().stat_raw(&digest);
-        let present = match st.location() {
-            ObjectLocation::Packed => true,
-            ObjectLocation::Loose => {
-                #[cfg(feature = "fs")]
-                if let Some(lt) = self.engine().local_tier() {
-                    let loose_p = self.engine().loose_path_in(lt, &digest);
-                    let ok = fs::metadata(&loose_p).is_ok_and(|meta| {
-                        self.engine().is_verified_loose(&digest, meta.len())
-                            || self.engine().file_matches_digest(&loose_p, &digest)
-                    });
-                    guard.release();
-                    return Ok(ok);
-                }
-                self.engine().loose_exists(&digest)
-            }
-            ObjectLocation::Absent | ObjectLocation::Erased => false,
-        };
+        let present = self.is_stored_locked(&digest);
         guard.release();
         Ok(present)
+    }
+
+    /// Whether `digest` is stored, with the right bytes when it is a loose file (caller
+    /// holds `index/seal.lock`).
+    fn is_stored_locked(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        match self.engine().stat_raw(digest).location() {
+            ObjectLocation::Packed => true,
+            ObjectLocation::Loose => self.is_loose_intact(digest),
+            ObjectLocation::Absent | ObjectLocation::Erased => false,
+        }
+    }
+
+    fn is_loose_intact(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        let engine = self.engine();
+        #[cfg(feature = "fs")]
+        if let Some(lt) = engine.local_tier() {
+            let path = engine.loose_path_in(lt, digest);
+            return fs::metadata(&path).is_ok_and(|meta| {
+                engine.is_verified_loose(digest, meta.len())
+                    || engine.file_matches_digest(&path, digest)
+            });
+        }
+        engine.loose_exists(digest)
     }
 
     /// Record every object that a staged structured object names and that is already stored,
@@ -359,11 +376,11 @@ impl<'a> WriteBatch<'a> {
     /// Read an object visible to this batch (checking private staged buffers/files first,
     /// then falling back to the committed [`Store`]).
     pub(crate) fn get_visible(&self, digest: &[u8; DIGEST_SIZE]) -> Result<Vec<u8>> {
-        if let Some(small) = self.staged_small.get(digest) {
-            return Ok(small.plain.to_vec());
+        if let Some(plain) = self.packed.read(digest)? {
+            return Ok(plain);
         }
-        if let Some(small) = self.dedup_small_fallback.get(digest) {
-            return Ok(small.plain.to_vec());
+        if let Some(stored) = self.dedup_small_fallback.get(digest) {
+            return Ok(stored.plain.clone());
         }
         if let Some(loose) = self.staged_loose.get(digest) {
             return match &loose.data {
@@ -376,19 +393,59 @@ impl<'a> WriteBatch<'a> {
     }
 
     pub(crate) fn has_visible(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
-        self.staged_small.contains_key(digest)
-            || self.dedup_small_fallback.contains_key(digest)
-            || self.staged_loose.contains_key(digest)
-            || self.engine().has_local(digest)
+        self.is_staged(digest) || self.engine().has_local(digest)
+    }
+
+    /// Whether this batch keeps the bytes of `digest`.
+    fn is_staged(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        self.is_privately_staged(digest) || self.dedup_small_fallback.contains_key(digest)
     }
 
     pub(crate) fn is_privately_staged(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
-        self.staged_small.contains_key(digest) || self.staged_loose.contains_key(digest)
+        self.packed.kind_hint(digest).is_some() || self.staged_loose.contains_key(digest)
     }
 
     /// Stage `data` (`expected` checked when `Some`) using the explicit `kind_hint`
     /// supplied by the caller (never guessing structure from raw blob bytes).
     pub(crate) fn put_raw(
+        &mut self,
+        data: &[u8],
+        expected: Option<&[u8; DIGEST_SIZE]>,
+        kind_hint: u8,
+    ) -> Result<[u8; DIGEST_SIZE]> {
+        let digest = self.admit(data, expected, kind_hint)?;
+        if (data.len() as u64) <= self.engine().policy().pack_threshold()
+            || self.is_packed_blob(&digest, kind_hint)
+        {
+            self.stage_for_pack(digest, data, kind_hint)?;
+            return Ok(digest);
+        }
+        let mut cursor = Cursor::new(data);
+        let (d, _) = self.put_unchunked_stream(&mut cursor, expected, kind_hint)?;
+        Ok(*d.as_bytes())
+    }
+
+    /// Stage a chunk or a recipe of a chunked file. It goes in a pack whatever its size,
+    /// because a checkout never clones it.
+    ///
+    /// An object above the limit for a pack entry, or one that is already a loose file, is
+    /// staged as [`Self::put_raw`] does.
+    #[cfg(feature = "fs")]
+    fn put_part(&mut self, data: &[u8], kind_hint: u8) -> Result<[u8; DIGEST_SIZE]> {
+        let digest = self.admit(data, None, kind_hint)?;
+        let size = data.len() as u64;
+        if size > self.engine().max_pack_entry_bytes()
+            || (size > self.engine().policy().pack_threshold()
+                && self.engine().loose_exists(&digest))
+        {
+            return self.put_raw(data, None, kind_hint);
+        }
+        self.stage_for_pack(digest, data, kind_hint)?;
+        Ok(digest)
+    }
+
+    /// Return the digest of `data` after the checks that every staged object passes.
+    fn admit(
         &mut self,
         data: &[u8],
         expected: Option<&[u8; DIGEST_SIZE]>,
@@ -411,48 +468,122 @@ impl<'a> WriteBatch<'a> {
                 message: format!("object {} is erased", hex_encode(&digest)),
             });
         }
-
         if kind_hint == KIND_HINT_STRUCTURED {
             self.protect_children(&digest, data)?;
         }
+        Ok(digest)
+    }
 
-        if (data.len() as u64) <= self.engine().policy().pack_threshold() {
-            if let Some(existing) = self.staged_small.get_mut(&digest) {
-                if kind_hint == KIND_HINT_STRUCTURED {
-                    existing.kind_hint = KIND_HINT_STRUCTURED;
-                }
-                return Ok(digest);
-            }
-            if let Some(existing) = self.dedup_small_fallback.get_mut(&digest) {
-                if kind_hint == KIND_HINT_STRUCTURED {
-                    existing.kind_hint = KIND_HINT_STRUCTURED;
-                }
-                return Ok(digest);
-            }
-            if self.engine().has_local(&digest) {
-                self.record_root_raw(digest)?;
-                self.dedup_small_fallback.insert(
-                    digest,
-                    StagedSmall {
-                        plain: Arc::<[u8]>::from(data),
-                        kind_hint,
-                    },
-                );
-                return Ok(digest);
-            }
-            self.staged_small.insert(
-                digest,
-                StagedSmall {
-                    plain: Arc::<[u8]>::from(data),
-                    kind_hint,
-                },
-            );
-            return Ok(digest);
+    /// Whether a structured object is in a pack under the label of a blob.
+    ///
+    /// The index prefers a pack to a loose file, so only another pack changes the label.
+    fn is_packed_blob(&self, digest: &[u8; DIGEST_SIZE], kind_hint: u8) -> bool {
+        kind_hint == KIND_HINT_STRUCTURED
+            && (self.packed.kind_hint(digest).is_some()
+                || self.engine().lookup_midx(digest).is_some_and(|(rec, _)| {
+                    rec.pack_id() != LOOSE_PACK_ID && rec.kind_hint() != KIND_HINT_STRUCTURED
+                }))
+    }
+
+    /// Stage `data` for a pack, unless this batch or the store already has it.
+    fn stage_for_pack(
+        &mut self,
+        digest: [u8; DIGEST_SIZE],
+        data: &[u8],
+        kind_hint: u8,
+    ) -> Result<()> {
+        if kind_hint == KIND_HINT_STRUCTURED
+            && data.starts_with(b"\x86\x44SRV1")
+            && let Ok(version) = Version::decode(data)
+        {
+            self.staged_versions.insert(digest, version);
         }
+        if let Some(loose) = self.staged_loose.get_mut(&digest) {
+            loose.kind_hint = loose.kind_hint.max(kind_hint);
+            return Ok(());
+        }
+        if let Some(label) = self.packed.kind_hint(&digest) {
+            return if label >= kind_hint {
+                Ok(())
+            } else {
+                self.stage_entry(digest, data, kind_hint)
+            };
+        }
+        if let Some(stored) = self.dedup_small_fallback.get_mut(&digest) {
+            stored.kind_hint = stored.kind_hint.max(kind_hint);
+            return Ok(());
+        }
+        if !self.engine().has_local(&digest) {
+            return self.stage_entry(digest, data, kind_hint);
+        }
+        self.record_root_raw(digest)?;
+        self.dedup_small_fallback.insert(
+            digest,
+            StoredObject {
+                plain: data.to_vec(),
+                kind_hint,
+            },
+        );
+        self.fallback_bytes += data.len() as u64;
+        if self.fallback_bytes >= self.engine().policy().pack_target() {
+            self.settle_stored_objects()?;
+        }
+        Ok(())
+    }
 
-        let mut cursor = Cursor::new(data);
-        let (d, _) = self.put_unchunked_stream(&mut cursor, expected, kind_hint)?;
-        Ok(*d.as_bytes())
+    fn stage_entry(&mut self, digest: [u8; DIGEST_SIZE], data: &[u8], kind_hint: u8) -> Result<()> {
+        let entry = encode_entry(self.engine().policy(), digest, data, kind_hint)?;
+        self.packed.add(entry)
+    }
+
+    /// Drop the bytes of the objects that are still stored, and stage the others.
+    ///
+    /// Each of them is already in the `.roots` file. So one that is stored while this holds
+    /// the seal lock is kept by every later sweep.
+    fn settle_stored_objects(&mut self) -> Result<()> {
+        let stored = std::mem::take(&mut self.dedup_small_fallback);
+        self.fallback_bytes = 0;
+        self.flush_roots_log()?;
+        let guard = self.engine().acquire_seal_lock()?;
+        let gone: Vec<_> = stored
+            .into_iter()
+            .filter(|(digest, object)| {
+                !self.is_stored_locked(digest) || self.needs_relabel(digest, object.kind_hint)
+            })
+            .collect();
+        guard.release();
+        for (digest, object) in gone {
+            self.stage_entry(digest, &object.plain, object.kind_hint)?;
+        }
+        Ok(())
+    }
+
+    /// Move the chunks that `recipe` names from staged loose files to a pack.
+    ///
+    /// An imported chunk arrives before its recipe, as an object that could be a whole file.
+    pub(crate) fn pack_chunks(&mut self, recipe: &Recipe) -> Result<()> {
+        for segment in recipe.segments() {
+            let RecipeSegment::Chunk { digest, .. } = segment else {
+                continue;
+            };
+            let Some(kind_hint) = self.staged_loose.get(digest).map(|item| item.kind_hint) else {
+                continue;
+            };
+            let data = self.get_visible(digest)?;
+            self.stage_entry(*digest, &data, kind_hint)?;
+            let item = self.staged_loose.remove(digest);
+            #[cfg(feature = "fs")]
+            if let Some(StagedLoose {
+                data: StagedLooseData::TempFile(path),
+                ..
+            }) = item
+            {
+                let _ = unlink_retry(&path);
+            }
+            #[cfg(not(feature = "fs"))]
+            drop(item);
+        }
+        Ok(())
     }
 
     #[cfg(feature = "fs")]
@@ -719,7 +850,8 @@ impl<'a> WriteBatch<'a> {
         Ok((self.engine().wrap_digest(digest), total_size))
     }
 
-    /// Stream `reader` through normalized FastCDC into an `SRR1` [`Recipe`].
+    /// Stream `reader` through FastCDC into nested `SRR1` recipes, and return the digest of
+    /// the root recipe and the number of bytes read.
     #[cfg(feature = "fs")]
     pub(crate) fn put_chunked_stream(
         &mut self,
@@ -727,26 +859,19 @@ impl<'a> WriteBatch<'a> {
         min_size: usize,
         avg_size: usize,
         max_size: usize,
-    ) -> Result<(Digest, Recipe)> {
-        let mut segments = Vec::new();
-        let mut total = 0u64;
+    ) -> Result<(Digest, u64)> {
+        let mut recipes = RecipeBuilder::new("fastcdc");
         let chunker = FastCdcStream::new(reader, min_size, avg_size, max_size, STREAM_CHUNK_SIZE)?;
         for chunk_res in chunker {
             let chunk = chunk_res?;
-            let chunk_digest = self.put_raw(&chunk, None, KIND_HINT_BLOB)?;
-            let sz = chunk.len() as u64;
-            segments.push(RecipeSegment::chunk(chunk_digest, sz)?);
-            total = total.saturating_add(sz);
+            let digest = self.put_part(&chunk, KIND_HINT_BLOB)?;
+            recipes.push(digest, chunk.len() as u64, &mut |recipe| {
+                self.put_part(&recipe.encode(), KIND_HINT_STRUCTURED)
+            })?;
         }
-        if segments.is_empty() {
-            return Err(StoreError::format(
-                FormatErrorKind::EmptyRecipe,
-                "cannot build chunked SRR1 recipe from an empty stream",
-            ));
-        }
-        let recipe = Recipe::new(total, segments, Some("fastcdc".to_owned()))?;
-        let recipe_digest = self.put_raw(&recipe.encode(), None, KIND_HINT_STRUCTURED)?;
-        Ok((self.engine().wrap_digest(recipe_digest), recipe))
+        let (root, size) =
+            recipes.finish(&mut |recipe| self.put_part(&recipe.encode(), KIND_HINT_STRUCTURED))?;
+        Ok((self.engine().wrap_digest(root), size))
     }
 
     /// Ingest a disk file with known `known_size` respecting optional `chunk_threshold`,
@@ -763,13 +888,13 @@ impl<'a> WriteBatch<'a> {
             && known_size >= ct
             && known_size > 0
         {
-            let (d, recipe) = self.put_chunked_stream(
+            let (d, size) = self.put_chunked_stream(
                 &mut file,
                 DEFAULT_FASTCDC_MIN,
                 DEFAULT_FASTCDC_AVG,
                 DEFAULT_FASTCDC_MAX,
             )?;
-            return Ok((d, recipe.total_size(), true));
+            return Ok((d, size, true));
         }
         let (d, sz) = self.put_unchunked_stream(&mut file, None, KIND_HINT_BLOB)?;
         Ok((d, sz, false))
@@ -968,10 +1093,7 @@ impl<'a> WriteBatch<'a> {
             }
         }
         let raw_target = self.check_digest_algorithm(target, "set_ref target")?;
-        if !self.staged_small.contains_key(&raw_target)
-            && !self.staged_loose.contains_key(&raw_target)
-            && !self.dedup_small_fallback.contains_key(&raw_target)
-        {
+        if !self.is_staged(&raw_target) {
             self.record_root_raw(raw_target)?;
         }
         self.check_ref_expect_alg(&expect)?;
@@ -1017,10 +1139,7 @@ impl<'a> WriteBatch<'a> {
             }
         }
         let raw_target = self.check_digest_algorithm(target, "resolve_ref target")?;
-        if !self.staged_small.contains_key(&raw_target)
-            && !self.staged_loose.contains_key(&raw_target)
-            && !self.dedup_small_fallback.contains_key(&raw_target)
-        {
+        if !self.is_staged(&raw_target) {
             self.record_root_raw(raw_target)?;
         }
         self.staged_refs.insert(
@@ -1061,13 +1180,14 @@ impl<'a> WriteBatch<'a> {
     pub(crate) fn seal_staged_objects(&mut self) -> Result<Vec<String>> {
         let engine = Arc::clone(self.engine());
         self.flush_roots_log()?;
+        self.packed.finish()?;
 
         let loose_drained: Vec<([u8; DIGEST_SIZE], StagedLoose)> =
             std::mem::take(&mut self.staged_loose).into_iter().collect();
-        let small_drained = std::mem::take(&mut self.staged_small);
         let fallback_drained = std::mem::take(&mut self.dedup_small_fallback);
+        self.fallback_bytes = 0;
 
-        if loose_drained.is_empty() && small_drained.is_empty() && fallback_drained.is_empty() {
+        if loose_drained.is_empty() && self.packed.is_empty() && fallback_drained.is_empty() {
             if !self.recorded_roots.is_empty() {
                 let guard = engine.acquire_seal_lock()?;
                 let res = self.check_roots_locked();
@@ -1082,12 +1202,12 @@ impl<'a> WriteBatch<'a> {
             // 1. Pre-check tombstones under `index/seal.lock` BEFORE writing any file to
             // `objects/` so an `erase()` that ran while this batch was open cannot have its
             // erased bytes resurrected on disk!
-            for digest in loose_drained
+            let staged = loose_drained
                 .iter()
                 .map(|(d, _)| d)
-                .chain(small_drained.keys())
-                .chain(fallback_drained.keys())
-            {
+                .chain(self.packed.digests())
+                .chain(fallback_drained.keys());
+            for digest in staged {
                 if engine.is_erased(digest) {
                     #[cfg(feature = "fs")]
                     for (_, rem) in &loose_drained {
@@ -1151,56 +1271,32 @@ impl<'a> WriteBatch<'a> {
                 published_loose.push((digest, item.size, item.kind_hint));
             }
 
-            // 3. Compress and roll staged small objects via `seal_pack_batches_locked`.
-            engine.drop_vanished_packs_locked(small_drained.keys())?;
-            let mut to_pack: BTreeMap<[u8; DIGEST_SIZE], StagedSmall> = BTreeMap::new();
-            for (d, item) in small_drained {
-                if item.kind_hint == KIND_HINT_STRUCTURED
-                    && item.plain.starts_with(b"\x86\x44SRV1")
-                    && let Ok(ver) = Version::decode(&item.plain)
-                {
-                    new_versions.push((d, ver));
-                }
+            // 3. Publish the packs that are already written, and roll the objects in memory
+            // into more of them.
+            new_versions.extend(std::mem::take(&mut self.staged_versions));
+            let mut sealed_packs = self.packed.publish_locked(&engine)?;
+            let pending = self.packed.take_pending();
+            engine.drop_vanished_packs_locked(pending.iter().map(PackInputEntry::digest))?;
+            let mut pack_inputs = Vec::with_capacity(pending.len());
+            for entry in pending {
+                let d = *entry.digest();
                 let already_packed = engine
                     .lookup_midx(&d)
                     .is_some_and(|(rec, _)| rec.pack_id() != LOOSE_PACK_ID);
-                if !already_packed || self.needs_relabel(&d, item.kind_hint) {
-                    to_pack.insert(d, item);
+                if !already_packed || self.needs_relabel(&d, entry.kind_hint()) {
+                    pack_inputs.push(entry);
                 }
             }
-            for (d, item) in fallback_drained {
-                if item.kind_hint == KIND_HINT_STRUCTURED
-                    && item.plain.starts_with(b"\x86\x44SRV1")
-                    && let Ok(ver) = Version::decode(&item.plain)
-                {
-                    new_versions.push((d, ver));
-                }
-                if !engine.has_local(&d) || self.needs_relabel(&d, item.kind_hint) {
-                    to_pack.insert(d, item);
+            for (d, stored) in fallback_drained {
+                if !engine.has_local(&d) || self.needs_relabel(&d, stored.kind_hint) {
+                    let policy = engine.policy();
+                    pack_inputs.push(encode_entry(policy, d, &stored.plain, stored.kind_hint)?);
                 }
             }
+            pack_inputs.sort_by_key(|entry| *entry.digest());
 
-            let policy = engine.policy();
-            let mut pack_inputs = Vec::with_capacity(to_pack.len());
-            for (d, item) in to_pack {
-                let (enc, pay) = compress_with_bypass(
-                    &item.plain,
-                    policy.zstd_level(),
-                    policy.min_savings_pct(),
-                )?;
-                pack_inputs.push(PackInputEntry::new(
-                    d,
-                    pay,
-                    item.plain.len() as u64,
-                    item.kind_hint,
-                    enc,
-                    None,
-                    0,
-                )?);
-            }
-
-            let batches = roll_pack_batches(pack_inputs, policy.pack_target());
-            let sealed_packs = engine.seal_pack_batches_locked(&batches, true)?;
+            let batches = roll_pack_batches(pack_inputs, engine.policy().pack_target());
+            sealed_packs.extend(engine.seal_pack_batches_locked(&batches, true)?);
             let pack_names: Vec<String> =
                 sealed_packs.iter().map(|p| p.pack_name.clone()).collect();
 
@@ -1216,6 +1312,7 @@ impl<'a> WriteBatch<'a> {
             Ok(pack_names)
         })();
         guard.release();
+        self.packed.clear();
         res
     }
 
@@ -1232,7 +1329,7 @@ impl<'a> WriteBatch<'a> {
             #[cfg(not(feature = "fs"))]
             let _ = item;
         }
-        self.staged_small.clear();
+        self.packed.clear();
         self.dedup_small_fallback.clear();
         self.staged_refs.clear();
         match &self.roots_log {

@@ -699,13 +699,18 @@ impl StoragePolicy {
         })
     }
 
-    /// Return `pack_threshold` in bytes.
+    /// Return `pack_threshold`: the largest size in bytes of an object that goes in a pack.
+    ///
+    /// The chunks and recipes of a chunked file go in packs whatever their size.
     #[inline]
     pub const fn pack_threshold(&self) -> u64 {
         self.pack_threshold
     }
 
-    /// Return `pack_target` in bytes.
+    /// Return `pack_target`: how many bytes of payload a pack has at most.
+    ///
+    /// A single larger object has a pack of its own. An open batch keeps up to this many
+    /// bytes in memory before it writes a pack.
     #[inline]
     pub const fn pack_target(&self) -> u64 {
         self.pack_target

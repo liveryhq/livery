@@ -30,7 +30,7 @@ use crate::digest::{DIGEST_SIZE, Digest, compute_digest_bytes, digest_stream, he
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::{Profile, escape_name, escape_siblings, unescape_name, validate_name};
 use crate::merge::DirKind;
-use crate::objects::{MAX_RECIPE_DEPTH, ObjectEngine};
+use crate::objects::{MAX_RECIPE_DEPTH, ObjectEngine, RecipeStream};
 use crate::prolly::{
     DEFAULT_BOUNDARY_MASK, ProllyNodeRef, next_validated_prolly_child, next_validated_prolly_leaf,
 };
@@ -2632,18 +2632,13 @@ fn bytes_match_recipe_strict(
 ) -> Result<bool> {
     let raw = engine.get(expected_digest, None)?;
     let recipe = Recipe::decode(&raw)?;
-    let mut ends = Vec::with_capacity(recipe.segments().len());
-    let mut acc = 0u64;
-    for seg in recipe.segments() {
-        acc = acc.saturating_add(seg.span_len());
-        ends.push(acc);
-    }
+    let stream = RecipeStream::new(*expected_digest, recipe);
     let mut file = open_readonly_shared(file_path)?;
     let mut a = vec![0u8; COMPARE_CHUNK_BYTES];
     let mut b = vec![0u8; COMPARE_CHUNK_BYTES];
     let mut offset = 0u64;
     loop {
-        let na = engine.read_recipe_slice(&recipe, &ends, offset, &mut a, None)?;
+        let na = engine.read_recipe_stream(&stream, offset, &mut a)?;
         let nb = map_io(
             read_full_chunk(&mut file, &mut b),
             "read_view_file",

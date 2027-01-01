@@ -933,6 +933,9 @@ impl LocalTier {
     /// When `if_none_match` is `true` and `key` already exists with matching byte length,
     /// unlinks `src_staging` and returns `Ok(false)`. If `key` exists with a different
     /// (truncated/corrupt) byte length, replaces it atomically and returns `Ok(true)`.
+    ///
+    /// The file gets the current time as its modification time. Sweep and compact take that
+    /// for the time at which it was stored, and a batch can have written it long before.
     pub(crate) fn place_file(
         &self,
         src_staging: &Path,
@@ -945,6 +948,14 @@ impl LocalTier {
             .parent()
             .expect("validated relative tier key under root has parent");
         io_at(fs::create_dir_all(parent), "create_dir_all", parent)?;
+        io_at(
+            fs::OpenOptions::new()
+                .write(true)
+                .open(src_staging)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now())),
+            "touch_staging",
+            src_staging,
+        )?;
         if if_none_match
             && let Ok(existing_meta) = fs::metadata(&target)
             && existing_meta.is_file()

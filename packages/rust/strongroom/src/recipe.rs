@@ -477,3 +477,105 @@ impl Recipe {
         Self::new(total_size, segments, chunker)
     }
 }
+
+/// Fewest segments in a group that content ends (`spec/recipe.md`, Nesting).
+#[cfg(feature = "fs")]
+const MIN_GROUP_SEGMENTS: usize = 64;
+
+/// Most segments in a group (`spec/recipe.md`, Nesting).
+#[cfg(feature = "fs")]
+const MAX_GROUP_SEGMENTS: usize = 1024;
+
+/// Builds the nested recipes of a chunked file from its chunks in order.
+///
+/// It keeps one unfinished group per level, so its memory does not grow with the file.
+/// The chunks alone decide the groups, and so the root digest.
+#[cfg(feature = "fs")]
+pub(crate) struct RecipeBuilder {
+    chunker: &'static str,
+    levels: Vec<Vec<RecipeSegment>>,
+    total_size: u64,
+}
+
+#[cfg(feature = "fs")]
+impl RecipeBuilder {
+    /// Start a file that `chunker` cuts.
+    pub(crate) const fn new(chunker: &'static str) -> Self {
+        Self {
+            chunker,
+            levels: Vec::new(),
+            total_size: 0,
+        }
+    }
+
+    /// Add the next chunk, and give every recipe that it completes to `store`, which
+    /// returns the digest of the recipe.
+    pub(crate) fn push(
+        &mut self,
+        digest: [u8; DIGEST_SIZE],
+        size: u64,
+        store: &mut dyn FnMut(&Recipe) -> Result<[u8; DIGEST_SIZE]>,
+    ) -> Result<()> {
+        let mut segment = RecipeSegment::chunk(digest, size)?;
+        let mut last_byte = digest[DIGEST_SIZE - 1];
+        self.total_size = self.total_size.saturating_add(size);
+        for level in 0.. {
+            if level == self.levels.len() {
+                self.levels.push(Vec::new());
+            }
+            let group = &mut self.levels[level];
+            group.push(segment);
+            let ends = group.len() == MAX_GROUP_SEGMENTS
+                || (group.len() >= MIN_GROUP_SEGMENTS && last_byte == 0);
+            if !ends {
+                break;
+            }
+            let (digest, parent) = self.close(level, store)?;
+            last_byte = digest[DIGEST_SIZE - 1];
+            segment = parent;
+        }
+        Ok(())
+    }
+
+    /// Store the remaining groups and return the root digest and the size of the file.
+    pub(crate) fn finish(
+        mut self,
+        store: &mut dyn FnMut(&Recipe) -> Result<[u8; DIGEST_SIZE]>,
+    ) -> Result<([u8; DIGEST_SIZE], u64)> {
+        let mut level = 0;
+        while level < self.levels.len() {
+            let is_top = level + 1 == self.levels.len();
+            // One group below makes one span here. That group is the root.
+            if is_top && let [RecipeSegment::Span { digest, .. }] = self.levels[level].as_slice() {
+                return Ok((*digest, self.total_size));
+            }
+            if !self.levels[level].is_empty() {
+                let (_, parent) = self.close(level, store)?;
+                if is_top {
+                    self.levels.push(Vec::new());
+                }
+                self.levels[level + 1].push(parent);
+            }
+            level += 1;
+        }
+        Err(StoreError::format(
+            FormatErrorKind::EmptyRecipe,
+            "cannot build chunked SRR1 recipe from an empty stream",
+        ))
+    }
+
+    /// Store the group of `level` and return its digest and the span that names it.
+    fn close(
+        &mut self,
+        level: usize,
+        store: &mut dyn FnMut(&Recipe) -> Result<[u8; DIGEST_SIZE]>,
+    ) -> Result<([u8; DIGEST_SIZE], RecipeSegment)> {
+        let segments = std::mem::take(&mut self.levels[level]);
+        let total = segments
+            .iter()
+            .fold(0u64, |sum, segment| sum.saturating_add(segment.span_len()));
+        let recipe = Recipe::new(total, segments, Some(self.chunker.to_owned()))?;
+        let digest = store(&recipe)?;
+        Ok((digest, RecipeSegment::span(digest, total)?))
+    }
+}

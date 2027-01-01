@@ -92,7 +92,8 @@ CRC-32C uses the reflected Castagnoli polynomial `0x82F63B78`.
   - Thin (`PACK_FLAG_THIN`) packs resolve external `ref_digest` bases from the
     local `Store` (failing closed with `MissingObject` when absent or
     `ErasedObject` when tombstoned) and thicken through `WriteBatch`: entries
-    `> policy.pack_threshold` land directly as verified loose whole files, and
-    entries `<= policy.pack_threshold` re-encode into a normal `flags = 0`
-    self-contained local `.pack` (`ImportReport { imported > 0, pack_name: None }`
-    when all thin entries thicken to loose objects).
+    `> policy.pack_threshold` land as verified loose whole files, and the other
+    entries re-encode into normal `flags = 0` self-contained local packs
+    (`ImportReport { imported > 0, pack_name: None }` when all thin entries thicken
+    to loose objects). A chunk that a recipe later in the same pack names goes in a
+    pack whatever its size. `export_pack` writes chunks before their recipe.
