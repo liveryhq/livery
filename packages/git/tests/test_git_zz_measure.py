@@ -41,16 +41,13 @@ def test_what_git_costs_on_this_runner(tmp_path: Path) -> None:
     )
     lines.append(f"MSYSTEM: {os.environ.get('MSYSTEM')} HOME: {os.environ.get('HOME')}")
     lines.append(f"cpus: {os.cpu_count()}")
-    root = Path(found).parent
-    while root != root.parent and not (root / "mingw64").is_dir():
-        root = root.parent
-    programs = {
-        "which": found,
-        "cmd": str(root / "cmd" / "git.exe"),
-        "bin": str(root / "bin" / "git.exe"),
-        "mingw64/bin": str(root / "mingw64" / "bin" / "git.exe"),
-        "mingw64/libexec": str(root / "mingw64" / "libexec" / "git-core" / "git.exe"),
-    }
+    root = Path(found).parent.parent
+    lines.append(f"{root}: {sorted(path.name for path in root.iterdir())}")
+    programs = {"which": found}
+    for pattern in ("*/git.exe", "*/bin/git.exe", "*/libexec/git-core/git.exe"):
+        for path in sorted(root.glob(pattern)):
+            programs[str(path.relative_to(root))] = str(path)
+            lines.append(f"{path.relative_to(root)} {path.stat().st_size} bytes")
     origin = tmp_path / "origin.git"
     origin.mkdir()
     work = tmp_path / "work"
@@ -152,9 +149,13 @@ def test_what_git_costs_on_this_runner(tmp_path: Path) -> None:
                 for kind in ("start", "child_start", "child_exit", "atexit", "exit")
             )
         ]
-    with_msys = {**os.environ, "MSYSTEM": "MINGW64"}
-    direct = partial(start, programs["mingw64/bin"], "version", env=with_msys)
-    lines.append(f"mingw64 version, MSYSTEM set {_timed(direct)}")
+    for name, program in programs.items():
+        for extra in (
+            {"MSYSTEM": "MINGW64"},
+            {"GIT_CONFIG_NOSYSTEM": "1"},
+        ):
+            direct = partial(start, program, "version", env={**os.environ, **extra})
+            lines.append(f"{name} version with {extra} {_timed(direct)}")
     lines.append(
         f"stat x1000 {_timed(lambda: [os.stat(work) for _ in range(1000)], 5)}"
     )
