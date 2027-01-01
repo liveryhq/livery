@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import socketserver
 import sys
 import threading
 import webbrowser
@@ -570,6 +571,22 @@ def _read_pem_from_stdin(name: str, secret: str) -> str:
     return "".join(lines)
 
 
+class _LoopbackServer(HTTPServer):
+    """Serve the manifest flow without a reverse DNS lookup at the bind.
+
+    The base class fills `server_name` through `socket.getfqdn`, a
+    reverse lookup that blocks for 35 seconds on a machine whose
+    resolver has no answer for the address. Nothing here reads the
+    name, so the address stands in for it.
+    """
+
+    def server_bind(self) -> None:
+        """Bind the socket and record the address as the server's name."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = str(self.server_address[0])
+        self.server_port = self.server_address[1]
+
+
 def setup_github_app_manifest(
     root: Path,
     role: Literal["automation", "admin", "org"],
@@ -767,7 +784,7 @@ def setup_github_app_manifest(
             self._send_bytes(200, body, content_type="text/html; charset=utf-8")
             done.set()
 
-    server = HTTPServer(("127.0.0.1", 0), _ManifestHandler)
+    server = _LoopbackServer(("127.0.0.1", 0), _ManifestHandler)
     port = server.server_address[1]
     start_url = f"http://127.0.0.1:{port}/start"
     callback_url = f"http://127.0.0.1:{port}/callback"

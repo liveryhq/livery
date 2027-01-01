@@ -15,6 +15,7 @@ from livery.forge.testing import FakeForge
 from livery.workshop import (
     DeployResult,
     ResolvedDestination,
+    _graph,
     deploy_destinations,
     read_deploy_policy,
     resolve_destinations,
@@ -39,6 +40,7 @@ from livery.workshop._destinations import (
 )
 from livery.workshop._doctor import forge_findings
 from livery.workshop._forge_config import CACHE_DIR_ENV
+from livery.workshop._packages import Package
 
 _FAILURES = (Failed, SystemExit)
 
@@ -707,6 +709,42 @@ def test_ci_generation_emits_deploy_jobs_for_normal_local_and_off(
     ci_off = files_off[".github/workflows/ci.yml"]
     assert "deploy-cloud-a:" not in ci_off
     assert "deploy-local:" not in ci_off
+
+
+def test_one_generation_builds_the_repository_graph_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every destination workflow reads one graph, and the next run builds its own."""
+    _register_sample_kind_and_provider()
+    root = _write_ws(
+        tmp_path,
+        '[workspace]\nname = "app"\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        + "".join(
+            f'[[destinations.bundle]]\nname = "{name}"\n'
+            f'path = "packages/{name}/dist"\nprovider = "cloud-a"\n'
+            for name in ("one", "two", "three")
+        ),
+    )
+    for name in ("one", "two", "three"):
+        package = root / "packages" / name
+        package.mkdir(parents=True)
+        (package / "workshop.toml").write_text(f'name = "{name}"\n')
+    built: list[int] = []
+    build = _graph.build_repository_graph
+
+    def counted(where: Path, packages: tuple[Package, ...]) -> _graph.RepositoryGraph:
+        built.append(len(packages))
+        return build(where, packages)
+
+    monkeypatch.setattr(_graph, "build_repository_graph", counted)
+    files = generate(root)
+    assert {f".github/workflows/deploy-{n}.yml" for n in ("one", "two", "three")} <= (
+        files.keys()
+    )
+    assert built == [3]
+    assert generate(root) == files
+    assert built == [3, 3]
 
 
 # 8. Footman verbs (fm deploy / fm deploy.status) and doctor findings.

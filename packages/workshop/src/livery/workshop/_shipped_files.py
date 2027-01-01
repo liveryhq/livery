@@ -614,11 +614,12 @@ def outputs(
     """The shipped files as the listed extensions render them for *root*."""
     from livery.workshop._packages import (
         discover_packages,
+        discover_packages_cache,
         is_sparse_checkout,
         package_roots,
     )
 
-    with contract_eval_cache():
+    with contract_eval_cache(), discover_packages_cache():
         if packages is None:
             has_packages = any(
                 (root / pkg_root).is_dir() for pkg_root in package_roots(root)

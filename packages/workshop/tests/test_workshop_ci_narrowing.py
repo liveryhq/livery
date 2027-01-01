@@ -13,11 +13,13 @@ import yaml
 from livery import git
 from livery.forge import Job, Run
 from livery.workshop import (
+    _ci_generate,
     _ci_tasks,
     _fold,
     _packages,
     _plan,
     _proved,
+    _provenance,
     _shard,
 )
 from livery.workshop._ci_context import RunContext, state_store
@@ -170,6 +172,47 @@ def _stamp_main_proved(work: Path, store: git.StateStore) -> None:
         )
         == ""
     )
+
+
+def test_a_root_without_a_contract_is_classified_without_a_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No contract means no workflows, so nothing is rendered or scanned."""
+    scans: list[Path] = []
+    scan = _provenance._scan_workspace
+
+    def counted(root: Path) -> _provenance._WorkspaceScan:
+        scans.append(root)
+        return scan(root)
+
+    monkeypatch.setattr(_provenance, "_scan_workspace", counted)
+    (tmp_path / "notes.txt").write_text("a note\n")
+    _plan._classify_changes(tmp_path, (), ["notes.txt"])
+    assert scans == []
+
+
+def test_one_classification_renders_the_workflows_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every step's inputs are matched over one render, never one each."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("astro")
+    work, _store = _init_narrowing_workspace(tmp_path)
+    packages = _packages.discover_packages(work)
+    renders: list[Path] = []
+
+    def counted(root: Path) -> dict[str, str]:
+        renders.append(root)
+        return generate(root)
+
+    monkeypatch.setattr(_ci_generate, "generate", counted)
+    changed = ["notes/init.md", "README.md"]
+    first = _plan._classify_changes(work, packages, changed)
+    assert len(renders) == 1
+    # The next classification sees the tree as it is then.
+    assert _plan._classify_changes(work, packages, changed) == first
+    assert len(renders) == 2
 
 
 def test_classify_changes_input_driven_tiers(tmp_path: Path) -> None:

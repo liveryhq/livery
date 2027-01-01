@@ -144,12 +144,20 @@ def test_forced_checkout_writes_fail_immediately(tmp_path: Path) -> None:
             "untracked_dir",
         ),
     ]
-    for item, body, expected_path in cases:
+    for item, body, _expected_path in cases:
         (root / item).write_text(
             "from pathlib import Path\ndef test_write():\n    " + body,
             encoding="utf-8",
         )
-        (outcome,) = _runner.run_items(root, [item], max_workers=1, record=False)
+    outcomes = {
+        outcome.item: outcome
+        for outcome in _runner.run_items(
+            root, [item for item, _body, _path in cases], max_workers=4, record=False
+        )
+    }
+    assert set(outcomes) == {item for item, _body, _path in cases}
+    for item, _body, expected_path in cases:
+        outcome = outcomes[item]
         assert outcome.verdict == "red", (item, outcome.stdout, outcome.stderr)
         assert outcome.code != 0
         assert f"hermeticity violation in {item}" in outcome.stderr

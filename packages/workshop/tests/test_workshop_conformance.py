@@ -291,6 +291,59 @@ def test_a_reference_whose_module_registers_at_import_breaks_the_clause(
     assert _names(Subject("acme_kit_registers"), clause) == []
 
 
+def test_each_reference_s_module_is_judged_alone_whatever_its_siblings_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "acme_kit_probed"
+    package.mkdir()
+    judged = "def judged(ctx):\n    del ctx\n"
+    # One ends the process, one raises, one registers and one only defines.
+    (package / "_dies.py").write_text(f"import os\n\n\n{judged}\n\nos._exit(3)\n")
+    (package / "_raises.py").write_text(
+        f'{judged}\n\nraise RuntimeError("no such tool")\n'
+    )
+    (package / "_registers.py").write_text(
+        "from livery.workshop._steps import StepRecord, register_step\n\n\n"
+        f"{judged}\n\n"
+        'register_step(StepRecord("acme", "lint", judged))\n'
+    )
+    # Importing it loads the sibling that registers, so it registers too.
+    (package / "_imports.py").write_text(
+        f"from acme_kit_probed import _registers as _registers\n\n\n{judged}"
+    )
+    (package / "_pure.py").write_text(f'print("loaded")\n\n\n{judged}')
+    declaration = package / "extension.toml"
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def broken(*modules: str) -> dict[str, str]:
+        declaration.write_text(
+            "".join(
+                f"[phases.lint.acme{module.replace('_', '-')}]\n"
+                f'main = "acme_kit_probed.{module}:judged"\n'
+                "inputs = { always = true }\n"
+                for module in modules
+            )
+        )
+        lines = _names(Subject("acme_kit_probed"), "references-register-nothing")
+        return {
+            module: line
+            for module in modules
+            for line in lines
+            if f"acme_kit_probed.{module}," in line
+        }
+
+    alive = ("_registers", "_imports", "_raises", "_pure")
+    found = broken(*alive)
+    assert set(found) == {"_registers", "_imports", "_raises"}
+    assert "register_step" in found["_registers"]
+    assert "register_step" in found["_imports"]
+    assert "its import fails: RuntimeError: no such tool" in found["_raises"]
+    # A module that ends the process takes no other's answer with it.
+    with_death = broken("_dies", *alive)
+    assert {k: v for k, v in with_death.items() if k != "_dies"} == found
+    assert "its import fails: 3" in with_death["_dies"]
+
+
 def test_a_job_entry_naming_a_task_the_extension_does_not_define_breaks_the_clause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

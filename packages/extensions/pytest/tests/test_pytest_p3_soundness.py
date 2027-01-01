@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -308,6 +309,9 @@ def test_pep420_shared_namespace_third_party_dist_resolved_by_file(
         def locate_file(self, path: str) -> Path:
             return site_pkg / path
 
+        def read_text(self, filename: str) -> None:
+            del filename
+
     monkeypatch.setattr(_observer, "_DIST_FILE_CACHE", None)
     monkeypatch.setattr(_observer, "_DIST_GRAPH", None)
     monkeypatch.setattr(
@@ -328,6 +332,51 @@ def test_pep420_shared_namespace_third_party_dist_resolved_by_file(
     assert _observer._lookup_external_dist(
         str(addon_pyc), _observer._dist_by_file()
     ) == ("livery-addon", "2.4.0")
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_distribution_s_files_resolve_through_links_and_once_per_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    """A linked install resolves each file; a copied one each folder, once."""
+    site = tmp_path / "site"
+    wheel = tmp_path / "wheel"
+    names = ["addon/a.py", "addon/b.py", "addon-1.0.dist-info/METADATA"]
+    for name in names:
+        source = (wheel if linked else site) / name
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("Name: addon\nVersion: 1.0\n")
+        if linked:
+            target = site / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                target.symlink_to(source)
+            except OSError:
+                pytest.skip("this host makes no links")
+    script = site / "bin" / "addon"
+    script.parent.mkdir()
+    script.write_text("")
+    # The script comes first, as an installer that sorts its record writes it.
+    (site / "addon-1.0.dist-info" / "RECORD").write_text(
+        "".join(f"{name},,\n" for name in ["bin/addon", *names]) + "\n"
+    )
+    (found,) = importlib.metadata.distributions(path=[str(site)])
+    resolved: list[str] = []
+    realpath = os.path.realpath
+
+    def counted(path: str) -> str:
+        resolved.append(path)
+        return realpath(path)
+
+    monkeypatch.setattr(os.path, "realpath", counted)
+    files = list(_observer._installed_files(found))
+    home = wheel if linked else site
+    assert files == [
+        realpath(script),
+        *(realpath(home / name) for name in names),
+    ]
+    # Three folders, and the four files only where they are links.
+    assert len(resolved) == (7 if linked else 3)
 
 
 def test_missing_file_exists_and_is_file_probes_invalidate_item(

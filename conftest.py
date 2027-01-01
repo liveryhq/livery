@@ -1,7 +1,8 @@
-"""Fixtures for every package: the developer's git signing never reaches the suite."""
+"""Fixtures for every package: no signing agent, no resolver, no leaked exports."""
 
 from __future__ import annotations
 
+import socket
 import sys
 from collections.abc import Generator
 
@@ -30,6 +31,31 @@ def _unsigned_commits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
     monkeypatch.setenv("GIT_CONFIG_KEY_1", "tag.gpgsign")
     monkeypatch.setenv("GIT_CONFIG_VALUE_1", "false")
+
+
+#: The addresses a test's own server binds, which `socket.getfqdn` names
+#: here without the resolver.
+_LOOPBACK = frozenset({"", "0.0.0.0", "127.0.0.1", "::", "::1", "localhost"})
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _loopback_names_need_no_resolver() -> Generator[None]:
+    """Name the loopback addresses without asking the machine's resolver.
+
+    `http.server.HTTPServer` calls `socket.getfqdn` on the address it
+    binds. On a machine whose resolver has no answer for `127.0.0.1`,
+    which the hosted macOS runners are, that reverse lookup blocks for
+    35 seconds before the server takes its first request. Every other
+    name still goes to the real function.
+    """
+    real = socket.getfqdn
+
+    def getfqdn(name: str = "") -> str:
+        return "localhost" if name in _LOOPBACK else real(name)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket, "getfqdn", getfqdn)
+        yield
 
 
 def clear_leaked_lazy_exports() -> None:

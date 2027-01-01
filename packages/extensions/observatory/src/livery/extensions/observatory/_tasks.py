@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import http.server
+import socketserver
 import webbrowser
 from pathlib import Path
 from typing import Annotated
@@ -94,11 +95,27 @@ def observatory_index(
     update_observatory_index(root, offline=offline)
 
 
+class _LoopbackServer(http.server.ThreadingHTTPServer):
+    """Serve the dashboard without a reverse DNS lookup at the bind.
+
+    The base class fills `server_name` through `socket.getfqdn`, a
+    reverse lookup that blocks for 35 seconds on a machine whose
+    resolver has no answer for the address. Nothing here reads the
+    name, so the address stands in for it.
+    """
+
+    def server_bind(self) -> None:
+        """Bind the socket and record the address as the server's name."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = str(self.server_address[0])
+        self.server_port = self.server_address[1]
+
+
 def _serve_directory(directory: Path, *, port: int, open_browser: bool) -> None:
     handler = functools.partial(
         http.server.SimpleHTTPRequestHandler, directory=str(directory)
     )
-    with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as httpd:
+    with _LoopbackServer(("127.0.0.1", port), handler) as httpd:
         actual_port = httpd.server_address[1]
         url = f"http://127.0.0.1:{actual_port}/"
         print(f"Observatory listening on {url} (Ctrl-C to stop)")

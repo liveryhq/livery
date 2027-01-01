@@ -13,6 +13,7 @@ import functools
 import html
 import http.server
 import json
+import socketserver
 import sys
 import time
 import urllib.error
@@ -168,6 +169,22 @@ class _PreviewHandler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
 
+class _LoopbackServer(http.server.ThreadingHTTPServer):
+    """Serve the previews without a reverse DNS lookup at the bind.
+
+    The base class fills `server_name` through `socket.getfqdn`, a
+    reverse lookup that blocks for 35 seconds on a machine whose
+    resolver has no answer for the address. Nothing here reads the
+    name, so the address stands in for it.
+    """
+
+    def server_bind(self) -> None:
+        """Bind the socket and record the address as the server's name."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = str(self.server_address[0])
+        self.server_port = self.server_address[1]
+
+
 def make_preview_server(
     root: Path,
     *,
@@ -177,7 +194,7 @@ def make_preview_server(
     """Create a ``ThreadingHTTPServer`` serving *root* statically."""
     root.mkdir(parents=True, exist_ok=True)
     handler = functools.partial(_PreviewHandler, directory=str(root))
-    return http.server.ThreadingHTTPServer((host, port), handler)
+    return _LoopbackServer((host, port), handler)
 
 
 def start_preview(

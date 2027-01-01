@@ -1800,12 +1800,16 @@ def test_the_birth_runs_from_the_driver_with_an_absolute_folder(
 
 
 def test_serve_local_toolroom_index_builds_signs_and_verifies_offline(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import json
 
     from livery.toolroom import Catalogue, CatalogueError, Home, generate_keypair
 
+    # A bind that asks the resolver for a name can block for 35 seconds.
+    monkeypatch.setattr(
+        "socket.getfqdn", lambda name="": pytest.fail(f"looked up {name!r}")
+    )
     # Missing records directory refuses cleanly.
     with (
         pytest.raises(_FAILURES, match="records directory not found"),

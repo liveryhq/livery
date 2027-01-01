@@ -6,6 +6,7 @@ shares one path.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -50,10 +51,44 @@ def seed(base: Path) -> None:
     run_git(work, "push", "-q", "-u", "origin", "main")
 
 
+#: The seeded pair this process copies, built by the first test that asks.
+_SEEDED: list[Path] = []
+
+
+def _escaped(path: Path) -> str:
+    """*path* as git writes it in a config value, its backslashes doubled."""
+    return str(path).replace("\\", "\\\\")
+
+
+def _copy_seed(seeded: Path, base: Path) -> None:
+    """Copy the pair under *seeded* to *base*, the clone pointed at its new origin."""
+    for name in ("origin.git", "work"):
+        shutil.copytree(seeded / name, base / name)
+    config = base / "work" / ".git" / "config"
+    text = config.read_text("utf-8")
+    # Git writes a Windows path with its separators doubled, or with slashes.
+    for spelled in (str, Path.as_posix, _escaped):
+        text = text.replace(spelled(seeded), spelled(base))
+    # A clone still naming the seed would push one test's refs into the next.
+    assert seeded.name not in text
+    config.write_text(text, "utf-8")
+
+
 @pytest.fixture(name="repos")
-def repos_fixture(tmp_path: Path) -> tuple[Path, Path]:
-    """A bare origin with one commit on main, and a working clone of it."""
-    seed(tmp_path)
+def repos_fixture(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> tuple[Path, Path]:
+    """A bare origin with one commit on main, and a working clone of it.
+
+    The pair is built once in each process and copied for each test:
+    building it takes six git processes, which cost a second and more
+    on Windows.
+    """
+    if not _SEEDED:
+        base = tmp_path_factory.mktemp("git-seed")
+        seed(base)
+        _SEEDED.append(base)
+    _copy_seed(_SEEDED[0], tmp_path)
     return tmp_path / "origin.git", tmp_path / "work"
 
 

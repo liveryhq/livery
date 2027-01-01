@@ -560,6 +560,40 @@ def test_a_graph_check_reads_the_sparse_index_once_for_every_package(
     assert reads[3] == reads[9] > 0
 
 
+def test_a_sparse_discovery_reads_the_index_as_often_for_three_packages_as_for_nine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each manifest not on disk is looked up in one read of the index."""
+    skip_unless_installed("python")
+    reads: dict[int, int] = {}
+    read_index = _packages.sparse_index_paths
+    for count in (3, 9):
+        root = tmp_path / f"mono{count}"
+        root.mkdir()
+        (root / "workshop.toml").write_text(_WORKSPACE_TOML, encoding="utf-8")
+        for index in range(count):
+            _write_simple_pkg(
+                root,
+                f"packages/pkg-{index}",
+                f"acme-pkg-{index}",
+                with_pyproject=True,
+            )
+        _init_git(root)
+        git.run(root, "sparse-checkout", "set", "--cone", "packages/pkg-0")
+        assert not (root / "packages" / "pkg-1").exists()
+        seen: list[Path] = []
+
+        def counted(where: Path, seen: list[Path] = seen) -> frozenset[str]:
+            seen.append(where)
+            return read_index(where)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_packages, "sparse_index_paths", counted)
+            assert len(discover_packages(root)) == count
+        reads[count] = len(seen)
+    assert reads[3] == reads[9] > 0
+
+
 def test_200_package_end_to_end_sparse_cone_lifecycle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
