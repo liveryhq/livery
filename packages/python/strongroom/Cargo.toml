@@ -1,0 +1,29 @@
+# Seeded from the maturin-module preset at birth; this file is the
+# workspace's own. Edit it directly: nothing rewrites it.
+[package]
+name = "livery-strongroom-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+description = "The compiled part of the Python package livery-strongroom-rust."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+authors = ["Willem Kokke <mail@willem.net>"]
+
+[lib]
+name = "livery_strongroom_rust_native"
+crate-type = ["cdylib"]
+doctest = false
+
+[features]
+extension-module = ["pyo3/extension-module"]
+
+[lints]
+workspace = true
+
+[dependencies]
+livery-cbor = { path = "../../rust/cbor", version = "0.4.1" }
+livery-strongroom = { path = "../../rust/strongroom", version = "0.1.0" }
+pyo3 = "0.27"
+self_cell = "1.3"

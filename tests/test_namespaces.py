@@ -40,6 +40,7 @@ SOURCES = {
     "livery.git": "packages/git/src/livery/git",
     "livery.os": "packages/python/os/src/livery/os",
     "livery.strongroom": "packages/strongroom/src/livery/strongroom",
+    "livery.strongroom_rust": "packages/python/strongroom/src/livery/strongroom_rust",
     "livery.workshop": "packages/workshop/src/livery/workshop",
     "livery.workshop_sdk": "packages/workshop-sdk/src/livery/workshop_sdk",
     "livery.toolroom": "packages/toolroom/src/livery/toolroom",
@@ -80,6 +81,12 @@ EAGER = {
     "livery.os": [
         "livery.os._errors",
         "livery.os._native",
+    ],
+    "livery.strongroom_rust": [
+        "livery.strongroom_rust._errors",
+        "livery.strongroom_rust._native",
+        "livery.strongroom_rust._protocols",
+        "livery.strongroom_rust._types",
     ],
     "livery.tools": [
         "livery.tools._colordata",
