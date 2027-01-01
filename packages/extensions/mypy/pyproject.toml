@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-mypy"
-version = "0.6.0"
+version = "0.7.0"
 description = "mypy as a check of the livery workshop: the type checker, on every platform, configured by the root mypy.ini."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -27,9 +27,9 @@ dependencies = [
 
 [project.optional-dependencies]
 test = [
-    "livery-extensions-python>=0.8.0,<0.9.0a0",
-    "livery-footman>=0.67.3,<0.68.0a0",
-    "livery-workshop>=0.24.0,<0.25.0a0",
+    "livery-extensions-python>=0.9.0,<0.10.0a0",
+    "livery-footman>=0.67.4,<0.68.0a0",
+    "livery-workshop>=0.25.0,<0.26.0a0",
 ]
 
 [project.urls]

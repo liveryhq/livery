@@ -9,6 +9,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.1] - 2027-01-01
+
+### Added
+
+- Seal compact core pack and per-tool surface packs and filter R2 control files by @willemkokke
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+
+### Fixed
+
+- Stop tests and generation repeating work and waiting on DNS by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

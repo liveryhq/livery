@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0] - 2027-01-01
+
+### Added
+
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+
 ## [0.4.4] - 2026-12-31
 
 ### Added

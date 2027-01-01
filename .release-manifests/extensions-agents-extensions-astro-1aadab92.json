@@ -1,0 +1,236 @@
+{
+ "schema": 1,
+ "mined-at": "99c61789a6e699c5ab06d6d8e779452e52a39feb",
+ "members": [
+  {
+   "dir": "extensions/launchers",
+   "name": "livery-extensions-launchers",
+   "version": "0.1.5"
+  },
+  {
+   "dir": "extensions/pages",
+   "name": "livery-extensions-pages",
+   "version": "0.2.4"
+  },
+  {
+   "dir": "footman",
+   "name": "livery-footman",
+   "version": "0.67.4"
+  },
+  {
+   "dir": "forge",
+   "name": "livery-forge",
+   "version": "0.17.0"
+  },
+  {
+   "dir": "strongroom",
+   "name": "livery-strongroom",
+   "version": "0.6.6"
+  },
+  {
+   "dir": "toolroom",
+   "name": "livery-toolroom",
+   "version": "0.18.1"
+  },
+  {
+   "dir": "extensions/basedpyright",
+   "name": "livery-extensions-basedpyright",
+   "version": "0.8.0"
+  },
+  {
+   "dir": "extensions/clang-format",
+   "name": "livery-extensions-clang-format",
+   "version": "0.7.0"
+  },
+  {
+   "dir": "extensions/clang-tidy",
+   "name": "livery-extensions-clang-tidy",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/mypy",
+   "name": "livery-extensions-mypy",
+   "version": "0.7.0"
+  },
+  {
+   "dir": "extensions/pyrefly",
+   "name": "livery-extensions-pyrefly",
+   "version": "0.7.0"
+  },
+  {
+   "dir": "extensions/ruff",
+   "name": "livery-extensions-ruff",
+   "version": "0.7.0"
+  },
+  {
+   "dir": "extensions/rumdl",
+   "name": "livery-extensions-rumdl",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/ty",
+   "name": "livery-extensions-ty",
+   "version": "0.7.0"
+  },
+  {
+   "dir": "extensions/typos",
+   "name": "livery-extensions-typos",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "git",
+   "name": "livery-git",
+   "version": "0.7.5"
+  },
+  {
+   "dir": "lodge",
+   "name": "livery-lodge",
+   "version": "0.3.1"
+  },
+  {
+   "dir": "toolroom-registry",
+   "name": "livery-toolroom-registry",
+   "version": "0.10.0"
+  },
+  {
+   "dir": "workshop-sdk",
+   "name": "livery-workshop-sdk",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/agents",
+   "name": "livery-extensions-agents",
+   "version": "0.2.5"
+  },
+  {
+   "dir": "extensions/astro",
+   "name": "livery-extensions-astro",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/changelog",
+   "name": "livery-extensions-changelog",
+   "version": "0.5.6"
+  },
+  {
+   "dir": "extensions/cloudflare",
+   "name": "livery-extensions-cloudflare",
+   "version": "0.5.1"
+  },
+  {
+   "dir": "extensions/cpp",
+   "name": "livery-extensions-cpp",
+   "version": "0.2.4"
+  },
+  {
+   "dir": "extensions/conan",
+   "name": "livery-extensions-conan",
+   "version": "0.4.1"
+  },
+  {
+   "dir": "extensions/lfs",
+   "name": "livery-extensions-lfs",
+   "version": "0.3.4"
+  },
+  {
+   "dir": "extensions/observatory",
+   "name": "livery-extensions-observatory",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/ssh",
+   "name": "livery-extensions-ssh",
+   "version": "0.3.4"
+  },
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.25.0"
+  },
+  {
+   "dir": "extensions/coverage",
+   "name": "livery-extensions-coverage",
+   "version": "0.8.0"
+  },
+  {
+   "dir": "extensions/cmake",
+   "name": "livery-extensions-cmake",
+   "version": "0.6.0"
+  },
+  {
+   "dir": "extensions/docs",
+   "name": "livery-extensions-docs",
+   "version": "0.8.0"
+  },
+  {
+   "dir": "extensions/mkdocstrings",
+   "name": "livery-extensions-mkdocstrings",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/pytest",
+   "name": "livery-extensions-pytest",
+   "version": "0.10.0"
+  },
+  {
+   "dir": "extensions/python",
+   "name": "livery-extensions-python",
+   "version": "0.9.0"
+  },
+  {
+   "dir": "extensions/nanobind",
+   "name": "livery-extensions-nanobind",
+   "version": "0.6.1"
+  },
+  {
+   "dir": "extensions/queue",
+   "name": "livery-extensions-queue",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/rust",
+   "name": "livery-extensions-rust",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/clippy",
+   "name": "livery-extensions-clippy",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/kani",
+   "name": "livery-extensions-kani",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/maturin",
+   "name": "livery-extensions-maturin",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/nextest",
+   "name": "livery-extensions-nextest",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/rustfmt",
+   "name": "livery-extensions-rustfmt",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/scikit-build-core",
+   "name": "livery-extensions-scikit-build-core",
+   "version": "0.1.6"
+  },
+  {
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.7.9"
+  },
+  {
+   "dir": "extensions/issues",
+   "name": "livery-extensions-issues",
+   "version": "0.2.4"
+  }
+ ]
+}

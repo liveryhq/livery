@@ -5,6 +5,18 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
+## [0.18.1] - 2027-01-01
+
+### Added
+
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Add livery-strongroom crate, wasm32 target stdlib, and toolroom extends overlays by @willemkokke
+
+### Fixed
+
+- Support Python 3.11 in the store's size count, zstd refusal and three tests by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.18.0] - 2026-12-31
 
 ### Added

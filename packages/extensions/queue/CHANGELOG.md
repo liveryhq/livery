@@ -2,6 +2,22 @@
 
 All notable changes to livery-extensions-queue are documented here.
 
+## [0.5.0] - 2027-01-01
+
+### Added
+
+- Pool forge HTTP connections, reuse git StateStore tree OIDs, and harden queue batching by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+- Build test repositories once per process, and look up a commit without git by @willemkokke
+
+### Fixed
+
+- Read trees, conflicts and commits once, and count a moved privileged file by @willemkokke
+- Record what a run inside a test reads, and read each declaration once in a walk by @willemkokke
+- Read pack indexes whole on macOS, ask fewer git processes, and keep tests off the network by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.4.3] - 2026-12-31
 
 ### Added

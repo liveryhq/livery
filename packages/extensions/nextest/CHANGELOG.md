@@ -9,6 +9,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.3.0] - 2027-01-01
+
+### Added
+
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+- Give unit steps one engine and proofs one backend interface by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+
+### Changed
+
+- List the state store's remote, the files and the diff once per CI plan, and read a coverage record at one commit by @willemkokke
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

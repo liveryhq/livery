@@ -2,6 +2,19 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.7.9] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Build test repositories once per process, and look up a commit without git by @willemkokke
+
+### Fixed
+
+- Read trees, conflicts and commits once, and count a moved privileged file by @willemkokke
+- Read pack indexes whole on macOS, ask fewer git processes, and keep tests off the network by @willemkokke
+
 ## [0.7.8] - 2026-12-31
 
 ### Fixed
