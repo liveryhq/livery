@@ -9,6 +9,7 @@ import pytest
 from livery.footman import Failed
 from livery.workshop._ci_context import RunContext
 from livery.workshop._proved import HermeticDescriptor, Platform, leg_platform
+from livery.workshop._runners import RUNNER_VARIABLE
 from livery.workshop._variants import leg_share, runner_values
 
 CI = """\
@@ -26,7 +27,9 @@ gpu-box = "cuda"
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # A CI leg names its own runner, and each test here names the leg it means.
+    monkeypatch.delenv(RUNNER_VARIABLE, raising=False)
     (tmp_path / "workshop.toml").write_text(CI, encoding="utf-8")
     return tmp_path
 
