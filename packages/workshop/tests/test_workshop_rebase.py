@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed
+from livery.git.testing import counting_spawns
 from livery.workshop import _rebase
 from livery.workshop._fragment_engine import receipt_of
 from livery.workshop._rebase import rebase, rebase_branch
@@ -983,7 +984,10 @@ def test_clean_merge_refreshes_drifted_generated_workflows(
         del root
         compute_calls += 1
         return (
-            {".github/workflows/ci.yml": reconciled_ci.encode("utf-8")},
+            {
+                ".github/workflows/ci.yml": reconciled_ci.encode("utf-8"),
+                ".github/workflows/site.yml": b"name: site\n",
+            },
             {".github/workflows/old.yml"},
         )
 
@@ -992,9 +996,13 @@ def test_clean_merge_refreshes_drifted_generated_workflows(
         "livery.workshop._sync.match_lock", lambda root, since=None: None
     )
 
-    res = merge_branch(work, offline=False)
+    with counting_spawns() as spawned:
+        res = merge_branch(work, offline=False)
     assert res.status == "completed"
     assert compute_calls == 1
+    # However many files are refreshed, one git stages them.
+    assert spawned["git add"] == 1
+    assert ".github/workflows/site.yml" in res.auto_resolved
     assert ".github/workflows/ci.yml" in res.auto_resolved
     assert ".github/workflows/old.yml" in res.auto_resolved
     assert (work / ".github" / "workflows" / "ci.yml").read_text(

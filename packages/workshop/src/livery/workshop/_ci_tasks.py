@@ -2439,7 +2439,7 @@ def _stamp_green_tree(
         if unrun_candidates and base_sha:
             base_tree = ""
             try:
-                base_tree = git.run(root, "rev-parse", f"{base_sha}:").strip()
+                base_tree = git.object_id(root, f"{base_sha}:")
             except git.GitError:
                 base_tree = ""
             if base_tree:

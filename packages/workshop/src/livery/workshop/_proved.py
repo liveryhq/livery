@@ -9480,10 +9480,8 @@ def _tree_proved_for_legs(
 ) -> bool:
     """Whether `TREES` records *sha*'s tree as proved and non-degraded across *legs*."""
     try:
-        tree_id = git.run(root, "rev-parse", f"{sha}:").strip()
+        tree_id = git.object_id(root, f"{sha}:")
     except git.GitError:
-        return False
-    if not tree_id:
         return False
     stamped, _ = read_proved_tree(root, tree_id, store=store)
     if stamped is None and fetch_on_miss:
@@ -9705,7 +9703,7 @@ def clear_ratchet_series(root: Path) -> None:
 def head_tree_id(root: Path) -> str:
     """Return the git tree object id of ``HEAD:``, or ``""`` on error."""
     try:
-        return git.run(root, "rev-parse", "HEAD:").strip()
+        return git.object_id(root, "HEAD:")
     except git.GitError:
         return ""
 

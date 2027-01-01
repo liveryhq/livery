@@ -597,12 +597,8 @@ def promote_main_proved_inline(
     for candidate in (tip_sha, f"origin/{base_branch}", base_branch):
         if not candidate:
             continue
-        try:
-            resolved = git.run(root, "rev-parse", f"{candidate}:").strip()
-        except git.GitError:
-            continue
-        if resolved:
-            tree_id = resolved
+        with contextlib.suppress(git.GitError):
+            tree_id = git.object_id(root, f"{candidate}:")
             break
     if not tree_id:
         return None, f"could not resolve git tree id for {base_branch}"
@@ -655,12 +651,8 @@ def ensure_main_promoted_inline(
 
     tree_id = ""
     for candidate in (f"origin/{base_branch}", base_branch):
-        try:
-            resolved = git.run(root, "rev-parse", f"{candidate}:").strip()
-        except git.GitError:
-            continue
-        if resolved:
-            tree_id = resolved
+        with contextlib.suppress(git.GitError):
+            tree_id = git.object_id(root, f"{candidate}:")
             break
     if not tree_id:
         return ()
