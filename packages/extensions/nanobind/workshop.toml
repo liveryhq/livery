@@ -5,3 +5,6 @@ requires = ["cmake", "ninja", "conan", "cmake_conan", "abi3audit"]
 
 [tests]
 selection = "on"
+# A changed test file runs five times at once in CI, and one of these starts a
+# build container each time.
+item-timeout = 600

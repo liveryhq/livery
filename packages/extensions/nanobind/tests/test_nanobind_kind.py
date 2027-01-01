@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import shutil
 import sys
@@ -627,8 +628,8 @@ def _build_on_the_host(package: Package) -> None:
     )
 
 
-# cibuildwheel and the isolated leg are separate tests, because together they can
-# pass the two minutes one test may take on a busy CI runner.
+# cibuildwheel and the isolated leg are separate tests, so the isolated leg keeps
+# the two minutes one test may take.
 def test_cibuildwheel_tags_the_wheel_for_the_platform(
     build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -639,6 +640,10 @@ def test_cibuildwheel_tags_the_wheel_for_the_platform(
     """
     if gap := _cibuildwheel_gap():
         pytest.skip(gap)
+    # A Linux build starts a container and installs Conan in it, and CI runs a
+    # changed test file five times at once, so a healthy test outlasts pytest's
+    # own watchdog. The package's `[tests] item-timeout` still ends a hung file.
+    faulthandler.cancel_dump_traceback_later()
     package = _extension_beside_its_library(tmp_path, monkeypatch)
     dist = _build.build_dist(package, tmp_path)
     wheels = sorted(dist.glob("*.whl"))
