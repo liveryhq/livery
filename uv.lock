@@ -2543,7 +2543,7 @@ provides-extras = ["github-secrets", "github-app", "test"]
 
 [[package]]
 name = "livery-git"
-version = "0.7.4"
+version = "0.7.5"
 source = { editable = "packages/git" }
 dependencies = [
     { name = "dulwich" },

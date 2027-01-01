@@ -9,6 +9,23 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.7.5] - 2027-01-01
+
+### Added
+
+- Pool forge HTTP connections, reuse git StateStore tree OIDs, and harden queue batching by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Build test repositories once per process, and look up a commit without git by @willemkokke
+
+### Fixed
+
+- Stop tests and generation repeating work and waiting on DNS by @willemkokke
+- Stop plans, generation and queue ticks repeating discovery and file reads by @willemkokke
+- Read trees, conflicts and commits once, and count a moved privileged file by @willemkokke
+- Read pack indexes whole on macOS, ask fewer git processes, and keep tests off the network by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+- Work out shared answers once per run, end observed processes at once, and retry a refused ref write on Windows by @willemkokke
+
 ## [0.7.4] - 2026-12-31
 
 ### Added
