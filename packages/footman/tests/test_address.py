@@ -110,12 +110,14 @@ def test_parallel_children_branch_the_parents_path():
     assert seen == {"x": "go/x", "y": "go/y"}
 
 
-def test_command_leaves_carry_the_verb_and_never_the_flags():
+def test_command_leaves_carry_the_verb_and_never_the_flags(tmp_path):
+    # The commands run for real. In a directory that is no repository git
+    # refuses both; in the checkout, `git push` publishes its branch.
     ctx = Context()
     ctx.address = "release"
     with use_context(ctx):
-        run("git fetch", nofail=True)
-        run("git push", nofail=True)
+        run("git fetch", nofail=True, cwd=tmp_path)
+        run("git push", nofail=True, cwd=tmp_path)
         run("git --version", nofail=True)
     assert [s.address for s in ctx.steps] == [
         "release/git-fetch",
