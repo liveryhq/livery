@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.17.0] - 2027-01-01
+
+### Added
+
+- Pool forge HTTP connections, reuse git StateStore tree OIDs, and harden queue batching by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+
+### Fixed
+
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.16.4] - 2026-12-31
 
 ### Added
