@@ -62,7 +62,7 @@ Depends on: none
 
 ### Phase 2: Unified `ProvedBackend` (`GitProvedBackend` + `StrongroomProvedBackend`), single unit-graph proof-and-parts validity retiring `coverage.leg` `top_up`, `scope = "unit"` engine decomposition, `UnitResult` parts protocol, and Kani per-proof sharding
 
-Status: landed, except per-proof Kani units (open below) and the exports Phase 6 still needs
+Status: landed, except per-proof Kani units (open below)
 Depends on: Phase 1
 
 #### Deliverables
@@ -143,7 +143,7 @@ Depends on: Phase 4
 
 ### Phase 6: Migrate `python`, `rust`, `pytest`, `coverage`, and `docs` to `livery-workshop-sdk` (`34` of `37` decoupled) and lock down `livery.workshop.__all__`
 
-Status: done, except the package count of a strongroom edit (open question 4)
+Status: landed, except the package count of a strongroom edit (open question 4)
 Depends on: Phase 5
 
 #### Deliverables
@@ -216,6 +216,16 @@ Nothing temporary is left.
 - **2027-01-01:** One CI job, `legs`, runs every leg the plan names. The steps with `variants = []` run on `base` legs, and the gate job compares the legs the forge lists with the plan's names. A split of `base` moves whole steps, never one step's files, and adds a leg only when the recorded seconds say it saves at least 60.
 - **2027-01-01:** A wheel tested alone runs in a venv that belongs to no workspace. A step there keeps the `PATH` entries inside the machine's own tool store and no others. Without this, the steps of Phase 1's isolated environment found neither `uv` nor `ruff`, and the release legs of `python` and `ruff` failed. The conformance kit judges a step's binary only where the tool records are present.
 - **2027-01-01:** In a leg's bundle each unit and each fact is one byte string, JSON where JSON can hold it, and an extension's own file is not repeated in `proved-parts.cbor`. The gate job folds the shards without opening a unit unless two shards measured it. Before this, Phase 2's gate job decoded 18 to 29 MB of CBOR per shard in Python up to four times, and its recorded time went from a median of 107 s to 417 s.
+
+- **2027-01-01:** All seven phases are on `main`. The times below come from the forge's job records. "Before" is the median and the 90th percentile in the store at `166c3d5659`, over runs of every size. "After" is three full runs on 2027-01-01 that tested every package (`53184762399`, `53193029589`, `53197515148`), so the two columns do not compare like with like.
+
+  | Job | Before, p50 / p90 | After, three full runs |
+  | --- | --- | --- |
+  | `plan` | 58 s / 86 s | 93 s, 117 s, 98 s |
+  | `static`, now `base` in two legs: the slower leg | 295 s / 447 s | 312 s, 284 s, 221 s |
+  | `gate` | 107 s / 217 s | 576 s, 405 s, then 181 s with the sealed parts |
+
+  The gate job is still slower than its old median. A replay of 60 commits against the recorded reads of the Ubuntu leg gives the share of test seconds a commit selects, on average: 86.8% by package, 64.1% by file, 60.4% by file and piece.
 
 ## Open
 
