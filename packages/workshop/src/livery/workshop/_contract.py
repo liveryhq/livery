@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from livery.footman import fail
-from livery.workshop._toml import (
+from livery.workshop_sdk import (
     TOMLDecodeError,
     TomlView,
     clear_toml_cache,
@@ -618,12 +618,20 @@ def read_package_contract(package: Package) -> dict[str, Any]:
 
     Handles sparse checkouts transparently when the contract is unmaterialized
     on disk and returns ``{}`` for synthetic out-of-root `Package` instances
-    that carry no ``workshop.toml``.
+    that carry no ``workshop.toml``. The contract of a package copied out of
+    its workspace is parsed and not judged: no root contract beside it says
+    which extensions its keys may belong to.
     """
     path = package.directory / CONTRACT
-    if path.is_file() or _package_workspace(path) is not None:
+    if _package_workspace(path) is not None:
         return load_contract(path)
-    return {}
+    if not path.is_file():
+        return {}
+    try:
+        _ = package.root
+    except ValueError:
+        return load_contract(path, raw=True)
+    return load_contract(path)
 
 
 #: Subtree-only keys stripped before merging a ``[subtrees."<prefix>"]`` table.

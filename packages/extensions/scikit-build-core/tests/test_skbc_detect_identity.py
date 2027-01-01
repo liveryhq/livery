@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from livery.extensions.scikit.build.core import _ci
-from livery.workshop import ManifestIdentity, Package
+from livery.workshop import Package
 from livery.workshop._sdk_host import bind_workshop_host
+from livery.workshop_sdk import ManifestIdentity
 
 
 def test_scikit_build_core_package_detect_and_identity(tmp_path: Path) -> None:

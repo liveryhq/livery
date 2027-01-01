@@ -15,14 +15,14 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from livery.extensions.python import _backend
+from livery.workshop_sdk import ChangeSet
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
     from livery.forge import Registry
-    from livery.workshop import (
-        Changes,
+    from livery.workshop_sdk import (
         ManifestEdge,
         ManifestIdentity,
         Package,
@@ -98,12 +98,12 @@ def executables(package: Package) -> tuple[str, ...]:
 
 def _sparse_workspace_root(directory: Path) -> tuple[Path, str] | None:
     """Return ``(root, rel_posix)`` when *directory* lies inside a sparse cone."""
-    from livery import workshop
+    from livery.workshop_sdk import is_sparse_checkout
 
     cur = directory.parent
     while cur != cur.parent:
         if (cur / "workshop.toml").is_file():
-            if workshop.is_sparse_checkout(cur):
+            if is_sparse_checkout(cur):
                 return cur, directory.relative_to(cur).as_posix()
             return None
         cur = cur.parent
@@ -111,7 +111,7 @@ def _sparse_workspace_root(directory: Path) -> tuple[Path, str] | None:
 
 
 def _parse_pyproject_text(raw_text: str) -> dict[str, object]:
-    from livery.workshop import TOMLDecodeError, parse_toml_text
+    from livery.workshop_sdk import TOMLDecodeError, parse_toml_text
 
     try:
         return parse_toml_text(raw_text)
@@ -123,7 +123,7 @@ def _read_pyproject(
     directory: Path, *, root: Path | None = None
 ) -> Mapping[str, object]:
     """Read *directory*'s ``pyproject.toml``, or empty when absent/invalid."""
-    from livery.workshop import TOMLDecodeError, open_toml
+    from livery.workshop_sdk import TOMLDecodeError, open_toml
 
     manifest = directory / "pyproject.toml"
     if manifest.is_file():
@@ -132,37 +132,26 @@ def _read_pyproject(
         except (OSError, TOMLDecodeError, UnicodeDecodeError):
             return {}
     if root is not None:
-        from livery.workshop import package_file_bytes
+        from livery.workshop_sdk import package_file_bytes
 
         raw = package_file_bytes(root, directory, "pyproject.toml")
         if raw is not None:
             return _parse_pyproject_text(raw.decode("utf-8", errors="replace"))
         return {}
     if (sparse_loc := _sparse_workspace_root(directory)) is not None:
-        from livery import workshop
+        from livery.workshop_sdk import sparse_head_blobs
 
         ws_root, rel = sparse_loc
-        blobs = workshop.sparse_head_blobs(
-            ws_root, roots=(rel,), filenames=("pyproject.toml",)
-        )
+        blobs = sparse_head_blobs(ws_root, roots=(rel,), filenames=("pyproject.toml",))
         blob = blobs.get(f"{rel}/pyproject.toml")
         if blob is not None:
             return _parse_pyproject_text(blob.decode("utf-8", errors="replace"))
     return {}
 
 
-def package_detect(root: Path) -> Callable[[Path], bool]:
-    """Answer ``package.detect`` for directories carrying ``pyproject.toml``."""
-    from livery.workshop import package_file_bytes
-
-    return lambda directory: (
-        package_file_bytes(root, directory, "pyproject.toml") is not None
-    )
-
-
 def pyproject_identity(package: Package) -> ManifestIdentity | None:
     """Read ``ManifestIdentity`` from *package*'s ``pyproject.toml``."""
-    from livery.workshop import ManifestIdentity
+    from livery.workshop_sdk import ManifestIdentity
 
     if (package.directory / "pyproject.toml").is_file():
         ws_root: Path | None = None
@@ -235,11 +224,11 @@ def module_option(directory: Path) -> str:
         if marks:
             return ".".join(marks[0].parent.relative_to(src).parts)
     elif (sparse_loc := _sparse_workspace_root(directory)) is not None:
-        from livery import workshop
+        from livery.workshop_sdk import sparse_head_blobs
 
         ws_root, rel = sparse_loc
         src_prefix = f"{rel}/src"
-        blobs = workshop.sparse_head_blobs(
+        blobs = sparse_head_blobs(
             ws_root, roots=(src_prefix,), filenames=("py.typed", "__init__.py")
         )
         if blobs:
@@ -264,14 +253,14 @@ def registry(package: Package) -> Registry:
     """The probe covering every writable python target *package* releases to.
 
     Resolves all python targets through the registry ladder
-    ([livery.workshop.resolve_registries][]): HTTP targets use
+    ([livery.workshop_sdk.resolve_registries][]): HTTP targets use
     [livery.forge.SimpleRegistry][] with their resolved credential, release
-    stores use [livery.workshop.ReleaseRegistry][], and multiple writable
-    targets compose through [livery.workshop.CompositeRegistry][] so every
+    stores use [livery.workshop_sdk.ReleaseRegistry][], and multiple writable
+    targets compose through [livery.workshop_sdk.CompositeRegistry][] so every
     target must serve the version before a receipt completes.
     """
     from livery.forge import SimpleRegistry
-    from livery.workshop import (
+    from livery.workshop_sdk import (
         CompositeRegistry,
         ReleaseRegistry,
         resolve_registries,
@@ -340,7 +329,7 @@ def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:
 
 def plugin_reaches(
     root: Path,
-) -> tuple[Callable[[Changes], Mapping[str, tuple[str, tuple[str, ...]]]], ...]:
+) -> tuple[Callable[[ChangeSet], Mapping[str, tuple[str, tuple[str, ...]]]], ...]:
     """Answer ``reaches`` with the function that follows pytest's plugins.
 
     The affected engine asks with the workspace root, which the answer

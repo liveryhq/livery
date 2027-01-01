@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from livery import git
 from livery.extensions.coverage._marks import SERIES as MARKS
 from livery.extensions.coverage._marks import MarkUpdate, marks, write_marks
@@ -163,12 +166,9 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
 
     from livery.extensions.coverage import _floors, _marks, _record, _union
     from livery.footman import Failed
-    from livery.workshop import (
-        Package,
-        RunContext,
-    )
     from livery.workshop._degrade import DegradedRunner
     from livery.workshop._shard import NarrowedPlan
+    from livery.workshop_sdk import Package, RunContext
 
     root = tmp_path / "ws"
     (root / ".workshop" / "run-legs" / "base").mkdir(parents=True)
@@ -194,9 +194,9 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
         ref="refs/pull/1/merge",
         head_sha="a" * 40,
     )
-    monkeypatch.setattr("livery.workshop.head_tree_id", lambda _r: "t1")
+    monkeypatch.setattr("livery.workshop._proved.head_tree_id", lambda _r: "t1")
     monkeypatch.setattr(
-        "livery.workshop.read_narrowed_plan",
+        "livery.workshop._shard.read_narrowed_plan",
         lambda _r, _id: (
             NarrowedPlan(tree="t1", tier="platform-neutral", skip_check=False),
             "",
@@ -210,28 +210,28 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
     # expected_legs when degraded_names removes all due legs (kept == []).
     exp = datetime.now(UTC) + timedelta(hours=1)
     monkeypatch.setattr(
-        "livery.workshop.active_degraded_runners",
+        "livery.workshop._degrade.active_degraded_runners",
         lambda _r: (DegradedRunner("ubuntu-latest", exp),),
     )
     monkeypatch.setattr(
-        "livery.workshop.read_degraded_runners", lambda *_a, **_k: ((), "")
+        "livery.workshop._shard.read_degraded_runners", lambda *_a, **_k: ((), "")
     )
-    monkeypatch.setattr("livery.workshop.python_matrix", lambda _r: ["3.14"])
+    monkeypatch.setattr("livery.workshop._pythons.python_matrix", lambda _r: ["3.14"])
     _every, due = _union.expected_legs(root, run_empty_id)
     assert due == ["test-ubuntu-latest-3.14"]
 
     # combine_union() with empty legs & empty run_id, and narrowed tree mismatch.
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: run_empty_id)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: run_empty_id)
     monkeypatch.setattr(_record, "run_legs", lambda _r, _run: ([], ""))
     with pytest.raises(Failed, match="no check leg left its parts"):
         _union.combine_union(root, ())
 
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: run_99)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: run_99)
     monkeypatch.setattr(
-        "livery.workshop.read_verified_plan", lambda _r, _id: (None, "")
+        "livery.workshop._shard.read_verified_plan", lambda _r, _id: (None, "")
     )
     monkeypatch.setattr(
-        "livery.workshop.read_narrowed_plan",
+        "livery.workshop._shard.read_narrowed_plan",
         lambda _r, _id: (
             NarrowedPlan(
                 tree="other-tree", tier="docs-only", skip_check=True, jobs=("base",)
@@ -243,7 +243,7 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
         _union.combine_union(root, ())
 
     monkeypatch.setattr(
-        "livery.workshop.read_narrowed_plan",
+        "livery.workshop._shard.read_narrowed_plan",
         lambda _r, _id: (
             NarrowedPlan(
                 tree="t1",
@@ -257,7 +257,7 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
     assert _union.combine_union(root, ()) == ()
 
     monkeypatch.setattr(
-        "livery.workshop.read_narrowed_plan",
+        "livery.workshop._shard.read_narrowed_plan",
         lambda _r, _id: (
             NarrowedPlan(
                 tree="t1",
@@ -275,7 +275,7 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
     fake_leg = _record.Leg(
         "test-ubuntu-latest-3.14", "test-ubuntu-latest-3.14", "full", (), {}
     )
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: run_empty_id)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: run_empty_id)
     monkeypatch.setattr(_record, "run_legs", lambda _r, _run: ([fake_leg], ""))
     assert _union.combine_union(root, ()) == ()
 

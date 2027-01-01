@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import NamedTuple, TypeGuard
 
 from livery.footman import fail
-from livery.workshop import (
+from livery.workshop_sdk import (
     Package,
     discover_packages,
     effective_package_contract,
     load_contract_unjudged,
     read_contract,
     read_package_contract,
-    read_toml_section,
+    read_toml_file,
 )
 
 
@@ -51,7 +51,7 @@ def project_name(root: Path) -> str:
     """
     pyproject = root / "pyproject.toml"
     if pyproject.is_file():
-        name = str(read_toml_section(pyproject, "project.name", default="") or "")
+        name = str(read_toml_file(pyproject, "project.name", default="") or "")
         if name:
             return name
     return root.resolve().name

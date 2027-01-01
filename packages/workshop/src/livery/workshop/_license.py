@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 import livery.footman as footman
 from livery.workshop._contract import effective_package_contract, load_contract
 from livery.workshop._shipped_files import PROJECT_FILE
-from livery.workshop._toml import TOMLDecodeError, open_toml
+from livery.workshop_sdk import TOMLDecodeError, open_toml
 
 if TYPE_CHECKING:
     from livery.workshop._packages import Package

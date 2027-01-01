@@ -40,29 +40,46 @@ from livery.extensions.coverage._format import (
     merge,
 )
 from livery.extensions.coverage._render import Drawn, Report, render
+from livery.extensions.coverage._store import state_store
 from livery.footman import fail
-from livery.workshop import answer
+from livery.workshop_sdk import (
+    StepInput,
+    UnitResult,
+    allowed_runners,
+    ask,
+    check_legs,
+    ci_run,
+    discover_packages,
+    head_tree_id,
+    proved_tree_branch,
+    read_package_contract,
+    runner_of_leg,
+    skipped_runners,
+    workspace_dir,
+)
 
 if TYPE_CHECKING:
     from livery.extensions.coverage._marks import Mark
     from livery.extensions.coverage._record import Unit
-    from livery.workshop import Package, PhaseContext
+    from livery.workshop_sdk import (
+        Package,
+    )
 
 #: The tree each package's pages are drawn into, beside its contract.
 TREE = "htmlcov"
 
 
-def pages_run(ctx: PhaseContext) -> None:
+def pages_run(step: StepInput) -> UnitResult:
     """Draw the coverage pages from this machine's data: the docs phase's step.
 
     Before the site builds, from the data the last gate run left; where
     no gate ran first, as in a CI job of its own, nothing is drawn and
     each page states the absence.
     """
-    draw(ctx.root, merged=False)
+    return _drew(step, merged=False)
 
 
-def redraw_run(ctx: PhaseContext) -> None:
+def redraw_run(step: StepInput) -> UnitResult:
     """Draw the coverage pages from main's coverage record: the deploy phase's step.
 
     ``docs.publish`` runs it on the built site just before it publishes
@@ -70,7 +87,13 @@ def redraw_run(ctx: PhaseContext) -> None:
     record, and then puts each declared report's tree into the site. A
     failure here fails the publish; the verdict was given before it.
     """
-    draw(ctx.root, merged=True)
+    return _drew(step, merged=True)
+
+
+def _drew(step: StepInput, *, merged: bool) -> UnitResult:
+    """Draw the pages for *step*; it is skipped where no package declares any."""
+    drawn = draw(workspace_dir(), merged=merged)
+    return UnitResult(unit=step.target, status="ok" if drawn else "skipped")
 
 
 def draw(root: Path, *, merged: bool) -> list[str]:
@@ -95,8 +118,6 @@ def declaring(root: Path) -> tuple[Package, ...]:
     Read from each package's contract, the table the docs extension
     owns and frames each declared report from.
     """
-    from livery.workshop import discover_packages, read_package_contract
-
     found: list[Package] = []
     for package in discover_packages(root):
         table = read_package_contract(package).get("docs") or {}
@@ -136,7 +157,6 @@ def render_coverage_pages(
     members drawn.
     """
     from livery.extensions.coverage._floors import floor_status
-    from livery.workshop import ci_run
 
     prefixes = tuple(f"{package.path}/" for package in packages)
     measured = _measured(root, prefixes, merged=merged)
@@ -258,21 +278,6 @@ def _marks_read(root: Path, packages: tuple[Package, ...]) -> Mapping[str, Mark]
     return marks(root)[0]
 
 
-def _proving_branch(root: Path, store: git.StateStore) -> str:
-    """Return the proved-record branch for ``HEAD``'s git tree, or ``""``."""
-    from livery.git import remote_snapshot
-    from livery.workshop import head_tree_id, read_proved_tree
-
-    tree_id = head_tree_id(root)
-    if not tree_id:
-        return ""
-    with remote_snapshot(store, fetch=("proved/trees",)):
-        proved, why = read_proved_tree(root, tree_id, store=store)
-    if why or proved is None or not proved.branch:
-        return ""
-    return proved.branch
-
-
 def _stored(root: Path) -> tuple[dict[str, dict[str, Unit]], list[str]]:
     """The record on every active check leg: the units by leg, and the misses.
 
@@ -296,18 +301,10 @@ def _stored(root: Path) -> tuple[dict[str, dict[str, Unit]], list[str]]:
         record_series,
     )
     from livery.git import remote_snapshot
-    from livery.workshop import (
-        active_degraded_runners,
-        allowed_runners,
-        check_legs,
-        read_contract,
-        runner_of_leg,
-        state_store,
-    )
 
     labels = check_legs(root)
-    degraded = {entry.runner for entry in active_degraded_runners(root)}
-    known = allowed_runners(read_contract(root).get("ci") or {})
+    degraded = skipped_runners(root)
+    known = allowed_runners(root)
     active_labels: list[str] = []
     skipped_misses: list[str] = []
     for label in labels:
@@ -319,7 +316,7 @@ def _stored(root: Path) -> tuple[dict[str, dict[str, Unit]], list[str]]:
             continue
         active_labels.append(label)
     store = state_store(root)
-    proving = _proving_branch(root, store)
+    proving = proved_tree_branch(root, head_tree_id(root))
     bases = record_bases(proving)
     fetch = (
         tuple(
@@ -445,7 +442,7 @@ def _local(root: Path) -> _Measured:
     found = _Measured(
         notes=("Measured on this machine, from the data its last gate run left.",)
     )
-    for name, reduction in sorted(answer(root, MEASURERS).items()):
+    for name, reduction in sorted(ask(root, MEASURERS).items()):
         source = f"the {name} measurer's data on this machine"
         raw = reduced(partial(reduction.left, root), source)
         found.parts.extend(_decoded(raw, [source] * len(raw), found.misses))

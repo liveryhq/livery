@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 
 from livery.footman import fail
 from livery.forge import ForgeError
+from livery.workshop_sdk import RegistryTarget
 
 #: Standard Cargo User-Agent sent to sparse indexes and crates.io APIs.
 _USER_AGENT = "livery-workshop (https://livery.sh)"
@@ -665,9 +666,7 @@ def restore_from_releases(
     *,
     dest: Path,
     crate_name: str = "",
-    target: Any = None,
-    repository: Any = None,
-    repo_slug: str = "",
+    target: RegistryTarget | None = None,
 ) -> Path:
     """Download, verify, and restore a Cargo crate from forge releases into *dest*.
 
@@ -676,7 +675,7 @@ def restore_from_releases(
     ``<crate>-<ver>.cargo-publish.json``, and materializes them into Cargo
     ``local-registry`` directory *dest*.
     """
-    from livery.workshop import restore_release_assets
+    from livery.workshop_sdk import restore_release_assets
 
     resolved_crate = crate_name or name
     crate_filename = f"{resolved_crate}-{version}.crate"
@@ -691,8 +690,6 @@ def restore_from_releases(
             dest=stage_dir,
             wanted_names=(crate_filename, meta_filename),
             target=target,
-            repository=repository,
-            repo_slug=repo_slug,
         )
         by_name = {path.name: path for path in restored}
         return materialize_local_registry(

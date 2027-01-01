@@ -13,18 +13,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated
 
-from livery.footman import doc, fail, group
-from livery.workshop import discover_packages, workspace_root
+from livery.footman import cwd, doc, fail, group
+from livery.workshop_sdk import discover_packages, find_workspace_root
 
 coverage_group = group("coverage", help="The measured union and its floors")
 
 
 def _root() -> Path:
     """The workspace root; refuses outside a workspace."""
-    root = workspace_root()
-    if root is None:
+    found = find_workspace_root(str(cwd().resolve()))
+    if found is None:
         raise ValueError("no workspace: no workshop.toml above the working directory")
-    return root
+    return Path(found)
 
 
 @coverage_group.task(name="leg", hidden=True)
@@ -43,7 +43,7 @@ def coverage_leg() -> None:
     as an empty union.
     """
     from livery.extensions.coverage._leg import gather_leg
-    from livery.workshop import leg_scope
+    from livery.workshop_sdk import leg_scope
 
     root = _root()
     packages = discover_packages(root)
@@ -71,14 +71,14 @@ def coverage_union() -> None:
 
     from livery.extensions.coverage._floors import enforce_coverage
     from livery.extensions.coverage._record import record_prefixes
+    from livery.extensions.coverage._store import state_store
     from livery.extensions.coverage._union import combine_union
     from livery.git import remote_snapshot
-    from livery.workshop import (
-        QUEUE_BATCHES,
-        QUEUE_BRANCH_PREFIX,
+    from livery.workshop_sdk import (
+        QUEUE_BATCHES_SERIES,
         ci_run,
+        is_queue_branch,
         leave_section,
-        state_store,
     )
 
     root = _root()
@@ -93,13 +93,11 @@ def coverage_union() -> None:
     if run is not None:
         if run.is_fork_pr:
             fetch_prefixes = (f"run/{run.run_id}/", *record_prefixes(""))
-        elif run.event == "push" and run.ref.removeprefix("refs/heads/").startswith(
-            QUEUE_BRANCH_PREFIX
-        ):
+        elif run.event == "push" and is_queue_branch(run.ref):
             queue_branch = run.ref.removeprefix("refs/heads/")
             fetch_prefixes = (
                 f"run/{run.run_id}/",
-                QUEUE_BATCHES.name,
+                QUEUE_BATCHES_SERIES,
                 *record_prefixes(queue_branch),
             )
         else:

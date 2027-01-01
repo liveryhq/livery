@@ -11,8 +11,11 @@ from pathlib import Path
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from livery.extensions.pytest import _observer, _runner
-from livery.workshop import dir_listing_digest
+from livery.workshop._footprint import dir_listing_digest
 from livery.workshop._proved import item_read_set_matches
 
 _GIT_ENV = {
@@ -35,8 +38,10 @@ def _git(cwd: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def test_observer_and_proved_produce_identical_dir_digests(tmp_path: Path) -> None:
-    """_observer._dir_digest delegates to dir_listing_digest with identical digests."""
+def test_collected_reads_hold_the_listing_digest_the_proof_compares(
+    tmp_path: Path,
+) -> None:
+    """A directory an item listed is digested as the proof digests it again."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -46,8 +51,17 @@ def test_observer_and_proved_produce_identical_dir_digests(tmp_path: Path) -> No
     _git(repo, "add", "-f", ".gitignore", "scikit/build/core.py")
     _git(repo, "commit", "-q", "-m", "seed")
 
-    assert _observer._dir_digest(repo, "scikit") == dir_listing_digest(repo, "scikit")
-    assert _observer._dir_digest(repo, ".") == dir_listing_digest(repo, ".")
+    trace = tmp_path / "trace"
+    trace.mkdir()
+    (trace / "alive-1-0.flag").write_text("1")
+    (trace / "proc-1-0.json").write_text(
+        json.dumps({"pid": 1, "ppid": 0, "dirs": ["scikit", "."]})
+    )
+    raw = _observer.collect_raw_reads(trace, repo, "test_x.py")
+    assert raw.dirs == {
+        "scikit": dir_listing_digest(repo, "scikit"),
+        ".": dir_listing_digest(repo, "."),
+    }
 
 
 def test_terminated_child_and_forked_child_mark_unrecorded(tmp_path: Path) -> None:

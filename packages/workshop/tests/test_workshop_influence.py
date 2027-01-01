@@ -92,7 +92,8 @@ def test_an_installed_step_reads_everything_when_the_lock_moves(
 def test_graph_changed_skips_prose_and_sources_and_names_a_manifest_or_a_root_src(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop import Changes, graph_changed
+    from livery.workshop._influence import Changes
+    from livery.workshop._steps import graph_changed
 
     (tmp_path / "workshop.toml").write_text("[workspace]\n")
     member = tmp_path / "packages" / "core"

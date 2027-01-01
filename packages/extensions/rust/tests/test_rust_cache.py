@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
 from livery.extensions.rust._cache import prepare_cargo_cache, prune_cargo_cache
 from livery.workshop._extensions import installed_declaration
 

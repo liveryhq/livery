@@ -16,11 +16,11 @@ from livery.workshop import (
     load_contract_unjudged,
     read_contract,
     read_package_contract,
-    rewrite_package_scalar,
 )
 from livery.workshop._balance import _apply_selection_plan, selection_proposal
 from livery.workshop._contract import (
     is_empty_contract_toml,
+    rewrite_package_scalar,
     write_or_unlink_package_contract,
 )
 from livery.workshop._identity import package_facts, roster
@@ -126,6 +126,14 @@ def test_absent_package_contract_returns_empty_while_root_missing_raises(
         directory=tmp_path / "outside", path="packages/out", name="out", depends=()
     )
     assert read_package_contract(synthetic) == {}
+    # A package copied out of its workspace keeps its contract, a key only a
+    # package's may hold included: nothing beside the copy judges it.
+    synthetic.directory.mkdir()
+    (synthetic.directory / "workshop.toml").write_text('name = "out"\n', "utf-8")
+    assert read_package_contract(synthetic) == {"name": "out"}
+    # A package at the root has the root's contract, judged as one.
+    at_root = Package(directory=root, path=".", name="acme", depends=())
+    assert read_package_contract(at_root) == read_contract(root)
     # Missing root workshop.toml MUST still raise FileNotFoundError.
     empty = tmp_path / "empty"
     empty.mkdir()

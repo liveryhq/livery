@@ -12,11 +12,19 @@ import pytest
 
 import livery.extensions.rust as rust
 import livery.footman as footman
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
+from extensions_rust_host import (
+    run_step,
+)
 from livery.extensions.rust import _toolchain
 from livery.footman import Failed
 from livery.workshop import PhaseContext
-from livery.workshop._packages import Package
 from livery.workshop.testing import CLAUSES, Clause
+from livery.workshop_sdk import (
+    Package,
+)
 
 ROOT_CONTRACT = (
     '[workspace]\nname = "acme"\nnamespace = "acme"\nextensions = ["rust"]\n'
@@ -120,7 +128,7 @@ def test_missing_host_linker_or_missing_rust_binary_or_broken_probe_refuses(
 
     # Fake rustc & cargo binaries in a receipted .toolroom; test probe failure modes.
     from livery.toolroom import Env
-    from livery.workshop import ToolReceipt
+    from livery.workshop._tools import ToolReceipt
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -208,11 +216,12 @@ def test_distribution_exports_and_extension_declaration() -> None:
         "livery-extensions-docs>=<floor> ; extra == 'test'",
         "livery-extensions-workflow>=<floor> ; extra == 'test'",
         "livery-footman>=<floor>",
-        "livery-forge>=<floor> ; extra == 'test'",
-        "livery-git>=<floor> ; extra == 'test'",
+        "livery-forge>=<floor>",
+        "livery-git>=<floor>",
         "livery-toolroom-registry>=<floor> ; extra == 'test'",
-        "livery-toolroom>=<floor>",
-        "livery-workshop>=<floor>",
+        "livery-toolroom>=<floor> ; extra == 'test'",
+        "livery-workshop-sdk>=<floor>",
+        "livery-workshop>=<floor> ; extra == 'test'",
     ]
     declared = declaration("rust")
     assert declared is not None
@@ -370,7 +379,7 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
         )
 
     monkeypatch.setattr(footman, "run", ok_probe)
-    _toolchain.sync_toolchain(PhaseContext(root=root))
+    run_step(PhaseContext(root=root), _toolchain.sync_toolchain)
 
     loaded = rust.read_toolchain_receipt(root)
     assert loaded is not None
@@ -386,7 +395,7 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
 
     # Windows `.exe` / `cl` path also resolves and records `cl` + `rustc.exe`.
     monkeypatch.setattr(_toolchain, "_on_windows", lambda: True)
-    _toolchain.sync_toolchain(PhaseContext(root=root))
+    run_step(PhaseContext(root=root), _toolchain.sync_toolchain)
     loaded_win = rust.read_toolchain_receipt(root)
     assert loaded_win is not None
     assert loaded_win.rustc == str((rust_bin / "rustc").resolve())
@@ -403,12 +412,12 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     assert _toolchain._declared_targets(tmp_path / "missing-root") == ()
     assert _toolchain._declared_targets(root_plain) == ()
     monkeypatch.setattr(
-        _toolchain, "load_contract", lambda _r: {"toolchain": {"rust": "bad"}}
+        _toolchain, "read_contract", lambda _r: {"toolchain": {"rust": "bad"}}
     )
     assert _toolchain._declared_targets(root_plain) == ()
     monkeypatch.setattr(
         _toolchain,
-        "load_contract",
+        "read_contract",
         lambda _r: {"toolchain": {"rust": {"targets": "bad"}}},
     )
     assert _toolchain._declared_targets(root_plain) == ()

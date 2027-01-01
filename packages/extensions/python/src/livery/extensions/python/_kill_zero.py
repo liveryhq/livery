@@ -18,12 +18,11 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING
 
-from livery.footman import fail
-from livery.workshop import selected_files
+from livery.workshop_sdk import selected_files, step_packages, workspace_dir
 
 if TYPE_CHECKING:
     from livery.extensions.python._parse import ParsedModule
-    from livery.workshop import PhaseContext
+    from livery.workshop_sdk import StepInput, UnitResult
 
 #: Low-level modules implementing platform-dispatched liveness probes.
 _ALLOWED_LIVENESS_MODULES = frozenset(
@@ -130,10 +129,9 @@ def problems(modules: tuple[ParsedModule, ...]) -> list[str]:
     return found
 
 
-def no_kill_zero(ctx: PhaseContext) -> None:
+def no_kill_zero(step: StepInput) -> UnitResult:
     """Refuse ``os.kill(..., 0)`` outside guarded low-level liveness helpers."""
-    from livery.extensions.python._parse import parsed_modules
+    from livery.extensions.python._parse import parsed_modules, rule_result
 
-    found = problems(parsed_modules(ctx.root, ctx.packages, selected_files(ctx)))
-    if found:
-        fail("the sources break the no-kill-zero rule:\n  " + "\n  ".join(found))
+    found = problems(parsed_modules(workspace_dir(), step_packages(), selected_files()))
+    return rule_result(step, "no-kill-zero", found)

@@ -9,8 +9,14 @@ import os
 from pathlib import Path
 
 import livery.extensions.rust as package
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
 from livery.extensions.rust import _manifest, _toolchain
-from livery.workshop import Package
+from livery.workshop_sdk import (
+    Package,
+    venv_python,
+)
 
 
 def test_imports_and_carries_a_version() -> None:
@@ -76,17 +82,15 @@ def test_pyo3_python_env_current_version_yield_and_raise_floors(
     """``rust_env`` sets ``PYO3_PYTHON``, python yields, ``raise_floors`` updates."""
     from unittest.mock import patch
 
-    py_exe = tmp_path / ".venv" / "bin" / "python"
+    py_exe = venv_python(tmp_path / ".venv")
     py_exe.parent.mkdir(parents=True)
     with (
         patch.object(_toolchain, "rust_toolchain_env", return_value={}),
-        patch("livery.workshop.venv_python", return_value=py_exe),
     ):
         assert "PYO3_PYTHON" not in _toolchain.rust_env(tmp_path)
     py_exe.write_text("", encoding="utf-8")
     with (
         patch.object(_toolchain, "rust_toolchain_env", return_value={}),
-        patch("livery.workshop.venv_python", return_value=py_exe),
     ):
         env = _toolchain.rust_env(tmp_path)
     assert env["PYO3_PYTHON"] == str(py_exe)
@@ -97,7 +101,6 @@ def test_pyo3_python_env_current_version_yield_and_raise_floors(
             "rust_toolchain_env",
             return_value={"LLVM_PROFILE_FILE": "/custom/prof"},
         ),
-        patch("livery.workshop.venv_python", return_value=py_exe),
     ):
         assert _toolchain.rust_env(tmp_path)["LLVM_PROFILE_FILE"] == "/custom/prof"
 

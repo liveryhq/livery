@@ -8,13 +8,22 @@ from typing import Any
 import pytest
 import yaml
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from extensions_python_workspace import skip_unless_installed
 from livery.extensions.python import _backend
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
-from livery.workshop import Package, RegistryTarget
 from livery.workshop._ci_generate import generate
-from livery.workshop._registries import resolve_registries, trusted_publishing_audiences
+from livery.workshop._registries import (
+    trusted_publishing_audiences,
+)
+from livery.workshop_sdk import (
+    Package,
+    RegistryTarget,
+    resolve_registries,
+)
 
 
 def _workspace(tmp_path: Path, toml_text: str) -> Path:
@@ -178,7 +187,9 @@ def test_publish_wheels_oidc_flag_and_releases_store_upload(
     fake.create_repo("acme", "ws", private=False, description="demo")
     fake.create_tag("acme", "ws", "packages/demo/v0.1.0")
     repo = fake.repository("acme", "ws")
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repo)
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_repository", lambda _root: repo
+    )
     releases_target = RegistryTarget(
         kind="python",
         url=repo.web_url(),
@@ -191,11 +202,11 @@ def test_publish_wheels_oidc_flag_and_releases_store_upload(
         is True
     )
     from livery.extensions.python import _answers as py_answers
-    from livery.workshop import (
+    from livery.workshop._release_store import RELEASE_MANIFEST_ASSET
+    from livery.workshop_sdk import (
         CompositeRegistry,
         ReleaseRegistry,
     )
-    from livery.workshop._release_store import RELEASE_MANIFEST_ASSET
 
     release = repo.release.get("packages/demo/v0.1.0")
     assert release is not None

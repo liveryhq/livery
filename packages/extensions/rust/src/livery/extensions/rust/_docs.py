@@ -18,16 +18,20 @@ from livery.extensions.rust._manifest import _read_cargo_toml
 from livery.extensions.rust._toolchain import resolve_rust_tool, rust_env
 from livery.extensions.rust._workspace import package_cargo_manifests
 from livery.footman import fail
-from livery.workshop import (
-    discover_packages,
+from livery.workshop_sdk import (
+    StepInput,
+    UnitResult,
     effective_package_contract,
     extension_set,
+    judged,
+    step_packages,
+    workspace_dir,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from livery.workshop import Package, PhaseContext
+    from livery.workshop_sdk import Package
 
 #: Extension name owning Rust packages.
 EXTENSION = "rust"
@@ -487,12 +491,13 @@ def build_rustdoc_pages(root: Path, packages: Sequence[Package]) -> list[str]:
     return written
 
 
-def rustdoc_run(ctx: PhaseContext) -> None:
+def rustdoc_run(step: StepInput) -> UnitResult:
     """Run ``docs.rustdoc`` across the workspace's documented Rust packages."""
-    packages = ctx.packages or discover_packages(ctx.root)
-    written = build_rustdoc_pages(ctx.root, packages)
+    root = workspace_dir()
+    written = build_rustdoc_pages(root, step_packages())
     if written:
         print(f"  rustdoc API pages for {', '.join(written)}")
+    return judged(step)
 
 
 def _rust_package_digest(package: Package) -> str:

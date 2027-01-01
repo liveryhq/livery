@@ -1,4 +1,4 @@
-"""Tests for the ``lint.toml-reads`` rule routing TOML reads through ``_toml``."""
+"""Tests for the ``lint.toml-reads`` rule routing TOML reads through the gateway."""
 
 from __future__ import annotations
 
@@ -7,10 +7,19 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
+from extensions_python_host import (
+    run_step,
+)
 from livery.extensions.python import _toml_reads
 from livery.extensions.python._parse import ParsedModule
 from livery.footman import Failed
-from livery.workshop import PhaseContext, discover_packages
+from livery.workshop import (
+    PhaseContext,
+    discover_packages,
+)
 
 
 def test_tomllib_import_lines_flags_import_and_from_import_spellings() -> None:
@@ -43,7 +52,7 @@ def test_problems_scopes_to_workshop_extensions_and_root_tasks() -> None:
             tree=ast.parse(source),
         )
 
-    gateway = _mod("livery.workshop._toml", "import tomllib\n")
+    gateway = _mod("livery.workshop_sdk._toml_files", "import tomllib\n")
     audited_bootstrap = _mod(
         "livery.extensions.pytest._layout",
         "import sys, tomllib\nsys.audit('livery.piece.begin', 'x')\n",
@@ -57,10 +66,11 @@ def test_problems_scopes_to_workshop_extensions_and_root_tasks() -> None:
     test_area = _mod("livery.workshop.tests.test_x", "import tomllib\n", area="tests")
     clean_workshop = _mod(
         "livery.workshop._contract",
-        "from livery.workshop._toml import open_toml\n",
+        "from livery.workshop_sdk import open_toml\n",
     )
     bad_workshop = _mod("livery.workshop._bad", "import tomllib\n")
     bad_workshop_root = _mod("livery.workshop", "from tomllib import loads\n")
+    bad_sdk = _mod("livery.workshop_sdk._bad", "import tomllib\n")
     bad_guard = _mod("livery.workshop_guard._bad", "import tomllib\n")
     bad_ext = _mod(
         "livery.extensions.docs._bad",
@@ -87,18 +97,20 @@ def test_problems_scopes_to_workshop_extensions_and_root_tasks() -> None:
             bad_workshop,
             bad_workshop_root,
             bad_guard,
+            bad_sdk,
             bad_ext,
             bad_tasks,
         )
     )
-    assert len(flagged) == 7
+    assert len(flagged) == 8
     assert "livery/extensions/pytest/_layout.py:1" in flagged[0]
     assert "livery/workshop/_bad.py:1" in flagged[1]
     assert "livery/workshop.py:1" in flagged[2]
     assert "livery/workshop_guard/_bad.py:1" in flagged[3]
-    assert "livery/extensions/docs/_bad.py:1" in flagged[4]
-    assert "livery/extensions/docs/_bad.py:2" in flagged[5]
-    assert "tasks.py:1" in flagged[6]
+    assert "livery/workshop_sdk/_bad.py:1" in flagged[4]
+    assert "livery/extensions/docs/_bad.py:1" in flagged[5]
+    assert "livery/extensions/docs/_bad.py:2" in flagged[6]
+    assert "tasks.py:1" in flagged[7]
 
 
 def test_toml_reads_step_refuses_violation_and_passes_when_clean(
@@ -133,16 +145,16 @@ def test_toml_reads_step_refuses_violation_and_passes_when_clean(
         assert register_declared("python", declared.additions)
         ctx = PhaseContext(root=root, packages=packages, step="lint.toml-reads")
         with pytest.raises(Failed, match="toml-reads rule"):
-            _toml_reads.toml_reads(ctx)
+            run_step(ctx, _toml_reads.toml_reads)
 
         mod_file.write_text(
-            "from livery.workshop import open_toml\n",
+            "from livery.workshop_sdk import open_toml\n",
             encoding="utf-8",
         )
-        _toml_reads.toml_reads(ctx)
+        run_step(ctx, _toml_reads.toml_reads)
 
         (root / "tasks.py").write_text("import tomllib\n", encoding="utf-8")
         with pytest.raises(Failed, match=r"tasks\.py:1"):
-            _toml_reads.toml_reads(ctx)
+            run_step(ctx, _toml_reads.toml_reads)
     finally:
         _steps.restore(state)

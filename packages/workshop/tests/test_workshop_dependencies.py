@@ -8,12 +8,10 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed
-from livery.workshop import (
-    dependencies_cooldown,
-    dependencies_exclude_newer_allow,
-)
 from livery.workshop._contract import forget_contracts
 from livery.workshop._dependencies import (
+    dependencies_cooldown,
+    dependencies_exclude_newer_allow,
     dependency_injections,
     probe_upgrade_exclude_newer_args,
     uv_exclude_newer_packages,

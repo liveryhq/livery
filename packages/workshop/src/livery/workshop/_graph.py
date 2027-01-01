@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
 
 from livery import git
-from livery.workshop._footprint import PathTable, normalize_relpath
+from livery.workshop._footprint import PathTable, clean_relpath
 from livery.workshop._packages import (
     SKIP_DIRS,
     Package,
@@ -37,53 +37,74 @@ from livery.workshop._packages import (
     match_posix_glob,
     raw_package_roots,
 )
-from livery.workshop._toml import TOMLDecodeError, parse_toml_text
+from livery.workshop_sdk import (
+    PART_BENCHES as PART_BENCHES,
+)
+from livery.workshop_sdk import (
+    PART_CONFIG as PART_CONFIG,
+)
+from livery.workshop_sdk import (
+    PART_DOCS as PART_DOCS,
+)
+from livery.workshop_sdk import (
+    PART_EXAMPLES as PART_EXAMPLES,
+)
+from livery.workshop_sdk import (
+    PART_INTERFACE as PART_INTERFACE,
+)
+from livery.workshop_sdk import (
+    PART_NAMES as PART_NAMES,
+)
+from livery.workshop_sdk import (
+    PART_SOURCE as PART_SOURCE,
+)
+from livery.workshop_sdk import (
+    PART_TEST_HARNESS as PART_TEST_HARNESS,
+)
+from livery.workshop_sdk import (
+    PART_TESTS as PART_TESTS,
+)
+from livery.workshop_sdk import (
+    Delta as Delta,
+)
+from livery.workshop_sdk import (
+    LockClosures as LockClosures,
+)
+from livery.workshop_sdk import (
+    LockEntry,
+    TOMLDecodeError,
+    distribution_key,
+    locked_closures,
+    parse_lock,
+    parse_toml_text,
+)
+from livery.workshop_sdk import (
+    ManifestEdge as ManifestEdge,
+)
+from livery.workshop_sdk import (
+    PartRule as PartRule,
+)
+from livery.workshop_sdk import (
+    SubTarget as SubTarget,
+)
+from livery.workshop_sdk import (
+    dependencies_closure as dependencies_closure,
+)
+from livery.workshop_sdk import (
+    node_id as node_id,
+)
+from livery.workshop_sdk import (
+    order_topologically as order_topologically,
+)
+from livery.workshop_sdk import (
+    parse_lock_closures as parse_lock_closures,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-#: Canonical package part names in the repository dependency graph.
-PART_SOURCE = "source"
-PART_INTERFACE = "interface"
-PART_TESTS = "tests"
-PART_TEST_HARNESS = "test-harness"
-PART_BENCHES = "benches"
-PART_DOCS = "docs"
-PART_EXAMPLES = "examples"
-PART_CONFIG = "config"
-PART_NAMES: tuple[str, ...] = (
-    PART_SOURCE,
-    PART_INTERFACE,
-    PART_TESTS,
-    PART_TEST_HARNESS,
-    PART_BENCHES,
-    PART_DOCS,
-    PART_EXAMPLES,
-    PART_CONFIG,
-)
-
 #: Purposes supported by `RepositoryGraph.reach` and `RepositoryGraph.readers`.
 ReachPurpose: TypeAlias = Literal["static", "build", "test", "release", "deploy"]
-
-
-def node_id(owner: str, part: str) -> str:
-    """Return the canonical graph node identifier ``<owner>:<part>``."""
-    clean_owner = normalize_relpath(owner).rstrip("/") or "."
-    return f"{clean_owner}:{part}"
-
-
-@dataclass(frozen=True)
-class PartRule:
-    """File-ownership rule assigning paths inside an owner to a named *part*.
-
-    Glob *patterns* are evaluated ahead of *directories* in descending
-    *precedence* order (so colocated test patterns win over source directories).
-    """
-
-    part: str
-    directories: tuple[str, ...] = ()
-    patterns: tuple[str, ...] = ()
-    precedence: int = 0
 
 
 #: Default language-neutral part rules inside any package or root owner.
@@ -99,26 +120,6 @@ DEFAULT_PART_RULES: tuple[PartRule, ...] = (
     PartRule(part=PART_BENCHES, directories=("benches",), precedence=0),
     PartRule(part=PART_EXAMPLES, directories=("examples",), precedence=0),
 )
-
-
-@dataclass(frozen=True)
-class ManifestEdge:
-    """One sibling edge extracted from a native manifest by a language extension."""
-
-    target: str
-    kind: str
-    floor: str = ""
-    source_subtarget: str = ""
-
-
-@dataclass(frozen=True)
-class SubTarget:
-    """One extension-projected build or test sub-target inside a package."""
-
-    name: str
-    directory: str = ""
-    part_rules: tuple[PartRule, ...] = ()
-    edges: tuple[ManifestEdge, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -201,7 +202,7 @@ class RepositoryGraph:
                 for pat in rule.patterns:
                     pats.append((pat, rule.part))
                 for d in rule.directories:
-                    clean_d = normalize_relpath(d).strip("/")
+                    clean_d = clean_relpath(d).strip("/")
                     if clean_d:
                         dirs.append((clean_d, rule.part))
             # Longest directory prefix wins when matching by directory.
@@ -224,7 +225,7 @@ class RepositoryGraph:
 
     def locate(self, path: str) -> str | None:
         """Return the owning graph node ID for *path*, or ``None`` if outside."""
-        norm = normalize_relpath(path).strip("/")
+        norm = clean_relpath(path).strip("/")
         if not norm or self._is_outside(norm):
             return None
         # Walk ancestor directories from deepest prefix up to root ("").
@@ -270,7 +271,7 @@ class RepositoryGraph:
         grouped_changes: dict[str, list[tuple[str, str]]] = {}
         outside: list[str] = []
         for raw_path, change_kind in items:
-            norm = normalize_relpath(raw_path).strip("/")
+            norm = clean_relpath(raw_path).strip("/")
             if norm:
                 self.path_table.intern(norm)
             owner = self.locate(norm)
@@ -515,7 +516,7 @@ def build_repository_graph(
             )
 
     def _resolve_target_owner(raw_target: str) -> str:
-        clean = normalize_relpath(raw_target).rstrip("/")
+        clean = clean_relpath(raw_target).rstrip("/")
         if clean in by_path:
             return clean
         return by_name.get(raw_target, clean)
@@ -548,7 +549,7 @@ def build_repository_graph(
             owners.append(
                 _OwnerSpec(
                     owner_id=pkg.path,
-                    owner_dir=normalize_relpath(pkg.path).strip("/"),
+                    owner_dir=clean_relpath(pkg.path).strip("/"),
                     rules=rules,
                     has_interface=(pkg.path in iface_set),
                 )
@@ -571,7 +572,7 @@ def build_repository_graph(
             )
             for m_edge in pkg_manifest_edges:
                 src_owner = (
-                    f"{pkg.path}/{normalize_relpath(m_edge.source_subtarget).strip('/')}"
+                    f"{pkg.path}/{clean_relpath(m_edge.source_subtarget).strip('/')}"
                     if m_edge.source_subtarget
                     else pkg.path
                 )
@@ -586,7 +587,7 @@ def build_repository_graph(
                     seen_sub_names.add(sub.name)
                     combined_subs.append(sub)
             for sub in combined_subs:
-                sub_dir = normalize_relpath(sub.directory).strip("/")
+                sub_dir = clean_relpath(sub.directory).strip("/")
                 sub_owner_id = f"{pkg.path}/{sub.name}"
                 sub_rules = tuple(sub.part_rules or rules)
                 if any(rule.part == PART_INTERFACE for rule in sub_rules):
@@ -608,7 +609,7 @@ def build_repository_graph(
                                 (-rule.precedence, pat, sub_owner_id, rule.part)
                             )
                         for d in rule.directories:
-                            clean_d = normalize_relpath(d).strip("/")
+                            clean_d = clean_relpath(d).strip("/")
                             if clean_d:
                                 subtarget_dir_entries.setdefault(pkg.path, []).append(
                                     (-len(clean_d), clean_d, sub_owner_id, rule.part)
@@ -686,6 +687,48 @@ def build_repository_graph(
     )
 
 
+def _owning_package(owner: str, members: Collection[str]) -> str:
+    """The package of *members* that holds the graph owner *owner*, or an empty name.
+
+    A sub-target's owner is its package's path and the sub-target's own name.
+    """
+    current = owner
+    while current not in members:
+        if "/" not in current:
+            return ""
+        current = current.rsplit("/", 1)[0]
+    return current
+
+
+def packages_tested_with(graph: RepositoryGraph, path: str) -> frozenset[str]:
+    """The packages whose files the tests of the package at *path* use, by path.
+
+    The package itself is among them while *graph* holds it. Build a graph
+    without test harnesses first: a harness is reached by every suite that
+    uses it, and adds no package of its own.
+    """
+    members = {package.path for package in graph.packages}
+    parts = (PART_TESTS, PART_SOURCE, PART_CONFIG)
+    found = {path} & members
+    for reached in graph.reach(node_id(path, PART_TESTS), purpose="test"):
+        owner, _, part = reached.rpartition(":")
+        if owner in ("", ".") or part not in parts:
+            continue
+        if package := _owning_package(owner, members):
+            found.add(package)
+    return frozenset(found)
+
+
+def harness_owners(graph: RepositoryGraph) -> frozenset[str]:
+    """The packages whose test harness another suite of *graph* uses, by path."""
+    suffix = f":{PART_TEST_HARNESS}"
+    return frozenset(
+        edge.target.removesuffix(suffix)
+        for edge in graph.edges
+        if edge.target.endswith(suffix)
+    )
+
+
 def unit_test_reach(graph: RepositoryGraph, package: Package | None) -> frozenset[str]:
     """Graph nodes readable by *package*'s unit tests (or all nodes for root suite).
 
@@ -711,22 +754,12 @@ def unit_test_reach(graph: RepositoryGraph, package: Package | None) -> frozense
         PART_TEST_HARNESS,
     )
 
-    def _pkg_owner(owner: str) -> str:
-        cur = owner
-        if cur in member_paths:
-            return cur
-        while "/" in cur:
-            cur = cur.rsplit("/", 1)[0]
-            if cur in member_paths:
-                return cur
-        return ""
-
     reached_pkgs: set[str] = {package.path}
     for nid in raw_reach:
         owner, sep, part = nid.rpartition(":")
         if not sep or owner == "." or part not in allowed_parts:
             continue
-        resolved = _pkg_owner(owner)
+        resolved = _owning_package(owner, member_paths)
         if resolved:
             reached_pkgs.add(resolved)
 
@@ -738,7 +771,7 @@ def unit_test_reach(graph: RepositoryGraph, package: Package | None) -> frozense
         dst_owner = edge.target.rpartition(":")[0]
         if dst_owner == "." or dst_owner == src_owner:
             continue
-        dst_pkg = _pkg_owner(dst_owner)
+        dst_pkg = _owning_package(dst_owner, member_paths)
         if dst_pkg:
             sub_edges.setdefault(src_owner, set()).add(dst_pkg)
 
@@ -768,37 +801,6 @@ def unit_test_reach(graph: RepositoryGraph, package: Package | None) -> frozense
 
 #: The lock every runtime-language member resolves through.
 LOCK = "uv.lock"
-
-
-@dataclass(frozen=True)
-class Delta:
-    """The packages that exist on one side of a change and not the other.
-
-    Attributes:
-        added: The packages the change adds, as discovery sees them now.
-        removed: The removed packages' paths and distribution names,
-            as their contracts said before the change.
-        extra_tokens: Additional extension names and module prefixes
-            declared by added or removed packages.
-    """
-
-    added: tuple[Package, ...]
-    removed: tuple[tuple[str, str], ...]
-    extra_tokens: tuple[str, ...] = ()
-
-    @property
-    def tokens(self) -> tuple[str, ...]:
-        """Every path, distribution, and extension token naming a delta package."""
-        names = [
-            token for package in self.added for token in (package.path, package.name)
-        ]
-        names += [token for path, name in self.removed for token in (path, name)]
-        names += list(self.extra_tokens)
-        return tuple(dict.fromkeys(token for token in names if token))
-
-    def holds(self, path: str) -> bool:
-        """Whether *path* lies under a removed package's directory."""
-        return any(path.startswith(f"{removed}/") for removed, _ in self.removed)
 
 
 def _extension_decl_tokens(ext_name: str, text: str) -> tuple[str, ...]:
@@ -1012,126 +1014,9 @@ def explained(before: str, now: str, delta: Delta) -> bool:
     return _without(before, tokens) == _without(now, tokens)
 
 
-def _lock(text: str) -> dict[str, Any] | None:
-    """The parsed lock, or None when there is none or it does not parse."""
-    if not text:
-        return None
-    try:
-        return parse_toml_text(text)
-    except TOMLDecodeError:
-        return None
-
-
-Node = tuple[str, str, str]
-
-
-def _norm_name(name: str) -> str:
-    """Normalize a distribution name to lowercase-hyphen form."""
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def _node(entry: Mapping[str, Any]) -> Node:
-    """Locked entry identity: name, version, and canonical source JSON."""
-    source = json.dumps(entry.get("source") or {}, sort_keys=True)
-    return (str(entry.get("name", "")), str(entry.get("version", "")), source)
-
-
-def _edges(entry: Mapping[str, Any]) -> list[str]:
-    """Direct dependency distribution names across runtime, optional, and dev groups."""
-    named = list(cast("list[dict[str, Any]]", entry.get("dependencies") or []))
-    for section in ("optional-dependencies", "dev-dependencies"):
-        groups = cast("dict[str, list[dict[str, Any]]]", entry.get(section) or {})
-        for entries in groups.values():
-            named.extend(entries)
-    return [str(item.get("name", "")) for item in named]
-
-
-def _traverse_closure(
-    starts: Iterable[Mapping[str, Any]],
-    by_name: Mapping[str, list[dict[str, Any]]],
-) -> frozenset[Node]:
-    """Transitive closure of locked entries reachable from *starts*."""
-    seen: dict[Node, Mapping[str, Any]] = {}
-    stack: list[Mapping[str, Any]] = []
-    for entry in starts:
-        key = _node(entry)
-        if key not in seen:
-            seen[key] = entry
-            stack.append(entry)
-    while stack:
-        for name in _edges(stack.pop()):
-            for entry in by_name.get(_norm_name(name), []):
-                key = _node(entry)
-                if key not in seen:
-                    seen[key] = entry
-                    stack.append(entry)
-    return frozenset(seen)
-
-
-def _closures(
-    lock: dict[str, Any],
-) -> tuple[dict[str, frozenset[Node]], frozenset[Node]]:
-    """Each workspace member's resolved closure, by package path, and the root's."""
-    entries = cast("list[dict[str, Any]]", lock.get("package") or [])
-    by_name: dict[str, list[dict[str, Any]]] = {}
-    for entry in entries:
-        by_name.setdefault(_norm_name(str(entry.get("name", ""))), []).append(entry)
-
-    members: dict[str, frozenset[Node]] = {}
-    root: frozenset[Node] = frozenset()
-    for entry in entries:
-        source = cast("dict[str, Any]", entry.get("source") or {})
-        if "editable" in source:
-            path = normalize_relpath(str(source["editable"]))
-            members[path] = _traverse_closure((entry,), by_name)
-        elif "virtual" in source:
-            root = _traverse_closure((entry,), by_name)
-    return members, root
-
-
-@dataclass(frozen=True)
-class LockClosures:
-    """Parsed ``uv.lock`` resolution settings and per-member/dist closures."""
-
-    settings: Mapping[str, Any]
-    members: Mapping[str, frozenset[Node]]
-    root: frozenset[Node]
-    _by_name: Mapping[str, list[dict[str, Any]]]
-
-    def dist_closure(self, dist_name: str) -> frozenset[Node] | None:
-        """Resolved lock closure starting at distribution *dist_name*, or ``None``."""
-        if not dist_name:
-            return None
-        starts = self._by_name.get(_norm_name(dist_name))
-        if not starts:
-            return None
-        return _traverse_closure(starts, self._by_name)
-
-
-def parse_lock_closures(text: str) -> LockClosures | None:
-    """Parse ``uv.lock`` text into resolution settings and per-member closures."""
-    lock = _lock(text)
-    if lock is None:
-        return None
-    settings = {
-        key: lock[key] for key in sorted(lock) if key not in ("package", "manifest")
-    }
-    entries = cast("list[dict[str, Any]]", lock.get("package") or [])
-    by_name: dict[str, list[dict[str, Any]]] = {}
-    for entry in entries:
-        by_name.setdefault(_norm_name(str(entry.get("name", ""))), []).append(entry)
-    members, root = _closures(lock)
-    return LockClosures(
-        settings=settings,
-        members=members,
-        root=root,
-        _by_name=by_name,
-    )
-
-
 def lock_affected(before: str, now: str, delta: Delta) -> set[str] | None:
     """Package paths whose resolution the lock's change moves; None for everything."""
-    old, new = _lock(before), _lock(now)
+    old, new = parse_lock(before), parse_lock(now)
     if old is None or new is None:
         return None
     settings = {key for key in (*old, *new) if key not in ("package", "manifest")}
@@ -1144,14 +1029,14 @@ def lock_affected(before: str, now: str, delta: Delta) -> set[str] | None:
         not tokens or _without(old_manifest, tokens) != _without(new_manifest, tokens)
     ):
         return None
-    old_members, old_root = _closures(old)
-    new_members, new_root = _closures(new)
+    old_members, old_root = locked_closures(old)
+    new_members, new_root = locked_closures(new)
     affected = {
         path
         for path in new_members
         if new_members[path] != old_members.get(path, frozenset())
     }
-    covered: set[Node] = set()
+    covered: set[LockEntry] = set()
     for path in affected | {path for path, _ in delta.removed}:
         covered |= new_members.get(path, frozenset())
         covered |= old_members.get(path, frozenset())
@@ -1168,7 +1053,7 @@ def uv_external_lock_hash(text: str) -> str:
     Kept for the last texts asked about: every cached job of a workflow
     asks for the same lock, and parsing it is most of the cost.
     """
-    lock = _lock(text)
+    lock = parse_lock(text)
     if lock is None:
         return ""
     settings = {
@@ -1183,7 +1068,7 @@ def uv_external_lock_hash(text: str) -> str:
             continue
         external.append(
             {
-                "name": _norm_name(str(entry.get("name", ""))),
+                "name": distribution_key(str(entry.get("name", ""))),
                 "version": str(entry.get("version", "")),
                 "source": dict(src_map),
                 "sdist": entry.get("sdist"),
@@ -1244,7 +1129,7 @@ def owner_package_for_build_task(
 
 
 def _owner_package_for_path(path_str: str, packages: tuple[Package, ...]) -> str:
-    norm = normalize_relpath(path_str).strip("/")
+    norm = clean_relpath(path_str).strip("/")
     if not norm:
         return ""
     best = ""
@@ -1420,32 +1305,6 @@ def dependents_closure(
     for path in source_affected:
         affected |= test_dependents.get(path, set())
     return tuple(package for package in packages if package.path in affected)
-
-
-def dependencies_closure(
-    packages: tuple[Package, ...], seeds: set[str]
-) -> tuple[Package, ...]:
-    """*seeds* (package paths) plus everything they depend on, transitively.
-
-    Follows all edge kinds on the first hop from *seeds*, and only
-    ``runtime``, ``build``, and ``tool`` edges transitively beyond. Answers
-    in discovery order; [livery.workshop.order_topologically][] puts each
-    dependency before its dependents.
-    """
-    by_path = {package.path: package for package in packages}
-    needed = set(seeds)
-    frontier: list[tuple[str, bool]] = [(seed, True) for seed in seeds]
-    while frontier:
-        path, is_seed = frontier.pop()
-        package = by_path.get(path)
-        for edge in package.depends if package is not None else ():
-            is_test = edge.kind == "test" or edge.kind.startswith("extra:")
-            if is_test and not is_seed:
-                continue
-            if edge.path not in needed:
-                needed.add(edge.path)
-                frontier.append((edge.path, False))
-    return tuple(package for package in packages if package.path in needed)
 
 
 #: The prose directory: nothing under it reaches a gate.
@@ -2394,35 +2253,3 @@ def _reached(
             print(f"  {path}: {why}; it reaches {len(found)} package(s)")
             seeds.update(found)
     return seeds
-
-
-def order_topologically(packages: tuple[Package, ...]) -> tuple[Package, ...]:
-    """*packages* in release order: every dependency before its dependents.
-
-    Kahn's walk over the ``[[depends]]`` edges restricted to the given
-    set; ties keep the input order so the result is deterministic. A
-    cycle cannot arise, the layering lint refuses one long before a
-    release asks.
-    """
-    chosen = {p.path for p in packages}
-    remaining = list(packages)
-    ordered: list[Package] = []
-    placed: set[str] = set()
-    while remaining:
-        for index, package in enumerate(remaining):
-            needs = {
-                edge.path
-                for edge in package.depends
-                if edge.kind in ("runtime", "build")
-                and edge.path in chosen
-                and edge.path not in placed
-            }
-            if not needs:
-                ordered.append(package)
-                placed.add(package.path)
-                del remaining[index]
-                break
-        else:  # pragma: no cover - guarded by the layering lint
-            ordered.extend(remaining)
-            break
-    return tuple(ordered)

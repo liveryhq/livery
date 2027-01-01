@@ -18,12 +18,13 @@ import threading
 import time
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from livery import git
 from livery.footman import Failed, fail
+from livery.workshop._packages import WatchedPackageMemo
 from livery.workshop_sdk import (
     ActionRequest,
     ActionResult,
@@ -39,6 +40,7 @@ from livery.workshop_sdk import (
     TOMLDecodeError,
     UnitResult,
     bind_host,
+    bound_host,
     find_workspace_root,
     is_host_bound,
     normalize_relpath,
@@ -54,12 +56,15 @@ if TYPE_CHECKING:
         ResolvedDestination,
     )
     from livery.workshop._footprint import Footprint, PieceDigester
+    from livery.workshop._graph import RepositoryGraph
     from livery.workshop._packages import Package
     from livery.workshop._phases import PhaseContext
     from livery.workshop._publish import Registry
-    from livery.workshop._queries import QuerySpec
+    from livery.workshop._queries import Query, QuerySpec
     from livery.workshop._registries import RegistryTarget
     from livery.workshop._steps import StepRecord
+
+_T = TypeVar("_T")
 
 _HOST_INTERPRETER = Path(sys.executable).stem
 _HOST_INTERPRETER_BASE = _HOST_INTERPRETER.rstrip("0123456789.")
@@ -297,10 +302,10 @@ def _extension_declared_contract_keys(
 
 def _extension_capabilities(extension: str) -> tuple[frozenset[str], frozenset[str]]:
     """Return ``(store_read, store_write)`` declared by *extension*."""
-    from livery.workshop._extensions import installed_declaration
-
     if not extension:
         return frozenset(), frozenset()
+    from livery.workshop._extensions import installed_declaration
+
     decl = installed_declaration(extension)
     if decl is None:
         return frozenset(), frozenset()
@@ -445,6 +450,7 @@ class WorkshopSdkHost:
         strict_tools: bool = False,
         offline: bool = False,
         scoped_packages: Sequence[Package] = (),
+        view: PhaseContext | None = None,
     ) -> None:
         self.root: Path = root
         self.extension: str = extension
@@ -454,6 +460,18 @@ class WorkshopSdkHost:
         self.strict_tools: bool = strict_tools
         self.offline: bool = offline
         self.scoped_packages: tuple[Package, ...] = tuple(scoped_packages)
+        self.view: PhaseContext | None = view
+        self._package_memo: tuple[WatchedPackageMemo, WatchedPackageMemo] = (
+            WatchedPackageMemo(),
+            WatchedPackageMemo(),
+        )
+        self._piece_digesters: dict[Path, Mapping[str, PieceDigester]] = {}
+        self._graphs: dict[
+            tuple[Path, bool], tuple[tuple[Package, ...], RepositoryGraph]
+        ] = {}
+        self._test_reach: dict[
+            tuple[Path, str], tuple[RepositoryGraph, frozenset[str]]
+        ] = {}
         self._resolved_tool_paths: dict[str, str] = {}
         self._allowed_tools_computed: bool = allowed_tools is not None
         self._allowed_tools_cache: frozenset[str] | None = (
@@ -541,13 +559,11 @@ class WorkshopSdkHost:
         self, relpath: str, section: str = "", *, default: Any = None
     ) -> Any:
         """Read a TOML table or dotted *section* via the cached piecewise reader."""
-        from livery.workshop._toml import (
+        from livery.workshop_sdk import (
             extract_dotted_toml,
             open_toml,
             parse_toml_text,
-        )
-        from livery.workshop._toml import (
-            read_toml_section as _host_read_toml_section,
+            read_toml_file,
         )
 
         norm = normalize_relpath(relpath)
@@ -559,7 +575,7 @@ class WorkshopSdkHost:
                     return default
                 return open_toml(disk_path).to_dict()
             self.record_toml_section(norm, section)
-            return _host_read_toml_section(disk_path, section, default=default)
+            return read_toml_file(disk_path, section, default=default)
         raw = self._raw_file_bytes(norm)
         if raw is None:
             self.recorder.record_file_bytes(norm, None)
@@ -1005,14 +1021,15 @@ class WorkshopSdkHost:
         payload: Mapping[str, Any] | None = None,
     ) -> Any:
         """Answer built-in ``workshop.*`` host queries or declared extension queries."""
-        if query.startswith("workshop.parts:"):
-            return _handle_workshop_parts_query(self.root, query, payload or {})
-        if query.startswith("workshop.unit-ops:"):
-            return _handle_workshop_unit_ops_query(self.root, query, payload or {})
         norm_target = normalize_relpath(target)
         if query.startswith("workshop."):
-            return self._answer_builtin(query, norm_target)
+            return self._answer_workshop(query, norm_target, payload or {})
 
+        with self._packages_once():
+            return self._answer_extensions(query, norm_target)
+
+    def _answer_extensions(self, query: str, norm_target: str) -> Any:
+        """The installed extensions' answer to *query* about *norm_target*, as data."""
         from livery.workshop._packages import discover_packages
         from livery.workshop._queries import (
             PACKAGE_LEVEL,
@@ -1046,7 +1063,110 @@ class WorkshopSdkHost:
             val = workshop_answer(eff_root, Query(query))
         return _to_cbor_data(val, eff_root)
 
-    def _answer_builtin(self, query: str, target: str) -> Any:
+    def ask(self, subject: Package | Path, query: Query[_T]) -> _T:
+        """The installed extensions' answer to *query* about *subject*, as it is."""
+        from livery.workshop._queries import answer as workshop_answer
+
+        with self._packages_once():
+            return workshop_answer(subject, query)
+
+    def piece_digesters(self, root: Path) -> Mapping[str, PieceDigester]:
+        """The digesters of the workspace at *root*, asked of its extensions once."""
+        held = self._piece_digesters.get(root)
+        if held is None:
+            from livery.workshop._footprint import workspace_piece_digesters
+
+            held = workspace_piece_digesters(root)
+            self._piece_digesters[root] = held
+        return held
+
+    def graph(self, root: Path, *, harnesses: bool = True) -> RepositoryGraph:
+        """The dependency graph of the workspace at *root*, built once per discovery.
+
+        Args:
+            root: The workspace.
+            harnesses: Whether the graph joins each suite to the test
+                harnesses it uses.
+        """
+        from livery.workshop._packages import discover_packages
+
+        packages = discover_packages(root)
+        held = self._graphs.get((root, harnesses))
+        if held is None or held[0] is not packages:
+            from livery.workshop._graph import build_repository_graph
+
+            held = (
+                packages,
+                build_repository_graph(
+                    root, packages, harness_map=None if harnesses else {}
+                ),
+            )
+            self._graphs[root, harnesses] = held
+        return held[1]
+
+    def test_reach(self, root: Path, path: str) -> frozenset[str]:
+        """The graph nodes the tests of the package at *path* may read.
+
+        Every node when *path* is no package, as for the workspace's own suite.
+        """
+        graph = self.graph(root)
+        held = self._test_reach.get((root, path))
+        if held is None or held[0] is not graph:
+            from livery.workshop._graph import unit_test_reach
+
+            package = next((p for p in graph.packages if p.path == path), None)
+            held = (graph, unit_test_reach(graph, package))
+            self._test_reach[root, path] = held
+        return held[1]
+
+    def note_tool(self, tool: str, program: Path, root: Path) -> None:
+        """Record that the code asked for *program* of the locked *tool*."""
+        from livery.workshop._tools import locked_tool_versions
+
+        try:
+            locked = locked_tool_versions(root)
+        except OSError:
+            locked = {}
+        self.recorder.record_tool(tool, locked.get(tool, ""))
+        self._resolved_tool_paths[str(program)] = tool
+
+    def share_packages(self, other: WorkshopSdkHost) -> None:
+        """Answer from the packages *other* discovers, and the other way round."""
+        self._package_memo = other._package_memo
+
+    def _packages_once(self) -> contextlib.AbstractContextManager[None]:
+        """Serve every discovery made in this scope from the host's first one."""
+        from livery.workshop._packages import hold_package_memo
+
+        return hold_package_memo(self._package_memo)
+
+    def _answer_workshop(
+        self, query: str, target: str, payload: Mapping[str, Any]
+    ) -> Any:
+        """Answer the ``workshop.*`` question *query*."""
+        from livery.workshop._sdk_questions import QUESTIONS
+
+        question = QUESTIONS.get(query)
+        root = self._where(target, payload)
+        with self._packages_once():
+            if question is not None:
+                return question(self, root, payload)
+            if query.startswith("workshop.parts:"):
+                return _handle_workshop_parts_query(root, query, payload)
+            if query.startswith("workshop.unit-ops:"):
+                return _handle_workshop_unit_ops_query(root, query, payload)
+            return self._answer_builtin(query, target, payload)
+
+    def _where(self, target: str, payload: Mapping[str, Any]) -> Path:
+        """The workspace asked about: its ``root``, or *target* under this one."""
+        named = payload.get("root")
+        if isinstance(named, str):
+            return Path(named)
+        return self.root if target == "." else self.root / target
+
+    def _answer_builtin(
+        self, query: str, target: str, payload: Mapping[str, Any]
+    ) -> Any:
         from livery.workshop._contract import (
             CONTRACT,
             effective_package_contract,
@@ -1127,7 +1247,7 @@ class WorkshopSdkHost:
                     self.record_toml_section(f"{target}/{CONTRACT}", key)
             return _to_cbor_data(eff, eff_ws)
         if query == "workshop.packages":
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             pkgs = (
                 self._discovered_packages()
                 if where == self.root
@@ -1135,7 +1255,7 @@ class WorkshopSdkHost:
             )
             return [package_to_info(where, p).to_data() for p in pkgs]
         if query == "workshop.raw-packages":
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             return [_raw_package_dict(p) for p in raw_packages(where)]
         if query == "workshop.package":
             pkg = next((p for p in self.scoped_packages if p.path == target), None)
@@ -1158,7 +1278,7 @@ class WorkshopSdkHost:
             from livery.workshop._extensions import contributions_for
 
             target_ext = query.partition(":")[2]
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             return list(contributions_for(target_ext, where).keys())
         if query == "workshop.tool-versions":
             from livery.toolroom import EnvError
@@ -1176,9 +1296,9 @@ class WorkshopSdkHost:
                 pass
             return versions
         if query.startswith("workshop.tool-path:"):
-            from livery.workshop._tools import locked_tool_versions, try_deployed_tool
+            from livery.workshop._tools import try_deployed_tool
 
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             spec = query.partition(":")[2]
             tool_name, _, binary = spec.partition(":")
             found = (
@@ -1188,17 +1308,12 @@ class WorkshopSdkHost:
             )
             if found is None:
                 return None
-            try:
-                locked = locked_tool_versions(where)
-            except OSError:
-                locked = {}
-            self.recorder.record_tool(tool_name, locked.get(tool_name, ""))
-            self._resolved_tool_paths[str(found)] = tool_name
+            self.note_tool(tool_name, found, where)
             return str(found)
         if query.startswith("workshop.materialise-tool:"):
             from livery.workshop._tools import materialise, try_deployed_tool
 
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             tool_name = query.partition(":")[2]
             materialise(where, (tool_name,))
             found = try_deployed_tool(where, tool_name)
@@ -1312,40 +1427,38 @@ class WorkshopSdkHost:
                 for d in resolve_destinations(self.root)
             ]
         if query.startswith("workshop.registries:"):
-            import livery.workshop as _ws
             from livery.workshop._registries import resolve_registries
 
-            resolve_fn = getattr(_ws, "resolve_registries", resolve_registries)
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             ecosystem = query.partition(":")[2]
-            return [_to_cbor_data(t, where) for t in resolve_fn(where, ecosystem)]
+            return [
+                _to_cbor_data(t, where) for t in resolve_registries(where, ecosystem)
+            ]
         if query == "workshop.release-plan" or query.startswith(
             "workshop.release-plan:"
         ):
-            import livery.workshop as _ws
             from livery.workshop._publish import discover_release
 
-            discover_fn = getattr(_ws, "discover_release", discover_release)
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             if not (where / CONTRACT).is_file():
                 where = self.root
             ref = query.partition(":")[2] or (
                 "HEAD" if (target == "." or where != self.root) else target
             )
-            plan = discover_fn(where, ref)
+            plan = discover_release(where, ref)
             return [
                 {"package": package_to_info(where, pkg).to_data(), "version": ver}
                 for pkg, ver in plan
             ]
         if query == "workshop.git-head-epoch":
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             sha = git.head_sha(where)
             raw_ts = git.run(where, "log", "-1", "--format=%ct", sha).strip()
             return {"sha": sha, "epoch": int(raw_ts or "0")}
         if query == "workshop.python-matrix":
             from livery.workshop._pythons import python_matrix
 
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             return list(python_matrix(where))
         if query == "workshop.dependencies-cooldown":
             from livery.workshop._dependencies import dependencies_cooldown
@@ -1357,10 +1470,11 @@ class WorkshopSdkHost:
             from livery.toolroom import parse_exclude_newer
             from livery.workshop._dependencies import dependencies_cooldown
 
-            raw_cd = dependencies_cooldown(self.root)
+            raw_cd = dependencies_cooldown(self._where(".", payload))
             if not raw_cd:
                 return ""
-            anchor = None if target == "." else datetime.fromisoformat(target)
+            now = str(payload.get("now") or "")
+            anchor = datetime.fromisoformat(now) if now else None
             return parse_exclude_newer(raw_cd, now=anchor).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"
             )
@@ -1430,11 +1544,6 @@ class WorkshopSdkHost:
                 return dict(listed) if listed else {}
             except Exception:
                 return {}
-        if query.startswith("workshop.generated-header:"):
-            from livery.workshop._provenance import generated_header
-
-            comment = query.partition(":")[2] or "#"
-            return generated_header(comment)
         if query.startswith("workshop.step-extensions:"):
             from livery.workshop._steps import step_extensions
 
@@ -1466,16 +1575,14 @@ class WorkshopSdkHost:
 
             return str(venv_python(self.root / ".venv"))
         if query == "workshop.store-home":
-            import livery.workshop as _ws
             from livery.workshop._tools import store_home
 
-            store_home_fn = getattr(_ws, "store_home", store_home)
-            return str(store_home_fn().root)
+            return str(store_home().root)
         if query == "workshop.tool-receipts":
             from livery.toolroom import EnvError
             from livery.workshop._tools import tool_receipts
 
-            where = self.root if target == "." else self.root / target
+            where = self._where(target, payload)
             try:
                 receipts = tool_receipts(where)
             except (EnvError, ValueError, OSError):
@@ -1487,6 +1594,7 @@ class WorkshopSdkHost:
                     "env": dict(rec.env),
                     "tool_dir": rec.tool_dir,
                     "entry_points": list(rec.entry_points),
+                    "stamp": rec.stamp.path if rec.stamp is not None else "",
                 }
                 for name, rec in receipts.items()
             }
@@ -1515,91 +1623,6 @@ class WorkshopSdkHost:
             if rel_pkg is None:
                 return ""
             return str(build_release(rel_pkg, eff_ws, epoch=epoch_val))
-        if query.startswith("workshop.release-assets:upload"):
-            import base64
-
-            from livery.workshop._packages import Package
-            from livery.workshop._release_store import upload_release_assets
-
-            b64_payload = query.split(":", 2)[2] if query.count(":") >= 2 else ""
-            raw_json = (
-                base64.urlsafe_b64decode(b64_payload).decode("utf-8")
-                if b64_payload
-                else target
-            )
-            where = self.root if target == "." else self.root / target
-            spec_map = json.loads(raw_json)
-            pkg_path = str(spec_map["package"])
-            pkg_name = str(spec_map.get("package_name") or "")
-            up_pkg = next(
-                (p for p in discover_packages(where) if p.path == pkg_path),
-                None,
-            ) or Package(
-                directory=where / pkg_path,
-                path=pkg_path,
-                name=pkg_name,
-                depends=(),
-            )
-            return upload_release_assets(
-                where,
-                package=up_pkg,
-                version=str(spec_map["version"]),
-                files=[Path(f) for f in spec_map["files"]],
-                body=str(spec_map.get("body") or ""),
-                content_types={
-                    str(k): str(v)
-                    for k, v in (spec_map.get("content_types") or {}).items()
-                },
-            )
-        if query.startswith("workshop.release-assets:restore"):
-            import base64
-
-            from livery.workshop._release_store import restore_release_assets
-
-            b64_payload = query.split(":", 2)[2] if query.count(":") >= 2 else ""
-            raw_json = (
-                base64.urlsafe_b64decode(b64_payload).decode("utf-8")
-                if b64_payload
-                else target
-            )
-            where = self.root if target == "." else self.root / target
-            spec_map = json.loads(raw_json)
-            restored = restore_release_assets(
-                where,
-                kind=str(spec_map["kind"]),
-                package_name=str(spec_map["package_name"]),
-                version=str(spec_map["version"]),
-                dest=Path(str(spec_map["dest"])),
-                wanted_names=tuple(str(w) for w in spec_map["wanted_names"]),
-            )
-            return [str(p) for p in restored]
-        if query.startswith("workshop.release-versions"):
-            import base64
-
-            from livery.workshop._registries import RegistryTarget
-            from livery.workshop._release_store import ReleaseRegistry
-
-            b64_payload = query.partition(":")[2]
-            raw_json = (
-                base64.urlsafe_b64decode(b64_payload).decode("utf-8")
-                if b64_payload
-                else target
-            )
-            where = self.root if target == "." else self.root / target
-            spec_map = json.loads(raw_json)
-            t_raw = spec_map["target"]
-            reg_t = RegistryTarget(
-                kind=str(t_raw["kind"]),
-                url=str(t_raw.get("url") or ""),
-                local=bool(t_raw.get("local", False)),
-                releases=bool(t_raw.get("releases", False)),
-                read_only=bool(t_raw.get("read_only", False)),
-                token=str(t_raw.get("token") or ""),
-                publish_url=str(t_raw.get("publish_url") or ""),
-            )
-            return list(
-                ReleaseRegistry(where, target=reg_t).versions(str(spec_map["name"]))
-            )
         raise SdkError(f"unknown workshop host query {query!r}", code="invalid_payload")
 
 
@@ -1613,8 +1636,25 @@ def bind_workshop_host(
     strict_tools: bool = False,
     offline: bool = False,
     scoped_packages: Sequence[Package] = (),
+    view: PhaseContext | None = None,
 ) -> Generator[WorkshopSdkHost]:
-    """Bind a `WorkshopSdkHost` in ``contextvars`` with declared capabilities."""
+    """Bind a `WorkshopSdkHost` in ``contextvars`` with declared capabilities.
+
+    The host discovers a workspace's packages once, on the first question
+    that needs them, and answers every later one from them.
+
+    Args:
+        root: The workspace the host answers about.
+        extension: The extension whose code runs, which decides the tools
+            and the series it may use.
+        recorder: Where the host records what is read; its own when None.
+        allowed_tools: The tools the code may run; the extension's
+            declared ones when None.
+        strict_tools: Whether a tool outside the workspace's own refuses.
+        offline: Whether the host stays off the network.
+        scoped_packages: The packages a running step judges.
+        view: What the running step was handed; None outside a step.
+    """
     store_read, store_write = _extension_capabilities(extension)
     host = WorkshopSdkHost(
         root,
@@ -1624,6 +1664,7 @@ def bind_workshop_host(
         strict_tools=strict_tools,
         offline=offline,
         scoped_packages=scoped_packages,
+        view=view,
     )
     with bind_host(host, store_read=store_read, store_write=store_write):
         yield host
@@ -2303,6 +2344,7 @@ def invoke_step_body(
         allowed_tools=allowed_tools,
         offline=view.offline,
         scoped_packages=effective_scoped,
+        view=view,
     ) as host:
         if not is_sdk_step:
             body(view)
@@ -2878,7 +2920,6 @@ def _handle_workshop_parts_query(
     )
     from livery.workshop._shard import (
         platform_leg,
-        read_degraded_runners,
         read_shard,
         read_shard_plan,
     )
@@ -2927,11 +2968,6 @@ def _handle_workshop_parts_query(
         run_id = op.removeprefix("plan-shards:")
         planned, why = read_shard_plan(root, run_id)
         return {"shards": dict(planned) if planned else {}, "error": why}
-    if op.startswith("plan-degraded:"):
-        rest = op.removeprefix("plan-degraded:")
-        run_id, _, exp_tree = rest.partition(":")
-        deg, why = read_degraded_runners(root, run_id, expected_tree=exp_tree)
-        return {"runners": list(deg), "error": why}
     if op.startswith("discover-units"):
         phase = op.partition(":")[2] or "test"
         leg = str(spec.get("leg") or "")
@@ -2957,8 +2993,8 @@ def _handle_workshop_parts_query(
                 if isinstance(ns_map, Mapping) and ns in ns_map:
                     return ns_map[ns]
         return None
-    if op.startswith("leave-leg-cbor-doc:"):
-        leave_leg_cbor(root, op.removeprefix("leave-leg-cbor-doc:"), spec)
+    if op == "leave-leg-cbor-doc":
+        leave_leg_cbor(root, str(spec["file"]), spec["document"])
         return True
     if op.startswith("run-legs:"):
         ns = op.removeprefix("run-legs:")
@@ -3145,12 +3181,7 @@ def _handle_workshop_unit_ops_query(
     from livery.workshop._contract import CONTRACT
     from livery.workshop._env_tasks import test_item_env
     from livery.workshop._footprint import Footprint
-    from livery.workshop._graph import build_repository_graph, unit_test_reach
-    from livery.workshop._packages import (
-        WORKSPACE_TESTS,
-        discover_packages,
-        workspace_suite,
-    )
+    from livery.workshop._packages import discover_packages, workspace_suite
     from livery.workshop._phases import active_step_env
     from livery.workshop._plan import read_run_plan
     from livery.workshop._proved import (
@@ -3213,18 +3244,6 @@ def _handle_workshop_unit_ops_query(
         return item_selection_disabled(
             {str(k): str(v) for k, v in (spec.get("env") or {}).items()}
         )
-    if op == "unit-reach":
-        suites = _all_suites()
-        members = tuple(p for p in suites if p.path != WORKSPACE_TESTS)
-        if not (root / CONTRACT).is_file() or not members:
-            return {"workspace_reach": [], "by_owner": {}}
-        full_graph = build_repository_graph(root, members)
-        return {
-            "workspace_reach": sorted(full_graph.nodes),
-            "by_owner": {
-                p.path: sorted(unit_test_reach(full_graph, p)) for p in members
-            },
-        }
     if op == "durations":
         run = ci_run()
         if run is None or not run.leg:
@@ -3706,7 +3725,7 @@ def _digest_npm_package_json(root: Path, path: str, piece: str, content: bytes) 
 
 
 def _digest_npm_package_lock(root: Path, path: str, piece: str, content: bytes) -> str:
-    from livery.workshop._footprint import normalize_relpath as fp_norm
+    from livery.workshop._footprint import clean_relpath
 
     del root, path
     try:
@@ -3718,7 +3737,7 @@ def _digest_npm_package_lock(root: Path, path: str, piece: str, content: bytes) 
 
     packages = data.get("packages")
     if isinstance(packages, Mapping):
-        norm_piece = fp_norm(piece)
+        norm_piece = clean_relpath(piece)
         seeds: list[str] = []
         if norm_piece in packages:
             seeds.append(norm_piece)
@@ -3755,7 +3774,7 @@ def _digest_npm_package_lock(root: Path, path: str, piece: str, content: bytes) 
                 entry["version"] = ""
             closure[key] = entry
             if entry.get("link") and isinstance(entry.get("resolved"), str):
-                stack.append(fp_norm(entry["resolved"]))
+                stack.append(clean_relpath(entry["resolved"]))
             for dep_key in (
                 "dependencies",
                 "optionalDependencies",
@@ -4028,6 +4047,145 @@ def invoke_query_reference(
     return normalize_query_answer(spec.name, raw, subject=subject, extension=extension)
 
 
+@contextmanager
+def _bind_for_extension(root: Path, extension: str) -> Generator[None]:
+    """Bind a host for *extension*, in the running step's circumstances when one runs.
+
+    A step's host gives its packages, its discovery, its recorder and its
+    network rule to the new one, so the code another extension answered
+    with is judged as part of the step. Outside a step each call starts
+    from a host of its own, which discovers the packages as they are now.
+    """
+    bound = bound_host()
+    if bound is not None and not isinstance(bound, WorkshopSdkHost):
+        yield
+        return
+    if bound is None or bound.view is None or bound.root != root:
+        with bind_workshop_host(root, extension=extension):
+            yield
+        return
+    if bound.extension == extension:
+        yield
+        return
+    with bind_workshop_host(
+        root,
+        extension=extension,
+        recorder=bound.recorder,
+        offline=bound.offline,
+        scoped_packages=bound.scoped_packages,
+        view=bound.view,
+    ) as host:
+        host.share_packages(bound)
+        yield
+
+
+@dataclass(frozen=True)
+class _BoundCallable:
+    """A function an extension answered with, called with a host bound for it."""
+
+    function: Callable[..., Any]
+    root: Path
+    extension: str = field(compare=False)
+
+    @property
+    def __wrapped__(self) -> Callable[..., Any]:
+        return self.function
+
+    @property
+    def __name__(self) -> str:
+        return str(getattr(self.function, "__name__", type(self.function).__name__))
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        with _bind_for_extension(self.root, self.extension):
+            return self.function(*args, **kwargs)
+
+
+class _BoundObject:
+    """An object an extension answered with, its methods called with a host bound.
+
+    A method may answer with a registry, whose versions are read later
+    still, so a registry it returns is bound the same way.
+    """
+
+    def __init__(self, inner: object, root: Path, extension: str) -> None:
+        self._inner = inner
+        self._root = root
+        self._extension = extension
+
+    def __getattr__(self, name: str) -> Any:
+        found = getattr(self._inner, name)
+        if not callable(found):
+            return found
+        call = _BoundCallable(found, self._root, self._extension)
+
+        def _called(*args: Any, **kwargs: Any) -> Any:
+            answered = call(*args, **kwargs)
+            if callable(getattr(answered, "versions", None)):
+                return _BoundObject(answered, self._root, self._extension)
+            return answered
+
+        return _called
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _BoundObject) and self._inner == other._inner
+
+    def __hash__(self) -> int:
+        return hash(self._inner)
+
+
+def bound_answer(value: object, *, root: Path, extension: str) -> Any:
+    """*value* with every function in it bound to a host when it is called.
+
+    An extension answers a query while a host is bound, and the workshop
+    calls a function the answer holds later, when none may be.
+    Tuples, lists, mappings and frozen records are looked through. A value
+    that holds no function is returned as it is.
+    """
+    if isinstance(value, (_BoundCallable, type)) or not _holds_functions(value):
+        return value
+    if isinstance(value, (tuple, list)):
+        return tuple(bound_answer(v, root=root, extension=extension) for v in value)
+    if isinstance(value, Mapping):
+        return {
+            key: bound_answer(held, root=root, extension=extension)
+            for key, held in value.items()
+        }
+    if is_dataclass(value) and not isinstance(value, type):
+        return replace(
+            value,
+            **{
+                part.name: bound_answer(
+                    getattr(value, part.name), root=root, extension=extension
+                )
+                for part in fields(value)
+                if part.init
+            },
+        )
+    return _BoundCallable(cast("Callable[..., Any]", value), root, extension)
+
+
+def _holds_functions(value: object) -> bool:
+    if isinstance(value, type):
+        return False
+    if callable(value):
+        return True
+    if isinstance(value, (tuple, list)):
+        return any(_holds_functions(item) for item in value)
+    if isinstance(value, Mapping):
+        return any(_holds_functions(item) for item in value.values())
+    if is_dataclass(value):
+        return any(
+            _holds_functions(getattr(value, part.name))
+            for part in fields(value)
+            if part.init
+        )
+    return False
+
+
+#: The queries answered with an object whose methods do the work.
+_OBJECT_QUERIES = frozenset({"publish.isolated", "registry", "release-notes"})
+
+
 def normalize_query_answer(
     query_name: str,
     value: object,
@@ -4074,7 +4232,7 @@ def normalize_query_answer(
                     return _sdk_pred
             except (TypeError, ValueError):
                 pass
-        return value
+        return bound_answer(value, root=root, extension=extension)
 
     if query_name == "graph.part-rules" and isinstance(value, (list, tuple)):
         from livery.workshop._graph import PartRule
@@ -4105,7 +4263,9 @@ def normalize_query_answer(
                     )
                 resolved_fold[str(fname)] = builtin
             else:
-                resolved_fold[str(fname)] = strat
+                resolved_fold[str(fname)] = bound_answer(
+                    strat, root=root, extension=extension
+                )
         return resolved_fold
 
     if query_name == "graph.piece-digesters" and isinstance(value, Mapping):
@@ -4214,60 +4374,16 @@ def normalize_query_answer(
             if isinstance(item, (list, tuple)) and len(item) == 2
         )
 
-    if query_name in ("requirement-writers", "test-requirement-writers") and isinstance(
-        value, (list, tuple)
-    ):
-        wrapped_writers: list[Callable[..., Any]] = []
-        for writer in value:
-            if callable(writer):
-
-                def _make_bound_writer(
-                    fn: Callable[..., Any],
-                ) -> Callable[..., Any]:
-                    def _bound_writer(*args: Any, **kwargs: Any) -> Any:
-                        if is_host_bound():
-                            return fn(*args, **kwargs)
-                        with bind_workshop_host(root, extension=extension):
-                            return fn(*args, **kwargs)
-
-                    return _bound_writer
-
-                wrapped_writers.append(_make_bound_writer(writer))
-        return tuple(wrapped_writers)
-
-    if query_name == "docs.config" and callable(value):
-        config_writer = cast("Callable[..., Any]", value)
-
-        def _bound_config_writer(*args: Any, **kwargs: Any) -> Any:
-            from livery.workshop._packages import discover_packages_cache
-
-            # The writer asks the host about every package it writes for.
-            with (
-                discover_packages_cache(),
-                bind_workshop_host(root, extension=extension),
-            ):
-                return config_writer(*args, **kwargs)
-
-        return _bound_config_writer
-
     if (
-        query_name == "registry"
+        query_name in _OBJECT_QUERIES
         and value is not None
-        and hasattr(value, "versions")
-        and not isinstance(value, _SdkRegistryAdapter)
+        and not isinstance(
+            value,
+            (str, _SdkRegistryAdapter, _SdkIsolatedPublisherAdapter, _BoundObject),
+        )
     ):
-        inner_reg = cast("Any", value)
-
-        class _BoundRegistryProxy:
-            def versions(self, name: str) -> tuple[str, ...]:
-                if is_host_bound():
-                    return cast("tuple[str, ...]", inner_reg.versions(name))
-                with bind_workshop_host(root, extension=extension):
-                    return cast("tuple[str, ...]", inner_reg.versions(name))
-
-        return _BoundRegistryProxy()
-
-    return value
+        return _BoundObject(value, root, extension)
+    return bound_answer(value, root=root, extension=extension)
 
 
 # ---------------------------------------------------------------------------
@@ -4844,16 +4960,48 @@ def extension_for_task_handle(task_handle: object) -> str:
         or getattr(task_handle, "func", None)
         or task_handle
     )
-    mod = getattr(fn, "__module__", "") or ""
-    if not mod:
-        return ""
-    for prefix, ext_name in sorted(
-        _module_prefix_to_extension().items(),
-        key=lambda item: -len(item[0]),
+    return extension_of_module(getattr(fn, "__module__", "") or "")
+
+
+def extension_of_module(module: str) -> str:
+    """The installed extension that ships *module*, or an empty string."""
+    for prefix, name in sorted(
+        _module_prefix_to_extension().items(), key=lambda item: -len(item[0])
     ):
-        if mod == prefix or mod.startswith(f"{prefix}."):
-            return ext_name
+        if module == prefix or module.startswith(f"{prefix}."):
+            return name
     return ""
+
+
+def call_bound(
+    function: Callable[..., Any], module: str, *args: Any, **kwargs: Any
+) -> Any:
+    """Call *function* of an extension's *module* with a host bound for its workspace.
+
+    The workspace is the one the first argument is about, as a path, a
+    package or a record with a ``root``, and otherwise the one the
+    process runs in. Outside every workspace no host is bound.
+    """
+    from livery.workshop._extensions import workspace_root
+    from livery.workshop._packages import Package
+
+    about = args[0] if args else None
+    if isinstance(about, (Path, Package)):
+        root: Path | None = _subject_root(about)
+    else:
+        named = getattr(about, "root", None)
+        root = named if isinstance(named, Path) else workspace_root()
+    if root is None:
+        return function(*args, **kwargs)
+    with bind_workshop_host(root, extension=extension_of_module(module)):
+        return function(*args, **kwargs)
+
+
+def call_reference(reference: Callable[..., _T], root: Path, *args: object) -> _T:
+    """Call *reference*, a function an extension declares, with a host bound for it."""
+    module = str(getattr(reference, "module", getattr(reference, "__module__", "")))
+    with _bind_for_extension(root, extension_of_module(module)):
+        return reference(*args)
 
 
 @contextmanager

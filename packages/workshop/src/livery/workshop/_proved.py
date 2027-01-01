@@ -47,6 +47,7 @@ from livery.workshop._footprint import (
 )
 from livery.workshop._footprint import (
     PieceDigester,
+    clean_relpath,
     decode_footprint_blob,
     decode_footprint_cbor,
     digest_piece,
@@ -69,35 +70,36 @@ from livery.workshop._footprint import (
     footprint_matches_cached as _footprint_matches_cached,
 )
 from livery.workshop._footprint import (
-    normalize_relpath as _normalize_relpath,
-)
-from livery.workshop._footprint import (
     tracked_repo_paths as tracked_repo_paths,
 )
 from livery.workshop._fragment_engine import RENDERED_MANIFEST
 from livery.workshop._packages import RUNTIME_LANGUAGE
 from livery.workshop._shipped_files import PROJECT_FILE
-from livery.workshop._toml import (
-    TOMLDecodeError,
-    open_toml,
-    parse_toml_text,
-    read_toml_section,
-)
 from livery.workshop._variants import BASE_LEG, OS, PYTHON, runner_values
 from livery.workshop._variants import BUILTIN as BUILTIN_VARIANTS
 from livery.workshop._variants import DEFAULT as DEFAULT_VARIANTS
+from livery.workshop_sdk import (
+    QUEUE_BATCHES_SERIES,
+    TOMLDecodeError,
+    open_toml,
+    parse_toml_text,
+    read_toml_file,
+)
+from livery.workshop_sdk import QUEUE_BRANCH_PREFIX as QUEUE_BRANCH_PREFIX
+from livery.workshop_sdk import is_queue_branch as is_queue_branch
 
 if TYPE_CHECKING:
     from importlib.metadata import Distribution
 
     from livery.workshop._ci_context import RunContext
-    from livery.workshop._graph import LockClosures, Node
+    from livery.workshop._graph import LockClosures
     from livery.workshop._influence import InputEntry
     from livery.workshop._packages import Package
     from livery.workshop._phases import PhaseContext
     from livery.workshop._proved_backend import PartReader
     from livery.workshop._queries import ProvedPartsValidRows
     from livery.workshop._steps import StepRecord
+    from livery.workshop_sdk import LockEntry
 
 #: Row schema version for the proved family and local desk series (CBOR UnitRow).
 SCHEMA = 2
@@ -406,7 +408,7 @@ def unrecorded_fallback_mode(root: Path) -> str:
     if not contract.is_file():
         return "closure"
     try:
-        raw = read_toml_section(contract, "tests.unrecorded-fallback")
+        raw = read_toml_file(contract, "tests.unrecorded-fallback")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return "closure"
     if isinstance(raw, str) and raw in UNRECORDED_FALLBACK_MODES:
@@ -431,7 +433,7 @@ def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
             for raw in tracked_res.stdout.split("\0"):
                 if not raw:
                     continue
-                rel = _normalize_relpath(raw)
+                rel = clean_relpath(raw)
                 if not rel:
                     continue
                 base = rel.rsplit("/", 1)[-1]
@@ -442,7 +444,7 @@ def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
             for raw in untracked_res.stdout.split("\0"):
                 if not raw:
                     continue
-                rel = _normalize_relpath(raw)
+                rel = clean_relpath(raw)
                 if not rel or any(
                     _is_ignored_dir_entry(part) for part in rel.split("/")
                 ):
@@ -471,7 +473,7 @@ def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
 
 def _owning_package(item: str, packages: Sequence[Package]) -> Package | None:
     """The workspace package owning *item* by longest path prefix, or None."""
-    norm = _normalize_relpath(item)
+    norm = clean_relpath(item)
     best: Package | None = None
     for pkg in packages:
         if norm.startswith(pkg.path + "/") and (
@@ -823,7 +825,7 @@ def uv_lock_distributions_for_platform(
     data = _UV_LOCK_PARSED_CACHE.get(cache_key)
     if data is None:
         try:
-            raw_pkgs_loaded = read_toml_section(lock_path, "package")
+            raw_pkgs_loaded = read_toml_file(lock_path, "package")
         except (OSError, UnicodeDecodeError, TOMLDecodeError):
             return None
         loaded = {"package": raw_pkgs_loaded} if raw_pkgs_loaded is not None else {}
@@ -1268,7 +1270,7 @@ def _read_min_glibc(root: Path | None) -> str:
     if not contract.is_file():
         return ""
     with contextlib.suppress(OSError, TOMLDecodeError, UnicodeDecodeError):
-        val = read_toml_section(contract, "toolchain.python.min-glibc")
+        val = read_toml_file(contract, "toolchain.python.min-glibc")
         if isinstance(val, str) and val.strip():
             return val.strip()
     return ""
@@ -1298,7 +1300,7 @@ def _read_hermetic_tools(
     lock = root / "toolroom.lock"
     if lock.is_file():
         try:
-            tools_table = read_toml_section(lock, "tools")
+            tools_table = read_toml_file(lock, "tools")
         except (OSError, TOMLDecodeError, UnicodeDecodeError):
             tools_table = None
         if isinstance(tools_table, Mapping):
@@ -1529,12 +1531,12 @@ class HermeticDescriptor:
         all_declared_keys: set[str] = set(declared_env_keys)
         if root is not None and (root / "workshop.toml").is_file():
             with contextlib.suppress(OSError, TOMLDecodeError, UnicodeDecodeError):
-                root_test_env = read_toml_section(root / "workshop.toml", "tests.env")
+                root_test_env = read_toml_file(root / "workshop.toml", "tests.env")
                 if isinstance(root_test_env, list):
                     for ek in root_test_env:
                         if isinstance(ek, str) and ek.strip():
                             all_declared_keys.add(ek.strip())
-                subtrees_tbl = read_toml_section(root / "workshop.toml", "subtrees")
+                subtrees_tbl = read_toml_file(root / "workshop.toml", "subtrees")
                 if isinstance(subtrees_tbl, Mapping):
                     for sub_cfg in subtrees_tbl.values():
                         if isinstance(sub_cfg, Mapping):
@@ -2702,7 +2704,7 @@ def _branches(root: Path) -> list[str] | None:
 
 def _test_leg_keys(root: Path) -> set[tuple[str, ...]] | None:
     """Active ``(base, leg)`` keys for test legs across ``main`` and origin branches."""
-    from livery.workshop import check_legs, optional_check_legs
+    from livery.workshop._triggers import check_legs, optional_check_legs
 
     try:
         legs = [*check_legs(root), *optional_check_legs(root)]
@@ -2989,15 +2991,12 @@ TREES: git.Series = git.Series(
     schema=SERIES_SCHEMA,
 )
 
-#: Prefix of synthetic merge-queue branches that carry batch provenance.
-QUEUE_BRANCH_PREFIX = "livery-queue/"
-
 #: Batch provenance series: one row per synthetic merge-queue batch
 #: (``refs/workshop/queue/batches/<batch_id>.json``), written by the queue
 #: engine and read by CI jobs for cross-branch proof reuse and batch-member
 #: ``proved/trees`` stamping.
 QUEUE_BATCHES: git.Series = git.Series(
-    "queue/batches",
+    QUEUE_BATCHES_SERIES,
     window=200,
     ci_only=False,
     schema=SERIES_SCHEMA,
@@ -3027,12 +3026,6 @@ def leg_base(run: RunContext) -> str:
     if branch == MAIN or not branch:
         return MAIN
     return git.slug(branch)
-
-
-def is_queue_branch(branch_or_ref: str) -> bool:
-    """Whether *branch_or_ref* names a synthetic ``livery-queue/*`` branch."""
-    clean = branch_or_ref.strip().removeprefix("refs/heads/")
-    return clean.startswith(QUEUE_BRANCH_PREFIX)
 
 
 def _is_queue_branch_or_slug(branch_or_ref: str) -> bool:
@@ -3999,7 +3992,7 @@ def item_read_details(
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
-    normalized = _normalize_relpath(item)
+    normalized = clean_relpath(item)
     matched: list[tuple[str, str, UnitRow, ReadSetEntry, ItemReadSet | None]] = []
 
     def _scan_series(base: str, leg: str, series: git.Series) -> str:
@@ -6391,7 +6384,7 @@ def shadow_select_items(
     """
     from livery.workshop._ci_context import run_context
 
-    normalized = tuple(dict.fromkeys(_normalize_relpath(item) for item in items))
+    normalized = tuple(dict.fromkeys(clean_relpath(item) for item in items))
     if not normalized:
         return ItemSelection(selected=(), skipped=(), reasons={}), ""
     active_run = run_context() if run is None else run
@@ -6660,7 +6653,7 @@ def proved_item_keys(
     Evaluates bounded ``proved/<base>/<leg>`` rows through `shadow_select_items`
     so test selection and per-item part stores agree on one validity key per
     item. When *before* is omitted on a sharded check leg, bounds reads to
-    [livery.workshop.checkout_time][] so every shard observes one snapshot.
+    [livery.workshop._shard.checkout_time][] so every shard observes one snapshot.
     When *planning* is true, derives the target platform from ``run.leg`` with
     ``exact_image=False`` and skips host-only distribution checks when the
     target OS family differs from the planning host.
@@ -6943,7 +6936,7 @@ def _changed_since_sha(root: Path, since_sha: str) -> tuple[str, ...]:
     return tuple(
         sorted(
             {
-                _normalize_relpath(line.strip())
+                clean_relpath(line.strip())
                 for line in completed.stdout.splitlines()
                 if line.strip()
             }
@@ -6953,7 +6946,7 @@ def _changed_since_sha(root: Path, since_sha: str) -> tuple[str, ...]:
 
 def _owner_package_path(item: str, packages: Sequence[Package]) -> str:
     """Longest matching package path for *item*, or ``"."``."""
-    norm = _normalize_relpath(item)
+    norm = clean_relpath(item)
     best = ""
     for pkg in packages:
         if norm.startswith(pkg.path + "/") and len(pkg.path) > len(best):
@@ -6976,7 +6969,7 @@ def detect_item_escapes(
 
     skipped = set(selection.skipped)
     escaped_items = [
-        norm for item in red_items if (norm := _normalize_relpath(item)) in skipped
+        norm for item in red_items if (norm := clean_relpath(item)) in skipped
     ]
     if not escaped_items:
         return ()
@@ -7171,7 +7164,7 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
     lock = root / "toolroom.lock"
     if lock.is_file():
         try:
-            tools_table = read_toml_section(lock, "tools")
+            tools_table = read_toml_file(lock, "tools")
         except (OSError, TOMLDecodeError, UnicodeDecodeError):
             tools_table = None
         if isinstance(tools_table, Mapping):
@@ -7271,7 +7264,7 @@ def _is_workspace_source(value: Any) -> bool:
     return False
 
 
-def _lock_nodes_digest(settings: Mapping[str, Any], nodes: frozenset[Node]) -> str:
+def _lock_nodes_digest(settings: Mapping[str, Any], nodes: frozenset[LockEntry]) -> str:
     """Deterministic SHA-256 digest of lock settings and resolved package nodes."""
     payload = {
         "nodes": sorted(nodes),
@@ -7323,7 +7316,7 @@ def _filter_root_pyproject(
                         if not isinstance(item, str) or any(ch in item for ch in "*?["):
                             kept_members.append(item)
                             continue
-                        norm_path = _normalize_relpath(item)
+                        norm_path = clean_relpath(item)
                         if norm_path in closure_paths:
                             kept_members.append(norm_path)
                     ws["members"] = sorted(
@@ -7444,7 +7437,7 @@ def _filter_ini_path_list(
             entry = piece.strip()
             if not entry:
                 continue
-            norm = _normalize_relpath(entry)
+            norm = clean_relpath(entry)
             if _matches_any_prefix(norm, closure_paths):
                 kept.append(norm)
             elif _matches_any_prefix(norm, all_package_paths) or (
@@ -7530,9 +7523,9 @@ def _unrecorded_lock_digest(root: Path, closure_paths: frozenset[str]) -> str:
         _cache_put(_UNRECORDED_LOCK_CACHE, raw_digest, parsed)
     if parsed is None:
         return raw_digest
-    nodes: set[Node] = set()
+    nodes: set[LockEntry] = set()
     for path in closure_paths:
-        norm = _normalize_relpath(path)
+        norm = clean_relpath(path)
         member_nodes = parsed.members.get(norm)
         if member_nodes:
             nodes.update(member_nodes)
@@ -7811,9 +7804,9 @@ class FingerprintContext:
         elif parsed is None:
             digest = self.digest("uv.lock")
         else:
-            nodes: set[Node] = set()
+            nodes: set[LockEntry] = set()
             for path in key:
-                norm = _normalize_relpath(path)
+                norm = clean_relpath(path)
                 member_nodes = parsed.members.get(norm)
                 if member_nodes:
                     nodes.update(member_nodes)
@@ -9341,7 +9334,7 @@ def affected_recorded_items(
         return {}, ""
     from livery.workshop._ci_context import state_store
 
-    changed_set = frozenset(_normalize_relpath(p) for p in changed_paths if p)
+    changed_set = frozenset(clean_relpath(p) for p in changed_paths if p)
     if not changed_set:
         return {}, ""
     changed_ancestors = _changed_listing_dirs(root, changed_set, before=before)

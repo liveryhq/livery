@@ -765,7 +765,7 @@ def test_entry_dispatch_and_tasks_for_workers_and_pages(
         assert "workers web (livery-sh):" in out
         assert "pages docs (livery-docs@main):" in out
 
-        from livery.workshop import resolve_destinations
+        from livery.workshop._destinations import resolve_destinations
         from livery.workshop_sdk import DeployTarget
 
         by_name = {item.name: item for item in resolve_destinations(root)}

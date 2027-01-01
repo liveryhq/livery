@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 
 import pytest
@@ -11,6 +11,7 @@ from livery.extensions.python._declared import manifest, problems
 from livery.extensions.python._parse import RuleContext
 from livery.workshop import discover_packages
 from livery.workshop._packages import discover_packages_cache
+from livery.workshop._sdk_host import bind_workshop_host
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,6 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def _one_discovery() -> Generator[None]:
     """Discover this checkout's packages once: no test here changes them."""
     with discover_packages_cache():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _bound_host() -> Iterator[None]:
+    """Bind a host at this checkout, as a verb or a query of an extension has one."""
+    with bind_workshop_host(ROOT):
         yield
 
 

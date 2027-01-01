@@ -18,10 +18,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from livery.footman import fail
-from livery.workshop import Query, TOMLDecodeError, answer, parse_toml_text
+from livery.workshop_sdk import Query, TOMLDecodeError, ask, parse_toml_text
 
 if TYPE_CHECKING:
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
 
 @dataclass(frozen=True)
@@ -138,7 +138,7 @@ def digesters(
 
 def page_digesters(root: Path, packages: Sequence[Package]) -> tuple[PageDigester, ...]:
     """Active per-page external source digesters for the workspace at *root*."""
-    factories = answer(root, PAGE_DIGESTS)
+    factories = ask(root, PAGE_DIGESTS)
     return tuple(factory(root, packages) for factory in factories)
 
 
@@ -146,7 +146,7 @@ def package_digesters(
     root: Path, packages: Sequence[Package]
 ) -> tuple[PackageDigester, ...]:
     """Active per-package external source digesters for the workspace at *root*."""
-    factories = answer(root, PACKAGE_DIGESTS)
+    factories = ask(root, PACKAGE_DIGESTS)
     return tuple(factory(root, packages) for factory in factories)
 
 
@@ -191,7 +191,7 @@ def joined(own: str, scope: Scope) -> str:
     """
     text = own.rstrip("\n") + "\n"
     writing: dict[str, str] = {}
-    for extension, writer in answer(scope.root, CONFIG):
+    for extension, writer in ask(scope.root, CONFIG):
         tables = writer(scope).strip("\n")
         if not tables:
             continue

@@ -490,7 +490,7 @@ def test_the_docs_job_reads_the_docs_and_the_readme_and_not_the_notes(
 def test_ci_changes_is_the_runs_diff_against_its_base_or_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from livery.workshop import ci_changes
+    from livery.workshop._quality import ci_changes
 
     broken: list[str] = []
 

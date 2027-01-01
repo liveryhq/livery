@@ -11,8 +11,9 @@ from pathlib import Path
 import pytest
 
 import livery.tools as tools
-from livery.workshop import Package, PhaseContext, Query, answer
+from livery.workshop import Package, PhaseContext, answer
 from livery.workshop import _steps as registry
+from livery.workshop._queries import Query
 
 CONTRACT = (
     "[workspace]\n"

@@ -282,7 +282,6 @@ def test_builtin_host_queries_and_scoped_config(tmp_path: Path) -> None:
         assert forge_info["kind"] == "github"
         assert sdk.answer("workshop.destinations") == []
         assert sdk.answer("workshop.trace-refs") == {}
-        assert sdk.answer("workshop.generated-header:#").startswith("#")
         assert isinstance(sdk.answer("workshop.store-home"), str)
 
         with pytest.raises(SdkError) as bad_q:
@@ -1562,7 +1561,6 @@ def test_sdk_host_cbor_package_info_tools_and_exec_env(
 def test_sdk_host_builtin_queries_release_assets_and_exec_tool_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import base64
     from types import SimpleNamespace
 
     from livery.forge import ForgeError
@@ -1632,7 +1630,7 @@ def test_sdk_host_builtin_queries_release_assets_and_exec_tool_env(
                 version="3.14",
                 kind="store",
                 source="store",
-                stamped_path="",
+                stamp=None,
                 mode="copy",
                 paths=(),
                 env={"K": "V"},
@@ -1715,47 +1713,27 @@ def test_sdk_host_builtin_queries_release_assets_and_exec_tool_env(
             "dist-99"
         )
 
-        up_b64 = base64.urlsafe_b64encode(
-            json.dumps(
-                {
-                    "package": "packages/alpha",
-                    "package_name": "alpha",
-                    "version": "0.1.0",
-                    "files": [str(tmp_path / "a.tgz")],
-                    "body": "notes",
-                    "content_types": {"a.tgz": "application/gzip"},
-                }
-            ).encode("utf-8")
-        ).decode("ascii")
-        assert sdk.answer(f"workshop.release-assets:upload:{up_b64}") is True
-
-        res_b64 = base64.urlsafe_b64encode(
-            json.dumps(
-                {
-                    "kind": "conan",
-                    "package_name": "alpha",
-                    "version": "0.1.0",
-                    "dest": str(tmp_path),
-                    "wanted_names": ["a.tgz"],
-                }
-            ).encode("utf-8")
-        ).decode("ascii")
-        assert sdk.answer(f"workshop.release-assets:restore:{res_b64}") == [
-            str(tmp_path / "restored.tgz")
-        ]
-
-        ver_b64 = base64.urlsafe_b64encode(
-            json.dumps(
-                {
-                    "name": "alpha",
-                    "target": {"kind": "conan", "releases": True},
-                }
-            ).encode("utf-8")
-        ).decode("ascii")
-        assert sdk.answer(f"workshop.release-versions:{ver_b64}") == [
+        target = sdk.RegistryTarget(kind="conan", url="", releases=True)
+        assert sdk.upload_release_assets(
+            root,
+            package=pkg,
+            version="0.1.0",
+            files=(tmp_path / "a.tgz",),
+            body="notes",
+            content_types={"a.tgz": "application/gzip"},
+        )
+        assert sdk.restore_release_assets(
+            root,
+            kind="conan",
+            package_name="alpha",
+            version="0.1.0",
+            dest=tmp_path,
+            wanted_names=("a.tgz",),
+        ) == (tmp_path / "restored.tgz",)
+        assert sdk.ReleaseRegistry(root, target=target).versions("alpha") == (
             "0.1.0",
             "0.2.0",
-        ]
+        )
         with pytest.raises(Failed):
             sdk.answer("workshop.undeployed:missing_xyz")
 
@@ -2102,7 +2080,7 @@ def test_sdk_host_remaining_error_and_digester_branches(
         "livery.workshop._publish.discover_release", lambda _w, _ref: [(pkg, "1.0.0")]
     )
     monkeypatch.setattr(
-        "livery.workshop.discover_release",
+        "livery.workshop._publish.discover_release",
         lambda _w, _ref: [(pkg, "1.0.0")],
         raising=False,
     )

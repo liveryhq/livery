@@ -22,6 +22,12 @@ from typing import Any
 import pytest
 
 import livery.footman as footman
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
+from extensions_rust_host import (
+    run_step,
+)
 from livery import git
 from livery.extensions.rust import (
     _answers,
@@ -37,16 +43,18 @@ from livery.footman import Failed
 from livery.forge import ForgeError
 from livery.forge.testing import FakeForge
 from livery.workshop import (
-    Package,
     PhaseContext,
-    RegistryTarget,
     build_release_dists,
-    resolve_registries,
 )
 from livery.workshop import _steps as step_registry
 from livery.workshop._publish import isolated_publish_wave
 from livery.workshop._steps import StepRecord
 from livery.workshop.testing import materialise_test_env
+from livery.workshop_sdk import (
+    Package,
+    RegistryTarget,
+    resolve_registries,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -973,7 +981,7 @@ def test_stamp_rust_updates_versions_sibling_floors_and_lock(
             "floors": {"packages/core": "0.2.0", "packages/bare": "0.3.0"},
         },
     )
-    _steps.stamp_rust(ctx)
+    run_step(ctx, _steps.stamp_rust)
     assert ctx.result("rust-changed") == ["Cargo.toml"]
     text = (ws / "packages" / "app" / "Cargo.toml").read_text("utf-8")
     assert 'version = "0.4.0"' in text
@@ -1475,7 +1483,7 @@ def test_build_release_isolated_test_and_publish_steps(
         provides=(("cargo-distributions", "path"),),
         given={"epoch": 1700000000},
     )
-    _steps.build_rust(ctx_build)
+    run_step(ctx_build, _steps.build_rust)
     assert (core_dir / "dist" / "core-rs-0.1.0.crate").is_file()
     assert (core_dir / "dist" / "core-rs-0.1.0.cargo-publish.json").is_file()
 
@@ -1493,7 +1501,7 @@ def test_build_release_isolated_test_and_publish_steps(
         provides=(("cargo-distributions", "path"),),
         given={"epoch": 1700000000},
     )
-    _steps.build_rust(ctx_priv_build)
+    run_step(ctx_priv_build, _steps.build_rust)
     assert ctx_priv_build.result("cargo-distributions") is None
     assert keep_file.is_file()
 
@@ -1579,7 +1587,7 @@ def test_build_release_isolated_test_and_publish_steps(
         provides=(("resolved", "table"),),
         given={"resolution": "floor", "release-dirs": [core_dir / "dist"]},
     )
-    _steps.isolated_test_rust(ctx_test)
+    run_step(ctx_test, _steps.isolated_test_rust)
     assert ctx_test.result("resolved") == {"app-rs": "0.1.0"}
 
     # Stale floor failure in combined floor leg
@@ -1613,7 +1621,7 @@ def test_build_release_isolated_test_and_publish_steps(
     # _sparse_probes_for_prove fallback when resolve_registries fails
     with monkeypatch.context() as mp_sp:
         mp_sp.setattr(
-            "livery.workshop.resolve_registries",
+            "livery.workshop._registries.resolve_registries",
             lambda *_a, **_k: (_ for _ in ()).throw(Failed("no")),
         )
         _named, defs = _release._sparse_probes_for_prove(ws, {})
@@ -1772,7 +1780,7 @@ def test_build_release_isolated_test_and_publish_steps(
         }
         with monkeypatch.context() as mp_fail:
             mp_fail.setattr(
-                "livery.workshop.resolve_registries",
+                "livery.workshop._registries.resolve_registries",
                 lambda *_a, **_k: (_ for _ in ()).throw(Failed("no reg")),
             )
             assert _release.isolated_test(core_pkg, ws, resolution="latest") == {
@@ -1985,7 +1993,7 @@ def test_build_release_isolated_test_and_publish_steps(
             ).to_table(),
         },
     )
-    _steps.publish_rust(ctx_ro)
+    run_step(ctx_ro, _steps.publish_rust)
     assert ctx_ro.result("rust-published") is False
 
     ctx_priv_pub = _step_ctx(
@@ -2001,13 +2009,13 @@ def test_build_release_isolated_test_and_publish_steps(
             "registry-target": RegistryTarget(kind="cargo", url="").to_table(),
         },
     )
-    _steps.publish_rust(ctx_priv_pub)
+    run_step(ctx_priv_pub, _steps.publish_rust)
     assert ctx_priv_pub.result("rust-published") is None
     assert _publish.isolated_publisher(priv_pkg) is None
 
     # store = "releases" upload_release_assets delegation
     monkeypatch.setattr(
-        "livery.workshop.upload_release_assets",
+        "livery.workshop._release_store.upload_release_assets",
         lambda *_a, **_k: True,
     )
     assert (

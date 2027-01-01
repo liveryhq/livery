@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import livery.extensions.cpp as cpp
 import livery.footman as footman
 from livery.footman import fail
-from livery.workshop import (
+from livery.workshop_sdk import (
     TOMLDecodeError,
     deployed_tool,
     discover_packages,
@@ -25,7 +25,7 @@ from livery.workshop import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
 
 _PREPARE_LOCK = threading.Lock()
@@ -45,7 +45,7 @@ def resolve_pkgconf(root: Path) -> str:
     """Resolve ``pkgconf`` strictly from ``toolroom.lock`` receipts.
 
     Raises:
-        Failed: via [livery.workshop.undeployed][] when ``pkgconf`` is
+        Failed: via [livery.workshop_sdk.deployed_tool][] when ``pkgconf`` is
             not deployed in *root*'s ``.toolroom``.
     """
     return str(deployed_tool(root, "pkgconf").resolve())
@@ -136,7 +136,7 @@ def _allowed_package_paths(
     packages: Sequence[Package] | None,
 ) -> frozenset[str] | None:
     """Return transitive dependency closure paths when narrowed, else ``None``."""
-    from livery.workshop import dependencies_closure, leg_scope
+    from livery.workshop_sdk import dependencies_closure, leg_scope
 
     if packages is not None:
         seed = {pkg.path for pkg in packages}

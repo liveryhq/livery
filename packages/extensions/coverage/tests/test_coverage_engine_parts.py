@@ -8,11 +8,13 @@ from typing import Any
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import part, stored_unit
 from livery import git
 from livery.extensions.coverage import _leg, _parts, _record, _union
-from livery.workshop import LegScope, Package, RunContext
-from livery.workshop_sdk import bind_host
+from livery.workshop_sdk import LegScope, Package, RunContext, bind_host
 from livery.workshop_sdk.testing import MemoryHost
 
 LEG = "test-ubuntu-latest-3.14"
@@ -67,7 +69,6 @@ def test_without_an_answer_every_suite_counts_and_the_plan_is_unavailable(
     assert _leg.leg_units_of(tmp_path, (suite,), leg=LEG) == (suite,)
     assert _leg._spooled_engine_units(tmp_path) == ({}, {})
     assert _union._read_plan_shards(tmp_path, "7") == ({}, "unavailable")
-    assert _union._read_plan_degraded(tmp_path, "7") == ((), "unavailable")
     assert _union._runner_info(tmp_path) == ((), {})
     assert _record.run_legs(tmp_path, RUN) == ([], "")
     keys = _record.unit_keys(tmp_path, (suite,), (suite,))
@@ -132,7 +133,7 @@ def test_the_workspaces_own_tests_count_without_a_contract(
 ) -> None:
     (tmp_path / "tests").mkdir()
     own = Package(tmp_path / "tests", "tests", "tests", (), extensions=("python",))
-    monkeypatch.setattr("livery.workshop.workspace_suite", lambda _root: own)
+    monkeypatch.setattr(_leg, "workspace_suite", lambda _root: own)
     assert _leg.own_tests(tmp_path) == (own,)
 
 
@@ -196,7 +197,7 @@ def _gathered(
     ) -> None:
         left.update({k: (v.closure, len(v.files)) for k, v in measured.items()})
 
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: run)
+    monkeypatch.setattr(_leg, "ci_run", lambda: run)
     monkeypatch.setattr(git, "head_sha", lambda _root: "a" * 40)
     monkeypatch.setattr(_leg, "leg_units_of", lambda *_a, **_k: packages)
     monkeypatch.setattr(_leg, "expand_units", lambda *_a, **_k: units)
@@ -294,7 +295,7 @@ def test_no_unit_or_no_contract_asks_no_measurer(
     def asked(*_args: object) -> dict[str, object]:
         raise AssertionError("no measurer is asked")
 
-    monkeypatch.setattr(_parts, "answer", asked)
+    monkeypatch.setattr(_parts, "ask", asked)
     one = {"unit": "tests/test_a.py", "tests": "tests/test_a.py::"}
     assert _parts.other_parts(tmp_path, [one], but="arcs") == [[]]
     (tmp_path / "workshop.toml").write_text("")

@@ -378,7 +378,7 @@ def category_of(package: Package, path: str) -> Category:
     ``nav``, ``asset``, ``example``, ``generated``) and everything else
     ``configuration``; the extensions a package holds name the rest,
     such as ``source`` and ``test``. The workspace's own tests
-    ([livery.workshop.WORKSPACE_TESTS][]) are answered by one table of
+    ([livery.workshop_sdk.WORKSPACE_TESTS][]) are answered by one table of
     the base's alone, in which a file under ``tests/`` is ``test`` or
     ``test-support``.
 

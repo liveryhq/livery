@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed
-from livery.workshop import load_contract, resolve_destinations
+from livery.workshop import load_contract
 from livery.workshop._deploy_tasks import deploy_status
+from livery.workshop._destinations import resolve_destinations
 from livery.workshop.testing import CLAUSES, Clause, Subject
 
 

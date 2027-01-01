@@ -10,10 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop import (
-    discover_packages,
-    package_directories,
-)
+from livery.workshop import discover_packages
 from livery.workshop._ci_generate import generate
 from livery.workshop._contract import contract_paths, forget_contracts, load_contract
 from livery.workshop._identity import package_facts, python_dirs, roster
@@ -28,7 +25,7 @@ from livery.workshop._packages import (
     release_tag,
     verify_workspace,
 )
-from livery.workshop._roots import package_of, raw_package_roots
+from livery.workshop._roots import package_directories, package_of, raw_package_roots
 from livery.workshop._shipped_files import outputs
 from workshop_installed import skip_unless_installed
 

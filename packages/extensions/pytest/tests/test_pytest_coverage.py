@@ -11,6 +11,9 @@ from typing import Any
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from extensions_pytest_measured import SOURCES, Page, measure, read_page
 from livery.extensions.pytest import _coverage
 
@@ -327,7 +330,8 @@ def test_a_context_set_is_its_sorted_gaps_in_digits_and_commas() -> None:
 
 
 def test_while_coverage_is_listed_pytest_reduces_the_arcs(tmp_path: Path) -> None:
-    from livery.workshop import Query, answer
+    from livery.workshop import answer
+    from livery.workshop_sdk import Query
 
     root = _workspace(tmp_path / "ws")
     found = answer(root, Query[dict[str, Any]]("coverage.measurers"))
@@ -419,7 +423,7 @@ def test_the_pages_show_what_coverage_py_shows(
 
     root = _workspace(tmp_path / "ws")
     measure(root)
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     monkeypatch.chdir(root)
     reference, report = _reference(root)
     assert _pages.draw(root, merged=False) == ["core"]
@@ -489,7 +493,7 @@ def test_pages_drawn_from_stored_parts_equal_the_pages_drawn_at_render_time(
     root = _workspace(tmp_path / "ws")
     tests = "packages/core/tests/test_shapes.py::"
     measure(root, contexts=(f"{tests}test_a", f"{tests}test_b"))
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     monkeypatch.chdir(root)
     assert _pages.draw(root, merged=False) == ["core"]
     tree = root / "packages" / "core" / "htmlcov"

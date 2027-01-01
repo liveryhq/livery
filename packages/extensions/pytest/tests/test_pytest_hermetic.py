@@ -7,17 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from livery.extensions.pytest import _observer, _runner
-from livery.workshop import (
-    PART_CONFIG,
-    Footprint,
-    build_repository_graph,
-    discover_packages,
-    inside,
-    node_id,
-    scripts_dir,
-    unit_test_reach,
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
 )
+from livery.extensions.pytest import _observer, _runner
+from livery.workshop import discover_packages
+from livery.workshop._footprint import inside
+from livery.workshop._graph import build_repository_graph, unit_test_reach
+from livery.workshop_sdk import PART_CONFIG, Footprint, node_id, scripts_dir
 
 
 def _init_hermetic_workspace(root: Path) -> None:
@@ -611,7 +608,8 @@ def test_observer_and_runner_hermetic_helpers_edge_branches(
         ),
     }
     monkeypatch.setattr(
-        _runner, "installed_declaration", lambda name: fake_decls.get(name)
+        "livery.workshop._extensions.installed_declaration",
+        lambda name: fake_decls.get(name),
     )
     reach_tools = _runner._declared_tool_reach_for_package(root, None, pkgs)
     assert {"uv", "git", "jq", "rg", "fd", "cmake"} <= reach_tools
@@ -681,26 +679,26 @@ def test_observer_and_runner_hermetic_helpers_edge_branches(
         tmp_path / "Cellar" / "git" / "2.56.1" / "bin", "git"
     )
     fake_receipts = {
-        "other": SimpleNamespace(
-            entry_points=("no_dir_ep",),
-            tool_dir=str(tmp_path / "other-store"),
-            stamp=None,
-        ),
-        "ripgrep": SimpleNamespace(
-            entry_points=("rg",),
-            tool_dir=str(store_rg_dir),
-            stamp=None,
-        ),
-        "stamped": SimpleNamespace(
-            entry_points=("stamped-ep",),
-            tool_dir="",
-            stamp=SimpleNamespace(path=str(stamp_bin)),
-        ),
-        "git": SimpleNamespace(
-            entry_points=("git",),
-            tool_dir=str(fake_cellar_git.parent),
-            stamp=SimpleNamespace(path=str(fake_cellar_git)),
-        ),
+        "other": {
+            "entry_points": ("no_dir_ep",),
+            "tool_dir": str(tmp_path / "other-store"),
+            "stamp": "",
+        },
+        "ripgrep": {
+            "entry_points": ("rg",),
+            "tool_dir": str(store_rg_dir),
+            "stamp": "",
+        },
+        "stamped": {
+            "entry_points": ("stamped-ep",),
+            "tool_dir": "",
+            "stamp": str(stamp_bin),
+        },
+        "git": {
+            "entry_points": ("git",),
+            "tool_dir": str(fake_cellar_git.parent),
+            "stamp": str(fake_cellar_git),
+        },
     }
     assert _runner._tool_install_root(str(store_rg_dir), "ripgrep") is None
     assert _runner._tool_install_root(

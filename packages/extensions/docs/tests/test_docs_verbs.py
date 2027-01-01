@@ -16,11 +16,15 @@ import pytest
 
 import livery.footman as footman
 import livery.tools as tools
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from livery.extensions.docs import _overrides, _site
 from livery.extensions.docs._packages_page import LANDING, MOUNT
 from livery.footman import Failed
 from livery.workshop import PhaseContext
 from livery.workshop._steps import StepRecord, register_step
+from livery.workshop_sdk import Guidance, RegistryTarget, RunContext
 
 _FAILURES = (SystemExit, Failed)
 
@@ -54,15 +58,10 @@ def _mount(root: Path) -> None:
         mount_extensions(root)
 
 
-class _Fragment:
-    """One human-audience fragment of the development section."""
-
-    section = "voice"
-
-    def text(self, root: Path, audience: str) -> str:
-        """The fragment's markdown."""
-        del root, audience
-        return "# Tone\n\nSay it plainly.\n"
+#: One human-audience fragment of the development section.
+_FRAGMENT = Guidance(
+    name="tone", extension="", section="voice", text="# Tone\n\nSay it plainly.\n"
+)
 
 
 class _Zensical:
@@ -104,9 +103,9 @@ def zensical(monkeypatch: pytest.MonkeyPatch) -> _Zensical:
     """The builder faked where the verbs read it, and no CI run around them."""
     fake = _Zensical()
     monkeypatch.setattr(tools, "zensical", fake)
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     # The development section reads no fragment unless a test gives it one.
-    monkeypatch.setattr(_site, "guidance", lambda root, audience: [])
+    monkeypatch.setattr(_site, "human_guidance", lambda root: ())
     return fake
 
 
@@ -139,9 +138,9 @@ def _tool(
 
 
 def test_a_docs_verb_outside_a_workspace_refuses(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("livery.workshop.workspace_root", lambda start=None: None)
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(
         _FAILURES, match=r"no workspace: no workshop\.toml above the working directory"
     ):
@@ -198,10 +197,12 @@ def test_a_container_publish_refuses_a_failed_build_and_teaches_a_denied_push(
 ) -> None:
     root = _workspace(tmp_path)
     monkeypatch.setattr(
-        "livery.workshop.registry",
-        lambda at, kind: SimpleNamespace(url="registry.acme.example/team"),
+        "livery.workshop._registries.resolve_registries",
+        lambda at, kind: (RegistryTarget(kind=kind, url="registry.acme.example/team"),),
     )
-    monkeypatch.setattr("livery.workshop.forge_repository", lambda at: "Acme/Home")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.forge_repository", lambda at: "Acme/Home"
+    )
     answers = {"build": 1}
     seen: list[tuple[str, ...]] = []
     read: list[str] = []
@@ -250,7 +251,9 @@ def test_an_ssh_publish_refuses_a_failed_step_and_ships_once_the_host_is_ready(
     monkeypatch.setenv("DOCS_HOST", "docs.acme.example")
     monkeypatch.setenv("DOCS_USER", "deploy")
     monkeypatch.setenv("DOCS_ROOT", "/srv/docs")
-    monkeypatch.setattr("livery.workshop.forge_repository", lambda at: "acme/home")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.forge_repository", lambda at: "acme/home"
+    )
     destination, target = "deploy@docs.acme.example", "/srv/docs/acme/home"
     staging, old = f"{target}.staging", f"{target}.old"
     ssh_codes: list[int] = [255]
@@ -392,9 +395,12 @@ def test_the_workspace_build_writes_the_site_its_pages_and_the_agent_files(
     root = _workspace(tmp_path)
     _mount(root)
     monkeypatch.chdir(root)
-    monkeypatch.setattr(_site, "guidance", lambda root, audience: [_Fragment()])
+    monkeypatch.setattr(_site, "human_guidance", lambda root: (_FRAGMENT,))
     monkeypatch.setattr(
-        "livery.workshop.ci_run", lambda: SimpleNamespace(event="pull_request")
+        "livery.workshop._ci_context.ci_run",
+        lambda: RunContext(
+            forge="github", run_id="1", event="pull_request", ref="refs/heads/main"
+        ),
     )
     zensical.stdout = "Build finished in 0.10s\n"
     (root / ".cache").mkdir()
@@ -605,7 +611,7 @@ def test_docs_publish_fast_exits_when_legs_plan_skips_docs(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """docs.publish skips deploy steps and site check when plan/<run_id> skips docs."""
-    from livery.workshop._shard import NarrowedPlan, VerifiedPlan
+    from livery.workshop_sdk import NarrowedPlan, VerifiedPlan
 
     root = _workspace(tmp_path)
     ran: list[str] = []
@@ -616,24 +622,31 @@ def test_docs_publish_fast_exits_when_legs_plan_skips_docs(
     register_step(StepRecord("draw", "deploy", draw, extension="acme.draw"))
     monkeypatch.chdir(root)
     monkeypatch.setattr(
-        "livery.workshop.ci_run",
-        lambda: SimpleNamespace(event="push", run_id="777", head_sha="a" * 40),
+        "livery.workshop._ci_context.ci_run",
+        lambda: RunContext(
+            forge="github",
+            run_id="777",
+            event="push",
+            ref="refs/heads/main",
+            head_sha="a" * 40,
+        ),
     )
-    monkeypatch.setattr("livery.workshop.head_tree_id", lambda _r: "t" * 40)
+    monkeypatch.setattr("livery.workshop._proved.head_tree_id", lambda _r: "t" * 40)
     monkeypatch.setattr(
-        "livery.workshop.is_superseded_batch_member", lambda _r, **_kw: (None, False)
+        "livery.workshop._proved.is_superseded_batch_member",
+        lambda _r, **_kw: (None, False),
     )
 
     # 1. VerifiedPlan with skip_docs=True matching HEAD tree fast-exits cleanly.
     monkeypatch.setattr(
-        "livery.workshop.read_verified_plan",
+        "livery.workshop._shard.read_verified_plan",
         lambda _r, _rid: (
             VerifiedPlan(tree="t" * 40, branch="main", run="776", skip_docs=True),
             "",
         ),
     )
     monkeypatch.setattr(
-        "livery.workshop.read_narrowed_plan", lambda _r, _rid: (None, "")
+        "livery.workshop._shard.read_narrowed_plan", lambda _r, _rid: (None, "")
     )
     _site.docs_publish()
     assert ran == []
@@ -641,10 +654,10 @@ def test_docs_publish_fast_exits_when_legs_plan_skips_docs(
 
     # 2. NarrowedPlan with skip_docs=True matching HEAD tree also fast-exits cleanly.
     monkeypatch.setattr(
-        "livery.workshop.read_verified_plan", lambda _r, _rid: (None, "")
+        "livery.workshop._shard.read_verified_plan", lambda _r, _rid: (None, "")
     )
     monkeypatch.setattr(
-        "livery.workshop.read_narrowed_plan",
+        "livery.workshop._shard.read_narrowed_plan",
         lambda _r, _rid: (
             NarrowedPlan(
                 tier="merge",
@@ -661,21 +674,21 @@ def test_docs_publish_fast_exits_when_legs_plan_skips_docs(
 
     # 3. VerifiedPlan with skip_docs=False does NOT skip and still demands built site.
     monkeypatch.setattr(
-        "livery.workshop.read_verified_plan",
+        "livery.workshop._shard.read_verified_plan",
         lambda _r, _rid: (
             VerifiedPlan(tree="t" * 40, branch="main", run="776", skip_docs=False),
             "",
         ),
     )
     monkeypatch.setattr(
-        "livery.workshop.read_narrowed_plan", lambda _r, _rid: (None, "")
+        "livery.workshop._shard.read_narrowed_plan", lambda _r, _rid: (None, "")
     )
     with pytest.raises(_FAILURES, match=r"no built site at"):
         _site.docs_publish()
     assert ran == []
 
     # 4. Empty head_tree_id falls through cleanly without skipping publish.
-    monkeypatch.setattr("livery.workshop.head_tree_id", lambda _r: "")
+    monkeypatch.setattr("livery.workshop._proved.head_tree_id", lambda _r: "")
     with pytest.raises(_FAILURES, match=r"no built site at"):
         _site.docs_publish()
     assert ran == []

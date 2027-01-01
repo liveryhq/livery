@@ -10,13 +10,16 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import leave_part
 from livery.extensions.coverage import _floors as coverage_floors
 from livery.extensions.coverage import _format as fmt
 from livery.extensions.coverage import _record as coverage_record
 from livery.extensions.coverage._parts import PARTS, part_files, read_part
 from livery.footman import Failed
-from livery.workshop._packages import Package
+from livery.workshop_sdk import Package
 
 _FAILURES = (SystemExit, Failed)
 
@@ -212,7 +215,7 @@ def test_is_rust_package_and_suites_of_rust_crate(
     (via_toml / "Cargo.toml").write_text('[package]\nname = "rs3"\nversion = "0.1.0"\n')
     rs3 = Package(via_toml, "packages/rs3", "rs3", (), extensions=("nextest",))
     monkeypatch.setattr(
-        "livery.workshop.extension_set", lambda pkg: ("rust", "nextest")
+        "livery.workshop._composition.extension_set", lambda pkg: ("rust", "nextest")
     )
     assert is_rust_package(rs3)
     assert suites_of((rs3,)) == (rs3,)
@@ -249,7 +252,8 @@ def test_holds_maturin_and_build_part(
     )
     m3 = Package(via_toml, "packages/m3", "m3", (), extensions=("python",))
     monkeypatch.setattr(
-        "livery.workshop.extension_set", lambda _pkg: ("python", "rust", "maturin")
+        "livery.workshop._composition.extension_set",
+        lambda _pkg: ("python", "rust", "maturin"),
     )
     assert coverage_floors._holds_maturin(m3) is True
     assert cov.build_part(tmp_path, "packages/m3", {}, "llvm")["unit"] == "packages/m3"

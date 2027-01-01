@@ -553,13 +553,13 @@ def workflow_update(
 
 def _locked_workshop(root: pathlib.Path) -> str:
     """Locked registry versions of ``livery-*`` packages; empty from source."""
-    from livery.workshop import TOMLDecodeError, read_toml_section
+    from livery.workshop import TOMLDecodeError, read_toml_file
 
     lock = root / "uv.lock"
     if not lock.is_file():
         return ""
     try:
-        packages = read_toml_section(lock, "package", default=())
+        packages = read_toml_file(lock, "package", default=())
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ""
     pinned = sorted(

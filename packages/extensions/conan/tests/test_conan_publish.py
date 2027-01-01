@@ -648,7 +648,7 @@ def test_the_folder_target_round_trips(
     )
     assert registry.versions("acme-geometry") == ("0.1.0",)
     # A clean home restores the package from the saved archive alone.
-    from livery.workshop import deployed_tool
+    from livery.workshop._tools import deployed_tool
 
     conan_bin = str(deployed_tool(tmp_path, "conan"))
     monkeypatch.setenv("CONAN_HOME", str(conan_homes()))
@@ -773,7 +773,7 @@ def test_two_saved_caches_holding_one_package_restore_and_upload(
         package, tmp_path, version="0.1.0", target=target, prebuilt=True
     )
     # A clean home restores the one package from the folder target alone.
-    from livery.workshop import deployed_tool
+    from livery.workshop._tools import deployed_tool
 
     conan_bin = str(deployed_tool(tmp_path, "conan"))
     monkeypatch.setenv("CONAN_HOME", str(conan_homes()))

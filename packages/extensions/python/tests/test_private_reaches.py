@@ -6,9 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from livery.extensions.python._parse import RuleContext, parsed_modules
 from livery.extensions.python._reaches import problems, scan
-from livery.workshop._packages import discover_packages
+from livery.workshop import discover_packages
 
 ALLOWANCE = """
 [[python.private-reaches]]
@@ -217,8 +220,9 @@ def test_the_layering_step_refuses_a_reach_over_the_files_a_run_reaches(
     from dataclasses import replace
 
     from livery.footman import Failed
-    from livery.workshop import Changes, PhaseContext, _steps
+    from livery.workshop import PhaseContext, _steps
     from livery.workshop._extensions import installed_declaration, register_declared
+    from livery.workshop._influence import Changes
     from livery.workshop._steps import step_for
 
     every = _reaches(_reaching(tmp_path))

@@ -10,12 +10,12 @@ from typing import Any
 
 import pytest
 
-from livery.extensions.pytest import _observer, _runner
-from livery.workshop import (
-    ItemReadSet,
-    dir_listing_digest,
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
 )
-from livery.workshop._ci_context import RunContext
+from livery.extensions.pytest import _observer, _runner
+from livery.workshop._footprint import ItemReadSet, dir_listing_digest
+from livery.workshop_sdk import RunContext
 
 # --- 6. Unmeasured files start before the longest ----------------------------
 
@@ -293,8 +293,8 @@ def test_observer_and_runner_internals_cover_edge_cases(
     raw = _observer.collect_raw_reads(out_dir, repo, "src/a.py")
     assert raw.unrecorded is True
     assert "src/a.py" in raw.files
-    assert _observer._dir_digest(repo, "nonexistent_dir") == "missing"
-    before_root = _observer._dir_digest(repo, ".")
+    assert dir_listing_digest(repo, "nonexistent_dir") == "missing"
+    before_root = dir_listing_digest(repo, ".")
     (repo / ".coverage.host.123").write_text("x", encoding="utf-8")
     (repo / "fm-profile-check.json").write_text("{}", encoding="utf-8")
     (repo / "fm-profile.json").write_text("{}", encoding="utf-8")
@@ -304,7 +304,6 @@ def test_observer_and_runner_internals_cover_edge_cases(
     (repo / ".mypy_cache").mkdir()
     (repo / "htmlcov").mkdir()
     (repo / ".DS_Store").write_text("x", encoding="utf-8")
-    assert _observer._dir_digest(repo, ".") == before_root
     assert dir_listing_digest(repo, ".") == before_root
     assert _observer._is_ignored_relative(".ruff_cache/x") is True
     assert _observer._is_ignored_relative("fm-profile.json") is True
@@ -718,8 +717,8 @@ def test_run_items_bounds_shadow_select_by_checkout_time_on_sharded_legs(
     from datetime import UTC, datetime
 
     from livery import git
-    from livery.workshop import RunContext
     from livery.workshop._proved import ItemSelection
+    from livery.workshop_sdk import RunContext
 
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)

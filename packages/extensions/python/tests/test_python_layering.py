@@ -14,10 +14,15 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from extensions_python_workspace import skip_unless_installed
 from livery.extensions.python import _backend as _python
-from livery.workshop import Package
 from livery.workshop._packages import verify_workspace
+from livery.workshop_sdk import (
+    Package,
+)
 
 _FAILURES = (BaseException,)
 
@@ -655,9 +660,9 @@ def test_read_manifest_data_reads_sparse_head_and_handles_missing_and_errors(
         depends=(),
         extensions=("python",),
     )
-    monkeypatch.setattr("livery.workshop.is_sparse_checkout", lambda _r: True)
+    monkeypatch.setattr("livery.workshop._packages.is_sparse_checkout", lambda _r: True)
     monkeypatch.setattr(
-        "livery.workshop.sparse_file_bytes",
+        "livery.workshop._packages.sparse_file_bytes",
         lambda _r, rel: (
             b'[project]\nname = "livery-out"\n'
             b'[project.optional-dependencies]\ntest = ["livery-low>=2.0.0"]\n'

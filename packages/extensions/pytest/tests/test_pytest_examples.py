@@ -7,8 +7,11 @@ from pathlib import Path
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from livery.extensions.pytest._examples import MARKER
-from livery.workshop import is_example
+from livery.workshop_sdk import is_example
 
 pytest_plugins = ("pytester",)
 

@@ -26,9 +26,9 @@ from livery.extensions.coverage import _format as fmt
 from livery.extensions.coverage._parts import PARTS
 from livery.extensions.coverage._record import RUN_FILE, Unit
 from livery.strongroom import cbor
-from livery.workshop import Package, platform_leg
 from livery.workshop._fold import union_cbor_part_bundles
 from livery.workshop._local_strongroom import to_cbor_value
+from livery.workshop_sdk import Package, platform_leg
 
 #: The fake measurer's declaration.
 METER = """

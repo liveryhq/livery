@@ -12,8 +12,10 @@ proved row itself.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
+
+from livery.workshop_sdk import LegScope as LegScope
+from livery.workshop_sdk import VerifiedBranch as VerifiedBranch
 
 #: The marker a check leg leaves beside its trace, naming the scope
 #: its gate ran, for the leg's metrics row and coverage top-up.
@@ -55,31 +57,6 @@ def write_marker(
     )
 
 
-@dataclass(frozen=True)
-class LegScope:
-    """What the gate ran on one check leg, as the marker the leg left says.
-
-    Attributes:
-        scope: What the gate ran: ``full``, ``affected``, ``nothing``,
-            ``verified``, or ``unknown`` when no marker exists or it
-            does not parse.
-        packages: The paths of the suites a narrowed gate ran; empty
-            for every other scope.
-        leg: The label the leg's rows are keyed by
-            (``check-ubuntu-latest-3.14``); empty when absent.
-        base_tree: The tree a narrowed gate measured from; empty when
-            absent.
-        branch: The pull request branch whose proved rows satisfied a
-            ``main`` push leg, when known; empty otherwise.
-    """
-
-    scope: str
-    packages: tuple[str, ...] = ()
-    leg: str = ""
-    base_tree: str = ""
-    branch: str = ""
-
-
 def leg_scope(root: Path) -> LegScope:
     """Read what the gate ran on this leg from the marker it left at *root*."""
     unknown = LegScope("unknown")
@@ -99,20 +76,6 @@ def leg_scope(root: Path) -> LegScope:
         base_tree=str(loaded.get("base_tree", "") or ""),
         branch=str(loaded.get("branch", "") or ""),
     )
-
-
-@dataclass(frozen=True)
-class VerifiedBranch:
-    """The branch whose proved rows cover a tree, or why the record could not say.
-
-    Attributes:
-        branch: The pull request branch whose run proved the tree;
-            empty when no branch proved it or the record could not be read.
-        reason: Why the record decided nothing; empty when the record was read.
-    """
-
-    branch: str
-    reason: str = ""
 
 
 def verified_branch(root: Path) -> VerifiedBranch:

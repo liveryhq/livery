@@ -12,6 +12,12 @@ from pathlib import Path
 
 import pytest
 
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
+from extensions_docs_host import (
+    run_step,
+)
 from livery.extensions.docs._taskref import (
     _addresses,
     advertised_providers,
@@ -20,8 +26,7 @@ from livery.extensions.docs._taskref import (
     provider_tree,
     task_reference_run,
 )
-from livery.workshop import PhaseContext
-from livery.workshop._packages import discover_packages
+from livery.workshop import PhaseContext, discover_packages
 
 
 def _workspace(tmp_path: Path) -> Path:
@@ -83,7 +88,10 @@ def test_a_workspace_whose_packages_advertise_no_tasks_renders_nothing(
     )
     assert generate_task_reference(root) == []
     # The step runs green and writes nothing: no alias tree, no pages.
-    task_reference_run(PhaseContext(root=root, packages=(), step="docs.task-reference"))
+    run_step(
+        PhaseContext(root=root, packages=(), step="docs.task-reference"),
+        task_reference_run,
+    )
     assert not (root / "docs" / "tasks").exists()
     assert not (root / "packages/core/docs/_generated").exists()
 

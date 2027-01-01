@@ -38,6 +38,7 @@ from livery.workshop._ci_context import RunContext
 from livery.workshop._extensions import declaration, register_declared
 from livery.workshop._packages import Package, discover_packages
 from livery.workshop._phases import PhaseContext
+from livery.workshop._sdk_host import bind_workshop_host
 from workshop_installed import skip_unless_installed
 
 LIVE_ROOT = Path(__file__).resolve().parents[3]
@@ -78,6 +79,12 @@ _STEP_EXTENSIONS: tuple[str, ...] = (
 )
 
 _PYPI = '{ registry = "https://pypi.org/simple" }'
+
+
+def _changelog_pages(docs_site: Any, root: Path) -> Any:
+    """Generate the changelog pages of *root* as a docs verb does, its host bound."""
+    with bind_workshop_host(root):
+        return docs_site.generate_changelog_pages(root)
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -836,12 +843,10 @@ def _exercise_changelog_cache(
             calls.append((package.path, offline))
             return f"## [Unreleased]\n\n- change in {package.member}\n"
 
-    monkeypatch.setattr(
-        "livery.workshop.release_notes", lambda _at: _InstrumentedNotes()
-    )
+    monkeypatch.setattr(docs_site, "release_notes", lambda _at: _InstrumentedNotes())
 
     # 1. Cold build: invokes N times with offline=True.
-    generated = docs_site.generate_changelog_pages(root)
+    generated = _changelog_pages(docs_site, root)
     assert len(generated) == expected_n
     cold_calls = len(calls)
     assert cold_calls == expected_n
@@ -849,7 +854,7 @@ def _exercise_changelog_cache(
 
     # 2. Untouched warm rebuild: 0 invocations.
     calls.clear()
-    docs_site.generate_changelog_pages(root)
+    _changelog_pages(docs_site, root)
     warm_calls = len(calls)
     assert warm_calls == 0
 
@@ -860,7 +865,7 @@ def _exercise_changelog_cache(
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", f"feat: touch {edit_pkg_path}")
     calls.clear()
-    docs_site.generate_changelog_pages(root)
+    _changelog_pages(docs_site, root)
     one_edit_calls = len(calls)
     assert calls == [(edit_pkg_path, True)]
 
@@ -868,7 +873,7 @@ def _exercise_changelog_cache(
     shutil.rmtree(cache_dir)
     assert not cache_dir.exists()
     calls.clear()
-    docs_site.generate_changelog_pages(root)
+    _changelog_pages(docs_site, root)
     recovered_calls = len(calls)
     assert recovered_calls == expected_n
     assert all(flag is True for _path, flag in calls)
@@ -968,12 +973,12 @@ def test_refusals_empty_store_and_deleted_cache_fallbacks(
             calls.append((package.path, offline))
             return "## [Unreleased]\n\n- note\n"
 
-    monkeypatch.setattr("livery.workshop.release_notes", lambda _at: _MiniNotes())
-    docs_site.generate_changelog_pages(mini)
+    monkeypatch.setattr(docs_site, "release_notes", lambda _at: _MiniNotes())
+    _changelog_pages(docs_site, mini)
     assert len(calls) == 2 and all(flag is True for _p, flag in calls)
     shutil.rmtree(cache_dir)
     calls.clear()
-    docs_site.generate_changelog_pages(mini)
+    _changelog_pages(docs_site, mini)
     assert len(calls) == 2
 
 

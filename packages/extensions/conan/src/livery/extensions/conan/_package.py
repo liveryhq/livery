@@ -13,7 +13,6 @@ extension declares.
 from __future__ import annotations
 
 import ast
-import base64
 import hashlib
 import json
 import os
@@ -31,14 +30,20 @@ from typing import Any, NoReturn, cast
 from livery.footman import fail
 from livery.workshop_sdk import (
     ExecRequest,
+    Package,
     PackageInfo,
+    RegistryTarget,
+    ReleaseRegistry,
     SdkError,
     answer,
+    discover_packages,
     exec_tool,
     find_workspace_root,
     normalize_relpath,
     parse_toml_text,
     read_file,
+    restore_release_assets,
+    upload_release_assets,
 )
 
 #: The eight closed toolroom host keys in ASCII-sorted order.
@@ -823,8 +828,13 @@ def changelog_entry(package: Any, version: str) -> str:
     return "\n".join(lines[start:end]).strip()
 
 
-def _b64_json(payload: Mapping[str, Any]) -> str:
-    return base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+def _released_package(package: Any, root: Path) -> Package:
+    """The workspace record of *package*, which a release names its files by."""
+    path = str(getattr(package, "path", "."))
+    found = next((one for one in discover_packages(root) if one.path == path), None)
+    return found or Package(
+        directory=root / path, path=path, name=str(package.name), depends=()
+    )
 
 
 def publish_to_releases(package: Any, root: Path, *, version: str) -> bool:
@@ -837,18 +847,14 @@ def publish_to_releases(package: Any, root: Path, *, version: str) -> bool:
             f" ({cache_name(package.name, version)}) and the collection"
             " brings them here, so this wave ran without the matrix."
         )
-    encoded = _b64_json(
-        {
-            "package": str(getattr(package, "path", ".")),
-            "package_name": str(package.name),
-            "version": version,
-            "files": [str(c) for c in caches],
-            "body": changelog_entry(package, version),
-            "content_types": {cache.name: "application/gzip" for cache in caches},
-        }
+    return upload_release_assets(
+        root,
+        package=_released_package(package, root),
+        version=version,
+        files=caches,
+        body=changelog_entry(package, version),
+        content_types={cache.name: "application/gzip" for cache in caches},
     )
-    rel_root = _rel_target_for_root(root)
-    return bool(answer(f"workshop.release-assets:upload:{encoded}", rel_root))
 
 
 def publish(
@@ -986,43 +992,35 @@ class ConanRegistry:
 
     def _released_versions(self, name: str) -> tuple[str, ...]:
         """The versions whose release is sealed by a valid manifest for *name*."""
-        encoded = _b64_json(
-            {
-                "name": name,
-                "target": {
-                    "kind": str(getattr(self._target, "kind", "conan")),
-                    "url": self._url,
-                    "local": self._local,
-                    "releases": bool(getattr(self._target, "releases", False)),
-                    "read_only": bool(getattr(self._target, "read_only", False)),
-                    "token": str(getattr(self._target, "token", "") or ""),
-                    "publish_url": str(getattr(self._target, "publish_url", "") or ""),
-                },
-            }
+        target = (
+            self._target
+            if isinstance(self._target, RegistryTarget)
+            else RegistryTarget(
+                kind=str(getattr(self._target, "kind", "conan")),
+                url=self._url,
+                local=self._local,
+                releases=True,
+                read_only=bool(getattr(self._target, "read_only", False)),
+                token=str(getattr(self._target, "token", "") or ""),
+                publish_url=str(getattr(self._target, "publish_url", "") or ""),
+            )
         )
-        rel_root = _rel_target_for_root(self._root)
-        found = answer(f"workshop.release-versions:{encoded}", rel_root)
-        return tuple(str(v) for v in found) if isinstance(found, list) else ()
+        return ReleaseRegistry(self._root, target=target).versions(name)
 
 
 def restore_from_releases(root: Path, name: str, version: str, *, cwd: Path) -> None:
     """Restore *name* at *version* from a verified release store into conan cache."""
     wanted = cache_name(name, version)
-    rel_root = _rel_target_for_root(root)
     with tempfile.TemporaryDirectory() as scratch:
-        encoded = _b64_json(
-            {
-                "kind": "conan",
-                "package_name": name,
-                "version": version,
-                "dest": scratch,
-                "wanted_names": [wanted],
-            }
+        restored = restore_release_assets(
+            root,
+            kind="conan",
+            package_name=name,
+            version=version,
+            dest=Path(scratch),
+            wanted_names=(wanted,),
         )
-        restored: list[str] = answer(
-            f"workshop.release-assets:restore:{encoded}", rel_root
-        )
-        restore_cache(Path(restored[0]), cwd=cwd)
+        restore_cache(restored[0], cwd=cwd)
     print(f"  conan: {name}/{version} restored from releases")
 
 

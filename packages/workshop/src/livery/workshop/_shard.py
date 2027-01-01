@@ -5,11 +5,11 @@ its own, each running a share of the items a test step partitions;
 pytest's items are test files. A shard is spelled ``<i>of<n>`` at the
 end of the leg's label, ``check-<os>-<python>-2of4``;
 the label without it is the platform leg, the key every record below
-the gate job's fold is kept by. [livery.workshop.Shard][] parses and
+the gate job's fold is kept by. [livery.workshop_sdk.Shard][] parses and
 spells one, [livery.workshop.platform_leg][] and
 [livery.workshop._shard.shard_of][] split a label.
 
-The share is a function of its inputs: [livery.workshop.partition][]
+The share is a function of its inputs: [livery.workshop._shard.partition][]
 packs the items longest first into the shard with the least summed
 seconds, the first shard's sum starting at the head, so every shard of
 a run computes the same partition from the same set, the same
@@ -18,7 +18,7 @@ shard. The durations and the head are the medians
 [livery.workshop._shard.read_durations][] takes over the newest rows of the
 platform leg's series in the [livery.workshop._shard.DURATIONS][] family,
 bounded by the checkout's committer time
-([livery.workshop.checkout_time][]) so a row written while the run is
+([livery.workshop._shard.checkout_time][]) so a row written while the run is
 in flight reaches no shard. A shard leaves what it partitioned in
 `SHARD_FILE`, under the checkout's ``.workshop/`` directory
 ([livery.workshop._shard.leave_shard][]), and the gate job reads it back
@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import statistics
 import threading
 from collections import defaultdict
@@ -42,6 +41,20 @@ from typing import Any
 
 from livery import git
 from livery.workshop._ci_context import state_store
+from livery.workshop_sdk import (
+    ONE as ONE,
+)
+from livery.workshop_sdk import NarrowedPlan as NarrowedPlan
+from livery.workshop_sdk import (
+    Shard as Shard,
+)
+from livery.workshop_sdk import VerifiedPlan as VerifiedPlan
+from livery.workshop_sdk import (
+    platform_leg as platform_leg,
+)
+from livery.workshop_sdk import (
+    shard_of as shard_of,
+)
 
 #: The durations rows' schema. A reader skips a row of another version
 #: and names it; a new field is the same version, a changed meaning is
@@ -68,91 +81,6 @@ NEWEST = 5
 #: the set it partitioned, its own items, the rows it read and the
 #: bound it read them under.
 SHARD_FILE = ".workshop/fm-shard.json"
-
-_SPELLING = re.compile(r"^(\d+)of(\d+)$")
-_TAIL = re.compile(r"^(?P<leg>.+)-(?P<shard>\d+of\d+)$")
-
-
-@dataclass(frozen=True)
-class Shard:
-    """One shard of a leg: which of how many, spelled ``<i>of<n>``.
-
-    Attributes:
-        index: The shard's number, from 1.
-        count: How many shards the leg runs as.
-
-    Raises:
-        ValueError: When the count is below 1, the index below 1, or
-            the index above the count.
-    """
-
-    index: int
-    count: int
-
-    def __post_init__(self) -> None:
-        why = _unsound(self.index, self.count)
-        if why:
-            raise ValueError(f"shard {self.index} of {self.count}: {why}")
-
-    @classmethod
-    def parse(cls, text: str) -> Shard:
-        """The shard *text* spells, ``2of4``.
-
-        Raises:
-            ValueError: When *text* is not of the form, naming it.
-        """
-        matched = _SPELLING.match(text)
-        if matched is None:
-            raise ValueError(
-                f"{text!r} is not a shard; a shard is spelled <i>of<n>, such as 2of4"
-            )
-        index, count = int(matched.group(1)), int(matched.group(2))
-        why = _unsound(index, count)
-        if why:
-            raise ValueError(f"{text!r} is not a shard: {why}")
-        return cls(index, count)
-
-    @property
-    def first(self) -> bool:
-        """Whether this is the first shard, the one that runs what is not split."""
-        return self.index == 1
-
-    def __str__(self) -> str:
-        return f"{self.index}of{self.count}"
-
-
-def _unsound(index: int, count: int) -> str:
-    if count < 1:
-        return "the count is at least 1"
-    if index < 1:
-        return "the index counts from 1"
-    if index > count:
-        return "the index is at most the count"
-    return ""
-
-
-#: The one shard of a leg that is not split.
-ONE = Shard(1, 1)
-
-
-def platform_leg(label: str) -> str:
-    """The leg *label* without its shard; a label without one is returned as it is.
-
-    ``check-windows-latest-3.14-2of4`` gives ``check-windows-latest-3.14``.
-    """
-    matched = _TAIL.match(label)
-    return matched.group("leg") if matched else label
-
-
-def shard_of(label: str) -> Shard:
-    """The shard the leg *label* ends in; `ONE` when it ends in none.
-
-    Raises:
-        ValueError: When the label ends in a shard spelling outside the
-            form, such as ``0of2``, naming it.
-    """
-    matched = _TAIL.match(label)
-    return Shard.parse(matched.group("shard")) if matched else ONE
 
 
 def partition(
@@ -221,7 +149,7 @@ def _current_legs(root: Path) -> set[tuple[str, ...]] | None:
     The contract or the matrix cannot be read, and then the janitor
     drops nothing.
     """
-    from livery.workshop import check_legs, optional_check_legs
+    from livery.workshop._triggers import check_legs, optional_check_legs
     from livery.workshop._variants import BASE_LEG
 
     try:
@@ -300,7 +228,7 @@ def read_durations(
     the observations collected for it (at most `NEWEST`). The head is the median
     over the newest `NEWEST` eligible rows whose recorded scope matches *scope*
     (inferred from ``fm-gate.json`` when *scope* is empty), a row without a
-    number there counting as 0, and is what [livery.workshop.partition][] starts
+    number there counting as 0, and is what [livery.workshop._shard.partition][] starts
     the first shard's sum at. An ``affected`` run only reads ``affected`` head
     rows (falling back to 0 when none exist yet) so it never inherits a full
     run's unsplit overhead; a ``full`` run reads ``full`` and untagged legacy
@@ -406,7 +334,7 @@ class ShardMarker:
             shard leaves its parts. A record written without the key
             names none.
         attempt: The attempt of the run the shard ran in, as the runner
-            counts them ([livery.workshop.RunContext][]'s ``attempt``);
+            counts them ([livery.workshop_sdk.RunContext][]'s ``attempt``);
             empty when the runner did not say, and for a record written
             without the key. Two shards of one platform from two
             attempts partitioned from the record as it was each time,
@@ -665,42 +593,6 @@ def shards_for_selection(
         scaled = round(max_shards * (len(selected) / len(total)))
         return min(cap, max(1, scaled))
     return 1 if len(selected) <= 5 else cap
-
-
-@dataclass(frozen=True)
-class VerifiedPlan:
-    """Verified-tree metadata in ``plan-meta/plan.json`` when checks were skipped."""
-
-    tree: str
-    branch: str
-    run: str
-    kind: str = "direct"
-    superseded: bool = False
-    skip_docs: bool = False
-
-
-@dataclass(frozen=True)
-class NarrowedPlan:
-    """PR narrowing metadata recorded in ``plan-meta/plan.json`` by ``ci.plan``.
-
-    Attributes:
-        tier: Narrowing tier (``no-check``, ``platform-neutral``, or ``full``).
-        tree: Git tree object id (``HEAD:``) the narrowing decision was made on.
-        skip_check: Whether the ``test`` matrix was skipped on this run.
-        skip_docs: Whether the ``docs`` build was skipped on this run.
-        jobs: The names of the legs the plan started, as the forge lists them.
-    """
-
-    tier: str
-    tree: str
-    skip_check: bool = False
-    skip_docs: bool = False
-    jobs: tuple[str, ...] = ()
-
-    @property
-    def tests(self) -> bool:
-        """Whether the plan started a leg of the steps that vary over a dimension."""
-        return any(name.startswith("test") for name in self.jobs)
 
 
 def plan_meta_path(root: Path) -> Path:

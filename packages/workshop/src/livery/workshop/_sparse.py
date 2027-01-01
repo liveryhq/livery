@@ -37,7 +37,7 @@ from livery.workshop._packages import (
     package_roots,
 )
 from livery.workshop._shipped_files import PROJECT_FILE
-from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
+from livery.workshop_sdk import TOMLDecodeError, open_toml, parse_toml_text
 
 #: Directory inside the checkout holding sparse-cone metadata and uv projection.
 SPARSE_DIR = ".workshop/sparse"

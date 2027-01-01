@@ -552,14 +552,14 @@ def test_cpp_public_exports_and_windows_msvc_toolchain_env(
 
 def test_cpp_interface_part_rules_and_piece_digesters(tmp_path: Path) -> None:
     from livery.extensions.cpp import _language
-    from livery.workshop import (
+    from livery.workshop import discover_packages
+    from livery.workshop._footprint import digest_piece
+    from livery.workshop._graph import build_repository_graph
+    from livery.workshop_sdk import (
         PART_INTERFACE,
         PART_SOURCE,
         PART_TESTS,
         Edge,
-        build_repository_graph,
-        digest_piece,
-        discover_packages,
         node_id,
     )
 

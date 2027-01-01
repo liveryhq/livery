@@ -7,8 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from livery.extensions.coverage import _union as coverage_union
-from livery.workshop import SKIP_RUNNERS_VAR, RunContext
+from livery.workshop import SKIP_RUNNERS_VAR
+from livery.workshop_sdk import RunContext
 
 
 def _contract(root: Path) -> None:
@@ -86,7 +90,7 @@ def test_expected_legs_honors_planned_degraded_runners_after_ttl_expiry(
 ) -> None:
     _contract(tmp_path)
     monkeypatch.delenv(SKIP_RUNNERS_VAR, raising=False)
-    monkeypatch.setattr("livery.workshop.head_tree_id", lambda _r: "t" * 40)
+    monkeypatch.setattr("livery.workshop._proved.head_tree_id", lambda _r: "t" * 40)
     monkeypatch.setattr(
         "livery.workshop._shard.read_degraded_runners",
         lambda _r, run_id, expected_tree="": (

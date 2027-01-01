@@ -1590,7 +1590,6 @@ source = { editable = "packages/extensions/coverage" }
 dependencies = [
     { name = "livery-footman" },
     { name = "livery-git" },
-    { name = "livery-workshop" },
     { name = "livery-workshop-sdk" },
     { name = "pygments" },
 ]
@@ -1605,6 +1604,7 @@ test = [
     { name = "livery-extensions-python" },
     { name = "livery-forge" },
     { name = "livery-strongroom" },
+    { name = "livery-workshop" },
 ]
 
 [package.dev-dependencies]
@@ -1624,7 +1624,7 @@ requires-dist = [
     { name = "livery-forge", marker = "extra == 'test'", editable = "packages/forge" },
     { name = "livery-git", editable = "packages/git" },
     { name = "livery-strongroom", marker = "extra == 'test'", editable = "packages/strongroom" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
     { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
     { name = "pygments", specifier = ">=2.21.0" },
     { name = "types-pygments", marker = "extra == 'dev'" },
@@ -1681,7 +1681,7 @@ dependencies = [
     { name = "livery-footman" },
     { name = "livery-git" },
     { name = "livery-tools" },
-    { name = "livery-workshop" },
+    { name = "livery-workshop-sdk" },
 ]
 
 [package.optional-dependencies]
@@ -1689,6 +1689,7 @@ test = [
     { name = "livery-extensions-coverage" },
     { name = "livery-extensions-nanobind" },
     { name = "livery-forge" },
+    { name = "livery-workshop" },
 ]
 
 [package.dev-dependencies]
@@ -1705,7 +1706,8 @@ requires-dist = [
     { name = "livery-forge", marker = "extra == 'test'", editable = "packages/forge" },
     { name = "livery-git", editable = "packages/git" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
+    { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
 ]
 provides-extras = ["test"]
 
@@ -2102,7 +2104,8 @@ name = "livery-extensions-pytest"
 version = "0.9.0"
 source = { editable = "packages/extensions/pytest" }
 dependencies = [
-    { name = "livery-workshop" },
+    { name = "livery-footman" },
+    { name = "livery-git" },
     { name = "livery-workshop-sdk" },
 ]
 
@@ -2118,8 +2121,7 @@ test = [
     { name = "livery-extensions-coverage" },
     { name = "livery-extensions-docs" },
     { name = "livery-extensions-python" },
-    { name = "livery-footman" },
-    { name = "livery-git" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
@@ -2129,9 +2131,9 @@ requires-dist = [
     { name = "livery-extensions-coverage", marker = "extra == 'test'", editable = "packages/extensions/coverage" },
     { name = "livery-extensions-docs", marker = "extra == 'test'", editable = "packages/extensions/docs" },
     { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
-    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
-    { name = "livery-git", marker = "extra == 'test'", editable = "packages/git" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-git", editable = "packages/git" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
     { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
     { name = "pytest", marker = "extra == 'examples'", specifier = ">=8.0" },
 ]
@@ -2144,15 +2146,16 @@ source = { editable = "packages/extensions/python" }
 dependencies = [
     { name = "livery-footman" },
     { name = "livery-forge" },
-    { name = "livery-toolroom" },
     { name = "livery-tools" },
-    { name = "livery-workshop" },
+    { name = "livery-workshop-sdk" },
 ]
 
 [package.optional-dependencies]
 test = [
     { name = "livery-extensions-workflow" },
     { name = "livery-strongroom" },
+    { name = "livery-toolroom" },
+    { name = "livery-workshop" },
 ]
 
 [package.dev-dependencies]
@@ -2168,9 +2171,10 @@ requires-dist = [
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", editable = "packages/forge" },
     { name = "livery-strongroom", marker = "extra == 'test'", editable = "packages/strongroom" },
-    { name = "livery-toolroom", editable = "packages/toolroom" },
+    { name = "livery-toolroom", marker = "extra == 'test'", editable = "packages/toolroom" },
     { name = "livery-tools", editable = "packages/tools" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
+    { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
 ]
 provides-extras = ["test"]
 
@@ -2263,8 +2267,9 @@ dependencies = [
     { name = "livery-extensions-conan" },
     { name = "livery-extensions-cpp" },
     { name = "livery-footman" },
-    { name = "livery-toolroom" },
-    { name = "livery-workshop" },
+    { name = "livery-forge" },
+    { name = "livery-git" },
+    { name = "livery-workshop-sdk" },
 ]
 
 [package.optional-dependencies]
@@ -2272,9 +2277,9 @@ test = [
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-docs" },
     { name = "livery-extensions-workflow" },
-    { name = "livery-forge" },
-    { name = "livery-git" },
+    { name = "livery-toolroom" },
     { name = "livery-toolroom-registry" },
+    { name = "livery-workshop" },
 ]
 
 [package.metadata]
@@ -2285,11 +2290,12 @@ requires-dist = [
     { name = "livery-extensions-docs", marker = "extra == 'test'", editable = "packages/extensions/docs" },
     { name = "livery-extensions-workflow", marker = "extra == 'test'", editable = "packages/extensions/workflow" },
     { name = "livery-footman", editable = "packages/footman" },
-    { name = "livery-forge", marker = "extra == 'test'", editable = "packages/forge" },
-    { name = "livery-git", marker = "extra == 'test'", editable = "packages/git" },
-    { name = "livery-toolroom", editable = "packages/toolroom" },
+    { name = "livery-forge", editable = "packages/forge" },
+    { name = "livery-git", editable = "packages/git" },
+    { name = "livery-toolroom", marker = "extra == 'test'", editable = "packages/toolroom" },
     { name = "livery-toolroom-registry", marker = "extra == 'test'", editable = "packages/toolroom-registry" },
-    { name = "livery-workshop", editable = "packages/workshop" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
+    { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
 ]
 provides-extras = ["test"]
 

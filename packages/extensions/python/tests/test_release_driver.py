@@ -13,10 +13,14 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from extensions_python_wheels import write_wheel
 from extensions_python_workspace import two_members  # noqa: F401
 from livery.footman import Failed
-from livery.workshop import Package, discover_packages, scripts_dir
+from livery.workshop import discover_packages
+from livery.workshop_sdk import Package, scripts_dir
 
 ROOT = Path(__file__).resolve().parents[4]
 _FAILURES = (SystemExit, Failed)

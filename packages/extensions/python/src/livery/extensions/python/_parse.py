@@ -16,16 +16,16 @@ from __future__ import annotations
 import ast
 import gc
 import threading
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from livery.workshop import ReferencedName
+from livery.workshop_sdk import ChangeSet, ReferencedName, StepInput, UnitResult
 
 if TYPE_CHECKING:
-    from livery.workshop import Changes, Package
+    from livery.workshop_sdk import Package
 
 
 @dataclass(frozen=True)
@@ -361,16 +361,25 @@ def _collect(
     )
 
 
-def graph_changed(changes: Changes) -> bool:
+def graph_changed(changes: ChangeSet) -> bool:
     """Whether a contract, a native manifest or a root ``src/`` changed.
 
     The layering steps' inputs widen on them: the distributions' roots
     and declarations come from the manifests, and the allowances from
     the root contract, so a change there judges every source, as the
     base's layering steps do. The workshop answers it
-    ([livery.workshop.graph_changed][]); a step's ``widen`` reference
+    ([livery.workshop_sdk.graph_changed][]); a step's ``widen`` reference
     names the extension's own code, so this function hands it on.
     """
-    from livery.workshop import graph_changed as workspace_graph_changed
+    from livery.workshop_sdk import graph_changed as workspace_graph_changed
 
-    return workspace_graph_changed(changes)
+    return workspace_graph_changed(changes.root, changes.paths)
+
+
+def rule_result(step: StepInput, rule: str, found: Sequence[str]) -> UnitResult:
+    """The result of the step that judges *rule*, red when it *found* anything."""
+    from livery.workshop_sdk import judged
+
+    if not found:
+        return judged(step)
+    return judged(step, f"the sources break the {rule} rule:\n  " + "\n  ".join(found))

@@ -6,9 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from livery.extensions.python._parse import parsed_modules
 from livery.extensions.python._terminal import problems
-from livery.workshop._packages import discover_packages
+from livery.workshop import discover_packages
 
 
 def _package(root: Path, name: str) -> None:
@@ -146,8 +149,9 @@ def test_runner_terminal_judges_the_root_tasks_file_while_python_is_mounted(
     from dataclasses import replace
 
     from livery.footman import Failed
-    from livery.workshop import Changes, PhaseContext, _steps
+    from livery.workshop import PhaseContext, _steps
     from livery.workshop._extensions import installed_declaration, register_declared
+    from livery.workshop._influence import Changes
     from livery.workshop._steps import step_for, steps_by_name
 
     (tmp_path / "tasks.py").write_text(

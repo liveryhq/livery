@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from livery.extensions.docs._tasks import link_task_pages
 from livery.footman import Invocation
 from livery.workshop._tasks import link_task_names

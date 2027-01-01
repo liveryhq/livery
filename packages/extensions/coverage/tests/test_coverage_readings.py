@@ -8,6 +8,9 @@ from pathlib import Path
 import pytest
 
 import livery.extensions.coverage as cov_pkg
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from livery.extensions.coverage import (
     FORMAT,
     MEASURERS,
@@ -26,7 +29,7 @@ from livery.extensions.coverage import (
 )
 from livery.extensions.coverage._parts import read_part
 from livery.footman import Failed
-from livery.workshop import Package
+from livery.workshop_sdk import Package
 
 
 def test_public_lazy_exports_and_missing_attribute() -> None:
@@ -409,7 +412,7 @@ def test_from_llvm_json_applies_package_llvm_filters(
     assert from_llvm_json(raw, package=pkg)["src/lib.rs"].lines == {1: 0}
     monkeypatch.setattr(
         _readings,
-        "answer",
+        "ask",
         lambda _pkg, _q: (lambda s: s.replace("[1, 1, 0,", "[1, 1, 7,"),),
     )
     assert from_llvm_json(raw, package=pkg)["src/lib.rs"].lines == {1: 7}

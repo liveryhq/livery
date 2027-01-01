@@ -27,7 +27,7 @@ from livery.footman import Failed, doc, fail, task
 from livery.workshop._contract import CONTRACT
 from livery.workshop._extensions import workspace_root
 from livery.workshop._shipped_files import PROJECT_FILE
-from livery.workshop._toml import TOMLDecodeError, open_toml
+from livery.workshop_sdk import TOMLDecodeError, open_toml
 
 if TYPE_CHECKING:
     from livery.workshop._queries import WorkspaceLock

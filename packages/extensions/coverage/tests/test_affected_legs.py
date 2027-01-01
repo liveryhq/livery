@@ -6,18 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from extensions_coverage_steps import python_steps_fixture  # noqa: F401
-from livery.workshop import (
-    LegScope,
-    _quality,
-    _steps,
-    leg_scope,
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
 )
+from extensions_coverage_steps import python_steps_fixture  # noqa: F401
 from livery.workshop import (
     _proved as workshop_proved,
 )
-from livery.workshop._ci_context import RunContext
-from livery.workshop._packages import Package
+from livery.workshop import _quality, _steps
+from livery.workshop._scope import leg_scope
+from livery.workshop_sdk import LegScope, Package, RunContext
 
 
 def _root(tmp_path: Path, ci: str, listed: str = "[]") -> Path:

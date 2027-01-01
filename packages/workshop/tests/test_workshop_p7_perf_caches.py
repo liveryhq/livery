@@ -30,7 +30,6 @@ from livery.workshop import (
     _shipped_files,
     _steps,
     _templates,
-    _toml,
 )
 from livery.workshop._packages import Package, discover_packages
 from livery.workshop._phases import PhaseContext
@@ -381,17 +380,31 @@ def test_the_affected_packages_and_the_neighbours_come_from_one_discovery(
     assert _packages.neighbours(packages) == _packages.neighbours(packages)
     assert len(asked) == 2 * len(names)
 
+    # Inside one, the same packages in a new tuple are asked once, and a
+    # host that keeps its packages asks again in its next scope.
+    memo = (_packages.WatchedPackageMemo(), _packages.WatchedPackageMemo())
+    for _scope in range(2):
+        asked.clear()
+        with _packages.hold_package_memo(memo):
+            _packages.neighbours(packages)
+            _packages.neighbours((*packages,))
+        assert len(asked) == len(names)
+
 
 def test_one_lock_text_is_parsed_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every cached job of a workflow asks for the same lock's hash."""
     _graph.uv_external_lock_hash.cache_clear()
     parses: list[str] = []
 
-    def counted(text: str) -> dict[str, Any]:
-        parses.append(text)
-        return _toml.parse_toml_text(text)
+    from livery.workshop_sdk import _lock_closures
 
-    monkeypatch.setattr(_graph, "parse_toml_text", counted)
+    parse = _lock_closures.parse_lock
+
+    def counted(text: str) -> dict[str, Any] | None:
+        parses.append(text)
+        return parse(text)
+
+    monkeypatch.setattr(_graph, "parse_lock", counted)
     locks = [
         f'version = 1\n[[package]]\nname = "x"\nversion = "{version}"\n'
         'source = { registry = "https://pypi.org/simple" }\n'

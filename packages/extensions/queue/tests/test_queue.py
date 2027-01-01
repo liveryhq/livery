@@ -1101,7 +1101,7 @@ def test_engine_edge_branches_and_fallbacks(
 
 def test_queue_extension_declares_static_governance_label(tmp_path: Path) -> None:
     from livery.extensions.queue import DEFAULT_URGENT_LABEL
-    from livery.workshop import extension_governance
+    from livery.workshop._governance import extension_governance
 
     root = _workspace(tmp_path / "gov", '["queue"]')
     contrib = extension_governance(root)

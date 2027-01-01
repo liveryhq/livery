@@ -87,8 +87,8 @@ from livery.workshop._narrowing_report import (
     render_split_advisory,
     split_threshold_seconds,
 )
-from livery.workshop._toml import parse_toml_text
 from livery.workshop._triggers import shard_counts, shards_max
+from livery.workshop_sdk import parse_toml_text
 
 #: The step the forge times for the gate's own call. Every other step
 #: the forge times is the job's setup and teardown, F. Compiled CI names

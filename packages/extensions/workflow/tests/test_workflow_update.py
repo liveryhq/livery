@@ -822,7 +822,8 @@ def test_update_driver_cascades_to_workspace_locks(
 ) -> None:
     """`UpdateDriver._work` cascades bare and named updates to `WORKSPACE_LOCKS`."""
     import livery.extensions.workflow._update_driver as ud
-    from livery.workshop import WORKSPACE_LOCKS, WorkspaceLock
+    from livery.workshop import WORKSPACE_LOCKS
+    from livery.workshop._queries import WorkspaceLock
 
     root = seeds("update", _build) / "ws"
     calls: list[tuple[str, ...]] = []

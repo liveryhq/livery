@@ -255,14 +255,16 @@ CONFIG_ONLY_EXTENSIONS: tuple[str, ...] = (
     "typos",
 )
 
-PHASE_5_SDK_EXTENSIONS: tuple[str, ...] = (
+SDK_EXTENSIONS: tuple[str, ...] = (
     "agents",
     "astro",
     "changelog",
     "cloudflare",
     "cmake",
     "conan",
+    "coverage",
     "cpp",
+    "docs",
     "kani",
     "lfs",
     "maturin",
@@ -270,14 +272,27 @@ PHASE_5_SDK_EXTENSIONS: tuple[str, ...] = (
     "nanobind",
     "nextest",
     "observatory",
+    "pytest",
+    "python",
+    "rust",
     "scikit-build-core",
     "ssh",
 )
 
+#: The extensions that change a repository and its forge, which is the
+#: workshop's own work, so they import it.
+WORKSHOP_EXTENSIONS: tuple[str, ...] = ("issues", "queue", "workflow")
+
 DECOUPLED_EXTENSIONS: tuple[str, ...] = (
     *CONFIG_ONLY_EXTENSIONS,
-    *PHASE_5_SDK_EXTENSIONS,
+    *SDK_EXTENSIONS,
 )
+
+
+#: The one module that parses TOML itself: a plugin pytest loads in every
+#: session, among them those where the SDK is hidden from the import path.
+#: It emits the audit events the SDK's reader would.
+RAW_TOML_MODULE = "packages/extensions/pytest/src/livery/extensions/pytest/_layout.py"
 
 
 def _req_dist_name(requirement: str) -> str:
@@ -288,11 +303,15 @@ def _req_dist_name(requirement: str) -> str:
     return head.lower().replace("_", "-")
 
 
-def test_twenty_nine_extensions_have_zero_workshop_runtime_deps_or_imports() -> None:
-    """Pin that 29 of 37 extensions decouple completely from livery-workshop."""
+def test_every_extension_but_three_has_no_workshop_dependency_or_import() -> None:
+    """34 of the 37 extensions neither depend on livery-workshop nor import it."""
     assert len(CONFIG_ONLY_EXTENSIONS) == 13
-    assert len(PHASE_5_SDK_EXTENSIONS) == 16
-    assert len(set(DECOUPLED_EXTENSIONS)) == 29
+    assert len(SDK_EXTENSIONS) == 21
+    assert len(set(DECOUPLED_EXTENSIONS)) == 34
+    assert {
+        manifest.parent.name
+        for manifest in ROOT.glob("packages/extensions/*/pyproject.toml")
+    } == {*DECOUPLED_EXTENSIONS, *WORKSHOP_EXTENSIONS}
 
     problems: list[str] = []
     for ext in DECOUPLED_EXTENSIONS:
@@ -342,9 +361,269 @@ def test_twenty_nine_extensions_have_zero_workshop_runtime_deps_or_imports() -> 
                         problems.append(
                             f"{rel}:{lineno}: imports {imported_mod!r} under src/"
                         )
-                    if imported_mod == "tomllib" or imported_mod.startswith("tomllib."):
+                    if rel != RAW_TOML_MODULE and (
+                        imported_mod == "tomllib" or imported_mod.startswith("tomllib.")
+                    ):
                         problems.append(
                             f"{rel}:{lineno}: imports stdlib tomllib under src/"
                         )
 
     assert problems == []
+
+
+#: What ``livery.workshop`` exports, each name read by a source outside
+#: ``packages/workshop``. A name an extension needs that is not here belongs
+#: in the SDK, unless the extension changes the repository or its forge.
+WORKSHOP_EXPORTS: tuple[str, ...] = (
+    "CONTRACT",
+    "CONVENTIONAL_TITLE_RE",
+    "CONVENTIONAL_TYPES",
+    "CURRENT_VERSION",
+    "DIAGNOSTICS_SERIES",
+    "DRIVER_DIST",
+    "EXIT_BEHIND",
+    "EXIT_CI_FAILED",
+    "EXIT_CLOSED",
+    "EXIT_CONFLICTS",
+    "EXIT_DISARMED",
+    "EXIT_STALLED",
+    "EXIT_TIMEOUT",
+    "EXIT_UNREACHABLE",
+    "GOVERNED_PATHS",
+    "JOB_BUILT_MEMBERS",
+    "MANIFESTS_DIR",
+    "METRICS_SERIES",
+    "NO_RELEASE_NOTES_PROVIDER",
+    "ONE",
+    "PROVED_FAMILY",
+    "QUEUE_BRANCH_PREFIX",
+    "RECENT_RUNS",
+    "RENDERED_MANIFEST",
+    "SCHEDULE_PREFIX",
+    "SECURITY_SENSITIVE_LABEL",
+    "SECURITY_WARNING_MARKER",
+    "SKIP_RUNNERS_VAR",
+    "START_PATH_VARIABLE",
+    "STATUS_VERDICT",
+    "SUBMIT_ARM",
+    "TRIGGER_VARIABLE",
+    "WORKSPACE_LOCKS",
+    "ArmHandler",
+    "BatchProvenance",
+    "ChangeRequest",
+    "ChangeResult",
+    "ChangeSender",
+    "FollowTimedOut",
+    "ForgeUnreachable",
+    "JobWatch",
+    "Package",
+    "Pending",
+    "PhaseContext",
+    "ProvedTree",
+    "SyncBranchHook",
+    "TOMLDecodeError",
+    "Transient",
+    "Verdict",
+    "VerdictContributor",
+    "__version__",
+    "admin_repository",
+    "answer",
+    "apply_project",
+    "apply_security_warning_banner",
+    "assert_configuration",
+    "base_proved",
+    "build_release",
+    "build_release_dists",
+    "cancel_superseded_runs",
+    "changelog_at",
+    "check_workspace",
+    "ci_run",
+    "coding_agent",
+    "collected",
+    "configure_ci_git_push_token",
+    "connect_role_github_app",
+    "continue_on_moved_code",
+    "contract_changed",
+    "contract_config",
+    "current_version",
+    "derive_version",
+    "discover_packages",
+    "discover_release",
+    "distributions",
+    "drop_chain",
+    "drop_run",
+    "effective_package_contract",
+    "ensure_fresh_desk_mirror",
+    "event_payload",
+    "explain_privileged_diff",
+    "flaky_failing_units",
+    "follow",
+    "follow_run",
+    "forge_kind",
+    "forge_token",
+    "fork_context",
+    "format_duration",
+    "format_manifest_trailer",
+    "gate_pythons_unjudged",
+    "governance_entries",
+    "governance_paths",
+    "has_isolated_test",
+    "index_target",
+    "installed_declaration",
+    "is_tree_proved",
+    "isolated_test",
+    "latest_released",
+    "launch_shell",
+    "listing",
+    "load_contract",
+    "load_contract_unjudged",
+    "main_check_policy",
+    "manifest_at",
+    "manifest_from_message",
+    "manifest_paths_in_commit",
+    "merge_branch",
+    "merge_in_progress",
+    "mirrored_prefixes",
+    "mirrored_series",
+    "optional_runners",
+    "order_topologically",
+    "package_registry",
+    "package_roots",
+    "parse_degraded_runners",
+    "parse_toml_text",
+    "place_secret",
+    "platform_leg",
+    "prepare_merge_commit",
+    "probe_upgrade_exclude_newer_args",
+    "promote_proved_tree_to_main",
+    "proved_decision",
+    "publish_package",
+    "publish_release",
+    "pull_request_for",
+    "read_batch_provenance",
+    "read_contract",
+    "read_manifest",
+    "read_package_contract",
+    "read_proved_tree",
+    "read_rendered",
+    "read_toml_file",
+    "receipt_member",
+    "receipts_from",
+    "reconcile_schedules",
+    "record_about",
+    "record_diagnostic",
+    "record_stack",
+    "release_manifest_path",
+    "release_notes",
+    "release_pathspecs",
+    "release_tag",
+    "remove_secret",
+    "required_context_string",
+    "resolve_registries",
+    "resolve_registry",
+    "restack",
+    "resync_after_move",
+    "root_runners",
+    "run_phase_over",
+    "run_uv",
+    "runs_about",
+    "say_skipped",
+    "stack",
+    "stale_locks",
+    "stamp_package",
+    "state_store",
+    "store_lines",
+    "testing",
+    "this_forge",
+    "this_repository",
+    "unjudged",
+    "validate_workshop_version",
+    "verified_branch",
+    "verify_package",
+    "verify_release",
+    "version_files",
+    "workspace_root",
+    "workspace_suite",
+    "workspace_variables",
+    "write_batch_provenance",
+)
+
+#: The exports no source in this repository reads, and who reads them.
+EXPORTS_READ_ELSEWHERE: dict[str, str] = {
+    "PhaseContext": "an extension outside this repository whose step takes it",
+    "__version__": "anyone who asks which workshop is installed",
+    "apply_project": "the program the update driver starts, as text",
+    "run_phase_over": "a script outside this repository that runs one package",
+    "testing": "the tests of an extension outside this repository",
+}
+
+
+def _workshop_exports(source: str) -> tuple[list[str], list[str], list[str]]:
+    """What the package's root lists, declares to a checker, and serves, sorted."""
+    listed: list[str] = []
+    declared: list[str] = []
+    served: list[str] = []
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id == "__all__":
+                listed = list(ast.literal_eval(node.value))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.target.id == "_EXPORTS" and node.value is not None:
+                served = list(ast.literal_eval(node.value))
+        elif isinstance(node, ast.If):
+            declared = [
+                alias.asname or alias.name
+                for inner in node.body
+                if isinstance(inner, ast.ImportFrom)
+                for alias in inner.names
+            ]
+    return sorted(listed), sorted(declared), sorted(served)
+
+
+def _names_read(root: Path, *, outside: str, module: str) -> set[str]:
+    """Every name of *module* that a source outside the package *outside* reads."""
+    found: set[str] = set()
+    parent, _, leaf = module.rpartition(".")
+    sources = [*root.glob("packages/*/src"), *root.glob("packages/*/*/src")]
+    for src in sources:
+        if src.is_relative_to(root / outside):
+            continue
+        for path in src.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            aliases: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    aliases |= {
+                        str(alias.asname)
+                        for alias in node.names
+                        if alias.name == module and alias.asname
+                    }
+                elif isinstance(node, ast.ImportFrom) and node.module == module:
+                    found |= {alias.name for alias in node.names}
+                elif isinstance(node, ast.ImportFrom) and node.module == parent:
+                    aliases |= {
+                        alias.asname or alias.name
+                        for alias in node.names
+                        if alias.name == leaf
+                    }
+            found |= {
+                node.attr
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in aliases
+            }
+    return found
+
+
+def test_the_workshop_exports_what_sources_outside_it_read_and_no_more() -> None:
+    """The list is pinned, and each name on it has a reader."""
+    source = (ROOT / "packages/workshop/src/livery/workshop/__init__.py").read_text(
+        encoding="utf-8"
+    )
+    listed, declared, served = _workshop_exports(source)
+    assert listed == sorted(WORKSHOP_EXPORTS)
+    assert sorted([*declared, "__version__"]) == listed
+    assert sorted([*served, "__version__", "testing"]) == listed
+    read = _names_read(ROOT, outside="packages/workshop", module="livery.workshop")
+    assert set(listed) - read == set(EXPORTS_READ_ELSEWHERE)

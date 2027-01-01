@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
 from livery.extensions.rust import _answers, _lock
-from livery.workshop import digest_piece
+from livery.workshop._footprint import digest_piece
 
 
 def test_cargo_toml_and_lock_piece_digesters(tmp_path: Path) -> None:

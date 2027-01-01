@@ -25,7 +25,11 @@ from livery.workshop._contract import contract_eval_cache, load_contract
 from livery.workshop._packages import TestRoute as TestRoute
 from livery.workshop._packages import is_platform_neutral
 from livery.workshop._roots import TRIGGER_VARIABLE
-from livery.workshop._shard import platform_leg
+from livery.workshop_sdk import (
+    match_route_path as match_route_path,
+)
+from livery.workshop_sdk import platform_leg
+from livery.workshop_sdk import runner_of_leg as runner_of_leg
 
 if TYPE_CHECKING:
     from livery.workshop._ci_context import RunContext
@@ -48,8 +52,8 @@ DEFAULT_PLATFORM_RUNNERS: Mapping[str, tuple[str, ...]] = {
 #: Normalized OS families recognized for local host filtering.
 KNOWN_OS_FAMILIES: frozenset[str] = frozenset({"linux", "macos", "windows"})
 
-#: Pattern matching ``<logical-runner>-<python-version>`` at the tail of a leg.
-_LEG_PYTHON_RE = re.compile(r"^(?P<runner>.+)-(?P<version>\d+\.\d+[a-z0-9]*)$")
+#: Pattern matching ``-<python-version>`` at the tail of a leg.
+_LEG_VERSION_RE = re.compile(r"-(?P<version>\d+\.\d+[a-z0-9]*)$")
 
 _Fn = TypeVar("_Fn", bound=Callable[..., Any])
 
@@ -243,10 +247,10 @@ def _workspace_enforced_extra_runners(
     if ws_root is not None:
         raw_path = ws_root / "workshop.toml"
         if raw_path.is_file():
-            from livery.workshop._toml import TOMLDecodeError, read_toml_section
+            from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
             try:
-                raw_ci = read_toml_section(raw_path, "ci")
+                raw_ci = read_toml_file(raw_path, "ci")
             except (OSError, TOMLDecodeError, UnicodeDecodeError):
                 raw_ci = None
             if isinstance(raw_ci, Mapping):
@@ -418,34 +422,6 @@ def effective_package_runners(
     return _resolve_package_runners(
         pkg, root_ci, subtrees=subtrees, enforced_extras=enforced_extras
     )[0]
-
-
-def match_route_path(rel_posix: str, pattern: str) -> bool:
-    """Whether package-relative POSIX path *rel_posix* matches glob *pattern*.
-
-    Supports ``**`` across zero or more path segments, ``*`` within a single
-    segment, and ``?`` for one non-separator character.
-    """
-    norm_path = rel_posix.strip().replace("\\", "/")
-    while norm_path.startswith("./"):
-        norm_path = norm_path[2:]
-    norm_pattern = pattern.strip().replace("\\", "/")
-    while norm_pattern.startswith("./"):
-        norm_pattern = norm_pattern[2:]
-    if not norm_path or not norm_pattern:
-        return False
-    if norm_pattern == "**":
-        return True
-    segments = norm_pattern.split("/")
-    parts: list[str] = []
-    for idx, segment in enumerate(segments):
-        is_last = idx == len(segments) - 1
-        if segment == "**":
-            parts.append(".*" if is_last else "(?:.*/)?")
-        else:
-            escaped = re.escape(segment).replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
-            parts.append(escaped if is_last else escaped + "/")
-    return re.match("^" + "".join(parts) + "$", norm_path) is not None
 
 
 def _normalize_pkg_rel_path(pkg: Package, rel_path: str) -> str:
@@ -863,35 +839,9 @@ def filter_test_files_for_leg(
     return tuple(kept), tuple(skipped)
 
 
-def runner_of_leg(leg: str, known_runners: Sequence[str] = ()) -> str:
-    """Extract the logical runner name from a CI leg label, or ``""``.
-
-    Handles hyphenated logical runner names (such as ``linux-gpu`` or
-    ``ubuntu-latest``) and sharded suffixes (``check-linux-gpu-3.14-1of2`` ->
-    ``linux-gpu``).
-    """
-    if not leg:
-        return ""
-    base = platform_leg(leg)
-    for prefix in ("check-", "test-", "suite-"):
-        if base.startswith(prefix):
-            body = base[len(prefix) :]
-            break
-    else:
-        return ""
-    if known_runners:
-        for runner in sorted(known_runners, key=len, reverse=True):
-            if body == runner or body.startswith(f"{runner}-"):
-                return runner
-    matched = _LEG_PYTHON_RE.match(body)
-    if matched is not None:
-        return matched.group("runner")
-    return ""
-
-
 def version_of_leg(leg: str) -> str:
     """Extract the Python version from a CI leg label, or ``""``."""
-    matched = _LEG_PYTHON_RE.match(platform_leg(leg))
+    matched = _LEG_VERSION_RE.search(platform_leg(leg))
     return matched.group("version") if matched is not None else ""
 
 

@@ -14,9 +14,12 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from extensions_python_workspace import skip_unless_installed
 from livery.extensions.python._backend import plugin_reaches
-from livery.workshop import Changes
+from livery.workshop._influence import Changes
 
 #: The members pytest runs over in the workspace below: every python
 #: member that keeps a pytest step on, in discovery order.
@@ -188,10 +191,8 @@ def test_manifest_edges_subtargets_and_part_rules_isolate_plugins(
 ) -> None:
     """Entry-point autodetection isolates footman plugins and pytest11 harnesses."""
     from livery.extensions.python._backend import manifest_edges, part_rules, subtargets
-    from livery.workshop import (
-        build_repository_graph,
-        discover_packages,
-    )
+    from livery.workshop import discover_packages
+    from livery.workshop._graph import build_repository_graph
 
     footman = _member(
         work,
@@ -248,7 +249,9 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
 ) -> None:
     """Cover edge-case branches in manifest_edges, subtargets, and test dirs."""
     from livery.extensions.python import _backend
-    from livery.workshop import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "ws"\nextensions = ["python"]\n', encoding="utf-8"
@@ -393,11 +396,13 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
     ghost_pkg = Package(
         ghost, "packages/ghost", "acme-ghost", (), extensions=("python",)
     )
-    monkeypatch.setattr("livery.workshop.is_sparse_checkout", lambda _r: True)
-    monkeypatch.setattr("livery.workshop.sparse_file_bytes", lambda _r, _p: None)
+    monkeypatch.setattr("livery.workshop._packages.is_sparse_checkout", lambda _r: True)
+    monkeypatch.setattr(
+        "livery.workshop._packages.sparse_file_bytes", lambda _r, _p: None
+    )
     assert _backend.manifest_edges(ghost_pkg) == ()
     monkeypatch.setattr(
-        "livery.workshop.sparse_file_bytes",
+        "livery.workshop._packages.sparse_file_bytes",
         lambda _r, _p: b'[project]\nname = "acme-ghost"\n',
     )
     assert _backend.manifest_edges(ghost_pkg) == ()
@@ -415,7 +420,7 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
     monkeypatch.setattr(Path, "read_text", real_read)
 
     monkeypatch.setattr(
-        "livery.workshop.raw_packages",
+        "livery.workshop._packages.raw_packages",
         lambda _r: (_ for _ in ()).throw(ValueError("bad ws")),
     )
     assert _backend.manifest_edges(bare_pkg) == ()

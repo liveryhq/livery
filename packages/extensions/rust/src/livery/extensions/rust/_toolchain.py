@@ -13,19 +13,22 @@ from typing import TYPE_CHECKING, Any
 import livery.extensions.cpp as cpp
 import livery.footman as footman
 from livery.footman import fail
-from livery.workshop import (
-    PhaseContext,
+from livery.workshop_sdk import (
+    StepInput,
+    UnitResult,
     ci_run,
     deployed_tool,
     discover_packages,
-    load_contract,
+    judged,
+    read_contract,
     try_deployed_tool,
+    workspace_dir,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
 #: Rustup override filenames refused anywhere at the workspace root or in members.
 FORBIDDEN_TOOLCHAIN_FILES: tuple[str, ...] = ("rust-toolchain.toml", "rust-toolchain")
@@ -144,21 +147,20 @@ def _cpp_toolchain_env() -> dict[str, str]:
     return dict(os.environ)
 
 
+def _toolchain_setting(root: Path, key: str) -> object:
+    """What *root*'s contract sets for *key* of ``[toolchain.rust]``, or None."""
+    if not (root / "workshop.toml").is_file():
+        return None
+    table = read_contract(root).get("toolchain")
+    rust_table = table.get("rust") if isinstance(table, dict) else None
+    return rust_table.get(key) if isinstance(rust_table, dict) else None
+
+
 def declared_unstable_cargo_flags(root: Path | None) -> tuple[str, ...]:
     """Read optional ``[toolchain.rust] unstable-cargo-flags`` from *root*."""
     if root is None:
         return ()
-    contract_file = root / "workshop.toml"
-    if not contract_file.is_file():
-        return ()
-    contract = load_contract(contract_file)
-    toolchain_tbl = contract.get("toolchain")
-    if not isinstance(toolchain_tbl, dict):
-        return ()
-    rust_tbl = toolchain_tbl.get("rust")
-    if not isinstance(rust_tbl, dict):
-        return ()
-    raw = rust_tbl.get("unstable-cargo-flags", [])
+    raw = _toolchain_setting(root, "unstable-cargo-flags")
     if not isinstance(raw, list):
         return ()
     return tuple(str(item).strip() for item in raw if str(item).strip())
@@ -176,7 +178,7 @@ def cargo_unstable_cli_args(root: Path | None) -> tuple[str, ...]:
 
 def _read_config_rustflags(root: Path | None) -> list[str]:
     """Read ``[build] rustflags`` from ``.cargo/config.toml`` if present."""
-    from livery.workshop import TOMLDecodeError, read_toml_section
+    from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
     if root is None:
         return []
@@ -184,7 +186,7 @@ def _read_config_rustflags(root: Path | None) -> list[str]:
     if not cfg_path.is_file():
         return []
     try:
-        raw = read_toml_section(cfg_path, "build.rustflags")
+        raw = read_toml_file(cfg_path, "build.rustflags")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return []
     if isinstance(raw, str):
@@ -289,7 +291,7 @@ def rust_env(
     env.setdefault("LLVM_PROFILE_FILE", os.devnull)
     if root is not None:
         from livery.extensions.rust._conan import prepare_conan_consumers
-        from livery.workshop import venv_python
+        from livery.workshop_sdk import venv_python
 
         venv_dir = root / ".venv"
         if venv_dir.is_dir():
@@ -309,7 +311,7 @@ def resolve_rust_tool(root: Path, binary: str) -> Path:
     """Resolve *binary* (``cargo``, ``rustc``, ``rustfmt``) strictly from receipts.
 
     Raises:
-        Failed: via [livery.workshop.undeployed][] when the pinned ``rust``
+        Failed: via [livery.workshop_sdk.deployed_tool][] when the pinned ``rust``
             receipt does not provide *binary*.
     """
     return deployed_tool(root, "rust", binary, undeployed_name="rust").resolve()
@@ -370,17 +372,7 @@ def _parse_cargo_version(output: str) -> str:
 
 
 def _declared_targets(root: Path) -> tuple[str, ...]:
-    contract_file = root / "workshop.toml"
-    if not contract_file.is_file():
-        return ()
-    contract = load_contract(contract_file)
-    toolchain_tbl = contract.get("toolchain")
-    if not isinstance(toolchain_tbl, dict):
-        return ()
-    rust_tbl = toolchain_tbl.get("rust")
-    if not isinstance(rust_tbl, dict):
-        return ()
-    raw = rust_tbl.get("targets", [])
+    raw = _toolchain_setting(root, "targets")
     if not isinstance(raw, list):
         return ()
     return tuple(str(item) for item in raw if str(item).strip())
@@ -456,6 +448,7 @@ def rust_tool_env(
     return {"rust": _provider}
 
 
-def sync_toolchain(ctx: PhaseContext) -> None:
+def sync_toolchain(step: StepInput) -> UnitResult:
     """Workshop ``sync.rust`` phase entry point."""
-    ensure_toolchain_receipt(ctx.root)
+    ensure_toolchain_receipt(workspace_dir())
+    return judged(step)

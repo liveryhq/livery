@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from livery import git
-from livery.workshop import state_store
+from livery.extensions.coverage._store import state_store
 
 #: The marks: one row per package, replaced in place so marks are never
 #: evicted as package counts grow; anyone may write, since an accept is

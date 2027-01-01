@@ -20,12 +20,17 @@ import livery.extensions.conan as conan
 import livery.extensions.cpp as cpp
 import livery.extensions.rust as rust
 import livery.footman as footman
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
+from extensions_rust_host import (
+    run_step,
+)
 from livery.extensions.conan import _package as conan_pkg
 from livery.extensions.rust import _conan, _steps, _toolchain
 from livery.footman import Failed
 from livery.toolroom import Record, Store, StoreError, resolve
 from livery.workshop import (
-    Package,
     PhaseContext,
     discover_packages,
 )
@@ -33,6 +38,7 @@ from livery.workshop import _steps as registry
 from livery.workshop._packages import graph_problems
 from livery.workshop._shipped_files import deliver
 from livery.workshop._templates import render_member
+from livery.workshop_sdk import Package
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -739,10 +745,11 @@ def test_live_rust_library_calls_cpp_package_stdlib_function_via_conan(
     rust.ensure_toolchain_receipt(root)
     rust.write_cargo_lock(root, offline=True)
 
-    _steps.build_cargo(
-        PhaseContext(root=root, packages=(bridge_pkg,), package=bridge_pkg)
+    run_step(
+        PhaseContext(root=root, packages=(bridge_pkg,), package=bridge_pkg),
+        _steps.build_cargo,
     )
-    _steps.lint_rustdoc(PhaseContext(root=root, packages=(bridge_pkg,)))
+    run_step(PhaseContext(root=root, packages=(bridge_pkg,)), _steps.lint_rustdoc)
 
     built_env = rust.rust_env(root)
     pc_dir = (
@@ -1235,8 +1242,11 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
 
     # Restore saved archive in fresh CONAN_HOME inside a C++-only dummy workspace
     # with zero rust receipt in its .toolroom.
-    from livery.workshop import deployed_tool, try_deployed_tool
     from livery.workshop.testing import materialise_test_env
+    from livery.workshop_sdk import (
+        deployed_tool,
+        try_deployed_tool,
+    )
 
     ext_root = tmp_path / "ext-ws"
     ext_root.mkdir()

@@ -10,6 +10,10 @@ from pathlib import Path
 
 import pytest
 
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
+
 
 def _package(root: Path, member: str) -> Path:
     directory = root / "packages" / member

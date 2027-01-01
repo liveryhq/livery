@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from livery.extensions.astro import _answers
-from livery.workshop import digest_piece
+from livery.workshop._footprint import digest_piece
 
 
 def test_package_json_and_lock_piece_digesters(tmp_path: Path) -> None:

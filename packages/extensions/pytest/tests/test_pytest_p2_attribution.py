@@ -6,9 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from livery.extensions.pytest import _runner, _steps
-from livery.workshop import Package, PhaseContext
+from livery.workshop import PhaseContext
 from livery.workshop._phases import _UNIT_SKIPPED, _UNIT_TARGET_VERDICTS
+from livery.workshop_sdk import Package
 
 
 def test_record_package_verdicts_attributes_red_green_and_skipped(
@@ -159,7 +163,7 @@ def test_judge_test_marks_skipped_when_nothing_runs(
 
     # 2. Nothing answers with a runner.
     with monkeypatch.context() as patched:
-        patched.setattr(_steps, "answer", lambda _r, _q: None)
+        patched.setattr(_steps, "ask", lambda _r, _q: None)
         assert _run(PhaseContext(root=tmp_path, packages=(pkg,)))[0]
 
     # 3. The run names the package with no test file of it.

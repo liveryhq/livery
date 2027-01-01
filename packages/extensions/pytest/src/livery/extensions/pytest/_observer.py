@@ -21,12 +21,11 @@ import threading
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import importlib.metadata
-    from collections.abc import Callable, Collection, Iterator, Mapping
+    from collections.abc import Callable, Iterator
     from pathlib import Path, PureWindowsPath
     from types import FrameType
     from typing import Any
 
-    from livery.workshop import PieceDigester
 
 #: Environment variable that arms the observer in a test item process and
 #: every Python child process that inherits the environment. Holds the
@@ -1389,18 +1388,6 @@ def _lookup_external_dist(
     return None
 
 
-def _dir_digest(
-    root: Path,
-    relative: str,
-    *,
-    tracked: Collection[str] | None = None,
-) -> str:
-    """Delegate directory-listing digests to `livery.workshop.dir_listing_digest`."""
-    from livery.workshop import dir_listing_digest
-
-    return dir_listing_digest(root, relative, tracked=tracked)
-
-
 def _normalize_relpath(raw: str) -> str:
     """Normalise a relative path without stripping leading dots from dotfiles."""
     norm = raw.replace("\\", "/")
@@ -1409,20 +1396,16 @@ def _normalize_relpath(raw: str) -> str:
     return "" if norm == "." else norm
 
 
-def collect_raw_reads(
-    out_dir: Path,
-    root: Path,
-    item: str,
-    *,
-    digesters: Mapping[str, PieceDigester] | None = None,
-) -> RawReads:
+def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
     """Merge every process trace in *out_dir* into one `RawReads` for *item*."""
     import hashlib
 
-    from livery.workshop import (
-        digest_piece,
+    from livery.workshop_sdk import (
+        dir_listing_digest,
         tracked_repo_paths,
-        workspace_piece_digesters,
+    )
+    from livery.workshop_sdk import (
+        piece_digests as digest_pieces,
     )
 
     procs: list[dict[str, Any]] = []
@@ -1580,17 +1563,16 @@ def collect_raw_reads(
                 absent_files.add(rel)
 
     piece_digests: dict[tuple[str, str], str] = {}
-    if all_pieces:
-        resolved_digesters = (
-            workspace_piece_digesters(root) if digesters is None else digesters
-        )
+    wanted_pieces = {
+        (rel, piece_name)
+        for rel, piece_name in all_pieces
+        if rel not in present_files
+        and rel not in absent_files
+        and (rel in tracked_files or not _is_ignored_relative(rel))
+    }
+    if wanted_pieces:
         checked_piece_stats: set[str] = set()
-        for rel, piece_name in sorted(all_pieces):
-            if rel in present_files or rel in absent_files:
-                continue
-            if rel not in tracked_files and _is_ignored_relative(rel):
-                continue
-            digested = digest_piece(root, rel, piece_name, digesters=resolved_digesters)
+        for (rel, piece_name), digested in digest_pieces(root, wanted_pieces).items():
             if digested == "unreadable":
                 unrecorded = True
                 continue
@@ -1618,7 +1600,7 @@ def collect_raw_reads(
             absent_files.add(rel)
 
     dir_digests = {
-        rel: _dir_digest(root, rel, tracked=tracked_files)
+        rel: dir_listing_digest(root, rel)
         for rel in sorted(all_dirs)
         if rel == "." or rel in tracked_dirs or not _is_ignored_relative(rel)
     }

@@ -10,6 +10,9 @@ from typing import Any
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import (
     COVERAGE_PY,
     install_meter,
@@ -32,6 +35,8 @@ from livery.extensions.coverage._format import (
 )
 from livery.extensions.coverage._record import Unit
 from livery.footman import Failed
+from livery.workshop._sdk_host import bind_workshop_host
+from livery.workshop_sdk import RunContext, StepInput
 
 _FAILURES = (SystemExit, Failed)
 
@@ -39,6 +44,10 @@ _FAILURES = (SystemExit, Failed)
 SOURCE = "a = 1\nif a:\n    b = 2\nc = (\n    3\n)\n"
 MODULE = "packages/core/src/acme/core/mod.py"
 OTHER = "packages/core/src/acme/core/other.py"
+
+
+#: A run of CI, whichever one.
+CI = RunContext("github", "1", "push", "refs/heads/main")
 
 
 def _workspace(
@@ -62,7 +71,7 @@ def _workspace(
     )
     (core / "pyproject.toml").write_text('[project]\nname = "acme-core"\n')
     (root / MODULE).write_text(SOURCE)
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     return root
 
 
@@ -120,7 +129,7 @@ def test_a_measured_file_the_checkout_lacks_is_named_on_a_desk_and_red_in_ci(
         Part(".", COVERAGE_PY, {MODULE: _entry(root), gone: Entry(digest="")}),
     )
     # Inside CI the data is the record of the tree being built: red.
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: object())
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: CI)
     with pytest.raises(
         _FAILURES,
         match=f"the measured data names {gone}, which the checkout does not have",
@@ -128,7 +137,7 @@ def test_a_measured_file_the_checkout_lacks_is_named_on_a_desk_and_red_in_ci(
         _render_pages(root)
     # On a desk the data outlived a move: the index names the file, and
     # the rest is drawn.
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     assert _render_pages(root) == ["core"]
     out = capsys.readouterr().out
     assert (
@@ -779,7 +788,7 @@ def test_the_store_is_read_only_where_the_pages_draw_main_s_record(
     # The docs phase's step draws this machine's data, inside CI as on a
     # desk, and pulls nothing.
     assert _render_pages(root) == []
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: object())
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: CI)
     assert _render_pages(root) == []
     assert calls == []
     # The deploy phase's step reads main's record on every check leg,
@@ -807,7 +816,7 @@ def test_main_s_record_omits_deleted_files_in_ci_without_failing(
         }
     }
     monkeypatch.setattr(_pages, "_stored", lambda _root: (held, []))
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: object())
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: CI)
     # Publishing from main's stored record must not fail CI when a stale leg
     # or unpromoted record still names a deleted file.
     assert _redraw_pages(root) == ["core"]
@@ -1099,7 +1108,10 @@ def test_the_deploy_phase_draws_main_s_record_where_the_legs_left_no_data(
     source.write_text("int a = 1;\nint b = 2;\n")
     # The docs phase's step pulls nothing: no data, nothing drawn.
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: None)
-    assert _pages.draw(root, merged=False) == []
+    step = StepInput(target="packages/core")
+    with bind_workshop_host(root):
+        assert _pages.draw(root, merged=False) == []
+        assert _pages.pages_run(step).status == "skipped"
     # The deploy phase's step draws the store's units in the legs' place:
     # the parts a leg made, as main's record keeps them.
     written = leave_part(
@@ -1121,7 +1133,8 @@ def test_the_deploy_phase_draws_main_s_record_where_the_legs_left_no_data(
         '[docs]\ncoverage = [{ label = "Python", path = "htmlcov" }]\n'
     )
     (bare / "pyproject.toml").write_text('[project]\nname = "acme-bare"\n')
-    assert _pages.draw(root, merged=True) == ["core"]
+    with bind_workshop_host(root):
+        assert _pages.redraw_run(step).status == "ok"
     out = capsys.readouterr().out
     assert "  coverage: main/check-b: nothing recorded\n" in out
     assert "bare: no measured data; its page states the absence" in out
@@ -1243,9 +1256,9 @@ def test_merged_pages_resolve_proving_branch_via_proved_tree_before_main_promoti
         "livery.workshop._triggers.check_legs",
         lambda _root: ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"],
     )
-    monkeypatch.setattr("livery.workshop.head_tree_id", lambda _root: "a" * 40)
+    monkeypatch.setattr("livery.workshop._proved.head_tree_id", lambda _root: "a" * 40)
     monkeypatch.setattr(
-        "livery.workshop.read_proved_tree",
+        "livery.workshop._proved.read_proved_tree",
         lambda _root, tree_id, **_kw: (
             ProvedTree(
                 tree=tree_id,
@@ -1295,7 +1308,7 @@ def test_merged_pages_resolve_proving_branch_via_proved_tree_before_main_promoti
     fetches.clear()
     recorded_calls.clear()
     monkeypatch.setattr(
-        "livery.workshop.read_proved_tree",
+        "livery.workshop._proved.read_proved_tree",
         lambda _root, _tree_id, **_kw: (None, ""),
     )
     held, misses = _pages._stored(root)  # pyright: ignore[reportPrivateUsage]

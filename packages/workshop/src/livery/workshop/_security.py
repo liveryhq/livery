@@ -33,7 +33,7 @@ from livery.workshop._governance import (
     preserved_environments,
     privileged_paths,
 )
-from livery.workshop._toml import TOMLDecodeError, read_toml_section
+from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
 security = group(
     "security",
@@ -1062,7 +1062,7 @@ def _check_uv_build_ranges(root: Path) -> list[Finding]:
         if not manifest.is_file():
             continue
         try:
-            requires = read_toml_section(manifest, "build-system.requires")
+            requires = read_toml_file(manifest, "build-system.requires")
         except (OSError, TOMLDecodeError, UnicodeDecodeError):
             continue
         if not isinstance(requires, list):

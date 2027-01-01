@@ -822,10 +822,10 @@ def test_submit_override_links_and_closes_issue_and_respects_no_close(
 def test_issues_declares_static_governance_and_isolated_govern_never_imports_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop import extension_governance
     from livery.workshop._govern_entry import run_govern
     from livery.workshop._governance import (
         GOVERNANCE_MANIFEST,
+        extension_governance,
         governance_manifest_file,
     )
 
@@ -897,7 +897,7 @@ def test_issues_declares_static_governance_and_isolated_govern_never_imports_it(
         "import importlib.abc, sys\n"
         "from pathlib import Path\n"
         "import livery.footman as fm\n"
-        "from livery.workshop import extension_governance\n"
+        "from livery.workshop._governance import extension_governance\n"
         "class Block(importlib.abc.MetaPathFinder):\n"
         "    def find_spec(self, fullname, path=None, target=None):\n"
         "        if fullname.startswith('livery.extensions.issues'):\n"

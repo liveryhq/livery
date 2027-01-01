@@ -6,7 +6,8 @@ from pathlib import Path
 
 from extensions_maturin_host import _bind_maturin_sdk_host as _bind_maturin_sdk_host
 from livery.extensions.maturin import _ci
-from livery.workshop import ManifestIdentity, Package
+from livery.workshop import Package
+from livery.workshop_sdk import ManifestIdentity
 
 
 def test_maturin_package_detect_and_identity(tmp_path: Path) -> None:

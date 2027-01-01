@@ -16,19 +16,16 @@ from livery.footman import Failed
 from livery.git import _objects
 from livery.strongroom import cbor
 from livery.workshop import (
-    Footprint,
     PhaseContext,
     _env_tasks,
     _narrowing_report,
     _proved,
     _store_tasks,
     discover_packages,
-    hermetic_step_env,
-)
-from livery.workshop import (
-    test_item_env as build_test_item_env,
 )
 from livery.workshop._ci_context import RunContext
+from livery.workshop._env_tasks import hermetic_step_env
+from livery.workshop._env_tasks import test_item_env as build_test_item_env
 from livery.workshop._footprint import decode_footprint_cbor, encode_footprint_cbor
 from livery.workshop._local_strongroom import ProofStore
 from livery.workshop._proved import (
@@ -42,6 +39,7 @@ from livery.workshop._proved import (
 )
 from livery.workshop._steps import PACKAGE, StepRecord
 from livery.workshop._words import Words
+from livery.workshop_sdk import Footprint
 
 
 def _git(cwd: Path, *args: str) -> str:

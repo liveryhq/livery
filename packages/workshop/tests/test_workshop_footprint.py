@@ -19,6 +19,7 @@ from livery.workshop._footprint import (
     _git_index_stamp,
     _gitignore_dir_names,
     _is_ignored_dir_entry,
+    clean_relpath,
     decode_footprint_blob,
     decode_footprints_v2,
     digest_piece,
@@ -28,7 +29,6 @@ from livery.workshop._footprint import (
     footprint_matches,
     footprint_matches_cached,
     inside,
-    normalize_relpath,
     tracked_repo_paths,
 )
 
@@ -37,11 +37,11 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def test_normalize_relpath_preserves_dotfiles() -> None:
-    assert normalize_relpath("/.coveragerc") == ".coveragerc"
-    assert normalize_relpath("././packages\\foo/bar.py") == "packages/foo/bar.py"
-    assert normalize_relpath("./.") == ""
-    assert normalize_relpath(".") == ""
+def test_clean_relpath_preserves_dotfiles() -> None:
+    assert clean_relpath("/.coveragerc") == ".coveragerc"
+    assert clean_relpath("././packages\\foo/bar.py") == "packages/foo/bar.py"
+    assert clean_relpath("./.") == ""
+    assert clean_relpath(".") == ""
 
 
 def test_file_digest_and_digest_piece(tmp_path: Path) -> None:

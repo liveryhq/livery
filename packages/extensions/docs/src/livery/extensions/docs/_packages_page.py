@@ -21,10 +21,10 @@ from pathlib import Path
 
 from livery.extensions.docs._contract import effective_docs_table
 from livery.footman import fail
-from livery.workshop import (
+from livery.workshop_sdk import (
     MODULE_ROOTS,
     Package,
-    answer,
+    ask,
     discover_packages,
     read_package_contract,
 )
@@ -99,7 +99,7 @@ def imported_place(package: Package) -> tuple[str, ...] | None:
     wins; of two with as many, the one answered first. None for a
     package no import path reaches.
     """
-    roots = answer(package, MODULE_ROOTS)
+    roots = ask(package, MODULE_ROOTS)
     if not roots:
         return None
     return tuple(min(roots, key=lambda root: root.count(".")).split("."))
@@ -145,7 +145,7 @@ def package_tree(packages: tuple[Package, ...]) -> Node:
     # Read here, not at import: the module that serves it registers the
     # base's graph verbs, which the extension's plugin, loaded alone,
     # would otherwise carry.
-    from livery.workshop import order_topologically
+    from livery.workshop_sdk import order_topologically
 
     order = order_topologically(tuple(sorted(packages, key=lambda p: p.path)))
     found = places(order)

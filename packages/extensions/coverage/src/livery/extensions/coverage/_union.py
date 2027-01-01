@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,7 +28,6 @@ from livery.extensions.coverage._leg import (
 )
 from livery.extensions.coverage._record import (
     _host_parts_op,
-    _is_queue_branch,
 )
 from livery.extensions.coverage._record import (
     put_record as _DEFAULT_PUT_RECORD,
@@ -35,13 +35,40 @@ from livery.extensions.coverage._record import (
 from livery.extensions.coverage._record import (
     recorded as _DEFAULT_RECORDED,
 )
+from livery.extensions.coverage._store import state_store
 from livery.footman import fail
+from livery.workshop_sdk import (
+    allowed_runners,
+    batch_member,
+    batch_record_bases,
+    check_legs,
+    ci_run,
+    default_runners,
+    discover_packages,
+    head_tree_id,
+    is_degradable_run,
+    is_main_push,
+    is_platform_neutral,
+    is_queue_branch,
+    main_check_policy,
+    optional_check_legs,
+    planned_skipped_runners,
+    read_contract,
+    read_narrowed_plan,
+    read_verified_plan,
+    runner_of_leg,
+    skipped_runners,
+    verified_branch,
+)
 
 if TYPE_CHECKING:
     from livery.extensions.coverage._format import Part
     from livery.extensions.coverage._leg import CoverageUnit
     from livery.extensions.coverage._record import Leg, Record, Rollup, Unit
-    from livery.workshop import Package, RunContext
+    from livery.workshop_sdk import (
+        Package,
+        RunContext,
+    )
 
 
 @dataclass(frozen=True)
@@ -68,17 +95,6 @@ def _read_plan_shards(root: Path, run_id: str) -> tuple[dict[str, int], str]:
     return shards, str(resp.get("error") or "")
 
 
-def _read_plan_degraded(
-    root: Path, run_id: str, *, expected_tree: str = ""
-) -> tuple[tuple[str, ...], str]:
-    resp = _host_parts_op(root, f"plan-degraded:{run_id}:{expected_tree}")
-    if not isinstance(resp, Mapping):
-        return (), "unavailable"
-    raw = resp.get("runners")
-    runners = tuple(str(x) for x in raw) if isinstance(raw, list) else ()
-    return runners, str(resp.get("error") or "")
-
-
 def _runner_info(root: Path) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
     resp = _host_parts_op(root, "runner-info")
     if not isinstance(resp, Mapping):
@@ -100,8 +116,6 @@ def _runner_info(root: Path) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]
 
 def _platform_neutral_planned_legs(root: Path, run: RunContext) -> set[str] | None:
     """Return planned leg labels when ``plan.json`` narrowed to platform-neutral."""
-    from livery.workshop import head_tree_id, read_narrowed_plan
-
     if not run.run_id:
         return None
     narrowed, narrowed_why = read_narrowed_plan(root, run.run_id)
@@ -133,20 +147,6 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     *every* so coverage carries their suites from the records. Both empty
     without a root contract, as a test workspace may be.
     """
-    from livery.workshop import (
-        active_degraded_runners,
-        allowed_runners,
-        check_legs,
-        discover_packages,
-        head_tree_id,
-        is_degradable_run,
-        is_platform_neutral,
-        optional_check_legs,
-        read_contract,
-        read_narrowed_plan,
-        runner_of_leg,
-    )
-
     if not (root / "workshop.toml").is_file():
         return [], []
     base_every = check_legs(root)
@@ -178,7 +178,7 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
         and packages
         and all(is_platform_neutral(pkg) for pkg in packages)
     ):
-        known = allowed_runners(read_contract(root).get("ci") or {})
+        known = allowed_runners(root)
         primary = known[0] if known else ""
         if primary:
             prim_due = [
@@ -189,13 +189,13 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     if is_degradable_run(run.event, run.ref):
         degraded_names: set[str] = set()
         if run.run_id:
-            planned_degraded, _plan_why = _read_plan_degraded(
+            planned_degraded, _plan_why = planned_skipped_runners(
                 root, run.run_id, expected_tree=head_tree_id(root)
             )
             degraded_names.update(planned_degraded)
-        degraded_names.update(entry.runner for entry in active_degraded_runners(root))
+        degraded_names.update(skipped_runners(root))
         if degraded_names:
-            known = allowed_runners(read_contract(root).get("ci") or {})
+            known = allowed_runners(root)
             kept = [
                 leg for leg in due if runner_of_leg(leg, known) not in degraded_names
             ]
@@ -211,7 +211,9 @@ def _pkg_row_names_in(
 ) -> set[str]:
     """Row filenames in *all_names* belonging to *pkg_path* (suite or item rows)."""
     from livery.extensions.coverage._record import row_name
-    from livery.workshop import WORKSPACE_TESTS
+    from livery.workshop_sdk import (
+        WORKSPACE_TESTS,
+    )
 
     direct = {row_name(pkg_path)} | {row_name(cu.path) for cu in pkg_units}
     item_prefix = git.slug(
@@ -399,15 +401,6 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         run_legs,
         unit_keys,
     )
-    from livery.workshop import (
-        ci_run,
-        head_tree_id,
-        is_main_push,
-        is_superseded_batch_member,
-        main_check_policy,
-        read_narrowed_plan,
-        read_verified_plan,
-    )
 
     # The floors read the union file this run writes, and no other.
     (root / UNION).unlink(missing_ok=True)
@@ -458,12 +451,12 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                     )
                     return ()
         if is_main_push(run):
-            member_tree, superseded = is_superseded_batch_member(root, run=run)
-            if member_tree is not None:
-                note = "; superseded on origin/main" if superseded else ""
+            member = batch_member(root, run)
+            if member is not None:
+                note = "; superseded on origin/main" if member.superseded else ""
                 print(
-                    f"  coverage: tree {member_tree.tree[:12]} is a batch-member"
-                    f" of {member_tree.batch_tree[:12]}; check skipped, coverage"
+                    f"  coverage: tree {member.tree[:12]} is a batch-member"
+                    f" of {member.batch_tree[:12]}; check skipped, coverage"
                     f" unchanged{note}"
                 )
                 return ()
@@ -477,33 +470,20 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         )
     every, due = expected_legs(root, run)
     present = {leg.label for leg in legs}
-    from livery.workshop import optional_check_legs
 
     opt_set = (
         set(optional_check_legs(root)) if (root / "workshop.toml").is_file() else set()
     )
     degraded_names: set[str] = set()
-    from livery.workshop import (
-        active_degraded_runners,
-        allowed_runners,
-        is_degradable_run,
-        read_contract,
-        read_degraded_runners,
-        runner_of_leg,
-    )
 
     if is_degradable_run(run.event, run.ref):
         if run.run_id:
-            planned_degraded, _plan_why = read_degraded_runners(
+            planned_degraded, _plan_why = planned_skipped_runners(
                 root, run.run_id, expected_tree=head_tree_id(root)
             )
             degraded_names.update(planned_degraded)
-        degraded_names.update(entry.runner for entry in active_degraded_runners(root))
-    known_runners = (
-        allowed_runners(read_contract(root).get("ci") or {})
-        if (root / "workshop.toml").is_file()
-        else ()
-    )
+        degraded_names.update(skipped_runners(root))
+    known_runners = allowed_runners(root) if (root / "workshop.toml").is_file() else ()
     degraded_absent_legs: set[str] = set()
     for label in every:
         if label in present or label in due:
@@ -1370,7 +1350,6 @@ def _preload_records(
     partial persistence, which still benefits from a single batched fetch).
     """
     from livery.extensions.coverage._record import _PROVED_PARTS_KEYED, EXTENSION
-    from livery.workshop import state_store
 
     labels = [leg.label for leg in legs if leg.label and not leg.why]
     if not labels or (not always and len(labels) <= 1):
@@ -1385,18 +1364,21 @@ def _preload_records(
         git.remote_snapshot(state_store(root), fetch=fetch_prefs),
         ThreadPoolExecutor(max_workers=min(len(pairs), 6)) as pool,
     ):
-        loaded = list(
-            pool.map(
-                lambda pair: _read_for_preload(
+        loaded = [
+            future.result()
+            for future in [
+                pool.submit(
+                    copy_context().run,
+                    _read_for_preload,
                     root,
-                    leg=pair[1],
-                    base=pair[0],
+                    leg=label,
+                    base=base,
                     load_facts=load_facts,
                     rollups_only=rollups_only,
-                ),
-                pairs,
-            )
-        )
+                )
+                for base, label in pairs
+            ]
+        ]
     return {
         pair: rec
         for pair, rec in zip(pairs, loaded, strict=True)
@@ -1461,19 +1443,12 @@ def _record_bases(root: Path, run: RunContext) -> tuple[tuple[str, ...], str]:
     alone, and its full gate measured everything anyway.
     """
     from livery.extensions.coverage._record import MAIN, record_bases
-    from livery.workshop import (
-        QUEUE_BATCHES,
-        read_batch_provenance,
-        state_store,
-        verified_branch,
-    )
 
-    if run.event == "push" and _is_queue_branch(run.ref) and not run.is_fork_pr:
+    if run.event == "push" and is_queue_branch(run.ref) and not run.is_fork_pr:
         branch = run.ref.removeprefix("refs/heads/")
-        with git.remote_snapshot(state_store(root), fetch=(QUEUE_BATCHES.name,)):
-            prov, prov_why = read_batch_provenance(root, branch)
-        extra = prov.lookup_bases() if not prov_why and prov is not None else ()
-        return record_bases(branch, extra_bases=extra), branch
+        return record_bases(
+            branch, extra_bases=batch_record_bases(root, branch)
+        ), branch
     if run.event == "push":
         proving = verified_branch(root)
         if proving.reason:
@@ -1508,16 +1483,6 @@ def _should_persist_unit(own: Record, path: str, unit: Unit, run_id: str) -> boo
 
 def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -> bool:
     """Whether *root*'s contract enables any selective CI or PR-branch part consumer."""
-    from livery.workshop import (
-        check_legs,
-        is_platform_neutral,
-        main_check_policy,
-        optional_check_legs,
-        read_contract,
-        root_runners,
-        runner_of_leg,
-    )
-
     if not (root / "workshop.toml").is_file():
         return True
     ci_cfg = read_contract(root).get("ci") or {}
@@ -1529,7 +1494,7 @@ def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -
     if policy == "never":
         return True
     base_every = check_legs(root)
-    configured = set(root_runners(ci_cfg if isinstance(ci_cfg, dict) else {}))
+    configured = set(default_runners(root))
     targeted_opt, pkg_runners = _runner_info(root)
     if len(configured) > 1 and any(
         is_platform_neutral(pkg)
@@ -1567,7 +1532,6 @@ def persist_partial_legs(
         run_contexts,
         run_legs,
     )
-    from livery.workshop import discover_packages
 
     bases, target = _record_bases(root, run)
     if not target or target == MAIN or run.is_fork_pr:
@@ -1591,7 +1555,8 @@ def persist_partial_legs(
         try:
             pkgs = discover_packages(root)
         except ValueError:
-            pkgs = ()
+            # A workspace whose packages do not load has no reader of the parts.
+            return
         if not _workspace_uses_selective_parts(root, pkgs):
             return
     preloaded = _preload_records(

@@ -7,8 +7,11 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from livery.extensions.python import _answers, _interface, _pieces
-from livery.workshop import digest_piece, workspace_piece_digesters
+from livery.workshop._footprint import digest_piece, workspace_piece_digesters
 
 
 def test_pyproject_piece_ignores_version_and_floor_bumps(tmp_path: Path) -> None:
@@ -322,7 +325,10 @@ def test_python_interface_piece_ignores_bodies_and_tracks_public_surface(
 def test_part_rules_classifies_livery_test_harness_entry_point(tmp_path: Path) -> None:
     """`[project.entry-points."livery.test_harness"]` maps to `test-harness`."""
     from livery.extensions.python import _backend
-    from livery.workshop import PART_TEST_HARNESS, Package
+    from livery.workshop_sdk import (
+        PART_TEST_HARNESS,
+        Package,
+    )
 
     pkg_dir = tmp_path / "packages" / "pytest_ext"
     pkg_dir.mkdir(parents=True)
@@ -350,7 +356,7 @@ def test_python_interface_and_pieces_compound_and_error_branches(
 ) -> None:
     """Cover compound scopes, non-Name targets, invalid lock source JSON, cache."""
     from livery.extensions.python import _interface, _pieces
-    from livery.workshop import digest_piece
+    from livery.workshop._footprint import digest_piece
 
     compound_src = (
         b"if True:\n"
@@ -445,11 +451,11 @@ def test_python_interface_and_pieces_compound_and_error_branches(
     # digest_uv_lock_piece handles invalid JSON source strings safely.
     from types import SimpleNamespace
 
-    import livery.workshop as ws
+    import livery.workshop_sdk as sdk
 
-    _ = ws.parse_lock_closures
+    _ = sdk.parse_lock_closures
     monkeypatch.setattr(
-        ws,
+        sdk,
         "parse_lock_closures",
         lambda _t: SimpleNamespace(
             settings={},
@@ -467,7 +473,9 @@ def test_python_interface_and_pieces_compound_and_error_branches(
 
     # _backend.run_test empty-tuple selection records skipped and exits cleanly.
     from livery.extensions.python import _backend
-    from livery.workshop import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     monkeypatch.chdir(tmp_path)
     empty_pkg_dir = tmp_path / "packages" / "empty_sel"

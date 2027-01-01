@@ -86,22 +86,17 @@ from livery.extensions.coverage._format import (
     numbering,
     stored,
 )
-from livery.workshop import (
-    QUEUE_BRANCH_PREFIX,
+from livery.extensions.coverage._store import state_store
+from livery.workshop_sdk import (
     WORKSPACE_TESTS,
     Package,
     RunContext,
     TOMLDecodeError,
-    bind_workshop_host,
+    ask_workspace,
+    discover_packages,
+    is_queue_branch,
     parse_toml_text,
     platform_leg,
-    state_store,
-)
-from livery.workshop_sdk import (
-    answer as sdk_answer,
-)
-from livery.workshop_sdk import (
-    is_host_bound,
 )
 
 #: Extension key under which coverage keeps its parts in the proved-parts family.
@@ -148,20 +143,11 @@ _PROVED_PARTS_KEYED = git.Keyed(
 )
 
 
-def _is_queue_branch(ref_or_branch: str) -> bool:
-    """Whether *ref_or_branch* names an ephemeral merge-queue batch branch."""
-    return ref_or_branch.removeprefix("refs/heads/").startswith(QUEUE_BRANCH_PREFIX)
-
-
 def _host_parts_op(
     root: Path, op: str, payload: Mapping[str, Any] | None = None
 ) -> Any:
-    """Ask the host for ``workshop.parts:<op>``, binding one for *root* when none is."""
-    query = f"workshop.parts:{op}"
-    if is_host_bound():
-        return sdk_answer(query, payload=payload)
-    with bind_workshop_host(root):
-        return sdk_answer(query, payload=payload)
+    """Ask the host to do *op* on the recorded parts of the workspace at *root*."""
+    return ask_workspace(f"parts:{op}", root, **(payload or {}))
 
 
 def record_series(leg: str, base: str = MAIN) -> git.Series:
@@ -1227,7 +1213,7 @@ def leave_run(
     }
     if item_keys:
         row["item-keys"] = dict(sorted(item_keys.items()))
-    _host_parts_op(root, f"leave-leg-cbor-doc:{RUN_FILE}", row)
+    _host_parts_op(root, "leave-leg-cbor-doc", {"file": RUN_FILE, "document": row})
     return ""
 
 
@@ -1240,7 +1226,6 @@ def valid_row_names(root: Path, *, leg: str) -> frozenset[str] | None:
     when *root* holds no workspace contract.
     """
     from livery.extensions.coverage._leg import expand_units, leg_units_of
-    from livery.workshop import discover_packages
 
     if not (root / "workshop.toml").is_file():
         return None
@@ -1714,7 +1699,7 @@ def put_record(
         return "refusing: a fork pull request is read-only and never writes records"
     if not base:
         return "refusing: no branch to write a record for"
-    if base == MAIN and (run.event != "push" or _is_queue_branch(run.ref)):
+    if base == MAIN and (run.event != "push" or is_queue_branch(run.ref)):
         return (
             f"refusing: a {run.event or 'local'} run reads {MAIN}'s record"
             " and never writes it"
@@ -1723,7 +1708,7 @@ def put_record(
         is_own_pr = run.event == "pull_request" and run.head_ref == base
         is_own_queue_push = (
             run.event == "push"
-            and _is_queue_branch(run.ref)
+            and is_queue_branch(run.ref)
             and run.ref.removeprefix("refs/heads/") == base
         )
         if not (is_own_pr or is_own_queue_push):

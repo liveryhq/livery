@@ -16,7 +16,7 @@ from livery.footman import fail
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
 
 def verify(
@@ -70,7 +70,7 @@ def install(venv: Path, python: str, requirement: str, index: str) -> int:
     so the package can only come from the index.
     """
     import livery.tools as toolroom
-    from livery.workshop import venv_python
+    from livery.workshop_sdk import venv_python
 
     made = toolroom.uv.opts(nofail=True)("venv", str(venv), "--python", python)
     if made.code != 0:
@@ -85,7 +85,7 @@ def install(venv: Path, python: str, requirement: str, index: str) -> int:
 def run_tests(venv: Path, tree: Path, package_path: str, module: str) -> int:
     """Prove the import comes from site-packages, then run the member's tests."""
     from livery.footman import run
-    from livery.workshop import venv_python
+    from livery.workshop_sdk import venv_python
 
     python = str(venv_python(venv))
     probe = run(
@@ -113,7 +113,7 @@ def run_tests(venv: Path, tree: Path, package_path: str, module: str) -> int:
         _routed_test_ignores,
         dependency_test_dirs,
     )
-    from livery.workshop import discover_packages
+    from livery.workshop_sdk import discover_packages
 
     if (tree / "workshop.toml").is_file():
         matched = next(

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import contextmanager
-from typing import Any, TypeAlias, final
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar, cast, final
 
 from livery.workshop_sdk._errors import SdkError
 from livery.workshop_sdk._host import bind_host
@@ -17,6 +18,12 @@ from livery.workshop_sdk._types import (
     _clone_cbor_mapping,
     _clone_cbor_value,
 )
+
+if TYPE_CHECKING:
+    from livery.workshop_sdk._packages import Package
+    from livery.workshop_sdk._queries import Query
+
+_T = TypeVar("_T")
 
 ExecHandler: TypeAlias = Callable[[ExecRequest], ExecResult]
 """Tool execution callback for [livery.workshop_sdk.testing.MemoryHost][]."""
@@ -47,6 +54,8 @@ class MemoryHost:
         answers: Mutable mapping of ``(query, normalized_target)`` to answers.
         exec_handler: Optional callback invoked for each ``exec_tool`` request.
         allowed_tools: Optional allowlist of tool names permitted in ``argv[0]``.
+        asked: Mutable mapping of an extension query's name to the answer
+            ``ask`` returns, which may hold functions.
         answer_payloads: Recorded ``(query, payload)`` pairs in call order.
         exec_requests: Recorded ``ExecRequest`` records in call order.
         logs: Recorded ``(level, message)`` pairs in call order.
@@ -96,6 +105,7 @@ class MemoryHost:
             for path, target in symlinks.items():
                 self.symlinks[_normalize_file_key(path)] = target
         self.answers: dict[tuple[str, str], Any] = {}
+        self.asked: dict[str, object] = {}
         self.answer_payloads: list[tuple[str, dict[str, Any]]] = []
         if answers is not None:
             for (query, target), value in answers.items():
@@ -222,6 +232,14 @@ class MemoryHost:
         norm_target = normalize_relpath(target)
         val = self.answers.get((query, norm_target))
         return _clone_cbor_value(val, context=f"answers[{query!r}]")
+
+    def ask(self, subject: Package | Path, query: Query[_T]) -> _T:
+        """Return ``asked[query.name]``, whichever *subject* the question is about.
+
+        Raises:
+            KeyError: When the test gave no answer to *query*.
+        """
+        return cast("_T", self.asked[query.name])
 
     def exec_tool(self, request: ExecRequest) -> ExecResult:
         """Record *request*, enforce ``allowed_tools``, and invoke ``exec_handler``."""

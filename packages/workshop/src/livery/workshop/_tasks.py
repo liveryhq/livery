@@ -132,7 +132,7 @@ def link_task_names(inv: Invocation) -> None:
     fill is named on stderr and links nothing, and the command goes on.
     """
     from livery.workshop._extensions import _note, _workspace_table, workspace_root
-    from livery.workshop._toml import TOMLDecodeError
+    from livery.workshop_sdk import TOMLDecodeError
 
     _security.set_active_tasks(inv.tasks)
     root = workspace_root()

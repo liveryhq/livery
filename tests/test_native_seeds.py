@@ -14,8 +14,9 @@ from pathlib import Path
 import pytest
 
 import livery.tools as tools
-from livery.workshop import Package, PhaseContext, try_deployed_tool
+from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
+from livery.workshop._tools import try_deployed_tool
 
 # The workshop's test helper: pytest's pythonpath carries every tests
 # directory, which basedpyright's search path does not.
@@ -139,9 +140,10 @@ def test_a_tidy_finding_in_a_seeded_member_turns_the_gate_red(
     tmp_path: Path, registered: None
 ) -> None:
     from livery.extensions.cmake import _build as cmake_build
-    from livery.workshop import COMPILE_COMMANDS, answer
+    from livery.workshop import answer
     from livery.workshop._composition import closure
     from livery.workshop._extensions import installed_declaration
+    from livery.workshop._queries import COMPILE_COMMANDS
     from livery.workshop._shipped_files import settle_package
 
     if not _tidy_supplied():

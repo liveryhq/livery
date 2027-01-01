@@ -10,11 +10,12 @@ plugin never imports it.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 
 from livery.extensions.docs._site import docs_group
 from livery.extensions.docs._taskref import task_links
-from livery.footman import Invocation, pre_tasks
-from livery.workshop import TOMLDecodeError, open_toml, workspace_root
+from livery.footman import Invocation, cwd, pre_tasks
+from livery.workshop_sdk import TOMLDecodeError, find_workspace_root, open_toml
 
 
 @pre_tasks
@@ -31,9 +32,10 @@ def link_task_pages(inv: Invocation) -> None:
     """
     import sys
 
-    root = workspace_root()
-    if inv.docs_url is not None or root is None:
+    found = find_workspace_root(str(cwd().resolve()))
+    if inv.docs_url is not None or found is None:
         return
+    root = Path(found)
     try:
         contract = open_toml(root / "workshop.toml")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):

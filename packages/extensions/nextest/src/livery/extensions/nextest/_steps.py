@@ -33,6 +33,7 @@ from livery.workshop_sdk import (
     StepInput,
     UnitResult,
     answer,
+    generated_header,
 )
 from livery.workshop_sdk import (
     exec as sdk_exec,
@@ -132,7 +133,7 @@ def _in_ci_run() -> bool:
 def render_nextest_toml(root: Path) -> str:
     """Render ``.config/nextest.toml`` preserving its repository-owned config region."""
     del root
-    header = str(answer("workshop.generated-header:#"))
+    header = generated_header("#")
     return f'{header}[profile.default.junit]\npath = "junit.xml"\n\n{CONFIG_REGION}'
 
 

@@ -66,7 +66,7 @@ def _package(directory: Path, name: str, *extensions: str) -> Package:
 
 def _undeployed(tool: str) -> str:
     """The workshop's refusal for *tool*, a tool of the store not on PATH."""
-    from livery.workshop import undeployed
+    from livery.workshop._tools import undeployed
 
     with pytest.raises(_FAILURES) as taught:
         undeployed(tool)
@@ -448,7 +448,7 @@ def test_the_rendered_package_configures_from_its_preset(tmp_path: Path) -> None
     no argument of its own; an editor that reads CMakePresets.json
     gets the same configuration the gate uses.
     """
-    from livery.workshop import deployed_tool
+    from livery.workshop._tools import deployed_tool
     from livery.workshop.testing import materialise_test_env
 
     materialise_test_env(tmp_path, REPO_ROOT, ("cmake", "ninja"), offline=True)
@@ -524,8 +524,8 @@ owner = "acme"
 def test_cpp_package_builds_and_tests_each_package_type(
     tmp_path: Path, package_type: str
 ) -> None:
-    from livery.workshop import deployed_tool
     from livery.workshop._templates import render_member
+    from livery.workshop._tools import deployed_tool
     from livery.workshop.testing import materialise_test_env
 
     skip_unless_installed("cmake")

@@ -9,6 +9,9 @@ from typing import Any
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_workspace import skip_unless_installed
 from livery import git
 from livery.extensions.coverage import _floors as coverage_floors
@@ -20,16 +23,10 @@ from livery.extensions.coverage import _parts as coverage_parts
 from livery.extensions.coverage import _record as coverage_record
 from livery.extensions.coverage import _union as coverage_union
 from livery.footman import Failed
-from livery.workshop import (
-    SKIP_RUNNERS_VAR,
-    Package,
-    RunContext,
-    _proved,
-    answer,
-    discover_packages,
-)
+from livery.workshop import SKIP_RUNNERS_VAR, _proved, answer, discover_packages
 from livery.workshop._ci_context import state_store
 from livery.workshop._contract import forget_contracts
+from livery.workshop_sdk import Package, RunContext
 
 _PY_MEASURER = fmt.Measurer(
     "coverage.py",
@@ -538,7 +535,7 @@ def test_stale_only_file_fails_on_normal_pr_and_warns_under_ci_degrade(
         head_ref="feat/win",
         leg="gate",
     )
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: pr_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: pr_run)
     monkeypatch.setattr(
         coverage_record,
         "run_legs",
@@ -669,7 +666,7 @@ def test_ratchet_marks_main_only_450_packages_single_put_and_epsilon_zero(
         head_sha="a" * 40,
         leg="gate",
     )
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: main_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: main_run)
     coverage_floors.enforce_coverage(work, (pkg_exact,))
     loaded, why = coverage_marks.marks(work)
     assert why == "" and loaded is not None
@@ -688,7 +685,7 @@ def test_ratchet_marks_main_only_450_packages_single_put_and_epsilon_zero(
         is_fork_pr=True,
         leg="gate",
     )
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: fork_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: fork_run)
     monkeypatch.setattr(
         coverage_floors,
         "measured_coverage",
@@ -703,7 +700,7 @@ def test_ratchet_marks_main_only_450_packages_single_put_and_epsilon_zero(
         head_sha="b" * 40,
         leg="gate",
     )
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: batch_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: batch_run)
     monkeypatch.setattr(
         coverage_floors,
         "measured_coverage",
@@ -727,7 +724,7 @@ def test_ratchet_marks_main_only_450_packages_single_put_and_epsilon_zero(
     monkeypatch.setattr(
         coverage_floors, "measured_coverage", lambda _r, _p: measured_450
     )
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: main_run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: main_run)
 
     put_calls = 0
     real_put = git.Series.put
@@ -758,7 +755,7 @@ def test_put_record_accepts_queue_batch_push_and_refuses_writing_main(
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     work, store = _init_repo_with_origin(tmp_path)
     _write_root_contract(work, extensions='["coverage", "python"]')
-    monkeypatch.setattr("livery.workshop.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr(
         "livery.extensions.coverage._record.state_store", lambda _r: store

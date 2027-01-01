@@ -39,7 +39,8 @@ from livery.extensions.observatory._tasks import (
     observatory_status,
 )
 from livery.footman import Failed
-from livery.workshop import METRICS_SERIES, QUEUE_BATCHES, state_store
+from livery.workshop import METRICS_SERIES, state_store
+from livery.workshop._proved import QUEUE_BATCHES
 from livery.workshop._sdk_host import bind_workshop_host
 from livery.workshop_sdk import SdkError, bind_host
 from livery.workshop_sdk.testing import MemoryHost

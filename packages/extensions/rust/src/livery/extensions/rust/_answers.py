@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from livery.forge import Registry
-    from livery.workshop import ManifestIdentity, Package, PieceDigester
+    from livery.workshop_sdk import ManifestIdentity, Package, PieceDigester
 
 #: The ecosystem a Rust crate is released to, matching ``[registries.cargo]``.
 ECOSYSTEM = "cargo"
@@ -51,7 +51,7 @@ def registry(package: Package) -> Registry | None:
     """Probe covering every writable Cargo target *package* releases to."""
     if not is_cargo_publishable(package):
         return None
-    from livery.workshop import (
+    from livery.workshop_sdk import (
         CompositeRegistry,
         ReleaseRegistry,
         resolve_registries,
@@ -73,7 +73,7 @@ def registry(package: Package) -> Registry | None:
 
 def _has_cargo_package_table(raw: bytes) -> bool:
     """Whether TOML *raw* declares a ``[package]`` table (not virtual workspace)."""
-    from livery.workshop import TOMLDecodeError, parse_toml_text
+    from livery.workshop_sdk import TOMLDecodeError, parse_toml_text
 
     try:
         data = parse_toml_text(raw.decode("utf-8", errors="replace"))
@@ -83,17 +83,17 @@ def _has_cargo_package_table(raw: bytes) -> bool:
 
 
 def _file_has_cargo_package_table(manifest: Path) -> bool:
-    from livery.workshop import TOMLDecodeError, read_toml_section
+    from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
     try:
-        return isinstance(read_toml_section(manifest, "package"), dict)
+        return isinstance(read_toml_file(manifest, "package"), dict)
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return False
 
 
 def _is_rust_package_dir(root: Path, directory: Path) -> bool:
     """Whether *directory* holds a non-virtual ``Cargo.toml`` or ``crates/*`` crate."""
-    from livery.workshop import (
+    from livery.workshop_sdk import (
         is_sparse_checkout,
         package_file_bytes,
         sparse_head_blobs,
@@ -136,7 +136,7 @@ def package_detect(root: Path) -> Callable[[Path], bool]:
 
 def package_identity(package: Package) -> ManifestIdentity | None:
     """Read ``ManifestIdentity`` from *package*'s primary ``Cargo.toml``."""
-    from livery.workshop import ManifestIdentity
+    from livery.workshop_sdk import ManifestIdentity
 
     try:
         ws_root = package.root
@@ -147,10 +147,10 @@ def package_identity(package: Package) -> ManifestIdentity | None:
         return None
     manifest_file = crate_dir / "Cargo.toml"
     if manifest_file.is_file():
-        from livery.workshop import TOMLDecodeError, read_toml_section
+        from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
         try:
-            pkg_tbl = read_toml_section(manifest_file, "package")
+            pkg_tbl = read_toml_file(manifest_file, "package")
         except (OSError, TOMLDecodeError, UnicodeDecodeError):
             pkg_tbl = None
     else:

@@ -8,9 +8,9 @@ import pytest
 
 from livery.extensions.scikit.build.core import _build, _ci, _editable, _tasks
 from livery.footman import Failed
-from livery.workshop import Edge, Package, discover_packages
+from livery.workshop import Package, discover_packages
 from livery.workshop._sdk_host import bind_workshop_host
-from livery.workshop_sdk import ExecResult, StepInput, bind_host
+from livery.workshop_sdk import Edge, ExecResult, StepInput, bind_host
 from livery.workshop_sdk.testing import MemoryHost
 
 

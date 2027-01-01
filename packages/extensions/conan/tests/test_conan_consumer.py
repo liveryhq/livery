@@ -263,7 +263,7 @@ def test_conan_tools_without_provider_and_install_consumer_flow(
     )
 
     # Without conanws.yml, --build=editable is omitted and ninja auto-adds if receipted.
-    from livery.workshop import ToolReceipt
+    from livery.workshop._tools import ToolReceipt
 
     (root / "conanws.yml").unlink()
     ninja_bin = conan_bin / ("ninja.exe" if sys.platform == "win32" else "ninja")
@@ -831,7 +831,7 @@ def test_cmake_conan_environment_linux_sets_and_mounts_uv_cache(
     provider.write_text("# provider\n", encoding="utf-8")
     conan_home = tmp_path / "conan-home"
     fake_home = tmp_path / "home"
-    monkeypatch.setattr("livery.workshop.store_home", lambda: home)
+    monkeypatch.setattr("livery.workshop._tools.store_home", lambda: home)
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setattr(Path, "home", lambda: fake_home)
     monkeypatch.setenv("CONAN_HOME", str(conan_home))

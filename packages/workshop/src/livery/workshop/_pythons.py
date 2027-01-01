@@ -14,39 +14,13 @@ from pathlib import Path
 
 from livery.footman import fail, prog
 from livery.workshop._contract import load_contract, load_contract_unjudged
-from livery.workshop._toml import read_toml_section
-
-
-def scripts_dir(venv: Path) -> Path:
-    """Name *venv*'s executables directory: ``Scripts`` on Windows, ``bin`` elsewhere.
-
-    The running platform decides: a venv is used on the machine that
-    made it. Nothing is read from the disk, so the venv may not exist
-    yet.
-
-    Args:
-        venv: The venv's directory.
-
-    Returns:
-        The directory its interpreter and its console scripts are in.
-    """
-    return venv / ("Scripts" if sys.platform == "win32" else "bin")
-
-
-def venv_python(venv: Path) -> Path:
-    """Name *venv*'s interpreter on this platform.
-
-    ``python.exe`` in [livery.workshop.scripts_dir][] on Windows, and
-    ``python`` there elsewhere. Nothing is read from the disk, so the
-    venv may not exist yet.
-
-    Args:
-        venv: The venv's directory.
-
-    Returns:
-        The interpreter's path.
-    """
-    return scripts_dir(venv) / ("python.exe" if sys.platform == "win32" else "python")
+from livery.workshop_sdk import read_toml_file
+from livery.workshop_sdk import (
+    scripts_dir as scripts_dir,
+)
+from livery.workshop_sdk import (
+    venv_python as venv_python,
+)
 
 
 def runner_script(venv: Path) -> Path:
@@ -81,9 +55,7 @@ def python_floor(root: Path) -> str:
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
         return FLOOR_DEFAULT
-    spec = str(
-        read_toml_section(pyproject, "project.requires-python", default="") or ""
-    )
+    spec = str(read_toml_file(pyproject, "project.requires-python", default="") or "")
     match = re.search(r">=\s*(\d+\.\d+)", spec)
     return match.group(1) if match else FLOOR_DEFAULT
 

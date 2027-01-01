@@ -825,7 +825,7 @@ def _compose(
             )
         return parts[0][1]
     if kind == "tables":
-        from livery.workshop._toml import TOMLDecodeError, parse_toml_text
+        from livery.workshop_sdk import TOMLDecodeError, parse_toml_text
 
         kept: list[str] = []
         tail: list[str] = []

@@ -49,48 +49,36 @@ from livery.extensions.pytest._observer import (
     ensure_pth,
 )
 from livery.footman import fail
-from livery.workshop import (
+from livery.workshop_sdk import (
     HIDDEN_DISTS_VARIABLE,
-    PART_CONFIG,
-    PART_SOURCE,
-    PART_TEST_HARNESS,
-    PART_TESTS,
     TRIGGER_VARIABLE,
     WORKSPACE_TESTS,
     Footprint,
     Package,
-    PieceDigester,
     Query,
     RunContext,
     TOMLDecodeError,
-    answer,
-    bind_workshop_host,
-    build_repository_graph,
+    UnitResult,
+    ask,
+    ask_workspace,
     ci_run,
-    digest_piece,
     dir_listing_digest,
     discover_packages,
     effective_package_contract,
     extension_set,
-    inside,
-    installed_declaration,
-    node_id,
+    extension_tools,
+    harness_packages,
     package_directories,
     package_roots,
-    read_toml_section,
+    piece_digests,
+    read_toml_file,
+    reads_outside_reach,
     record_target_verdicts,
     scripts_dir,
+    tested_packages,
     tool_receipts,
     tracked_repo_paths,
-    workspace_piece_digesters,
     workspace_suite,
-)
-from livery.workshop_sdk import (
-    UnitResult,
-    is_host_bound,
-)
-from livery.workshop_sdk import (
-    answer as sdk_answer,
 )
 
 if TYPE_CHECKING:
@@ -124,12 +112,8 @@ def collect_engine_unit_results() -> Generator[list[UnitResult]]:
 
 
 def _host_unit_op(root: Path, op: str, payload: Mapping[str, Any] | None = None) -> Any:
-    """Ask the host for ``workshop.unit-ops:<op>``, binding *root*'s when none is."""
-    query = f"workshop.unit-ops:{op}"
-    if is_host_bound():
-        return sdk_answer(query, payload=payload)
-    with bind_workshop_host(root):
-        return sdk_answer(query, payload=payload)
+    """Ask the host to do *op* on the units of the workspace at *root*."""
+    return ask_workspace(f"unit-ops:{op}", root, **(payload or {}))
 
 
 #: Pytest exit code when no tests were collected for the file at this trigger.
@@ -562,7 +546,7 @@ def _item_coverage_core(version_info: tuple[int, ...] | None = None) -> str:
 def _read_pytest_config_table(root: Path) -> Mapping[str, Any]:
     """Read the root pytest TOML configuration table, or empty when absent."""
     try:
-        table = read_toml_section(root / "pytest.toml", "pytest")
+        table = read_toml_file(root / "pytest.toml", "pytest")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return {}
     return table if isinstance(table, Mapping) else {}
@@ -757,53 +741,37 @@ def runner_config_pieces(
     *,
     package: Package | None = None,
     reached_packages: Sequence[Package] = (),
-    digesters: Mapping[str, PieceDigester] = {},
 ) -> tuple[dict[tuple[str, str], str], tuple[str, ...]]:
     """Piece-scoped manifest digests governing a test item and its graph reach."""
-    pieces: dict[tuple[str, str], str] = {}
+    wanted: list[tuple[str, str]] = []
     absent: list[str] = []
-    root_wt = root / "workshop.toml"
-    if root_wt.is_file():
-        pieces[("workshop.toml", "workspace.package-roots")] = digest_piece(
-            root, "workshop.toml", "workspace.package-roots", digesters=digesters
-        )
+    if (root / "workshop.toml").is_file():
+        wanted.append(("workshop.toml", "workspace.package-roots"))
     else:
         absent.append("workshop.toml")
 
     owner_path = package.path if package is not None else ""
     if package is not None and owner_path != WORKSPACE_TESTS:
-        wt_rel = f"{owner_path}/workshop.toml"
-        if (root / wt_rel).is_file():
-            for piece_name in _OWNER_WORKSHOP_PIECES:
-                pieces[(wt_rel, piece_name)] = digest_piece(
-                    root, wt_rel, piece_name, digesters=digesters
-                )
-        else:
-            absent.append(wt_rel)
-        py_rel = f"{owner_path}/pyproject.toml"
-        if (root / py_rel).is_file():
-            for piece_name in _OWNER_PYPROJECT_PIECES:
-                pieces[(py_rel, piece_name)] = digest_piece(
-                    root, py_rel, piece_name, digesters=digesters
-                )
-        else:
-            absent.append(py_rel)
+        for manifest, pieces in (
+            (f"{owner_path}/workshop.toml", _OWNER_WORKSHOP_PIECES),
+            (f"{owner_path}/pyproject.toml", _OWNER_PYPROJECT_PIECES),
+        ):
+            if (root / manifest).is_file():
+                wanted.extend((manifest, piece) for piece in pieces)
+            else:
+                absent.append(manifest)
 
     for dep in reached_packages:
         if dep.path in (owner_path, WORKSPACE_TESTS):
             continue
-        dep_wt = f"{dep.path}/workshop.toml"
-        if (root / dep_wt).is_file():
-            pieces[(dep_wt, "depends")] = digest_piece(
-                root, dep_wt, "depends", digesters=digesters
-            )
-        dep_py = f"{dep.path}/pyproject.toml"
-        if (root / dep_py).is_file():
-            for piece_name in _DEP_PYPROJECT_PIECES:
-                pieces[(dep_py, piece_name)] = digest_piece(
-                    root, dep_py, piece_name, digesters=digesters
-                )
-    return pieces, tuple(sorted(set(absent)))
+        for manifest, pieces in (
+            (f"{dep.path}/workshop.toml", ("depends",)),
+            (f"{dep.path}/pyproject.toml", _DEP_PYPROJECT_PIECES),
+        ):
+            if (root / manifest).is_file():
+                wanted.extend((manifest, piece) for piece in pieces)
+    digests = piece_digests(root, wanted) if wanted else {}
+    return digests, tuple(sorted(set(absent)))
 
 
 def declared_test_reads(
@@ -836,9 +804,7 @@ def declared_test_reads(
             if not parent_dir.is_dir():
                 absent.add(parent_rel)
                 continue
-            dirs[parent_rel] = dir_listing_digest(
-                root, parent_rel, tracked=tracked_files
-            )
+            dirs[parent_rel] = dir_listing_digest(root, parent_rel)
             glob_matches = set(base_dir.glob(sub))
             if parts[-1] == "**":
                 # Python 3.11 and 3.12 Path.glob("dir/**") yield directories
@@ -856,7 +822,7 @@ def declared_test_reads(
                 if matched.is_file():
                     present[m_rel] = _file_sha256(matched)
                 else:
-                    dirs[m_rel] = dir_listing_digest(root, m_rel, tracked=tracked_files)
+                    dirs[m_rel] = dir_listing_digest(root, m_rel)
             continue
 
         target = base_dir / sub
@@ -864,7 +830,7 @@ def declared_test_reads(
         if target.is_file():
             present[rel] = _file_sha256(target)
         elif target.is_dir():
-            dirs[rel] = dir_listing_digest(root, rel, tracked=tracked_files)
+            dirs[rel] = dir_listing_digest(root, rel)
             for child in sorted(target.rglob("*"), key=lambda p: p.as_posix()):
                 if child.is_file():
                     c_rel = child.relative_to(root).as_posix()
@@ -886,7 +852,7 @@ def _extension_test_reads(root: Path, package: Package) -> tuple[str, ...]:
     """Extra read-set patterns listed extensions contribute for *package*."""
     if not (root / "workshop.toml").is_file():
         return ()
-    providers = answer(root, EXTRA_TEST_READS)
+    providers = ask(root, EXTRA_TEST_READS)
     if not providers:
         return ()
     patterns: list[str] = []
@@ -905,20 +871,13 @@ def _merge_extra_reads(
     package: Package | None = None,
     packages: Sequence[Package] | None = None,
     reached_packages: Sequence[Package] = (),
-    digesters: Mapping[str, PieceDigester] | None = None,
     fallback_mode: str = "closure",
     fallback_cache: dict[str, str] | None = None,
 ) -> Footprint:
     """Combine hook-observed *raw* reads with runner configs and ``[tests] reads``."""
     cfg_files, cfg_absent = runner_config_reads(root, item, package=package)
-    resolved_digesters = (
-        digesters if digesters is not None else workspace_piece_digesters(root)
-    )
     cfg_pieces, cfg_piece_absent = runner_config_pieces(
-        root,
-        package=package,
-        reached_packages=reached_packages,
-        digesters=resolved_digesters,
+        root, package=package, reached_packages=reached_packages
     )
     patterns: tuple[str, ...] = ()
     if package is not None:
@@ -1021,7 +980,7 @@ def _resolve_item_timeout(
                     )
                 return raw_pkg
         try:
-            raw_root = read_toml_section(root / "workshop.toml", "tests.item-timeout")
+            raw_root = read_toml_file(root / "workshop.toml", "tests.item-timeout")
         except (OSError, TOMLDecodeError, UnicodeDecodeError):
             raw_root = None
         if raw_root is not None:
@@ -1181,7 +1140,7 @@ def _toml_toolroom_requires(contract_path: Path) -> set[str]:
     if not contract_path.is_file():
         return set()
     try:
-        raw = read_toml_section(contract_path, "toolroom.requires")
+        raw = read_toml_file(contract_path, "toolroom.requires")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return set()
     if not isinstance(raw, list):
@@ -1217,7 +1176,7 @@ def _declared_tool_reach_for_package(
                 allowed.update(_toml_toolroom_requires(ext_toml))
                 exts.add(ext_toml.parent.name.replace("_", "-"))
     raw_index = (
-        read_toml_section(root / "workshop.toml", "toolroom.index")
+        read_toml_file(root / "workshop.toml", "toolroom.index")
         if (root / "workshop.toml").is_file()
         else None
     )
@@ -1239,7 +1198,7 @@ def _declared_tool_reach_for_package(
                 )
     if package is None or package.path == WORKSPACE_TESTS:
         raw_root_exts = (
-            read_toml_section(root / "workshop.toml", "workspace.extensions")
+            read_toml_file(root / "workshop.toml", "workspace.extensions")
             if (root / "workshop.toml").is_file()
             else None
         )
@@ -1249,29 +1208,9 @@ def _declared_tool_reach_for_package(
                     exts.add(entry)
                 elif isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
                     exts.add(str(entry["name"]))
-    visited_exts: set[str] = set()
-    stack = list(exts)
-    while stack:
-        ext_name = stack.pop()
-        if not ext_name or ext_name in visited_exts:
-            continue
-        visited_exts.add(ext_name)
-        decl = installed_declaration(ext_name)
-        if decl is None:
-            continue
-        stack.extend(decl.requires)
-        for req in decl.tools:
-            if name := _strip_req_name(req):
-                allowed.add(name)
-        for step_records in decl.phases.values():
-            for rec in step_records:
-                for req in rec.tools:
-                    if name := _strip_req_name(req):
-                        allowed.add(name)
-        for target_reqs in decl.target_tools.values():
-            for req in target_reqs:
-                if name := _strip_req_name(req):
-                    allowed.add(name)
+    allowed.update(
+        name for spec in extension_tools(exts) if (name := _strip_req_name(spec))
+    )
     return frozenset(allowed)
 
 
@@ -1368,10 +1307,11 @@ class _ToolReachPolicy:
                 toolroom_bin = rec_root / ".toolroom" / "bin"
                 for r_name, receipt in receipts.items():
                     norm_tool = r_name.lower().replace("-", "_")
-                    for ep in receipt.entry_points:
+                    tool_dir = str(receipt["tool_dir"])
+                    for ep in receipt["entry_points"]:
                         for ep_cand in (
                             toolroom_bin / ep,
-                            Path(receipt.tool_dir) / ep if receipt.tool_dir else None,
+                            Path(tool_dir) / ep if tool_dir else None,
                         ):
                             if ep_cand is not None:
                                 ep_str = str(ep_cand)
@@ -1381,22 +1321,20 @@ class _ToolReachPolicy:
                                 exact[os.path.normcase(os.path.realpath(ep_str))] = (
                                     norm_tool
                                 )
-                    if receipt.tool_dir:
-                        td_raw = os.fspath(receipt.tool_dir)
-                        for td in (os.path.abspath(td_raw), os.path.realpath(td_raw)):
+                    if tool_dir:
+                        for td in (
+                            os.path.abspath(tool_dir),
+                            os.path.realpath(tool_dir),
+                        ):
                             prefixes.append((os.path.normcase(td), norm_tool))
                             install_root = _tool_install_root(td, norm_tool)
                             if install_root is not None:
                                 prefixes.append(
                                     (os.path.normcase(install_root), norm_tool)
                                 )
-                    stamp = getattr(receipt, "stamp", None)
-                    stamp_path: object = (
-                        getattr(stamp, "path", "") if stamp is not None else ""
-                    )
-                    if isinstance(stamp_path, (str, os.PathLike)) and stamp_path:
-                        sp_raw = os.fspath(stamp_path)
-                        for sp in (os.path.abspath(sp_raw), os.path.realpath(sp_raw)):
+                    stamp = str(receipt["stamp"])
+                    if stamp:
+                        for sp in (os.path.abspath(stamp), os.path.realpath(stamp)):
                             exact[os.path.normcase(sp)] = norm_tool
                             install_root = _tool_install_root(sp, norm_tool)
                             if install_root is not None:
@@ -1546,13 +1484,11 @@ def _run_one_item(
     package: Package | None = None,
     packages: Sequence[Package] | None = None,
     reached_packages: Sequence[Package] = (),
-    digesters: Mapping[str, PieceDigester] | None = None,
     precomputed_roots: tuple[str, ...] | None = None,
     precomputed_sys_paths: tuple[str, ...] | None = None,
     allowed_repo_prefixes: tuple[str, ...] | None = None,
     hidden_dists: str = "",
-    reach_graph: Any = None,
-    unit_reach: frozenset[str] | None = None,
+    check_reach: bool = False,
     fallback_mode: str = "closure",
     fallback_cache: dict[str, str] | None = None,
     hash_seed: str | None = None,
@@ -1702,7 +1638,7 @@ def _run_one_item(
             duration=elapsed,
         )
 
-    raw = collect_raw_reads(obs_out, root, item, digesters=digesters)
+    raw = collect_raw_reads(obs_out, root, item)
     read_set = _merge_extra_reads(
         raw,
         root,
@@ -1710,7 +1646,6 @@ def _run_one_item(
         package=package,
         packages=packages,
         reached_packages=reached_packages,
-        digesters=digesters,
         fallback_mode=fallback_mode,
         fallback_cache=fallback_cache,
     )
@@ -1727,18 +1662,13 @@ def _run_one_item(
             "untracked paths in the checkout; write under pytest's `tmp_path` "
             "fixture instead."
         )
-    if reach_graph is not None and unit_reach is not None:
-        ok, violations = inside(read_set, unit_reach, reach_graph.locate)
-        if not ok:
+    if check_reach:
+        owner_label = package.path if package is not None else WORKSPACE_TESTS
+        outside = reads_outside_reach(root, owner_label, read_set)
+        if outside:
             listed = "\n".join(
-                f"  - {path} (owner:"
-                f" {reach_graph.locate(path) or '<outside package graph>'})"
-                for path in violations
-            )
-            owner_label = (
-                package.path
-                if package is not None and package.path != WORKSPACE_TESTS
-                else WORKSPACE_TESTS
+                f"  - {path} (owner: {owner or '<outside package graph>'})"
+                for path, owner in outside.items()
             )
             fix_hint = (
                 f"Declare the missing dependency in `{owner_label}/pyproject.toml` "
@@ -2040,7 +1970,6 @@ def run_items(
     )
 
     fallback_cache: dict[str, str] = {}
-    digesters = workspace_piece_digesters(root)
     member_pkgs = tuple(pkg for pkg in packages if pkg.path != WORKSPACE_TESTS)
     pkg_roots: tuple[str, ...] | None = None
     all_sys_paths: tuple[str, ...] | None = None
@@ -2048,11 +1977,9 @@ def run_items(
     sys_paths_by_owner: dict[str, tuple[str, ...]] = {}
     allowed_prefixes_by_owner: dict[str, tuple[str, ...]] = {}
     hidden_dists_by_owner: dict[str, str] = {}
-    unit_reach_by_owner: dict[str, frozenset[str] | None] = {}
     allowed_tools_by_owner: dict[str, frozenset[str]] = {}
     tool_policy = _ToolReachPolicy.build(root, base_env)
-    full_graph: Any = None
-    workspace_reach: frozenset[str] | None = None
+    check_reach = (root / "workshop.toml").is_file() and bool(member_pkgs)
     if (root / "workshop.toml").is_file():
         try:
             pkg_roots = package_roots(root)
@@ -2066,51 +1993,14 @@ def run_items(
         )
     except (ValueError, OSError):
         all_sys_paths = None
-    if (root / "workshop.toml").is_file() and member_pkgs:
-        by_path = {pkg.path: pkg for pkg in member_pkgs}
-        full_graph = build_repository_graph(root, member_pkgs)
-        reach_info = cast(
-            "dict[str, Any]",
-            _host_unit_op(root, "unit-reach"),
-        )
-        raw_ws_reach = reach_info.get("workspace_reach")
-        workspace_reach = (
-            frozenset(str(x) for x in raw_ws_reach)
-            if isinstance(raw_ws_reach, list)
-            else full_graph.nodes
-        )
-        raw_reach_by_owner = reach_info.get("by_owner")
-        reach_map = (
-            raw_reach_by_owner if isinstance(raw_reach_by_owner, Mapping) else {}
-        )
-        harness_suffix = f":{PART_TEST_HARNESS}"
-        harness_owner_paths = {
-            edge.target[: -len(harness_suffix)]
-            for edge in full_graph.edges
-            if edge.target.endswith(harness_suffix)
-        }
+    if check_reach:
+        with_harness = harness_packages(root)
         harness_dirs = tuple(
-            str(p.directory.resolve())
-            for p in member_pkgs
-            if p.path in harness_owner_paths
+            str(p.directory.resolve()) for p in member_pkgs if p.path in with_harness
         )
-        graph = build_repository_graph(root, member_pkgs, harness_map={})
-        allowed_parts = (PART_TESTS, PART_SOURCE, PART_CONFIG)
+        tested = tested_packages(root, [pkg.path for pkg in member_pkgs])
         for pkg in member_pkgs:
-            reached_nodes = graph.reach(node_id(pkg.path, PART_TESTS), purpose="test")
-            reached_owners = {pkg.path}
-            for nid in reached_nodes:
-                owner, sep, part = nid.rpartition(":")
-                if not sep or owner == "." or part not in allowed_parts:
-                    continue
-                pkg_owner = owner
-                if pkg_owner not in by_path:
-                    while "/" in pkg_owner:
-                        pkg_owner = pkg_owner.rsplit("/", 1)[0]
-                        if pkg_owner in by_path:
-                            break
-                if pkg_owner in by_path:
-                    reached_owners.add(pkg_owner)
+            reached_owners = frozenset((pkg.path, *tested[pkg.path]))
             ordered_reached = tuple(p for p in member_pkgs if p.path in reached_owners)
             reached_by_owner[pkg.path] = ordered_reached
             sys_paths_by_owner[pkg.path] = tuple(
@@ -2134,12 +2024,6 @@ def run_items(
                 }
             )
             hidden_dists_by_owner[pkg.path] = ",".join(hidden_names)
-            owner_reach_list = reach_map.get(pkg.path)
-            unit_reach_by_owner[pkg.path] = (
-                frozenset(str(x) for x in owner_reach_list)
-                if isinstance(owner_reach_list, list)
-                else workspace_reach
-            )
             allowed_tools_by_owner[pkg.path] = _declared_tool_reach_for_package(
                 root, pkg, ordered_reached
             )
@@ -2172,15 +2056,13 @@ def run_items(
                     package=owner_pkg,
                     packages=packages,
                     reached_packages=reached_by_owner.get(owner_path, ()),
-                    digesters=digesters,
                     precomputed_roots=pkg_roots,
                     precomputed_sys_paths=sys_paths_by_owner.get(
                         owner_path, all_sys_paths
                     ),
                     allowed_repo_prefixes=allowed_prefixes_by_owner.get(owner_path),
                     hidden_dists=hidden_dists_by_owner.get(owner_path, ""),
-                    reach_graph=full_graph,
-                    unit_reach=unit_reach_by_owner.get(owner_path, workspace_reach),
+                    check_reach=check_reach,
                     fallback_mode=fallback_mode,
                     fallback_cache=fallback_cache,
                     hash_seed=seed,
@@ -2220,15 +2102,13 @@ def run_items(
                         package=owner_pkg,
                         packages=packages,
                         reached_packages=reached_by_owner.get(owner_path, ()),
-                        digesters=digesters,
                         precomputed_roots=pkg_roots,
                         precomputed_sys_paths=sys_paths_by_owner.get(
                             owner_path, all_sys_paths
                         ),
                         allowed_repo_prefixes=allowed_prefixes_by_owner.get(owner_path),
                         hidden_dists=hidden_dists_by_owner.get(owner_path, ""),
-                        reach_graph=full_graph,
-                        unit_reach=unit_reach_by_owner.get(owner_path, workspace_reach),
+                        check_reach=check_reach,
                         fallback_mode=fallback_mode,
                         fallback_cache=fallback_cache,
                         hash_seed=seed,
@@ -2247,7 +2127,14 @@ def run_items(
                 future_to_idx: dict[
                     Future[tuple[int, int, ItemOutcome, Path | None]], int
                 ] = {
-                    pool.submit(_run_slotted, idx, item, rep, seed): idx
+                    pool.submit(
+                        contextvars.copy_context().run,
+                        _run_slotted,
+                        idx,
+                        item,
+                        rep,
+                        seed,
+                    ): idx
                     for idx, item, rep, seed in jobs
                 }
                 for future in as_completed(future_to_idx):

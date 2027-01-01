@@ -54,7 +54,7 @@ def test_an_unknown_kind_refuses_naming_the_vocabulary(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     with pytest.raises(_FAILURES, match="conan, container, python"):
         resolve_registry(root, "npm")
-    from livery.workshop import registry
+    from livery.workshop._registries import registry
 
     with pytest.raises(_FAILURES, match="conan, container, python"):
         registry(root, "npm")
@@ -488,7 +488,7 @@ def test_custom_extension_registry_and_forge_source_policy_fail_closed(
 def test_a_table_that_is_not_a_registry_target_refuses_naming_what_it_takes(
     table: dict[str, object], refusal: str
 ) -> None:
-    from livery.workshop import RegistryTarget as PublicTarget
+    from livery.workshop_sdk import RegistryTarget as PublicTarget
 
     with pytest.raises(ValueError) as refused:
         PublicTarget.from_table(table)
@@ -504,8 +504,8 @@ def test_a_refused_token_names_its_type_and_never_its_value() -> None:
 
 
 def test_the_table_the_engine_writes_reads_back_as_its_target() -> None:
-    from livery.workshop import RegistryTarget as PublicTarget
     from livery.workshop._registries import target_table
+    from livery.workshop_sdk import RegistryTarget as PublicTarget
 
     assert PublicTarget is RegistryTarget
     target = RegistryTarget(

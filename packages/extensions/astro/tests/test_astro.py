@@ -593,7 +593,8 @@ def test_manifest_edges_extracts_file_workspace_and_semver_deps(
     import json
 
     from livery.extensions.astro._answers import manifest_edges
-    from livery.workshop import ManifestEdge, discover_packages
+    from livery.workshop import discover_packages
+    from livery.workshop_sdk import ManifestEdge
 
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "astro-ws"\nextensions = ["astro"]\n',
@@ -642,9 +643,10 @@ def test_astro_manifest_edges_edge_cases(
     import json
 
     from livery.extensions.astro._answers import _read_package_json_rel, manifest_edges
-    from livery.workshop import ManifestEdge, Package
+    from livery.workshop import Package
     from livery.workshop._queries import GRAPH_MANIFEST_EDGES
     from livery.workshop._queries import answer as ws_answer
+    from livery.workshop_sdk import ManifestEdge
 
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "astro-ws"\nextensions = ["astro"]\n',

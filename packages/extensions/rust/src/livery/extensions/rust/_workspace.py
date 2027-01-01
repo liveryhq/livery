@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from livery.workshop import (
+from livery.workshop_sdk import (
     TOMLDecodeError,
     discover_packages,
     extension_set,
@@ -19,7 +19,7 @@ from livery.workshop import (
 )
 
 if TYPE_CHECKING:
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
 #: Extension name listed on Rust workspace members.
 EXTENSION = "rust"
@@ -115,7 +115,7 @@ def _any_member_inherits_workspace_lints(root: Path, members: Sequence[str]) -> 
 
 def render_workspace_cargo_toml(root: Path) -> str:
     """Render root ``Cargo.toml`` across ``[workspace] package-roots``."""
-    from livery.workshop import generated_header
+    from livery.workshop_sdk import generated_header
 
     members = discover_cargo_members(root)
     header = generated_header("#")
@@ -231,7 +231,7 @@ def _committed_cargo_registries(root: Path) -> tuple[tuple[str, str], ...]:
 
 def render_cargo_config(root: Path) -> str:
     """Render ``.cargo/config.toml`` preserving its repository-owned region."""
-    from livery.workshop import generated_header
+    from livery.workshop_sdk import generated_header
 
     header = generated_header("#")
     entries = _committed_cargo_registries(root)

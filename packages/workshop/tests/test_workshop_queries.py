@@ -8,11 +8,8 @@ from pathlib import Path
 import pytest
 
 from livery.workshop import (
-    COMPILE_COMMANDS,
     CURRENT_VERSION,
     JOB_BUILT_MEMBERS,
-    PUBLIC_MODULES,
-    Query,
     _extensions,
     _queries,
     answer,
@@ -20,8 +17,10 @@ from livery.workshop import (
 from livery.workshop._declaration import DeclarationError, DeclaredValue
 from livery.workshop._packages import Package
 from livery.workshop._queries import (
+    COMPILE_COMMANDS,
     EDITOR_EXTENSIONS,
     EXECUTABLES,
+    PUBLIC_MODULES,
     REQUIREMENTS,
     VERSION_FILES,
     QueryError,
@@ -31,6 +30,7 @@ from livery.workshop._queries import (
     workspace_answers,
 )
 from livery.workshop._release_notes import RELEASE_NOTES, release_notes
+from livery.workshop_sdk import Query
 from workshop_extension_fakes import (
     fake_extensions,
     fake_steps,

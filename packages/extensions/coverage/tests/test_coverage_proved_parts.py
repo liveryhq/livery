@@ -10,6 +10,9 @@ from typing import Any
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import fold, part, stored_unit
 from extensions_coverage_seeds import (  # noqa: F401
     Seeds,
@@ -23,12 +26,12 @@ from livery.extensions.coverage import _leg as coverage_leg
 from livery.extensions.coverage import _record as coverage_record
 from livery.extensions.coverage import _union as coverage_union
 from livery.extensions.coverage._format import FORMAT
-from livery.workshop import LegScope, Package, _ci_context, _proved, _steps
+from livery.workshop import _ci_context, _proved, _steps
 from livery.workshop._footprint import file_digest
-from livery.workshop._packages import Edge
 from livery.workshop._phases import PhaseContext
 from livery.workshop._proved import proved_unit_keys
 from livery.workshop._scope import VERIFIED
+from livery.workshop_sdk import Edge, LegScope, Package
 
 UBUNTU = "test-ubuntu-latest-3.14"
 MACOS = "test-macos-latest-3.14"
@@ -487,10 +490,11 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
 ) -> None:
     """Narrowed selection=on run carries proved item parts and matches full coverage."""
     from livery.extensions.coverage import _parts as coverage_parts
-    from livery.workshop import WORKSPACE_TESTS, Shard, answer
+    from livery.workshop import answer
     from livery.workshop._proved import clear_ran_items, record_ran_items
     from livery.workshop._scope import FULL
     from livery.workshop._shard import leave_shard
+    from livery.workshop_sdk import WORKSPACE_TESTS, Shard
 
     base, item_one, item_two = _selection_on_base(work)
     packages = (base,)
@@ -526,7 +530,7 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
             return {"arcs": _FakeMeasurer(calls)}
         return orig_answer(target, query)
 
-    monkeypatch.setattr(coverage_parts, "answer", _fake_answer)
+    monkeypatch.setattr(coverage_parts, "ask", _fake_answer)
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
 
     # Verify expand_units deduplication, empty fallback, request_for, and sharding.
@@ -874,7 +878,7 @@ def test_unrecorded_item_reuses_coverage_while_its_closure_is_unchanged(
     """An unrecorded item stays skipped while its fallback fingerprint holds."""
     from datetime import UTC, datetime, timedelta
 
-    from livery.workshop import ItemReadSet
+    from livery.workshop._footprint import ItemReadSet
     from livery.workshop._proved import unrecorded_fallback_fingerprint
 
     base, item_one, item_two = _selection_on_base(work)
@@ -1104,7 +1108,8 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
         row_name,
         unit_fields,
     )
-    from livery.workshop import ItemReadSet, answer, state_store
+    from livery.workshop import answer, state_store
+    from livery.workshop._footprint import ItemReadSet
     from livery.workshop._proved import clear_ran_items, record_ran_items
     from livery.workshop._scope import AFFECTED, FULL
 
@@ -1161,7 +1166,7 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
             return {"arcs": _FakeMeasurer()}
         return orig_answer(target, query)
 
-    monkeypatch.setattr(coverage_parts, "answer", _fake_answer)
+    monkeypatch.setattr(coverage_parts, "ask", _fake_answer)
 
     # 1. Seed proved/main/<leg> vouching for both base items before checkout_time.
     when_before = (datetime.now(UTC) - timedelta(minutes=10)).isoformat(
@@ -1389,7 +1394,7 @@ def test_item_observations_join_the_leg_spool_beside_unit_observations(
     import json
 
     from livery.workshop import _metrics
-    from livery.workshop._ci_context import TRIGGER_VARIABLE
+    from livery.workshop_sdk import TRIGGER_VARIABLE
 
     run = _ci_context.RunContext(
         "gitea",
@@ -1443,7 +1448,7 @@ def test_every_shard_selects_the_same_items_though_main_moves_mid_run(
     """Every shard selects the same items though main moves while the run is going."""
     from datetime import UTC, datetime, timedelta
 
-    from livery.workshop import ItemReadSet
+    from livery.workshop._footprint import ItemReadSet
 
     base, item_one, item_two = _selection_on_base(work)
     packages = (base,)
@@ -1758,7 +1763,7 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
             return {"arcs": _RefusingArcs()}
         return orig_answer(target, query)
 
-    monkeypatch.setattr(coverage_parts, "answer", _fake_answer)
+    monkeypatch.setattr(coverage_parts, "ask", _fake_answer)
 
     # Write native part left by test.nextest for core-rs; leave zero .coverage.* files.
     native_dir = work / coverage_parts.PARTS / "llvm-cov"
@@ -1817,8 +1822,9 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     # conflict between shards.
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard, _metrics
+    from livery.workshop import _metrics
     from livery.workshop._shard import leave_shard
+    from livery.workshop_sdk import Shard
 
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
     clear_ran_items(work)

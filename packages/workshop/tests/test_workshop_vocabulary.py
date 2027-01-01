@@ -55,7 +55,6 @@ RUNTIME: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "the root project file the engine composes",
     ),
-    ("_pythons", "python"): (1, "the venv's interpreter"),
     ("_reconcile", "pyproject.toml"): (2, "the uv workspace the venv follows"),
     ("_speed", "python"): (1, "a runner's interpreter version"),
     ("_steps", "pyproject.toml"): (

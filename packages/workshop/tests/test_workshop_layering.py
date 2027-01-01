@@ -469,7 +469,8 @@ def test_a_reference_guarded_by_try_except_is_accounted_for(
 def test_neighbours_own_no_name_for_a_member_whose_set_answers_no_root(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop import Neighbours, neighbours
+    from livery.workshop._packages import neighbours
+    from livery.workshop_sdk import Neighbours
 
     plain = Package(
         directory=tmp_path / "packages" / "plain",
@@ -487,7 +488,7 @@ def test_neighbours_own_no_name_for_a_member_whose_set_answers_no_root(
 def test_neighbours_give_a_name_to_the_member_with_the_longest_root(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop import neighbours
+    from livery.workshop._packages import neighbours
 
     skip_unless_installed("python")
     _package(tmp_path, "space")
@@ -508,7 +509,7 @@ def test_neighbours_give_a_name_to_the_member_with_the_longest_root(
 
 
 def test_a_source_record_takes_no_module_no_reference_and_nothing_accounted() -> None:
-    from livery.workshop import ReferencedName, SourceReferences
+    from livery.workshop_sdk import ReferencedName, SourceReferences
 
     record = SourceReferences("packages/core/tests/test_x.py")
     assert (record.module, record.references, record.accounted) == ("", (), ())

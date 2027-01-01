@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from livery.extensions.docs._contract import docs_table, project_name
-from livery.workshop import shipped_content
+from livery.workshop_sdk import shipped_content
 
 #: Where the build stages the extensions' site assets, relative to the
 #: docs tree, one directory per extension: machine territory, rebuilt
@@ -79,7 +79,7 @@ def overrides_template(root: Path) -> str:
     """
     # Imported here: the module that serves the header registers the
     # base's provenance verbs, which the docs plugin's tasks must not carry.
-    from livery.workshop import generated_header
+    from livery.workshop_sdk import generated_header
 
     header = "".join(
         "  " + line.removeprefix("# ") + "\n"

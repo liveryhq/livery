@@ -15,13 +15,19 @@ import pytest
 
 import livery.extensions.rust as rust
 import livery.footman as footman
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
+from extensions_rust_host import (
+    run_step,
+)
 from livery.extensions.rust import _cache, _splitter, _targets, _toolchain
 from livery.footman import Failed
-from livery.workshop import (
+from livery.workshop._graph import build_repository_graph
+from livery.workshop_sdk import (
     PART_BENCHES,
     PART_TESTS,
     Package,
-    build_repository_graph,
     node_id,
 )
 
@@ -975,12 +981,12 @@ def test_targets_cache_steps_and_toolchain_edge_branches(
         '[workspace]\nname = "tc"\nextensions = ["rust"]\n', encoding="utf-8"
     )
     monkeypatch.setattr(
-        _toolchain, "load_contract", lambda _p: {"toolchain": {"rust": "nope"}}
+        _toolchain, "read_contract", lambda _p: {"toolchain": {"rust": "nope"}}
     )
     assert _toolchain.declared_unstable_cargo_flags(cfg_ws) == ()
     monkeypatch.setattr(
         _toolchain,
-        "load_contract",
+        "read_contract",
         lambda _p: {"toolchain": {"rust": {"unstable-cargo-flags": "nope"}}},
     )
     assert _toolchain.declared_unstable_cargo_flags(cfg_ws) == ()
@@ -1020,15 +1026,18 @@ def test_targets_cache_steps_and_toolchain_edge_branches(
     monkeypatch.setattr(
         _splitter, "verify_split_object_equivalence", lambda _r: called.append(True)
     )
-    from livery.workshop import TRIGGER_VARIABLE
+    from livery.workshop_sdk import (
+        TRIGGER_VARIABLE,
+    )
 
     monkeypatch.setenv(TRIGGER_VARIABLE, "audit")
-    _steps.build_cargo(
+    run_step(
         PhaseContext(
             root=bare,
             packages=(pkg_b,),
             arguments=(),
-        )
+        ),
+        _steps.build_cargo,
     )
     assert called == [True]
 

@@ -10,6 +10,7 @@ module it ships.
 from __future__ import annotations
 
 import importlib.metadata
+import inspect
 import os
 import re
 import subprocess
@@ -18,6 +19,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from extensions_python_workspace import (
     root_contract,
     skip_unless_installed,
@@ -28,10 +32,17 @@ from livery.extensions.python._backend import (
     module_docs_dir,
 )
 from livery.footman import Failed
-from livery.workshop import discover_packages, venv_python
+from livery.workshop import discover_packages
 from livery.workshop.testing import CLAUSES, Clause
+from livery.workshop_sdk import RunContext, venv_python
 
 _FAILURES = (SystemExit, Failed)
+
+
+#: A run of the gate outside any leg.
+CI_RUN = RunContext(
+    forge="github", run_id="1", event="push", ref="refs/heads/main", head_sha="a" * 40
+)
 
 
 def _mount(root: Path) -> tuple[str, ...]:
@@ -93,7 +104,7 @@ def test_its_own_distribution_ships_python_and_the_workshop_wheel_none() -> None
     assert [entry for entry in theirs if entry.group == "workshop.extensions"] == []
     shipped = shipping_distribution("livery.extensions.python")
     assert shipped is not None and shipped.name == "livery-extensions-python"
-    # At runtime it requires the base, footman, the forge's index probe
+    # At runtime it requires the SDK, footman, the forge's index probe
     # and the toolroom's tools, and nothing else, each at a floor.
     required = [
         line
@@ -103,9 +114,8 @@ def test_its_own_distribution_ships_python_and_the_workshop_wheel_none() -> None
     assert sorted(_floor_cut(line) for line in required) == [
         "livery-footman>=<floor>",
         "livery-forge>=<floor>",
-        "livery-toolroom>=<floor>",
         "livery-tools>=<floor>",
-        "livery-workshop>=<floor>",
+        "livery-workshop-sdk>=<floor>",
     ]
     declared = declaration("python")
     assert declared is not None
@@ -156,7 +166,9 @@ def test_python_s_build_refuses_a_platform_wheel(
     import livery.tools as toolroom
     from livery.extensions.python import _backend
     from livery.footman import Failed
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     directory = tmp_path / "packages" / "core"
     directory.mkdir(parents=True)
@@ -199,7 +211,12 @@ def test_python_answers_its_runners_while_pytest_is_listed_and_a_package_holds_i
 ) -> None:
     """Pytest's steps ask for the functions that run the suites and the examples."""
     from livery.extensions.python import _backend
-    from livery.workshop import Query, answer
+    from livery.workshop import (
+        answer,
+    )
+    from livery.workshop_sdk import (
+        Query,
+    )
 
     skip_unless_installed("pytest")
 
@@ -215,16 +232,24 @@ def test_python_answers_its_runners_while_pytest_is_listed_and_a_package_holds_i
     assert answer(tmp_path, examples) is None
     # Listed together, pytest is answered.
     root_contract(tmp_path, '["pytest", "python"]')
-    assert answer(tmp_path, suites) is _backend.run_test
-    assert answer(tmp_path, examples) is _backend.run_examples
+    for query, runner in (
+        (suites, _backend.run_test),
+        (examples, _backend.run_examples),
+    ):
+        answered = answer(tmp_path, query)
+        assert callable(answered)
+        assert inspect.unwrap(answered) is runner
 
 
 def test_the_answer_marks_each_reference_lazy_guarded_or_made_at_import_time(
     tmp_path: Path,
 ) -> None:
     from livery.extensions.python._backend import references
-    from livery.workshop import ReferencedName, SourceReferences
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+        ReferencedName,
+        SourceReferences,
+    )
 
     directory = tmp_path / "packages" / "core"
     source = directory / "src" / "acme" / "core" / "__init__.py"
@@ -286,8 +311,10 @@ def test_a_package_without_a_manifest_requires_nothing_and_its_sources_answer(
     tmp_path: Path,
 ) -> None:
     from livery.extensions.python import _backend
-    from livery.workshop import ReferencedName
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+        ReferencedName,
+    )
 
     directory = tmp_path / "packages" / "core"
     module = directory / "src" / "acme" / "core"
@@ -354,8 +381,10 @@ def test_the_python_steps_stamp_and_publish_as_its_code_does(
 
     from livery.extensions.python import _backend
     from livery.workshop import _lifecycle
-    from livery.workshop._packages import Package
-    from livery.workshop._registries import RegistryTarget
+    from livery.workshop_sdk import (
+        Package,
+        RegistryTarget,
+    )
 
     def _member(name: str) -> Path:
         directory = tmp_path / name
@@ -405,7 +434,9 @@ def test_the_stamp_refuses_a_manifest_without_a_version_and_rewrites_no_current_
     tmp_path: Path,
 ) -> None:
     from livery.workshop import _lifecycle
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     directory = tmp_path / "packages" / "core"
     module = directory / "src" / "acme" / "core"
@@ -444,7 +475,9 @@ def test_the_stamp_names_a_module_with_forward_slashes_from_a_windows_path(
     # Manifest-only stamping writes pyproject.toml alone and never rewrites
     # any __init__.py module.
     from livery.extensions.python import _backend
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     directory = tmp_path / "packages" / "core"
     module = directory / "src" / "acme" / "core"
@@ -472,7 +505,9 @@ def test_publish_refuses_without_an_upload_address(tmp_path: Path) -> None:
     # publish address must die loudly before any upload, teaching
     # the declaration that fixes it.
     from livery.extensions.python._backend import publish_wheels
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     package = Package(
         directory=tmp_path,
@@ -501,7 +536,9 @@ def test_an_empty_publish_token_variable_never_reaches_uv(
 
     import livery.tools as tools
     from livery.extensions.python._backend import publish_wheels
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     package = Package(
         directory=tmp_path,
@@ -561,7 +598,9 @@ def test_every_index_wording_of_a_duplicate_upload_is_walked_past(
 
     import livery.tools as tools
     from livery.extensions.python._backend import publish_wheels
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     package = Package(
         directory=tmp_path,
@@ -601,7 +640,9 @@ def test_the_python_isolated_test_runs_the_release_leg(
 ) -> None:
     """One package through the test phase's isolated side: the extension's step."""
     from livery.workshop import _lifecycle, _steps
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     legs: list[tuple[str, str, tuple[Path, ...]]] = []
 
@@ -639,7 +680,9 @@ def test_the_python_isolated_test_runs_the_release_leg(
 
 
 def _verified_package(directory: Path) -> object:
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     return Package(
         directory=directory,
@@ -652,7 +695,9 @@ def _verified_package(directory: Path) -> object:
 
 def test_a_tree_without_a_package_refuses_to_verify(tmp_path: Path) -> None:
     from livery.extensions.python import _verify
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     (tmp_path / "src" / "empty").mkdir(parents=True)
     package = _verified_package(tmp_path)
@@ -667,7 +712,9 @@ def test_a_namespace_rooted_package_verifies_the_module_it_declares(
     # Three levels of namespace and no __init__.py: what an extension's
     # wheel ships, named by its build backend's module-name.
     from livery.extensions.python import _verify
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     (tmp_path / "src" / "acme" / "extensions" / "lint").mkdir(parents=True)
     (tmp_path / "pyproject.toml").write_text(
@@ -684,7 +731,9 @@ def test_a_red_verification_install_runs_no_test(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.extensions.python import _verify
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     tree = tmp_path / "scratch" / "tree"
     (tree / "packages" / "core" / "src" / "acme").mkdir(parents=True)
@@ -862,9 +911,9 @@ def test_the_verify_phase_finds_the_interpreter_where_a_windows_venv_keeps_it(
     import livery.footman
     import livery.tools as toolroom
     from livery.extensions.python import _verify
-    from livery.workshop import _pythons
+    from livery.workshop_sdk import _venv
 
-    monkeypatch.setattr(_pythons, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(_venv, "sys", SimpleNamespace(platform="win32"))
     commands: list[tuple[str, ...]] = []
 
     def _opts(**_kwargs: object) -> object:
@@ -993,7 +1042,9 @@ def test_a_red_suite_inside_ci_prints_its_words(
 
     import livery.workshop._ci_context as ci_context
     from livery.extensions.python import _backend
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     directory = tmp_path / "packages" / "core"
     (directory / "tests").mkdir(parents=True)
@@ -1016,7 +1067,7 @@ def test_a_red_suite_inside_ci_prints_its_words(
         return _run
 
     monkeypatch.setattr(_backend, "pytest", SimpleNamespace(opts=_opts))
-    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
+    monkeypatch.setattr(ci_context, "ci_run", lambda: CI_RUN)
     with pytest.raises(Failed, match="pytest exited 1"):
         _backend.run_test(packages=(package,), root=tmp_path, measured=True)
     out = capsys.readouterr().out
@@ -1040,7 +1091,9 @@ def test_run_test_omits_default_dirs_when_pytest_args_name_explicit_targets(
 
     from livery.extensions.python import _backend
     from livery.workshop import _ci_context as ci_context
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     directory = tmp_path / "packages" / "core"
     test_file = directory / "tests" / "test_one.py"
@@ -1205,11 +1258,11 @@ def test_run_test_delegates_to_item_runner_in_ci_and_reports_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In CI without filter flags, run_test calls python.test.item-runner."""
-    from types import SimpleNamespace
-
     from livery.extensions.python import _backend
     from livery.workshop import _ci_context as ci_context
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     assert _backend._wants_single_session(("-k", "foo"))
     assert _backend._wants_single_session(("-m=slow",))
@@ -1234,8 +1287,10 @@ def test_run_test_delegates_to_item_runner_in_ci_and_reports_failures(
         seen.append({"args": args, **kwargs})
         return results.pop(0)
 
-    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
-    monkeypatch.setattr("livery.workshop.answer", lambda root, query: _fake_item_runner)
+    monkeypatch.setattr(ci_context, "ci_run", lambda: CI_RUN)
+    monkeypatch.setattr(
+        "livery.workshop._queries.answer", lambda root, query: _fake_item_runner
+    )
 
     # Passing item run completes cleanly.
     _backend.run_test("-n", "0", packages=(package,), root=tmp_path, measured=False)
@@ -1252,7 +1307,9 @@ def test_run_test_delegates_to_item_runner_on_desk_when_selection_is_on(
     """On a desk, packages with [tests] selection='on' route through item-runner."""
     from livery.extensions.python import _backend
     from livery.workshop import _ci_context as ci_context
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     member = tmp_path / "packages" / "core"
     (member / "tests").mkdir(parents=True)
@@ -1272,7 +1329,9 @@ def test_run_test_delegates_to_item_runner_on_desk_when_selection_is_on(
         return results.pop(0)
 
     monkeypatch.setattr(ci_context, "ci_run", lambda: None)
-    monkeypatch.setattr("livery.workshop.answer", lambda root, query: _fake_item_runner)
+    monkeypatch.setattr(
+        "livery.workshop._queries.answer", lambda root, query: _fake_item_runner
+    )
 
     _backend.run_test(packages=(package,), root=tmp_path, measured=False)
     assert len(seen) == 1
@@ -1289,7 +1348,9 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
 
     from livery.extensions.python import _backend
     from livery.workshop import _ci_context as ci_context
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     gui = tmp_path / "packages" / "gui"
     (gui / "tests").mkdir(parents=True)
@@ -1346,8 +1407,8 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
 
             return _call
 
-    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
-    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr(ci_context, "ci_run", lambda: CI_RUN)
+    monkeypatch.setattr("livery.workshop._queries.answer", _fake_answer)
     monkeypatch.setattr(_backend, "pytest", _FakePytest())
 
     # 1. Pure selection="off": item-runner is skipped; session-config applies.
@@ -1411,7 +1472,7 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
     assert session_calls[0][1]["OMP_NUM_THREADS"] == "1"
 
     # 7. Desk run with no SESSION_CONFIG answer leaves env/args untouched.
-    monkeypatch.setattr("livery.workshop.answer", lambda root, query: None)
+    monkeypatch.setattr("livery.workshop._queries.answer", lambda root, query: None)
     e_out, a_out = _backend._apply_session_config(tmp_path, {"A": "1"}, ("-q",))
     assert e_out == {"A": "1"} and a_out == ("-q",)
 
@@ -1530,11 +1591,11 @@ def test_routed_test_ignores_and_verify_skip_other_runner_tests(
     import livery.footman
     from livery.extensions.python import _verify
     from livery.extensions.python._backend import _routed_test_ignores
-    from livery.workshop import (
-        LOCAL_RUNNER_VARIABLE,
+    from livery.workshop._runners import LOCAL_RUNNER_VARIABLE
+    from livery.workshop_sdk import (
         Package,
+        TestRoute,
     )
-    from livery.workshop._packages import TestRoute
 
     root = tmp_path / "ws"
     pkg_dir = root / "packages" / "core"
@@ -1604,7 +1665,9 @@ def test_desk_item_runner_arms_meter_and_passes_partial_to_preview(
     from types import SimpleNamespace
 
     from livery.extensions.python import _backend
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     core_dir = tmp_path / "packages" / "core"
     (core_dir / "tests").mkdir(parents=True)
@@ -1666,8 +1729,8 @@ def test_desk_item_runner_arms_meter_and_passes_partial_to_preview(
         def opts(self, **_opts: object) -> object:
             return lambda *_args: SimpleNamespace(code=0, stdout="", stderr="")
 
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
-    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._queries.answer", _fake_answer)
     monkeypatch.setattr(_backend, "pytest", _FakePytest())
 
     # 1. Item-only measured run unlinks stale .coverage, arms METER, partial=False.
@@ -1703,7 +1766,9 @@ def test_trigger_marker_selection_exit_5_and_pp1_single_session_bypass(
 
     from livery.extensions.python import _backend
     from livery.workshop import _ci_context as ci_context
-    from livery.workshop._packages import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
     # 1. Marker combination handles -m expr, -m=expr, -mexpr, and unknown triggers.
     assert _backend._apply_trigger_marker(("-q",), "pull-request") == (
@@ -1789,12 +1854,12 @@ def test_trigger_marker_selection_exit_5_and_pp1_single_session_bypass(
             return _never_item_runner
         return None
 
-    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr("livery.workshop._queries.answer", _fake_answer)
     monkeypatch.setattr(_backend, "pytest", _FakePytest())
 
     # CI release exit 5 -> green, item-runner never invoked.
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: SimpleNamespace(leg=""))
-    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: CI_RUN)
+    monkeypatch.setattr(ci_context, "ci_run", lambda: CI_RUN)
     _backend.run_test(
         packages=(core_pkg,), root=tmp_path, trigger="release", measured=False
     )
@@ -1803,7 +1868,7 @@ def test_trigger_marker_selection_exit_5_and_pp1_single_session_bypass(
     assert "no test declares the release trigger" in capsys.readouterr().out
 
     # Desk release exit 5 -> green, item-runner never invoked.
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     monkeypatch.setattr(ci_context, "ci_run", lambda: None)
     _backend.run_test(
         packages=(core_pkg,), root=tmp_path, trigger="release", measured=False
@@ -1826,8 +1891,8 @@ def test_trigger_marker_selection_exit_5_and_pp1_single_session_bypass(
 
     # CI pull-request with `--setup-plan` bypasses item-runner; exit 5 still fails.
     exit_code = 5
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: SimpleNamespace(leg=""))
-    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: CI_RUN)
+    monkeypatch.setattr(ci_context, "ci_run", lambda: CI_RUN)
     with pytest.raises(Failed, match="pytest exited 5"):
         _backend.run_test(
             "--setup-plan",

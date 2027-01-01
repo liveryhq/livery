@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import write_run_file
 from livery import git
 from livery.extensions.coverage import _format as cov_format
@@ -14,13 +17,9 @@ from livery.extensions.coverage import _leg as cov_leg
 from livery.extensions.coverage import _record as cov_record
 from livery.extensions.coverage import _union as cov_union
 from livery.footman import Failed
-from livery.workshop import (
-    LegScope,
-    RunContext,
-    discover_packages,
-    state_store,
-)
+from livery.workshop import discover_packages, state_store
 from livery.workshop._shard import write_plan_meta
+from livery.workshop_sdk import LegScope, RunContext
 
 
 def _make_routed_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:

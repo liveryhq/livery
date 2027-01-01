@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import livery.footman as footman
-from livery.workshop._toml import TOMLDecodeError, read_toml_section
+from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
 if TYPE_CHECKING:
     from livery.workshop._declaration import DeclaredVariable
@@ -108,7 +108,7 @@ def locked_uv_version(root: Path) -> str:
     tool_lock = root / "toolroom.lock"
     if tool_lock.is_file():
         try:
-            entry = read_toml_section(tool_lock, "tools.uv")
+            entry = read_toml_file(tool_lock, "tools.uv")
         except (OSError, TOMLDecodeError, UnicodeDecodeError):
             entry = None
         if isinstance(entry, dict) and entry.get("version"):
@@ -117,7 +117,7 @@ def locked_uv_version(root: Path) -> str:
     if not lock.is_file():
         return ""
     try:
-        packages = read_toml_section(lock, "package", default=[])
+        packages = read_toml_file(lock, "package", default=[])
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return ""
     for package in packages if isinstance(packages, list) else []:

@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_seeds import (  # noqa: F401
     Seeds,
     _seed_home,

@@ -12,6 +12,9 @@ from typing import Any
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_measured import measure
 from extensions_coverage_meter import (
     asked,
@@ -33,8 +36,8 @@ from livery.extensions.coverage import _union as coverage_union
 from livery.extensions.coverage._format import Merged
 from livery.extensions.python import _backend as _python
 from livery.footman import Failed
-from livery.workshop import LegScope, _scope
-from livery.workshop._packages import Package
+from livery.workshop import _scope
+from livery.workshop_sdk import LegScope, Package
 
 _FAILURES = (SystemExit, Failed)
 
@@ -896,7 +899,7 @@ def test_a_part_that_does_not_validate_refuses_naming_the_file_and_key(
 ) -> None:
     from livery.workshop._scope import FULL, write_marker
 
-    n = _native_suite(tmp_path, "n")
+    n, x = _native_suite(tmp_path, "n"), _suite(tmp_path, "x")
     write_marker(tmp_path, FULL, leg="check-a")
     _in_ci(monkeypatch, "check-a")
     put = _capture_leaves(monkeypatch)
@@ -921,7 +924,6 @@ def test_a_part_that_does_not_validate_refuses_naming_the_file_and_key(
     left.unlink()
     # A reduction's part off the format refuses the same way, naming the
     # reduction and the key; one that refuses is named with its words.
-    x = _suite(tmp_path, "x")
     install_meter(tmp_path, monkeypatch)
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nextensions = ["acme.meter", "coverage"]\n'
@@ -1210,8 +1212,8 @@ def test_a_leg_asks_the_reductions_for_each_suite_s_tests_and_closure(
     monkeypatch: pytest.MonkeyPatch,
     python_steps: object,
 ) -> None:
-    from livery.workshop._packages import Edge
     from livery.workshop._scope import FULL, write_marker
+    from livery.workshop_sdk import Edge
 
     base = _suite(tmp_path, "base")
     top = _suite(tmp_path, "top")
@@ -1782,8 +1784,8 @@ def test_a_skipped_leg_reuses_every_unit_from_mains_record_and_writes_its_branch
 def test_the_due_legs_follow_the_plan_meta_and_event(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop import RunContext
     from livery.workshop._shard import write_plan_meta
+    from livery.workshop_sdk import RunContext
 
     # Without a root contract both lists are empty, as a test workspace.
     run = RunContext("github", "7", "pull_request", "refs/pull/1/merge")
@@ -2937,10 +2939,13 @@ def test_a_shard_expects_parts_only_for_the_suites_its_share_touched(
 ) -> None:
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard
     from livery.workshop._shard import SHARD_FILE, leave_shard
+    from livery.workshop_sdk import Shard
 
     x, y = _suite(tmp_path, "x"), _suite(tmp_path, "y")
+    # A native suite: the slice never partitions it, since it has no
+    # python test file.
+    n = _native_suite(tmp_path, "n")
     _own_tests(tmp_path)
     full = LegScope("full", leg="check-a-2of2")
     before = datetime(2026, 10, 17, 9, 30, tzinfo=UTC)
@@ -2956,10 +2961,6 @@ def test_a_shard_expects_parts_only_for_the_suites_its_share_touched(
     ):
         coverage_leg.suites_that_ran(full, tmp_path, (x, y))
     record.unlink()
-
-    # A native suite: the slice never partitions it, since it has no
-    # python test file.
-    n = _native_suite(tmp_path, "n")
 
     def ran() -> list[str]:
         units = coverage_leg.suites_that_ran(full, tmp_path, (x, y, n))
@@ -3041,8 +3042,8 @@ def test_sharded_native_rust_suite_runs_on_every_shard_when_nextest_measures(
 ) -> None:
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard
     from livery.workshop._shard import leave_shard
+    from livery.workshop_sdk import Shard
 
     before = datetime(2026, 10, 17, 9, 30, tzinfo=UTC)
     rust_dir = tmp_path / "packages" / "rust" / "demo"
@@ -3081,7 +3082,7 @@ def test_sharded_native_rust_suite_runs_on_every_shard_when_nextest_measures(
         '[workspace]\nextensions = ["coverage"]\n', encoding="utf-8"
     )
     monkeypatch.setattr(
-        "livery.workshop.contributions_for",
+        "livery.workshop._extensions.contributions_for",
         lambda target, start=None: {},
     )
     assert not coverage_leg._sharded_native_suite(tmp_path, rust_pkg)  # pyright: ignore[reportPrivateUsage]
@@ -3093,7 +3094,7 @@ def test_sharded_native_rust_suite_runs_on_every_shard_when_nextest_measures(
         '[workspace]\nextensions = ["nextest", "coverage"]\n', encoding="utf-8"
     )
     monkeypatch.setattr(
-        "livery.workshop.contributions_for",
+        "livery.workshop._extensions.contributions_for",
         lambda target, start=None: {"nextest": {}} if target == "coverage" else {},
     )
     assert coverage_leg._sharded_native_suite(tmp_path, rust_pkg)  # pyright: ignore[reportPrivateUsage]
@@ -3109,9 +3110,9 @@ def test_a_suite_the_slice_did_not_partition_leaves_its_parts_on_the_first_shard
 ) -> None:
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard
     from livery.workshop._scope import FULL, write_marker
     from livery.workshop._shard import leave_shard
+    from livery.workshop_sdk import Shard
 
     _measured_by_pytest(tmp_path, python=False)
     x = _suite(tmp_path, "x")
@@ -3174,9 +3175,9 @@ def test_a_shard_leaves_parts_for_the_suites_its_share_touched_alone(
 ) -> None:
     from datetime import UTC, datetime
 
-    from livery.workshop import Shard
     from livery.workshop._scope import FULL, write_marker
     from livery.workshop._shard import leave_shard
+    from livery.workshop_sdk import Shard
 
     _measured_by_pytest(tmp_path, python=False)
     x = _suite(tmp_path, "x")
@@ -3225,9 +3226,9 @@ def test_the_gate_job_brings_the_run_s_refs_and_the_two_records_it_reads(
     import contextlib
     from collections.abc import Iterable
 
-    from livery.workshop import RunContext
+    from livery.workshop_sdk import RunContext
 
-    monkeypatch.setattr(coverage_tasks, "workspace_root", lambda: tmp_path)
+    monkeypatch.setattr(coverage_tasks, "find_workspace_root", lambda _start: tmp_path)
     monkeypatch.setattr(coverage_tasks, "discover_packages", lambda root: ())
     monkeypatch.setattr(coverage_union, "combine_union", lambda root, packages: ())
     brought: list[tuple[str, ...]] = []

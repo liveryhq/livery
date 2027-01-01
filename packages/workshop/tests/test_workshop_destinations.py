@@ -12,14 +12,7 @@ import pytest
 
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
-from livery.workshop import (
-    DeployResult,
-    ResolvedDestination,
-    _graph,
-    deploy_destinations,
-    read_deploy_policy,
-    resolve_destinations,
-)
+from livery.workshop import _graph
 from livery.workshop._ci_generate import generate
 from livery.workshop._declaration import (
     DeclarationError,
@@ -33,14 +26,19 @@ from livery.workshop._destinations import (
     DestinationFieldSpec,
     DestinationKindSpec,
     DestinationProviderSpec,
+    ResolvedDestination,
+    deploy_destinations,
     deploy_local_folder,
+    read_deploy_policy,
     register_destination_kind,
     register_destination_provider,
+    resolve_destinations,
     skipped_destinations,
 )
 from livery.workshop._doctor import forge_findings
 from livery.workshop._forge_config import CACHE_DIR_ENV
 from livery.workshop._packages import Package
+from livery.workshop_sdk import DeployResult
 
 _FAILURES = (Failed, SystemExit)
 

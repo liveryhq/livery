@@ -9,15 +9,16 @@ from pathlib import Path
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from extensions_pytest_observer import (
     _bare_and_clone,
     _desk_store,
 )
 from livery.extensions.pytest import _observer, _runner
-from livery.workshop import (
-    ItemReadSet,
-    _proved,
-)
+from livery.workshop import _proved
+from livery.workshop._footprint import ItemReadSet
 from livery.workshop._proved import item_read_set_matches
 
 # --- 1. Refusal / fallback: child that lost the hook -------------------------

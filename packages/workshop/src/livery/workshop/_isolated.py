@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from livery.workshop._toml import TOMLDecodeError, read_toml_section
+from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
 if TYPE_CHECKING:
     from livery.workshop._triggers import Job, Trigger
@@ -114,7 +114,7 @@ def _lock_packages(lock_path: Path) -> list[dict[str, Any]]:
             f"cannot bootstrap isolated {DRIVER_DIST}: {lock_path} does not exist"
         )
     try:
-        packages = read_toml_section(lock_path, "package")
+        packages = read_toml_file(lock_path, "package")
     except (OSError, TOMLDecodeError, UnicodeDecodeError) as error:
         raise RuntimeError(f"cannot read {lock_path}: {error}") from error
     if not isinstance(packages, list):

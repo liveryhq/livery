@@ -39,7 +39,10 @@ from livery.workshop._declaration import (
     read,
     requires_declaration,
 )
-from livery.workshop._toml import open_toml, parse_toml_text, read_toml_section
+from livery.workshop_sdk import (
+    HIDDEN_DISTS_VARIABLE as HIDDEN_DISTS_VARIABLE,
+)
+from livery.workshop_sdk import open_toml, parse_toml_text, read_toml_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -96,9 +99,6 @@ def workspace_root(start: Path | None = None) -> Path | None:
         return candidate
     return None
 
-
-#: Environment variable hiding unreached workspace distributions' extension entries.
-HIDDEN_DISTS_VARIABLE = "LIVERY_HIDDEN_WORKSPACE_DISTS"
 
 _DECLARED_CACHE: tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint]] | None = None
 
@@ -341,7 +341,7 @@ def enabled_steps(start: Path | None = None) -> frozenset[str]:
     contract = None if root is None else root / "workshop.toml"
     if contract is None or not contract.is_file():
         return frozenset()
-    phases = read_toml_section(contract, "phases")
+    phases = read_toml_file(contract, "phases")
     if not isinstance(phases, dict):
         return frozenset()
     found: set[str] = set()
@@ -1592,7 +1592,7 @@ def extension_tools(start: Path | None = None) -> dict[str, tuple[str, ...]]:
     The tools the extension runs, such as cmake's ``cmake`` and
     ``ninja`` or a verb's ``docker>=27``, then the tools each of its
     ``[for.<target>]`` tables requires while the table applies, as
-    [livery.workshop.contributions_for][] decides it: a measurer's tool
+    [livery.workshop._extensions.contributions_for][] decides it: a measurer's tool
     is required while the workspace lists what it measures for, and
     never otherwise. An extension no installed distribution declares
     declares none here, and the base declares its own in its contract
@@ -1770,7 +1770,7 @@ def contributing(start: Path | None = None) -> dict[str, tuple[str, ...]]:
     A target is listed, the owner declares a ``[for.<target>]`` table for
     it, and the owner's root entry does not name it in ``without``. An
     extension that contributes to nothing is left out. The rule the
-    mount grafts by, which [livery.workshop.contributions_for][], the
+    mount grafts by, which [livery.workshop._extensions.contributions_for][], the
     delivery of a table's files and dormancy read through.
     """
     return _contributing(resolved_targets(start))

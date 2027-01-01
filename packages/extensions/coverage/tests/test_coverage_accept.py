@@ -14,15 +14,17 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from livery import git
 from livery.extensions.coverage import _floors as coverage_floors
 from livery.extensions.coverage import _leg as coverage_leg
 from livery.extensions.coverage import _marks as coverage_marks
 from livery.extensions.coverage import _tasks as coverage_tasks
 from livery.extensions.coverage import _union as coverage_union
-from livery.workshop import LegScope, RunContext
-from livery.workshop._packages import Package
 from livery.workshop._scope import write_marker
+from livery.workshop_sdk import LegScope, Package, RunContext
 
 
 def _record(written: list[dict[str, object]]) -> Callable[..., str]:
@@ -58,7 +60,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Package, Packa
                 extensions=("python",),
             )
         )
-    monkeypatch.setattr(coverage_tasks, "workspace_root", lambda: tmp_path)
+    monkeypatch.setattr(coverage_tasks, "find_workspace_root", lambda _start: tmp_path)
     monkeypatch.setattr(
         coverage_tasks, "discover_packages", lambda root: tuple(members)
     )
@@ -143,7 +145,7 @@ def test_a_lowering_writes_a_reasoned_row_naming_who(
 def test_a_verb_outside_a_workspace_refuses_naming_the_missing_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(coverage_tasks, "workspace_root", lambda: None)
+    monkeypatch.setattr(coverage_tasks, "find_workspace_root", lambda _start: None)
     assert _refusal(coverage_tasks.coverage_enforce) == (
         "no workspace: no workshop.toml above the working directory"
     )
@@ -211,7 +213,7 @@ def test_the_union_reads_inside_one_listing_and_leaves_the_rounded_figures(
 ) -> None:
     x, _y = rig
     run = RunContext("gitea", "7", "push", "refs/heads/main", leg="gate")
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: run)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: run)
     events: list[str] = []
     fetched: list[tuple[str, ...]] = []
 
@@ -245,7 +247,7 @@ def test_the_union_reads_inside_one_listing_and_leaves_the_rounded_figures(
     monkeypatch.setattr("livery.git.remote_snapshot", _snapshot)
     monkeypatch.setattr(coverage_union, "combine_union", _combine)
     monkeypatch.setattr(coverage_floors, "enforce_coverage", _enforce)
-    monkeypatch.setattr("livery.workshop.leave_section", _leave)
+    monkeypatch.setattr("livery.workshop._metrics.leave_section", _leave)
     coverage_tasks.coverage_union()
     # One listing holds the run's refs and main's record, around the union:
     # main's run names no head branch.

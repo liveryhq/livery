@@ -6,7 +6,7 @@ import os
 import re
 import tarfile
 import tempfile
-from collections.abc import Generator, Mapping
+from collections.abc import Collection, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -421,10 +421,38 @@ def _strip_path_from_manifest(
     return original
 
 
+def _path_dependencies(crate_dir: Path) -> set[Path]:
+    """The directories the crate in *crate_dir* depends on by ``path``."""
+    try:
+        data = parse_toml_text((crate_dir / "Cargo.toml").read_text("utf-8"))
+    except (OSError, TOMLDecodeError):
+        return set()
+    targets = data.get("target")
+    tables = [data, *(targets.values() if isinstance(targets, dict) else ())]
+    return {
+        (crate_dir / str(entry["path"])).resolve()
+        for table in tables
+        if isinstance(table, dict)
+        for kind in _DEP_SECTIONS
+        for entry in (table.get(kind) or {}).values()
+        if isinstance(entry, dict) and "path" in entry
+    }
+
+
 def _drop_workspace_members(
-    root_cargo: Path, excluded_dirs: set[Path], root: Path
+    root_cargo: Path,
+    excluded_dirs: set[Path],
+    root: Path,
+    *,
+    built: Collection[Path] = (),
 ) -> str | None:
-    """Temporarily drop *excluded_dirs* from ``root/Cargo.toml`` ``members``."""
+    """Temporarily drop *excluded_dirs* from ``root/Cargo.toml`` ``members``.
+
+    A member that depends on a dropped crate by ``path`` is dropped with it,
+    because it would bring the crate back beside the release's own copy and
+    Cargo refuses two packages of one name and version. The crates of *built*
+    stay: their manifests name the dropped crates by version already.
+    """
     if not root_cargo.is_file():
         return None
     original = root_cargo.read_text("utf-8")
@@ -438,6 +466,20 @@ def _drop_workspace_members(
     excluded_rels = {
         d.resolve().relative_to(root.resolve()).as_posix() for d in excluded_dirs
     }
+    stays = {directory.resolve() for directory in built}
+    reaches = {
+        str(member): _path_dependencies(root / str(member))
+        for member in members
+        if (root / str(member)).resolve() not in stays
+    }
+    dropped = {(root / rel).resolve() for rel in excluded_rels}
+    while found := {
+        rel
+        for rel, paths in reaches.items()
+        if rel not in excluded_rels and paths & dropped
+    }:
+        excluded_rels |= found
+        dropped |= {(root / rel).resolve() for rel in found}
     kept = [str(m) for m in members if str(m) not in excluded_rels]
     if len(kept) == len(members):
         return None
@@ -654,7 +696,12 @@ def cargo_paths_aside(
             _strip_path_from_manifest(
                 root_cargo, crate_versions, registry_name=use_named_reg
             )
-            _drop_workspace_members(root_cargo, {d.crate_dir for d in pub_deps}, root)
+            _drop_workspace_members(
+                root_cargo,
+                {d.crate_dir for d in pub_deps},
+                root,
+                built=manifest_dirs,
+            )
             if root_cargo.read_text("utf-8") != orig_root:
                 saved_files.setdefault(root_cargo, orig_root)
 

@@ -7,10 +7,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from livery.extensions.python import _backend
 from livery.footman import Failed, fail
-from livery.workshop import Package, RunContext
 from livery.workshop._phases import _UNIT_SKIPPED, _UNIT_TARGET_VERDICTS
+from livery.workshop_sdk import (
+    Package,
+    RunContext,
+)
 
 
 def _make_pkgs(tmp_path: Path) -> tuple[Package, Package]:
@@ -69,9 +75,9 @@ def test_run_test_records_session_package_verdicts_in_ci_and_desk(
     )
 
     # 1. CI run: item_runner passes, session pytest exits 0 -> session pkg green.
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: ci_ctx)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: ci_ctx)
     monkeypatch.setattr(
-        "livery.workshop.answer",
+        "livery.workshop._queries.answer",
         lambda _r, q: (lambda *_a, **_kw: []) if q == _backend.ITEM_RUNNER else None,
     )
     monkeypatch.setattr(
@@ -90,7 +96,7 @@ def test_run_test_records_session_package_verdicts_in_ci_and_desk(
     assert verdicts == {"packages/sess_pkg": "green"}
 
     # 2. Desk run: session pytest raises Failed -> session pkg marked red.
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
 
     def _boom(*_a: object) -> object:
         fail("session failed")
@@ -236,8 +242,8 @@ def test_attribute_session_verdicts_and_pooled_attribution(
         base_ref="main",
         head_ref="feat/y",
     )
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: ci_ctx)
-    monkeypatch.setattr("livery.workshop.answer", lambda _r, _q: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: ci_ctx)
+    monkeypatch.setattr("livery.workshop._queries.answer", lambda _r, _q: None)
 
     def _ci_crash(**kw: object) -> object:
         env = kw["env"]
@@ -268,9 +274,9 @@ def test_attribute_session_verdicts_and_pooled_attribution(
 
     # Desk mixed run reads LIVERY_SESSION_FAILURES on exception.
     p_item, _p_sess = _make_pkgs(tmp_path)
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     monkeypatch.setattr(
-        "livery.workshop.answer",
+        "livery.workshop._queries.answer",
         lambda _r, q: (lambda *_a, **_kw: []) if q == _backend.ITEM_RUNNER else None,
     )
 

@@ -33,11 +33,17 @@ from livery import git
 from livery.extensions.coverage._format import BRANCHES, Merged, numbers, ranges
 from livery.extensions.coverage._leg import own_tests
 from livery.extensions.coverage._parts import native
-from livery.workshop import WORKSPACE_TESTS, category_of, discover_packages
+from livery.workshop_sdk import (
+    WORKSPACE_TESTS,
+    discover_packages,
+    file_category,
+)
 
 if TYPE_CHECKING:
     from livery.extensions.coverage._floors import FloorPolicy
-    from livery.workshop import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 _NO_COVER_RE = re.compile(r"#\s*pragma:\s*no\s*cover\b", re.IGNORECASE)
@@ -407,7 +413,7 @@ def check_local_100_floors(
             if path.startswith(prefix)
             and path.endswith(".py")
             and (root / path).is_file()
-            and category_of(pkg, path[len(prefix) :]).name == "source"
+            and file_category(pkg, path[len(prefix) :]) == "source"
         }
         if not pkg_changed:
             continue
@@ -418,7 +424,7 @@ def check_local_100_floors(
             if (
                 path.startswith(prefix)
                 and (root / path).is_file()
-                and category_of(pkg, path[len(prefix) :]).name == "source"
+                and file_category(pkg, path[len(prefix) :]) == "source"
             ):
                 pkg_coverable += numbers(reading.entry, reading.measurer).coverable
                 seen_sources.add(path)
@@ -429,7 +435,7 @@ def check_local_100_floors(
             rel = disk_file.relative_to(root).as_posix()
             if (
                 rel not in seen_sources
-                and category_of(pkg, rel[len(prefix) :]).name == "source"
+                and file_category(pkg, rel[len(prefix) :]) == "source"
             ):
                 _, est_cov = _ast_unimported_counts(
                     disk_file.read_text(encoding="utf-8", errors="replace")

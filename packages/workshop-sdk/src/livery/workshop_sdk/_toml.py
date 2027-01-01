@@ -1,62 +1,13 @@
-"""In-memory and VFS-backed TOML parsing helpers for ``livery.workshop_sdk``."""
+"""Read one TOML section of a workspace file through the bound host."""
 
 from __future__ import annotations
 
-import tomllib
-from collections.abc import Mapping
 from typing import Any
 
 from livery.workshop_sdk._errors import SdkError
 from livery.workshop_sdk._host import _require_context, read_text
 from livery.workshop_sdk._path import normalize_relpath
-
-TOMLDecodeError = tomllib.TOMLDecodeError
-"""Exception raised when TOML text cannot be decoded."""
-
-
-def _extract_section(data: Mapping[str, Any], section: str) -> tuple[bool, Any]:
-    cur: Any = data
-    rem = section
-    while rem:
-        if not isinstance(cur, Mapping):
-            return False, None
-        if rem in cur:
-            return True, cur[rem]
-        parts = rem.split(".")
-        matched_head = ""
-        matched_tail = ""
-        for end in range(len(parts) - 1, 0, -1):
-            candidate = ".".join(parts[:end])
-            if candidate in cur:
-                matched_head = candidate
-                matched_tail = ".".join(parts[end:])
-                break
-        if not matched_head:
-            return False, None
-        cur = cur[matched_head]
-        rem = matched_tail
-    return True, cur
-
-
-def parse_toml_text(text: str) -> dict[str, Any]:
-    """Parse UTF-8 TOML *text* in memory without touching the filesystem.
-
-    Args:
-        text: TOML document text.
-
-    Returns:
-        Parsed top-level TOML dictionary.
-
-    Raises:
-        SdkError: With ``code="invalid_payload"`` when *text* is not a ``str``.
-        TOMLDecodeError: When *text* is not valid TOML syntax.
-    """
-    if not isinstance(text, str):
-        raise SdkError(
-            f"parse_toml_text requires a string, got {type(text).__name__}",
-            code="invalid_payload",
-        )
-    return tomllib.loads(text)
+from livery.workshop_sdk._toml_files import extract_dotted_toml, parse_toml_text
 
 
 def read_toml_section(
@@ -105,5 +56,5 @@ def read_toml_section(
     parsed = parse_toml_text(text)
     if not section:
         return parsed
-    found, value = _extract_section(parsed, section)
+    found, value = extract_dotted_toml(parsed, section)
     return value if found else default

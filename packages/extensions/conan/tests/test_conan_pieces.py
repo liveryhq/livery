@@ -7,7 +7,7 @@ from pathlib import Path
 
 from extensions_conan_host import _bind_conan_sdk_host as _bind_conan_sdk_host
 from livery.extensions.conan import _answers
-from livery.workshop import digest_piece
+from livery.workshop._footprint import digest_piece
 
 
 def test_conan_lock_piece_digester(tmp_path: Path) -> None:

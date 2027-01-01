@@ -13,6 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from livery.extensions.pytest import _layout
 from livery.extensions.pytest._layout import offenders
 
@@ -611,12 +614,10 @@ def test_layout_observer_precomputed_and_fallback_edge_cases(
     assert _layout._manifest_has_dependencies(with_test_extra) is True
 
     # 3. _raw_discovered_package_dirs falls back to () on ValueError/OSError.
-    from livery import workshop
-
     def _boom(_root: Path) -> tuple[Path, ...]:
         raise ValueError("bad root")
 
-    monkeypatch.setattr(workshop, "package_directories", _boom)
+    monkeypatch.setattr("livery.workshop._packages.package_directories", _boom)
     assert _layout._raw_discovered_package_dirs(tmp_path) == ()
 
     # 4. _synthetic_packages_and_edges skips outside-root dirs, unnamed build reqs,
@@ -646,38 +647,27 @@ def test_layout_observer_precomputed_and_fallback_edge_cases(
     }
     assert "packages/syn_a" not in syn_edges
 
-    # 5. test_reach_packages re-raises unexpected errors and handles subtarget owners.
-    def _unexpected(*_a: object, **_kw: object) -> object:
+    # 5. test_reach_packages re-raises unexpected errors, answers from the manifests
+    #    while the packages do not resolve, and keeps the directories there are.
+    from livery import workshop_sdk
+
+    def _unexpected(*_a: object, **_kw: object) -> dict[str, tuple[str, ...]]:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(workshop, "discover_packages", lambda _r: ())
-    monkeypatch.setattr(workshop, "build_repository_graph", _unexpected)
+    monkeypatch.setattr(workshop_sdk, "tested_packages", _unexpected)
     with pytest.raises(RuntimeError, match="boom"):
         _layout.test_reach_packages(tmp_path, [with_test_extra])
 
-    class _FakeGraph:
-        packages = (
-            workshop.Package(
-                directory=syn_a, path="packages/syn_a", name="syn-a", depends=()
-            ),
-        )
+    def _unresolved(
+        _root: Path, starts: list[str], **given: object
+    ) -> dict[str, tuple[str, ...]]:
+        if not given:
+            raise ValueError("no manifest")
+        return dict.fromkeys(starts, ("packages/syn_b", "nonexistent/ghost"))
 
-        def reach(self, _seeds: object, *, purpose: str = "test") -> frozenset[str]:
-            del purpose
-            return frozenset(
-                {
-                    "packages/syn_a/plugin:footman.tasks:source",
-                    "nonexistent/ghost/sub:source",
-                }
-            )
-
-    monkeypatch.setattr(workshop, "discover_packages", lambda _r: _FakeGraph.packages)
-    monkeypatch.setattr(
-        workshop, "build_repository_graph", lambda *_a, **_kw: _FakeGraph()
-    )
+    monkeypatch.setattr(workshop_sdk, "tested_packages", _unresolved)
     (syn_a / "workshop.toml").write_text(
         'name = "syn-a"\n[[depends]]\npath = "packages/syn_b"\nkind = "runtime"\n',
         encoding="utf-8",
     )
-    reached = _layout.test_reach_packages(tmp_path, [syn_a])
-    assert syn_a in reached
+    assert _layout.test_reach_packages(tmp_path, [syn_a]) == (syn_a, syn_b)

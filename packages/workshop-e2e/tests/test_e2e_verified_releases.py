@@ -18,17 +18,15 @@ import pytest
 from livery.footman import Failed
 from livery.forge import GiteaForge
 from livery.forge.testing import FakeForge
-from livery.workshop import (
-    Package,
-    RegistryTarget,
-    ReleaseRegistry,
-    restore_release_assets,
-    upload_release_assets,
-)
+from livery.workshop import Package
+from livery.workshop._registries import RegistryTarget
 from livery.workshop._release_store import (
     RELEASE_MANIFEST_ASSET,
     RELEASE_SIGNING_KEY_ENV,
     SSH_SIG_ASSET,
+    ReleaseRegistry,
+    restore_release_assets,
+    upload_release_assets,
 )
 
 if TYPE_CHECKING:

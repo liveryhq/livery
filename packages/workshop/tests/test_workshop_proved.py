@@ -16,6 +16,7 @@ from livery.workshop._ci_context import RunContext
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import PACKAGE, StepRecord, register_step
+from livery.workshop_sdk import clean_relpath, locked_closures
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -482,12 +483,13 @@ def test_proved_helpers_platform_keys_and_edge_cases(
         "livery.workshop._ci_context.state_store", lambda root: _ci_store(root)
     )
     monkeypatch.setattr(
-        "livery.workshop.check_legs", lambda root: ("check-ubuntu-latest-3.14",)
+        "livery.workshop._triggers.check_legs",
+        lambda root: ("check-ubuntu-latest-3.14",),
     )
     keys = _proved.current_keys(clone)
     assert keys is not None and ("main", "check-ubuntu-latest-3-14") in keys
     monkeypatch.setattr(
-        "livery.workshop.check_legs",
+        "livery.workshop._triggers.check_legs",
         lambda root: (_ for _ in ()).throw(RuntimeError("boom")),
     )
     assert _proved.current_keys(clone) is None
@@ -923,11 +925,11 @@ def test_flaky_unit_on_member_branch_is_never_skipped_on_batch_run(
 
     from livery.workshop import (
         BatchProvenance,
-        ItemReadSet,
         flaky_failing_units,
         write_batch_provenance,
     )
     from livery.workshop._ci_context import RunContext
+    from livery.workshop._footprint import ItemReadSet
     from livery.workshop._proved import shadow_select_items
 
     _, clones = _bare_and_clones(tmp_path, 1)
@@ -1269,11 +1271,11 @@ def test_write_batch_provenance_writes_outside_ci_like_queue_state(
     from dataclasses import replace
 
     from livery.workshop import (
-        QUEUE_BATCHES,
         BatchProvenance,
         read_batch_provenance,
         write_batch_provenance,
     )
+    from livery.workshop._proved import QUEUE_BATCHES
 
     assert QUEUE_BATCHES.ci_only is False
     _, clones = _bare_and_clones(tmp_path, 1)
@@ -1301,8 +1303,6 @@ def test_relpath_normalisation_preserves_dotfiles_and_strips_dot_slash(
     tmp_path: Path,
 ) -> None:
     """Workspace file listing, git diffs, and lock closures preserve leading dots."""
-    from livery.workshop import _footprint, _graph
-
     repo = tmp_path / "repo"
     (repo / ".github" / "workflows").mkdir(parents=True)
     (repo / "packages" / "foo").mkdir(parents=True)
@@ -1339,7 +1339,7 @@ def test_relpath_normalisation_preserves_dotfiles_and_strips_dot_slash(
     changed = _proved._changed_since_sha(repo, base_sha)
     assert changed == (".coveragerc", ".github/workflows/ci.yml")
 
-    members, _ = _graph._closures(
+    members, _ = locked_closures(
         {
             "package": [
                 {
@@ -1357,9 +1357,9 @@ def test_relpath_normalisation_preserves_dotfiles_and_strips_dot_slash(
         }
     )
     assert set(members) == {".pkg", "packages/foo", ""}
-    assert _footprint.normalize_relpath("/.coveragerc") == ".coveragerc"
-    assert _footprint.normalize_relpath(".\\packages\\foo") == "packages/foo"
-    assert _footprint.normalize_relpath("./.") == ""
+    assert clean_relpath("/.coveragerc") == ".coveragerc"
+    assert clean_relpath(".\\packages\\foo") == "packages/foo"
+    assert clean_relpath("./.") == ""
 
 
 def test_lodge_runner_os_family_and_static_promotion_to_main(tmp_path: Path) -> None:

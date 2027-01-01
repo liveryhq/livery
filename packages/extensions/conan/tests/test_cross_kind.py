@@ -318,7 +318,7 @@ def test_conan_manifest_edges_covers_method_calls_dedupe_and_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover self.requires calls, duplicate edges, slashless refs, and ValueError."""
-    from livery.workshop import ManifestEdge
+    from livery.workshop_sdk import ManifestEdge
 
     skip_unless_installed("cmake", "conan")
     _library(tmp_path)

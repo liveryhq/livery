@@ -11,9 +11,10 @@ import pytest
 
 from livery.tools import Result
 from livery.tools.testing import answers as tool_answers
-from livery.workshop import Package, PhaseContext, Query
+from livery.workshop import Package, PhaseContext
 from livery.workshop import _queries as queries_mod
 from livery.workshop import _steps as registry
+from livery.workshop._queries import Query
 
 CONTRACT = (
     "[workspace]\n"

@@ -58,9 +58,14 @@ from livery.extensions.coverage._parts import (
     reduced,
 )
 from livery.footman import fail
-from livery.workshop import (
+from livery.workshop_sdk import (
     WORKSPACE_TESTS,
+    ask,
+    ci_run,
     effective_package_contract,
+    extension_set,
+    file_category,
+    is_main_push,
     read_contract,
     read_package_contract,
     rewrite_package_scalar,
@@ -69,7 +74,9 @@ from livery.workshop import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from livery.workshop import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
 #: The floor a package with tests is judged at when its contract names none.
 DEFAULT_FLOOR = 100.0
@@ -301,16 +308,12 @@ def _holds_maturin(package: Package) -> bool:
     """Whether *package*'s extension set holds ``maturin``."""
     if "maturin" in package.extensions:
         return True
-    from livery.workshop import extension_set
-
     return "maturin" in extension_set(package)
 
 
 def _is_measured_source(package: Package, rel_pkg: str) -> bool:
     """Whether *rel_pkg* inside *package* is runtime source judged by coverage."""
-    from livery.workshop import category_of
-
-    if category_of(package, rel_pkg).name != SOURCE:
+    if file_category(package, rel_pkg) != SOURCE:
         return False
     return not (
         (rel_pkg == "build.rs" or rel_pkg.endswith("/build.rs"))
@@ -401,7 +404,6 @@ def _unreached_entries(
 ) -> dict[str, Merged]:
     """Build zero-hit readings for on-disk ``source`` files not in *existing_files*."""
     from livery.extensions.coverage._local_diff import _ast_unimported_counts
-    from livery.workshop import answer
 
     missing_py: list[str] = []
     missing_cpp: list[str] = []
@@ -414,9 +416,7 @@ def _unreached_entries(
     unreached: dict[str, Merged] = {}
     if missing_py:
         handled_py = False
-        reductions = (
-            answer(root, MEASURERS) if (root / "workshop.toml").is_file() else {}
-        )
+        reductions = ask(root, MEASURERS) if (root / "workshop.toml").is_file() else {}
         for name, reduction in sorted(reductions.items()):
             analyze_unreached = getattr(reduction, "unreached", None)
             if not callable(analyze_unreached):
@@ -732,8 +732,6 @@ def _left_files(root: Path) -> tuple[Mapping[str, Merged], tuple[str, ...]]:
     A part of another format version is named and left out; a part off
     the format refuses, naming its source and the key.
     """
-    from livery.workshop import answer
-
     parts: list[Part] = []
     for path in part_files(root):
         try:
@@ -742,7 +740,7 @@ def _left_files(root: Path) -> tuple[Mapping[str, Merged], tuple[str, ...]]:
             print(f"  coverage: {error}; the figure reads without it")
         except PartError as error:
             fail(f"coverage: {error}")
-    for name, reduction in sorted(answer(root, MEASURERS).items()):
+    for name, reduction in sorted(ask(root, MEASURERS).items()):
         source = f"the {name} measurer's data on this machine"
         for item in reduced(partial(reduction.left, root), source):
             try:
@@ -861,8 +859,6 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
     Every verdict prints with its numbers, so the numbers on screen are
     the numbers enforced.
     """
-    from livery.workshop import ci_run, is_main_push
-
     stale_only: tuple[str, ...] = ()
     zero_stmts: set[str] = set()
     if measured_coverage is _DEFAULT_MEASURED_COVERAGE:

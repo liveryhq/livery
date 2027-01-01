@@ -21,19 +21,20 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from livery.extensions.python import _backend as _python
-from livery.workshop import (
-    Package,
-    PhaseContext,
-    Query,
-    RunContext,
-    Shard,
-    answer,
-    partition,
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
 )
+from livery.extensions.python import _backend as _python
+from livery.workshop import PhaseContext, answer
 from livery.workshop import _steps as registry
 from livery.workshop._sdk_host import invoke_step_body
-from livery.workshop._shard import ONE, ShardMarker, files_digest, read_shard
+from livery.workshop._shard import (
+    ShardMarker,
+    files_digest,
+    partition,
+    read_shard,
+)
+from livery.workshop_sdk import ONE, Package, Query, RunContext, Shard
 
 if TYPE_CHECKING:
     from livery.workshop._composition import Lookup
@@ -578,7 +579,7 @@ def test_the_test_step_runs_nothing_and_says_why_while_nothing_answers_its_runne
         del root, query
 
     with monkeypatch.context() as patched:
-        patched.setattr("livery.extensions.pytest._steps.answer", unanswered)
+        patched.setattr("livery.extensions.pytest._steps.ask", unanswered)
         _run_step(PhaseContext(root=tmp_path, packages=(lib,)))
     assert calls == []
     out = capsys.readouterr().out
@@ -771,19 +772,23 @@ def test_the_examples_run_by_python_s_runner(
     record = registry.step_for("examples.pytest")
     assert record.phase == "examples" and record.extensions == ("python",)
     assert [entry.category for entry in record.category_reads] == ["example"]
+
+    def run(ctx: PhaseContext) -> None:
+        invoke_step_body(
+            replace(ctx, step=record.name, phase=record.phase), record, record.run
+        )
+
     examples_args = ("-p", "livery.extensions.pytest._examples", "--as-livery")
-    record.run(PhaseContext(root=tmp_path, packages=(one,)))
+    run(PhaseContext(root=tmp_path, packages=(one,)))
     assert ran == [("packages/one", tmp_path, (), examples_args)]
     # A scoped run whose change is the package's tests alone runs none;
     # one whose change is its examples alone runs them.
     ran.clear()
     tests = {"packages/one": ("packages/one/tests/test_x.py",)}
-    record.run(PhaseContext(root=tmp_path, packages=(one,), subset=(one,), tests=tests))
+    run(PhaseContext(root=tmp_path, packages=(one,), subset=(one,), tests=tests))
     assert ran == []
     alone = ("packages/one",)
-    record.run(
-        PhaseContext(root=tmp_path, packages=(one,), subset=(one,), examples=alone)
-    )
+    run(PhaseContext(root=tmp_path, packages=(one,), subset=(one,), examples=alone))
     assert ran == [("packages/one", tmp_path, (), examples_args)]
     ran.clear()
     # A run over named files runs the named examples alone.
@@ -795,12 +800,12 @@ def test_the_examples_run_by_python_s_runner(
         files=(example,),
         catalogue={"packages/one": (("docs/examples/first.py", "example"),)},
     )
-    record.run(ctx)
+    run(ctx)
     assert ran == [
         ("packages/one", tmp_path, (str(tmp_path / example),), examples_args)
     ]
     # The words after -- on the step's own verb reach the runner.
-    record.run(PhaseContext(root=tmp_path, packages=(one,), arguments=("-x",)))
+    run(PhaseContext(root=tmp_path, packages=(one,), arguments=("-x",)))
     assert ran[-1][3] == (*examples_args, "-x")
 
 

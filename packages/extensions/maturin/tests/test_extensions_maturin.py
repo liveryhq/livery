@@ -369,7 +369,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
 
     # 1. No maturin members in release -> clean no-op message.
     monkeypatch.setattr(
-        "livery.workshop.discover_release",
+        "livery.workshop._publish.discover_release",
         lambda _r, _ref: ((pkgs["acme-plain"], "0.1.0"),),
     )
     ctx = _ctx()
@@ -384,7 +384,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
     existing_crate.write_text("crate", encoding="utf-8")
 
     monkeypatch.setattr(
-        "livery.workshop.discover_release",
+        "livery.workshop._publish.discover_release",
         lambda _r, _ref: ((pkgs["acme_core"], "0.2.0"), (pkgs["acme-ext"], "0.2.0")),
     )
     dist_calls: list[dict[str, Any]] = []

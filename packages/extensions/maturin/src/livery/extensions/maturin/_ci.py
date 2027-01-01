@@ -6,14 +6,15 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
 import livery.extensions.rust as rust
 from livery.footman import fail
 from livery.workshop_sdk import (
+    Edge,
     ExecRequest,
+    Package,
     PackageInfo,
     TOMLDecodeError,
     answer,
@@ -56,42 +57,6 @@ def _expand_extensions(raw: Sequence[str]) -> tuple[str, ...]:
     return tuple(seen)
 
 
-@dataclass(frozen=True)
-class EdgeShim:
-    """Minimal dependency edge shim matching ``Package.depends`` attributes."""
-
-    path: str
-    kind: str = "runtime"
-    floor: str = ""
-
-
-@dataclass(frozen=True)
-class PackageShim:
-    """Minimal package shim compatible with ``python`` and ``rust`` extensions."""
-
-    directory: Path
-    path: str
-    name: str
-    depends: tuple[EdgeShim, ...] = ()
-    extensions: tuple[str, ...] = ()
-    publish: bool = True
-    description: str = ""
-    categories: tuple[str, ...] = ()
-    step_options: tuple[Any, ...] = ()
-    test_routes: tuple[Any, ...] = ()
-    test_selection: str = "shadow"
-    test_reads: tuple[str, ...] = ()
-    platform_neutral: bool | None = None
-    runners: tuple[str, ...] = ()
-    contract_depends: tuple[EdgeShim, ...] = ()
-
-    @property
-    def root(self) -> Path:
-        found = find_workspace_root(str(self.directory))
-        assert found is not None
-        return Path(found)
-
-
 def pkg_dir_for(package: Any) -> Path:
     raw = getattr(package, "directory", None)
     if isinstance(raw, Path):
@@ -100,13 +65,13 @@ def pkg_dir_for(package: Any) -> Path:
     return Path(str(meta["directory"]))
 
 
-def step_package_shim(step_input: Any, ws_root: Path) -> Any:
+def step_package_shim(step_input: Any, ws_root: Path) -> Package:
     scoped = cast("list[Mapping[str, Any]]", step_input.config["scoped_packages"])
     return as_package_shim(PackageInfo.from_data(scoped[0]), ws_root)
 
 
-def as_package_shim(package: Any, root: Path | None = None) -> Any:
-    if hasattr(package, "directory"):
+def as_package_shim(package: Any, root: Path | None = None) -> Package:
+    if isinstance(package, Package):
         return package
     ws_root = root or Path(str(answer("workshop.workspace-dir")))
     rel = str(getattr(package, "path", "."))
@@ -114,7 +79,7 @@ def as_package_shim(package: Any, root: Path | None = None) -> Any:
     meta = meta_raw if isinstance(meta_raw, Mapping) else {}
     raw_deps = meta.get("depends", ())
     edges = tuple(
-        EdgeShim(
+        Edge(
             path=str(d.get("path") or ""),
             kind=str(d.get("kind") or "runtime"),
             floor=str(d.get("floor") or ""),
@@ -129,7 +94,7 @@ def as_package_shim(package: Any, root: Path | None = None) -> Any:
         else (ws_root if rel in ("", ".") else ws_root / rel)
     )
     pub_val = getattr(package, "publish", meta.get("publish", True))
-    return PackageShim(
+    return Package(
         directory=pkg_dir,
         path=rel,
         name=str(getattr(package, "name", "")),
@@ -147,7 +112,7 @@ def _rel_target_for(path: Path) -> str:
     return path.resolve().relative_to(ws_dir.resolve()).as_posix() or "."
 
 
-def discover_packages_shim(root: Path) -> tuple[Any, ...]:
+def discover_packages_shim(root: Path) -> tuple[Package, ...]:
     raw_pkgs: list[Mapping[str, Any]] = answer(
         "workshop.packages", _rel_target_for(root)
     )
@@ -393,7 +358,7 @@ def host_build(root: Path) -> None:
     epoch = int(head_info["epoch"]) if isinstance(head_info, Mapping) else 0
     raw_plan = answer(f"workshop.release-plan:{resolved_ref}", rel_ws)
     plan_entries = raw_plan if isinstance(raw_plan, list) else []
-    members: list[tuple[PackageShim, str]] = [
+    members: list[tuple[Package, str]] = [
         (
             as_package_shim(PackageInfo.from_data(entry["package"]), root),
             str(entry["version"]),

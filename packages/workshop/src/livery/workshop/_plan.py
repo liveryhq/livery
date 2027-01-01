@@ -2527,7 +2527,7 @@ def _step_diff_moved_globally(
 ) -> bool:
     """Whether *record* itself moved in the diff outside package graph reach."""
     from livery.workshop._graph import step_widened_by_scope
-    from livery.workshop._toml import parse_toml_text, read_toml_section
+    from livery.workshop_sdk import parse_toml_text, read_toml_file
 
     if diff_scope is not None and step_widened_by_scope(
         fp_cache.root, record, diff_scope
@@ -2556,12 +2556,12 @@ def _step_diff_moved_globally(
             old_tc = old_doc.get("toolchain") or {}
             wt_path = fp_cache.root / "workshop.toml"
             new_tc = (
-                (read_toml_section(wt_path, "toolchain") or {})
+                (read_toml_file(wt_path, "toolchain") or {})
                 if wt_path.is_file()
                 else {}
             )
             new_ph = (
-                read_toml_section(wt_path, f"phases.{record.phase}")
+                read_toml_file(wt_path, f"phases.{record.phase}")
                 if wt_path.is_file()
                 else None
             )

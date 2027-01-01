@@ -13,6 +13,9 @@ import pytest
 
 import livery.extensions.rust as rust
 import livery.footman as footman
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
 from livery import git
 from livery.extensions.rust import _lock, _manifest, _toolchain, _workspace
 from livery.extensions.workflow._submit import submit_flow
@@ -21,8 +24,6 @@ from livery.footman import Failed
 from livery.forge.testing import FakeForge
 from livery.workshop import (
     WORKSPACE_LOCKS,
-    Delta,
-    Package,
     PhaseContext,
     answer,
     discover_packages,
@@ -33,6 +34,7 @@ from livery.workshop._packages import graph_problems
 from livery.workshop._rebase import merge_branch, rebase_branch
 from livery.workshop._shipped_files import deliver, shipped_drift
 from livery.workshop._templates import render_member
+from livery.workshop_sdk import Delta, Package
 
 ROOT_TOML = '[workspace]\nname = "acme"\nnamespace = "acme"\nextensions = ["rust"]\n'
 
@@ -1156,7 +1158,7 @@ def test_cargo_lock_lifecycle_and_exclude_newer_cascade(
     assert _lock._enforce_cooldown(root) == []
 
     (root / "Cargo.lock").write_text(lock_with_crates, encoding="utf-8")
-    with pytest.raises(Failed, match="no non-yanked release predates the cutoff"):
+    with pytest.raises(Failed, match="no non-yanked release predates it"):
         _lock._enforce_cooldown(
             root,
             only_crates=frozenset({"too-new"}),

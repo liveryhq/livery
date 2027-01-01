@@ -24,7 +24,7 @@ from pathlib import Path
 
 from livery.extensions.docs._contract import docs_table, project_name
 from livery.extensions.docs._site import zensical_config
-from livery.workshop import discover_packages, parse_toml_text
+from livery.workshop_sdk import discover_packages, parse_toml_text
 
 #: Cache stamp comment written into mounted pages by ``_site`` and stripped
 #: here so agent files carry only authored prose.

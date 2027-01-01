@@ -7,16 +7,17 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import write_run_file
 from livery import git
 from livery.extensions.coverage import _union as coverage_union
-from livery.workshop import (
-    RunContext,
-    discover_packages,
-    head_tree_id,
-    state_store,
-)
+from livery.workshop import discover_packages, state_store
+from livery.workshop._proved import head_tree_id
+from livery.workshop._sdk_host import bind_workshop_host
 from livery.workshop._shard import write_plan_meta
+from livery.workshop_sdk import RunContext
 
 
 def _make_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
@@ -105,6 +106,21 @@ def test_combine_union_skips_cleanly_for_no_check_prs(
     assert coverage_union.combine_union(work, discover_packages(work)) == ()
 
 
+def test_a_run_without_a_plan_expects_the_first_runner_for_neutral_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every package is platform-neutral, so one runner measures them all."""
+    work, store = _make_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    (work / "packages" / "core" / "workshop.toml").write_text(
+        'name = "demo-core"\n[ci]\nplatform-neutral = true\n'
+    )
+    run = RunContext("github", "", "pull_request", "refs/pull/6/merge")
+    every, due = coverage_union.expected_legs(work, run)
+    assert len(every) == 3
+    assert due == ["test-ubuntu-latest-3.14"]
+
+
 def test_expected_legs_narrows_to_single_runner_for_platform_neutral_pr(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -173,10 +189,7 @@ def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
 ) -> None:
     """Queue batch pushes reuse member bases; batch-member main pushes fast-exit."""
     from livery.extensions.coverage import _record as coverage_record
-    from livery.workshop import (
-        BatchProvenance,
-        write_batch_provenance,
-    )
+    from livery.workshop import BatchProvenance, write_batch_provenance
     from livery.workshop._proved import stamp_batch_proved_trees
 
     work, store = _make_repo(tmp_path)
@@ -286,7 +299,7 @@ def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
 def test_closure_id_ignores_strict_dependency_tests_and_docs(tmp_path: Path) -> None:
     """Editing a dependency's tests/ or docs/ leaves downstream closure_id unchanged."""
     from livery.extensions.coverage import _record as coverage_record
-    from livery.workshop import Edge, Package
+    from livery.workshop_sdk import Edge, Package
 
     work, _store = _make_repo(tmp_path)
     base_dir = work / "packages" / "base"
@@ -646,6 +659,14 @@ def test_leg_sizes_cache_each_fact_and_skip_dumps_without_contexts(
     assert ft_calls == 1
 
 
+def _uses_selective_parts(root: Path) -> bool:
+    """What a run that starts on *root* as it is now answers, on a host of its own."""
+    with bind_workshop_host(root):
+        return coverage_union._workspace_uses_selective_parts(
+            root, discover_packages(root)
+        )
+
+
 def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -685,7 +706,7 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         from livery.workshop import discover_packages
 
         pkgs_off = discover_packages(work)
-        assert coverage_union._workspace_uses_selective_parts(work, pkgs_off) is False
+        assert _uses_selective_parts(work) is False
 
     # Contrast checks on `_workspace_uses_selective_parts`:
     for variant in (
@@ -704,12 +725,7 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         '[tests]\nselection = "off"\n',
     ):
         (work / "workshop.toml").write_text(variant, encoding="utf-8")
-        assert (
-            coverage_union._workspace_uses_selective_parts(
-                work, discover_packages(work)
-            )
-            is True
-        )
+        assert _uses_selective_parts(work) is True
 
     # Optional runner check too (targeted -> True, untargeted -> False):
     (pkg_dir / "workshop.toml").write_text('[ci]\nrunners = ["ubuntu-latest", "gpu"]\n')
@@ -719,15 +735,9 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         'optional-runners = ["gpu"]\nmain-check = "always"\n'
         '[tests]\nselection = "off"\n'
     )
-    assert (
-        coverage_union._workspace_uses_selective_parts(work, discover_packages(work))
-        is True
-    )
+    assert _uses_selective_parts(work) is True
     (pkg_dir / "workshop.toml").unlink()
-    assert (
-        coverage_union._workspace_uses_selective_parts(work, discover_packages(work))
-        is False
-    )
+    assert _uses_selective_parts(work) is False
 
     # Restore clean stateless PR workspace and prove 0 store fetches/pushes:
     (work / "workshop.toml").write_text(
@@ -806,7 +816,7 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     # Also cover invalid discovery fallback inside `persist_partial_legs`:
     with monkeypatch.context() as mp:
         mp.setattr(
-            "livery.workshop.discover_packages",
+            "livery.workshop._packages.discover_packages",
             lambda _r: (_ for _ in ()).throw(ValueError("broken")),
         )
         coverage_union.persist_partial_legs(work, pr_run, (ubu_leg,))

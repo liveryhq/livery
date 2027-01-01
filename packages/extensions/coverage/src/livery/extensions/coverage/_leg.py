@@ -29,11 +29,20 @@ from livery.extensions.coverage._format import (
 )
 from livery.extensions.coverage._record import _host_parts_op
 from livery.footman import fail
-from livery.workshop import WORKSPACE_TESTS
+from livery.workshop_sdk import (
+    WORKSPACE_TESTS,
+    ci_run,
+    contributions_for,
+    filter_test_files_for_leg,
+    leg_scope,
+    workspace_suite,
+)
 
 if TYPE_CHECKING:
     from livery.extensions.coverage._record import Unit
-    from livery.workshop import Package
+    from livery.workshop_sdk import (
+        Package,
+    )
 
 
 #: The scope a leg's file names when the leg measured suites for their parts.
@@ -85,7 +94,6 @@ def expand_units(
 ) -> tuple[CoverageUnit, ...]:
     """Expand ``selection = "on"`` suites into per-item units; keep others whole."""
     from livery.extensions.coverage._parts import native
-    from livery.workshop import filter_test_files_for_leg
 
     needs_items = any(
         unit.test_selection == "on" and not native(unit) for unit in units
@@ -196,8 +204,6 @@ def leg_units_of(
 
 def own_tests(root: Path) -> tuple[Package, ...]:
     """The workspace's own tests, as a unit a test step runs; none otherwise."""
-    from livery.workshop import workspace_suite
-
     unit = workspace_suite(root)
     if unit is None:
         return ()
@@ -238,7 +244,6 @@ def suites_that_ran(
 def _sharded_native_suite(root: Path, unit: Package) -> bool:
     """Whether *unit* is a pure-Rust suite partitioned across shards by ``nextest``."""
     from livery.extensions.coverage._parts import is_python_package, is_rust_package
-    from livery.workshop import contributions_for
 
     return (
         is_rust_package(unit)
@@ -441,7 +446,6 @@ def _leave_leg(
 ) -> None:
     """Leave the leg's scope and *units* as compact CBOR; red when it cannot."""
     from livery.extensions.coverage._record import leave_run, unit_fields, units_facts
-    from livery.workshop import ci_run
 
     run = ci_run()
     leg = marker.leg
@@ -596,7 +600,6 @@ def gather_leg(
         closure_id,
         unit_keys,
     )
-    from livery.workshop import ci_run, leg_scope
 
     marker = leg_scope(root) if marker is None else marker
     scope = marker.scope

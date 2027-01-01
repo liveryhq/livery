@@ -16,6 +16,7 @@ distribution of that language, and discovery requires its
 from __future__ import annotations
 
 import contextlib
+import operator
 import os
 import re
 from collections.abc import (
@@ -49,151 +50,30 @@ from livery.workshop._roots import (
 from livery.workshop._roots import (
     raw_package_roots as raw_package_roots,
 )
-
-
-@dataclass(frozen=True)
-class Edge:
-    """One declared dependency edge of a package.
-
-    Attributes:
-        path: The dependency's identity: its directory path from the
-            workspace root, as the tags spell it.
-        kind: ``runtime``, ``build``, ``test``, or ``tool``. It
-            decides one thing: a ``runtime`` or ``build`` edge must
-            appear in the native manifest with a constraint carrying
-            its floor, and the other two have no native home. Every
-            edge counts everywhere else, whatever its kind: the
-            acyclicity check, the dependents' closure the gate
-            narrows by, the order the release wave publishes in, and
-            the floor bump.
-        floor: The released version the native manifest must require.
-    """
-
-    path: str
-    kind: str
-    floor: str
-
-
-@dataclass(frozen=True)
-class TestRoute:
-    """One per-test-file runner routing rule declared under ``[[ci.test-routes]]``.
-
-    Attributes:
-        paths: Package-relative POSIX glob patterns matching test files.
-        runners: Logical runner names matching test files run on.
-    """
-
-    __test__ = False
-
-    paths: tuple[str, ...]
-    runners: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class Package:
-    """One package, as its contract declares it.
-
-    Attributes:
-        directory: The package directory.
-        path: The identity path from the workspace root
-            (``packages/forge``, or ``packages/extensions/widgets`` for a
-            package in a group directory).
-        name: The distribution name (``livery-forge``).
-        depends: The declared edges, in contract order.
-        step_options: The options the package sets on its steps, by
-            the table that sets them: ``phases.<phase>`` (every step of
-            the phase) and ``phases.<phase>.<step>`` (one step), each to
-            its ``(option, value)`` pairs; the step registry validates
-            them against what the steps they reach declare.
-        categories: The package's own reassignments of its paths
-            among the categories, ``[categories] vendored =
-            ["docs/assets/vendor/**"]``: a fact about the package in
-            the narrow shape a coverage floor has, on the category
-            axis alone, winning over every extension's rule.
-        publish: Whether the release train uploads the package's
-            artifact to its registry. ``[release] publish = false``
-            keeps an internal tool versioned, tagged and built by the
-            train and never uploaded; the default is true.
-        extensions: The extensions the package lists, in its contract's
-            order: its canonical list, which the extensions it requires
-            complete into its set.
-        test_reads: Extra paths or globs declared under ``[tests] reads``
-            that tests read outside the Python observer hook (package-relative,
-            or workspace-root-relative when prefixed with ``//``).
-        test_env: Declared environment variable names under ``[tests] env``
-            opted into passing into per-item test subprocesses.
-        test_selection: Per-item test selection mode declared under
-            ``[tests] selection`` (``off``, ``shadow``, or ``on``; default
-            ``shadow``).
-        platform_neutral: Optional explicit ``[ci] platform-neutral``
-            override from the package's contract; ``None`` defers to the
-            package's extensions.
-        runners: Optional explicit ``[ci] runners`` logical runner list
-            from the package's contract; empty inherits root ``[ci] runners``.
-        test_routes: Per-test-file runner routing overrides declared under
-            ``[[ci.test-routes]]``; empty when absent.
-    """
-
-    directory: Path
-    path: str
-    name: str
-    depends: tuple[Edge, ...]
-    description: str = ""
-    publish: bool = True
-    categories: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    # Left out of the hash, so a package stays a set member and a key:
-    # an option's value may be a list, a strs option's, or anything a
-    # contract holds before the registry judges it.
-    step_options: tuple[tuple[str, tuple[tuple[str, object], ...]], ...] = field(
-        default=(), hash=False
-    )
-    extensions: tuple[str, ...] = ()
-    test_reads: tuple[str, ...] = ()
-    test_env: tuple[str, ...] = ()
-    test_selection: str = "shadow"
-    platform_neutral: bool | None = None
-    runners: tuple[str, ...] = ()
-    test_routes: tuple[TestRoute, ...] = ()
-    contract_depends: tuple[Edge, ...] = ()
-
-    @property
-    def member(self) -> str:
-        """The package's member address: ``forge``, ``extensions/widgets``, or path.
-
-        Strips the leading ``packages/`` prefix for packages under the
-        default ``packages`` root and keeps the full root-relative path
-        for packages under any other root.
-        """
-        if self.path.startswith(f"{PACKAGES_DIR}/"):
-            return self.path.removeprefix(f"{PACKAGES_DIR}/")
-        return self.path
-
-    @property
-    def root(self) -> Path:
-        """The root of the workspace the package is a member of.
-
-        The package's directory with its path's parts taken off, read
-        from the two fields alone, without touching the disk: the root
-        is two directories above ``packages/forge``, three above
-        ``packages/extensions/widgets``, and one above the workspace's
-        own tests ([livery.workshop.workspace_suite][]). A package whose
-        path is ``.`` is at the root, so its directory is the root.
-
-        Raises:
-            ValueError: when the directory does not end with the path,
-                naming both.
-        """
-        parts = PurePosixPath(self.path).parts
-        if not parts:
-            return self.directory
-        if self.directory.parts[-len(parts) :] != parts:
-            raise ValueError(
-                f"{self.directory} does not end with the package's path"
-                f" {self.path}, so it names no workspace root: a package's"
-                " directory is its path under the root"
-            )
-        return self.directory.parents[len(parts) - 1]
-
+from livery.workshop_sdk import (
+    WORKSPACE_TESTS as WORKSPACE_TESTS,
+)
+from livery.workshop_sdk import (
+    Edge as Edge,
+)
+from livery.workshop_sdk import (
+    Neighbours as Neighbours,
+)
+from livery.workshop_sdk import (
+    Package as Package,
+)
+from livery.workshop_sdk import (
+    ReferencedName as ReferencedName,
+)
+from livery.workshop_sdk import (
+    SourceReferences as SourceReferences,
+)
+from livery.workshop_sdk import (
+    TestRoute as TestRoute,
+)
+from livery.workshop_sdk import (
+    release_tag as release_tag,
+)
 
 #: How git sees a directory under ``packages/`` that has no contract.
 RESIDUE = "residue"
@@ -296,25 +176,6 @@ def _no_contract(root: Path, directory: Path) -> str:
     )
 
 
-_RELEASE_TAG = re.compile(r"([^/]+(?:/[^/]+)+)/v(\d+\.\d+\.\d+)")
-
-
-def release_tag(tag: str) -> tuple[str, str] | None:
-    """The package path and version a release *tag* names; None for another tag.
-
-    A release tag is ``<package.path>/v<major>.<minor>.<patch>``, where
-    ``<package.path>`` carries at least a root and package name:
-    ``packages/extensions/widgets/v1.2.0`` names
-    ``("packages/extensions/widgets", "1.2.0")`` and
-    ``apps/billing/invoices/api/v1.2.3`` names
-    ``("apps/billing/invoices/api", "1.2.3")``. Every reader of release
-    tags parses them here, so a package at any depth under any
-    configured root releases like any other.
-    """
-    match = _RELEASE_TAG.fullmatch(tag)
-    return (match.group(1), match.group(2)) if match else None
-
-
 def receipt_member(tag: str) -> str:
     """The member a release receipt *tag* names, or ``""`` for another tag.
 
@@ -385,13 +246,6 @@ def member_of(relative: str, members: Iterable[str]) -> str:
     return found
 
 
-#: The workspace's own test directory, a unit of the gate like a
-#: package's suite. It holds the root's set. Its tests reach any
-#: package, so every run of a test step that judges them runs them, and
-#: a change under it affects that unit alone.
-WORKSPACE_TESTS = "tests"
-
-
 def _root_tests_table(root: Path) -> Mapping[str, object]:
     """Return the root ``workshop.toml`` ``[tests]`` table, or empty when absent."""
     from livery.workshop._contract import (
@@ -411,7 +265,7 @@ def workspace_suite(root: Path) -> Package | None:
     ``None`` when the workspace has none. The unit lists no extension
     and holds the root's set. A test step whose extensions that set
     holds runs it beside the members it judges
-    ([livery.workshop.scoped_suite][]). It is no member, so no package
+    (`livery.workshop._steps.scoped_suite`). It is no member, so no package
     step judges it, and the workspace's category table answers for its
     files (`is_workspace_unit`).
     """
@@ -554,15 +408,15 @@ def runtime_manifest_version(package: Package) -> str:
     committed manifest in ``HEAD`` when the package is unmaterialized in
     a sparse checkout.
     """
-    from livery.workshop._toml import (
+    from livery.workshop_sdk import (
         TOMLDecodeError,
         parse_toml_text,
-        read_toml_section,
+        read_toml_file,
     )
 
     manifest = package.directory / _RUNTIME_MANIFEST
     if manifest.is_file():
-        version = read_toml_section(manifest, "project.version")
+        version = read_toml_file(manifest, "project.version")
         return version.strip() if isinstance(version, str) else ""
     text: str | None = None
     try:
@@ -1264,7 +1118,7 @@ _DetectorEntry = tuple[str, frozenset[str], Callable[[Path], bool]]
 
 def _runtime_manifest_identity(root: Path, directory: Path) -> tuple[str, str] | None:
     """Read ``(name, description)`` from ``_RUNTIME_MANIFEST``, or ``None``."""
-    from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
+    from livery.workshop_sdk import TOMLDecodeError, open_toml, parse_toml_text
 
     manifest = directory / _RUNTIME_MANIFEST
     data: Mapping[str, Any]
@@ -1923,7 +1777,7 @@ def _runtime_manifest_fallback_edges(
     Used only in Tier-1 isolated environments where workspace extensions are
     not installed.
     """
-    from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
+    from livery.workshop_sdk import TOMLDecodeError, open_toml, parse_toml_text
 
     manifest = package.directory / _RUNTIME_MANIFEST
     data: Mapping[str, Any]
@@ -2002,7 +1856,7 @@ def _package_cache_key(root: Path) -> _PackageCacheKey:
     return (root.resolve(), _extensions.installed_declaration, _extensions.declaration)
 
 
-class _PackageMemo(dict[_PackageCacheKey, tuple["Package", ...]]):
+class PackageMemo(dict[_PackageCacheKey, tuple["Package", ...]]):
     """Packages discovered inside one memo scope, answering only while it is open.
 
     A context copied inside the scope outlives it, and would otherwise keep
@@ -2016,34 +1870,150 @@ class _PackageMemo(dict[_PackageCacheKey, tuple["Package", ...]]):
         #: The neighbours of each package tuple asked for inside the scope.
         self.neighbours: list[tuple[tuple[Package, ...], Neighbours]] = []
 
+    def held(self, key: _PackageCacheKey) -> tuple[Package, ...] | None:
+        """The packages discovered under *key*, or ``None`` when none are held."""
+        return self.get(key)
 
-_ACTIVE_RAW_PACKAGES: ContextVar[_PackageMemo | None] = ContextVar(
+
+#: The directories a discovery read, each with whether it holds packages.
+_Watched = tuple[tuple[Path, bool], ...]
+
+
+def _stamp(directory: Path, holds_packages: bool) -> tuple[object, ...] | None:
+    """What *directory* holds now, or ``None`` when it is not on disk.
+
+    A file counts by its name, time and size. A directory counts by its
+    name, and where *holds_packages* by its time too: it becomes a package
+    when a contract is written in it. Names that begin with a dot are left
+    out, since no manifest has one.
+    """
+    found: list[tuple[str, int, int]] = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                if entry.is_dir() and not holds_packages:
+                    found.append((entry.name, 0, 0))
+                    continue
+                seen = entry.stat(follow_symlinks=False)
+                found.append((entry.name, seen.st_mtime_ns, seen.st_size))
+    except OSError:
+        return None
+    return tuple(sorted(found))
+
+
+class WatchedPackageMemo(PackageMemo):
+    """Discovered packages, forgotten once the files they came from change.
+
+    A discovery reads the files at the workspace's root and at the top of
+    each package, so the times and sizes of those files say whether it
+    would answer the same again. They are looked at once in each scope
+    that holds the memo, when it is first asked for packages. A sparse
+    checkout reads a package that is not on disk from ``HEAD``: a commit
+    made while the memo is held is not seen there.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._seen: dict[_PackageCacheKey, tuple[_Watched, object]] = {}
+        self._looked = False
+
+    def __setitem__(self, key: _PackageCacheKey, packages: tuple[Package, ...]) -> None:
+        """Hold *packages*, with what the directories they came from hold now."""
+        root = key[0]
+        own = {root / package.path for package in packages}
+        groups = {root / name for name in raw_package_roots(root)}
+        for package in packages:
+            groups.update(root / part for part in PurePosixPath(package.path).parents)
+        groups -= {root, *own}
+        watched = tuple(
+            (place, place in groups) for place in sorted({root, *own, *groups})
+        )
+        self._seen[key] = (watched, [_stamp(*place) for place in watched])
+        super().__setitem__(key, packages)
+
+    def look_again(self) -> None:
+        """Compare the files with what the discoveries read when next asked.
+
+        The neighbours are asked for again in every scope, because the
+        roots a package ships can change without a file the discovery read.
+        """
+        self._looked = False
+        self.neighbours.clear()
+
+    def held(self, key: _PackageCacheKey) -> tuple[Package, ...] | None:
+        """The packages under *key*, while the files they came from are as they were."""
+        if not self._looked:
+            self._looked = True
+            self._drop_changed()
+        return self.get(key)
+
+    def _drop_changed(self) -> None:
+        """Forget each workspace whose files differ from what its discovery read."""
+        for key, (watched, stamps) in tuple(self._seen.items()):
+            if [_stamp(*place) for place in watched] != stamps:
+                self._seen.pop(key, None)
+                self.pop(key, None)
+
+
+_ACTIVE_RAW_PACKAGES: ContextVar[PackageMemo | None] = ContextVar(
     "_ACTIVE_RAW_PACKAGES", default=None
 )
-_ACTIVE_DISCOVERED_PACKAGES: ContextVar[_PackageMemo | None] = ContextVar(
+_ACTIVE_DISCOVERED_PACKAGES: ContextVar[PackageMemo | None] = ContextVar(
     "_ACTIVE_DISCOVERED_PACKAGES", default=None
 )
 
 
-def _open_memo(active: ContextVar[_PackageMemo | None]) -> _PackageMemo | None:
+def _open_memo(active: ContextVar[PackageMemo | None]) -> PackageMemo | None:
     """The memo *active* holds, or ``None`` when its scope has ended."""
     memo = active.get()
     return None if memo is None or memo.closed else memo
 
 
 @contextlib.contextmanager
-def _package_memo(active: ContextVar[_PackageMemo | None]) -> Generator[None]:
+def _package_memo(active: ContextVar[PackageMemo | None]) -> Generator[None]:
     """Hold one memo in *active* for this scope, reusing an open one."""
     if _open_memo(active) is not None:
         yield
         return
-    memo = _PackageMemo()
+    memo = PackageMemo()
     token = active.set(memo)
     try:
         yield
     finally:
         memo.closed = True
         active.reset(token)
+
+
+@contextlib.contextmanager
+def hold_package_memo(
+    memo: tuple[WatchedPackageMemo, WatchedPackageMemo],
+) -> Generator[None]:
+    """Answer discoveries from *memo*, discovered and raw, unless one is open already.
+
+    The caller keeps *memo*, so two scopes that share it discover a
+    workspace's packages once between them, for as long as the files the
+    packages came from stay as they are.
+    """
+    if _open_memo(_ACTIVE_DISCOVERED_PACKAGES) is not None:
+        yield
+        return
+    discovered, raw = memo
+    discovered.look_again()
+    raw.look_again()
+    token = _ACTIVE_DISCOVERED_PACKAGES.set(discovered)
+    raw_token = (
+        _ACTIVE_RAW_PACKAGES.set(raw)
+        if _open_memo(_ACTIVE_RAW_PACKAGES) is None
+        else None
+    )
+    try:
+        yield
+    finally:
+        if raw_token is not None:
+            _ACTIVE_RAW_PACKAGES.reset(raw_token)
+        _ACTIVE_DISCOVERED_PACKAGES.reset(token)
 
 
 @contextlib.contextmanager
@@ -2132,7 +2102,7 @@ def _derive_package_extensions(
         unique = list(dict.fromkeys(owners))
         if len(unique) <= 1:
             continue
-        from livery.workshop._composition import nearest_extensions
+        from livery.workshop_sdk import nearest_extensions
 
         nearest = nearest_extensions(unique, lookup)
         if len(nearest) > 1:
@@ -2221,8 +2191,8 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
 
     cache_key = _package_cache_key(root)
     active = _open_memo(_ACTIVE_RAW_PACKAGES)
-    if active is not None and cache_key in active:
-        return active[cache_key]
+    if active is not None and (held := active.held(cache_key)) is not None:
+        return held
 
     roots = package_roots(root)
     root_contract: Mapping[str, Any] = (
@@ -2408,7 +2378,7 @@ def package_identity_problems(
     keep ``name`` and ``description`` in ``workshop.toml``.
     """
     from livery.workshop._queries import PACKAGE_IDENTITY, answer
-    from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
+    from livery.workshop_sdk import TOMLDecodeError, open_toml, parse_toml_text
 
     discovered = discover_packages(root) if packages is None else packages
     problems: list[str] = []
@@ -2466,8 +2436,8 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
 
     cache_key = _package_cache_key(root)
     active = _open_memo(_ACTIVE_DISCOVERED_PACKAGES)
-    if active is not None and cache_key in active:
-        return active[cache_key]
+    if active is not None and (held := active.held(cache_key)) is not None:
+        return held
 
     with raw_packages_cache(), _sparse_index_cache(root):
         raw = raw_packages(root)
@@ -2654,7 +2624,7 @@ def _sparse_manifest_requirements(
     raw: bytes,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Read runtime and test requirements from a sparse runtime manifest blob."""
-    from livery.workshop._toml import TOMLDecodeError, parse_toml_text
+    from livery.workshop_sdk import TOMLDecodeError, parse_toml_text
 
     try:
         data = parse_toml_text(raw.decode("utf-8"))
@@ -3025,97 +2995,11 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
         return problems
 
 
-@dataclass(frozen=True)
-class ReferencedName:
-    """One name a source references, and how the source makes the reference.
-
-    A record of [livery.workshop.SourceReferences][]: an extension that
-    answers the ``references`` query makes one for each name a source
-    references, once for each way the source makes the reference.
-
-    Attributes:
-        name: The dotted name, as the source spells it.
-        lazy: Whether only a function or a method body makes the
-            reference, so importing the source does not.
-        type_checking: Whether only a type checker makes it, so no run
-            of the source does.
-        optional: Whether the source handles the name being absent, so
-            it runs without it.
-    """
-
-    name: str
-    lazy: bool = False
-    type_checking: bool = False
-    optional: bool = False
-
-
-@dataclass(frozen=True)
-class SourceReferences:
-    """What one source references: one record of a package's ``references`` answer.
-
-    An extension that reads a language's sources answers the
-    ``references`` query with one record for each source file of the
-    package, and the layering steps resolve each name to the member
-    that owns it with [livery.workshop.neighbours][].
-
-    Attributes:
-        path: The source, relative to the workspace root, posix: a file
-            inside the package the answer is about.
-        module: The name other code references the source by; empty for
-            a source nothing references by name, such as a test.
-        references: Every name the source references, in source order,
-            once for each way the source makes the reference.
-        accounted: The names among them that the conventions of the
-            source's language account for, so they need no dependency
-            edge.
-    """
-
-    path: str
-    module: str = ""
-    references: tuple[ReferencedName, ...] = ()
-    accounted: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class Neighbours:
-    """Who owns each name the workspace's members reference each other by.
-
-    [livery.workshop.neighbours][] makes it from the members; a rule
-    over the sources asks it which member a referenced name belongs to.
-
-    Attributes:
-        owners: Each module root a member ships, to the member's path.
-            Each member's extensions answer its roots
-            ([livery.workshop.MODULE_ROOTS][]), so a reference resolves
-            the same way whichever extension made it.
-        by_path: Every member by its path.
-    """
-
-    owners: Mapping[str, str]
-    by_path: Mapping[str, Package]
-
-    def owner_of(self, reference: str) -> str:
-        """The package path owning *reference*, longest prefix winning.
-
-        Empty when no package owns it: a third-party name, or the
-        standard library. Longest prefix, because three distributions
-        share the ``livery.toolroom`` namespace and the shortest match
-        would attribute two of them to the third.
-        """
-        prefix = reference
-        while prefix:
-            owner = self.owners.get(prefix)
-            if owner is not None:
-                return owner
-            prefix = prefix.rpartition(".")[0]
-        return ""
-
-
 def neighbours(packages: tuple[Package, ...]) -> Neighbours:
     """Map each module root *packages* ship to the member that ships it.
 
     Each member's set answers the roots it ships
-    ([livery.workshop.MODULE_ROOTS][]), so the map names no language.
+    ([livery.workshop_sdk.MODULE_ROOTS][]), so the map names no language.
     A member whose set answers no root owns no name. Inside one
     `discover_packages_cache` scope the members are asked once: every
     package whose references are read needs the whole map.
@@ -3131,7 +3015,8 @@ def neighbours(packages: tuple[Package, ...]) -> Neighbours:
 
     active = _open_memo(_ACTIVE_DISCOVERED_PACKAGES)
     for known, mapped in active.neighbours if active is not None else ():
-        if known is packages:
+        # A question through the SDK passes the same packages in a new tuple.
+        if len(known) == len(packages) and all(map(operator.is_, known, packages)):
             return mapped
     owners: dict[str, str] = {}
     for package in packages:
@@ -3307,7 +3192,7 @@ def _split_depends_blocks(text: str) -> list[tuple[bool, str]]:
 
 def _block_matches_edge(block: str, dependency_path: str, kind: str | None) -> bool:
     """Whether a ``[[depends]]`` TOML block matches *dependency_path* and *kind*."""
-    from livery.workshop._toml import TOMLDecodeError, parse_toml_text
+    from livery.workshop_sdk import TOMLDecodeError, parse_toml_text
 
     try:
         parsed = parse_toml_text(block)

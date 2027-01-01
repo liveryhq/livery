@@ -9,7 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from livery.extensions.python._backend import plugin_hosts
-from livery.workshop import Package, discover_packages, extension_set
+from livery.workshop import Package, discover_packages
+from livery.workshop._composition import extension_set
 from livery.workshop._graph import affected_from_paths
 from livery.workshop._packages import discover_packages_cache
 

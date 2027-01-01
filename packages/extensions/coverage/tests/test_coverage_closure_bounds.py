@@ -13,6 +13,9 @@ from typing import Any
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import stored_unit
 from extensions_coverage_seeds import (  # noqa: F401
     Seeds,
@@ -24,7 +27,10 @@ from extensions_coverage_seeds import (  # noqa: F401
 from livery.extensions.coverage import _record as coverage_record
 from livery.workshop import _ci_context
 from livery.workshop._ci_context import state_store
-from livery.workshop._packages import Edge, Package, workspace_suite
+from livery.workshop._packages import (
+    workspace_suite,
+)
+from livery.workshop_sdk import Edge, Package
 
 LEG = "test-linux-3.14"
 RUN = _ci_context.RunContext("gitea", "2001", "push", "refs/heads/main", leg=LEG)
@@ -572,7 +578,7 @@ def test_put_record_preserves_since_on_first_branch_write_from_numbered_like(
     """First branch write preserves main's `since` on carried unchanged closures."""
     from dataclasses import replace
 
-    from livery.workshop import RunContext
+    from livery.workshop_sdk import RunContext
 
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITEA_ACTIONS", "true")

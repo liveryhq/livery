@@ -1,16 +1,19 @@
-"""Piecewise TOML gateway with stat-keyed caching and ``sys.audit`` events.
+"""Read TOML files by path, one parse per file state, one audit event per key.
 
-Every TOML file read in ``livery.workshop`` and ``livery.extensions.*`` goes
-through `open_toml`, `read_toml_section`, or `parse_toml_text` (enforced by
-``[phases.lint.toml-reads]``). `open_toml` caches parsed tables per process by
+Every TOML file the workshop or an extension reads by path goes through
+`open_toml` or `read_toml_file` (``[phases.lint.toml-reads]`` refuses
+``tomllib`` elsewhere). `open_toml` caches parsed tables per process by
 ``(realpath, st_size, st_mtime_ns)`` and wraps raw file opens in
 ``sys.audit("livery.piece.begin", resolved_path)`` and
 ``sys.audit("livery.piece.end", resolved_path)``. Traversing keys or calling
 `.section(dotted_key)` on the returned `TomlView` emits
 ``sys.audit("livery.piece.read", resolved_path, dotted_key)``, while root
 materialisation (`.to_dict()`, root iteration, `len(view)`) emits
-``sys.audit("livery.piece.whole", resolved_path)`` so dynamic test footprints
-never under-record.
+``sys.audit("livery.piece.whole", resolved_path)``, so a test's recorded
+reads name every key it used.
+
+[livery.workshop_sdk.read_toml_section][] reads a workspace-relative file
+through the bound host instead.
 """
 
 from __future__ import annotations
@@ -21,8 +24,12 @@ import time
 import tomllib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from tomllib import TOMLDecodeError as TOMLDecodeError
 from typing import Any
+
+from livery.workshop_sdk._errors import SdkError
+
+TOMLDecodeError = tomllib.TOMLDecodeError
+"""Exception raised when TOML text cannot be decoded."""
 
 #: Maximum number of parsed TOML documents retained in the per-process cache.
 _MAX_CACHE_ENTRIES = 2048
@@ -193,7 +200,23 @@ def clear_toml_cache() -> None:
 
 
 def parse_toml_text(text: str) -> dict[str, Any]:
-    """Parse an in-memory TOML document *text* into a mutable dictionary."""
+    """Parse UTF-8 TOML *text* in memory without touching the filesystem.
+
+    Args:
+        text: TOML document text.
+
+    Returns:
+        Parsed top-level TOML dictionary.
+
+    Raises:
+        SdkError: With ``code="invalid_payload"`` when *text* is not a ``str``.
+        TOMLDecodeError: When *text* is not valid TOML syntax.
+    """
+    if not isinstance(text, str):
+        raise SdkError(
+            f"parse_toml_text requires a string, got {type(text).__name__}",
+            code="invalid_payload",
+        )
     return tomllib.loads(text)
 
 
@@ -240,7 +263,7 @@ def open_toml(path: str | os.PathLike[str]) -> TomlView:
     return TomlView(parsed, resolved_path=resolved)
 
 
-def read_toml_section(
+def read_toml_file(
     path: str | os.PathLike[str],
     dotted_key: str,
     default: Any = None,

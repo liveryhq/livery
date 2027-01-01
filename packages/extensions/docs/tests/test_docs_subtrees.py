@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from livery.extensions.docs._digest import docs_input_digest
 from livery.extensions.docs._packages_page import declared_place
 from livery.footman import Failed
@@ -92,7 +95,7 @@ def test_docs_digest_changes_with_subtree_api_and_prefix(tmp_path: Path) -> None
 
 def test_effective_docs_table_handles_detached_package(tmp_path: Path) -> None:
     from livery.extensions.docs._contract import effective_docs_table
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
     detached = Package(
         directory=tmp_path / "nowhere",

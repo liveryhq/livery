@@ -256,8 +256,8 @@ def _step_owners(steps: Mapping[str, Sequence[StepRecord]]) -> dict[str, str]:
     When two extensions declare one step address, the extension that
     requires the other wins (`nearest_extensions`).
     """
-    from livery.workshop._composition import nearest_extensions
     from livery.workshop._extensions import installed_declaration
+    from livery.workshop_sdk import nearest_extensions
 
     owners: dict[str, str] = {}
     for name, records in steps.items():

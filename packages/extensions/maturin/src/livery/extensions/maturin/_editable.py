@@ -109,11 +109,11 @@ def dependency_closure(root: Path, package: Any) -> tuple[Any, ...]:
         path, is_seed = frontier.pop()
         cur = by_path.get(path)
         for edge in getattr(cur, "depends", ()) if cur is not None else ():
-            kind = str(getattr(edge, "kind", "runtime"))
+            kind = edge.kind
             is_test = kind == "test" or kind.startswith("extra:")
             if is_test and not is_seed:
                 continue
-            dep_path = str(getattr(edge, "path", ""))
+            dep_path = edge.path
             if dep_path and dep_path not in needed:
                 needed.add(dep_path)
                 frontier.append((dep_path, False))

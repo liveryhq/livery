@@ -18,17 +18,16 @@ from livery.extensions.rust._workspace import (
     project_sparse_cargo,
 )
 from livery.footman import fail
-from livery.toolroom import parse_exclude_newer
-from livery.workshop import (
+from livery.workshop_sdk import (
     Delta,
     TOMLDecodeError,
     WorkspaceLock,
-    dependencies_cooldown,
-    dependencies_exclude_newer_allow,
+    cooldown_cutoff,
+    cooldown_exemptions,
     discover_packages,
     extension_set,
     parse_toml_text,
-    read_toml_section,
+    read_toml_file,
 )
 
 if TYPE_CHECKING:
@@ -227,14 +226,13 @@ def _enforce_cooldown(
     fetch_versions: Callable[[str], Sequence[VersionInfo]] | None = None,
 ) -> list[str]:
     """Downgrade crates.io entries in ``Cargo.lock`` newer than ``exclude-newer``."""
-    cooldown = dependencies_cooldown(root)
-    if not cooldown:
+    cutoff = cooldown_cutoff(root, now=now)
+    if cutoff is None:
         return []
     lock_path = root / "Cargo.lock"
     if not lock_path.is_file():
         return []
-    cutoff = parse_exclude_newer(cooldown, now=now)
-    allowed = dependencies_exclude_newer_allow(root)
+    allowed = cooldown_exemptions(root)
     fetcher = _fetch_crates_io_versions if fetch_versions is None else fetch_versions
     versions_cache: dict[str, list[VersionInfo]] = {}
     pinned_notes: list[str] = []
@@ -274,8 +272,8 @@ def _enforce_cooldown(
             if not eligible:
                 fail(
                     f"Cargo.lock resolved {name} {version}, published after"
-                    f" [dependencies] exclude-newer ({cooldown}), and no non-yanked"
-                    " release predates the cutoff; add it to"
+                    f" {cutoff:%Y-%m-%d}, the cutoff of [dependencies] exclude-newer,"
+                    " and no non-yanked release predates it; add it to"
                     " [dependencies] exclude-newer-allow if intentional"
                 )
             targets[(name, version)] = eligible[0]
@@ -425,7 +423,7 @@ def _workspace_crate_owners(root: Path, delta: Delta) -> dict[str, str]:
                     manifest = child / "Cargo.toml"
                     if child.is_dir() and manifest.is_file():
                         try:
-                            cname = read_toml_section(manifest, "package.name")
+                            cname = read_toml_file(manifest, "package.name")
                         except (OSError, TOMLDecodeError, UnicodeDecodeError):
                             cname = None
                         if isinstance(cname, str) and cname:
@@ -544,7 +542,7 @@ def digest_cargo_toml_piece(root: Path, path: str, piece: str, content: bytes) -
     """Digest one named *piece* of ``Cargo.toml``."""
     import hashlib
 
-    from livery.workshop import toml_section_digest
+    from livery.workshop_sdk import toml_section_digest
 
     del root, path
     if piece not in ("interface", "build-inputs", "dependency-names"):
@@ -624,7 +622,7 @@ def digest_cargo_lock_piece(root: Path, path: str, piece: str, content: bytes) -
     """Digest one crate's resolved dependency closure inside ``Cargo.lock``."""
     import hashlib
 
-    from livery.workshop import normalize_relpath
+    from livery.workshop_sdk import clean_relpath
 
     del path
     try:
@@ -638,7 +636,7 @@ def digest_cargo_lock_piece(root: Path, path: str, piece: str, content: bytes) -
     by_name: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
         by_name.setdefault(str(entry.get("name", "")), []).append(entry)
-    norm_piece = normalize_relpath(piece)
+    norm_piece = clean_relpath(piece)
     starts = list(by_name.get(piece, ()))
     if not starts:
         target_norm = _norm_crate(piece)

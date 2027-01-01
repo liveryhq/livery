@@ -7,10 +7,19 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
+from extensions_python_host import (
+    run_step,
+)
 from livery.extensions.python import _path_sort
 from livery.extensions.python._parse import ParsedModule
 from livery.footman import Failed
-from livery.workshop import PhaseContext, discover_packages
+from livery.workshop import (
+    PhaseContext,
+    discover_packages,
+)
 
 
 def test_unsorted_rglob_lines_flags_raw_path_sorts_and_allows_explicit_keys() -> None:
@@ -81,7 +90,7 @@ def test_path_sort_step_refuses_src_violations_and_ignores_tests(
         assert register_declared("python", declared.additions)
         ctx = PhaseContext(root=root, packages=packages, step="lint.path-sort")
         with pytest.raises(Failed, match="path-sort rule"):
-            _path_sort.path_sort(ctx)
+            run_step(ctx, _path_sort.path_sort)
 
         # Direct problems() check skips test-area ParsedModule.
         test_mod = ParsedModule(
@@ -100,6 +109,6 @@ def test_path_sort_step_refuses_src_violations_and_ignores_tests(
             '    return sorted(root.rglob("*"), key=lambda p: p.as_posix())\n',
             encoding="utf-8",
         )
-        _path_sort.path_sort(ctx)
+        run_step(ctx, _path_sort.path_sort)
     finally:
         _steps.restore(state)

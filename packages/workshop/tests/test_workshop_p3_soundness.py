@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from livery.workshop import dir_listing_digest, tracked_repo_paths
+from livery.workshop._footprint import dir_listing_digest, tracked_repo_paths
 from livery.workshop._proved import unrecorded_fallback_fingerprint
 
 _GIT_ENV = {

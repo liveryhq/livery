@@ -11,6 +11,7 @@ import sys
 import sysconfig
 import tarfile
 import time
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -140,7 +141,7 @@ def test_ci_edge_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr("livery.git.head_sha", lambda _r: "0" * 40)
     monkeypatch.setattr("livery.git.run", lambda _r, *_a: "1700000000")
     monkeypatch.setattr(
-        "livery.workshop.discover_release",
+        "livery.workshop._publish.discover_release",
         lambda _r, _ref: ((core, "0.1.0"), (ext, "0.1.0")),
     )
     monkeypatch.setattr(_build, "build_dist", lambda p, _r, **_kw: p.directory / "dist")
@@ -257,7 +258,7 @@ def test_cargo_deps_edge_branches(
     # cargo_registries: resolve_registries vs contract fallback.
     monkeypatch.delenv("CARGO_REGISTRY_INDEX", raising=False)
     monkeypatch.setattr(
-        "livery.workshop.resolve_registries",
+        "livery.workshop._registries.resolve_registries",
         lambda _r, _k: (SimpleNamespace(url="https://idx.one/sparse", token="t1"),),
     )
     assert _cargo_deps.cargo_registries(tmp_path) == [
@@ -267,7 +268,7 @@ def test_cargo_deps_edge_branches(
     def _boom(_r: Path, _k: str) -> tuple[object, ...]:
         raise RuntimeError("offline")
 
-    monkeypatch.setattr("livery.workshop.resolve_registries", _boom)
+    monkeypatch.setattr("livery.workshop._registries.resolve_registries", _boom)
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["maturin"]\n'
         '[[registries.cargo]]\nurl = "https://idx.two/sparse"\ntoken-env = "MY_TOK"\n'
@@ -324,6 +325,43 @@ def test_cargo_deps_edge_branches(
             "# generated during build\n", encoding="utf-8"
         )
     assert not (tmp_path / "Cargo.lock").exists()
+
+
+def test_a_crate_that_needs_a_set_aside_crate_by_path_leaves_the_workspace(
+    tmp_path: Path,
+) -> None:
+    """Cargo refuses a crate beside the release's own copy of it."""
+
+    def crate(name: str, body: str) -> Path:
+        where = tmp_path / "packages" / name
+        where.mkdir(parents=True)
+        (where / "Cargo.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "0.1.0"\n{body}', encoding="utf-8"
+        )
+        return where
+
+    helper = crate("helper", "")
+    module = crate("module", '[dependencies]\nhelper = { path = "../helper" }\n')
+    crate("store", '[dependencies]\nhelper = { path = "../helper" }\n')
+    crate("tool", '[target."cfg(unix)".dependencies]\nstore = { path = "../store" }\n')
+    crate("apart", '[dependencies]\nserde = "1"\n')
+    broken = crate("broken", "")
+    (broken / "Cargo.toml").write_text("[bad", encoding="utf-8")
+    names = ("apart", "broken", "helper", "module", "store", "tool", "unwritten")
+    listed = ", ".join(f'"packages/{name}"' for name in names)
+    root_cargo = tmp_path / "Cargo.toml"
+    root_cargo.write_text(f"[workspace]\nmembers = [{listed}]\n", encoding="utf-8")
+
+    _cargo_deps._drop_workspace_members(root_cargo, {helper}, tmp_path, built=(module,))
+
+    # store needs helper, and tool needs store; module is what is built.
+    kept = tomllib.loads(root_cargo.read_text("utf-8"))["workspace"]["members"]
+    assert kept == [
+        "packages/apart",
+        "packages/broken",
+        "packages/module",
+        "packages/unwritten",
+    ]
 
 
 def test_editable_and_coverage_edge_branches(
@@ -697,7 +735,9 @@ def test_remaining_branch_coverage(
 
     # cargo_registries edge cases + _write_cargo_home_overlay multi-registry & bare URL.
     monkeypatch.delenv("CARGO_REGISTRY_INDEX", raising=False)
-    monkeypatch.setattr("livery.workshop.resolve_registries", lambda _r, _k: ())
+    monkeypatch.setattr(
+        "livery.workshop._registries.resolve_registries", lambda _r, _k: ()
+    )
     (ws / "workshop.toml").write_text("[broken", encoding="utf-8")
     assert _cargo_deps.cargo_registries(ws) == []
     (ws / "workshop.toml").write_text('[registries]\ncargo = "bad"\n', encoding="utf-8")
@@ -923,7 +963,7 @@ def test_final_branch_permutations(
 
     # Exercise _container.store_home, tool_receipts, _tasks.workspace_root, and closure.
     from livery.extensions.maturin import _tasks
-    from livery.workshop_sdk import bind_host
+    from livery.workshop_sdk import Edge, bind_host
     from livery.workshop_sdk.testing import MemoryHost
 
     assert isinstance(_tasks.workspace_root(), (Path, type(None)))
@@ -963,13 +1003,13 @@ def test_final_branch_permutations(
             ],
         }
     )
-    seed_pkg = _ci.PackageShim(
+    seed_pkg = Package(
         directory=ext_dir,
         path="packages/ext",
         name="ext",
         depends=(
-            _ci.EdgeShim(path="packages/mid", kind="runtime"),
-            _ci.EdgeShim(path="packages/pubcore", kind="runtime"),
+            Edge(path="packages/mid", kind="runtime", floor=""),
+            Edge(path="packages/pubcore", kind="runtime", floor=""),
         ),
     )
     with bind_host(rec_host):

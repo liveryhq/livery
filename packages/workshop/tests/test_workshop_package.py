@@ -11,6 +11,7 @@ import pytest
 
 import livery.forge as forge_module
 import livery.workshop as workshop_module
+import livery.workshop_sdk as sdk_module
 
 
 def test_imports_and_carries_a_version() -> None:
@@ -117,8 +118,8 @@ def test_the_surface_is_declared() -> None:
 
 
 #: The names an extension that runs python and judges its sources reads
-#: of the workshop. The workshop does not depend on pytest, so none of
-#: them may need it.
+#: of the SDK. Neither the SDK nor the workshop depends on pytest, so none
+#: of them may need it.
 PYTHON_READS = (
     "Neighbours",
     "ReferencedName",
@@ -168,18 +169,18 @@ def test_the_names_python_reads_need_no_pytest() -> None:
     assert refused.returncode != 0
     assert "ImportError: pytest is blocked" in refused.stderr
     found = _without_pytest(
-        "from livery.workshop import is_example\n"
-        "import livery.workshop as workshop\n"
+        "import livery.workshop\n"
+        "import livery.workshop_sdk as sdk\n"
         f"for name in {PYTHON_READS!r}:\n"
-        "    getattr(workshop, name)\n"
+        "    getattr(sdk, name)\n"
         "print(sorted(m for m in sys.modules if m.partition('.')[0] in BLOCKED))\n"
     )
     assert found.returncode == 0, found.stderr
     assert found.stdout == "[]\n"
-    assert set(PYTHON_READS) <= set(workshop_module.__all__)
+    assert set(PYTHON_READS) <= set(sdk_module.__all__)
 
 
-#: What the pytest extension's plugins read of the workshop.
+#: What the pytest extension's plugins read of the SDK.
 PLUGINS_READ = (
     "is_example",
     "package_directories",
@@ -214,7 +215,7 @@ def test_the_workshop_ships_no_pytest_plugins_or_pytest_imports() -> None:
                 assert node.module != "pytest" and not node.module.startswith(
                     "pytest."
                 ), (py_file, node.module)
-    assert set(PLUGINS_READ) <= set(workshop_module.__all__)
+    assert set(PLUGINS_READ) <= set(sdk_module.__all__)
 
 
 def test_cycle_breaking_imports_stay_absent() -> None:
@@ -259,9 +260,9 @@ def test_the_names_the_pytest_plugins_read_need_no_pytest() -> None:
     # The workshop reads them outside a test run too: the gate job keys
     # its timing rows by a test's package, and a verb reads its point.
     found = _without_pytest(
-        "import livery.workshop as workshop\n"
+        "import livery.workshop_sdk as sdk\n"
         f"for name in {PLUGINS_READ!r}:\n"
-        "    getattr(workshop, name)\n"
+        "    getattr(sdk, name)\n"
         "from livery.workshop import _metrics\n"
         "print(_metrics._package_of('packages/extensions/ruff/tests/test_x.py::t'))\n"
         "print(sorted(m for m in sys.modules if m.partition('.')[0] in BLOCKED))\n"

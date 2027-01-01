@@ -567,7 +567,7 @@ def test_fix_files_asks_only_the_fixers_that_claim_the_file_in_the_safe_mode(
     from typing import cast
 
     import workshop_python_steps as fake_steps
-    from livery.workshop import fix_files
+    from livery.workshop._quality import fix_files
 
     # The walk reads the workspace's registry from the project root,
     # where an agent's post-edit hook runs it.

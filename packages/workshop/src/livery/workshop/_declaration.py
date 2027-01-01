@@ -90,7 +90,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from livery.workshop._toml import TOMLDecodeError, parse_toml_text
+from livery.workshop_sdk import TOMLDecodeError, is_host_bound, parse_toml_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -206,7 +206,11 @@ class Reference:
         return getattr(importlib.import_module(self.module), self.name)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        """Call the named function with *args* and *kwargs*, importing it first."""
+        """Call the named function with *args* and *kwargs*, importing it first.
+
+        The function may ask the SDK's host about its workspace, so a call
+        from code that bound no host binds one for the call.
+        """
         fn = self.resolve()
         if len(args) == 1 and not kwargs:
             from livery.workshop._phases import PhaseContext
@@ -219,7 +223,7 @@ class Reference:
                 ctx = args[0]
                 from livery.workshop._steps import StepRecord, steps_by_name
 
-                rec = steps_by_name().get(ctx.step) if ctx.step else None
+                rec = ctx.declared_step() or steps_by_name().get(ctx.step)
                 if rec is None:
                     ext_part = (
                         self.module.split(".")[2]
@@ -235,7 +239,11 @@ class Reference:
                     )
                 invoke_step_body(ctx, rec, fn)
                 return None
-        return fn(*args, **kwargs)
+        if is_host_bound():
+            return fn(*args, **kwargs)
+        from livery.workshop._sdk_host import call_bound
+
+        return call_bound(fn, self.module, *args, **kwargs)
 
     def __str__(self) -> str:
         """The reference as the declaration spells it."""
@@ -2245,7 +2253,7 @@ class _Reader:
         A step in code places neither, so its record says what its code
         does: a workspace step that declares no ``inputs`` narrows by
         the packages the run reaches, which its code asks
-        [livery.workshop.scoped_packages][] for, and one with ``inputs``
+        [livery.workshop._steps.scoped_packages][] for, and one with ``inputs``
         is selected by them and judges the whole; a step that names
         ``tools`` wraps them and takes the words after ``--``, and one
         that names none refuses them. ``isolated`` names the side of the

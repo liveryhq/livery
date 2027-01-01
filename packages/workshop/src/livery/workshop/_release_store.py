@@ -37,11 +37,13 @@ from typing import TYPE_CHECKING, Any
 from livery import git
 from livery.footman import Failed, Secret, fail
 from livery.strongroom import ALGORITHMS, SHA256, Digest, FormatError, digest_of
+from livery.workshop_sdk import (
+    CompositeRegistry as CompositeRegistry,
+)
 
 if TYPE_CHECKING:
     from livery.forge import Asset, Repository
     from livery.workshop._packages import Package
-    from livery.workshop._publish import Registry
     from livery.workshop._registries import RegistryTarget
 
 #: Filename of the bound manifest asset attached last to every forge release.
@@ -774,7 +776,7 @@ def _repository_slug(
 
 def _open_repository(root: Path, *, target: RegistryTarget | None = None) -> Repository:
     """Open the forge `Repository` for *target* (foreign or own workspace)."""
-    from livery import workshop
+    from livery.workshop._forge_lane import this_forge, this_repository
 
     if target is not None and target.repository:
         owner, _, name = target.repository.partition("/")
@@ -783,9 +785,9 @@ def _open_repository(root: Path, *, target: RegistryTarget | None = None) -> Rep
                 f"invalid release repository {target.repository!r}:"
                 " expected 'owner/repo'"
             )
-        forge = workshop.this_forge(root)
+        forge = this_forge(root)
         return forge.repository(owner, name)
-    return workshop.this_repository(root)
+    return this_repository(root)
 
 
 def _remote_asset_digest(
@@ -1090,25 +1092,6 @@ class ReleaseRegistry:
                 continue
             found.append(manifest.binding.version)
         return tuple(sorted(set(found)))
-
-
-class CompositeRegistry:
-    """`Registry` probe requiring every wrapped target to serve a version."""
-
-    def __init__(self, registries: Sequence[Registry]) -> None:
-        self._registries = tuple(registries)
-
-    def versions(self, name: str) -> tuple[str, ...]:
-        """Intersection of versions served by every wrapped registry."""
-        if not self._registries:
-            return ()
-        common: set[str] | None = None
-        for reg in self._registries:
-            served = set(reg.versions(name))
-            common = served if common is None else (common & served)
-            if not common:
-                return ()
-        return tuple(sorted(common or ()))
 
 
 def _find_release_tag(
