@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.0] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Give unit steps one engine and proofs one backend interface by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+- Build test repositories once per process, and look up a commit without git by @willemkokke
+
 ## [0.7.6] - 2026-12-31
 
 ### Added
