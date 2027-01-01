@@ -734,3 +734,70 @@ def test_read_durations_matches_head_by_scope_without_cross_scope_poisoning(
     assert why_cold == ""
     assert head_cold == 0.0
     assert items_cold == {"a.py": 11.0, "b.py": 21.0}
+
+
+def _share(root: Path, step: str, files: list[str], index: int, **kw: str) -> None:
+    _shard.add_to_shard(
+        root,
+        step=step,
+        shard=_shard.Shard(index, 2),
+        partitioned=files,
+        items=files[index - 1 :: 2],
+        rows=["r1.json"],
+        before=datetime(2026, 10, 17, 9, 30, tzinfo=UTC),
+        suites=[f"packages/{step}"] if files else [],
+        **kw,
+    )
+
+
+@pytest.mark.parametrize("rust", [[], ["r1.rs", "r2.rs", "r3.rs"]])
+def test_two_steps_share_one_record_whichever_writes_last(
+    tmp_path: Path, rust: list[str]
+) -> None:
+    # The steps of a gate run at once, so each shard sees its own order.
+    python = ["a.py", "b.py", "c.py"]
+    one, two = tmp_path / "one", tmp_path / "two"
+    _share(one, "test.pytest", python, 1)
+    _share(one, "test.nextest", rust, 1)
+    _share(two, "test.nextest", rust, 2)
+    _share(two, "test.pytest", python, 2)
+    first, _ = _shard.read_shard(one)
+    second, _ = _shard.read_shard(two)
+    assert first is not None and second is not None
+    assert first.digest == second.digest
+    assert first.suites == second.suites
+    assert sorted({*first.items, *second.items}) == sorted([*python, *rust])
+    assert not {*first.items} & {*second.items}
+    # A shard that divided another set of either step still differs.
+    _share(two, "test.nextest", ["other.rs"], 2)
+    _share(two, "test.pytest", python, 2)
+    other, _ = _shard.read_shard(two)
+    assert other is not None and other.digest != first.digest
+
+
+def test_a_step_that_adds_twice_or_in_another_attempt_starts_the_record_again(
+    tmp_path: Path,
+) -> None:
+    _share(tmp_path, "test.pytest", ["old.py"], 1)
+    _share(tmp_path, "test.pytest", ["new.py"], 1)
+    left, _ = _shard.read_shard(tmp_path)
+    assert left is not None and left.items == ("new.py",)
+    assert left.digest == _shard.files_digest(["new.py"])
+    _share(tmp_path, "test.nextest", ["a.rs"], 1, attempt="2")
+    left, _ = _shard.read_shard(tmp_path)
+    assert left is not None and left.items == ("a.rs",)
+    assert left.attempt == "2" and list(left.sets) == ["test.nextest"]
+
+
+def test_steps_that_add_at_the_same_time_all_land(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        list(
+            pool.map(
+                lambda n: _share(tmp_path, f"test.s{n}", [f"{n}.py"], 1), range(24)
+            )
+        )
+    left, _ = _shard.read_shard(tmp_path)
+    assert left is not None and len(left.sets) == 24
+    assert sorted(left.items) == sorted(f"{n}.py" for n in range(24))
