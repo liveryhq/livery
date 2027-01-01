@@ -46,7 +46,7 @@ until it is retired.
 
 ### Phase 1: Own FastCDC 2020 cut function
 
-Status: implemented, not merged
+Status: landed
 Depends on: none
 
 #### Deliverables
@@ -90,7 +90,7 @@ Depends on: none
 
 ### Phase 2: Nested recipes cut by content
 
-Status: implemented, not merged
+Status: landed
 Depends on: Phase 1
 
 #### Deliverables
@@ -139,7 +139,7 @@ Depends on: Phase 1
 
 ### Phase 3: Chunks always go in packs
 
-Status: implemented, not merged
+Status: landed
 Depends on: Phase 2
 
 #### Deliverables
@@ -245,6 +245,8 @@ Depends on: Phase 2
   Small chunks find more repeats, and large chunks compress better. No size wins both, and
   the neighbours of 64 KiB are within 5% of it on average. Other ratios of minimum and
   maximum to the average were not measured.
+- **2027-01-01, Willem:** The three phases land through the merge queue. The fetch of
+  missing chunks (Open, item 1) is a pull request of its own.
 
 ## Open
 
