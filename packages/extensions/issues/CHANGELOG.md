@@ -2,6 +2,8 @@
 
 All notable changes to livery-extensions-issues are documented here.
 
+## [0.2.4] - 2027-01-01
+
 ## [0.2.3] - 2026-12-31
 
 ### Added
