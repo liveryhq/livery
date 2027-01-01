@@ -9,6 +9,23 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.3.0] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+- Build maturin wheels with zig instead of cibuildwheel by @willemkokke
+
+### Fixed
+
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
+### Changed
+
+- Run each platform's wheel build test on that platform by @willemkokke
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

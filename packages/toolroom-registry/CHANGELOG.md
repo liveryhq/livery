@@ -9,6 +9,22 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.10.0] - 2027-01-01
+
+### Added
+
+- Seal compact core pack and per-tool surface packs and filter R2 control files by @willemkokke
+- Add livery-strongroom crate, wasm32 target stdlib, and toolroom extends overlays by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+- Build maturin wheels with zig instead of cibuildwheel by @willemkokke
+
+### Fixed
+
+- Stop plans, generation and queue ticks repeating discovery and file reads by @willemkokke
+- Record what a run inside a test reads, and read each declaration once in a walk by @willemkokke
+- Read pack indexes whole on macOS, ask fewer git processes, and keep tests off the network by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.9.0] - 2026-12-31
 
 ### Added

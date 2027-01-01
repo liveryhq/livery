@@ -9,6 +9,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.6] - 2027-01-01
+
+### Added
+
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+
 ## [0.5.5] - 2026-12-31
 
 ### Added

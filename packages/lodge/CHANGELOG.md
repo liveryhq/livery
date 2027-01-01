@@ -2,6 +2,18 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.3.1] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+
+### Fixed
+
+- Stop tests and generation repeating work and waiting on DNS by @willemkokke
+- Read pack indexes whole on macOS, ask fewer git processes, and keep tests off the network by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

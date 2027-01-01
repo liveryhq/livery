@@ -9,6 +9,14 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.2.0] - 2027-01-01
+
+### Added
+
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+- Keep a step out of CI with ci = false, and set it for lint.kani by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+
 ## [0.1.0] - 2026-12-31
 
 ### Added

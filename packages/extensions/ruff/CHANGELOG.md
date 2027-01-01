@@ -9,6 +9,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.7.0] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+
 ## [0.6.3] - 2026-12-31
 
 ### Added

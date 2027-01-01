@@ -9,6 +9,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.8.0] - 2027-01-01
+
+### Added
+
+- Retire _fragments.py and convert 7 extensions to zero-LOC config-only by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+
 ## [0.7.3] - 2026-12-31
 
 ### Added

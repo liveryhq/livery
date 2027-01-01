@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.9.0] - 2027-01-01
+
+### Added
+
+- Narrow CI root attribution and provider reach, add Windows ReFS zero-copy, and fast-path pages by @willemkokke
+- Add piecewise TOML gateway, hermetic verdict execution, and CBOR UnitRow by @willemkokke
+- Add livery-strongroom crate, wasm32 target stdlib, and toolroom extends overlays by @willemkokke
+- Run CI as one matrix of planned legs, and name what a step varies over by @willemkokke
+- Build test repositories once per process, and look up a commit without git by @willemkokke
+- Build maturin wheels with zig instead of cibuildwheel by @willemkokke
+
+### Fixed
+
+- Read trees, conflicts and commits once, and count a moved privileged file by @willemkokke
+- Record what a run inside a test reads, and read each declaration once in a walk by @willemkokke
+- Read the state store in one trip, parse each source once, and stop tests waiting on dead ports by @willemkokke
+- Work out shared answers once per run, end observed processes at once, and retry a refused ref write on Windows by @willemkokke
+
 ## [0.8.0] - 2026-12-31
 
 ### Added
