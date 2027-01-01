@@ -7711,6 +7711,7 @@ class FingerprintContext:
         default=None, repr=False
     )
     _item_steps: frozenset[str] | None = field(default=None, repr=False)
+    _whole_suites: dict[str, frozenset[str]] = field(default_factory=dict, repr=False)
     _target_ext_sets: dict[str, frozenset[str]] = field(
         default_factory=dict, repr=False
     )
@@ -8548,6 +8549,32 @@ class FingerprintContext:
             self._item_steps = frozenset(found_steps)
         return step_name in self._item_steps
 
+    def splits_suite(self, record: StepRecord, target: str) -> bool:
+        """Whether *record* runs *target* as smaller items, such as its test files.
+
+        A step with ``scope = 'unit'`` can list a suite as its own one unit,
+        as the Rust test runner lists a crate. True when the units cannot be
+        listed, so the key covers more rather than less.
+        """
+        if not self.is_item_step(record.name):
+            return False
+        whole = self._whole_suites.get(record.name)
+        if whole is None:
+            from livery.workshop._packages import workspace_suite
+            from livery.workshop._sdk_host import discover_step_units_for_suites
+
+            tests = workspace_suite(self.root)
+            suites = (*self.packages, *((tests,) if tests is not None else ()))
+            try:
+                listed = discover_step_units_for_suites(self.root, record, suites)
+            except (Exception, SystemExit):
+                listed = {}
+            whole = frozenset(
+                path for path, units in listed.items() if tuple(units) == (path,)
+            )
+            self._whole_suites[record.name] = whole
+        return target not in whole
+
     def target_extension_set(
         self, package: Package | None, target: str
     ) -> frozenset[str]:
@@ -8937,11 +8964,13 @@ def step_fingerprint(
                     hashlib.sha256(payload.encode("utf-8")).hexdigest(),
                 )
 
-    # Unit-scoped steps (declaring ``scope = "unit"``) include
-    # ``toolroom.lock``'s digest in their unit key so any tool pin bump wakes
-    # up per-item selection, which then re-runs only items whose
-    # ``native_tools`` pin moved.
-    if fp_cache.is_item_step(record.name):
+    # A suite the step splits into items includes ``toolroom.lock``'s digest
+    # in its unit key so any tool pin bump wakes up per-item selection, which
+    # then re-runs only items whose ``native_tools`` pin moved. A suite that
+    # runs whole has no items to select: its tools are named above, and the
+    # whole lock would move its key for a tool it never runs, which the plan
+    # does not run it for.
+    if fp_cache.splits_suite(record, target):
         feed("root:toolroom.lock", fp_cache.digest("toolroom.lock"))
 
     # ``drift.check`` depends on ``root_tests`` and ``python_dirs`` directory
