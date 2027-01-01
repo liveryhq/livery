@@ -720,3 +720,12 @@ windows-x64 = "sha256:0d2618490592ae52e177af063debb4dc8d22c363b99fcf6ba621332524
 version = "0.0.59"
 env = true
 source = "packages/toolroom-registry/records"
+
+[tools.zig]
+version = "0.17.1"
+on = ["linux-arm64", "linux-x64"]
+source = "packages/toolroom-registry/records"
+
+[tools.zig.hosts]
+linux-arm64 = "sha256:78e0174116c7cde0752e52f79ed207c1233043f18248aa95164ec32cb6f21bc3"
+linux-x64 = "sha256:1f8f09a0c8126119c0ba805c902d41ebf916987e97c2c66d56e1d8d3cb02c1c5"

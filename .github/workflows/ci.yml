@@ -113,7 +113,7 @@ jobs:
         env:
           WORKSHOP_UV_VERSION: 0.13.12
           UV_PYTHON: 3.14
-          WORKSHOP_SYNC_TOOLS: "abi3audit,basedpyright,git_cliff,llvm_tools,node,pyrefly,ruff,rust,ty"
+          WORKSHOP_SYNC_TOOLS: "abi3audit,basedpyright,git_cliff,llvm_tools,node,pyrefly,ruff,rust,ty,zig"
           WORKSHOP_SKIP_NATIVE_SYNC: 1
         run: "bash setup.sh github"
       - name: "Static checks"

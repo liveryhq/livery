@@ -78,8 +78,18 @@ def _crates_io_reachable() -> bool:
         return False
 
 
+def _live_tools(*, need_llvm: bool = False) -> tuple[str, ...]:
+    """The tools a wheel build runs here; Linux alone links with zig."""
+    return (
+        "rust",
+        "abi3audit",
+        *(("llvm_tools",) if need_llvm else ()),
+        *(("zig",) if sys.platform.startswith("linux") else ()),
+    )
+
+
 def _provision_live_tools(root: Path, *, need_llvm: bool = False) -> str:
-    wanted = ("rust", "abi3audit", "llvm_tools") if need_llvm else ("rust", "abi3audit")
+    wanted = _live_tools(need_llvm=need_llvm)
     try:
         materialise_test_env(root, REPO_ROOT, wanted, offline=True)
     except Failed as exc:
@@ -190,7 +200,6 @@ def _write_two_crate_live_workspace(
     ext_ws = (
         f'[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "{floor}"\n'
         '\n[maturin]\nwheel-platforms = ["ubuntu-latest", "macos-latest"]\n'
-        'wheel-builder = "host"\n'
     )
     if abi is not None:
         ext_ws += f'\n[wheels]\nabi = "{abi}"\n'
@@ -284,7 +293,7 @@ def test_live_free_threaded_import_without_gil_used_false_fails_real_pyo3(
         gil_used=True,
     )
     dist = ext.directory / "dist"
-    _build.build_wheels(ext, root, dist, builder="host")
+    _build.build_wheels(ext, root, dist)
     (wheel,) = dist.glob("*cp314t*.whl")
     site = root / "ft-site"
     with zipfile.ZipFile(wheel, "r") as zf:
@@ -564,7 +573,7 @@ def test_live_publish_true_wave_and_floor_vs_publish_false_sdist(
     _require_pythons("3.14")
     root_pub = live_maturin_rig / "pub-ws"
     root_pub.mkdir()
-    materialise_test_env(root_pub, REPO_ROOT, ("rust", "abi3audit"), offline=True)
+    materialise_test_env(root_pub, REPO_ROOT, _live_tools(), offline=True)
     core, ext = _write_two_crate_live_workspace(
         root_pub,
         core_publish=True,
@@ -617,7 +626,7 @@ def test_live_publish_true_wave_and_floor_vs_publish_false_sdist(
     # publish = false core bundles into .tar.gz sdist and builds from HEAD.
     root_priv = live_maturin_rig / "priv-ws"
     root_priv.mkdir()
-    materialise_test_env(root_priv, REPO_ROOT, ("rust", "abi3audit"), offline=True)
+    materialise_test_env(root_priv, REPO_ROOT, _live_tools(), offline=True)
     _core_priv, ext_priv = _write_two_crate_live_workspace(
         root_priv,
         core_publish=False,
@@ -680,7 +689,7 @@ def test_live_local_release_builds_and_validates_all_abi_modes(
     materialise_test_env(
         root,
         REPO_ROOT,
-        ("rust", "abi3audit", "llvm_tools"),
+        _live_tools(need_llvm=True),
         offline=True,
     )
     _core, ext = _write_two_crate_live_workspace(
@@ -714,6 +723,8 @@ def test_live_local_release_builds_and_validates_all_abi_modes(
     wheels = sorted(dist.glob("*.whl"))
     tags = {"-".join(w.stem.split("-")[-3:-1]) for w in wheels}
     assert tags == expected_wheel_tags
+    if sys.platform.startswith("linux") and not _build.host_is_musl():
+        assert all("manylinux_2_28" in w.name for w in wheels), wheels
     assert list(dist.glob("*.tar.gz"))
     out = capsys.readouterr().out
     for interp in python_versions:

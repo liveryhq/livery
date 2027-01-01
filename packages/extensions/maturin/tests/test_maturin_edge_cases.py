@@ -26,7 +26,6 @@ from livery.extensions.maturin import (
     _build,
     _cargo_deps,
     _ci,
-    _container,
     _coverage,
     _editable,
 )
@@ -48,10 +47,8 @@ def _pkg(
     )
 
 
-def test_build_and_container_edge_branches(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Exercise remaining feature, namespace, musl, and container receipt branches."""
+def test_build_edge_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the feature, namespace and musl fallbacks."""
     pkg = _pkg(tmp_path)
     # Non-list features returns [].
     (pkg.directory / "pyproject.toml").write_text(
@@ -73,21 +70,6 @@ def test_build_and_container_edge_branches(
     assert isinstance(_build.host_is_musl(), bool)
     monkeypatch.setattr(_build, "_musl_loader_present", lambda: True)
     assert _build.host_is_musl() is True
-
-    # _container without rust receipt -> still works on Linux.
-    cargo_bin = tmp_path / "r" / "bin" / "cargo"
-    cargo_bin.parent.mkdir(parents=True)
-    cargo_bin.write_text("", encoding="utf-8")
-    monkeypatch.setattr(rust, "resolve_rust_tool", lambda _r, _t: cargo_bin)
-    monkeypatch.setattr(_container, "tool_receipts", lambda _r: {})
-    monkeypatch.setattr(
-        _container,
-        "store_home",
-        lambda: SimpleNamespace(root=tmp_path / "store"),
-    )
-    monkeypatch.setattr(sys, "platform", "linux")
-    env = _container.rust_environment(tmp_path)
-    assert "CIBW_CONTAINER_ENGINE" in env
 
 
 def test_ci_edge_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -895,10 +877,11 @@ def test_final_branch_permutations(
     prev_ch = os.environ.get("CARGO_HOME")
     os.environ["CARGO_HOME"] = str(fake_ch)
     try:
-        mounts1 = _cargo_deps._link_cargo_caches(overlay_ch)
-        assert mounts1 == ((fake_ch / "registry").resolve(),)
+        _cargo_deps._link_cargo_caches(overlay_ch)
+        linked = overlay_ch / "registry"
+        assert linked.resolve() == (fake_ch / "registry").resolve()
         # Re-running when dst symlink already exists skips without error.
-        assert _cargo_deps._link_cargo_caches(overlay_ch) == ()
+        _cargo_deps._link_cargo_caches(overlay_ch)
     finally:
         if prev_ch is None:
             os.environ.pop("CARGO_HOME", None)
@@ -921,26 +904,15 @@ def test_final_branch_permutations(
     with _cargo_deps.cargo_paths_aside(ext_pub, ws, wave_crates={}):
         assert '"packages/ext"' in (ws / "Cargo.toml").read_text("utf-8")
 
-    # Exercise _container.store_home, tool_receipts, _tasks.workspace_root, and closure.
+    # Exercise _tasks.workspace_root and the dependency closure.
     from livery.extensions.maturin import _tasks
     from livery.workshop_sdk import bind_host
     from livery.workshop_sdk.testing import MemoryHost
 
     assert isinstance(_tasks.workspace_root(), (Path, type(None)))
-    assert isinstance(_container.store_home().root, Path)
-    assert isinstance(_container.tool_receipts(ws), dict)
-    non_map_host = MemoryHost(
-        answers={
-            ("workshop.workspace-dir", "."): str(ws),
-            ("workshop.tool-receipts", "."): "not-a-map",
-        }
-    )
-    with bind_host(non_map_host):
-        assert _container.tool_receipts(ws) == {}
     rec_host = MemoryHost(
         answers={
             ("workshop.workspace-dir", "."): str(ws),
-            ("workshop.tool-receipts", "."): {"rust": {"version": "1.85.0"}},
             ("workshop.packages", "."): [
                 {
                     "path": "packages/mid",
@@ -973,7 +945,6 @@ def test_final_branch_permutations(
         ),
     )
     with bind_host(rec_host):
-        assert _container.tool_receipts(ws)["rust"].version == "1.85.0"
         closure = _editable.dependency_closure(ws, seed_pkg)
         assert [m.path for m in closure] == [
             "packages/ext",

@@ -1279,3 +1279,11 @@
 {"host": "macos-x64", "published_at": "", "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1", "tool": "rust_std_wasm32_unknown_unknown", "version": "1.100.1"}
 {"host": "windows-arm64", "published_at": "", "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1", "tool": "rust_std_wasm32_unknown_unknown", "version": "1.100.1"}
 {"host": "windows-x64", "published_at": "", "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1", "tool": "rust_std_wasm32_unknown_unknown", "version": "1.100.1"}
+{"host": "linux-arm64", "published_at": "", "sha256": "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795", "tool": "zig", "version": "0.17.1"}
+{"host": "linux-arm64-musl", "published_at": "", "sha256": "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795", "tool": "zig", "version": "0.17.1"}
+{"host": "linux-x64", "published_at": "", "sha256": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a", "tool": "zig", "version": "0.17.1"}
+{"host": "linux-x64-musl", "published_at": "", "sha256": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a", "tool": "zig", "version": "0.17.1"}
+{"host": "macos-arm64", "published_at": "", "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d", "tool": "zig", "version": "0.17.1"}
+{"host": "macos-x64", "published_at": "", "sha256": "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7", "tool": "zig", "version": "0.17.1"}
+{"host": "windows-arm64", "published_at": "", "sha256": "4789895bdb1e312a2ea73b2a7c0a0cc8d2ab62ba6976e834a7c54cf443377c15", "tool": "zig", "version": "0.17.1"}
+{"host": "windows-x64", "published_at": "", "sha256": "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e", "tool": "zig", "version": "0.17.1"}
