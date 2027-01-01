@@ -7,6 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
+from extensions_docs_host import (
+    run_step,
+)
 from livery.extensions.docs._steps import doclinks_run, link_problems
 from livery.footman import Failed
 from livery.workshop import _steps as registry
@@ -43,10 +49,10 @@ def test_a_broken_link_and_a_dead_anchor_are_named(tmp_path: Path) -> None:
     # which files it judges.
     ctx = PhaseContext(root=tmp_path, packages=(), step="lint.doclinks")
     with pytest.raises(Failed, match="links that resolve nothing"):
-        doclinks_run(ctx)
+        run_step(ctx, doclinks_run)
     (docs / "index.md").write_text("# Home\n\n[good](other.md#a-real-heading)\n")
     assert link_problems(tmp_path) == []
-    doclinks_run(ctx)
+    run_step(ctx, doclinks_run)
 
 
 def test_a_mounted_link_maps_to_its_package_and_a_built_one_is_skipped(

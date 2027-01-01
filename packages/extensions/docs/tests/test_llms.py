@@ -12,6 +12,9 @@ import re
 from pathlib import Path
 
 from extensions_docs_api_pages import write_api_pages
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from livery.extensions.docs._llms import (
     _nav_pages,
     first_sentence,

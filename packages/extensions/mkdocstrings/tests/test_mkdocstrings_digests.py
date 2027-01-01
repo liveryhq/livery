@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -17,7 +17,16 @@ from livery.extensions.mkdocstrings._digests import (
     ast_public_surface,
     digester,
 )
-from livery.workshop import Edge, Package, discover_packages
+from livery.workshop import Package, discover_packages
+from livery.workshop._sdk_host import bind_workshop_host
+from livery.workshop_sdk import Edge
+
+
+@pytest.fixture(autouse=True)
+def _bound_host(tmp_path: Path) -> Iterator[None]:
+    """Bind a host, as a verb or a step of the extension has one."""
+    with bind_workshop_host(tmp_path, extension="mkdocstrings"):
+        yield
 
 
 def _pkg(

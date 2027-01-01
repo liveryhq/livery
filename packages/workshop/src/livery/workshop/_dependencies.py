@@ -16,7 +16,7 @@ from typing import Any
 
 from livery.footman import fail
 from livery.workshop._contract import load_contract
-from livery.workshop._toml import TOMLDecodeError, read_toml_section
+from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
 #: Core livery ecosystem distributions that may be transitive dependencies of
 #: ``livery-workshop`` even when not listed directly in ``[workspace] extensions``.
@@ -126,7 +126,7 @@ def _locked_package_dists(root: Path) -> set[str]:
     if not lock_path.is_file():
         return set()
     try:
-        raw_packages = read_toml_section(lock_path, "package")
+        raw_packages = read_toml_file(lock_path, "package")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return set()
     found: set[str] = set()

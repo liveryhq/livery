@@ -14,12 +14,15 @@ from pathlib import Path
 import pytest
 
 from extensions_docs_coverage import install_meter, leave_part, stored_unit
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from extensions_docs_workspace import skip_unless_installed
 from livery.extensions.docs import _site as _docs
 from livery.footman import Failed, fail
-from livery.workshop import PhaseContext
-from livery.workshop._packages import discover_packages
+from livery.workshop import PhaseContext, discover_packages
 from livery.workshop._phases import walk_steps
+from livery.workshop._sdk_host import bind_workshop_host
 from livery.workshop._steps import StepRecord, register_step, steps_by_name
 
 _FAILURES = (SystemExit, Failed)
@@ -130,8 +133,10 @@ def test_a_docs_step_for_an_unlisted_extension_is_never_asked(
         asked.append(f"{ctx.step} {ctx.member.path}")
 
     def both_phases(root: Path) -> None:
-        _docs.run_site_phase(root, _docs.DOCS_PHASE)
-        _docs.run_site_phase(root, _docs.DEPLOY_PHASE)
+        # Each run is a verb of its own, which starts with a host of its own.
+        with bind_workshop_host(root, extension="docs"):
+            _docs.run_site_phase(root, _docs.DOCS_PHASE)
+            _docs.run_site_phase(root, _docs.DEPLOY_PHASE)
 
     # Coverage listed with an entry that leaves docs out: its [for.docs]
     # table adds no step to either phase. A package step naming an
@@ -343,7 +348,7 @@ def test_coverage_unlisted_leaves_no_coverage_tree(
 
     install_meter(tmp_path, monkeypatch)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: None)
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     root = _workspace(tmp_path, '["docs", "acme.meter", "coverage"]')
     _measured(root)
     _remount(root)
@@ -367,7 +372,7 @@ def test_a_dormant_coverage_draws_nothing_and_the_page_states_the_absence(
     from livery.workshop._extensions import dormancy
 
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: None)
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
     root = _workspace(tmp_path, '["docs", "coverage"]')
     _measured(root)
     # Nothing listed measures, so coverage is dormant: its steps never

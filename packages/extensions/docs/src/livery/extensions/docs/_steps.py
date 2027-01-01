@@ -18,12 +18,15 @@ from pathlib import Path
 
 from livery.extensions.docs._navblocks import GENERATED_DIR
 from livery.footman import fail
-from livery.workshop import (
-    Changes,
+from livery.workshop_sdk import (
+    ChangeSet,
     Package,
-    PhaseContext,
+    StepInput,
+    UnitResult,
     discover_packages,
+    judged,
     selected_files,
+    workspace_dir,
 )
 
 #: The trees the site build writes under the workspace's `docs/`, which
@@ -131,7 +134,7 @@ def link_problems(root: Path, pages: frozenset[str] | None = None) -> list[str]:
     return problems
 
 
-def headings_removed(changes: Changes) -> bool:
+def headings_removed(changes: ChangeSet) -> bool:
     """Whether a changed markdown file lost a heading, an anchor a link may name.
 
     A link in an unchanged page may point at it, so ``lint.doclinks``
@@ -166,7 +169,7 @@ def run_generators(root: Path) -> list[str]:
 
     import livery.footman as footman
     from livery.extensions.docs._contract import package_generators
-    from livery.workshop import discover_packages
+    from livery.workshop_sdk import discover_packages
 
     ran: list[str] = []
     runner = ""
@@ -193,17 +196,20 @@ def run_generators(root: Path) -> list[str]:
     return ran
 
 
-def generators_run(ctx: PhaseContext) -> None:
+def generators_run(step: StepInput) -> UnitResult:
     """Run the verbs the packages name under ``[docs] generators``: a docs step.
 
     `run_generators` over the workspace, the verbs it ran said.
     """
-    ran = run_generators(ctx.root)
+    ran = run_generators(workspace_dir())
     if ran:
         print(f"  generators: {', '.join(ran)}")
+    return judged(step)
 
 
-def doclinks_run(ctx: PhaseContext) -> None:
-    problems = link_problems(ctx.root, selected_files(ctx))
-    if problems:
-        fail("links that resolve nothing:\n  " + "\n  ".join(problems))
+def doclinks_run(step: StepInput) -> UnitResult:
+    """Judge that every link in the authored pages resolves: a lint step."""
+    problems = link_problems(workspace_dir(), selected_files())
+    if not problems:
+        return judged(step)
+    return judged(step, "links that resolve nothing:\n  " + "\n  ".join(problems))

@@ -83,7 +83,7 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     )
 
     from livery.forge import RegistryKind, Unsupported
-    from livery.workshop import upload_release_assets
+    from livery.workshop._release_store import upload_release_assets
 
     class _NoConanRegistry(FakeForge):
         def registry_url(self, kind: RegistryKind, owner: str) -> str:
@@ -103,7 +103,6 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
         files=[saved],
         repository=repository,
     )
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repository)
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_repository", lambda _root: repository
     )

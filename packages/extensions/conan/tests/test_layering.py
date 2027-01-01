@@ -106,7 +106,7 @@ def test_the_writer_leaves_a_sibling_outside_its_ecosystem_alone(
 
 def test_conan_s_answer_is_a_requirement_writer(tmp_path: Path) -> None:
     from livery.extensions.conan import _answers, _package
-    from livery.workshop import RequirementWriter
+    from livery.workshop_sdk import RequirementWriter
 
     echo, lib, consumer = _three_ecosystems(tmp_path)
     # The type checkers hold the recipe's writer to the protocol here,

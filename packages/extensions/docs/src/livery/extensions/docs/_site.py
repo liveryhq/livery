@@ -75,16 +75,28 @@ from livery.extensions.docs._packages_page import (
     write_packages_page,
 )
 from livery.extensions.docs._theme import THEME
-from livery.footman import doc, fail, group
-from livery.workshop import (
-    HUMAN,
+from livery.footman import cwd, doc, fail, group
+from livery.workshop_sdk import (
+    DeployResult,
     Package,
     TOMLDecodeError,
-    answer,
+    ask,
+    batch_member,
+    ci_run,
+    deploy_destination,
+    destinations,
     discover_packages,
-    guidance,
+    find_workspace_root,
+    forge_repository,
+    generated_header,
+    head_tree_id,
+    human_guidance,
     parse_toml_text,
+    read_narrowed_plan,
     read_package_contract,
+    read_verified_plan,
+    registry,
+    release_notes,
     release_tag,
     run_phase,
 )
@@ -163,8 +175,6 @@ def generate_coverage_pages(
     the iframe and coverage-only cache hits can overlay fresh coverage
     HTML without rebuilding the site.
     """
-    from livery.workshop import ci_run
-
     run = ci_run()
     deferred = with_coverage_record or (run is not None and run.event == "push")
     written: list[str] = []
@@ -653,7 +663,7 @@ def _extra_asset_lines(root: Path, packages: tuple[Package, ...]) -> list[str]:
 
 def theme_values(root: Path) -> dict[str, object]:
     """The theme block's values the listed extensions answer, by key."""
-    return dict(answer(root, THEME))
+    return dict(ask(root, THEME))
 
 
 def _theme_lines(theme: dict[str, object]) -> list[str]:
@@ -1119,8 +1129,6 @@ def changelog_page(
         return None
     text = changelog.read_text("utf-8")
     changelog_bytes = text.encode("utf-8")
-    from livery.workshop import release_notes
-
     notes = release_notes(root)
     if notes is None:
         return text
@@ -1662,8 +1670,6 @@ def materialise_preview(root: Path, package: Package) -> Path:
     touched. Callers run the mount and generation passes first, so
     the copied trees are current.
     """
-    from livery.workshop import generated_header
-
     name = package.member
     base = root / PREVIEW / name
     shutil.rmtree(base, ignore_errors=True)
@@ -1698,8 +1704,6 @@ def _publish_container(root: Path) -> None:
     here.
     """
     import tempfile
-
-    from livery.workshop import forge_repository, registry
 
     target = registry(root, "container")
     repo = forge_repository(root)
@@ -1743,8 +1747,6 @@ def _publish_ssh(root: Path) -> None:
     if not (host and user and docs_root):
         print("  ssh seam unconfigured (DOCS_HOST/DOCS_USER/DOCS_ROOT): skipping")
         return
-    from livery.workshop import forge_repository
-
     target = f"{docs_root}/{forge_repository(root)}"
     staging = f"{target}.staging"
     old = f"{target}.old"
@@ -1794,8 +1796,6 @@ def deploy_container_destination(
     dry_run: bool = False,
 ) -> Any:
     """Destination provider callable for ``docs-container``."""
-    from livery.workshop import DeployResult
-
     if not dry_run:
         _publish_container(root)
     return DeployResult(
@@ -1815,8 +1815,6 @@ def deploy_ssh_destination(
     dry_run: bool = False,
 ) -> Any:
     """Destination provider callable for ``docs-ssh``."""
-    from livery.workshop import DeployResult
-
     if not dry_run:
         _publish_ssh(root)
     return DeployResult(
@@ -1861,12 +1859,10 @@ docs_group = group("docs", help="The workspace's documentation site")
 
 
 def _root() -> Path:
-    from livery.workshop import workspace_root
-
-    root = workspace_root()
-    if root is None:
+    found = find_workspace_root(str(cwd().resolve()))
+    if found is None:
         fail("no workspace: no workshop.toml above the working directory")
-    return root
+    return Path(found)
 
 
 def emit_section_navs(root: Path) -> list[str]:
@@ -1903,8 +1899,6 @@ def write_site_config(root: Path) -> Path:
     and the extension set. The header says so, since the file reads
     like a rendered one.
     """
-    from livery.workshop import generated_header
-
     header = generated_header(
         "#",
         (
@@ -2161,15 +2155,13 @@ def docs_build(
                 "sparse cone active: cannot build full documentation site from a"
                 f" partial checkout; run '{footman.prog()} sparse.reset' first"
             )
-        from livery.workshop import ci_run, is_superseded_batch_member
-
         active = ci_run()
         if active is not None:
-            member_tree, superseded = is_superseded_batch_member(root, run=active)
-            if superseded and member_tree is not None:
+            member = batch_member(root, active)
+            if member is not None and member.superseded:
                 print(
-                    f"  docs: tree {member_tree.tree[:12]} is a superseded"
-                    f" batch-member of {member_tree.batch_tree[:12]} on"
+                    f"  docs: tree {member.tree[:12]} is a superseded"
+                    f" batch-member of {member.batch_tree[:12]} on"
                     " origin/main; fast-exiting build"
                 )
                 return
@@ -2196,8 +2188,6 @@ def docs_build(
     releases = generate_release_pages(root)
     if releases:
         print(f"  release view: {', '.join(releases)}")
-    from livery.workshop import ci_run
-
     print(source_summary(root))
     with (
         _zensical_cache_session(root, full=full),
@@ -2300,16 +2290,6 @@ def docs_publish(
     providers (such as ``pages``) are handled by their dedicated CI jobs.
     """
     root = _root()
-    from livery.workshop import (
-        ci_run,
-        deploy_destinations,
-        head_tree_id,
-        is_superseded_batch_member,
-        read_narrowed_plan,
-        read_verified_plan,
-        resolve_destinations,
-    )
-
     active = ci_run()
     if active is not None:
         run_id = getattr(active, "run_id", "")
@@ -2343,11 +2323,11 @@ def docs_publish(
                         f" {current_tree[:12]}; skipping publish"
                     )
                     return
-        member_tree, superseded = is_superseded_batch_member(root, run=active)
-        if superseded and member_tree is not None:
+        member = batch_member(root, active)
+        if member is not None and member.superseded:
             print(
-                f"  docs: tree {member_tree.tree[:12]} is a superseded"
-                f" batch-member of {member_tree.batch_tree[:12]} on"
+                f"  docs: tree {member.tree[:12]} is a superseded"
+                f" batch-member of {member.batch_tree[:12]} on"
                 " origin/main; fast-exiting publish"
             )
             return
@@ -2358,23 +2338,19 @@ def docs_publish(
         refreshed = refresh_site_coverage(root)
         if refreshed:
             print(f"  site refreshed for {', '.join(refreshed)}")
-    resolved = resolve_destinations(root, kind="site")
-    if not resolved:
+    found = destinations(root, "site")
+    if not found:
         print("  no [[destinations.site]] target configured: skipping")
         return
-    for item in resolved:
+    for item in found:
         if item.mode == "skipped":
             print(f"  destination {item.name}: skipped ({item.skip_reason})")
             continue
-        if item.mode == "local" or (
-            item.provider_spec is not None
-            and item.provider_spec.main
-            and not item.provider_spec.isolated
-        ):
-            deploy_destinations(root, target=item.name, kind="site")
+        if item.published_here:
+            deploy_destination(root, item)
             continue
         print(
-            f"  {item.effective_provider} provider ({item.name}):"
+            f"  {item.provider} provider ({item.name}):"
             " handled by dedicated CI job; nothing to do here"
         )
 
@@ -2429,8 +2405,8 @@ def development_content(root: Path) -> dict[str, list[str]]:
     """
     # The guidance comes in section order, so the sections keep it.
     by_section: dict[str, list[str]] = {}
-    for prose in guidance(root, HUMAN):
-        text = prose.text(root, HUMAN).strip()
+    for prose in human_guidance(root):
+        text = prose.text.strip()
         if text:
             by_section.setdefault(prose.section, []).append(text)
     return by_section
@@ -2441,7 +2417,7 @@ def generate_development_pages(root: Path) -> list[str]:
 
     A section with no fragment for a human reader gets no page; a
     page carries each fragment's markdown in the order
-    [livery.workshop.guidance][] gives, headings demoted under
+    [livery.workshop_sdk.human_guidance][] gives, headings demoted under
     the page's title. The index lists the pages. Rebuilt whole.
     """
     base = root / DEVELOPMENT

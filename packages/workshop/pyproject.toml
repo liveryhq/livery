@@ -132,6 +132,11 @@ test = [
 [project.entry-points."footman.test_guards"]
 "livery.workshop" = "livery.workshop_guard._guard:guard"
 
+# The host an extension gets when something other than the workshop calls
+# it, such as a pytest plugin in a process of its own.
+[project.entry-points."livery.workshop_sdk.hosts"]
+"livery.workshop" = "livery.workshop._sdk_host:bind_workshop_host"
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 

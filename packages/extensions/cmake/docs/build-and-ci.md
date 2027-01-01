@@ -26,7 +26,7 @@ packages (`nanobind`, `scikit-build-core`) in a workshop workspace.
   against `build/gate` with the Ninja generator and emit `compile_commands.json`
   for `clang-tidy`.
 - **Single-home dependency closures:** `scikit-build-core` editable freshness
-  tracking reuses `livery.workshop.dependencies_closure` so native dependency
+  tracking reuses `livery.workshop_sdk.dependencies_closure` so native dependency
   changes invalidate the same transitive set as the rest of the graph.
 
 ## Tuning and overrides

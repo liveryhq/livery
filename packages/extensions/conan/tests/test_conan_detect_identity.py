@@ -8,9 +8,10 @@ import pytest
 
 from extensions_conan_host import _bind_conan_sdk_host as _bind_conan_sdk_host
 from livery.extensions.conan import _answers, _package
-from livery.workshop import ManifestIdentity, Package
+from livery.workshop import Package
 from livery.workshop._queries import PACKAGE_IDENTITY, answer
 from livery.workshop._sdk_host import WorkshopSdkHost
+from livery.workshop_sdk import ManifestIdentity
 
 
 def test_conan_package_detect_and_identity(

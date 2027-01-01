@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_meter import part, stored_unit
 from extensions_coverage_seeds import pushed
 from livery import git
@@ -17,7 +20,7 @@ from livery.extensions.coverage import _union as coverage_union
 from livery.footman import Failed
 from livery.git.testing import counting_spawns, seeded
 from livery.workshop import _ci_context, _metrics
-from livery.workshop._packages import Edge, Package
+from livery.workshop_sdk import Edge, Package
 
 LEG = "test-ubuntu-latest-3.14"
 

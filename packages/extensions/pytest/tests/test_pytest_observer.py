@@ -10,15 +10,16 @@ from pathlib import Path
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from extensions_pytest_observer import (
     _bare_and_clone,
     _desk_store,
 )
 from livery.extensions.pytest import _observer, _runner
-from livery.workshop import (
-    ItemReadSet,
-    _proved,
-)
+from livery.workshop import _proved
+from livery.workshop._footprint import ItemReadSet
 from livery.workshop._proved import item_read_set_matches
 
 # --- 2. Child with replaced PYTHONPATH keeps the .pth hook -------------------
@@ -79,13 +80,16 @@ def test_what_a_run_inside_a_test_reads_is_read_by_the_test(tmp_path: Path) -> N
     (root / "tests" / "test_outer.py").write_text(
         "from pathlib import Path\n"
         "from livery.extensions.pytest import _runner\n"
+        "from livery.workshop._sdk_host import bind_workshop_host\n"
         "def test_outer() -> None:\n"
-        "    (found,) = _runner.run_items(\n"
-        f"        Path({str(inner)!r}),\n"
-        '        ["tests/test_inner.py"],\n'
-        '        pytest_args=("-o", "addopts="),\n'
-        "        max_workers=1,\n"
-        "    )\n"
+        f"    inner = Path({str(inner)!r})\n"
+        '    with bind_workshop_host(inner, extension="pytest"):\n'
+        "        (found,) = _runner.run_items(\n"
+        "            inner,\n"
+        '            ["tests/test_inner.py"],\n'
+        '            pytest_args=("-o", "addopts="),\n'
+        "            max_workers=1,\n"
+        "        )\n"
         '    assert found.verdict == "green", found.stdout + found.stderr\n'
         "    assert found.read_set is not None\n"
         "    assert found.read_set.unrecorded is False\n"

@@ -315,7 +315,9 @@ def test_a_declared_provider_is_imported_when_the_train_first_asks_it(
     provider = FakeNotes("- Born.")
     monkeypatch.setattr(workshop_seeds, "DECLARED_NOTES", provider, raising=False)
     declared = _release_notes.release_notes(tmp_path)
-    assert declared is not None and declared is provider
+    # The train gets the provider with its methods bound to a host, so what
+    # proves it is this one is what its methods answer and record.
+    assert declared is not None
     assert "acme.notes._steps" in sys.modules
     entry = declared.entry(tmp_path, package, "1.0.0")
     assert entry == "## [1.0.0]\n\n- Born."

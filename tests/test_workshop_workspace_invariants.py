@@ -12,16 +12,13 @@ from typing import Any
 
 import pytest
 
-from livery.workshop import (
-    _prose,
-    build_repository_graph,
-    discover_packages,
-)
+from livery.workshop import _prose, discover_packages
 from livery.workshop._dependencies import CORE_ECOSYSTEM_DISTS
 from livery.workshop._extensions import (
     installed_declaration,
     workspace_names,
 )
+from livery.workshop._graph import build_repository_graph
 from livery.workshop._prose import AGENT, HUMAN
 from livery.workshop._queries import EDITOR_EXTENSIONS, answer
 from livery.workshop._security import security_findings

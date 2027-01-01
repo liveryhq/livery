@@ -11,18 +11,16 @@ import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from livery.workshop._toml import TOMLDecodeError, read_toml_section
-
-#: The default directory workspace packages live under, relative to the root.
-PACKAGES_DIR = "packages"
-
-#: The variable the job runner sets for every entry it spawns, naming
-#: the check leg (``check-ubuntu-latest-3.14``).
-LEG_VARIABLE = "WORKSHOP_LEG"
-
-#: The environment variable naming the CI trigger a process runs at:
-#: ``pull-request``, ``merge``, ``scheduled`` or ``release``.
-TRIGGER_VARIABLE = "WORKSHOP_TRIGGER"
+from livery.workshop_sdk import (
+    LEG_VARIABLE as LEG_VARIABLE,
+)
+from livery.workshop_sdk import (
+    PACKAGES_DIR as PACKAGES_DIR,
+)
+from livery.workshop_sdk import (
+    TRIGGER_VARIABLE as TRIGGER_VARIABLE,
+)
+from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
 #: The directories a package's tests or sources live under: the path before
 #: the first of them names the package at any folder depth.
@@ -55,7 +53,7 @@ def set_active_package_roots(roots: Sequence[str] | None) -> tuple[str, ...]:
 
 def _parse_raw_package_roots(contract: Path) -> tuple[str, ...]:
     try:
-        raw = read_toml_section(contract, "workspace.package-roots")
+        raw = read_toml_file(contract, "workspace.package-roots")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return (PACKAGES_DIR,)
     if not isinstance(raw, list) or not raw:

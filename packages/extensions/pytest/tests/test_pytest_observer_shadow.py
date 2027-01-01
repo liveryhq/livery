@@ -7,16 +7,17 @@ from pathlib import Path
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from extensions_pytest_observer import (
     _bare_and_clone,
     _ci_store,
 )
 from livery.extensions.pytest import _runner
 from livery.footman import Failed
-from livery.workshop import (
-    _store_tasks,
-)
-from livery.workshop._ci_context import RunContext
+from livery.workshop import _store_tasks
+from livery.workshop_sdk import RunContext
 
 # --- 8. fm store.show proved --item <path> & flag refusals -------------------
 

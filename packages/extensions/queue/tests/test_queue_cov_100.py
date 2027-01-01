@@ -60,11 +60,11 @@ from livery.git.testing import seeded
 from livery.workshop import (
     SECURITY_SENSITIVE_LABEL,
     SECURITY_WARNING_MARKER,
-    Caused,
     ProvedTree,
     format_manifest_trailer,
     release_manifest_path,
 )
+from livery.workshop._traces import Caused
 
 
 def _patch(obj: object, name: str, value: object) -> None:

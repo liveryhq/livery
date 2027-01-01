@@ -14,12 +14,24 @@ import pytest
 
 import livery.extensions.rust as rust
 import livery.footman as footman
+from extensions_rust_host import (
+    _bind_rust_sdk_host as _bind_rust_sdk_host,
+)
+from extensions_rust_host import (
+    run_step,
+)
 from livery.extensions.rust import _steps
 from livery.footman import Failed
-from livery.workshop import Package, PhaseContext, tool_receipts
+from livery.workshop import (
+    PhaseContext,
+)
 from livery.workshop import _steps as registry
 from livery.workshop._steps import StepRecord, steps_by_name
 from livery.workshop.testing import CLAUSES, Clause, Subject, materialise_test_env
+from livery.workshop_sdk import (
+    Package,
+    tool_receipts,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -129,7 +141,7 @@ def test_build_cargo_and_lint_rustdoc_refuse_on_non_zero_exit(
         root=tmp_path, packages=(pkg,), package=pkg, arguments=("--verbose",)
     )
     with pytest.raises(Failed, match="cargo build exited 1"):
-        _steps.build_cargo(ctx_pkg)
+        run_step(ctx_pkg, _steps.build_cargo)
     assert seen[0][0] == [
         str(fake_cargo),
         "build",
@@ -142,7 +154,7 @@ def test_build_cargo_and_lint_rustdoc_refuse_on_non_zero_exit(
 
     ctx_ws = PhaseContext(root=tmp_path, packages=(pkg,))
     with pytest.raises(Failed, match="cargo doc exited 1"):
-        _steps.lint_rustdoc(ctx_ws)
+        run_step(ctx_ws, _steps.lint_rustdoc)
     assert seen[1][0] == [
         str(fake_cargo),
         "doc",
@@ -183,7 +195,7 @@ def test_lint_rustdoc_preserves_existing_rustdocflags(
     monkeypatch.setattr(
         _steps, "rust_env", lambda root, **_kw: {"RUSTDOCFLAGS": "--cfg docsrs"}
     )
-    _steps.lint_rustdoc(PhaseContext(root=tmp_path, packages=(pkg,)))
+    run_step(PhaseContext(root=tmp_path, packages=(pkg,)), _steps.lint_rustdoc)
     assert recorded_flags[-1] == "--cfg docsrs -D warnings"
 
     monkeypatch.setattr(
@@ -191,7 +203,7 @@ def test_lint_rustdoc_preserves_existing_rustdocflags(
         "rust_env",
         lambda root, **_kw: {"RUSTDOCFLAGS": "-D warnings --cfg docsrs"},
     )
-    _steps.lint_rustdoc(PhaseContext(root=tmp_path, packages=(pkg,)))
+    run_step(PhaseContext(root=tmp_path, packages=(pkg,)), _steps.lint_rustdoc)
     assert recorded_flags[-1] == "-D warnings --cfg docsrs"
 
 
@@ -200,8 +212,8 @@ def test_build_cargo_and_lint_rustdoc_skip_when_no_scoped_rust_packages(
 ) -> None:
     (tmp_path / "workshop.toml").write_text(WS_CONTRACT, encoding="utf-8")
     ctx = PhaseContext(root=tmp_path, packages=())
-    _steps.build_cargo(ctx)
-    _steps.lint_rustdoc(ctx)
+    run_step(ctx, _steps.build_cargo)
+    run_step(ctx, _steps.lint_rustdoc)
 
 
 def test_build_cargo_accepts_workspace_context_without_package(
@@ -223,7 +235,7 @@ def test_build_cargo_accepts_workspace_context_without_package(
         return SimpleNamespace(code=0, stdout="", stderr="")
 
     monkeypatch.setattr(footman, "run", ok_run)
-    _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg,)))
+    run_step(PhaseContext(root=tmp_path, packages=(pkg,)), _steps.build_cargo)
     assert calls == [
         [str(fake_cargo), "build", "--locked", "--all-targets", "-p", "core-rs"]
     ]
@@ -249,7 +261,7 @@ def test_build_cargo_accepts_workspace_context_without_package(
         "contributions_for",
         lambda name, root: ("nextest",) if name == "coverage" else (),
     )
-    _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg,)))
+    run_step(PhaseContext(root=tmp_path, packages=(pkg,)), _steps.build_cargo)
     assert seen_rustflags[-1] == "-C instrument-coverage"
 
     monkeypatch.setattr(
@@ -257,7 +269,7 @@ def test_build_cargo_accepts_workspace_context_without_package(
         "rust_env",
         lambda root, **_kw: {"RUSTFLAGS": "-D warnings -C instrument-coverage"},
     )
-    _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg,)))
+    run_step(PhaseContext(root=tmp_path, packages=(pkg,)), _steps.build_cargo)
     assert seen_rustflags[-1] == "-D warnings -C instrument-coverage"
 
 
@@ -426,7 +438,7 @@ def test_has_lib_target_and_crate_names_of_variants(
 def test_resolve_rust_tool_uses_receipt_which_and_undeployed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop import ToolReceipt
+    from livery.workshop._tools import ToolReceipt
 
     bin_dir = tmp_path / "rust-bin"
     bin_dir.mkdir()
@@ -486,11 +498,13 @@ def test_live_build_cargo_and_lint_rustdoc_catches_broken_link_and_missing_docs(
     )
 
     pkg = Package(core_dir, "packages/core-rs", "core-rs", (), extensions=("rust",))
-    _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg,), package=pkg))
+    run_step(
+        PhaseContext(root=tmp_path, packages=(pkg,), package=pkg), _steps.build_cargo
+    )
 
     # Broken intra-doc link fails lint.rustdoc
     with pytest.raises(Failed, match="cargo doc exited"):
-        _steps.lint_rustdoc(PhaseContext(root=tmp_path, packages=(pkg,)))
+        run_step(PhaseContext(root=tmp_path, packages=(pkg,)), _steps.lint_rustdoc)
 
     # Missing public rustdoc with #![warn(missing_docs)] fails lint.rustdoc
     (core_dir / "src" / "lib.rs").write_text(
@@ -498,7 +512,7 @@ def test_live_build_cargo_and_lint_rustdoc_catches_broken_link_and_missing_docs(
         encoding="utf-8",
     )
     with pytest.raises(Failed, match="cargo doc exited"):
-        _steps.lint_rustdoc(PhaseContext(root=tmp_path, packages=(pkg,)))
+        run_step(PhaseContext(root=tmp_path, packages=(pkg,)), _steps.lint_rustdoc)
 
     # Documented crate passes lint.rustdoc
     (core_dir / "src" / "lib.rs").write_text(
@@ -506,8 +520,8 @@ def test_live_build_cargo_and_lint_rustdoc_catches_broken_link_and_missing_docs(
         "/// Add two integers.\npub fn add(a: i32, b: i32) -> i32 { a + b }\n",
         encoding="utf-8",
     )
-    _steps.lint_rustdoc(PhaseContext(root=tmp_path, packages=(pkg,)))
-    assert tool_receipts(tmp_path)["rust"].version == "1.100.1"
+    run_step(PhaseContext(root=tmp_path, packages=(pkg,)), _steps.lint_rustdoc)
+    assert tool_receipts(tmp_path)["rust"]["version"] == "1.100.1"
 
 
 def _try_provision_rust_with_wasm(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
@@ -690,7 +704,7 @@ def test_live_build_cargo_verifies_wasm32_unknown_unknown_target(
     pkg2 = Package(
         sibling_dir, "packages/wasm-sib", "wasm-sib", (), extensions=("rust",)
     )
-    _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg1, pkg2)))
+    run_step(PhaseContext(root=tmp_path, packages=(pkg1, pkg2)), _steps.build_cargo)
 
     # Breaking wasm32-only code fails `build.cargo` on the wasm32 target pass.
     (wasm_pkg_dir / "src" / "lib.rs").write_text(
@@ -702,4 +716,4 @@ def test_live_build_cargo_verifies_wasm32_unknown_unknown_target(
     with pytest.raises(
         Failed, match=r"cargo check --target wasm32-unknown-unknown exited"
     ):
-        _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg1,)))
+        run_step(PhaseContext(root=tmp_path, packages=(pkg1,)), _steps.build_cargo)

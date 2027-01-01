@@ -7,10 +7,19 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
+from extensions_python_host import (
+    run_step,
+)
 from livery.extensions.python import _kill_zero
 from livery.extensions.python._parse import ParsedModule
 from livery.footman import Failed
-from livery.workshop import PhaseContext, discover_packages
+from livery.workshop import (
+    PhaseContext,
+    discover_packages,
+)
 
 
 def test_kill_zero_lines_flags_all_import_and_call_spellings() -> None:
@@ -168,7 +177,7 @@ def test_no_kill_zero_step_refuses_src_and_tasks_and_passes_with_footman_alive(
         assert register_declared("python", declared.additions)
         ctx = PhaseContext(root=root, packages=packages, step="lint.no-kill-zero")
         with pytest.raises(Failed, match="no-kill-zero rule"):
-            _kill_zero.no_kill_zero(ctx)
+            run_step(ctx, _kill_zero.no_kill_zero)
 
         # Fix src to use footman.alive(pid) and allow non-zero signal.SIGTERM.
         (pkg / "src" / "demo" / "mod.py").write_text(
@@ -181,6 +190,6 @@ def test_no_kill_zero_step_refuses_src_and_tasks_and_passes_with_footman_alive(
             "    os.kill(pid, signal.SIGTERM)\n",
             encoding="utf-8",
         )
-        _kill_zero.no_kill_zero(ctx)
+        run_step(ctx, _kill_zero.no_kill_zero)
     finally:
         _steps.restore(state)

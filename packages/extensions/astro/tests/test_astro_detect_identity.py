@@ -6,14 +6,14 @@ import json
 from pathlib import Path
 
 from livery.extensions.astro import _answers
-from livery.workshop import ManifestIdentity, Package
+from livery.workshop import Package
 from livery.workshop._queries import (
     GRAPH_MANIFEST_EDGES,
     PACKAGE_DETECT,
     PACKAGE_IDENTITY,
     answer,
 )
-from livery.workshop_sdk import PackageInfo, bind_host
+from livery.workshop_sdk import ManifestIdentity, PackageInfo, bind_host
 from livery.workshop_sdk.testing import MemoryHost
 
 

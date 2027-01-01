@@ -6,11 +6,16 @@ import copy
 import os
 import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from livery.workshop_sdk._errors import SdkError
-from livery.workshop_sdk._toml import parse_toml_text
+from livery.workshop_sdk._toml_files import (
+    TOMLDecodeError,
+    open_toml,
+    parse_toml_text,
+)
 
 _CONTRACT_FILE = "workshop.toml"
 _CONFIG_REPO = "workshop-config"
@@ -36,7 +41,9 @@ def find_workspace_root(start: str = ".") -> str | None:
 
     Returns:
         Absolute directory path string holding ``workshop.toml``, or ``None``
-        when no ancestor directory carries a workspace contract.
+        when no ancestor directory carries a workspace contract. A
+        package's own contract, below one of its workspace's package
+        roots, is passed over.
 
     Raises:
         SdkError: With ``code="invalid_payload"`` when *start* is empty or not
@@ -50,36 +57,35 @@ def find_workspace_root(start: str = ".") -> str | None:
     current = os.path.abspath(start)
     if os.path.isfile(current):
         current = os.path.dirname(current)
-    while True:
-        candidate = os.path.join(current, _CONTRACT_FILE)
-        if os.path.isfile(candidate):
-            if os.path.basename(os.path.dirname(current)) != "packages":
-                parent = os.path.dirname(current)
-                parent_root = (
-                    _find_enclosing_root(parent) if parent != current else None
-                )
-                if parent_root is not None:
-                    return parent_root
-                return current
-            enclosing = _find_enclosing_root(os.path.dirname(current))
-            return enclosing if enclosing is not None else current
-        parent = os.path.dirname(current)
-        if parent == current:
-            return None
-        current = parent
+    found = _nearest_contract(current)
+    while found is not None:
+        above = _nearest_contract(os.path.dirname(found))
+        if above is None or not _holds_package(above, found):
+            return found
+        found = above
+    return None
 
 
-def _find_enclosing_root(start_dir: str) -> str | None:
-    cur = start_dir
-    while True:
-        if os.path.isfile(os.path.join(cur, _CONTRACT_FILE)):
-            parent = os.path.dirname(cur)
-            higher = _find_enclosing_root(parent) if parent != cur else None
-            return higher if higher is not None else cur
-        parent = os.path.dirname(cur)
-        if parent == cur:
+def _nearest_contract(directory: str) -> str | None:
+    """*directory* or its nearest ancestor that holds a ``workshop.toml``."""
+    while not os.path.isfile(os.path.join(directory, _CONTRACT_FILE)):
+        parent = os.path.dirname(directory)
+        if parent == directory:
             return None
-        cur = parent
+        directory = parent
+    return directory
+
+
+def _holds_package(workspace: str, directory: str) -> bool:
+    """Whether *directory* is below a package root of the contract at *workspace*."""
+    try:
+        table = open_toml(Path(workspace, _CONTRACT_FILE)).get("workspace")
+    except (OSError, UnicodeDecodeError, TOMLDecodeError):
+        table = None
+    named = table.get("package-roots") if isinstance(table, Mapping) else None
+    roots = named if isinstance(named, list) and named else ["packages"]
+    relative = Path(directory).relative_to(workspace)
+    return any(relative.is_relative_to(str(root)) for root in roots)
 
 
 def _host_qualifier(kind: str, url: str) -> str:

@@ -34,11 +34,11 @@ from livery.forge import (
 )
 from livery.workshop._contract import load_contract
 from livery.workshop._shipped_files import PROJECT_FILE
-from livery.workshop._toml import (
+from livery.workshop_sdk import (
     TOMLDecodeError,
     open_toml,
     parse_toml_text,
-    read_toml_section,
+    read_toml_file,
 )
 
 #: Committed, drift-checked static governance snapshot emitted by ``fm sync``
@@ -410,7 +410,7 @@ def _governance_extension_paths(root: Path) -> tuple[str, ...]:
         )
         for decl in decl_files:
             try:
-                gov = read_toml_section(decl, "governance")
+                gov = read_toml_file(decl, "governance")
             except (OSError, TOMLDecodeError, UnicodeDecodeError):
                 continue
             if isinstance(gov, dict) and gov:
@@ -883,13 +883,13 @@ def merge_governance_contributions(
 def _raw_listed_extensions(root: Path) -> tuple[str, ...]:
     """Raw extension names listed in root ``workshop.toml``.
 
-    Parsed strictly via `read_toml_section` so no contract judging or extension
+    Parsed strictly via `read_toml_file` so no contract judging or extension
     importing runs.
     """
     names: list[str] = []
     root_contract = root / "workshop.toml"
     if root_contract.is_file():
-        raw_ext = read_toml_section(root_contract, "workspace.extensions")
+        raw_ext = read_toml_file(root_contract, "workspace.extensions")
         if isinstance(raw_ext, list):
             for item in cast("list[object]", raw_ext):
                 if isinstance(item, str) and item.strip():
@@ -1202,7 +1202,7 @@ def read_governance_manifest(root: Path) -> GovernanceContribution | None:
     path = root / GOVERNANCE_MANIFEST
     if not path.is_file():
         return None
-    gov = read_toml_section(path, "governance")
+    gov = read_toml_file(path, "governance")
     if gov is None:
         return GovernanceContribution()
     if not isinstance(gov, Mapping):
@@ -1224,16 +1224,14 @@ def resolve_governance_rules(
 ) -> GovernanceContribution:
     """Resolve data-only conditional rules (such as ``strict-when``) against *root*.
 
-    Reads root ``workshop.toml`` via `read_toml_section` so no contract
+    Reads root ``workshop.toml`` via `read_toml_file` so no contract
     judging or extension Python imports run.
     """
     cond = contribution.protection.strict_when
     if cond is None:
         return contribution
     contract_path = root / "workshop.toml"
-    found = (
-        read_toml_section(contract_path, cond.key) if contract_path.is_file() else None
-    )
+    found = read_toml_file(contract_path, cond.key) if contract_path.is_file() else None
     effective = (
         found.strip() if isinstance(found, str) and found.strip() else cond.default
     )
@@ -1262,9 +1260,7 @@ def _resolve_contract_names(
     for label in contribution.labels:
         if label.name_from:
             override = (
-                read_toml_section(contract_path, label.name_from)
-                if has_contract
-                else None
+                read_toml_file(contract_path, label.name_from) if has_contract else None
             )
             if isinstance(override, str) and override.strip():
                 resolved_labels.append(replace(label, name=override.strip()))
@@ -1274,9 +1270,7 @@ def _resolve_contract_names(
     for env in contribution.environments:
         if env.name_from:
             override = (
-                read_toml_section(contract_path, env.name_from)
-                if has_contract
-                else None
+                read_toml_file(contract_path, env.name_from) if has_contract else None
             )
             if isinstance(override, str) and override.strip():
                 resolved_envs.append(replace(env, name=override.strip()))

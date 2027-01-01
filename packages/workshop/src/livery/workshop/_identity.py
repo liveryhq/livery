@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from livery.footman import Failed
 from livery.workshop._contract import load_contract
-from livery.workshop._toml import TOMLDecodeError, parse_toml_text
+from livery.workshop_sdk import TOMLDecodeError, parse_toml_text
 
 if TYPE_CHECKING:
     from livery.workshop._packages import Package

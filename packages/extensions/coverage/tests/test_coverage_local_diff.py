@@ -12,6 +12,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from livery.extensions.coverage import _floors as coverage_floors
 from livery.extensions.coverage import _local_diff
 from livery.extensions.coverage._format import (

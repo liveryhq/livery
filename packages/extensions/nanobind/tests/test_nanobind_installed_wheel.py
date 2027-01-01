@@ -40,7 +40,7 @@ def test_the_installed_wheel_imports_and_calls_the_library_beside_it(
     assert "acme-ext" in resolved
     # The workspace file alone resolved the library: the home holds no
     # registration, asked from outside the workspace.
-    from livery.workshop import deployed_tool
+    from livery.workshop._tools import deployed_tool
 
     conan_bin = deployed_tool(tmp_path, "conan")
     existing_path = os.environ.get("PATH", "")

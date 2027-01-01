@@ -2480,7 +2480,7 @@ combine = "livery.workshop._queries:merged"
 
 # What a change reaches beyond its own packages and their dependents:
 # each listed extension answers with functions, each called with the
-# run's livery.workshop.Changes, that map each changed path they widen
+# run's livery.workshop._influence.Changes, that map each changed path they widen
 # to why it widens and to the paths of the members it reaches. The
 # affected engine asks them while a changed path lies inside a package,
 # runs every member they name with its dependents, and runs everything
@@ -2565,7 +2565,7 @@ combine = "nearest"
 # Sibling dependency edges extracted directly from a package's native
 # manifests by its language extensions (`pyproject.toml`, `Cargo.toml`,
 # `conanfile.py`, `package.json`, ...). Each extension answers with a tuple of
-# `livery.workshop.ManifestEdge` records.
+# `livery.workshop_sdk.ManifestEdge` records.
 [queries."graph.manifest-edges"]
 level = "package"
 combine = "union"
@@ -2583,7 +2583,7 @@ level = "package"
 combine = "union"
 
 # Sub-file piece digesters contributed by extensions, mapping basename or suffix
-# (e.g. `workshop.toml`, `.toml`, `.lock`) to a `livery.workshop.PieceDigester`.
+# (e.g. `workshop.toml`, `.toml`, `.lock`) to a `livery.workshop_sdk.PieceDigester`.
 [queries."graph.piece-digesters"]
 level = "workspace"
 combine = "livery.workshop._queries:merged"

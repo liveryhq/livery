@@ -10,6 +10,9 @@ from types import SimpleNamespace
 import pytest
 
 import livery.tools as tools
+from extensions_docs_host import (
+    _bind_docs_sdk_host as _bind_docs_sdk_host,
+)
 from livery.extensions.docs import _digest, _site
 from livery.extensions.docs._config import CONFIG
 from livery.extensions.docs._digest import (
@@ -238,7 +241,7 @@ def test_docs_input_digest_invariance_and_invalidation(
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "chore: seed")
 
-    monkeypatch.setattr(_site, "guidance", lambda _r, _a: [])
+    monkeypatch.setattr(_site, "human_guidance", lambda _r: ())
     # Avoid invoking external digesters unless explicitly tested below.
     monkeypatch.setattr(_digest, "page_digesters", lambda _r, _p: ())
 
@@ -338,7 +341,7 @@ def test_docs_input_digest_invariance_and_invalidation(
     orig_answer = answer
     monkeypatch.setattr(
         _digest,
-        "answer",
+        "ask",
         lambda r, q: (
             (
                 ("empty", lambda _scope: ""),
@@ -350,20 +353,20 @@ def test_docs_input_digest_invariance_and_invalidation(
     )
     after_cfg = docs_input_digest(root)
     assert after_cfg != after_ext_digest
-    monkeypatch.setattr(_digest, "answer", orig_answer)
+    monkeypatch.setattr(_digest, "ask", orig_answer)
 
     from livery.extensions.docs import _config as docs_config
     from livery.extensions.docs._config import Scope
 
     monkeypatch.setattr(
         docs_config,
-        "answer",
+        "ask",
         lambda _r, _q: (("empty", lambda _scope: "\n"),),
     )
     assert (
         joined("[project]\nname = 'x'\n", Scope(root, ())) == "[project]\nname = 'x'\n"
     )
-    monkeypatch.setattr(docs_config, "answer", orig_answer)
+    monkeypatch.setattr(docs_config, "ask", orig_answer)
 
     # 7. Cutting a release receipt tag invalidates digest.
     _git(root, "tag", "packages/core/v0.2.0")
@@ -413,8 +416,8 @@ def test_prepare_site_fast_path_overlay_vs_single_pass_with_coverage_record(
     root = _workspace(tmp_path)
     fake = _FakeZensical()
     monkeypatch.setattr(tools, "zensical", fake)
-    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
-    monkeypatch.setattr(_site, "guidance", lambda _r, _a: [])
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
+    monkeypatch.setattr(_site, "human_guidance", lambda _r: ())
     monkeypatch.chdir(root)
 
     events: list[str] = []

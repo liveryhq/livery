@@ -667,7 +667,7 @@ def _grafted() -> bool:
 def test_contributions_for_a_target_follow_the_graft_and_what_requires_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop import contributions_for
+    from livery.workshop._extensions import contributions_for
 
     _house(tmp_path, monkeypatch)
     fake_extensions(

@@ -35,7 +35,7 @@ from livery.workshop._steps import (
     installed_step,
     steps_by_name,
 )
-from livery.workshop._toml import TOMLDecodeError, open_toml, parse_toml_text
+from livery.workshop_sdk import TOMLDecodeError, open_toml, parse_toml_text
 
 if TYPE_CHECKING:
     from livery.workshop._declaration import (

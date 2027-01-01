@@ -99,7 +99,7 @@ def base_contract() -> dict[str, Any]:
 @functools.cache
 def _parsed(path: Path) -> dict[str, Any]:
     """The TOML file at *path*, parsed once per process."""
-    from livery.workshop._toml import open_toml
+    from livery.workshop_sdk import open_toml
 
     return open_toml(path).to_dict()
 
@@ -160,7 +160,7 @@ def toolroom_keys() -> tuple[Declared, ...]:
     """
     from livery.toolroom import SCHEMA_FRAGMENT
     from livery.workshop._declaration import contract_keys_of
-    from livery.workshop._toml import open_toml
+    from livery.workshop_sdk import open_toml
 
     found = contract_keys_of(
         open_toml(SCHEMA_FRAGMENT).to_dict(),

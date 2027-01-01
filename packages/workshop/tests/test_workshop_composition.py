@@ -266,7 +266,7 @@ def test_a_name_nothing_declares_orders_nothing() -> None:
 
 
 def test_the_nearest_extensions_are_the_ones_no_other_requires() -> None:
-    from livery.workshop import nearest_extensions
+    from livery.workshop_sdk import nearest_extensions
 
     # The fallbacks first: requires that close a cycle leave none nearest,
     # and a name nothing declares requires nothing.
@@ -362,7 +362,8 @@ def test_the_mount_and_answers_follow_composition_order_whatever_the_list_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored_steps: None
 ) -> None:
     from livery.footman import _registry as registry
-    from livery.workshop import Query, answer
+    from livery.workshop import answer
+    from livery.workshop_sdk import Query
 
     def checked(tool: str, identity: str = "") -> str:
         return (
@@ -416,7 +417,8 @@ def test_the_mount_and_answers_follow_composition_order_whatever_the_list_order(
 def test_a_package_s_derived_set_is_in_composition_order(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop import discover_packages, extension_set
+    from livery.workshop import discover_packages
+    from livery.workshop._composition import extension_set
 
     skip_unless_installed("python", "nanobind", "cmake", "conan", "cpp")
     root_contract(tmp_path, '["nanobind"]')

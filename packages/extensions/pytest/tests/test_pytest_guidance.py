@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from livery.workshop import AGENT, HUMAN, guidance
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
+from livery.workshop._prose import AGENT, HUMAN, guidance
 
 CONTRACT = (
     "[workspace]\n"

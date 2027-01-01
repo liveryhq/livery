@@ -17,7 +17,7 @@ import pytest
 import livery.extensions.rust as rust
 from livery.extensions.nextest import _steps
 from livery.footman import Failed
-from livery.workshop import Package, PhaseContext, Shard
+from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
 from livery.workshop._ci_context import RunContext
 from livery.workshop._ci_generate import base_tool_subset, leg_tool_subset
@@ -38,7 +38,7 @@ from livery.workshop.testing import (
     Subject,
     materialise_test_env,
 )
-from livery.workshop_sdk import ExecResult, StepInput
+from livery.workshop_sdk import ExecResult, Shard, StepInput
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -112,6 +112,19 @@ def _write_rust_pkg(
 
 
 # --- Refusals and conformance first ---------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _bound_host(tmp_path: Path) -> Iterator[None]:
+    """Bind a host, as a verb or a step of the extension has one."""
+    with bind_workshop_host(tmp_path, extension="nextest"):
+        yield
+
+
+def _generate_lockfile(root: Path) -> None:
+    """Write *root*'s ``Cargo.lock`` with the workspace's own cargo."""
+    cargo, env = rust.resolve_rust_tool(root, "cargo"), rust.rust_env(root)
+    subprocess.run([str(cargo), "generate-lockfile"], cwd=root, env=env, check=True)
 
 
 def test_distribution_metadata_and_conformance_surface() -> None:
@@ -193,7 +206,7 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
 def test_resolve_cargo_nextest_receipt_which_and_undeployed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop import ToolReceipt
+    from livery.workshop._tools import ToolReceipt
 
     tool_dir = tmp_path / "nextest-dir"
     tool_dir.mkdir()
@@ -558,12 +571,7 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
         assert (root / "clippy.toml").is_file()
         assert (root / ".config" / "nextest.toml").is_file()
 
-        subprocess.run(
-            [str(rust.resolve_rust_tool(root, "cargo")), "generate-lockfile"],
-            cwd=root,
-            env=rust.rust_env(root),
-            check=True,
-        )
+        _generate_lockfile(root)
         subprocess.run(["git", "add", "."], cwd=root, check=True)
         subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=root, check=True)
 
@@ -791,12 +799,7 @@ def test_live_rust_coverage_off_generics_contexts_floors_and_html_ranges(
     try:
         mount_extensions(root)
         deliver(root)
-        subprocess.run(
-            [str(rust.resolve_rust_tool(root, "cargo")), "generate-lockfile"],
-            cwd=root,
-            env=rust.rust_env(root),
-            check=True,
-        )
+        _generate_lockfile(root)
         subprocess.run(["git", "add", "."], cwd=root, check=True)
         subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=root, check=True)
 
@@ -928,12 +931,7 @@ def test_live_rust_coverage_off_attribute_unmapped(
     try:
         mount_extensions(root)
         deliver(root)
-        subprocess.run(
-            [str(rust.resolve_rust_tool(root, "cargo")), "generate-lockfile"],
-            cwd=root,
-            env=rust.rust_env(root),
-            check=True,
-        )
+        _generate_lockfile(root)
         walk(
             PhaseContext(root=root, packages=(off_pkg,)),
             only=frozenset({"test.nextest"}),
@@ -956,7 +954,7 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
     assert not _steps._coverage_active(tmp_path / "absent")  # pyright: ignore[reportPrivateUsage]
 
     # _resolve_llvm_tool across receipt, missing binary, ValueError, undeployed.
-    from livery.workshop import ToolReceipt
+    from livery.workshop._tools import ToolReceipt
 
     tool_dir = tmp_path / "llvm-bin"
     tool_dir.mkdir()

@@ -118,7 +118,7 @@ def test_the_run_context_attempt_is_the_runners_and_empty_elsewhere() -> None:
 
 
 def test_the_run_context_shard_is_the_legs_and_one_without_a_label() -> None:
-    from livery.workshop import Shard
+    from livery.workshop_sdk import Shard
 
     # A label whose tail is outside the form raises naming it, before
     # any shard is read as one.
@@ -142,7 +142,8 @@ def test_the_run_context_shard_is_the_legs_and_one_without_a_label() -> None:
 
 
 def test_ci_run_is_the_public_answer_and_none_at_a_desk() -> None:
-    from livery.workshop import RunContext, ci_run
+    from livery.workshop import ci_run
+    from livery.workshop_sdk import RunContext
 
     assert ci_run({}) is None
     environ = {"GITLAB_CI": "true", "CI_PIPELINE_ID": "42"}

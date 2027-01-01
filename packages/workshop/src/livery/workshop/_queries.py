@@ -17,10 +17,10 @@ package or the workspace root, or a literal, ``[queries.<name>] value``.
 It answers under ``[for.<target>.queries]`` the same way, and that
 answer is asked only while the target is listed and the extension's
 listing contributes to it, the rule
-[livery.workshop.contributions_for][] reads a target's tables by.
+[livery.workshop._extensions.contributions_for][] reads a target's tables by.
 [livery.workshop.answer][] asks a package's set, or the installed set,
 in composition order, and combines the answers by the query's rule. A
-handle, [livery.workshop.Query][], names a query and types its answer;
+handle, [livery.workshop_sdk.Query][], names a query and types its answer;
 the base's handles are the constants here, and an extension names its
 own with ``Query("docs.members")``.
 """
@@ -30,9 +30,25 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+
+from livery.workshop_sdk import (
+    MODULE_ROOTS as MODULE_ROOTS,
+)
+from livery.workshop_sdk import (
+    ManifestIdentity as ManifestIdentity,
+)
+from livery.workshop_sdk import (
+    Query as Query,
+)
+from livery.workshop_sdk import (
+    RequirementWriter as RequirementWriter,
+)
+from livery.workshop_sdk import (
+    WorkspaceLock as WorkspaceLock,
+)
 
 if TYPE_CHECKING:
     from livery.forge import PullRequest, Registry, Repository
@@ -46,7 +62,7 @@ if TYPE_CHECKING:
         Reference,
     )
     from livery.workshop._footprint import PieceDigester
-    from livery.workshop._graph import Delta, ManifestEdge, PartRule, SubTarget
+    from livery.workshop._graph import ManifestEdge, PartRule, SubTarget
     from livery.workshop._influence import Changes
     from livery.workshop._packages import Package, SourceReferences
     from livery.workshop._registries import RegistryTarget
@@ -81,23 +97,6 @@ class QueryError(RuntimeError):
     an answer off the query's values, or answers its rule cannot
     combine; the message names the query and the extensions.
     """
-
-
-@dataclass(frozen=True)
-class Query(Generic[T_co]):
-    """A handle naming a declared query, typed by its answer.
-
-    The handle is covariant in its answer: one typed by a tuple serves
-    a reader that takes any iterable.
-
-    Attributes:
-        name: The key an extension answers it under: ``public-modules``.
-        owner: Optional extension name that declares this query when it does
-            not match the query's dotted prefix, keeping lookup scoped.
-    """
-
-    name: str
-    owner: str = ""
 
 
 @dataclass(frozen=True)
@@ -163,7 +162,7 @@ def _nearest(answers: Mapping[str, Any], lookup: RequiresLookup) -> Any:
     Its answer is the nearest: it builds on the others. None when no
     extension answers with a value.
     """
-    from livery.workshop._composition import nearest_extensions
+    from livery.workshop_sdk import nearest_extensions
 
     named = {name: value for name, value in answers.items() if value is not None}
     nearest = nearest_extensions(named, lookup)
@@ -215,22 +214,6 @@ def owned(answers: Mapping[str, Any], lookup: Lookup) -> tuple[str, ...]:
     return tuple(owners)
 
 
-@dataclass(frozen=True)
-class ManifestIdentity:
-    """Package identity facts read from a package's native manifest.
-
-    Attributes:
-        name: The distribution or crate name declared natively.
-        description: The package's one-line description, or empty.
-        publish: Whether the native manifest allows registry publishing
-            (``False`` for private/unpublishable native flags).
-    """
-
-    name: str
-    description: str = ""
-    publish: bool = True
-
-
 #: Predicate deciding whether a directory under ``[workspace] package-roots``
 #: holds a non-virtual package of an extension.
 PackageDetector = Callable[[Path], bool]
@@ -265,7 +248,7 @@ def combine_identity(
     declares a ``[for.<other>]`` compatibility table, all non-empty names
     agree, and at most one peer declares ``publish = True``.
     """
-    from livery.workshop._composition import nearest_extensions
+    from livery.workshop_sdk import nearest_extensions
 
     named = {
         name: cast("ManifestIdentity", value)
@@ -322,38 +305,6 @@ RULES: Mapping[str, Callable[[Mapping[str, Any], RequiresLookup], Any]] = {
     NEAREST: _nearest,
     AGREED: _agreed,
 }
-
-
-class RequirementWriter(Protocol):
-    """Write a package's requirement on a sibling into one ecosystem's manifest.
-
-    An extension answers the ``requirement-writers`` query with its
-    writers, and the ``test-requirement-writers`` query with the writers
-    of a requirement the package's tests alone have. Every writer of a
-    package's set is called for each requirement. A writer takes a
-    sibling of its own ecosystem alone: for any other sibling it writes
-    nothing and returns None, so the requirement lands in the manifest
-    of the sibling's ecosystem. A requirement no writer of the set
-    takes refuses, naming the sibling's set.
-    """
-
-    def __call__(
-        self, package: Package, dependency: Package, floor: str
-    ) -> list[str] | None:
-        """Write *dependency* at *floor* into *package*'s manifest.
-
-        Args:
-            package: The package whose manifest gains the requirement.
-            dependency: The sibling it requires.
-            floor: The lowest version of *dependency* the requirement
-                takes.
-
-        Returns:
-            The files changed, relative to the package; empty when the
-            manifest names *dependency* already. None for a sibling
-            outside the writer's ecosystem, which it leaves alone.
-        """
-        ...
 
 
 class Folder(Protocol):
@@ -582,45 +533,6 @@ class SyncBranchHook(Protocol):
         ...
 
 
-def _noop_lock_update(root: Path, names: tuple[str, ...]) -> tuple[str, ...]:
-    del root, names
-    return ()
-
-
-@dataclass(frozen=True)
-class WorkspaceLock:
-    """An ecosystem workspace lockfile managed alongside ``uv.lock``.
-
-    Attributes:
-        lock_file: Workspace-root-relative lockfile name.
-        manifest_name: Basename of root/member manifests driving this lockfile.
-        write: Callable ``(root, *, upgrade=False, check=False, offline=False) -> None``
-            writing, upgrading, or checking the lockfile.
-        stale: Callable ``(root) -> Sequence[str]`` reporting freshness problems
-            under ``--locked`` and ``fm submit``.
-        affected: Callable ``(root, before, now, delta) -> set[str] | None``
-            attributing a lockfile diff to affected member paths (or ``None``
-            when the whole workspace must run).
-        update: Callable ``(root, names) -> Sequence[str]`` running ecosystem
-            dependency upgrades for ``fm workflow.update``.
-        cone_dirs: Optional root-relative directories to keep materialised in
-            ``fm sparse`` cones when tracked in ``HEAD`` or present on disk.
-        project_sparse: Optional callable ``(root, materialized_packages) -> None``
-            projecting a cone-scoped workspace under ``.workshop/sparse/``.
-    """
-
-    lock_file: str
-    manifest_name: str
-    write: Callable[..., None]
-    stale: Callable[[Path], Sequence[str]]
-    affected: Callable[[Path, str, str, Delta], set[str] | None]
-    update: Callable[[Path, tuple[str, ...]], Sequence[str]] = field(
-        default=_noop_lock_update
-    )
-    cone_dirs: tuple[str, ...] = ()
-    project_sparse: Callable[[Path, tuple[Package, ...]], None] | None = None
-
-
 class IsolatedPublisher(Protocol):
     """Tier-1 isolated release publisher contributed by an ecosystem extension."""
 
@@ -668,9 +580,6 @@ PUBLIC_MODULES: Query[tuple[str, ...]] = Query("public-modules")
 #: Where the package's build writes its compilation database, which a
 #: tool such as clang-tidy reads.
 COMPILE_COMMANDS: Query[Path | None] = Query("compile-commands")
-
-#: The names other packages reference this one's code by.
-MODULE_ROOTS: Query[tuple[str, ...]] = Query("module-roots")
 
 #: What each of the package's sources references, one record per
 #: source, which the layering phase's rules over references read.
@@ -768,7 +677,7 @@ Reached = Mapping[str, tuple[str, tuple[str, ...]]]
 
 #: What a change reaches beyond its own packages and their dependents:
 #: the functions the listed extensions answer with, each called with the
-#: run's [livery.workshop.Changes][]. The affected engine
+#: run's [livery.workshop._influence.Changes][]. The affected engine
 #: ([livery.workshop._graph.affected_from_paths][]) runs every member
 #: they name, with its dependents.
 REACHES: Query[tuple[Callable[[Changes], Reached], ...]] = Query("reaches")
@@ -1031,7 +940,7 @@ def _walk(subject: Package | Path, spec: QuerySpec, lookup: Lookup) -> tuple[str
 def _contributed(subject: Package | Path, extension: str) -> frozenset[str]:
     """The listed targets *extension*'s listing contributes to in *subject*'s workspace.
 
-    The rule [livery.workshop.contributions_for][] reads a target's
+    The rule [livery.workshop._extensions.contributions_for][] reads a target's
     tables by: every listed target the extension declares a
     ``[for.<target>]`` table for, except those its root entry's
     ``without`` names.

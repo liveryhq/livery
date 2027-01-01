@@ -135,13 +135,13 @@ def _env_group_specs(root: Path) -> list[tuple[str, str]]:
 
 def _uv_lock_versions(root: Path) -> dict[str, str]:
     """Normalised package name to pinned version from ``uv.lock``; empty if absent."""
-    from livery.workshop._toml import TOMLDecodeError, read_toml_section
+    from livery.workshop_sdk import TOMLDecodeError, read_toml_file
 
     path = root / "uv.lock"
     if not path.is_file():
         return {}
     try:
-        packages = read_toml_section(path, "package")
+        packages = read_toml_file(path, "package")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return {}
     if not isinstance(packages, list):
@@ -1288,7 +1288,7 @@ def tool_receipts(root: Path) -> dict[str, ToolReceipt]:
     """What the checkout at *root* installed of each tool, by the tool's name.
 
     The receipts the last sync recorded in ``.toolroom/state.cbor``, each a
-    [livery.workshop.ToolReceipt][]: a receipt names the version the
+    [livery.workshop._tools.ToolReceipt][]: a receipt names the version the
     lock pins and where the tool is on this machine. Empty for a
     checkout no sync has supplied.
 

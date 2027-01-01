@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from extensions_coverage_host import (
+    _bind_coverage_sdk_host as _bind_coverage_sdk_host,
+)
 from extensions_coverage_seeds import pushed
 from livery import git
 from livery.extensions.coverage import _marks as coverage_marks

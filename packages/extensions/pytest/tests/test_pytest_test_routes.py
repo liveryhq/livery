@@ -8,18 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from livery.extensions.python import _backend as _python
-from livery.workshop import (
-    LOCAL_RUNNER_VARIABLE,
-    Package,
-    PhaseContext,
-    RunContext,
-    Shard,
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
 )
+from livery.extensions.python import _backend as _python
+from livery.workshop import PhaseContext
 from livery.workshop import _steps as registry
-from livery.workshop._packages import TestRoute
+from livery.workshop._runners import LOCAL_RUNNER_VARIABLE
 from livery.workshop._sdk_host import invoke_step_body
 from livery.workshop._shard import read_shard
+from livery.workshop_sdk import Package, RunContext, Shard, TestRoute
 
 Call = tuple[tuple[str, ...], dict[str, object]]
 

@@ -20,12 +20,11 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING
 
-from livery.footman import fail
-from livery.workshop import selected_files
+from livery.workshop_sdk import selected_files, step_packages, workspace_dir
 
 if TYPE_CHECKING:
     from livery.extensions.python._parse import ParsedModule
-    from livery.workshop import PhaseContext
+    from livery.workshop_sdk import StepInput, UnitResult
 
 #: What a module that imports the runner must never call: a terminal
 #: says nothing about ``--no-input`` or ``--dry-run``.
@@ -37,18 +36,17 @@ TERMINAL_CALLS = (
 )
 
 
-def runner_terminal(ctx: PhaseContext) -> None:
+def runner_terminal(step: StepInput) -> UnitResult:
     """The step: refuse each terminal question in a module that imports the runner.
 
-    The sources the run reaches ([livery.workshop.selected_files][])
+    The sources the run reaches ([livery.workshop_sdk.selected_files][])
     are judged over the one parse; every source when the run knows
     nothing of what changed.
     """
-    from livery.extensions.python._parse import parsed_modules
+    from livery.extensions.python._parse import parsed_modules, rule_result
 
-    found = problems(parsed_modules(ctx.root, ctx.packages, selected_files(ctx)))
-    if found:
-        fail("the sources break the runner-terminal rule:\n  " + "\n  ".join(found))
+    found = problems(parsed_modules(workspace_dir(), step_packages(), selected_files()))
+    return rule_result(step, "runner-terminal", found)
 
 
 def problems(modules: tuple[ParsedModule, ...]) -> list[str]:

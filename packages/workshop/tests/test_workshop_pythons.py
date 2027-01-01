@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop import _pythons, python_matrix
+from livery.workshop import _pythons
+from livery.workshop._pythons import python_matrix
 
 _FAILURES = (BaseException,)
 
@@ -30,7 +31,7 @@ def test_a_venv_s_interpreter_and_scripts_follow_the_running_platform(
     # not made yet has both.
     import sys
 
-    from livery.workshop import scripts_dir, venv_python
+    from livery.workshop_sdk import scripts_dir, venv_python
 
     venv = tmp_path / "venv"
     monkeypatch.setattr(sys, "platform", "win32")

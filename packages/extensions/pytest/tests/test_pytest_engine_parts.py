@@ -11,11 +11,13 @@ from typing import Any
 
 import pytest
 
+from extensions_pytest_host import (
+    _bind_pytest_sdk_host as _bind_pytest_sdk_host,
+)
 from livery.extensions.pytest import _runner, _steps
 from livery.extensions.pytest._coverage import METER
 from livery.footman import Failed
-from livery.workshop import Edge, Package
-from livery.workshop_sdk import StepInput, UnitResult, bind_host
+from livery.workshop_sdk import Edge, Package, StepInput, UnitResult, bind_host
 from livery.workshop_sdk.testing import MemoryHost
 
 
@@ -83,7 +85,7 @@ def _judge(
     *,
     units: tuple[str, ...] = (),
 ) -> Any:
-    monkeypatch.setattr(_steps, "answer", lambda _root, _query: runner)
+    monkeypatch.setattr(_steps, "ask", lambda _root, _query: runner)
     monkeypatch.setattr(_steps, "contributions_for", lambda *_a: ())
     step = _step({"path": "packages/a"}, units=units)
     with bind_host(MemoryHost(answers={("workshop.workspace-dir", "."): str(root)})):
@@ -349,7 +351,7 @@ def test_a_file_keeps_what_every_other_measurer_read_of_it(
             raise AssertionError("the step reduces its own measurer's data itself")
 
     monkeypatch.setattr(
-        _parts, "answer", lambda *_a: {MEASURER: Own(), "compiled": Compiled()}
+        _parts, "ask", lambda *_a: {MEASURER: Own(), "compiled": Compiled()}
     )
     stored = _runner._reduce_item_coverage_parts(
         tmp_path, (_outcome(reaches), _outcome(plain)), ()

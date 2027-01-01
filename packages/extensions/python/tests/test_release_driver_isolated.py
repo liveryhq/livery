@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from extensions_python_workspace import two_members  # noqa: F401
 from livery.workshop import discover_packages
 

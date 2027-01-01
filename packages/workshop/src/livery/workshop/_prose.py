@@ -187,7 +187,7 @@ def in_play(root: Path, order: Iterable[str] | None = None) -> list[Prose]:
 def guidance(root: Path, audience: str) -> list[Prose]:
     """The guidance one reader gets in the workspace at *root*, in reading order.
 
-    *audience* is [livery.workshop.AGENT][] or [livery.workshop.HUMAN][].
+    *audience* is [livery.workshop._prose.AGENT][] or [livery.workshop._prose.HUMAN][].
     The set is every fragment the mounted extensions ship, every
     fragment the base renders, and the repository's own under
     ``fragments/``: by section, then by extension in mount order, the

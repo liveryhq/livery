@@ -24,10 +24,10 @@ from livery.extensions.rust._toolchain import _resolve_rust_tool, rust_env
 from livery.extensions.rust._workspace import _committed_cargo_registries
 from livery.footman import fail
 from livery.forge import ForgeError
-from livery.workshop import open_toml, parse_toml_text
+from livery.workshop_sdk import open_toml, parse_toml_text
 
 if TYPE_CHECKING:
-    from livery.workshop import Package
+    from livery.workshop_sdk import Package
 
 RESOLUTIONS: tuple[str, ...] = ("floor", "latest", "head")
 _DEP_SECTIONS: tuple[tuple[str, str], ...] = (
@@ -372,7 +372,7 @@ def _sparse_probes_for_prove(
     root: Path, committed_regs: Mapping[str, str]
 ) -> tuple[dict[str, CargoSparseRegistry], list[CargoSparseRegistry]]:
     """Build named and default ``CargoSparseRegistry`` probes for ``floor`` leg."""
-    from livery.workshop import resolve_registries
+    from livery.workshop_sdk import resolve_registries
 
     named: dict[str, CargoSparseRegistry] = {
         name: CargoSparseRegistry(url) for name, url in committed_regs.items()
@@ -544,7 +544,11 @@ def isolated_test(
                     patched_paths[sib_name] = sib_dir
 
         # Restore non-co-released workspace siblings when store = "releases".
-        from livery.workshop import discover_packages, extension_set, resolve_registries
+        from livery.workshop_sdk import (
+            discover_packages,
+            extension_set,
+            resolve_registries,
+        )
 
         try:
             reg_targets = resolve_registries(root, "cargo")

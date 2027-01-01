@@ -33,18 +33,24 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from livery.footman import fail, prog
-from livery.workshop import read_toml_section, selected_files
+from livery.footman import prog
+from livery.workshop_sdk import (
+    StepInput,
+    UnitResult,
+    read_toml_file,
+    selected_files,
+    step_packages,
+    workspace_dir,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from livery.extensions.python._installed import Installed
     from livery.extensions.python._parse import RuleContext
-    from livery.workshop import (
+    from livery.workshop_sdk import (
         Neighbours,
         Package,
-        PhaseContext,
         ReferencedName,
         SourceReferences,
     )
@@ -54,20 +60,18 @@ if TYPE_CHECKING:
 DEPENDENCIES = "[project.dependencies]"
 
 
-def declared_imports(ctx: PhaseContext) -> None:
+def declared_imports(step: StepInput) -> UnitResult:
     """The step: refuse each import that no declaration of its package accounts for.
 
-    The sources the run reaches ([livery.workshop.selected_files][])
+    The sources the run reaches ([livery.workshop_sdk.selected_files][])
     are judged; every source when the run knows nothing of what changed.
     """
-    from livery.extensions.python._parse import RuleContext
+    from livery.extensions.python._parse import RuleContext, rule_result
 
     context = RuleContext(
-        root=ctx.root, packages=ctx.packages, files=selected_files(ctx)
+        root=workspace_dir(), packages=step_packages(), files=selected_files()
     )
-    found = problems(context)
-    if found:
-        fail("the sources break the declared-imports rule:\n  " + "\n  ".join(found))
+    return rule_result(step, "declared-imports", problems(context))
 
 
 @dataclass(frozen=True)
@@ -112,7 +116,7 @@ def manifest(package: Package) -> Manifest:
 
     pyproject = package.directory / "pyproject.toml"
     project = (
-        cast("dict[str, Any]", read_toml_section(pyproject, "project", default={}))
+        cast("dict[str, Any]", read_toml_file(pyproject, "project", default={}))
         if pyproject.is_file()
         else {}
     )
@@ -138,7 +142,7 @@ def problems(context: RuleContext, *, env: Installed | None = None) -> list[str]
     installed distributions when given.
     """
     from livery.extensions.python._backend import references
-    from livery.workshop import extension_set, neighbours
+    from livery.workshop_sdk import extension_set, neighbours
 
     around = neighbours(context.packages)
     found: list[str] = []

@@ -155,7 +155,7 @@ class StepRecord:
             step that only judges.
         extensions: The extensions whose packages the step judges: a
             package whose set holds one of them
-            ([livery.workshop.extension_set][]). A package step
+            ([livery.workshop._composition.extension_set][]). A package step
             runs per such member; a workspace step names them so its
             tools and claims reach those packages, or leaves them empty.
         tests_only: Whether a package step still runs when the
@@ -234,7 +234,7 @@ class StepRecord:
             ``[phases.<phase>.<step>] enabled = true``.
         outputs: The paths the step writes, each relative to the root
             or ``package/<path>`` for the path in each package. When
-            [livery.workshop.run_phase][] runs the step's phase, an
+            [livery.workshop._phases.run_phase][] runs the step's phase, an
             output no running step declares is removed first, so a step
             that stops running leaves nothing behind wherever it wrote.
         before_venv: Whether a ``sync``-phase step must run before the
@@ -348,10 +348,10 @@ def register_step(record: StepRecord, *, within: frozenset[str] | None = None) -
     if held is not None and held.extension != record.extension:
         # Two extensions declaring one step: the requiring extension wins,
         # and unrelated extensions refuse naming both.
-        from livery.workshop._composition import nearest_extensions
         from livery.workshop._extensions import (
             _requires_lookup,  # pyright: ignore[reportPrivateUsage]
         )
+        from livery.workshop_sdk import nearest_extensions
 
         winners = nearest_extensions(
             (held.extension, record.extension), _requires_lookup()
@@ -2482,7 +2482,7 @@ def scoped_files(
 
     *package* is the run's own package unless named: a package step
     names none, and a step that narrows by packages names each one
-    [livery.workshop.scoped_packages][] answers. The files the run
+    [livery.workshop._steps.scoped_packages][] answers. The files the run
     names, when it names any; else every file the step's claims reach
     in the package, an untracked new one among them.
 
@@ -2617,8 +2617,8 @@ def step_extensions(name: str) -> tuple[str, ...]:
     """The extensions the step *name* names in its ``extensions`` list.
 
     The step judges a package whose set holds one of them
-    ([livery.workshop.extension_set][]), and every package when it
-    names none. The step is read as [livery.workshop.step_option][]
+    ([livery.workshop._composition.extension_set][]), and every package when it
+    names none. The step is read as [livery.workshop._steps.step_option][]
     reads it: registered, else installed.
 
     Raises:
@@ -2635,7 +2635,7 @@ def step_enabled(root: Path, name: str) -> bool:
     ``enabled = true`` in the step's ``[phases.<phase>.<step>]`` table,
     and registers only then. A package turns a step off for itself
     with the step's ``enabled`` option, which
-    [livery.workshop.step_option][] reads.
+    [livery.workshop._steps.step_option][] reads.
 
     Raises:
         Failed: when no installed extension declares the step, naming it.
@@ -2656,7 +2656,7 @@ def tested(units: tuple[Package, ...]) -> tuple[Package, ...]:
     A step runs a unit's suite while the unit's set holds an extension
     the step names, and every unit's when it names none: a member holds
     its own set, and the workspace's own tests
-    ([livery.workshop.WORKSPACE_TESTS][]) hold the root's set. A step
+    ([livery.workshop_sdk.WORKSPACE_TESTS][]) hold the root's set. A step
     of package scope runs over one member at a time and never over the
     workspace's own tests.
 

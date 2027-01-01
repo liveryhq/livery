@@ -14,7 +14,7 @@ import pytest
 from livery.extensions.kani import _steps
 from livery.footman import Failed
 from livery.toolroom import Home, Record, RecordError, Store, StoreError, resolve
-from livery.workshop import Package, PhaseContext, store_home
+from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
 from livery.workshop._extensions import (
     declaration,
@@ -26,6 +26,7 @@ from livery.workshop._sdk_host import (
     invoke_step_body,
 )
 from livery.workshop._steps import StepRecord, steps_by_name, tools_for
+from livery.workshop._tools import store_home
 from livery.workshop.testing import CLAUSES, Clause, Subject
 from livery.workshop_sdk import bind_host
 from livery.workshop_sdk.testing import MemoryHost

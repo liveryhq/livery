@@ -691,7 +691,7 @@ def _add_extension(root: Path, extension: str) -> None:
     contract = root / "workshop.toml"
     text = contract.read_text("utf-8")
     if f'"{import_path}"' not in text:
-        from livery.workshop._toml import parse_toml_text
+        from livery.workshop_sdk import parse_toml_text
 
         match = re.search(r"^extensions = \[(.*)\]$", text, flags=re.M)
         if match is None:

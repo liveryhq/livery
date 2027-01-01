@@ -8,6 +8,9 @@ from typing import Any
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from livery.extensions.python import _stubs
 from livery.footman import Failed
 from livery.strongroom import Entry, MissingObject, Store, Tree, cbor

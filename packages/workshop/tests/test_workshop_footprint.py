@@ -20,6 +20,7 @@ from livery.workshop._footprint import (
     _git_index_stamp,
     _gitignore_dir_names,
     _is_ignored_dir_entry,
+    clean_relpath,
     decode_footprint_blob,
     decode_footprints_v2,
     digest_piece,
@@ -29,7 +30,6 @@ from livery.workshop._footprint import (
     footprint_matches,
     footprint_matches_cached,
     inside,
-    normalize_relpath,
     tracked_repo_paths,
 )
 
@@ -38,11 +38,11 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def test_normalize_relpath_preserves_dotfiles() -> None:
-    assert normalize_relpath("/.coveragerc") == ".coveragerc"
-    assert normalize_relpath("././packages\\foo/bar.py") == "packages/foo/bar.py"
-    assert normalize_relpath("./.") == ""
-    assert normalize_relpath(".") == ""
+def test_clean_relpath_preserves_dotfiles() -> None:
+    assert clean_relpath("/.coveragerc") == ".coveragerc"
+    assert clean_relpath("././packages\\foo/bar.py") == "packages/foo/bar.py"
+    assert clean_relpath("./.") == ""
+    assert clean_relpath(".") == ""
 
 
 def test_file_digest_and_digest_piece(tmp_path: Path) -> None:
@@ -779,7 +779,8 @@ def test_one_toml_document_is_parsed_once_for_all_its_pieces(
 ) -> None:
     """Each section a reader names is digested from one parse of the content."""
     from livery.workshop import _footprint
-    from livery.workshop._toml import parse_toml_text
+    from livery.workshop_sdk import _footprint as sdk_footprint
+    from livery.workshop_sdk import parse_toml_text, toml_section_digest
 
     parsed: list[str] = []
 
@@ -787,18 +788,18 @@ def test_one_toml_document_is_parsed_once_for_all_its_pieces(
         parsed.append(text)
         return parse_toml_text(text)
 
-    monkeypatch.setattr(_footprint, "parse_toml_text", counted)
-    _footprint._toml_document.cache_clear()
+    monkeypatch.setattr(sdk_footprint, "parse_toml_text", counted)
+    sdk_footprint.toml_document.cache_clear()
     text = f"# {tmp_path}\n[tools.ruff]\nversion = '1'\n[tools.ty]\nversion = '2'\n"
     content = text.encode()
     digests = {
         _footprint.digest_toolroom_lock_piece(tmp_path, "toolroom.lock", tool, content)
         for tool in ("ruff", "ty")
     }
-    digests.add(_footprint.toml_section_digest(content, "tools"))
+    digests.add(toml_section_digest(content, "tools"))
     assert len(digests) == 3
     assert parsed == [text]
 
     moved = content.replace(b"'2'", b"'3'")
-    assert _footprint.toml_section_digest(moved, "tools") not in digests
+    assert toml_section_digest(moved, "tools") not in digests
     assert len(parsed) == 2

@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from livery.footman import fail
 from livery.workshop_sdk import (
+    Edge,
     ExecRequest,
+    Package,
     TOMLDecodeError,
     answer,
     exec_tool,
@@ -45,37 +46,14 @@ WHEEL_BUILDERS: tuple[WheelBuilder, ...] = ("cibuildwheel", "host")
 JOB = "scikit-build-wheels"
 
 
-@dataclass(frozen=True)
-class _EdgeView:
-    path: str
-    kind: str = "runtime"
-    floor: str = ""
-
-
-@dataclass(frozen=True)
-class _PkgView:
-    directory: Path
-    path: str
-    name: str
-    depends: tuple[_EdgeView, ...] = ()
-    extensions: tuple[str, ...] = ()
-    publish: bool = True
-    description: str = ""
-    _root: Path = Path(".")
-
-    @property
-    def root(self) -> Path:
-        return self._root
-
-
-def pkg_from_info(root: Path, info: Mapping[str, Any]) -> _PkgView:
-    """Reconstruct a package view from a serialized `PackageInfo` mapping."""
+def pkg_from_info(root: Path, info: Mapping[str, Any]) -> Package:
+    """The package a serialized `PackageInfo` mapping describes."""
     rel = str(info["path"])
     meta_raw = info.get("metadata")
     meta = meta_raw if isinstance(meta_raw, Mapping) else {}
     raw_deps = info.get("depends") if "depends" in info else meta.get("depends")
     deps = tuple(
-        _EdgeView(
+        Edge(
             path=str(d.get("path", "")),
             kind=str(d.get("kind", "runtime")),
             floor=str(d.get("floor", "")),
@@ -87,7 +65,7 @@ def pkg_from_info(root: Path, info: Mapping[str, Any]) -> _PkgView:
     exts = tuple(str(e) for e in (raw_exts if isinstance(raw_exts, list) else ()))
     raw_dir = meta.get("directory")
     pkg_dir = Path(raw_dir) if isinstance(raw_dir, str) and raw_dir else (root / rel)
-    return _PkgView(
+    return Package(
         directory=pkg_dir,
         path=rel,
         name=str(info.get("name", "")),
@@ -95,12 +73,11 @@ def pkg_from_info(root: Path, info: Mapping[str, Any]) -> _PkgView:
         extensions=exts,
         publish=bool(info.get("publish", meta.get("publish", True))),
         description=str(info.get("description", meta.get("description", ""))),
-        _root=root,
     )
 
 
-def discover_pkgs(root: Path) -> tuple[_PkgView, ...]:
-    """Return discovered workspace packages as [_PkgView][] instances."""
+def discover_pkgs(root: Path) -> tuple[Package, ...]:
+    """The workspace's packages."""
     raw: list[Mapping[str, Any]] = answer("workshop.packages")
     return tuple(pkg_from_info(root, item) for item in raw)
 
@@ -272,7 +249,7 @@ def host_build(root: Path) -> None:
     raw_plan: list[Mapping[str, Any]] = answer(f"workshop.release-plan:{resolved_ref}")
     raw_built = answer("job-built-members")
     built = raw_built if isinstance(raw_built, Mapping) else {}
-    native: list[_PkgView] = []
+    native: list[Package] = []
     for entry in raw_plan:
         pkg = pkg_from_info(root, entry["package"])
         if built.get(pkg.path) == JOB and is_native_module(pkg):

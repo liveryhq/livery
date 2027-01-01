@@ -276,7 +276,7 @@ def _in_play(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **brand: str) -> P
 def test_guidance_refuses_two_fragments_in_play_of_one_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored
 ) -> None:
-    from livery.workshop import HUMAN, guidance
+    from livery.workshop._prose import HUMAN, guidance
 
     root = _in_play(tmp_path, monkeypatch, rules__house="# theirs\n")
     (root / "fragments").mkdir()
@@ -288,7 +288,7 @@ def test_guidance_refuses_two_fragments_in_play_of_one_name(
 def test_guidance_is_one_readers_set_of_every_fragment_in_play(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored
 ) -> None:
-    from livery.workshop import AGENT, HUMAN, Prose, guidance
+    from livery.workshop._prose import AGENT, HUMAN, Prose, guidance
 
     root = _in_play(
         tmp_path,

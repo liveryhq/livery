@@ -23,6 +23,7 @@ from livery.workshop._extensions import (
     register_declared,
     shipping_distribution,
 )
+from livery.workshop._sdk_host import bind_workshop_host
 from livery.workshop._shipped_files import deliver, shipped_drift
 from livery.workshop._steps import StepRecord, steps_by_name, tools_for
 from livery.workshop.testing import CLAUSES, Clause, Subject, materialise_test_env
@@ -283,12 +284,9 @@ def test_live_clippy_warning_fails_and_clean_passes(
         '[workspace]\nresolver = "2"\nmembers = ["packages/core-rs"]\n',
         encoding="utf-8",
     )
-    subprocess.run(
-        [str(rust.resolve_rust_tool(root, "cargo")), "generate-lockfile"],
-        cwd=root,
-        env=rust.rust_env(root),
-        check=True,
-    )
+    with bind_workshop_host(root):
+        cargo, env = rust.resolve_rust_tool(root, "cargo"), rust.rust_env(root)
+    subprocess.run([str(cargo), "generate-lockfile"], cwd=root, env=env, check=True)
 
     lib_rs = pkg.directory / "src" / "lib.rs"
     lib_rs.write_text(

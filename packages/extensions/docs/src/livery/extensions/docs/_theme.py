@@ -7,9 +7,10 @@ nothing.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from livery.workshop import Query, nearest_extensions
+from livery.workshop_sdk import HasRequires, Query, nearest_extensions
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -65,12 +66,14 @@ THEME_DEFAULT: dict[str, object] = {
 }
 
 
-def merge_theme(answers: Mapping[str, object], lookup: object) -> dict[str, object]:
+def merge_theme(
+    answers: Mapping[str, object], lookup: Callable[[str], HasRequires | None]
+) -> dict[str, object]:
     """The theme's values: the default, each key from the nearest answer setting it.
 
     The ``docs.theme`` query's combine rule, called with the answers by
     extension and the lookup it hands on to
-    [livery.workshop.nearest_extensions][]. A key one answer sets takes
+    [livery.workshop_sdk.nearest_extensions][]. A key one answer sets takes
     that answer's value. A key several answers set takes the value of
     the one no other of them requires, which builds on the others, so
     neither list's order decides it.

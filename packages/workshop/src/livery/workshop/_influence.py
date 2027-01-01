@@ -423,8 +423,11 @@ def select(
         return WHOLE
     if inputs.on_removal and changes.removed():
         return WHOLE
-    if inputs.widen is not None and inputs.widen(changes):
-        return WHOLE
+    if inputs.widen is not None:
+        from livery.workshop._sdk_host import call_reference
+
+        if call_reference(inputs.widen, changes.root, changes):
+            return WHOLE
     touched = index.matched(inputs.reads)
     if not touched:
         return SKIP

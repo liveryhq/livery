@@ -14,15 +14,19 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
+from extensions_python_host import (
+    run_step,
+)
 from livery.extensions.python import _platform_scoping
 from livery.footman import Failed
 from livery.workshop import (
-    WORKSPACE_TESTS,
-    Package,
     PhaseContext,
     discover_packages,
 )
-from livery.workshop._packages import TestRoute
+from livery.workshop_sdk import WORKSPACE_TESTS, Package, TestRoute
 
 
 def _pkg(
@@ -285,7 +289,7 @@ def test_step_refuses_neutral_package_violations_in_src_tests_and_manifest(
         assert _steps.step_for("lint.platform-scoping").variants == ()
         ctx = PhaseContext(root=root, packages=packages, step="lint.platform-scoping")
         with pytest.raises(Failed, match="platform-scoping rule") as exc_info:
-            _platform_scoping.platform_scoping(ctx)
+            run_step(ctx, _platform_scoping.platform_scoping)
         text = str(exc_info.value)
         assert "packages/demo/src/demo/mod.py:3" in text
         assert "packages/demo/tests/test_mod.py:2" in text
@@ -381,18 +385,11 @@ def test_routed_tests_os_pinned_and_non_neutral_packages_pass(
     )
 
     # 4. Extension-inherited neutral package (astro declares platform-neutral = true)
-    from livery.workshop import installed_declaration
-
-    if installed_declaration("astro") is None:
-        from types import SimpleNamespace
-        from typing import Any
-
-        def _fake_decl(name: str) -> Any:
-            if name == "astro":
-                return SimpleNamespace(platform_neutral=True)
-            return installed_declaration(name)
-
-        monkeypatch.setattr(_platform_scoping, "installed_declaration", _fake_decl)
+    monkeypatch.setattr(
+        _platform_scoping,
+        "platform_neutral_extensions",
+        lambda names: frozenset(names) & {"astro"},
+    )
     web = _pkg(root, "web", platform_neutral=None, extensions=("astro",))
     assert _platform_scoping.is_platform_neutral_package(web) is True
     assert _platform_scoping.is_platform_neutral_package(pinned) is False
@@ -437,6 +434,6 @@ def test_routed_tests_os_pinned_and_non_neutral_packages_pass(
             files=("packages/routed/src/routed/__init__.py",),
             step="lint.platform-scoping",
         )
-        _platform_scoping.platform_scoping(ctx)
+        run_step(ctx, _platform_scoping.platform_scoping)
     finally:
         _steps.restore(state)

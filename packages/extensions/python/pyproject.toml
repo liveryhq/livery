@@ -26,10 +26,7 @@ dependencies = [
     # The store's uv and pytest, through their toolroom handles, so the
     # versions are the ones the checkout's lock pins.
     "livery-tools>=0.2.0,<0.3.0a0",
-    # Tool catalogue and lock reading for Python typing stub generation.
-    "livery-toolroom>=0.18.1,<0.19.0a0",
-    # The base.
-    "livery-workshop>=0.25.0,<0.26.0a0",
+    "livery-workshop-sdk>=0.1.0,<0.2.0a0",
 ]
 
 [project.optional-dependencies]
@@ -38,6 +35,8 @@ dependencies = [
 test = [
     "livery-strongroom>=0.6.6,<0.7.0a0",
     "livery-extensions-workflow>=0.7.9,<0.8.0a0",
+    "livery-workshop>=0.25.0,<0.26.0a0",
+    "livery-toolroom>=0.18.1,<0.19.0a0",
     "livery-git>=0.7.5,<0.8.0a0",
 ]
 

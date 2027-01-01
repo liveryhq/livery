@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +15,17 @@ from livery.extensions.docs._steps import link_problems
 from livery.workshop import _extensions
 from livery.workshop._extensions import installed_set
 from livery.workshop._packages import discover_packages
+from livery.workshop._sdk_host import bind_workshop_host
 
 #: This repository's root, which the workspace-wide invariants read.
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _bound_host() -> Iterator[None]:
+    """Bind a host at this checkout, as a verb or a query of an extension has one."""
+    with bind_workshop_host(ROOT):
+        yield
 
 
 def _skip_unless_installed(*extensions: str) -> None:

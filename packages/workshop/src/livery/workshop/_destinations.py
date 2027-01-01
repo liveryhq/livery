@@ -35,12 +35,15 @@ from typing import Any, Literal, cast
 
 from livery.footman import fail
 from livery.workshop._contract import load_contract
+from livery.workshop_sdk import (
+    DeployResult as DeployResult,
+)
+from livery.workshop_sdk import (
+    TargetMode as TargetMode,
+)
 
 #: Mode values accepted by ``[deploy] mode``.
 DeployMode = Literal["normal", "local", "off"]
-
-#: Effective per-target deployment mode after policy resolution.
-TargetMode = Literal["normal", "local", "skipped"]
 
 #: Supported CI triggers for a ``[[destinations.<kind>]]`` target.
 DestinationTrigger = Literal["merge", "scheduled"]
@@ -154,23 +157,6 @@ class ResolvedDestination:
     build_task: str = ""
     hosts: tuple[str, ...] = ()
     inputs: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class DeployResult:
-    """Outcome of deploying one resolved destination target."""
-
-    target_name: str
-    kind: str
-    provider: str
-    mode: TargetMode
-    destination: str = ""
-    preview_url: str = ""
-    files_written: int = 0
-    files_skipped: int = 0
-    files_deleted: int = 0
-    dry_run: bool = False
-    skip_reason: str = ""
 
 
 #: Runtime-registered destination kind and provider specs (from mounts and tests).

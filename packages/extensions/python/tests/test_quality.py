@@ -11,8 +11,13 @@ from pathlib import Path
 
 import pytest
 
+from extensions_python_host import (
+    _bind_python_sdk_host as _bind_python_sdk_host,
+)
 from livery.extensions.python import _backend as _python
-from livery.workshop import Package
+from livery.workshop_sdk import (
+    Package,
+)
 
 
 def test_the_module_derives_from_the_src_tree_not_the_dist_name(
@@ -104,7 +109,8 @@ def _root(member: Path, name: str) -> Path:
 
 
 def test_the_public_modules_are_what_each_root_declares(tmp_path: Path) -> None:
-    from livery.workshop import PUBLIC_MODULES, answer
+    from livery.workshop import answer
+    from livery.workshop._queries import PUBLIC_MODULES
 
     # A root with nothing public, an extension's, declares nothing.
     bare = _python_member(

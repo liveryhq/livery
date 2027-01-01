@@ -16,7 +16,7 @@ from livery.extensions.rust._splitter import (
     discover_cfg_test_mod_files,
 )
 from livery.extensions.rust._toolchain import resolve_rust_tool, rust_env
-from livery.workshop import (
+from livery.workshop_sdk import (
     PART_BENCHES,
     PART_TESTS,
     Footprint,

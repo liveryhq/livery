@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,9 +20,15 @@ import livery.footman as footman
 from livery import git
 from livery.workshop._roots import LEG_VARIABLE as LEG_VARIABLE
 from livery.workshop._roots import TRIGGER_VARIABLE as TRIGGER_VARIABLE
+from livery.workshop_sdk import (
+    RunContext as RunContext,
+)
+from livery.workshop_sdk import (
+    is_main_push as is_main_push,
+)
 
 if TYPE_CHECKING:
-    from livery.workshop._shard import Shard
+    pass
 
 #: The variable a published snapshot's file is named in: the job
 #: runner takes one listing for the whole job and every entry it
@@ -48,80 +53,6 @@ def state_store(root: Path) -> git.StateStore:
         snapshot_variable=SNAPSHOT_VARIABLE,
         prog=prog,
     )
-
-
-@dataclass(frozen=True)
-class RunContext:
-    """The CI run this process belongs to, as the runner's environment names it.
-
-    Attributes:
-        forge: ``github``, ``gitea``, or ``gitlab``.
-        run_id: The forge's identifier of the run (GitLab: the pipeline).
-        event: What started the run (``push``, ``pull_request``, ...).
-        ref: The ref the run is for, as the runner spells it.
-        head_sha: The commit the forge files the run under. On a pull
-            request the checkout is the merge commit the forge
-            synthesised, and the run's own head is the pull request's
-            head, which the event payload names; on a push both are
-            the same commit. Empty when the runner did not say.
-        base_ref: The branch a pull request proposes into, as the event
-            payload names it (GitLab: the merge request's target);
-            empty on a push or when the runner did not say.
-        leg: The check leg this process runs in (``check-ubuntu-latest-3.14``),
-            as the job runner names it in ``WORKSHOP_LEG`` for every entry it
-            spawns; empty outside a scheduled job.
-        head_ref: The branch a pull request comes from, as the event
-            payload names it (GitLab: the merge request's source), the
-            base of the branch's own coverage record; empty on a push
-            or when the runner did not say.
-        labels: The pull request's label names, as the event payload
-            names them (GitLab: ``CI_MERGE_REQUEST_LABELS``); empty on
-            a push, on a payload that does not name them, or when the
-            runner did not say.
-        attempt: Which attempt of the run this is, as the runner
-            counts them from 1 (GitHub's and Gitea's
-            ``GITHUB_RUN_ATTEMPT``); a rerun of some or all jobs is the
-            next attempt. Empty on GitLab, and when the runner did not
-            say. A shard records it, so the gate job's fold can tell
-            shards of two attempts apart.
-        pull_request: The pull request (or merge request) number from
-            the event payload; ``None`` on a push, schedule, or dispatch.
-        is_fork_pr: Whether this pull request (or merge request) comes
-            from a fork repository whose token is read-only against
-            upstream ``origin``.
-    """
-
-    forge: str
-    run_id: str
-    event: str
-    ref: str
-    head_sha: str = ""
-    base_ref: str = ""
-    leg: str = ""
-    head_ref: str = ""
-    labels: tuple[str, ...] = ()
-    attempt: str = ""
-    pull_request: int | None = None
-    is_fork_pr: bool = False
-
-    @property
-    def shard(self) -> Shard:
-        """The shard the leg runs as, read from the end of `leg`; one of one without.
-
-        ``check-windows-latest-3.14-2of4`` runs as the second of four
-        shards; ``check-ubuntu-latest-3.14``, and an empty leg, as the
-        one shard of one. The label is the only source, so the shard
-        and the leg cannot disagree. A [livery.workshop.Shard][].
-
-        Raises:
-            ValueError: When the label ends in a shard spelling outside
-                the form, such as ``0of2``, naming it.
-        """
-        # Imported here: the shard module opens the state store through
-        # this one, so a module-level import would be a cycle.
-        from livery.workshop._shard import shard_of
-
-        return shard_of(self.leg)
 
 
 def event_payload(environ: Mapping[str, str] | None = None) -> dict[str, Any] | None:
@@ -395,15 +326,3 @@ def ci_run(environ: dict[str, str] | None = None) -> RunContext | None:
     differently in CI asks this, never a variable of one forge.
     """
     return run_context() if environ is None else run_context(environ)
-
-
-def is_main_push(run: RunContext | None, *, default_branch: str = "main") -> bool:
-    """Whether *run* is a push to *default_branch* (never a queue or feature branch).
-
-    Matches both Actions' full ref spelling (``refs/heads/<branch>``) and
-    GitLab's short ref name (``<branch>``). Returns False when *run* is None,
-    not a ``push`` event, or targets any other branch such as ``livery-queue/**``.
-    """
-    if run is None or getattr(run, "event", "") != "push":
-        return False
-    return getattr(run, "ref", "") in (f"refs/heads/{default_branch}", default_branch)

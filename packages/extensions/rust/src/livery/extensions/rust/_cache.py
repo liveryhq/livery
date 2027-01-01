@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from livery.extensions.rust._manifest import _package_crate_dirs, crate_name_of
 from livery.extensions.rust._targets import discover_cargo_crates
-from livery.workshop import Package, discover_packages, extension_set
+from livery.workshop_sdk import Package, discover_packages, extension_set
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

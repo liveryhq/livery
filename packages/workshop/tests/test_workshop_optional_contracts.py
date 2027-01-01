@@ -9,16 +9,11 @@ from pathlib import Path
 import pytest
 
 from livery import git
-from livery.workshop import (
-    ManifestIdentity,
-    Package,
-    discover_packages,
-    package_directories,
-    package_file_bytes,
-)
+from livery.workshop import Package, discover_packages
 from livery.workshop._declaration import Declaration, DeclarationError, _parse_manifests
 from livery.workshop._packages import (
     is_group,
+    package_file_bytes,
     package_identity_problems,
     sparse_head_packages,
 )
@@ -29,7 +24,9 @@ from livery.workshop._queries import (
     by_extension,
     combine_identity,
 )
+from livery.workshop._roots import package_directories
 from livery.workshop._sparse import is_package_materialized, materialized_packages
+from livery.workshop_sdk import ManifestIdentity
 from workshop_installed import skip_unless_installed
 
 

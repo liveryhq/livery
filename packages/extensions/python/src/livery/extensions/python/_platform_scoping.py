@@ -31,19 +31,22 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from livery.footman import fail
-from livery.workshop import (
+from livery.workshop_sdk import (
     WORKSPACE_TESTS,
+    StepInput,
     TOMLDecodeError,
+    UnitResult,
     extension_set,
-    installed_declaration,
     match_route_path,
-    read_toml_section,
+    platform_neutral_extensions,
+    read_toml_file,
     selected_files,
+    step_packages,
+    workspace_dir,
 )
 
 if TYPE_CHECKING:
-    from livery.workshop import Package, PhaseContext
+    from livery.workshop_sdk import Package
 
 #: Standard library modules that only exist on a single host OS family.
 OS_ONLY_STDLIB_MODULES: frozenset[str] = frozenset(
@@ -82,10 +85,7 @@ def is_platform_neutral_package(package: Package) -> bool:
     exts = extension_set(package)
     if not exts:
         return False
-    return all(
-        (decl := installed_declaration(name)) is not None and decl.platform_neutral
-        for name in exts
-    )
+    return platform_neutral_extensions(exts) == frozenset(exts)
 
 
 def _is_routed_test(package: Package, relative: str) -> bool:
@@ -324,7 +324,7 @@ def manifest_problems(package: Package) -> list[str]:
     if not pyproject.is_file():
         return []
     try:
-        project = read_toml_section(pyproject, "project")
+        project = read_toml_file(pyproject, "project")
     except (OSError, TOMLDecodeError, UnicodeDecodeError):
         return []
     if not isinstance(project, dict):
@@ -390,8 +390,9 @@ def problems(
     return found
 
 
-def platform_scoping(ctx: PhaseContext) -> None:
+def platform_scoping(step: StepInput) -> UnitResult:
     """Refuse unambiguous OS-specific constructs in platform-neutral packages."""
-    found = problems(ctx.root, ctx.packages, selected_files(ctx))
-    if found:
-        fail("the sources break the platform-scoping rule:\n  " + "\n  ".join(found))
+    from livery.extensions.python._parse import rule_result
+
+    found = problems(workspace_dir(), step_packages(), selected_files())
+    return rule_result(step, "platform-scoping", found)

@@ -1083,7 +1083,7 @@ def _pages_workspace(
 def test_run_phase_refuses_a_phase_nobody_declares_naming_the_declared(
     tmp_path: Path, restored_steps: None
 ) -> None:
-    from livery.workshop import run_phase
+    from livery.workshop._phases import run_phase
 
     listed = ", ".join(_phases.declared_phases())
     with pytest.raises(PhaseError) as refused:
@@ -1116,7 +1116,7 @@ def test_a_step_whose_extension_is_no_longer_installed_leaves_no_output(
     capsys: pytest.CaptureFixture[str],
     restored_steps: None,
 ) -> None:
-    from livery.workshop import run_phase
+    from livery.workshop._phases import run_phase
 
     root = _pages_workspace(tmp_path, monkeypatch)
     run_phase(root, "pages")
@@ -1146,7 +1146,7 @@ def test_a_record_that_cannot_be_read_removes_nothing_and_is_written_again(
 ) -> None:
     import json
 
-    from livery.workshop import run_phase
+    from livery.workshop._phases import run_phase
 
     root = _pages_workspace(tmp_path, monkeypatch)
     record = root / _phases.OUTPUTS_RECORD
@@ -1170,7 +1170,7 @@ def test_a_record_that_cannot_be_read_removes_nothing_and_is_written_again(
 def test_a_running_steps_output_stays_and_an_idle_steps_output_goes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored_steps: None
 ) -> None:
-    from livery.workshop import run_phase
+    from livery.workshop._phases import run_phase
     from livery.workshop._steps import StepRecord, register_step
 
     root = _pages_workspace(tmp_path, monkeypatch)

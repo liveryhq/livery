@@ -12,8 +12,6 @@ import pytest
 from livery import git
 from livery.workshop import (
     BatchProvenance,
-    ItemReadSet,
-    RunContext,
     _plan,
     _proved,
     _steps,
@@ -21,9 +19,11 @@ from livery.workshop import (
     state_store,
     write_batch_provenance,
 )
+from livery.workshop._footprint import ItemReadSet
 from livery.workshop._phases import PhaseContext
 from livery.workshop._proved import shadow_select_items
 from livery.workshop._steps import PACKAGE, StepRecord, register_step
+from livery.workshop_sdk import RunContext
 from workshop_plans import legs_of, started
 from workshop_seeds import process_seed
 

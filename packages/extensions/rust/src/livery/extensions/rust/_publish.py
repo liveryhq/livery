@@ -22,7 +22,7 @@ from livery.footman import fail
 
 if TYPE_CHECKING:
     from livery.forge import Registry
-    from livery.workshop import Package, RegistryTarget
+    from livery.workshop_sdk import Package, RegistryTarget
 
 _CRATES_IO_BOOTSTRAP_HELP = (
     "crates.io RFC 3691 requires a crate to exist before a Trusted Publisher"
@@ -53,7 +53,7 @@ class CargoIsolatedPublisher:
         self, root: Path, package: Package, targets: tuple[RegistryTarget, ...]
     ) -> Registry:
         """Build a `CompositeRegistry` over Cargo sparse and release stores."""
-        from livery.workshop import CompositeRegistry, ReleaseRegistry
+        from livery.workshop_sdk import CompositeRegistry, ReleaseRegistry
 
         crate_name = _manifest.crate_name_of(package)
         aliases = {package.name: crate_name} if package.name != crate_name else None
@@ -162,7 +162,7 @@ def publish_artifact(
     if target.read_only:
         return False
     if target.releases:
-        from livery.workshop import upload_release_assets
+        from livery.workshop_sdk import upload_release_assets
 
         crate = _manifest.crate_name_of(package)
         dist = package.directory / "dist"
