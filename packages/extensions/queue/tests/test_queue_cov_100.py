@@ -641,11 +641,11 @@ def test_post_merge_yaml_legs_traces_and_dispatch_branches(
     assert "could not resolve git tree id" in promo_why
     monkeypatch.undo()
 
-    # 686->690 and 699->676 in record_landing_traces (record_about returns refusal).
+    # record_landing_traces names no link the store refused to write.
     _fake, repo = _setup_repo()
     monkeypatch.setattr(
         queue_post_merge,
-        "record_about",
+        "record_about_runs",
         lambda *_a, **_kw: "refused by store",
     )
     traces = queue_post_merge.record_landing_traces(

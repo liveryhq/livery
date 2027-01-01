@@ -1671,6 +1671,37 @@ def test_about_series_is_windowed_single_ref(
     assert rows.rows[0].name.endswith(f"-{ran_on}.json")
 
 
+def test_about_runs_written_together_keep_one_row_for_each_commit(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later write adds to a commit's row and renames it for the newest run."""
+    _in_ci(monkeypatch, run="92", leg="gate")
+    first, second = "d" * 40, "e" * 40
+
+    def runs_by_row() -> dict[str, set[str]]:
+        rows = _traces.ABOUT.rows(state_store(work))
+        assert not rows.failed
+        return {row.name: set(row.data["runs"]) for row in rows.rows}
+
+    assert _traces.record_about_runs(work, ()) == ""
+    assert runs_by_row() == {}
+    links = [
+        _traces.AboutRun(commit, run_id, "push", "main")
+        for commit in (first, second)
+        for run_id in ("7", "12")
+    ]
+    assert _traces.record_about_runs(work, links) == ""
+    assert runs_by_row() == {
+        f"{12:020d}-{commit}.json": {"7", "12"} for commit in (first, second)
+    }
+    assert _traces.record_about(work, first, "20", event="push", ref="main") == ""
+    assert _traces.record_about(work, second, "9", event="push", ref="main") == ""
+    assert runs_by_row() == {
+        f"{20:020d}-{first}.json": {"7", "12", "20"},
+        f"{12:020d}-{second}.json": {"7", "12", "9"},
+    }
+
+
 def test_about_skips_pull_requests_and_deduplicates_same_run_pushes(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

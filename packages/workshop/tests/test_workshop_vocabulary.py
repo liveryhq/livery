@@ -21,7 +21,9 @@ list always states what is left.
 from __future__ import annotations
 
 import ast
+import re
 from collections import Counter
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -125,6 +127,23 @@ def _docstrings(tree: ast.AST) -> set[int]:
     return found
 
 
+@cache
+def _strings(text: str) -> tuple[str, ...]:
+    """The string constants of a module's *text*, its docstrings left out.
+
+    Three scans read the same modules, so each text is parsed once.
+    """
+    tree = ast.parse(text)
+    skip = _docstrings(tree)
+    return tuple(
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in skip
+    )
+
+
 def _word_of(value: str, words: set[str]) -> str:
     if value in words:
         return value
@@ -143,15 +162,8 @@ def scan(src: Path, words: set[str]) -> Counter[tuple[str, str]]:
             continue
         dotted = ".".join(relative.with_suffix("").parts).removesuffix(".__init__")
         module = dotted.removeprefix("livery.workshop.")
-        tree = ast.parse(path.read_text("utf-8"))
-        skip = _docstrings(tree)
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and id(node) not in skip
-                and (word := _word_of(node.value, words))
-            ):
+        for value in _strings(path.read_text("utf-8")):
+            if word := _word_of(value, words):
                 base[(module, word)] += 1
     return base
 
@@ -276,24 +288,15 @@ def tool_scan(src: Path, tools: set[str]) -> Counter[tuple[str, str]]:
     ``ruff>=0.16`` and ``format.ruff`` all do. Docstrings are prose and
     left out, as the kind scan leaves them.
     """
-    import re
-
     found: Counter[tuple[str, str]] = Counter()
     for path in sorted((src / "livery" / "workshop").rglob("*.py")):
         module = ".".join(
             path.relative_to(src / "livery" / "workshop").with_suffix("").parts
         )
-        tree = ast.parse(path.read_text("utf-8"))
-        skip = _docstrings(tree)
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and id(node) not in skip
-            ):
-                words = set(re.split(r"[^A-Za-z0-9_-]+", node.value))
-                for tool in tools & words:
-                    found[(module, tool)] += 1
+        for value in _strings(path.read_text("utf-8")):
+            words = set(re.split(r"[^A-Za-z0-9_-]+", value))
+            for tool in tools & words:
+                found[(module, tool)] += 1
     return found
 
 
@@ -374,27 +377,15 @@ def verb_scan(src: Path, verbs: set[str]) -> Counter[tuple[str, str]]:
     words: ``coverage.union`` and ``fm coverage.accept packages/x`` do,
     ``the coverage union`` does not. Docstrings are prose and left out.
     """
-    import re
-
     found: Counter[tuple[str, str]] = Counter()
     for path in sorted((src / "livery" / "workshop").rglob("*.py")):
         module = ".".join(
             path.relative_to(src / "livery" / "workshop").with_suffix("").parts
         )
-        tree = ast.parse(path.read_text("utf-8"))
-        skip = _docstrings(tree)
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and id(node) not in skip
-            ):
-                words = {
-                    word.rstrip(".")
-                    for word in re.split(r"[^A-Za-z0-9_.-]+", node.value)
-                }
-                for verb in verbs & words:
-                    found[(module, verb)] += 1
+        for value in _strings(path.read_text("utf-8")):
+            words = {word.rstrip(".") for word in re.split(r"[^A-Za-z0-9_.-]+", value)}
+            for verb in verbs & words:
+                found[(module, verb)] += 1
     return found
 
 

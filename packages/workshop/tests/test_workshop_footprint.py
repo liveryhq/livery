@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -779,3 +780,34 @@ def test_affected_recorded_items_and_dependency_surface_interface(
     assert fp_priv_src != fp_before_src
     base_src.write_text("API=v2\nIMPL=v2\n", encoding="utf-8")
     assert _proved.step_fingerprint(rec_iface, ctx, "packages/app") != fp_before_iface
+
+
+def test_one_toml_document_is_parsed_once_for_all_its_pieces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each section a reader names is digested from one parse of the content."""
+    from livery.workshop import _footprint
+    from livery.workshop_sdk import _footprint as sdk_footprint
+    from livery.workshop_sdk import parse_toml_text, toml_section_digest
+
+    parsed: list[str] = []
+
+    def counted(text: str) -> Any:
+        parsed.append(text)
+        return parse_toml_text(text)
+
+    monkeypatch.setattr(sdk_footprint, "parse_toml_text", counted)
+    sdk_footprint.toml_document.cache_clear()
+    text = f"# {tmp_path}\n[tools.ruff]\nversion = '1'\n[tools.ty]\nversion = '2'\n"
+    content = text.encode()
+    digests = {
+        _footprint.digest_toolroom_lock_piece(tmp_path, "toolroom.lock", tool, content)
+        for tool in ("ruff", "ty")
+    }
+    digests.add(toml_section_digest(content, "tools"))
+    assert len(digests) == 3
+    assert parsed == [text]
+
+    moved = content.replace(b"'2'", b"'3'")
+    assert toml_section_digest(moved, "tools") not in digests
+    assert len(parsed) == 2

@@ -230,9 +230,11 @@ if TYPE_CHECKING:
         connect_role_github_app as connect_role_github_app,
     )
     from livery.workshop._tokens import forge_token as forge_token
+    from livery.workshop._traces import AboutRun as AboutRun
     from livery.workshop._traces import drop_chain as drop_chain
     from livery.workshop._traces import drop_run as drop_run
     from livery.workshop._traces import record_about as record_about
+    from livery.workshop._traces import record_about_runs as record_about_runs
     from livery.workshop._traces import runs_about as runs_about
     from livery.workshop._triggers import main_check_policy as main_check_policy
     from livery.workshop._uv import run_uv as run_uv
@@ -295,6 +297,7 @@ __all__ = [
     "SUBMIT_ARM",
     "TRIGGER_VARIABLE",
     "WORKSPACE_LOCKS",
+    "AboutRun",
     "ArmHandler",
     "BatchProvenance",
     "ChangeRequest",
@@ -398,6 +401,7 @@ __all__ = [
     "receipts_from",
     "reconcile_schedules",
     "record_about",
+    "record_about_runs",
     "record_diagnostic",
     "record_stack",
     "release_manifest_path",
@@ -437,6 +441,7 @@ __all__ = [
 
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
+    "AboutRun": "livery.workshop._traces",
     "ArmHandler": "livery.workshop._queries",
     "BatchProvenance": "livery.workshop._proved",
     "CONTRACT": "livery.workshop._contract",
@@ -572,6 +577,7 @@ _EXPORTS: dict[str, str] = {
     "receipts_from": "livery.workshop._fragment_engine",
     "reconcile_schedules": "livery.workshop._governance",
     "record_about": "livery.workshop._traces",
+    "record_about_runs": "livery.workshop._traces",
     "record_diagnostic": "livery.workshop._diagnostics",
     "record_stack": "livery.workshop._stack",
     "release_manifest_path": "livery.workshop._publish",

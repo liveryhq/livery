@@ -15,6 +15,15 @@ import pytest
 from _pytest.outcomes import Skipped  # the skip a fixture raises
 
 import livery.tools as tools
+from extensions_nanobind_builds import (
+    build_on_the_host,
+    build_rig_fixture,
+    consume_the_library,
+    extension_beside_its_library,
+    package_at,
+    render_chain,
+    render_library,
+)
 from extensions_nanobind_host import _bind_nanobind_sdk_host as _bind_nanobind_sdk_host
 from extensions_nanobind_steps import python_steps_fixture  # noqa: F401
 from extensions_nanobind_workspace import seed_into, skip_unless_installed
@@ -39,21 +48,6 @@ def _can_sudo() -> bool:
         return False
 
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
-
-
-def _toolchain_gap() -> str:
-    """Why a native build cannot run here; empty when it can."""
-    missing = [t for t in ("cc", "c++") if shutil.which(t) is None]
-    if missing:
-        return f"host toolchain incomplete: {', '.join(missing)} missing"
-    if not (REPO_ROOT / "toolroom.lock").is_file():
-        return "toolroom.lock missing at repo root"
-    if sys.platform == "win32":
-        return "MSVC arming on this runner is unverified"
-    return ""
-
-
 def _cibuildwheel_gap() -> str:
     """Why cibuildwheel cannot run here; empty when it can."""
     if sys.platform == "linux" and shutil.which("docker") is None:
@@ -72,62 +66,6 @@ def _cibuildwheel_gap() -> str:
                 " or passwordless sudo to install it"
             )
     return ""
-
-
-@pytest.fixture
-def build_rig(tmp_path: Path) -> None:
-    """Skip unless this host can build a native package in *tmp_path*.
-
-    A fixture rather than a marker, because the second half of the
-    question is about the workspace the test builds in: a temporary
-    directory holds no receipts, so conan and the provider have to come
-    from the entered environment there. A marker is decided once at
-    import, before any workspace exists, and asked the host about the
-    compiler alone.
-    """
-    if gap := _toolchain_gap():
-        pytest.skip(gap)
-    from livery.workshop.testing import materialise_test_env
-
-    try:
-        materialise_test_env(
-            tmp_path,
-            REPO_ROOT,
-            ("cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
-            offline=True,
-        )
-    except Exception as error:
-        pytest.skip(f"toolroom env unavailable offline: {error}")
-    if gap := _container.conan_tools(tmp_path)[2]:
-        pytest.skip(gap)
-    import sysconfig
-
-    is_ft = sysconfig.get_config_var("Py_GIL_DISABLED") == 1
-    current_py = (
-        f"{sys.version_info.major}.{sys.version_info.minor}{'t' if is_ft else ''}"
-    )
-    (tmp_path / "workshop.toml").write_text(
-        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n\n'
-        '[forge]\nkind = "github"\nowner = "acme"\n\n'
-        f'[ci]\npython-versions = ["{current_py}"]\n',
-        encoding="utf-8",
-    )
-
-
-def _package(
-    directory: Path,
-    name: str,
-    *,
-    extensions: tuple[str, ...] = ("nanobind",),
-) -> Package:
-    """A package listing nanobind, or the *extensions* given."""
-    return Package(
-        directory=directory,
-        path=f"packages/{directory.name}",
-        name=name,
-        depends=(),
-        extensions=extensions,
-    )
 
 
 def _render_named(tmp_path: Path, package_name: str) -> Path:
@@ -173,30 +111,11 @@ def test_no_rendered_python_line_is_over_the_column_limit_whatever_the_name(
     assert over == []
 
 
-def _render_chain(tmp_path: Path) -> Package:
-    """A nanobind package's seeds, python's then the leaf's."""
-    destination = tmp_path / "packages" / "ext"
-    seed_into(
-        destination,
-        "nanobind-module",
-        {
-            "package_name": "acme-ext",
-            "package_description": "acme-ext: a compiled extension.",
-            "namespace_package": "acme",
-            "author_name": "Acme Author",
-            "author_email": "author@acme.example",
-            "copyright_year": "2026",
-            "project_name": "acme",
-        },
-    )
-    return _package(destination, "acme-ext")
-
-
 # The guard and the refusals first.
 
 
 def test_a_pure_wheel_from_a_nanobind_build_refuses(tmp_path: Path) -> None:
-    package = _package(tmp_path / "packages" / "ext", "acme-ext")
+    package = package_at(tmp_path / "packages" / "ext", "acme-ext")
     dist = package.directory / "dist"
     dist.mkdir(parents=True)
     with pytest.raises(_FAILURES, match="no wheel"):
@@ -364,7 +283,7 @@ def uv(monkeypatch: pytest.MonkeyPatch) -> _Uv:
 def test_a_failing_cibuildwheel_refuses_with_its_output_and_takes_the_docs_back(
     tmp_path: Path, uv: _Uv
 ) -> None:
-    package = _package(tmp_path / "packages" / "ext", "acme-ext")
+    package = package_at(tmp_path / "packages" / "ext", "acme-ext")
     module = package.directory / "src" / "acme" / "ext"
     module.mkdir(parents=True)
     (module / "__init__.py").write_text("")
@@ -389,7 +308,7 @@ def test_a_failing_cibuildwheel_refuses_with_its_output_and_takes_the_docs_back(
 def test_cibuildwheel_writing_a_pure_wheel_refuses_the_build(
     tmp_path: Path, uv: _Uv
 ) -> None:
-    package = _package(tmp_path / "packages" / "ext", "acme-ext")
+    package = package_at(tmp_path / "packages" / "ext", "acme-ext")
     uv.wheels = ("acme_ext-0.0.1-py3-none-any.whl",)
     with pytest.raises(_FAILURES, match="built a pure wheel"):
         _build.build_wheels(package, tmp_path, tmp_path / "out")
@@ -398,7 +317,7 @@ def test_cibuildwheel_writing_a_pure_wheel_refuses_the_build(
 def test_a_failing_sdist_refuses_the_build_after_the_wheels(
     tmp_path: Path, uv: _Uv
 ) -> None:
-    package = _package(tmp_path / "packages" / "ext", "acme-ext")
+    package = package_at(tmp_path / "packages" / "ext", "acme-ext")
     uv.sdist_code = 1
     with pytest.raises(
         _FAILURES, match=r"uv build --sdist \(acme-ext\) exited 1"
@@ -411,7 +330,7 @@ def test_a_failing_sdist_refuses_the_build_after_the_wheels(
 def test_the_dist_is_rebuilt_clean_and_the_sdist_shares_the_wheels_environment(
     tmp_path: Path, uv: _Uv
 ) -> None:
-    package = _package(tmp_path / "packages" / "ext", "acme-ext")
+    package = package_at(tmp_path / "packages" / "ext", "acme-ext")
     dist = package.directory / "dist"
     dist.mkdir(parents=True)
     (dist / "acme_ext-0.0.0.tar.gz").write_bytes(b"")
@@ -428,7 +347,7 @@ def test_the_dist_is_rebuilt_clean_and_the_sdist_shares_the_wheels_environment(
 def test_a_host_wheel_replaces_the_build_set_the_caller_named(
     tmp_path: Path, uv: _Uv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    package = _package(tmp_path / "packages" / "ext", "acme-ext")
+    package = package_at(tmp_path / "packages" / "ext", "acme-ext")
     monkeypatch.setenv("CIBW_BUILD", "cp3*-*")
     monkeypatch.setenv("CIBW_SKIP", "pp*")
     monkeypatch.setenv("CIBW_ARCHS", "all")
@@ -473,7 +392,7 @@ def test_a_host_wheel_replaces_the_build_set_the_caller_named(
 def test_the_default_build_set_keeps_what_the_caller_named_and_skips_the_other_libc(
     tmp_path: Path, uv: _Uv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    package = _package(tmp_path / "packages" / "ext", "acme-ext")
+    package = package_at(tmp_path / "packages" / "ext", "acme-ext")
     monkeypatch.setenv("CIBW_BUILD", "cp3*-*")
     monkeypatch.setattr(_build, "host_is_musl", lambda: True)
     env = _build.build_wheels(package, tmp_path, tmp_path / "out")
@@ -492,7 +411,7 @@ def test_the_default_build_set_keeps_what_the_caller_named_and_skips_the_other_l
 
 def test_the_chain_seeds_parent_files_under_the_leaf(tmp_path: Path) -> None:
     skip_unless_installed("docs")
-    package = _render_chain(tmp_path)
+    package = render_chain(tmp_path)
     directory = package.directory
     # The parent's files survive beneath the leaf's.
     assert (directory / "LICENSE").is_file()
@@ -522,112 +441,6 @@ def test_the_chain_seeds_parent_files_under_the_leaf(tmp_path: Path) -> None:
 # isolated leg imports the compiled module.
 
 
-def _render_library(tmp_path: Path) -> Package:
-    """A rendered cpp-conan library beside the extension, named acme-geometry."""
-    destination = tmp_path / "packages" / "geometry"
-    seed_into(
-        destination,
-        "cpp-package",
-        {
-            "package_name": "acme-geometry",
-            "package_description": "acme-geometry: a native library.",
-            "namespace_package": "acme",
-            "author_name": "Acme Author",
-            "author_email": "author@acme.example",
-            "copyright_year": "2026",
-            "project_name": "acme",
-        },
-    )
-    return _package(destination, "acme-geometry", extensions=("cmake", "conan"))
-
-
-def _consume_the_library(package: Package) -> None:
-    """Make the rendered extension call the sibling Conan library at HEAD.
-
-    Replaces the template's Conan Center ``fmt`` requirement with the
-    first-party sibling so the wheel builds prove Conan + CMake +
-    ``conanws.yml`` without paying a cold third-party download and
-    compile, inside the Docker container or on the host
-    (``test_the_rendered_extension_configures_from_its_preset`` still
-    proves unmodified ``fmt/[>=11.0]`` resolution on the host).
-    """
-    recipe = package.directory / "conanfile.py"
-    recipe.write_text(
-        recipe.read_text().replace(
-            'requires = ("fmt/[>=11.0]",)',
-            'requires = ("acme-geometry/[^0.1.0]",)',
-        )
-    )
-    cmake = package.directory / "CMakeLists.txt"
-    cmake.write_text(
-        cmake.read_text()
-        .replace(
-            "find_package(fmt REQUIRED)",
-            "find_package(acme-geometry REQUIRED)",
-        )
-        .replace(
-            "target_link_libraries(_native PRIVATE fmt::fmt)",
-            "target_link_libraries(_native PRIVATE acme-geometry::acme-geometry)",
-        )
-    )
-    native = package.directory / "src" / "acme" / "ext" / "_native.cpp"
-    native.write_text(
-        native.read_text()
-        .replace(
-            "#include <fmt/format.h>",
-            "#include <geometry.hpp>",
-        )
-        .replace(
-            'fmt::format("native hello from {}", kPackage)',
-            'std::string("native hello from ") + kPackage',
-        )
-        .replace(
-            "NB_MODULE(_native, m) {",
-            "NB_MODULE(_native, m) {\n"
-            '    m.def("library_version",'
-            " []() { return std::string(geometry::version()); });",
-        )
-    )
-    stub = package.directory / "src" / "acme" / "ext" / "_native.pyi"
-    stub.write_text(
-        stub.read_text()
-        + "\ndef library_version() -> str:\n"
-        + '    """Return the linked sibling library version."""\n'
-    )
-    tests = package.directory / "tests" / "test_ext_package.py"
-    tests.write_text(
-        tests.read_text()
-        + "\n\ndef test_the_library_beside_it_is_linked_at_head() -> None:\n"
-        "    from acme.ext._native import library_version\n\n"
-        '    assert library_version() == "0.1.0"\n'
-    )
-
-
-def _extension_beside_its_library(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Package:
-    """The rendered extension, calling the rendered library through conanws.yml."""
-    from livery.extensions.conan import _package as _conan
-
-    monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
-    _render_library(tmp_path)
-    package = _render_chain(tmp_path)
-    _consume_the_library(package)
-    (tmp_path / _conan.WORKSPACE_FILE).write_text(_conan.workspace_file(tmp_path))
-    return package
-
-
-def _build_on_the_host(package: Package) -> None:
-    """Have *package* build its wheels with uv, not with cibuildwheel."""
-    contract = package.directory / "workshop.toml"
-    text = contract.read_text("utf-8")
-    assert text.count("[nanobind]\n") == 1
-    contract.write_text(
-        text.replace("[nanobind]\n", '[nanobind]\nwheel-builder = "host"\n'),
-        encoding="utf-8",
-    )
-
-
 # cibuildwheel and the isolated leg are separate tests, so the isolated leg keeps
 # the two minutes one test may take.
 def test_cibuildwheel_tags_the_wheel_for_the_platform(
@@ -644,46 +457,12 @@ def test_cibuildwheel_tags_the_wheel_for_the_platform(
     # changed test file five times at once, so a healthy test outlasts pytest's
     # own watchdog. The package's `[tests] item-timeout` still ends a hung file.
     faulthandler.cancel_dump_traceback_later()
-    package = _extension_beside_its_library(tmp_path, monkeypatch)
+    package = extension_beside_its_library(tmp_path, monkeypatch)
     dist = _build.build_dist(package, tmp_path)
     wheels = sorted(dist.glob("*.whl"))
     assert wheels, "cibuildwheel produced no wheel"
     assert all("none-any" not in wheel.name for wheel in wheels)
     assert list(dist.glob("*.tar.gz")), "the sdist is missing"
-
-
-def test_the_installed_wheel_imports_and_calls_the_library_beside_it(
-    build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The isolated leg runs the package's tests against the installed wheel.
-
-    The package's own test imports the compiled module and calls the library.
-    The conan home is the test's own, so the packages it builds never reach the
-    machine's cache, and nothing is registered in it.
-    """
-    package = _extension_beside_its_library(tmp_path, monkeypatch)
-    _build_on_the_host(package)
-    _build.build_dist(package, tmp_path)
-    resolved = _python.run_isolated_test(package, tmp_path)
-    assert "acme-ext" in resolved
-    # The workspace file alone resolved the library: the home holds no
-    # registration, asked from outside the workspace.
-    from livery.workshop._tools import deployed_tool
-
-    conan_bin = deployed_tool(tmp_path, "conan")
-    existing_path = os.environ.get("PATH", "")
-    outside_env = {
-        **os.environ,
-        "PATH": (
-            f"{conan_bin.parent}{os.pathsep}{existing_path}"
-            if existing_path
-            else str(conan_bin.parent)
-        ),
-    }
-    listed = tools.conan.opts(
-        cwd=tmp_path.parent, env=outside_env, nofail=True, recorded=False
-    )("editable", "list")
-    assert "acme-geometry" not in listed.stdout + listed.stderr
 
 
 def test_the_conan_workspace_names_each_conan_member_by_its_path_alone(
@@ -700,12 +479,12 @@ def test_the_conan_workspace_names_each_conan_member_by_its_path_alone(
         encoding="utf-8",
     )
     (tmp_path / "packages").mkdir()
-    _render_chain(tmp_path)
+    render_chain(tmp_path)
     assert _conan.workspace_file(tmp_path).endswith("packages: []\n")
     # The library beside it is a member. Its entry is its path: conan
     # reads the reference from the recipe, so a release's version stamp
     # never leaves the file behind.
-    _render_library(tmp_path)
+    render_library(tmp_path)
     text = _conan.workspace_file(tmp_path)
     assert text.endswith("packages:\n  - path: packages/geometry\n")
     assert "ref:" not in text
@@ -726,8 +505,8 @@ def test_the_build_container_finds_a_workspace_file_at_its_root(
         encoding="utf-8",
     )
     (tmp_path / "packages").mkdir()
-    _render_chain(tmp_path)
-    _render_library(tmp_path)
+    render_chain(tmp_path)
+    render_library(tmp_path)
     # The refusal first: a root without the file, as in a release leg
     # that set it aside, gives the container none, so a sibling
     # resolves from the package the leg created.
@@ -799,7 +578,7 @@ def test_the_build_rig_skips_where_the_native_tools_are_not_here(
     monkeypatch.setenv("PATH", str(empty))
     monkeypatch.delenv("CMAKE_CONAN_PROVIDER", raising=False)
     with pytest.raises(Skipped) as skipped:
-        build_rig.__wrapped__(tmp_path)  # type: ignore[attr-defined]
+        build_rig_fixture.__wrapped__(tmp_path)  # type: ignore[attr-defined]
     assert "is not here" in str(skipped.value) or "toolchain" in str(skipped.value)
 
 
@@ -971,7 +750,7 @@ def _floor_workspace(tmp_path: Path) -> tuple[Path, Package]:
 def test_a_package_without_a_pyproject_passes_conan_the_default_arguments(
     tmp_path: Path,
 ) -> None:
-    package = _package(tmp_path / "packages" / "ext", "acme-ext")
+    package = package_at(tmp_path / "packages" / "ext", "acme-ext")
     assert _build.conan_install_args(package) == _build.DEFAULT_INSTALL_ARGS
 
 
@@ -1069,7 +848,11 @@ def test_the_floor_leg_pins_conan_to_the_floor_and_tests_that_wheel(
         return {}
 
     def _fake_test(
-        _package: Package, _root: Path, *, wheels_dir: Path | None = None, **_kw: object
+        _package: Package,
+        _root: Path,
+        *,
+        wheels_dir: Path | None = None,
+        **_kw: object,
     ) -> dict[str, str]:
         assert wheels_dir is not None
         tested.append(wheels_dir)
@@ -1112,7 +895,7 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     from livery.workshop._packages import Edge
 
     monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
-    library = _render_library(tmp_path)
+    library = render_library(tmp_path)
     _conan.stamp_version(library).stamp("0.1.0")
     _conan.build(library, tmp_path)
     saved = _conan.save_cache(library, "0.1.0", library.directory / "dist")
@@ -1138,9 +921,9 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     # to fetch it back from the release to build at all.
     _conan._conan(library.directory, "remove", "acme-geometry/0.1.0", "-c")
 
-    extension = _render_chain(tmp_path)
-    _consume_the_library(extension)
-    _build_on_the_host(extension)
+    extension = render_chain(tmp_path)
+    consume_the_library(extension)
+    build_on_the_host(extension)
     native = extension.directory / "src" / "acme" / "ext" / "_native.cpp"
     native.write_text(
         native.read_text().replace(
@@ -1206,7 +989,7 @@ def test_the_rendered_extension_configures_from_its_preset(
     import subprocess
 
     monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
-    package = _render_chain(tmp_path)
+    package = render_chain(tmp_path)
     assert (package.directory / "CMakePresets.json").is_file()
     # A rendered workspace with an extension member carries nanobind in
     # its dev group, which is what the preset's interpreter answers

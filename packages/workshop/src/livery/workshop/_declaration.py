@@ -86,6 +86,7 @@ import re
 import stat
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -93,7 +94,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from livery.workshop_sdk import TOMLDecodeError, is_host_bound, parse_toml_text
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Generator, Mapping
 
     from livery.ci import (
         AccessLevel,
@@ -739,12 +740,43 @@ def _locate(package: str) -> Path | None:
     return locations[0]
 
 
+#: What an open `held_declarations` block has read: each package's
+#: declaration file, None for one without, and each file's text. None
+#: while no block is open.
+_HELD: tuple[dict[str, Path | None], dict[Path, str]] | None = None
+
+
+@contextmanager
+def held_declarations() -> Generator[None]:
+    """Ask the disk once for each declaration file while the block is open.
+
+    Composing one workspace's extensions reads the same few dozen files
+    thousands of times, and outside a block each read asks whether the
+    file changed. Only a walk that writes no declaration opens one: a
+    file changed inside the block is read as it was. A block inside
+    another shares what the outer one read, and the outermost drops it.
+    """
+    global _HELD
+    if _HELD is not None:
+        yield
+        return
+    _HELD = ({}, {})
+    try:
+        yield
+    finally:
+        _HELD = None
+
+
 def declaration_file(package: str) -> Path | None:
     """*package*'s declaration file; None when the package or its file is absent."""
+    held = _HELD
+    if held is not None and package in held[0]:
+        return held[0][package]
     found = directory(package)
-    if found is None or not (found / FILE).is_file():
-        return None
-    return found / FILE
+    file = found / FILE if found is not None and (found / FILE).is_file() else None
+    if held is not None:
+        held[0][package] = file
+    return file
 
 
 #: The tables whose keys the author names, a file or a query's answer or
@@ -806,6 +838,16 @@ def _text(path: Path) -> str:
     of its read is never kept, since a second write in that tick leaves
     its modification time as it was.
     """
+    kept = _HELD
+    if kept is None:
+        return _checked_text(path)
+    if path not in kept[1]:
+        kept[1][path] = _checked_text(path)
+    return kept[1][path]
+
+
+def _checked_text(path: Path) -> str:
+    """*path*'s text, the kept one while the file's stat is the one it had."""
     found = path.stat()
     stamp = (found.st_mtime_ns, found.st_size, found.st_ino)
     held = _TEXTS.get(path)

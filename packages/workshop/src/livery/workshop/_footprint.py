@@ -33,9 +33,8 @@ from livery.workshop_sdk import (
     PieceDigester as PieceDigester,
 )
 from livery.workshop_sdk import (
-    TOMLDecodeError,
     absent_piece_digest,
-    parse_toml_text,
+    toml_document,
     value_piece_digest,
 )
 from livery.workshop_sdk import (
@@ -133,9 +132,8 @@ def digest_workshop_toml_piece(
     """
     del root, path
     if piece == "depends":
-        try:
-            data = parse_toml_text(content.decode("utf-8"))
-        except (UnicodeDecodeError, TOMLDecodeError):
+        data = toml_document(content)
+        if data is None:
             return hashlib.sha256(content).hexdigest()
         raw_depends = data.get("depends")
         if raw_depends is None:
@@ -157,9 +155,8 @@ def digest_toolroom_lock_piece(
 ) -> str:
     """Digest one named tool entry (or dotted section) inside ``toolroom.lock``."""
     del root, path
-    try:
-        data = parse_toml_text(content.decode("utf-8"))
-    except (UnicodeDecodeError, TOMLDecodeError):
+    data = toml_document(content)
+    if data is None:
         return hashlib.sha256(content).hexdigest()
     tools = data.get("tools")
     if isinstance(tools, Mapping) and piece in tools:

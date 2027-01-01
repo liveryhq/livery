@@ -30,6 +30,7 @@ from livery.toolroom import (
     render_python_stub as render,
 )
 from livery.toolroom_registry import _drivers, _toolhelp, _toolspec
+from toolroom_registry_drivers import driver_for
 from toolroom_registry_readings import repository_records  # noqa: F401
 
 CLAP = """\
@@ -150,12 +151,6 @@ def flags(verb: Verb) -> dict[str, Option]:
     return {o.name: o for o in verb.options}
 
 
-def driver(key: str) -> _drivers.Driver:
-    found = _drivers.find(key)
-    assert found is not None, key
-    return found
-
-
 # --- reading each family --------------------------------------------------
 
 
@@ -220,63 +215,6 @@ def test_a_tools_own_switches_come_from_its_record_and_reads_inherit_them(
     monkeypatch.setenv("GH_NO_UPDATE_NOTIFIER", "1")  # what the entry exports
     _drivers._read_version("gh")
     assert spawned[-1]["GH_NO_UPDATE_NOTIFIER"] == "1"
-
-
-def test_reads_spawn_off_the_callers_console():
-    """Reads spawn in a fresh hidden console rather than the caller's terminal.
-
-    A tool that interrogates the terminal at start-up (tea ≤ 0.14.2 sent
-    an OSC theme query) hangs a captured read under a VT-capable terminal —
-    the hang follows whatever window the walk was launched from. A fresh
-    hidden console has default (VT-off) modes and nothing worth
-    interrogating, while console-hosted runtimes keep working — fully
-    detached, pwsh dies at start-up and git-bash goes mute. POSIX passes 0,
-    which subprocess accepts as "no flags".
-    """
-    import subprocess
-
-    # `sys.platform` in statement form rather than `os.name`: same truth,
-    # but a platform guard the type checkers understand, so the win32-only
-    # constant is only analysed where it exists.
-    if sys.platform == "win32":
-        want: int = subprocess.CREATE_NO_WINDOW
-    else:
-        want = 0
-    assert want == _toolhelp.NO_CONSOLE_WINDOW
-    # And run_help actually works with it — the read below spawns that way.
-    text = _toolhelp.run_help([sys.executable, "-c", "print('usage: x [--ok]')"])
-    assert "--ok" in text
-
-
-def test_the_reader_settles_which_builder_docker_describes():
-    """Pin `DOCKER_BUILDKIT=1` so `docker build` always describes buildx.
-
-    `docker build` is buildx wherever buildx is installed — which is why
-    the driver installs it — but with `DOCKER_BUILDKIT` unset the CLI only
-    routes `build` that way for a Linux daemon, and a reader has no daemon.
-
-    Linux and macOS read buildx; Windows fell back to the pre-2019 builder,
-    and one verb was stored as two surfaces with twelve options recorded as
-    a per-platform difference no user has. So the opt-in is pinned for the
-    read, like `COLUMNS` and `help.format` before it.
-    """
-    code = "import os; print('usage: x [--ok]', os.environ.get('DOCKER_BUILDKIT'))"
-    assert "1" in _toolhelp.run_help([sys.executable, "-c", code])
-
-
-def test_run_help_reads_utf8_not_the_locale_codec():
-    """Decode help output as UTF-8 rather than the locale codec.
-
-    git-cliff's help is UTF-8. Decoded with Windows cp1252 the reader
-    thread died mid-decode, stdout came back None, and ten releases were
-    recorded as holes on a platform where the tool describes itself fine.
-    """
-    code = (
-        "import sys; "
-        "sys.stdout.buffer.write('usage: x [--flag] \\u03cf\\n'.encode('utf-8'))"
-    )
-    text = _toolhelp.run_help([sys.executable, "-c", code])
-    assert "Ϗ" in text  # decoded as UTF-8, crashed nothing
 
 
 def test_clap_options_negations_and_choices():
@@ -911,10 +849,10 @@ def test_every_driver_maps_to_a_bridge_attribute():
 
 
 def test_driver_lookup_and_pre_bound_verbs():
-    assert driver("ruff_format").base == ("format",)
-    assert driver("ruff_format").wanted == ("format",)
-    assert driver("ruff").wanted == ("check", "format", "clean")
-    assert driver("markdownlint").name == "markdownlint-cli2"
+    assert driver_for("ruff_format").base == ("format",)
+    assert driver_for("ruff_format").wanted == ("format",)
+    assert driver_for("ruff").wanted == ("check", "format", "clean")
+    assert driver_for("markdownlint").name == "markdownlint-cli2"
     assert _drivers.find("nope") is None
 
 
@@ -2635,39 +2573,6 @@ def test_read_versions_keeps_a_retry_that_fails_another_way(monkeypatch):
     answers = iter([("", "timed out after 30s"), ("", "spawn failed: OSError: gone")])
     monkeypatch.setattr(_drivers, "_read_version", lambda name, **_: next(answers))
     assert _drivers.read_versions(["gh"]) == {"gh": ("", "spawn failed: OSError: gone")}
-
-
-def test_every_installed_driver_reports_a_readable_version(capsys):
-    """Verify every installed curated driver reports a readable version.
-
-    A version-keyed history is only as good as this: a tool whose version
-    can't be read would append events under an empty key, silently.
-
-    Tools this machine lacks are skipped *and named*, the same doctrine
-    `audit` follows — a check that quietly covered three of thirteen would be
-    worse than no check.
-    """
-    from livery.toolroom_registry import _drivers
-
-    read, unreadable, absent = [], [], []
-    present = [d for d in _drivers.DRIVERS if _drivers._resolve(d.name) is not None]
-    absent = [d.key for d in _drivers.DRIVERS if _drivers._resolve(d.name) is None]
-    answers = _drivers.read_versions([d.name for d in present])
-    for driver in present:
-        found, why = answers[driver.name]
-        if found:
-            read.append(f"{driver.key} ({found})")
-        else:
-            # The diagnosis is the whole point: a bare em-dash here left
-            # every hypothesis standing when this tripped on CI.
-            unreadable.append(f"{driver.key}: {why}")
-
-    with capsys.disabled():
-        print(f"\n  version read from {len(read)}/{len(_drivers.DRIVERS)} drivers")
-        if absent:
-            print(f"  not installed here: {', '.join(absent)}")
-    assert not unreadable, f"no version could be read from: {', '.join(unreadable)}"
-    assert read, "no curated tool was installed — this check proved nothing"
 
 
 def test_subcommand_groups_are_nested_classes():

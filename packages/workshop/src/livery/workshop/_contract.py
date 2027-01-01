@@ -161,14 +161,19 @@ def contract_eval_cache() -> Generator[None]:
     without mutating files on disk. Within this block a root contract's
     expensive member/sparse/forge key is computed once per
     ``(path, own_stamp, live)`` and discarded as soon as the block exits, so
-    any edit between calls invalidates immediately.
+    any edit between calls invalidates immediately. The extensions'
+    declaration files are asked for once as well
+    (`livery.workshop._declaration.held_declarations`).
     """
+    from livery.workshop._declaration import held_declarations
+
     global _EVAL_CONTRACT_KEYS, _EVAL_DEPTH
     if _EVAL_DEPTH == 0:
         _EVAL_CONTRACT_KEYS = {}
     _EVAL_DEPTH += 1
     try:
-        yield
+        with held_declarations():
+            yield
     finally:
         _EVAL_DEPTH -= 1
         if _EVAL_DEPTH == 0:

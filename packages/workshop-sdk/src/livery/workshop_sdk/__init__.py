@@ -111,6 +111,7 @@ if TYPE_CHECKING:
     from livery.workshop_sdk._footprint import (
         json_section_digest as json_section_digest,
     )
+    from livery.workshop_sdk._footprint import toml_document as toml_document
     from livery.workshop_sdk._footprint import (
         toml_section_digest as toml_section_digest,
     )
@@ -535,6 +536,7 @@ __all__ = [
     "step_reads",
     "tested_packages",
     "testing",
+    "toml_document",
     "toml_section_digest",
     "tool_receipts",
     "tool_stub_directory",
@@ -755,6 +757,7 @@ _EXPORTS: dict[str, str] = {
     "step_packages": "livery.workshop_sdk._steps",
     "step_reads": "livery.workshop_sdk._steps",
     "tested_packages": "livery.workshop_sdk._reach",
+    "toml_document": "livery.workshop_sdk._footprint",
     "toml_section_digest": "livery.workshop_sdk._footprint",
     "tool_receipts": "livery.workshop_sdk._tools",
     "tool_stub_directory": "livery.workshop_sdk._tools",

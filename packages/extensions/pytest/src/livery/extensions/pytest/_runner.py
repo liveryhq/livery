@@ -1509,6 +1509,10 @@ def _run_one_item(
         "out": str(obs_out),
         "root": resolved_root or str(root.resolve()),
     }
+    if outer := os.environ.get(OBSERVER_VARIABLE, "").strip():
+        # A test that runs items of its own is observed too. What its items
+        # read, it reads.
+        obs_payload["outer"] = outer
     if declared_env:
         obs_payload["declared_env"] = list(declared_env)
     if precomputed_roots is not None:

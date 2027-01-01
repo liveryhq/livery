@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
@@ -51,11 +52,23 @@ def absent_piece_digest(label: str) -> str:
     return hashlib.sha256(f"ABSENT:{label}".encode()).hexdigest()
 
 
+@functools.lru_cache(maxsize=256)
+def toml_document(content: bytes) -> Mapping[str, Any] | None:
+    """*content* parsed as TOML, None when it is not; shared, so never written to.
+
+    One contract is digested once for each of its sections a reader
+    names, and the parse costs far more than the digest.
+    """
+    try:
+        return parse_toml_text(content.decode("utf-8"))
+    except (UnicodeDecodeError, TOMLDecodeError):
+        return None
+
+
 def toml_section_digest(content: bytes, piece: str) -> str:
     """Digest a dotted key/section *piece* inside TOML *content* bytes."""
-    try:
-        data = parse_toml_text(content.decode("utf-8"))
-    except (UnicodeDecodeError, TOMLDecodeError):
+    data = toml_document(content)
+    if data is None:
         return hashlib.sha256(content).hexdigest()
     found, value = extract_dotted_toml(data, piece)
     if not found:

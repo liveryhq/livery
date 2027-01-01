@@ -4133,6 +4133,23 @@ class _BoundObject:
         return hash(self._inner)
 
 
+def _reading_once(function: Callable[..., Any]) -> Callable[..., Any]:
+    """*function*, which writes nothing, with each contract and package read once.
+
+    A docs config writer asks the host about every package it writes for.
+    """
+
+    @functools.wraps(function)
+    def _reading(*args: Any, **kwargs: Any) -> Any:
+        from livery.workshop._contract import contract_eval_cache
+        from livery.workshop._packages import discover_packages_cache
+
+        with contract_eval_cache(), discover_packages_cache():
+            return function(*args, **kwargs)
+
+    return _reading
+
+
 def bound_answer(value: object, *, root: Path, extension: str) -> Any:
     """*value* with every function in it bound to a host when it is called.
 
@@ -4373,6 +4390,9 @@ def normalize_query_answer(
             for item in value
             if isinstance(item, (list, tuple)) and len(item) == 2
         )
+
+    if query_name == "docs.config" and callable(value):
+        value = _reading_once(cast("Callable[..., Any]", value))
 
     if (
         query_name in _OBJECT_QUERIES
