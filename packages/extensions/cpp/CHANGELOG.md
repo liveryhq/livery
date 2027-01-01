@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.4] - 2027-01-01
+
+### Added
+
+- Retire _fragments.py and convert 7 extensions to zero-LOC config-only by @willemkokke
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+
 ## [0.2.3] - 2026-12-31
 
 ### Added
