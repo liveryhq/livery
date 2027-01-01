@@ -432,9 +432,9 @@ fn chunkers_fixed_fastcdc_and_stream_all_branches() {
     assert!(cuts.iter().any(|&(_, sz)| sz > 4096 && sz <= 8192));
     assert!(cuts.iter().any(|&(_, sz)| sz > 8192 && sz < 65536));
 
-    // Tight max_size = avg_size + 1 guarantees hitting the hard `limit` return path too.
-    let tight = fastcdc_chunks(&prng[..128 * 1024], 4096, 16384, 16385).unwrap();
-    assert!(tight.iter().any(|&(_, sz)| sz == 16385));
+    // Tight max_size = avg_size + 2 guarantees hitting the hard `limit` return path too.
+    let tight = fastcdc_chunks(&prng[..128 * 1024], 4096, 16384, 16386).unwrap();
+    assert!(tight.iter().any(|&(_, sz)| sz == 16386));
 
     assert!(FastCdcStream::new(Cursor::new(b""), 4096, 8192, 16384, 0).is_err());
     let mut empty_stream = FastCdcStream::new(Cursor::new(b""), 4096, 8192, 16384, 1024).unwrap();
@@ -467,6 +467,114 @@ fn chunkers_fixed_fastcdc_and_stream_all_branches() {
     let reader_err = FlakyReader::new(vec![Err(io::Error::other("broken pipe"))]);
     let mut err_stream = FastCdcStream::new(reader_err, 4096, 8192, 16384, 4096).unwrap();
     assert_eq!(err_stream.next().unwrap().unwrap_err().code(), "io");
+}
+
+fn xorshift_bytes(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as u8
+        })
+        .collect()
+}
+
+/// Inputs that differ in length around every size boundary and in how random they are.
+fn chunker_inputs() -> Vec<Vec<u8>> {
+    let random = xorshift_bytes(700_001, 0x9E37_79B9_7F4A_7C15);
+    let mut inputs = vec![
+        random.clone(),
+        random.iter().map(|b| b & 1).collect(),
+        vec![0u8; 70_001],
+    ];
+    for boundary in [4096usize, 8192, 16384, 65536] {
+        for len in boundary - 3..=boundary + 3 {
+            inputs.push(random[len..2 * len].to_vec());
+        }
+    }
+    inputs
+}
+
+const CHUNKER_SIZES: [(usize, usize, usize); 4] = [
+    (4096, 8192, 16384),
+    (4096, 16384, 16386),
+    (4098, 8192, 65536),
+    (16384, 65536, 262_144),
+];
+
+#[test]
+fn fastcdc_cuts_match_the_one_byte_form_in_the_spec() {
+    fn spec_cut(data: &[u8], min: usize, avg: usize, max: usize, masks: (u64, u64)) -> usize {
+        if data.len() <= min {
+            return data.len();
+        }
+        let end = data.len().min(max);
+        let normal = avg.min(end);
+        let mut hash = 0u64;
+        for (i, &byte) in data.iter().enumerate().take(end / 2 * 2).skip(min) {
+            hash = (hash << 1).wrapping_add(chunkers::GEAR[byte as usize]);
+            let mask = if i < normal / 2 * 2 { masks.0 } else { masks.1 };
+            if hash & mask == 0 {
+                return i;
+            }
+        }
+        end
+    }
+    for data in chunker_inputs() {
+        for (min, avg, max) in CHUNKER_SIZES {
+            let masks = chunkers::validate_fastcdc_params(min, avg, max).unwrap();
+            let mut expected = Vec::new();
+            let mut offset = 0;
+            while offset < data.len() {
+                let size = spec_cut(&data[offset..], min, avg, max, masks);
+                expected.push((offset, size));
+                offset += size;
+            }
+            assert_eq!(fastcdc_chunks(&data, min, avg, max).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn fastcdc_masks_and_cuts_match_the_fastcdc_crate() {
+    use fastcdc::v2020::{FastCDC, Normalization, get_gear_with_seed, select_masks};
+
+    assert_eq!(get_gear_with_seed(0).0.as_ref(), chunkers::GEAR.as_slice());
+    for bits in 13..=22 {
+        let avg = 1usize << bits;
+        let masks = chunkers::validate_fastcdc_params(4096, avg, avg * 4).unwrap();
+        assert_eq!(masks, select_masks(avg, Normalization::Level2));
+        assert_eq!(masks.0.count_ones(), bits + 2);
+        assert_eq!(masks.1.count_ones(), bits - 2);
+    }
+    for data in chunker_inputs() {
+        for (min, avg, max) in CHUNKER_SIZES {
+            let expected: Vec<(usize, usize)> =
+                FastCDC::with_level(&data, min, avg, max, Normalization::Level2)
+                    .map(|chunk| (chunk.offset, chunk.length))
+                    .collect();
+            assert_eq!(fastcdc_chunks(&data, min, avg, max).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn fastcdc_cuts_recover_after_an_insert() {
+    let old = xorshift_bytes(700_001, 0x9E37_79B9_7F4A_7C15);
+    let mut new = old.clone();
+    new.insert(300_000, 0xA5);
+    let chunks = |data: &[u8]| -> Vec<Vec<u8>> {
+        fastcdc_chunks(data, 4096, 8192, 16384)
+            .unwrap()
+            .into_iter()
+            .map(|(offset, size)| data[offset..offset + size].to_vec())
+            .collect()
+    };
+    let before: std::collections::HashSet<Vec<u8>> = chunks(&old).into_iter().collect();
+    let changed = chunks(&new).iter().filter(|c| !before.contains(*c)).count();
+    assert!((1..=4).contains(&changed), "{changed} chunks changed");
 }
 
 #[test]

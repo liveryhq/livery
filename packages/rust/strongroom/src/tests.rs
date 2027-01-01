@@ -75,7 +75,7 @@ fn make_writable(path: &std::path::Path) {
 fn fastcdc_gear_table_matches_pinned_sha256() {
     assert_eq!(
         chunkers::gear_table_sha256_hex(),
-        "ff1fe04e24f18af6c21337cd8da2b2afb9f45ca4b36b02d0eaf818b097ee2f1a"
+        "9df0a720752a7d211fdebaf39bed01610983756fc340a1cfef41052b7356ae73"
     );
 }
 

@@ -1,54 +1,188 @@
 {
-  "gear_table_sha256": "ff1fe04e24f18af6c21337cd8da2b2afb9f45ca4b36b02d0eaf818b097ee2f1a",
+  "gear_table_sha256": "9df0a720752a7d211fdebaf39bed01610983756fc340a1cfef41052b7356ae73",
   "cases": [
     {
       "name": "fixed-16384",
       "chunker": "fixed",
+      "input": "zeros",
+      "input_len": 100000,
       "chunk_size": 16384,
-      "data_len": 100000,
-      "ranges": [
-        [
-          0,
-          16384
-        ],
-        [
-          16384,
-          16384
-        ],
-        [
-          32768,
-          16384
-        ],
-        [
-          49152,
-          16384
-        ],
-        [
-          65536,
-          16384
-        ],
-        [
-          81920,
-          16384
-        ],
-        [
-          98304,
-          1696
-        ]
+      "sizes": [
+        16384,
+        16384,
+        16384,
+        16384,
+        16384,
+        16384,
+        1696
       ]
     },
     {
       "name": "fastcdc-default",
       "chunker": "fastcdc",
+      "input": "counter",
+      "input_len": 3145729,
       "min_size": 16384,
       "avg_size": 65536,
       "max_size": 262144,
-      "data_len": 100000,
-      "ranges": [
-        [
-          0,
-          100000
-        ]
+      "sizes": [
+        96376,
+        68797,
+        130309,
+        115355,
+        66423,
+        74499,
+        114706,
+        88086,
+        86172,
+        77991,
+        70769,
+        70783,
+        67779,
+        74478,
+        57077,
+        61093,
+        33865,
+        80345,
+        77051,
+        84125,
+        39040,
+        97339,
+        76232,
+        103543,
+        81526,
+        60422,
+        85850,
+        94109,
+        84809,
+        72760,
+        44327,
+        77829,
+        68534,
+        67984,
+        75018,
+        82868,
+        91050,
+        68034,
+        30111,
+        79251,
+        67806,
+        1208
+      ]
+    },
+    {
+      "name": "fastcdc-small",
+      "chunker": "fastcdc",
+      "input": "counter",
+      "input_len": 524291,
+      "min_size": 4096,
+      "avg_size": 8192,
+      "max_size": 16384,
+      "sizes": [
+        12162,
+        4200,
+        4236,
+        8597,
+        9946,
+        9044,
+        11089,
+        12927,
+        10700,
+        12544,
+        9566,
+        4681,
+        9082,
+        10896,
+        12261,
+        9088,
+        8555,
+        8541,
+        10095,
+        9022,
+        11925,
+        10456,
+        8815,
+        16384,
+        9835,
+        9378,
+        13845,
+        14868,
+        11084,
+        11784,
+        8613,
+        10635,
+        11853,
+        8620,
+        10112,
+        8792,
+        15883,
+        13735,
+        16384,
+        10379,
+        11218,
+        10710,
+        12453,
+        8486,
+        8355,
+        5426,
+        11577,
+        9415,
+        8908,
+        9879,
+        7252
+      ]
+    },
+    {
+      "name": "fastcdc-large",
+      "chunker": "fastcdc",
+      "input": "counter",
+      "input_len": 4194304,
+      "min_size": 65536,
+      "avg_size": 262144,
+      "max_size": 1048576,
+      "sizes": [
+        246878,
+        262639,
+        348006,
+        402077,
+        264776,
+        110743,
+        300447,
+        118615,
+        274432,
+        416344,
+        252507,
+        158075,
+        351690,
+        303909,
+        283264,
+        99902
+      ]
+    },
+    {
+      "name": "fastcdc-zeros",
+      "chunker": "fastcdc",
+      "input": "zeros",
+      "input_len": 600001,
+      "min_size": 16384,
+      "avg_size": 65536,
+      "max_size": 262144,
+      "sizes": [
+        262144,
+        262144,
+        75713
+      ]
+    },
+    {
+      "name": "fastcdc-shorter-than-min",
+      "chunker": "fastcdc",
+      "input": "counter",
+      "input_len": 16383,
+      "min_size": 16384,
+      "avg_size": 65536,
+      "max_size": 262144,
+      "sizes": [
+        16383
       ]
     }
   ],
@@ -73,6 +207,30 @@
       "min_size": 16384,
       "avg_size": 16384,
       "max_size": 32768,
+      "code": "invalid_chunk_size"
+    },
+    {
+      "name": "fastcdc-odd-min",
+      "chunker": "fastcdc",
+      "min_size": 4097,
+      "avg_size": 16384,
+      "max_size": 65536,
+      "code": "invalid_chunk_size"
+    },
+    {
+      "name": "fastcdc-odd-max",
+      "chunker": "fastcdc",
+      "min_size": 4096,
+      "avg_size": 16384,
+      "max_size": 65535,
+      "code": "invalid_chunk_size"
+    },
+    {
+      "name": "fastcdc-avg-too-large",
+      "chunker": "fastcdc",
+      "min_size": 4096,
+      "avg_size": 8388608,
+      "max_size": 16777216,
       "code": "invalid_chunk_size"
     }
   ]
