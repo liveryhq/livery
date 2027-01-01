@@ -19,6 +19,24 @@ on_windows = pytest.mark.skipif(
 )
 
 
+_MAKE_DRIVE = """
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$turn = New-Object Threading.Mutex($false, 'Global\\livery-test-dev-drive')
+try { [void]$turn.WaitOne() } catch [Threading.AbandonedMutexException] { }
+try {
+    $partition = New-VHD -Path 'DISK' -SizeBytes 50GB -Dynamic |
+        Mount-VHD -Passthru | Initialize-Disk -PassThru |
+        New-Partition -AssignDriveLetter -UseMaximumSize
+    foreach ($i in 1..100) {
+        if ($partition | Get-Volume -ErrorAction SilentlyContinue) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    ($partition | Format-Volume -DevDrive -Confirm:$false -Force).DriveLetter
+} finally { $turn.ReleaseMutex() }
+"""
+
+
 def _powershell(script: str) -> str:
     done = subprocess.run(
         ["powershell", "-NoProfile", "-Command", script],
@@ -33,19 +51,19 @@ def _powershell(script: str) -> str:
 
 @pytest.fixture(scope="module")
 def dev_drive(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Drive]:
-    """A new Dev Drive in a file that grows as it is used, gone afterwards."""
+    """A new Dev Drive in a file that grows as it is used, gone afterwards.
+
+    One process makes a drive at a time, by a mutex the whole machine sees: CI
+    runs several copies of a changed test at once, and each would otherwise take
+    the drive letter it found free. The format waits for the volume, which
+    Windows adds some time after the partition.
+    """
     windll: Any = getattr(ctypes, "windll", None)
     if windll is None or not windll.shell32.IsUserAnAdmin():
         pytest.skip("creating a drive takes an administrator")
     disk = tmp_path_factory.mktemp("dev-drive") / "drive.vhdx"
     try:
-        letter = _powershell(
-            "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"
-            f" (New-VHD -Path '{disk}' -SizeBytes 25GB -Dynamic"
-            " | Mount-VHD -Passthru | Initialize-Disk -PassThru"
-            " | New-Partition -AssignDriveLetter -UseMaximumSize"
-            " | Format-Volume -DevDrive -Confirm:$false -Force).DriveLetter"
-        ).strip()
+        letter = _powershell(_MAKE_DRIVE.replace("DISK", str(disk))).strip()
         found = drive_of(Path(f"{letter}:\\"))
         assert found is not None
         yield found
