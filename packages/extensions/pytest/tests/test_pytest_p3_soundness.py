@@ -225,8 +225,7 @@ def test_pep420_shared_namespace_third_party_dist_resolved_by_file(
         def read_text(self, filename: str) -> None:
             del filename
 
-    monkeypatch.setattr(_observer, "_DIST_FILE_CACHE", None)
-    monkeypatch.setattr(_observer, "_DIST_GRAPH", None)
+    monkeypatch.setattr(_observer, "_INSTALLED", None)
     monkeypatch.setattr(
         "importlib.metadata.distributions",
         lambda: [
@@ -234,7 +233,6 @@ def test_pep420_shared_namespace_third_party_dist_resolved_by_file(
             _FakeDist("livery_addon", "2.4.0", ["livery/addon/helper.py"]),
         ],
     )
-    monkeypatch.setattr(_observer, "_dist_versions_by_top", lambda: {})
 
     raw = _observer.collect_raw_reads(
         out_dir, root, "packages/alpha/src/livery/alpha/mod.py"
@@ -243,7 +241,7 @@ def test_pep420_shared_namespace_third_party_dist_resolved_by_file(
     assert raw.dists == {"livery-addon": "2.4.0"}
     # Also verify .pyc -> .py fallback lookup.
     assert _observer._lookup_external_dist(
-        str(addon_pyc), _observer._dist_by_file()
+        str(addon_pyc), _observer._installed().by_file
     ) == ("livery-addon", "2.4.0")
 
 
@@ -282,7 +280,7 @@ def test_a_distribution_s_files_resolve_through_links_and_once_per_folder(
         return realpath(path)
 
     monkeypatch.setattr(os.path, "realpath", counted)
-    files = list(_observer._installed_files(found))
+    files = list(_observer._installed_files(found, _observer._listed_files(found)))
     home = wheel if linked else site
     assert files == [
         realpath(script),

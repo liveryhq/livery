@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -101,22 +106,29 @@ def test_expand_dist_closure_follows_transitive_deps_and_handles_cycles() -> Non
     assert reason == "dist:gamma"
 
 
-def test_dist_dependency_graph_caches_and_ignores_nameless_dists(
+def test_threads_that_ask_together_read_the_installed_records_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """_dist_dependency_graph builds once, caches, and skips nameless entries."""
+    """One thread reads for all, and an entry without a name is left out."""
 
     class _FakeDist:
         def __init__(self, name: str, version: str, requires: list[str] | None) -> None:
             self.name = name
             self.version = version
             self.requires = requires
+            self.files: list[str] = []
+
+        def read_text(self, filename: str) -> str | None:
+            return f"{self.name}_mod\nshared" if filename == "top_level.txt" else None
 
     calls = 0
+    asking = threading.Barrier(4)
 
     def _fake_dists() -> list[_FakeDist]:
         nonlocal calls
         calls += 1
+        # Long enough for the other threads to ask while this one reads.
+        time.sleep(0.05)
         return [
             _FakeDist("", "0.0", None),
             _FakeDist(
@@ -125,16 +137,114 @@ def test_dist_dependency_graph_caches_and_ignores_nameless_dists(
             _FakeDist("beta", "2.0", None),
         ]
 
-    monkeypatch.setattr(_observer, "_DIST_GRAPH", None)
+    def _ask(_n: int) -> object:
+        asking.wait(timeout=30)
+        return _observer._installed()
+
+    monkeypatch.setattr(_observer, "_INSTALLED", None)
     monkeypatch.setattr("importlib.metadata.distributions", _fake_dists)
-    first = _observer._dist_dependency_graph()
-    second = _observer._dist_dependency_graph()
+    with ThreadPoolExecutor(4) as pool:
+        answers = list(pool.map(_ask, range(4)))
+    found = _observer._installed()
     assert calls == 1
-    assert first is second
-    assert first == {
-        "alpha-pkg": ("1.0", ("beta",)),
-        "beta": ("2.0", ()),
+    assert all(answer is found for answer in answers)
+    assert found.graph == {"alpha-pkg": ("1.0", ("beta",)), "beta": ("2.0", ())}
+    assert found.by_top == {
+        "Alpha_Pkg_mod": (("alpha-pkg", "1.0"),),
+        "beta_mod": (("beta", "2.0"),),
+        "shared": (("alpha-pkg", "1.0"), ("beta", "2.0")),
     }
+
+
+def test_the_names_a_distribution_provides_are_the_standard_library_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same names as `packages_distributions`, from the records alone."""
+    site = tmp_path / "lib" / "site"
+    records = {
+        "declares": ("RECORD", "private/__init__.py,,\n"),
+        "infers": (
+            "RECORD",
+            "pkg/__init__.py,,\npkg/deep/mod.py,,\none.py,,\nfast.abi3.so,,\n"
+            "hook.pth,,\n../../bin/tool,,\ninfers-1.0.dist-info/METADATA,,\n",
+        ),
+        "recordless": ("top_level.txt", "\n"),
+    }
+    for name, (file, text) in records.items():
+        info = site / f"{name}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n", "utf-8")
+        (info / file).write_text(text, "utf-8")
+        for line in text.split():
+            listed = site / line.partition(",")[0]
+            listed.parent.mkdir(parents=True, exist_ok=True)
+            listed.touch()
+    (site / "declares-1.0.dist-info" / "top_level.txt").write_text(
+        "told other\n", "utf-8"
+    )
+    monkeypatch.setattr(sys, "path", [str(site)])
+    expected = {
+        top: tuple((name, "1.0") for name in names)
+        for top, names in importlib.metadata.packages_distributions().items()
+    }
+    assert {"told", "other", "pkg", "one"} <= set(expected)
+    assert _observer._read_installed().by_top == expected
+
+
+@pytest.mark.parametrize("unrecorded", [True, False])
+def test_files_that_end_together_work_out_a_shared_answer_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unrecorded: bool
+) -> None:
+    asked: list[str] = []
+    together = threading.Barrier(3)
+
+    def _slow(kind: str) -> None:
+        asked.append(kind)
+        time.sleep(0.05)
+
+    def _reads(_root: Path, _package: Package) -> tuple[str, ...]:
+        _slow("reads")
+        return ("data/*",)
+
+    def _op(_root: Path, op: str, _payload: object) -> object:
+        _slow(op)
+        return "digest"
+
+    monkeypatch.setattr(_runner, "_asked_test_reads", _reads)
+    monkeypatch.setattr(_runner, "_host_unit_op", _op)
+    package = Package(
+        directory=tmp_path / "packages" / "demo",
+        path="packages/demo",
+        name="demo",
+        depends=(),
+    )
+    extra: dict[str, tuple[str, ...]] = {}
+    fallback: dict[str, str] = {}
+
+    def _merge(_n: int) -> str:
+        together.wait(timeout=30)
+        raw = _observer.RawReads(
+            files={},
+            absent=(),
+            dirs={},
+            dists={},
+            native_tools=(),
+            unrecorded=unrecorded,
+        )
+        return _runner._merge_extra_reads(
+            raw,
+            tmp_path,
+            "packages/demo/tests/test_a.py",
+            package=package,
+            digesters={},
+            fallback_cache=fallback,
+            extra_cache=extra,
+        ).fallback_fingerprint
+
+    with ThreadPoolExecutor(3) as pool:
+        digests = set(pool.map(_merge, range(3)))
+    assert asked == (["reads", "fallback-fp"] if unrecorded else ["reads"])
+    assert digests == ({"digest"} if unrecorded else {""})
 
 
 def test_collect_raw_reads_skips_closure_when_no_dists_resolved(
@@ -150,7 +260,6 @@ def test_collect_raw_reads_skips_closure_when_no_dists_resolved(
         '"lost-child-hook":false,"native-tools":[],"pid":1,"ppid":0,'
         '"spawned-python-children":0}'
     )
-    monkeypatch.setattr(_observer, "_dist_versions_by_top", lambda: {})
     raw = _observer.collect_raw_reads(out, tmp_path, "test_x.py")
     assert raw.dists == {}
 
