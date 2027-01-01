@@ -348,9 +348,88 @@ enum ObjectReaderInner {
     /// Explicit `SRR1` chunk recipe opened via [`Store::open_recipe`](crate::Store::open_recipe).
     Recipe {
         engine: Arc<ObjectEngine>,
-        recipe: Recipe,
-        ends: Vec<u64>,
+        stream: RecipeStream,
     },
+}
+
+/// A decoded recipe, its digest, and the offset at which each of its segments ends.
+struct RecipeNode {
+    digest: [u8; DIGEST_SIZE],
+    recipe: Recipe,
+    ends: Vec<u64>,
+}
+
+impl RecipeNode {
+    fn new(digest: [u8; DIGEST_SIZE], recipe: Recipe) -> Self {
+        let mut end = 0u64;
+        let ends = recipe
+            .segments()
+            .iter()
+            .map(|segment| {
+                end = end.saturating_add(segment.span_len());
+                end
+            })
+            .collect();
+        Self {
+            digest,
+            recipe,
+            ends,
+        }
+    }
+}
+
+/// The byte stream that a recipe describes.
+///
+/// It keeps the last child recipe it opened at each level, so a read from start to end
+/// decodes each recipe once.
+pub(crate) struct RecipeStream {
+    root: RecipeNode,
+    open: Mutex<Vec<Option<Arc<RecipeNode>>>>,
+    /// How many child recipes were decoded.
+    #[cfg(test)]
+    decoded: std::sync::atomic::AtomicUsize,
+}
+
+impl RecipeStream {
+    /// Describe the stream of `recipe`, which is stored as `digest`.
+    pub(crate) fn new(digest: [u8; DIGEST_SIZE], recipe: Recipe) -> Self {
+        Self {
+            root: RecipeNode::new(digest, recipe),
+            open: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            decoded: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Return the length of the stream.
+    const fn len(&self) -> u64 {
+        self.root.recipe.total_size()
+    }
+
+    /// Return the recipe `digest` that a recipe at `depth` names.
+    fn child(
+        &self,
+        engine: &ObjectEngine,
+        digest: &[u8; DIGEST_SIZE],
+        depth: usize,
+    ) -> Result<Arc<RecipeNode>> {
+        if let Some(Some(node)) = self.open.lock().expect("recipe mutex").get(depth)
+            && node.digest == *digest
+        {
+            return Ok(Arc::clone(node));
+        }
+        let node = Arc::new(RecipeNode::new(
+            *digest,
+            Recipe::decode(&engine.get(digest, None)?)?,
+        ));
+        #[cfg(test)]
+        self.decoded.fetch_add(1, Ordering::Relaxed);
+        let mut open = self.open.lock().expect("recipe mutex");
+        // Another thread can have shortened the list in the meantime, so this also fills it.
+        open.resize(depth + 1, None);
+        open[depth] = Some(Arc::clone(&node));
+        Ok(node)
+    }
 }
 
 /// Random-access verified object handle opened via
@@ -435,11 +514,18 @@ impl ObjectReader {
                 dst.copy_from_slice(&window[rel..rel + take]);
                 Ok(take)
             }
-            ObjectReaderInner::Recipe {
-                engine,
-                recipe,
-                ends,
-            } => engine.read_recipe_slice(recipe, ends, offset, dst, None),
+            ObjectReaderInner::Recipe { engine, stream } => {
+                engine.read_recipe_stream(stream, offset, dst)
+            }
+        }
+    }
+
+    /// Return how many child recipes this reader decoded (`0` for another object).
+    #[cfg(all(test, feature = "fs"))]
+    pub(crate) fn recipes_decoded(&self) -> usize {
+        match &self.inner {
+            ObjectReaderInner::Recipe { stream, .. } => stream.decoded.load(Ordering::Relaxed),
+            _ => 0,
         }
     }
 
@@ -3463,45 +3549,37 @@ impl ObjectEngine {
     ) -> Result<ObjectReader> {
         let raw_recipe = self.get(digest, None)?;
         let recipe = Recipe::decode(&raw_recipe)?;
-        let mut ends = Vec::with_capacity(recipe.segments().len());
-        let mut acc = 0u64;
-        for seg in recipe.segments() {
-            acc = acc.saturating_add(seg.span_len());
-            ends.push(acc);
-        }
-        let len = recipe.total_size();
+        let stream = RecipeStream::new(*digest, recipe);
+        let len = stream.len();
         Ok(ObjectReader {
             inner: ObjectReaderInner::Recipe {
                 engine: Arc::clone(self),
-                recipe,
-                ends,
+                stream,
             },
             len,
         })
     }
 
-    /// Read `out.len()` bytes from `start` of the stream that `recipe` describes, following
-    /// at most [`MAX_RECIPE_DEPTH`] nested `Span` segments.
-    pub(crate) fn read_recipe_slice(
+    /// Read `out.len()` bytes from `start` of `stream`, following at most
+    /// [`MAX_RECIPE_DEPTH`] nested `Span` segments.
+    pub(crate) fn read_recipe_stream(
         self: &Arc<Self>,
-        recipe: &Recipe,
-        ends: &[u64],
+        stream: &RecipeStream,
         start: u64,
         out: &mut [u8],
-        grant: Option<&Grant>,
     ) -> Result<usize> {
-        self.read_nested_recipe_slice(recipe, ends, start, out, grant, 0)
+        self.read_recipe_node(stream, &stream.root, start, out, 0)
     }
 
-    fn read_nested_recipe_slice(
+    fn read_recipe_node(
         self: &Arc<Self>,
-        recipe: &Recipe,
-        ends: &[u64],
+        stream: &RecipeStream,
+        node: &RecipeNode,
         start: u64,
         out: &mut [u8],
-        grant: Option<&Grant>,
         depth: usize,
     ) -> Result<usize> {
+        let RecipeNode { recipe, ends, .. } = node;
         if depth > MAX_RECIPE_DEPTH {
             return Err(StoreError::format(
                 FormatErrorKind::MaxDepth,
@@ -3562,22 +3640,8 @@ impl ObjectEngine {
                     }
                 }
                 RecipeSegment::Span { digest, .. } => {
-                    let child_raw = self.get(digest, grant)?;
-                    let child = Recipe::decode(&child_raw)?;
-                    let mut child_ends = Vec::with_capacity(child.segments().len());
-                    let mut acc = 0u64;
-                    for s in child.segments() {
-                        acc = acc.saturating_add(s.span_len());
-                        child_ends.push(acc);
-                    }
-                    let n = self.read_nested_recipe_slice(
-                        &child,
-                        &child_ends,
-                        rel,
-                        dst,
-                        grant,
-                        depth + 1,
-                    )?;
+                    let child = stream.child(self, digest, depth)?;
+                    let n = self.read_recipe_node(stream, &child, rel, dst, depth + 1)?;
                     if n != take {
                         return Err(StoreError::Integrity {
                             message: format!(

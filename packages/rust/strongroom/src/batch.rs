@@ -39,8 +39,10 @@ use crate::prolly::{DEFAULT_BOUNDARY_MASK, MapKind};
 use crate::prolly_map::{
     BlockStore, MapMutation, prolly_apply_mutations, prolly_build_from_sorted,
 };
+#[cfg(all(test, feature = "fs"))]
+use crate::recipe::Recipe;
 #[cfg(feature = "fs")]
-use crate::recipe::{Recipe, RecipeSegment};
+use crate::recipe::RecipeBuilder;
 use crate::records::WriterLease;
 use crate::refs::{RefCommitOptions, RefExpect, StagedRefOp, commit_batch_refs};
 use crate::store::Store;
@@ -719,7 +721,8 @@ impl<'a> WriteBatch<'a> {
         Ok((self.engine().wrap_digest(digest), total_size))
     }
 
-    /// Stream `reader` through normalized FastCDC into an `SRR1` [`Recipe`].
+    /// Stream `reader` through FastCDC into nested `SRR1` recipes, and return the digest of
+    /// the root recipe and the number of bytes read.
     #[cfg(feature = "fs")]
     pub(crate) fn put_chunked_stream(
         &mut self,
@@ -727,26 +730,19 @@ impl<'a> WriteBatch<'a> {
         min_size: usize,
         avg_size: usize,
         max_size: usize,
-    ) -> Result<(Digest, Recipe)> {
-        let mut segments = Vec::new();
-        let mut total = 0u64;
+    ) -> Result<(Digest, u64)> {
+        let mut recipes = RecipeBuilder::new("fastcdc");
         let chunker = FastCdcStream::new(reader, min_size, avg_size, max_size, STREAM_CHUNK_SIZE)?;
         for chunk_res in chunker {
             let chunk = chunk_res?;
-            let chunk_digest = self.put_raw(&chunk, None, KIND_HINT_BLOB)?;
-            let sz = chunk.len() as u64;
-            segments.push(RecipeSegment::chunk(chunk_digest, sz)?);
-            total = total.saturating_add(sz);
+            let digest = self.put_raw(&chunk, None, KIND_HINT_BLOB)?;
+            recipes.push(digest, chunk.len() as u64, &mut |recipe| {
+                self.put_raw(&recipe.encode(), None, KIND_HINT_STRUCTURED)
+            })?;
         }
-        if segments.is_empty() {
-            return Err(StoreError::format(
-                FormatErrorKind::EmptyRecipe,
-                "cannot build chunked SRR1 recipe from an empty stream",
-            ));
-        }
-        let recipe = Recipe::new(total, segments, Some("fastcdc".to_owned()))?;
-        let recipe_digest = self.put_raw(&recipe.encode(), None, KIND_HINT_STRUCTURED)?;
-        Ok((self.engine().wrap_digest(recipe_digest), recipe))
+        let (root, size) = recipes
+            .finish(&mut |recipe| self.put_raw(&recipe.encode(), None, KIND_HINT_STRUCTURED))?;
+        Ok((self.engine().wrap_digest(root), size))
     }
 
     /// Ingest a disk file with known `known_size` respecting optional `chunk_threshold`,
@@ -763,13 +759,13 @@ impl<'a> WriteBatch<'a> {
             && known_size >= ct
             && known_size > 0
         {
-            let (d, recipe) = self.put_chunked_stream(
+            let (d, size) = self.put_chunked_stream(
                 &mut file,
                 DEFAULT_FASTCDC_MIN,
                 DEFAULT_FASTCDC_AVG,
                 DEFAULT_FASTCDC_MAX,
             )?;
-            return Ok((d, recipe.total_size(), true));
+            return Ok((d, size, true));
         }
         let (d, sz) = self.put_unchunked_stream(&mut file, None, KIND_HINT_BLOB)?;
         Ok((d, sz, false))

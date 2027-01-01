@@ -1589,6 +1589,89 @@ fn annotation_codec_and_longest_prefix_resolution() {
     }
 }
 
+/// The `i`th chunk of a nesting vector, as `spec/recipe.md` defines it.
+fn nesting_chunk(i: u64) -> ([u8; DIGEST_SIZE], u64) {
+    let mut name = b"strongroom-recipe-vector:".to_vec();
+    name.extend_from_slice(&i.to_be_bytes());
+    (
+        compute_digest_bytes(&name, Algorithm::Sha256).unwrap(),
+        16_384 + (i * 7_919) % 245_761,
+    )
+}
+
+type Recipes = BTreeMap<[u8; DIGEST_SIZE], Recipe>;
+
+/// Nest `chunks`, and return the root, the file size and every recipe by digest.
+fn nest(
+    chunks: impl IntoIterator<Item = ([u8; DIGEST_SIZE], u64)>,
+) -> Result<([u8; DIGEST_SIZE], u64, Recipes)> {
+    let mut recipes = BTreeMap::new();
+    let mut store = |recipe: &Recipe| {
+        let digest = compute_digest_bytes(&recipe.encode(), Algorithm::Sha256)?;
+        recipes.insert(digest, recipe.clone());
+        Ok(digest)
+    };
+    let mut builder = RecipeBuilder::new("fastcdc");
+    for (digest, size) in chunks {
+        builder.push(digest, size, &mut store)?;
+    }
+    let (root, size) = builder.finish(&mut store)?;
+    Ok((root, size, recipes))
+}
+
+#[test]
+fn nested_recipes_match_the_vectors_and_stay_small() {
+    let doc: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("spec/vectors/recipe.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let cases = doc["nesting"].as_array().unwrap();
+    assert!(cases.iter().any(|case| case["levels"] == 3));
+    for case in cases {
+        let count = case["segment_count"].as_u64().unwrap();
+        let repeated = case["segments"] == "repeated";
+        let (root, size, recipes) =
+            nest((0..count).map(|i| nesting_chunk(if repeated { 0 } else { i }))).unwrap();
+        assert_eq!(
+            digest::hex_encode(&root),
+            case["root"].as_str().unwrap(),
+            "{case}"
+        );
+        assert_eq!(size, case["total_size"].as_u64().unwrap());
+        assert!(recipes.values().all(|r| r.encode().len() <= 48 * 1024));
+
+        let mut levels = 1;
+        let mut recipe = &recipes[&root];
+        while let RecipeSegment::Span { digest, span_size } = &recipe.segments()[0] {
+            recipe = &recipes[digest];
+            assert_eq!(recipe.total_size(), *span_size);
+            levels += 1;
+        }
+        assert_eq!(levels, case["levels"].as_u64().unwrap());
+    }
+
+    assert_eq!(nest([]).unwrap_err().code(), "empty_recipe");
+}
+
+#[test]
+fn an_inserted_chunk_changes_few_recipes() {
+    let chunks: Vec<_> = (0..20_000).map(nesting_chunk).collect();
+    let (root, _, before) = nest(chunks.iter().copied()).unwrap();
+    assert!(before.len() > 40);
+    for at in [0, 1, 7_000, 12_345, 19_999, 20_000] {
+        let mut edited = chunks.clone();
+        edited.insert(at, nesting_chunk(1_000_000));
+        let (new_root, _, after) = nest(edited).unwrap();
+        assert_ne!(new_root, root);
+        let changed = after.keys().filter(|d| !before.contains_key(*d)).count();
+        // Two levels: at most two groups of chunks, and the root.
+        assert!((2..=3).contains(&changed), "{changed} new recipes at {at}");
+    }
+}
+
 #[test]
 fn recipe_segments_roundtrips_and_refusals() {
     for (kind, tag, name) in [

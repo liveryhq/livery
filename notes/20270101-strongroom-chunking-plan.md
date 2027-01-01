@@ -89,7 +89,7 @@ Depends on: none
 
 ### Phase 2: Nested recipes cut by content
 
-Status: pending
+Status: implemented, not merged
 Depends on: Phase 1
 
 #### Deliverables
@@ -100,7 +100,7 @@ Depends on: Phase 1
   as `[4, digest, span_size]` segments, grouped by the same rule. The first level with one
   group is the root.
 - So a file of at most 64 chunks keeps one flat recipe, a group averages about 320
-  segments and 13 KB, and no recipe of chunks exceeds 64 KiB. A 1 TiB file has three
+  segments and 13 KB, and no recipe of chunks exceeds 48 KiB. A 1 TiB file has three
   levels.
 - `spec/recipe.md`: the rule, and that a reader accepts any nesting within the depth limit.
 - `spec/vectors/recipe.json`: a list of segments with the expected root digest at one, two
@@ -110,13 +110,31 @@ Depends on: Phase 1
 
 #### Acceptance
 
-- [ ] `fm -C=<worktree> test packages/rust/strongroom` exits 0 with tests that: insert one
+- [x] `fm -C=<worktree> test packages/rust/strongroom` exits 0 with tests that: insert one
       chunk in a large file and count the new recipe objects (at most two groups per
       level), read one range and count the recipe objects fetched (one per level), and
       read a flat recipe written by `0.1.0`.
-- [ ] `fm -C=<worktree> coverage.report packages/rust/strongroom` lists no uncovered line
+- [x] `fm -C=<worktree> coverage.report packages/rust/strongroom` lists no uncovered line
       that this phase added or changed.
-- [ ] `fm -C=<worktree> check` exits 0.
+- [x] `fm -C=<worktree> check` exits 0.
+
+#### Audit
+
+2027-01-01, macOS arm64, worktree `feat/strongroom-chunking`:
+
+- `test.nextest` exits 0. The roots of seven files with one, two and three levels equal
+  those of a separate Python program written from `spec/recipe.md`. The largest has
+  150,000 chunks.
+- One chunk inserted at six places in a file of 20,000 chunks makes two or three new
+  recipes, the root included.
+- A read of 100 bytes in a two-level file opens one recipe below the root. A read from
+  start to end opens each recipe once. The same file checks out, survives a sweep and
+  imports into another store.
+- A recipe that lists every chunk in one level, the form `0.1.0` writes, still reads. The
+  test builds that recipe itself and does not use a store that `0.1.0` wrote.
+- `coverage.report` lists no line that this phase added or changed. The crate measures
+  `99.5%`.
+- `fm check` exits 0.
 
 ### Phase 3: Chunks always go in packs
 

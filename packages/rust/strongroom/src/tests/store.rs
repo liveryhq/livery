@@ -5899,3 +5899,101 @@ fn view_safe_parent_containment_and_update_over_existing_targets() {
         b"#!/bin/sh\necho ok\n"
     );
 }
+
+#[test]
+fn a_nested_file_reads_checks_out_sweeps_and_syncs() {
+    let tmp = TempDir::new("nested-recipe");
+    let store = make_store(tmp.path().join("store"));
+    let data = prng_bytes(11, 6 * 1024 * 1024);
+
+    let mut batch = store.batch().unwrap();
+    let (root, size) = batch
+        .put_chunked_stream(&mut data.as_slice(), 4096, 8192, 16384)
+        .unwrap();
+    assert_eq!(size, data.len() as u64);
+    let tree = batch
+        .put_tree(
+            &Tree::new(vec![
+                TreeEntry::chunked_blob("big.bin", size, *root.as_bytes()).unwrap(),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+    batch.commit().unwrap();
+
+    let top = Recipe::decode(&store.get(root).unwrap()).unwrap();
+    let groups = top.segments().len();
+    assert!(groups >= 2);
+    assert!(
+        top.segments()
+            .iter()
+            .all(|segment| matches!(segment, RecipeSegment::Span { .. }))
+    );
+
+    // A read in one place opens one recipe below the root.
+    let reader = store.open_recipe(root).unwrap();
+    let mut range = [0u8; 100];
+    assert_eq!(reader.read_at(3_000_000, &mut range).unwrap(), 100);
+    assert_eq!(range, data[3_000_000..3_000_100]);
+    assert_eq!(reader.recipes_decoded(), 1);
+
+    // A read from start to end opens each recipe once.
+    let reader = store.open_recipe(root).unwrap();
+    let mut read = Vec::new();
+    let mut part = vec![0u8; 10_000];
+    loop {
+        let n = reader.read_at(read.len() as u64, &mut part).unwrap();
+        if n == 0 {
+            break;
+        }
+        read.extend_from_slice(&part[..n]);
+    }
+    assert!(read == data);
+    assert_eq!(reader.recipes_decoded(), groups);
+
+    // A sweep keeps every recipe and chunk that the tree reaches.
+    let options = SweepOptions {
+        extra_roots: vec![tree],
+        ..SweepOptions::default()
+    };
+    store.sweep(&options).unwrap();
+    let at = tmp.path().join("view");
+    let (view, _) = store.view(tree, &at, &ViewOptions::new()).unwrap();
+    assert!(fs::read(at.join("big.bin")).unwrap() == data);
+    let _ = fs::remove_dir_all(store.root().join("index").join("stat"));
+    assert!(view.status(&mut StatusOptions::new()).unwrap().is_clean());
+
+    let other = make_store(tmp.path().join("other"));
+    let pack = store
+        .export_pack(&[tree], &[], &ExportOptions::new())
+        .unwrap();
+    other.import_pack(&pack).unwrap();
+    let reader = other.open_recipe(root).unwrap();
+    let mut synced = vec![0u8; data.len()];
+    assert_eq!(reader.read_at(0, &mut synced).unwrap(), data.len());
+    assert!(synced == data);
+}
+
+#[test]
+fn a_recipe_that_lists_every_chunk_in_one_level_still_reads() {
+    let tmp = TempDir::new("flat-recipe");
+    let store = make_store(tmp.path().join("store"));
+    let data = prng_bytes(12, 1024 * 1024);
+    let mut batch = store.batch().unwrap();
+    let mut segments = Vec::new();
+    for (offset, size) in fastcdc_chunks(&data, 4096, 8192, 16384).unwrap() {
+        let chunk = batch.put(&data[offset..offset + size]).unwrap();
+        segments.push(RecipeSegment::chunk(*chunk.as_bytes(), size as u64).unwrap());
+    }
+    assert!(segments.len() > 64);
+    let flat = Recipe::new(data.len() as u64, segments, Some("fastcdc".to_owned())).unwrap();
+    let flat = batch.put_structured(&flat.encode()).unwrap();
+    batch.commit().unwrap();
+
+    let reader = store.open_recipe(flat).unwrap();
+    let mut read = vec![0u8; data.len()];
+    assert_eq!(reader.read_at(0, &mut read).unwrap(), data.len());
+    assert!(read == data);
+    assert_eq!(reader.recipes_decoded(), 0);
+    assert_eq!(store.open_object(flat).unwrap().recipes_decoded(), 0);
+}
