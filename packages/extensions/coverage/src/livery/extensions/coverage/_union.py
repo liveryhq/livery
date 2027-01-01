@@ -595,6 +595,9 @@ def _combine_union(
     degraded_sources: set[str] = set()
     rollup_decode_cache: dict[Any, Any] = {}
     rollup_stored_cache: dict[tuple[Any, ...], tuple[str, dict[str, Any]]] = {}
+    # The legs and the records hold every stored part until the union is
+    # written, so an id names one part all that time.
+    decoded_parts: dict[tuple[int, int], Part] = {}
 
     def _add_merged(unit: Unit, src: str, *, degraded: bool = False) -> None:
         merged.append((unit, src))
@@ -957,6 +960,7 @@ def _combine_union(
                         pkg_final,
                         facts_cache=rollup_decode_cache,
                         stored_facts_cache=rollup_stored_cache,
+                        parts_cache=decoded_parts,
                     )
                     if built is not None and (
                         rollup_name(pkg_path) not in own.held_rollups
@@ -1000,6 +1004,7 @@ def _combine_union(
         merged,
         rollups=merged_rollups,
         degraded_sources=degraded_sources,
+        decoded=decoded_parts,
     )
     if not run.is_fork_pr and not is_main_push(run):
         _leave_ratchet_candidates(root, run, packages)
@@ -1173,8 +1178,12 @@ def _write_merged(
     *,
     rollups: Sequence[tuple[Rollup, str]] = (),
     degraded_sources: set[str] | frozenset[str] = frozenset(),
+    decoded: Mapping[tuple[int, int], Part] | None = None,
 ) -> None:
     """Merge every unit's and rollup's parts and write the union file.
+
+    *decoded* holds the units' parts a rollup was already built from, as
+    `build_rollup` leaves them; the others are decoded here.
 
     A file's readings merge at the content the checkout holds, so the
     checkout's digest of every file the parts name is read first. A
@@ -1210,14 +1219,16 @@ def _write_merged(
     for unit, source in merged:
         is_degraded = source in degraded_sources
         for index, raw in enumerate(unit.parts):
+            part = (decoded or {}).get((id(raw), id(unit.facts)))
             try:
-                part = from_stored(
-                    raw,
-                    unit.facts,
-                    source=f"{source}, part {index}",
-                    contexts=False,
-                    facts_cache=facts_cache,
-                )
+                if part is None:
+                    part = from_stored(
+                        raw,
+                        unit.facts,
+                        source=f"{source}, part {index}",
+                        contexts=False,
+                        facts_cache=facts_cache,
+                    )
             except PartError as error:
                 fail(f"coverage: {error}")
             parts.append(part)

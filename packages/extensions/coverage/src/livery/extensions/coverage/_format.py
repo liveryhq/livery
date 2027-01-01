@@ -128,8 +128,16 @@ import difflib
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, cast
 
 #: The version of the line format this module reads and writes. A part
@@ -574,8 +582,12 @@ def ranges(lines: Iterable[int]) -> str:
     return ",".join(found)
 
 
+@lru_cache(maxsize=65536)
 def parse_ranges(text: str) -> Lines:
     """The lines a range string names.
+
+    Most tests that import a module run the same lines of it, so one run's
+    parts repeat few distinct strings many times, and each is parsed once.
 
     Raises:
         ValueError: when a piece is not a line or a range of lines,
@@ -1249,16 +1261,24 @@ class _Reader:
         for index, item in enumerate(
             self.listed(table.get("lines", []), (*path, "lines"))
         ):
+            if (
+                type(item) is list
+                and len(item) == 2
+                and type(item[0]) is int
+                and item[0] >= 1
+                and type(item[1]) is int
+                and 0 <= item[1] < num_sets
+            ):
+                continue
             at = (*path, "lines", index)
             pair = self.listed(item, at)
             if len(pair) != 2:
                 raise self.refuse(at, "is no [line, set] pair")
             self.number(pair[0], (*at, 0), least=1)
             held_at = self.number(pair[1], (*at, 1), least=0)
-            if held_at >= num_sets:
-                raise self.refuse(
-                    (*at, 1), f"is {held_at}, and the part has {num_sets} sets"
-                )
+            raise self.refuse(
+                (*at, 1), f"is {held_at}, and the part has {num_sets} sets"
+            )
 
     def reached(self, raw: object, path: KeyPath, contexts: int) -> dict[int, Lines]:
         if raw is None:
@@ -1739,13 +1759,32 @@ def _merged(readings: list[tuple[dict[int, Lines], Entry]]) -> Entry:
     regions: dict[tuple[str, str, int], Region] = {}
     counted: dict[tuple[int, int, int, int], int] = {}
     reached: dict[int, set[int]] = {}
+    # Readings decoded from one set of fixed facts share its collections. One
+    # merged already, and holding no run, adds nothing the second time. Each
+    # is held by *readings*, so its id names it for the whole merge.
+    merged: set[int] = set()
+
+    def _adds(collection: Collection[Any], *, runs: bool = False) -> bool:
+        if id(collection) in merged:
+            return False
+        if not runs:
+            merged.add(id(collection))
+        return True
+
     for held, entry in readings:
-        statements.update(entry.statements)
-        excluded.update(entry.excluded)
+        if _adds(entry.statements):
+            statements.update(entry.statements)
+        if _adds(entry.excluded):
+            excluded.update(entry.excluded)
         for line, runs in entry.counts.items():
             counts[line] = counts.get(line, 0) + runs
-        spans.update(entry.spans)
-        for branch in entry.branches:
+        if _adds(entry.spans):
+            spans.update(entry.spans)
+        for branch in (
+            entry.branches
+            if _adds(entry.branches, runs=any(b.taken for b in entry.branches))
+            else ()
+        ):
             key = (branch.source, branch.index)
             known = branches.get(key)
             if known is None:
@@ -1761,7 +1800,11 @@ def _merged(readings: list[tuple[dict[int, Lines], Entry]]) -> Entry:
         for line, total, ran in entry.branch_counts:
             was_total, was_ran = branch_counts.get(line, (0, 0))
             branch_counts[line] = (max(was_total, total), max(was_ran, ran))
-        for region in entry.regions:
+        for region in (
+            entry.regions
+            if _adds(entry.regions, runs=any(r.calls for r in entry.regions))
+            else ()
+        ):
             key_of = (region.kind, region.name, region.start)
             seen = regions.get(key_of)
             if seen is None:

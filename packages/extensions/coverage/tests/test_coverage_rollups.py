@@ -272,6 +272,33 @@ def test_rollup_parsing_building_and_clamping_edge_cases(tmp_path: Path) -> None
     assert rolled_c.parts[0]["files"][mod_rel]["counts"] == [[1, 4], [2, 6]]
 
 
+def test_the_union_decodes_no_part_a_rollup_was_built_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parts `build_rollup` decoded are read by the union as they are."""
+    mod_rel = "packages/a/src/a/mod.py"
+    (tmp_path / mod_rel).parent.mkdir(parents=True)
+    (tmp_path / mod_rel).write_text("if x:\n    y = 1\n", encoding="utf-8")
+    units = {
+        path: stored_unit(path, [part(tmp_path, path, {mod_rel: [1, 2]})], closure=path)
+        for path in ("packages/a/tests/test_1.py", "packages/a/tests/test_2.py")
+    }
+    decoded: dict[tuple[int, int], _format.Part] = {}
+    assert _record.build_rollup("packages/a", units, parts_cache=decoded) is not None
+    assert {found.unit for found in decoded.values()} == set(units)
+
+    merged = [(unit, "the run") for unit in units.values()]
+    _union._write_merged(tmp_path, merged)
+    expected = (tmp_path / _parts.UNION).read_bytes()
+
+    def refused(*args: object, **kwargs: object) -> _format.Part:
+        raise AssertionError("a part was decoded twice")
+
+    monkeypatch.setattr(_format, "from_stored", refused)
+    _union._write_merged(tmp_path, merged, decoded=decoded)
+    assert (tmp_path / _parts.UNION).read_bytes() == expected
+
+
 def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlcov(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

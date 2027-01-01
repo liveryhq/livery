@@ -1902,6 +1902,7 @@ def spool_leg_unit_parts_cbor(
     from livery.strongroom import cbor
     from livery.workshop._fold import PROVED_PARTS_SPOOL_FILE
     from livery.workshop._metrics import LEG_SPOOL, leave_leg_cbor
+    from livery.workshop._sealed import sealed
 
     spool_path = root / LEG_SPOOL / PROVED_PARTS_SPOOL_FILE
     existing: dict[str, Any] = {}
@@ -1922,13 +1923,13 @@ def spool_leg_unit_parts_cbor(
     )
     b_units = dict(bucket.get("units") or {})
     for u_path, u_data in sorted(unit_entries.items()):
-        b_units[u_path] = dict(u_data)
+        b_units[u_path] = sealed(u_data)
     bucket["units"] = b_units
 
     if facts:
         b_facts = dict(bucket.get("facts") or {})
         for f_key, f_val in facts.items():
-            b_facts.setdefault(f_key, f_val)
+            b_facts.setdefault(f_key, sealed(f_val))
         bucket["facts"] = b_facts
     if blobs:
         b_blobs = dict(bucket.get("blobs") or {})
@@ -2897,11 +2898,37 @@ def _apply_step_return(
         mark_unit_skipped()
 
 
+def _drop_spooled_parts(root: Path, namespace: str) -> None:
+    """Take *namespace* out of the leg's ``proved-parts.cbor``.
+
+    An extension that leaves its own file for the namespace has read the
+    spooled parts into it, and the gate job reads that file, so a second copy
+    would only be uploaded, downloaded and folded for nobody.
+    """
+    from livery.strongroom import cbor
+    from livery.workshop._fold import PROVED_PARTS_SPOOL_FILE
+    from livery.workshop._metrics import LEG_SPOOL
+
+    path = root / LEG_SPOOL / PROVED_PARTS_SPOOL_FILE
+    try:
+        held = cbor.decode(path.read_bytes())
+    except (OSError, ValueError):
+        return
+    namespaces = held.get("namespaces") if isinstance(held, dict) else None
+    if not isinstance(held, dict) or not isinstance(namespaces, dict):
+        return
+    if namespaces.pop(namespace, None) is None:
+        return
+    if namespaces:
+        path.write_bytes(cbor.encode(held))
+    else:
+        path.unlink()
+
+
 def _handle_workshop_parts_query(
     root: Path, query: str, spec: Mapping[str, Any]
 ) -> Any:
     """Host-supplied compact CBOR `proved-parts` & folded leg parts operations."""
-    from livery.strongroom import cbor
     from livery.workshop._ci_context import state_store
     from livery.workshop._contract import CONTRACT
     from livery.workshop._fold import PROVED_PARTS_SPOOL_FILE
@@ -2985,18 +3012,12 @@ def _handle_workshop_parts_query(
         }
     if op.startswith("spooled-leg:"):
         ns = op.removeprefix("spooled-leg:")
-        spool_path = root / LEG_SPOOL / PROVED_PARTS_SPOOL_FILE
-        if not spool_path.is_file():
-            return None
-        with contextlib.suppress(OSError, ValueError):
-            doc = cbor.decode(spool_path.read_bytes())
-            if isinstance(doc, Mapping):
-                ns_map = doc.get("namespaces")
-                if isinstance(ns_map, Mapping) and ns in ns_map:
-                    return ns_map[ns]
-        return None
+        doc, _why = read_leg_cbor(root / LEG_SPOOL, PROVED_PARTS_SPOOL_FILE)
+        ns_map = doc.get("namespaces") if doc is not None else None
+        return ns_map.get(ns) if isinstance(ns_map, Mapping) else None
     if op == "leave-leg-cbor-doc":
         leave_leg_cbor(root, str(spec["file"]), spec["document"])
+        _drop_spooled_parts(root, str(spec["file"]).removesuffix(".cbor"))
         return True
     if op.startswith("run-legs:"):
         ns = op.removeprefix("run-legs:")
