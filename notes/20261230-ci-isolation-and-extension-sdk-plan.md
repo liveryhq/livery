@@ -161,7 +161,7 @@ Depends on: Phase 5
 
 ### Phase 7: Unified `variants = [...]` dynamic matrix and per-shard tool/cache isolation (retiring `platform-independent`, step `matrix`, fixed `static`/`docs` jobs, and PR `#2535` temporary filter)
 
-Status: pending
+Status: done, except `typecheck.mypy` on each OS and its `matrix` (open question 3)
 Depends on: Phase 2, Phase 3
 
 #### Deliverables
@@ -171,16 +171,15 @@ Depends on: Phase 2, Phase 3
 - Collapse `static`, `docs`, and `test` in `_plan.py`, `_ci_generate.py`, and `_ci_tasks.py` (`ci.fold` / `ci.verdict`) into a single dynamic CI matrix (`plan` -> `legs` -> `gate`) where `base` (`variants = []`, `skip_native_sync = true`) and active platform/capability variants (co-scheduling `["os"]` onto `{os, primary_py}` when active) auto-shard `1ofN .. NofN` via `shards_for_selection` + `partition`, compute both `sync_tools` and `skip_native_sync` per individual `(variant, shard)` from that shard's assigned units (caching `.workshop/.cache/kani` only on shards syncing `kani`), gate `.github/workflows/ci.yml` to skip `Cache toolroom` when `matrix.sync_tools == ''` and skip `Cache cargo` when `'rust'` is not in `matrix.sync_tools`, and retire `run_static`, `run_docs`, `run_test`, `docs_folded`, and the temporary CI filter in `packages/extensions/kani/src/livery/extensions/kani/_steps.py`. Refresh `toolroom.lock` (`fm lock`) and re-render `.github/workflows/ci.yml` (`fm sync`).
 
 #### Acceptance
-- [ ] `fm lock` and `fm sync` produce clean lock and workflow files with zero drift.
-- [ ] `fm check` passes green.
-- [ ] `fm test packages/workshop packages/extensions/mypy packages/extensions/kani` passes unit tests proving: `[phases.*.*.matrix]` and `platform-independent` are gone; `typecheck.mypy` expands across `variants = ["os"]` and reuses proved rows across Python versions on the same OS; a custom dimension (such as `gpu`) expands and routes cleanly; `base` (`variants = []`) auto-shards heavy `lint.kani` proof units and `docs.build` across `base (1ofN .. NofN)` with per-shard `sync_tools` and `skip_native_sync` (omitting `kani` on shards with no Kani units, skipping `Cache toolroom` when `matrix.sync_tools == ''`, and skipping `Cache cargo` when `'rust'` is absent from `matrix.sync_tools`); and `ci.fold` folds `base` and platform variants through one codepath.
-- [ ] `fm docs.build` passes green.
+- [x] `fm lock` and `fm sync` produce clean lock and workflow files with zero drift.
+- [x] `fm check` passes green.
+- [x] `fm test packages/workshop packages/extensions/nextest packages/extensions/observatory` passes unit tests proving: `platform-independent` is gone; a custom dimension (such as `gpu`) expands and routes cleanly (`test_workshop_variants.py`); the `base` steps and the docs build split across `base (1ofN .. NofN)` by recorded seconds with per-shard `sync_tools`, a proved step brings no tool, and linked steps share a leg (`test_workshop_one_matrix.py`); `Cache toolroom` is skipped when `matrix.sync_tools == ''` and `Cache cargo` when `rust` is absent from it; `ci.fold` folds `base` and the platform legs through one codepath; and the verdict is red when a planned leg never started.
+- [ ] `typecheck.mypy` expands across `variants = ["os"]` and `[phases.*.*.matrix]` is gone. Open question 3 decides it.
+- [x] `fm docs.build` passes green.
 
 ## Temporary, replaced by
 
-| Scaffold | Introduced in | Replaced by | Retired in |
-|---|---|---|---|
-| In-step Linux CI check and PR/queue Cargo crate diff filter in `packages/extensions/kani/src/livery/extensions/kani/_steps.py` | 2026-12-30 relief PR #2535 (`846d64832f`) | Phase 1 (`_plan.py` diff intersection + module-reach `provider_code_digest`), Phase 2 (`scope = "unit"` per-proof Kani narrowing), and Phase 7 (`variants = []` + `kani@linux` + per-shard `sync_tools`) | Phase 7 |
+Nothing temporary is left.
 
 ## Decision record
 
@@ -195,8 +194,11 @@ Depends on: Phase 2, Phase 3
 - **2027-01-01:** Kani runs in no CI run for now, `audit` included, because its proofs took 5 to 12 minutes on the legs that ran them (`fm ci.timings`). The root contract sets `[phases.lint.kani] ci = false`, an option every step carries; `fm check` still proves at a desk. This overrides the CI side of the Kani deliverables in Phases 2 and 7 until the open question below is answered.
 - **2027-01-01:** A host operation takes its arguments as `payload` on `livery.workshop_sdk.answer`, apart from `target`. A target is a path, so it is normalized and a refusal repeats it; a payload can carry a process environment, so it passes unchanged and no refusal repeats its values.
 - **2027-01-01:** A stored part the workshop cannot read counts as missing (query `ci.proved-parts.readable`), so a change of a part's format makes its units run again instead of refusing every pull request.
+- **2027-01-01:** One CI job, `legs`, runs every leg the plan names. The steps with `variants = []` run on `base` legs, and the gate job compares the legs the forge lists with the plan's names. A split of `base` moves whole steps, never one step's files, and adds a leg only when the recorded seconds say it saves at least 60.
+- **2027-01-01:** A wheel tested alone runs in a venv that belongs to no workspace. A step there keeps the `PATH` entries inside the machine's own tool store and no others. Without this, the steps of Phase 1's isolated environment found neither `uv` nor `ruff`, and the release legs of `python` and `ruff` failed. The conformance kit judges a step's binary only where the tool records are present.
 
 ## Open
 
 1. **Control-plane capability world for `workflow`, `queue`, and `issues` (Owner: Willem):** Decide what WIT/SDK capability surface (git branch/rebase, forge PR/release/issue operations, state-store coordination) `workflow`, `queue`, and `issues` should declare once the `34` hermetic and telemetry extensions are decoupled on `livery-workshop-sdk`.
 2. **Whether `audit` proves with Kani (Owner: Willem):** `ci = false` keeps the step out of every CI run. Decide later whether the scheduled `audit` runs it.
+3. **Whether `typecheck.mypy` runs on each OS (Owner: Willem):** the decision of 2026-12-30 moves it to `variants = ["os"]`. Today it checks all three platforms on Linux. On each OS it would start a macOS and a Windows leg for a change that needs Linux alone. It keeps `variants = []` and its `matrix` until this is answered.

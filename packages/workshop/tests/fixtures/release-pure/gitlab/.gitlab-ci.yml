@@ -81,7 +81,7 @@ plan:
     when: always
     expire_in: 1 day
 
-# Execute dynamically planned static, test, and gate jobs.
+# Run the legs the plan picked, then the gate.
 ci-child:
   stage: check
   needs: [plan]

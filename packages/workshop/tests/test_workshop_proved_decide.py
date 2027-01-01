@@ -373,7 +373,7 @@ def test_ci_main_push_copies_branch_rows_and_item_blobs_and_skips_gate(
 
     monkeypatch.setattr("livery.workshop._quality.workspace_root", lambda: clone)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
-    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="", **_: plat)
 
     # Seed lingering branch ref proved/feat-copy/<leg> with all unit rows + 1 item row.
     packages = discover_packages(clone)
@@ -516,7 +516,7 @@ def test_ci_partial_proved_skip_sets_affected_marker_for_running_tests_only(
 
     monkeypatch.setattr("livery.workshop._quality.workspace_root", lambda: clone)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
-    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="", **_: plat)
 
     # Seed main with all units green before editing packages/alone.
     packages = discover_packages(clone)
@@ -589,10 +589,10 @@ def test_ci_partial_proved_skip_sets_affected_marker_for_running_tests_only(
     assert scope.packages == ("packages/alone",)
 
 
-def test_platform_independent_steps_run_only_on_primary_ci_runner_and_honor_degrade(
+def test_steps_varying_over_nothing_run_on_the_primary_runner_and_honor_degrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Platform-independent steps skip non-primary CI runners and promote on degrade."""
+    """A step varying over nothing skips other CI runners, and moves on degrade."""
     _, clone = _make_workspace(tmp_path)
     (clone / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["python"]\n'
@@ -606,14 +606,13 @@ def test_platform_independent_steps_run_only_on_primary_ci_runner_and_honor_degr
         "lint",
         lambda _c: None,
         scope=PACKAGE,
-        platform_independent=True,
+        variants=(),
     )
     s_host = StepRecord(
         "host",
         "test",
         lambda _c: None,
         scope=PACKAGE,
-        platform_independent=False,
     )
     monkeypatch.setattr(_steps, "judges", lambda _c: ("lint.pi", "test.host"))
     monkeypatch.setattr(
@@ -694,10 +693,10 @@ def test_platform_independent_steps_run_only_on_primary_ci_runner_and_honor_degr
     assert _steps.on_this_runner(("lint.pi", "test.host"), ctx) == ("test.host",)
 
 
-def test_platform_independent_desk_reuses_linux_ci_proved_rows(
+def test_a_desk_reuses_linux_ci_proofs_of_steps_varying_over_nothing(
     tmp_path: Path,
 ) -> None:
-    """A macOS desk reuses Linux CI proved rows only for platform-independent steps."""
+    """A macOS desk reuses a Linux CI proof only where the step varies over no OS."""
     _, clone = _make_workspace(tmp_path)
     packages = discover_packages(clone)
     ctx = PhaseContext(root=clone, packages=packages)
@@ -706,14 +705,13 @@ def test_platform_independent_desk_reuses_linux_ci_proved_rows(
         "lint",
         lambda _c: None,
         scope=PACKAGE,
-        platform_independent=True,
+        variants=(),
     )
     s_host = StepRecord(
         "host",
         "test",
         lambda _c: None,
         scope=PACKAGE,
-        platform_independent=False,
     )
     linux_plat = _proved.Platform(os="Linux", image="ubuntu26", python="3.14.4")
     mac_plat = _proved.Platform(os="darwin", image="25.5.0", python="3.14.6")
@@ -754,7 +752,7 @@ def test_platform_independent_desk_reuses_linux_ci_proved_rows(
         run=None,
         platform=mac_plat,
         store=desk_store,
-        platform_independent_steps={"lint.pi"},
+        step_variants={"lint.pi": ()},
     )
     assert why == ""
     decision = _proved.decide_units(
@@ -771,13 +769,13 @@ def test_platform_independent_desk_reuses_linux_ci_proved_rows(
         ("test.host", "packages/base")
     ]
 
-    # Different Python minor (3.13 vs 3.14) does NOT match even platform-independent.
+    # Another Python minor matches too: the step does not vary over it.
     primary_old, branch_old, why_old = _proved.lookup_proved_rows_for_decision(
         clone,
         run=None,
         platform=old_mac,
         store=desk_store,
-        platform_independent_steps={"lint.pi"},
+        step_variants={"lint.pi": ()},
     )
     assert why_old == ""
     dec_old = _proved.decide_units(
@@ -789,15 +787,15 @@ def test_platform_independent_desk_reuses_linux_ci_proved_rows(
         exact_image=False,
         fp_cache=fp_cache,
     )
-    assert dec_old.proved == frozenset()
+    assert dec_old.proved == frozenset({"lint.pi@packages/base"})
 
 
-def test_installed_platform_independent_step_declarations() -> None:
-    """OS-independent steps opt into platform-independent; host steps stay false."""
+def test_installed_steps_declare_what_they_vary_over() -> None:
+    """Each installed step names the dimensions its verdict depends on."""
     from livery.workshop._extensions import installed_declaration, ships_declaration
 
     # Built-in steps in workshop base.
-    assert _steps.step_for("drift.check").platform_independent is True
+    assert _steps.step_for("drift.check").variants == ()
     for name in (
         "provenance.check",
         "security.check",
@@ -805,42 +803,48 @@ def test_installed_platform_independent_step_declarations() -> None:
         "layering.base-imports-no-extension",
         "layering.sibling-references",
     ):
-        assert _steps.step_for(name).platform_independent is True, name
+        assert _steps.step_for(name).variants == (), name
 
-    expected: dict[str, dict[str, bool]] = {
-        "ruff": {"format.ruff": True, "lint.ruff": True},
-        "clang-format": {"format.clang-format": True},
-        "clang-tidy": {"lint.clang-tidy": False},
-        "ty": {"typecheck.ty": True},
-        "pyrefly": {"typecheck.pyrefly": True},
-        "mypy": {"typecheck.mypy": True},
+    expected: dict[str, dict[str, tuple[str, ...]]] = {
+        "ruff": {"format.ruff": (), "lint.ruff": ()},
+        "clang-format": {"format.clang-format": ()},
+        "clang-tidy": {"lint.clang-tidy": ("os",)},
+        "ty": {"typecheck.ty": ()},
+        "pyrefly": {"typecheck.pyrefly": ()},
+        "mypy": {"typecheck.mypy": ()},
         "basedpyright": {
-            "typecheck.basedpyright": True,
-            "typecomplete.basedpyright": True,
+            "typecheck.basedpyright": (),
+            "typecomplete.basedpyright": (),
         },
         "astro": {
-            "typecheck.astro": True,
-            "build.astro": True,
+            "typecheck.astro": (),
+            "build.astro": (),
         },
-        "rumdl": {"format.rumdl": True, "lint.rumdl": True},
-        "typos": {"lint.typos": True},
-        "docs": {"lint.doclinks": True},
-        "mkdocstrings": {"lint.docrefs": True, "lint.docstrings": True},
-        "pytest": {"test.pytest": False, "examples.pytest": False},
+        "rumdl": {"format.rumdl": (), "lint.rumdl": ()},
+        "typos": {"lint.typos": ()},
+        "docs": {"lint.doclinks": ()},
+        "mkdocstrings": {"lint.docrefs": (), "lint.docstrings": ()},
+        "pytest": {
+            "test.pytest": ("os", "python"),
+            "examples.pytest": ("os", "python"),
+        },
         "python": {
-            "layering.private-reaches": True,
-            "layering.runner-terminal": True,
-            "layering.declared-imports": True,
-            "lint.path-sort": True,
-            "lint.no-kill-zero": True,
-            "lint.platform-scoping": True,
-            "lint.toml-reads": True,
-            "test.python": False,
-            "build.python": False,
+            "layering.private-reaches": (),
+            "layering.runner-terminal": (),
+            "layering.declared-imports": (),
+            "lint.path-sort": (),
+            "lint.no-kill-zero": (),
+            "lint.platform-scoping": (),
+            "lint.toml-reads": (),
+            "test.python": ("os", "python"),
+            "build.python": ("os", "python"),
         },
+        "nextest": {"test.nextest": ("os",)},
+        "clippy": {"lint.clippy": ("os",)},
+        "kani": {"lint.kani": ()},
         "toolroom-registry": {
-            "security.toolroom-keys": True,
-            "security.toolroom-immutability": True,
+            "security.toolroom-keys": (),
+            "security.toolroom-immutability": (),
         },
     }
     for ext, checks in expected.items():
@@ -850,7 +854,7 @@ def test_installed_platform_independent_step_declarations() -> None:
         assert decl is not None, ext
         by_name = {rec.name: rec for recs in decl.phases.values() for rec in recs}
         for step_name, want in checks.items():
-            assert by_name[step_name].platform_independent is want, (ext, step_name)
+            assert by_name[step_name].variants == want, (ext, step_name)
 
 
 def test_unrecorded_item_read_set_fingerprint_keys_on_fallback_alone() -> None:

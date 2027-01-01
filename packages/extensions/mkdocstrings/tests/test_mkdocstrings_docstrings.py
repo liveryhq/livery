@@ -185,8 +185,8 @@ def test_the_steps_are_the_reference_s() -> None:
     assert registered["docs.mkdocstrings"].scope == "package"
     assert registered["docs.mkdocstrings"].extensions == ("python",)
     assert registered["lint.docstrings"].extensions == ("python",)
-    assert registered["lint.docrefs"].platform_independent is True
-    assert registered["lint.docstrings"].platform_independent is True
+    assert registered["lint.docrefs"].variants == ()
+    assert registered["lint.docstrings"].variants == ()
 
 
 def test_unbuilt_native_submodule_with_stub_or_skip_native_is_passed_over(

@@ -16,6 +16,7 @@ binaries = ["cargo", "cargo-kani"]
 main = "livery.extensions.kani._steps:kani_check"
 extensions = ["rust"]
 tools = ["kani@!windows"]
+variants = []
 
 [phases.lint.kani.inputs]
 reads = [

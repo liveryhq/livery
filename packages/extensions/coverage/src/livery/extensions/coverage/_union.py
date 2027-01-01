@@ -444,7 +444,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             if (
                 not narrowed_why
                 and narrowed is not None
-                and (narrowed.skip_check or not narrowed.run_test)
+                and (narrowed.skip_check or not narrowed.tests)
             ):
                 current_tree = head_tree_id(root)
                 if current_tree and narrowed.tree == current_tree:

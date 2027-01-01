@@ -338,7 +338,7 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance() -
                 )
     assert extension_caches == [
         (
-            "test",
+            "legs",
             "Cache cargo",
             "cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}",
         )
@@ -353,13 +353,15 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance() -
     ]
     assert any(s.get("run") == "fm ci.cache.prepare" for s in warm["steps"])
 
-    static_steps = doc["jobs"]["static"]["steps"]
+    leg_steps = doc["jobs"]["legs"]["steps"]
     zensical_restore = next(
         s
-        for s in static_steps
+        for s in leg_steps
         if str(s.get("uses", "")).startswith("actions/cache/restore@")
         and s.get("with", {}).get("path") == ".workshop/.cache/zensical"
     )
+    # Only the leg that builds the docs restores their cache.
+    assert zensical_restore["if"] == "matrix.builds_docs == '1'"
     assert zensical_restore["with"]["key"] == (
         "docs-${{ runner.os }}-${{ runner.arch }}"
         "-${{ hashFiles('uv.lock') }}-${{ github.sha }}"

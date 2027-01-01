@@ -793,7 +793,7 @@ def _check_actions_pr_and_run_invariants(
                     )
                 )
 
-        if job_name in ("plan", "static", "test") and re.search(
+        if job_name in ("plan", "legs", "test") and re.search(
             r"(?m)^      contents:\s*write\b", header_block
         ):
             findings.append(

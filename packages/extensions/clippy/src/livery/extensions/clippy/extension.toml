@@ -12,6 +12,7 @@ fix = ["cargo", "{rust.unstable-args}", "clippy", "--fix", "--allow-dirty", "--a
 units = { query = "rust.crates", batch = true }
 extensions = ["rust"]
 tools = ["rust"]
+variants = ["os"]
 
 [phases.lint.clippy.inputs]
 reads = [

@@ -47,6 +47,7 @@ from livery.workshop._proved import (
     write_observations,
 )
 from livery.workshop._shard import read_degraded_runners, read_shard_plan
+from workshop_plans import legs_of
 
 
 def _git_workspace(
@@ -243,7 +244,10 @@ def test_plan_ci_skips_degraded_runner_on_pr_and_ignores_on_dispatch_and_schedul
     out = capsys.readouterr().out
     assert "WARNING: degraded mode — skipping macos-latest until" in out
     assert f"({SKIP_RUNNERS_VAR})" in out
-    assert [e["os"] for e in matrix["include"]] == ["ubuntu-latest", "windows-latest"]
+    assert [e["os"] for e in legs_of(matrix, "test")] == [
+        "ubuntu-latest",
+        "windows-latest",
+    ]
     assert "test-macos-latest-3.14" not in planned
     assert set(planned) == {"test-ubuntu-latest-3.14", "test-windows-latest-3.14"}
 
@@ -275,7 +279,7 @@ def test_plan_ci_skips_degraded_runner_on_pr_and_ignores_on_dispatch_and_schedul
         )
         full_out = capsys.readouterr().out
         assert f"ignoring degraded mode on {event} run" in full_out
-        assert [e["os"] for e in full_matrix["include"]] == [
+        assert [e["os"] for e in legs_of(full_matrix, "test")] == [
             "ubuntu-latest",
             "macos-latest",
             "windows-latest",
@@ -307,7 +311,7 @@ def test_plan_ci_refuses_to_empty_pr_runners_when_all_degraded(
     matrix, planned = plan_ci(root, run=pr_run, store=store, record=False)
     out = capsys.readouterr().out
     assert "refusing to skip all runners" in out
-    assert [e["os"] for e in matrix["include"]] == ["ubuntu-latest"]
+    assert [e["os"] for e in legs_of(matrix, "test")] == ["ubuntu-latest"]
     assert list(planned) == ["test-ubuntu-latest-3.14"]
 
 
@@ -730,7 +734,10 @@ def test_is_degradable_run_and_queue_batch_degrade(
     matrix, planned = plan_ci(root, run=batch_run, store=store, record=True)
     out = capsys.readouterr().out
     assert "WARNING: degraded mode — skipping macos-latest until" in out
-    assert [e["os"] for e in matrix["include"]] == ["ubuntu-latest", "windows-latest"]
+    assert [e["os"] for e in legs_of(matrix, "test")] == [
+        "ubuntu-latest",
+        "windows-latest",
+    ]
     assert "test-macos-latest-3.14" not in planned
 
     # Fallback fold platform discovery also honours degraded mode on queue batches.

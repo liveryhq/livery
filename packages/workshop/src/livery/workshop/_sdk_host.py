@@ -2963,9 +2963,12 @@ def _handle_workshop_parts_query(
     if op.startswith("run-legs:"):
         ns = op.removeprefix("run-legs:")
         cbor_fname = f"{ns}.cbor"
+        from livery.workshop._shard import platform_leg
+        from livery.workshop._variants import BASE_LEG
+
         out_legs: list[dict[str, Any]] = []
         for slug, leg_dir in run_leg_dirs(root):
-            if slug == "static":
+            if platform_leg(slug) == BASE_LEG:
                 continue
             # 1. Dedicated compact CBOR file (<ns>.cbor).
             if (leg_dir / cbor_fname).is_file():

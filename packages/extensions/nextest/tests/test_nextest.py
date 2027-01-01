@@ -20,7 +20,7 @@ from livery.footman import Failed
 from livery.workshop import Package, PhaseContext, Shard
 from livery.workshop import _steps as registry
 from livery.workshop._ci_context import RunContext
-from livery.workshop._ci_generate import leg_tool_subset, static_tool_subset
+from livery.workshop._ci_generate import base_tool_subset, leg_tool_subset
 from livery.workshop._extensions import (
     declaration,
     mount_extensions,
@@ -602,11 +602,11 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
         assert any("adds" in key for key in timings["tests"])
         assert any("cli_ok" in key for key in timings["tests"])
 
-        # Verify static tool subset includes rust (from format.rustfmt)
+        # Verify the base tool subset includes rust (from format.rustfmt)
         # and pure-Python legs exclude rust / cargo_nextest!
-        static_mode, static_tools, _hash = static_tool_subset(root)
-        assert static_mode == "subset"
-        assert "rust" in static_tools
+        base_mode, base_tools, _hash = base_tool_subset(root)
+        assert base_mode == "subset"
+        assert "rust" in base_tools
 
         py_tools, skip_native = leg_tool_subset(root, ("packages/py-only",))
         assert "rust" not in py_tools
@@ -616,11 +616,11 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
         rust_tools, _skip_rust_native = leg_tool_subset(root, ("packages/core-rs",))
         assert {"rust", "cargo_nextest"} <= set(rust_tools)
 
-        # Verify plan_ci writes plan.json, schedules format.rustfmt in static
-        # (platform_independent=True -> static_tool_subset includes rust),
+        # Verify plan_ci writes run-plan.json, schedules format.rustfmt on a base leg
+        # (variants=() -> that leg installs rust),
         # and includes rust/cargo_nextest on full-workspace runs while excluding
         # them on pure-Python PR legs!
-        assert steps_by_name()["format.rustfmt"].platform_independent is True
+        assert steps_by_name()["format.rustfmt"].variants == ()
         matrix, _planned = plan_ci(
             root,
             run=RunContext(
@@ -632,14 +632,19 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
             ),
             record=True,
         )
-        plan_file = root / ".workshop" / "plan-meta" / "plan.json"
+        plan_file = root / ".workshop" / "plan-meta" / "run-plan.json"
         assert plan_file.is_file()
         plan_data = json.loads(plan_file.read_text("utf-8"))
-        assert plan_data["run_static"] is True
-        assert plan_data["run_test"] is True
-        assert matrix["include"]
-        assert "rust" in matrix["include"][0]["sync_tools"].split(",")
-        assert "cargo_nextest" in matrix["include"][0]["sync_tools"].split(",")
+        scheduled = {step for leg in plan_data["base"] for step in leg["steps"]}
+        assert "format.rustfmt" in scheduled
+        assert "test.nextest" not in scheduled
+        base_entry, test_entry = (
+            next(e for e in matrix["include"] if e["label"].startswith(job))
+            for job in ("base", "test")
+        )
+        assert "rust" in base_entry["sync_tools"].split(",")
+        test_tools = test_entry["sync_tools"].split(",")
+        assert {"rust", "cargo_nextest"} <= set(test_tools)
 
         monkeypatch.setattr(
             "livery.workshop._plan._pr_affected_package_paths",
@@ -659,7 +664,11 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
             record=False,
         )
         unproved_tools = {
-            t for t in unproved_matrix["include"][0]["sync_tools"].split(",") if t
+            tool
+            for entry in unproved_matrix["include"]
+            if entry["label"].startswith("test")
+            for tool in entry["sync_tools"].split(",")
+            if tool
         }
         assert {"rust", "cargo_nextest"} <= unproved_tools
 
@@ -681,12 +690,13 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
             ),
             record=False,
         )
-        py_leg_tools = {
-            t for t in py_matrix["include"][0]["sync_tools"].split(",") if t
-        }
+        (py_entry,) = (
+            entry for entry in py_matrix["include"] if entry["label"].startswith("test")
+        )
+        py_leg_tools = {t for t in py_entry["sync_tools"].split(",") if t}
         assert "rust" not in py_leg_tools
         assert "cargo_nextest" not in py_leg_tools
-        assert py_matrix["include"][0]["skip_native_sync"] == "1"
+        assert py_entry["skip_native_sync"] == "1"
     finally:
         registry.restore(state)
 

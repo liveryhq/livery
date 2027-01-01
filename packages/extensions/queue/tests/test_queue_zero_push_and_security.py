@@ -303,7 +303,7 @@ def test_inline_promotion_and_record_about_after_landing(
             branch="livery-queue/batch-1",
             run_id="3131",
             sha=tip_sha,
-            legs=("static", "test-ubuntu-latest-3.14"),
+            legs=("base", "test-ubuntu-latest-3.14"),
         )
         == ""
     )
@@ -333,7 +333,7 @@ def test_inline_promotion_and_record_about_after_landing(
     assert "promoted" in promo_msg
     assert len(promoted_calls) == 1
     assert promoted_calls[0][0] == tree_id
-    assert "static" in promoted_calls[0][1]
+    assert "base" in promoted_calls[0][1]
     assert "test-ubuntu-latest-3.14" in promoted_calls[0][1]
 
     # record_landing_traces links active queue run 4242 and batch run 3131 to tip_sha.

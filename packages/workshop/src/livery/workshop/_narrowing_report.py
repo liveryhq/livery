@@ -54,6 +54,7 @@ from livery.workshop._proved import (
     diff_hermetic_descriptors,
 )
 from livery.workshop._shard import DURATIONS, LOOKBACK, NEWEST, platform_leg
+from livery.workshop._variants import PYTHON
 
 #: Wall-time threshold (seconds) above which a multi-test file on Ubuntu/Linux
 #: triggers a split advisory.
@@ -1036,7 +1037,7 @@ def explain_diff(
                     touched_env_keys=rec.read_set.env_keys,
                     tool_aliases=aliases,
                     exact_image=False,
-                    ignore_os=True,
+                    variants=(PYTHON,),
                 )
                 triggers.extend(h_diffs)
         if triggers:

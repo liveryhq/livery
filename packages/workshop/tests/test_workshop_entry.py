@@ -187,7 +187,7 @@ def test_the_matrix_leg_selects_its_interpreter_through_the_entry(
     doc = yaml.safe_load(gate)
     enter = next(
         s
-        for s in doc["jobs"]["test"]["steps"]
+        for s in doc["jobs"]["legs"]["steps"]
         if s.get("name") == "Enter the workspace"
     )
     assert enter["env"]["UV_PYTHON"] == "${{ matrix.python }}"

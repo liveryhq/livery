@@ -32,6 +32,7 @@ extensions = ["rust"]
 tools = ["rust", "cargo_nextest"]
 flags = ["trigger"]
 after = ["build.cargo"]
+variants = ["os"]
 
 [phases.test.nextest.inputs]
 reads = [

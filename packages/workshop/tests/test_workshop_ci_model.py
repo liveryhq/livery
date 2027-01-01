@@ -544,7 +544,7 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
     gh_doc = yaml.safe_load(generate(gh_dyn)[".github/workflows/ci.yml"])
     gh_on = gh_doc.get("on", gh_doc.get(True))
     assert "main" not in gh_on.get("push", {}).get("branches", [])
-    assert set(gh_doc["jobs"]) == {"plan", "static", "test", "gate"}
+    assert set(gh_doc["jobs"]) == {"plan", "legs", "gate"}
     assert gh_doc["jobs"]["gate"]["if"] == "always()"
 
     # 3. Gitea Actions with single runner + queue collapses to test + gate,
@@ -821,7 +821,7 @@ def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
         files = generate(root)
         ci_doc = yaml.safe_load(files[wf_path])
         assert ci_doc["jobs"]["plan"]["timeout-minutes"] == 45
-        assert ci_doc["jobs"]["test"]["timeout-minutes"] == 45
+        assert ci_doc["jobs"]["legs"]["timeout-minutes"] == 45
         assert ci_doc["jobs"]["gate"]["timeout-minutes"] == 45
         audit_path = wf_path.replace("ci.yml", "audit.yml")
         audit_doc = yaml.safe_load(files[audit_path])

@@ -155,7 +155,7 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
             assert mount_extensions(root) == ("cpp", "rust", "rustfmt")
         record = steps_by_name()["format.rustfmt"]
         assert record.extension == "rustfmt"
-        assert record.platform_independent is True
+        assert record.variants == ()
         assert record.reads_dependencies is False
         assert "rust" in {t for t, _ in tools_for(("rust",))}
 

@@ -401,6 +401,7 @@ def test_the_durations_family_keeps_the_legs_the_matrix_produces(
     )
     assert _shard.DURATIONS.current is not None
     assert _shard.DURATIONS.current(tmp_path) == {
+        ("base",),
         ("test-ubuntu-latest-3-14",),
         ("test-windows-latest-3-14",),
     }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -40,6 +41,7 @@ from livery.workshop._runners import (
     resolve_runner_labels,
 )
 from livery.workshop._steps import PACKAGE, StepRecord, register_step
+from workshop_plans import legs_of
 
 
 def _init_repo(
@@ -340,10 +342,15 @@ def test_workshop_config_defaults_and_enforced_platform_runners(
         ci_host("github-actions").render(spec)[".github/workflows/ci.yml"]
     )
     assert wf["jobs"]["gate"]["runs-on"] == ["org-default", "linux"]
-    assert wf["jobs"]["test"]["runs-on"] == "${{ matrix.runs_on }}"
+    assert wf["jobs"]["legs"]["runs-on"] == "${{ matrix.runs_on }}"
 
 
 # --- Dynamic ci.legs optional runner spawning & omission ---------------------
+
+
+def _where(matrix: dict[str, Any]) -> list[tuple[Any, Any, Any]]:
+    """The runner, its labels and the interpreter of each test leg."""
+    return [(e["os"], e["runs_on"], e["python"]) for e in legs_of(matrix, "test")]
 
 
 def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
@@ -385,7 +392,7 @@ def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
     out_cpu = capsys.readouterr().out
     assert "test-linux-gpu-3.14" not in planned_cpu
     assert "omitted" in out_cpu
-    assert [(e["os"], e["runs_on"], e["python"]) for e in matrix_cpu["include"]] == [
+    assert _where(matrix_cpu) == [
         ("linux", "ubuntu-latest", "3.14"),
         ("windows", "windows-latest", "3.14"),
         ("macos", "macos-latest", "3.14"),
@@ -408,7 +415,7 @@ def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
     )
     matrix_gpu, planned_gpu = _plan.plan_ci(work, run=pr_gpu, store=store)
     assert "test-linux-gpu-3.14" in planned_gpu
-    assert [(e["os"], e["runs_on"], e["python"]) for e in matrix_gpu["include"]] == [
+    assert _where(matrix_gpu) == [
         ("linux", "ubuntu-latest", "3.14"),
         ("windows", "windows-latest", "3.14"),
         ("macos", "macos-latest", "3.14"),

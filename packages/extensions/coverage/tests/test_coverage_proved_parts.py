@@ -816,7 +816,7 @@ def test_unrecorded_item_reuses_coverage_while_its_closure_is_unchanged(
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITEA_ACTIONS", "true")
     monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
-    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="", **_: plat)
 
     # Two runs of an unrecorded item with differing partial files/dirs/absent
     # under the same fallback closure produce the exact same fingerprint K.
@@ -1059,7 +1059,7 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITEA_ACTIONS", "true")
     monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
-    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="", **_: plat)
 
     orig_answer = answer
 
@@ -1379,7 +1379,7 @@ def test_every_shard_selects_the_same_items_though_main_moves_mid_run(
     packages = (base,)
     plat = _proved.Platform("ubuntu-latest", "u24:1", "3.14.0")
     leg_slug = git.slug(UBUNTU)
-    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="", **_: plat)
 
     mod_digest = file_digest(work, "packages/base/src/base/mod.py")
     rs_one = ItemReadSet(files={"packages/base/src/base/mod.py": mod_digest})

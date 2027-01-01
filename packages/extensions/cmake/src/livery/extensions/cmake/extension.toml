@@ -53,6 +53,7 @@ main = "livery.extensions.cmake._steps:configure"
 isolated = false
 tests-only = true
 tools = ["cmake"]
+variants = ["os"]
 
 [phases.build.configure.inputs]
 reads = [
@@ -69,6 +70,7 @@ isolated = false
 tests-only = true
 after = ["build.configure"]
 tools = ["cmake"]
+variants = ["os"]
 
 [phases.build.compile.inputs]
 reads = [
@@ -94,6 +96,7 @@ scope = "package"
 extensions = ["cmake"]
 tests-only = true
 after = ["build.compile"]
+variants = ["os"]
 
 [phases.test.ctest.inputs]
 reads = [{ category = "test" }, { category = "source" }]

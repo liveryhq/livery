@@ -38,6 +38,7 @@ from livery.workshop._shard import (
 # module at run time, which is where the gate's characterisation tests
 # patch it.
 from livery.workshop._templates import drift_check as drift_check
+from livery.workshop._variants import BASE_LEG
 
 
 def _packages(root: Path | None = None) -> tuple[Package, ...]:
@@ -198,21 +199,21 @@ VERB_INPUTS: Mapping[str, Mapping[str, object]] = {
 
 
 def _effective_role(role: str = "") -> str:
-    """Resolve optional check role (``""``, ``"static"``, or ``"test"``)."""
+    """Resolve optional check role (``""``, ``"base"``, or ``"test"``)."""
     import os
 
     chosen = (role or os.environ.get("WORKSHOP_CHECK_ROLE", "")).strip()
-    if chosen not in ("", "static", "test"):
-        fail(f"invalid --role {chosen!r}; use 'static' or 'test'")
+    if chosen not in ("", BASE_LEG, "test"):
+        fail(f"invalid --role {chosen!r}; use {BASE_LEG!r} or 'test'")
     return chosen
 
 
 def _role_allows(record: Any, role: str) -> bool:
     """Whether *record* belongs to check *role*."""
-    if role == "static":
-        return bool(record.platform_independent)
+    if role == BASE_LEG:
+        return not record.variants
     if role == "test":
-        return not bool(record.platform_independent)
+        return bool(record.variants)
     return True
 
 
@@ -338,7 +339,9 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
         return
     try:
         fp_cache = _proved.FingerprintContext.for_root(ctx.root, ctx.packages)
-        plat = _proved.current_platform(run.leg if run is not None else "")
+        plat = _proved.current_platform(
+            run.leg if run is not None else "", root=ctx.root
+        )
         hdesc = _proved.HermeticDescriptor.capture(ctx.root, platform=plat)
         branch = (
             (run.head_ref or run.ref.removeprefix("refs/heads/"))
@@ -430,17 +433,15 @@ def _candidate_units(
     from livery.workshop._ci_context import run_context
     from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
     from livery.workshop._phases import superseded_steps
-    from livery.workshop._runners import (
-        runs_platform_independent_on_leg,
-        suite_runs_on_leg,
-    )
+    from livery.workshop._runners import suite_runs_on_leg
+    from livery.workshop._variants import leg_share
 
     if ctx.catalogue is None:
         cat = _steps.catalogue(ctx)
         if cat is not None:
             ctx = replace(ctx, catalogue=cat)
     active_run = run_context()
-    runs_pi, _ = runs_platform_independent_on_leg(ctx.root, run=active_run, leg=leg)
+    share = leg_share(ctx.root, run=active_run, leg=leg)
     ws_in_subset = ctx.subset is not None and any(
         p.path == WORKSPACE_TESTS for p in ctx.subset
     )
@@ -466,10 +467,9 @@ def _candidate_units(
     units: list[tuple[_steps.StepRecord, str]] = []
     for name in _steps.judges(ctx):
         record = _steps.step_for(name)
-        if eff_role:
-            if not _role_allows(record, eff_role):
-                continue
-        elif not runs_pi and record.platform_independent:
+        if eff_role and not _role_allows(record, eff_role):
+            continue
+        if eff_role != BASE_LEG and not share.runs(record.variants):
             continue
         if ctx.is_test_routes_only and record.phase != "test":
             continue
@@ -687,17 +687,12 @@ def _proved_decision(
         )
         if not candidates:
             return None
-        plat = _proved.current_platform(run.leg if run is not None else "")
-        pi_steps = frozenset(
-            rec.name
-            for rec, _ in candidates
-            if getattr(rec, "platform_independent", False)
-        )
+        plat = _proved.current_platform(run.leg if run is not None else "", root=root)
         primary, branch_rows, why = _proved.lookup_proved_rows_for_decision(
             root,
             run=run,
             platform=plat,
-            platform_independent_steps=pi_steps,
+            step_variants={rec.name: rec.variants for rec, _ in candidates},
         )
         if not primary and not branch_rows:
             if why and run is not None:
@@ -1154,7 +1149,7 @@ def check(
     role: Annotated[
         str,
         doc(
-            "filter gate steps by role: 'static' (platform-independent)"
+            "filter gate steps by role: 'base' (the steps that vary over nothing)"
             " or 'test' (platform-dependent)"
         ),
     ] = "",
@@ -1562,6 +1557,65 @@ def fix_files(paths: tuple[str, ...], *, safe: bool = True) -> None:
     _check_files(paths, fix=True, safe=safe, trigger="", judge=False)
 
 
+def _check_base(
+    root: Path, run: RunContext, shard: Shard, *, full: bool, trigger: str
+) -> None:
+    """Run a base leg's share of the steps whose verdict is the same everywhere.
+
+    The run's plan names the steps of each shard and the units the record
+    already proves. Whole steps are split, never a step's files, so the
+    walk itself runs as one shard of one and the shard's record names
+    steps. The plan can be unreadable on one shard alone; that shard then
+    runs every base step, so no step of the run goes unjudged, and its
+    record says it ran one share of a whole it does not know, which the
+    gate job refuses to fold.
+    """
+    from livery.workshop import _proved, _scope
+    from livery.workshop._plan import read_run_plan
+    from livery.workshop._shard import checkout_time, files_digest, leave_shard
+
+    context = _context(
+        root=root if (root / "workshop.toml").is_file() else None, trigger=trigger
+    )
+    plan, why = read_run_plan(
+        root, run.run_id, expected_tree=_proved.head_tree_id(root)
+    )
+    dry = footman.dry_run()
+    if not dry:
+        _scope.write_marker(root, _scope.FULL, leg=run.leg)
+    if plan is None or len(plan.base) != shard.count:
+        reason = why or f"the plan has {len(plan.base) if plan else 0} base leg(s)"
+        print(f"  {BASE_LEG}: every step runs here ({reason})")
+        walk(context, record_proved=True, role=BASE_LEG)
+        return
+    mine = plan.base[shard.index - 1].steps
+    if shard != ONE and not dry:
+        leave_shard(
+            root,
+            shard=shard,
+            digest=files_digest(name for one in plan.base for name in one.steps),
+            items=mine,
+            rows=(),
+            before=checkout_time(root),
+            attempt=run.attempt,
+        )
+    if not mine:
+        say_skipped(f"{BASE_LEG}: the plan leaves no step to this leg")
+        return
+    fresh = (
+        full
+        or _current_trigger() in ("audit", "scheduled")
+        or (run.event == "workflow_dispatch")
+    )
+    walk(
+        context,
+        only=frozenset(mine),
+        skip_units=frozenset() if fresh else frozenset(plan.base_skip_units),
+        record_proved=True,
+        role=BASE_LEG,
+    )
+
+
 def _run_check(
     full: bool,
     fix: bool,
@@ -1598,6 +1652,9 @@ def _run_check(
     if root_for_ci is not None and run is not None and not dry:
         _leave_empty_share(root_for_ci, shard, attempt=run.attempt)
     eff_role = _effective_role(role)
+    if eff_role == BASE_LEG and root_for_ci is not None and run is not None:
+        _check_base(root_for_ci, run, shard, full=full, trigger=trigger)
+        return
     # Audit and manual dispatch pay the whole gate: the proved record is set
     # aside so an audit or explicit dispatch proves the checkout fresh.
     scheduled = _current_trigger() in ("audit", "scheduled")
@@ -1632,24 +1689,6 @@ def _run_check(
                     trigger=trigger,
                     shard=shard,
                 )
-                if eff_role == "static":
-                    s_skip = frozenset(run_plan.static_skip_units)
-                    s_cands = _candidate_units(ctx_all, role="static")
-                    if s_cands and all(
-                        _proved.unit_id(rec.name, tgt) in s_skip for rec, tgt in s_cands
-                    ):
-                        say_skipped(
-                            f"proved: all {len(s_cands)} static unit(s) proved"
-                            " green (from RunPlan); skipping static"
-                        )
-                        return
-                    walk(
-                        ctx_all,
-                        skip_units=s_skip,
-                        record_proved=True,
-                        role=eff_role,
-                    )
-                    return
                 base_leg = platform_leg(run.leg) if run.leg else ""
                 leg_plan = run_plan.legs.get(base_leg)
                 if leg_plan is not None:

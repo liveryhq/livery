@@ -576,14 +576,14 @@ def test_astro_steps_declare_source_inputs_for_targeted_runs(
 def test_astro_steps_declare_platform_independence_and_node_tool(
     registered: tuple[StepRecord, ...],
 ) -> None:
-    """Astro check/build are platform-independent and Node steps declare ``node``."""
+    """Astro check/build vary over nothing and Node steps declare ``node``."""
     by_name = {record.name: record for record in registered}
     for step_name in ("sync.astro", "typecheck.astro", "build.astro"):
         assert by_name[step_name].tools == ("node",)
     assert by_name["lint.astro-links"].tools == ()
-    assert by_name["sync.astro"].platform_independent is False
+    assert by_name["sync.astro"].variants == ("os", "python")
     for step_name in ("typecheck.astro", "build.astro", "lint.astro-links"):
-        assert by_name[step_name].platform_independent is True
+        assert by_name[step_name].variants == ()
 
 
 def test_manifest_edges_extracts_file_workspace_and_semver_deps(

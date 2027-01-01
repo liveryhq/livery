@@ -67,7 +67,7 @@ def test_a_row_naming_two_jobs_of_one_prefix_fails_naming_them(
         work,
         {
             "plan": {},
-            "static": {},
+            "base": {},
             JOB: {},
             "test (macos-latest, 3.14)": {},
             "gate": {},
@@ -79,7 +79,7 @@ def test_a_row_naming_two_jobs_of_one_prefix_fails_naming_them(
     message = str(caught.value)
     assert "2 job(s)" in message and "macos" in message and "gate" in message
     assert facts.job("plan").job == "plan"
-    assert facts.job("static").job == "static"
+    assert facts.job("base").job == "base"
     with pytest.raises(_FAILURES):
         facts.job("docs")
 
@@ -190,11 +190,11 @@ def test_a_folded_row_answers_for_the_platform_past_the_shards_forge_rows(
         work,
         {
             "plan": {"conclusion": "success"},
-            "static": {
+            "base": {
                 "scope": {
                     "scope": "affected",
                     "packages": ["packages/loop-echo"],
-                    "leg": "static",
+                    "leg": "base",
                 },
                 "conclusion": "success",
             },
@@ -206,7 +206,7 @@ def test_a_folded_row_answers_for_the_platform_past_the_shards_forge_rows(
     )
     facts = _e2e_rows.run_facts(work, "77")
     assert facts.shard_jobs == (SHARD1, SHARD2)
-    assert set(facts.jobs) == {"plan", "static", JOB, "gate"}
+    assert set(facts.jobs) == {"plan", "base", JOB, "gate"}
     leg = facts.job("test")
     assert leg.leg == LEG and leg.scope == "affected" and leg.shard == ""
     assert leg.fold is not None
@@ -216,7 +216,7 @@ def test_a_folded_row_answers_for_the_platform_past_the_shards_forge_rows(
         ("1of2", f"{LEG}-1of2", SHARD1, 2),
         ("2of2", f"{LEG}-2of2", SHARD2, 1),
     ]
-    assert facts.job("static").leg == "static"
+    assert facts.job("base").leg == "base"
     # A job that ran as one shard of one carries no fold.
     assert facts.job("gate").fold is None and facts.job("gate").shard == ""
 
@@ -389,7 +389,7 @@ def test_promoted_main_legs_lists_proved_and_coverage_refs_and_refuses_unreadabl
         sha=sha,
         branch="main",
     )
-    assert _proved.write_observations(work, [obs], base="main", leg="static") == ""
+    assert _proved.write_observations(work, [obs], base="main", leg="base") == ""
     assert _proved.write_observations(work, [obs], base="main", leg=LEG) == ""
     cov_series = _e2e_rows.COVERAGE_RECORD.series("main", LEG)
     assert (
@@ -409,7 +409,7 @@ def test_promoted_main_legs_lists_proved_and_coverage_refs_and_refuses_unreadabl
         == ""
     )
     leg_slug = git.slug(LEG)
-    assert _e2e_rows.promoted_main_legs(work) == (("static", leg_slug), (leg_slug,))
+    assert _e2e_rows.promoted_main_legs(work) == (("base", leg_slug), (leg_slug,))
     subprocess.run(
         ["git", "remote", "set-url", "origin", str(tmp_path / "gone.git")],
         cwd=work,

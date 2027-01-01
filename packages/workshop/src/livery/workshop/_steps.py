@@ -55,6 +55,7 @@ from livery.workshop._fragment_engine import (
     normalize_step_fragments,
     verify_step_fragments,
 )
+from livery.workshop._variants import DEFAULT as DEFAULT_VARIANTS
 
 if TYPE_CHECKING:
     from livery.workshop._categories import CategoryRule
@@ -164,10 +165,11 @@ class StepRecord:
             on its package's upstream workspace dependencies. True by
             default; single-package formatters and AST linters that
             never inspect upstream packages declare False.
-        platform_independent: Whether the step produces the same verdict
-            on every OS. False by default; when True, CI runs the step
-            on the primary runner alone and desks on any OS reuse those
-            proved rows.
+        variants: The dimensions the step's verdict varies over
+            (livery.workshop._variants): ``os`` and ``python`` by
+            default, and none for a step that says the same everywhere.
+            CI runs the step once per combination its legs have, and a
+            proof counts wherever those dimensions agree.
         inputs: The files a workspace step reads, so a run judges it
             only when one of them, or what widens it, changed, and then
             only the changed ones when it judges per file
@@ -267,7 +269,7 @@ class StepRecord:
     outputs: tuple[str, ...] = ()
     reads_dependencies: bool = True
     dependency_surface: str = "source"
-    platform_independent: bool = False
+    variants: tuple[str, ...] = DEFAULT_VARIANTS
     before_venv: bool = False
     units: Any = None
 
@@ -2098,28 +2100,27 @@ def on_this_shard(names: tuple[str, ...], ctx: PhaseContext) -> tuple[str, ...]:
 
 
 def on_this_runner(names: tuple[str, ...], ctx: PhaseContext) -> tuple[str, ...]:
-    """*names* less ``platform-independent`` steps left to CI's primary runner.
+    """*names* less the steps another leg of the CI run runs.
 
-    Outside CI, and on CI's primary runner (the first active runner in
-    ``[ci] runners``), every step stays and nothing is said. On any other
-    CI runner (for example macOS or Windows when Linux is primary), steps
-    declaring ``platform-independent = true`` are left out and named.
+    Away from CI every step stays and nothing is said. In CI a step
+    runs on the first leg that has its combination of ``variants``
+    values, so one that varies over nothing runs on the primary runner
+    alone; a step left to another leg is named with that leg's runner.
     """
     from livery.workshop._ci_context import run_context
-    from livery.workshop._runners import runs_platform_independent_on_leg
+    from livery.workshop._variants import leg_share
 
     run = run_context()
     if run is None:
         return names
-    runs_here, primary = runs_platform_independent_on_leg(ctx.root, run=run)
-    if runs_here:
-        return names
+    share = leg_share(ctx.root, run=run)
     kept: list[str] = []
     for name in names:
-        if not _STEPS[name].platform_independent:
+        owner = share.owner(_STEPS[name].variants)
+        if owner is None or owner == share.leg:
             kept.append(name)
             continue
-        print(f"  {name}: left to {primary} (platform-independent)")
+        print(f"  {name}: left to {owner.runner} {owner.python}")
     return tuple(kept)
 
 
@@ -2856,7 +2857,7 @@ def _register_builtin() -> None:
                 ),
                 widen=_drift_widen,
             ),
-            platform_independent=True,
+            variants=(),
         ),
         StepRecord(
             "check",
@@ -2864,7 +2865,7 @@ def _register_builtin() -> None:
             provenance_run,
             fix=provenance_fix,
             inputs=Inputs(reads=(InputEntry(channel="extension-content"),)),
-            platform_independent=True,
+            variants=(),
         ),
         StepRecord(
             "check",
@@ -2883,7 +2884,7 @@ def _register_builtin() -> None:
                 ),
                 per_file=False,
             ),
-            platform_independent=True,
+            variants=(),
         ),
         StepRecord(
             "graph",
@@ -2891,7 +2892,7 @@ def _register_builtin() -> None:
             graph_run,
             fix=graph_fix,
             inputs=Inputs(reads=(InputEntry(set="graph"),), per_file=False),
-            platform_independent=True,
+            variants=(),
         ),
         # The base's rules over the sources, one step each; the sibling
         # step's fix is the one rewrite among them.
@@ -2910,7 +2911,7 @@ def _register_builtin() -> None:
                     ),
                     widens=(InputEntry(set="graph"),),
                 ),
-                platform_independent=True,
+                variants=(),
             )
             for step in RULES
         ),

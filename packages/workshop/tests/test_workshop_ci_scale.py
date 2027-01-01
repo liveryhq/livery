@@ -152,7 +152,7 @@ def test_generated_github_ci_emits_blob_filter_and_control_plane_skip_native(
     rendered = generate(root)
     doc: dict[str, Any] = yaml.safe_load(rendered[".github/workflows/ci.yml"])
 
-    for full_job in ("plan", "static", "test", "gate"):
+    for full_job in ("plan", "legs", "gate"):
         checkout = next(
             s
             for s in doc["jobs"][full_job]["steps"]
@@ -172,7 +172,7 @@ def test_generated_github_ci_emits_blob_filter_and_control_plane_skip_native(
     assert "filter" not in gov_checkout["with"]
 
     # No job archives uv-cache across runs.
-    for job_name in ("plan", "static", "test", "gate"):
+    for job_name in ("plan", "legs", "gate"):
         steps = doc["jobs"][job_name]["steps"]
         assert not any(
             str(s.get("uses", "")).startswith("actions/cache@")
@@ -180,8 +180,8 @@ def test_generated_github_ci_emits_blob_filter_and_control_plane_skip_native(
             for s in steps
         ), job_name
 
-    # Control-plane jobs skip native builds; test legs pass matrix.skip_native_sync.
-    for no_native_job in ("plan", "static", "gate"):
+    # Control-plane jobs skip native builds; each leg passes matrix.skip_native_sync.
+    for no_native_job in ("plan", "gate"):
         enter = next(
             s
             for s in doc["jobs"][no_native_job]["steps"]
@@ -191,7 +191,7 @@ def test_generated_github_ci_emits_blob_filter_and_control_plane_skip_native(
 
     check_enter = next(
         s
-        for s in doc["jobs"]["test"]["steps"]
+        for s in doc["jobs"]["legs"]["steps"]
         if s.get("name") == "Enter the workspace"
     )
     assert (

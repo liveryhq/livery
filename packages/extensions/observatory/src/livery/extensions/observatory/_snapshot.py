@@ -837,6 +837,31 @@ def _extract_simple_job(jobs: Mapping[str, Any], key: str) -> dict[str, Any] | N
     }
 
 
+def _extract_base_leg(jobs: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Sum the legs of the steps whose verdict is the same everywhere.
+
+    The legs run side by side, so the slowest one gives the wall time and
+    the steps shown, and one that did not pass gives the conclusion. A row
+    the gate job folded stands beside its legs' rows and is left out.
+    """
+    names = sorted(name for name in jobs if name.startswith("base ("))
+    found = [_extract_simple_job(jobs, name) for name in names or ("base",)]
+    legs = [leg for leg in found if leg is not None]
+    live = [leg for leg in legs if leg["vms"]]
+    if not live:
+        return legs[0] if legs else None
+    slowest = max(live, key=lambda leg: int(leg["wall_ms"]))
+    return {
+        **slowest,
+        "conclusion": next(
+            (leg["conclusion"] for leg in live if leg["conclusion"] != "success"),
+            "success",
+        ),
+        "vms": len(live),
+        "queued_ms": max(int(leg["queued_ms"]) for leg in live),
+    }
+
+
 def _transform_metrics_row(
     row: Mapping[str, Any],
     *,
@@ -881,14 +906,14 @@ def _transform_metrics_row(
         members = [pr_num]
 
     plan_leg = _extract_simple_job(jobs, "plan")
-    static_leg = _extract_simple_job(jobs, "static")
+    base_leg = _extract_base_leg(jobs)
     gate_leg = _extract_simple_job(jobs, "gate")
     ubu_leg = _extract_os_leg(jobs, "ubuntu")
     mac_leg = _extract_os_leg(jobs, "macos")
     win_leg = _extract_os_leg(jobs, "windows")
 
     leg_candidates = [
-        ("static", static_leg),
+        ("base", base_leg),
         ("ubuntu", ubu_leg),
         ("macos", mac_leg),
         ("windows", win_leg),
@@ -902,7 +927,7 @@ def _transform_metrics_row(
 
     pr_vms = sum(
         int(lg.get("vms") or 0)
-        for lg in (plan_leg, static_leg, ubu_leg, mac_leg, win_leg, gate_leg)
+        for lg in (plan_leg, base_leg, ubu_leg, mac_leg, win_leg, gate_leg)
         if lg is not None
     )
     queue_vms = 1 if (has_queue and not is_red) else 0
@@ -918,7 +943,7 @@ def _transform_metrics_row(
     # Compute whole-minute rounded runner billing & baseline comparison
     l_min = sum(
         ceil_minutes(lg.get("wall_ms", 0))
-        for lg in (plan_leg, static_leg, ubu_leg, gate_leg)
+        for lg in (plan_leg, base_leg, ubu_leg, gate_leg)
         if lg is not None and lg.get("vms", 0) > 0
     ) + (1 if queue_vms else 0)
     m_min = (
@@ -1036,7 +1061,7 @@ def _transform_metrics_row(
             "critical_leg": critical_leg,
             "trace_count": pr_vms,
             "plan": plan_leg,
-            "static": static_leg,
+            "base": base_leg,
             "ubuntu": ubu_leg,
             "macos": mac_leg,
             "windows": win_leg,
@@ -1108,7 +1133,7 @@ def _trace_leg_sort_key(leg: str) -> tuple[int, str]:
     low = leg.lower()
     if low == "plan":
         return (0, low)
-    if low == "static":
+    if low.startswith("base"):
         return (1, low)
     if low.startswith("test"):
         return (2, low)

@@ -581,7 +581,7 @@ def test_ci_generate_tool_subsets_watch_paths_and_custom_docs_workflow(
         ("ruff",),
         "",
     )
-    assert _ci_generate.static_tool_subset(None) == ("none", (), "")
+    assert _ci_generate.base_tool_subset(None) == ("none", (), "")
     assert _ci_generate.leg_tool_subset(None, ("packages/a",)) == ((), True)
 
     # _isolated_args, _publishes_index_for, _isolated_commands with root=None
@@ -692,7 +692,8 @@ def test_ci_generate_tool_subsets_watch_paths_and_custom_docs_workflow(
     )
     assert ".gitea/workflows/custom.yml" in norm_paths
 
-    # Standalone docs job when docs_job has custom apt installs (collapsed & dynamic)
+    # A docs build that needs system packages installs them on the leg that
+    # builds it, in the collapsed form and behind the matrix flag alike.
     everything = _triggers.emitted_triggers(tmp_path)
     docs_with_apt = Job(
         name="docs",
@@ -701,6 +702,8 @@ def test_ci_generate_tool_subsets_watch_paths_and_custom_docs_workflow(
         note="Custom docs with graphviz.",
     )
     import dataclasses
+
+    from livery.ci import Eq, MatrixRef
 
     patched_triggers = tuple(
         dataclasses.replace(t, jobs=(*t.jobs, docs_with_apt))
@@ -715,7 +718,11 @@ def test_ci_generate_tool_subsets_watch_paths_and_custom_docs_workflow(
         facts_single, "fm", patched_triggers, host_kind="github-actions", header=""
     )
     ci_collapsed = next(w for w in spec_collapsed.workflows if w.filename == "ci.yml")
-    assert any(j.name == "docs" for j in ci_collapsed.jobs)
+    assert [job.name for job in ci_collapsed.jobs] == ["test", "gate"]
+    docs_names = ["Install system packages", "Restore docs cache", "Docs check"]
+    found = {getattr(step, "name", None): step for step in ci_collapsed.jobs[0].steps}
+    assert [name for name in found if name in docs_names] == docs_names
+    assert "graphviz" in getattr(found[docs_names[0]], "run", "")
 
     facts_multi = dict(facts_single)
     facts_multi["runners"] = ["ubuntu-latest", "macos-latest"]
@@ -724,7 +731,12 @@ def test_ci_generate_tool_subsets_watch_paths_and_custom_docs_workflow(
         facts_multi, "fm", patched_triggers, host_kind="github-actions", header=""
     )
     ci_dynamic = next(w for w in spec_dynamic.workflows if w.filename == "ci.yml")
-    assert any(j.name == "docs" for j in ci_dynamic.jobs)
+    assert [job.name for job in ci_dynamic.jobs] == ["plan", "legs", "gate"]
+    found = {getattr(step, "name", None): step for step in ci_dynamic.jobs[1].steps}
+    assert [name for name in found if name in docs_names] == docs_names
+    building = Eq(MatrixRef("builds_docs"), "1")
+    for name in docs_names:
+        assert getattr(found[name], "condition", None) == building
 
     # retired_files picking up generated .gitlab-ci.yml
     gl_file = tmp_path / ".gitlab-ci.yml"
@@ -1135,15 +1147,17 @@ def test_legs_queue_batch_verification_and_promote_main_never(
     main_run = RunContext(
         forge="github", run_id="100", event="push", ref="refs/heads/main", head_sha="s1"
     )
-    assert _plan._promote_main_never(
-        tmp_path, run=main_run, store=fake_store, record=True
-    ) == (False, True, True)
+    assert _plan._promote_main_never(tmp_path, run=main_run, store=fake_store) == (
+        False,
+        member,
+        True,
+    )
 
     monkeypatch.setattr(_plan, "head_tree_id", lambda _r: "t3")
     tip_store["t3"] = (pr_direct, "")
     assert _plan._promote_main_never(
-        tmp_path, run=main_run, store=fake_store, record=False, read_only=True
-    ) == (False, False, False)
+        tmp_path, run=main_run, store=fake_store, read_only=True
+    ) == (False, None, False)
 
 
 def test_credentials_and_doctor_helpers(
@@ -1416,11 +1430,12 @@ def test_single_shard_planned_leg_honors_pinned_scope_across_image_versions(
 
     seen_exact: list[bool] = []
     monkeypatch.setattr(_quality, "_context", lambda **_kw: object())
-    monkeypatch.setattr(_quality, "_candidate_units", lambda _ctx: [(object(), "p")])
+    step = SimpleNamespace(name="test.pytest", variants=("os", "python"))
+    monkeypatch.setattr(_quality, "_candidate_units", lambda _ctx: [(step, "p")])
     monkeypatch.setattr(
         _proved,
         "current_platform",
-        lambda _leg="": _proved.Platform("macos-latest", "img-a", "3.14"),
+        lambda _leg="", **_: _proved.Platform("macos-latest", "img-a", "3.14"),
     )
     monkeypatch.setattr(
         _proved,
@@ -1445,10 +1460,10 @@ def test_single_shard_planned_leg_honors_pinned_scope_across_image_versions(
     assert seen_exact == [False, True]
 
 
-def test_verdict_accepts_folded_docs_inside_static_when_no_standalone_docs_job(
+def test_the_verdict_reads_the_docs_build_as_a_step_of_a_leg(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    """ci.verdict drops 'docs' from needs when ci.yml folded docs into static."""
+    """ci.verdict asks for no docs job, since a leg builds the docs."""
     from workshop_installed import skip_unless_installed
 
     skip_unless_installed("docs")
@@ -1474,7 +1489,7 @@ def test_verdict_accepts_folded_docs_inside_static_when_no_standalone_docs_job(
     )
     jobs = (
         ForgeJob(id=1, name="plan", status="completed", conclusion="success"),
-        ForgeJob(id=2, name="static", status="completed", conclusion="success"),
+        ForgeJob(id=2, name="base", status="completed", conclusion="success"),
         ForgeJob(
             id=3,
             name="test (ubuntu-latest, 3.14)",
@@ -1491,7 +1506,7 @@ def test_verdict_accepts_folded_docs_inside_static_when_no_standalone_docs_job(
     )
     assert (
         _ci_tasks.verdict_flow(
-            repo, needs=("static", "test", "docs"), job="gate", root=tmp_path
+            repo, needs=("base", "test", "docs"), job="gate", root=tmp_path
         )
         == []
     )

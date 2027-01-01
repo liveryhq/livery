@@ -77,7 +77,7 @@ main = "livery.extensions.astro._steps:typecheck"
 scope = "package"
 extensions = ["astro"]
 tools = ["node"]
-platform-independent = true
+variants = []
 
 [phases.typecheck.astro.inputs]
 reads = [{ category = "source" }]
@@ -91,7 +91,7 @@ main = "livery.extensions.astro._steps:build"
 isolated = false
 after = ["typecheck.astro"]
 tools = ["node"]
-platform-independent = true
+variants = []
 provides = { "astro-site" = "path" }
 
 [phases.build.astro.inputs]
@@ -103,7 +103,7 @@ main = "livery.extensions.astro._steps:lint_links"
 scope = "package"
 extensions = ["astro"]
 after = ["build.astro"]
-platform-independent = true
+variants = []
 
 [phases.lint.astro-links.inputs]
 reads = [{ category = "source" }]

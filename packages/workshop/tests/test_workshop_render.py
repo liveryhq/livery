@@ -102,36 +102,32 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     assert triggers["push"] == {"branches": ["main"]}
     assert triggers["pull_request"] == {"types": ["opened", "synchronize", "reopened"]}
     jobs = doc["jobs"]
-    # Primitive 1: dynamic plan -> [static (+folded docs), test] -> gate on
-    # both GitHub Actions and Gitea Actions (>= 28.0 native fromJSON).
+    # Primitive 1: plan -> legs -> gate on both GitHub Actions and Gitea
+    # Actions (>= 28.0 native fromJSON); the docs build is a step of a leg.
     # Govern, release, pages, and warm-cache are compiled as standalone
     # workflows rather than bloating ci.yml.
-    assert list(jobs) == ["plan", "static", "test", "gate"]
+    assert list(jobs) == ["plan", "legs", "gate"]
     assert _calls(jobs["plan"]) == [
         'ci.plan --trigger=pull-request --output="$GITHUB_OUTPUT"'
     ]
-    assert "ci.run --trigger=pull-request --job=static" in _calls(jobs["static"])
-    assert "ci.run --trigger=pull-request --job=docs" in _calls(jobs["static"])
-    assert _calls(jobs["test"]) == [
-        'ci.run --trigger=pull-request --job=test --os="$WORKSHOP_LEG_OS"'
-        ' --python="$WORKSHOP_LEG_PY"'
-        ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
+    assert _calls(jobs["legs"]) == [
+        "ci.run --trigger=pull-request $WORKSHOP_LEG_CALL",
+        "ci.run --trigger=pull-request --job=docs",
     ]
     assert _calls(jobs["gate"]) == ["ci.run --trigger=pull-request --job=gate"]
     assert {name: _needs_list(job) for name, job in jobs.items()} == {
         "plan": [],
-        "static": ["plan"],
-        "test": ["plan"],
-        "gate": ["plan", "static", "test"],
+        "legs": ["plan"],
+        "gate": ["plan", "legs"],
     }
-    assert jobs["test"]["strategy"]["matrix"] == (
+    assert jobs["legs"]["strategy"]["matrix"] == (
         "${{ fromJSON(needs.plan.outputs.matrix) }}"
     )
-    assert jobs["test"]["runs-on"] == "${{ matrix.runs_on }}"
-    for name in ("plan", "static", "gate"):
+    assert jobs["legs"]["runs-on"] == "${{ matrix.runs_on }}"
+    for name in ("plan", "gate"):
         assert jobs[name]["runs-on"] == "ubuntu-latest", name
-    # Read-only plan, static, test carry zero secrets; gate uses default token only.
-    for name in ("plan", "static", "test", "gate"):
+    # Read-only plan and legs carry zero secrets; gate uses default token only.
+    for name in ("plan", "legs", "gate"):
         assert _secrets(jobs[name]) == set(), name
 
     # Standalone govern.yml runs Tier-1 isolated govern with narrow path filters.
@@ -157,7 +153,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     else:
         assert ".gitea/workflows/warm-cache.yml" not in rendered
 
-    # Ephemeral artifacts: plan uploads plan-meta; static and test upload
+    # Ephemeral artifacts: plan uploads plan-meta; each leg uploads its
     # run-legs-* always with 1-day retention; gate downloads both.
     uploads = [
         (name, step)
@@ -167,13 +163,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     ]
     assert [(n, s.get("if", ""), s["with"]["name"]) for n, s in uploads] == [
         ("plan", "always()", "plan-meta"),
-        ("static", "always()", "run-legs-static"),
-        (
-            "test",
-            "always()",
-            "run-legs-${{ matrix.os }}-${{ matrix.python }}"
-            "-${{ (matrix.shard || '1of1') }}",
-        ),
+        ("legs", "always()", "run-legs-${{ matrix.id }}"),
     ]
     for _, step in uploads:
         assert step["with"]["retention-days"] == 1
@@ -188,8 +178,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         (n, s["with"].get("name") or s["with"].get("pattern"), s["with"]["path"])
         for n, s in downloads
     ] == [
-        ("static", "plan-meta", ".workshop/plan-meta"),
-        ("test", "plan-meta", ".workshop/plan-meta"),
+        ("legs", "plan-meta", ".workshop/plan-meta"),
         ("gate", "plan-meta", ".workshop/plan-meta"),
         ("gate", "run-legs-*", ".workshop/run-legs"),
     ]
@@ -211,8 +200,7 @@ def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
     # ci.yml: every job declares least-privilege permissions; zero actions: write.
     ci_jobs = _doc(rendered[".github/workflows/ci.yml"])["jobs"]
     assert ci_jobs["plan"]["permissions"] == {"contents": "read"}
-    assert ci_jobs["static"]["permissions"] == {"contents": "read"}
-    assert ci_jobs["test"]["permissions"] == {"contents": "read"}
+    assert ci_jobs["legs"]["permissions"] == {"contents": "read"}
     assert ci_jobs["gate"]["permissions"] == {"contents": "write"}
     for name, job in ci_jobs.items():
         assert "actions" not in str(job.get("permissions")), name
@@ -250,7 +238,7 @@ def test_the_gitea_gate_carries_no_grant_and_runs_on_the_first_runner(
     for name, job in doc["jobs"].items():
         assert "permissions" not in job, name
         assert "environment" not in job, name
-    assert doc["jobs"]["static"]["runs-on"] == "ubuntu-latest"
+    assert doc["jobs"]["gate"]["runs-on"] == "ubuntu-latest"
 
 
 # --- the periodic workflows (audit & maintenance) -----------------------------
@@ -748,21 +736,19 @@ def test_a_shard_count_renders_the_check_matrix_as_include_entries_in_order(
     )
     text = generate(root)[f".{kind}/workflows/ci.yml"]
     jobs = _doc(text)["jobs"]
-    # Sharded multi-runner workspace compiles to plan -> [static, test] -> gate
-    # passing per-leg shard, tool subset, and native-sync flags through matrix.
-    assert list(jobs) == ["plan", "static", "test", "gate"]
-    assert _needs_list(jobs["test"]) == ["plan"]
-    assert jobs["test"]["strategy"] == {
+    # Sharded multi-runner workspace compiles to plan -> legs -> gate passing
+    # per-leg call, tool subset, and native-sync flags through the matrix.
+    assert list(jobs) == ["plan", "legs", "gate"]
+    assert _needs_list(jobs["legs"]) == ["plan"]
+    assert jobs["legs"]["strategy"] == {
         "fail-fast": False,
         "matrix": "${{ fromJSON(needs.plan.outputs.matrix) }}",
     }
-    assert jobs["test"]["runs-on"] == "${{ matrix.runs_on }}"
-    assert _calls(jobs["test"]) == [
-        'ci.run --trigger=pull-request --job=test --os="$WORKSHOP_LEG_OS"'
-        ' --python="$WORKSHOP_LEG_PY"'
-        ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
-    ]
-    assert "test" in _needs_list(jobs["gate"])
+    assert jobs["legs"]["runs-on"] == "${{ matrix.runs_on }}"
+    assert _calls(jobs["legs"])[0] == (
+        "ci.run --trigger=pull-request $WORKSHOP_LEG_CALL"
+    )
+    assert "legs" in _needs_list(jobs["gate"])
 
 
 def test_the_gitlab_check_job_runs_the_first_runners_shards_as_a_parallel_matrix(
@@ -798,22 +784,19 @@ def test_check_uploads_ephemeral_run_legs_artifact_without_write_permission(
         'shards = { "macos-latest" = 2 }\n',
     )
     jobs = _doc(generate(root)[f".{kind}/workflows/ci.yml"])["jobs"]
-    test_job = jobs["test"]
+    legs = jobs["legs"]
     if kind == "github":
-        assert test_job["permissions"] == {"contents": "read"}
+        assert legs["permissions"] == {"contents": "read"}
     else:
-        assert "permissions" not in test_job
+        assert "permissions" not in legs
     uploads = [
-        step for step in test_job["steps"] if "upload-artifact" in str(step.get("uses"))
+        step for step in legs["steps"] if "upload-artifact" in str(step.get("uses"))
     ]
     assert len(uploads) == 1
     upload = uploads[0]
     assert upload["if"] == "always()"
     assert upload["with"] == {
-        "name": (
-            "run-legs-${{ matrix.os }}-${{ matrix.python }}"
-            "-${{ (matrix.shard || '1of1') }}"
-        ),
+        "name": "run-legs-${{ matrix.id }}",
         "path": ".workshop/run-legs",
         "if-no-files-found": "ignore",
         "include-hidden-files": True,
@@ -972,4 +955,4 @@ def test_sharded_workspace_with_affected_legs_and_selection_off_renders_dynamic_
     assert _calls(jobs["plan"]) == [
         'ci.plan --trigger=pull-request --output="$GITHUB_OUTPUT"'
     ]
-    assert "needs.plan.outputs.run_test == 'true'" in jobs["test"]["if"]
+    assert jobs["legs"]["if"] == "needs.plan.outputs.legs == 'true'"

@@ -282,7 +282,7 @@ def test_step_refuses_neutral_package_violations_in_src_tests_and_manifest(
     try:
         _steps.restore(_steps.snapshot(initial=True))
         assert register_declared("python", declared.additions)
-        assert _steps.step_for("lint.platform-scoping").platform_independent is True
+        assert _steps.step_for("lint.platform-scoping").variants == ()
         ctx = PhaseContext(root=root, packages=packages, step="lint.platform-scoping")
         with pytest.raises(Failed, match="platform-scoping rule") as exc_info:
             _platform_scoping.platform_scoping(ctx)

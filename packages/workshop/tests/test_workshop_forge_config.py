@@ -538,7 +538,7 @@ def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> Non
     import yaml
 
     parsed_ci = yaml.safe_load(ci_yml)
-    for job_name in ("static", "test", "gate"):
+    for job_name in ("legs", "gate"):
         if job_name in parsed_ci["jobs"]:
             step_names = [s.get("name") for s in parsed_ci["jobs"][job_name]["steps"]]
             assert "Fetch workshop-config" in step_names, (
@@ -592,22 +592,25 @@ def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> Non
     assert "gitlab-ci-token:${CI_JOB_TOKEN}@" not in gitlab_files[".gitlab-ci.yml"]
 
     # Dynamic GitLab child pipeline jobs also fetch workshop-config.
-    from livery.workshop._plan import _emit_gitlab_child_pipeline
+    from livery.workshop import _plan
 
     child_path = tmp_path / "child.yml"
-    _emit_gitlab_child_pipeline(
+    _plan._emit_gitlab_child_pipeline(
         repo,
         child_path,
-        matrix={"include": [{"os": "linux", "python": "3.14"}]},
-        run_static=True,
-        run_docs=False,
-        run_test=True,
+        matrix=_plan._build_matrix(
+            (_plan.BaseShard(steps=("lint.ruff",)),),
+            {},
+            runners=("linux",),
+            versions=("3.14",),
+            labels={},
+        ),
         runner_labels={},
         primary_runner="linux",
         primary_py="3.14",
     )
     child_text = child_path.read_text("utf-8")
-    assert child_text.count("AUTHORIZATION: Basic ${_b64}") >= 3
+    assert child_text.count("AUTHORIZATION: Basic ${_b64}") >= 2
 
 
 # --- Core [ci] deploy = false skips deploy jobs with narrowing notice --------
