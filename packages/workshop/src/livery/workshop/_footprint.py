@@ -471,9 +471,7 @@ def tracked_repo_paths(root: Path) -> tuple[frozenset[str], frozenset[str]]:
         listed = git.index_paths(resolved)
     except git.GitError:
         return frozenset(), frozenset()
-    tracked_files = frozenset(
-        norm for raw in listed if (norm := clean_relpath(raw))
-    )
+    tracked_files = frozenset(norm for raw in listed if (norm := clean_relpath(raw)))
     tracked_dirs = _ancestor_dirs(tracked_files)
     if stamp is not None:
         if len(_TRACKED_CACHE) >= 64:
