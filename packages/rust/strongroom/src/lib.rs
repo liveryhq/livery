@@ -29,6 +29,7 @@ mod midx_store;
 mod nfc;
 mod objects;
 mod pack;
+mod pack_stage;
 mod policy;
 mod prolly;
 mod prolly_map;

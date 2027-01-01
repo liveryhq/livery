@@ -138,7 +138,7 @@ Depends on: Phase 1
 
 ### Phase 3: Chunks always go in packs
 
-Status: pending
+Status: implemented, not merged
 Depends on: Phase 2
 
 #### Deliverables
@@ -150,18 +150,49 @@ Depends on: Phase 2
   under `index/writers/` each time the staged bytes reach `policy.pack_target`, and commit
   moves the staged packs into `objects/pack/`. Reads inside the batch find staged objects
   in those files, and a dropped batch removes them.
+- The batch keeps the bytes of objects that were already stored up to the same limit, so
+  that storing a large file again does not fill memory either.
 - `compact` and `import_pack` keep chunks packed: neither writes a chunk as a loose file.
+- `compact` reads one pack at a time and writes each new pack when it is full, unless a
+  dictionary or deltas are asked for.
+- `crc32c` takes eight bytes per step, because it now covers all file data.
 - `spec/layout.md` and `spec/pack.md`: what is packed and what is loose.
 
 #### Acceptance
 
-- [ ] `fm -C=<worktree> test packages/rust/strongroom` exits 0 with tests that: store a
-      chunked file and count zero loose files, bound the staged bytes in memory by
-      `pack_target` plus one chunk with a counting allocator, drop a batch after a staged
-      pack and find nothing left, and fail a commit between two packs and recover.
-- [ ] `fm -C=<worktree> coverage.report packages/rust/strongroom` lists no uncovered line
+- [x] `fm -C=<worktree> test packages/rust/strongroom` exits 0 with tests that: store a
+      chunked file and count zero loose files, bound the heap with a counting allocator by
+      `pack_target` plus 3 MiB for storing and by two packs plus 3 MiB for compacting,
+      drop a batch after a staged pack and find nothing left, and fail a commit between
+      two packs and recover.
+- [x] `fm -C=<worktree> coverage.report packages/rust/strongroom` lists no uncovered line
       that this phase added or changed.
-- [ ] `fm -C=<worktree> check` exits 0.
+- [x] `fm -C=<worktree> check` exits 0.
+
+#### Audit
+
+2027-01-01, macOS arm64, worktree `feat/strongroom-chunking`:
+
+- `test.nextest` exits 0. `src/tests/staging.rs` has the tests for dropped, failed and
+  repeated commits, erasure, labels, imports and the heal of a loose chunk.
+  `tests/bounded_memory.rs` counts heap bytes with a 32 MiB file and 2 MiB packs.
+- A release build of the commit before this phase against this one, with 1 GiB that does
+  not compress and the default durability:
+
+  | | Before | After |
+  | --- | --- | --- |
+  | Store the file | 67 s | 12 to 13 s |
+  | Store it again | 75 to 104 s | 4 to 6 s |
+  | Peak heap while storing | 320 MiB | 69 MiB |
+  | Files in `objects/` | 11,860 | 34 |
+
+- With 512 MiB and durability `os`, the best of five alternating runs is 6.6 s before and
+  3.2 s after for storing, and 1.8 s and 1.9 s for a checkout. The machine was busy, and
+  single runs differ by a factor of three.
+- Compacting the 1 GiB store peaks at 135 MiB. It peaked at 3,085 MiB when chunks were in
+  packs and `compact` still loaded everything it rewrites.
+- `coverage.report` lists no line that this phase added or changed.
+- `fm check` exits 0.
 
 ## Temporary, replaced by
 
@@ -187,8 +218,19 @@ Depends on: Phase 2
 - **2027-01-01:** Coverage is judged on the lines a phase changes. The crate
   measures `99.5%` on macOS with Phase 1, every uncovered line is in a file that Phase 1
   leaves alone, and the floor judges the union of the CI legs.
+- **2027-01-01:** Phase 3 also changes `compact`. With file data in packs, loading every
+  rewritten object would take more memory than the store has data.
+- **2027-01-01:** A commit gives the files it moves the time of the commit. Compaction takes
+  the modification time of a pack for the time at which it was stored, and a batch can
+  have written it hours before.
+- **2027-01-01:** The space of single chunks comes back with `compact`. A sweep alone freed
+  the loose ones before. `spec/layout.md` states it.
 
 ## Open
 
 1. **Default sizes (Owner: Willem):** 16, 64 and 256 KiB come from before these fixes. A
    run over larger public files decides whether they stay, before the format is frozen.
+2. **Chunks fetched by themselves (Owner: Willem):** a read that misses one chunk fetches
+   it and stores it alone: a loose file above `pack_threshold`, otherwise a pack with one
+   object. Reading a large file from a source this way makes many small files until the
+   next `compact`. A fetch that knows its recipe can collect the chunks in a batch.

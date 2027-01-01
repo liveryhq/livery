@@ -48,6 +48,8 @@ mod input;
 #[cfg(feature = "fs")]
 mod lifecycle;
 #[cfg(feature = "fs")]
+mod staging;
+#[cfg(feature = "fs")]
 mod store;
 #[cfg(feature = "fs")]
 mod trees;

@@ -3166,3 +3166,33 @@ fn compression_pack_tier_http_and_tree_boundary_refusals() {
         "policy_denied"
     );
 }
+
+/// A step is linear in its 12 input bytes when every table is. Then it is right for every
+/// input if it is right for every single bit.
+#[test]
+fn eight_crc32c_bytes_at_once_equal_eight_single_steps() {
+    assert_eq!(&digest::make_crc32c_tables(), digest::CRC32C_TABLES);
+    for table in digest::CRC32C_TABLES {
+        for (i, value) in table.iter().enumerate() {
+            let bits = (0..8).filter(|bit| i >> bit & 1 == 1);
+            assert_eq!(*value, bits.fold(0, |sum, bit| sum ^ table[1 << bit]));
+        }
+    }
+    let single = |crc, word: [u8; 8]| word.into_iter().fold(crc, digest::crc32c_table_step);
+    for bit in 0..32 {
+        let crc = 1u32 << bit;
+        assert_eq!(digest::crc32c_word_step(crc, &[0; 8]), single(crc, [0; 8]));
+    }
+    for bit in 0..64 {
+        let word = (1u64 << bit).to_le_bytes();
+        assert_eq!(digest::crc32c_word_step(0, &word), single(0, word));
+    }
+
+    let data: Vec<u8> = (0..100u32).map(|i| (i * 37 % 251) as u8).collect();
+    for len in 0..data.len() {
+        let single = data[..len]
+            .iter()
+            .fold(u32::MAX, |crc, byte| digest::crc32c_table_step(crc, *byte));
+        assert_eq!(crc32c(&data[..len]), !single, "{len} bytes");
+    }
+}

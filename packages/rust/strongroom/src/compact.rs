@@ -17,8 +17,10 @@ use crate::digest::{DIGEST_SIZE, Digest, hex_encode};
 use crate::error::{Result, StoreError};
 use crate::objects::{KIND_HINT_STRUCTURED, ObjectEngine, is_staged_or_hidden};
 use crate::pack::{
-    MAX_PACK_REF_DEPTH, PackInputEntry, decode_idx, pack_read_entry_bounded, sanitize_delta_pairs,
+    MAX_PACK_REF_DEPTH, PackIndex, PackInputEntry, decode_idx, pack_read_entry_bounded,
+    sanitize_delta_pairs,
 };
+use crate::pack_stage::{PackStage, encode_entry};
 use crate::refs::RefEngine;
 #[cfg(feature = "fs")]
 use crate::sweep::file_mtime_ns;
@@ -33,9 +35,11 @@ pub const DEFAULT_DICT_SIZE: usize = 8192;
 
 /// Configuration options controlling [`Store::compact`](crate::Store::compact).
 ///
-/// A compaction keeps the plain bytes of every object it rewrites in memory. Packs of at
-/// least three quarters of the pack target that need no work are left alone, unless a
-/// dictionary or deltas are asked for.
+/// A compaction reads one pack at a time and keeps at most one new pack in memory. With
+/// `train_dict`, `auto_delta` or `delta_pairs` it keeps the plain bytes of every object it
+/// rewrites in memory instead. It then also rewrites full packs, which are those of at least
+/// three quarters of the pack target. Otherwise it leaves a full pack that needs no work
+/// alone.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct CompactOptions {
@@ -260,44 +264,55 @@ pub(crate) fn compact(
     type RewrittenPackRow = (String, String, Vec<([u8; DIGEST_SIZE], u64)>);
     let mut rewritten_packs: Vec<RewrittenPackRow> = Vec::new();
 
+    // 1. Decide from the indexes alone which packs are written again.
     let mut must_rewrite = false;
-    for ListedPack {
-        name: pack_name,
-        key: pack_key,
-        size: pack_size,
-        idx_bytes,
-    } in &pack_files
-    {
-        let idx = decode_idx(idx_bytes, alg)?;
+    let mut to_rewrite: Vec<(&ListedPack, PackIndex)> = Vec::new();
+    for pack in &pack_files {
+        let idx = decode_idx(&pack.idx_bytes, alg)?;
         let is_fresh =
-            raw_live.is_some() && pack_is_fresh(engine, pack_key, effective_cutoff_ns, started_ns);
+            raw_live.is_some() && pack_is_fresh(engine, &pack.key, effective_cutoff_ns, started_ns);
         let has_erased = idx.digests().iter().any(|d| engine.is_erased(d));
         let has_dead = has_erased
             || raw_live
                 .as_ref()
                 .is_some_and(|live| idx.digests().iter().any(|d| !live.contains(d)));
         let has_dup = idx.digests().iter().any(|d| seen_digests.contains(d));
+        seen_digests.extend(idx.digests().iter().copied());
 
         if (!has_erased && is_fresh)
-            || (allow_skip_full && *pack_size >= full_pack && !has_dead && !has_dup)
+            || (allow_skip_full && pack.size >= full_pack && !has_dead && !has_dup)
         {
-            kept_packs.insert(pack_name.clone());
-            kept_bytes += *pack_size + idx_bytes.len() as u64;
-            seen_digests.extend(idx.digests().iter().copied());
+            kept_packs.insert(pack.name.clone());
+            kept_bytes += pack.size + pack.idx_bytes.len() as u64;
             continue;
         }
+        must_rewrite |= has_dead || has_dup;
+        to_rewrite.push((pack, idx));
+    }
+    // One pack left with nothing to drop would come out as it is.
+    if allow_skip_full
+        && !must_rewrite
+        && let [(pack, _)] = to_rewrite.as_slice()
+    {
+        kept_bytes = bytes_before;
+        kept_packs.insert(pack.name.clone());
+        to_rewrite.clear();
+    }
 
-        let pack_data = match engine.tier().get(pack_key, None) {
+    // 2. Read them one at a time. Without a dictionary or deltas each object is encoded at
+    // once. Otherwise all of them stay in memory, because any of them can be a base.
+    let mut stage = PackStage::new(engine, &engine.random_hex_id(16));
+    let mut used_digests: BTreeSet<[u8; DIGEST_SIZE]> = BTreeSet::new();
+    for (pack, idx) in to_rewrite {
+        let pack_data = match engine.tier().get(&pack.key, None) {
             Ok(data) => data,
             // Another process compacted or swept it meanwhile, so what is still needed from
             // it is in a pack that this run does not touch.
             Err(StoreError::MissingObject { .. }) => continue,
             Err(other) => return Err(other),
         };
-        must_rewrite |= has_dead || has_dup;
         let mut omitted_in_this_pack = Vec::new();
         for row in idx.iter() {
-            seen_digests.insert(row.digest);
             if engine.is_erased(&row.digest) {
                 continue;
             }
@@ -319,7 +334,12 @@ pub(crate) fn compact(
                     .map_or(kh, |(rec, _)| rec.kind_hint())
             });
             *known = kh.max(*known);
-            if plains.contains_key(&row.digest) {
+            let hint = *known;
+            if plains.contains_key(&row.digest)
+                || stage
+                    .kind_hint(&row.digest)
+                    .is_some_and(|label| label >= hint)
+            {
                 continue;
             }
             let plain = pack_read_entry_bounded(
@@ -330,17 +350,16 @@ pub(crate) fn compact(
                 alg,
                 max_entry_bytes,
             )?;
-            plains.insert(row.digest, plain);
+            if allow_skip_full {
+                stage.add(encode_entry(policy, row.digest, &plain, hint)?)?;
+                used_digests.insert(row.digest);
+            } else {
+                plains.insert(row.digest, plain);
+            }
         }
-        rewritten_packs.push((pack_name.clone(), pack_key.clone(), omitted_in_this_pack));
+        rewritten_packs.push((pack.name.clone(), pack.key.clone(), omitted_in_this_pack));
     }
-
-    // One pack left with nothing to drop would come out as it is.
-    if allow_skip_full && !must_rewrite && rewritten_packs.len() == 1 {
-        let (name, _, _) = rewritten_packs.remove(0);
-        kept_bytes = bytes_before;
-        kept_packs.insert(name);
-    }
+    stage.finish()?;
 
     if rewritten_packs.is_empty() {
         return Ok(CompactReport {
@@ -361,7 +380,6 @@ pub(crate) fn compact(
     let sanitized_deltas = sanitize_delta_pairs(&present_delta_input, MAX_PACK_REF_DEPTH);
 
     let mut entries: Vec<PackInputEntry> = Vec::new();
-    let mut used_digests: BTreeSet<[u8; DIGEST_SIZE]> = BTreeSet::new();
     #[cfg(feature = "zstd")]
     let mut protected_bases: BTreeSet<[u8; DIGEST_SIZE]>;
     #[cfg(not(feature = "zstd"))]
@@ -657,14 +675,21 @@ pub(crate) fn compact(
             }
         }
 
+        // An erase since planning also concerns the packs that are already written.
+        stage.withdraw(policy, |d| engine.is_erased(d))?;
+        entries.extend(stage.take_pending());
         let live_entries: Vec<PackInputEntry> = entries
             .into_iter()
             .filter(|e| !engine.is_erased(e.digest()))
             .collect();
         // An erase since planning can have taken the base or the dictionary of an entry that
         // stays. Such an entry is stored whole instead.
-        let staying: BTreeSet<[u8; DIGEST_SIZE]> =
-            live_entries.iter().map(|e| *e.digest()).collect();
+        let staying: BTreeSet<[u8; DIGEST_SIZE]> = live_entries
+            .iter()
+            .map(PackInputEntry::digest)
+            .chain(stage.digests())
+            .copied()
+            .collect();
         let live_entries = live_entries
             .into_iter()
             .map(|e| match e.ref_digest() {
@@ -679,7 +704,8 @@ pub(crate) fn compact(
             })
             .collect::<Result<Vec<_>>>()?;
         let batches = roll_pack_batches(live_entries, policy.pack_target());
-        let written_packs = engine.seal_pack_batches_locked(&batches, false)?;
+        let mut written_packs = stage.publish_locked(engine)?;
+        written_packs.extend(engine.seal_pack_batches_locked(&batches, false)?);
         // The old packs go next, so every object that stays must be in a new one.
         let written: BTreeSet<[u8; DIGEST_SIZE]> = written_packs
             .iter()

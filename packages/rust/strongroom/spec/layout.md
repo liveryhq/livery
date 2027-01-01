@@ -4,7 +4,7 @@
 <root>/
   strongroom.cbor                      # Root manifest (algorithm, layout=1, store_id, ?profile)
   objects/
-    <alg>/<xx>/<rest>                  # Loose whole objects above pack_threshold
+    <alg>/<xx>/<rest>                  # Loose whole files, see "Packed and loose"
     <alg>/<xx>/<rest>.tombstone        # Physical erasure tombstones
     pack/
       <hex>.pack                       # Immutable self-contained packs (flags == 0)
@@ -24,11 +24,30 @@
     outboards/<hex>.bao                # Optional BLAKE3 Bao outboards
     writers/<id>.cbor                  # Active WriteBatch epoch leases
     writers/<id>.roots                 # Append-only 32-byte digests reused/referenced by batch
+    writers/.stage-<id>-*.part         # Packs and loose files that an open batch has written
     pruned/<ns_hex>--<ver_hex>.cbor    # Per-namespace shallow-history cut markers
     views/<id>.cbor                    # Recorded materialised views (minimal ViewRecord)
     stat/<sha256(resolved_at)>.cbor    # Flat status()/collect() stat snapshots
     extracted/<hex>                    # Read-only extracted packed blobs for Store::path() (no .x)
 ```
+
+## Packed and loose
+
+An object of at most `policy.pack_threshold` bytes goes in a pack. A larger one is a loose
+file, because a checkout can clone a file that is stored whole.
+
+The chunks and recipes of a chunked file go in packs whatever their size, because a
+checkout never clones a chunk. Three cases differ:
+
+- A chunk larger than `StoreOptions::max_pack_entry_bytes` is a loose file.
+- A chunk that is already stored as a loose file stays one.
+- A chunk above `policy.pack_threshold` that a read fetches by itself from a source is
+  stored as a loose file, because nothing says that it is a chunk.
+
+A reader looks in both places, so these rules concern writers only.
+
+A sweep removes a pack when nothing in it is needed. The space of single objects in a pack
+comes back with `compact`.
 
 ## Losing `index/`
 
