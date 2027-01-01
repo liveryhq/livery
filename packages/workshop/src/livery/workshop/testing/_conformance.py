@@ -607,11 +607,9 @@ def _entries_name_defined_tasks(subject: Subject) -> list[Violation]:
     return violations
 
 
-def _tool_provides_binary(required_tools: set[str], binary: str) -> bool:
-    """Whether *binary* is named directly or provided by *required_tools*."""
-    if binary in required_tools:
-        return True
-    records_dir = next(
+def _tool_records_dir() -> Path | None:
+    """Return the tool records beside this source, or None in an installed copy."""
+    return next(
         (
             anc / "packages" / "toolroom-registry" / "records"
             for anc in Path(__file__).resolve().parents
@@ -619,8 +617,20 @@ def _tool_provides_binary(required_tools: set[str], binary: str) -> bool:
         ),
         None,
     )
+
+
+def _tool_provides_binary(required_tools: set[str], binary: str) -> bool:
+    """Whether *binary* is named directly or provided by *required_tools*.
+
+    Only a tool's record lists the binaries it provides. Where no records
+    are present, as beside an installed wheel, a step that requires a tool
+    passes, because nothing here can say the tool does not provide *binary*.
+    """
+    if binary in required_tools:
+        return True
+    records_dir = _tool_records_dir()
     if records_dir is None:
-        return False
+        return bool(required_tools)
     for tool_name in sorted(required_tools):
         rec_path = records_dir / f"{tool_name}.jsonl"
         if not rec_path.is_file():

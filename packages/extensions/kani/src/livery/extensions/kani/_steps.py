@@ -34,16 +34,6 @@ _STRIPPED_ENV = (
     "RUSTC_BOOTSTRAP",
 )
 
-#: Root-relative files whose modification forces full Kani verification across crates.
-_WIDEN_EXACT = frozenset({"Cargo.toml", "Cargo.lock", "workshop.toml", "toolroom.lock"})
-
-#: Directory prefixes whose modification forces full Kani verification across crates.
-_WIDEN_PREFIXES = (
-    ".cargo/",
-    "packages/extensions/kani/",
-    "packages/extensions/rust/",
-)
-
 
 class _PkgLike(Protocol):
     @property
@@ -97,102 +87,6 @@ def _pkg_from_data(root: Path, item: Mapping[str, Any]) -> _RustPkg:
 
 def _on_windows() -> bool:
     return sys.platform == "win32"
-
-
-def _on_linux() -> bool:
-    return sys.platform == "linux"
-
-
-def _ci_context() -> dict[str, Any]:
-    raw = answer("workshop.ci-context")
-    return dict(raw) if isinstance(raw, Mapping) else {}
-
-
-def _ci_run() -> dict[str, Any] | None:
-    run = _ci_context().get("run")
-    if isinstance(run, Mapping) and bool(run.get("run_id") or run.get("event")):
-        return dict(run)
-    return None
-
-
-def _ci_changes() -> tuple[str, ...] | None:
-    paths = _ci_context().get("changed_paths")
-    return tuple(str(p) for p in paths) if isinstance(paths, list) else None
-
-
-def _is_queue_branch() -> bool:
-    return bool(_ci_context().get("is_queue_branch"))
-
-
-def _ci_changed_paths(
-    trigger: str,
-    run: Mapping[str, Any] | None,
-) -> tuple[str, ...] | None:
-    """Changed paths against base for PR and merge-queue CI runs, or ``None``."""
-    if run is None or trigger in ("audit", "scheduled"):
-        return None
-    event = str(run.get("event") or "")
-    if event == "pull_request":
-        return _ci_changes()
-    if event == "push":
-        if not _is_queue_branch():
-            return None
-        fetched = sdk_exec(
-            ExecRequest(("git", "fetch", "--quiet", "--no-tags", "origin", "main"))
-        )
-        if fetched.exit_code != 0:
-            return None
-        diff = sdk_exec(
-            ExecRequest(("git", "diff", "--name-only", "FETCH_HEAD...HEAD"))
-        )
-        if diff.exit_code != 0:
-            return None
-        return tuple(
-            line
-            for line in diff.stdout_text.splitlines()
-            if line and not line.startswith(".workshop/")
-        )
-    return None
-
-
-def _narrow_crates(
-    root: Path,
-    members: Sequence[_PkgLike],
-    crates: tuple[str, ...],
-    changed_paths: Sequence[str],
-) -> tuple[str, ...]:
-    """Keep only *crates* reachable from Cargo crate edits in *changed_paths*."""
-    if not changed_paths:
-        return ()
-    norm_paths = tuple(p.replace("\\", "/").lstrip("./") for p in changed_paths)
-    if any(p in _WIDEN_EXACT or p.startswith(_WIDEN_PREFIXES) for p in norm_paths):
-        return crates
-    any_members = cast("Sequence[Any]", members)
-    discovered = [
-        crate
-        for pkg in any_members
-        for crate in rust.discover_cargo_crates(root, pkg, use_metadata=False)
-    ]
-    if not discovered:
-        return crates
-    rust_paths = tuple(
-        p
-        for p in norm_paths
-        if any(
-            p == c.manifest_dir or p.startswith(f"{c.manifest_dir}/")
-            for c in discovered
-        )
-    )
-    if not rust_paths:
-        return ()
-    plan = rust.narrow_cargo_targets(
-        root,
-        any_members,
-        changed_paths=rust_paths,
-        use_metadata=False,
-    )
-    affected = frozenset(plan.build_crates)
-    return tuple(crate for crate in crates if crate in affected)
 
 
 def _package_has_kani_proofs(package: _PkgLike) -> bool:
@@ -262,8 +156,7 @@ def _has_flag(arguments: Sequence[str], *flags: str) -> bool:
 
 def kani_check(step: StepInput) -> UnitResult:
     """Run ``cargo-kani`` over scoped Rust crates that declare ``#[kani::proof]``."""
-    run = _ci_run()
-    if _on_windows() or (run is not None and not _on_linux()):
+    if _on_windows():
         return UnitResult(unit=step.target, status="skipped")
 
     root = Path(str(answer("workshop.workspace-dir")))
@@ -276,29 +169,15 @@ def kani_check(step: StepInput) -> UnitResult:
     if not scoped:
         return UnitResult(unit=step.target, status="skipped")
 
-    raw_all = step.config.get("all_packages")
-    all_pkgs = tuple(
-        _pkg_from_data(root, item)
-        for item in (raw_all if isinstance(raw_all, list) else ())
-        if isinstance(item, Mapping)
-    )
-    members = all_pkgs or scoped
-
     raw_args = step.config.get("arguments")
     arguments = (
         tuple(str(a) for a in raw_args) if isinstance(raw_args, (list, tuple)) else ()
     )
-    trigger = str(step.config.get("trigger") or "")
 
     explicit_pkg = _has_flag(arguments, "-p", "--package")
     crates = () if explicit_pkg else _crates_with_proofs(scoped)
-    if not explicit_pkg:
-        if crates:
-            changed = _ci_changed_paths(trigger, run)
-            if changed is not None:
-                crates = _narrow_crates(root, members, crates, changed)
-        if not crates:
-            return UnitResult(unit=step.target, status="skipped")
+    if not explicit_pkg and not crates:
+        return UnitResult(unit=step.target, status="skipped")
 
     cargo_kani, tool_dir = _resolve_kani_paths(root)
     cmd = [str(cargo_kani)]

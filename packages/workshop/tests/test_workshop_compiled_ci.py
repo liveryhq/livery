@@ -43,6 +43,7 @@ from livery.workshop import (
     _triggers,
 )
 from workshop_installed import skip_unless_installed
+from workshop_plans import legs_of
 
 
 def _doc(text: str) -> dict[Any, Any]:
@@ -217,7 +218,6 @@ def test_single_runner_unsharded_workspace_collapses_ci_without_plan_vm(
             doc = _doc(files[f".{forge}/workflows/ci.yml"])
             assert list(doc["jobs"]) == ["test", "gate"]
             assert "plan" not in doc["jobs"]
-            assert "static" not in doc["jobs"]
 
 
 def test_ci_plan_writes_ephemeral_plan_meta_with_zero_git_refs_and_fork_parity(
@@ -303,16 +303,16 @@ def test_ci_plan_writes_ephemeral_plan_meta_with_zero_git_refs_and_fork_parity(
     }
     assert out_same.read_text("utf-8") == out_fork.read_text("utf-8")
 
-    # Outputs file carries matrix JSON, run_static, run_docs, run_test.
+    # Outputs file carries the matrix JSON and whether it holds any leg.
     kv = dict(
         line.split("=", 1)
         for line in out_same.read_text("utf-8").splitlines()
         if "=" in line
     )
-    assert set(kv) >= {"matrix", "run_static", "run_docs", "run_test"}
+    assert set(kv) >= {"matrix", "legs"}
     parsed_matrix = json.loads(kv["matrix"])
-    entries = parsed_matrix.get("include", [])
-    assert isinstance(entries, list) and entries
+    entries = legs_of(parsed_matrix, "test")
+    assert entries
     # Pure-Python leg has empty sync_tools and skip_native_sync="1".
     for entry in entries:
         assert entry["sync_tools"] == ""
@@ -400,7 +400,7 @@ def test_unproved_full_leg_keeps_unskipped_sibling_tools_and_native_sync(
             for line in out.read_text("utf-8").splitlines()
             if "=" in line
         )
-        entries = json.loads(kv["matrix"]).get("include", [])
+        entries = legs_of(json.loads(kv["matrix"]), "test")
         assert entries
         for entry in entries:
             if affected:
@@ -484,7 +484,7 @@ def test_gitlab_child_pipeline_rendering_and_parent_run_context(
     _plan.plan_ci(root, trigger="pull-request", emit_gitlab_child=child_path)
     assert child_path.is_file()
     doc = _doc(child_path.read_text("utf-8"))
-    assert "static" in doc
+    assert "base" in doc
     assert "gate" in doc
     assert "test (ubuntu-latest, 3.14)" in doc
     assert "test (macos-latest, 3.14)" in doc

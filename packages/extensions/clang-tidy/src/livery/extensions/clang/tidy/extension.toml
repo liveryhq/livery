@@ -17,6 +17,7 @@ extensions = ["cpp"]
 after = ["build.configure"]
 tools = ["clang_tidy"]
 dependency-surface = "interface"
+variants = ["os"]
 
 [phases.lint.clang-tidy.inputs]
 reads = [

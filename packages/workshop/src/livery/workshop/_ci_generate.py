@@ -4,10 +4,10 @@ The workshop reads ``workshop.toml`` and its mounted extensions into a
 typed, host-neutral [livery.ci.PipelineSpec][] covering three compiled
 primitives:
 
-1. Pull-request / branch CI (``ci.yml``): dynamic ``plan -> [static (+docs),
-   test[0..N]] -> gate`` on multi-runner or sharded workspaces (and GitLab
-   >= 18.2 dynamic ``child.yml``), collapsing to a single check job + ``gate``
-   on unsharded single-runner workspaces.
+1. Pull-request / branch CI (``ci.yml``): ``plan -> legs -> gate``, where the
+   plan's matrix holds every leg (and GitLab >= 18.2 a dynamic
+   ``child.yml``), collapsing to a single check job + ``gate`` on unsharded
+   single-runner workspaces.
 2. Per-target ``Build -> Publish`` workflows (``pages.yml``, ``deploy-*.yml``,
    ``tools-publish.yml``, ``govern.yml``, ``warm-cache.yml``, ``release.yml``)
    with path filters compacted to at most 50 patterns.
@@ -40,6 +40,7 @@ from livery.ci import (
     Coalesce,
     ConcurrencySpec,
     Condition,
+    Contains,
     CredentialSpec,
     DefaultToken,
     DispatchTrigger,
@@ -81,7 +82,7 @@ from livery.ci import (
 )
 from livery.workshop._contract import load_contract
 from livery.workshop._pythons import gate_pythons, python_matrix
-from livery.workshop._shard import Shard
+from livery.workshop._shard import DOCS_STEP, Shard
 from livery.workshop._triggers import (
     CIHostKind,
     Job,
@@ -98,11 +99,14 @@ from livery.workshop._triggers import (
     shard_counts,
     triggers,
 )
+from livery.workshop._variants import BASE_LEG
 
 if TYPE_CHECKING:
     from livery.workshop._composition import Lookup
+    from livery.workshop._declaration import Declaration
     from livery.workshop._graph import RepositoryGraph
     from livery.workshop._packages import Package
+    from livery.workshop._steps import StepRecord
 
 #: The distribution a re-dispatched wave may pin as its driver.
 DRIVER_DIST = "livery-workshop"
@@ -672,10 +676,18 @@ def _finalize_subset(
     return "subset", resolved, _subset_lock_hash(lock, resolved)
 
 
-def static_tool_subset(
+def base_tool_subset(
     root: Path | None,
+    *,
+    steps: Collection[str] | None = None,
+    docs: bool = True,
 ) -> tuple[Literal["full", "subset", "none"], tuple[str, ...], str]:
-    """Derive the minimal tool subset required by platform-independent static steps."""
+    """Derive the minimal tool subset the steps that vary over nothing need.
+
+    *steps* narrows it to what the named steps, and those they run after,
+    use; every such step when None. Without *docs* what the docs build
+    alone uses is left out.
+    """
     if root is None or not (root / "workshop.toml").is_file():
         return "none", (), ""
     from livery.footman import Failed
@@ -707,9 +719,20 @@ def static_tool_subset(
     for pkg in packages:
         active_exts.update(extension_set(pkg))
 
-    has_docs = "docs" in active_exts
+    has_docs = docs and "docs" in active_exts
     docs_tool_exts: set[str] = set()
     found: list[str] = []
+    wanted: frozenset[str] | None = None
+    if steps is not None:
+        from livery.workshop._steps import with_earlier
+
+        wanted = frozenset(rec.name for rec in with_earlier(tuple(steps)))
+
+    def used(step_rec: StepRecord) -> bool:
+        if wanted is None:
+            return not step_rec.variants
+        return step_rec.name in wanted
+
     for ext in sorted(active_exts):
         decl = installed_declaration(ext)
         if decl is None:
@@ -721,10 +744,10 @@ def static_tool_subset(
             if has_docs and phase_name == "docs" and any(r.tools for r in records):
                 docs_tool_exts.add(ext)
             spec = decl.phase_specs.get(phase_name)
-            if spec is not None and not spec.gated:
+            if wanted is None and spec is not None and not spec.gated:
                 continue
             for step_rec in records:
-                if step_rec.platform_independent:
+                if used(step_rec):
                     found.extend(_req_tool_name(t) for t in step_rec.tools)
         for target, additions in decl.targets.items():
             if target in active_exts:
@@ -735,7 +758,7 @@ def static_tool_subset(
                 ):
                     docs_tool_exts.add(ext)
                 for step_rec in additions.steps:
-                    if step_rec.platform_independent:
+                    if used(step_rec):
                         found.extend(_req_tool_name(t) for t in step_rec.tools)
     if docs_tool_exts and packages:
         from livery.workshop._extensions import contributing
@@ -786,12 +809,12 @@ def leg_tool_subset(
     root: Path | None,
     pkg_paths: Sequence[str],
     *,
-    include_static: bool = False,
+    include_base: bool = False,
 ) -> tuple[tuple[str, ...], bool]:
     """Derive ``(tool_names, skip_native_sync)`` for a test leg covering *pkg_paths*.
 
     Returns the sorted lock-expanded tool names needed by *pkg_paths* (only
-    non-platform-independent gated steps unless *include_static* is True) and
+    gated steps that vary over a dimension unless *include_base* is True) and
     whether native member syncing can be skipped (no native member in scope).
     """
     if root is None or not (root / "workshop.toml").is_file():
@@ -870,7 +893,7 @@ def leg_tool_subset(
         return (
             (step_rec.enabled or step_rec.name in enabled)
             and step_rec.isolated is not True
-            and (include_static or not step_rec.platform_independent)
+            and (include_base or step_rec.variants)
             and not off_in_ci(step_rec, workspace)
         )
 
@@ -1341,13 +1364,42 @@ def _gitlab_tags_for(
 EPHEMERAL_CACHE_CONDITION = Eq(EnvRef("WORKSHOP_RUNNER_CACHE_DIR"), "")
 
 
+def _cache_condition(
+    host_kind: CIHostKind, needed: Condition | None = None
+) -> Condition | None:
+    """When a cache step runs: on an ephemeral runner, and only if *needed*."""
+    if host_kind != "github-actions":
+        return needed
+    if needed is None:
+        return EPHEMERAL_CACHE_CONDITION
+    return And((EPHEMERAL_CACHE_CONDITION, needed))
+
+
+def _declared_tools(decl: Declaration) -> frozenset[str]:
+    """The tools *decl* installs, for the extension itself or one of its steps."""
+    steps = [rec for records in decl.phases.values() for rec in records]
+    return frozenset(
+        _req_tool_name(req)
+        for reqs in (decl.tools, *(rec.tools for rec in steps))
+        for req in reqs
+    )
+
+
 def _extension_caches(
     root: Path | None,
     host_kind: CIHostKind,
     *,
     force_extensions: Sequence[str] = (),
+    tools: Collection[str] | None = None,
+    matrix: bool = False,
 ) -> tuple[CacheSpec, ...]:
-    """Build `CacheSpec` entries generically from mounted extensions' ``[ci.cache]``."""
+    """Build `CacheSpec` entries generically from mounted extensions' ``[ci.cache]``.
+
+    An extension that installs the tool it is named for fills its cache
+    through that tool alone, so a leg without it restores nothing: with
+    *tools* the entry is left out when they lack it, and with *matrix* the
+    step asks the leg's own list while the workflow runs.
+    """
     from livery.workshop._composition import closure
     from livery.workshop._extensions import installed_declaration
 
@@ -1383,6 +1435,9 @@ def _extension_caches(
         if decl is None or decl.ci_cache is None:
             continue
         meta = decl.ci_cache
+        own_tool = ext if ext in _declared_tools(decl) else ""
+        if tools is not None and own_tool and own_tool not in tools:
+            continue
         if meta.key_prefix in seen_prefixes:
             continue
         seen_prefixes.add(meta.key_prefix)
@@ -1439,8 +1494,14 @@ def _extension_caches(
                 mode="restore-save",
                 key_files=meta.hash_files,
                 name=f"Cache {meta.key_prefix}",
-                condition=(
-                    EPHEMERAL_CACHE_CONDITION if host_kind == "github-actions" else None
+                condition=_cache_condition(
+                    host_kind,
+                    Contains(
+                        FormatExpr((",", MatrixRef("sync_tools"), ",")),
+                        f",{own_tool},",
+                    )
+                    if matrix and own_tool
+                    else None,
                 ),
             )
         )
@@ -1471,8 +1532,12 @@ def _standard_cache_steps(
     cache_mode: Literal["restore", "restore-save"] = "restore",
     uv_version: str = "",
     facts: Mapping[str, Any] | None = None,
+    matrix: bool = False,
 ) -> list[Step]:
-    """Build `SetupUvSpec` + uv and toolroom `CacheSpec` steps."""
+    """Build `SetupUvSpec` + uv and toolroom `CacheSpec` steps.
+
+    With *matrix* the toolroom step is skipped on a leg that installs no tool.
+    """
     resolved_uv = uv_version or (
         str(facts.get("uv_pin", "") or "") if facts is not None else ""
     )
@@ -1557,7 +1622,9 @@ def _standard_cache_steps(
                 mode=cache_mode,
                 key_files=("toolroom.lock",),
                 name="Cache toolroom",
-                condition=cache_cond,
+                condition=_cache_condition(
+                    host_kind, Ne(MatrixRef("sync_tools"), "") if matrix else None
+                ),
             )
         )
     return steps
@@ -2152,6 +2219,61 @@ def compiled_watch_paths(
     return watched
 
 
+def docs_steps(
+    facts: dict[str, Any],
+    prog: str,
+    everything: tuple[Trigger, ...],
+    *,
+    host_kind: CIHostKind,
+    condition: Condition | None = None,
+) -> list[Step]:
+    """The steps that build the docs on a leg, under *condition*; none without docs."""
+    trigger = next((t for t in everything if t.name == "pull-request"), None)
+    job = _docs_job(trigger)
+    if trigger is None or job is None:
+        return []
+    steps: list[Step] = []
+    apt = _install_apt_step(_installs(facts, trigger, job), host_kind=host_kind)
+    if apt is not None:
+        steps.append(replace(apt, condition=condition))
+    if job.cache_dir and host_kind != "gitea-actions":
+        prefix: tuple[ExprValue, ...] = (
+            "docs-",
+            RunnerRef("os"),
+            "-",
+            RunnerRef("arch"),
+            "-",
+            HashFiles(("uv.lock",)),
+            "-",
+        )
+        steps.append(
+            CacheSpec(
+                paths=(job.cache_dir,),
+                key=FormatExpr((*prefix, EventRef("sha"))),
+                restore_keys=(FormatExpr(prefix),),
+                mode="restore",
+                condition=condition,
+                name="Restore docs cache",
+            )
+        )
+    steps.append(
+        StepSpec(
+            name=DOCS_STEP,
+            run=f"{prog} ci.run --trigger=pull-request --job=docs",
+            condition=condition,
+            shell="bash",
+        )
+    )
+    return steps
+
+
+def _docs_job(trigger: Trigger | None) -> Job | None:
+    """The docs build an extension adds to *trigger*, when one does."""
+    if trigger is None:
+        return None
+    return next((j for j in trigger.jobs if not j.joins and j.name == "docs"), None)
+
+
 def _compile_ci_workflow(
     facts: dict[str, Any],
     prog: str,
@@ -2159,7 +2281,7 @@ def _compile_ci_workflow(
     *,
     host_kind: CIHostKind,
 ) -> WorkflowSpec | None:
-    """Compile Primitive 1: ``ci.yml`` (collapsed or dynamic ``plan -> [static, test] -> gate``)."""
+    """Compile Primitive 1: ``ci.yml`` (collapsed or ``plan -> legs -> gate``)."""
     root = facts.get("root")
     root_path = root if isinstance(root, Path) else None
     default_branch = str(facts.get("default_branch", "main") or "main")
@@ -2206,14 +2328,12 @@ def _compile_ci_workflow(
         cancel_in_progress=(main_check == "never"),
     )
 
-    docs_job = next((j for j in pr_trig.jobs if not j.joins and j.name == "docs"), None)
-    docs_installs = _installs(facts, pr_trig, docs_job) if docs_job is not None else ()
-    docs_folded = docs_job is not None and not docs_installs
+    leg_fetch = "full+tags" if _docs_job(pr_trig) is not None else "full"
     extra_gating = [
         j
         for j in pr_trig.jobs
         if not j.joins
-        and j.name not in ("static", "test", "gate", "docs")
+        and j.name not in (BASE_LEG, "test", "gate", "docs")
         and _renders(pr_trig, j, facts)
         and (not j.only_hosts or host_kind in j.only_hosts)
     ]
@@ -2223,7 +2343,6 @@ def _compile_ci_workflow(
         len(runners) == 1 and not opt_runners and not has_split and len(gate_py) == 1
     )
 
-    ext_caches = _extension_caches(root_path, host_kind)
     jobs: list[JobSpec] = []
 
     if host_kind == "gitlab-ci" and not collapsed:
@@ -2276,7 +2395,7 @@ def _compile_ci_workflow(
                         ("WORKSHOP_PARENT_MR_LABELS", EventRef("label")),
                     ),
                 ),
-                note="Execute dynamically planned static, test, and gate jobs.",
+                note="Run the legs the plan picked, then the gate.",
             )
         )
         return WorkflowSpec(
@@ -2292,10 +2411,10 @@ def _compile_ci_workflow(
     if collapsed:
         # Frugal collapse: 1 single check job (`test`) + `gate` (zero `plan` VM!)
         test_steps: list[Step] = [
-            _checkout_step(facts, fetch="full+tags" if docs_folded else "full"),
+            _checkout_step(facts, fetch=leg_fetch),
             *_workshop_config_steps(facts, host_kind),
             *_standard_cache_steps(host_kind, facts=facts, tool_mode="full"),
-            *ext_caches,
+            *_extension_caches(root_path, host_kind),
             _setup_step(facts, python_expr=primary_py, tool_mode="full"),
             StepSpec(
                 name="Check",
@@ -2307,51 +2426,7 @@ def _compile_ci_workflow(
                 shell="bash",
             ),
         ]
-        if docs_folded:
-            if (
-                docs_job is not None
-                and docs_job.cache_dir
-                and host_kind != "gitea-actions"
-            ):
-                test_steps.append(
-                    CacheSpec(
-                        paths=(docs_job.cache_dir,),
-                        key=FormatExpr(
-                            (
-                                "docs-",
-                                RunnerRef("os"),
-                                "-",
-                                RunnerRef("arch"),
-                                "-",
-                                HashFiles(("uv.lock",)),
-                                "-",
-                                EventRef("sha"),
-                            )
-                        ),
-                        restore_keys=(
-                            FormatExpr(
-                                (
-                                    "docs-",
-                                    RunnerRef("os"),
-                                    "-",
-                                    RunnerRef("arch"),
-                                    "-",
-                                    HashFiles(("uv.lock",)),
-                                    "-",
-                                )
-                            ),
-                        ),
-                        mode="restore",
-                        name="Restore docs cache",
-                    )
-                )
-            test_steps.append(
-                StepSpec(
-                    name="Docs check",
-                    run=f"{prog} ci.run --trigger=pull-request --job=docs",
-                    shell="bash",
-                )
-            )
+        test_steps.extend(docs_steps(facts, prog, everything, host_kind=host_kind))
         test_steps.append(
             ArtifactUploadSpec(
                 name=f"run-legs-{primary_runner}-{primary_py}",
@@ -2376,53 +2451,12 @@ def _compile_ci_workflow(
                 timeout_minutes=timeout,
                 steps=tuple(test_steps),
                 stage="check",
-                note="Single-runner collapsed check job (static + test).",
+                note="Every step of the gate, and the docs build, in one job.",
             )
         )
         gate_needs: list[str] = ["test"]
-        if docs_job is not None and not docs_folded:
-            apt = _install_apt_step(docs_installs, host_kind=host_kind)
-            d_steps: list[Step] = [
-                _checkout_step(facts, fetch="tags"),
-                *_workshop_config_steps(facts, host_kind),
-            ]
-            if apt is not None:
-                d_steps.append(apt)
-            d_steps.extend(
-                _standard_cache_steps(host_kind, facts=facts, tool_mode="none")
-            )
-            d_steps.append(
-                _setup_step(
-                    facts,
-                    python_expr=primary_py,
-                    tool_mode="none",
-                    skip_native_sync=True,
-                )
-            )
-            d_steps.append(
-                StepSpec(
-                    name="Docs",
-                    run=f"{prog} ci.run --trigger=pull-request --job=docs",
-                    shell="bash",
-                )
-            )
-            jobs.append(
-                JobSpec(
-                    name="docs",
-                    runs_on=primary_runs_on,
-                    image=_gitlab_image(facts, primary_py)
-                    if host_kind == "gitlab-ci"
-                    else None,
-                    access="minimal",
-                    timeout_minutes=timeout,
-                    steps=tuple(d_steps),
-                    stage="check",
-                    note=docs_job.note,
-                )
-            )
-            gate_needs.append("docs")
     else:
-        # Dynamic plan -> [static (+docs), test[0..N]] -> gate
+        # plan -> legs -> gate: the plan's matrix is every leg of the run.
         plan_steps = [
             _checkout_step(facts, fetch="full"),
             *_workshop_config_steps(facts, host_kind),
@@ -2452,9 +2486,7 @@ def _compile_ci_workflow(
                 timeout_minutes=timeout,
                 outputs=(
                     ("matrix", StepOutputRef("plan", "matrix")),
-                    ("run_static", StepOutputRef("plan", "run_static")),
-                    ("run_docs", StepOutputRef("plan", "run_docs")),
-                    ("run_test", StepOutputRef("plan", "run_test")),
+                    ("legs", StepOutputRef("plan", "legs")),
                 ),
                 steps=tuple(plan_steps),
                 stage="plan",
@@ -2462,20 +2494,9 @@ def _compile_ci_workflow(
             )
         )
 
-        # static (+ folded docs)
-        static_mode, static_tools, static_hash = static_tool_subset(root_path)
-        static_cond = (
-            Or(
-                (
-                    Eq(OutputRef("plan", "run_static"), "true"),
-                    Eq(OutputRef("plan", "run_docs"), "true"),
-                )
-            )
-            if docs_folded
-            else Eq(OutputRef("plan", "run_static"), "true")
-        )
-        static_steps: list[Step] = [
-            _checkout_step(facts, fetch="full+tags" if docs_folded else "full"),
+        gate_needs = ["plan", "legs"]
+        leg_steps: list[Step] = [
+            _checkout_step(facts, fetch=leg_fetch),
             *_workshop_config_steps(facts, host_kind),
             ArtifactDownloadSpec(
                 name="plan-meta",
@@ -2484,187 +2505,9 @@ def _compile_ci_workflow(
                 step_name="Download plan-meta",
             ),
             *_standard_cache_steps(
-                host_kind,
-                facts=facts,
-                tool_mode=static_mode,
-                tool_subset_hash=static_hash,
+                host_kind, facts=facts, tool_mode="full", matrix=True
             ),
-            _setup_step(
-                facts,
-                python_expr=primary_py,
-                tool_mode=static_mode,
-                tool_subset=static_tools,
-                skip_native_sync=True,
-            ),
-            StepSpec(
-                name="Static checks",
-                run=f"{prog} ci.run --trigger=pull-request --job=static",
-                condition=Eq(OutputRef("plan", "run_static"), "true"),
-                shell="bash",
-            ),
-        ]
-        if docs_folded:
-            if (
-                docs_job is not None
-                and docs_job.cache_dir
-                and host_kind != "gitea-actions"
-            ):
-                static_steps.append(
-                    CacheSpec(
-                        paths=(docs_job.cache_dir,),
-                        key=FormatExpr(
-                            (
-                                "docs-",
-                                RunnerRef("os"),
-                                "-",
-                                RunnerRef("arch"),
-                                "-",
-                                HashFiles(("uv.lock",)),
-                                "-",
-                                EventRef("sha"),
-                            )
-                        ),
-                        restore_keys=(
-                            FormatExpr(
-                                (
-                                    "docs-",
-                                    RunnerRef("os"),
-                                    "-",
-                                    RunnerRef("arch"),
-                                    "-",
-                                    HashFiles(("uv.lock",)),
-                                    "-",
-                                )
-                            ),
-                        ),
-                        mode="restore",
-                        condition=Eq(OutputRef("plan", "run_docs"), "true"),
-                        name="Restore docs cache",
-                    )
-                )
-            static_steps.append(
-                StepSpec(
-                    name="Docs check",
-                    run=f"{prog} ci.run --trigger=pull-request --job=docs",
-                    condition=Eq(OutputRef("plan", "run_docs"), "true"),
-                    shell="bash",
-                )
-            )
-        static_steps.append(
-            ArtifactUploadSpec(
-                name="run-legs-static",
-                paths=(".workshop/run-legs",),
-                retention_days=1,
-                always=True,
-                include_hidden_files=True,
-                if_no_files_found="ignore",
-            )
-        )
-        jobs.append(
-            JobSpec(
-                name="static",
-                runs_on=primary_runs_on,
-                needs=("plan",),
-                condition=static_cond,
-                access="minimal",
-                timeout_minutes=timeout,
-                steps=tuple(static_steps),
-                stage="check",
-                note="Platform-independent static checks (and folded PR docs build).",
-            )
-        )
-
-        # Separate docs job only when docs requires custom apt installs
-        gate_needs = ["plan", "static", "test"]
-        if docs_job is not None and not docs_folded:
-            apt = _install_apt_step(docs_installs, host_kind=host_kind)
-            d_steps = [
-                _checkout_step(facts, fetch="tags"),
-                *_workshop_config_steps(facts, host_kind),
-            ]
-            if apt is not None:
-                d_steps.append(apt)
-            d_steps.extend(
-                _standard_cache_steps(host_kind, facts=facts, tool_mode="none")
-            )
-            if docs_job.cache_dir and host_kind != "gitea-actions":
-                d_steps.append(
-                    CacheSpec(
-                        paths=(docs_job.cache_dir,),
-                        key=FormatExpr(
-                            (
-                                "docs-",
-                                RunnerRef("os"),
-                                "-",
-                                RunnerRef("arch"),
-                                "-",
-                                HashFiles(("uv.lock",)),
-                                "-",
-                                EventRef("sha"),
-                            )
-                        ),
-                        restore_keys=(
-                            FormatExpr(
-                                (
-                                    "docs-",
-                                    RunnerRef("os"),
-                                    "-",
-                                    RunnerRef("arch"),
-                                    "-",
-                                    HashFiles(("uv.lock",)),
-                                    "-",
-                                )
-                            ),
-                        ),
-                        mode="restore",
-                        name="Restore docs cache",
-                    )
-                )
-            d_steps.append(
-                _setup_step(
-                    facts,
-                    python_expr=primary_py,
-                    tool_mode="none",
-                    skip_native_sync=True,
-                )
-            )
-            d_steps.append(
-                StepSpec(
-                    name="Docs",
-                    run=f"{prog} ci.run --trigger=pull-request --job=docs",
-                    shell="bash",
-                )
-            )
-            jobs.append(
-                JobSpec(
-                    name="docs",
-                    runs_on=primary_runs_on,
-                    needs=("plan",),
-                    condition=Eq(OutputRef("plan", "run_docs"), "true"),
-                    access="minimal",
-                    timeout_minutes=timeout,
-                    steps=tuple(d_steps),
-                    stage="check",
-                    note=docs_job.note,
-                )
-            )
-            gate_needs.append("docs")
-
-        # Dynamic test matrix
-        test_runs_on: ExprValue = (
-            MatrixRef("runs_on") if runner_labels else MatrixRef("os")
-        )
-        test_steps = [
-            _checkout_step(facts, fetch="full"),
-            *_workshop_config_steps(facts, host_kind),
-            ArtifactDownloadSpec(
-                name="plan-meta",
-                path=".workshop/plan-meta",
-                continue_on_error=True,
-                step_name="Download plan-meta",
-            ),
-            *_standard_cache_steps(host_kind, facts=facts, tool_mode="full"),
-            *ext_caches,
+            *_extension_caches(root_path, host_kind, matrix=True),
             _setup_step(
                 facts,
                 python_expr=MatrixRef(_PYTHON_AXIS),
@@ -2672,32 +2515,24 @@ def _compile_ci_workflow(
                 skip_native_sync=MatrixRef("skip_native_sync"),
             ),
             StepSpec(
-                name="Test leg",
-                run=(
-                    f"{prog} ci.run --trigger=pull-request --job=test"
-                    ' --os="$WORKSHOP_LEG_OS" --python="$WORKSHOP_LEG_PY"'
-                    ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
-                ),
+                name="Run the leg",
+                run=f"{prog} ci.run --trigger=pull-request $WORKSHOP_LEG_CALL",
                 env=(
-                    ("WORKSHOP_LEG_OS", MatrixRef("os")),
-                    ("WORKSHOP_LEG_PY", MatrixRef(_PYTHON_AXIS)),
-                    ("WORKSHOP_LEG_SHARD", MatrixRef("shard")),
+                    ("WORKSHOP_LEG_CALL", MatrixRef("call")),
                     ("WORKSHOP_PINNED_SCOPE", MatrixRef("scope")),
                     ("WORKSHOP_PINNED_DEGRADED", MatrixRef("degraded")),
                 ),
                 shell="bash",
             ),
+            *docs_steps(
+                facts,
+                prog,
+                everything,
+                host_kind=host_kind,
+                condition=Eq(MatrixRef("builds_docs"), "1"),
+            ),
             ArtifactUploadSpec(
-                name=FormatExpr(
-                    (
-                        "run-legs-",
-                        MatrixRef("os"),
-                        "-",
-                        MatrixRef(_PYTHON_AXIS),
-                        "-",
-                        Coalesce((MatrixRef("shard"), "1of1")),
-                    )
-                ),
+                name=FormatExpr(("run-legs-", MatrixRef("id"))),
                 paths=(".workshop/run-legs",),
                 retention_days=1,
                 always=True,
@@ -2707,17 +2542,17 @@ def _compile_ci_workflow(
         ]
         jobs.append(
             JobSpec(
-                name="test",
+                name="legs",
                 display_name=MatrixRef("label"),
-                runs_on=test_runs_on,
+                runs_on=MatrixRef("runs_on"),
                 needs=("plan",),
-                condition=Eq(OutputRef("plan", "run_test"), "true"),
+                condition=Eq(OutputRef("plan", "legs"), "true"),
                 matrix=MatrixSpec(dynamic=OutputRef("plan", "matrix"), fail_fast=False),
                 access="minimal",
                 timeout_minutes=timeout,
-                steps=tuple(test_steps),
+                steps=tuple(leg_steps),
                 stage="check",
-                note="Platform-dependent test matrix with per-leg tool subsets.",
+                note="Every leg the plan picked, each with its own tools and share.",
             )
         )
 

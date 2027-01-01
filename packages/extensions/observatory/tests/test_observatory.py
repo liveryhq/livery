@@ -26,6 +26,7 @@ from livery.extensions.observatory._snapshot import (
     _QUEUE_STATE,
     INDEX_FILENAME,
     OBSERVATORY_INDEX,
+    _extract_base_leg,
     ceil_minutes,
     collect_observatory_snapshot,
     store_series,
@@ -221,11 +222,11 @@ def _sample_metrics() -> list[dict[str, Any]]:
                     ],
                     "task_steps": [{"name": "ci.plan", "ms": 15000.0}],
                 },
-                "static": {
+                "base": {
                     "complete": True,
                     "conclusion": "success",
                     "wall_ms": 55000.0,
-                    "steps": [{"name": "Static", "ms": 50000.0}],
+                    "steps": [{"name": "Run the leg", "ms": 50000.0}],
                     "task_steps": [{"name": "ruff", "ms": 12000.0}],
                 },
                 "test (ubuntu-latest, 3.14)": {
@@ -295,7 +296,7 @@ def _sample_metrics() -> list[dict[str, Any]]:
             "workflow": "ci",
             "jobs": {
                 "plan": {"complete": True, "conclusion": "success", "wall_ms": 18000.0},
-                "static": {"conclusion": "skipped", "wall_ms": 0.0},
+                "base": {"conclusion": "skipped", "wall_ms": 0.0},
                 "test (ubuntu-latest, 3.14)": {"conclusion": "skipped", "wall_ms": 0.0},
                 "gate": {"complete": True, "conclusion": "success", "wall_ms": 12000.0},
             },
@@ -1307,11 +1308,11 @@ def test_snapshot_indexes_trace_refs_and_perfetto_tab_hooks(
         _trace_leg_sort_key,
     )
 
-    # Sort priority: plan < static < test-* < other < gate
+    # Sort priority: plan < base < test-* < other < gate
     assert sorted(
-        ["gate", "custom", "test-macos-1of2", "static", "plan"],
+        ["gate", "custom", "test-macos-1of2", "base-1of2", "plan"],
         key=_trace_leg_sort_key,
-    ) == ["plan", "static", "test-macos-1of2", "custom", "gate"]
+    ) == ["plan", "base-1of2", "test-macos-1of2", "custom", "gate"]
 
     # Grouping filters malformed refs, sorts runs newest-first, enriches run metadata.
     grouped = _group_trace_refs(
@@ -1322,7 +1323,7 @@ def test_snapshot_indexes_trace_refs_and_perfetto_tab_hooks(
             "refs/workshop-trace/run/900/gate": "d1",
             "refs/workshop-trace/run/900/plan": "d2",
             "refs/workshop-trace/run/900/test-ubuntu": "d3",
-            "refs/workshop-trace/run/1000/static": "e1",
+            "refs/workshop-trace/run/1000/base": "e1",
             "refs/workshop-trace/run/custom-abc/plan": "f1",
         },
         runs=[
@@ -1522,3 +1523,25 @@ def test_observatory_standalone_fallbacks_contract_errors_and_workspace_root(
         "flag": False,
         "name": "a",
     }
+
+
+def test_base_legs_side_by_side_count_as_one_bar() -> None:
+    def leg(wall: float, conclusion: str = "success") -> dict[str, object]:
+        return {
+            "conclusion": conclusion,
+            "wall_ms": wall,
+            "queued_ms": wall / 10,
+            "steps": [{"name": f"step {wall:.0f}", "ms": wall}],
+        }
+
+    extract = _extract_base_leg
+    assert extract({"plan": leg(1.0)}) is None
+    skipped = extract({"base (1of2)": leg(0.0, "skipped")})
+    assert skipped is not None and skipped["vms"] == 0
+    # The folded row is the sum of the others, so it adds no runner.
+    jobs = {"base": leg(900.0), "base (1of2)": leg(400.0, "failure")}
+    both = extract({**jobs, "base (2of2)": leg(700.0)})
+    assert both is not None
+    assert (both["vms"], both["wall_ms"], both["queued_ms"]) == (2, 700, 70)
+    assert both["conclusion"] == "failure"
+    assert [step["name"] for step in both["steps"]] == ["step 700"]

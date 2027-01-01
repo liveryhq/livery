@@ -320,7 +320,7 @@ def test_uncut_releases_promotion_traces_and_housekeeping_edges(
         branch="livery-queue/batch-1",
         run="55",
         sha=base_sha,
-        legs=("static",),
+        legs=("base",),
     )
     monkeypatch.setattr(
         "livery.extensions.queue._post_merge.read_proved_tree",

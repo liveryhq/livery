@@ -634,6 +634,10 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """ci.legs skips linux-gpu on pure-CPU edits and spawns it on CUDA edits."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
+
     work, store = _init_ml_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
 

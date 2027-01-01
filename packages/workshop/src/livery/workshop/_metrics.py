@@ -50,6 +50,8 @@ from livery import git
 from livery.workshop._ci_context import TRIGGER_VARIABLE, RunContext, state_store
 from livery.workshop._roots import raw_package_roots
 from livery.workshop._shard import (
+    DOCS_ITEM,
+    DOCS_STEP,
     DURATIONS,
     ONE,
     Shard,
@@ -57,7 +59,14 @@ from livery.workshop._shard import (
     platform_leg,
     read_shard,
 )
-from livery.workshop._speed import display_shard, forge_shard_row, leg_of, package_of
+from livery.workshop._speed import (
+    display_shard,
+    forge_shard_row,
+    leg_of,
+    package_of,
+    platform_display,
+)
+from livery.workshop._variants import BASE_LEG
 
 if TYPE_CHECKING:
     from livery.forge import Job, Repository, Run
@@ -692,6 +701,13 @@ def put_leg(
         if read_ran_items(root).narrowed:
             scope_row["narrowed"] = True
         row["scope"] = scope_row
+        if platform_leg(label) == BASE_LEG:
+            # The plan splits whole steps across the base legs, so the item
+            # a later run weighs is a step.
+            row["items"] = {
+                key.removeprefix("check/"): round(ms / 1000.0, 1)
+                for key, ms in sorted(gate_steps(row).items())
+            }
         # What the shard partitioned, for the gate job's proof that the
         # platform's shards are one leg's work.
         marker, why = read_shard(root)
@@ -1126,6 +1142,10 @@ def collect(
     lines.append(
         f"  {SERIES.ref}: run {run.run_id} recorded, {len(entry['jobs'])} job(s)"
     )
+    docs = _docs_seconds(jobs)
+    if docs is not None and BASE_LEG in halves:
+        half = halves[BASE_LEG]
+        half["items"] = {**(half.get("items") or {}), DOCS_ITEM: docs}
     lines.extend(_put_durations(root, run, halves))
     return lines
 
@@ -1280,7 +1300,7 @@ def first_shard_head(row: Mapping[str, Any], *, scope: str = "") -> float | None
     The unsplit steps are the gate's steps outside the test phase
     (`TEST_PHASE`); only a platform's first shard runs them, and the
     folded row of a platform's shards carries the first shard's steps.
-    Because `fm check` runs static steps concurrently, the head uses the
+    Because `fm check` runs those steps concurrently, the head uses the
     actual wall-clock duration W of the unsplit steps (`unsplit_ms` from
     the trace's interval union, or the first shard's non-test wall bounded
     between the longest single unsplit step and their sum) rather than
@@ -1343,6 +1363,23 @@ def _test_speed(row: Mapping[str, Any], steps: Mapping[str, float]) -> float | N
     wall = sum(ms for key, ms in steps.items() if key.startswith(TEST_PHASE))
     tests = tests_ms(own)
     return tests / wall if wall > 0 and tests > 0 else None
+
+
+def _docs_seconds(jobs: Mapping[str, Job]) -> float | None:
+    """How long the docs build took on the base leg that carried it, when one did.
+
+    The build runs in a step of its own beside the gate's, so the forge's
+    stamps are the record of it.
+    """
+    for name, job in sorted(jobs.items()):
+        if platform_display(name) != BASE_LEG:
+            continue
+        for step in job.steps:
+            if step.name == DOCS_STEP and step.conclusion == "success":
+                spent = _between(step.started_at, step.completed_at)
+                if spent is not None:
+                    return round(spent / 1000.0, 1)
+    return None
 
 
 def _put_durations(

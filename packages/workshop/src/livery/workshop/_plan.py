@@ -16,8 +16,10 @@ passes through `plan_run` differing only in `RunPolicy`:
 
 `plan_run` produces one authoritative `RunPlan` (serialized to
 ``.workshop/plan-meta/run-plan.json`` alongside ``plan.json``) consumed
-directly by ``static`` and ``test`` shards without re-fetching proved,
-escapes, or durations refs or recomputing selection.
+directly by every leg without re-fetching proved, escapes, or durations refs
+or recomputing selection. Each leg the run starts is one entry of the plan's
+``matrix``, so the workflow holds one job and the plan alone decides what
+runs where.
 
 This module registers NO footman group or task at import time; the
 ``fm ci.plan`` CLI verb lives in ``livery.workshop._ci_tasks``.
@@ -85,6 +87,7 @@ from livery.workshop._proved import (
     is_queue_branch,
     is_superseded_on_main,
     leg_base,
+    leg_platform,
     lookup_proved_rows_for_decision,
     non_degraded_legs,
     promote_proved_tree_to_main,
@@ -109,19 +112,24 @@ from livery.workshop._runners import (
     validate_package_test_routes,
 )
 from livery.workshop._shard import (
+    DOCS_ITEM,
+    MIN_SHARD_SECONDS,
     ONE,
     Shard,
     checkout_time,
+    partition,
     read_durations,
     shards_for_selection,
     write_plan_meta,
 )
-from livery.workshop._triggers import main_check_policy, shard_counts
+from livery.workshop._triggers import emitted_triggers, main_check_policy, shard_counts
+from livery.workshop._variants import BASE_LEG
 
 if TYPE_CHECKING:
     from livery.git import StateStore
     from livery.workshop._graph import RepositoryGraph
     from livery.workshop._influence import Inputs
+    from livery.workshop._phases import PhaseContext
     from livery.workshop._steps import StepRecord
 
 #: Authoritative serialized `RunPlan` path inside the ``plan-meta`` artifact.
@@ -138,6 +146,13 @@ _BALANCE_TAIL_BATCH = 50
 
 #: Upper bound on newest rows read when recent runs are narrowed or red.
 _BALANCE_TAIL_MAX = 200
+
+#: How many of a base leg's steps run side by side on one runner: the leg's
+#: predicted wall is its steps' summed seconds divided by this.
+_BASE_OVERLAP = 2
+
+#: The most legs the steps that vary over nothing are split across.
+_MAX_BASE_SHARDS = 4
 
 #: Narrowing tier name produced by `_classify_changes`.
 PlanTier: TypeAlias = Literal[
@@ -268,6 +283,39 @@ class LegPlan:
 
 
 @dataclass(frozen=True)
+class BaseShard:
+    """One leg of the steps whose verdict is the same everywhere.
+
+    Attributes:
+        steps: The steps the leg runs, by name; empty for a leg that only
+            builds the docs.
+        docs: Whether the leg also builds the documentation site.
+        sync_tools: The tools the leg installs.
+    """
+
+    steps: tuple[str, ...] = ()
+    docs: bool = False
+    sync_tools: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "steps": list(self.steps),
+            "builds_docs": self.docs,
+            "sync_tools": list(self.sync_tools),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BaseShard:
+        """Deserialize a `BaseShard` from JSON mapping data."""
+        return cls(
+            steps=tuple(str(s) for s in data.get("steps") or ()),
+            docs=bool(data.get("builds_docs", False)),
+            sync_tools=tuple(str(t) for t in data.get("sync_tools") or ()),
+        )
+
+
+@dataclass(frozen=True)
 class RunPlan:
     """Authoritative plan emitted once by `plan_run` and consumed by all jobs."""
 
@@ -275,14 +323,12 @@ class RunPlan:
     run_id: str
     scope: Literal["full", "affected", "nothing"]
     tier: str
-    run_static: bool
-    run_docs: bool
-    run_test: bool
     skip_check: bool
     skip_docs: bool
     reason: str = ""
-    static_skip_units: tuple[str, ...] = ()
-    static_proving_branch: str = ""
+    base: tuple[BaseShard, ...] = ()
+    base_skip_units: tuple[str, ...] = ()
+    base_proving_branch: str = ""
     legs: Mapping[str, LegPlan] = field(default_factory=dict)
     matrix: dict[str, Any] = field(default_factory=dict)
     shards: dict[str, int] = field(default_factory=dict)
@@ -294,6 +340,30 @@ class RunPlan:
     verified_kind: str = ""
     verified_superseded: bool = False
 
+    @property
+    def checks(self) -> bool:
+        """Whether a leg runs steps whose verdict is the same everywhere."""
+        return any(shard.steps for shard in self.base)
+
+    @property
+    def docs(self) -> bool:
+        """Whether a leg builds the documentation site."""
+        return any(shard.docs for shard in self.base)
+
+    @property
+    def tests(self) -> bool:
+        """Whether a leg runs steps that vary over a dimension."""
+        return bool(self.legs)
+
+    @property
+    def jobs(self) -> tuple[str, ...]:
+        """The names of the legs the run starts, as the forge lists them."""
+        return tuple(
+            label
+            for entry in self.matrix.get("include", ())
+            if (label := str(entry.get("label", "") or ""))
+        )
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a JSON-compatible dictionary."""
         return {
@@ -303,13 +373,11 @@ class RunPlan:
             "scope": self.scope,
             "tier": self.tier,
             "reason": self.reason,
-            "run_static": self.run_static,
-            "run_docs": self.run_docs,
-            "run_test": self.run_test,
             "skip_check": self.skip_check,
             "skip_docs": self.skip_docs,
-            "static_skip_units": list(self.static_skip_units),
-            "static_proving_branch": self.static_proving_branch,
+            "base": [shard.to_dict() for shard in self.base],
+            "base_skip_units": list(self.base_skip_units),
+            "base_proving_branch": self.base_proving_branch,
             "legs": {
                 name: leg_plan.to_dict() for name, leg_plan in sorted(self.legs.items())
             },
@@ -359,15 +427,15 @@ class RunPlan:
             scope=scope,
             tier=str(data.get("tier", "full") or "full"),
             reason=str(data.get("reason", "") or ""),
-            run_static=bool(data.get("run_static", False)),
-            run_docs=bool(data.get("run_docs", False)),
-            run_test=bool(data.get("run_test", False)),
             skip_check=bool(data.get("skip_check", False)),
             skip_docs=bool(data.get("skip_docs", False)),
-            static_skip_units=tuple(
-                str(u) for u in data.get("static_skip_units") or ()
+            base=tuple(
+                BaseShard.from_dict(shard)
+                for shard in data.get("base") or ()
+                if isinstance(shard, Mapping)
             ),
-            static_proving_branch=str(data.get("static_proving_branch", "") or ""),
+            base_skip_units=tuple(str(u) for u in data.get("base_skip_units") or ()),
+            base_proving_branch=str(data.get("base_proving_branch", "") or ""),
             legs=legs,
             matrix=matrix,
             shards=shards,
@@ -423,7 +491,7 @@ def read_run_plan(
 
 @dataclass(frozen=True)
 class _ChangeClassification:
-    """Internal classification of changed paths for docs/static/test planning."""
+    """Internal classification of changed paths for base, docs and test planning."""
 
     tier: Literal["no-check", "platform-neutral", "full"]
     skip_check: bool
@@ -661,7 +729,7 @@ def _classify_changes(
     store: StateStore | None = None,
     fetch_reads: bool = False,
 ) -> _ChangeClassification:
-    """Classify changed paths into docs/static/test narrowing using graph + footprints.
+    """Narrow the base, docs and test legs to changed paths, by graph and footprints.
 
     An empty diff returns ``no-check`` (``skip_check=True``) instead of
     falling open to ``full``.
@@ -766,7 +834,7 @@ def _classify_changes(
         for record in gated_steps:
             if not step_widened_by_scope(root, record, scope):
                 continue
-            if record.platform_independent:
+            if not record.variants:
                 affected_units.append((record.name, True, False))
                 continue
             if record.extensions:
@@ -790,8 +858,8 @@ def _classify_changes(
             affected_units.append(
                 (
                     record.name,
-                    record.platform_independent,
-                    not record.platform_independent,
+                    not record.variants,
+                    bool(record.variants),
                 )
             )
             continue
@@ -804,8 +872,8 @@ def _classify_changes(
             affected_units.append(
                 (
                     record.name,
-                    record.platform_independent,
-                    not record.platform_independent,
+                    not record.variants,
+                    bool(record.variants),
                 )
             )
             continue
@@ -831,8 +899,8 @@ def _classify_changes(
             affected_units.append(
                 (
                     record.name,
-                    record.platform_independent,
-                    not record.platform_independent,
+                    not record.variants,
+                    bool(record.variants),
                 )
             )
 
@@ -862,7 +930,7 @@ def _classify_changes(
         for step_name, items in item_hits.items():
             step_record = steps_by_name.get(step_name)
             step_neutral = (
-                step_record.platform_independent if step_record is not None else False
+                not step_record.variants if step_record is not None else False
             )
             for item in items:
                 owner = _item_owner_package(root, packages, item)
@@ -926,6 +994,96 @@ def _configured_runner_plan(
     )
     all_shards = shard_counts(ci, key="shards", runners=allowed, listed=all_listed)
     return all_runners, opt_runners, all_shards, labels, include_runs_on, ci
+
+
+def _linked_steps(names: Sequence[str]) -> list[tuple[str, ...]]:
+    """*names* grouped so steps that share an earlier step stay on one leg."""
+    from livery.workshop._steps import with_earlier
+
+    groups: list[tuple[set[str], list[str]]] = []
+    for name in names:
+        reach = {record.name for record in with_earlier((name,))}
+        joined = [name]
+        apart: list[tuple[set[str], list[str]]] = []
+        for other_reach, members in groups:
+            if other_reach & reach:
+                reach |= other_reach
+                joined = [*members, *joined]
+            else:
+                apart.append((other_reach, members))
+        groups = [*apart, (reach, joined)]
+    order = {name: at for at, name in enumerate(names)}
+    return sorted(
+        (tuple(sorted(members, key=order.__getitem__)) for _reach, members in groups),
+        key=lambda members: order[members[0]],
+    )
+
+
+def _base_shards(
+    root: Path,
+    steps: Sequence[str],
+    running: frozenset[str],
+    *,
+    docs: bool,
+    store: StateStore | None = None,
+) -> tuple[BaseShard, ...]:
+    """Split *steps* and the docs build across legs on the primary runner.
+
+    The seconds come from the newest rows of the ``base`` series
+    ([livery.workshop._shard.read_durations][]). Steps that share an
+    earlier step stay together, so that one runs once. A leg is added only
+    while it shortens the longest one by at least `MIN_SHARD_SECONDS`,
+    which is about what a leg spends before its first step; without a
+    measurement everything stays on one leg. A step outside *running* has
+    nothing left to prove: it is kept, so the leg still records it, and it
+    weighs nothing and brings no tool.
+    """
+    from livery.workshop._ci_generate import base_tool_subset
+
+    kept = tuple(steps) if running else ()
+    if not kept and not docs:
+        return ()
+    try:
+        before = checkout_time(root)
+        seconds, _head, _rows, _why = read_durations(
+            root, BASE_LEG, before=before, scope="full", store=store
+        )
+    except git.GitError:
+        seconds = {}
+    measured = sorted(seconds[name] for name in (*kept, DOCS_ITEM) if name in seconds)
+    fill = measured[len(measured) // 2] if measured else 0.0
+    groups = {group[0]: group for group in _linked_steps(kept)}
+    weights = {
+        first: sum(seconds.get(name, fill) for name in group if name in running)
+        / _BASE_OVERLAP
+        for first, group in groups.items()
+    }
+    if docs:
+        weights[DOCS_ITEM] = seconds.get(DOCS_ITEM, fill)
+
+    def longest(shares: tuple[tuple[str, ...], ...]) -> float:
+        return max(sum(weights[name] for name in share) for share in shares)
+
+    shares = partition(weights, weights, 1)
+    if measured:
+        for count in range(2, min(_MAX_BASE_SHARDS, len(weights)) + 1):
+            wider = partition(weights, weights, count)
+            if longest(shares) - longest(wider) < MIN_SHARD_SECONDS:
+                break
+            shares = wider
+    order = {name: at for at, name in enumerate(kept)}
+    found: list[BaseShard] = []
+    for share in shares:
+        mine = sorted(
+            (name for first in share for name in groups.get(first, ())),
+            key=order.__getitem__,
+        )
+        builds_docs = DOCS_ITEM in share
+        _mode, tools, _digest = base_tool_subset(
+            root, steps=tuple(n for n in mine if n in running), docs=builds_docs
+        )
+        found.append(BaseShard(tuple(mine), builds_docs, tools))
+    return tuple(found)
 
 
 def _package_runners_for_policy(
@@ -1105,7 +1263,7 @@ def _selected_items_for_leg(
         return all_items, "workflow_dispatch runs full gate", _scope.FULL, (), {}
 
     leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
-    target_platform = Platform(os=os_label, image="", python=version)
+    target_platform = leg_platform(root, os_label, version)
     local_os_family = current_platform().os_family
     same_os = target_platform.os_family == local_os_family
     suite_by_path = {suite.path: suite for suite in suites}
@@ -1318,49 +1476,55 @@ def _encode_pinned_scope(scope_name: str, packages: Sequence[str]) -> str:
     return scope_name or "full"
 
 
-def _write_plan_output(
-    output: Path | None,
-    matrix: Mapping[str, Any],
-    *,
-    run_static: bool,
-    run_docs: bool,
-    run_test: bool,
-) -> None:
-    """Append ``matrix``, ``run_static``, ``run_docs``, and ``run_test`` to *output*."""
+def _write_plan_output(output: Path | None, plan: RunPlan) -> None:
+    """Append the ``matrix``, and whether it holds any ``legs``, to *output*."""
     if output is None:
         return
-    encoded = json.dumps(matrix, separators=(",", ":"))
+    encoded = json.dumps(plan.matrix, separators=(",", ":"))
     with output.open("a", encoding="utf-8") as handle:
         handle.write(f"matrix={encoded}\n")
-        handle.write(f"run_static={'true' if run_static else 'false'}\n")
-        handle.write(f"run_docs={'true' if run_docs else 'false'}\n")
-        handle.write(f"run_test={'true' if run_test else 'false'}\n")
+        handle.write(f"legs={'true' if plan.jobs else 'false'}\n")
 
 
-def _placeholder_entry(
+def _matrix_entry(
     runner: str,
     version: str,
     *,
     runner_labels: Mapping[str, tuple[str, ...]],
-    include_runs_on: bool = True,
+    label: str = "",
+    call: str = "",
+    shard: str = "",
+    docs: bool = False,
+    scope: str = "",
+    degraded: str = "",
+    sync_tools: Sequence[str] = (),
+    skip_native_sync: bool = True,
 ) -> dict[str, Any]:
-    """Non-empty placeholder matrix include entry for skipped ``test`` jobs."""
+    """One leg of the matrix: where it runs, what it installs, what it calls.
+
+    *label* is the job's name on the forge, and ``id`` is the same name as
+    a slug, which ends the name of the artifact the leg uploads. *call*
+    holds the words ``fm ci.run`` takes for the leg. An entry without a
+    label is the placeholder a run without legs carries, since a forge
+    refuses an empty matrix even on a job it skips.
+    """
     from livery.workshop._ci_generate import _PYTHON_AXIS
 
-    del include_runs_on
     labels = resolve_runner_labels(runner, runner_labels)
-    entry: dict[str, Any] = {
-        "label": f"test ({runner}, {version})",
+    return {
+        "label": label,
+        "id": git.slug(label) if label else "",
         "os": runner,
         "runs_on": labels[0] if len(labels) == 1 else list(labels),
+        _PYTHON_AXIS: version,
+        "shard": shard,
+        "call": call,
+        "builds_docs": "1" if docs else "",
+        "scope": scope,
+        "degraded": degraded,
+        "sync_tools": ",".join(sync_tools),
+        "skip_native_sync": "1" if skip_native_sync else "",
     }
-    entry[_PYTHON_AXIS] = version
-    entry["shard"] = ""
-    entry["scope"] = "nothing"
-    entry["degraded"] = ""
-    entry["sync_tools"] = ""
-    entry["skip_native_sync"] = "1"
-    return {"include": [entry]}
 
 
 def _emit_gitlab_child_pipeline(
@@ -1368,9 +1532,6 @@ def _emit_gitlab_child_pipeline(
     dest: Path,
     *,
     matrix: Mapping[str, Any],
-    run_static: bool,
-    run_docs: bool,
-    run_test: bool,
     runner_labels: Mapping[str, tuple[str, ...]],
     primary_runner: str,
     primary_py: str,
@@ -1396,51 +1557,52 @@ def _emit_gitlab_child_pipeline(
         _setup_step,
         _standard_cache_steps,
         _workshop_config_steps,
-        static_tool_subset,
+        docs_steps,
     )
 
     prog = footman.prog()
-    facts = _facts(root)
-    ext_caches = _extension_caches(root, "gitlab-ci")
+    everything = emitted_triggers(root)
+    facts = _facts(root, everything)
     timeout = facts.get("timeout_minutes")
     jobs: list[JobSpec] = []
     upstream: list[str] = []
 
-    if run_static or run_docs:
-        static_mode, static_tools, static_hash = static_tool_subset(root)
-        s_steps: list[Any] = [
-            _checkout_step(facts, fetch="full"),
+    for entry in matrix.get("include", ()):
+        label = str(entry.get("label", "") or "")
+        if not label:
+            continue
+        runner = str(entry["os"])
+        version = str(entry[_PYTHON_AXIS])
+        sync_tools = str(entry["sync_tools"])
+        builds_docs = bool(entry["builds_docs"])
+        steps: list[Any] = [
+            _checkout_step(facts, fetch="full+tags" if builds_docs else "full"),
             *_workshop_config_steps(facts, "gitlab-ci"),
             *_standard_cache_steps(
-                "gitlab-ci", tool_mode=static_mode, tool_subset_hash=static_hash
+                "gitlab-ci", tool_mode="subset" if sync_tools else "none"
             ),
+            *_extension_caches(root, "gitlab-ci", tools=sync_tools.split(",")),
             _setup_step(
                 facts,
-                python_expr=primary_py,
-                tool_mode=static_mode,
-                tool_subset=static_tools,
-                skip_native_sync=True,
+                python_expr=version,
+                dynamic_sync_tools=sync_tools,
+                skip_native_sync=bool(entry["skip_native_sync"]),
+            ),
+            StepSpec(
+                name="Run the leg",
+                run=f"{prog} ci.run --trigger=pull-request {entry['call']}",
+                env=(
+                    ("WORKSHOP_PINNED_SCOPE", str(entry["scope"])),
+                    ("WORKSHOP_PINNED_DEGRADED", str(entry["degraded"])),
+                ),
+                shell="bash",
             ),
         ]
-        if run_static:
-            s_steps.append(
-                StepSpec(
-                    name="Static checks",
-                    run=f"{prog} ci.run --trigger=pull-request --job=static",
-                    shell="bash",
-                )
-            )
-        if run_docs:
-            s_steps.append(
-                StepSpec(
-                    name="Docs check",
-                    run=f"{prog} ci.run --trigger=pull-request --job=docs",
-                    shell="bash",
-                )
-            )
-        s_steps.append(
+        if builds_docs:
+            steps.extend(docs_steps(facts, prog, everything, host_kind="gitlab-ci"))
+        steps.append(
             ArtifactUploadSpec(
-                name="run-legs-static",
+                name=f"run-legs-{entry['id']}",
                 paths=(".workshop/run-legs",),
                 retention_days=1,
                 always=True,
@@ -1449,85 +1611,16 @@ def _emit_gitlab_child_pipeline(
         )
         jobs.append(
             JobSpec(
-                name="static",
-                image=f"{_PYTHON_AXIS}:{primary_py}",
-                tags=_gitlab_tags_for(primary_runner, runner_labels),
+                name=label,
+                image=f"{_PYTHON_AXIS}:{version}",
+                tags=_gitlab_tags_for(runner, runner_labels),
                 access="minimal",
                 timeout_minutes=timeout,
-                steps=tuple(s_steps),
+                steps=tuple(steps),
                 stage="check",
-                note="Platform-independent static checks (and folded docs).",
             )
         )
-        upstream.append("static")
-
-    if run_test:
-        for entry in matrix.get("include", ()):
-            os_label = str(entry.get("os", primary_runner))
-            py_ver = str(entry.get(_PYTHON_AXIS, primary_py))
-            shard_str = str(entry.get("shard", "") or "")
-            scope_str = str(entry.get("scope", "full") or "full")
-            degraded_str = str(entry.get("degraded", "") or "")
-            sync_tools_str = str(entry.get("sync_tools", "") or "")
-            skip_native_str = str(entry.get("skip_native_sync", "") or "")
-            job_label = str(
-                entry.get("label")
-                or (
-                    f"test ({os_label}, {py_ver}, {shard_str})"
-                    if shard_str
-                    else f"test ({os_label}, {py_ver})"
-                )
-            )
-            job_slug = git.slug(
-                f"test-{os_label}-{py_ver}" + (f"-{shard_str}" if shard_str else "")
-            )
-            shard_flag = f" --shard={shard_str}" if shard_str else ""
-            t_steps: list[Any] = [
-                _checkout_step(facts, fetch="full"),
-                *_workshop_config_steps(facts, "gitlab-ci"),
-                *_standard_cache_steps(
-                    "gitlab-ci",
-                    tool_mode="subset" if sync_tools_str else "none",
-                ),
-                *ext_caches,
-                _setup_step(
-                    facts,
-                    python_expr=py_ver,
-                    dynamic_sync_tools=sync_tools_str,
-                    skip_native_sync=(skip_native_str == "1"),
-                ),
-                StepSpec(
-                    name="Test leg",
-                    run=(
-                        f"{prog} ci.run --trigger=pull-request --job=test"
-                        f" --os={os_label} --python={py_ver}{shard_flag}"
-                    ),
-                    env=(
-                        ("WORKSHOP_PINNED_SCOPE", scope_str),
-                        ("WORKSHOP_PINNED_DEGRADED", degraded_str),
-                    ),
-                    shell="bash",
-                ),
-                ArtifactUploadSpec(
-                    name=f"run-legs-{job_slug}",
-                    paths=(".workshop/run-legs",),
-                    retention_days=1,
-                    always=True,
-                    if_no_files_found="ignore",
-                ),
-            ]
-            jobs.append(
-                JobSpec(
-                    name=job_label,
-                    image=f"{_PYTHON_AXIS}:{py_ver}",
-                    tags=_gitlab_tags_for(os_label, runner_labels),
-                    access="minimal",
-                    timeout_minutes=timeout,
-                    steps=tuple(t_steps),
-                    stage="check",
-                )
-            )
-            upstream.append(job_label)
+        upstream.append(label)
 
     gate_steps: list[Any] = [
         _checkout_step(facts, fetch="full"),
@@ -1680,17 +1773,85 @@ def _queue_narrowing(
     return narrowing, paths
 
 
+def _verified_plan(
+    root: Path,
+    run: RunContext,
+    *,
+    reason: str,
+    skip_docs: bool,
+    found: ProvedTree | None = None,
+    superseded: bool = False,
+    store: StateStore | None = None,
+) -> RunPlan:
+    """The plan of a run whose tree *found* already proved: the docs leg, or none."""
+    runners, _optional, _shards, labels, _remapped, _ci = _configured_runner_plan(
+        root, run
+    )
+    docs = _has_contributed_docs(root) and not skip_docs
+    base = _base_shards(root, (), frozenset(), docs=docs, store=store)
+    return RunPlan(
+        tree=head_tree_id(root),
+        run_id=run.run_id,
+        scope="nothing",
+        tier="verified",
+        reason=reason,
+        skip_check=True,
+        skip_docs=skip_docs,
+        base=base,
+        matrix=_build_matrix(
+            base, {}, runners=runners, versions=gate_pythons(root), labels=labels
+        ),
+        verified_tree=found.tree if found is not None else "",
+        verified_branch=found.branch if found is not None else "",
+        verified_run=found.run if found is not None else "",
+        verified_kind=found.kind if found is not None else "",
+        verified_superseded=superseded,
+    )
+
+
+def _record_plan(root: Path, plan: RunPlan) -> None:
+    """Leave *plan* and its summary under ``.workshop/plan-meta``."""
+    narrowed = not plan.verified_tree and (
+        plan.tier in ("no-check", "platform-neutral")
+        or plan.skip_check
+        or plan.skip_docs
+        or not plan.tests
+    )
+    write_plan_meta(
+        root,
+        plan.run_id,
+        dict(plan.shards),
+        verified_tree=plan.verified_tree,
+        verified_branch=plan.verified_branch,
+        verified_run=plan.verified_run,
+        verified_kind=plan.verified_kind,
+        verified_superseded=plan.verified_superseded,
+        scopes={
+            leg: {"scope": lp.scope, "packages": list(lp.packages)}
+            for leg, lp in plan.legs.items()
+            if lp.shards > 1
+        }
+        or None,
+        narrowed_tier=plan.tier if narrowed else "",
+        narrowed_tree=plan.tree if narrowed else "",
+        skip_check=plan.skip_check,
+        skip_docs=plan.skip_docs,
+        jobs=plan.jobs,
+        degraded_runners=plan.degraded_runners or None,
+        degraded_tree=plan.tree if plan.degraded_runners else "",
+    )
+    write_run_plan(root, plan)
+
+
 def _try_verified_queue_early_out(
     root: Path,
     *,
     active_run: RunContext | None,
     expected_legs: tuple[str, ...],
-    placeholder_matrix: dict[str, Any],
-    output: Path | None,
     store: StateStore | None,
     record: bool,
-) -> tuple[dict[str, Any], dict[str, int]] | None:
-    """Short-circuit a queue batch push whose HEAD tree is already proved."""
+) -> RunPlan | None:
+    """The plan of a queue batch push whose HEAD tree is already proved, or None."""
     if active_run is None or active_run.event != "push" or active_run.is_fork_pr:
         return None
     run_branch = active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
@@ -1729,49 +1890,19 @@ def _try_verified_queue_early_out(
             )
             if invalid_why:
                 return None
-        if record:
-            write_plan_meta(
-                root,
-                active_run.run_id,
-                {},
-                verified_tree=tree_id,
-                verified_branch=found_tree.branch,
-                verified_run=found_tree.run,
-                verified_kind=found_tree.kind,
-                skip_docs=True,
-                run_static=False,
-                run_docs=False,
-                run_test=False,
-            )
-            write_run_plan(
-                root,
-                RunPlan(
-                    tree=tree_id,
-                    run_id=active_run.run_id,
-                    scope="nothing",
-                    tier="verified",
-                    reason=f"queue tree {tree_id[:12]} already proved green",
-                    run_static=False,
-                    run_docs=False,
-                    run_test=False,
-                    skip_check=True,
-                    skip_docs=True,
-                    matrix=placeholder_matrix,
-                    verified_tree=tree_id,
-                    verified_branch=found_tree.branch,
-                    verified_run=found_tree.run,
-                    verified_kind=found_tree.kind,
-                ),
-            )
     print(
         f"  plan: queue tree {tree_id[:12]} already proved green on run"
         f" {found_tree.run} ({found_tree.branch}) across all"
-        f" {len(expected_legs)} leg(s); skipping static, test, and docs"
+        f" {len(expected_legs)} leg(s); skipping every leg"
     )
-    _write_plan_output(
-        output, placeholder_matrix, run_static=False, run_docs=False, run_test=False
+    return _verified_plan(
+        root,
+        active_run,
+        reason=f"queue tree {tree_id[:12]} already proved green",
+        skip_docs=True,
+        found=found_tree,
+        store=store,
     )
-    return placeholder_matrix, {}
 
 
 def main_expected_legs(root: Path) -> tuple[str, ...]:
@@ -1924,16 +2055,19 @@ def _promote_main_never(
     *,
     run: RunContext,
     store: StateStore | None = None,
-    record: bool = True,
-    extra_skip_docs: bool = False,
     read_only: bool = False,
-) -> tuple[bool, bool, bool]:
-    """Promote HEAD's proved + coverage records under ``main-check = "never"``."""
+) -> tuple[bool, ProvedTree | None, bool]:
+    """Promote HEAD's proved + coverage records under ``main-check = "never"``.
+
+    Returns:
+        Whether the records were promoted, the record that proves HEAD's tree
+        when one does, and whether a later merge already superseded that tree.
+    """
     expected_legs = main_expected_legs(root)
     tree_id = head_tree_id(root)
     if not tree_id or not expected_legs:
         print("  fold: main-check=never; no tree or legs to promote")
-        return False, extra_skip_docs, False
+        return False, None, False
     target_store = state_store(root) if store is None else store
     with git.remote_snapshot(target_store, fetch=("proved/trees",)):
         proved_tree, why = read_proved_tree(root, tree_id, store=store)
@@ -1942,7 +2076,7 @@ def _promote_main_never(
             print(
                 f"  fold: main-check=never; tree {tree_id[:12]} not promoted ({detail})"
             )
-            return False, extra_skip_docs, False
+            return False, None, False
         invalid_why = _validate_proved_main_tree(
             root,
             proved_tree,
@@ -1955,34 +2089,16 @@ def _promote_main_never(
                 f"  fold: main-check=never; tree {tree_id[:12]}"
                 f" not promoted ({invalid_why})"
             )
-            return False, extra_skip_docs, False
+            return False, None, False
         if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
             superseded = is_superseded_on_main(root, run.head_sha)
-            eff_skip = superseded or extra_skip_docs
-            plan_written = False
-            if record and run.run_id:
-                write_plan_meta(
-                    root,
-                    run.run_id,
-                    {},
-                    verified_tree=tree_id,
-                    verified_branch=proved_tree.branch,
-                    verified_run=proved_tree.run,
-                    verified_kind=PROVED_TREE_BATCH_MEMBER,
-                    verified_superseded=superseded,
-                    skip_docs=eff_skip,
-                    run_static=False,
-                    run_docs=(_has_contributed_docs(root) and not eff_skip),
-                    run_test=False,
-                )
-                plan_written = True
             suffix = "; superseded on origin/main" if superseded else ""
             print(
                 f"  fold: main-check=never; tree {tree_id[:12]} is a"
                 f" batch-member of {proved_tree.batch_tree[:12]}; skipping"
                 f" premature promotion to main{suffix}"
             )
-            return False, eff_skip, plan_written
+            return False, proved_tree, superseded
         if proved_tree.degraded:
             print(
                 f"  note: tree proved in degraded mode"
@@ -2007,22 +2123,7 @@ def _promote_main_never(
                 f"  fold: main-check=never; tree {tree_id[:12]} promotion to"
                 f" main failed ({promo_why})"
             )
-            return False, extra_skip_docs, False
-        plan_written = False
-        if record and run.run_id:
-            write_plan_meta(
-                root,
-                run.run_id,
-                {},
-                verified_tree=tree_id,
-                verified_branch=proved_tree.branch,
-                verified_run=proved_tree.run,
-                skip_docs=extra_skip_docs,
-                run_static=False,
-                run_docs=(_has_contributed_docs(root) and not extra_skip_docs),
-                run_test=False,
-            )
-            plan_written = True
+            return False, None, False
     known = _known_runners_for_root(root)
     degraded_set = set(proved_tree.degraded)
     promoted_count = (
@@ -2040,7 +2141,7 @@ def _promote_main_never(
         f" {proved_tree.run} ({proved_tree.branch}) across"
         f" {promoted_count} leg(s){degraded_note}"
     )
-    return True, extra_skip_docs, plan_written
+    return True, proved_tree, False
 
 
 def promote_main_from_proved_tree(
@@ -2051,9 +2152,19 @@ def promote_main_from_proved_tree(
     record: bool = True,
 ) -> bool:
     """Directly promote HEAD's proved + coverage records to ``main`` in ``gate``."""
-    promoted, _skip_docs, _written = _promote_main_never(
-        root, run=run, store=store, record=record
-    )
+    promoted, found, superseded = _promote_main_never(root, run=run, store=store)
+    if record and run.run_id and found is not None:
+        write_plan_meta(
+            root,
+            run.run_id,
+            {},
+            verified_tree=found.tree,
+            verified_branch=found.branch,
+            verified_run=found.run,
+            verified_kind=found.kind,
+            verified_superseded=superseded,
+            skip_docs=superseded,
+        )
     return promoted
 
 
@@ -2062,13 +2173,14 @@ def _try_verified_main_early_out(
     *,
     active_run: RunContext | None,
     expected_legs: tuple[str, ...],
-    placeholder_matrix: dict[str, Any],
-    output: Path | None,
     store: StateStore | None,
-    record: bool,
     read_only: bool = False,
-) -> tuple[dict[str, Any], dict[str, int]] | None:
-    """Apply ``[ci] main-check`` policy and proved-tree early-out on ``main`` pushes."""
+) -> RunPlan | None:
+    """The plan of a ``main`` push the ``[ci] main-check`` policy or a proof decides.
+
+    None when the run is no such push, or when its tree still has to be
+    checked.
+    """
     if (
         active_run is None
         or not is_main_push(active_run)
@@ -2077,25 +2189,20 @@ def _try_verified_main_early_out(
     ):
         return None
     policy = main_check_policy(root)
-    has_docs = _has_contributed_docs(root)
 
     if policy == "never":
-        _promoted, skip_docs, _plan_written = _promote_main_never(
+        _promoted, found, superseded = _promote_main_never(
+            root, run=active_run, store=store, read_only=read_only
+        )
+        return _verified_plan(
             root,
-            run=active_run,
+            active_run,
+            reason="main-check = never",
+            skip_docs=superseded,
+            found=found,
+            superseded=superseded,
             store=store,
-            record=record,
-            read_only=read_only,
         )
-        run_docs = has_docs and not skip_docs
-        _write_plan_output(
-            output,
-            placeholder_matrix,
-            run_static=False,
-            run_docs=run_docs,
-            run_test=False,
-        )
-        return placeholder_matrix, {}
 
     if policy == "always":
         return None
@@ -2123,57 +2230,21 @@ def _try_verified_main_early_out(
             return None
         if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
             superseded = is_superseded_on_main(root, active_run.head_sha)
-            run_docs = has_docs and not superseded
-            if record:
-                write_plan_meta(
-                    root,
-                    active_run.run_id,
-                    {},
-                    verified_tree=tree_id,
-                    verified_branch=proved_tree.branch,
-                    verified_run=proved_tree.run,
-                    verified_kind=PROVED_TREE_BATCH_MEMBER,
-                    verified_superseded=superseded,
-                    skip_docs=not run_docs,
-                    run_static=False,
-                    run_docs=run_docs,
-                    run_test=False,
-                )
-                write_run_plan(
-                    root,
-                    RunPlan(
-                        tree=tree_id,
-                        run_id=active_run.run_id,
-                        scope="nothing",
-                        tier="verified",
-                        reason=f"batch-member of {proved_tree.batch_tree[:12]}",
-                        run_static=False,
-                        run_docs=run_docs,
-                        run_test=False,
-                        skip_check=True,
-                        skip_docs=not run_docs,
-                        matrix=placeholder_matrix,
-                        verified_tree=tree_id,
-                        verified_branch=proved_tree.branch,
-                        verified_run=proved_tree.run,
-                        verified_kind=PROVED_TREE_BATCH_MEMBER,
-                        verified_superseded=superseded,
-                    ),
-                )
             extra = " and docs (superseded on origin/main)" if superseded else ""
             print(
                 f"  plan: tree {tree_id[:12]} is a batch-member of"
                 f" {proved_tree.batch_tree[:12]} (run {proved_tree.run});"
-                f" skipping static and test{extra} without premature promotion"
+                f" skipping the checks{extra} without premature promotion"
             )
-            _write_plan_output(
-                output,
-                placeholder_matrix,
-                run_static=False,
-                run_docs=run_docs,
-                run_test=False,
+            return _verified_plan(
+                root,
+                active_run,
+                reason=f"batch-member of {proved_tree.batch_tree[:12]}",
+                skip_docs=superseded,
+                found=proved_tree,
+                superseded=superseded,
+                store=store,
             )
-            return placeholder_matrix, {}
         if proved_tree.degraded:
             print(
                 f"  note: tree proved in degraded mode"
@@ -2200,51 +2271,19 @@ def _try_verified_main_early_out(
                 f" ({promo_why}); running checks"
             )
             return None
-        if record:
-            write_plan_meta(
-                root,
-                active_run.run_id,
-                {},
-                verified_tree=tree_id,
-                verified_branch=proved_tree.branch,
-                verified_run=proved_tree.run,
-                skip_docs=False,
-                run_static=False,
-                run_docs=has_docs,
-                run_test=False,
-            )
-            write_run_plan(
-                root,
-                RunPlan(
-                    tree=tree_id,
-                    run_id=active_run.run_id,
-                    scope="nothing",
-                    tier="verified",
-                    reason=f"tree {tree_id[:12]} already proved green",
-                    run_static=False,
-                    run_docs=has_docs,
-                    run_test=False,
-                    skip_check=True,
-                    skip_docs=False,
-                    matrix=placeholder_matrix,
-                    verified_tree=tree_id,
-                    verified_branch=proved_tree.branch,
-                    verified_run=proved_tree.run,
-                ),
-            )
     print(
         f"  plan: tree {tree_id[:12]} already proved green on run {proved_tree.run}"
         f" ({proved_tree.branch}) across all {len(expected_legs)} leg(s);"
-        " skipping static and test"
+        " skipping the checks"
     )
-    _write_plan_output(
-        output,
-        placeholder_matrix,
-        run_static=False,
-        run_docs=has_docs,
-        run_test=False,
+    return _verified_plan(
+        root,
+        active_run,
+        reason=f"tree {tree_id[:12]} already proved green",
+        skip_docs=False,
+        found=proved_tree,
+        store=store,
     )
-    return placeholder_matrix, {}
 
 
 def _pr_affected_package_paths(
@@ -2358,7 +2397,7 @@ def _optional_runner_needed(
         return False, f"no package targeting {runner} affected by PR"
     leg = f"test-{runner}-{version}"
     leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
-    target_platform = Platform(os=runner, image="", python=version)
+    target_platform = leg_platform(root, runner, version)
     ctx = PhaseContext(
         root=root,
         packages=all_packages,
@@ -2603,7 +2642,7 @@ def _evaluate_leg_plan(
     leg_run = (
         dataclasses.replace(active_run, leg=leg) if active_run is not None else None
     )
-    target_platform = Platform(os=runner, image="", python=version)
+    target_platform = leg_platform(root, runner, version)
     has_proved_rows = False
     skipped_units: set[str] = set()
     proving_branch = ""
@@ -2978,8 +3017,7 @@ def _evaluate_leg_plan(
     unskipped_pkgs = {
         tgt
         for rec, tgt in candidates
-        if not getattr(rec, "platform_independent", False)
-        and unit_id(rec.name, tgt) not in skipped_units
+        if rec.variants and unit_id(rec.name, tgt) not in skipped_units
     }
     if scope_name == "nothing":
         active_pkg_paths: tuple[str, ...] = tuple(sorted(set(tool_pkgs)))
@@ -3021,56 +3059,139 @@ def _evaluate_leg_plan(
     )
 
 
-def _build_matrix_from_legs(
-    active_runners: Sequence[str],
-    versions: Sequence[str],
-    leg_plans: Mapping[str, LegPlan],
+def _build_matrix(
+    base: Sequence[BaseShard],
+    legs: Mapping[str, LegPlan],
     *,
-    runner_labels: Mapping[str, tuple[str, ...]],
-    degraded_str: str,
-    pr_affected_active: bool,
+    runners: Sequence[str],
+    versions: Sequence[str],
+    labels: Mapping[str, tuple[str, ...]],
+    degraded: str = "",
+    pinned: bool = False,
 ) -> dict[str, Any]:
-    """Assemble the Actions/GitLab matrix dict from planned `LegPlan` entries."""
-    from livery.workshop._ci_generate import _PYTHON_AXIS
+    """Every leg the run starts, as the one matrix its workflow expands.
 
-    include_entries: list[dict[str, Any]] = []
-    for runner in active_runners:
+    The legs of *base* run on the first of *runners* under the newest of
+    *versions*, and carry neither in their name, since their verdict is the
+    same anywhere. Each of *legs* follows, one entry per shard. With
+    *pinned*, an unsharded leg carries the scope the plan chose too.
+    """
+    include: list[dict[str, Any]] = []
+    count = len(base)
+    for at, one in enumerate(base, start=1):
+        shard = str(Shard(at, count)) if count > 1 else ""
+        include.append(
+            _matrix_entry(
+                runners[0],
+                versions[-1],
+                runner_labels=labels,
+                label=f"{BASE_LEG} ({shard})" if shard else BASE_LEG,
+                call=f"--job={BASE_LEG}" + (f" --shard={shard}" if shard else ""),
+                shard=shard,
+                docs=one.docs,
+                degraded=degraded,
+                sync_tools=one.sync_tools,
+            )
+        )
+    for runner in runners:
         for version in versions:
-            leg = f"test-{runner}-{version}"
-            lp = leg_plans.get(leg)
-            if lp is None:
+            plan = legs.get(f"test-{runner}-{version}")
+            if plan is None:
                 continue
-            count = max(1, lp.shards)
-            pinned_scope_val = (
-                ""
-                if lp.scope == "full" and not pr_affected_active and count <= 1
-                else _encode_pinned_scope(lp.scope, lp.packages)
-            )
-            shard_labels = (
-                [""]
-                if count <= 1
-                else [str(Shard(idx, count)) for idx in range(1, count + 1)]
-            )
-            labels = resolve_runner_labels(runner, runner_labels)
-            for shard_str in shard_labels:
-                label_str = (
-                    f"test ({runner}, {version}, {shard_str})"
-                    if shard_str
-                    else f"test ({runner}, {version})"
+            if any(ch.isspace() for ch in runner):
+                fail(
+                    f"[ci] runner {runner!r} has a space in its name; name it"
+                    " without one and map it to its label in [ci.platform-runners]"
                 )
-                entry: dict[str, Any] = {
-                    "label": label_str,
-                    "os": runner,
-                    "runs_on": labels[0] if len(labels) == 1 else list(labels),
-                }
-                entry[_PYTHON_AXIS] = version
-                entry["shard"] = shard_str
-                entry["scope"] = pinned_scope_val
-                entry["degraded"] = degraded_str
-                entry["sync_tools"] = ",".join(lp.sync_tools)
-                entry["skip_native_sync"] = "1" if lp.skip_native_sync else ""
-                include_entries.append(entry)
-    return {"include": include_entries}
+            count = max(1, plan.shards)
+            scope = (
+                ""
+                if plan.scope == "full" and not pinned and count <= 1
+                else _encode_pinned_scope(plan.scope, plan.packages)
+            )
+            for at in range(1, count + 1):
+                shard = str(Shard(at, count)) if count > 1 else ""
+                include.append(
+                    _matrix_entry(
+                        runner,
+                        version,
+                        runner_labels=labels,
+                        label=(
+                            f"test ({runner}, {version}, {shard})"
+                            if shard
+                            else f"test ({runner}, {version})"
+                        ),
+                        call=f"--job=test --os={runner} --python={version}"
+                        + (f" --shard={shard}" if shard else ""),
+                        shard=shard,
+                        scope=scope,
+                        degraded=degraded,
+                        sync_tools=plan.sync_tools,
+                        skip_native_sync=plan.skip_native_sync,
+                    )
+                )
+    if not include:
+        include.append(
+            _matrix_entry(
+                runners[0], versions[-1], runner_labels=labels, scope="nothing"
+            )
+        )
+    return {"include": include}
+
+
+def _base_units_left(
+    root: Path,
+    packages: tuple[Package, ...],
+    *,
+    trigger: str,
+    held_files: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
+) -> tuple[PhaseContext, list[tuple[StepRecord, str]]]:
+    """The context the base legs judge in, and every unit they could judge.
+
+    *held_files* is the workspace's files by unit
+    (`livery.workshop._steps.catalogue`); the context lists the files itself
+    when it is None.
+    """
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._quality import _candidate_units
+
+    context = PhaseContext(
+        root=root,
+        packages=packages,
+        trigger=trigger,
+        shard=ONE,
+        catalogue=held_files,
+    )
+    return context, _candidate_units(context, role=BASE_LEG)
+
+
+def _base_plan(
+    root: Path,
+    candidates: Sequence[tuple[StepRecord, str]],
+    proved: frozenset[str],
+    *,
+    docs: bool,
+    store: StateStore | None,
+) -> tuple[BaseShard, ...]:
+    """The base legs over *candidates*, less the units *proved* already has."""
+    return _base_shards(
+        root,
+        tuple(dict.fromkeys(record.name for record, _target in candidates)),
+        frozenset(
+            record.name
+            for record, target in candidates
+            if unit_id(record.name, target) not in proved
+        ),
+        docs=docs,
+        store=store,
+    )
+
+
+def _base_words(base: Sequence[BaseShard]) -> str:
+    """What the base legs run, for the plan's printed line."""
+    steps = sum(len(shard.steps) for shard in base)
+    docs = " and the docs build" if any(shard.docs for shard in base) else ""
+    return f"{steps} step(s){docs} -> {len(base)} leg(s)"
 
 
 def plan_run(
@@ -3093,17 +3214,11 @@ def plan_run(
     ws_root = root if root is not None else graph.root
     if ws_root is None:
         fail("plan_run requires a workspace root on graph.root or root=")
-    runners, opt_runners, configured, runner_labels, include_runs_on, ci = (
+    runners, opt_runners, configured, runner_labels, _remapped, ci = (
         _configured_runner_plan(ws_root, run)
     )
     versions = gate_pythons(ws_root)
     primary_runner = runners[0]
-    placeholder_matrix = _placeholder_entry(
-        primary_runner,
-        versions[0],
-        runner_labels=runner_labels,
-        include_runs_on=include_runs_on,
-    )
     has_docs = _has_contributed_docs(ws_root)
     packages = graph.packages
     for pkg in packages:
@@ -3141,6 +3256,49 @@ def plan_run(
     run_id = run.run_id if run is not None else ""
     skipped_names = tuple(entry.runner for entry in degraded_skipped)
 
+    workspace: Path = ws_root
+
+    def _without_tests(
+        scope: Literal["affected", "nothing"],
+        tier: str,
+        reason: str,
+        *,
+        skip_docs: bool,
+        candidates: Sequence[tuple[StepRecord, str]] = (),
+        skip_units: frozenset[str] = frozenset(),
+        proving_branch: str = "",
+    ) -> RunPlan:
+        """The plan of a run that starts no leg of the steps that vary."""
+        base = _base_plan(
+            workspace,
+            candidates,
+            skip_units,
+            docs=has_docs and not skip_docs,
+            store=proved,
+        )
+        return RunPlan(
+            tree=tree,
+            run_id=run_id,
+            scope=scope,
+            tier=tier,
+            reason=reason,
+            skip_check=not any(shard.steps for shard in base),
+            skip_docs=skip_docs,
+            base=base,
+            base_skip_units=tuple(sorted(skip_units)),
+            base_proving_branch=proving_branch,
+            matrix=_build_matrix(
+                base,
+                {},
+                runners=runners,
+                versions=versions,
+                labels=runner_labels,
+                degraded=",".join(skipped_names),
+            ),
+            shards={BASE_LEG: len(base)} if len(base) > 1 else {},
+            degraded_runners=skipped_names,
+        )
+
     # Proved main push early-out: unified plan_run returns 0 check legs when
     # the HEAD tree is already proved green and non-degraded across expected legs.
     if policy.use_proved and run is not None and is_main_push(run):
@@ -3154,20 +3312,11 @@ def plan_run(
             store=proved,
             fetch=policy.fetch_reads,
         ):
-            return RunPlan(
-                tree=tree,
-                run_id=run_id,
-                scope="nothing",
-                tier="verified",
-                reason=f"tree {tree[:12]} already proved on all expected legs",
-                run_static=False,
-                run_docs=has_docs,
-                run_test=False,
-                skip_check=True,
+            return _without_tests(
+                "nothing",
+                "verified",
+                f"tree {tree[:12]} already proved on all expected legs",
                 skip_docs=not has_docs,
-                matrix=placeholder_matrix,
-                shards={},
-                degraded_runners=skipped_names,
             )
 
     # Classification for diff-based narrowing (only when enabled AND diff exists).
@@ -3187,22 +3336,11 @@ def plan_run(
             fetch_reads=policy.fetch_reads,
         )
         if narrowing.skip_check:
-            skip_docs = narrowing.skip_docs
-            run_docs = has_docs and not skip_docs
-            return RunPlan(
-                tree=tree,
-                run_id=run_id,
-                scope="nothing",
-                tier="no-check",
-                reason=narrowing.reason,
-                run_static=False,
-                run_docs=run_docs,
-                run_test=False,
-                skip_check=True,
-                skip_docs=skip_docs,
-                matrix=placeholder_matrix,
-                shards={},
-                degraded_runners=skipped_names,
+            return _without_tests(
+                "nothing",
+                "no-check",
+                narrowing.reason,
+                skip_docs=narrowing.skip_docs,
             )
         aff = affected_from_paths(
             ws_root,
@@ -3216,27 +3354,17 @@ def plan_run(
                 {pkg.path for pkg in aff.packages} | set(aff.examples)
             )
         if narrowing.skip_test:
-            skip_docs = narrowing.skip_docs
-            run_docs = has_docs and not skip_docs
-            static_skip_early: tuple[str, ...] = ()
-            static_branch_early = ""
-            run_static_early = True
-            from livery.workshop._phases import PhaseContext
+            base_branch_early = ""
+            skipped_early: set[str] = set()
             from livery.workshop._proved import FingerprintContext
-            from livery.workshop._quality import _candidate_units
 
-            static_ctx_early = PhaseContext(
-                root=ws_root,
-                packages=packages,
-                trigger=trigger,
-                shard=ONE,
+            base_ctx_early, base_cands_early = _base_units_left(
+                ws_root, packages, trigger=trigger
             )
-            static_cands_early = _candidate_units(static_ctx_early, role="static")
-            if static_cands_early:
-                skipped_early: set[str] = set()
+            if base_cands_early:
                 if policy.use_proved and run is not None:
                     plat_early = current_platform(
-                        f"test-{primary_runner}-{versions[-1]}"
+                        f"test-{primary_runner}-{versions[-1]}", root=ws_root
                     )
                     snap_early = (
                         git.remote_snapshot(
@@ -3256,18 +3384,16 @@ def plan_run(
                             ws_root,
                             run=run,
                             platform=plat_early,
-                            platform_independent_steps=frozenset(
-                                rec.name
-                                for rec, _ in static_cands_early
-                                if getattr(rec, "platform_independent", False)
-                            ),
+                            step_variants={
+                                rec.name: rec.variants for rec, _ in base_cands_early
+                            },
                             store=proved,
                             extra_bases=policy.extra_bases,
                         )
                         if p_rows or b_rows:
                             s_dec_early = decide_units(
-                                static_ctx_early,
-                                candidate_units=static_cands_early,
+                                base_ctx_early,
+                                candidate_units=base_cands_early,
                                 primary_rows=p_rows,
                                 branch_rows=b_rows,
                                 platform=plat_early,
@@ -3275,7 +3401,7 @@ def plan_run(
                             )
                             skipped_early.update(s_dec_early.proved)
                             if s_dec_early.copied:
-                                static_branch_early = next(
+                                base_branch_early = next(
                                     (
                                         obs.branch
                                         for obs in s_dec_early.copied
@@ -3302,7 +3428,7 @@ def plan_run(
                     widen_ch_early = Changes(
                         ws_root, pr_changed_paths, policy.before_ref
                     )
-                    for rec, tgt in static_cands_early:
+                    for rec, tgt in base_cands_early:
                         uid = unit_id(rec.name, tgt)
                         if uid in skipped_early:
                             continue
@@ -3342,25 +3468,18 @@ def plan_run(
                             except Exception:
                                 continue
                             skipped_early.add(uid)
-                static_skip_early = tuple(sorted(skipped_early))
-                if len(skipped_early) >= len(static_cands_early):
-                    run_static_early = False
-            return RunPlan(
-                tree=tree,
-                run_id=run_id,
-                scope="affected" if run_static_early else "nothing",
-                tier=narrowing.tier if run_static_early else "no-check",
-                reason=narrowing.reason,
-                run_static=run_static_early,
-                run_docs=run_docs,
-                run_test=False,
-                skip_check=not run_static_early,
-                skip_docs=skip_docs,
-                static_skip_units=static_skip_early,
-                static_proving_branch=static_branch_early,
-                matrix=placeholder_matrix,
-                shards={},
-                degraded_runners=skipped_names,
+            left = any(
+                unit_id(rec.name, tgt) not in skipped_early
+                for rec, tgt in base_cands_early
+            )
+            return _without_tests(
+                "affected" if left else "nothing",
+                narrowing.tier if left else "no-check",
+                narrowing.reason,
+                skip_docs=narrowing.skip_docs,
+                candidates=base_cands_early,
+                skip_units=frozenset(skipped_early),
+                proving_branch=base_branch_early,
             )
     if (
         policy.use_diff_narrowing
@@ -3371,7 +3490,6 @@ def plan_run(
         pr_affected_paths = _pr_affected_package_paths(ws_root, packages, run)
 
     skip_docs = narrowing.skip_docs if narrowing is not None else False
-    run_docs = has_docs and not skip_docs
     tier = narrowing.tier if narrowing is not None else "full"
 
     # Per-package runner scoping (Faults 1 & 2): independent of affected-legs!
@@ -3457,9 +3575,8 @@ def plan_run(
     active_runners: list[str] = list(candidate_runners)
     leg_plans: dict[str, LegPlan] = {}
     planned_shards: dict[str, int] = {}
-    static_skip_units: tuple[str, ...] = ()
-    static_proving_branch = ""
-    run_static = True
+    base_skip_units: frozenset[str] = frozenset()
+    base_proving_branch = ""
 
     diff_affected_paths = (
         pr_affected_paths
@@ -3621,53 +3738,52 @@ def plan_run(
                 f" selected{extra_note} -> {lp.shards} of {max_shards} shard(s){suffix}"
             )
 
-        # Evaluate static skip units when proved rows exist.
-        if policy.use_proved and run is not None:
-            from livery.workshop._quality import _candidate_units
-
-            static_ctx = PhaseContext(
-                root=ws_root,
-                packages=packages,
-                trigger=trigger,
-                shard=ONE,
-                catalogue=held_files,
+        # The units of the base legs the record already proves.
+        base_ctx, base_cands = _base_units_left(
+            ws_root, packages, trigger=trigger, held_files=held_files
+        )
+        if policy.use_proved and run is not None and base_cands:
+            plat = current_platform(
+                f"test-{primary_runner}-{versions[-1]}", root=ws_root
             )
-            static_cands = _candidate_units(static_ctx, role="static")
-            if static_cands:
-                plat = current_platform(f"test-{primary_runner}-{versions[-1]}")
-                primary_rows, branch_rows, _s_why = lookup_proved_rows_for_decision(
-                    ws_root,
-                    run=run,
+            primary_rows, branch_rows, _s_why = lookup_proved_rows_for_decision(
+                ws_root,
+                run=run,
+                platform=plat,
+                step_variants={rec.name: rec.variants for rec, _ in base_cands},
+                store=proved,
+                extra_bases=policy.extra_bases,
+            )
+            if primary_rows or branch_rows:
+                s_dec = decide_units(
+                    base_ctx,
+                    candidate_units=base_cands,
+                    primary_rows=primary_rows,
+                    branch_rows=branch_rows,
                     platform=plat,
-                    platform_independent_steps=frozenset(
-                        rec.name
-                        for rec, _ in static_cands
-                        if getattr(rec, "platform_independent", False)
-                    ),
-                    store=proved,
-                    extra_bases=policy.extra_bases,
+                    exact_image=False,
                 )
-                if primary_rows or branch_rows:
-                    s_dec = decide_units(
-                        static_ctx,
-                        candidate_units=static_cands,
-                        primary_rows=primary_rows,
-                        branch_rows=branch_rows,
-                        platform=plat,
-                        exact_image=False,
+                base_skip_units = frozenset(s_dec.proved)
+                if s_dec.copied:
+                    base_proving_branch = next(
+                        (
+                            obs.branch
+                            for obs in s_dec.copied
+                            if obs.branch and obs.branch != PROVED_MAIN
+                        ),
+                        "",
                     )
-                    static_skip_units = tuple(sorted(s_dec.proved))
-                    if s_dec.copied:
-                        static_proving_branch = next(
-                            (
-                                obs.branch
-                                for obs in s_dec.copied
-                                if obs.branch and obs.branch != PROVED_MAIN
-                            ),
-                            "",
-                        )
-                    if not s_dec.running:
-                        run_static = False
+        base = _base_plan(
+            ws_root,
+            base_cands,
+            base_skip_units,
+            docs=has_docs and not skip_docs,
+            store=proved,
+        )
+        if len(base) > 1:
+            planned_shards[BASE_LEG] = len(base)
+        if base:
+            print(f"  plan: {BASE_LEG}: {_base_words(base)}")
 
     # Clamp total matrix jobs to GitHub Actions' 256-job cap.
     kept_runners = [
@@ -3681,7 +3797,10 @@ def plan_run(
             for version in versions
         )
         leg_counts, clamped_changes = _clamp_matrix_shards(
-            kept_runners, versions, leg_counts
+            kept_runners,
+            versions,
+            leg_counts,
+            limit=MAX_GITHUB_MATRIX_JOBS - len(base),
         )
         if clamped_changes:
             for (runner, version), count in leg_counts.items():
@@ -3692,47 +3811,45 @@ def plan_run(
             after_total = sum(leg_counts.values())
             print(
                 f"  plan: clamped test matrix from {before_total} to {after_total}"
-                f" job(s) (limit {MAX_GITHUB_MATRIX_JOBS}):"
+                f" job(s) (limit {MAX_GITHUB_MATRIX_JOBS - len(base)}):"
                 f" {', '.join(clamped_changes)}"
             )
 
-    run_test = bool(leg_plans)
-    if not run_test and not run_static:
-        plan_scope: Literal["full", "affected", "nothing"] = "nothing"
-        matrix = placeholder_matrix
-    elif run_test:
+    checks = any(shard.steps for shard in base)
+    plan_scope: Literal["full", "affected", "nothing"] = "nothing"
+    if leg_plans:
         plan_scope = (
             "affected"
             if any(lp.scope == "affected" for lp in leg_plans.values())
             else "full"
         )
-        matrix = _build_matrix_from_legs(
-            kept_runners,
-            versions,
-            leg_plans,
-            runner_labels=runner_labels,
-            degraded_str=",".join(skipped_names),
-            pr_affected_active=pr_affected_paths is not None,
-        )
-    else:
+    elif checks:
         plan_scope = "affected"
-        matrix = placeholder_matrix
 
     return RunPlan(
         tree=tree,
         run_id=run_id,
         scope=plan_scope,
-        tier=tier if (run_test or run_static) else "no-check",
+        tier=tier if (leg_plans or checks) else "no-check",
         reason=narrowing.reason if narrowing is not None else "",
-        run_static=run_static,
-        run_docs=run_docs,
-        run_test=run_test,
-        skip_check=not (run_static or run_test),
+        skip_check=not (checks or leg_plans),
         skip_docs=skip_docs,
-        static_skip_units=static_skip_units,
-        static_proving_branch=static_proving_branch,
+        base=base,
+        base_skip_units=tuple(sorted(base_skip_units)),
+        base_proving_branch=base_proving_branch,
         legs=leg_plans,
-        matrix=matrix,
+        matrix=_build_matrix(
+            base,
+            leg_plans,
+            runners=[
+                primary_runner,
+                *(runner for runner in kept_runners if runner != primary_runner),
+            ],
+            versions=versions,
+            labels=runner_labels,
+            degraded=",".join(skipped_names),
+            pinned=pr_affected_paths is not None,
+        ),
         shards=planned_shards,
         escaped_packages=tuple(sorted(escaped)),
         degraded_runners=skipped_names,
@@ -3848,81 +3965,49 @@ def plan_ci(
     record: bool = True,
     read_only: bool = False,
 ) -> tuple[dict[str, Any], dict[str, int]]:
-    """Plan ``static`` / ``docs`` / ``test`` jobs, tool subsets, and ``plan-meta``."""
+    """Plan every leg of the run, its tool subset and shards, and ``plan-meta``."""
     from livery.workshop._graph import build_repository_graph
 
     active_run = run_context() if run is None else run
-    runners, _opt_runners, _configured, runner_labels, include_runs_on, _ci = (
+    runners, _opt_runners, _configured, runner_labels, _remapped, _ci = (
         _configured_runner_plan(root, active_run)
     )
-    versions = gate_pythons(root)
     expected_legs = main_expected_legs(root)
-    placeholder_matrix = _placeholder_entry(
-        runners[0],
-        versions[0],
-        runner_labels=runner_labels,
-        include_runs_on=include_runs_on,
-    )
-    has_docs = _has_contributed_docs(root)
 
     def _finish(
-        matrix_val: dict[str, Any],
-        counts_val: dict[str, int],
-        *,
-        run_static: bool,
-        run_docs: bool,
-        run_test: bool,
+        plan: RunPlan, *, recorded: bool
     ) -> tuple[dict[str, Any], dict[str, int]]:
+        if recorded:
+            _record_plan(root, plan)
+        _write_plan_output(output, plan)
         if emit_gitlab_child is not None:
             _emit_gitlab_child_pipeline(
                 root,
                 emit_gitlab_child,
-                matrix=matrix_val,
-                run_static=run_static,
-                run_docs=run_docs,
-                run_test=run_test,
+                matrix=plan.matrix,
                 runner_labels=runner_labels,
                 primary_runner=runners[0],
-                primary_py=versions[-1],
+                primary_py=gate_pythons(root)[-1],
             )
-        return matrix_val, counts_val
+        return plan.matrix, dict(plan.shards)
 
-    early_out = _try_verified_main_early_out(
+    verified = _try_verified_main_early_out(
         root,
         active_run=active_run,
         expected_legs=expected_legs,
-        placeholder_matrix=placeholder_matrix,
-        output=output,
         store=store,
-        record=record,
         read_only=read_only,
-    )
-    if early_out is not None:
-        return _finish(
-            early_out[0],
-            early_out[1],
-            run_static=False,
-            run_docs=has_docs,
-            run_test=False,
-        )
-
-    queue_early_out = _try_verified_queue_early_out(
+    ) or _try_verified_queue_early_out(
         root,
         active_run=active_run,
         expected_legs=expected_legs,
-        placeholder_matrix=placeholder_matrix,
-        output=output,
         store=store,
         record=record,
     )
-    if queue_early_out is not None:
-        return _finish(
-            queue_early_out[0],
-            queue_early_out[1],
-            run_static=False,
-            run_docs=False,
-            run_test=False,
-        )
+    if verified is not None:
+        # A push main-check = never leaves unproved records nothing, so the
+        # gate job looks for the proof again and promotes it when it landed.
+        return _finish(verified, recorded=record and bool(verified.verified_tree))
 
     packages = discover_packages(root)
     run_branch = (
@@ -3962,70 +4047,25 @@ def plan_ci(
     if plan.tier in ("no-check", "platform-neutral") or plan.skip_docs:
         subject = "queue batch" if is_queue_push else "PR"
         if plan.skip_check:
-            skipped = "static, test, and docs" if plan.skip_docs else "static and test"
+            skipped = "every leg" if not plan.docs else "every check"
             print(f"  plan: {plan.tier} {subject} ({plan.reason}); skipping {skipped}")
-        elif not plan.run_test:
-            skipped = "test and docs" if plan.skip_docs else "test"
-            print(f"  plan: static-only {subject} ({plan.reason}); skipping {skipped}")
+        elif not plan.tests:
+            skipped = "test legs" if plan.docs else "test legs and the docs"
+            print(f"  plan: base-only {subject} ({plan.reason}); skipping {skipped}")
         elif plan.tier == "platform-neutral":
             print(
                 f"  plan: {plan.tier} {subject} ({plan.reason});"
                 f" running {runners[0]} alone (1 shard)"
             )
 
-    if record:
-        planned_scopes = {
-            leg: {"scope": lp.scope, "packages": list(lp.packages)}
-            for leg, lp in plan.legs.items()
-            if lp.shards > 1
-        }
-        narrowed_tier = (
-            plan.tier
-            if (
-                plan.tier in ("no-check", "platform-neutral")
-                or plan.skip_check
-                or plan.skip_docs
-                or not plan.run_test
-            )
-            else ""
-        )
-        write_plan_meta(
-            root,
-            active_run.run_id if active_run is not None else "",
-            dict(plan.shards),
-            scopes=planned_scopes or None,
-            narrowed_tier=narrowed_tier,
-            narrowed_tree=tree_id if narrowed_tier else "",
-            skip_check=plan.skip_check,
-            skip_docs=plan.skip_docs,
-            run_static=plan.run_static,
-            run_docs=plan.run_docs,
-            run_test=plan.run_test,
-            degraded_runners=plan.degraded_runners or None,
-            degraded_tree=tree_id if plan.degraded_runners else "",
-        )
-        write_run_plan(root, plan)
-
-    _write_plan_output(
-        output,
-        plan.matrix,
-        run_static=plan.run_static,
-        run_docs=plan.run_docs,
-        run_test=plan.run_test,
-    )
-    return _finish(
-        plan.matrix,
-        dict(plan.shards),
-        run_static=plan.run_static,
-        run_docs=plan.run_docs,
-        run_test=plan.run_test,
-    )
+    return _finish(plan, recorded=record)
 
 
 __all__ = [
     "LEGACY_RUN_PLAN_FILE",
     "MAX_GITHUB_MATRIX_JOBS",
     "RUN_PLAN_FILE",
+    "BaseShard",
     "LegPlan",
     "RunPlan",
     "RunPolicy",

@@ -206,17 +206,17 @@ def test_each_trigger_names_its_workflow_and_events() -> None:
     from livery.workshop._triggers import INHERITS, TRIGGER_BY_NAME
 
     assert INHERITS == {"merge": "pull-request"}
-    # The base declares static, test, and gate; the docs job is the
+    # The workshop declares base, test, and gate; the docs job is the
     # docs extension's, in place once its declaration registers.
     assert [job.name for job in TRIGGER_BY_NAME["pull-request"].jobs] == [
-        "static",
+        "base",
         "test",
         "gate",
     ]
     from livery.workshop._triggers import trigger_by_name
 
     assert [job.name for job in trigger_by_name(None)["pull-request"].jobs] == [
-        "static",
+        "base",
         "test",
         "docs",
         "gate",
@@ -231,7 +231,7 @@ def test_an_unknown_job_names_the_triggers_jobs(tmp_path: Path) -> None:
         _FAILURES,
         match=(
             "the pull-request trigger has no job 'deploy';"
-            " its jobs are static, test, docs, gate"
+            " its jobs are base, test, docs, gate"
         ),
     ):
         _triggers.entries_for(_root(tmp_path), "pull-request", "deploy")
@@ -792,10 +792,10 @@ def test_a_red_scheduled_entry_leaves_the_ones_after_it_running(
 def test_the_builtin_jobs_of_each_trigger(tmp_path: Path) -> None:
     skip_unless_installed("docs")
     root = _root(tmp_path)
-    assert _triggers.jobs_of(root, "pull-request") == ("static", "test", "docs", "gate")
+    assert _triggers.jobs_of(root, "pull-request") == ("base", "test", "docs", "gate")
     # The merge trigger inherits the pull-request's jobs and adds govern.
     assert _triggers.jobs_of(root, "merge") == (
-        "static",
+        "base",
         "test",
         "docs",
         "gate",
@@ -896,7 +896,7 @@ def test_a_declared_entry_joins_its_trigger(tmp_path: Path) -> None:
     assert _triggers.jobs_of(root, "maintenance") == ("maintenance",)
     # A job an entry names that no declaration has lists after the
     # declared ones.
-    assert _triggers.jobs_of(root, "pull-request") == ("static", "test", "docs", "gate")
+    assert _triggers.jobs_of(root, "pull-request") == ("base", "test", "docs", "gate")
     entries = _triggers.entries_for(root, "maintenance", "maintenance")
     assert [e.task for e in entries] == [
         "doctor",
@@ -1015,7 +1015,7 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
             "hse",
             "--profile=fm-profile-ci-verdict.json",
             "ci.verdict",
-            "--needs=static,test,docs",
+            "--needs=base,test,docs",
         ],
         [
             "hse",
@@ -1578,7 +1578,7 @@ def test_a_job_keeps_one_trace_of_every_entry_it_ran(
     assert [e["name"] for e in drawn] == [
         "ci.fold",
         "ci.metrics.collect",
-        "--needs=static,test,docs",
+        "--needs=base,test,docs",
         "--job=gate",
     ]
     assert min(e["ts"] for e in drawn) == 0.0  # the file starts at its own zero
@@ -1832,9 +1832,9 @@ def test_half_writers_are_the_legs_of_a_verdict_trigger_and_every_recording_job(
 ) -> None:
     skip_unless_installed("docs")
     root = _root(tmp_path)
-    assert _triggers.half_writers(root, "pull-request") == ("static", "test")
+    assert _triggers.half_writers(root, "pull-request") == ("base", "test")
     # The merge trigger inherits the pull-request's legs.
-    assert _triggers.half_writers(root, "merge") == ("static", "test")
+    assert _triggers.half_writers(root, "merge") == ("base", "test")
     assert _triggers.half_writers(root, "audit") == ("suite",)
     assert _triggers.half_writers(root, "maintenance") == ("maintenance",)
     assert _triggers.half_writers(root, "release") == ("build",)

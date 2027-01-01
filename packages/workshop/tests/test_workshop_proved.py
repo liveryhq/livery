@@ -1432,10 +1432,10 @@ def test_platform_runtimes_generalization_and_v1_compat(tmp_path: Path) -> None:
         == ""
     )
     assert (
-        _proved.FAMILY.at("feat-a", "static").put(
+        _proved.FAMILY.at("feat-a", "base").put(
             store,
             {"lint-ruff---.json": {"unit": "lint.ruff@.", "verdict": "green"}},
-            message="seed static",
+            message="seed base",
         )
         == ""
     )
@@ -1455,7 +1455,7 @@ def test_platform_runtimes_generalization_and_v1_compat(tmp_path: Path) -> None:
     assert ok is True and why == ""
     listed = _proved.FAMILY.listed(store)
     assert listed is not None
-    assert ("main", "static") in listed
+    assert ("main", "base") in listed
     assert ("main", "test-ubuntu-latest-3-14") in listed
 
 

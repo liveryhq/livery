@@ -152,22 +152,6 @@ _LABEL = re.compile(
 )
 
 
-def static_wall_seconds(rows: Sequence[Mapping[str, Any]]) -> float:
-    """Median wall time in seconds of the unsharded ``static`` job across *rows*."""
-    walls: list[float] = []
-    for row in rows:
-        jobs = row.get("jobs")
-        if not isinstance(jobs, Mapping):
-            continue
-        static_job = jobs.get("static")
-        if not isinstance(static_job, Mapping):
-            continue
-        raw_wall = static_job.get("wall")
-        if isinstance(raw_wall, (int, float)) and not isinstance(raw_wall, bool):
-            walls.append(float(raw_wall))
-    return round(statistics.median(walls), 1) if walls else 0.0
-
-
 @dataclass(frozen=True)
 class Reading:
     """One platform's measures, medians over its readable rows.

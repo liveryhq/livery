@@ -74,6 +74,15 @@ def test_without_an_answer_every_suite_counts_and_the_plan_is_unavailable(
     assert keys == {suite.path: "sources"}
 
 
+def test_a_unit_without_a_contract_is_keyed_by_its_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suite = _suite(tmp_path, "one")
+    monkeypatch.setattr(_record, "closure_id", lambda *_a: "sources")
+    keys = _record.unit_keys(tmp_path, (suite,), (suite,))
+    assert keys == {suite.path: "sources"}
+
+
 def test_a_leg_that_left_no_coverage_file_says_why(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

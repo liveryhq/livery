@@ -16,7 +16,7 @@ import livery.footman as footman
 from livery.extensions.rust import _docs
 from livery.footman import Failed
 from livery.workshop import Package, PhaseContext
-from livery.workshop._ci_generate import static_tool_subset
+from livery.workshop._ci_generate import base_tool_subset
 from livery.workshop._extensions import (
     declaration,
     mount_extensions,
@@ -130,7 +130,7 @@ def test_rust_for_docs_conforms(clause: Clause, mounted_rust_docs: Path) -> None
     assert clause.judge(subject) == []
 
 
-def test_ci_static_tool_subset_includes_rust_when_docs_and_rust_listed(
+def test_ci_base_tool_subset_includes_rust_when_docs_and_rust_listed(
     tmp_path: Path,
 ) -> None:
     root = tmp_path / "ws"
@@ -139,8 +139,8 @@ def test_ci_static_tool_subset_includes_rust_when_docs_and_rust_listed(
         '[workspace]\nname = "acme"\nextensions = ["docs", "rust"]\n',
         encoding="utf-8",
     )
-    # Without toolroom.lock, static_tool_subset still identifies rust as required.
-    mode_nolock, subset_nolock, _ = static_tool_subset(root)
+    # Without toolroom.lock, base_tool_subset still identifies rust as required.
+    mode_nolock, subset_nolock, _ = base_tool_subset(root)
     assert mode_nolock == "subset"
     assert "rust" in subset_nolock
 
@@ -151,7 +151,7 @@ def test_ci_static_tool_subset_includes_rust_when_docs_and_rust_listed(
         'source = "packages/toolroom-registry/records"\n',
         encoding="utf-8",
     )
-    mode, subset, lock_hash = static_tool_subset(root)
+    mode, subset, lock_hash = base_tool_subset(root)
     assert mode == "subset"
     assert "rust" in subset
     assert lock_hash

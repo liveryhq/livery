@@ -1037,6 +1037,7 @@ def job_declarations(extension: str, package: str) -> tuple[JobContribution, ...
         if isinstance(sub, dict):
             own_categories.update(str(name) for name in sub.get("categories", ()))
     reader.categories = set(known_categories()) | own_categories
+    reader.variants = frozenset(str(name) for name in data.get("variants", {}))
     triggers = reader.ci_triggers(data, ())
     extra_triggers = {item.trigger.name: item.trigger for item in triggers}
     jobs: list[JobContribution] = []
@@ -1466,6 +1467,7 @@ def _read(
         if isinstance(sub, dict):
             own_categories.update(str(name) for name in sub.get("categories", ()))
     reader.categories = set(known_categories()) | own_categories
+    reader.variants = frozenset(str(name) for name in data.get("variants", {}))
     identity = data.get("extension", {})
     phases = reader.steps(data, ())
     additions = reader.additions(data, (), steps=phases)
@@ -1613,6 +1615,8 @@ class _Reader:
         self.query_specs_stage: int = 0
         #: The category names an inputs entry in this file may name.
         self.categories: set[str] = set()
+        #: The dimensions this file's ``[variants]`` table declares.
+        self.variants: frozenset[str] = frozenset()
 
     def refuse(self, where: tuple[str, ...], text: str) -> DeclarationError:
         from livery.workshop._contract_keys import shown
@@ -2322,6 +2326,25 @@ class _Reader:
             isolated=isolated,
         )
 
+    def variants_of(
+        self, entry: Mapping[str, Any], where: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        """The dimensions a step table names, refusing one nothing declares."""
+        from livery.workshop._variants import BUILTIN, DEFAULT
+
+        if "variants" not in entry:
+            return DEFAULT
+        named = tuple(dict.fromkeys(str(name) for name in entry["variants"]))
+        known = (*BUILTIN, *sorted(self.variants))
+        for name in named:
+            if name not in known:
+                raise self.refuse(
+                    (*where, "variants"),
+                    f"names {name!r}, which is not a dimension; use one of"
+                    f" {', '.join(known)}, or declare it in [variants.{name}]",
+                )
+        return named
+
     def record(
         self,
         step: str,
@@ -2336,8 +2359,7 @@ class _Reader:
 
         ``scope``, ``claims``, ``extensions``, ``options``, ``fragments``,
         ``inputs``, ``after``, ``tools``, ``tests-only``,
-        ``reads-dependencies``, ``platform-independent``, ``flags`` and
-        ``outputs``;
+        ``reads-dependencies``, ``variants``, ``flags`` and ``outputs``;
         ``step`` sets the step's own fields after.
         """
         from livery.workshop._fragment_engine import verify_step_fragments
@@ -2382,7 +2404,7 @@ class _Reader:
             tests_only=bool(entry.get("tests-only", False)),
             reads_dependencies=bool(entry.get("reads-dependencies", True)),
             dependency_surface=str(entry.get("dependency-surface", "source")),
-            platform_independent=bool(entry.get("platform-independent", False)),
+            variants=self.variants_of(entry, where),
             before_venv=bool(entry.get("before-venv", False)),
             units=resolved_units,
             after=tuple(entry.get("after", ())),

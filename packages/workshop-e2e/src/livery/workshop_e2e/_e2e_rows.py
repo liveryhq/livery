@@ -1,7 +1,7 @@
 """What the newborn's store says a run did: the rows the loop's proofs read.
 
 A proof asks the rows the legs wrote, never a job's log: a run's
-metrics row (each ``static`` or ``test`` leg's scope and the coverage
+metrics row (each ``base`` or ``test`` leg's scope and the coverage
 section the gate job left), the verified series (the tree a run proved
 and what it rests on), a base's coverage record (which run measured
 each unit), the coverage marks, and a platform leg's durations series
@@ -103,7 +103,7 @@ class LegFacts:
         base_tree: The tree a narrowed gate measured from; empty
             otherwise.
         leg: The leg's label, the key of its proved/coverage record
-            (``static`` or ``test-ubuntu-latest-3.14``).
+            (``base`` or ``test-ubuntu-latest-3.14``).
         tasks: The tasks the job ran, by the names its trace recorded:
             the top-level tasks and each task's steps.
         shard: The shard whose own row this is (``1of2``), when the

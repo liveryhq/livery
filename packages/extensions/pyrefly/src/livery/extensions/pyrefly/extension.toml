@@ -12,7 +12,7 @@ main = ["pyrefly", "check", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["pyrefly"]
 dependency-surface = "interface"
-platform-independent = true
+variants = []
 
 [phases.typecheck.pyrefly.options.check-tests]
 type = "bool"

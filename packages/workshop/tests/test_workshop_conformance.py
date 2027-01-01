@@ -485,10 +485,50 @@ def _words_subject(
     return Subject("acme_kit_words")
 
 
+def test_a_binary_is_judged_only_where_the_tool_records_are(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clause = "words-are-answerable"
+    records = tmp_path / "records"
+    records.mkdir()
+    (records / "rust.jsonl").write_text(
+        '{"layout": {"entry_points": ["bin/cargo"]}}\n', encoding="utf-8"
+    )
+    words = 'main = ["%s"]\ninputs = { always = true }\n'
+    runs_cargo = _words_subject(
+        tmp_path,
+        monkeypatch,
+        '[phases.lint.acme]\ntools = ["rust"]\n' + words % "cargo",
+    )
+    # An installed kit has no records beside it: nothing says the tool
+    # lacks the binary, so the step passes.
+    monkeypatch.setattr(_conformance, "_tool_records_dir", lambda: None)
+    assert _names(runs_cargo, clause) == []
+    monkeypatch.setattr(_conformance, "_tool_records_dir", lambda: records)
+    assert _names(runs_cargo, clause) == []
+    refusal = (
+        "words-are-answerable: phases.lint.acme: runs acme, which its tools do not"
+        " name (%s); a step runs a tool it requires"
+    )
+    runs_acme = _words_subject(
+        tmp_path,
+        monkeypatch,
+        '[phases.lint.acme]\ntools = ["rust"]\n' + words % "acme",
+    )
+    assert _names(runs_acme, clause) == [refusal % "rust"]
+    # A step that requires no tool at all is refused without records too.
+    monkeypatch.setattr(_conformance, "_tool_records_dir", lambda: None)
+    requires_none = _words_subject(
+        tmp_path, monkeypatch, "[phases.lint.acme]\n" + words % "acme"
+    )
+    assert _names(requires_none, clause) == [refusal % "none"]
+
+
 def test_an_unanswered_placeholder_fails_the_kit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clause = "words-are-answerable"
+    monkeypatch.setattr(_conformance, "_tool_records_dir", lambda: tmp_path)
     subject = _words_subject(
         tmp_path,
         monkeypatch,

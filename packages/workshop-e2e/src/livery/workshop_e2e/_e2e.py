@@ -5,7 +5,7 @@ repository on the seeded local forge, and drive the emitted
 workflows through a real runner against the forge's own package
 registry, so the whole second world runs consequence-free before
 anything reaches a public forge. The loop's workspace splits its one
-runner's test leg into two shards (``plan -> [static, test (1of2, 2of2)] -> gate``),
+runner's test leg into two shards (``plan -> [base, test (1of2, 2of2)] -> gate``),
 so every pass proves the slice, the gate job's fold and the durations
 row beside the gate itself.
 
@@ -1850,7 +1850,7 @@ def _eat_dev_wheels(
         )
     if CURRENT.label != "ubuntu-latest":
         # The environment's runner answers to its own label, so the
-        # workspace names it: the static/test legs run there, and the wheels
+        # workspace names it: every leg runs there, and the wheels
         # job builds there.
         contract_text = contract_text.replace(
             'runners = ["ubuntu-latest"]', f'runners = ["{CURRENT.label}"]', 1
@@ -2991,29 +2991,29 @@ def _prove_skipped_check_run(
     expected_branch: str = "",
     carried: Collection[str] = (),
 ) -> None:
-    """Prove *run* skipped ``static``/``test`` VMs via ``plan`` and carried *base*."""
+    """Prove *run* skipped every leg's VM via ``plan`` and carried *base*."""
     ran_checks = [
         job.name
         for job in jobs
         if (
-            job.name in ("static", "test")
-            or job.name.startswith(("test (", "test: [", "test-"))
+            job.name in ("base", "test", "legs")
+            or job.name.startswith(("base-", "base (", "test (", "test: [", "test-"))
         )
         and job.conclusion not in ("skipped", "")
     ]
     if ran_checks:
         fail(
-            f"run {run.id}: expected static/test skipped by plan, but forge ran"
+            f"run {run.id}: expected every leg skipped by plan, but forge ran"
             f" {', '.join(ran_checks)}; {run.url}"
         )
     ran_halves = [
         name
         for name, leg_facts in facts.jobs.items()
-        if (name == "static" or name.startswith("test")) and leg_facts.tasks
+        if name.startswith(("base", "test")) and leg_facts.tasks
     ]
     if ran_halves:
         fail(
-            f"run {run.id}: expected zero static/test trace halves, found"
+            f"run {run.id}: expected zero trace halves of legs, found"
             f" {', '.join(ran_halves)}; {run.url}"
         )
     if expected_branch:
@@ -3030,7 +3030,7 @@ def _prove_skipped_check_run(
 
 
 def _prove_verified_skip(root: Path, kind: str) -> None:
-    """Prove main's run after setup squash skips static/test VMs and promotes."""
+    """Prove main's run after setup squash skips every leg and promotes."""
     _align_main(root)
     head = git.head_sha(root)
     forge, _ = _dev_forge(kind)
@@ -3051,8 +3051,8 @@ def _prove_verified_skip(root: Path, kind: str) -> None:
         carried=units,
     )
     print(
-        f"  verified skip: proven on main's run {run.id}; plan skipped static and"
-        f" test VMs, nothing was measured, and main promoted {_SETUP_BRANCH}'s record"
+        f"  verified skip: proven on main's run {run.id}; plan skipped every"
+        f" leg, nothing was measured, and main promoted {_SETUP_BRANCH}'s record"
     )
 
 
@@ -3268,9 +3268,9 @@ def _prove_unproven_push(root: Path, kind: str) -> None:
     run, _jobs = _completed_run(repo, landed, event="push")
     facts = run_facts(root, run.id)
     # Cross-branch proof reuse carries loop-native from chore/unproven-push
-    # and the other suites from main: static runs only the root workspace
+    # and the other suites from main: base runs only the root workspace
     # checks (scope "nothing") while every test unit is verified ("verified").
-    _require_scope(run, facts, scope="nothing", job="static")
+    _require_scope(run, facts, scope="nothing", job="base")
     _require_scope(run, facts, scope="verified", job="test")
     members, tests = _units(root)
     carried = [*members, *(["tests"] if tests else [])]

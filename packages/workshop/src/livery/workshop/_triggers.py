@@ -564,21 +564,22 @@ DECLARED: tuple[Trigger, ...] = (
         ("pull_request", "workflow_dispatch"),
         trust="untrusted",
         note=(
-            "Pull-request and manual-dispatch CI: plan -> [static (+docs),"
-            " test[0..N]] -> gate. On unsharded single-runner workspaces,"
-            " static and test collapse into a single job before gate."
+            "Pull-request and manual-dispatch CI: plan -> legs -> gate, where"
+            " the plan picks the legs. On unsharded single-runner workspaces,"
+            " every step runs in one job before gate."
         ),
         jobs=(
             Job(
-                "static",
+                "base",
                 fetch="full",
                 publishes="run-legs",
                 paths=(".workshop/run-legs",),
                 upload_always=True,
                 retention_days=1,
                 note=(
-                    "Platform-independent static checks (lint, format, types,"
-                    " security) and folded PR docs check on the primary runner."
+                    "The steps whose verdict is the same everywhere (lint,"
+                    " format, types, security) and the docs build, split across"
+                    " legs on the primary runner."
                 ),
             ),
             Job(
@@ -597,7 +598,7 @@ DECLARED: tuple[Trigger, ...] = (
             ),
             Job(
                 "gate",
-                needs=("static", "test"),
+                needs=("base", "test"),
                 always=True,
                 fetch="full",
                 token="job",
@@ -2869,13 +2870,13 @@ RECORD_TASK = "ci.metrics.record"
 
 #: The workshop's own builtin schedule.
 BUILTIN: tuple[Entry, ...] = (
-    Entry("pull-request", "static", "check", ("--role=static",)),
-    Entry("pull-request", "static", "ci.leg", ("--job={display}",), last=True),
+    Entry("pull-request", "base", "check", ("--role=base",), sharded=True),
+    Entry("pull-request", "base", "ci.leg", ("--job={display}",), last=True),
     Entry("pull-request", "test", "check", ("--role=test",), sharded=True),
     Entry("pull-request", "test", "ci.leg", ("--job={display}",), last=True),
     Entry("pull-request", "gate", "ci.fold"),
     Entry("pull-request", "gate", COLLECT),
-    Entry("pull-request", "gate", "ci.verdict", ("--needs=static,test",)),
+    Entry("pull-request", "gate", "ci.verdict", ("--needs=base,test",)),
     Entry(
         "pull-request",
         "gate",

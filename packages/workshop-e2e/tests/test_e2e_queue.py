@@ -319,7 +319,7 @@ def test_require_main_check_never_refuses_push_runs_or_unpromoted_refs_then_pass
     monkeypatch.setattr(
         _e2e,
         "promoted_main_legs",
-        lambda root: (("static", "test-ubuntu-latest-3-14"), ()),
+        lambda root: (("base", "test-ubuntu-latest-3-14"), ()),
     )
     with pytest.raises(
         Failed, match="queue did not promote proved-parts/coverage/main directly"

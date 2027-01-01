@@ -54,7 +54,7 @@ def kebab(key: str) -> str:
 #: Contract tables whose child keys are external names (runner labels and
 #: environment variable names) rather than workshop keywords, so underscores
 #: inside them are valid.
-_RAW_KEY_TABLES: frozenset[str] = frozenset({"ci.runner-env"})
+_RAW_KEY_TABLES: frozenset[str] = frozenset({"ci.runner-env", "ci.variants"})
 
 
 def underscore_keys(table: dict[str, Any], *, prefix: str = "") -> list[str]:

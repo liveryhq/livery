@@ -191,6 +191,8 @@ def test_every_base_key_carries_a_doc() -> None:
         ("extension", "registries.*"),
         ("extension", "destinations.kinds.*"),
         ("extension", "destinations.providers.*"),
+        ("extension", "variants.*"),
+        ("extension", "for.*.variants.*"),
     }
     missing = [
         (item.contract, item.path)

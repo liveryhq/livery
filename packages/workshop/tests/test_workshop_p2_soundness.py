@@ -367,12 +367,12 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         note_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="skipped"),
+            Job(id=2, name="base", status="completed", conclusion="skipped"),
             Job(id=3, name="test", status="completed", conclusion="skipped"),
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_note, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
     stamped, why = read_proved_tree(work, note_tree, store=store)
     assert why == "" and stamped is None
     assert "merge base tree is not proved" in capsys.readouterr().out
@@ -409,7 +409,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         site_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="success"),
+            Job(id=2, name="base", status="completed", conclusion="success"),
             Job(
                 id=3,
                 name="test (ubuntu-latest, 3.14)",
@@ -419,7 +419,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_site, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
     stamped_site, why = read_proved_tree(work, site_tree, store=store)
     assert why == "" and stamped_site is not None
     assert stamped_site.legs == ("test-ubuntu-latest-3.14",)
@@ -449,7 +449,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         site_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="success"),
+            Job(id=2, name="base", status="completed", conclusion="success"),
             Job(
                 id=3,
                 name="test (ubuntu-latest, 3.14)",
@@ -459,7 +459,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_site2, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
     stamped_site2, _ = read_proved_tree(work, site_tree, store=store)
     assert stamped_site2 is not None
     assert set(stamped_site2.legs) == {
@@ -553,10 +553,7 @@ def test_base_proved_requires_non_degraded_proved_tree_and_exact_runner_match(
             work,
             active_run=main_run,
             expected_legs=_plan.main_expected_legs(work),
-            placeholder_matrix={"include": [{"os": "linux", "python": "3.14"}]},
-            output=None,
             store=store,
-            record=True,
         )
         is None
     )
