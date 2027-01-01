@@ -19,6 +19,7 @@ import pytest
 from livery import git
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
+from livery.git import _store as git_store
 from livery.workshop import _balance, _metrics
 from livery.workshop._ci_context import state_store
 from livery.workshop._triggers import check_shards
@@ -525,6 +526,29 @@ def _contract_text(work: Path, text: str) -> None:
 
 def _lines(work: Path) -> list[str]:
     return (work / "workshop.toml").read_text(encoding="utf-8").splitlines()
+
+
+def test_a_read_asks_the_remote_about_its_missing_series_once(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No leg has a duration row here, and none costs a round trip."""
+    _contract(work)
+    rows = _ubuntu_rows(4)
+    _store(
+        work,
+        {_metrics.run_file(str(n)): json.dumps(r) for n, r in enumerate(rows, 1)},
+    )
+    calls: list[str] = []
+    call = git_store._git
+
+    def counted(root: Path, *args: str) -> Any:
+        calls.append(args[0])
+        return call(root, *args)
+
+    monkeypatch.setattr(git_store, "_git", counted)
+    assert _balance.read(work).rows
+    assert calls.count("ls-remote") == 1
+    assert calls.count("fetch") <= 1
 
 
 def test_a_write_with_no_rows_writes_nothing_and_says_why(

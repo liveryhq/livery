@@ -2011,6 +2011,11 @@ class _PackageMemo(dict[_PackageCacheKey, tuple["Package", ...]]):
 
     closed: bool = False
 
+    def __init__(self) -> None:
+        super().__init__()
+        #: The neighbours of each package tuple asked for inside the scope.
+        self.neighbours: list[tuple[tuple[Package, ...], Neighbours]] = []
+
 
 _ACTIVE_RAW_PACKAGES: ContextVar[_PackageMemo | None] = ContextVar(
     "_ACTIVE_RAW_PACKAGES", default=None
@@ -3110,7 +3115,9 @@ def neighbours(packages: tuple[Package, ...]) -> Neighbours:
 
     Each member's set answers the roots it ships
     ([livery.workshop.MODULE_ROOTS][]), so the map names no language.
-    A member whose set answers no root owns no name.
+    A member whose set answers no root owns no name. Inside one
+    `discover_packages_cache` scope the members are asked once: every
+    package whose references are read needs the whole map.
 
     Args:
         packages: The workspace's members, as
@@ -3121,11 +3128,18 @@ def neighbours(packages: tuple[Package, ...]) -> Neighbours:
     """
     from livery.workshop import _lifecycle
 
+    active = _open_memo(_ACTIVE_DISCOVERED_PACKAGES)
+    for known, mapped in active.neighbours if active is not None else ():
+        if known is packages:
+            return mapped
     owners: dict[str, str] = {}
     for package in packages:
         for prefix in _lifecycle.module_roots(package):
             owners[prefix] = package.path
-    return Neighbours(owners=owners, by_path={p.path: p for p in packages})
+    found = Neighbours(owners=owners, by_path={p.path: p for p in packages})
+    if active is not None:
+        active.neighbours.append((packages, found))
+    return found
 
 
 def _reachable(by_path: Mapping[str, Package], start: str) -> set[str]:

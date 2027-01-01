@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import tomllib
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -237,7 +238,18 @@ def test_this_repository_takes_docker_from_the_forge_plugin() -> None:
     assert [(r.site, r.optional) for r in docker] == [("plugin livery.forge", True)]
 
 
-def test_explain_prints_category_channel_sets_and_steps_for_a_path() -> None:
+@pytest.fixture(scope="module")
+def one_scan() -> Generator[None]:
+    """One scan of this workspace, rendering its workflows once for the tests."""
+    from livery.workshop import _provenance
+
+    with _provenance._workspace_scan_cache(ROOT):
+        yield
+
+
+def test_explain_prints_category_channel_sets_and_steps_for_a_path(
+    one_scan: None,
+) -> None:
     from livery.workshop import _provenance
 
     with _provenance._workspace_scan_cache(ROOT):
@@ -258,7 +270,9 @@ def test_explain_prints_category_channel_sets_and_steps_for_a_path() -> None:
         assert "layering.graph" in contract_lines
 
 
-def test_set_based_inputs_select_expected_files_on_this_workspace() -> None:
+def test_set_based_inputs_select_expected_files_on_this_workspace(
+    one_scan: None,
+) -> None:
     from livery.workshop import _influence, _provenance, _steps
     from livery.workshop._influence import Changes, InputEntry, Inputs, select
     from livery.workshop._triggers import triggers

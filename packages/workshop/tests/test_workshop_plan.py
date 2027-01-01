@@ -822,6 +822,14 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
         head_sha=sha,
     )
     out_file = tmp_path / "github_output"
+    listings: list[Path] = []
+    list_files = git.ls_files
+
+    def counted(root: Path, *args: Any, **kwargs: Any) -> Any:
+        listings.append(root)
+        return list_files(root, *args, **kwargs)
+
+    monkeypatch.setattr(git, "ls_files", counted)
     matrix, planned = _plan.plan_ci(
         work,
         run=push_run,
@@ -829,6 +837,8 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
         store=store,
         record=True,
     )
+    # Sixty-four legs of one tree share its listing.
+    assert len(listings) <= 2
     printed = capsys.readouterr().out
     room = _plan.MAX_GITHUB_MATRIX_JOBS - len(legs_of(matrix, "base"))
     assert room < _plan.MAX_GITHUB_MATRIX_JOBS

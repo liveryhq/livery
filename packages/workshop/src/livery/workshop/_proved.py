@@ -7132,8 +7132,17 @@ def active_escaped_packages(
 
 
 def _read_toolroom_versions(root: Path) -> dict[str, str]:
-    """Pinned tool versions (with graph digests and system/host receipt answers)."""
+    """Each tool's version with the digests that say which build of it runs.
+
+    A tool ``toolroom.lock`` pins by download takes its digests from the
+    lock, for every host at once, and never from this machine's receipts.
+    Jobs install only the tools they use, and some install none, so a
+    receipt's digest would give one checkout a different key on each of
+    them. Receipts supply the rest: a tool the lock pins no download for,
+    and what a host's own tool answered.
+    """
     out: dict[str, str] = {}
+    pinned: set[str] = set()
     lock = root / "toolroom.lock"
     if lock.is_file():
         try:
@@ -7149,6 +7158,14 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
                 digest = (
                     str(graph.get("digest", "")) if isinstance(graph, Mapping) else ""
                 )
+                hosts = entry.get("hosts")
+                if isinstance(hosts, Mapping) and hosts:
+                    pinned.add(str(name))
+                    downloads = json.dumps(
+                        hosts, sort_keys=True, separators=(",", ":"), default=str
+                    )
+                    built = hashlib.sha256(downloads.encode("utf-8")).hexdigest()
+                    digest = f"{digest}:{built}" if digest else built
                 out[str(name)] = f"{version}:{digest}" if digest else version
     with contextlib.suppress(Exception):
         from livery.toolroom import Env
@@ -7162,7 +7179,7 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
                 parts.append(base_val)
             r_dig: object = getattr(receipt, "digest", None)
             r_digest = r_dig if isinstance(r_dig, str) else ""
-            if r_digest and r_digest not in base_val:
+            if r_digest and r_name not in pinned and r_digest not in base_val:
                 parts.append(r_digest)
             r_ans: object = getattr(receipt, "answered", None)
             answered = r_ans if isinstance(r_ans, str) else ""

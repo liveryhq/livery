@@ -434,6 +434,7 @@ def test_closure_scoped_fingerprints_ignore_unrelated_siblings(tmp_path: Path) -
         pkgs = discover_packages(clone)
         ctx = PhaseContext(root=clone, packages=pkgs)
         cache = _proved.FingerprintContext.for_root(clone, pkgs)
+        files = _proved._workspace_nonignored_files(clone)
         return {
             "ruff:base": _proved.step_fingerprint(
                 ruff_step, ctx, "packages/base", cache=cache
@@ -462,6 +463,7 @@ def test_closure_scoped_fingerprints_ignore_unrelated_siblings(tmp_path: Path) -
                 mode="closure",
                 packages=pkgs,
                 installed_dists=dists,
+                workspace_files=files,
             ),
             "fb:consumer": _proved.unrecorded_fallback_fingerprint(
                 clone,
@@ -469,6 +471,7 @@ def test_closure_scoped_fingerprints_ignore_unrelated_siblings(tmp_path: Path) -
                 mode="closure",
                 packages=pkgs,
                 installed_dists=dists,
+                workspace_files=files,
             ),
             "fb:alone": _proved.unrecorded_fallback_fingerprint(
                 clone,
@@ -476,6 +479,7 @@ def test_closure_scoped_fingerprints_ignore_unrelated_siblings(tmp_path: Path) -
                 mode="closure",
                 packages=pkgs,
                 installed_dists=dists,
+                workspace_files=files,
             ),
         }
 
@@ -665,13 +669,14 @@ def test_closure_scoped_fingerprints_ignore_unrelated_siblings(tmp_path: Path) -
             _build_pyproject(custom_table="\n[tool.custom]\nenabled = true\n"),
         ),
     )
+    before_global = after_mypy_setting
     for label, text in global_edits:
-        before_global = _snapshot()
         (clone / "pyproject.toml").write_text(text, encoding="utf-8")
         after_global = _snapshot()
         assert after_global["ruff:base"] != before_global["ruff:base"], label
         assert after_global["ruff:alone"] != before_global["ruff:alone"], label
         assert after_global["fb:base"] != before_global["fb:base"], label
+        before_global = after_global
 
 
 def test_check_tests_false_excludes_test_and_test_support_from_fingerprint(

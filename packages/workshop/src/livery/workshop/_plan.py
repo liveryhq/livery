@@ -2605,8 +2605,14 @@ def _evaluate_leg_plan(
     tool_affected_paths: frozenset[str] | None = None,
     diff_scope: Any = None,
     has_target_lock_dists: bool = False,
+    catalogue: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
 ) -> tuple[LegPlan | None, str, int, int, int, tuple[str, ...]]:
-    """Compute an authoritative `LegPlan` uniting static, proved, and read-sets."""
+    """Compute an authoritative `LegPlan` uniting static, proved, and read-sets.
+
+    *catalogue* is the workspace's files by unit
+    (`livery.workshop._steps.catalogue`), for a caller that plans several
+    legs of one tree; the leg lists the files itself when it is None.
+    """
     from livery.workshop._ci_generate import leg_tool_subset
     from livery.workshop._phases import PhaseContext
     from livery.workshop._quality import _candidate_units
@@ -2653,6 +2659,7 @@ def _evaluate_leg_plan(
             subset=leg_all_suites,
             trigger=trigger,
             shard=ONE,
+            catalogue=catalogue,
         )
         candidates = [
             (rec, tgt)
@@ -3127,12 +3134,24 @@ def _base_units_left(
     packages: tuple[Package, ...],
     *,
     trigger: str,
+    held_files: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
 ) -> tuple[PhaseContext, list[tuple[StepRecord, str]]]:
-    """The context the base legs judge in, and every unit they could judge."""
+    """The context the base legs judge in, and every unit they could judge.
+
+    *held_files* is the workspace's files by unit
+    (`livery.workshop._steps.catalogue`); the context lists the files itself
+    when it is None.
+    """
     from livery.workshop._phases import PhaseContext
     from livery.workshop._quality import _candidate_units
 
-    context = PhaseContext(root=root, packages=packages, trigger=trigger, shard=ONE)
+    context = PhaseContext(
+        root=root,
+        packages=packages,
+        trigger=trigger,
+        shard=ONE,
+        catalogue=held_files,
+    )
     return context, _candidate_units(context, role=BASE_LEG)
 
 
@@ -3642,6 +3661,16 @@ def plan_run(
             for version in versions:
                 specs.append((runner, version, max_shards, f"test-{runner}-{version}"))
 
+        from livery.workshop._phases import PhaseContext
+        from livery.workshop._steps import catalogue
+
+        # Every leg reads one tree, so its files are listed once for them all.
+        held_files = (
+            catalogue(PhaseContext(root=ws_root, packages=packages))
+            if policy.use_proved
+            else None
+        )
+
         def _eval_one(
             spec: tuple[str, str, int, str],
         ) -> tuple[str, LegPlan | None, str, int, int, int, int]:
@@ -3673,6 +3702,7 @@ def plan_run(
                 tool_affected_paths=diff_affected_paths,
                 diff_scope=diff_scope,
                 has_target_lock_dists=has_lock_dists,
+                catalogue=held_files,
             )
             return leg, lp, note, sel_count, total_items, extra_count, max_shards
 
@@ -3699,7 +3729,9 @@ def plan_run(
             )
 
         # The units of the base legs the record already proves.
-        base_ctx, base_cands = _base_units_left(ws_root, packages, trigger=trigger)
+        base_ctx, base_cands = _base_units_left(
+            ws_root, packages, trigger=trigger, held_files=held_files
+        )
         if policy.use_proved and run is not None and base_cands:
             plat = current_platform(
                 f"test-{primary_runner}-{versions[-1]}", root=ws_root

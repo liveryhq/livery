@@ -922,9 +922,17 @@ def read(root: Path, *, cap: int = 0) -> Balance:
     blob scans) alongside selection measures and the root contract's ``[ci]
     runners``, ``[ci] shards`` and ``[ci] shards-max``. *cap* is ``--max``,
     zero for the contract's cap. An unreadable series prints its reason
-    and proposes nothing; an empty one says so.
+    and proposes nothing; an empty one says so. Every series is read
+    through one listing of the store: a leg without a row is then absent
+    at no cost, where a live read asks the remote twice.
     """
     target_store = state_store(root)
+    with git.remote_snapshot(target_store):
+        return _read(root, target_store, cap=cap)
+
+
+def _read(root: Path, target_store: git.StateStore, *, cap: int) -> Balance:
+    """`read`'s answer from *target_store*."""
     target_runners = _target_runners_if_readable(root)
 
     def _enough_metrics(seen_rows: Sequence[git.Row]) -> bool:

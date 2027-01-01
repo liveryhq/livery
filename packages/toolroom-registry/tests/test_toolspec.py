@@ -1044,32 +1044,60 @@ needs_ruff = pytest.mark.skipif(
 needs_uv = pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on PATH")
 
 
-def test_list_names_every_curated_tool(capsys):
+@pytest.fixture
+def two_installed(monkeypatch):
+    """This machine with ruff and mkdocs alone, whose versions no process reads.
+
+    The list is what these tests judge. Starting every tool the machine
+    holds to read its version is the work of
+    `test_every_installed_driver_reports_a_readable_version`.
+    """
+    from livery.toolroom_registry import _drivers
+
+    held = {"ruff", "mkdocs"}
+    monkeypatch.setattr(_drivers, "installed", lambda driver: driver.key in held)
+    monkeypatch.setattr(_drivers, "_read_version", lambda name, **_: ("1.2.3", ""))
+    return held
+
+
+def _listed(out: str) -> dict[str, str]:
+    """Each tool the table in *out* names, to the rest of its row."""
+    listed = {}
+    for line in out.splitlines()[1:]:
+        key, rest = line.split(maxsplit=1)
+        listed[key] = rest
+    return listed
+
+
+def test_list_names_every_curated_tool(capsys, two_installed):
+    from livery.toolroom_registry import _drivers
     from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.list_()
     out = capsys.readouterr().out
-    for expected in ("ruff", "mkdocs", "markdownlint"):
-        assert expected in out
-    assert "in-process" in out
+    assert "in-process" in out.splitlines()[0]
+    listed = _listed(out)
+    assert set(listed) == {driver.key for driver in _drivers.DRIVERS}
+    assert {key for key, rest in listed.items() if "1.2.3" in rest} == two_installed
 
 
-def test_list_missing_only_shows_what_is_absent(capsys):
+def test_list_missing_only_shows_what_is_absent(capsys, two_installed):
+    from livery.toolroom_registry import _drivers
     from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.list_(show="missing")
-    out = capsys.readouterr().out
-    for line in out.splitlines()[1:]:
-        assert "not installed" in line
+    listed = _listed(capsys.readouterr().out)
+    assert set(listed) == {d.key for d in _drivers.DRIVERS} - two_installed
+    assert all(rest.startswith("not installed") for rest in listed.values())
 
 
-def test_list_installed_only_shows_what_is_present(capsys):
+def test_list_installed_only_shows_what_is_present(capsys, two_installed):
     from livery.toolroom_registry import _tasks as tools_tasks
 
     tools_tasks.list_(show="installed")
-    out = capsys.readouterr().out
-    for line in out.splitlines()[1:]:
-        assert "not installed" not in line
+    listed = _listed(capsys.readouterr().out)
+    assert set(listed) == two_installed
+    assert all(rest.startswith("1.2.3") for rest in listed.values())
 
 
 def test_list_says_unreadable_when_a_present_tools_version_wont_read(

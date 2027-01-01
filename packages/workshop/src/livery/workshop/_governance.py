@@ -436,6 +436,19 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
     dependencies, package names, or new CI triggers force diffs in
     guarded root files via ``drift.check``.
     """
+    return _privileged_parts(root)[0]
+
+
+def _privileged_parts(
+    root: Path,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """`privileged_paths`, with the isolated closures and the extension files in it.
+
+    Both parts and the triggers ask which packages the workspace has, and
+    one discovery answers all of them.
+    """
+    from livery.workshop._packages import discover_packages_cache
+
     contract = load_contract(root / "workshop.toml")
     forge_table = contract.get("forge") or {}
     toolroom_table = contract.get("toolroom") or {}
@@ -451,12 +464,14 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
         pattern = _repo_dir_pattern(str(toolroom_table.get(key, "")))
         if pattern:
             paths.append(pattern)
-    isolated = _isolated_closure_paths(root)
+    with discover_packages_cache():
+        isolated = _isolated_closure_paths(root)
+        declared = _governance_extension_paths(root)
     paths.extend(isolated)
-    for ext_pat in _governance_extension_paths(root):
+    for ext_pat in declared:
         if not any(_path_matches_privileged(ext_pat, iso_pat) for iso_pat in isolated):
             paths.append(ext_pat)
-    return tuple(dict.fromkeys(paths))
+    return tuple(dict.fromkeys(paths)), isolated, declared
 
 
 def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
@@ -2371,9 +2386,7 @@ def _privileged_paths_unjudged(
 
     with unjudged():
         if (root / "workshop.toml").is_file():
-            priv = privileged_paths(root)
-            isolated = _isolated_closure_paths(root)
-            gov_ext = _governance_extension_paths(root)
+            priv, isolated, gov_ext = _privileged_parts(root)
         else:
             priv = (
                 "/workshop.toml",

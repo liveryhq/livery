@@ -217,7 +217,11 @@ def test_one_classification_renders_the_workflows_once(
 
 
 def test_classify_changes_input_driven_tiers(tmp_path: Path) -> None:
-    """Every path category maps accurately from registered inputs and neutrality."""
+    """Every path category maps accurately from registered inputs and neutrality.
+
+    The tree stands still from the first classification to the last, so
+    one scan serves them all.
+    """
     from workshop_installed import skip_unless_installed
 
     skip_unless_installed("astro", "docs", "rumdl", "mkdocstrings")
@@ -235,6 +239,16 @@ def test_classify_changes_input_driven_tiers(tmp_path: Path) -> None:
     ws = _packages.workspace_suite(work)
     assert ws is not None and _packages.is_platform_neutral(ws) is False
 
+    (work / "docs" / "assets").mkdir(parents=True, exist_ok=True)
+    (work / "docs" / "assets" / "og.svg").write_text("<svg/>\n", encoding="utf-8")
+    (work / "zensical.toml").write_text("site_name = 'demo'\n", encoding="utf-8")
+    (work / "README.md").write_text("# Demo\n", encoding="utf-8")
+    with _provenance._workspace_scan_cache(work):
+        _assert_tiers(work, packages)
+
+
+def _assert_tiers(work: Path, packages: tuple[_packages.Package, ...]) -> None:
+    """Classify each kind of path over the open scan of *work*."""
     # Pure notes/ edit: 0 affected gated units and nothing docs reads -> skip both.
     t1 = _plan._classify_changes(work, packages, ["notes/init.md"])
     assert t1.tier == "no-check"
@@ -250,9 +264,6 @@ def test_classify_changes_input_driven_tiers(tmp_path: Path) -> None:
     assert t1_del.single_runner is True
 
     # Non-markdown site assets/config: 0 affected gated steps, docs still runs.
-    (work / "docs" / "assets").mkdir(parents=True, exist_ok=True)
-    (work / "docs" / "assets" / "og.svg").write_text("<svg/>\n", encoding="utf-8")
-    (work / "zensical.toml").write_text("site_name = 'demo'\n", encoding="utf-8")
     for asset_paths in (["docs/assets/og.svg"], ["zensical.toml"]):
         t_asset = _plan._classify_changes(work, packages, asset_paths)
         assert t_asset.tier == "no-check", (
@@ -263,7 +274,6 @@ def test_classify_changes_input_driven_tiers(tmp_path: Path) -> None:
         assert t_asset.single_runner is False
 
     # Authored markdown/docs: platform-neutral doc/markdown steps + docs build.
-    (work / "README.md").write_text("# Demo\n", encoding="utf-8")
     for docs_paths in (
         ["docs/index.md"],
         ["packages/alpha/docs/usage.md"],

@@ -206,12 +206,35 @@ HELD = {
 }
 
 
-def test_each_seed_s_member_holds_its_set(tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def every_birth(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, dict[str, Package]]:
+    """A workspace with a member of each birth, for the tests that only read it."""
+    from livery.workshop import _extensions, _steps, _triggers
+
+    kept = (_steps.snapshot(), _triggers.snapshot(), _extensions.snapshot())
+    _steps.restore(_steps.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
+    _extensions.restore(_extensions.snapshot(initial=True))
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(footman, "prog", lambda: "fm")
+            root = _workspace(tmp_path_factory.mktemp("births") / "acme")
+            return root, _born(root, *TREES)
+    finally:
+        _steps.restore(kept[0])
+        _triggers.restore(kept[1])
+        _extensions.restore(kept[2])
+
+
+def test_each_seed_s_member_holds_its_set(
+    every_birth: tuple[Path, dict[str, Package]],
+) -> None:
     from livery.workshop._composition import extension_set, order
     from livery.workshop._extensions import installed_declaration, installed_set
 
-    root = _workspace(tmp_path / "acme")
-    members = _born(root, *TREES)
+    root, members = every_birth
     held = {
         template: order(extension_set(package), installed_declaration)
         for template, package in members.items()
@@ -221,12 +244,13 @@ def test_each_seed_s_member_holds_its_set(tmp_path: Path) -> None:
     assert installed_set(root) == ("cmake", "cpp", "conan", "python", "nanobind")
 
 
-def test_each_template_births_what_its_tree_did(tmp_path: Path) -> None:
+def test_each_template_births_what_its_tree_did(
+    every_birth: tuple[Path, dict[str, Package]], tmp_path: Path
+) -> None:
     # Each template births its own files over those of the template it
     # extends, after the package-base seeds. Manifest-backed templates
     # omit workshop.toml unless the preset carries contract overrides.
-    root = _workspace(tmp_path / "acme")
-    _born(root, *TREES)
+    root, _members = every_birth
     born: dict[str, str] = {}
     for template, member in TREES.items():
         files = _files(root / "packages" / member)

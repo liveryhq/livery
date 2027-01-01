@@ -12,7 +12,8 @@ already set is kept, since an outer redirect is a redirect. The identity
 variables git reads ahead of every config leave the session's environment,
 so a colleague's clone a test configures commits as the colleague. Every
 repository a test creates or clones starts from an empty template directory
-beside that config, so its `.git` holds none of git's sample hooks. The
+beside that config, so its `.git` holds none of git's sample hooks. Git starts
+no maintenance after a commit, a fetch or a push in the session. The
 session's end removes the directory and the variable it set; a session that
 is killed leaves the directory in the temporary folder.
 
@@ -32,9 +33,18 @@ import pytest
 #: developer's. A test that needs a second author, a colleague's
 #: clone, configures that clone, and the clone's own config wins over
 #: this one as it would over a person's.
+#:
+#: The last section turns automatic maintenance off. Git otherwise
+#: starts one more process after each commit, fetch and push, and the
+#: receiving side of a push another, to find that a test's few objects
+#: need no packing. It also detaches that process, which can still hold
+#: a file open when the test's directory is deleted. The setting is in
+#: this file and not in the environment, because the receiving side of a
+#: push drops every setting the environment carries.
 GIT_CONFIG = (
     "[user]\n\tname = tester\n\temail = tester@example.invalid\n"
     "[core]\n\tautocrlf = input\n"
+    "[maintenance]\n\tauto = false\n"
 )
 
 #: The identity variables git reads ahead of every config. livery-git's
