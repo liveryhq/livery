@@ -577,6 +577,11 @@ class _ProcessObserver:
         self.spawned_tools: set[tuple[str, str]] = set()
         self._seen_open: set[str] = set()
         self._seen_absent: set[str] = set()
+        #: Missing paths outside the root, or in a directory no read-set
+        #: names. A test can ask for the same few under its temporary
+        #: directory thousands of times, and each answer costs a walk of the
+        #: stack and a look at the disk.
+        self._seen_outside: set[str] = set()
         self._seen_dir: set[str] = set()
         self._dir_cache: dict[str, str] = {}
         self._lock = threading.Lock()
@@ -877,13 +882,15 @@ class _ProcessObserver:
             if not text:
                 return
             key = text if os.path.isabs(text) else f"{os.getcwd()}\0{text}"
-            if key in self._seen_absent:
+            if key in self._seen_absent or key in self._seen_outside:
                 return
             if _is_framework_stat_probe():
                 return
             rel = self._normalize(text, allow_root=False)
-            if rel is not None:
-                with self._lock:
+            with self._lock:
+                if rel is None:
+                    self._seen_outside.add(key)
+                else:
                     self._seen_absent.add(key)
                     self.absent.add(rel)
         finally:

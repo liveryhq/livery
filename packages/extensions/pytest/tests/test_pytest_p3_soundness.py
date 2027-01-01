@@ -363,6 +363,30 @@ def test_missing_file_exists_and_is_file_probes_invalidate_item(
     )
 
 
+def test_a_missing_path_is_looked_at_once_wherever_it_lies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A path outside the root, or in an ignored directory, is settled once too."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    obs = _observer._ProcessObserver(root, tmp_path / "out")
+    looked: list[str] = []
+    normalize = obs._normalize
+
+    def counted(text: str, *, allow_root: bool) -> str | None:
+        looked.append(text)
+        return normalize(text, allow_root=allow_root)
+
+    monkeypatch.setattr(obs, "_normalize", counted)
+    inside, outside = str(root / "gone.txt"), str(tmp_path / "gone.txt")
+    ignored = str(root / ".venv" / "gone.txt")
+    for _ in range(3):
+        for path in (inside, outside, ignored):
+            obs._on_stat_miss(path)
+    assert looked == [inside, outside, ignored]
+    assert obs.absent == {"gone.txt"}
+
+
 def test_observer_p3_edge_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

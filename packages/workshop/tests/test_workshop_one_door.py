@@ -10,6 +10,7 @@ function names takes `git.run` or `git.call`.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import livery.workshop
@@ -20,6 +21,9 @@ import livery.workshop
 # calls the handle by design.
 _LIVERY = Path(livery.workshop.__file__).resolve().parents[1]
 SRC = (_LIVERY / "workshop", _LIVERY / "extensions")
+
+#: What every finding spells: an attribute named git, whatever its spacing.
+_SPELLED = re.compile(r"\.[\s\\]*git\b")
 
 
 def handle_calls(*roots: Path) -> list[str]:
@@ -33,7 +37,10 @@ def handle_calls(*roots: Path) -> list[str]:
 def _handle_calls(src: Path) -> list[str]:
     found: list[str] = []
     for path in sorted(src.rglob("*.py")):
-        tree = ast.parse(path.read_text("utf-8"))
+        text = path.read_text("utf-8")
+        if not _SPELLED.search(text):
+            continue  # no attribute named git, so there is nothing to parse for
+        tree = ast.parse(text)
         aliases = {"tools", "toolroom"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

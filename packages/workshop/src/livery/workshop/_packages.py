@@ -2603,9 +2603,12 @@ def rule_problems(
     *files* names the root-relative sources a narrowed run judges;
     None judges every one. A rule over the sources judges the named
     ones, and a rule over a package's references judges each package
-    holding one.
+    holding one. The workspace is discovered at most once for the whole
+    rule: an extension reads every member to answer one package's
+    references, and a rule asks about each package.
     """
-    return RULES[step](RuleContext(root=root, packages=packages, files=files))
+    with discover_packages_cache():
+        return RULES[step](RuleContext(root=root, packages=packages, files=files))
 
 
 def _parse_manifest_constraints(requirements: Iterable[object]) -> dict[str, str]:
@@ -3250,13 +3253,17 @@ def write_edges(root: Path) -> list[str]:
     left for the judge that follows: it is a new dependency, and a
     decision. Idempotent: a second call writes nothing.
     """
-    packages = discover_packages(root)
+    # One discovery for the judging, whose scope ends before the first write:
+    # nothing that follows reads a contract from before it.
+    with discover_packages_cache():
+        packages = discover_packages(root)
+        writable, _refused = undeclared_references(packages)
     try:
         subtrees = load_subtrees(root)
     except ValueError:
         subtrees = {}
     written: list[str] = []
-    for package, dependency, kind, floor in undeclared_references(packages)[0]:
+    for package, dependency, kind, floor in writable:
         if forbidden_import_match(package.path, dependency.path, subtrees) is not None:
             continue
         files = declare_edge(package, dependency, kind=kind, floor=floor)

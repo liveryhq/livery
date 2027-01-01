@@ -137,7 +137,7 @@ def test_lodge_local_deploy_site_bucket_custom_local_and_fail_closed_http_previe
     server = make_preview_server(target.deploys_dir)
     preview_port = int(server.server_address[1])
     preview_url = f"http://127.0.0.1:{preview_port}"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         target.write_meta(
@@ -354,10 +354,10 @@ def test_preview_lifecycle_docker_bind_mount_open_and_logs(
         empty_lodge.deploys_dir
     )
 
-    # _default_healthy probes a real server and returns False for closed ports.
+    # _default_healthy probes a real server and returns False for a refusal.
     srv = make_preview_server(empty_lodge.deploys_dir)
     srv_port = int(srv.server_address[1])
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t = threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True)
     t.start()
     try:
         assert preview_mod._default_healthy(f"http://127.0.0.1:{srv_port}") is True
@@ -365,7 +365,13 @@ def test_preview_lifecycle_docker_bind_mount_open_and_logs(
         srv.shutdown()
         srv.server_close()
         t.join(timeout=5)
-    assert preview_mod._default_healthy("http://127.0.0.1:1") is False
+
+    def refused(*_a: object, **_kw: object) -> object:
+        raise urllib.error.URLError(ConnectionRefusedError())
+
+    with monkeypatch.context() as closed:
+        closed.setattr(urllib.request, "urlopen", refused)
+        assert preview_mod._default_healthy("http://127.0.0.1:1") is False
 
     # CLI main() exits cleanly on KeyboardInterrupt.
     class _FakeServer:

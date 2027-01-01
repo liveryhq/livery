@@ -142,7 +142,7 @@ def test_preview_edge_cases_and_static_index(
     )
     srv = preview_mod.make_preview_server(static_root)
     srv_port = int(srv.server_address[1])
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{srv_port}/", timeout=5) as resp:

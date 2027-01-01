@@ -459,21 +459,23 @@ class _TraceRecorder:
 
 @pytest.fixture(autouse=True)
 def _fresh_entry_point_scan() -> Iterator[None]:
-    """Scan the installed entry points afresh for every test.
+    """Give every test an entry-point scan of its own.
 
     footman keeps one scan per process; a test that installs a
     distribution on its path, or fakes a scan, must see its own and
-    leave nothing for the next.
+    leave nothing for the next. What the unchanged directories of the
+    environment offer is kept, so the scan of a test reads only what
+    that test adds.
     """
     import sys
 
     entries = sys.modules.get("livery.footman._entries")
     if entries is not None:
-        entries.rescan_entry_points()
+        entries.forget_scans()
     yield
     entries = sys.modules.get("livery.footman._entries")
     if entries is not None:
-        entries.rescan_entry_points()
+        entries.forget_scans()
 
 
 def _source(task: Any) -> str:

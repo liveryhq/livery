@@ -486,8 +486,6 @@ if sys.platform == "emscripten" or os.environ.get("_FM_PLAYGROUND_SIM"):
     import getpass
 
     _fm_prompt_queue = []
-    if os.environ.get("_FM_PLAYGROUND_PROMPTS"):
-        _fm_prompt_queue = json.loads(os.environ["_FM_PLAYGROUND_PROMPTS"])
     _fm_console = {"buf": ""}
 
     class _FMTerminalOut:

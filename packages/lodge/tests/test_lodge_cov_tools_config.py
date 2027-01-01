@@ -169,7 +169,7 @@ def test_tools_sync_and_binary_materialization_and_errors(
     handler = functools.partial(_QuietHandler, directory=str(artifacts_dir))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     srv_port = int(server.server_address[1])
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         artifact_url = f"http://127.0.0.1:{srv_port}/gitea-bin"

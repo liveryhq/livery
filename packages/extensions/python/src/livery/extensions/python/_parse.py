@@ -45,6 +45,11 @@ class Parsed:
 
 _PARSED: dict[tuple[Path, int, int], Parsed] = {}
 
+#: Held while a source is parsed. The layering steps start together and walk
+#: the files in one order, so without it several threads parse the same file
+#: at the same moment.
+_PARSING = threading.Lock()
+
 _READING = threading.Lock()
 _readers = 0
 _kept_before = 0
@@ -99,11 +104,14 @@ def parsed_source(path: Path) -> Parsed | None:
         return None
     key = (path, stat.st_size, stat.st_mtime_ns)
     found = _PARSED.get(key)
-    if found is None:
-        found = _parse(path)
+    if found is not None:
+        return found
+    with _PARSING:
+        found = _PARSED.get(key)
         if found is None:
-            return None
-        _PARSED[key] = found
+            found = _parse(path)
+            if found is not None:
+                _PARSED[key] = found
     return found
 
 

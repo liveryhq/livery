@@ -122,7 +122,7 @@ def test_http_backend_query_string() -> None:
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = server.server_address[1]
-    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     t.start()
     try:
         backend = HttpTierBackend(f"http://127.0.0.1:{port}")
