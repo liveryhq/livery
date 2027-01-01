@@ -54,8 +54,13 @@ class Case(NamedTuple):
     returns: object
 
 
+def _native(path: str) -> str:
+    """Return *path* as this platform spells it, as a question carries it."""
+    return str(Path(path))
+
+
 def _about(what: str = "/ws", **rest: Any) -> dict[str, Any]:
-    return {"root": what, **rest}
+    return {"root": _native(what), **rest}
 
 
 CASES: tuple[Case, ...] = (
@@ -74,7 +79,7 @@ CASES: tuple[Case, ...] = (
         lambda: sdk.package_directories(WS),
         "package-directories",
         _about(),
-        ["/ws/packages/core"],
+        [_native("/ws/packages/core")],
         (CORE.directory,),
     ),
     Case(
@@ -194,14 +199,14 @@ CASES: tuple[Case, ...] = (
     Case(
         lambda: sdk.package_file_bytes(WS, CORE.directory, "a.toml"),
         "package-file",
-        _about(directory="/ws/packages/core", filename="a.toml"),
+        _about(directory=_native("/ws/packages/core"), filename="a.toml"),
         b"x",
         b"x",
     ),
     Case(
         lambda: sdk.package_file_bytes(WS, CORE.directory, "a.toml"),
         "package-file",
-        _about(directory="/ws/packages/core", filename="a.toml"),
+        _about(directory=_native("/ws/packages/core"), filename="a.toml"),
         None,
         None,
     ),
@@ -256,8 +261,8 @@ CASES: tuple[Case, ...] = (
         ),
         "rewrite-package-scalar",
         _about(
-            "/ws/packages/core",
-            file="/ws/packages/core/workshop.toml",
+            _native("/ws/packages/core"),
+            file=_native("/ws/packages/core/workshop.toml"),
             section="coverage",
             key="floor",
             value="90",
@@ -276,7 +281,7 @@ CASES: tuple[Case, ...] = (
         lambda: sdk.shipped_content(WS),
         "content-directories",
         _about(),
-        [["rust", "/x/rust"]],
+        [["rust", _native("/x/rust")]],
         (("rust", Path("/x/rust")),),
     ),
     Case(
@@ -409,7 +414,7 @@ CASES: tuple[Case, ...] = (
     ),
     Case(lambda: sdk.forge_repository(WS), "forge-repository", _about(), "a/b", "a/b"),
     # The running step.
-    Case(sdk.workspace_dir, "workspace-dir", {}, "/ws", WS),
+    Case(sdk.workspace_dir, "workspace-dir", {}, _native("/ws"), WS),
     Case(sdk.step_packages, "step-packages", {}, [CORE], (CORE,)),
     Case(sdk.scoped_packages, "step-packages", {"scoped": True}, [CORE], (CORE,)),
     Case(
@@ -421,7 +426,7 @@ CASES: tuple[Case, ...] = (
         lambda: sdk.claimed_files(CORE),
         "claimed-files",
         {"package": "packages/core"},
-        ["/ws/packages/core/a.py"],
+        [_native("/ws/packages/core/a.py")],
         (CORE.directory / "a.py",),
     ),
     Case(
@@ -481,7 +486,11 @@ CASES: tuple[Case, ...] = (
         ),
         "attach-release-files",
         _about(
-            package=CORE, version="1.0.0", files=["/a.whl"], body="", content_types={}
+            package=CORE,
+            version="1.0.0",
+            files=[_native("/a.whl")],
+            body="",
+            content_types={},
         ),
         True,
         True,
@@ -495,11 +504,11 @@ CASES: tuple[Case, ...] = (
             kind="python",
             package_name="c",
             version="1",
-            dest="/d",
+            dest=_native("/d"),
             wanted_names=[],
             target=None,
         ),
-        ["/d/a.whl"],
+        [_native("/d/a.whl")],
         (Path("/d/a.whl"),),
     ),
     Case(
@@ -556,14 +565,14 @@ CASES: tuple[Case, ...] = (
         lambda: sdk.try_deployed_tool(WS, "rust"),
         "locked-program",
         _about(tool="rust", binary=""),
-        "/t/rustc",
+        _native("/t/rustc"),
         Path("/t/rustc"),
     ),
     Case(
         lambda: sdk.deployed_tool(WS, "rust", undeployed_name="rustc"),
         "locked-program",
         _about(tool="rust", binary="", required=True, undeployed_name="rustc"),
-        "/t/rustc",
+        _native("/t/rustc"),
         Path("/t/rustc"),
     ),
     Case(
@@ -765,7 +774,7 @@ def test_a_step_reports_what_it_judged_and_what_it_provides() -> None:
 def test_opening_a_host_keeps_the_bound_one_and_otherwise_binds_the_installed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    installed = MemoryHost(answers={("workshop.workspace-dir", "."): "/ws"})
+    installed = MemoryHost(answers={("workshop.workspace-dir", "."): _native("/ws")})
     opened: list[Path] = []
 
     @contextmanager
