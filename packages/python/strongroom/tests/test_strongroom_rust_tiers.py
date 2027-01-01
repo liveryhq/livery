@@ -207,3 +207,63 @@ def test_an_http_tier_reads_a_store(served: tuple[sr.Store, str]) -> None:
     assert "secret" not in repr(sr.Grant([("x-key", "secret")]))
     with pytest.raises(ValueError, match="connect_timeout"):
         sr.HttpTier(url, connect_timeout=-1)
+
+
+def test_a_copy_that_a_mirror_has_can_go(
+    served: tuple[sr.Store, str], tmp_path: Path
+) -> None:
+    origin, url = served
+    target = origin.refs("main")["x"].target
+    store = sr.Store.create(
+        tmp_path / "s",
+        sources=[sr.HttpSource(url)],
+        source_limits=sr.SourceLimits(object_bytes=10_000),
+        max_pack_entry_bytes=100_000,
+    )
+    store.fetch(target)
+    assert store.state(target) == "present"
+    assert store.evict(target, "all")
+    assert not store.evict(target)
+    assert store.fetch(target).read_bytes() == origin.get(target)
+    with pytest.raises(ValueError, match="'loose_only', 'all'"):
+        store.evict(target, "some")  # type: ignore[arg-type]
+
+
+def test_a_source_cannot_send_more_than_its_limit(
+    served: tuple[sr.Store, str], tmp_path: Path
+) -> None:
+    origin, url = served
+    target = origin.refs("main")["x"].target
+    limits = sr.SourceLimits(object_bytes=1, index_bytes=1)
+    store = sr.Store.create(
+        tmp_path / "s", sources=[sr.HttpSource(url)], source_limits=limits
+    )
+    with pytest.raises(sr.StoreError):
+        store.fetch(target)
+
+
+def test_a_tier_in_python_can_be_a_mirror(tmp_path: Path) -> None:
+    class Small:
+        """Has only what a tier must have."""
+
+        def __init__(self, tier: DictTier) -> None:
+            for name in ("capabilities", "get", "get_range", "head", "list"):
+                setattr(self, name, getattr(tier, name))
+            for name in ("put", "cas", "remove"):
+                setattr(self, name, getattr(tier, name))
+
+    full = DictTier()
+    origin = sr.Store.create_in(full, namespaces=NAMESPACES)
+    with origin.batch() as batch:
+        digest = batch.put(b"data" * 50_000)
+    small: sr.Tier = Small(full)  # type: ignore[assignment]
+    for number, tier in enumerate([full, small]):
+        store = sr.Store.create(tmp_path / f"s{number}", extra_tiers=[tier])
+        assert store.get(digest) == b"data" * 50_000
+        store = sr.Store.create(
+            tmp_path / f"t{number}",
+            extra_tiers=[tier],
+            source_limits=sr.SourceLimits(object_bytes=10),
+        )
+        with pytest.raises(sr.StoreError):
+            store.get(digest)

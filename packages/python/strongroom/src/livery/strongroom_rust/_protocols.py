@@ -80,7 +80,7 @@ class Tier(Protocol):
     ) -> builtins.list[bytes]:
         """Return several parts of *key*, each given as its offset and length.
 
-        The default asks for one part at a time.
+        The default asks for one part at a time. The store itself does not call this.
         """
         return [
             self.get_range(key, offset, length, grant=grant)
@@ -133,7 +133,7 @@ class Tier(Protocol):
     def local_path(self, key: str) -> Path | None:
         """Return the file that has the bytes of *key*, or `None` without such a file.
 
-        The default has no files.
+        The default has no files. The store itself does not call this.
         """
         del key
         return None

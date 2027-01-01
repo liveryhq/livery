@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import livery.strongroom_rust as sr
-from python_strongroom_helpers import new_store, put_tree, set_ref
+from python_strongroom_helpers import DictTier, new_store, put_tree, set_ref
 
 
 @pytest.fixture
@@ -295,6 +295,13 @@ def test_upkeep_removes_what_nothing_needs(store: sr.Store) -> None:
     assert scrub.checked >= 2
 
 
+def test_a_map_takes_only_values_with_a_cbor_form(store: sr.Store) -> None:
+    with store.batch() as batch:
+        with pytest.raises(TypeError):
+            batch.build_map("generic", [(b"k", object())])
+        batch.abort()
+
+
 def test_an_erased_object_stays_erased(store: sr.Store) -> None:
     digest = put(store, b"secret")
     who = sr.Subject("person", "someone")
@@ -331,3 +338,145 @@ def test_the_clock_decides_the_time(tmp_path: Path) -> None:
     assert tombstone.at_ns == 1_700_000_000_000_000_000
     with pytest.raises(ZeroDivisionError):
         sr.Store.create(tmp_path / "t", clock_ns=lambda: 1 // 0)
+
+
+def test_a_conflict_of_a_ref_is_resolved(store: sr.Store) -> None:
+    zero, one, two = (put(store, data) for data in (b"0", b"1", b"2"))
+    base = set_ref(store, "x", zero)
+    set_ref(store, "x", one)
+    with store.batch() as batch:
+        batch.set_ref("x", two)
+        batch.commit_refs("main", base_version=base)
+    entry = store.refs("main")["x"]
+    assert entry.is_conflict
+    assert {candidate.target for candidate in entry.candidates} == {one, two}
+    with pytest.raises(sr.StoreError):
+        _ = entry.target
+    with store.batch() as batch:
+        batch.resolve_ref("x", two, meta={"why": "newer"})
+        batch.commit_refs("main")
+    assert store.refs("main")["x"].candidates == [
+        sr.RefCandidate(two, {"why": "newer"})
+    ]
+    with store.batch() as batch:
+        batch.commit_refs("main", restore_version=base)
+    assert store.refs("main")["x"].target == zero
+
+
+def test_structured_objects_are_checked(store: sr.Store) -> None:
+    with store.batch() as batch:
+        tree = put_tree(batch, {"a": b"1"})
+        annotation = sr.Annotation(tree, [sr.AnnotationRule("", {"by": "me"})])
+        claims = batch.put_annotation(annotation)
+        assert batch.put_structured(annotation.encode()) == claims
+        with pytest.raises(sr.StoreError):
+            batch.put_structured(b"no record")
+        assert repr(batch) == "<WriteBatch open>"
+    assert repr(batch) == "<WriteBatch finished>"
+    assert sr.Annotation.decode(store.get(claims)) == annotation
+
+
+def test_a_digest_of_another_size_is_refused_everywhere(store: sr.Store) -> None:
+    with store.batch() as batch:
+        tree = put_tree(batch, {"a": b"1"})
+        root = batch.build_map("generic", [])
+        for call in (
+            lambda: store.diff_trees(b"bad", tree),
+            lambda: store.diff_trees(tree, b"bad"),
+            lambda: store.merge_trees(b"bad", tree, tree),
+            lambda: store.compact(live_digests=[b"bad"]),
+            lambda: store.compact(delta_pairs=[(tree, b"bad")]),
+            lambda: batch.edit_map(b"bad", "generic", []),
+            lambda: batch.merge_trees(b"bad", tree, tree),
+            lambda: batch.set_ref("x", b"bad"),
+            lambda: batch.commit_refs("main", base_version=b"bad"),
+            lambda: batch.commit_refs("main", attachments={"log": b"bad"}),
+        ):
+            with pytest.raises(ValueError, match="32 bytes"):
+                call()
+        assert not batch.finished
+    assert len(store.map(root)) == 0
+
+
+def test_an_object_can_be_kept_as_the_difference_to_another(store: sr.Store) -> None:
+    old = b"".join(n.to_bytes(4, "big") for n in range(2000))
+    with store.batch() as batch:
+        base, target = batch.put(old), batch.put(old + b"more")
+    report = store.compact(delta_pairs=[(target, base)])
+    assert report.packs_after == 1
+    assert store.get(target) == old + b"more"
+
+
+def test_everything_that_a_tree_needs_is_missing_at_first(store: sr.Store) -> None:
+    with store.batch() as batch:
+        tree = put_tree(batch, {"a": b"1"})
+    assert store.missing_objects([tree]) == [sr.digest_of(b"1"), tree]
+
+
+def test_a_file_that_lost_its_end_gives_what_is_left(store: sr.Store) -> None:
+    digest = put(store, b"x" * 200_000)
+    reader = store.open_object(digest)
+    path = store.path(digest)
+    path.chmod(0o644)
+    with path.open("r+b") as file:
+        file.truncate(100)
+    assert reader.read_at(50, 1000) == b"x" * 50
+
+
+def test_only_a_writable_buffer_is_filled(store: sr.Store) -> None:
+    reader = store.open_object(put(store, b"data"))
+    with pytest.raises(TypeError, match="read-only"):
+        reader.read_into_at(0, bytes(4))  # type: ignore[arg-type]
+    with pytest.raises(BufferError, match="contiguous"):
+        reader.read_into_at(0, memoryview(bytearray(8))[::2])
+
+
+def test_a_closed_store_is_not_removed(store: sr.Store) -> None:
+    root = store.root
+    assert root is not None
+    store.close()
+    for call in (store.remove, lambda: store.sources, store.batch):
+        with pytest.raises(ValueError, match="closed"):
+            call()
+    assert root.exists()
+
+
+def test_a_clock_that_stops_working_keeps_its_last_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reported: list[object] = []
+    monkeypatch.setattr(
+        "sys.unraisablehook", lambda info: reported.append(info.exc_value)
+    )
+    times = iter([1_700_000_000_000_000_000])
+    store = sr.Store.create(tmp_path / "s", clock_ns=lambda: next(times))
+    tombstone = store.erase(put(store, b"x"), sr.Subject("person", "me"), "test")
+    assert tombstone.at_ns == 1_700_000_000_000_000_000
+    assert isinstance(reported[0], StopIteration)
+
+
+def test_a_panic_ends_a_batch_and_not_its_store() -> None:
+    tier = DictTier()
+    store = sr.Store.create_in(tier)
+    # An exception of this class continues as a panic in Rust. The class exists after
+    # the first exception that came from Python.
+    tier.fail_on = "get"
+    with pytest.raises(ZeroDivisionError):
+        store.get(sr.digest_of(b"absent"))
+    (panic,) = (
+        kind
+        for kind in BaseException.__subclasses__()
+        if kind.__name__ == "PanicException"
+    )
+    batch = store.batch()
+    tier.fail_on, tier.failure = "put", panic("from the tier")
+    batch.put(b"lost")
+    with pytest.raises(panic, match="from the tier"):
+        batch.commit()
+    tier.fail_on = None
+    assert batch.finished
+    with pytest.raises(ValueError, match="finished"):
+        batch.put(b"late")
+    with store.batch() as batch:
+        kept = batch.put(b"data")
+    assert store.get(kept) == b"data"

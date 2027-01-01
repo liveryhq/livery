@@ -262,3 +262,34 @@ def test_a_large_file_is_stored_in_chunks(store: sr.Store, tmp_path: Path) -> No
     reader = store.open_recipe(entry.new.digest)
     assert reader.size == len(data)
     assert reader.read_at(99_990, 20) == data[99_990:100_010]
+
+
+def test_a_filter_can_leave_a_path_out(store: sr.Store, source: Path) -> None:
+    class NoLogs(sr.WalkFilter):
+        def classify(
+            self, rel_path: str, name: str, kind: sr.DiskEntryKind, size: int
+        ) -> sr.FilterDecision:
+            return "ignore" if name.endswith(".log") else "include"
+
+    collected = collect(store, source, filter=NoLogs())
+    assert names(store, collected.digest) == ["a.txt", "sub/c.txt"]
+    assert collected.quarantined == []
+    everything = collect(store, source, filter=sr.GlobWalkFilter())
+    assert names(store, everything.digest) == ["a.txt", "b.log", "sub/c.txt"]
+
+
+def test_a_filter_that_uses_its_own_batch_is_refused(
+    store: sr.Store, source: Path
+) -> None:
+    class Nested(sr.WalkFilter):
+        def classify(
+            self, rel_path: str, name: str, kind: sr.DiskEntryKind, size: int
+        ) -> sr.FilterDecision:
+            assert not batch.finished
+            batch.put(b"more")
+            return "include"
+
+    with store.batch() as batch:
+        with pytest.raises(RuntimeError, match="in use"):
+            batch.collect(source, filter=Nested())
+        batch.abort()

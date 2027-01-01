@@ -7,7 +7,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
-use crate::convert::{disk_kind_str, parse_disk_kind, repr_of, to_py_path, unknown_variant};
+use crate::convert::{disk_kind_str, parse_disk_kind, repr_of, to_py_path};
 use crate::error::py_err_to_store;
 
 /// The decision of a `WalkFilter` to leave out a path and report it.
@@ -81,17 +81,14 @@ impl PyGlobWalkFilter {
         kind: &str,
         size: u64,
     ) -> PyResult<Bound<'py, PyAny>> {
-        match self
-            .0
-            .classify(rel_path, name, parse_disk_kind(kind)?, size)
-        {
-            FilterDecision::Include => Ok(PyString::intern(py, "include").into_any()),
-            FilterDecision::Ignore => Ok(PyString::intern(py, "ignore").into_any()),
-            FilterDecision::Quarantine { reason } => {
-                Ok(Bound::new(py, PyQuarantine { reason })?.into_any())
-            }
-            other => Err(unknown_variant(&other)),
+        let kind = parse_disk_kind(kind)?;
+        let decision = self.0.classify(rel_path, name, kind, size);
+        if let FilterDecision::Quarantine { reason } = decision {
+            return Ok(Bound::new(py, PyQuarantine { reason })?.into_any());
         }
+        let included = decision == FilterDecision::Include;
+        let name = if included { "include" } else { "ignore" };
+        Ok(PyString::intern(py, name).into_any())
     }
 }
 
@@ -145,7 +142,7 @@ impl FilterArg {
 /// A filter written in Python.
 ///
 /// Only `enter_dir` can stop a walk. An exception from another method is kept: the rest of the
-/// walk ignores everything, the next directory stops it, and the caller raises the exception.
+/// walk ignores everything, and the caller raises the exception.
 pub(crate) struct PythonFilter {
     object: Py<PyAny>,
     has_enter: bool,
@@ -187,13 +184,10 @@ fn decision(answer: &Bound<'_, PyAny>) -> PyResult<FilterDecision> {
 
 impl WalkFilter for PythonFilter {
     fn enter_dir(&mut self, rel_dir: &str, dir_path: &Path) -> livery_strongroom::Result<()> {
+        if !self.has_enter || self.has_raised() {
+            return Ok(());
+        }
         Python::attach(|py| {
-            if let Some(raised) = self.slot().as_ref() {
-                return Err(py_err_to_store(py, raised.clone_ref(py), "walk", rel_dir));
-            }
-            if !self.has_enter {
-                return Ok(());
-            }
             to_py_path(py, dir_path)
                 .and_then(|path| {
                     self.object

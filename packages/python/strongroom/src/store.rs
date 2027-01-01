@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError, TryLockResult};
 
 use livery_strongroom::{
     Algorithm, CollectOptions, CompactOptions, DiffOptions, Digest, ExportOptions, Map,
@@ -35,7 +35,7 @@ use crate::reports::{
     PyBackingSlice, PyCollectedTree, PyCompactReport, PyDiffEntry, PyImportReport, PyMergeResult,
     PyObjectStat, PyScrubReport, PySweepReport, PyTreeDiffEntry, PyViewStats, PyViewStatus,
 };
-use crate::tiers::{PyNativeTier, PyOriginHint, PySourceLimits, from_source, to_source, to_tier};
+use crate::tiers::{PyNativeTier, PyOriginHint, PySourceLimits, to_source, to_tier};
 use crate::tree::PyTree;
 
 type Digests = Vec<DigestArg>;
@@ -84,6 +84,17 @@ impl Refused {
             Self::Busy => busy(what),
             Self::Finished => PyValueError::new_err(format!("this {what} is finished")),
         }
+    }
+}
+
+/// What a lock protects, unless another thread uses it now.
+///
+/// A panic under the lock does not close it for good.
+fn unless_busy<G>(attempt: TryLockResult<G>) -> Result<G, Refused> {
+    match attempt {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(Refused::Busy),
     }
 }
 
@@ -180,14 +191,17 @@ pub(crate) struct PyStore {
     on_disk: bool,
     /// The object given as the tier, to give back.
     tier: Option<Py<PyAny>>,
+    /// The objects given as the sources, to give back.
+    sources: Vec<Py<PyAny>>,
 }
 
 impl PyStore {
-    fn wrap(store: Store, on_disk: bool, tier: Option<Py<PyAny>>) -> Self {
+    fn wrap(store: Store, on_disk: bool, tier: Option<Py<PyAny>>, sources: Vec<Py<PyAny>>) -> Self {
         Self {
             store: Mutex::new(Some(Arc::new(store))),
             on_disk,
             tier,
+            sources,
         }
     }
 
@@ -260,6 +274,7 @@ impl PyStore {
         clock_ns: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Self> {
         let algorithm = parse_algorithm(algorithm)?;
+        let given = sources.iter().map(|item| item.clone().unbind()).collect();
         let options = store_options!(
             namespaces,
             sources,
@@ -276,7 +291,7 @@ impl PyStore {
             clock_ns,
         );
         let store = py.detach(|| Store::create(root, algorithm, &options));
-        Ok(Self::wrap(map_store(py, store)?, true, None))
+        Ok(Self::wrap(map_store(py, store)?, true, None, given))
     }
 
     /// Open the store in the directory *root*.
@@ -306,6 +321,7 @@ impl PyStore {
         source_limits: Option<PySourceLimits>,
         clock_ns: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Self> {
+        let given = sources.iter().map(|item| item.clone().unbind()).collect();
         let options = store_options!(
             namespaces,
             sources,
@@ -322,7 +338,7 @@ impl PyStore {
             clock_ns,
         );
         let store = py.detach(|| Store::open(root, &options));
-        Ok(Self::wrap(map_store(py, store)?, true, None))
+        Ok(Self::wrap(map_store(py, store)?, true, None, given))
     }
 
     /// Create a store in a `Tier`.
@@ -354,6 +370,7 @@ impl PyStore {
         clock_ns: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Self> {
         let algorithm = parse_algorithm(algorithm)?;
+        let given = sources.iter().map(|item| item.clone().unbind()).collect();
         let options = store_options!(
             namespaces,
             sources,
@@ -375,6 +392,7 @@ impl PyStore {
             map_store(py, store)?,
             false,
             Some(tier.unbind()),
+            given,
         ))
     }
 
@@ -405,6 +423,7 @@ impl PyStore {
         source_limits: Option<PySourceLimits>,
         clock_ns: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Self> {
+        let given = sources.iter().map(|item| item.clone().unbind()).collect();
         let options = store_options!(
             namespaces,
             sources,
@@ -426,6 +445,7 @@ impl PyStore {
             map_store(py, store)?,
             false,
             Some(tier.unbind()),
+            given,
         ))
     }
 
@@ -533,12 +553,12 @@ impl PyStore {
     /// The mirrors that the store reads from.
     #[getter]
     fn sources<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        let store = self.get_store()?;
-        store
-            .sources()
+        self.get_store()?;
+        Ok(self
+            .sources
             .iter()
-            .map(|source| from_source(py, source))
-            .collect()
+            .map(|item| item.bind(py).clone())
+            .collect())
     }
 
     /// Whether the store may not use the network.
@@ -565,14 +585,14 @@ impl PyStore {
     ///
     /// For a file in chunks these are the bytes of its recipe.
     fn get<'py>(&self, py: Python<'py>, digest: DigestArg) -> PyResult<Bound<'py, PyBytes>> {
-        let digest = digest.resolve(py, self.get_store()?.algorithm())?;
+        let digest = digest.resolve(self.get_store()?.algorithm());
         let data = self.run(py, move |store| store.get(digest))?;
         Ok(PyBytes::new(py, &data))
     }
 
     /// Open an object to read parts of it.
     fn open_object(&self, py: Python<'_>, digest: DigestArg) -> PyResult<PyObjectReader> {
-        let digest = digest.resolve(py, self.get_store()?.algorithm())?;
+        let digest = digest.resolve(self.get_store()?.algorithm());
         self.run(py, move |store| store.open_object(digest))
             .map(PyObjectReader)
     }
@@ -581,27 +601,27 @@ impl PyStore {
     ///
     /// *digest* names its recipe.
     fn open_recipe(&self, py: Python<'_>, digest: DigestArg) -> PyResult<PyObjectReader> {
-        let digest = digest.resolve(py, self.get_store()?.algorithm())?;
+        let digest = digest.resolve(self.get_store()?.algorithm());
         self.run(py, move |store| store.open_recipe(digest))
             .map(PyObjectReader)
     }
 
     /// Return the size of an object and where the store keeps it.
     fn stat(&self, py: Python<'_>, digest: DigestArg) -> PyResult<PyObjectStat> {
-        let digest = digest.resolve(py, self.get_store()?.algorithm())?;
+        let digest = digest.resolve(self.get_store()?.algorithm());
         Ok((&self.run(py, move |store| store.stat(digest))?).into())
     }
 
     /// Return whether the store has an object.
     fn state(&self, py: Python<'_>, digest: DigestArg) -> PyResult<&'static str> {
-        let digest = digest.resolve(py, self.get_store()?.algorithm())?;
+        let digest = digest.resolve(self.get_store()?.algorithm());
         Ok(self.run(py, move |store| store.state(digest))?.as_str())
     }
 
     /// Return a read-only file with the bytes of an object, after checking them.
     fn path<'py>(&self, py: Python<'py>, digest: DigestArg) -> PyResult<Bound<'py, PyAny>> {
         self.needs_disk("the path of an object")?;
-        let digest = digest.resolve(py, self.get_store()?.algorithm())?;
+        let digest = digest.resolve(self.get_store()?.algorithm());
         to_py_path(py, &self.run(py, move |store| store.path(digest))?)
     }
 
@@ -616,7 +636,7 @@ impl PyStore {
         origin: Option<PyOriginHint>,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.needs_disk("fetching an object")?;
-        let digest = digest.resolve(py, self.get_store()?.algorithm())?;
+        let digest = digest.resolve(self.get_store()?.algorithm());
         let path = self.run(py, move |store| {
             store.fetch(digest, origin.as_ref().map(|origin| &origin.0))
         })?;
@@ -630,7 +650,7 @@ impl PyStore {
 
     /// Return the digests of all objects that *root* needs, and *root* itself.
     fn reachable(&self, py: Python<'_>, root: DigestArg) -> PyResult<BTreeSet<PyDigest>> {
-        let root = root.resolve(py, self.get_store()?.algorithm())?;
+        let root = root.resolve(self.get_store()?.algorithm());
         let found = self.run(py, move |store| store.reachable(root))?;
         Ok(found.into_iter().map(PyDigest).collect())
     }
@@ -638,7 +658,7 @@ impl PyStore {
     /// Open the map with the root *root*.
     fn map(&self, py: Python<'_>, root: DigestArg) -> PyResult<PyMap> {
         let store = self.get_store()?;
-        let root = root.resolve(py, store.algorithm())?;
+        let root = root.resolve(store.algorithm());
         let cell = py.detach(|| MapCell::try_new(store, |store| store.map(root)));
         map_store(py, cell).map(PyMap)
     }
@@ -697,7 +717,7 @@ impl PyStore {
         theirs: DigestArg,
     ) -> PyResult<Vec<PyDigest>> {
         let algorithm = self.get_store()?.algorithm();
-        let (ours, theirs) = (ours.resolve(py, algorithm)?, theirs.resolve(py, algorithm)?);
+        let (ours, theirs) = (ours.resolve(algorithm), theirs.resolve(algorithm));
         Ok(digests(
             self.run(py, move |store| store.merge_base(ours, theirs))?,
         ))
@@ -713,7 +733,7 @@ impl PyStore {
         version: DigestArg,
         rel_path: &str,
     ) -> PyResult<bool> {
-        let version = version.resolve(py, self.get_store()?.algorithm())?;
+        let version = version.resolve(self.get_store()?.algorithm());
         self.run(py, |store| store.first_parent_may_touch(version, rel_path))
     }
 
@@ -730,12 +750,8 @@ impl PyStore {
         max_entries: Option<usize>,
     ) -> PyResult<Vec<PyTreeDiffEntry>> {
         let algorithm = self.get_store()?.algorithm();
-        let old = old_tree
-            .map(|digest| digest.resolve(py, algorithm))
-            .transpose()?;
-        let new = new_tree
-            .map(|digest| digest.resolve(py, algorithm))
-            .transpose()?;
+        let old = old_tree.map(|digest| digest.resolve(algorithm));
+        let new = new_tree.map(|digest| digest.resolve(algorithm));
         let mut options = DiffOptions::default();
         options.paths = paths;
         options.max_entries = max_entries;
@@ -756,13 +772,8 @@ impl PyStore {
         text_merge: bool,
     ) -> PyResult<PyMergeResult> {
         let algorithm = self.get_store()?.algorithm();
-        let base = base_tree
-            .map(|digest| digest.resolve(py, algorithm))
-            .transpose()?;
-        let (ours, theirs) = (
-            ours_tree.resolve(py, algorithm)?,
-            theirs_tree.resolve(py, algorithm)?,
-        );
+        let base = base_tree.map(|digest| digest.resolve(algorithm));
+        let (ours, theirs) = (ours_tree.resolve(algorithm), theirs_tree.resolve(algorithm));
         let options = MergeOptions::new().with_text_merge(text_merge);
         let merged = self.run(py, |store| store.merge_trees(base, ours, theirs, &options))?;
         Ok(merged.into())
@@ -779,8 +790,8 @@ impl PyStore {
     ) -> PyResult<PyMergeResult> {
         let algorithm = self.get_store()?.algorithm();
         let (ours, theirs) = (
-            ours_version.resolve(py, algorithm)?,
-            theirs_version.resolve(py, algorithm)?,
+            ours_version.resolve(algorithm),
+            theirs_version.resolve(algorithm),
         );
         let options = MergeOptions::new().with_text_merge(text_merge);
         let merged = self.run(py, |store| store.merge_versions(ours, theirs, &options))?;
@@ -798,8 +809,8 @@ impl PyStore {
         have_roots: Digests,
     ) -> PyResult<Vec<PyDigest>> {
         let algorithm = self.get_store()?.algorithm();
-        let want = resolve_all(py, want_roots, algorithm)?;
-        let have = resolve_all(py, have_roots, algorithm)?;
+        let want = resolve_all(want_roots, algorithm);
+        let have = resolve_all(have_roots, algorithm);
         Ok(digests(
             self.run(py, |store| store.missing_objects(&want, &have))?,
         ))
@@ -820,8 +831,8 @@ impl PyStore {
         max_delta_base_bytes: Option<u64>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let algorithm = self.get_store()?.algorithm();
-        let want = resolve_all(py, want_roots, algorithm)?;
-        let have = resolve_all(py, have_roots, algorithm)?;
+        let want = resolve_all(want_roots, algorithm);
+        let have = resolve_all(have_roots, algorithm);
         let mut options = ExportOptions::new();
         options.thin = thin;
         options.max_delta_base_bytes = max_delta_base_bytes.unwrap_or(options.max_delta_base_bytes);
@@ -859,7 +870,7 @@ impl PyStore {
     ) -> PyResult<(PyView, PyViewStats)> {
         self.needs_disk("a view")?;
         let store = self.get_store()?;
-        let tree = tree.resolve(py, store.algorithm())?;
+        let tree = tree.resolve(store.algorithm());
         let mut options = ViewOptions::new();
         options.writable = writable;
         options.profile = parse_optional(profile, parse_profile)?;
@@ -914,7 +925,7 @@ impl PyStore {
         tree: DigestArg,
         paths: Option<Vec<String>>,
     ) -> PyResult<usize> {
-        let tree = tree.resolve(py, self.get_store()?.algorithm())?;
+        let tree = tree.resolve(self.get_store()?.algorithm());
         self.run(py, |store| store.prefetch(tree, paths.as_deref()))
     }
 
@@ -923,7 +934,7 @@ impl PyStore {
     /// Return whether there were any.
     #[pyo3(signature = (digest, scope = "loose_only"))]
     fn evict(&self, py: Python<'_>, digest: DigestArg, scope: &str) -> PyResult<bool> {
-        let digest = digest.resolve(py, self.get_store()?.algorithm())?;
+        let digest = digest.resolve(self.get_store()?.algorithm());
         let scope = parse_evict_scope(scope)?;
         self.run(py, move |store| store.evict(digest, scope))
     }
@@ -938,7 +949,7 @@ impl PyStore {
         by: PySubject,
         reason: &str,
     ) -> PyResult<PyTombstone> {
-        let digest = digest.resolve(py, self.get_store()?.algorithm())?;
+        let digest = digest.resolve(self.get_store()?.algorithm());
         self.run(py, |store| store.erase(digest, &by.0, reason))
             .map(PyTombstone)
     }
@@ -958,7 +969,7 @@ impl PyStore {
         forget_missing_views: bool,
     ) -> PyResult<PySweepReport> {
         let mut options = SweepOptions::new();
-        options.extra_roots = resolve_all(py, extra_roots, self.get_store()?.algorithm())?;
+        options.extra_roots = resolve_all(extra_roots, self.get_store()?.algorithm());
         options.dry_run = dry_run;
         options.grace_ns = grace_ns;
         options.forget_missing_views = forget_missing_views;
@@ -991,17 +1002,15 @@ impl PyStore {
         if let Some(live) = live_digests {
             let live = live
                 .try_iter()?
-                .map(|digest| digest?.extract::<DigestArg>()?.resolve(py, algorithm))
+                .map(|digest| Ok(digest?.extract::<DigestArg>()?.resolve(algorithm)))
                 .collect::<PyResult<BTreeSet<Digest>>>()?;
             options.live_digests = Some(live);
         }
         options.train_dict = train_dict;
         options.delta_pairs = delta_pairs
             .into_iter()
-            .map(|(target, base)| {
-                Ok((target.resolve(py, algorithm)?, base.resolve(py, algorithm)?))
-            })
-            .collect::<PyResult<_>>()?;
+            .map(|(target, base)| (target.resolve(algorithm), base.resolve(algorithm)))
+            .collect();
         options.auto_delta = auto_delta;
         options.delta_window = delta_window.unwrap_or(options.delta_window);
         options.dict_size = dict_size.unwrap_or(options.dict_size);
@@ -1048,7 +1057,7 @@ impl PyStore {
         annotation: PyAnnotation,
         required_keys: Vec<String>,
     ) -> PyResult<()> {
-        let tree = tree.resolve(py, self.get_store()?.algorithm())?;
+        let tree = tree.resolve(self.get_store()?.algorithm());
         self.run(py, |store| {
             store.check_required_annotations(tree, &annotation.0, &required_keys)
         })
@@ -1068,11 +1077,7 @@ fn digests(items: Vec<Digest>) -> Vec<PyDigest> {
 }
 
 /// `"any"`, `"absent"`, a digest, or a digest with its metadata.
-fn to_expect(
-    py: Python<'_>,
-    expect: &Bound<'_, PyAny>,
-    algorithm: Algorithm,
-) -> PyResult<RefExpect> {
+fn to_expect(expect: &Bound<'_, PyAny>, algorithm: Algorithm) -> PyResult<RefExpect> {
     if let Ok(text) = expect.cast::<PyString>() {
         return match text.to_str()? {
             "any" => Ok(RefExpect::Any),
@@ -1092,7 +1097,7 @@ fn to_expect(
     let digest: DigestArg = expect.extract().map_err(|_| {
         PyTypeError::new_err("expect must be 'any', 'absent', a Digest or a RefCandidate")
     })?;
-    Ok(RefExpect::Target(digest.resolve(py, algorithm)?))
+    Ok(RefExpect::Target(digest.resolve(algorithm)))
 }
 
 /// Writes that become visible together when the batch is committed.
@@ -1115,11 +1120,7 @@ impl PyWriteBatch {
         act: impl FnOnce(&mut WriteBatch<'_>) -> livery_strongroom::Result<T> + Send,
     ) -> PyResult<T> {
         let result = py.detach(|| {
-            let mut guard = match self.cell.try_lock() {
-                Ok(guard) => guard,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return Err(Refused::Busy),
-            };
+            let mut guard = unless_busy(self.cell.try_lock())?;
             let cell = guard.as_mut().ok_or(Refused::Finished)?;
             cell.with_dependent_mut(|_, slot| slot.as_mut().map(act))
                 .ok_or(Refused::Finished)
@@ -1134,11 +1135,7 @@ impl PyWriteBatch {
         act: impl FnOnce(WriteBatch<'_>) -> livery_strongroom::Result<T> + Send,
     ) -> PyResult<T> {
         let result = py.detach(|| {
-            let mut guard = match self.cell.try_lock() {
-                Ok(guard) => guard,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return Err(Refused::Busy),
-            };
+            let mut guard = unless_busy(self.cell.try_lock())?;
             let mut cell = guard.take().ok_or(Refused::Finished)?;
             cell.with_dependent_mut(|_, slot| slot.take().map(act))
                 .ok_or(Refused::Finished)
@@ -1275,9 +1272,7 @@ impl PyWriteBatch {
         map_kind: &str,
         mutations: Vec<PyMapMutation>,
     ) -> PyResult<PyDigest> {
-        let root = root
-            .map(|digest| digest.resolve(py, self.algorithm))
-            .transpose()?;
+        let root = root.map(|digest| digest.resolve(self.algorithm));
         let map_kind = parse_map_kind(map_kind)?;
         let mutations: Vec<MapMutation> = mutations.into_iter().map(|item| item.0).collect();
         self.run(py, |batch| batch.edit_map(root, map_kind, &mutations))
@@ -1296,12 +1291,10 @@ impl PyWriteBatch {
         theirs_tree: DigestArg,
         text_merge: bool,
     ) -> PyResult<PyMergeResult> {
-        let base = base_tree
-            .map(|digest| digest.resolve(py, self.algorithm))
-            .transpose()?;
+        let base = base_tree.map(|digest| digest.resolve(self.algorithm));
         let (ours, theirs) = (
-            ours_tree.resolve(py, self.algorithm)?,
-            theirs_tree.resolve(py, self.algorithm)?,
+            ours_tree.resolve(self.algorithm),
+            theirs_tree.resolve(self.algorithm),
         );
         let options = MergeOptions::new().with_text_merge(text_merge);
         let merged = self.run(py, |batch| batch.merge_trees(base, ours, theirs, &options))?;
@@ -1320,8 +1313,8 @@ impl PyWriteBatch {
         text_merge: bool,
     ) -> PyResult<PyMergeResult> {
         let (ours, theirs) = (
-            ours_version.resolve(py, self.algorithm)?,
-            theirs_version.resolve(py, self.algorithm)?,
+            ours_version.resolve(self.algorithm),
+            theirs_version.resolve(self.algorithm),
         );
         let options = MergeOptions::new().with_text_merge(text_merge);
         let merged = self.run(py, |batch| batch.merge_versions(ours, theirs, &options))?;
@@ -1340,9 +1333,9 @@ impl PyWriteBatch {
         meta: Option<&Bound<'_, PyDict>>,
         expect: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
-        let target = target.resolve(py, self.algorithm)?;
+        let target = target.resolve(self.algorithm);
         let meta = to_value_map(meta)?;
-        let expect = self.expect(py, expect)?;
+        let expect = self.expect(expect)?;
         self.run(py, |batch| batch.set_ref(key, target, meta, expect))
     }
 
@@ -1356,7 +1349,7 @@ impl PyWriteBatch {
         key: String,
         expect: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
-        let expect = self.expect(py, expect)?;
+        let expect = self.expect(expect)?;
         self.run(py, |batch| batch.remove_ref(key, expect))
     }
 
@@ -1369,7 +1362,7 @@ impl PyWriteBatch {
         target: DigestArg,
         meta: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
-        let target = target.resolve(py, self.algorithm)?;
+        let target = target.resolve(self.algorithm);
         let meta = to_value_map(meta)?;
         self.run(py, |batch| batch.resolve_ref(key, target, meta))
     }
@@ -1397,17 +1390,14 @@ impl PyWriteBatch {
         receipt: Option<DigestArg>,
         restore_version: Option<DigestArg>,
     ) -> PyResult<PyDigest> {
-        let resolve = |digest: Option<DigestArg>| {
-            digest
-                .map(|digest| digest.resolve(py, self.algorithm))
-                .transpose()
-        };
+        let resolve =
+            |digest: Option<DigestArg>| digest.map(|digest| digest.resolve(self.algorithm));
         let mut options = RefCommitOptions::new();
-        options.base_version = resolve(base_version)?;
+        options.base_version = resolve(base_version);
         options.headers = to_headers(headers)?;
-        options.attachments = resolve_map(py, attachments, self.algorithm)?;
-        options.receipt = resolve(receipt)?;
-        options.restore_version = resolve(restore_version)?;
+        options.attachments = resolve_map(attachments, self.algorithm);
+        options.receipt = resolve(receipt);
+        options.restore_version = resolve(restore_version);
         self.finish(py, |batch| batch.commit_refs(namespace, &options))
             .map(PyDigest)
     }
@@ -1423,11 +1413,7 @@ impl PyWriteBatch {
     /// Whether the batch was committed or dropped.
     #[getter]
     fn finished(&self) -> bool {
-        match self.cell.try_lock() {
-            Ok(guard) => guard.is_none(),
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().is_none(),
-            Err(TryLockError::WouldBlock) => false,
-        }
+        unless_busy(self.cell.try_lock()).is_ok_and(|guard| guard.is_none())
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -1462,9 +1448,9 @@ impl PyWriteBatch {
 }
 
 impl PyWriteBatch {
-    fn expect(&self, py: Python<'_>, expect: Option<&Bound<'_, PyAny>>) -> PyResult<RefExpect> {
+    fn expect(&self, expect: Option<&Bound<'_, PyAny>>) -> PyResult<RefExpect> {
         expect.map_or(Ok(RefExpect::Any), |expect| {
-            to_expect(py, expect, self.algorithm)
+            to_expect(expect, self.algorithm)
         })
     }
 }
@@ -1498,8 +1484,7 @@ impl PyObjectReader {
 #[pymethods]
 impl PyObjectReader {
     fn __len__(&self) -> PyResult<usize> {
-        usize::try_from(self.0.len())
-            .map_err(|_| PyValueError::new_err("the object is too large for len(), use size"))
+        Ok(usize::try_from(self.0.len())?)
     }
 
     /// The size in bytes.
@@ -1668,11 +1653,7 @@ impl PyView {
         act: impl FnOnce(&View<'_>) -> T + Send,
     ) -> PyResult<T> {
         let result = py.detach(|| {
-            let guard = match self.0.try_read() {
-                Ok(guard) => guard,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return Err(Refused::Busy),
-            };
+            let guard = unless_busy(self.0.try_read())?;
             guard
                 .borrow_dependent()
                 .as_ref()
@@ -1689,11 +1670,7 @@ impl PyView {
         act: impl FnOnce(&mut Option<View<'_>>) -> Option<livery_strongroom::Result<T>> + Send,
     ) -> PyResult<T> {
         let result = py.detach(|| {
-            let mut guard = match self.0.try_write() {
-                Ok(guard) => guard,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return Err(Refused::Busy),
-            };
+            let mut guard = unless_busy(self.0.try_write())?;
             guard
                 .with_dependent_mut(|_, slot| act(slot))
                 .ok_or(Refused::Finished)
@@ -1781,7 +1758,7 @@ impl PyView {
         force: bool,
     ) -> PyResult<PyViewStats> {
         let algorithm = self.read(py, |view| view.tree().algorithm())?;
-        let tree = tree.resolve(py, algorithm)?;
+        let tree = tree.resolve(algorithm);
         let stats = self.write(py, |slot| {
             slot.as_mut()
                 .map(|view| view.update(tree, paths.as_deref(), force))

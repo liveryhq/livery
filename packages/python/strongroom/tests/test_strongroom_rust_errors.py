@@ -151,3 +151,36 @@ def test_a_store_error_from_a_tier_keeps_its_meaning(error: sr.StoreError) -> No
         batch.put(b"data")
     assert caught.value.code == error.code
     assert caught.value.status == error.status
+
+
+def test_a_status_that_is_no_number_is_left_out() -> None:
+    tier = DictTier()
+    store = sr.Store.create_in(tier)
+    tier.failure = sr.PolicyDenied("no", status="closed")  # type: ignore[arg-type]
+    tier.fail_on = "put"
+    with pytest.raises(sr.PolicyDenied) as caught, store.batch() as batch:
+        batch.put(b"data")
+    assert caught.value.status is None
+
+
+def test_a_lock_that_stays_taken_says_which_file(tmp_path: Path) -> None:
+    refused: list[sr.LockTimeout] = []
+
+    def clock() -> int:
+        # The sweep asks for the time while it has the lock. The time limit is short
+        # because this call can never get it.
+        if (tmp_path / "s" / sr.MANIFEST_NAME).exists():
+            other = sr.Store.open(tmp_path / "s", index_lock_timeout=0.01)
+            try:
+                with other.batch() as batch:
+                    batch.put(b"data")
+            except sr.LockTimeout as error:
+                refused.append(error)
+        return 1_700_000_000_000_000_000
+
+    store = sr.Store.create(tmp_path / "s", clock_ns=clock)
+    store.sweep()
+    assert refused
+    assert refused[0].code == "lock_timeout"
+    assert refused[0].path is not None
+    assert Path(refused[0].path).is_relative_to(tmp_path / "s")

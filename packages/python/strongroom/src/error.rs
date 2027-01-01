@@ -135,11 +135,8 @@ fn coded_error(py: Python<'_>, raised: &PyErr) -> Option<StoreError> {
     let code: String = value.getattr("code").ok()?.extract().ok()?;
     let message = value.str().ok()?.to_string();
     let status = || {
-        value
-            .getattr("status")
-            .ok()?
-            .extract::<Option<u16>>()
-            .ok()?
+        let status = value.getattr("status").ok()?;
+        status.extract::<Option<u16>>().unwrap_or(None)
     };
     Some(match code.as_str() {
         "store_error" => StoreError::Store { message },

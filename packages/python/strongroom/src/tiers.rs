@@ -14,9 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::buffer::extract_bytes;
-use crate::convert::{
-    parse_durability, parse_fill_policy, repr_of, seconds, to_py_path, unknown_variant,
-};
+use crate::convert::{parse_durability, parse_fill_policy, repr_of, seconds, to_py_path};
 use crate::digest::PyDigest;
 use crate::error::{map_store, py_err_to_store};
 use crate::policy::PyManifest;
@@ -410,15 +408,6 @@ pub(crate) fn to_source(object: &Bound<'_, PyAny>) -> PyResult<Source> {
         "expected a FolderSource, HttpSource or OriginHint, got {}",
         object.get_type().qualname()?
     )))
-}
-
-pub(crate) fn from_source<'py>(py: Python<'py>, source: &Source) -> PyResult<Bound<'py, PyAny>> {
-    Ok(match source.clone() {
-        Source::Folder(source) => Bound::new(py, PyFolderSource(source))?.into_any(),
-        Source::Http(source) => Bound::new(py, PyHttpSource(source))?.into_any(),
-        Source::Origin(source) => Bound::new(py, PyOriginHint(source))?.into_any(),
-        other => return Err(unknown_variant(&other)),
-    })
 }
 
 /// A tier whose methods are compiled.
@@ -882,6 +871,7 @@ fn returned_bytes(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> 
     Ok(extract_bytes(py, data)?.as_slice().to_vec())
 }
 
+/// The store does not call `get_ranges` and `local_path`, so these keep the defaults of the crate.
 impl Tier for PythonTier {
     fn capabilities(&self) -> TierCapabilities {
         self.capabilities
@@ -929,28 +919,6 @@ impl Tier for PythonTier {
             let kwargs = grant_kwargs(py, grant)?;
             let data = tier.call_method("get_range", (key, offset, length), Some(&kwargs))?;
             returned_bytes(py, &data)
-        })
-    }
-
-    fn get_ranges(
-        &self,
-        key: &str,
-        ranges: &[(u64, u64)],
-        grant: Option<&Grant>,
-    ) -> livery_strongroom::Result<Vec<Vec<u8>>> {
-        if !self.has("get_ranges") {
-            return ranges
-                .iter()
-                .map(|&(offset, length)| self.get_range(key, offset, length, grant))
-                .collect();
-        }
-        self.call("get_ranges", key, |py, tier| {
-            let kwargs = grant_kwargs(py, grant)?;
-            let parts = tier.call_method("get_ranges", (key, ranges.to_vec()), Some(&kwargs))?;
-            parts
-                .try_iter()?
-                .map(|part| returned_bytes(py, &part?))
-                .collect()
         })
     }
 
@@ -1011,15 +979,6 @@ impl Tier for PythonTier {
         self.call("remove", key, |py, tier| {
             let kwargs = grant_kwargs(py, grant)?;
             tier.call_method("remove", (key,), Some(&kwargs)).map(drop)
-        })
-    }
-
-    fn local_path(&self, key: &str) -> livery_strongroom::Result<Option<PathBuf>> {
-        if !self.has("local_path") {
-            return Ok(None);
-        }
-        self.call("local_path", key, |_, tier| {
-            tier.call_method1("local_path", (key,))?.extract()
         })
     }
 }

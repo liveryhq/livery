@@ -9,7 +9,7 @@ use livery_strongroom::{
     DurabilityMode, EntryKind, EvictScope, FillPolicy, HistoryMode, MapKind, MergeMode,
     MutationMode, Profile, STORE_ID_SIZE, SubjectKind, UnescapeMode, Value,
 };
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
@@ -79,43 +79,31 @@ pub(crate) fn parse_unescape(value: &str) -> PyResult<UnescapeMode> {
         value,
         "unescape mode",
         &[
-            UnescapeMode::Auto,
-            UnescapeMode::Always,
-            UnescapeMode::Never,
+            (UnescapeMode::Auto, "auto"),
+            (UnescapeMode::Always, "always"),
+            (UnescapeMode::Never, "never"),
         ],
-        |mode| match mode {
-            UnescapeMode::Auto => "auto",
-            UnescapeMode::Always => "always",
-            UnescapeMode::Never => "never",
-            _ => "unknown",
-        },
+        |(_, name)| name,
     )
+    .map(|(mode, _)| mode)
 }
 
-pub(crate) const fn disk_kind_str(kind: DiskEntryKind) -> &'static str {
-    match kind {
-        DiskEntryKind::File => "file",
-        DiskEntryKind::Executable => "executable",
-        DiskEntryKind::Symlink => "symlink",
-        DiskEntryKind::Directory => "directory",
-        DiskEntryKind::Other => "other",
-        _ => "unknown",
-    }
+const DISK_KINDS: [(DiskEntryKind, &str); 5] = [
+    (DiskEntryKind::File, "file"),
+    (DiskEntryKind::Executable, "executable"),
+    (DiskEntryKind::Symlink, "symlink"),
+    (DiskEntryKind::Directory, "directory"),
+    (DiskEntryKind::Other, "other"),
+];
+
+/// The name of a kind, which is `"other"` for a kind that this package does not know.
+pub(crate) fn disk_kind_str(kind: DiskEntryKind) -> &'static str {
+    let known = DISK_KINDS.iter().find(|(known, _)| *known == kind);
+    known.map_or("other", |(_, name)| name)
 }
 
 pub(crate) fn parse_disk_kind(value: &str) -> PyResult<DiskEntryKind> {
-    one_of(
-        value,
-        "disk entry kind",
-        &[
-            DiskEntryKind::File,
-            DiskEntryKind::Executable,
-            DiskEntryKind::Symlink,
-            DiskEntryKind::Directory,
-            DiskEntryKind::Other,
-        ],
-        disk_kind_str,
-    )
+    one_of(value, "disk entry kind", &DISK_KINDS, |(_, name)| name).map(|(kind, _)| kind)
 }
 
 /// `"working"`, `"base"`, `"delete"`, or the index of a side.
@@ -125,17 +113,13 @@ pub(crate) fn parse_choice(value: &Bound<'_, PyAny>) -> PyResult<ConflictChoice>
             text.to_str()?,
             "conflict choice",
             &[
-                ConflictChoice::Working,
-                ConflictChoice::Base,
-                ConflictChoice::Delete,
+                (ConflictChoice::Working, "working"),
+                (ConflictChoice::Base, "base"),
+                (ConflictChoice::Delete, "delete"),
             ],
-            |choice| match choice {
-                ConflictChoice::Base => "base",
-                ConflictChoice::Delete => "delete",
-                ConflictChoice::Working => "working",
-                _ => "side",
-            },
-        );
+            |(_, name)| name,
+        )
+        .map(|(choice, _)| choice);
     }
     if value.is_exact_instance_of::<PyInt>() {
         return Ok(ConflictChoice::Side(value.extract()?));
@@ -191,10 +175,12 @@ pub(crate) enum DigestArg {
 
 impl DigestArg {
     /// The digest, where plain bytes are of `algorithm`.
-    pub(crate) fn resolve(self, py: Python<'_>, algorithm: Algorithm) -> PyResult<Digest> {
+    pub(crate) fn resolve(self, algorithm: Algorithm) -> Digest {
         match self {
-            Self::Full(digest) => Ok(digest),
-            Self::Raw(bytes) => crate::error::map_store(py, Digest::from_array(algorithm, bytes)),
+            Self::Full(digest) => digest,
+            Self::Raw(bytes) => {
+                Digest::from_array(algorithm, bytes).expect("this package has every algorithm")
+            }
         }
     }
 
@@ -223,25 +209,20 @@ impl<'a, 'py> FromPyObject<'a, 'py> for DigestArg {
     }
 }
 
-pub(crate) fn resolve_all(
-    py: Python<'_>,
-    digests: Vec<DigestArg>,
-    algorithm: Algorithm,
-) -> PyResult<Vec<Digest>> {
+pub(crate) fn resolve_all(digests: Vec<DigestArg>, algorithm: Algorithm) -> Vec<Digest> {
     digests
         .into_iter()
-        .map(|digest| digest.resolve(py, algorithm))
+        .map(|digest| digest.resolve(algorithm))
         .collect()
 }
 
 pub(crate) fn resolve_map(
-    py: Python<'_>,
     digests: BTreeMap<String, DigestArg>,
     algorithm: Algorithm,
-) -> PyResult<BTreeMap<String, Digest>> {
+) -> BTreeMap<String, Digest> {
     digests
         .into_iter()
-        .map(|(name, digest)| Ok((name, digest.resolve(py, algorithm)?)))
+        .map(|(name, digest)| (name, digest.resolve(algorithm)))
         .collect()
 }
 
@@ -370,11 +351,4 @@ pub(crate) fn repr_of<T>(object: &Bound<'_, T>, name: &str, fields: &[&str]) -> 
         parts.push(format!("{field}={}", object.getattr(*field)?.repr()?));
     }
     Ok(format!("{name}({})", parts.join(", ")))
-}
-
-/// The error for a value that a newer `livery-strongroom` has and this package does not know.
-pub(crate) fn unknown_variant(value: &impl std::fmt::Debug) -> PyErr {
-    PyRuntimeError::new_err(format!(
-        "livery-strongroom returned an unknown value: {value:?}"
-    ))
 }

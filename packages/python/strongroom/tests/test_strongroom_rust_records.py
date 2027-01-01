@@ -195,6 +195,11 @@ def test_a_tree_keeps_its_entries_in_order() -> None:
         sr.Tree.from_unsorted([a, a])
 
 
+def test_a_tree_can_be_empty() -> None:
+    assert sr.Tree() == sr.Tree([])
+    assert sr.Tree().entries == []
+
+
 def test_names_are_escaped_and_restored() -> None:
     escaped = sr.escape_siblings(["Readme", "README", "a:b"])
     assert escaped["a:b"] == "a%3Ab"
@@ -242,3 +247,14 @@ def test_settings_have_their_defaults() -> None:
         sr.NamespaceConfig(history="window")
     with pytest.raises(sr.FormatError):
         sr.StoragePolicy(zstd_level=99)
+
+
+def test_only_bytes_are_taken_as_bytes() -> None:
+    class Text:
+        def read(self, size: int, /) -> str:
+            return "text"
+
+    with pytest.raises(TypeError, match="bytes-like buffer, got str"):
+        sr.digest_of("text")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="must return bytes"):
+        sr.digest_stream(Text())  # type: ignore[arg-type]
