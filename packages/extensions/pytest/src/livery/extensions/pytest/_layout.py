@@ -575,6 +575,9 @@ def _test_sys_paths(
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
     """Insert discovered packages' ``tests/`` directories onto ``sys.path``."""
+    _zz("configure")
+    if hasattr(sys, "zz_marks") and hasattr(config, "pluginmanager"):
+        config.pluginmanager.register(_ZZ())
     from livery.extensions.pytest import _observer
 
     root = Path(config.rootpath).resolve()
@@ -627,3 +630,35 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         " name, so every tests directory can share one pythonpath without a"
         f" clash:\n{listed}"
     )
+
+
+def _zz(name: str) -> None:
+    import time
+
+    marks = getattr(sys, "zz_marks", None)
+    if marks is not None:
+        marks.append((name, time.time()))
+
+
+_zz("plugins")
+
+
+class _ZZ:
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_sessionstart(self) -> None:
+        _zz("sessionstart")
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_collection(self) -> None:
+        _zz("collection")
+
+    def pytest_collection_finish(self) -> None:
+        _zz("collected")
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_sessionfinish(self) -> None:
+        _zz("sessionfinish")
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_unconfigure(self) -> None:
+        _zz("unconfigure")

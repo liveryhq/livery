@@ -1594,6 +1594,7 @@ def _run_one_item(
     allowed_tools: frozenset[str] | None = None,
 ) -> ItemOutcome:
     """Execute one *item* in an isolated pytest subprocess with observer armed."""
+    zz_start = time.time()
     item_scratch.mkdir(parents=True, exist_ok=True)
     obs_out = item_scratch / "obs"
     obs_out.mkdir(parents=True, exist_ok=True)
@@ -1691,6 +1692,8 @@ def _run_one_item(
         if item_timeout is not None
         else _resolve_item_timeout(root, package, base_env)
     )
+    env["ZZ_MARKS"] = str(item_scratch / "zz.json")
+    zz_spawn = time.time()
     started = time.monotonic()
     timed_out = False
     try:
@@ -1724,6 +1727,7 @@ def _run_one_item(
             f"{raw_err}{prefix}pytest item timed out after {timeout_secs}s: {item}\n"
         )
     elapsed = time.monotonic() - started
+    zz_done = time.time()
 
     if not timed_out and retcode == EXIT_NO_TESTS:
         return ItemOutcome(
@@ -1738,6 +1742,7 @@ def _run_one_item(
         )
 
     raw = collect_raw_reads(obs_out, root, item, digesters=digesters)
+    zz_raw = time.time()
     read_set = _merge_extra_reads(
         raw,
         root,
@@ -1750,6 +1755,19 @@ def _run_one_item(
         fallback_cache=fallback_cache,
         extra_cache=extra_cache,
     )
+    zz_merged = time.time()
+    try:
+        zz_marks = json.loads((item_scratch / "zz.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        zz_marks = []
+    if "livery-zz" not in str(root):
+        print(
+            "ZZ "
+            + json.dumps(
+                [item, zz_start, zz_spawn, zz_marks, zz_done, zz_raw, zz_merged]
+            ),
+            flush=True,
+        )
     verdict = "green" if (not timed_out and retcode == 0) else "red"
     code = retcode
     stderr = err_text
@@ -2301,8 +2319,10 @@ def run_items(
         # Avoid `TemporaryDirectory(ignore_cleanup_errors=True)` which on
         # Python 3.14 still raises `PermissionError` in `_resetperms` when
         # Docker leaves root-owned files inside `basetemp`.
+        zz_rm = time.time()
         _unlock_readonly_tree(tmp_root)
         shutil.rmtree(tmp_root, ignore_errors=True)
+        print("ZZRM " + json.dumps([len(jobs), time.time() - zz_rm]), flush=True)
 
     per_item_runs = [
         [out for _, out in sorted(runs_by_index[i], key=lambda pair: pair[0])]

@@ -1172,6 +1172,25 @@ def _strings(value: object) -> list[str]:
     return [entry for entry in value if isinstance(entry, str) and entry]
 
 
+def _zz_begin() -> None:
+    import atexit
+    import time
+
+    out = os.environ.pop("ZZ_MARKS", "")
+    if not out:
+        return
+    marks: list[tuple[str, float]] = [("site", time.time())]
+    sys.__dict__["zz_marks"] = marks
+
+    def done() -> None:
+        marks.append(("atexit", time.time()))
+        marks.append(("modules", float(len(sys.modules))))
+        with open(out, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(marks))
+
+    atexit.register(done)
+
+
 def start() -> bool:
     """Arm the observer for this process when `OBSERVER_VARIABLE` is set.
 
@@ -1179,6 +1198,7 @@ def start() -> bool:
     run, and to the test, whose reads include everything it starts.
     """
     global _ACTIVE
+    _zz_begin()
     if _ACTIVE:
         return False
     configs = _read_configs(os.environ.get(OBSERVER_VARIABLE, "").strip())
