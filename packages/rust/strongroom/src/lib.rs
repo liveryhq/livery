@@ -19,6 +19,8 @@ mod diff;
 mod digest;
 mod error;
 mod escape;
+#[cfg(feature = "fs")]
+mod fetched_parts;
 #[cfg(feature = "http")]
 mod http;
 mod manifest;

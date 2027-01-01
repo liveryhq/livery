@@ -42,7 +42,8 @@ checkout never clones a chunk. Three cases differ:
 - A chunk larger than `StoreOptions::max_pack_entry_bytes` is a loose file.
 - A chunk that is already stored as a loose file stays one.
 - A chunk above `policy.pack_threshold` that a read fetches by itself from a source is
-  stored as a loose file, because nothing says that it is a chunk.
+  stored as a loose file, because nothing says that it is a chunk. A checkout knows the
+  recipe, so it fetches the missing chunks of a file together and stores them in packs.
 
 A reader looks in both places, so these rules concern writers only.
 

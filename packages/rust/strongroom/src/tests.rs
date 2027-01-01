@@ -43,11 +43,12 @@ use crate::views::*;
 mod codecs;
 #[cfg(feature = "fs")]
 mod engine;
+#[cfg(feature = "fs")]
+mod fetching;
 #[cfg(all(feature = "fs", feature = "zstd"))]
 mod input;
 #[cfg(feature = "fs")]
 mod lifecycle;
-#[cfg(feature = "fs")]
 mod staging;
 #[cfg(feature = "fs")]
 mod store;

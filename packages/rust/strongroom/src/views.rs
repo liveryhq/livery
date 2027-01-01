@@ -29,6 +29,7 @@ use crate::diff::{is_dir_kind, is_sparse_ancestor, matches_sparse_target, normal
 use crate::digest::{DIGEST_SIZE, Digest, compute_digest_bytes, digest_stream, hex_encode};
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::{Profile, escape_name, escape_siblings, unescape_name, validate_name};
+use crate::fetched_parts::fetch_missing_parts;
 use crate::merge::DirKind;
 use crate::objects::{MAX_RECIPE_DEPTH, ObjectEngine, RecipeStream};
 use crate::prolly::{
@@ -1221,7 +1222,7 @@ pub(crate) fn object_path_or_extract(
 ///
 /// A recipe of a few bytes can describe a file of any length, so this runs before any of it
 /// is written.
-fn check_recipe_size(
+pub(crate) fn check_recipe_size(
     what: &str,
     digest: &[u8; DIGEST_SIZE],
     actual: u64,
@@ -1321,6 +1322,7 @@ pub(crate) fn materialize_blob(
         let raw = engine.get(digest, None)?;
         let recipe = Recipe::decode(&raw)?;
         check_recipe_size("recipe", digest, recipe.total_size(), size)?;
+        fetch_missing_parts(engine, &recipe)?;
         if direct_in_stage {
             let mut file = map_io(
                 OpenOptions::new()

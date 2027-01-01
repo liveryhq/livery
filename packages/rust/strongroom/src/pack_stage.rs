@@ -1,6 +1,7 @@
 //! Objects on their way into packs, kept in memory up to the size of one pack.
 //!
-//! [`WriteBatch`](crate::WriteBatch) and compaction both collect encoded objects here. When
+//! [`WriteBatch`](crate::WriteBatch), compaction and a checkout that fetches chunks collect
+//! encoded objects here. When
 //! the payloads reach `policy.pack_target`, they go to a pack file in `index/writers/`, where
 //! no reader looks. Publishing moves those files into `objects/pack/`.
 //!
@@ -125,6 +126,12 @@ impl PackStage {
         }
     }
 
+    /// Return whether `size` more bytes of payload still fit in the pack that is in memory.
+    #[cfg(feature = "fs")]
+    pub(crate) const fn has_room_for(&self, size: u64) -> bool {
+        self.pending_bytes + size <= self.target
+    }
+
     /// Return how many objects are in memory.
     pub(crate) fn pending_len(&self) -> usize {
         self.pending.len()
@@ -180,7 +187,7 @@ impl PackStage {
     /// Write the objects in memory to a pack file. When this fails they stay in memory, and
     /// no file is left.
     #[cfg(feature = "fs")]
-    fn write_pending(&mut self) -> Result<()> {
+    pub(crate) fn write_pending(&mut self) -> Result<()> {
         let Some(files) = self.files.as_ref().filter(|_| !self.pending.is_empty()) else {
             return Ok(());
         };
