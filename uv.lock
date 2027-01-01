@@ -2481,7 +2481,7 @@ test = [
 
 [[package]]
 name = "livery-footman"
-version = "0.67.3"
+version = "0.67.4"
 source = { editable = "packages/footman" }
 
 [package.optional-dependencies]
