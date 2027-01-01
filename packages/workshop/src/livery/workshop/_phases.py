@@ -895,11 +895,13 @@ class StepOutcome:
         record: The step that ran or was skipped.
         target: Package path (``packages/workshop``) or ``"."`` for workspace.
         verdict: One of ``green``, ``red``, ``skipped``, ``unfinished``.
+        footprint: Optional dynamic `Footprint` captured by the SDK host.
     """
 
     record: StepRecord
     target: str
     verdict: str
+    footprint: Any = None
 
 
 class _Unit:
@@ -919,6 +921,7 @@ class _Unit:
     __slots__ = (
         "done",
         "failed",
+        "footprint",
         "needs",
         "package",
         "record",
@@ -942,6 +945,7 @@ class _Unit:
         self.done = threading.Event()
         self.failed = False
         self.verdict = "unfinished"
+        self.footprint: Any = None
         self.target_verdicts: dict[str, str] = {}
         self.needs: list[_Unit] = []
 
@@ -1146,7 +1150,7 @@ def walk_steps(
     try:
         with parallel() as block:
             for unit, body in zip(units, bodies, strict=True):
-                built = step(_body(held, unit, body), title=unit.title)
+                built = step(_body(held, unit, body, fixing=fixing), title=unit.title)
                 block(built.opts(capture=False)())
     finally:
         if outcomes is not None:
@@ -1181,6 +1185,7 @@ def _collect_unit_outcomes(
                     unit.record,
                     unit.package.path,
                     _verdict_for(unit, unit.package.path),
+                    footprint=unit.footprint,
                 )
             )
             continue
@@ -1910,7 +1915,11 @@ def _resolved(unit: _Unit, fixing: bool) -> Callable[[PhaseContext], None]:
 
 
 def _body(
-    ctx: PhaseContext, unit: _Unit, body: Callable[[PhaseContext], None]
+    ctx: PhaseContext,
+    unit: _Unit,
+    body: Callable[..., Any],
+    *,
+    fixing: bool = False,
 ) -> Callable[[], Generator[None, Any, None]]:
     """The footman step's body for *unit*: wait for what it needs, then run *body*.
 
@@ -1918,6 +1927,7 @@ def _body(
     the step; the unit is marked done however the body ends, so a unit
     waiting on it never waits past its end.
     """
+    from livery.workshop import _sdk_host
     from livery.workshop._composition import extension_set
     from livery.workshop._tools import VERDICT_PHASES
 
@@ -1956,9 +1966,13 @@ def _body(
             try:
                 if record.phase in VERDICT_PHASES:
                     with _verdict_step_env(ctx.root, record):
-                        body(view)
+                        unit.footprint = _sdk_host.invoke_step_body(
+                            view, record, body, fixing=fixing
+                        )
                 else:
-                    body(view)
+                    unit.footprint = _sdk_host.invoke_step_body(
+                        view, record, body, fixing=fixing
+                    )
             finally:
                 _UNIT_SKIPPED.reset(token)
                 _UNIT_TARGET_VERDICTS.reset(verdicts_token)

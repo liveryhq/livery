@@ -5,9 +5,32 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from livery.footman import fail
-from livery.workshop import read_contract
+from livery.workshop_sdk import (
+    SdkError,
+    answer,
+    is_host_bound,
+    load_standalone_contract,
+)
+
+
+def read_contract(root: Path) -> dict[str, Any]:
+    """Read *root*'s workspace contract via the bound SDK host or standalone."""
+    if (
+        is_host_bound()
+        and Path(str(answer("workshop.workspace-dir"))).resolve() == root.resolve()
+    ):
+        raw = answer("workshop.contract")
+        return dict(raw) if isinstance(raw, Mapping) else {}
+    if not (root / "workshop.toml").is_file():
+        return {}
+    try:
+        return load_standalone_contract(str(root))
+    except SdkError as err:
+        fail(str(err))
+
 
 #: Default built static directory emitted by ``fm observatory.build``.
 DEFAULT_OUTPUT = ".workshop/observatory/dist"

@@ -82,7 +82,7 @@ Depends on: Phase 1
 
 ### Phase 3: Single fragment engine (retiring `_fragments.py`), declarative config-only primitives, and converting `7` extensions to `0 LOC` (`6 -> 13` config-only)
 
-Status: pending
+Status: landed
 Depends on: Phase 2
 
 #### Deliverables
@@ -93,17 +93,17 @@ Depends on: Phase 2
 - Convert `mypy` (`26` LOC), `basedpyright` (`46` LOC), `rustfmt` (`81` LOC), `clang-tidy` (`101` LOC), `clippy` (`109` LOC), `pages` (`175` LOC), and `launchers` (`484` LOC) to `0 LOC` (`extension.toml` + `content/` Jinja templates only, removing `1,022` non-comment LOC of Python and dropping `livery-workshop` from their `[project] dependencies`).
 
 #### Acceptance
-- [ ] `fm sync` produces zero drift.
-- [ ] `fm check` passes green.
-- [ ] `fm test packages/workshop packages/extensions/mypy packages/extensions/basedpyright packages/extensions/rustfmt packages/extensions/clang-tidy packages/extensions/clippy packages/extensions/pages packages/extensions/launchers` passes green, asserting `_fragments.py` is deleted and all `13` config-only extensions contain zero `.py` files under `src/` and zero `livery-workshop` runtime dependencies.
-- [ ] `fm workflow.release.rehearse` passes green.
-- [ ] `fm docs.build` passes green.
+- [x] `fm sync` produces zero drift.
+- [x] `fm check` passes green.
+- [x] `fm test packages/workshop packages/extensions/mypy packages/extensions/basedpyright packages/extensions/rustfmt packages/extensions/clang-tidy packages/extensions/clippy packages/extensions/pages packages/extensions/launchers` passes green, asserting `_fragments.py` is deleted and all `13` config-only extensions contain zero `.py` files under `src/` and zero `livery-workshop` runtime dependencies.
+- [x] `fm workflow.release.rehearse` passes green.
+- [x] `fm docs.build` passes green.
 
 ---
 
 ### Phase 4: Zero-dependency WASM-ready `packages/workshop-sdk` (`livery-workshop-sdk`), automatic VFS/config/exec `Footprint` recording, and declarative query data rules
 
-Status: pending
+Status: done
 Depends on: Phase 2, Phase 3
 
 #### Deliverables
@@ -114,16 +114,16 @@ Depends on: Phase 2, Phase 3
 - Enforce `livery-workshop-sdk` downward-only layering in `layering.base-imports-no-extension` and `layering.graph`.
 
 #### Acceptance
-- [ ] `fm check` passes green.
-- [ ] `fm test packages/workshop-sdk packages/workshop` passes green with 100% coverage on `packages/workshop-sdk`.
-- [ ] `fm layering` passes green.
-- [ ] `fm docs.build` passes green.
+- [x] `fm check` passes green.
+- [x] `fm test packages/workshop-sdk packages/workshop` passes green with 100% coverage on `packages/workshop-sdk`.
+- [x] `fm layering` passes green.
+- [x] `fm docs.build` passes green.
 
 ---
 
 ### Phase 5: Migrate `16` tool, build, deploy, and observability extensions to `livery-workshop-sdk`
 
-Status: pending
+Status: done
 Depends on: Phase 4
 
 #### Deliverables
@@ -131,10 +131,10 @@ Depends on: Phase 4
 - Pin in `tests/test_extension_imports.py` that all `13` config-only extensions plus these `16` migrated extensions (`29` of `37`) have zero `[project] dependencies` on `livery-workshop` and zero `livery.workshop` imports under `src/`.
 
 #### Acceptance
-- [ ] `fm check` passes green.
-- [ ] `fm test tests/test_extension_imports.py` passes green asserting zero `livery-workshop` runtime dependencies and zero `livery.workshop` imports across those `29` extensions.
-- [ ] `fm workflow.release.rehearse` passes green.
-- [ ] `fm docs.build` passes green.
+- [x] `fm check` passes green.
+- [x] `fm test tests/test_extension_imports.py` passes green asserting zero `livery-workshop` runtime dependencies and zero `livery.workshop` imports across those `29` extensions.
+- [x] `fm workflow.release.rehearse` passes green.
+- [x] `fm docs.build` passes green.
 
 ---
 

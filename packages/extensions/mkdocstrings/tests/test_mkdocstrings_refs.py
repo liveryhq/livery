@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +22,27 @@ from livery.extensions.mkdocstrings._refs import (
 )
 from livery.footman import Failed
 from livery.workshop import PhaseContext
+from livery.workshop._sdk_host import bind_workshop_host, invoke_step_body
+from livery.workshop._steps import StepRecord
+
+
+@pytest.fixture(autouse=True)
+def _bound_ws_host(tmp_path: Path) -> Iterator[None]:
+    with bind_workshop_host(tmp_path / "ws", extension="mkdocstrings"):
+        yield
+
+
+def _invoke_docrefs(root: Path) -> None:
+    from typing import cast
+
+    rec = StepRecord(
+        phase="lint",
+        step="docrefs",
+        run=cast("Any", docrefs_run),
+        extension="mkdocstrings",
+    )
+    invoke_step_body(PhaseContext(root=root, packages=()), rec, docrefs_run)
+
 
 IMPL = '''"""The widget's home."""
 
@@ -201,7 +222,7 @@ def test_a_module_docstring_naming_an_underscore_function_on_an_api_page_is_refu
     ]
     # The step refuses with every refusal under its heading.
     with pytest.raises(Failed, match="cross-references the site cannot link"):
-        docrefs_run(PhaseContext(root=root, packages=()))
+        _invoke_docrefs(root)
 
 
 @pytest.mark.parametrize(
@@ -285,7 +306,7 @@ def test_the_step_passes_a_workspace_whose_every_reference_links(
     root = _workspace(tmp_path)
     user = root / "packages" / "thing" / "src" / "acme" / "thing" / "user.py"
     user.write_text('"""See [acme.thing.Widget][]."""\n')
-    docrefs_run(PhaseContext(root=root, packages=()))
+    _invoke_docrefs(root)
 
 
 def test_only_a_directory_or_a_module_with_a_python_name_is_a_namespace(

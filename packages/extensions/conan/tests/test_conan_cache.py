@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import livery.tools as toolroom_tools
+from extensions_conan_host import _bind_conan_sdk_host as _bind_conan_sdk_host
 from livery.extensions.conan import _cache
 from livery.workshop._extensions import installed_declaration
 

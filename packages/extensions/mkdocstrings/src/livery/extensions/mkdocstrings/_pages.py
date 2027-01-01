@@ -1,66 +1,34 @@
-"""The python API reference: a page per module, and the nav block that lists them.
-
-The ``mkdocstrings`` step of the docs phase runs once per package whose
-set holds python and writes the package's reference into its generated
-tree: a page per module of each of its roots under ``api/``, each a
-single ``:::`` directive that the python handler renders with the
-module's members, and the ``api`` nav block that lists the pages,
-``nav.api.toml``, which the site places in the package's section. Both
-are rebuilt whole, so a module that went takes its page with it, and a
-package that declines its reference with ``[docs] api = false`` keeps
-neither.
-
-The handler reads a package's modules from its sources and from the
-directories the step's ``paths`` option names, and its options and
-inventories are the ones the site's config writes
-(the ``docs.config`` answer in this extension's ``_config`` module).
-
-The pages and the block are data the docs extension reads: the
-generated tree is ``docs/_generated/`` in the package, and the block is
-the file ``nav.api.toml`` in it, a ``nav`` list of one-key tables, each
-a label to a page path inside the package's ``docs/``. This extension
-writes both itself.
-"""
+"""The python API reference: a page per module, and the nav block that lists them."""
 
 from __future__ import annotations
 
 import shutil
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import Any, Protocol
 
-from livery.workshop import (
-    effective_package_contract,
-    extension_set,
-    step_extensions,
-    step_option,
-)
-
-if TYPE_CHECKING:
-    from livery.workshop import Package, PhaseContext
+from livery.extensions.docs import ALL_MEMBERS, MEMBERS
+from livery.workshop_sdk import StepInput, UnitResult, answer, is_host_bound
 
 #: The extension's step of the docs phase, whose ``paths`` option a
 #: package sets in its contract's ``[phases.docs.mkdocstrings]`` table.
 STEP = "docs.mkdocstrings"
 
 #: The package's generated tree under its ``docs/``, which the docs
-#: extension merges into the package's section on the site, stripping
-#: the tree's name from every link into it.
+#: extension merges into the package's section on the site.
 GENERATED_DIR = "_generated"
 
-#: Where a package's API pages live in its generated tree, and so in its
-#: section on the site: ``packages/<member>/api/``.
+#: Where a package's API pages live in its generated tree.
 API_DIR = "api"
 
 #: The nav block that lists a package's API pages, emitted beside them.
 NAV_BLOCK = "api"
 
-#: The inventories cross-ecosystem references resolve against. Pinned
-#: here so one workshop release moves every project.
+#: The inventories cross-ecosystem references resolve against.
 INVENTORIES = ("https://docs.python.org/3/objects.inv",)
 
-#: The python handler's options. Google style is the house convention;
-#: a docstring is published the moment it is written, empty ones
-#: included.
+#: The python handler's options.
 OPTIONS: dict[str, object] = {
     "docstring_style": "google",
     "show_if_no_docstring": True,
@@ -76,54 +44,59 @@ OPTIONS: dict[str, object] = {
 }
 
 
-def documented(package: Package) -> bool:
-    """Whether the reference documents *package*, by the extensions its set holds.
+class _PackageLike(Protocol):
+    @property
+    def directory(self) -> Path: ...
 
-    A package whose set holds an extension the step names, python, is
-    documented; any other is never asked. The step is read from the
-    installed declaration in a process that mounted nothing, as the
-    site's config may be.
-    """
-    return bool(set(step_extensions(STEP)) & set(extension_set(package)))
+    @property
+    def path(self) -> str: ...
 
-
-def declines_api(package: Package) -> bool:
-    """Whether *package* turns its reference off with ``[docs] api = false``.
-
-    The key is the docs extension's, read here from the package's
-    effective contract as data.
-    """
-    try:
-        ws_root: Path | None = package.root
-    except ValueError:
-        ws_root = None
-    table = effective_package_contract(ws_root, package).get("docs") or {}
-    return isinstance(table, dict) and table.get("api") is False
+    @property
+    def extensions(self) -> Sequence[str]: ...
 
 
-def _owned_root(package: Package, src: Path) -> Path | None:
-    """The directory under *src* of the first module *package* owns; None for none.
+@dataclass(frozen=True)
+class _PkgView:
+    directory: Path
+    path: str
+    member: str
+    extensions: tuple[str, ...]
 
-    Its module roots, as its extensions answer them, in their order:
-    the first whose directory exists. A root
-    with no ``__init__.py`` starts there, at the module its wheel ships.
-    """
-    from livery.workshop import MODULE_ROOTS, answer
 
-    for module in answer(package, MODULE_ROOTS):
-        directory = src.joinpath(*module.split("."))
+def documented(package: _PackageLike) -> bool:
+    """Whether the reference documents *package*, by the extensions its set holds."""
+    step_exts = answer(f"workshop.step-extensions:{STEP}")
+    wanted = set(step_exts) if isinstance(step_exts, list) else {"python"}
+    pkg_info = answer("workshop.package", package.path)
+    exts = (
+        pkg_info["extensions"]
+        if isinstance(pkg_info, Mapping)
+        and isinstance(pkg_info.get("extensions"), list)
+        else package.extensions
+    )
+    return bool(wanted & {str(e) for e in exts})
+
+
+def declines_api(package: _PackageLike) -> bool:
+    """Whether *package* turns its reference off with ``[docs] api = false``."""
+    eff = answer("workshop.effective-contract", package.path)
+    table = eff.get("docs") if isinstance(eff, Mapping) else None
+    return isinstance(table, Mapping) and table.get("api") is False
+
+
+def _owned_root(package: _PackageLike, src: Path) -> Path | None:
+    """The directory under *src* of the first module *package* owns; None for none."""
+    raw_modules = answer("module-roots", package.path)
+    modules = raw_modules if isinstance(raw_modules, list) else ()
+    for module in modules:
+        directory = src.joinpath(*str(module).split("."))
         if directory.is_dir():
             return directory
     return None
 
 
 def roots(src: Path) -> list[Path]:
-    """The importable roots under *src*: each topmost directory with an ``__init__.py``.
-
-    Shallowest first, then by path. A directory with no ``__init__.py``
-    is a namespace and marks nothing, so a package under one is a root
-    of its own, and a package under a root is part of that root.
-    """
+    """Importable roots under *src*: each topmost directory with ``__init__.py``."""
     found: list[Path] = []
     marks = sorted(src.rglob("__init__.py"), key=lambda path: (len(path.parts), path))
     for mark in marks:
@@ -132,30 +105,13 @@ def roots(src: Path) -> list[Path]:
     return found
 
 
-def _include_private(package: Package) -> bool:
-    """Whether *package*'s workspace renders private API modules."""
-    from livery.extensions.docs import ALL_MEMBERS, MEMBERS
-    from livery.workshop import answer
-
-    return answer(package.root, MEMBERS) == ALL_MEMBERS
+def _include_private() -> bool:
+    """Whether the workspace renders private API modules."""
+    return bool(answer(MEMBERS.name) == ALL_MEMBERS)
 
 
-def pages(package: Package) -> list[tuple[str, str]]:
-    """(page path, dotted import path) per module of each root, public first.
-
-    Under the default ``docs.members = "public"`` policy, only public
-    modules get pages; underscore-private modules (any path segment
-    starting with ``_`` other than ``__init__``) are included only when
-    ``docs.members = "all"``. Public sorts before private at every level
-    of the tree, and a package's ``__init__`` is its index page. A
-    package that ships more than one root, as a wheel shipping two does,
-    documents each: the shallowest root's pages sit at the reference's
-    top, and each further root's under a directory named by its dotted
-    path, after them. A package may decline the whole reference with
-    ``[docs] api = false``, the shape a forwarding shim takes: its
-    surface is another package's, and documenting the forwarders would
-    document the real thing twice.
-    """
+def pages(package: _PackageLike) -> list[tuple[str, str]]:
+    """(page path, dotted import path) per module of each root, public first."""
     if declines_api(package):
         return []
     src = package.directory / "src"
@@ -163,10 +119,9 @@ def pages(package: Package) -> list[tuple[str, str]]:
         return []
     marked = roots(src)
     if not marked:
-        # A root with no __init__.py: the first module the package owns.
         owned = _owned_root(package, src)
         marked = [] if owned is None else [owned]
-    include_private = _include_private(package)
+    include_private = _include_private()
     found: list[tuple[str, str]] = []
     for index, root in enumerate(marked):
         prefix = "" if index == 0 else ".".join(root.relative_to(src).parts) + "/"
@@ -206,36 +161,27 @@ def _root_pages(
     return [(page, dotted) for _key, page, dotted in entries]
 
 
-def declared_paths(package: Package) -> list[str]:
-    """The directories *package*'s ``paths`` option names, relative to the package.
+def declared_paths(package: Any) -> list[str]:
+    """The directories *package*'s ``paths`` option names, relative to the package."""
+    step_opts = dict(getattr(package, "step_options", ()))
+    for k, v in step_opts.get(f"phases.{STEP}", ()):
+        if k == "paths" and isinstance(v, list):
+            return [str(item) for item in v]
+    if not is_host_bound():
+        return []
+    raw = answer(f"workshop.step-option:{STEP}:paths", package.path)
+    return [str(item) for item in raw] if isinstance(raw, list) else []
 
-    Directories holding modules the pages reference beyond the
-    package's sources: rendered stubs, for one. A value that is not a
-    list of strings refuses naming the contract.
-    """
-    return list(cast("list[str]", step_option(STEP, package, "paths")))
 
-
-def sources(package: Package) -> list[str]:
-    """The handler's search paths for *package*, relative to the workspace root.
-
-    Its sources while it has pages, then the directories its ``paths``
-    option names.
-    """
+def sources(package: _PackageLike) -> list[str]:
+    """The handler's search paths for *package*, relative to the workspace root."""
     found = [f"{package.path}/src"] if pages(package) else []
     found += [f"{package.path}/{extra}" for extra in declared_paths(package)]
     return found
 
 
-def write_reference(package: Package) -> list[str]:
-    """Write *package*'s API pages and its nav block; the pages written.
-
-    One page per module, each a single directive, under ``api/`` in
-    the generated tree the site's mount merges, so the pages publish
-    under the package's own path, and the block listing them beside
-    them. Both are rebuilt whole: a package with no page now keeps
-    neither.
-    """
+def write_reference(package: _PackageLike) -> list[str]:
+    """Write *package*'s API pages and its nav block; the pages written."""
     generated = package.directory / "docs" / GENERATED_DIR
     base = generated / API_DIR
     block = generated / f"nav.{NAV_BLOCK}.toml"
@@ -263,12 +209,26 @@ def write_reference(package: Package) -> list[str]:
     return [page for page, _dotted in modules]
 
 
-def pages_run(ctx: PhaseContext) -> None:
-    """Write the API reference of the package the run names: the docs phase's step.
-
-    The pages and the nav block of `write_reference`, the count said.
-    """
-    package = ctx.member
-    written = write_reference(package)
+def pages_run(step: StepInput) -> UnitResult:
+    """Write the API reference of the package the run names: the docs phase's step."""
+    ws_root = Path(str(answer("workshop.workspace-dir")))
+    rel = step.target if step.target != "." else ""
+    pkg_dir = ws_root / rel if rel else ws_root
+    pkg_info = answer("workshop.package", step.target)
+    raw_exts = pkg_info.get("extensions", ()) if isinstance(pkg_info, Mapping) else ()
+    meta = pkg_info.get("metadata") if isinstance(pkg_info, Mapping) else None
+    member = (
+        str(meta.get("member") or Path(rel).name)
+        if isinstance(meta, Mapping)
+        else Path(rel).name
+    )
+    pkg = _PkgView(
+        directory=pkg_dir,
+        path=rel,
+        member=member,
+        extensions=tuple(str(e) for e in raw_exts),
+    )
+    written = write_reference(pkg)
     if written:
-        print(f"  API pages for {package.member}: {len(written)}")
+        print(f"  API pages for {pkg.member}: {len(written)}")
+    return UnitResult(unit=step.target, status="ok")

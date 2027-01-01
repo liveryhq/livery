@@ -1890,6 +1890,7 @@ def cache_handlers(
     handlers: list[CacheHandler] = []
     seen_prefixes: set[str] = set()
     if root is not None and (root / "workshop.toml").is_file():
+        from livery.workshop import _sdk_host
         from livery.workshop._composition import closure
         from livery.workshop._extensions import installed_declaration, installed_set
 
@@ -1901,14 +1902,63 @@ def cache_handlers(
             meta = decl.ci_cache
             if meta.key_prefix in seen_prefixes:
                 continue
+            from livery.workshop_sdk import is_host_bound
+
             seen_prefixes.add(meta.key_prefix)
+            raw_prep = meta.prepare
+            prep_fn: Callable[[Path], str] | None = None
+            if raw_prep is not None:
+
+                def _make_prep(
+                    fn: Callable[[Path], str], ext_name: str
+                ) -> Callable[[Path], str]:
+                    def _wrapped_prep(target_dir: Path) -> str:
+                        if root is None or is_host_bound():
+                            return fn(target_dir)
+                        with _sdk_host.bind_workshop_host(root, extension=ext_name):
+                            return fn(target_dir)
+
+                    return _wrapped_prep
+
+                prep_fn = _make_prep(raw_prep, ext)
+            elif (
+                decl.ecosystem_action is not None
+                and "cache.prepare" in decl.ecosystem_actions
+            ):
+                prep_fn = _sdk_host.make_ecosystem_cache_handler(
+                    root, ext, decl.ecosystem_action, "cache.prepare"
+                )
+            raw_prune = meta.prune
+            prune_fn: Callable[[Path], None] | None = None
+            if raw_prune is not None:
+
+                def _make_prune(
+                    fn: Callable[[Path], None], ext_name: str
+                ) -> Callable[[Path], None]:
+                    def _wrapped_prune(target_dir: Path) -> None:
+                        if root is None or is_host_bound():
+                            fn(target_dir)
+                            return
+                        with _sdk_host.bind_workshop_host(root, extension=ext_name):
+                            fn(target_dir)
+
+                    return _wrapped_prune
+
+                prune_fn = _make_prune(raw_prune, ext)
+            elif (
+                decl.ecosystem_action is not None
+                and "cache.prune" in decl.ecosystem_actions
+            ):
+                prune_fn = _sdk_host.make_ecosystem_cache_pruner(
+                    root, ext, decl.ecosystem_action, "cache.prune"
+                )
             handlers.append(
                 CacheHandler(
                     key_prefix=meta.key_prefix,
                     env=meta.env,
                     path=meta.path,
-                    prepare=meta.prepare,
-                    prune=meta.prune,
+                    prepare=prep_fn,
+                    prune=prune_fn,
                 )
             )
     if include_uv and "uv" not in seen_prefixes:

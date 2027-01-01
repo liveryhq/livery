@@ -4,24 +4,23 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol, cast
 
 import livery.extensions.rust as rust
 import livery.footman as footman
 from livery.footman import fail
-from livery.workshop import (
-    Package,
-    PhaseContext,
-    deployed_tool,
-    mark_unit_skipped,
-    scoped_packages,
+from livery.workshop_sdk import (
+    ExecRequest,
+    StepInput,
+    UnitResult,
+    answer,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-    from pathlib import Path
-
-    from livery.workshop import Changes, RunContext
+from livery.workshop_sdk import (
+    exec as sdk_exec,
+)
 
 #: Ambient Rust/Cargo variables removed so Kani uses its paired toolchain cleanly.
 _STRIPPED_ENV = (
@@ -35,7 +34,6 @@ _STRIPPED_ENV = (
     "RUSTC_BOOTSTRAP",
 )
 
-
 #: Root-relative files whose modification forces full Kani verification across crates.
 _WIDEN_EXACT = frozenset({"Cargo.toml", "Cargo.lock", "workshop.toml", "toolroom.lock"})
 
@@ -47,6 +45,56 @@ _WIDEN_PREFIXES = (
 )
 
 
+class _PkgLike(Protocol):
+    @property
+    def directory(self) -> Path: ...
+
+    @property
+    def path(self) -> str: ...
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def extensions(self) -> tuple[str, ...]: ...
+
+
+@dataclass(frozen=True)
+class _RustPkg:
+    directory: Path
+    path: str
+    name: str
+    extensions: tuple[str, ...]
+    root: Path
+    member: str
+    depends: tuple[Any, ...] = ()
+
+
+def _pkg_from_data(root: Path, item: Mapping[str, Any]) -> _RustPkg:
+    rel = str(item.get("path") or ".")
+    pkg_dir = root if rel == "." else root / rel
+    raw_exts = item.get("extensions")
+    exts = (
+        tuple(str(e) for e in raw_exts)
+        if isinstance(raw_exts, (list, tuple))
+        else ("rust",)
+    )
+    meta = item.get("metadata")
+    member = (
+        str(meta.get("member") or Path(rel).name)
+        if isinstance(meta, Mapping)
+        else Path(rel).name
+    )
+    return _RustPkg(
+        directory=pkg_dir,
+        path="" if rel == "." else rel,
+        name=str(item.get("name") or member),
+        extensions=exts,
+        root=root,
+        member=member,
+    )
+
+
 def _on_windows() -> bool:
     return sys.platform == "win32"
 
@@ -55,65 +103,61 @@ def _on_linux() -> bool:
     return sys.platform == "linux"
 
 
-def _ci_run() -> RunContext | None:
-    from livery.workshop import ci_run
-
-    run = ci_run()
-    return run if run is not None and bool(run.run_id or run.event) else None
+def _ci_context() -> dict[str, Any]:
+    raw = answer("workshop.ci-context")
+    return dict(raw) if isinstance(raw, Mapping) else {}
 
 
-def _ci_changes(root: Path) -> Changes | None:
-    from livery.workshop import ci_changes
+def _ci_run() -> dict[str, Any] | None:
+    run = _ci_context().get("run")
+    if isinstance(run, Mapping) and bool(run.get("run_id") or run.get("event")):
+        return dict(run)
+    return None
 
-    return ci_changes(root)
+
+def _ci_changes() -> tuple[str, ...] | None:
+    paths = _ci_context().get("changed_paths")
+    return tuple(str(p) for p in paths) if isinstance(paths, list) else None
 
 
-def _is_queue_branch(branch: str) -> bool:
-    from livery.workshop import is_queue_branch
-
-    return is_queue_branch(branch)
+def _is_queue_branch() -> bool:
+    return bool(_ci_context().get("is_queue_branch"))
 
 
 def _ci_changed_paths(
-    ctx: PhaseContext, run: RunContext | None
+    trigger: str,
+    run: Mapping[str, Any] | None,
 ) -> tuple[str, ...] | None:
     """Changed paths against base for PR and merge-queue CI runs, or ``None``."""
-    if run is None or ctx.trigger in ("audit", "scheduled"):
+    if run is None or trigger in ("audit", "scheduled"):
         return None
-    if run.event == "pull_request":
-        changes = _ci_changes(ctx.root)
-        return changes.paths if changes is not None else None
-    if run.event == "push":
-        branch = (run.head_ref or run.ref).removeprefix("refs/heads/")
-        if not _is_queue_branch(branch):
+    event = str(run.get("event") or "")
+    if event == "pull_request":
+        return _ci_changes()
+    if event == "push":
+        if not _is_queue_branch():
             return None
-        fetched = footman.run(
-            ["git", "fetch", "--quiet", "--no-tags", "origin", "main"],
-            cwd=ctx.root,
-            nofail=True,
-            recorded=False,
+        fetched = sdk_exec(
+            ExecRequest(("git", "fetch", "--quiet", "--no-tags", "origin", "main"))
         )
-        if fetched.code != 0:
+        if fetched.exit_code != 0:
             return None
-        diff = footman.run(
-            ["git", "diff", "--name-only", "FETCH_HEAD...HEAD"],
-            cwd=ctx.root,
-            nofail=True,
-            recorded=False,
+        diff = sdk_exec(
+            ExecRequest(("git", "diff", "--name-only", "FETCH_HEAD...HEAD"))
         )
-        if diff.code != 0:
+        if diff.exit_code != 0:
             return None
         return tuple(
             line
-            for line in (diff.stdout or "").splitlines()
+            for line in diff.stdout_text.splitlines()
             if line and not line.startswith(".workshop/")
         )
     return None
 
 
 def _narrow_crates(
-    ctx: PhaseContext,
-    scoped: Sequence[Package],
+    root: Path,
+    members: Sequence[_PkgLike],
     crates: tuple[str, ...],
     changed_paths: Sequence[str],
 ) -> tuple[str, ...]:
@@ -123,11 +167,11 @@ def _narrow_crates(
     norm_paths = tuple(p.replace("\\", "/").lstrip("./") for p in changed_paths)
     if any(p in _WIDEN_EXACT or p.startswith(_WIDEN_PREFIXES) for p in norm_paths):
         return crates
-    members = ctx.packages or scoped
+    any_members = cast("Sequence[Any]", members)
     discovered = [
         crate
-        for pkg in members
-        for crate in rust.discover_cargo_crates(ctx.root, pkg, use_metadata=False)
+        for pkg in any_members
+        for crate in rust.discover_cargo_crates(root, pkg, use_metadata=False)
     ]
     if not discovered:
         return crates
@@ -142,8 +186,8 @@ def _narrow_crates(
     if not rust_paths:
         return ()
     plan = rust.narrow_cargo_targets(
-        ctx.root,
-        members,
+        root,
+        any_members,
         changed_paths=rust_paths,
         use_metadata=False,
     )
@@ -151,7 +195,7 @@ def _narrow_crates(
     return tuple(crate for crate in crates if crate in affected)
 
 
-def _package_has_kani_proofs(package: Package) -> bool:
+def _package_has_kani_proofs(package: _PkgLike) -> bool:
     """Return True when any ``src/**/*.rs`` file in *package* has ``kani::proof``."""
     src_dir = package.directory / "src"
     if not src_dir.is_dir():
@@ -165,32 +209,35 @@ def _package_has_kani_proofs(package: Package) -> bool:
     return False
 
 
-def _crates_with_proofs(packages: Sequence[Package]) -> tuple[str, ...]:
+def _crates_with_proofs(packages: Sequence[_PkgLike]) -> tuple[str, ...]:
     """Resolve deduplicated Cargo crate names in *packages* containing proofs."""
     found: list[str] = []
     for package in packages:
         if _package_has_kani_proofs(package):
-            found.extend(rust.crate_names_of(package))
+            found.extend(rust.crate_names_of(cast("Any", package)))
     return tuple(dict.fromkeys(found))
 
 
 def _resolve_kani_paths(root: Path) -> tuple[Path, Path]:
-    """Resolve ``cargo-kani`` without dereferencing the symlink name, plus tool dir.
-
-    ``kani-driver`` activates Cargo workspace mode strictly when ``argv[0]``
-    ends in ``cargo-kani`` and expects it under ``<tool_dir>/bin``.
-    """
-    cargo_kani = deployed_tool(root, "kani", "cargo-kani", undeployed_name="kani")
+    """Resolve ``cargo-kani`` without dereferencing the symlink name, plus tool dir."""
+    del root
+    found = answer("workshop.tool-path:kani:cargo-kani")
+    if not isinstance(found, str) or not found:
+        fail(f"kani is not on PATH; run `{footman.prog()} sync`")
+    cargo_kani = Path(found)
     parent = cargo_kani.parent
     tool_dir = parent.parent if parent.name == "bin" else parent
     return cargo_kani, tool_dir
 
 
-def _kani_env(tool_dir: Path) -> dict[str, str]:
+def _kani_env(tool_dir: Path, *, unset_marker: bool = False) -> dict[str, str]:
     """Return a clean subprocess environment using Kani's bundled toolchain."""
     env = os.environ.copy()
     for name in _STRIPPED_ENV:
-        env.pop(name, None)
+        if unset_marker:
+            env[name] = "\x00"
+        else:
+            env.pop(name, None)
     env["LLVM_PROFILE_FILE"] = os.devnull
     env.setdefault("CARGO_NET_OFFLINE", "true")
     prefix = [
@@ -213,44 +260,60 @@ def _has_flag(arguments: Sequence[str], *flags: str) -> bool:
     return False
 
 
-def kani_check(ctx: PhaseContext) -> None:
+def kani_check(step: StepInput) -> UnitResult:
     """Run ``cargo-kani`` over scoped Rust crates that declare ``#[kani::proof]``."""
     run = _ci_run()
     if _on_windows() or (run is not None and not _on_linux()):
-        mark_unit_skipped()
-        return
-    scoped = scoped_packages(ctx, "lint.kani")
+        return UnitResult(unit=step.target, status="skipped")
+
+    root = Path(str(answer("workshop.workspace-dir")))
+    raw_scoped = step.config.get("scoped_packages")
+    scoped = tuple(
+        _pkg_from_data(root, item)
+        for item in (raw_scoped if isinstance(raw_scoped, list) else ())
+        if isinstance(item, Mapping)
+    )
     if not scoped:
-        mark_unit_skipped()
-        return
-    explicit_pkg = _has_flag(ctx.arguments, "-p", "--package")
+        return UnitResult(unit=step.target, status="skipped")
+
+    raw_all = step.config.get("all_packages")
+    all_pkgs = tuple(
+        _pkg_from_data(root, item)
+        for item in (raw_all if isinstance(raw_all, list) else ())
+        if isinstance(item, Mapping)
+    )
+    members = all_pkgs or scoped
+
+    raw_args = step.config.get("arguments")
+    arguments = (
+        tuple(str(a) for a in raw_args) if isinstance(raw_args, (list, tuple)) else ()
+    )
+    trigger = str(step.config.get("trigger") or "")
+
+    explicit_pkg = _has_flag(arguments, "-p", "--package")
     crates = () if explicit_pkg else _crates_with_proofs(scoped)
     if not explicit_pkg:
         if crates:
-            changed = _ci_changed_paths(ctx, run)
+            changed = _ci_changed_paths(trigger, run)
             if changed is not None:
-                crates = _narrow_crates(ctx, scoped, crates, changed)
+                crates = _narrow_crates(root, members, crates, changed)
         if not crates:
-            mark_unit_skipped()
-            return
-    cargo_kani, tool_dir = _resolve_kani_paths(ctx.root)
+            return UnitResult(unit=step.target, status="skipped")
+
+    cargo_kani, tool_dir = _resolve_kani_paths(root)
     cmd = [str(cargo_kani)]
-    if not _has_flag(ctx.arguments, "--target-dir"):
-        cmd.extend(("--target-dir", str(ctx.root / ".workshop" / ".cache" / "kani")))
-    if not _has_flag(ctx.arguments, "--output-format"):
+    if not _has_flag(arguments, "--target-dir"):
+        cmd.extend(("--target-dir", str(root / ".workshop" / ".cache" / "kani")))
+    if not _has_flag(arguments, "--output-format"):
         cmd.append("--output-format=terse")
-    if not _has_flag(ctx.arguments, "-j", "--jobs"):
+    if not _has_flag(arguments, "-j", "--jobs"):
         cmd.append("--jobs")
     for crate in crates:
         cmd.extend(("-p", crate))
-    cmd.extend(ctx.arguments)
-    res = footman.run(
-        cmd,
-        cwd=ctx.root,
-        env=_kani_env(tool_dir),
-        nofail=True,
-        recorded=False,
-    )
-    if res.code != 0:
-        detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
-        fail(f"cargo kani exited {res.code}:\n{detail}")
+    cmd.extend(arguments)
+
+    res = sdk_exec(ExecRequest(tuple(cmd), env=_kani_env(tool_dir, unset_marker=True)))
+    if res.exit_code != 0:
+        detail = f"{res.stdout_text}{res.stderr_text}".strip()
+        fail(f"cargo kani exited {res.exit_code}:\n{detail}")
+    return UnitResult(unit=step.target, status="ok")

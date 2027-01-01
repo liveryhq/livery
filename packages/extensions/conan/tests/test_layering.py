@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from extensions_conan_host import _bind_conan_sdk_host as _bind_conan_sdk_host
 from livery.extensions.conan import _package as conan
 from livery.workshop._packages import Package
 

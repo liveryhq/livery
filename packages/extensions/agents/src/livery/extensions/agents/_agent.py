@@ -10,18 +10,22 @@ controlled by ``[agents] enabled`` in ``workshop.toml``.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import livery.footman as footman
 from livery.footman import fail
-from livery.workshop import (
-    AGENT,
-    HUMAN,
-    Prose,
-    guidance,
-    read_contract,
-    shipped_content,
+from livery.workshop_sdk import (
+    SdkError,
+    answer,
+    is_host_bound,
+    load_standalone_contract,
 )
+
+AGENT = "agent"
+HUMAN = "human"
 
 #: The coding agents this extension writes local directories for.
 SUPPORTED_AGENTS = ("claude", "antigravity")
@@ -45,17 +49,105 @@ _SECTION_INDEX: dict[str, int] = {
 _OWN_INDEX = 90
 
 
+@dataclass(frozen=True)
+class _GuidanceItem:
+    """Guidance fragment summary returned by the bound SDK host."""
+
+    section: str
+    name: str
+    extension: str = ""
+    source: Path | None = None
+    render: object | None = None
+    _text: str = ""
+
+    def text(self, root: Path, audience: str) -> str:
+        """Return the pre-resolved fragment text for *audience*."""
+        del root, audience
+        return self._text
+
+
+def _read_contract_table(root: Path) -> Mapping[str, Any]:
+    if (
+        is_host_bound()
+        and Path(str(answer("workshop.workspace-dir"))).resolve() == root.resolve()
+    ):
+        raw = answer("workshop.contract")
+        return raw if isinstance(raw, Mapping) else {}
+    try:
+        return load_standalone_contract(str(root))
+    except SdkError as err:
+        fail(str(err))
+
+
+def _validated_agents_table(root: Path) -> Mapping[str, Any]:
+    contract = _read_contract_table(root)
+    table = contract.get("agents")
+    if table is None:
+        return {}
+    if not isinstance(table, Mapping):
+        fail("agents: expected a table")
+    for key in table:
+        if key not in ("enabled", "require-global-fm"):
+            fail(f"[agents] has no key {key!r}")
+    if "enabled" in table:
+        raw = table["enabled"]
+        if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+            fail("agents.enabled: expected a list of strings")
+        seen: set[str] = set()
+        for item in raw:
+            if item not in SUPPORTED_AGENTS:
+                fail(
+                    f"agents.enabled: unknown agent {item!r}"
+                    f" (expected {', '.join(SUPPORTED_AGENTS)})"
+                )
+            if item in seen:
+                fail(f"agents.enabled lists {item!r} twice")
+            seen.add(item)
+    if "require-global-fm" in table and not isinstance(
+        table["require-global-fm"], bool
+    ):
+        fail("agents.require-global-fm: expected a boolean")
+    return table
+
+
+def guidance(root: Path, audience: str) -> list[Any]:
+    """Return guidance fragments for *audience* via the bound SDK host."""
+    del root
+    raw_items: list[Mapping[str, Any]] = answer(f"workshop.guidance:{audience}")
+    out: list[Any] = []
+    for item in raw_items:
+        src_str = str(item.get("source") or "")
+        out.append(
+            _GuidanceItem(
+                section=str(item.get("section") or ""),
+                name=str(item.get("name") or ""),
+                extension=str(item.get("extension") or ""),
+                source=Path(src_str) if src_str else None,
+                render=True if item.get("rendered") else None,
+                _text=str(item.get("text") or ""),
+            )
+        )
+    return out
+
+
+def shipped_content(root: Path) -> tuple[tuple[str, Path], ...]:
+    """Return ``(extension, content_dir)`` pairs via the bound SDK host."""
+    del root
+    raw: list[Mapping[str, Any]] = answer("workshop.shipped-content")
+    return tuple(
+        (str(item["extension"]), Path(str(item["content_dir"])))
+        for item in raw
+        if item.get("extension") and item.get("content_dir")
+    )
+
+
 def enabled_agents(root: Path) -> tuple[str, ...]:
     """The agents enabled in *root*'s ``workshop.toml`` under ``[agents] enabled``.
 
     Returns every supported agent when ``[agents]`` or ``enabled`` is
-    absent. The contract schema validates the table, list shape, allowed
-    values and uniqueness on read.
+    absent.
     """
-    contract = read_contract(root)
-    table = contract.get("agents")
-    if not isinstance(table, dict):
-        return SUPPORTED_AGENTS
+    table = _validated_agents_table(root)
     raw = table.get("enabled")
     if not isinstance(raw, list):
         return SUPPORTED_AGENTS
@@ -65,21 +157,16 @@ def enabled_agents(root: Path) -> tuple[str, ...]:
 def require_global_fm(root: Path) -> bool:
     """Whether *root*'s ``workshop.toml`` enforces global runner invocation.
 
-    Reads ``[agents] require-global-fm`` through the contract reader so a
-    non-boolean value refuses on read. Returns ``True`` when ``[agents]``
-    or ``require-global-fm`` is absent.
+    Returns ``True`` when ``[agents]`` or ``require-global-fm`` is absent.
     """
-    contract = read_contract(root)
-    table = contract.get("agents")
-    if not isinstance(table, dict):
-        return True
+    table = _validated_agents_table(root)
     raw = table.get("require-global-fm")
     if not isinstance(raw, bool):
         return True
     return raw
 
 
-def _rendered_header(prose: Prose) -> str:
+def _rendered_header(prose: Any) -> str:
     """The header a rendered fragment's copy opens with."""
     return (
         f"<!-- Rendered by `{footman.prog()} sync` from the registries"
@@ -89,7 +176,7 @@ def _rendered_header(prose: Prose) -> str:
     )
 
 
-def _rule_name(prose: Prose) -> str:
+def _rule_name(prose: Any) -> str:
     """The ordered filename a guidance fragment lands under in ``rules/``."""
     if not prose.extension:
         return f"{_OWN_INDEX:02d}-{prose.name}"

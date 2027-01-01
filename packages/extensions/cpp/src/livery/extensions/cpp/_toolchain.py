@@ -11,16 +11,20 @@ import functools
 import os
 import platform
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-import livery.footman as footman
-from livery.footman import fail
-
-if TYPE_CHECKING:
-    from livery.workshop import Package
+from livery.workshop_sdk import (
+    ExecRequest,
+    PackageInfo,
+    SdkError,
+    is_host_bound,
+)
+from livery.workshop_sdk import (
+    exec as sdk_exec,
+)
 
 #: Windows command shell used to evaluate Visual Studio's `vcvars` batch file.
 SHELL = "cmd.exe"
@@ -117,14 +121,32 @@ def vswhere_path(env: dict[str, str] | None = None) -> Path:
     return Path(program_files).joinpath(*VSWHERE)
 
 
+def _run_probe(argv: list[str], *, timeout: int = 30) -> tuple[int, str]:
+    """Execute *argv* via the bound SDK host or stdlib subprocess fallback."""
+    if is_host_bound():
+        try:
+            res = sdk_exec(ExecRequest(tuple(argv), timeout=timeout))
+        except SdkError:
+            return 1, ""
+        return res.exit_code, res.stdout.decode("utf-8", errors="replace")
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+    return proc.returncode, proc.stdout or ""
+
+
 def _first_line(argv: list[str]) -> str:
     """Return the first stdout line printed by *argv*, or empty on failure."""
-    try:
-        answer = footman.run(argv, nofail=True, recorded=False, timeout=30)
-    except (OSError, footman.TimedOut):
-        return ""
-    lines = (answer.stdout or "").strip().splitlines()
-    return lines[0] if answer.code == 0 and lines else ""
+    code, stdout = _run_probe(argv, timeout=30)
+    lines = stdout.strip().splitlines()
+    return lines[0] if code == 0 and lines else ""
 
 
 def toolchain_arguments() -> tuple[list[str], str]:
@@ -143,26 +165,27 @@ def toolchain_arguments() -> tuple[list[str], str]:
     return arguments, ""
 
 
-def clang_extra_args(package: Package) -> tuple[str, ...] | None:
-    """Answer ``cpp.clang-extra-args`` for *package*, or print a skip line."""
+def clang_extra_args(pkg_info: PackageInfo) -> tuple[str, ...] | None:
+    """Answer ``cpp.clang-extra-args`` for *pkg_info*, or print a skip line."""
     arguments, reason = toolchain_arguments()
     if reason:
-        print(f"  {package.name}: skips, {reason}")
+        print(f"  {pkg_info.name}: skips, {reason}")
         return None
     return tuple(arguments)
 
 
 def _asked(argv: list[str]) -> str:
-    try:
-        answer = footman.run(argv, nofail=True, recorded=False, timeout=30)
-    except (OSError, footman.TimedOut):
-        return ""
-    return (answer.stdout or "").strip() if answer.code == 0 else ""
+    code, stdout = _run_probe(argv, timeout=30)
+    return stdout.strip() if code == 0 else ""
+
+
+def _raise_toolchain_error(message: str) -> None:
+    raise SdkError(message, code="exec_failed")
 
 
 def _msvc_environment(vswhere: Path) -> tuple[dict[str, str], tuple[str, ...]]:
     if not vswhere.is_file():
-        fail(
+        _raise_toolchain_error(
             "no C++ compiler is on PATH and Visual Studio's installer is not at"
             f" {vswhere}; install the Build Tools with the C++ workload, or set"
             " CXX to the compiler to build with"
@@ -181,7 +204,7 @@ def _msvc_environment(vswhere: Path) -> tuple[dict[str, str], tuple[str, ...]]:
         ]
     )
     if not installation:
-        fail(
+        _raise_toolchain_error(
             "no C++ compiler is on PATH and no Visual Studio installation has the"
             f" C++ build tools ({component}); install the workload, or set CXX to"
             " the compiler to build with"
@@ -190,7 +213,7 @@ def _msvc_environment(vswhere: Path) -> tuple[dict[str, str], tuple[str, ...]]:
     baseline = {k.upper(): v for k, v in os.environ.items()}
     entered = _from_set_output(_shell_set(f'@call "{script}" >nul\n@set\n'))
     if "VCTOOLSINSTALLDIR" not in entered:
-        fail(
+        _raise_toolchain_error(
             f"{script} left no VCToolsInstallDir in the environment, so the C++"
             f" build tools of {installation} cannot be entered; repair the"
             " installation, or set CXX to the compiler to build with"
@@ -213,16 +236,8 @@ def _shell_set(script: str) -> str:
     with tempfile.TemporaryDirectory(prefix="workshop-msvc-") as home:
         batch = Path(home) / "enter.cmd"
         batch.write_text(script, encoding="utf-8")
-        try:
-            answer = footman.run(
-                [SHELL, "/d", "/c", str(batch)],
-                nofail=True,
-                recorded=False,
-                timeout=120,
-            )
-        except (OSError, footman.TimedOut):
-            return ""
-    return (answer.stdout or "") if answer.code == 0 else ""
+        code, stdout = _run_probe([SHELL, "/d", "/c", str(batch)], timeout=120)
+    return stdout if code == 0 else ""
 
 
 def _from_set_output(text: str) -> dict[str, str]:

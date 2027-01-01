@@ -536,10 +536,14 @@ def read_ssh_config(
     environ: Mapping[str, str] | None = None,
 ) -> SshConfig:
     """Read and validate SSH deployment configuration from *root*'s contract."""
-    from livery.workshop import read_contract
+    from livery.workshop_sdk import SdkError, load_standalone_contract
 
+    try:
+        loaded = load_standalone_contract(str(root), environ=environ)
+    except SdkError as err:
+        fail(str(err))
     return parse_ssh_config(
-        read_contract(root),
+        loaded,
         environ=environ,
         default_workspace_name=root.resolve().name,
     )

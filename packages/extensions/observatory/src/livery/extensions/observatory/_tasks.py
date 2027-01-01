@@ -13,7 +13,14 @@ from livery.extensions.observatory._contract import read_observatory_config
 from livery.extensions.observatory._render import build_observatory_site
 from livery.extensions.observatory._snapshot import update_observatory_index
 from livery.footman import doc, fail, group
-from livery.workshop import workspace_root
+from livery.workshop_sdk import find_workspace_root
+
+
+def workspace_root(start: Path | None = None) -> Path | None:
+    """Locate the enclosing workspace directory containing ``workshop.toml``."""
+    found = find_workspace_root(str(start) if start is not None else ".")
+    return Path(found) if found is not None else None
+
 
 observatory = group(
     "observatory",

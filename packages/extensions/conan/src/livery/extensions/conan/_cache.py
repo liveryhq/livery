@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING
 
-import livery.tools as tools
+from livery.workshop_sdk import ExecRequest, SdkError, exec_tool
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -13,14 +12,15 @@ if TYPE_CHECKING:
 
 def _run_conan(cache_dir: Path, *args: str) -> bool:
     try:
-        result = tools.conan.opts(
-            nofail=True,
-            recorded=False,
-            env={**os.environ, "CONAN_HOME": str(cache_dir)},
-        )(*args)
-    except OSError:
+        result = exec_tool(
+            ExecRequest(
+                argv=("conan", *args),
+                env={"CONAN_HOME": str(cache_dir)},
+            )
+        )
+    except (SdkError, OSError):
         return False
-    return result.code == 0
+    return result.exit_code == 0
 
 
 def prepare_conan_cache(cache_dir: Path) -> str:

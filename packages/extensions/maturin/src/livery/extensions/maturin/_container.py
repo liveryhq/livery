@@ -4,11 +4,39 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import livery.extensions.rust as rust
-from livery.workshop import load_contract, store_home, tool_receipts
+from livery.workshop_sdk import answer
+
+
+def _rel_target_for(root: Path) -> str:
+    ws_dir = Path(str(answer("workshop.workspace-dir")))
+    return (
+        (root.resolve().relative_to(ws_dir.resolve()).as_posix() or ".")
+        if root.resolve().is_relative_to(ws_dir.resolve())
+        else "."
+    )
+
+
+def store_home() -> SimpleNamespace:
+    """Return a namespace carrying ``root`` of the toolroom store home."""
+    return SimpleNamespace(root=Path(str(answer("workshop.store-home"))))
+
+
+def tool_receipts(root: Path) -> dict[str, Any]:
+    """Read tool receipts for *root* through the bound SDK host."""
+    raw = answer("workshop.tool-receipts", _rel_target_for(root))
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        str(name): SimpleNamespace(**dict(rec))
+        for name, rec in raw.items()
+        if isinstance(rec, Mapping)
+    }
 
 
 def container_mounts(paths: Sequence[Path]) -> str:
@@ -26,9 +54,13 @@ def musl_target_configured(root: Path) -> bool:
     contract_file = root / "workshop.toml"
     if not contract_file.is_file():
         return False
-    contract = load_contract(contract_file)
-    toolchain = (contract.get("toolchain") or {}).get("rust") or {}
-    targets = toolchain.get("targets") if isinstance(toolchain, dict) else ()
+    raw = answer("workshop.contract", _rel_target_for(root))
+    contract: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+    toolchain_root = contract.get("toolchain")
+    toolchain = (
+        toolchain_root.get("rust") if isinstance(toolchain_root, Mapping) else None
+    )
+    targets = toolchain.get("targets") if isinstance(toolchain, Mapping) else ()
     if not isinstance(targets, list):
         return False
     return any("musl" in str(target).lower() for target in targets)
@@ -56,8 +88,9 @@ def rust_environment(
 
     mount_paths: list[Path] = [root.resolve(), store_home().root.resolve(), cargo_home]
     receipt = tool_receipts(root).get("rust")
-    if receipt is not None and receipt.tool_dir:
-        mount_paths.append(Path(receipt.tool_dir).resolve())
+    tool_dir = getattr(receipt, "tool_dir", None) if receipt is not None else None
+    if isinstance(tool_dir, str) and tool_dir:
+        mount_paths.append(Path(tool_dir).resolve())
     mount_paths.append(rust_bin.resolve())
     mount_paths.extend(path.resolve() for path in extra_mounts)
 

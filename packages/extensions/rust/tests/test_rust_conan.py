@@ -37,6 +37,15 @@ from livery.workshop._templates import render_member
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
+@pytest.fixture(autouse=True)
+def _bind_sdk_host(tmp_path: Path) -> Iterator[None]:
+    """Bind ``WorkshopSdkHost`` around direct ``conan`` and ``cmake`` test calls."""
+    from livery.workshop._sdk_host import bind_workshop_host
+
+    with bind_workshop_host(tmp_path):
+        yield
+
+
 @pytest.fixture
 def registered() -> Iterator[None]:
     """Mount ``rust`` and ``cmake`` declared steps and restore afterward."""

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from livery.extensions.mkdocstrings import _pages as mk_pages
 from livery.workshop import Package, discover_packages
+from livery.workshop._sdk_host import bind_workshop_host
 
 
 def _write_py_pkg(root: Path, rel_path: str, *, contract: str = "") -> Path:
@@ -35,13 +36,14 @@ def test_mkdocstrings_declines_api_inherits_subtree(tmp_path: Path) -> None:
     _write_py_pkg(root, "packages/noapi/py")
     _write_py_pkg(root, "packages/noapi/py-on", contract="[docs]\napi = true\n")
     pkgs = {p.path: p for p in discover_packages(root)}
-    assert mk_pages.declines_api(pkgs["packages/noapi/py"]) is True
-    assert mk_pages.declines_api(pkgs["packages/noapi/py-on"]) is False
+    with bind_workshop_host(root, extension="mkdocstrings"):
+        assert mk_pages.declines_api(pkgs["packages/noapi/py"]) is True
+        assert mk_pages.declines_api(pkgs["packages/noapi/py-on"]) is False
 
-    detached = Package(
-        directory=tmp_path / "nowhere",
-        path="packages/nowhere",
-        name="nowhere",
-        depends=(),
-    )
-    assert mk_pages.declines_api(detached) is False
+        detached = Package(
+            directory=tmp_path / "nowhere",
+            path="packages/nowhere",
+            name="nowhere",
+            depends=(),
+        )
+        assert mk_pages.declines_api(detached) is False

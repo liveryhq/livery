@@ -387,7 +387,12 @@ def parse_cloudflare_config(
     """
     env = os.environ if environ is None else environ
     table = contract.get("cloudflare")
+    if table is not None and not isinstance(table, Mapping):
+        fail("[cloudflare]: expected a table")
     cf_map: Mapping[str, object] = table if isinstance(table, Mapping) else {}
+    for key in cf_map:
+        if key not in ("enabled", "account-id", "environment"):
+            fail(f"[cloudflare] has no key {key!r}")
 
     environment = str(cf_map.get("environment") or "").strip() or DEFAULT_ENVIRONMENT
     account_id = (
@@ -428,9 +433,13 @@ def read_cloudflare_config(
     environ: Mapping[str, str] | None = None,
 ) -> CloudflareConfig:
     """Read and validate Cloudflare configuration from *root*'s contract."""
-    from livery.workshop import read_contract
+    from livery.workshop_sdk import SdkError, load_standalone_contract
 
-    return parse_cloudflare_config(read_contract(root), environ=environ)
+    try:
+        loaded = load_standalone_contract(str(root), environ=environ)
+    except SdkError as err:
+        fail(str(err))
+    return parse_cloudflare_config(loaded, environ=environ)
 
 
 def token_env_candidates(service: str, *, token_env: str = "") -> tuple[str, ...]:

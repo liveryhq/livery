@@ -11,19 +11,23 @@ import zipfile
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import Any
 
 import livery.extensions.python as python
 import livery.extensions.rust as rust
-import livery.tools as tools
-from livery.extensions.maturin import _container
+from livery.extensions.maturin import _ci, _container
 from livery.extensions.maturin._cargo_deps import cargo_paths_aside
 from livery.extensions.maturin._ci import WheelBuilder, declared_wheel_builder
 from livery.footman import fail
-from livery.workshop import TOMLDecodeError, read_toml_section
-
-if TYPE_CHECKING:
-    from livery.workshop import Package, PhaseContext
+from livery.workshop_sdk import (
+    ExecRequest,
+    StepInput,
+    TOMLDecodeError,
+    UnitResult,
+    answer,
+    exec_tool,
+    parse_toml_text,
+)
 
 #: cibuildwheel range resolved by ``uv tool run``.
 CIBUILDWHEEL = "cibuildwheel>=3.0,<4"
@@ -61,20 +65,45 @@ def _effective_wheel_builder(
     return "host"
 
 
-def build(ctx: PhaseContext) -> None:
-    """Build *ctx.member*'s platform wheels and sdist at the release epoch."""
-    epoch = cast("int", ctx.read("epoch"))
-    ctx.provide("python-distributions", build_dist(ctx.member, ctx.root, epoch=epoch))
-
-
-def isolated_test(ctx: PhaseContext) -> None:
-    """Test the built wheel in a fresh venv at the engine's resolution; what it got."""
-    resolution = cast("str", ctx.read("resolution"))
-    dirs = tuple(Path(path) for path in cast("list[Path]", ctx.read("release-dirs")))
-    resolved = python.run_isolated_test(
-        ctx.member, ctx.root, release_dirs=dirs, resolution=resolution
+def build(step_input: StepInput) -> UnitResult:
+    """Build *step_input*'s platform wheels and sdist at the release epoch."""
+    ws_root = Path(str(answer("workshop.workspace-dir")))
+    p_inputs = step_input.config.get("phase_inputs")
+    epoch = (
+        int(p_inputs.get("epoch") or 0)
+        if isinstance(p_inputs, Mapping) and p_inputs.get("epoch") is not None
+        else 0
     )
-    ctx.provide("resolved", dict(resolved))
+    pkg_shim = _ci.step_package_shim(step_input, ws_root)
+    dist = build_dist(pkg_shim, ws_root, epoch=epoch)
+    rel_dist = dist.resolve().relative_to(ws_root.resolve()).as_posix()
+    return UnitResult(
+        unit=step_input.target,
+        status="ok",
+        reads={"provides": {"python-distributions": rel_dist}},
+    )
+
+
+def isolated_test(step_input: StepInput) -> UnitResult:
+    """Test the built wheel in a fresh venv at the engine's resolution; what it got."""
+    ws_root = Path(str(answer("workshop.workspace-dir")))
+    pkg_shim = _ci.step_package_shim(step_input, ws_root)
+    p_inputs = step_input.config.get("phase_inputs")
+    p_map = p_inputs if isinstance(p_inputs, Mapping) else {}
+    resolution = str(p_map["resolution"])
+    raw_dirs = p_map.get("release-dirs") or ()
+    dirs = tuple(
+        (ws_root / str(p) if not Path(str(p)).is_absolute() else Path(str(p)))
+        for p in (raw_dirs if isinstance(raw_dirs, (list, tuple)) else ())
+    )
+    resolved = python.run_isolated_test(
+        pkg_shim, ws_root, release_dirs=dirs, resolution=resolution
+    )
+    return UnitResult(
+        unit=step_input.target,
+        status="ok",
+        reads={"provides": {"resolved": dict(resolved)}},
+    )
 
 
 def abi3_cargo_feature(py_api: str) -> str:
@@ -85,21 +114,22 @@ def abi3_cargo_feature(py_api: str) -> str:
     return f"pyo3/abi3-py{stripped[2:]}"
 
 
-def _declared_maturin_features(package: Package) -> list[str]:
-    pyproject = package.directory / "pyproject.toml"
+def _declared_maturin_features(package: Any) -> list[str]:
+    pyproject = _ci.pkg_dir_for(package) / "pyproject.toml"
     if not pyproject.is_file():
         return []
     try:
-        raw = read_toml_section(pyproject, "tool.maturin.features", default=[])
-    except (OSError, TOMLDecodeError, UnicodeDecodeError):
+        data = parse_toml_text(pyproject.read_text("utf-8"))
+    except TOMLDecodeError:
         return []
+    raw = (data.get("tool") or {}).get("maturin", {}).get("features", [])
     if not isinstance(raw, list):
         return []
     return [str(feat) for feat in raw if str(feat).strip() and "abi3" not in str(feat)]
 
 
 def _maturin_pass_env(
-    package: Package, wheel_pass: python.WheelPass, env: Mapping[str, str]
+    package: Any, wheel_pass: python.WheelPass, env: Mapping[str, str]
 ) -> dict[str, str]:
     """Configure ``MATURIN_PEP517_ARGS`` for one ``abi3`` or per-interpreter pass."""
     pass_env = dict(env)
@@ -120,19 +150,20 @@ def _maturin_pass_env(
     return pass_env
 
 
-def _namespace_prefixes(package: Package) -> tuple[str, ...]:
+def _namespace_prefixes(package: Any) -> tuple[str, ...]:
     """PEP 420 namespace directories lacking ``__init__.py`` on disk."""
-    pyproject = package.directory / "pyproject.toml"
-    src = package.directory / "src"
+    pkg_dir = _ci.pkg_dir_for(package)
+    pyproject = pkg_dir / "pyproject.toml"
+    src = pkg_dir / "src"
     prefixes: list[str] = ["livery"]
     if pyproject.is_file():
         try:
-            raw_mod = read_toml_section(
-                pyproject, "tool.maturin.module-name", default=""
-            )
-        except (OSError, TOMLDecodeError, UnicodeDecodeError):
-            raw_mod = ""
-        mod_name = str(raw_mod or "").strip()
+            data = parse_toml_text(pyproject.read_text("utf-8"))
+        except TOMLDecodeError:
+            data = {}
+        mod_name = str(
+            (data.get("tool") or {}).get("maturin", {}).get("module-name", "")
+        ).strip()
         parts = mod_name.split(".")
         for depth in range(1, len(parts)):
             prefix = "/".join(parts[:depth])
@@ -141,13 +172,8 @@ def _namespace_prefixes(package: Package) -> tuple[str, ...]:
     return tuple(prefixes)
 
 
-def assert_wheels_valid(package: Package, dist: Path) -> None:
-    """Refuse ``none-any`` wheels and any wheel containing a namespace ``__init__.py``.
-
-    Raises:
-        Failed: When *dist* has no ``.whl``, has a ``none-any`` wheel, or ships
-            ``livery/__init__.py`` (or another PEP 420 namespace ``__init__.py``).
-    """
+def assert_wheels_valid(package: Any, dist: Path) -> None:
+    """Refuse ``none-any`` wheels and wheels containing a namespace ``__init__.py``."""
     wheels = sorted(dist.glob("*.whl"), key=lambda p: p.as_posix())
     if not wheels:
         fail(f"{package.name}: the build produced no wheel in {dist}")
@@ -182,7 +208,7 @@ def _musl_loader_present() -> bool:
 
 
 def build_wheels(
-    package: Package,
+    package: Any,
     root: Path,
     dist: Path,
     *,
@@ -192,26 +218,22 @@ def build_wheels(
     pinned_floors: Mapping[str, str] | None = None,
     wave_crates: Mapping[str, Path] | None = None,
 ) -> dict[str, str]:
-    """Build *package*'s platform wheels into *dist* and audit any ``abi3`` wheels.
-
-    Raises:
-        Failed: When wheel planning/building, ``abi3audit``, or wheel validation
-            fails.
-    """
+    """Build *package*'s platform wheels into *dist* and audit any ``abi3`` wheels."""
+    pkg = _ci.as_package_shim(package, root)
     passes = python.plan_wheel_passes(
-        package,
+        pkg,
         root,
         abi3_min=PYO3_ABI3_MIN,
         abi3t_min=PYO3_ABI3T_MIN,
         one_host_wheel=one_host_wheel,
     )
     chosen_builder = (
-        _effective_wheel_builder(declared_wheel_builder(package), passes)
+        _effective_wheel_builder(declared_wheel_builder(pkg), passes)
         if builder is None
         else builder
     )
     with cargo_paths_aside(
-        package,
+        pkg,
         root,
         pinned_floors=pinned_floors,
         wave_crates=wave_crates,
@@ -235,8 +257,6 @@ def build_wheels(
                     ),
                 )
             )
-        # Never leak an editable venv PYO3_PYTHON into multi-interpreter wheel passes,
-        # nor deprecated CARGO_REGISTRY_INDEX after cargo_paths_aside reads it.
         env.pop("PYO3_PYTHON", None)
         env.pop("CARGO_REGISTRY_INDEX", None)
         env.pop("CARGO_REGISTRY_TOKEN", None)
@@ -254,7 +274,7 @@ def build_wheels(
             cibw_skip = "*-musllinux_*"
 
         last_env = python.run_wheel_passes(
-            package,
+            pkg,
             passes,
             dist,
             env=env,
@@ -262,15 +282,30 @@ def build_wheels(
             cibuildwheel=CIBUILDWHEEL,
             cibw_skip=cibw_skip,
             one_host_wheel=one_host_wheel,
-            pass_env_fn=partial(_maturin_pass_env, package),
+            pass_env_fn=partial(_maturin_pass_env, pkg),
         )
-    assert_wheels_valid(package, dist)
-    python.audit_stable_wheels(package, root, dist)
+    assert_wheels_valid(pkg, dist)
+    python.audit_stable_wheels(pkg, root, dist)
     return last_env
 
 
+def _run_uv_sdist(
+    package_dir: Path, dist: Path, env: dict[str, str]
+) -> tuple[int, str, str]:
+    ws_dir = Path(str(answer("workshop.workspace-dir")))
+    rel_cwd = package_dir.resolve().relative_to(ws_dir.resolve()).as_posix() or "."
+    res = exec_tool(
+        ExecRequest(
+            argv=("uv", "build", "--sdist", "--out-dir", str(dist)),
+            cwd=rel_cwd,
+            env=env,
+        )
+    )
+    return res.exit_code, res.stdout_text, res.stderr_text
+
+
 def build_dist(
-    package: Package,
+    package: Any,
     root: Path,
     *,
     epoch: int = 0,
@@ -278,10 +313,11 @@ def build_dist(
     wave_crates: Mapping[str, Path] | None = None,
 ) -> Path:
     """Build *package*'s platform wheels and `.tar.gz` sdist into a clean ``dist/``."""
-    dist = package.directory / "dist"
+    pkg = _ci.as_package_shim(package, root)
+    dist: Path = pkg.directory / "dist"
     shutil.rmtree(dist, ignore_errors=True)
     env = build_wheels(
-        package,
+        pkg,
         root,
         dist,
         epoch=epoch,
@@ -289,19 +325,17 @@ def build_dist(
         wave_crates=wave_crates,
     )
     with cargo_paths_aside(
-        package,
+        pkg,
         root,
         pinned_floors=pinned_floors,
         wave_crates=wave_crates,
     ) as overlay:
         sdist_env = {**env, **overlay.env}
-        with python.module_docs(package):
-            sdist = tools.uv.opts(
-                cwd=package.directory, env=sdist_env, nofail=True, recorded=False
-            )("build", "--sdist", "--out-dir", str(dist))
-    if sdist.code != 0:
+        with python.module_docs(pkg):
+            code, stdout, stderr = _run_uv_sdist(pkg.directory, dist, sdist_env)
+    if code != 0:
         fail(
-            f"uv build --sdist ({package.name}) exited {sdist.code}:\n"
-            f"{sdist.stdout[-4000:]}{sdist.stderr[-2000:]}"
+            f"uv build --sdist ({pkg.name}) exited {code}:\n"
+            f"{stdout[-4000:]}{stderr[-2000:]}"
         )
     return dist

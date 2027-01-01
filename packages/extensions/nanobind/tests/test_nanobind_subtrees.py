@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from extensions_nanobind_host import _bind_nanobind_sdk_host as _bind_nanobind_sdk_host
 from livery.extensions.nanobind import _ci
 from livery.extensions.python import _wheels
 from livery.footman import Failed

@@ -14,17 +14,20 @@ import shlex
 import sys
 import threading
 from collections import deque
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 
 import livery.footman as footman
 from livery.extensions.conan import _package
 from livery.footman import fail
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
-
-    from livery.workshop import Package, ToolReceipt
+from livery.workshop_sdk import (
+    ExecRequest,
+    PackageInfo,
+    SdkError,
+    answer,
+    exec_tool,
+)
 
 #: Where a Linux build container keeps the conan it installs for itself.
 CONTAINER_CONAN = "/opt/workshop-conan"
@@ -60,27 +63,41 @@ def conan_home_dir(environ: Mapping[str, str] | None = None) -> Path:
     return home
 
 
-def _receipted_env(held: Mapping[str, ToolReceipt], name: str, variable: str) -> str:
+def _rel_target_for(root: Path) -> str:
+    ws_dir = Path(str(answer("workshop.workspace-dir")))
+    return root.resolve().relative_to(ws_dir.resolve()).as_posix() or "."
+
+
+def _receipted_env(
+    held: Mapping[str, Mapping[str, Any]], name: str, variable: str
+) -> str:
     """The value *name*'s receipt records for *variable*, or empty."""
     receipt = held.get(name)
-    return receipt.env.get(variable, "") if receipt is not None else ""
+    if receipt is None:
+        return ""
+    env_map = receipt.get("env")
+    return str(env_map.get(variable, "")) if isinstance(env_map, Mapping) else ""
 
 
-def _receipted_path(held: Mapping[str, ToolReceipt], name: str) -> str:
+def _receipted_path(held: Mapping[str, Mapping[str, Any]], name: str) -> str:
     """The directory *name*'s receipt puts on PATH, or empty."""
     receipt = held.get(name)
-    return receipt.paths[0] if receipt is not None and receipt.paths else ""
+    if receipt is None:
+        return ""
+    paths = receipt.get("paths")
+    return str(paths[0]) if isinstance(paths, (list, tuple)) and paths else ""
 
 
-def _tool_receipts(root: Path) -> Mapping[str, ToolReceipt]:
-    """Read tool receipts from *root*, returning empty on corrupt state."""
-    from livery.toolroom import EnvError
-    from livery.workshop import tool_receipts
+def _tool_receipts(root: Path) -> Mapping[str, Mapping[str, Any]]:
+    """Read tool receipts from *root* via the bound SDK host, or empty."""
+    raw = answer("workshop.tool-receipts", _rel_target_for(root))
+    return raw if isinstance(raw, Mapping) else {}
 
-    try:
-        return tool_receipts(root)
-    except (EnvError, ValueError):
-        return {}
+
+def _try_deployed_tool(root: Path, tool_name: str) -> Path | None:
+    """Resolve deployed *tool_name* under *root* via the bound SDK host."""
+    raw = answer(f"workshop.tool-path:{tool_name}", _rel_target_for(root))
+    return Path(raw) if isinstance(raw, str) and raw else None
 
 
 def conan_tools(
@@ -97,8 +114,6 @@ def conan_tools(
     False (as for ``PkgConfigDeps`` consumers such as ``rust``), only
     ``conan`` is required.
     """
-    from livery.workshop import try_deployed_tool
-
     held = _tool_receipts(root)
     provider = (
         os.environ.get("CMAKE_CONAN_PROVIDER")
@@ -106,7 +121,7 @@ def conan_tools(
         if require_provider
         else ""
     )
-    conan_bin = try_deployed_tool(root, "conan")
+    conan_bin = _try_deployed_tool(root, "conan")
     conan = str(conan_bin.parent) if conan_bin is not None else ""
     checks = (
         (("the cmake-conan provider", provider), ("conan", conan))
@@ -128,22 +143,23 @@ def conan_tools(
 
 def conan_version(root: Path, conan: str) -> str:
     """The version of the conan a build uses: the receipt's, else the binary's own."""
-    from livery.workshop import tool_receipts
-
-    held = tool_receipts(root).get("conan")
-    if held is not None and held.version:
-        return held.version
+    held = _tool_receipts(root).get("conan")
+    if held is not None and held.get("version"):
+        return str(held["version"])
     why = "a Linux build container installs conan at the host's version"
     remedy = f"`{footman.prog()} sync` writes the receipt that names it"
+    exe = str(Path(conan) / "conan")
     try:
-        result = footman.run([str(Path(conan) / "conan"), "--version"], nofail=True)
-    except FileNotFoundError:
+        res = exec_tool(ExecRequest(argv=(exe, "--version")))
+    except SdkError:
         fail(f"no conan at {conan}, and {why}; {remedy}")
-    found = re.search(r"(\d+\.\d+\.\d+)", f"{result.stdout}{result.stderr}")
-    if result.code != 0 or found is None:
+    code = res.exit_code
+    combined = f"{res.stdout_text}{res.stderr_text}"
+    found = re.search(r"(\d+\.\d+\.\d+)", combined)
+    if code != 0 or found is None:
         fail(
             f"conan at {conan} names no version (`conan --version` exited"
-            f" {result.code}), and {why}; {remedy}"
+            f" {code}), and {why}; {remedy}"
         )
     return found.group(1)
 
@@ -166,7 +182,7 @@ def container_conan_wrapper(conan: str = f"{CONTAINER_CONAN}/bin/conan") -> str:
             f'{conan} "$@"',
             "code=$?",
             'if [ -d "$CONAN_HOME" ]; then',
-            '  chown -R "$(stat -c %u:%g "$CONAN_HOME")" "$CONAN_HOME"',
+            '  chown -R "$(stat -c %u:%g "$CONAN_HOME")" "$CONAN_HOME" || true',
             "fi",
             'exit "$code"',
             "",
@@ -200,7 +216,7 @@ def container_conan_install(version: str, *, uv: str = "uv") -> str:
         f" conan=={version} ninja;"
         " fi"
         ' && if [ -n "${UV_CACHE_DIR:-}" ] && [ -d "$UV_CACHE_DIR" ]; then'
-        ' chown -R "$(stat -c %u:%g "$UV_CACHE_DIR")" "$UV_CACHE_DIR"; fi'
+        ' chown -R "$(stat -c %u:%g "$UV_CACHE_DIR")" "$UV_CACHE_DIR" || true; fi'
         f" && ln -sf {CONTAINER_CONAN}/bin/ninja /usr/local/bin/ninja"
         f" && {write_script(CONTAINER_CONAN_COMMAND, container_conan_wrapper())}"
     )
@@ -226,6 +242,10 @@ def container_mounts(paths: Sequence[Path]) -> str:
     return " ".join(f"-v {path}:{path}" for path in kept)
 
 
+def _store_home_root() -> Path:
+    return Path(str(answer("workshop.store-home")))
+
+
 def cmake_conan_environment(
     root: Path,
     *,
@@ -233,9 +253,7 @@ def cmake_conan_environment(
     version_fn: Callable[[Path, str], str] | None = None,
 ) -> dict[str, str]:
     """Build the ``cmake-conan`` + container environment for a CMake consumer."""
-    from livery.workshop import store_home, try_deployed_tool
-
-    home = store_home()
+    home_root = _store_home_root()
     resolve_tools = conan_tools if tools_fn is None else tools_fn
     resolve_version = conan_version if version_fn is None else version_fn
     provider, conan, gap = resolve_tools(root)
@@ -251,10 +269,10 @@ def cmake_conan_environment(
     if sys.platform.startswith("linux"):
         uv_cache = _linux_uv_cache_dir()
         uv_cache.mkdir(parents=True, exist_ok=True)
-        uv_bin = try_deployed_tool(root, "uv")
+        uv_bin = _try_deployed_tool(root, "uv")
         mount_paths: tuple[Path, ...] = (
             root,
-            home.root,
+            home_root,
             conan_home,
             uv_cache,
             Path(provider).parent,
@@ -277,13 +295,15 @@ def cmake_conan_environment(
     return env
 
 
+def _discover_workspace_packages(root: Path) -> tuple[_package.ConanPackageView, ...]:
+    return _package._discover_packages_at(root)
+
+
 def _workspace_has_rust(root: Path) -> bool:
     """Return whether *root* is a workspace holding at least one ``rust`` member."""
     if not (root / "workshop.toml").is_file():
         return False
-    from livery.workshop import discover_packages, extension_set
-
-    return any("rust" in extension_set(pkg) for pkg in discover_packages(root))
+    return any("rust" in pkg.extensions for pkg in _discover_workspace_packages(root))
 
 
 def rust_build_env(root: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -409,7 +429,7 @@ def _match_shared_override(overrides: Mapping[str, bool], name: str) -> bool | N
 
 
 def _is_shared_rust_package(
-    pkg: Package,
+    pkg: _package.ConanPackageView,
     *,
     cli_overrides: Mapping[str, bool],
     other_recipes: Sequence[Path],
@@ -451,9 +471,7 @@ def check_rust_staticlib_closure(
         or not (package_dir / _package.RECIPE_FILE).is_file()
     ):
         return
-    from livery.workshop import discover_packages, extension_set
-
-    packages = discover_packages(root)
+    packages = _discover_workspace_packages(root)
     by_name = {pkg.name: pkg for pkg in packages}
     by_path = {pkg.path: pkg for pkg in packages}
     by_dir = {pkg.directory.resolve(): pkg for pkg in packages}
@@ -464,7 +482,7 @@ def check_rust_staticlib_closure(
     queue: deque[Path] = deque([resolved_target])
     visited_dirs: list[Path] = []
     seen_dirs: set[Path] = set()
-    closure: dict[str, Package] = {}
+    closure: dict[str, _package.ConanPackageView] = {}
     if target is not None:
         closure[target.name] = target
 
@@ -475,16 +493,16 @@ def check_rust_staticlib_closure(
         seen_dirs.add(cur_dir)
         visited_dirs.append(cur_dir)
         cur_pkg = by_dir.get(cur_dir)
-        next_pkgs: list[Package] = []
+        next_pkgs: list[_package.ConanPackageView] = []
         recipe = cur_dir / _package.RECIPE_FILE
         if recipe.is_file():
             for req_name in _package.conan_requirements(recipe):
                 if req_name in by_name:
                     next_pkgs.append(by_name[req_name])
         if cur_pkg is not None:
-            for edge in cur_pkg.depends:
-                if edge.kind != "test" and edge.path in by_path:
-                    next_pkgs.append(by_path[edge.path])
+            for dep_path, dep_kind in cur_pkg.depends:
+                if dep_kind != "test" and dep_path in by_path:
+                    next_pkgs.append(by_path[dep_path])
         for nxt in next_pkgs:
             closure[nxt.name] = nxt
             queue.append(nxt.directory)
@@ -493,7 +511,7 @@ def check_rust_staticlib_closure(
         (
             pkg
             for pkg in closure.values()
-            if "rust" in extension_set(pkg) and _package.is_conan_package(pkg)
+            if "rust" in pkg.extensions and _package.is_conan_package(pkg)
         ),
         key=lambda pkg: pkg.name,
     )
@@ -653,9 +671,7 @@ def verify_pkgconfig_outputs(conanfile: Path, output_dir: Path) -> None:
 
 def _ninja_available(root: Path, env: Mapping[str, str]) -> bool:
     del env
-    from livery.workshop import try_deployed_tool
-
-    return try_deployed_tool(root, "ninja") is not None
+    return _try_deployed_tool(root, "ninja") is not None
 
 
 #: Serializes concurrent ``conan install`` runs sharing ``CONAN_HOME`` and
@@ -731,3 +747,27 @@ def install_consumer(
         if "PkgConfigDeps" in generators and output_dir is not None:
             verify_pkgconfig_outputs(package_dir / _package.RECIPE_FILE, output_dir)
         return settings
+
+
+__all__ = [
+    "CONTAINER_CONAN",
+    "CONTAINER_CONAN_COMMAND",
+    "CONTAINER_WORKSPACE",
+    "PackageInfo",
+    "check_rust_staticlib_closure",
+    "cmake_conan_environment",
+    "conan_home_dir",
+    "conan_tools",
+    "conan_version",
+    "container_conan_install",
+    "container_conan_wrapper",
+    "container_mounts",
+    "container_workspace",
+    "derive_conan_settings",
+    "install_consumer",
+    "rust_build_env",
+    "rust_crt_mode",
+    "validate_rust_profile",
+    "verify_pkgconfig_outputs",
+    "write_script",
+]

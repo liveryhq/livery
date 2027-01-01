@@ -174,6 +174,16 @@ def forge_dry_run_fence(inv: Invocation, task_handle: object) -> Iterator[None]:
         yield
 
 
+@wrap_task
+def sdk_host_task_binding(inv: Invocation, task_handle: object) -> Iterator[None]:
+    """Bind a `WorkshopSdkHost` around Footman CLI tasks running in a workspace."""
+    from livery.workshop import _sdk_host
+
+    del inv
+    with _sdk_host.bind_for_cli_task(task_handle):
+        yield
+
+
 # The phase verbs, generated from the steps registered above: every
 # module that registers a step was imported first.
 _steps_module.generate_verbs()

@@ -5,28 +5,43 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from livery.extensions.astro import _answers
 from livery.workshop import ManifestIdentity, Package
+from livery.workshop._queries import (
+    GRAPH_MANIFEST_EDGES,
+    PACKAGE_DETECT,
+    PACKAGE_IDENTITY,
+    answer,
+)
+from livery.workshop_sdk import PackageInfo, bind_host
+from livery.workshop_sdk.testing import MemoryHost
 
 
-def test_astro_package_detect_and_identity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_astro_package_detect_and_identity(tmp_path: Path) -> None:
     root = tmp_path / "ws"
     pkg_dir = root / "packages" / "site"
     pkg_dir.mkdir(parents=True)
-    detect = _answers.package_detect(root)
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["astro"]\n')
+    detectors = answer(root, PACKAGE_DETECT)
+    detect = detectors["astro"]
+    direct_detect = _answers.package_detect(root)
     assert detect(pkg_dir) is False
+    assert direct_detect(pkg_dir) is False
+
+    (pkg_dir / "package.json").write_text("{bad", encoding="utf-8")
+    assert direct_detect(pkg_dir) is False
+    (pkg_dir / "package.json").write_text("[]", encoding="utf-8")
+    assert direct_detect(pkg_dir) is False
 
     (pkg_dir / "package.json").write_text(
         json.dumps({"name": "@acme/plain"}), encoding="utf-8"
     )
     assert detect(pkg_dir) is False
+    assert direct_detect(pkg_dir) is False
 
     (pkg_dir / "astro.config.mjs").write_text("export default {};\n", encoding="utf-8")
     assert detect(pkg_dir) is True
+    assert direct_detect(pkg_dir) is True
     (pkg_dir / "astro.config.mjs").unlink()
 
     (pkg_dir / "package.json").write_text(
@@ -42,33 +57,39 @@ def test_astro_package_detect_and_identity(
     )
     assert detect(pkg_dir) is True
 
-    pkg = Package(directory=pkg_dir, path="packages/site", name="", depends=())
-    assert _answers.package_identity(pkg) == ManifestIdentity(
+    pkg = Package(
+        directory=pkg_dir,
+        path="packages/site",
+        name="",
+        depends=(),
+        extensions=("astro",),
+    )
+    assert answer(pkg, PACKAGE_IDENTITY) == ManifestIdentity(
         name="@acme/site", description="Docs site", publish=False
     )
 
     (pkg_dir / "package.json").write_text("not json", encoding="utf-8")
-    assert _answers.package_identity(pkg) is None
+    assert answer(pkg, PACKAGE_IDENTITY) is None
 
     (pkg_dir / "package.json").write_text(json.dumps({"name": "  "}), encoding="utf-8")
-    assert _answers.package_identity(pkg) is None
+    assert answer(pkg, PACKAGE_IDENTITY) is None
 
-    # Detached missing manifest returns None cleanly.
-    detached = Package(
-        directory=tmp_path / "detached", path="packages/detached", name="", depends=()
+    # Sparse/VFS host path when package.json is served from MemoryHost.
+    mem = MemoryHost(
+        files={
+            "packages/site/package.json": json.dumps(
+                {"name": "@acme/sparse", "description": "Sparse"}
+            ).encode("utf-8")
+        }
     )
-    assert _answers.package_identity(detached) is None
-
-    # Sparse fallback path when package.json is not on disk.
-    (pkg_dir / "package.json").unlink()
-    monkeypatch.setattr(
-        _answers,
-        "_read_package_json",
-        lambda _r, _d: {"name": "@acme/sparse", "description": "Sparse"},
-    )
-    assert _answers.package_identity(pkg) == ManifestIdentity(
-        name="@acme/sparse", description="Sparse", publish=True
-    )
+    with bind_host(mem):
+        assert _answers.package_identity(
+            PackageInfo(path="packages/site", name="site", version="0.0.0")
+        ) == {
+            "name": "@acme/sparse",
+            "description": "Sparse",
+            "publish": True,
+        }
 
 
 def test_astro_manifest_edges_skips_empty_sibling_name(tmp_path: Path) -> None:
@@ -92,7 +113,14 @@ def test_astro_manifest_edges_skips_empty_sibling_name(tmp_path: Path) -> None:
         path="packages/missing",
         name="",
         depends=(),
+        extensions=("astro",),
     )
-    assert _answers.manifest_edges(missing) == ()
-    pkg = Package(directory=site, path="packages/site", name="@acme/site", depends=())
-    assert _answers.manifest_edges(pkg) == ()
+    assert answer(missing, GRAPH_MANIFEST_EDGES) == ()
+    pkg = Package(
+        directory=site,
+        path="packages/site",
+        name="@acme/site",
+        depends=(),
+        extensions=("astro",),
+    )
+    assert answer(pkg, GRAPH_MANIFEST_EDGES) == ()

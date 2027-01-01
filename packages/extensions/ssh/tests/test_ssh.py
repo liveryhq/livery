@@ -37,7 +37,6 @@ from livery.extensions.ssh import _tasks as tasks_mod
 from livery.footman import Failed
 from livery.footman import _registry as registry
 from livery.workshop import (
-    ResolvedDestination,
     deploy_destinations,
     resolve_destinations,
 )
@@ -1147,32 +1146,31 @@ def test_entry_cli_tasks_and_deploy_destination_seam(
     assert "(atomic)" in out and "(in-place)" in out
 
     # deploy_destination seam: happy path, skipped path, unsupported provider refusal.
+    from livery.workshop_sdk import DeployTarget
+
     _mount(root)
     by_name = {item.name: item for item in resolve_destinations(root)}
+    sdk_docs = DeployTarget(
+        name=by_name["docs"].name,
+        provider=by_name["docs"].effective_provider,
+        path=by_name["docs"].path,
+    )
     dest_res = entry_mod.deploy_destination(
-        root,
-        by_name["docs"],
+        sdk_docs,
+        root=root,
         environ={"SSH_DEPLOY_KEY": _FAKE_PEM_B64},
         ssh_bin=ssh_exe,
     )
-    assert dest_res.provider == "ssh"
-    assert dest_res.destination == "ssh://deploy@docs.example.com:22/srv/docs/demo"
-    assert dest_res.files_written == 1
+    assert dest_res.url == "ssh://deploy@docs.example.com:22/srv/docs/demo"
+    assert dest_res.uploaded == 1
 
     # Calling deploy_destination when [ssh] enabled = false returns skipped.
-    skipped_res = entry_mod.deploy_destination(off_ws, by_name["docs"], dry_run=True)
-    assert skipped_res.mode == "skipped"
+    skipped_res = entry_mod.deploy_destination(sdk_docs, root=off_ws, dry_run=True)
+    assert skipped_res.message.startswith("skipped:")
 
-    wrong_target = ResolvedDestination(
-        name="docs",
-        kind="site",
-        path="site",
-        declared_provider="other",
-        effective_provider="other",
-        mode="normal",
-    )
+    wrong_target = DeployTarget(name="docs", provider="other", path="site")
     with pytest.raises(Failed, match="unsupported SSH destination provider"):
-        entry_mod.deploy_destination(root, wrong_target)
+        entry_mod.deploy_destination(wrong_target, root=root)
 
     # fm deploy (`deploy_destinations`) dispatches to provider = "ssh" dry-run cleanly.
     (fm_res,) = deploy_destinations(root, target="docs", dry_run=True)

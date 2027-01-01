@@ -1934,6 +1934,34 @@ doc = "guard expression over contract, step_options and step_enabled; when false
 types = ["str"]
 doc = "guard expression over contract, step_options and step_enabled; when false, this table's requires are omitted"
 
+[contract.extension.capabilities]
+types = ["table"]
+doc = "declared state-store and execution capabilities gating host read_series, write_series, and exec calls"
+
+[contract.extension.capabilities.binaries]
+types = ["strs"]
+doc = "extra executable basenames inside declared tools that this extension invokes via exec"
+
+[contract.extension.capabilities.store-read]
+types = ["strs"]
+doc = "state-store series names this extension is permitted to read via read_series"
+
+[contract.extension.capabilities.store-write]
+types = ["strs"]
+doc = "state-store series names this extension is permitted to write via write_series"
+
+[contract.extension.ecosystem]
+types = ["table"]
+doc = "single guest ecosystem_action entrypoint and declared ecosystem actions"
+
+[contract.extension.ecosystem.action]
+types = ["str"]
+doc = "guest function module:function taking ActionRequest and returning ActionResult"
+
+[contract.extension.ecosystem.actions]
+types = ["strs"]
+doc = "ecosystem action verbs handled by action (such as release-notes, requirement.write, test-requirement.write, registry.versions, publish.isolated, cache.prepare, cache.prune, lockfile.sync, lockfile.affected)"
+
 [contract.extension.presets]
 types = ["table"]
 doc = "the package presets the extension declares, each the verb fm new.package.<preset> <name> that creates a package from it by writing its contract and syncing, offered while the workspace's installed set holds the extension"

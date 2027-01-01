@@ -13,6 +13,7 @@ from typing import cast
 
 import pytest
 
+from extensions_conan_host import _bind_conan_sdk_host as _bind_conan_sdk_host
 from extensions_conan_workspace import Said, seed_into, skip_unless_installed
 from livery.extensions.conan import _package as _conan
 from livery.footman import Failed
@@ -837,23 +838,29 @@ def test_login_env_uses_ci_job_token_user_and_registry_passes_login(
 def test_isolated_conan_publisher_covers_all_routes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cover ConanIsolatedPublisher factory, validation, setup, probes, and upload."""
-    import livery.tools as tools
+    """Cover Conan [ecosystem] isolated publisher validation, setup, and upload."""
     from livery.extensions.conan import _publish
+    from livery.workshop._queries import ISOLATED_PUBLISH as ISOLATED_PUBLISHER
+    from livery.workshop._queries import answer
     from livery.workshop._release_store import CompositeRegistry, ReleaseRegistry
+    from livery.workshop._sdk_host import _SdkRegistryAdapter
+    from livery.workshop_sdk import ActionRequest
 
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["conan"]\n')
     consumer = _package(tmp_path / "packages" / "app", "acme-app", "cmake", "conan")
     (consumer.directory / "conanfile.py").write_text(
         'class C:\n    requires = ("acme-lib/[>=0.1.0]",)\n', encoding="utf-8"
     )
     assert _publish.isolated_publisher(consumer) is None
+    assert answer(consumer, ISOLATED_PUBLISHER) is None
 
     lib = _package(tmp_path / "packages" / "lib", "acme-lib", "cmake", "conan")
     (lib.directory / "conanfile.py").write_text(
         'class L:\n    name = "acme-lib"\n    version = "0.1.0"\n',
         encoding="utf-8",
     )
-    pub = _publish.isolated_publisher(lib)
+    assert _publish.isolated_publisher(lib) == {"ecosystem": "conan"}
+    pub = answer(lib, ISOLATED_PUBLISHER)
     assert pub is not None
     assert pub.ecosystem == "conan"
     assert pub.is_publishable(lib) is True
@@ -876,20 +883,20 @@ def test_isolated_conan_publisher_covers_all_routes(
     )
 
     # Empty targets fail loudly.
-    with pytest.raises(_FAILURES, match="no Conan registry target configured"):
+    with pytest.raises(_FAILURES, match="no conan registry target configured"):
         pub.registry_for(tmp_path, lib, ())
 
     # _ensure_isolated_conan sets temp CONAN_HOME and materialises missing conan.
     monkeypatch.delenv("CONAN_HOME", raising=False)
-    monkeypatch.setattr(tools.Tool, "is_live", classmethod(lambda _cls, _t: True))
-    monkeypatch.setattr("livery.workshop.try_deployed_tool", lambda _r, _n: None)
+    monkeypatch.setattr("livery.workshop._tools.try_deployed_tool", lambda *_a: None)
     materialised: list[tuple[Path, tuple[str, ...]]] = []
 
     def _fake_materialise(root: Path, names: tuple[str, ...]) -> tuple[object, ...]:
         materialised.append((root, names))
         return ()
 
-    monkeypatch.setattr("livery.workshop.materialise", _fake_materialise)
+    monkeypatch.setattr("livery.workshop._tools.materialise", _fake_materialise)
+    monkeypatch.setattr(_conan, "_conan", lambda *_a, **_k: Said(stdout="{}"))
     release_target = RegistryTarget(kind="conan", url="fake://acme/ws", releases=True)
     remote_target = RegistryTarget(
         kind="conan",
@@ -901,20 +908,22 @@ def test_isolated_conan_publisher_covers_all_routes(
     assert isinstance(
         pub.registry_for(tmp_path, lib, (release_target,)), ReleaseRegistry
     )
-    assert isinstance(
-        pub.registry_for(tmp_path, lib, (local_target,)), _conan.ConanRegistry
-    )
+    local_probe = pub.registry_for(tmp_path, lib, (local_target,))
+    assert isinstance(local_probe, _SdkRegistryAdapter)
+    assert local_probe.versions("acme-lib") == ()
     assert materialised == []
     combo = pub.registry_for(tmp_path, lib, (release_target, remote_target))
     assert isinstance(combo, CompositeRegistry)
+    remote_probe = pub.registry_for(tmp_path, lib, (remote_target,))
+    assert remote_probe.versions("acme-lib") == ()
     assert materialised == [(tmp_path, ("conan",))]
     assert "livery-t1-conan-" in os.environ["CONAN_HOME"]
     # Calling again with CONAN_HOME already set and conan deployed keeps both.
     saved_home = os.environ["CONAN_HOME"]
     monkeypatch.setattr(
-        "livery.workshop.try_deployed_tool", lambda _r, _n: tmp_path / "conan"
+        "livery.workshop._tools.try_deployed_tool", lambda *_a: tmp_path / "conan"
     )
-    pub.registry_for(tmp_path, lib, (remote_target,))
+    assert remote_probe.versions("acme-lib") == ()
     assert os.environ["CONAN_HOME"] == saved_home
     assert materialised == [(tmp_path, ("conan",))]
 
@@ -932,16 +941,24 @@ def test_isolated_conan_publisher_covers_all_routes(
     uploaded: list[tuple[str, bool]] = []
 
     def _fake_publish_artifact(
-        _p: Package,
+        _p: object,
         _r: Path,
         *,
         version: str,
-        target: RegistryTarget,
+        target: object,
         prebuilt: bool = False,
     ) -> bool:
-        uploaded.append((target.url, prebuilt))
+        uploaded.append((str(getattr(target, "url", "")), prebuilt))
         return version == "0.1.0"
 
     monkeypatch.setattr(_conan, "publish_artifact", _fake_publish_artifact)
     assert pub.upload(lib, tmp_path, version="0.1.0", target=remote_target) is True
     assert uploaded == [(f"{_REMOTE}/upload", True)]
+    unknown = _publish.ecosystem_action(ActionRequest(action="unknown.verb"))
+    assert not unknown.ok
+    ro = _publish.ecosystem_action(
+        ActionRequest(action="publish.upload", payload={"target": {"read_only": True}})
+    )
+    assert ro.ok and ro.data == {"uploaded": False}
+    monkeypatch.setenv("TOOLROOM_HOST", "linux-x64")
+    assert _conan._host_key() == "linux-x64"

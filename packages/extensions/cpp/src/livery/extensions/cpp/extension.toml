@@ -22,9 +22,18 @@ source = ["src/**", "include/**"]
 [queries]
 module-roots = "livery.extensions.cpp._language:module_roots"
 public-modules = "livery.extensions.cpp._language:public_modules"
-"graph.part-rules" = "livery.extensions.cpp._language:part_rules"
-"graph.piece-digesters" = "livery.extensions.cpp._language:piece_digesters"
-"package.detect" = "livery.extensions.cpp._language:package_detect"
+
+[queries."graph.part-rules"]
+value = [
+    { part = "tests", directories = ["tests"], precedence = 25 },
+    { part = "interface", directories = ["include"], patterns = ["src/**/*.h", "src/**/*.hh", "src/**/*.hpp", "src/**/*.hxx", "src/**/*.cuh", "src/**/*.inl", "src/**/*.ipp", "*.h", "*.hh", "*.hpp", "*.hxx", "*.cuh", "*.inl", "*.ipp"], precedence = 15 },
+]
+
+[queries."graph.piece-digesters"]
+value = { ".c" = "c-source", ".cc" = "c-source", ".cpp" = "c-source", ".cxx" = "c-source", ".cu" = "c-source", ".h" = "c-header", ".hh" = "c-header", ".hpp" = "c-header", ".hxx" = "c-header", ".cuh" = "c-header", ".inl" = "c-header", ".ipp" = "c-header" }
+
+[queries."package.detect"]
+value = { all-files = ["CMakeLists.txt"], none-files = ["pyproject.toml", "Cargo.toml"] }
 
 # Compiler resource-dir and macOS SDK arguments standalone clang tools
 # (such as clang-tidy) require on this host; None when no host compiler

@@ -221,3 +221,114 @@ def test_an_extension_imports_its_own_modules_and_one_it_requires(
 
 def test_no_member_imports_an_extension_it_may_not() -> None:
     assert scan(ROOT) == []
+
+
+CONFIG_ONLY_EXTENSIONS: tuple[str, ...] = (
+    "basedpyright",
+    "clang-format",
+    "clang-tidy",
+    "clippy",
+    "launchers",
+    "mypy",
+    "pages",
+    "pyrefly",
+    "ruff",
+    "rumdl",
+    "rustfmt",
+    "ty",
+    "typos",
+)
+
+PHASE_5_SDK_EXTENSIONS: tuple[str, ...] = (
+    "agents",
+    "astro",
+    "changelog",
+    "cloudflare",
+    "cmake",
+    "conan",
+    "cpp",
+    "kani",
+    "lfs",
+    "maturin",
+    "mkdocstrings",
+    "nanobind",
+    "nextest",
+    "observatory",
+    "scikit-build-core",
+    "ssh",
+)
+
+DECOUPLED_EXTENSIONS: tuple[str, ...] = (
+    *CONFIG_ONLY_EXTENSIONS,
+    *PHASE_5_SDK_EXTENSIONS,
+)
+
+
+def _req_dist_name(requirement: str) -> str:
+    head = requirement.strip()
+    for sep in (">=", "<=", "==", "!=", "~=", ">", "<", ";", "[", " ", "@"):
+        if sep in head:
+            head = head.split(sep, 1)[0].strip()
+    return head.lower().replace("_", "-")
+
+
+def test_twenty_nine_extensions_have_zero_workshop_runtime_deps_or_imports() -> None:
+    """Pin that 29 of 37 extensions decouple completely from livery-workshop."""
+    assert len(CONFIG_ONLY_EXTENSIONS) == 13
+    assert len(PHASE_5_SDK_EXTENSIONS) == 16
+    assert len(set(DECOUPLED_EXTENSIONS)) == 29
+
+    problems: list[str] = []
+    for ext in DECOUPLED_EXTENSIONS:
+        pkg_dir = ROOT / "packages" / "extensions" / ext
+        pyproject = tomllib.loads(
+            (pkg_dir / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        runtime_deps = pyproject.get("project", {}).get("dependencies", [])
+        for req in runtime_deps:
+            dist_name = _req_dist_name(str(req))
+            if dist_name == "livery-workshop":
+                problems.append(
+                    f"packages/extensions/{ext}/pyproject.toml: runtime dependency"
+                    f" on livery-workshop ({req!r})"
+                )
+            if ext in CONFIG_ONLY_EXTENSIONS and dist_name == "livery-workshop-sdk":
+                problems.append(
+                    f"packages/extensions/{ext}/pyproject.toml: config-only"
+                    f" extension must not depend on livery-workshop-sdk ({req!r})"
+                )
+
+        ws_toml = pkg_dir / "workshop.toml"
+        if ws_toml.is_file():
+            ws_data = tomllib.loads(ws_toml.read_text(encoding="utf-8"))
+            for edge in ws_data.get("depends", ()):
+                if (
+                    isinstance(edge, dict)
+                    and edge.get("path") == "packages/workshop"
+                    and edge.get("kind", "runtime") == "runtime"
+                ):
+                    problems.append(
+                        f"packages/extensions/{ext}/workshop.toml: runtime"
+                        " [[depends]] edge to packages/workshop"
+                    )
+
+        src_dir = pkg_dir / "src"
+        if src_dir.is_dir():
+            for py_file in sorted(src_dir.rglob("*.py")):
+                rel = py_file.relative_to(ROOT).as_posix()
+                tree = ast.parse(
+                    py_file.read_text(encoding="utf-8"), filename=str(py_file)
+                )
+                for imported_mod, lineno in _imported(tree):
+                    if imported_mod == "livery.workshop" or imported_mod.startswith(
+                        "livery.workshop."
+                    ):
+                        problems.append(
+                            f"{rel}:{lineno}: imports {imported_mod!r} under src/"
+                        )
+                    if imported_mod == "tomllib" or imported_mod.startswith("tomllib."):
+                        problems.append(
+                            f"{rel}:{lineno}: imports stdlib tomllib under src/"
+                        )
+
+    assert problems == []

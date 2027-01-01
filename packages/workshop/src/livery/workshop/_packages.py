@@ -1205,6 +1205,24 @@ _ACTIVE_SPARSE_INDEX: ContextVar[frozenset[str] | None] = ContextVar(
 )
 
 
+@contextlib.contextmanager
+def _sparse_index_cache(root: Path) -> Generator[None]:
+    """Read *root*'s git index once for the duration of this scope.
+
+    Inside a sparse checkout each unmaterialized package file is looked up
+    in the index, so without this a check over every package reads the whole
+    index once per package. Outside a sparse checkout nothing is read.
+    """
+    if _ACTIVE_SPARSE_INDEX.get() is not None or not is_sparse_checkout(root):
+        yield
+        return
+    token = _ACTIVE_SPARSE_INDEX.set(sparse_index_paths(root))
+    try:
+        yield
+    finally:
+        _ACTIVE_SPARSE_INDEX.reset(token)
+
+
 def _active_detector_extensions(root: Path) -> tuple[str, ...]:
     """Active root extensions, plus installed Tier-1 extensions when unjudged."""
     from livery.workshop._contract import _UNJUDGED  # pyright: ignore[reportPrivateUsage]
@@ -1984,40 +2002,57 @@ def _package_cache_key(root: Path) -> _PackageCacheKey:
     return (root.resolve(), _extensions.installed_declaration, _extensions.declaration)
 
 
-_ACTIVE_RAW_PACKAGES: ContextVar[dict[_PackageCacheKey, tuple[Package, ...]] | None] = (
-    ContextVar("_ACTIVE_RAW_PACKAGES", default=None)
+class _PackageMemo(dict[_PackageCacheKey, tuple["Package", ...]]):
+    """Packages discovered inside one memo scope, answering only while it is open.
+
+    A context copied inside the scope outlives it, and would otherwise keep
+    answering with the packages the workspace had then.
+    """
+
+    closed: bool = False
+
+
+_ACTIVE_RAW_PACKAGES: ContextVar[_PackageMemo | None] = ContextVar(
+    "_ACTIVE_RAW_PACKAGES", default=None
 )
-_ACTIVE_DISCOVERED_PACKAGES: ContextVar[
-    dict[_PackageCacheKey, tuple[Package, ...]] | None
-] = ContextVar("_ACTIVE_DISCOVERED_PACKAGES", default=None)
+_ACTIVE_DISCOVERED_PACKAGES: ContextVar[_PackageMemo | None] = ContextVar(
+    "_ACTIVE_DISCOVERED_PACKAGES", default=None
+)
+
+
+def _open_memo(active: ContextVar[_PackageMemo | None]) -> _PackageMemo | None:
+    """The memo *active* holds, or ``None`` when its scope has ended."""
+    memo = active.get()
+    return None if memo is None or memo.closed else memo
+
+
+@contextlib.contextmanager
+def _package_memo(active: ContextVar[_PackageMemo | None]) -> Generator[None]:
+    """Hold one memo in *active* for this scope, reusing an open one."""
+    if _open_memo(active) is not None:
+        yield
+        return
+    memo = _PackageMemo()
+    token = active.set(memo)
+    try:
+        yield
+    finally:
+        memo.closed = True
+        active.reset(token)
 
 
 @contextlib.contextmanager
 def raw_packages_cache() -> Generator[None]:
     """Memoize `raw_packages` per workspace root for the duration of this scope."""
-    if _ACTIVE_RAW_PACKAGES.get() is not None:
+    with _package_memo(_ACTIVE_RAW_PACKAGES):
         yield
-        return
-    token = _ACTIVE_RAW_PACKAGES.set({})
-    try:
-        yield
-    finally:
-        _ACTIVE_RAW_PACKAGES.reset(token)
 
 
 @contextlib.contextmanager
 def discover_packages_cache() -> Generator[None]:
     """Memoize `discover_packages` and `raw_packages` for the duration of this scope."""
-    if _ACTIVE_DISCOVERED_PACKAGES.get() is not None:
-        with raw_packages_cache():
-            yield
-        return
-    token = _ACTIVE_DISCOVERED_PACKAGES.set({})
-    try:
-        with raw_packages_cache():
-            yield
-    finally:
-        _ACTIVE_DISCOVERED_PACKAGES.reset(token)
+    with _package_memo(_ACTIVE_DISCOVERED_PACKAGES), raw_packages_cache():
+        yield
 
 
 def _derive_package_extensions(
@@ -2180,7 +2215,7 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
     from livery.workshop._extensions import root_set, ships_declaration
 
     cache_key = _package_cache_key(root)
-    active = _ACTIVE_RAW_PACKAGES.get()
+    active = _open_memo(_ACTIVE_RAW_PACKAGES)
     if active is not None and cache_key in active:
         return active[cache_key]
 
@@ -2425,7 +2460,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
     from livery.workshop._queries import GRAPH_MANIFEST_EDGES, answer
 
     cache_key = _package_cache_key(root)
-    active = _ACTIVE_DISCOVERED_PACKAGES.get()
+    active = _open_memo(_ACTIVE_DISCOVERED_PACKAGES)
     if active is not None and cache_key in active:
         return active[cache_key]
 
@@ -2729,7 +2764,7 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     from livery.workshop._composition import extension_set
     from livery.workshop._contract import contract_eval_cache
 
-    with contract_eval_cache(), raw_packages_cache():
+    with contract_eval_cache(), raw_packages_cache(), _sparse_index_cache(root):
         by_path = {package.path: package for package in packages}
         names_by_path = {package.path: package.name for package in packages}
         problems: list[str] = []
@@ -2851,6 +2886,17 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                         f" {edge.path} holds {held})"
                     )
             for edge in package.depends:
+                if package.path == "packages/workshop-sdk" and edge.kind in (
+                    "runtime",
+                    "build",
+                    "tool",
+                ):
+                    problems.append(
+                        f"{package.path}: declares a {edge.kind} edge on {edge.path};"
+                        " livery-workshop-sdk is zero-dependency downward-only and"
+                        " cannot depend on workspace siblings"
+                    )
+                    continue
                 if edge.path not in by_path:
                     continue
                 violation = forbidden_import_match(package.path, edge.path, subtrees)
@@ -3500,32 +3546,49 @@ def _sibling_references(context: RuleContext) -> list[str]:
     return problems
 
 
-#: The base's own import path, and the namespace extensions live under.
+#: The base's own import path, the guest SDK's, and the namespace extensions live under.
 BASE_MODULE = "livery.workshop"
+SDK_MODULE = "livery.workshop_sdk"
 EXTENSIONS_NAMESPACE = "livery.extensions"
 
 
 def extension_imports_in_the_base(sources: Iterable[SourceReferences]) -> list[str]:
-    """Each base module that imports an extension, with the extension named.
+    """Each base or SDK module that violates downward-only layering.
 
     The base (``livery.workshop``) imports no extension under
     ``livery.extensions``: what an extension needs of the base it takes through
     the base's seams, and the base reaches an extension only through the
-    registries the extension fills at mount. *sources* are records of the
-    ``references`` answers; a module that runs without the name it imports
-    is left alone, and one importing it lazily or for a type checker is
-    judged.
+    registries the extension fills at mount. The guest SDK
+    (``livery.workshop_sdk``) is stdlib-only and downward-only: it imports
+    nothing under ``livery.*`` outside ``livery.workshop_sdk``. *sources* are
+    records of the ``references`` answers; a module that runs without the name
+    it imports is left alone, and one importing it lazily or for a type checker
+    is judged.
     """
     problems: list[str] = []
     for source in sources:
-        if not source.module.startswith(BASE_MODULE + "."):
+        is_sdk = source.module == SDK_MODULE or source.module.startswith(
+            SDK_MODULE + "."
+        )
+        is_base = source.module.startswith(BASE_MODULE + ".")
+        if not is_base and not is_sdk:
             continue
         for reference in source.references:
             imported = reference.name
             if reference.optional:
                 continue
-            if imported == EXTENSIONS_NAMESPACE or imported.startswith(
-                EXTENSIONS_NAMESPACE + "."
+            if is_sdk and (imported == "livery" or imported.startswith("livery.")):
+                if imported != SDK_MODULE and not imported.startswith(SDK_MODULE + "."):
+                    problems.append(
+                        f"{source.path}: livery.workshop_sdk imports {imported};"
+                        " the guest SDK is stdlib-only downward-only and never"
+                        " imports livery.workshop, livery.extensions, or sibling"
+                        " livery packages"
+                    )
+                continue
+            if is_base and (
+                imported == EXTENSIONS_NAMESPACE
+                or imported.startswith(EXTENSIONS_NAMESPACE + ".")
             ):
                 problems.append(
                     f"{source.path}: the base imports the extension {imported}; the"

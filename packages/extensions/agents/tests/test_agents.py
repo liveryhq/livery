@@ -513,10 +513,10 @@ def test_post_edit_is_best_effort_and_fixes_only_a_file_that_exists(
 ) -> None:
     calls: list[tuple[tuple[str, ...], bool]] = []
 
-    def fixing(paths: tuple[str, ...], *, safe: bool = True) -> None:
-        calls.append((paths, safe))
+    def fixing(path: str) -> None:
+        calls.append(((path,), True))
 
-    monkeypatch.setattr(livery.workshop, "fix_files", fixing, raising=False)
+    monkeypatch.setattr(_tasks, "_fix_edited_file", fixing)
     # A missing file is a silent no-op.
     assert (
         post_edit(_event(tool_input=ToolInput(file_path=str(tmp_path / "gone.py"))))
@@ -550,10 +550,10 @@ def test_post_edit_is_best_effort_and_fixes_only_a_file_that_exists(
     assert calls == []
 
     # A fixer that fails never blocks the edit, and says nothing.
-    def broken(paths: tuple[str, ...], *, safe: bool = True) -> None:
-        raise RuntimeError(f"{paths} {safe}")
+    def broken(path: str) -> None:
+        raise RuntimeError(path)
 
-    monkeypatch.setattr(livery.workshop, "fix_files", broken, raising=False)
+    monkeypatch.setattr(_tasks, "_fix_edited_file", broken)
     post_edit(_event(tool_input=ToolInput(file_path=str(victim))))
     assert capsys.readouterr().out == ""
 
@@ -997,3 +997,42 @@ def test_the_transcript_reader_takes_each_shape_the_harness_writes(
     transcript = tmp_path / "t.jsonl"
     transcript.write_text("\n".join(json.dumps(line) for line in lines))
     assert _last_bash_result(transcript) == "FAIL check (0.1s)"
+
+
+def test_agents_table_refusals_and_fix_edited_file_host_binding(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop_sdk import bind_host
+    from livery.workshop_sdk.testing import MemoryHost
+
+    bad_toml = tmp_path / "bad_toml"
+    bad_toml.mkdir()
+    (bad_toml / "workshop.toml").write_text("agents = [\n", encoding="utf-8")
+    with pytest.raises(_FAILURES):
+        _agent.enabled_agents(bad_toml)
+
+    non_tbl = tmp_path / "non_tbl"
+    non_tbl.mkdir()
+    (non_tbl / "workshop.toml").write_text(
+        'agents = "nope"\n[workspace]\nextensions = ["agents"]\n', encoding="utf-8"
+    )
+    with pytest.raises(_FAILURES, match="agents: expected a table"):
+        _agent.enabled_agents(non_tbl)
+
+    bad_key = _workspace(tmp_path / "bad_key", extra="[agents]\nunknown = 1\n")
+    with pytest.raises(_FAILURES, match="has no key 'unknown'"):
+        _agent.enabled_agents(bad_key)
+
+    target_file = tmp_path / "ws_fix" / "pkg" / "mod.py"
+    target_file.parent.mkdir(parents=True)
+    target_file.write_text("x = 1\n", encoding="utf-8")
+    # Unbound is a no-op; bound dispatches workshop.fix-files with relative path.
+    _tasks._fix_edited_file(str(target_file))
+    mem = MemoryHost(
+        answers={
+            ("workshop.workspace-dir", "."): str(tmp_path / "ws_fix"),
+            ("workshop.fix-files", "pkg/mod.py"): True,
+        }
+    )
+    with bind_host(mem):
+        _tasks._fix_edited_file(str(target_file))

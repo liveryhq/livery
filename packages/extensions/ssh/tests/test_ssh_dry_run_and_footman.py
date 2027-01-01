@@ -115,3 +115,17 @@ def test_ssh_run_subprocess_footman_dry_run_error_and_fallback_paths(
     # When livery.footman is absent from sys.modules (Tier-1 isolated), returns None.
     monkeypatch.delitem(sys.modules, "livery.footman", raising=False)
     assert _active_footman_run() is None
+
+
+def test_ssh_read_config_invalid_toml_and_workspace_root(tmp_path: Path) -> None:
+    from livery.extensions.ssh._contract import read_ssh_config
+    from livery.extensions.ssh._tasks import workspace_root
+    from livery.footman import Failed
+
+    assert workspace_root(tmp_path) is None
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text("broken = [toml\n", encoding="utf-8")
+    assert workspace_root(ws) == ws
+    with pytest.raises(Failed):
+        read_ssh_config(ws)

@@ -11,12 +11,24 @@ from typing import Any
 
 import pytest
 
-import livery.footman as footman
 from livery.extensions.astro import _answers, _links, _node, _steps
-from livery.footman import Failed, Result
+from livery.footman import Failed
 from livery.workshop import Package, PhaseContext
+from livery.workshop._sdk_host import (
+    WorkshopSdkHost,
+    bind_workshop_host,
+    invoke_step_body,
+)
 from livery.workshop._steps import StepRecord, restore, snapshot, steps_by_name
 from livery.workshop.testing import CLAUSES, Clause, Subject
+from livery.workshop_sdk import (
+    ExecRequest,
+    ExecResult,
+    PackageInfo,
+    StepInput,
+    bind_host,
+)
+from livery.workshop_sdk.testing import MemoryHost
 
 CONTRACT = """\
 [workspace]
@@ -152,12 +164,14 @@ def test_astro_conforms(clause: Clause, registered: tuple[StepRecord, ...]) -> N
 
 
 def test_resolve_node_refuses_when_node_is_missing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(_node, "workspace_root", lambda: None)
     with pytest.raises(Failed, match="node"):
         _node.resolve_node()
-    with pytest.raises(Failed, match="node"):
+    with (
+        bind_workshop_host(tmp_path, extension="astro"),
+        pytest.raises(Failed, match="node"),
+    ):
         _node.resolve_node(tmp_path)
 
 
@@ -191,9 +205,12 @@ def test_build_refuses_when_dist_directory_not_produced(
     _install_fake_astro(pkg)
     node = _install_fake_node(tmp_path)
     monkeypatch.setattr(_node, "resolve_node", lambda _root=None: node)
-    monkeypatch.setattr(footman, "run", lambda *_a, **_kw: Result(0))
-    with pytest.raises(Failed, match="produced no dist/"):
+    host = MemoryHost(exec_handler=lambda _req: ExecResult(0))
+    with bind_host(host), pytest.raises(Failed, match="produced no dist/"):
         _node.build_package(pkg, ())
+    err_host = MemoryHost(exec_handler=lambda _req: ExecResult(2, stderr=b"boom"))
+    with bind_host(err_host), pytest.raises(Failed, match="exited 2"):
+        _node.typecheck_package(pkg, ())
 
 
 def test_run_refuses_unknown_executable(tmp_path: Path) -> None:
@@ -244,9 +261,11 @@ def test_lint_links_step_fails_on_broken_links(tmp_path: Path) -> None:
     dist = pkg.directory / "dist"
     dist.mkdir()
     (dist / "index.html").write_text('<a href="/gone">gone</a>', encoding="utf-8")
-    ctx = PhaseContext(root=tmp_path, package=pkg)
-    with pytest.raises(Failed, match="broken links in built Astro site"):
-        _steps.lint_links(ctx)
+    with (
+        bind_workshop_host(tmp_path, extension="astro"),
+        pytest.raises(Failed, match="broken links in built Astro site"),
+    ):
+        _steps.lint_links(StepInput(target=pkg.path))
 
 
 # ---------------------------------------------------------------------------
@@ -265,38 +284,39 @@ def test_sync_is_idempotent_and_reruns_on_lock_change(
 
     calls: list[list[str]] = []
 
-    def fake_run(argv: list[str], **_kw: Any) -> Result:
-        calls.append(argv)
+    def fake_exec(req: ExecRequest) -> ExecResult:
+        calls.append(list(req.argv))
         _install_fake_astro(pkg)
-        return Result(0)
+        return ExecResult(0)
 
-    monkeypatch.setattr(footman, "run", fake_run)
+    with bind_host(MemoryHost(exec_handler=fake_exec)):
+        # First sync runs npm ci and records the lock digest.
+        assert _node.sync_package(pkg, tmp_path) is True
+        assert len(calls) == 1
+        assert calls[0][0] == str(node)
+        assert calls[0][2:] == ["ci", "--no-audit", "--no-fund"]
 
-    # First sync runs npm ci and records the lock digest.
-    assert _node.sync_package(pkg, tmp_path) is True
-    assert len(calls) == 1
-    assert calls[0][0] == str(node)
-    assert calls[0][2:] == ["ci", "--no-audit", "--no-fund"]
+        # Second sync with unchanged lockfile is a no-op.
+        assert _node.sync_package(pkg, tmp_path) is False
+        assert len(calls) == 1
 
-    # Second sync with unchanged lockfile is a no-op.
-    assert _node.sync_package(pkg, tmp_path) is False
-    assert len(calls) == 1
-
-    # Changing the lockfile triggers npm ci again.
-    lock.write_text('{"lockfileVersion": 3, "v": 2}', encoding="utf-8")
-    assert _node.sync_package(pkg, tmp_path) is True
-    assert len(calls) == 2
+        # Changing the lockfile triggers npm ci again.
+        lock.write_text('{"lockfileVersion": 3, "v": 2}', encoding="utf-8")
+        assert _node.sync_package(pkg, tmp_path) is True
+        assert len(calls) == 2
 
 
 def test_resolve_node_and_node_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     node = _install_fake_node(tmp_path)
-    monkeypatch.setattr(_node, "workspace_root", lambda: tmp_path)
     monkeypatch.setattr(shutil, "which", lambda _name: str(node))
 
     # A root with no node receipt refuses (no ambient PATH fallback).
-    with pytest.raises(Failed, match="node"):
+    with (
+        bind_workshop_host(tmp_path, extension="astro"),
+        pytest.raises(Failed, match="node"),
+    ):
         _node.resolve_node(tmp_path)
     with pytest.raises(Failed, match="node"):
         _node.resolve_node()
@@ -307,7 +327,10 @@ def test_resolve_node_and_node_env(
     env = Env.for_project(tmp_path)
     env.state_path.parent.mkdir(parents=True, exist_ok=True)
     env.state_path.write_bytes(b"\xff\xff\xff")
-    with pytest.raises(Failed, match="node"):
+    with (
+        bind_workshop_host(tmp_path, extension="astro"),
+        pytest.raises(Failed, match="node"),
+    ):
         _node.resolve_node(tmp_path)
 
     # A receipt whose paths contain no node binary also refuses.
@@ -326,7 +349,10 @@ def test_resolve_node_and_node_env(
         },
         host="linux-x64",
     )
-    with pytest.raises(Failed, match="node"):
+    with (
+        bind_workshop_host(tmp_path, extension="astro"),
+        pytest.raises(Failed, match="node"),
+    ):
         _node.resolve_node(tmp_path)
 
     # A deployed receipt naming a directory with node takes precedence over PATH.
@@ -347,8 +373,9 @@ def test_resolve_node_and_node_env(
         },
         host="linux-x64",
     )
-    assert _node.resolve_node(tmp_path) == deployed_node.resolve()
-    assert _node.resolve_node() == deployed_node.resolve()
+    with bind_workshop_host(tmp_path, extension="astro"):
+        assert _node.resolve_node(tmp_path) == deployed_node.resolve()
+        assert _node.resolve_node() == deployed_node.resolve()
 
     monkeypatch.setenv("PATH", "")
     assert _node._node_env(node)["PATH"] == str(node.parent)
@@ -398,7 +425,8 @@ def test_steps_and_answers_wire_end_to_end(
 
     seen: list[list[str]] = []
 
-    def fake_run(argv: list[str], **_kw: Any) -> Result:
+    def fake_exec(_self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        argv = list(req.argv)
         seen.append(argv)
         if "ci" in argv:
             _install_fake_astro(pkg)
@@ -407,23 +435,27 @@ def test_steps_and_answers_wire_end_to_end(
             dist.mkdir(exist_ok=True)
             (dist / "index.html").write_text('<h1 id="ok">Ok</h1>', encoding="utf-8")
             (pkg.directory / ".astro").mkdir(exist_ok=True)
-        return Result(0)
+        return ExecResult(0)
 
-    monkeypatch.setattr(footman, "run", fake_run)
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", fake_exec)
+    by_name = {record.name: record for record in registered}
 
     # sync step
-    _steps.sync(PhaseContext(root=tmp_path, package=pkg))
+    invoke_step_body(
+        PhaseContext(root=tmp_path, package=pkg), by_name["sync.astro"], _steps.sync
+    )
 
     # typecheck step
-    _steps.typecheck(
+    invoke_step_body(
         PhaseContext(
             root=tmp_path, package=pkg, arguments=("--minimumSeverity", "error")
-        )
+        ),
+        by_name["typecheck.astro"],
+        _steps.typecheck,
     )
     assert seen[-1][-3:] == ["check", "--minimumSeverity", "error"]
 
     # build step provides astro-site
-    by_name = {record.name: record for record in registered}
     shared = _Shared()
     build_ctx = PhaseContext(
         root=tmp_path,
@@ -433,18 +465,24 @@ def test_steps_and_answers_wire_end_to_end(
         _steps=by_name,
         _shared=shared,
     )
-    _steps.build(build_ctx)
+    invoke_step_body(build_ctx, by_name["build.astro"], _steps.build)
     assert build_ctx.result("astro-site") == pkg.directory / "dist"
 
     # lint_links step passes on built HTML
-    _steps.lint_links(PhaseContext(root=tmp_path, package=pkg))
+    invoke_step_body(
+        PhaseContext(root=tmp_path, package=pkg),
+        by_name["lint.astro-links"],
+        _steps.lint_links,
+    )
+
+    from typing import cast
 
     # run step exits with child's code
     run_shared = _Shared()
     run_step = StepRecord(
         step="astro",
         phase="run",
-        run=_steps.run,
+        run=cast("Any", _steps.run),
         scope="package",
         extension="astro",
         reads=("executable",),
@@ -459,15 +497,22 @@ def test_steps_and_answers_wire_end_to_end(
         _given={"run": {"executable": "preview"}},
         _shared=run_shared,
     )
-    _steps.run(run_ctx)
+    invoke_step_body(run_ctx, run_step, _steps.run)
     assert run_shared.exit_code == 0
     assert seen[-1][-3:] == ["preview", "--port", "4321"]
 
     # clean step removes dist/ and .astro/, and tolerates running twice
-    _steps.clean(PhaseContext(root=tmp_path, package=pkg))
+    clean_step = StepRecord(
+        step="astro",
+        phase="clean",
+        run=cast("Any", _steps.clean),
+        scope="package",
+        extension="astro",
+    )
+    invoke_step_body(PhaseContext(root=tmp_path, package=pkg), clean_step, _steps.clean)
     assert not (pkg.directory / "dist").exists()
     assert not (pkg.directory / ".astro").exists()
-    _steps.clean(PhaseContext(root=tmp_path, package=pkg))
+    invoke_step_body(PhaseContext(root=tmp_path, package=pkg), clean_step, _steps.clean)
 
 
 def test_npm_cooldown_args_cascades_from_dependencies_exclude_newer(
@@ -479,7 +524,8 @@ def test_npm_cooldown_args_cascades_from_dependencies_exclude_newer(
     from livery.workshop._contract import forget_contracts
 
     forget_contracts()
-    assert _node.npm_cooldown_args(tmp_path) == ()
+    with bind_workshop_host(tmp_path, extension="astro"):
+        assert _node.npm_cooldown_args(tmp_path) == ()
 
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "demo"\nextensions = ["astro"]\n'
@@ -488,10 +534,11 @@ def test_npm_cooldown_args_cascades_from_dependencies_exclude_newer(
     )
     forget_contracts()
     anchor = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
-    assert _node.npm_cooldown_args(tmp_path, now=anchor) == (
-        "--before",
-        "2026-11-14T12:00:00Z",
-    )
+    with bind_workshop_host(tmp_path, extension="astro"):
+        assert _node.npm_cooldown_args(tmp_path, now=anchor) == (
+            "--before",
+            "2026-11-14T12:00:00Z",
+        )
 
 
 def test_astro_site_preset_does_not_emit_docs_table() -> None:
@@ -577,21 +624,27 @@ def test_manifest_edges_extracts_file_workspace_and_semver_deps(
         )
 
     by_name = {pkg.name: pkg for pkg in discover_packages(tmp_path)}
-    assert manifest_edges(by_name["@acme/site"]) == (
+    from livery.workshop._queries import GRAPH_MANIFEST_EDGES
+    from livery.workshop._queries import answer as ws_answer
+
+    assert ws_answer(by_name["@acme/site"], GRAPH_MANIFEST_EDGES) == (
         ManifestEdge(target="packages/ui", kind="runtime", floor="1.2.0"),
         ManifestEdge(target="packages/tokens", kind="runtime", floor=""),
         ManifestEdge(target="packages/fixtures", kind="test", floor=""),
     )
+    del manifest_edges
 
 
 def test_astro_manifest_edges_edge_cases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    """Cover sparse reads, OSError/JSON errors, empty names, and dedupe."""
+    """Cover sparse reads, JSON errors, empty names, and dedupe."""
     import json
 
-    from livery.extensions.astro._answers import _read_package_json, manifest_edges
+    from livery.extensions.astro._answers import _read_package_json_rel, manifest_edges
     from livery.workshop import ManifestEdge, Package
+    from livery.workshop._queries import GRAPH_MANIFEST_EDGES
+    from livery.workshop._queries import answer as ws_answer
 
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "astro-ws"\nextensions = ["astro"]\n',
@@ -616,46 +669,49 @@ def test_astro_manifest_edges_edge_cases(
         json.dumps(
             {
                 "name": "@acme/site",
-                "dependencies": {"@acme/ui": "^1.0.0", "astro": "^5.0.0", "bad": 123},
+                "dependencies": {
+                    "@acme/ui": "^1.0.0",
+                    "astro": "^5.0.0",
+                    "bad": 123,
+                },
                 "peerDependencies": {"@acme/ui": "^1.0.0"},
             }
         ),
         encoding="utf-8",
     )
     site_pkg = Package(site, "packages/site", "acme-site", (), extensions=("astro",))
-    assert manifest_edges(site_pkg) == (
+    assert ws_answer(site_pkg, GRAPH_MANIFEST_EDGES) == (
         ManifestEdge(target="packages/ui", kind="runtime", floor="1.0.0"),
     )
 
-    # Sparse checkout path returns decoded package.json bytes.
-    missing = tmp_path / "packages" / "ghost"
-    missing.mkdir()
-    monkeypatch.setattr("livery.workshop.is_sparse_checkout", lambda _r: True)
-    monkeypatch.setattr("livery.workshop.sparse_file_bytes", lambda _r, _p: None)
-    assert _read_package_json(tmp_path, missing) == {}
-    monkeypatch.setattr(
-        "livery.workshop.sparse_file_bytes",
-        lambda _r, _p: b'{"name": "ghost"}',
+    # Sparse / VFS reads, invalid JSON, non-dict JSON, and raw-packages error.
+    mem = MemoryHost(
+        files={
+            "packages/ghost/package.json": b'{"name": "ghost"}',
+            "packages/bad/package.json": b"{bad json",
+            "packages/arr/package.json": b"[]",
+            "packages/site/package.json": b'{"name": "s", "dependencies": "nope"}',
+        },
+        answers={
+            ("workshop.raw-packages", "."): [
+                "not-a-mapping",
+                {"path": "packages/unnamed"},
+            ]
+        },
     )
-    assert _read_package_json(tmp_path, missing) == {"name": "ghost"}
+    with bind_host(mem):
+        assert _read_package_json_rel("packages/missing") == {}
+        assert _read_package_json_rel("packages/ghost") == {"name": "ghost"}
+        assert _read_package_json_rel("packages/bad") == {}
+        assert _read_package_json_rel("packages/arr") == {}
+        assert (
+            manifest_edges(PackageInfo(path="packages/site", name="s", version="0.0.0"))
+            == []
+        )
 
-    # Invalid JSON and OSError return empty dict.
-    (missing / "package.json").write_text("{bad json", encoding="utf-8")
-    assert _read_package_json(tmp_path, missing) == {}
-    real_read = Path.read_text
-
-    def _boom(self: Path, *args: object, **kwargs: object) -> str:
-        if self == missing / "package.json":
-            raise OSError("unreadable")
-        return real_read(self, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(Path, "read_text", _boom)
-    assert _read_package_json(tmp_path, missing) == {}
-    monkeypatch.setattr(Path, "read_text", real_read)
-
-    # raw_packages ValueError returns empty tuple.
-    monkeypatch.setattr(
-        "livery.workshop.raw_packages",
-        lambda _r: (_ for _ in ()).throw(ValueError("bad ws")),
-    )
-    assert manifest_edges(site_pkg) == ()
+    err_host = MemoryHost(files={"packages/site/package.json": b'{"name": "s"}'})
+    with bind_host(err_host):
+        assert (
+            manifest_edges(PackageInfo(path="packages/site", name="s", version="0.0.0"))
+            == []
+        )

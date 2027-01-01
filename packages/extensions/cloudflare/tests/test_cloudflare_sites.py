@@ -766,16 +766,31 @@ def test_entry_dispatch_and_tasks_for_workers_and_pages(
         assert "pages docs (livery-docs@main):" in out
 
         from livery.workshop import resolve_destinations
+        from livery.workshop_sdk import DeployTarget
 
         by_name = {item.name: item for item in resolve_destinations(root)}
         dw = entry_mod.deploy_destination(
-            root, by_name["web"], api_base=base_url, dry_run=True
+            DeployTarget(
+                name=by_name["web"].name,
+                provider=by_name["web"].effective_provider,
+                path=by_name["web"].path,
+            ),
+            root=root,
+            api_base=base_url,
+            dry_run=True,
         )
-        assert dw.destination == "worker:livery-sh"
+        assert dw.url == "worker:livery-sh"
         dp = entry_mod.deploy_destination(
-            root, by_name["docs"], api_base=base_url, dry_run=True
+            DeployTarget(
+                name=by_name["docs"].name,
+                provider=by_name["docs"].effective_provider,
+                path=by_name["docs"].path,
+            ),
+            root=root,
+            api_base=base_url,
+            dry_run=True,
         )
-        assert dp.destination == "pages:livery-docs"
+        assert dp.message == "destination=pages:livery-docs"
 
     # Tasks: status prints workers & pages; workers.deploy & pages.deploy delegate.
     with registry.capture():

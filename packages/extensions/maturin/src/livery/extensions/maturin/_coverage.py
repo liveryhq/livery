@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import json
 import re
@@ -9,18 +10,18 @@ import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn, cast
 
 import livery.extensions.coverage as coverage
-import livery.footman as footman
+from livery.extensions.maturin import _ci
 from livery.extensions.maturin._ci import holds_maturin
 from livery.extensions.maturin._editable import compiled_extensions
 from livery.footman import fail
-from livery.workshop import (
-    Package,
-    deployed_tool,
-    discover_packages,
-    try_deployed_tool,
+from livery.workshop_sdk import (
+    ExecRequest,
+    answer,
+    exec_tool,
+    is_host_bound,
 )
 
 #: Workspace-relative dir where ``maturin`` ``.profraw`` files land under ``pytest``.
@@ -34,27 +35,31 @@ def _item_slug(item: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "-", item)
 
 
+def _rel_target_for(root: Path) -> str:
+    ws_dir = Path(str(answer("workshop.workspace-dir")))
+    return root.resolve().relative_to(ws_dir.resolve()).as_posix() or "."
+
+
 def _resolve_llvm_tool(
     root: Path, binary: str, *, required: bool = True
 ) -> Path | None:
     """Resolve *binary* strictly from the ``llvm_tools`` receipt."""
+    rel = _rel_target_for(root)
+    raw = answer(f"workshop.tool-path:llvm_tools:{binary}", rel)
+    if isinstance(raw, str) and raw:
+        return Path(raw).resolve()
     if required:
-        return deployed_tool(
-            root, "llvm_tools", binary, undeployed_name="llvm_tools"
-        ).resolve()
-    found = try_deployed_tool(root, "llvm_tools", binary)
-    return found.resolve() if found is not None else None
+        return cast("NoReturn", answer("workshop.undeployed:llvm_tools"))
+    return None
 
 
-def test_env(
-    root: Path, packages: tuple[Package, ...], measured: bool
-) -> dict[str, str]:
+def test_env(root: Path, packages: tuple[Any, ...], measured: bool) -> dict[str, str]:
     """Arm ``LLVM_PROFILE_FILE`` for measured ``pytest`` with ``maturin``."""
     if not measured:
         return {}
     has_maturin = any(holds_maturin(pkg) for pkg in packages) or (
         (root / "workshop.toml").is_file()
-        and any(holds_maturin(pkg) for pkg in discover_packages(root))
+        and any(holds_maturin(pkg) for pkg in _ci.discover_packages_shim(root))
     )
     if not has_maturin:
         return {}
@@ -65,23 +70,28 @@ def test_env(
 
 
 def test_env_provider(
-    root: Path,
-) -> tuple[Callable[[Path, tuple[Package, ...], bool], Mapping[str, str]], ...]:
+    root: Path | str = ".",
+) -> tuple[Callable[[Path, tuple[Any, ...], bool], Mapping[str, str]], ...]:
     """Answer ``python.test.env`` with `test_env`."""
     del root
-    return (test_env,)
+    saved_ctx = contextvars.copy_context()
+
+    def _bound_test_env(
+        r: Path, pkgs: tuple[Any, ...], measured: bool
+    ) -> dict[str, str]:
+        if is_host_bound():
+            return test_env(r, pkgs, measured)
+        return saved_ctx.run(test_env, r, pkgs, measured)
+
+    return (_bound_test_env,)
 
 
 def _run_cxxfilt(cxxfilt_bin: Path, names: list[str]) -> list[str]:
-    res = footman.run(
-        [str(cxxfilt_bin), "-n"],
-        input="\n".join(names) + "\n",
-        nofail=True,
-        recorded=False,
-    )
-    if res.code != 0:
+    payload = ("\n".join(names) + "\n").encode("utf-8")
+    res = exec_tool(ExecRequest(argv=(str(cxxfilt_bin), "-n"), stdin=payload))
+    if res.exit_code != 0:
         return names
-    return list((res.stdout or "").splitlines())
+    return list(res.stdout_text.splitlines())
 
 
 def _is_pyo3_pymethod_stub(function: Mapping[str, Any]) -> bool:
@@ -181,24 +191,25 @@ def _merge_and_export(
     """Merge *raws*, run ``llvm-cov export`` over *binaries*, and relativise."""
     if not raws or not binaries:
         return {}
+    rel_cwd = _rel_target_for(root)
     with tempfile.TemporaryDirectory(prefix="livery-maturin-cov-") as tmp_dir:
         profdata = Path(tmp_dir) / "merged.profdata"
-        merge_res = footman.run(
-            [
-                str(profdata_bin),
-                "merge",
-                "-sparse",
-                *(str(p) for p in raws),
-                "-o",
-                str(profdata),
-            ],
-            cwd=root,
-            nofail=True,
-            recorded=False,
+        merge_res = exec_tool(
+            ExecRequest(
+                argv=(
+                    str(profdata_bin),
+                    "merge",
+                    "-sparse",
+                    *(str(p) for p in raws),
+                    "-o",
+                    str(profdata),
+                ),
+                cwd=rel_cwd,
+            )
         )
-        if merge_res.code != 0:
-            detail = f"{merge_res.stdout or ''}{merge_res.stderr or ''}".strip()
-            fail(f"llvm-profdata merge exited {merge_res.code}:\n{detail}")
+        if merge_res.exit_code != 0:
+            detail = f"{merge_res.stdout_text}{merge_res.stderr_text}".strip()
+            fail(f"llvm-profdata merge exited {merge_res.exit_code}:\n{detail}")
 
         demangler = (
             functools.partial(_run_cxxfilt, cxxfilt_bin)
@@ -207,25 +218,25 @@ def _merge_and_export(
         )
         combined: dict[str, coverage.Reading] = {}
         for binary in binaries:
-            exp_res = footman.run(
-                [
-                    str(cov_bin),
-                    "export",
-                    "-format=text",
-                    f"-instr-profile={profdata}",
-                    str(binary),
-                ],
-                cwd=root,
-                nofail=True,
-                recorded=False,
+            exp_res = exec_tool(
+                ExecRequest(
+                    argv=(
+                        str(cov_bin),
+                        "export",
+                        "-format=text",
+                        f"-instr-profile={profdata}",
+                        str(binary),
+                    ),
+                    cwd=rel_cwd,
+                )
             )
-            if exp_res.code != 0:
-                detail = f"{exp_res.stdout or ''}{exp_res.stderr or ''}".strip()
+            if exp_res.exit_code != 0:
+                detail = f"{exp_res.stdout_text}{exp_res.stderr_text}".strip()
                 if "no coverage data found" in detail:
                     continue
-                fail(f"llvm-cov export exited {exp_res.code}:\n{detail}")
+                fail(f"llvm-cov export exited {exp_res.exit_code}:\n{detail}")
             readings = coverage.from_llvm_json(
-                _strip_pyo3_pymethod_stubs(exp_res.stdout or "")
+                _strip_pyo3_pymethod_stubs(exp_res.stdout_text)
             )
             coverage.demangle(readings, demangler)
             for name, rd in coverage.relativise(readings, root).items():
@@ -240,7 +251,7 @@ def _maturin_binaries(root: Path) -> dict[str, tuple[Path, ...]]:
     if not (root / "workshop.toml").is_file():
         return {}
     out: dict[str, tuple[Path, ...]] = {}
-    for pkg in discover_packages(root):
+    for pkg in _ci.discover_packages_shim(root):
         if holds_maturin(pkg):
             bins = compiled_extensions(pkg)
             if bins:
@@ -251,10 +262,20 @@ def _maturin_binaries(root: Path) -> dict[str, tuple[Path, ...]]:
 class MaturinLlvm:
     """Reduce ``maturin`` LLVM ``.profraw`` traces under ``pytest`` into parts."""
 
+    def __init__(self, saved_ctx: contextvars.Context | None = None) -> None:
+        self._ctx = saved_ctx
+
     def leg(
         self, root: Path, units: Sequence[Mapping[str, Any]]
     ) -> list[dict[str, Any]]:
         """Reduce check-leg ``.profraw`` files to one part per requested *unit*."""
+        if not is_host_bound() and self._ctx is not None:
+            return self._ctx.run(self._leg_impl, root, units)
+        return self._leg_impl(root, units)
+
+    def _leg_impl(
+        self, root: Path, units: Sequence[Mapping[str, Any]]
+    ) -> list[dict[str, Any]]:
         binaries_by_pkg = _maturin_binaries(root)
         flat_raws = (
             sorted((root / PROFRAW_REL).glob("*.profraw"), key=lambda p: p.as_posix())
@@ -335,6 +356,11 @@ class MaturinLlvm:
 
     def left(self, root: Path) -> list[dict[str, Any]]:
         """Reduce local ``.profraw`` files left by ``pytest`` into one part."""
+        if not is_host_bound() and self._ctx is not None:
+            return self._ctx.run(self._left_impl, root)
+        return self._left_impl(root)
+
+    def _left_impl(self, root: Path) -> list[dict[str, Any]]:
         binaries = [
             binary for bins in _maturin_binaries(root).values() for binary in bins
         ]
@@ -385,13 +411,13 @@ class MaturinLlvm:
         return [coverage.build_part(root, ".", combined, "llvm")]
 
 
-def llvm_filters(package: Package) -> tuple[Callable[[str], str], ...]:
+def llvm_filters(package: Any) -> tuple[Callable[[str], str], ...]:
     """Answer ``coverage.llvm-filters`` with `_strip_pyo3_pymethod_stubs`."""
     del package
     return (_strip_pyo3_pymethod_stubs,)
 
 
-def measurers(root: Path) -> dict[str, MaturinLlvm]:
+def measurers(root: Path | str = ".") -> dict[str, MaturinLlvm]:
     """Answer ``coverage.measurers`` with `MaturinLlvm`."""
     del root
-    return {"maturin": MaturinLlvm()}
+    return {"maturin": MaturinLlvm(contextvars.copy_context())}

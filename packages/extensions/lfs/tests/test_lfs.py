@@ -13,13 +13,19 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed, installed_entry_points
-from livery.tools import Result
-from livery.tools.testing import answers
-from livery.workshop import PhaseContext
 from livery.workshop import _extensions as extensions
 from livery.workshop import _steps as registry
 from livery.workshop import _triggers as points
+from livery.workshop._sdk_host import WorkshopSdkHost
 from livery.workshop.testing import CLAUSES, Clause, Subject
+from livery.workshop_sdk import (
+    ExecRequest,
+    ExecResult,
+    StepInput,
+    UnitResult,
+    bind_host,
+)
+from livery.workshop_sdk.testing import MemoryHost
 
 #: The package the extension's declaration sits in.
 PACKAGE = "livery.extensions.lfs"
@@ -126,12 +132,18 @@ def test_unlisted_it_installs_no_hooks_locks_no_tool_and_fetches_no_objects(
     root = _workspace(tmp_path / "ws", "[]")
     (root / ".git").mkdir()
     _here(monkeypatch, root)
+    calls: list[tuple[str, ...]] = []
+
+    def _fake_exec_lfs(_self: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        calls.append(req.argv)
+        return ExecResult(0)
+
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _fake_exec_lfs)
     with _mounted(root) as names:
         assert "lfs" not in names
         assert "sync.lfs" not in registry.steps_by_name()
-        with answers() as calls:
-            sync((), root)
-    assert list(calls) == []
+        sync((), root)
+    assert calls == []
     assert "git_lfs" not in {found.name for found in requirements(root)}
     assert "lfs: true" not in generate(root)[".github/workflows/ci.yml"]
 
@@ -151,19 +163,22 @@ def test_the_step_installs_nothing_outside_a_checkout_and_refuses_in_git_lfs_wor
 ) -> None:
     from livery.extensions.lfs._hooks import install
 
-    ctx = PhaseContext(root=tmp_path, packages=())
-    with answers() as calls:
-        install(ctx)
-    assert list(calls) == []
-    (tmp_path / ".git").mkdir()
-    refused = Result(2, stderr="Not in a Git repository.\n")
-    with (
-        answers({("git-lfs", "install"): refused}),
-        pytest.raises(Failed) as raised,
-    ):
-        install(ctx)
-    assert (
-        str(raised.value) == "git lfs install --local failed: Not in a Git repository."
+    del tmp_path
+    empty_host = MemoryHost(files={})
+    with bind_host(empty_host):
+        assert install(StepInput(target=".")) is None
+    assert empty_host.exec_requests == []
+
+    refused_host = MemoryHost(
+        files={".git/HEAD": b"ref: refs/heads/main\n"},
+        exec_handler=lambda _req: ExecResult(2, stderr=b"Not in a Git repository.\n"),
+    )
+    with bind_host(refused_host):
+        res = install(StepInput(target="."))
+    assert res == UnitResult(
+        unit=".",
+        status="failed",
+        message="git lfs install --local failed: Not in a Git repository.",
     )
 
 
@@ -180,22 +195,24 @@ def test_listed_it_locks_the_tool_installs_the_hooks_and_skips_pull_when_smudged
     root = _workspace(tmp_path / "ws", '["lfs"]')
     (root / ".git").mkdir()
     _here(monkeypatch, root)
+    calls: list[tuple[Path, tuple[str, ...]]] = []
+
+    def _fake_exec(host: WorkshopSdkHost, req: ExecRequest) -> ExecResult:
+        calls.append((host.root, req.argv))
+        if req.argv[:2] == ("git-lfs", "ls-files"):
+            return ExecResult(0, stdout=b"ee3e93d567 * assets/sample.bin\n")
+        return ExecResult(0)
+
+    monkeypatch.setattr(WorkshopSdkHost, "exec_tool", _fake_exec)
     with _mounted(root) as names:
         assert names == ("lfs",)
         assert registry.steps_by_name()["sync.lfs"].extension == "lfs"
-        with answers(
-            {
-                ("git-lfs", "ls-files"): Result(
-                    0, stdout="ee3e93d567 * assets/sample.bin\n"
-                )
-            }
-        ) as calls:
-            sync((), root)
-    assert [call.argv for call in calls] == [
-        ["git-lfs", "install", "--local"],
-        ["git-lfs", "ls-files"],
+        sync((), root)
+    assert [argv for _cwd, argv in calls] == [
+        ("git-lfs", "install", "--local"),
+        ("git-lfs", "ls-files"),
     ]
-    assert calls[0].opts["cwd"] == root
+    assert calls[0][0] == root
     (tool,) = [found for found in requirements(root) if found.name == "git_lfs"]
     assert tool.site == "extension lfs"
     # CI checkout stays plain git; sync.lfs pulls via the pinned tool instead.
@@ -209,87 +226,111 @@ def test_sync_lfs_handles_unborn_head_offline_pull_ci_env_and_failures(
 ) -> None:
     from livery.extensions.lfs._hooks import install
 
-    (tmp_path / ".git").mkdir()
-    ctx = PhaseContext(root=tmp_path, packages=())
+    del tmp_path
+    git_files = {".git/HEAD": b"ref: refs/heads/main\n"}
 
     # Unborn HEAD (no commits yet): ls-files fails cleanly and pull is skipped.
-    with answers({("git-lfs", "ls-files"): Result(2, stderr="no HEAD\n")}) as calls:
-        install(ctx)
-    assert [call.argv for call in calls] == [
-        ["git-lfs", "install", "--local"],
-        ["git-lfs", "ls-files"],
-    ]
-
-    pointers = Result(
-        0,
-        stdout=(
-            "ee3e93d567 - assets/sample.bin\n"
-            "0123456789 * assets/ready.bin\n"
-            "abcdef0123 - assets/extra.bin\n"
+    unborn_host = MemoryHost(
+        files=git_files,
+        exec_handler=lambda req: (
+            ExecResult(2, stderr=b"no HEAD\n")
+            if req.argv[:2] == ("git-lfs", "ls-files")
+            else ExecResult(0)
         ),
     )
+    with bind_host(unborn_host):
+        assert install(StepInput(target=".")) is None
+    assert [c.argv for c in unborn_host.exec_requests] == [
+        ("git-lfs", "install", "--local"),
+        ("git-lfs", "ls-files"),
+    ]
+
+    pointers_bytes = (
+        b"ee3e93d567 - assets/sample.bin\n"
+        b"0123456789 * assets/ready.bin\n"
+        b"abcdef0123 - assets/extra.bin\n"
+    )
+
+    def _pointers_exec(
+        pull_res: ExecResult | None = None,
+    ):
+        effective_pull = ExecResult(0) if pull_res is None else pull_res
+
+        def _handler(req: ExecRequest) -> ExecResult:
+            if req.argv[:2] == ("git-lfs", "ls-files"):
+                return ExecResult(0, stdout=pointers_bytes)
+            if req.argv[:2] == ("git-lfs", "pull"):
+                return effective_pull
+            return ExecResult(0)
+
+        return _handler
 
     # Offline: announces the pending count and skips the network pull.
-    with answers({("git-lfs", "ls-files"): pointers}) as calls:
-        install(PhaseContext(root=tmp_path, packages=(), offline=True))
-    assert [call.argv for call in calls] == [
-        ["git-lfs", "install", "--local"],
-        ["git-lfs", "ls-files"],
+    offline_host = MemoryHost(files=git_files, exec_handler=_pointers_exec())
+    with bind_host(offline_host):
+        assert install(StepInput(target=".", config={"offline": True})) is None
+    assert [c.argv for c in offline_host.exec_requests] == [
+        ("git-lfs", "install", "--local"),
+        ("git-lfs", "ls-files"),
     ]
     assert "2 Git LFS file(s) still pointers (--offline)" in capsys.readouterr().out
 
-    # Online locally (no CI): announces and streams git lfs pull live.
+    # Online locally (no CI): announces and runs git lfs pull.
     monkeypatch.delenv("CI", raising=False)
-    with answers({("git-lfs", "ls-files"): pointers}) as calls:
-        install(ctx)
-    assert [call.argv for call in calls] == [
-        ["git-lfs", "install", "--local"],
-        ["git-lfs", "ls-files"],
-        ["git-lfs", "pull"],
+    local_host = MemoryHost(files=git_files, exec_handler=_pointers_exec())
+    with bind_host(local_host):
+        res_local = install(StepInput(target="."))
+    assert res_local == UnitResult(unit=".", status="ok")
+    assert [c.argv for c in local_host.exec_requests] == [
+        ("git-lfs", "install", "--local"),
+        ("git-lfs", "ls-files"),
+        ("git-lfs", "pull"),
     ]
-    assert calls[2].opts["capture"] is False
-    assert calls[2].env is None
+    assert local_host.exec_requests[2].env == {}
     assert "downloading 2 Git LFS file(s)" in capsys.readouterr().out
 
     # Online in CI: disables interactive prompts and host credential helpers.
     monkeypatch.setenv("CI", "true")
     monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
-    with answers({("git-lfs", "ls-files"): pointers}) as calls:
-        install(ctx)
-    ci_env = calls[2].env
-    assert isinstance(ci_env, dict)
+    ci_host = MemoryHost(files=git_files, exec_handler=_pointers_exec())
+    with bind_host(ci_host):
+        install(StepInput(target="."))
+    ci_env = dict(ci_host.exec_requests[2].env)
     assert ci_env["GIT_TERMINAL_PROMPT"] == "0"
     assert ci_env["GIT_CONFIG_PARAMETERS"] == "'credential.helper='"
 
     # Existing GIT_CONFIG_PARAMETERS is preserved when appending.
     monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'safe.directory=*'")
-    with answers({("git-lfs", "ls-files"): pointers}) as calls:
-        install(ctx)
-    ci_env2 = calls[2].env
-    assert isinstance(ci_env2, dict)
+    ci_host2 = MemoryHost(files=git_files, exec_handler=_pointers_exec())
+    with bind_host(ci_host2):
+        install(StepInput(target="."))
+    ci_env2 = dict(ci_host2.exec_requests[2].env)
     assert ci_env2["GIT_CONFIG_PARAMETERS"] == "'safe.directory=*' 'credential.helper='"
 
-    # Failure with stderr vs failure with empty stderr (live streamed).
-    with (
-        answers(
-            {
-                ("git-lfs", "ls-files"): pointers,
-                ("git-lfs", "pull"): Result(2, stderr="LFS: 404 Not Found\n"),
-            }
-        ),
-        pytest.raises(Failed, match="git lfs pull failed: LFS: 404 Not Found"),
-    ):
-        install(ctx)
-    with (
-        answers(
-            {
-                ("git-lfs", "ls-files"): pointers,
-                ("git-lfs", "pull"): Result(2, stderr=""),
-            }
-        ),
-        pytest.raises(Failed, match=r"git lfs pull failed \(exit 2\)"),
-    ):
-        install(ctx)
+    # Failure with stderr vs failure with empty stderr.
+    err_host = MemoryHost(
+        files=git_files,
+        exec_handler=_pointers_exec(ExecResult(2, stderr=b"LFS: 404 Not Found\n")),
+    )
+    with bind_host(err_host):
+        err_res = install(StepInput(target="."))
+    assert err_res == UnitResult(
+        unit=".",
+        status="failed",
+        message="git lfs pull failed: LFS: 404 Not Found",
+    )
+
+    empty_err_host = MemoryHost(
+        files=git_files,
+        exec_handler=_pointers_exec(ExecResult(2, stderr=b"")),
+    )
+    with bind_host(empty_err_host):
+        empty_err_res = install(StepInput(target="."))
+    assert empty_err_res == UnitResult(
+        unit=".",
+        status="failed",
+        message="git lfs pull failed (exit 2)",
+    )
 
 
 def test_a_for_lfs_attribute_line_applies_only_while_lfs_is_listed(
@@ -334,8 +375,9 @@ def test_lfs_conforms(
 def test_sync_lfs_prepends_receipted_git_lfs_dir_for_live_handle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Live git_lfs handle resolves strictly via deployed_tool and keeps PATH."""
-    import livery.tools as tools
+    """WorkshopSdkHost resolves receipted git-lfs and keeps PATH across pull."""
+    import subprocess
+
     from livery.extensions.lfs._hooks import install
 
     (tmp_path / ".git").mkdir()
@@ -344,27 +386,43 @@ def test_sync_lfs_prepends_receipted_git_lfs_dir_for_live_handle(
     lfs_bin = lfs_dir / "git-lfs"
     lfs_bin.write_text("", encoding="utf-8")
 
-    monkeypatch.setattr(tools.Tool, "is_live", staticmethod(lambda _h: True))
     monkeypatch.setattr(
-        "livery.workshop.deployed_tool",
-        lambda root, tool, binary="": lfs_bin,
+        "livery.workshop._tools.try_deployed_tool",
+        lambda _root, tool, _binary="": lfs_bin if tool == "git_lfs" else None,
     )
+    monkeypatch.setattr(
+        "livery.workshop._tools.locked_tool_versions",
+        lambda _root: {"git_lfs": "3.5.1"},
+    )
+    seen_envs: list[dict[str, str]] = []
+
+    def _fake_run(
+        argv: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        env = kwargs.get("env")
+        if isinstance(env, dict) and "git-lfs" in Path(argv[0]).name:
+            seen_envs.append(dict(env))
+        stdout = (
+            b"ee3e93d567 - assets/sample.bin\n" if argv[1:2] == ["ls-files"] else b""
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
     monkeypatch.setenv("PATH", "")
-
-    pointers = Result(0, stdout="ee3e93d567 - assets/sample.bin\n")
-    ctx = PhaseContext(root=tmp_path, packages=())
-
-    # Without CI: pull_env is None, so merged takes base_env directly.
     monkeypatch.delenv("CI", raising=False)
-    with answers({("git-lfs", "ls-files"): pointers}) as calls:
-        install(ctx)
-    assert calls[0].env is not None and calls[0].env["PATH"] == str(lfs_dir)
-    assert calls[2].env is not None and calls[2].env["PATH"] == str(lfs_dir)
+    host = WorkshopSdkHost(
+        tmp_path, extension="lfs", allowed_tools=("git_lfs", "git-lfs")
+    )
+    with bind_host(host):
+        assert install(StepInput(target=".")) == UnitResult(unit=".", status="ok")
+    assert seen_envs[0]["PATH"] == str(lfs_dir)
+    assert seen_envs[2]["PATH"] == str(lfs_dir)
 
-    # With CI: pull_env is built and retains the receipted git-lfs PATH.
+    seen_envs.clear()
     monkeypatch.setenv("CI", "true")
     monkeypatch.setenv("PATH", "/usr/bin")
-    with answers({("git-lfs", "ls-files"): pointers}) as calls:
-        install(ctx)
-    assert calls[0].env is not None and calls[0].env["PATH"].startswith(str(lfs_dir))
-    assert calls[2].env is not None and calls[2].env["PATH"].startswith(str(lfs_dir))
+    with bind_host(host):
+        assert install(StepInput(target=".")) == UnitResult(unit=".", status="ok")
+    assert seen_envs[0]["PATH"].startswith(str(lfs_dir))
+    assert seen_envs[2]["PATH"].startswith(str(lfs_dir))
+    assert seen_envs[2]["GIT_TERMINAL_PROMPT"] == "0"
