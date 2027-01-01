@@ -142,11 +142,13 @@ def test_a_newborn_names_the_index_and_holds_a_lock(
     to resolve against. The birth seeds both, in that order, so the
     sequence a person had to run by hand is the birth's own.
     """
+    import tomllib
+
     from livery.workshop._new_project import PUBLISHED_INDEX
 
     _birth(local=True)
     contract = (tmp_path / "acme-tools" / "workshop.toml").read_text()
-    assert f'index = "{PUBLISHED_INDEX}"' in contract
+    assert tomllib.loads(contract)["toolroom"] == {"index": PUBLISHED_INDEX}
     # The index is named before the lock is asked for, since the lock
     # resolves against it.
     assert contract.index("[toolroom]") < contract.index("[ci]")
