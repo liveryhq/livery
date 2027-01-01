@@ -648,7 +648,7 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
 
         monkeypatch.setattr(
             "livery.workshop._plan._pr_affected_package_paths",
-            lambda r, pkgs, active_run: frozenset({"packages/py-only"}),
+            lambda r, pkgs, active_run, **_known: frozenset({"packages/py-only"}),
         )
         # Without affected-legs or proved rows, check --role=test walks all
         # crates on the leg, so rust and cargo_nextest remain required.

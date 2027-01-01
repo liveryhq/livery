@@ -67,48 +67,12 @@ def coverage_union() -> None:
     are left as the coverage section of the run's row, which the
     collect after it folds into the run's file.
     """
-    from contextlib import AbstractContextManager, nullcontext
-
     from livery.extensions.coverage._floors import enforce_coverage
-    from livery.extensions.coverage._record import record_prefixes
     from livery.extensions.coverage._union import combine_union
-    from livery.git import remote_snapshot
-    from livery.workshop import (
-        QUEUE_BATCHES,
-        QUEUE_BRANCH_PREFIX,
-        ci_run,
-        leave_section,
-        state_store,
-    )
+    from livery.workshop import leave_section
 
     root = _root()
-    run = ci_run()
-    # The legs' per-run refs and the records the union reads, the head
-    # branch's and main's: one listing and one fetch. Main's run reads
-    # the record of the branch the verified row names, known only once
-    # that row is read; its first read brings the record, every leg of
-    # it, in one more fetch (`remote_snapshot` brings a ref's whole key
-    # group), so it is not missing from the prefixes here.
-    scope: AbstractContextManager[object]
-    if run is not None:
-        if run.is_fork_pr:
-            fetch_prefixes = (f"run/{run.run_id}/", *record_prefixes(""))
-        elif run.event == "push" and run.ref.removeprefix("refs/heads/").startswith(
-            QUEUE_BRANCH_PREFIX
-        ):
-            queue_branch = run.ref.removeprefix("refs/heads/")
-            fetch_prefixes = (
-                f"run/{run.run_id}/",
-                QUEUE_BATCHES.name,
-                *record_prefixes(queue_branch),
-            )
-        else:
-            fetch_prefixes = (f"run/{run.run_id}/", *record_prefixes(run.head_ref))
-        scope = remote_snapshot(state_store(root), fetch=fetch_prefixes)
-    else:
-        scope = nullcontext()
-    with scope:
-        judged = combine_union(root, discover_packages(root))
+    judged = combine_union(root, discover_packages(root))
     if judged:
         measured = enforce_coverage(root, judged)
         rounded = {path: round(value, 2) for path, value in measured.items()}
