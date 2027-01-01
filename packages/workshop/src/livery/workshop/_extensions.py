@@ -37,6 +37,7 @@ from livery.workshop._declaration import (
     RequiresDecl,
     declaration_file,
     declaration_meta,
+    held_roots,
     read,
     requires_declaration,
 )
@@ -87,10 +88,29 @@ def workspace_root(start: Path | None = None) -> Path | None:
     the workspace it belongs to. Without *start*, the search starts at
     the running task's directory, the process's outside a run: a task
     never reads the process's own, which a parallel run shares.
+
+    Inside `livery.workshop._declaration.held_declarations` each path is
+    searched once. Only a workspace that was found is kept, so a contract
+    written later is found, and only for an absolute path, since a relative
+    one means another directory once the process moves.
     """
+    asked = start or cwd()
+    held = held_roots() if asked.is_absolute() else None
+    if held is None:
+        return _search_root(asked)
+    found = held.get(asked)
+    if found is None:
+        found = _search_root(asked)
+        if found is not None:
+            held[asked] = found
+    return found
+
+
+def _search_root(start: Path) -> Path | None:
+    """Search the disk for the workspace *start* is in, as `workspace_root` says."""
     from livery.workshop._contract import _package_workspace
 
-    origin = (start or cwd()).resolve()
+    origin = start.resolve()
     for candidate in (origin, *origin.parents):
         contract = candidate / "workshop.toml"
         if not contract.is_file():

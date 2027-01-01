@@ -366,6 +366,41 @@ def test_a_contract_evaluation_holds_the_declarations_until_it_ends() -> None:
     assert _declaration._HELD is None
 
 
+def test_a_walk_searches_once_for_the_workspace_a_path_belongs_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absence and a relative path are searched each time, a found root once."""
+    inside = tmp_path / "ws" / "src"
+    inside.mkdir(parents=True)
+    searched: list[Path] = []
+    search = _extensions._search_root
+
+    def counted(start: Path) -> Path | None:
+        searched.append(start)
+        return search(start)
+
+    monkeypatch.setattr(_extensions, "_search_root", counted)
+    root = tmp_path.resolve() / "ws"
+    contract = root / "workshop.toml"
+    with _declaration.held_declarations():
+        assert _extensions.workspace_root(inside) is None
+        contract.write_text("[workspace]\nextensions = []\n", encoding="utf-8")
+        # Written inside the block: the absence was not kept.
+        assert _extensions.workspace_root(inside) == root
+        assert _extensions.workspace_root(inside) == root
+        assert searched == [inside, inside]
+
+        monkeypatch.chdir(inside)
+        assert _extensions.workspace_root(Path()) == root
+        monkeypatch.chdir(tmp_path)
+        assert _extensions.workspace_root(Path()) is None
+        assert searched == [inside, inside, Path(), Path()]
+
+    contract.unlink()
+    assert _extensions.workspace_root(inside) is None
+    assert searched[-1] == inside and len(searched) == 5
+
+
 def _refused(path: Path, *_args: Any, **_kwargs: Any) -> str:
     raise AssertionError(f"{path} was read again")
 
