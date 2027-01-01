@@ -28,7 +28,8 @@ under its temporary directory and names them (`goldens.match`).
 from __future__ import annotations
 
 import difflib
-from collections.abc import Callable
+import shutil
+from collections.abc import Callable, Generator
 from pathlib import Path, PurePath
 from types import ModuleType
 from typing import TypeVar
@@ -136,13 +137,46 @@ def _lists_also(root: Path, *names: str) -> None:
     list_in_root(root, names)
 
 
+#: Each workspace born here, by its contract before the births and the
+#: births, to a copy no test writes: a birth renders the whole workspace.
+_BORN: dict[tuple[str, tuple[str, ...]], Path] = {}
+
+#: Where the copies are, for as long as this module's tests run.
+_KEPT: Path
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _born_trees(tmp_path_factory: pytest.TempPathFactory) -> Generator[None]:
+    """Make the directory `_born` keeps its copies in."""
+    global _KEPT
+    _KEPT = tmp_path_factory.mktemp("born")
+    yield
+    _BORN.clear()
+
+
 def _born(root: Path, *births: str) -> dict[str, Package]:
     """Birth one member of each of *births* in *root*, as a template's verb does.
 
     The root lists what each template needs first, as a person does
-    before the creation: a creation installs nothing. The members
-    discovered, each by its birth's name.
+    before the creation: a creation installs nothing. A workspace that
+    holds its contract alone, and was born before with the same one, is
+    copied. The members discovered, each by its birth's name.
     """
+    alone = [path.name for path in root.iterdir()] == ["workshop.toml"]
+    key = ((root / "workshop.toml").read_text("utf-8"), births)
+    if alone and key in _BORN:
+        shutil.copytree(_BORN[key], root, symlinks=True, dirs_exist_ok=True)
+    else:
+        _birth(root, *births)
+        if alone:
+            _BORN[key] = _KEPT / str(len(_BORN))
+            shutil.copytree(root, _BORN[key], symlinks=True)
+    found = {package.member: package for package in discover_packages(root)}
+    return {birth: found[TREES[birth]] for birth in births}
+
+
+def _birth(root: Path, *births: str) -> None:
+    """Render one member of each of *births* into *root*."""
     from livery.workshop._scaffolding import chain_needs, template_chain
 
     _lists_also(
@@ -156,8 +190,6 @@ def _born(root: Path, *births: str) -> dict[str, Package]:
     for birth in births:
         template, answers = BIRTHS[birth]
         render_member(root, TREES[birth], template, answers)
-    found = {package.member: package for package in discover_packages(root)}
-    return {birth: found[TREES[birth]] for birth in births}
 
 
 def _mounted(root: Path) -> tuple[str, ...]:

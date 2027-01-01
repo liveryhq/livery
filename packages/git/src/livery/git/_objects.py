@@ -66,6 +66,9 @@ LOCK_WAIT = 5.0
 #: How long, in seconds, a waiting ref write sleeps between tries.
 LOCK_PAUSE = 0.05
 
+#: Whether the host is Windows, where a refused path may be free a moment later.
+_ON_WINDOWS = os.name == "nt"
+
 #: The largest pack index, in bytes, macOS reads whole instead of mapping.
 INDEX_READ_WHOLE = 32 * 1024 * 1024
 
@@ -128,10 +131,10 @@ def _waiting(write: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T
     Also retries transient `FileNotFoundError` (`ENOENT` on Linux), `EINVAL`
     (`OSError` errno 22 on macOS APFS) when a concurrent `drop_ref` removes an
     empty parent ref directory between Dulwich's directory creation check and
-    opening the `.lock` file, and Windows `WinError` 5 or 32
-    (`ERROR_ACCESS_DENIED` / `ERROR_SHARING_VIOLATION`) when a concurrent reader
-    or `STATUS_DELETE_PENDING` `.lock` unlink briefly blocks opening or
-    replacing a loose ref file.
+    opening the `.lock` file. On Windows it also retries every
+    `PermissionError`: a concurrent reader, or a file or directory another
+    thread is deleting, briefly blocks opening or replacing a loose ref file.
+    The error's `winerror` cannot narrow that, since `os.open` leaves it empty.
 
     Raises:
         RefLocked: When the lock is still held after `LOCK_WAIT` seconds.
@@ -152,7 +155,7 @@ def _waiting(write: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T
             is_transient_race = (
                 isinstance(error, FileNotFoundError)
                 or error.errno == errno.EINVAL
-                or getattr(error, "winerror", None) in (5, 32)
+                or (_ON_WINDOWS and isinstance(error, PermissionError))
             )
             if not is_transient_race or time.monotonic() - start >= LOCK_WAIT:
                 raise
