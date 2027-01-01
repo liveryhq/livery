@@ -825,14 +825,22 @@ def _push(
             print(line)
 
 
-def _required_context_at(root: Path, ref: str) -> str:
-    """The contract's required context at *ref*; "" when unreadable."""
+def _required_contexts_at(root: Path, *refs: str) -> list[str]:
+    """The contract's required context at each of *refs*; "" where unreadable."""
+    names = [f"{ref}:workshop.toml" for ref in refs]
     try:
-        text = git.run(root, "show", f"{ref}:workshop.toml")
+        texts = git.object_texts(root, names)
     except git.GitError:
-        return ""
-    data = parse_toml_text(text)
-    return str((data.get("ci") or {}).get("required-context") or "gate")
+        return [""] * len(refs)
+    found: list[str] = []
+    for name in names:
+        text = texts[name]
+        if text is None:
+            found.append("")
+            continue
+        data = parse_toml_text(text)
+        found.append(str((data.get("ci") or {}).get("required-context") or "gate"))
+    return found
 
 
 def _heal_context_rename(
@@ -857,8 +865,9 @@ def _heal_context_rename(
     teaching recommends `fm submit --fix --armed` to close that
     window at CI speed; --fix never implies --armed.
     """
-    ours = _required_context_at(root, plan.branch)
-    theirs = _required_context_at(root, f"{base_remote}/{plan.base}")
+    ours, theirs = _required_contexts_at(
+        root, plan.branch, f"{base_remote}/{plan.base}"
+    )
     if not ours or not theirs or ours == theirs:
         return
     from livery.workshop import this_forge, workspace_root
@@ -1639,9 +1648,10 @@ def _tidy_after_merge(
     """
     try:
         _tidy_tree(repo, root, branch, base, number)
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError, git.GitError):
         # A process started in a directory that is gone raises
         # FileNotFoundError on POSIX and NotADirectoryError on Windows.
+        # A reader that starts no process says the repository is not there.
         if root.is_dir():
             raise
         _swept(root)
@@ -1682,11 +1692,10 @@ def _tidy_tree(
         _swept(root)
         return
     try:
-        git_dir = git.run(root, "rev-parse", "--git-dir").strip()
-        common_dir = git.run(root, "rev-parse", "--git-common-dir").strip()
+        linked = git.git_dirs(root).linked
     except git.GitError:
         return  # no checkout to speak of, so no linked worktree to remove
-    if git_dir == common_dir:
+    if not linked:
         return
     main_root = git.main_checkout(root)
     pr = repo.pr.get(number)
@@ -1739,10 +1748,8 @@ def teardown_branch(
     if not fork.is_fork and repo.branch_exists(branch):
         repo.delete_branch(branch)
         print(f"  deleted origin/{branch}")
-    git_dir = git.run(root, "rev-parse", "--git-dir").strip()
-    common_dir = git.run(root, "rev-parse", "--git-common-dir").strip()
     standing = git.current_branch(root) == branch
-    if standing and git_dir != common_dir:
+    if standing and git.git_dirs(root).linked:
         # A linked worktree cannot switch to *base*: the main
         # checkout holds it. The worktree itself is the leftover, so
         # it is removed from the main checkout, branch and all. The

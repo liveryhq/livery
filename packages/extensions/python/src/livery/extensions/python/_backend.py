@@ -1191,6 +1191,16 @@ def references(
     names, since an extra is a declaration of its own. *around* reuses
     an already-computed workspace neighbour map when given.
     """
+    from livery.extensions.python._parse import many_sources
+
+    with many_sources():
+        return _references(package, areas, around)
+
+
+def _references(
+    package: Package, areas: tuple[str, ...], around: Neighbours | None
+) -> tuple[SourceReferences, ...]:
+    """The records `references` returns."""
     from livery.extensions.python._parse import dotted_name, parsed_source
 
     plugins = plugin_modules(package)

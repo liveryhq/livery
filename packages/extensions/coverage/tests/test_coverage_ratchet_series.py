@@ -157,7 +157,7 @@ def test_generic_ratchet_series_promotes_coverage_marks_to_main(
 def test_leave_ratchet_candidates_and_union_plan_edge_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cover run_legs static skip, _leave_ratchet_candidates, and plan edge branches."""
+    """Cover run_legs base skip, _leave_ratchet_candidates, and plan edge branches."""
     from datetime import UTC, datetime, timedelta
     from types import SimpleNamespace
 
@@ -171,7 +171,7 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
     from livery.workshop._shard import NarrowedPlan
 
     root = tmp_path / "ws"
-    (root / ".workshop" / "run-legs" / "static").mkdir(parents=True)
+    (root / ".workshop" / "run-legs" / "base").mkdir(parents=True)
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["coverage"]\n[ci]\nrunners = ["ubuntu-latest"]\n',
         encoding="utf-8",
@@ -198,9 +198,7 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
     monkeypatch.setattr(
         "livery.workshop.read_narrowed_plan",
         lambda _r, _id: (
-            NarrowedPlan(
-                tree="t1", tier="platform-neutral", skip_check=False, run_docs=False
-            ),
+            NarrowedPlan(tree="t1", tier="platform-neutral", skip_check=False),
             "",
         ),
     )
@@ -236,7 +234,7 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
         "livery.workshop.read_narrowed_plan",
         lambda _r, _id: (
             NarrowedPlan(
-                tree="other-tree", tier="docs-only", skip_check=True, run_docs=True
+                tree="other-tree", tier="docs-only", skip_check=True, jobs=("base",)
             ),
             "",
         ),
@@ -251,8 +249,7 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
                 tree="t1",
                 tier="platform-neutral",
                 skip_check=False,
-                run_static=True,
-                run_test=False,
+                jobs=("base",),
             ),
             "",
         ),
@@ -266,8 +263,7 @@ def test_leave_ratchet_candidates_and_union_plan_edge_branches(
                 tree="t1",
                 tier="platform-neutral",
                 skip_check=False,
-                run_static=True,
-                run_test=True,
+                jobs=("base", "test (ubuntu-latest, 3.14)"),
             ),
             "",
         ),

@@ -671,3 +671,58 @@ def test_read_manifest_data_reads_sparse_head_and_handles_missing_and_errors(
         "livery-mid": "",
     }
     assert _python.declared_test_requirements(pkg_absent) == {}
+
+
+def test_the_collector_is_off_while_sources_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every kept tree is alive, so a collection visits each and frees nothing."""
+    import gc
+
+    from livery.extensions.python import _parse
+    from livery.workshop import discover_packages
+
+    _package(tmp_path, "tool")
+    _module(tmp_path, "tool", "ok.py", "import json\n")
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
+    packages = discover_packages(tmp_path)
+    on: list[bool] = []
+    frozen: list[bool] = []
+    real = _parse._parse
+
+    def watching(path: Path) -> _parse.Parsed | None:
+        on.append(gc.isenabled())
+        return real(path)
+
+    monkeypatch.setattr(_parse, "_parse", watching)
+    monkeypatch.setattr(gc, "freeze", lambda: frozen.append(gc.isenabled()))
+
+    # A process that turned the collector off keeps it off, and keeps its
+    # own say over what the collector looks at.
+    _parse._PARSED.clear()
+    gc.disable()
+    try:
+        _parse.parsed_modules(tmp_path, packages)
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+    assert (on, frozen) == ([False], [])
+
+    # A read that fails turns it on again.
+    with pytest.raises(OSError, match="gone"), _parse.many_sources():
+        raise OSError("gone")
+    assert gc.isenabled()
+    assert frozen == []
+
+    # The trees move out of the collector's reach before it is on again.
+    _parse._PARSED.clear()
+    with _parse.many_sources():
+        _parse.parsed_modules(tmp_path, packages)
+        assert not gc.isenabled()
+        assert frozen == []
+    assert gc.isenabled()
+    assert (on, frozen) == ([False, False], [False])
+
+    # Everything was in the memo: nothing new to move.
+    _parse.parsed_modules(tmp_path, packages)
+    assert frozen == [False]

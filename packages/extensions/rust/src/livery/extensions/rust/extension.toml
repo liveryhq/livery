@@ -211,6 +211,7 @@ main = "livery.extensions.rust._steps:build_cargo"
 isolated = false
 tests-only = true
 tools = ["rust"]
+variants = ["os"]
 
 [phases.build.cargo.inputs]
 reads = [
@@ -226,6 +227,7 @@ per-file = false
 main = "livery.extensions.rust._steps:lint_rustdoc"
 extensions = ["rust"]
 tools = ["rust"]
+variants = ["os"]
 
 [phases.lint.rustdoc.inputs]
 reads = [
@@ -261,7 +263,7 @@ extensions = ["rust", "conan"]
 [for.docs.phases.docs.rustdoc]
 main = "livery.extensions.rust._docs:rustdoc_run"
 tools = ["rust"]
-platform-independent = true
+variants = []
 
 [for.docs.queries]
 "docs.package-digests" = "livery.extensions.rust._docs:package_digester"

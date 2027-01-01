@@ -11,7 +11,7 @@ plugin = "livery.toolroom_registry"
 # active delegated pointer signing key is expired or within 30 days of expiry.
 [phases.security.toolroom-keys]
 main = "livery.toolroom_registry._tasks:check_index_keys"
-platform-independent = true
+variants = []
 
 [phases.security.toolroom-keys.inputs]
 per-file = false
@@ -24,7 +24,7 @@ reads = [
 # against the committed append-only immutability ledger.
 [phases.security.toolroom-immutability]
 main = "livery.toolroom_registry._tasks:check_index_immutability"
-platform-independent = true
+variants = []
 
 [phases.security.toolroom-immutability.inputs]
 per-file = false

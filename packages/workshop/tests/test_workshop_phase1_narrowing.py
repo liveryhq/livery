@@ -162,7 +162,7 @@ def test_ruff_toml_and_toolroom_lock_narrow_to_owning_steps_and_zero_windows_leg
         graph = _graph.build_repository_graph(tmp_path, pkgs)
 
         # 1. Edit ruff.toml: 0 affected packages, only lint.ruff & format.ruff run,
-        # run_test is False (0 Windows legs, 0 pytest/nextest/kani units).
+        # and no test leg starts (0 Windows legs, 0 pytest/nextest/kani units).
         (tmp_path / "ruff.toml").write_text("line-length = 100\n", encoding="utf-8")
         scope_ruff = _graph.affected_from_paths(
             tmp_path, pkgs, ("ruff.toml",), before=base_sha
@@ -192,17 +192,17 @@ def test_ruff_toml_and_toolroom_lock_narrow_to_owning_steps_and_zero_windows_leg
             root=tmp_path,
             run=pr_run,
         )
-        assert plan_ruff.run_static is True
-        assert plan_ruff.run_test is False
+        assert plan_ruff.checks is True
+        assert plan_ruff.tests is False
         assert plan_ruff.legs == {}
         static_ctx = PhaseContext(root=tmp_path, packages=pkgs, trigger="pull-request")
         from livery.workshop._quality import _candidate_units
 
         all_static_units = {
             _proved.unit_id(rec.name, tgt)
-            for rec, tgt in _candidate_units(static_ctx, role="static")
+            for rec, tgt in _candidate_units(static_ctx, role="base")
         }
-        scheduled_static = all_static_units - set(plan_ruff.static_skip_units)
+        scheduled_static = all_static_units - set(plan_ruff.base_skip_units)
         assert scheduled_static
         assert scheduled_static == {
             "drift.check@.",
@@ -1221,8 +1221,7 @@ def test_graph_root_fragments_toolroom_lock_and_manifest_helpers(
 def test_plan_selected_items_balance_and_ci_generate_job_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cover _selected_items_for_leg narrowing, _step_diff_moved_globally, balance."""
-    from livery.workshop import _balance
+    """Cover _selected_items_for_leg narrowing and _step_diff_moved_globally."""
     from livery.workshop._declaration import (
         Additions,
         Declaration,
@@ -1231,22 +1230,7 @@ def test_plan_selected_items_balance_and_ci_generate_job_tools(
     from livery.workshop._packages import Edge, Package
     from livery.workshop._phases import PhaseSpec
 
-    # 1. _balance.static_wall_seconds.
-    assert (
-        _balance.static_wall_seconds(
-            [
-                {"jobs": "bad"},
-                {"jobs": {"static": "bad"}},
-                {"jobs": {"static": {"wall": True}}},
-                {"jobs": {"static": {"wall": 12.0}}},
-                {"jobs": {"static": {"wall": 18.0}}},
-            ]
-        )
-        == 15.0
-    )
-    assert _balance.static_wall_seconds([]) == 0.0
-
-    # 2. _step_diff_moved_globally toolchain table diff in workshop.toml.
+    # 1. _step_diff_moved_globally toolchain table diff in workshop.toml.
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = []\n'
         '[toolchain.rust]\nrust-version = "1.99"\n',

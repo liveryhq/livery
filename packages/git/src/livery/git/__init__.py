@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from livery.git._environment import tool_identity as tool_identity
     from livery.git._marks import identity as identity
     from livery.git._marks import unsigned as unsigned
+    from livery.git._ops import GitDirs as GitDirs
     from livery.git._ops import GitError as GitError
     from livery.git._ops import acquire_active_lease as acquire_active_lease
     from livery.git._ops import add as add
@@ -76,6 +77,7 @@ if TYPE_CHECKING:
     from livery.git._ops import file_at as file_at
     from livery.git._ops import files_in_commit as files_in_commit
     from livery.git._ops import first_parent_trees as first_parent_trees
+    from livery.git._ops import git_dirs as git_dirs
     from livery.git._ops import has_commits as has_commits
     from livery.git._ops import has_remote as has_remote
     from livery.git._ops import head_body as head_body
@@ -100,8 +102,10 @@ if TYPE_CHECKING:
     from livery.git._ops import merge_tree as merge_tree
     from livery.git._ops import object_id as object_id
     from livery.git._ops import object_ids as object_ids
+    from livery.git._ops import object_texts as object_texts
     from livery.git._ops import oneline as oneline
     from livery.git._ops import other_active_leases as other_active_leases
+    from livery.git._ops import paths_between as paths_between
     from livery.git._ops import position as position
     from livery.git._ops import push as push
     from livery.git._ops import push_force as push_force
@@ -118,6 +122,7 @@ if TYPE_CHECKING:
     from livery.git._ops import set_remote_url as set_remote_url
     from livery.git._ops import sha_of as sha_of
     from livery.git._ops import staged_text as staged_text
+    from livery.git._ops import staged_texts as staged_texts
     from livery.git._ops import subjects_ahead as subjects_ahead
     from livery.git._ops import switch as switch
     from livery.git._ops import switch_new as switch_new
@@ -183,6 +188,7 @@ __all__ = [
     "TRACE_NAMESPACE",
     "WHOLE",
     "Fetched",
+    "GitDirs",
     "GitError",
     "Keyed",
     "Read",
@@ -235,6 +241,7 @@ __all__ = [
     "file_at",
     "files_in_commit",
     "first_parent_trees",
+    "git_dirs",
     "has_commits",
     "has_remote",
     "head_body",
@@ -264,8 +271,10 @@ __all__ = [
     "merge_tree",
     "object_id",
     "object_ids",
+    "object_texts",
     "oneline",
     "other_active_leases",
+    "paths_between",
     "position",
     "push",
     "push_force",
@@ -293,6 +302,7 @@ __all__ = [
     "ssh_environment",
     "ssh_sockets",
     "staged_text",
+    "staged_texts",
     "subjects_ahead",
     "sweep",
     "switch",
@@ -324,6 +334,7 @@ _EXPORTS: dict[str, str] = {
     "TRACE_NAMESPACE": "livery.git._store",
     "WHOLE": "livery.git._store",
     "Fetched": "livery.git._store",
+    "GitDirs": "livery.git._ops",
     "GitError": "livery.git._ops",
     "Keyed": "livery.git._store",
     "Read": "livery.git._store",
@@ -375,6 +386,7 @@ _EXPORTS: dict[str, str] = {
     "file_at": "livery.git._ops",
     "files_in_commit": "livery.git._ops",
     "first_parent_trees": "livery.git._ops",
+    "git_dirs": "livery.git._ops",
     "has_commits": "livery.git._ops",
     "has_remote": "livery.git._ops",
     "head_body": "livery.git._ops",
@@ -404,8 +416,10 @@ _EXPORTS: dict[str, str] = {
     "merge_tree": "livery.git._ops",
     "object_id": "livery.git._ops",
     "object_ids": "livery.git._ops",
+    "object_texts": "livery.git._ops",
     "oneline": "livery.git._ops",
     "other_active_leases": "livery.git._ops",
+    "paths_between": "livery.git._ops",
     "position": "livery.git._ops",
     "push": "livery.git._ops",
     "push_force": "livery.git._ops",
@@ -433,6 +447,7 @@ _EXPORTS: dict[str, str] = {
     "ssh_environment": "livery.git._ssh",
     "ssh_sockets": "livery.git._ssh",
     "staged_text": "livery.git._ops",
+    "staged_texts": "livery.git._ops",
     "subjects_ahead": "livery.git._ops",
     "sweep": "livery.git._store",
     "switch": "livery.git._ops",

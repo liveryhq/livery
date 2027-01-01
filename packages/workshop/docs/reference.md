@@ -1465,19 +1465,30 @@ absence.
   any forge.
 - A workspace's CI compiles through `livery.ci` into three primitives:
   1. **Pull-request & merge verification (`ci.yml`)**: on multi-runner or
-     sharded workspaces, runs `plan -> [static (+docs), test[0..N]] -> gate`
-     (on GitLab >= 18.2, `plan` emits a dynamic `child.yml` triggered with
-     `strategy: mirror`). `fm ci.plan` runs read-only with zero git-ref
+     sharded workspaces, runs `plan -> legs -> gate`. `legs` is one job over
+     a matrix that `plan` computes for the run (on GitLab >= 18.2, `plan`
+     emits a dynamic `child.yml` triggered with `strategy: mirror`, with one
+     job for each leg). `fm ci.plan` runs read-only with zero git-ref
      writes, writes `.workshop/plan-meta/plan.json` (uploaded as ephemeral
-     artifact `plan-meta`), narrows fork PRs identically to same-repo PRs,
-     and emits per-leg `sync_tools` and `skip_native_sync` (setting
-     `WORKSHOP_SKIP_TOOLS=1` on pure-Python legs). `static` runs
-     platform-independent steps once on the primary runner (with folded PR
-     docs checks when no extra apt packages are needed), `test` runs the
-     dynamic `(os, python, shard)` matrix (`test-<os>-<python>`), and `gate`
-     folds shards, judges coverage, pushes spooled Perfetto traces, stamps
-     `proved/trees/<tree_id>`, and emits read-only security-sensitive PR
-     warnings. On unsharded single-runner workspaces, `ci.yml` collapses to
+     artifact `plan-meta`), and narrows fork PRs identically to same-repo
+     PRs. A change that leaves a leg nothing to run starts no machine for it.
+     - A `base` leg runs the steps that declare `variants = []`, once, on
+       the primary runner. When the recorded step times show that a further
+       leg shortens the run, `plan` splits those steps over up to four legs,
+       `base (1of2)` and so on. Linked steps stay together. The pull
+       request's docs build rides one of these legs.
+     - A `test` leg runs the steps that vary over the operating system or
+       the Python version, on its own pair, and `plan` splits a pair into
+       shards by the recorded test times.
+     - Each leg names the tools it installs in `sync_tools`. A leg that
+       names none installs none and restores no tool cache. An extension's
+       own cache is restored on the legs that install its tool.
+     - `gate` is red when a leg the plan named left no record. It folds
+       shards, judges coverage, pushes spooled Perfetto traces, stamps
+       `proved/trees/<tree_id>`, and emits read-only security-sensitive PR
+       warnings.
+
+     On unsharded single-runner workspaces, `ci.yml` collapses to
      one check job plus `gate` with zero `plan` VM. Under `[ci] main-check =
      "never"` (requiring the `queue` extension), `ci.yml` omits `push: [main]`
      altogether so merges to `main` cost zero check VMs.

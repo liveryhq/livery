@@ -17,7 +17,7 @@ main = ["basedpyright", "--threads", "--warnings", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["basedpyright"]
 dependency-surface = "interface"
-platform-independent = true
+variants = []
 
 [phases.typecheck.basedpyright.options.check-tests]
 type = "bool"
@@ -53,7 +53,7 @@ enabled = false
 extensions = ["python"]
 tools = ["basedpyright"]
 dependency-surface = "interface"
-platform-independent = true
+variants = []
 
 [phases.typecomplete.basedpyright.inputs]
 reads = [{ category = "source", suffixes = [".py", ".pyi"] }]

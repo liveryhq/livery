@@ -72,6 +72,9 @@ def speculative_workspace(
         encoding="utf-8",
     )
     (work / "README.md").write_text("seed\n", encoding="utf-8")
+    member = work / "packages" / "loop-echo"
+    member.mkdir(parents=True)
+    (member / "workshop.toml").write_text('name = "ci_e2e_spec-loop-echo"\n', "utf-8")
     git_at(work, "add", "-A")
     git_at(work, "commit", "-qm", "chore: seed speculative workspace")
     git_at(work, "push", "-q", "-u", "origin", "main")
@@ -123,24 +126,25 @@ def squash_branch_to_origin_main(
     origin: Path, branch: str, title: str, message: str
 ) -> str:
     """Apply *branch* onto *origin*'s ``main`` as a single-parent linear squash."""
-    main_sha = git_at(origin, "rev-parse", "refs/heads/main")
-    branch_sha = git_at(origin, "rev-parse", f"refs/heads/{branch}")
-    mb = git_at(origin, "merge-base", main_sha, branch_sha)
-    tree = (
-        git_at(
-            origin,
-            "merge-tree",
-            "--write-tree",
-            f"--merge-base={mb}",
-            main_sha,
-            branch_sha,
-        )
-        .splitlines()[0]
-        .strip()
-    )
     full = f"{title}\n\n{message}".strip() if message else title
-    sha = git_at(origin, "commit-tree", tree, "-p", main_sha, "-m", full)
-    git_at(origin, "update-ref", "refs/heads/main", sha)
+    return _merge_in_origin(origin, "main", branch, full, squash=True)
+
+
+def update_branch_in_origin(origin: Path, branch: str) -> str:
+    """Merge *origin*'s ``main`` into *branch*, as a forge's update button does."""
+    return _merge_in_origin(origin, branch, "main", f"Merge main into {branch}")
+
+
+def _merge_in_origin(
+    origin: Path, into: str, other: str, message: str, *, squash: bool = False
+) -> str:
+    """Move *into* to a commit that merges *other*, with no clone and no checkout."""
+    ours = git.sha_of(origin, f"refs/heads/{into}")
+    theirs = git.sha_of(origin, f"refs/heads/{other}")
+    tree = git_at(origin, "merge-tree", "--write-tree", ours, theirs).splitlines()[0]
+    parents = ("-p", ours) if squash else ("-p", ours, "-p", theirs)
+    sha = git_at(origin, "commit-tree", tree.strip(), *parents, "-m", message)
+    git_at(origin, "update-ref", f"refs/heads/{into}", sha)
     return sha
 
 

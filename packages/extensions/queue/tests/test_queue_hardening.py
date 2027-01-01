@@ -526,10 +526,15 @@ def test_q3_git_fetch_failure_never_evicts_healthy_pr_as_merge_conflict(
         "call",
         lambda root, *args, **kw: (
             FootmanResult(128, stdout="", stderr="")
-            if args and args[0] in ("fetch", "diff")
+            if args and args[0] == "fetch"
             else real_call(root, *args, **kw)
         ),
     )
+
+    def _no_diff(*_args: Any, **_kwargs: Any) -> tuple[str, ...]:
+        raise git.GitError("git diff exited 128")
+
+    monkeypatch.setattr(git, "paths_between", _no_diff)
     assert gb.changed_paths(base_sha, pr) is None
     assert gb.changed_paths(base_sha, replace(pr, head_sha=base_sha)) is None
     with pytest.raises(git.GitError, match="exited 128"):

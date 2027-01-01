@@ -505,6 +505,30 @@ def _is_scrubbed_env_name(name: str) -> bool:
     return upper in SCRUBBED_ENV_NAMES or upper.startswith(SCRUBBED_ENV_PREFIXES)
 
 
+def _store_path_entries(base_env: Mapping[str, str]) -> tuple[str, ...]:
+    """Return the entries of *base_env*'s ``PATH`` inside this machine's tool store.
+
+    A wheel tested alone runs from a venv that belongs to no workspace, so no
+    receipt names its tools. The shell that started it has the store's tools
+    on ``PATH``, each at the version the lock pins. Every other entry stays
+    out, as it does for a workspace with receipts.
+    """
+    from livery.toolroom import default_home
+    from livery.workshop._tools import store_home
+
+    # A test session moves the runner's data directory, and `store_home`
+    # with it, while the shell's entries stay in the machine's own store.
+    homes = tuple(
+        os.path.normcase(str(home.root)) + os.sep
+        for home in (store_home(), default_home())
+    )
+    return tuple(
+        entry
+        for entry in base_env.get("PATH", "").split(os.pathsep)
+        if os.path.normcase(entry).startswith(homes)
+    )
+
+
 def _isolated_path_entries(
     root: Path, base_env: Mapping[str, str]
 ) -> tuple[tuple[str, ...], dict[str, str]]:
@@ -533,6 +557,8 @@ def _isolated_path_entries(
                 fallback_paths.extend(host_tool_paths)
                 for k, v in host_tool_env.items():
                     tool_env.setdefault(k, v)
+            else:
+                fallback_paths.extend(_store_path_entries(base_env))
     git_posix_paths: list[str] = []
     if os.name == "nt":
         prog_files = base_env.get("ProgramFiles") or r"C:\Program Files"

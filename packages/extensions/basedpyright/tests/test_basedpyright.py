@@ -108,7 +108,7 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
             assert mount_extensions(root) == ("basedpyright",)
         steps = steps_by_name()
         assert steps["typecheck.basedpyright"].extension == "basedpyright"
-        assert steps["typecheck.basedpyright"].platform_independent is True
+        assert steps["typecheck.basedpyright"].variants == ()
         assert "typecomplete.basedpyright" not in steps
         assert "basedpyright" in {tool for tool, _ in tools_for(("python",))}
         deliver(root)
@@ -134,7 +134,7 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
             mount_extensions(root)
         typecomplete = steps_by_name()["typecomplete.basedpyright"]
         assert typecomplete.extension == "basedpyright"
-        assert typecomplete.platform_independent is True
+        assert typecomplete.variants == ()
     finally:
         registry.restore(state)
 

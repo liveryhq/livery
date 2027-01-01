@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -970,8 +971,9 @@ def test_sharded_ci_leg_ignores_per_vm_image_version_while_unsharded_stays_stric
     # _proved_decision mirrors the same rule for unit-level decisions.
     seen_exact: list[bool] = []
     monkeypatch.setattr(_quality, "_context", lambda **kw: object())
-    monkeypatch.setattr(_quality, "_candidate_units", lambda ctx: [(object(), "p")])
-    monkeypatch.setattr(_proved, "current_platform", lambda leg="": image_old)
+    step = SimpleNamespace(name="test.pytest", variants=("os", "python"))
+    monkeypatch.setattr(_quality, "_candidate_units", lambda ctx: [(step, "p")])
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="", **_: image_old)
     monkeypatch.setattr(
         _proved,
         "lookup_proved_rows_for_decision",

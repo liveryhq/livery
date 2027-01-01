@@ -30,6 +30,9 @@ _DISPLAY = re.compile(
     r"^(?P<job>[^ (]+) \((?P<os>[^,]+), (?P<python>[^,)]+)(?:, (?P<shard>[^)]+))?\)$"
 )
 
+#: A shard of a leg that names no platform: ``base (1of2)``.
+_BARE_SHARD_DISPLAY = re.compile(r"^(?P<job>[^ (]+) \((?P<shard>\d+of\d+)\)$")
+
 #: GitLab lists a job that runs as ``parallel: matrix`` by its key and
 #: the matrix value: ``check: [2of4]``. Dynamic child-pipeline jobs use
 #: slugified ``test-<runner>-<py>-2of4`` names instead.
@@ -45,6 +48,9 @@ def leg_label(display: str) -> str:
     ``check-windows-latest-3.14-2of4``, the spelling the job runner gives
     every entry it spawns.
     """
+    bare = _BARE_SHARD_DISPLAY.match(display)
+    if bare is not None:
+        return f"{bare['job']}-{bare['shard']}"
     match = _DISPLAY.match(display)
     if match is None:
         return display
@@ -55,13 +61,14 @@ def leg_label(display: str) -> str:
 def display_shard(display: str) -> Shard:
     """The shard a job's display name spells; `ONE` when it spells none.
 
-    ``check (windows-latest, 3.14, 2of4)`` on GitHub and Gitea,
-    ``check: [2of4]`` on GitLab. A tail that is not spelled
+    ``check (windows-latest, 3.14, 2of4)`` and ``base (2of4)`` on GitHub
+    and Gitea, ``check: [2of4]`` on GitLab. A tail that is not spelled
     ``<i>of<n>`` names no shard, so a matrix with another third value
     reads as one shard of one.
     """
     match = (
         _DISPLAY.match(display)
+        or _BARE_SHARD_DISPLAY.match(display)
         or _GITLAB_DISPLAY.match(display)
         or _GITLAB_SLUG_SHARD.match(display)
     )
@@ -89,8 +96,12 @@ def platform_display(display: str) -> str:
         # The shard follows a comma and a space; what comes before is
         # the platform's own name, closed again.
         return f"{display[: match.start('shard') - 2]})"
-    gitlab = _GITLAB_DISPLAY.match(display) or _GITLAB_SLUG_SHARD.match(display)
-    return gitlab["job"] if gitlab is not None else display
+    named = (
+        _BARE_SHARD_DISPLAY.match(display)
+        or _GITLAB_DISPLAY.match(display)
+        or _GITLAB_SLUG_SHARD.match(display)
+    )
+    return named["job"] if named is not None else display
 
 
 def forge_shard_row(job: str, row: Mapping[str, Any]) -> bool:

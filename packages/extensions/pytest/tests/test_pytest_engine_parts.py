@@ -181,7 +181,9 @@ def test_a_file_that_left_no_data_has_no_coverage_part(tmp_path: Path) -> None:
 
 
 def test_a_file_is_measured_within_what_its_package_reaches(tmp_path: Path) -> None:
-    top = _package(tmp_path, "packages/top", "packages/left", "packages/right")
+    top = _package(
+        tmp_path, "packages/top", "packages/base", "packages/left", "packages/right"
+    )
     left = _package(tmp_path, "packages/left", "packages/base")
     right = _package(tmp_path, "packages/right", "packages/base", "packages/gone")
     base = _package(tmp_path, "packages/base")

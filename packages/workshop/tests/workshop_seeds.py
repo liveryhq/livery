@@ -15,10 +15,12 @@ read the workspace as one program.
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -78,6 +80,24 @@ def copy_seed(home: Path, key: str, build: Build, destination: Path) -> Path:
         if renamed != text:
             config.write_text(renamed, "utf-8")
     return destination
+
+
+#: The directory `process_seed` builds under, made by its first call.
+_PROCESS_HOME: list[Path] = []
+
+
+def process_seed(key: str, build: Build, destination: Path) -> Path:
+    """Copy the *key* seed into *destination*, built once in this process.
+
+    For a rig that is a function a test calls, with options of its own;
+    a rig that is a fixture takes `seeds`. Every file shares one home,
+    so *key* names the file's rig and each set of options it has.
+    """
+    if not _PROCESS_HOME:
+        home = Path(tempfile.mkdtemp(prefix="livery-workshop-seeds-"))
+        atexit.register(shutil.rmtree, home, True)
+        _PROCESS_HOME.append(home)
+    return copy_seed(_PROCESS_HOME[0], key, build, destination)
 
 
 def _without_auto_maintenance(build: Build, seed: Path) -> None:
@@ -270,13 +290,21 @@ def fake_notes(monkeypatch: pytest.MonkeyPatch) -> FakeNotes:
 
 
 def member(root: Path, name: str, *, floor_on: str = "") -> None:
-    """A python member *name* under *root* at 0.2.0, with a floor on *floor_on*."""
+    """A python member *name* under *root* at 0.2.0, with a floor on *floor_on*.
+
+    uv builds it itself. A member that names no build backend gets
+    setuptools instead, which uv downloads into a new environment for
+    every build.
+    """
     directory = root / "packages" / name
     (directory / "src" / "livery" / name).mkdir(parents=True)
     requirement = f'"livery-{floor_on}>=0.2.0,<0.3.0a0"' if floor_on else ""
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\nversion = "0.2.0"\n'
-        f"dependencies = [{requirement}]\n"
+        f"dependencies = [{requirement}]\n\n"
+        '[build-system]\nrequires = ["uv_build>=0.11,<1"]\n'
+        'build-backend = "uv_build"\n\n'
+        f'[tool.uv.build-backend]\nmodule-name = "livery.{name}"\n'
     )
     (directory / "CHANGELOG.md").write_text("# Changelog\n\n## 0.2.0\n\n- x\n")
     (directory / "src" / "livery" / name / "__init__.py").write_text(

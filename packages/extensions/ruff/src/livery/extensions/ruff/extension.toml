@@ -19,7 +19,7 @@ fix = ["ruff", "format", "--force-exclude", "{arguments}", "{paths}"]
 extensions = ["python", "conan"]
 tools = ["ruff"]
 reads-dependencies = false
-platform-independent = true
+variants = []
 
 [phases.format.ruff.inputs]
 reads = [
@@ -51,7 +51,7 @@ safe-fix = ["ruff", "check", "--fix", "--unfixable=F401", "--force-exclude", "{a
 extensions = ["python", "conan"]
 tools = ["ruff"]
 reads-dependencies = false
-platform-independent = true
+variants = []
 
 [phases.lint.ruff.inputs]
 reads = [

@@ -459,10 +459,10 @@ def test_setup_sh_forwards_before_venv_and_tools_in_github_mode(
     assert "DEFERRED=1" in sync_lines[0]
 
 
-def test_static_tool_subset_includes_docs_tool_dependency_closure(
+def test_base_tool_subset_includes_docs_tool_dependency_closure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """static_tool_subset adds dependency-closure tools for tool-backed docs steps."""
+    """base_tool_subset adds dependency-closure tools for tool-backed docs steps."""
     from types import SimpleNamespace
 
     from livery.workshop import (
@@ -507,9 +507,7 @@ def test_static_tool_subset_includes_docs_tool_dependency_closure(
                 phase_specs={},
                 targets={
                     "docs": SimpleNamespace(
-                        steps=(
-                            SimpleNamespace(tools=("rust",), platform_independent=True),
-                        )
+                        steps=(SimpleNamespace(tools=("rust",), variants=()),)
                     ),
                     "conan": SimpleNamespace(steps=()),
                 },
@@ -563,7 +561,7 @@ def test_static_tool_subset_includes_docs_tool_dependency_closure(
     )
     monkeypatch.setattr(_tools, "current_lock", lambda _r: None)
 
-    mode, tools, _digest = _ci_generate.static_tool_subset(root)
+    mode, tools, _digest = _ci_generate.base_tool_subset(root)
     assert mode == "subset"
     assert {"cmake", "conan", "ninja", "pkgconf", "rust"} <= set(tools)
 
@@ -634,7 +632,7 @@ def test_leg_tool_subset_expands_dependency_closure_for_build_tools_and_native_s
             step=tool,
             enabled=True,
             isolated=False,
-            platform_independent=False,
+            variants=("os", "python"),
             extensions=exts,
             tools=(tool,),
         )

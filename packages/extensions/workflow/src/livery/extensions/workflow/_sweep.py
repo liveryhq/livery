@@ -305,11 +305,9 @@ sweep_branch = finish_branch
 def _is_linked_worktree(root: Path) -> bool:
     """Whether *root* is a linked worktree rather than the main checkout."""
     try:
-        git_dir = git.run(root, "rev-parse", "--git-dir").strip()
-        common_dir = git.run(root, "rev-parse", "--git-common-dir").strip()
+        return git.git_dirs(root).linked
     except git.GitError:
         return False
-    return git_dir != common_dir
 
 
 def _matching_worktree(home: Path, ref: str, number: int | None) -> Path | None:

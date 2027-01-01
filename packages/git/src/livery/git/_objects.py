@@ -1,8 +1,9 @@
 """Refs, objects and config read in-process, and a root commit written in-process.
 
 Every reader here opens the repository with dulwich, reads the files
-git itself would read, and closes it again: no process starts, and
-nothing is held between calls. A revision a reader cannot resolve on
+git itself would read, and closes it again: no process starts, and the
+one thing held between calls is what a tree holds, which its sha fixes
+(`remembered`). A revision a reader cannot resolve on
 its own, a reflog spelling or a date, is handed to git by the caller;
 what this module resolves is the common grammar: a sha, ``HEAD``, a
 branch, a tag, ``origin/<branch>``, a full ref, ``<rev>~<n>``,
@@ -494,6 +495,43 @@ def is_sparse_checkout(repo: Repo) -> bool:
     return sparse_file.is_file() and bool(sparse_file.read_bytes().strip())
 
 
+#: The most answers `remembered` keeps for each kind of question.
+_REMEMBERED_MAX = 4096
+
+_TREE_PATHS: dict[tuple[str, bytes], tuple[str, ...]] = {}
+_TREE_GLOBS: dict[
+    tuple[str, bytes, tuple[str, ...], frozenset[str]], Mapping[str, bytes]
+] = {}
+
+_K = TypeVar("_K")
+
+
+def remembered(held: dict[_K, _T], key: _K, read: Callable[[], _T]) -> _T:
+    """*read*'s answer, kept in *held* under *key*, the oldest dropped when full.
+
+    Only for an answer the key fixes: a tree's sha names its content, so
+    the same sha in the same repository is never read twice. The
+    repository is part of the key, because a partial clone fetches the
+    objects it lacks and its caller relies on that.
+    """
+    found = held.get(key)
+    if found is None:
+        found = read()
+        if len(held) >= _REMEMBERED_MAX:
+            held.pop(next(iter(held)), None)
+        held[key] = found
+    return found
+
+
+def _tree_paths(repo: Repo, sha: bytes) -> tuple[str, ...]:
+    """Every path in the tree *sha*, read from the repository once."""
+    return remembered(
+        _TREE_PATHS,
+        (repo.commondir(), sha),
+        lambda: tuple(tree_entries(repo, sha)),
+    )
+
+
 def index_paths(repo: Repo) -> frozenset[str]:
     """Return every tracked or staged file path currently in *repo*'s index.
 
@@ -510,7 +548,7 @@ def index_paths(repo: Repo) -> frozenset[str]:
             name = item.name.decode("utf-8", "replace")
             if stat.S_ISDIR(item.mode):
                 prefix = f"{name.rstrip('/')}/"
-                for rel in tree_entries(repo, item.sha):
+                for rel in _tree_paths(repo, item.sha):
                     paths.add(f"{prefix}{rel}")
             else:
                 paths.add(name)
@@ -639,8 +677,25 @@ def tree_glob_blobs(
 
     Walks only the subtrees named in *roots* when non-empty, skipping missing
     or non-directory entries. When *filenames* is non-empty, reads only blobs
-    whose basename is in *filenames*.
+    whose basename is in *filenames*. The answer for named files is kept
+    for the next call; one for every file is not, since it can hold the
+    whole repository.
     """
+    if not filenames:
+        return _tree_glob_blobs(repo, sha, roots, filenames)
+    return dict(
+        remembered(
+            _TREE_GLOBS,
+            (repo.commondir(), sha, tuple(roots), frozenset(filenames)),
+            lambda: _tree_glob_blobs(repo, sha, roots, filenames),
+        )
+    )
+
+
+def _tree_glob_blobs(
+    repo: Repo, sha: bytes, roots: Sequence[str], filenames: Collection[str]
+) -> dict[str, bytes]:
+    """The blobs `tree_glob_blobs` returns, read from the repository."""
     top_tree = tree_at(repo, sha)
     stack: list[tuple[str, ObjectID]] = []
     if roots:

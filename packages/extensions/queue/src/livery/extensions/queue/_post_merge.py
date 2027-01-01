@@ -117,18 +117,15 @@ def backfill_security_sensitive_prs(
 
     base_ref = ""
     for candidate_ref in (f"origin/{base_branch}", base_branch):
-        try:
-            if git.sha_of(root, candidate_ref):
-                base_ref = candidate_ref
-                break
-        except git.GitError:
-            continue
+        with contextlib.suppress(git.GitError):
+            base_ref = git.sha_of(root, candidate_ref)
+        if base_ref:
+            break
     if not base_ref and _has_origin_remote(root):
         with contextlib.suppress(git.GitError):
             git.run(root, "fetch", "--no-tags", "origin", base_branch)
         with contextlib.suppress(git.GitError):
-            if git.sha_of(root, f"origin/{base_branch}"):
-                base_ref = f"origin/{base_branch}"
+            base_ref = git.sha_of(root, f"origin/{base_branch}")
     if not base_ref:
         return []
 
@@ -184,23 +181,40 @@ def backfill_security_sensitive_prs(
     return lines
 
 
-def _recent_release_candidate_shas(root: Path, base_ref: str) -> list[str]:
-    """Recent commits on *base_ref* touching release manifests or ``Changelog-At``."""
+#: What `_recent_release_candidate_shas` answered for each clone's base commit.
+_CANDIDATES: dict[tuple[Path, str], list[str]] = {}
+
+
+def _recent_release_candidate_shas(root: Path, base_sha: str) -> list[str]:
+    """Recent commits up to *base_sha* touching release manifests or ``Changelog-At``.
+
+    A watching queue asks at every tick, and a commit's history stands, so
+    the answer is kept until the base moves. One git could not complete is
+    asked again.
+    """
+    known = _CANDIDATES.get((root, base_sha))
+    if known is not None:
+        return list(known)
     ordered: list[str] = []
     seen: set[str] = set()
+    whole = True
     for args in (
-        ("log", "-n", "25", "--format=%H", base_ref, "--", MANIFESTS_DIR),
-        ("log", "-n", "25", "--grep=Changelog-At:", "--format=%H", base_ref),
+        ("log", "-n", "25", "--format=%H", base_sha, "--", MANIFESTS_DIR),
+        ("log", "-n", "25", "--grep=Changelog-At:", "--format=%H", base_sha),
     ):
         try:
             out = git.run(root, *args)
         except git.GitError:
+            whole = False
             continue
         for raw in out.splitlines():
             sha = raw.strip()
             if sha and sha not in seen:
                 seen.add(sha)
                 ordered.append(sha)
+    if whole:
+        _CANDIDATES.clear()
+        _CANDIDATES[root, base_sha] = list(ordered)
     return ordered
 
 
@@ -244,12 +258,10 @@ def check_uncut_releases(
 
     base_ref = ""
     for candidate in (f"origin/{base_branch}", base_branch, "HEAD"):
-        try:
-            if git.sha_of(root, candidate):
-                base_ref = candidate
-                break
-        except git.GitError:
-            continue
+        with contextlib.suppress(git.GitError):
+            base_ref = git.sha_of(root, candidate)
+        if base_ref:
+            break
     if not base_ref:
         return ()
 

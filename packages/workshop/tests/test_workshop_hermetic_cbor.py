@@ -207,6 +207,24 @@ def test_hermetic_step_env_test_item_env_and_isolated_emit(
         _env_tasks.env_emit("posix", agent=True, isolated=True)
 
 
+def test_a_step_outside_any_workspace_keeps_the_stores_tools_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without receipts here or beside the venv, PATH keeps the store's entries."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    home = tmp_path / "toolroom"
+    monkeypatch.setenv("TOOLROOM_HOME", str(home))
+    monkeypatch.setattr("sys.prefix", str(tmp_path / "alone" / "venv"))
+    uv = str(home.resolve() / "tools" / "uv@1.0-abc")
+    beside = str(home.resolve()) + "-other"
+    base_env = {"PATH": os.pathsep.join(["/custom/user/bin", uv, beside])}
+    parts = hermetic_step_env(root, base_env)["PATH"].split(os.pathsep)
+    assert uv in parts
+    assert "/custom/user/bin" not in parts
+    assert beside not in parts
+
+
 def test_step_fingerprint_includes_words_env_and_excludes_repo_env(
     tmp_path: Path,
 ) -> None:

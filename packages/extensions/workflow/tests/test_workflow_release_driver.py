@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from livery import git
+from livery.extensions.workflow import _release_driver
 from livery.extensions.workflow._release_driver import (
     MemberPlan,
     ReleaseDriver,
@@ -32,6 +33,7 @@ from livery.footman import Failed
 from livery.forge.testing import FakeForge
 from livery.workshop._graph import order_topologically
 from livery.workshop._packages import Package, discover_packages
+from livery.workshop._versions import derive_version
 from workshop_installed import skip_unless_installed
 from workshop_seeds import (  # noqa: F401
     FakeNotes,
@@ -847,10 +849,13 @@ def test_a_release_already_stamped_on_the_base_reprepares_cleanly(
     # branch is gone both sides (the forge deletes on merge, and the
     # taught recovery is fm workflow.abort locally).
     assert git.current_branch(root) == "main"
-    _git(root, "pull", "origin", "main")
+    _git(root, "merge", "--squash", "origin/workflow/release/core")
+    _git(root, "commit", "-m", "chore(release): released livery-core v0.2.1 (#1)")
+    _git(root, "push", "origin", "main")
     _git(root, "push", "origin", "--delete", "workflow/release/core")
     fake.repository(OWNER, NAME).delete_branch("workflow/release/core")
     sha = git.remote_head(root, "main")
+    fake.push(OWNER, NAME, "main", sha=sha)
     fake.settle(OWNER, NAME, sha)
     members = resolve_set(root, ("core",))
     driver = ReleaseDriver(
@@ -1058,6 +1063,31 @@ def test_derive_plans_judges_by_tags_not_the_stamp(
     )
     plans = derive_plans(root, (packages["core"],))
     assert plans and plans[0].version == "0.9.0"
+
+
+def test_a_set_s_commits_are_read_once_a_package(
+    workspace: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake, root = workspace
+    _grow(root, "core", "feat!: core breaks (#1)")
+    read: list[str] = []
+
+    def counted(root: Path, package: Package, *, released: str = "") -> str:
+        read.append(package.member)
+        return derive_version(root, package, released=released)
+
+    monkeypatch.setattr(_release_driver, "derive_version", counted)
+    # The break crosses tool's bound on core, so the set widens and is judged again.
+    plans = derive_plans(root, resolve_set(root, ("core",)))
+    assert [(p.package.member, p.version) for p in plans] == [
+        ("core", "0.3.0"),
+        ("tool", "0.2.1"),
+    ]
+    assert sorted(read) == ["core", "tool"]
+    read.clear()
+    members = _release_driver.unreleased_members(root)
+    assert [p.member for p in members] == ["core", "tool"]
+    assert sorted(read) == ["core", "tool"]
 
 
 def test_the_driver_builds_the_whole_set_before_any_leg(

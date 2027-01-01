@@ -950,11 +950,27 @@ def test_the_docs_jobs_install_the_declared_requirements(tmp_path: Path) -> None
     )
     files = generate(root)
     gate = files[".github/workflows/ci.yml"]
-    docs_job = gate.split("  docs:")[1].split("  gate:")[0]
-    assert "sudo apt-get update -q && sudo apt-get install -y -q zsh" in docs_job
-    # Only the docs-building jobs pay the install.
-    check_job = gate.split("  docs:")[0]
-    assert "apt-get" not in check_job
+    install = "sudo apt-get update -q && sudo apt-get install -y -q zsh"
+    # One runner: one job, which installs after its checks and before its docs.
+    check_job, gate_job = gate.split("\n  gate:")
+    assert check_job.count(install) == 1
+    assert "apt-get" not in gate_job
+    assert (
+        check_job.index("--job=test")
+        < check_job.index(install)
+        < check_job.index("--job=docs")
+    )
+    # Several runners: only the leg that builds the docs pays the install.
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+    )
+    matrix = generate(root)[".github/workflows/ci.yml"]
+    assert matrix.count(install) == 1
+    step = matrix.split('- name: "Install system packages"')[1].split("- name:")[0]
+    assert install in step
+    assert "if: matrix.builds_docs == '1'" in step
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs", "python"]\n'
         '[forge]\nkind = "gitlab"\nowner = "acme"\n'

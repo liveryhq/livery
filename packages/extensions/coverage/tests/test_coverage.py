@@ -1546,7 +1546,7 @@ def test_a_skipped_suite_the_record_cannot_supply_refuses_naming_it(
     )
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.setenv("GITHUB_HEAD_REF", "feat/x")
-    _union(monkeypatch, [_leg("check-a", "nothing")], held=held)
+    _union(monkeypatch, [_leg("check-a", "verified")], held=held)
     with pytest.raises(
         _FAILURES,
         match=r"at closure kkkkkkkkkkkk \(feat/x none, main only at jjjjjjjjjjjj\)",

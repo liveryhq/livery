@@ -5,10 +5,18 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from livery import git
+from livery.extensions.queue import (
+    BatchQueueState,
+    GitBatchBuilder,
+    GitBatchStateStore,
+)
+from livery.extensions.queue._batch import EvictionRecord
+from livery.extensions.queue._batched import _write_slots
 from livery.extensions.queue._engine import (
     _time_sort_key,
     _try_serial_proved_tree_merge,
@@ -35,6 +43,8 @@ from livery.extensions.queue._post_merge import (
 from livery.footman import Failed
 from livery.forge import ForgeError, PullRequest, Run, Unsupported
 from livery.forge.testing import FakeForge
+from livery.git import _ops
+from livery.git import _store as git_store
 from livery.workshop import ProvedTree
 from livery.workshop._publish import format_manifest_trailer, release_manifest_path
 
@@ -310,7 +320,7 @@ def test_uncut_releases_promotion_traces_and_housekeeping_edges(
         branch="livery-queue/batch-1",
         run="55",
         sha=base_sha,
-        legs=("static",),
+        legs=("base",),
     )
     monkeypatch.setattr(
         "livery.extensions.queue._post_merge.read_proved_tree",
@@ -545,3 +555,92 @@ def test_engine_and_hooks_small_edges(
         lambda *_a, **_k: (_ for _ in ()).throw(git.GitError("offline")),
     )
     assert GitBatchStateStore(ws).read() == BatchQueueState()
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The git commands run from here on, by their first word."""
+    asked: list[str] = []
+    call = _ops.call
+
+    def counting(root: Path, *args: str, **kwargs: Any) -> Any:
+        asked.append(next(word for word in args if not word.startswith("-")))
+        return call(root, *args, **kwargs)
+
+    monkeypatch.setattr(_ops, "call", counting)
+    monkeypatch.setattr(git, "call", counting)
+    return asked
+
+
+def test_the_release_candidates_are_read_again_only_when_the_base_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A watching queue asks at every tick."""
+    root = _init_repo_no_remote(tmp_path)
+    asked = _counted(monkeypatch)
+    # A base git does not know is asked again.
+    for _ in range(2):
+        assert _recent_release_candidate_shas(root, "1" * 40) == []
+    assert asked == ["log"] * 4
+    asked.clear()
+
+    first = git.sha_of(root, "HEAD")
+    for _ in range(2):
+        found = _recent_release_candidate_shas(root, first)
+        assert found == []
+        found.append("what a caller adds stays with the caller")
+    assert asked == ["log"] * 2
+    asked.clear()
+
+    message = "chore(release): cut\n\nChangelog-At: abc1234"
+    _git(root, "commit", "--allow-empty", "-m", message)
+    second = git.sha_of(root, "HEAD")
+    assert _recent_release_candidate_shas(root, second) == [second]
+    assert asked == ["log"] * 2
+
+
+def test_a_commit_that_is_present_is_asked_of_git_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _init_repo_no_remote(tmp_path)
+    head = git.sha_of(root, "HEAD")
+    asked = _counted(monkeypatch)
+    # An absent commit can arrive with the next fetch.
+    for _ in range(2):
+        assert not GitBatchBuilder(root)._has_object("1" * 40)
+    assert asked == ["cat-file"] * 2
+    for _ in range(2):
+        assert GitBatchBuilder(root)._has_object(head)
+    assert asked == ["cat-file"] * 3
+
+
+def test_a_state_change_lists_the_remote_once_and_pushes_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, root = _init_repo_with_origin(tmp_path)
+    store = GitBatchStateStore(root)
+    eviction = EvictionRecord(
+        pr_number=7, head_sha="a" * 40, action="evicted-red", reason="red"
+    )
+
+    # A listing that cannot open leaves the change to its own read and write.
+    def no_listing(*_args: Any, **_kwargs: Any) -> Any:
+        raise git.GitError("no listing")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git, "remote_snapshot", no_listing)
+        with store.listed():
+            store.write(BatchQueueState().with_eviction(eviction))
+    assert store.read().evictions == (eviction,)
+
+    asked: list[str] = []
+    run = git_store._git
+
+    def counting(where: Path, *args: str, **kwargs: Any) -> Any:
+        asked.append(args[0])
+        return run(where, *args, **kwargs)
+
+    monkeypatch.setattr(git_store, "_git", counting)
+    _write_slots(store, (), message="queue: cleared")
+    assert asked == ["ls-remote", "push"]
+    # What the state already held is still there.
+    assert store.read().evictions == (eviction,)

@@ -12,7 +12,7 @@ main = ["ty", "check", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["ty"]
 dependency-surface = "interface"
-platform-independent = true
+variants = []
 
 [phases.typecheck.ty.options.check-tests]
 type = "bool"

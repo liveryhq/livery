@@ -208,12 +208,12 @@ def test_the_docs_extension_declares_the_build_and_joins_the_merge_points_jobs(
     skip_unless_installed("docs")
     pull_request = trigger_by_name(None)["pull-request"]
     assert [job.name for job in pull_request.jobs] == [
-        "static",
+        "base",
         "test",
         "docs",
         "gate",
     ]
-    assert pull_request.jobs[-1].needs == ("static", "test", "docs")
+    assert pull_request.jobs[-1].needs == ("base", "test", "docs")
     docs_job = next(job for job in pull_request.jobs if job.name == "docs")
     assert docs_job.fetch == "tags"
     merge = trigger_by_name(None)["merge"]
@@ -227,7 +227,7 @@ def test_the_docs_extension_declares_the_build_and_joins_the_merge_points_jobs(
     tasks = [(entry.trigger, entry.job, entry.task) for entry in entries]
     assert ("pull-request", "docs", "docs.build") in tasks
     verdict = next(entry for entry in entries if entry.task == "ci.verdict")
-    assert verdict.args == ("--needs=static,test,docs",)
+    assert verdict.args == ("--needs=base,test,docs",)
     assert all(
         entry.source == "docs" for entry in entries if entry.task.startswith("docs.")
     )

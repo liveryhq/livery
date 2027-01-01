@@ -2034,19 +2034,21 @@ def _path_matches_privileged(rel_path: str, pattern: str) -> bool:
 
 
 def _git_changed_files(root: Path, base_ref: str, head_ref: str) -> tuple[str, ...]:
-    """Changed root-relative POSIX file paths between *base_ref* and *head_ref*."""
+    """Changed root-relative POSIX file paths between *base_ref* and *head_ref*.
+
+    Both names of a moved file, so moving a privileged file away counts.
+    """
     from livery import git
 
-    for spec in (f"{base_ref}...{head_ref}", f"{base_ref}..{head_ref}"):
+    for since_fork in (True, False):
         try:
-            out = git.run(root, "diff", "--name-only", spec)
+            return tuple(
+                sorted(
+                    git.paths_between(root, base_ref, head_ref, since_fork=since_fork)
+                )
+            )
         except git.GitError:
             continue
-        return tuple(
-            sorted(
-                dict.fromkeys(line.strip() for line in out.splitlines() if line.strip())
-            )
-        )
     return ()
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,20 +25,22 @@ from livery.workshop import (
 )
 from livery.workshop._ci_context import RunContext, state_store
 from livery.workshop._ci_generate import generate
+from workshop_plans import legs_of, started
+from workshop_seeds import process_seed
 
 
-def _init_narrowing_workspace(
-    tmp_path: Path,
+def _build_narrowing_workspace(
+    base: Path,
     *,
     with_queue: bool = True,
     extra_extensions: tuple[str, ...] = (),
-) -> tuple[Path, git.StateStore]:
+) -> None:
     """Create a multi-runner sharded workspace with python and neutral packages."""
-    bare = tmp_path / "origin.git"
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
     git.run(work, "config", "user.name", "Test User")
@@ -134,6 +137,18 @@ def _init_narrowing_workspace(
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init workspace")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_narrowing_workspace(
+    tmp_path: Path, **options: Any
+) -> tuple[Path, git.StateStore]:
+    """`_build_narrowing_workspace`'s rig with *options*, copied for this test."""
+    process_seed(
+        f"narrowing-rig-{zlib.crc32(repr(options).encode()):08x}",
+        lambda base: _build_narrowing_workspace(base, **options),
+        tmp_path,
+    )
+    work = tmp_path / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store
 
@@ -379,9 +394,8 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
     _matrix, planned = _plan.plan_ci(work, run=pr_run, output=out, store=store)
     assert planned == {}
     lines = out.read_text("utf-8").splitlines()
-    assert "run_static=false" in lines
-    assert "run_docs=false" in lines
-    assert "run_test=false" in lines
+    assert "docs" not in started(lines)
+    assert "test" not in started(lines)
 
     narrowed, why = _shard.read_narrowed_plan(work, "801", store=store)
     assert why == ""
@@ -390,12 +404,9 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
         tree=pr_tree,
         skip_check=True,
         skip_docs=True,
-        run_static=False,
-        run_docs=False,
-        run_test=False,
     )
 
-    # Gate: fold and ci.verdict succeed cleanly with static+test skipped.
+    # Gate: fold and ci.verdict succeed cleanly with every leg skipped.
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
     _fold.fold_run(work, pr_run)
 
@@ -404,13 +415,13 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
         pr_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="skipped"),
+            Job(id=2, name="base", status="completed", conclusion="skipped"),
             Job(id=3, name="test", status="completed", conclusion="skipped"),
             Job(id=4, name="gate", status="running", conclusion=""),
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
 
     # Proved tree carried all main_expected_legs from the proved merge base.
     stamped, stamp_why = _proved.read_proved_tree(work, pr_tree, store=store)
@@ -477,40 +488,39 @@ def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(
     _matrix, planned = _plan.plan_ci(work, run=pr_run, output=out, store=store)
     assert planned == {}
     lines = out.read_text("utf-8").splitlines()
-    assert "run_static=false" in lines
-    assert "run_docs=true" in lines
-    assert "run_test=false" in lines
+    assert "docs" in started(lines)
+    assert "test" not in started(lines)
 
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
     _fold.fold_run(work, pr_run)
 
-    # If static (hosting folded docs) was skipped on a docs PR, verdict MUST be red!
+    # If base (which carries the docs build) was skipped, the verdict is red.
     repo_bad = _fake_repo(
         "811",
         pr_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="skipped"),
+            Job(id=2, name="base", status="completed", conclusion="skipped"),
             Job(id=3, name="test", status="completed", conclusion="skipped"),
         ),
     )
     red = _ci_tasks.verdict_flow(
-        repo_bad, needs=("plan", "static", "test"), job="gate", root=work
+        repo_bad, needs=("plan", "base", "test"), job="gate", root=work
     )
-    assert any("static: skipped" in line for line in red)
+    assert any("base: skipped" in line for line in red)
 
-    # With static=success, ci.verdict passes and carries proved base legs.
+    # With base=success, ci.verdict passes and carries proved base legs.
     repo_ok = _fake_repo(
         "811",
         pr_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="success"),
+            Job(id=2, name="base", status="completed", conclusion="success"),
             Job(id=3, name="test", status="completed", conclusion="skipped"),
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_ok, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
 
     stamped, why = _proved.read_proved_tree(work, pr_tree, store=store)
     assert why == "" and stamped is not None
@@ -558,12 +568,11 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
     out = tmp_path / "neutral_output.txt"
     matrix, planned = _plan.plan_ci(work, run=pr_run, output=out, store=store)
     assert planned == {"test-ubuntu-latest-3.14": 1}
-    assert len(matrix["include"]) == 1
-    assert matrix["include"][0]["os"] == "ubuntu-latest"
+    assert [entry["os"] for entry in legs_of(matrix, "test")] == ["ubuntu-latest"]
+    assert legs_of(matrix, "base")
     lines = out.read_text("utf-8").splitlines()
-    assert "run_static=true" in lines
-    assert "run_docs=false" in lines
-    assert "run_test=true" in lines
+    assert "docs" not in started(lines)
+    assert "test" in started(lines)
 
     # ci.verdict with ubuntu-latest green carries proved base legs onto proved/trees.
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
@@ -572,7 +581,7 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
         pr_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="success"),
+            Job(id=2, name="base", status="completed", conclusion="success"),
             Job(
                 id=3,
                 name="test (ubuntu-latest, 3.14)",
@@ -582,7 +591,7 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
     stamped, why = _proved.read_proved_tree(work, pr_tree, store=store)
     assert why == "" and stamped is not None
     assert set(stamped.legs) == set(_plan.main_expected_legs(work))
@@ -606,7 +615,7 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
 def test_rendered_ci_yml_wires_skip_docs_and_preserves_main_push(
     tmp_path: Path, main_check: str, with_queue: bool, expect_main_push: bool
 ) -> None:
-    """Generated ci.yml wires plan -> [static(+docs), test] -> gate & main-check."""
+    """Generated ci.yml wires plan -> legs -> gate, the docs in a leg, & main-check."""
     from workshop_installed import skip_unless_installed
 
     if with_queue:
@@ -651,12 +660,11 @@ def test_rendered_ci_yml_wires_skip_docs_and_preserves_main_push(
         restore(saved)
     doc = yaml.safe_load(rendered)
     jobs = doc["jobs"]
-    assert jobs["plan"]["outputs"]["run_docs"] == "${{ steps.plan.outputs.run_docs }}"
-    assert "static" in jobs and "plan" in jobs["static"]["needs"]
-    assert jobs["static"]["if"] == (
-        "needs.plan.outputs.run_static == 'true'"
-        " || needs.plan.outputs.run_docs == 'true'"
-    )
+    assert jobs["plan"]["outputs"]["legs"] == "${{ steps.plan.outputs.legs }}"
+    assert list(jobs) == ["plan", "legs", "gate"]
+    assert jobs["legs"]["if"] == "needs.plan.outputs.legs == 'true'"
+    docs = [step for step in jobs["legs"]["steps"] if "--job=docs" in str(step)]
+    assert [step["if"] for step in docs] == ["matrix.builds_docs == '1'"]
     push_branches = (
         (doc.get("on") or doc.get(True) or {}).get("push", {}).get("branches", [])
     )
@@ -829,7 +837,7 @@ def test_always_inputs_step_marks_pr_affected_even_on_notes_only_change(
         "security",
         lambda _ctx: None,
         scope=_steps.WORKSPACE,
-        platform_independent=True,
+        variants=(),
         inputs=always_inputs,
     )
     assert (
@@ -1044,7 +1052,7 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
         work, run=degraded_run, output=out_deg, store=store
     )
     assert set(planned_deg) == set(all_legs)
-    assert "run_test=true" in out_deg.read_text("utf-8").splitlines()
+    assert "test" in started(out_deg.read_text("utf-8").splitlines())
 
     # Happy path: non-degraded stamp covering all expected legs early-outs both.
     assert (
@@ -1086,9 +1094,8 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
     _m_ok, planned_ok = _plan.plan_ci(work, run=queue_run, output=out_ok, store=store)
     assert planned_ok == {}
     lines = out_ok.read_text("utf-8").splitlines()
-    assert "run_static=false" in lines
-    assert "run_docs=false" in lines
-    assert "run_test=false" in lines
+    assert "docs" not in started(lines)
+    assert "test" not in started(lines)
 
     verified, plan_why = _shard.read_verified_plan(work, "913", store=store)
     assert plan_why == ""
@@ -1101,7 +1108,7 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
         skip_docs=True,
     )
 
-    # Gate (fold + ci.verdict) succeeds with static & test skipped and stamps member.
+    # Gate (fold + ci.verdict) succeeds with every leg skipped and stamps member.
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: queue_run)
     _fold.fold_run(work, queue_run)
     repo = _fake_repo(
@@ -1109,13 +1116,13 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
         batch_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="skipped"),
+            Job(id=2, name="base", status="completed", conclusion="skipped"),
             Job(id=3, name="test", status="completed", conclusion="skipped"),
             Job(id=4, name="gate", status="running", conclusion=""),
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
 
     # Tip keeps its original proving branch; missing member tree is stamped.
     tip_after, _ = _proved.read_proved_tree(work, batch_tree, store=store)
@@ -1184,12 +1191,11 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         work, run=neutral_run, output=out_neutral, store=store
     )
     assert planned_n == {"test-ubuntu-latest-3.14": 1}
-    assert len(matrix_n["include"]) == 1
-    assert matrix_n["include"][0]["os"] == "ubuntu-latest"
+    assert [entry["os"] for entry in legs_of(matrix_n, "test")] == ["ubuntu-latest"]
+    assert legs_of(matrix_n, "base")
     lines_n = out_neutral.read_text("utf-8").splitlines()
-    assert "run_static=true" in lines_n
-    assert "run_docs=false" in lines_n
-    assert "run_test=true" in lines_n
+    assert "docs" not in started(lines_n)
+    assert "test" in started(lines_n)
 
     # ci.verdict carries unrun legs from BatchProvenance.base_sha onto proved/trees!
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: neutral_run)
@@ -1198,7 +1204,7 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         neutral_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="success"),
+            Job(id=2, name="base", status="completed", conclusion="success"),
             Job(
                 id=3,
                 name="test (ubuntu-latest, 3.14)",
@@ -1208,7 +1214,7 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_n, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
     stamped_n, stamp_why = _proved.read_proved_tree(work, neutral_tree, store=store)
     assert stamp_why == "" and stamped_n is not None
     assert set(stamped_n.legs) == set(all_legs)
@@ -1247,10 +1253,10 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
     )
     assert set(planned_code) == set(all_legs)
     lines_code = out_code.read_text("utf-8").splitlines()
-    assert "run_test=true" in lines_code
-    assert "run_docs=false" in lines_code
+    assert "test" in started(lines_code)
+    assert "docs" not in started(lines_code)
 
-    # 4. Pure notes queue batch skips static, test, and docs.
+    # 4. Pure notes queue batch starts no leg.
     git.run(work, "checkout", "-q", "-B", "livery-queue/batch-notes01", base_sha)
     (work / "notes" / "queue-note.md").write_text("# Queue Note\n", encoding="utf-8")
     git.run(work, "add", ".")
@@ -1282,9 +1288,8 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
     )
     assert planned_notes == {}
     lines_notes = out_notes.read_text("utf-8").splitlines()
-    assert "run_static=false" in lines_notes
-    assert "run_docs=false" in lines_notes
-    assert "run_test=false" in lines_notes
+    assert "docs" not in started(lines_notes)
+    assert "test" not in started(lines_notes)
 
     # 5. Missing provenance fails open to full matrix.
     missing_run = RunContext(
@@ -1299,7 +1304,7 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         work, run=missing_run, output=out_missing, store=store
     )
     assert set(planned_miss) == set(all_legs)
-    assert "run_docs=true" in out_missing.read_text("utf-8").splitlines()
+    assert "docs" in started(out_missing.read_text("utf-8").splitlines())
 
 
 def test_classify_changes_defers_zero_hit_test_dependents(

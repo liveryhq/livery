@@ -222,12 +222,13 @@ def _current_legs(root: Path) -> set[tuple[str, ...]] | None:
     drops nothing.
     """
     from livery.workshop import check_legs, optional_check_legs
+    from livery.workshop._variants import BASE_LEG
 
     try:
         legs = [*check_legs(root), *optional_check_legs(root)]
     except (Exception, SystemExit):
         return None
-    return {(git.slug(leg),) for leg in legs}
+    return {(git.slug(leg),) for leg in legs} | {(BASE_LEG,)}
 
 
 #: Directory holding ephemeral per-run plan metadata uploaded as the
@@ -239,6 +240,11 @@ PLAN_META_DIR = ".workshop/plan-meta"
 #: ``{"schema": 1, "run_id": "...", "shards": {...}, ...}``.
 PLAN_FILE = "plan.json"
 PLAN_META_FILE = f"{PLAN_META_DIR}/{PLAN_FILE}"
+
+#: The docs build's name among a base leg's measured seconds, and the
+#: workflow step that runs it, whose stamps are its time.
+DOCS_ITEM = "docs"
+DOCS_STEP = "Docs check"
 
 #: Fallback minimum summed test seconds worth splitting across more than
 #: one shard when no balance timing reading is available.
@@ -278,7 +284,12 @@ def _row_matches_scope(row: git.Row, scope: str) -> bool:
 
 
 def read_durations(
-    root: Path, leg: str, *, before: datetime, scope: str = ""
+    root: Path,
+    leg: str,
+    *,
+    before: datetime,
+    scope: str = "",
+    store: git.StateStore | None = None,
 ) -> tuple[dict[str, float], float, tuple[str, ...], str]:
     """The median seconds per item, and the head, of *leg*'s rows before *before*.
 
@@ -306,7 +317,7 @@ def read_durations(
     """
     bound = before if before.tzinfo is not None else before.replace(tzinfo=UTC)
     series = DURATIONS.series(platform_leg(leg))
-    found = series.rows(state_store(root))
+    found = series.rows(state_store(root) if store is None else store)
     if found.failed:
         return {}, 0.0, (), found.reason
     target_scope = scope
@@ -677,18 +688,19 @@ class NarrowedPlan:
         tree: Git tree object id (``HEAD:``) the narrowing decision was made on.
         skip_check: Whether the ``test`` matrix was skipped on this run.
         skip_docs: Whether the ``docs`` build was skipped on this run.
-        run_static: Whether the ``static`` job runs platform-independent steps.
-        run_docs: Whether the ``docs`` build runs on this run.
-        run_test: Whether the ``test`` matrix runs platform-dependent steps.
+        jobs: The names of the legs the plan started, as the forge lists them.
     """
 
     tier: str
     tree: str
     skip_check: bool = False
     skip_docs: bool = False
-    run_static: bool = True
-    run_docs: bool = False
-    run_test: bool = True
+    jobs: tuple[str, ...] = ()
+
+    @property
+    def tests(self) -> bool:
+        """Whether the plan started a leg of the steps that vary over a dimension."""
+        return any(name.startswith("test") for name in self.jobs)
 
 
 def plan_meta_path(root: Path) -> Path:
@@ -711,20 +723,16 @@ def write_plan_meta(
     narrowed_tree: str = "",
     skip_check: bool = False,
     skip_docs: bool = False,
-    run_static: bool = True,
-    run_docs: bool = False,
-    run_test: bool = True,
+    jobs: Sequence[str] = (),
     degraded_runners: Sequence[str] | None = None,
     degraded_tree: str = "",
 ) -> Path:
-    """Write planned shard counts, job flags, and scopes to ``plan-meta/plan.json``."""
+    """Write planned shard counts, leg names, and scopes to ``plan-meta/plan.json``."""
     payload: dict[str, Any] = {
         "schema": SCHEMA,
         "run_id": run_id,
         "shards": dict(sorted(counts.items())),
-        "run_static": run_static,
-        "run_docs": run_docs,
-        "run_test": run_test,
+        "jobs": list(jobs),
     }
     if verified_tree:
         payload["verified_tree"] = verified_tree
@@ -774,21 +782,26 @@ def _load_plan_meta(root: Path, run_id: str = "") -> tuple[dict[str, Any] | None
     return loaded, ""
 
 
-def read_plan_flags(
+def _planned_names(data: Mapping[str, Any]) -> tuple[str, ...] | None:
+    raw = data.get("jobs")
+    return tuple(str(name) for name in raw) if isinstance(raw, list) else None
+
+
+def read_planned_jobs(
     root: Path,
     run_id: str = "",
-) -> tuple[tuple[bool, bool, bool] | None, str]:
-    """Read ``(run_static, run_docs, run_test)`` from ``plan-meta/plan.json``."""
+) -> tuple[tuple[str, ...] | None, str]:
+    """Read the names of the legs the plan started from ``plan-meta/plan.json``.
+
+    Returns:
+        The names, as the forge lists the jobs, empty when the plan
+        started none; or None, with the reason when there is one, when
+        no plan of this run can be read.
+    """
     data, why = _load_plan_meta(root, run_id)
     if why or data is None:
         return None, why
-    if "run_static" not in data and "run_test" not in data:
-        return None, ""
-    return (
-        bool(data.get("run_static", True)),
-        bool(data.get("run_docs", False)),
-        bool(data.get("run_test", True)),
-    ), ""
+    return _planned_names(data), ""
 
 
 def read_narrowed_plan(
@@ -812,13 +825,7 @@ def read_narrowed_plan(
             tree=tree,
             skip_check=bool(data.get("skip_check", False)),
             skip_docs=bool(data.get("skip_docs", False)),
-            run_static=bool(
-                data.get("run_static", not bool(data.get("skip_check", False)))
-            ),
-            run_docs=bool(data.get("run_docs", not bool(data.get("skip_docs", False)))),
-            run_test=bool(
-                data.get("run_test", not bool(data.get("skip_check", False)))
-            ),
+            jobs=_planned_names(data) or (),
         ),
         "",
     )

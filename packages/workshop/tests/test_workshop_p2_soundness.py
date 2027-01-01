@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,21 +63,22 @@ from livery.workshop._proved import (
     write_observations,
 )
 from livery.workshop._steps import PACKAGE, WORKSPACE, StepRecord
+from workshop_seeds import process_seed
 
 
-def _init_repo(
-    tmp_path: Path,
+def _build_repo(
+    base: Path,
     *,
     runners: tuple[str, ...] = ("ubuntu-latest", "macos-latest", "windows-latest"),
     extensions: tuple[str, ...] = ("queue", "docs", "rumdl", "mkdocstrings"),
     main_check: str = "if-unproved",
-) -> tuple[Path, git.StateStore]:
+) -> None:
     """Create a multi-runner workspace with remote bare origin."""
-    bare = tmp_path / "origin.git"
+    bare = base / "origin.git"
     bare.mkdir(parents=True)
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
     git.run(work, "config", "user.name", "Test User")
@@ -133,6 +135,16 @@ def _init_repo(
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_repo(tmp_path: Path, **options: Any) -> tuple[Path, git.StateStore]:
+    """The workspace `_build_repo` makes with *options*, copied for this test."""
+    process_seed(
+        f"p2-soundness-rig-{zlib.crc32(repr(options).encode()):08x}",
+        lambda base: _build_repo(base, **options),
+        tmp_path,
+    )
+    work = tmp_path / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store
 
@@ -355,12 +367,12 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         note_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="skipped"),
+            Job(id=2, name="base", status="completed", conclusion="skipped"),
             Job(id=3, name="test", status="completed", conclusion="skipped"),
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_note, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
     stamped, why = read_proved_tree(work, note_tree, store=store)
     assert why == "" and stamped is None
     assert "merge base tree is not proved" in capsys.readouterr().out
@@ -397,7 +409,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         site_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="success"),
+            Job(id=2, name="base", status="completed", conclusion="success"),
             Job(
                 id=3,
                 name="test (ubuntu-latest, 3.14)",
@@ -407,7 +419,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_site, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
     stamped_site, why = read_proved_tree(work, site_tree, store=store)
     assert why == "" and stamped_site is not None
     assert stamped_site.legs == ("test-ubuntu-latest-3.14",)
@@ -437,7 +449,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         site_sha,
         (
             Job(id=1, name="plan", status="completed", conclusion="success"),
-            Job(id=2, name="static", status="completed", conclusion="success"),
+            Job(id=2, name="base", status="completed", conclusion="success"),
             Job(
                 id=3,
                 name="test (ubuntu-latest, 3.14)",
@@ -447,7 +459,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_site2, work))
-    _ci_tasks.ci_verdict(needs="plan,static,test")
+    _ci_tasks.ci_verdict(needs="plan,base,test")
     stamped_site2, _ = read_proved_tree(work, site_tree, store=store)
     assert stamped_site2 is not None
     assert set(stamped_site2.legs) == {
@@ -541,10 +553,7 @@ def test_base_proved_requires_non_degraded_proved_tree_and_exact_runner_match(
             work,
             active_run=main_run,
             expected_legs=_plan.main_expected_legs(work),
-            placeholder_matrix={"include": [{"os": "linux", "python": "3.14"}]},
-            output=None,
             store=store,
-            record=True,
         )
         is None
     )

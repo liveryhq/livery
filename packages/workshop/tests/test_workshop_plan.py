@@ -24,19 +24,21 @@ from livery.workshop import (
 from livery.workshop._phases import PhaseContext
 from livery.workshop._proved import shadow_select_items
 from livery.workshop._steps import PACKAGE, StepRecord, register_step
+from workshop_plans import legs_of, started
+from workshop_seeds import process_seed
 
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+def _build_multi_package_repo(base: Path) -> None:
     """Create a workspace with alpha, beta, gamma packages and workspace tests."""
-    bare = tmp_path / "origin.git"
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
     git.run(work, "config", "user.name", "Test User")
@@ -81,6 +83,12 @@ def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    """The workspace `_build_multi_package_repo` makes, copied for this test."""
+    process_seed("plan-rig", _build_multi_package_repo, tmp_path)
+    work = tmp_path / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store
 
@@ -375,7 +383,7 @@ def test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only(
         record=False,
     )
     assert planned == {"test-ubuntu-latest-3.14": 1}
-    assert "run_test=true" in gh_out.read_text("utf-8").splitlines()
+    assert "test" in started(gh_out.read_text("utf-8").splitlines())
 
 
 def test_overlapping_member_branches_reselect_affected_items_on_batch_run(
@@ -839,9 +847,12 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
     # Sixty-four legs of one tree share its listing.
     assert len(listings) <= 2
     printed = capsys.readouterr().out
-    assert "clamped test matrix from 384 to 256 job(s) (limit 256)" in printed
+    room = _plan.MAX_GITHUB_MATRIX_JOBS - len(legs_of(matrix, "base"))
+    assert room < _plan.MAX_GITHUB_MATRIX_JOBS
+    clamped_line = f"clamped test matrix from 384 to {room} job(s) (limit {room})"
+    assert clamped_line in printed
     assert len(matrix["include"]) == _plan.MAX_GITHUB_MATRIX_JOBS
-    assert sum(planned.values()) == _plan.MAX_GITHUB_MATRIX_JOBS
+    assert sum(planned.values()) == room
     assert all(count >= 1 for count in planned.values())
 
     recorded_plan, plan_why = read_shard_plan(work, "9001", store=store)
@@ -849,14 +860,14 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
     assert recorded_plan == planned
 
 
-def test_plan_ci_skips_test_matrix_for_static_only_notes_pr(
+def test_plan_ci_starts_base_legs_alone_for_a_notes_pr(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A notes/-only PR affecting only static units emits run_test=false."""
+    """A notes/-only PR whose units are the same everywhere starts base legs alone."""
     from livery.workshop._plan import _ChangeClassification
-    from livery.workshop._shard import read_plan_flags
+    from livery.workshop._shard import read_planned_jobs
 
     work, store = _init_multi_package_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
@@ -910,18 +921,13 @@ def test_plan_ci_skips_test_matrix_for_static_only_notes_pr(
     )
     printed = capsys.readouterr().out
     expected = (
-        "static-only PR (platform-neutral unit(s) only: lint.doclinks);"
-        " skipping test and docs"
+        "base-only PR (platform-neutral unit(s) only: lint.doclinks);"
+        " skipping test legs and the docs"
     )
     assert expected in printed
     assert planned == {}
-    out_text = out_file.read_text("utf-8")
-    assert "run_static=true\n" in out_text
-    assert "run_docs=false\n" in out_text
-    assert "run_test=false\n" in out_text
-    flags, flags_why = read_plan_flags(work, "92353")
-    assert flags_why == ""
-    assert flags == (True, False, False)
+    assert started(out_file.read_text("utf-8").splitlines()) == {"base"}
+    assert read_planned_jobs(work, "92353") == (("base",), "")
 
 
 # --- Phase 2 acceptance regression tests ------------------------------------
@@ -961,9 +967,9 @@ def test_plan_run_empty_affected_set_returns_nothing(tmp_path: Path) -> None:
         )
         assert plan.scope == "nothing", paths
         assert plan.skip_check is True, paths
-        assert plan.run_static is False, paths
-        assert plan.run_test is False, paths
+        assert plan.base == (), paths
         assert plan.legs == {}, paths
+        assert plan.jobs == (), paths
 
 
 def test_platform_pinned_package_honored_without_affected_legs(tmp_path: Path) -> None:
@@ -1245,6 +1251,111 @@ def test_monotonic_union_footprint_woken_unit_survives_pinned_scope(
         _steps.restore(saved)
 
 
+def test_a_suite_skipped_whole_keeps_the_keys_of_its_proved_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan names a skipped suite's proved keys and selects none of its items.
+
+    Coverage refuses an item recorded as skipped without the key of its proved
+    row. An item with no valid row gets no key, and the plan leaves it skipped.
+    """
+    from livery.workshop import _graph
+
+    work, store = _init_multi_package_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    contract = work / "workshop.toml"
+    contract.write_text(
+        contract.read_text(encoding="utf-8") + "affected-legs = true\n",
+        encoding="utf-8",
+    )
+    git.run(work, "commit", "-am", "chore: narrow the legs")
+    sha = git.head_sha(work)
+    platform = _proved.Platform(os="ubuntu-latest", image="", python="3.14")
+    items = {
+        name: f"packages/{name}/tests/test_{name}.py"
+        for name in ("alpha", "beta", "gamma")
+    }
+    proved = ItemReadSet(files={items["beta"]: _sha(work / items["beta"])})
+    stale = ItemReadSet(files={items["gamma"]: "0" * 64})
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map",
+        lambda _root, suites, **_kw: {
+            "test.pytest": {
+                suite.path: (items[Path(suite.path).name],)
+                for suite in suites
+                if Path(suite.path).name in items
+            }
+        },
+    )
+    monkeypatch.setattr(
+        "livery.workshop._composition.extension_set", lambda _package: ("demo",)
+    )
+    saved = _steps.snapshot()
+    try:
+        step = StepRecord(
+            "pytest", "test", lambda _ctx: None, scope=PACKAGE, extensions=("demo",)
+        )
+        register_step(step)
+        assert (
+            _proved.write_observations(
+                work,
+                [
+                    _proved.Observation(
+                        step=step.name,
+                        target=items[name],
+                        verdict=_proved.GREEN,
+                        fingerprint=read_set.fingerprint(),
+                        platform=platform,
+                        run="10",
+                        sha=sha,
+                        branch="main",
+                        read_set=read_set,
+                    )
+                    for name, read_set in (("beta", proved), ("gamma", stale))
+                ],
+                base=_proved.MAIN,
+                leg="test-ubuntu-latest-3.14",
+                store=store,
+            )
+            == ""
+        )
+        changed = "packages/alpha/src/alpha.py"
+        (work / changed).write_text("VALUE = 2\n", encoding="utf-8")
+        git.run(work, "commit", "-am", "feat: move alpha")
+        plan = _plan.plan_run(
+            _graph.build_repository_graph(work),
+            _proved.head_tree_id(work),
+            store,
+            _plan.RunPolicy(
+                platform_neutral_mode="primary",
+                use_proved=True,
+                use_diff_narrowing=True,
+                changed_paths=(changed,),
+                before_ref=sha,
+            ),
+            root=work,
+            run=RunContext(
+                forge="github",
+                run_id="11",
+                event="pull_request",
+                ref="refs/pull/4/merge",
+                head_sha=git.head_sha(work),
+                base_ref="main",
+            ),
+            trigger="pull-request",
+        )
+    finally:
+        _steps.restore(saved)
+    leg = plan.legs["test-ubuntu-latest-3.14"]
+    assert leg.packages == ("packages/alpha",)
+    assert _proved.unit_id(step.name, "packages/beta") in leg.skip_units
+    assert _proved.unit_id(step.name, "packages/gamma") in leg.skip_units
+    assert leg.selected_items == {step.name: (items["alpha"],)}
+    assert leg.skipped_fingerprints == {
+        step.name: {items["beta"]: proved.fingerprint()}
+    }
+
+
 def test_shard_consumes_run_plan_without_refetching_refs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1282,9 +1393,6 @@ def test_shard_consumes_run_plan_without_refetching_refs(
         scope="affected",
         tier="affected",
         reason="",
-        run_static=True,
-        run_docs=False,
-        run_test=True,
         skip_check=False,
         skip_docs=True,
         legs={"test-ubuntu-latest-3.14": leg_plan},
@@ -1521,6 +1629,10 @@ def test_platform_neutral_single_shard_includes_missing_part_tool_subset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Single-shard platform-neutral PRs include tools for missing-part packages."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
+
     from livery.workshop import _graph, _plan
     from livery.workshop import _steps as _st
     from livery.workshop._phases import PhaseContext

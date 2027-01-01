@@ -14,7 +14,10 @@ and ``graph_changed`` is what each step's inputs widen on.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
+import gc
+import threading
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -41,6 +44,47 @@ class Parsed:
 
 
 _PARSED: dict[tuple[Path, int, int], Parsed] = {}
+
+_READING = threading.Lock()
+_readers = 0
+_kept_before = 0
+
+
+@contextmanager
+def many_sources() -> Generator[None]:
+    """Read sources in this scope without the collector walking the trees kept.
+
+    Every tree stays in the memo for the life of the process, and a tree
+    holds no reference cycle, so a collection finds nothing to free in
+    one. It still visits every node, and on a large workspace those
+    visits cost more than the parsing. The collector is off inside the
+    scope. When the scope parsed anything, its end moves what is alive
+    to where the collector does not look (`gc.freeze`), because turning
+    the collector on again without that makes the next collection visit
+    every tree after all.
+
+    The layering steps run on several threads, and the collector is one
+    switch for the process: the last scope to end turns it on. A process
+    that turned the collector off itself keeps it off.
+    """
+    global _readers, _kept_before
+    with _READING:
+        paused = _readers > 0 or gc.isenabled()
+        if paused:
+            if _readers == 0:
+                _kept_before = len(_PARSED)
+                gc.disable()
+            _readers += 1
+    try:
+        yield
+    finally:
+        if paused:
+            with _READING:
+                _readers -= 1
+                if _readers == 0:
+                    if len(_PARSED) != _kept_before:
+                        gc.freeze()
+                    gc.enable()
 
 
 def parsed_source(path: Path) -> Parsed | None:
@@ -247,6 +291,14 @@ def parsed_modules(
     out. A file that does not parse is left out: the syntax gate names
     it.
     """
+    with many_sources():
+        return _modules(root, packages, files)
+
+
+def _modules(
+    root: Path, packages: tuple[Package, ...], files: frozenset[str] | None
+) -> tuple[ParsedModule, ...]:
+    """The sources `parsed_modules` names, each parsed."""
 
     def wanted(source: Path) -> bool:
         return files is None or source.relative_to(root).as_posix() in files

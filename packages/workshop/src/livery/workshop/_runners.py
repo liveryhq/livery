@@ -49,7 +49,7 @@ DEFAULT_PLATFORM_RUNNERS: Mapping[str, tuple[str, ...]] = {
 KNOWN_OS_FAMILIES: frozenset[str] = frozenset({"linux", "macos", "windows"})
 
 #: Pattern matching ``<logical-runner>-<python-version>`` at the tail of a leg.
-_LEG_PYTHON_RE = re.compile(r"^(?P<runner>.+)-\d+\.\d+[a-z0-9]*$")
+_LEG_PYTHON_RE = re.compile(r"^(?P<runner>.+)-(?P<version>\d+\.\d+[a-z0-9]*)$")
 
 _Fn = TypeVar("_Fn", bound=Callable[..., Any])
 
@@ -594,7 +594,7 @@ def package_all_runners(
     return tuple(dict.fromkeys((*base, *package_test_route_runners(pkg))))
 
 
-def _active_ci_runner(
+def active_ci_runner(
     root_ci: Mapping[str, Any],
     *,
     run: RunContext | None,
@@ -701,7 +701,7 @@ def package_runs_test_routes_only_on_leg(
     """Whether *pkg* targets this CI leg exclusively via ``[[ci.test-routes]]``."""
     if not pkg.test_routes:
         return False
-    active_runner = _active_ci_runner(root_ci, run=run, leg=leg)
+    active_runner = active_ci_runner(root_ci, run=run, leg=leg)
     if not active_runner:
         return False
     _validate_route_runners(pkg, root_ci, enforced_extras=enforced_extras)
@@ -764,7 +764,7 @@ def test_file_runs_on_leg(
         )
     active_leg = leg or (run.leg if run is not None else "")
     if active_leg or run is not None:
-        active_runner = _active_ci_runner(root_ci, run=run, leg=leg)
+        active_runner = active_ci_runner(root_ci, run=run, leg=leg)
         if not active_runner:
             return True
         if (
@@ -887,6 +887,12 @@ def runner_of_leg(leg: str, known_runners: Sequence[str] = ()) -> str:
     if matched is not None:
         return matched.group("runner")
     return ""
+
+
+def version_of_leg(leg: str) -> str:
+    """Extract the Python version from a CI leg label, or ``""``."""
+    matched = _LEG_PYTHON_RE.match(platform_leg(leg))
+    return matched.group("version") if matched is not None else ""
 
 
 def runner_os_family(
@@ -1252,8 +1258,8 @@ def primary_ci_runner(
     Returns ``""`` outside CI or when no ``workshop.toml`` exists at *root*.
     Honours active ``LIVERY_SKIP_RUNNERS`` (and degraded runners recorded on
     ``plan/<run_id>`` when already readable) on degradable runs so that if
-    ``runners[0]`` is outaged, the next active runner owns
-    ``platform-independent`` steps automatically.
+    ``runners[0]`` is out of service, the next active runner runs the
+    steps that vary over nothing.
     """
     if run is None:
         return ""
@@ -1262,34 +1268,3 @@ def primary_ci_runner(
         return ""
     ci = load_contract(contract_path).get("ci") or {}
     return _primary_runner_from_ci(root, ci, run=run, use_env_run=False)
-
-
-def runs_platform_independent_on_leg(
-    root: Path,
-    *,
-    run: RunContext | None,
-    leg: str = "",
-) -> tuple[bool, str]:
-    """Whether ``platform-independent`` steps run on this leg, plus primary runner.
-
-    Returns ``(True, "")`` outside CI, on the primary CI runner, or whenever
-    the active runner cannot be identified (failing closed). Returns
-    ``(False, primary)`` on non-primary CI runners.
-    """
-    if run is None and not leg:
-        return True, ""
-    contract_path = root / "workshop.toml"
-    if not contract_path.is_file():
-        return True, ""
-    ci = load_contract(contract_path).get("ci") or {}
-    active = _active_ci_runner(ci, run=run, leg=leg)
-    if not active:
-        return True, ""
-    primary = (
-        primary_ci_runner(root, run=run)
-        if run is not None
-        else (root_runners(ci)[0] if root_runners(ci) else "")
-    )
-    if not primary or active == primary:
-        return True, primary
-    return False, primary

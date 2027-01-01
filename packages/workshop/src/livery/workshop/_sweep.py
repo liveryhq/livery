@@ -44,11 +44,10 @@ _WORKTREE_BUSY_MARKERS = (
 
 def _common_git_dir(root: Path) -> Path | None:
     """Resolved common git directory for *root*, or ``None`` outside git."""
-    res = git.call(root, "rev-parse", "--git-common-dir")
-    if res.code != 0 or not res.stdout.strip():
+    try:
+        return git.git_dirs(root).common.resolve()
+    except git.GitError:
         return None
-    raw = Path(res.stdout.strip())
-    return (raw if raw.is_absolute() else (root / raw)).resolve()
 
 
 def _objects_disk_bytes(objects_dir: Path) -> int:

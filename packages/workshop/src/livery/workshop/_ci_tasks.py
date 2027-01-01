@@ -56,7 +56,7 @@ from livery.forge import (
     Run,
     Unsupported,
 )
-from livery.workshop._ci_context import RunContext, state_store
+from livery.workshop._ci_context import state_store
 from livery.workshop._extensions import workspace_root
 from livery.workshop._triggers import TRACE
 from livery.workshop._verdict import (
@@ -1299,7 +1299,8 @@ def ci_plan(
         str, doc("the CI trigger whose check legs to plan")
     ] = "pull-request",
     output: Annotated[
-        str, doc("file to append matrix/run_* outputs to, such as $GITHUB_OUTPUT")
+        str,
+        doc("file to append the matrix and legs outputs to, such as $GITHUB_OUTPUT"),
     ] = "",
     emit_gitlab_child: Annotated[
         str, doc("write a rendered GitLab child pipeline YAML to this path")
@@ -1309,9 +1310,9 @@ def ci_plan(
 
     Runs read-only with zero git-ref writes: writes ``plan.json`` into
     ``.workshop/plan-meta/`` (uploaded as ephemeral artifact ``plan-meta``),
-    emits ``matrix``, ``run_static``, ``run_docs``, and ``run_test`` to
+    emits ``matrix``, and ``legs`` for whether it holds any, to
     ``--output``, and spools its own Perfetto trace into ``plan-meta/_traces``
-    so ``gate`` assembles ``plan + static + test + gate`` on one timeline.
+    so ``gate`` assembles the plan, every leg and itself on one timeline.
     """
     from livery.footman.profile import as_trace
     from livery.workshop._ci_context import run_context
@@ -1384,9 +1385,6 @@ def audit_verdict_flow(
         needs=("suite",),
         job=job,
         require_plan=False,
-        static_skipped=False,
-        test_skipped=False,
-        docs_skipped=False,
     )
     flush_audit_spools(root, run, partial=bool(red))
     if red:
@@ -2105,12 +2103,15 @@ def _judge_jobs(
     needs: tuple[str, ...],
     job: str,
     require_plan: bool = False,
-    plan_skipped: bool = False,
-    static_skipped: bool = False,
-    test_skipped: bool = False,
-    docs_skipped: bool = False,
+    planned: tuple[str, ...] | None = None,
 ) -> tuple[list[str], tuple[str, ...]]:
     """Judge one ``jobs`` snapshot: ``(red_lines, unsettled_needed_names)``.
+
+    *planned* holds the names of the legs the run's plan started. A needed
+    job with planned legs passes only when the forge lists every one of
+    them as a success, so a leg that never started is red; one the plan
+    started no leg of may be absent or skipped. Without a plan every needed
+    job must be there.
 
     ``unsettled_needed_names`` is non-empty only when every red line is a
     needed job (or ``plan`` when required) still reporting a non-terminal
@@ -2140,19 +2141,19 @@ def _judge_jobs(
         for found in plan_jobs:
             _record(found)
     for needed in needs:
-        matching = [
-            j
-            for j in jobs
-            if j.name == needed or j.name.startswith((f"{needed} (", f"{needed}: ["))
-        ]
-        if (
-            (plan_skipped and needed == "plan")
-            or (static_skipped and needed == "static")
-            or (test_skipped and needed == "test")
-            or (docs_skipped and needed == "docs")
-        ):
+        prefixes = (f"{needed} (", f"{needed}: [")
+        matching = [j for j in jobs if j.name == needed or j.name.startswith(prefixes)]
+        if planned is not None:
+            expected = [
+                name for name in planned if name == needed or name.startswith(prefixes)
+            ]
+            listed = {j.name for j in matching}
+            for name in expected:
+                if name not in listed:
+                    terminal_red = True
+                    red.append(f"{name}: not among the run's jobs")
             for found in matching:
-                _record(found, allow_skipped=True)
+                _record(found, allow_skipped=not expected)
             continue
         if not matching:
             terminal_red = True
@@ -2171,40 +2172,6 @@ def _judge_jobs(
     return red, () if terminal_red else tuple(unsettled)
 
 
-def _is_docs_folded(root: Path | None, run: RunContext) -> bool:
-    """Whether ``ci.yml`` folded ``docs`` into ``static`` (or collapsed ``test``)."""
-    if run.forge == "gitlab":
-        return True
-    if root is None or not (root / "workshop.toml").is_file():
-        return False
-    from livery.workshop._extensions import extension_names, installed_declaration
-    from livery.workshop._triggers import Job as TriggerJob
-    from livery.workshop._triggers import contributed_jobs
-
-    listed = extension_names(root)
-    scope = frozenset(listed)
-    docs_job: TriggerJob | None = None
-    for item in contributed_jobs("pull-request"):
-        if item.job.name == "docs" and item.extension in scope:
-            docs_job = item.job
-            break
-    if docs_job is None:
-        for ext in listed:
-            decl = installed_declaration(ext, within=scope)
-            if decl is None:
-                continue
-            for item in decl.additions.jobs:
-                if item.trigger == "pull-request" and item.job.name == "docs":
-                    docs_job = item.job
-                    break
-            if docs_job is not None:
-                break
-    if docs_job is None:
-        return False
-    installs = docs_job.installs(root) if docs_job.installs is not None else ()
-    return not bool(installs)
-
-
 def _evaluate_verdict(
     repo: Repository,
     *,
@@ -2220,8 +2187,9 @@ def _evaluate_verdict(
     import os as _os
 
     from livery.workshop._ci_context import is_main_push, run_context
-    from livery.workshop._shard import NarrowedPlan, VerifiedPlan, read_plan_flags
+    from livery.workshop._shard import NarrowedPlan, VerifiedPlan, read_planned_jobs
     from livery.workshop._triggers import main_check_policy
+    from livery.workshop._variants import BASE_LEG
 
     run = run_context()
     if run is None:
@@ -2231,9 +2199,11 @@ def _evaluate_verdict(
             False,
             None,
         )
+    # The docs build is a step of a leg, and the collapsed form runs every
+    # step in the one job `test`.
+    needs = tuple(n for n in needs if n != "docs")
     if _os.environ.get("WORKSHOP_COLLAPSED_CHECK") == "1":
-        needs = tuple(n for n in needs if n != "static")
-    docs_folded = "docs" in needs and _is_docs_folded(root, run)
+        needs = tuple(n for n in needs if n != BASE_LEG)
     main_check_never = (
         root is not None and is_main_push(run) and main_check_policy(root) == "never"
     )
@@ -2244,43 +2214,15 @@ def _evaluate_verdict(
         None if verified_plan is not None else _narrowed_plan(root, run.run_id)
     )
     narrowed = raw_narrowed if isinstance(raw_narrowed, NarrowedPlan) else None
-    plan_flags = (
-        read_plan_flags(root, run.run_id)[0]
-        if root is not None and run.run_id
-        else None
-    )
-    if verified_skip:
-        static_skipped = True
-        test_skipped = True
-    elif narrowed is not None:
-        static_skipped = not narrowed.run_static and not narrowed.run_docs
-        test_skipped = not narrowed.run_test
-    elif plan_flags is not None:
-        p_static, p_docs, p_test = plan_flags
-        static_skipped = not p_static and not p_docs
-        test_skipped = not p_test
-    else:
-        static_skipped = False
-        test_skipped = False
-    docs_skipped = (narrowed is not None and narrowed.skip_docs) or (
-        verified_plan is not None
-        and (
-            verified_plan.skip_docs
-            or (verified_plan.kind == "batch-member" and verified_plan.superseded)
-        )
-    )
-    require_plan = (
-        (not main_check_never)
-        and (
-            verified_plan is not None or static_skipped or test_skipped or docs_skipped
-        )
-    ) or (
-        main_check_never
-        and (
-            (narrowed is not None and narrowed.skip_docs)
-            or (verified_plan is not None and verified_plan.skip_docs)
-        )
-    )
+    planned: tuple[str, ...] | None = None
+    if main_check_never:
+        planned = ()
+    elif root is not None and run.run_id:
+        planned, _plan_why = read_planned_jobs(root, run.run_id)
+        if verified_plan is None and narrowed is None and planned == ():
+            # A plan for another tree, which decides nothing about this one.
+            planned = None
+    require_plan = planned is not None and not main_check_never
     from livery.forge import Run as _ForgeRun
 
     active_run = run
@@ -2306,25 +2248,14 @@ def _evaluate_verdict(
                     (),
                 )
         jobs = tuple(repo.checks.jobs(forge_run.id))
-        has_standalone_docs = any(
-            j.name == "docs" or j.name.startswith(("docs (", "docs: [")) for j in jobs
-        )
-        effective_needs = (
-            tuple(n for n in needs if n != "docs")
-            if docs_folded and not has_standalone_docs
-            else needs
-        )
         red, unsettled = _judge_jobs(
             repo,
             forge_run,
             jobs,
-            needs=effective_needs,
+            needs=needs,
             job=job,
             require_plan=require_plan,
-            plan_skipped=main_check_never and not require_plan,
-            static_skipped=static_skipped,
-            test_skipped=test_skipped,
-            docs_skipped=docs_skipped,
+            planned=planned,
         )
         last_red, last_jobs = red, jobs
         if unsettled and settle_timeout > 0:
@@ -2375,10 +2306,10 @@ def verdict_flow(
     ``check``). A needed job the forge does not list at all counts as
     red: the verdict never passes on a job it could not see. When
     ``plan/<run_id>`` carries a verified-tree early-out or PR narrowing
-    plan matching HEAD's tree, ``legs`` must have succeeded and the
-    narrowed jobs (``check`` and, for ``notes-only`` PRs, ``docs``) may
-    be skipped. When no terminal failure is present and one or more
-    needed jobs still report a non-terminal status, polls via
+    plan matching HEAD's tree, the plan must have succeeded and a needed
+    job it started no leg of may be skipped. When no terminal failure is
+    present and one or more needed jobs still report a non-terminal status,
+    polls via
     [livery.workshop.follow][] for up to *settle_timeout* seconds so a
     stale forge listing after a completed job or rerun settles before
     declaring red.
@@ -2530,7 +2461,7 @@ def _stamp_green_tree(
     stamp_legs = sorted(actually_proved | carried_legs)
     if not stamp_legs:
         if narrowed_plan is not None and (
-            narrowed_plan.skip_check or not narrowed_plan.run_test
+            narrowed_plan.skip_check or not narrowed_plan.tests
         ):
             print(
                 f"  proved: tree {tree_id[:12]} not stamped"

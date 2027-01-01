@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import configparser
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -82,8 +83,13 @@ from livery.workshop._toml import (
     parse_toml_text,
     read_toml_section,
 )
+from livery.workshop._variants import BASE_LEG, OS, PYTHON, runner_values
+from livery.workshop._variants import BUILTIN as BUILTIN_VARIANTS
+from livery.workshop._variants import DEFAULT as DEFAULT_VARIANTS
 
 if TYPE_CHECKING:
+    from importlib.metadata import Distribution
+
     from livery.workshop._ci_context import RunContext
     from livery.workshop._graph import LockClosures, Node
     from livery.workshop._influence import InputEntry
@@ -131,11 +137,14 @@ class Platform:
             the host OS release outside CI.
         runtimes: Sorted ``(runtime_name, version)`` tokens identifying the
             execution runtimes used on this platform.
+        values: Sorted ``(dimension, value)`` pairs for the dimensions the
+            workspace declares under ``[ci.variants]``.
     """
 
     os: str
     image: str
     runtimes: tuple[tuple[str, str], ...]
+    values: tuple[tuple[str, str], ...]
 
     def __init__(
         self,
@@ -144,6 +153,7 @@ class Platform:
         python: str = "",
         *,
         runtimes: Iterable[tuple[str, str]] = (),
+        values: Iterable[tuple[str, str]] = (),
     ) -> None:
         merged: dict[str, str] = {}
         for name, version in runtimes:
@@ -157,6 +167,7 @@ class Platform:
         object.__setattr__(self, "os", os)
         object.__setattr__(self, "image", image)
         object.__setattr__(self, "runtimes", tuple(sorted(merged.items())))
+        object.__setattr__(self, "values", tuple(sorted(values)))
 
     def runtime_version(self, name: str) -> str:
         """Exact version recorded for runtime *name*, or empty string."""
@@ -199,26 +210,37 @@ class Platform:
         other: Platform,
         *,
         exact_image: bool,
-        ignore_os: bool = False,
+        variants: tuple[str, ...] = DEFAULT_VARIANTS,
     ) -> bool:
-        """Whether *self* proves work for *other*.
+        """Whether *self* proves work for *other*, along *variants*.
 
-        CI requires an exact OS family, runner image, and exact runtime
-        versions; a desk reading CI's mirrored rows matches OS family and
-        major.minor versions across the same runtime set. When *ignore_os* is
-        true (for ``platform-independent`` steps), OS family differences are
-        ignored.
+        Only the dimensions the work varies over are compared. For ``os``
+        that is the OS family, and for ``python`` the runtimes'
+        major.minor versions; with *exact_image*, which CI asks for, the
+        runner image and the exact runtime versions too. Any other
+        dimension compares the value each platform has in it.
         """
-        if not ignore_os and self.os_family != other.os_family:
+        if OS in variants and (
+            self.os_family != other.os_family
+            or (exact_image and self.image != other.image)
+        ):
             return False
-        if exact_image:
-            return self.image == other.image and self.runtimes == other.runtimes
-        self_names = {name for name, _ in self.runtimes}
-        other_names = {name for name, _ in other.runtimes}
-        if self_names != other_names:
-            return False
+        if PYTHON in variants:
+            if exact_image:
+                if self.runtimes != other.runtimes:
+                    return False
+            elif {name for name, _ in self.runtimes} != {
+                name for name, _ in other.runtimes
+            } or any(
+                self.runtime_minor(name) != other.runtime_minor(name)
+                for name, _ in self.runtimes
+            ):
+                return False
+        mine, theirs = dict(self.values), dict(other.values)
         return all(
-            self.runtime_minor(name) == other.runtime_minor(name) for name in self_names
+            mine.get(name, "") == theirs.get(name, "")
+            for name in variants
+            if name not in BUILTIN_VARIANTS
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -230,6 +252,8 @@ class Platform:
         }
         if any(name != RUNTIME_LANGUAGE for name, _ in self.runtimes):
             out["runtimes"] = dict(self.runtimes)
+        if self.values:
+            out["values"] = dict(self.values)
         return out
 
     @classmethod
@@ -243,18 +267,48 @@ class Platform:
             for entry in raw_runtimes:
                 if isinstance(entry, (list, tuple)) and len(entry) == 2:
                     parsed.append((str(entry[0]), str(entry[1])))
+        raw_values = data.get("values")
         return cls(
             os=str(data.get("os", "")),
             image=str(data.get("image", "")),
             python=str(data.get("python", "")),
             runtimes=parsed,
+            values=(
+                ((str(k), str(v)) for k, v in raw_values.items())
+                if isinstance(raw_values, Mapping)
+                else ()
+            ),
         )
 
 
+def _declared_values(root: Path | None, leg: str) -> tuple[tuple[str, str], ...]:
+    """The value *leg*'s runner has in each dimension *root* declares."""
+    from livery.workshop._contract import load_contract_unjudged
+    from livery.workshop._runners import runner_of_leg
+
+    contract = root / "workshop.toml" if root is not None else None
+    if not leg or root is None or contract is None or not contract.is_file():
+        return ()
+    ci = load_contract_unjudged(contract).get("ci") or {}
+    if not ci.get("variants"):
+        return ()
+    return runner_values(ci, runner_of_leg(leg, _known_runners_for_root(root)))
+
+
 def current_platform(
-    leg: str = "", environ: Mapping[str, str] | None = None
+    leg: str = "",
+    environ: Mapping[str, str] | None = None,
+    *,
+    root: Path | None = None,
 ) -> Platform:
-    """The platform of the current process, including runner image when reported."""
+    """The platform of the current process, including runner image when reported.
+
+    Args:
+        leg: The CI leg's label, or empty away from CI.
+        environ: The variables to read; the process's own when None.
+        root: The workspace whose ``[ci.variants]`` give the leg's values
+            in the dimensions beyond ``os`` and ``python``; none when None.
+    """
     env = os.environ if environ is None else environ
     os_name = env.get("RUNNER_OS", "").strip()
     if not os_name and leg:
@@ -276,7 +330,25 @@ def current_platform(
     else:
         image = _platform.release()
     py = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    return Platform(os=os_name, image=image, python=py)
+    return Platform(
+        os=os_name, image=image, python=py, values=_declared_values(root, leg)
+    )
+
+
+def leg_platform(root: Path, runner: str, python: str) -> Platform:
+    """The platform the test leg on *runner* with *python* will have.
+
+    Args:
+        root: The workspace root, whose ``[ci.variants]`` name the values.
+        runner: The runner's logical name.
+        python: The Python version the leg runs.
+    """
+    return Platform(
+        os=runner,
+        image="",
+        python=python,
+        values=_declared_values(root, f"test-{runner}-{python}"),
+    )
 
 
 #: Blob directory holding deduplicated per-item read-sets on a proved ref.
@@ -1011,11 +1083,33 @@ def _item_read_set_matches_cached(
 
 
 def _installed_distributions() -> dict[str, str]:
-    """Installed third-party distribution versions keyed by normalized name."""
+    """Installed third-party distribution versions keyed by normalized name.
+
+    Reading them parses the metadata of every distribution, and a plan
+    asks several times. An install, an upgrade and a removal each add or
+    drop an entry in a directory on ``sys.path``, which moves that
+    directory's modification time, so an answer stands while none moves.
+    """
     import importlib.metadata
 
+    stamps: list[tuple[str, int]] = []
+    for entry in sys.path:
+        try:
+            stamps.append((entry, os.stat(entry or ".").st_mtime_ns))
+        except OSError:
+            stamps.append((entry, 0))
+    return dict(_distributions_at(tuple(stamps), importlib.metadata.distributions))
+
+
+@functools.lru_cache(maxsize=4)
+def _distributions_at(
+    stamps: tuple[tuple[str, int], ...],
+    distributions: Callable[[], Iterable[Distribution]],
+) -> Mapping[str, str]:
+    """What *distributions* lists while ``sys.path`` stands as *stamps* says."""
+    del stamps
     out: dict[str, str] = {}
-    for dist in importlib.metadata.distributions():
+    for dist in distributions():
         name = dist.name
         if name:
             out[name.lower().replace("_", "-")] = dist.version
@@ -1286,6 +1380,19 @@ class HermeticDescriptor:
             dict(sorted(self.env.items())),
         )
 
+    def _platform_map(self) -> dict[str, Any]:
+        """The platform as the descriptor stores it; ``values`` only when it has any."""
+        out: dict[str, Any] = {
+            "os": self.platform.os,
+            "image": self.platform.image,
+            "libc": self.libc,
+            "min_glibc": self.min_glibc,
+            "runtimes": [[k, v] for k, v in self.platform.runtimes],
+        }
+        if self.platform.values:
+            out["values"] = [[k, v] for k, v in self.platform.values]
+        return out
+
     def encode_cbor(self) -> bytes:
         """Encode as canonical deterministic CBOR (`schema = 1`)."""
         if self._cached_cbor:
@@ -1294,13 +1401,7 @@ class HermeticDescriptor:
 
         doc: dict[str, Any] = {
             "schema": HERMETIC_SCHEMA,
-            "platform": {
-                "os": self.platform.os,
-                "image": self.platform.image,
-                "libc": self.libc,
-                "min_glibc": self.min_glibc,
-                "runtimes": [[k, v] for k, v in self.platform.runtimes],
-            },
+            "platform": self._platform_map(),
             "toolroom_fp": self.toolroom_fp,
             "tools": {k: self.tools[k].to_cbor_map() for k in sorted(self.tools)},
             "dists": {k: self.dists[k] for k in sorted(self.dists)},
@@ -1329,13 +1430,7 @@ class HermeticDescriptor:
         return {
             "schema": HERMETIC_SCHEMA,
             "hermetic_fp": self.hermetic_fp_hex,
-            "platform": {
-                "os": self.platform.os,
-                "image": self.platform.image,
-                "libc": self.libc,
-                "min_glibc": self.min_glibc,
-                "runtimes": [[k, v] for k, v in self.platform.runtimes],
-            },
+            "platform": self._platform_map(),
             "toolroom_fp": self.toolroom_fp.hex(),
             "tools": {k: self.tools[k].to_cbor_map() for k in sorted(self.tools)},
             "dists": dict(self.dists),
@@ -1359,16 +1454,20 @@ class HermeticDescriptor:
         raw_plat = decoded.get("platform")
         if not isinstance(raw_plat, Mapping):
             raise ValueError("HermeticDescriptor platform must be a map")
-        raw_runtimes = raw_plat.get("runtimes", ())
-        runtimes: list[tuple[str, str]] = []
-        if isinstance(raw_runtimes, list):
-            for pair in raw_runtimes:
-                if isinstance(pair, (list, tuple)) and len(pair) == 2:
-                    runtimes.append((str(pair[0]), str(pair[1])))
+        pairs: dict[str, list[tuple[str, str]]] = {"runtimes": [], "values": []}
+        for name, held in pairs.items():
+            raw_pairs = raw_plat.get(name, ())
+            if isinstance(raw_pairs, list):
+                held.extend(
+                    (str(pair[0]), str(pair[1]))
+                    for pair in raw_pairs
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2
+                )
         plat = Platform(
             os=str(raw_plat.get("os", "")),
             image=str(raw_plat.get("image", "")),
-            runtimes=runtimes,
+            runtimes=pairs["runtimes"],
+            values=pairs["values"],
         )
         raw_tfp = decoded.get("toolroom_fp")
         if not isinstance(raw_tfp, bytes) or len(raw_tfp) != 32:
@@ -1492,13 +1591,13 @@ def diff_hermetic_descriptors(
     touched_env_keys: Collection[str] | None = None,
     tool_aliases: Mapping[str, str] | None = None,
     exact_image: bool = True,
-    ignore_os: bool = False,
+    variants: tuple[str, ...] = DEFAULT_VARIANTS,
 ) -> tuple[str, ...]:
     """Return human-readable invalidation diff lines between two descriptors."""
     diffs: list[str] = []
-    if not ignore_os and recorded.platform.os_family != current.platform.os_family:
+    if OS in variants and recorded.platform.os_family != current.platform.os_family:
         diffs.append(f"platform.os: {recorded.platform.os} -> {current.platform.os}")
-    if exact_image:
+    if exact_image and OS in variants:
         if recorded.platform.image != current.platform.image:
             diffs.append(
                 f"platform.image: {recorded.platform.image} -> {current.platform.image}"
@@ -1509,8 +1608,9 @@ def diff_hermetic_descriptors(
             diffs.append(
                 f"platform.min_glibc: {recorded.min_glibc} -> {current.min_glibc}"
             )
-    rec_rt = dict(recorded.platform.runtimes)
-    cur_rt = dict(current.platform.runtimes)
+    along_python = PYTHON in variants
+    rec_rt = dict(recorded.platform.runtimes) if along_python else {}
+    cur_rt = dict(current.platform.runtimes) if along_python else {}
     for rt_name in sorted(set(rec_rt) | set(cur_rt)):
         old_rt = rec_rt.get(rt_name, "")
         new_rt = cur_rt.get(rt_name, "")
@@ -1527,6 +1627,14 @@ def diff_hermetic_descriptors(
                 f"platform.runtime.{rt_name}: {old_rt or '(absent)'}"
                 f" -> {new_rt or '(absent)'}"
             )
+    rec_values, cur_values = (
+        dict(recorded.platform.values),
+        dict(current.platform.values),
+    )
+    for name in variants:
+        old, new = rec_values.get(name, ""), cur_values.get(name, "")
+        if name not in BUILTIN_VARIANTS and old != new:
+            diffs.append(f"platform.{name}: {old or '(none)'} -> {new or '(none)'}")
     tool_keys = (
         sorted(set(touched_tools))
         if touched_tools is not None
@@ -1570,7 +1678,7 @@ def hermetic_matches(
     *,
     descriptor_loader: Callable[[bytes], HermeticDescriptor | None],
     exact_image: bool,
-    ignore_os: bool = False,
+    variants: tuple[str, ...] = DEFAULT_VARIANTS,
     touched_dists: Collection[str] | None = None,
     touched_tools: Collection[str] | None = None,
     touched_env_keys: Collection[str] | None = None,
@@ -1604,7 +1712,7 @@ def hermetic_matches(
         entry_hermetic_fp,
         current_desc.hermetic_fp,
         exact_image,
-        ignore_os,
+        variants,
         check_missing_dists,
         d_key,
         t_key,
@@ -1627,7 +1735,7 @@ def hermetic_matches(
         return res
 
     if not recorded_desc.platform.matches(
-        current_desc.platform, exact_image=exact_image, ignore_os=ignore_os
+        current_desc.platform, exact_image=exact_image, variants=variants
     ):
         res = (False, "platform differs")
         if pair_memo is not None:
@@ -2613,7 +2721,7 @@ def current_keys(root: Path) -> set[tuple[str, ...]] | None:
     if base_legs is None:
         return None
     bases = {base for base, _ in base_legs}
-    extra_legs: set[str] = {"static"}
+    extra_legs: set[str] = {BASE_LEG}
     if (root / "workshop.toml").is_file():
         with contextlib.suppress(Exception, SystemExit):
             from livery.workshop._contract import load_contract
@@ -3769,7 +3877,7 @@ def explain_item_hermetic_diffs(
     *,
     current_descriptor: HermeticDescriptor | None = None,
     exact_image: bool = False,
-    ignore_os: bool = False,
+    variants: tuple[str, ...] = DEFAULT_VARIANTS,
 ) -> tuple[str, ...]:
     """Explain any `HermeticDescriptor` mismatches for *entry* against *root*."""
     use_rs = read_set is not None and not read_set.unrecorded
@@ -3796,7 +3904,7 @@ def explain_item_hermetic_diffs(
         touched_env_keys=read_set.env_keys if use_rs and read_set is not None else (),
         tool_aliases=_receipt_tool_aliases(root),
         exact_image=exact_image,
-        ignore_os=ignore_os,
+        variants=variants,
     )
 
 
@@ -3825,7 +3933,7 @@ def record_item_observations(
     run = run_context()
     if run is None and not local:
         return ""
-    plat = current_platform(run.leg if run is not None else "")
+    plat = current_platform(run.leg if run is not None else "", root=root)
     branch = (
         (run.head_ref or run.ref.removeprefix("refs/heads/")) if run is not None else ""
     )
@@ -4642,7 +4750,7 @@ def _row_has_compatible_entry(
     *,
     current_hfp: bytes,
     exact_image: bool,
-    ignore_os: bool = False,
+    variants: tuple[str, ...] = DEFAULT_VARIANTS,
 ) -> bool:
     """Whether *row* holds at least one platform-compatible (or evicted) entry."""
     for entry in row.entries:
@@ -4652,7 +4760,7 @@ def _row_has_compatible_entry(
         if rec_desc is None:
             return True
         if rec_desc.platform.matches(
-            platform, exact_image=exact_image, ignore_os=ignore_os
+            platform, exact_image=exact_image, variants=variants
         ):
             return True
     return False
@@ -4664,7 +4772,7 @@ def is_proved_unit(
     platform: Platform,
     *,
     exact_image: bool,
-    ignore_os: bool = False,
+    variants: tuple[str, ...] = DEFAULT_VARIANTS,
     current_descriptor: HermeticDescriptor | None = None,
 ) -> tuple[bool, str]:
     """Whether *row* proves *fingerprint* on *platform*, and the reason.
@@ -4680,7 +4788,7 @@ def is_proved_unit(
         fingerprint,
         platform,
         exact_image=exact_image,
-        ignore_os=ignore_os,
+        variants=variants,
         current_descriptor=current_descriptor,
     )
 
@@ -4691,7 +4799,7 @@ def is_proved_from_rows(
     platform: Platform,
     *,
     exact_image: bool,
-    ignore_os: bool = False,
+    variants: tuple[str, ...] = DEFAULT_VARIANTS,
     current_descriptor: HermeticDescriptor | None = None,
     touched_dists: Collection[str] | None = None,
     touched_tools: Collection[str] | None = None,
@@ -4717,7 +4825,7 @@ def is_proved_from_rows(
                 cur_desc,
                 descriptor_loader=row.resolve_descriptor,
                 exact_image=exact_image,
-                ignore_os=ignore_os,
+                variants=variants,
                 touched_dists=touched_dists,
                 touched_tools=touched_tools,
                 touched_env_keys=touched_env_keys,
@@ -4852,7 +4960,7 @@ def lookup_proved_rows_for_decision(
     platform: Platform,
     store: git.StateStore | None = None,
     extra_bases: Sequence[str] = (),
-    platform_independent_steps: Collection[str] = (),
+    step_variants: Mapping[str, tuple[str, ...]] | None = None,
 ) -> tuple[
     dict[str, list[UnitRow]],
     dict[str, list[tuple[str, UnitRow]]],
@@ -4870,7 +4978,7 @@ def lookup_proved_rows_for_decision(
         if not local_reason:
             for row in local_rows:
                 branch_rows.setdefault(row.unit, []).append((LOCAL.name, row))
-        pi_steps = set(platform_independent_steps)
+        by_step = step_variants or {}
 
         def _read_main_rows() -> tuple[Sequence[tuple[str, ...]] | None, str]:
             try:
@@ -4890,13 +4998,13 @@ def lookup_proved_rows_for_decision(
                 if reason:
                     return main_keys, reason
                 for row in rows:
-                    ignore_os = row.step in pi_steps
+                    variants = by_step.get(row.step, DEFAULT_VARIANTS)
                     if _row_has_compatible_entry(
                         row,
                         platform,
                         current_hfp=cur_desc.hermetic_fp,
                         exact_image=False,
-                        ignore_os=ignore_os,
+                        variants=variants,
                     ):
                         primary.setdefault(row.unit, []).append(row)
             return main_keys, ""
@@ -5130,7 +5238,7 @@ def decide_units(
             if not exact_image
             else list(branch_pairs)
         )
-        ignore_os = record.platform_independent
+        variants = record.variants
         local_reason = ""
         if local_rows:
             l_ok, local_reason = is_proved_from_rows(
@@ -5138,7 +5246,7 @@ def decide_units(
                 fp,
                 platform,
                 exact_image=False,
-                ignore_os=ignore_os,
+                variants=variants,
                 current_descriptor=cur_desc,
                 descriptor_memo=desc_memo,
                 pair_memo=pair_memo,
@@ -5155,7 +5263,7 @@ def decide_units(
             fp,
             platform,
             exact_image=exact_image,
-            ignore_os=ignore_os,
+            variants=variants,
             current_descriptor=cur_desc,
             descriptor_memo=desc_memo,
             pair_memo=pair_memo,
@@ -5171,7 +5279,7 @@ def decide_units(
                 fp,
                 platform,
                 exact_image=exact_image,
-                ignore_os=ignore_os,
+                variants=variants,
                 current_descriptor=cur_desc,
                 descriptor_memo=desc_memo,
                 pair_memo=pair_memo,
@@ -5187,7 +5295,7 @@ def decide_units(
                             cur_desc,
                             descriptor_loader=row.resolve_descriptor,
                             exact_image=exact_image,
-                            ignore_os=ignore_os,
+                            variants=variants,
                             memo=desc_memo,
                             pair_memo=pair_memo,
                         )
@@ -6232,7 +6340,7 @@ def _platform_for_leg(root: Path, leg: str) -> Platform:
     known = _known_runners_for_root(root)
     runner = runner_of_leg(base, known)
     if not runner:
-        return current_platform(leg)
+        return current_platform(leg, root=root)
     ver = ""
     for prefix in ("test-", "suite-"):
         head = f"{prefix}{runner}-"
@@ -6250,7 +6358,9 @@ def _platform_for_leg(root: Path, leg: str) -> Platform:
         family = runner_os_family(runner, mapping)
         if family:
             os_label = family
-    return Platform(os=os_label, image="", python=ver)
+    return Platform(
+        os=os_label, image="", python=ver, values=_declared_values(root, leg)
+    )
 
 
 def shadow_select_items(
@@ -6288,7 +6398,9 @@ def shadow_select_items(
     plat = (
         platform
         if platform is not None
-        else current_platform(active_run.leg if active_run is not None else "")
+        else current_platform(
+            active_run.leg if active_run is not None else "", root=root
+        )
     )
     has_pinned_scope = bool(os.environ.get("WORKSHOP_PINNED_SCOPE", "").strip())
     strict = (
@@ -6869,7 +6981,7 @@ def detect_item_escapes(
     if not escaped_items:
         return ()
     active_run = run_context() if run is None else run
-    plat = current_platform(active_run.leg if active_run is not None else "")
+    plat = current_platform(active_run.leg if active_run is not None else "", root=root)
     target_units = frozenset(unit_id(step, item) for item in escaped_items)
     rows_by_unit, _why = lookup_proved_item_rows(
         root, target_units, run=active_run, platform=plat, store=store
@@ -11147,20 +11259,20 @@ def promote_proved_tree_to_main(
                         )
 
         proved_keys = FAMILY.listed(target_store) or ()
-        static_sources = {
+        base_leg_sources = {
             base
             for base, leg_s in proved_keys
-            if base in source_set and leg_s == "static"
+            if base in source_set and leg_s == BASE_LEG
         }
         prefixes: list[str] = []
         for leg_slug in leg_slugs:
             for src_slug in source_slugs:
                 prefixes.append(f"{FAMILY.name}/{src_slug}/{leg_slug}")
             prefixes.append(f"{FAMILY.name}/{MAIN}/{leg_slug}")
-        if static_sources:
-            for src_slug in sorted(static_sources):
-                prefixes.append(f"{FAMILY.name}/{src_slug}/static")
-            prefixes.append(f"{FAMILY.name}/{MAIN}/static")
+        if base_leg_sources:
+            for src_slug in sorted(base_leg_sources):
+                prefixes.append(f"{FAMILY.name}/{src_slug}/{BASE_LEG}")
+            prefixes.append(f"{FAMILY.name}/{MAIN}/{BASE_LEG}")
         for src_slug in source_slugs:
             for ext, leg_slug in matching_parts_by_base.get(src_slug, ()):
                 prefixes.append(f"{PROVED_PARTS.name}/{ext}/{src_slug}/{leg_slug}")
@@ -11168,11 +11280,9 @@ def promote_proved_tree_to_main(
 
         with git.remote_snapshot(target_store, fetch=tuple(dict.fromkeys(prefixes))):
             for src_slug in source_slugs:
-                non_static = [s for s in leg_slugs if s != "static"]
+                others = [s for s in leg_slugs if s != BASE_LEG]
                 promote_legs: Sequence[str] = (
-                    (*non_static, "static")
-                    if src_slug in static_sources
-                    else non_static
+                    (*others, BASE_LEG) if src_slug in base_leg_sources else others
                 )
                 ops: list[git.RefMerge] = [
                     git.RefMerge(

@@ -20,6 +20,7 @@ from livery.workshop import _fold, _metrics, _plan, _proved, _shard
 from livery.workshop._ci_context import RunContext
 from livery.workshop._ci_generate import generate
 from livery.workshop._packages import Package
+from workshop_plans import legs_of
 
 _GIT_ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -240,12 +241,10 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
     rendered = generate(root)[f".{kind}/workflows/ci.yml"]
     doc = yaml.safe_load(rendered)
     jobs = doc["jobs"]
-    assert list(jobs)[:4] == ["plan", "static", "test", "gate"]
+    assert list(jobs)[:3] == ["plan", "legs", "gate"]
     assert jobs["plan"]["outputs"] == {
         "matrix": "${{ steps.plan.outputs.matrix }}",
-        "run_static": "${{ steps.plan.outputs.run_static }}",
-        "run_docs": "${{ steps.plan.outputs.run_docs }}",
-        "run_test": "${{ steps.plan.outputs.run_test }}",
+        "legs": "${{ steps.plan.outputs.legs }}",
     }
     if kind == "github":
         assert jobs["plan"]["permissions"] == {"contents": "read"}
@@ -254,11 +253,11 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
         'ci.plan --trigger=pull-request --output="$GITHUB_OUTPUT"' in cmd
         for cmd in run_steps
     )
-    assert jobs["test"]["if"] == "needs.plan.outputs.run_test == 'true'"
-    assert jobs["test"]["needs"] == "plan"
-    assert jobs["gate"]["needs"][:3] == ["plan", "static", "test"]
+    assert jobs["legs"]["if"] == "needs.plan.outputs.legs == 'true'"
+    assert jobs["legs"]["needs"] == "plan"
+    assert jobs["gate"]["needs"] == ["plan", "legs"]
     assert (
-        jobs["test"]["strategy"]["matrix"]
+        jobs["legs"]["strategy"]["matrix"]
         == "${{ fromJSON(needs.plan.outputs.matrix) }}"
     )
 
@@ -409,7 +408,8 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
         "test-windows-latest-3.14": 1,
     }
     assert [
-        (entry["os"], entry["python"], entry["shard"]) for entry in matrix["include"]
+        (entry["os"], entry["python"], entry["shard"])
+        for entry in legs_of(matrix, "test")
     ] == [
         ("ubuntu-latest", "3.14", ""),
         ("macos-latest", "3.14", ""),
@@ -418,9 +418,7 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
     written = gh_output.read_text("utf-8").strip().splitlines()
     assert written == [
         f"matrix={json.dumps(matrix, separators=(',', ':'))}",
-        "run_static=true",
-        "run_docs=false",
-        "run_test=true",
+        "legs=true",
     ]
     assert _shard.read_shard_plan(work, "701", store=store) == (planned, "")
 

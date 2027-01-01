@@ -1,10 +1,10 @@
 """Local git operations for one repository, as functions of its root.
 
 Every function takes the repository's working directory first and
-returns strings or raises [livery.git.GitError][]. Nothing is held
-between calls: a fact is read when it is asked for, and a function
-that moves the repository, a fetch, a push, a commit, a switch, says
-so in its name.
+returns strings or raises [livery.git.GitError][]. Nothing that can
+change is held between calls: a fact is read when it is asked for, and
+a function that moves the repository, a fetch, a push, a commit, a
+switch, says so in its name.
 
 A reader of refs, objects, history or config opens the repository's
 own files in-process and starts no git; a mover, and a reader of the
@@ -29,7 +29,7 @@ from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlsplit
 
 import livery.tools as tools
@@ -410,6 +410,65 @@ def staged_text(root: Path, path: str, stage: int) -> str:
     return result.stdout if result.code == 0 else ""
 
 
+def object_texts(root: Path, names: Sequence[str]) -> dict[str, str | None]:
+    """The text of each object in *names*, all read by one git process.
+
+    A name is anything git resolves to a file's content: a blob's sha,
+    ``<commit>:<path>``, or ``:<stage>:<path>`` for the index. A name
+    that resolves to nothing, or to something other than a file, maps
+    to ``None``. Bytes that are not UTF-8 read as replacement
+    characters, and every line ending reads as a line feed, as in the
+    output of [livery.git.run][].
+
+    Raises:
+        GitError: When git cannot read the repository.
+    """
+    found: dict[str, str | None] = dict.fromkeys(names)
+    # git reads one name a line, so a name with a line break in it is asked alone.
+    listed = [name for name in found if "\n" not in name]
+    for name in found.keys() - set(listed):
+        alone = call(root, "cat-file", "blob", name)
+        found[name] = alone.stdout if alone.code == 0 else None
+    if not listed:
+        return found
+    # Bytes in, so the sizes git prints count what the capture holds.
+    asked = "".join(f"{name}\n" for name in listed).encode("utf-8", "surrogateescape")
+    result = call(root, "cat-file", "--batch", input=asked)
+    if result.code != 0:
+        raise GitError(f"git cat-file --batch exited {result.code}:\n{result.stderr}")
+    answer = result.stdout.encode("utf-8", "surrogateescape")
+    at = 0
+    for name in listed:
+        end = answer.index(b"\n", at)
+        header = answer[at:end]
+        at = end + 1
+        if header.endswith((b" missing", b" ambiguous")):
+            continue
+        _sha, kind, size = header.split(b" ")
+        if kind == b"blob":
+            text = answer[at : at + int(size)].decode("utf-8", "replace")
+            found[name] = text.replace("\r\n", "\n").replace("\r", "\n")
+        at += int(size) + 1
+    return found
+
+
+def staged_texts(
+    root: Path, paths: Sequence[str]
+) -> dict[str, tuple[str | None, str | None, str | None]]:
+    """Each conflicted path's text at index stages 1, 2 and 3, read by one git process.
+
+    The stages are the ones [livery.git.staged_text][] names. ``None``
+    stands for a side that has no such file, which an empty file is not.
+    """
+    texts = object_texts(
+        root, [f":{stage}:{path}" for path in paths for stage in (1, 2, 3)]
+    )
+    return {
+        path: (texts[f":1:{path}"], texts[f":2:{path}"], texts[f":3:{path}"])
+        for path in paths
+    }
+
+
 def add(root: Path, path: str) -> None:
     """Stage *path* as it stands in the working tree, a removal included."""
     run(root, "add", "--all", "--", path)
@@ -527,8 +586,9 @@ def working_tree_id(root: Path) -> str:
     checkout answers HEAD's tree, so a commit that takes everything
     has the id a check on the dirty tree recorded.
     """
-    index = run(root, "rev-parse", "--git-path", "index").strip()
-    real = Path(index) if Path(index).is_absolute() else root / index
+    # A hook's environment can name another index than the checkout's own.
+    named = os.environ.get("GIT_INDEX_FILE", "")
+    real = root / named if named else git_dirs(root).own / "index"
     with tempfile.TemporaryDirectory() as scratch:
         copy = Path(scratch) / "index"
         if real.is_file():
@@ -953,6 +1013,35 @@ def changed_between(
             for pattern in patterns
         )
     ]
+
+
+_PATHS_BETWEEN: dict[tuple[str, str], tuple[str, ...]] = {}
+
+
+def paths_between(
+    root: Path, old: str, new: str, *, since_fork: bool = False
+) -> tuple[str, ...]:
+    """The paths that differ between *old* and *new*, both names of a moved file.
+
+    Under *since_fork* the comparison starts at the commit the two share
+    (``old...new``), which leaves out what *old* gained since. Git
+    answers, because it finds that commit in a long history faster than
+    an in-process walk. Two full shas always differ in the same paths,
+    so that answer is kept for the process; one for a name that can move
+    is not.
+
+    Raises:
+        GitError: When this clone lacks a commit, or the two share none.
+    """
+    spec = f"{old}...{new}" if since_fork else f"{old}..{new}"
+
+    def read() -> tuple[str, ...]:
+        listed = run(root, "diff", "--name-only", "--no-renames", "-z", spec)
+        return tuple(path for path in listed.split("\0") if path)
+
+    if not (_FULL_SHA.match(old) and _FULL_SHA.match(new)):
+        return read()
+    return _objects.remembered(_PATHS_BETWEEN, (str(root), spec), read)
 
 
 def is_clean(root: Path) -> bool:
@@ -1457,6 +1546,46 @@ def _git_control_and_common_dirs(abs_root: str) -> tuple[_FileStamp, str, str]:
         )
     commondir = os.path.normpath(os.path.join(controldir, rel)) if rel else controldir
     return dot_stamp, controldir, commondir
+
+
+class GitDirs(NamedTuple):
+    """Where a checkout keeps git's own files.
+
+    Attributes:
+        own: The directory with what belongs to this checkout alone: its
+            ``HEAD``, its index, and the state of a stopped merge or rebase.
+        common: The directory with what every worktree of the repository
+            shares: the objects, the refs and the config. The same as
+            *own* in a main checkout.
+    """
+
+    own: Path
+    common: Path
+
+    @property
+    def linked(self) -> bool:
+        """Whether the checkout is a linked worktree, not the main checkout."""
+        return self.own != self.common
+
+
+def git_dirs(root: Path) -> GitDirs:
+    """The git directories of the checkout at *root*.
+
+    Read from ``.git`` without starting git when *root* is the top of a
+    checkout. git answers where that is not enough: below the top, in a
+    bare repository, and when the environment names the directory itself
+    (``GIT_DIR``, ``GIT_COMMON_DIR``), as it does inside a hook.
+
+    Raises:
+        GitError: When *root* is in no repository.
+    """
+    if not os.environ.keys() & {"GIT_DIR", "GIT_COMMON_DIR"}:
+        _stamp, own, common = _git_control_and_common_dirs(os.path.abspath(root))
+        if own and os.path.isfile(os.path.join(own, "HEAD")):
+            return GitDirs(Path(own), Path(common))
+    answer = run(root, "rev-parse", "--git-dir", "--git-common-dir").splitlines()
+    own, common = (os.path.normpath(os.path.join(root, line)) for line in answer)
+    return GitDirs(Path(own), Path(common))
 
 
 def _sparse_checkout_stamp(abs_root: str) -> tuple[object, ...]:

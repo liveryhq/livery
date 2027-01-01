@@ -552,6 +552,10 @@ def test_a_conflict_is_listed_with_each_sides_text_and_resolved_by_add(
     assert git.staged_text(clone, "same.txt", 1) == ""
     assert git.staged_text(clone, "same.txt", 2) == "ours\n"
     assert git.staged_text(clone, "same.txt", 3) == "theirs\n"
+    assert git.staged_texts(clone, ["same.txt", "gone.txt"]) == {
+        "same.txt": (None, "ours\n", "theirs\n"),
+        "gone.txt": (None, None, None),
+    }
     (clone / "same.txt").write_text("both\n")
     git.add(clone, "same.txt")
     assert git.unmerged_paths(clone) == []
@@ -1034,3 +1038,167 @@ def test_auth_env_scopes_basic_auth_to_exact_origin_and_composes_git_config(
         env=live_env,
     ).strip()
     assert got == f"AUTHORIZATION: Basic {expected_b64}"
+
+
+def _count_git(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """Every git process the package starts from here on, by its arguments."""
+    asked: list[tuple[str, ...]] = []
+    call = _ops.call
+
+    def counted(root: Path, *args: str, **kwargs: Any) -> Any:
+        asked.append(args)
+        return call(root, *args, **kwargs)
+
+    monkeypatch.setattr(_ops, "call", counted)
+    return asked
+
+
+def test_the_texts_of_many_objects_come_from_one_git_process(
+    repo: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, _ = repo
+    with pytest.raises(git.GitError, match="cat-file"):
+        git.object_texts(tmp_path / "rig", ["HEAD:seed.txt"])
+
+    # Sizes are counted in bytes, so text wider than a byte and bytes
+    # that are no text at all must leave the next answer where it is.
+    (clone / "wide.txt").write_bytes("caf\u00e9\r\nnext\r".encode())
+    (clone / "raw.bin").write_bytes(b"\xff\x00\n missing\n")
+    (clone / "empty.txt").write_bytes(b"")
+    (clone / "folder").mkdir()
+    (clone / "folder" / "in.txt").write_bytes(b"in\n")
+    _git(clone, "-c", "core.autocrlf=false", "add", "-A")
+    _git(clone, "-c", "core.autocrlf=false", "commit", "-q", "-m", "feat: texts")
+
+    asked = _count_git(monkeypatch)
+    assert git.object_texts(clone, []) == {}
+    assert asked == []
+    assert git.object_texts(
+        clone,
+        [
+            "HEAD:wide.txt",
+            "HEAD:no such file",
+            "HEAD:raw.bin",
+            "HEAD:folder",
+            "HEAD:empty.txt",
+            ":folder/in.txt",
+            "HEAD:wide.txt",
+        ],
+    ) == {
+        "HEAD:wide.txt": "caf\u00e9\nnext\n",
+        "HEAD:no such file": None,
+        "HEAD:raw.bin": "\ufffd\x00\n missing\n",
+        "HEAD:folder": None,
+        "HEAD:empty.txt": "",
+        ":folder/in.txt": "in\n",
+    }
+    assert len(asked) == 1
+
+
+def test_an_object_name_with_a_line_break_is_asked_for_alone(
+    repo: tuple[Path, Path],
+) -> None:
+    clone, _ = repo
+    blob = _git(clone, "rev-parse", "HEAD:seed.txt").strip()
+    tree = subprocess.run(
+        ["git", "mktree", "-z"],
+        cwd=clone,
+        input=f"100644 blob {blob}\ttwo\nlines\0".encode(),
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+    named = f"{tree.strip()}:two\nlines"
+    assert git.object_texts(clone, [named, "HEAD:seed.txt", "HEAD:no\nfile"]) == {
+        named: "seed\n",
+        "HEAD:seed.txt": "seed\n",
+        "HEAD:no\nfile": None,
+    }
+
+
+def test_the_git_directories_are_read_without_git_at_the_top_of_a_checkout(
+    repo: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, origin = repo
+    below = clone / "below"
+    below.mkdir()
+    linked = tmp_path / "linked"
+    _git(clone, "worktree", "add", "-q", str(linked))
+    asked = _count_git(monkeypatch)
+
+    # What ``.git`` beside the root cannot answer, git does.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    with pytest.raises(git.GitError):
+        git.git_dirs(outside)
+    assert git.git_dirs(below).own.samefile(clone / ".git")
+    assert git.git_dirs(origin) == git.GitDirs(origin, origin)
+    with monkeypatch.context() as hook:
+        hook.setenv("GIT_DIR", str(origin))
+        assert git.git_dirs(clone).own.samefile(origin)
+    assert len(asked) == 4
+    asked.clear()
+
+    main = git.git_dirs(clone)
+    assert main == git.GitDirs(clone / ".git", clone / ".git")
+    assert not main.linked
+    tree = git.git_dirs(linked)
+    assert tree.linked
+    assert tree.own.samefile(_git(linked, "rev-parse", "--absolute-git-dir").strip())
+    assert tree.common.samefile(clone / ".git")
+    assert asked == []
+
+
+def test_the_working_tree_id_reads_the_index_a_hook_names(
+    repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, _ = repo
+    (clone / ".git" / "info").mkdir(exist_ok=True)
+    (clone / ".git" / "info" / "exclude").write_text("kept.txt\n")
+    (clone / "kept.txt").write_text("kept\n")
+    plain = git.working_tree_id(clone)
+    named = clone / ".git" / "named-index"
+    shutil.copy2(clone / ".git" / "index", named)
+    monkeypatch.setenv("GIT_INDEX_FILE", str(named))
+    _git(clone, "add", "-f", "kept.txt")
+    # An ignored file counts once an index tracks it, and only the named one does.
+    assert git.working_tree_id(clone) != plain
+    monkeypatch.delenv("GIT_INDEX_FILE")
+    assert git.working_tree_id(clone) == plain
+
+
+def test_the_paths_between_two_commits_are_asked_of_git_once(
+    repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, _ = repo
+    base = git.sha_of(clone, "HEAD")
+    _git(clone, "switch", "-q", "-c", "feat/side")
+    _commit(clone, "side.txt", "side\n", "feat: side")
+    side = git.sha_of(clone, "HEAD")
+    _git(clone, "switch", "-q", "main")
+    _commit(clone, "b.txt", "b\n", "feat: b")
+    main = git.sha_of(clone, "HEAD")
+
+    asked = _count_git(monkeypatch)
+
+    # A commit this clone lacks is a failure each time, and never kept.
+    for _ in range(2):
+        with pytest.raises(git.GitError):
+            git.paths_between(clone, "1" * 40, main)
+    assert len(asked) == 2
+    asked.clear()
+
+    for _ in range(2):
+        assert git.paths_between(clone, main, side) == ("b.txt", "side.txt")
+        assert git.paths_between(clone, main, side, since_fork=True) == ("side.txt",)
+    assert len(asked) == 2
+    asked.clear()
+
+    # A branch can move, so its answer is read each time.
+    assert git.paths_between(clone, base, "main") == ("b.txt",)
+    _git(clone, "mv", "b.txt", "c d.txt")
+    _git(clone, "commit", "-q", "-m", "refactor: move b")
+    assert git.paths_between(clone, base, "main") == ("c d.txt",)
+    assert len(asked) == 2
+    # A moved file is two paths: the one it left and the one it has.
+    assert git.paths_between(clone, main, "main") == ("b.txt", "c d.txt")

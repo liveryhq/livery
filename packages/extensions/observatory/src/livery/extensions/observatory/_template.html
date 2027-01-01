@@ -913,13 +913,13 @@
       });
 
       const shardSpecs = [];
-      const stObj = ci.static;
+      const stObj = ci.base;
       const stLive = Boolean(stObj && stObj.vms > 0 && stObj.conclusion !== "skipped");
       const stFail = stObj && (stObj.conclusion === "failure" || stObj.conclusion === "cancelled");
       shardSpecs.push({
-        id: "ws_static",
+        id: "ws_base",
         line1: "Lint, Types & Docs",
-        line2: stLive ? `${fmtMs(stObj.wall_ms)}${stFail ? " • Failed" : ""}${ci.critical_leg === "static" ? " ★" : ""}` : "Skipped (0 runners)",
+        line2: stLive ? `${fmtMs(stObj.wall_ms)}${stFail ? " • Failed" : ""}${ci.critical_leg === "base" ? " ★" : ""}` : "Skipped (0 runners)",
         tone: !stLive ? "dim" : (stFail ? "err" : "ok"),
         tel: { run_id: ci.run_id, leg: stObj },
         desc: "Runs code formatting, linters, typecheckers across all target platforms, and documentation build checks on Linux."
@@ -1123,10 +1123,10 @@
         const tone = (obj.conclusion === "failure" || obj.conclusion === "cancelled") ? "err" : "ok";
         return { live: true, tone, sub: `${fmtMs(obj.wall_ms)}${fail}${star} (${obj.vms} runner${obj.vms === 1 ? "" : "s"})` };
       };
-      const stPlan = legState("plan", ci.plan), stStatic = legState("static", ci.static);
+      const stPlan = legState("plan", ci.plan), stBase = legState("base", ci.base);
       const stUbu = legState("ubuntu", ci.ubuntu), stMac = legState("macos", ci.macos);
       const stWin = legState("windows", ci.windows), stGate = legState("gate", ci.gate);
-      const anyChecks = stStatic.live || stUbu.live || stMac.live || stWin.live;
+      const anyChecks = stBase.live || stUbu.live || stMac.live || stWin.live;
 
       const destState = (files) => {
         const hits = files.map((f) => dr[f]).filter(Boolean);
@@ -1149,7 +1149,7 @@
         { id: "n_wake_q", shape: "rect", cx: 300, cy: 652, w: 172, h: 50, line1: "Wake Queue Now", line2: "1 runner started", tone: poked ? "pri" : "dim", tel: null, desc: "Dispatched an immediate merge queue check." },
 
         { id: "n_plan", shape: "rect", cx: 644, cy: 90, w: 244, h: 48, line1: "Plan Checks", line2: stPlan.sub, tone: stPlan.tone, tel: { run_id: ci.run_id, leg: ci.plan }, desc: "Determines which packages, OSes, and tools are affected." },
-        { id: "n_static", shape: "rect", cx: 718, cy: 204, w: 244, h: 48, line1: "Lint, Types & Docs", line2: stStatic.sub, tone: stStatic.tone, tel: { run_id: ci.run_id, leg: ci.static }, desc: "Formatters, linters, typecheckers, and docs verification." },
+        { id: "n_base", shape: "rect", cx: 718, cy: 204, w: 244, h: 48, line1: "Lint, Types & Docs", line2: stBase.sub, tone: stBase.tone, tel: { run_id: ci.run_id, leg: ci.base }, desc: "Formatters, linters, typecheckers, and docs verification." },
         { id: "n_ubu", shape: "rect", cx: 718, cy: 272, w: 244, h: 48, line1: "Linux Tests", line2: stUbu.sub, tone: stUbu.tone, tel: { run_id: ci.run_id, leg: ci.ubuntu }, desc: "Affected unit tests on Linux." },
         { id: "n_mac", shape: "rect", cx: 718, cy: 340, w: 244, h: 48, line1: "macOS Tests", line2: stMac.sub, tone: stMac.tone, tel: { run_id: ci.run_id, leg: ci.macos }, desc: "Parallel macOS shards (skipped for platform-independent packages)." },
         { id: "n_win", shape: "rect", cx: 718, cy: 408, w: 244, h: 48, line1: "Windows Tests", line2: stWin.sub, tone: stWin.tone, tel: { run_id: ci.run_id, leg: ci.windows }, desc: "Parallel Windows shards (skipped for platform-independent packages)." },
@@ -1195,8 +1195,8 @@
         { pts: [[300, 677], [300, 720], [402, 720], [402, 90], [522, 90]], live: poked, tone: "pri" },
         { pts: [[644, 114], [644, 152], [571, 152], [571, 184]], live: anyChecks, tone: "ok" },
         { pts: [[522, 98], [464, 98], [464, 512], [510, 512]], live: !anyChecks, tone: "ok", label: { text: "no code", x: 472, y: 290 } },
-        { pts: [[574, 204], [596, 204]], live: stStatic.live, tone: stStatic.tone },
-        { pts: [[840, 204], [856, 204]], live: stStatic.live, tone: stStatic.tone },
+        { pts: [[574, 204], [596, 204]], live: stBase.live, tone: stBase.tone },
+        { pts: [[840, 204], [856, 204]], live: stBase.live, tone: stBase.tone },
         { pts: [[574, 272], [596, 272]], live: stUbu.live, tone: stUbu.tone },
         { pts: [[840, 272], [856, 272]], live: stUbu.live, tone: stUbu.tone },
         { pts: [[574, 340], [596, 340]], live: stMac.live, tone: stMac.tone },
@@ -1822,7 +1822,7 @@
             ], Math.max(1, lMin, wMin, mMin), "var(--ok)") : renderBars([
               { left: "1. Zero duplicate test runs on main (queue carries proofs)", right: fmtUsd(lv.no_postmerge_main), val: Math.max(1, lv.no_postmerge_main * 100), col: "var(--accent)" },
               { left: "2. Skipping unchanged tests & shrinking shard counts", right: fmtUsd(lv.test_item_narrowing), val: Math.max(1, lv.test_item_narrowing * 100), col: "var(--ok)" },
-              { left: "3. Linux-only checks on platform-independent & notes PRs", right: fmtUsd(lv.platform_neutral_skip), val: Math.max(1, lv.platform_neutral_skip * 100), col: "var(--warn)" },
+              { left: "3. Linux-only checks on platform-neutral & notes PRs", right: fmtUsd(lv.platform_neutral_skip), val: Math.max(1, lv.platform_neutral_skip * 100), col: "var(--warn)" },
               { left: "4. Path-filtered deployments (0 runners when unchanged)", right: fmtUsd(lv.path_filtered_deploys), val: Math.max(1, lv.path_filtered_deploys * 100), col: "var(--accent)" }
             ], Math.max(1, lv.no_postmerge_main * 100, lv.test_item_narrowing * 100), "var(--ok)")}
           </div>
@@ -2124,7 +2124,7 @@
     function traceLegSortKey(leg) {
       const low = String(leg || "").toLowerCase();
       if (low === "plan") return `0_${low}`;
-      if (low === "static") return `1_${low}`;
+      if (low.startsWith("base")) return `1_${low}`;
       if (low.startsWith("test")) return `2_${low}`;
       if (low === "gate") return `4_${low}`;
       return `3_${low}`;

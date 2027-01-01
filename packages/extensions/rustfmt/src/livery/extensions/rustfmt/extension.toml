@@ -13,7 +13,7 @@ units = { query = "rust.crates", batch = true }
 extensions = ["rust"]
 tools = ["rust"]
 reads-dependencies = false
-platform-independent = true
+variants = []
 
 [phases.format.rustfmt.inputs]
 reads = [
