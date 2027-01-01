@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 
 import pytest
@@ -243,13 +244,14 @@ def test_files_that_end_together_work_out_a_shared_answer_once(
             tmp_path,
             "packages/demo/tests/test_a.py",
             package=package,
-            digesters={},
             fallback_cache=fallback,
             extra_cache=extra,
         ).fallback_fingerprint
 
     with ThreadPoolExecutor(3) as pool:
-        digests = set(pool.map(_merge, range(3)))
+        # Each thread runs in the test's context, which binds the host.
+        ends = [pool.submit(copy_context().run, _merge, n) for n in range(3)]
+        digests = {end.result() for end in ends}
     assert asked == (["reads", "fallback-fp"] if unrecorded else ["reads"])
     assert digests == ({"digest"} if unrecorded else {""})
 
