@@ -1791,7 +1791,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-lfs"
-version = "0.3.3"
+version = "0.3.4"
 source = { editable = "packages/extensions/lfs" }
 dependencies = [
     { name = "livery-workshop-sdk" },

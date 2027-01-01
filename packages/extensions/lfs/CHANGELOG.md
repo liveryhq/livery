@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.4] - 2027-01-01
+
+### Added
+
+- Wire SDK host bindings and migrate 16 extensions by @willemkokke
+
 ## [0.3.3] - 2026-12-31
 
 ### Added
