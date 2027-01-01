@@ -170,6 +170,54 @@ def test_readme_and_changelog_categories_do_not_move_unrelated_units(
 # --- 2. Surgical toolroom.lock invalidation & provider dependency closures ----
 
 
+def test_a_tool_no_crate_runs_leaves_a_whole_suites_key_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a suite split into items keys on the whole lock; a crate does not."""
+    skip_unless_installed("python", "pytest", "rust", "nextest")
+    state = _steps.snapshot()
+    try:
+        _mount_workspace(tmp_path, monkeypatch, ["python", "pytest", "rust", "nextest"])
+        _write_python_member(tmp_path, "app")
+        crate = tmp_path / "packages" / "crate"
+        (crate / "src").mkdir(parents=True)
+        (crate / "src" / "lib.rs").write_text("", encoding="utf-8")
+        (crate / "Cargo.toml").write_text(
+            '[package]\nname = "crate"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        (crate / "workshop.toml").write_text('name = "crate"\n', encoding="utf-8")
+        lock = tmp_path / "toolroom.lock"
+        pins = 'schema = 1\nhosts = []\n\n[tools.rust]\nversion = "1.100.0"\n'
+        lock.write_text(pins, encoding="utf-8")
+        _init_git(tmp_path)
+        pkgs = discover_packages(tmp_path)
+
+        def keys() -> tuple[str, str]:
+            found = _proved.proved_unit_keys(
+                tmp_path, pkgs, ("packages/crate", "packages/app")
+            )
+            return found["packages/crate"], found["packages/app"]
+
+        crate_0, app_0 = keys()
+        assert crate_0 and app_0
+        lock.write_text(pins + '\n[tools.zig]\nversion = "0.17.1"\n', encoding="utf-8")
+        crate_1, app_1 = keys()
+        assert crate_1 == crate_0
+        assert app_1 != app_0
+        # A tool the step runs still moves the crate's key.
+        lock.write_text(pins.replace("1.100.0", "1.100.1"), encoding="utf-8")
+        assert keys()[0] != crate_0
+        # Units that cannot be listed leave the key covering the lock.
+        monkeypatch.setattr(
+            "livery.workshop._sdk_host.discover_step_units_for_suites",
+            lambda *_a, **_k: (_ for _ in ()).throw(OSError("unreadable")),
+        )
+        lock.write_text(pins, encoding="utf-8")
+        assert keys()[0] != crate_0
+    finally:
+        _steps.restore(state)
+
+
 def test_toolroom_lock_moves_astro_and_wakes_only_matching_pytest_items(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
