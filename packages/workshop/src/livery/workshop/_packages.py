@@ -2464,7 +2464,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
     if active is not None and cache_key in active:
         return active[cache_key]
 
-    with raw_packages_cache():
+    with raw_packages_cache(), _sparse_index_cache(root):
         raw = raw_packages(root)
         if not raw:
             if active is not None:

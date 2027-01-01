@@ -1,0 +1,16 @@
+{
+  "scenarios": [
+    {
+      "name": "conflict-keeps-metadata-preserving-candidates-until-resolved",
+      "policy": {"mutation": "volatile", "merge": "conflict", "history": "full", "durability": "os"},
+      "steps": [
+        {"op": "set", "key": "k", "blob": "base", "save_base": true},
+        {"op": "set", "key": "k", "blob": "left", "meta": {"side": "left"}},
+        {"op": "set_from_base", "key": "k", "blob": "right", "meta": {"side": "right"}},
+        {"op": "get", "key": "k", "expect_error": "RefConflict", "expect_code": "ref_conflict", "expect_candidates": 2},
+        {"op": "resolve", "key": "k", "blob": "right", "meta": {"resolved": true}},
+        {"op": "get", "key": "k", "expect_blob": "right", "expect_meta": {"resolved": true}}
+      ]
+    }
+  ]
+}

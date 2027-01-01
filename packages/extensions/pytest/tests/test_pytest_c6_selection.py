@@ -216,7 +216,7 @@ def test_selection_on_prints_selected_items_and_changed_file_on_one_line_edit(
     out1 = _runner.run_items(
         repo,
         [item_types, item_other],
-        max_workers=1,
+        max_workers=2,
         record=True,
         local=True,
         select=True,
@@ -233,7 +233,7 @@ def test_selection_on_prints_selected_items_and_changed_file_on_one_line_edit(
     out2 = _runner.run_items(
         repo,
         [item_types, item_other],
-        max_workers=1,
+        max_workers=2,
         record=True,
         local=True,
         select=True,
@@ -323,7 +323,7 @@ def test_scheduled_audit_catches_escape_names_unit_and_file_and_puts_pkg_whole(
     clean_audit = _runner.run_items(
         repo,
         [item_git, item_ok],
-        max_workers=1,
+        max_workers=2,
         audit=True,
         store=store,
     )
@@ -368,7 +368,7 @@ def test_scheduled_audit_catches_escape_names_unit_and_file_and_puts_pkg_whole(
     _runner.run_items(
         repo,
         [item_git, item_ok],
-        max_workers=1,
+        max_workers=2,
         select=True,
         store=store,
         on_start=started.append,
@@ -392,7 +392,7 @@ def test_scheduled_audit_catches_escape_names_unit_and_file_and_puts_pkg_whole(
     _runner.run_items(
         repo,
         [item_git, item_ok],
-        max_workers=1,
+        max_workers=2,
         audit=True,
         store=store,
     )

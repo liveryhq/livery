@@ -393,7 +393,9 @@ def test_credential_status_and_setup_across_core_and_extensions(
 
 
 def test_github_app_manifest_loopback_flow_end_to_end(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import html as html_lib
     import re
@@ -402,6 +404,10 @@ def test_github_app_manifest_loopback_flow_end_to_end(
 
     from workshop_installed import ensure_example_registries
 
+    # A bind that asks the resolver for a name can block for 35 seconds.
+    monkeypatch.setattr(
+        "socket.getfqdn", lambda name="": pytest.fail(f"looked up {name!r}")
+    )
     ensure_example_registries("conan")
     pem = _sample_rsa_pem()
     root = _workspace(

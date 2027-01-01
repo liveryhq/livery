@@ -1,0 +1,17 @@
+[toolroom]
+requires = ["rust_std_wasm32_unknown_unknown"]
+
+[[rust.targets]]
+target = "wasm32-unknown-unknown"
+no-default-features = true
+features = ["blake3"]
+
+[[rust.targets]]
+target = "wasm32-unknown-unknown"
+no-default-features = true
+
+[tests]
+reads = [
+    "spec/conformance/*.json",
+    "spec/vectors/*.json",
+]

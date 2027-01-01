@@ -1,3 +1,3 @@
 [toolroom]
 # Pre-warm the tools used by rust's tests in the shared store.
-requires = ["rust", "pkgconf", "cmake", "ninja", "conan"]
+requires = ["rust", "rust_std_wasm32_unknown_unknown", "pkgconf", "cmake", "ninja", "conan"]

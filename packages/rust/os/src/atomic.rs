@@ -327,6 +327,8 @@ pub(crate) fn create_unique_staging<T>(
 
 /// Atomically replace `dst` with `src` on the same filesystem.
 ///
+/// A read-only `dst` is replaced on every platform.
+///
 /// Uses `std::fs::rename` (`rename` on Unix; `SetFileInformationByHandle` with
 /// `FileRenameInfoEx` and `FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS`
 /// plus `MoveFileExW` fallback on Windows so open `FILE_SHARE_DELETE` readers never block
@@ -335,12 +337,40 @@ pub(crate) fn create_unique_staging<T>(
 pub fn replace_atomic(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<()> {
     let src = src.as_ref();
     let dst = dst.as_ref();
-    map_io_pair(
-        run_platform_retry(|| fs::rename(src, dst)),
-        "replace_atomic",
-        src,
-        dst,
-    )
+    map_io_pair(rename_over(src, dst), "replace_atomic", src, dst)
+}
+
+#[cfg(unix)]
+fn rename_over(src: &Path, dst: &Path) -> io::Result<()> {
+    run_platform_retry(|| fs::rename(src, dst))
+}
+
+/// Windows refuses to replace a read-only file, where Unix asks only for a writable
+/// directory. Clear the attribute first, and put it back if the rename fails. A hard
+/// link shares the attribute with its other names, so they get it back either way.
+#[cfg(windows)]
+fn rename_over(src: &Path, dst: &Path) -> io::Result<()> {
+    let sealed = fs::symlink_metadata(dst)
+        .ok()
+        .filter(|meta| meta.is_file() && meta.permissions().readonly())
+        .map(|meta| meta.permissions());
+    let mut other_links = None;
+    if let Some(perms) = &sealed {
+        other_links = crate::seal::open_shared_link_guard(dst);
+        let mut writable = perms.clone();
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        fs::set_permissions(dst, writable)?;
+    }
+    let renamed = run_platform_retry(|| fs::rename(src, dst));
+    if let Some(perms) = sealed {
+        if let Some(file) = other_links {
+            let _ = file.set_permissions(perms);
+        } else if renamed.is_err() {
+            let _ = fs::set_permissions(dst, perms);
+        }
+    }
+    renamed
 }
 
 /// Unlink `path`, treating `NotFound` as `Ok(false)` and retrying transient Windows
@@ -541,8 +571,12 @@ fn apply_existing_file_perms(staging: &Path, perms: fs::Permissions) -> Result<(
         )?;
     }
     #[cfg(windows)]
-    {
-        let _ = (staging, perms);
+    if perms.readonly() {
+        map_io(
+            fs::set_permissions(staging, perms),
+            "AtomicFile::chmod",
+            staging,
+        )?;
     }
     Ok(())
 }

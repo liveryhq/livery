@@ -188,6 +188,10 @@
           ],
           "default": "download"
         },
+        "extends": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
         "package": {
           "type": "string",
           "default": ""

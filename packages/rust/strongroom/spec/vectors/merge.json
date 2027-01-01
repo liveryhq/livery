@@ -1,0 +1,223 @@
+{
+  "diff_cases": [
+    {
+      "name": "srt1-vs-srp1-diff",
+      "old_count": 20,
+      "new_count": 260,
+      "modified": "item-005.txt",
+      "removed": "item-003.txt",
+      "added_prefix": "item-259.txt"
+    }
+  ],
+  "merge_cases": [
+    {
+      "name": "clean-diff3-text-merge",
+      "text_merge": true,
+      "base": {
+        "notes.txt": {
+          "kind": "blob",
+          "content": "alpha\nbeta\ngamma\ndelta\n"
+        }
+      },
+      "ours": {
+        "notes.txt": {
+          "kind": "blob",
+          "content": "ALPHA\nbeta\ngamma\ndelta\n"
+        }
+      },
+      "theirs": {
+        "notes.txt": {
+          "kind": "blob",
+          "content": "alpha\nbeta\ngamma\nDELTA\n"
+        }
+      },
+      "conflicts": [],
+      "expected": {
+        "notes.txt": {
+          "kind": "blob",
+          "content": "ALPHA\nbeta\ngamma\nDELTA\n"
+        }
+      }
+    },
+    {
+      "name": "overlapping-text-conflict",
+      "text_merge": true,
+      "base": {
+        "notes.txt": {
+          "kind": "blob",
+          "content": "line1\nline2\n"
+        }
+      },
+      "ours": {
+        "notes.txt": {
+          "kind": "blob",
+          "content": "ours1\nline2\n"
+        }
+      },
+      "theirs": {
+        "notes.txt": {
+          "kind": "blob",
+          "content": "theirs1\nline2\n"
+        }
+      },
+      "conflicts": [
+        "notes.txt"
+      ],
+      "expected": {
+        "notes.txt": {
+          "kind": "conflict",
+          "removes": [
+            {
+              "kind": "blob",
+              "content": "line1\nline2\n"
+            }
+          ],
+          "adds": [
+            {
+              "kind": "blob",
+              "content": "ours1\nline2\n"
+            },
+            {
+              "kind": "blob",
+              "content": "theirs1\nline2\n"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "modify-delete",
+      "text_merge": true,
+      "base": {
+        "doc.txt": {
+          "kind": "blob",
+          "content": "base\n"
+        }
+      },
+      "ours": {
+        "doc.txt": {
+          "kind": "blob",
+          "content": "modified\n"
+        }
+      },
+      "theirs": {},
+      "conflicts": [
+        "doc.txt"
+      ],
+      "expected": {
+        "doc.txt": {
+          "kind": "conflict",
+          "removes": [
+            {
+              "kind": "blob",
+              "content": "base\n"
+            }
+          ],
+          "adds": [
+            {
+              "kind": "blob",
+              "content": "modified\n"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "file-symlink-collision",
+      "text_merge": true,
+      "base": {},
+      "ours": {
+        "target": {
+          "kind": "blob",
+          "content": "hello\n"
+        }
+      },
+      "theirs": {
+        "target": {
+          "kind": "symlink",
+          "target": "other.txt"
+        }
+      },
+      "conflicts": [
+        "target"
+      ],
+      "expected": {
+        "target": {
+          "kind": "conflict",
+          "removes": [],
+          "adds": [
+            {
+              "kind": "blob",
+              "content": "hello\n"
+            },
+            {
+              "kind": "symlink",
+              "target": "other.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "chained-algebraic-cancellation",
+      "text_merge": false,
+      "base": {
+        "x.bin": {
+          "kind": "blob",
+          "content": "C"
+        }
+      },
+      "ours": {
+        "x.bin": {
+          "kind": "conflict",
+          "removes": [
+            {
+              "kind": "blob",
+              "content": "B"
+            }
+          ],
+          "adds": [
+            {
+              "kind": "blob",
+              "content": "A"
+            },
+            {
+              "kind": "blob",
+              "content": "C"
+            }
+          ]
+        }
+      },
+      "theirs": {
+        "x.bin": {
+          "kind": "blob",
+          "content": "D"
+        }
+      },
+      "conflicts": [
+        "x.bin"
+      ],
+      "expected": {
+        "x.bin": {
+          "kind": "conflict",
+          "removes": [
+            {
+              "kind": "blob",
+              "content": "B"
+            }
+          ],
+          "adds": [
+            {
+              "kind": "blob",
+              "content": "A"
+            },
+            {
+              "kind": "blob",
+              "content": "D"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

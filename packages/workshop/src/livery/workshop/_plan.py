@@ -34,7 +34,7 @@ from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeAlias, cast
 
 from livery import git
 from livery.footman import fail
@@ -623,6 +623,35 @@ def _item_owner_package(
     return None
 
 
+_P = ParamSpec("_P")
+
+
+def _one_scan(
+    classify: Callable[_P, _ChangeClassification],
+) -> Callable[_P, _ChangeClassification]:
+    """Run *classify*, whose first argument is the root, over one workspace scan.
+
+    Every step's inputs are matched on their own, and a channel needs the
+    paths the emitters write, which renders every workflow. Inside one
+    scan that render happens once.
+    """
+
+    @functools.wraps(classify)
+    def scanned(*args: _P.args, **kwargs: _P.kwargs) -> _ChangeClassification:
+        from livery.workshop._provenance import (
+            _workspace_scan_cache,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        root = cast("Path", args[0])
+        if not (root / "workshop.toml").is_file():
+            return classify(*args, **kwargs)
+        with _workspace_scan_cache(root):
+            return classify(*args, **kwargs)
+
+    return scanned
+
+
+@_one_scan
 def _classify_changes(
     root: Path,
     packages: tuple[Package, ...],

@@ -9,6 +9,7 @@ mod io;
 mod lock;
 mod qos;
 mod seal;
+mod stamp;
 mod time;
 
 pub use atomic::{
@@ -23,6 +24,7 @@ pub use host::{
 pub use io::{open_readonly_shared, read_at, read_exact_at};
 pub use lock::{LockFile, LockOptions, process_alive, process_start_time};
 pub use seal::{remove_sealed_all, seal_readonly};
+pub use stamp::FileStamp;
 pub use time::UtcTimestamp;
 
 /// Lower priority for background maintenance, compaction, or watch worker threads.

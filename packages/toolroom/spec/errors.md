@@ -47,7 +47,7 @@ variant group), and each string in its `CODES` tuple maps 1:1 to a
 | `LockError` | `_lock.py` | `ToolroomError`, `ValueError` | | 7 |
 | `NameCollision` | `_stubs_python.py` | `ToolroomError`, `ValueError` | | 1 |
 | `PolicyDenied` | `_fetch.py` | `ToolroomError`, `livery.strongroom.PolicyDenied` | `status: int \| None` | 1 |
-| `RecordError` | `_record.py` | `ToolroomError`, `ValueError` | | 17 |
+| `RecordError` | `_record.py` | `ToolroomError`, `ValueError` | | 18 |
 | `RequirementError` | `_requirement.py` | `ToolroomError`, `ValueError` | | 10 |
 | `SignatureError` | `_signing.py` | `ToolroomError`, `ValueError` | | 15 |
 | `StoreError` | `_engine.py` | `ToolroomError` | | 24 |
@@ -169,6 +169,7 @@ A `.jsonl` tool record that violates record format or domain rules.
 | `invalid_argv` | Malformed `argv` command prefix (must be a non-empty list of non-empty strings) |
 | `invalid_artifact` | Malformed artifact URL, filename, digest, or archive specification |
 | `invalid_deployment` | Malformed per-host deployment definition |
+| `invalid_extends` | Invalid `extends` overlay target, kind, mode, or multi-hop chain |
 | `invalid_host` | Unknown or invalid host key |
 | `invalid_kind` | Tool kind is outside `download`, `pypi`, `npm`, `dotnet`, `system` |
 | `invalid_mode` | Tool mode is outside `link`, `path`, `none` |

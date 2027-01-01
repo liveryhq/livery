@@ -152,6 +152,7 @@ class Listed:
     abi: Mapping[str, Mapping[str, tuple[str, str]]] = field(default_factory=dict)
     version_args: tuple[str, ...] = ()
     argv: tuple[str, ...] = ()
+    extends: str = ""
 
     def deployment_digest(self, version: str, host: str) -> Digest | None:
         """Deployment digest for *host*, falling back to a ``static`` Linux peer."""
@@ -527,7 +528,18 @@ class Catalogue:
                 abi=abi,
                 version_args=record.version_args,
                 argv=record.argv,
+                extends=record.extends,
             )
+        for record in records.values():
+            if not record.extends:
+                continue
+            base = records.get(record.extends)
+            if base is None or base.kind != "download" or base.extends:
+                raise RecordError(
+                    f"{record.name}: extends {record.extends!r} must name a"
+                    " standalone 'download' record in the catalogue",
+                    code="invalid_extends",
+                )
         return cls(tools, deployments, None, records, _source=source)
 
     @classmethod
@@ -1374,6 +1386,7 @@ def _parse_core(
         abi=abi,
         version_args=record.version_args,
         argv=record.argv,
+        extends=record.extends,
     )
 
 

@@ -196,8 +196,22 @@ def _scan_body(
                     )
 
 
+def _may_hold_a_hit(source: str) -> bool:
+    """Whether *source* spells a banned helper's name or an ``@`` after a character.
+
+    Credentials in a URL end in ``@``, and something always precedes it
+    in the source: a brace, a quote or the secret. A decorator's ``@``
+    follows a space or a line break, so most files need no parse.
+    """
+    return any(name in source for name in _BANNED_HELPER_NAMES) or bool(
+        re.search(r"\S@", source)
+    )
+
+
 def scan_source(source: str, *, rel_path: str = "<memory>") -> list[UrlTokenHit]:
     """Scan Python *source* for banned URL-credential helpers or interpolations."""
+    if not _may_hold_a_hit(source):
+        return []
     tree = ast.parse(source, filename=rel_path)
     findings: list[UrlTokenHit] = []
     _scan_body(tree.body, rel_path=rel_path, func_name="<module>", findings=findings)

@@ -1603,6 +1603,8 @@ def task_effect_findings(root_group: footman.Group | None = None) -> list[Findin
 
 def offline_security_findings(root: Path) -> list[Finding]:
     """Run all offline admin-secret isolation checks against *root*."""
+    from livery.workshop._packages import discover_packages_cache
+
     contract = load_contract(root / "workshop.toml")
     root_users, root_teams, root_approvals = owners_of(contract)
     findings: list[Finding] = []
@@ -1631,10 +1633,11 @@ def offline_security_findings(root: Path) -> list[Finding]:
             )
         )
 
-    findings.extend(_check_identities(root))
-    findings.extend(_check_codeowners(root))
-    findings.extend(_check_workflows(root))
-    findings.extend(_check_uv_build_ranges(root))
+    with discover_packages_cache():
+        findings.extend(_check_identities(root))
+        findings.extend(_check_codeowners(root))
+        findings.extend(_check_workflows(root))
+        findings.extend(_check_uv_build_ranges(root))
     findings.extend(task_effect_findings())
     return findings
 

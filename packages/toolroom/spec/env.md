@@ -35,8 +35,27 @@ Precedence (highest first):
    - `pypi` / `npm` / `dotnet`: `"path"`
    - `system` (and `source == "host"` via `allow-host`): `"link"`
 
-Any mode outside `link`, `path`, `none` is refused with
-`EnvError(code="invalid_mode")`.
+Any mode outside `link`, `path`, `none` (or any mode other than `none`
+on an `extends` overlay) is refused with `EnvError(code="invalid_mode")`.
+
+## Composite `extends` sysroot views
+
+When one or more active tools declare `extends = "<base>"`:
+
+- Each `extends` component unpacks and caches its verified content tree
+  in `<home>/store` without materialising a standalone directory under
+  `<home>/tools/`.
+- `Store.overlay_ensured(base, overlays)` merges the overlays' Strongroom
+  `SRT1`/`SRP1` trees onto `<base>`'s tree in sorted overlay-name order
+  (recursively merging directories and overwriting colliding leaf files)
+  and materialises a single read-only composite view at
+  `<home>/tools/<base>@<version>-<short-composite>/`.
+- `<base>`'s receipt records its own locked deployment `digest`, the
+  merged Strongroom `tree`, and the composite `tool_dir`; each overlay's
+  receipt records `mode == "none"`, its own locked deployment `digest`,
+  its standalone `tree`, and the shared composite `tool_dir`. Root leases
+  record the active `view` directory basename so `Home.gc()` retains active
+  composite views and reaps superseded ones.
 
 ## Windows `LSHM` trampolines and POSIX links
 

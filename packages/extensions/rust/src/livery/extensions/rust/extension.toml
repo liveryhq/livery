@@ -135,6 +135,27 @@ types = ["str"]
 inheritable = true
 doc = "Minimum Supported Rust Version (MSRV) override for this package's Cargo.toml"
 
+[contract.package.rust.targets]
+types = ["list"]
+inheritable = true
+doc = "additional Cargo cross-compilation targets verified during build.cargo"
+
+[contract.package.rust."targets[]"]
+types = ["table", "str"]
+doc = "one Cargo cross-compilation target triple or target check table"
+
+[contract.package.rust."targets[]".target]
+types = ["str"]
+doc = "Rust target triple passed as --target <triple> (for example wasm32-unknown-unknown)"
+
+[contract.package.rust."targets[]".no-default-features]
+types = ["bool"]
+doc = "pass --no-default-features when checking this cross-compilation target"
+
+[contract.package.rust."targets[]".features]
+types = ["strs"]
+doc = "explicit Cargo features enabled when checking this cross-compilation target"
+
 # Verify no rustup override files exist, check the host linker via cpp,
 # probe rustc -vV / cargo -V, and write .workshop/receipts/toolchain/rust.json.
 [phases.sync.rust]

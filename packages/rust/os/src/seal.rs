@@ -245,7 +245,7 @@ fn remove_regular_file(path: &Path, _meta: &fs::Metadata) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn open_shared_link_guard(path: &Path) -> Option<fs::File> {
+pub(crate) fn open_shared_link_guard(path: &Path) -> Option<fs::File> {
     use std::mem::MaybeUninit;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;

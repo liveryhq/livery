@@ -15,7 +15,6 @@ import livery.extensions.rust as rust
 import livery.footman as footman
 from livery.extensions.rust import _docs
 from livery.footman import Failed
-from livery.toolroom import Home, Record, Store, StoreError, resolve
 from livery.workshop import Package, PhaseContext
 from livery.workshop._ci_generate import static_tool_subset
 from livery.workshop._extensions import (
@@ -43,7 +42,7 @@ from livery.workshop._triggers import (
 from livery.workshop._triggers import (
     snapshot as snapshot_triggers,
 )
-from livery.workshop.testing import CLAUSES, Clause, Subject
+from livery.workshop.testing import CLAUSES, Clause, Subject, materialise_test_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -79,38 +78,12 @@ def _make_crate(
 
 
 def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
-    """Provision pinned ``rust`` from the local toolroom store if available."""
-    from livery.workshop import store_home
-
-    home: Home = store_home()
-    store = Store(home, offline=False)
-    record = Record.load(
-        REPO_ROOT / "packages" / "toolroom-registry" / "records" / "rust.jsonl"
-    )
-    deployment = resolve(record, "1.100.1", store.host)
-    assert deployment is not None
+    """Provision pinned ``rust`` from the workspace `.toolroom` offline."""
+    root.mkdir(parents=True, exist_ok=True)
     try:
-        ensured = store.supply("rust", record.kind, "1.100.1", deployment)
-    except (StoreError, OSError):
+        materialise_test_env(root, REPO_ROOT, ("rust",), offline=True)
+    except Failed:
         return False
-    from livery.toolroom import Env, ToolReceipt
-
-    receipt = ToolReceipt(
-        tool="rust",
-        version="1.100.1",
-        host=store.host,
-        kind="download",
-        mode="path",
-        digest=str(deployment.digest()),
-        tool_dir=str(ensured.tool_dir),
-        paths=tuple(str(p) for p in ensured.paths),
-        env=ensured.env,
-        entry_points=tuple(deployment.entry_points),
-        source="store",
-        answered="",
-        stamp=None,
-    )
-    Env.for_project(root).write_receipts({"rust": receipt}, host=store.host)
     monkeypatch.setenv("CARGO_HOME", str(root / ".cargo-home"))
     return True
 

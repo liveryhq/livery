@@ -1532,6 +1532,7 @@ def serve_local_toolroom_index(
     """
     import functools as _functools
     import socket
+    import socketserver
     import tempfile
     import threading
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -1564,11 +1565,26 @@ def serve_local_toolroom_index(
             def log_message(self, format: str, *args: object) -> None:
                 del format, args
 
+        class _LoopbackServer(ThreadingHTTPServer):
+            """Serve the index without a reverse DNS lookup at the bind.
+
+            The base class fills `server_name` through `socket.getfqdn`, a
+            reverse lookup that blocks for 35 seconds on a machine whose
+            resolver has no answer for the address. Nothing here reads the
+            name, so the address stands in for it.
+            """
+
+            def server_bind(self) -> None:
+                """Bind the socket and record the address as the server's name."""
+                socketserver.TCPServer.server_bind(self)
+                self.server_name = str(self.server_address[0])
+                self.server_port = self.server_address[1]
+
         handler_cls = _functools.partial(_QuietIndexHandler, directory=str(index_dir))
         bind_host = "0.0.0.0" if mode == "docker" else "127.0.0.1"
         advertise_host = _docker_host_alias() if mode == "docker" else "127.0.0.1"
         _ = socket  # keep explicit import for static checks
-        server = ThreadingHTTPServer((bind_host, 0), handler_cls)
+        server = _LoopbackServer((bind_host, 0), handler_cls)
         port = server.server_address[1]
         thread = threading.Thread(
             target=server.serve_forever,

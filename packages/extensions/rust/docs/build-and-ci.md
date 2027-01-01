@@ -51,3 +51,28 @@ automatically pairs `-Zallow-features=` onto the active Cargo flag source
 (`CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, or `.cargo/config.toml`
 `[build] rustflags`) so dependencies such as `anyhow`, `thiserror`, and
 `proc-macro2` compile identical stable code in CI and release builds.
+
+## Cross-compilation targets (`wasm32-unknown-unknown` and `rust_std_*`)
+
+Cross-target standard libraries live in separate opt-in `toolroom` component
+records named `rust_std_<triple_underscored>` (for example
+`rust_std_wasm32_unknown_unknown`), keeping host-only workspaces and CI legs
+free of extra target downloads.
+
+To gate a package against one or more cross-compilation targets during
+`build.cargo`, require the target `rust-std` component and declare either
+target strings (`[rust] targets = ["wasm32-unknown-unknown"]`) or feature-scoped
+`[[rust.targets]]` tables in the package's `workshop.toml`:
+
+```toml
+[toolroom]
+requires = ["rust_std_wasm32_unknown_unknown"]
+
+[[rust.targets]]
+target = "wasm32-unknown-unknown"
+no-default-features = true
+features = ["blake3"]
+```
+
+Workspace-wide targets shared across all Rust members with default features can
+instead be listed once under `[toolchain.rust] targets` in root `workshop.toml`.

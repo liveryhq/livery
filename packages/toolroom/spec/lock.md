@@ -89,9 +89,10 @@ Before locking, `with_runtimes(requirements, catalogue, env_tools=...)`
 augments the requirement list so lockfiles remain self-contained for
 hermetic offline and `strict-sources = true` installs:
 
-- For each requirement whose tool is not in `env_tools`, append both
-  `runtime_of(listed)` (`python`, `node`/`bun`, or `dotnet`) and
-  `installer_of(listed)` (`uv` for `pypi`), propagating the requiring
+- For each requirement whose tool is not in `env_tools`, append
+  `runtime_of(listed)` (`python`, `node`/`bun`, or `dotnet`),
+  `installer_of(listed)` (`uv` for `pypi`), and `listed.extends` (the base
+  `download` tool an overlay merges into), propagating the requiring
   tool's `scope` and `optional` flag.
 - In particular, locking any non-`env` `pypi` tool automatically locks
   both `"python"` and `"uv"`.
@@ -116,20 +117,31 @@ language environment), `exclude_newer`, `now`, and `glibc`:
    version passes when its timestamp (preferring `published_at`, falling
    back conservatively to `date` at `23:59:59Z`) is present and
    `<= cutoff`. Undated versions are excluded conservatively.
-4. Group requirements by tool name in ASCII-sorted order.
-5. Partition a tool's requirements into required (`optional == False`)
+4. Propagate base requirements for any `extends` overlay onto its
+   `listed.extends` base tool (refusing `env_tools` on either tool or a
+   non-standalone/non-`download` base with `invalid_config`, or an
+   uncatalogued required base with `unknown_tool`), and resolve base
+   tools ahead of `extends` overlays (emitting final `[tools.<name>]`
+   entries in ASCII-sorted order).
+5. Group requirements by tool name. When a base tool has required
+   `extends` overlays, filter candidate versions (both kept and fresh) to
+   versions eligible on both the base tool and every required overlay,
+   refusing with `constraint_unsatisfied` when no common version exists;
+   each `extends` overlay then locks to its base tool's chosen version
+   (intersected with the base tool's locked hosts).
+6. Partition a tool's requirements into required (`optional == False`)
    and optional (`optional == True`):
    - `must`: hosts covered by any required requirement's scope
      intersected with `hosts`.
    - `may`: hosts covered by optional requirements and not in `must`.
    - If both `must` and `may` are empty, omit the tool.
-6. If the tool is in `env_tools` with a non-empty mapped version:
+7. If the tool is in `env_tools` with a non-empty mapped version:
    - Verify the mapped version satisfies every constraint across all
      requirements (refusing with `constraint_unsatisfied` for required
      tools or noting and omitting for optional-only tools).
    - Emit `Locked(version, on=scope, optional=not required, source=..., env=True)`
      with no host digests and no graph.
-7. Otherwise, for required tools:
+8. Otherwise, for required tools:
    - If the tool is absent from `catalogue`, refuse (`unknown_tool`)
      naming the requiring sites.
    - If `keep` locks a version (and tool is not in `upgrade`) that is
@@ -143,14 +155,14 @@ language environment), `exclude_newer`, `now`, and `glibc`:
      version, the yank reason, or each constrained requirement and its
      site) or `missing_host` (naming the missing host or lowest
      required `min_glibc`).
-8. For optional-only tools:
+9. For optional-only tools:
    - Never refuse. Pick the kept version if still eligible (not yanked,
      satisfies every constraint, resolves on at least one host in `may`),
      else the newest non-yanked version passing `exclude_newer` and all
      constraints on at least one host in `may`. Record a note for any
      omitted tool or host.
-9. Record `on` only when the resolved host subset differs from `hosts`.
-10. For non-`env` tools, set `allow_host = name in host_allowed`,
+10. Record `on` only when the resolved host subset differs from `hosts`.
+11. For non-`env` tools, set `allow_host = name in host_allowed`,
     `optional = not required`, and `source = catalogue.source_of(name)`.
     Note if a kept download tool's catalogue deployment digest moved on
     any host.

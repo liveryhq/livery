@@ -1180,8 +1180,11 @@ def test_entry_windows_github_exports_refs_temp_and_conan_home(
     )
     assert done.returncode == 0, done.stderr
     assert (runner_temp / "tmp").is_dir()
-    first_call = captured.read_text(encoding="utf-8").splitlines()[0]
-    assert f"TMP={runner_temp / 'tmp'}" in first_call
-    assert f"TEMP={runner_temp / 'tmp'}" in first_call
-    assert f"TMPDIR={runner_temp / 'tmp'}" in first_call
-    assert f"CONAN_HOME={runner_temp / 'conan'}" in first_call
+    # The script joins with "/", which Windows accepts beside its own separator.
+    first_line = captured.read_text(encoding="utf-8").splitlines()[0]
+    first_call = first_line.replace("\\", "/")
+    temp = runner_temp.as_posix()
+    assert f"TMP={temp}/tmp" in first_call
+    assert f"TEMP={temp}/tmp" in first_call
+    assert f"TMPDIR={temp}/tmp" in first_call
+    assert f"CONAN_HOME={temp}/conan" in first_call

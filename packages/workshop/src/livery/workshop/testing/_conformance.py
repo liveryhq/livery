@@ -8,7 +8,7 @@ import json
 import re
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -463,8 +463,15 @@ def _references(declared: Declaration) -> list[tuple[str, Reference]]:
     return [(key, value) for key, value in found if isinstance(value, Reference)]
 
 
-def _registered_by_import(module: str) -> list[str]:
-    """What importing *module* registers, in a process of its own."""
+def _registered_by_imports(
+    package: str, modules: Sequence[str]
+) -> dict[str, list[str]]:
+    """What importing each of *modules* registers, in a process of their own.
+
+    One process probes them all. When it dies, by a module that exits or
+    crashes the interpreter, each module is probed alone, so the failure
+    is the one module's and the others still get their answer.
+    """
     import json
     import os
     import sys
@@ -473,14 +480,31 @@ def _registered_by_import(module: str) -> list[str]:
 
     path = os.pathsep.join(entry for entry in sys.path if entry)
     result = footman.run(
-        [sys.executable, "-m", "livery.workshop.testing._import_probe", module],
+        [
+            sys.executable,
+            "-m",
+            "livery.workshop.testing._import_probe",
+            package,
+            *modules,
+        ],
         env={**os.environ, "PYTHONPATH": path},
         nofail=True,
     )
-    if result.code != 0:
-        lines = result.stderr.strip().splitlines()
-        return [f"its import fails: {lines[-1] if lines else result.code}"]
-    return [str(line) for line in json.loads(result.stdout)]
+    if result.code == 0:
+        answers = json.loads(result.stdout.strip().splitlines()[-1])
+        return {
+            module: [f"its import fails: {answer['error']}"]
+            if answer["error"]
+            else [str(line) for line in answer["registered"]]
+            for module, answer in answers.items()
+        }
+    if len(modules) > 1:
+        return {
+            module: _registered_by_imports(package, (module,))[module]
+            for module in modules
+        }
+    lines = result.stderr.strip().splitlines()
+    return {modules[0]: [f"its import fails: {lines[-1] if lines else result.code}"]}
 
 
 def _references_register_nothing(subject: Subject) -> list[Violation]:
@@ -490,9 +514,12 @@ def _references_register_nothing(subject: Subject) -> list[Violation]:
     named: dict[str, list[str]] = {}
     for key, reference in _references(found[1]):
         named.setdefault(reference.module, []).append(key)
+    if not named:
+        return []
+    answers = _registered_by_imports(subject.extension, tuple(named))
     violations: list[Violation] = []
     for module, keys in named.items():
-        added = _registered_by_import(module)
+        added = answers[module]
         if added:
             violations.append(
                 Violation(

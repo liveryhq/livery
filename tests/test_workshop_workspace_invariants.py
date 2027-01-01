@@ -7,6 +7,7 @@ import re
 import shutil
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -35,37 +36,36 @@ def _this_checkout_or_skip(root: Path) -> None:
         pytest.skip("the test reads this checkout's listed extensions")
 
 
-def test_this_workspace_composes_no_tool_table_from_the_base_s_records() -> None:
+@pytest.fixture(scope="module")
+def injected() -> dict[str, Any]:
+    """What the root templates are rendered with here, composed once."""
     from livery.workshop._identity import project_facts
     from livery.workshop._templates import render_injections
 
     _this_checkout_or_skip(ROOT)
-    injected = render_injections(ROOT, project_facts(ROOT))
+    return render_injections(ROOT, project_facts(ROOT))
+
+
+def test_this_workspace_composes_no_tool_table_from_the_base_s_records(
+    injected: dict[str, Any],
+) -> None:
     assert injected["fragments"]["pyproject.toml"] == ""
     assert injected["extensions"] == list(answer(ROOT, EDITOR_EXTENSIONS))
 
 
-def test_the_extension_ids_come_from_the_listed_extensions_and_are_well_formed() -> (
-    None
-):
-    from livery.workshop._identity import project_facts
-    from livery.workshop._templates import render_injections
-
-    _this_checkout_or_skip(ROOT)
+def test_the_extension_ids_come_from_the_listed_extensions_and_are_well_formed(
+    injected: dict[str, Any],
+) -> None:
     ids = answer(ROOT, EDITOR_EXTENSIONS)
     assert ids, "this workspace lists extensions that recommend one"
     assert all(re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+", name) for name in ids)
-    injected = render_injections(ROOT, project_facts(ROOT))
     assert injected["extensions"] == list(ids)
     assert json.dumps(list(ids))
 
 
-def test_this_workspace_renders_its_dev_group_from_the_query() -> None:
-    from livery.workshop._identity import project_facts
-    from livery.workshop._templates import render_injections
-
-    _this_checkout_or_skip(ROOT)
-    injected = render_injections(ROOT, project_facts(ROOT))
+def test_this_workspace_renders_its_dev_group_from_the_query(
+    injected: dict[str, Any],
+) -> None:
     group = injected["queries"]["python.dev-group"]
     assert group, "this workspace lists extensions that ride the dev group"
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")

@@ -14,8 +14,8 @@ import pytest
 import livery.extensions.rust as rust
 import livery.footman as footman
 from livery.footman import Failed
-from livery.toolroom import Env, Home, Record, Store, StoreError, ToolReceipt, resolve
-from livery.workshop import Package, PhaseContext, store_home
+from livery.toolroom import Env, ToolReceipt
+from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
 from livery.workshop._extensions import (
     declaration,
@@ -25,7 +25,7 @@ from livery.workshop._extensions import (
 )
 from livery.workshop._shipped_files import deliver, shipped_drift
 from livery.workshop._steps import StepRecord, steps_by_name, tools_for
-from livery.workshop.testing import CLAUSES, Clause, Subject
+from livery.workshop.testing import CLAUSES, Clause, Subject, materialise_test_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -57,34 +57,11 @@ def registered() -> Iterator[tuple[StepRecord, ...]]:
 
 
 def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
-    home: Home = store_home()
-    store = Store(home, offline=False)
-    record = Record.load(
-        REPO_ROOT / "packages" / "toolroom-registry" / "records" / "rust.jsonl"
-    )
-    deployment = resolve(record, "1.100.1", store.host)
-    assert deployment is not None
+    root.mkdir(parents=True, exist_ok=True)
     try:
-        ensured = store.supply("rust", record.kind, "1.100.1", deployment)
-    except (StoreError, OSError):
+        materialise_test_env(root, REPO_ROOT, ("rust",), offline=True)
+    except Failed:
         return False
-
-    receipt = ToolReceipt(
-        tool="rust",
-        version="1.100.1",
-        host=store.host,
-        kind="download",
-        mode="path",
-        digest=str(deployment.digest()),
-        tool_dir=str(ensured.tool_dir),
-        paths=tuple(str(p) for p in ensured.paths),
-        env=ensured.env,
-        entry_points=tuple(deployment.entry_points),
-        source="store",
-        answered="",
-        stamp=None,
-    )
-    Env.for_project(root).write_receipts({"rust": receipt}, host=store.host)
     monkeypatch.setenv("CARGO_HOME", str(root / ".cargo-home"))
     return True
 

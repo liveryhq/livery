@@ -28,7 +28,7 @@ import shutil
 import sys
 import uuid
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
@@ -563,11 +563,11 @@ def _stamp(found: Path) -> Stamp | None:
 def _runtimes_first(
     wanted: tuple[str, ...], lock: Lock, catalogue: Catalogue
 ) -> tuple[str, ...]:
-    """*wanted* with each runtime and installer ahead of the tools that use it."""
+    """*wanted* with each runtime, installer, and base ahead of dependents."""
     needed: list[str] = []
     for name in wanted:
         listed = catalogue.listed(name)
-        for dep in (runtime_of(listed), installer_of(listed)):
+        for dep in (runtime_of(listed), installer_of(listed), listed.extends):
             if dep and dep not in needed:
                 needed.append(dep)
     if not needed:
@@ -1189,7 +1189,32 @@ class Env:
                     )
         done_by_name: dict[str, Materialised] = {}
         linked: list[tuple[ToolReceipt, Ensured]] = []
+        if names:
+            expanded = list(wanted)
+            wanted_set = set(expanded)
+            for candidate in here:
+                if candidate in wanted_set or candidate not in prior_receipts:
+                    continue
+                cand_listed = catalogue.tools.get(candidate)
+                if cand_listed is not None and cand_listed.extends in wanted_set:
+                    expanded.append(candidate)
+                    wanted_set.add(candidate)
+            wanted = tuple(expanded)
         wanted = _runtimes_first(wanted, lock, catalogue)
+        overlays_for_base: dict[str, list[str]] = {}
+        for name in wanted:
+            ext_listed = catalogue.listed(name)
+            if ext_listed.extends:
+                ext_mode = mode_of(
+                    modes, name, ext_listed.kind, ext_listed.mode, where=modes_where
+                )
+                if ext_mode != "none":
+                    raise EnvError(
+                        f"{modes_where}.{name} = {ext_mode!r}: {name} extends"
+                        f" {ext_listed.extends} and only supports mode 'none'",
+                        code="invalid_mode",
+                    )
+                overlays_for_base.setdefault(ext_listed.extends, []).append(name)
         tool_exes: dict[str, Path] = {}
         requests: list[SupplyRequest] = []
         pending_meta: dict[str, tuple[str, str, Deployment | None, str]] = {}
@@ -1234,7 +1259,7 @@ class Env:
                     )
                 )
                 continue
-            if locked.allow_host:
+            if locked.allow_host and name not in overlays_for_base:
                 asked = floor_map.get(name)
                 host_floor = asked[0] if asked is not None else listed.min_version
                 host_mode = mode_of(modes, name, "system", "", where=modes_where)
@@ -1420,10 +1445,52 @@ class Env:
                     constraints=tool_constraints,
                     version_args=listed.version_args,
                     exclude_path_dirs=exclude_bins,
+                    materialize_view=not (
+                        bool(listed.extends) or name in overlays_for_base
+                    ),
                 )
             )
 
+        from livery.toolroom._engine import SupplyResult
+
         supplied = {result.name: result for result in store.supply_many(requests)}
+        for base_name, ext_names in overlays_for_base.items():
+            base_res = supplied.get(base_name)
+            if (
+                base_res is None
+                or base_res.ensured is None
+                or base_res.ensured.tree is None
+            ):
+                continue
+            if any(
+                (en not in supplied or supplied[en].ensured is None)
+                and strict
+                and not lock.tools[en].optional
+                for en in ext_names
+            ):
+                continue
+            valid_overlays = [
+                (en, res.ensured)
+                for en in ext_names
+                if (res := supplied.get(en)) is not None and res.ensured is not None
+            ]
+            if valid_overlays:
+                merged_ensured = store.overlay_ensured(
+                    base_res.ensured, [ov for _, ov in valid_overlays]
+                )
+                supplied[base_name] = SupplyResult(base_name, merged_ensured)
+                for en, ov_ens in valid_overlays:
+                    supplied[en] = SupplyResult(
+                        en,
+                        replace(ov_ens, tool_dir=merged_ensured.tool_dir),
+                    )
+            else:
+                store._populate_view(
+                    base_res.ensured.name,
+                    base_res.ensured.version,
+                    base_res.ensured.tree,
+                    base_res.ensured.tool_dir,
+                )
         done: list[Materialised] = []
         for name in wanted:
             already = done_by_name.get(name)

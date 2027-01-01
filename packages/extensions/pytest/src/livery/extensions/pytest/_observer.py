@@ -20,7 +20,8 @@ import threading
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping
+    import importlib.metadata
+    from collections.abc import Callable, Collection, Iterator, Mapping
     from pathlib import Path, PureWindowsPath
     from types import FrameType
     from typing import Any
@@ -1313,6 +1314,10 @@ def _dist_by_file() -> dict[str, tuple[str, str]]:
     shared PEP 420 namespace (such as ``livery.*``) resolve to the exact
     installed distribution owning that file rather than colliding on top-level
     namespace names.
+
+    An environment holds tens of thousands of files in a few thousand
+    directories, so each directory is resolved once and no file is asked
+    whether it exists: a listed file that is missing is never looked up.
     """
     global _DIST_FILE_CACHE
     if _DIST_FILE_CACHE is not None:
@@ -1326,12 +1331,44 @@ def _dist_by_file() -> dict[str, tuple[str, str]]:
             continue
         norm = name.lower().replace("_", "-")
         ver = dist.version
-        for entry in dist.files or ():
-            raw = os.path.realpath(str(dist.locate_file(entry)))
+        for raw in _installed_files(dist):
             key = raw.lower() if _HOST_IS_NT else raw
             resolved.setdefault(key, (norm, ver))
     _DIST_FILE_CACHE = resolved
     return resolved
+
+
+def _installed_files(dist: importlib.metadata.Distribution) -> Iterator[str]:
+    """Each file *dist* lists, as the absolute path its directory resolves to.
+
+    An installer that links each file into the environment instead of
+    copying it makes the file itself a link, so then each file is
+    resolved on its own.
+    """
+    import csv
+
+    record = dist.read_text("RECORD")
+    if record is None:
+        for entry in dist.files or ():
+            yield os.path.realpath(str(dist.locate_file(entry)))
+        return
+    base = str(dist.locate_file(""))
+    listed = [row[0] for row in csv.reader(record.splitlines()) if row]
+    # A script the installer writes is never a link, so the metadata file,
+    # which comes from the wheel as the modules do, answers for them all.
+    linked = any(
+        os.path.islink(os.path.join(base, name))
+        for name in listed
+        if name.endswith(".dist-info/METADATA")
+    )
+    folders: dict[str, str] = {}
+    for name in listed:
+        head, tail = os.path.split(name)
+        folder = folders.get(head)
+        if folder is None:
+            folder = folders[head] = os.path.realpath(os.path.join(base, head))
+        path = os.path.join(folder, tail)
+        yield os.path.realpath(path) if linked else path
 
 
 def _lookup_external_dist(

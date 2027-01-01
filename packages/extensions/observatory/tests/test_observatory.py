@@ -1111,7 +1111,7 @@ def test_tasks_status_build_index_and_serve(
 
     monkeypatch.setattr(footman, "attended", lambda: True)
     monkeypatch.setattr(
-        "livery.extensions.observatory._tasks.http.server.ThreadingHTTPServer",
+        "livery.extensions.observatory._tasks._LoopbackServer",
         _FakeServer,
     )
 
@@ -1128,6 +1128,24 @@ def test_tasks_status_build_index_and_serve(
     observatory_serve(port=18788, offline=True, no_open=True)
     assert served == [18787, 18788]
     assert opened == ["http://127.0.0.1:18787/"]
+
+
+def test_the_dashboard_server_binds_without_a_name_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A bind that asks the resolver for a name can block for 35 seconds.
+    import http.server
+
+    from livery.extensions.observatory import _tasks
+
+    monkeypatch.setattr(
+        "socket.getfqdn", lambda name="": pytest.fail(f"looked up {name!r}")
+    )
+    with _tasks._LoopbackServer(
+        ("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler
+    ) as server:
+        assert server.server_name == "127.0.0.1"
+        assert server.server_port == server.server_address[1]
 
 
 def test_snapshot_emits_runners_and_degraded_state(

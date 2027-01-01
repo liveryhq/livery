@@ -64,6 +64,7 @@ fn main() -> livery_os::Result<()> {
 | Make files read-only, and delete them later | `seal_readonly`, `remove_sealed_all` |
 | Allow one process at a time | `LockFile` |
 | Check whether a process is still the same one | `process_alive`, `process_start_time` |
+| Tell whether a file changed without reading it | `FileStamp` |
 | Read parts of a file from several threads | `open_readonly_shared`, `read_exact_at` |
 | Find the data, cache or config directory | `user_dir` |
 | Name the current platform, such as `linux-x64` | `Host` |
