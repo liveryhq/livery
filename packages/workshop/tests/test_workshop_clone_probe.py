@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import faulthandler
 import os
 import shutil
 import subprocess
@@ -40,10 +41,10 @@ def _shell(script: str) -> tuple[int, str]:
             text=True,
             errors="replace",
             check=False,
-            timeout=400,
+            timeout=200,
         )
     except subprocess.TimeoutExpired:
-        return 1, "gave up after 400 s"
+        return 1, "gave up after 200 s"
     return done.returncode, " ".join((done.stdout + done.stderr).split())[:400]
 
 
@@ -169,6 +170,7 @@ def _measure(tmp_path: Path, kind: str) -> list[str]:
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_probe(tmp_path: Path) -> None:
     """One copy measures and the others wait, so nothing else uses the disk."""
+    faulthandler.cancel_dump_traceback_later()
     result = Path(tempfile.gettempdir()) / "livery-clone-probe.txt"
     turn = result.with_suffix(".turn")
     try:
