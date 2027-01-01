@@ -464,21 +464,60 @@ def _references(declared: Declaration) -> list[tuple[str, Reference]]:
     return [(key, value) for key, value in found if isinstance(value, Reference)]
 
 
+#: How the answer for a module that ends the process importing it starts.
+_ENDS = "its import ends the process: "
+
+
 def _registered_by_imports(
     package: str, modules: Sequence[str]
 ) -> dict[str, list[str]]:
     """What importing each of *modules* registers, in a process of their own.
 
-    One process probes them all. When it dies, by a module that exits or
-    crashes the interpreter, each module is probed alone, so the failure
-    is the one module's and the others still get their answer.
+    One process probes them all and answers after each. When it dies, by
+    a module that exits or crashes the interpreter, the modules it had not
+    answered for are probed in a new one. A module that ends the process
+    it came first in has nothing else to blame, so the failure is its own,
+    and the others still get their answer.
     """
+    found, died = _probe_imports(package, modules)
+    if not died:
+        return found
+    first = modules[0]
+    if not found:
+        found = {first: [f"{_ENDS}{died}"]}
+        return found | _registered_by_imports(package, modules[1:])
+    if len(found) < len(modules):
+        left = [module for module in modules if module not in found]
+        again = _registered_by_imports(package, left)
+        if "".join(again[left[0]]).startswith(_ENDS):
+            return found | again
+        # Coming first, it lived: one imported before it ended the process.
+        return again | _alone(package, tuple(found))
+    return _alone(package, modules)
+
+
+def _alone(package: str, modules: Sequence[str]) -> dict[str, list[str]]:
+    """What importing each of *modules* registers, each in a process of its own."""
+    answers: dict[str, list[str]] = {}
+    for module in modules:
+        found, died = _probe_imports(package, (module,))
+        answers[module] = [f"{_ENDS}{died}"] if died else found[module]
+    return answers
+
+
+def _probe_imports(
+    package: str, modules: Sequence[str]
+) -> tuple[dict[str, list[str]], str]:
+    """What one process answered for *modules*, and its last words when it died."""
     import json
     import os
     import sys
 
     import livery.footman as footman
+    from livery.workshop.testing._import_probe import ANSWER
 
+    if not modules:
+        return {}, ""
     path = os.pathsep.join(entry for entry in sys.path if entry)
     result = footman.run(
         [
@@ -491,21 +530,19 @@ def _registered_by_imports(
         env={**os.environ, "PYTHONPATH": path},
         nofail=True,
     )
+    found: dict[str, list[str]] = {}
+    for line in result.stdout.splitlines():
+        if line.startswith(ANSWER):
+            answer = json.loads(line.removeprefix(ANSWER))
+            found[answer["module"]] = (
+                [f"its import fails: {answer['error']}"]
+                if answer["error"]
+                else [str(registered) for registered in answer["registered"]]
+            )
     if result.code == 0:
-        answers = json.loads(result.stdout.strip().splitlines()[-1])
-        return {
-            module: [f"its import fails: {answer['error']}"]
-            if answer["error"]
-            else [str(line) for line in answer["registered"]]
-            for module, answer in answers.items()
-        }
-    if len(modules) > 1:
-        return {
-            module: _registered_by_imports(package, (module,))[module]
-            for module in modules
-        }
+        return found, ""
     lines = result.stderr.strip().splitlines()
-    return {modules[0]: [f"its import fails: {lines[-1] if lines else result.code}"]}
+    return found, lines[-1] if lines else f"exit {result.code}"
 
 
 def _references_register_nothing(subject: Subject) -> list[Violation]:

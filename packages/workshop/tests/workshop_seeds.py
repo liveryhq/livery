@@ -290,13 +290,21 @@ def fake_notes(monkeypatch: pytest.MonkeyPatch) -> FakeNotes:
 
 
 def member(root: Path, name: str, *, floor_on: str = "") -> None:
-    """A python member *name* under *root* at 0.2.0, with a floor on *floor_on*."""
+    """A python member *name* under *root* at 0.2.0, with a floor on *floor_on*.
+
+    uv builds it itself. A member that names no build backend gets
+    setuptools instead, which uv downloads into a new environment for
+    every build.
+    """
     directory = root / "packages" / name
     (directory / "src" / "livery" / name).mkdir(parents=True)
     requirement = f'"livery-{floor_on}>=0.2.0,<0.3.0a0"' if floor_on else ""
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\nversion = "0.2.0"\n'
-        f"dependencies = [{requirement}]\n"
+        f"dependencies = [{requirement}]\n\n"
+        '[build-system]\nrequires = ["uv_build>=0.11,<1"]\n'
+        'build-backend = "uv_build"\n\n'
+        f'[tool.uv.build-backend]\nmodule-name = "livery.{name}"\n'
     )
     (directory / "CHANGELOG.md").write_text("# Changelog\n\n## 0.2.0\n\n- x\n")
     (directory / "src" / "livery" / name / "__init__.py").write_text(
