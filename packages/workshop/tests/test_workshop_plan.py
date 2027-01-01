@@ -1252,6 +1252,111 @@ def test_monotonic_union_footprint_woken_unit_survives_pinned_scope(
         _steps.restore(saved)
 
 
+def test_a_suite_skipped_whole_keeps_the_keys_of_its_proved_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan names a skipped suite's proved keys and selects none of its items.
+
+    Coverage refuses an item recorded as skipped without the key of its proved
+    row. An item with no valid row gets no key, and the plan leaves it skipped.
+    """
+    from livery.workshop import _graph
+
+    work, store = _init_multi_package_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    contract = work / "workshop.toml"
+    contract.write_text(
+        contract.read_text(encoding="utf-8") + "affected-legs = true\n",
+        encoding="utf-8",
+    )
+    git.run(work, "commit", "-am", "chore: narrow the legs")
+    sha = git.head_sha(work)
+    platform = _proved.Platform(os="ubuntu-latest", image="", python="3.14")
+    items = {
+        name: f"packages/{name}/tests/test_{name}.py"
+        for name in ("alpha", "beta", "gamma")
+    }
+    proved = ItemReadSet(files={items["beta"]: _sha(work / items["beta"])})
+    stale = ItemReadSet(files={items["gamma"]: "0" * 64})
+    monkeypatch.setattr(
+        "livery.workshop._sdk_host.discover_step_units_map",
+        lambda _root, suites, **_kw: {
+            "test.pytest": {
+                suite.path: (items[Path(suite.path).name],)
+                for suite in suites
+                if Path(suite.path).name in items
+            }
+        },
+    )
+    monkeypatch.setattr(
+        "livery.workshop._composition.extension_set", lambda _package: ("demo",)
+    )
+    saved = _steps.snapshot()
+    try:
+        step = StepRecord(
+            "pytest", "test", lambda _ctx: None, scope=PACKAGE, extensions=("demo",)
+        )
+        register_step(step)
+        assert (
+            _proved.write_observations(
+                work,
+                [
+                    _proved.Observation(
+                        step=step.name,
+                        target=items[name],
+                        verdict=_proved.GREEN,
+                        fingerprint=read_set.fingerprint(),
+                        platform=platform,
+                        run="10",
+                        sha=sha,
+                        branch="main",
+                        read_set=read_set,
+                    )
+                    for name, read_set in (("beta", proved), ("gamma", stale))
+                ],
+                base=_proved.MAIN,
+                leg="test-ubuntu-latest-3.14",
+                store=store,
+            )
+            == ""
+        )
+        changed = "packages/alpha/src/alpha.py"
+        (work / changed).write_text("VALUE = 2\n", encoding="utf-8")
+        git.run(work, "commit", "-am", "feat: move alpha")
+        plan = _plan.plan_run(
+            _graph.build_repository_graph(work),
+            _proved.head_tree_id(work),
+            store,
+            _plan.RunPolicy(
+                platform_neutral_mode="primary",
+                use_proved=True,
+                use_diff_narrowing=True,
+                changed_paths=(changed,),
+                before_ref=sha,
+            ),
+            root=work,
+            run=RunContext(
+                forge="github",
+                run_id="11",
+                event="pull_request",
+                ref="refs/pull/4/merge",
+                head_sha=git.head_sha(work),
+                base_ref="main",
+            ),
+            trigger="pull-request",
+        )
+    finally:
+        _steps.restore(saved)
+    leg = plan.legs["test-ubuntu-latest-3.14"]
+    assert leg.packages == ("packages/alpha",)
+    assert _proved.unit_id(step.name, "packages/beta") in leg.skip_units
+    assert _proved.unit_id(step.name, "packages/gamma") in leg.skip_units
+    assert leg.selected_items == {step.name: (items["alpha"],)}
+    assert leg.skipped_fingerprints == {
+        step.name: {items["beta"]: proved.fingerprint()}
+    }
+
+
 def test_shard_consumes_run_plan_without_refetching_refs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
