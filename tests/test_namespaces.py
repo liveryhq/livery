@@ -26,6 +26,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 #: Where each root lives.
@@ -261,8 +263,6 @@ def test_lazy_export_monkeypatch_cleanup_prevents_xdist_poisoning() -> None:
     """Clearing leaked _EXPORTS entries prevents monkeypatch from poisoning __dict__."""
     import importlib.util
 
-    import pytest
-
     import livery.workshop as ws
 
     spec = importlib.util.spec_from_file_location(
@@ -284,3 +284,37 @@ def test_lazy_export_monkeypatch_cleanup_prevents_xdist_poisoning() -> None:
         ws.workspace_root
         is importlib.import_module("livery.workshop._extensions").workspace_root
     )
+
+
+def test_the_cleanup_runs_after_a_plugins_own_monkeypatch(
+    pytester: pytest.Pytester,
+) -> None:
+    """A plugin's fixture that asks for monkeypatch first does not defeat it."""
+    pytester.makeconftest(
+        (ROOT / "conftest.py")
+        .read_text(encoding="utf-8")
+        .replace('pytest_plugins = ("pytester",)', 'pytest_plugins = ("earlier",)')
+    )
+    pytester.makepyfile(
+        earlier=(
+            "import pytest\n\n\n"
+            "@pytest.fixture(autouse=True)\n"
+            "def _asks_first(monkeypatch):\n"
+            "    monkeypatch.setenv('EARLIER', '1')\n"
+        ),
+        test_order=(
+            "import sys\n"
+            "import types\n\n"
+            "lazy = types.ModuleType('livery.lazy_fake')\n"
+            "lazy._EXPORTS = {'served': 'elsewhere'}\n"
+            "lazy.__getattr__ = lambda name: 'real'\n"
+            "sys.modules['livery.lazy_fake'] = lazy\n\n\n"
+            "def test_patches(monkeypatch):\n"
+            "    monkeypatch.setattr(lazy, 'served', 'fake')\n"
+            "    assert lazy.served == 'fake'\n\n\n"
+            "def test_after():\n"
+            "    assert 'served' not in vars(lazy)\n"
+        ),
+    )
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=2)
