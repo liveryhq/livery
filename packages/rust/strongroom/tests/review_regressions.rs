@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
+use std::time::{Duration, SystemTime};
 
 use livery_cbor::{Value, Writer};
 use livery_os::remove_sealed_all;
@@ -902,6 +903,14 @@ fn corrupt_dag_file_self_heals_across_all_sections_and_trailer() {
         let mut corrupted = pristine_dag.clone();
         corrupted[pos] ^= 0x01;
         fs::write(&dag_path, &corrupted).unwrap();
+        // The cached copy is read again when length or modification time change, and two
+        // writes can fall into one clock tick on Windows.
+        let changed = SystemTime::now() + Duration::from_secs(pos as u64 + 1);
+        fs::File::options()
+            .write(true)
+            .open(&dag_path)
+            .and_then(|file| file.set_modified(changed))
+            .unwrap();
 
         assert_eq!(
             store.merge_base(vc, vb).unwrap(),
@@ -1397,7 +1406,6 @@ fn http_relative_redirect_with_url_in_query_string_resolves_to_same_origin() {
     use livery_strongroom::{HttpMethod, fetch_url};
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::time::Duration;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

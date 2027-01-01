@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use livery_cbor::Reader;
 use livery_os::{
@@ -1225,10 +1225,28 @@ fn remove_dest(dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Remove `dir` if it is empty, and say whether it is gone.
+///
+/// Windows refuses for a moment while another program, such as a virus scanner, has the
+/// directory open. An empty directory is therefore tried again there.
+fn remove_empty_dir(dir: &Path) -> bool {
+    for attempt in 0..8 {
+        if fs::remove_dir(dir).is_ok() {
+            return true;
+        }
+        let is_empty = || fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none());
+        if !cfg!(windows) || !is_empty() {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1 << attempt));
+    }
+    false
+}
+
 fn prune_empty_dirs(root: &Path, start_dir: &Path) {
     let mut cur = start_dir.to_path_buf();
     while cur != root && cur.starts_with(root) {
-        if fs::remove_dir(&cur).is_err() {
+        if !remove_empty_dir(&cur) {
             break;
         }
         assert!(cur.pop());
