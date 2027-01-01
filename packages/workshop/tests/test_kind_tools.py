@@ -1574,6 +1574,7 @@ def test_the_lock_check_answers_without_writing(
     _tool_tasks.tools_lock(check=True)
     assert "current" in capsys.readouterr().out
     assert lock_file.read_bytes() == with_graph
+    _no_install(monkeypatch, [])  # the lock is the question, not the download
     _tool_tasks.tools_sync()
     assert "writing it" not in capsys.readouterr().out
     assert lock_file.read_bytes() == with_graph

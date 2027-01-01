@@ -11,6 +11,7 @@ from pathlib import Path
 from livery.extensions.python._backend import plugin_hosts
 from livery.workshop import Package, discover_packages, extension_set
 from livery.workshop._graph import affected_from_paths
+from livery.workshop._packages import discover_packages_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,7 +37,8 @@ def test_every_pytest_plugin_module_here_reaches_every_python_member() -> None:
     python = [
         package.path for package in packages if "python" in extension_set(package)
     ]
-    for path in plugins:
-        scope = affected_from_paths(ROOT, packages, [path])
-        assert scope is not None, path
-        assert [package.path for package in scope.packages] == python, path
+    with discover_packages_cache():
+        for path in plugins:
+            scope = affected_from_paths(ROOT, packages, [path])
+            assert scope is not None, path
+            assert [package.path for package in scope.packages] == python, path

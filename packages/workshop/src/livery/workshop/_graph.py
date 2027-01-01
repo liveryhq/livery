@@ -33,6 +33,7 @@ from livery.workshop._packages import (
     SKIP_DIRS,
     Package,
     discover_packages,
+    discover_packages_cache,
     match_posix_glob,
     raw_package_roots,
 )
@@ -1160,8 +1161,13 @@ def lock_affected(before: str, now: str, delta: Delta) -> set[str] | None:
     return affected
 
 
+@functools.lru_cache(maxsize=2)
 def uv_external_lock_hash(text: str) -> str:
-    """Return a 16-hex SHA-256 digest of third-party distributions in ``uv.lock``."""
+    """Return a 16-hex SHA-256 digest of third-party distributions in ``uv.lock``.
+
+    Kept for the last texts asked about: every cached job of a workflow
+    asks for the same lock, and parsing it is most of the cost.
+    """
     lock = _lock(text)
     if lock is None:
         return ""
@@ -1921,6 +1927,7 @@ def docs_page(packages: tuple[Package, ...], path: str) -> Package | None:
     return None
 
 
+@discover_packages_cache()
 def affected_from_paths(
     root: Path,
     packages: tuple[Package, ...],
@@ -1953,6 +1960,9 @@ def affected_from_paths(
     when a path outside every package or an answer to ``reaches``
     needs it.
     ``None`` means everything, an empty scope nothing a gate reads.
+
+    The extensions asked about a package look its neighbours up, so one
+    discovery answers them all.
     """
     from livery.workshop._categories import EXAMPLE, TEST, category_of
     from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite

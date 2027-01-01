@@ -10,6 +10,7 @@ Wall-clock regression budgets belong in ``fm ci.scale`` and ``fm ci.timings``.
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -430,8 +431,18 @@ def _record_assignment(
             numeric_vars.add(name)
 
 
+#: An import of ``time`` or from it, which every clock the scan knows needs.
+_IMPORTS_TIME = re.compile(r"^\s*(?:import\b.*\btime\b|from\s+time\b)", re.MULTILINE)
+
+
 def scan_source(source: str, *, rel_path: str = "<memory>") -> list[WallClockCeiling]:
-    """Scan Python *source* for wall-clock upper-bound assertions."""
+    """Scan Python *source* for wall-clock upper-bound assertions.
+
+    A source that never imports ``time`` is not parsed: no name in it is
+    a clock.
+    """
+    if not _IMPORTS_TIME.search(source):
+        return []
     tree = ast.parse(source, filename=rel_path)
     findings: list[WallClockCeiling] = []
     _scan_statements(

@@ -24,6 +24,7 @@ import json
 import subprocess
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -122,8 +123,7 @@ def test_every_root_with_public_names_is_a_package_and_every_namespace_is_not() 
 def test_importing_a_root_loads_only_what_its_entry_module_needs() -> None:
     # One fresh interpreter per root: what an earlier import loaded
     # would hide what this one loads.
-    loaded: dict[str, list[str]] = {}
-    for root in SOURCES:
+    def loads(root: str) -> list[str]:
         script = (
             "import importlib, json, sys\n"
             "before = set(sys.modules)\n"
@@ -139,7 +139,11 @@ def test_importing_a_root_loads_only_what_its_entry_module_needs() -> None:
             check=False,
         )
         assert result.returncode == 0, result.stderr
-        loaded[root] = json.loads(result.stdout)
+        found: list[str] = json.loads(result.stdout)
+        return found
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        loaded = dict(zip(SOURCES, pool.map(loads, SOURCES), strict=True))
     assert loaded == {root: EAGER.get(root, []) for root in SOURCES}
 
 

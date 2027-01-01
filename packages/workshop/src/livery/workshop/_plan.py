@@ -2555,8 +2555,14 @@ def _evaluate_leg_plan(
     tool_affected_paths: frozenset[str] | None = None,
     diff_scope: Any = None,
     has_target_lock_dists: bool = False,
+    catalogue: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
 ) -> tuple[LegPlan | None, str, int, int, int, tuple[str, ...]]:
-    """Compute an authoritative `LegPlan` uniting static, proved, and read-sets."""
+    """Compute an authoritative `LegPlan` uniting static, proved, and read-sets.
+
+    *catalogue* is the workspace's files by unit
+    (`livery.workshop._steps.catalogue`), for a caller that plans several
+    legs of one tree; the leg lists the files itself when it is None.
+    """
     from livery.workshop._ci_generate import leg_tool_subset
     from livery.workshop._phases import PhaseContext
     from livery.workshop._quality import _candidate_units
@@ -2602,6 +2608,7 @@ def _evaluate_leg_plan(
             subset=leg_all_suites,
             trigger=trigger,
             shard=ONE,
+            catalogue=catalogue,
         )
         candidates = [
             (rec, tgt)
@@ -3542,6 +3549,16 @@ def plan_run(
             for version in versions:
                 specs.append((runner, version, max_shards, f"test-{runner}-{version}"))
 
+        from livery.workshop._phases import PhaseContext
+        from livery.workshop._steps import catalogue
+
+        # Every leg reads one tree, so its files are listed once for them all.
+        held_files = (
+            catalogue(PhaseContext(root=ws_root, packages=packages))
+            if policy.use_proved
+            else None
+        )
+
         def _eval_one(
             spec: tuple[str, str, int, str],
         ) -> tuple[str, LegPlan | None, str, int, int, int, int]:
@@ -3574,6 +3591,7 @@ def plan_run(
                 tool_affected_paths=diff_affected_paths,
                 diff_scope=diff_scope,
                 has_target_lock_dists=has_lock_dists,
+                catalogue=held_files,
             )
             return leg, lp, note, sel_count, total_items, extra_count, max_shards
 
@@ -3601,7 +3619,6 @@ def plan_run(
 
         # Evaluate static skip units when proved rows exist.
         if policy.use_proved and run is not None:
-            from livery.workshop._phases import PhaseContext
             from livery.workshop._quality import _candidate_units
 
             static_ctx = PhaseContext(
@@ -3609,6 +3626,7 @@ def plan_run(
                 packages=packages,
                 trigger=trigger,
                 shard=ONE,
+                catalogue=held_files,
             )
             static_cands = _candidate_units(static_ctx, role="static")
             if static_cands:

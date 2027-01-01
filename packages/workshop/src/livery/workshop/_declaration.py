@@ -781,6 +781,35 @@ def _underscored(table: dict[str, Any], parts: tuple[str, ...] = ()) -> list[str
     return found
 
 
+#: Filesystem clock-tick guard (50 ms > 3x Windows 15.625 ms tick): an entry
+#: read within this window of its st_mtime_ns is latched racy (Git racy-git
+#: rule) and verifies text equality until observed past the tick window.
+_RACY_MTIME_WINDOW_NS = 50_000_000
+
+#: Each declaration file read so far, to the stat it had and its text.
+_TEXTS: dict[Path, tuple[tuple[int, int, int], str]] = {}
+
+
+def _text(path: Path) -> str:
+    """*path*'s text, read again only after the file's stat changes.
+
+    Composing the extensions of one workspace asks for the same few
+    dozen files thousands of times. A file modified within a clock tick
+    of its read is never kept, since a second write in that tick leaves
+    its modification time as it was.
+    """
+    found = path.stat()
+    stamp = (found.st_mtime_ns, found.st_size, found.st_ino)
+    held = _TEXTS.get(path)
+    if held is not None and held[0] == stamp:
+        return held[1]
+    started = time.time_ns()
+    text = path.read_text("utf-8")
+    if started - found.st_mtime_ns >= _RACY_MTIME_WINDOW_NS:
+        _TEXTS[path] = (stamp, text)
+    return text
+
+
 _PARSED: dict[tuple[Path, str], dict[str, Any]] = {}
 
 
@@ -838,7 +867,7 @@ def requires_declaration(extension: str, package: str) -> RequiresDecl | None:
     path = declaration_file(package)
     if path is None:
         return None
-    text = path.read_text("utf-8")
+    text = _text(path)
     key = (path, text)
     found = _REQUIRES_CACHE.get(key)
     if found is not None:
@@ -869,7 +898,7 @@ def for_targets(extension: str, package: str) -> frozenset[str]:
     path = declaration_file(package)
     if path is None:
         return frozenset()
-    text = path.read_text("utf-8")
+    text = _text(path)
     key = (path, text)
     found = _FOR_TARGETS_CACHE.get(key)
     if found is not None:
@@ -923,7 +952,7 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
     path = declaration_file(package)
     if path is None:
         return None
-    text = path.read_text("utf-8")
+    text = _text(path)
     key = (extension, package, path, text)
     found = _META_CACHE.get(key)
     if found is not None:
@@ -994,7 +1023,7 @@ def job_declarations(extension: str, package: str) -> tuple[JobContribution, ...
     path = declaration_file(package)
     if path is None:
         return ()
-    text = path.read_text("utf-8")
+    text = _text(path)
     key = (extension, package, path, text)
     found = _JOBS_CACHE.get(key)
     if found is not None:
@@ -1056,7 +1085,7 @@ def query_answers_for(
     path = declaration_file(package)
     if path is None:
         return None
-    text = path.read_text("utf-8")
+    text = _text(path)
     data = _parsed(path, text)
     raw_for = data.get("for")
     readable = (
@@ -1182,7 +1211,7 @@ def composition_meta(extension: str, package: str) -> CompositionMeta | None:
     path = declaration_file(package)
     if path is None:
         return None
-    text = path.read_text("utf-8")
+    text = _text(path)
     data = _parsed(path, text)
     raw_for = data.get("for")
     readable = (
@@ -1275,11 +1304,6 @@ def composition_meta(extension: str, package: str) -> CompositionMeta | None:
     _COMPOSITION_META_CACHE[key] = result
     return result
 
-
-#: Filesystem clock-tick guard (50 ms > 3x Windows 15.625 ms tick): an entry
-#: read within this window of its st_mtime_ns is latched racy (Git racy-git
-#: rule) and verifies text equality until observed past the tick window.
-_RACY_MTIME_WINDOW_NS = 50_000_000
 
 _STAT_READ_CACHE: dict[
     tuple[
@@ -3045,7 +3069,7 @@ def phase_declarations(extension: str, package: str) -> tuple[PhaseSpec, ...]:
     path = declaration_file(package)
     if path is None:
         return ()
-    data = _parsed(path, path.read_text("utf-8"))
+    data = _parsed(path, _text(path))
     return tuple(phase_specs_of(data, path, extension=extension).values())
 
 
@@ -3142,7 +3166,7 @@ def query_declarations_light(extension: str, package: str) -> tuple[QuerySpec, .
     path = declaration_file(package)
     if path is None:
         return ()
-    text = path.read_text("utf-8")
+    text = _text(path)
     key = (extension, package, path, text)
     found = _QUERY_DECLS_LIGHT_CACHE.get(key)
     if found is not None:
@@ -3175,7 +3199,7 @@ def query_declarations(extension: str, package: str) -> tuple[QuerySpec, ...]:
     path = declaration_file(package)
     if path is None:
         return ()
-    data = _parsed(path, path.read_text("utf-8"))
+    data = _parsed(path, _text(path))
     return tuple(
         query_specs_of(data, path, extension=extension, package=package).values()
     )
@@ -3592,7 +3616,7 @@ def template_declarations(extension: str, package: str) -> tuple[DeclaredTemplat
     path = declaration_file(package)
     if path is None:
         return ()
-    data = _parsed(path, path.read_text("utf-8"))
+    data = _parsed(path, _text(path))
     return tuple(
         template_specs_of(
             data, path, extension=extension, package=package, verify_symbols=False
@@ -3705,7 +3729,7 @@ def _file_provides(
     cached = _PROVIDES_FILE_CACHE.get(stamp)
     if cached is not None:
         return cached
-    data = _parsed(path, path.read_text("utf-8"))
+    data = _parsed(path, _text(path))
     targets = data.get("for", {})
     tables = [data]
     if isinstance(targets, dict):
@@ -3815,7 +3839,7 @@ def installed_steps() -> dict[str, str]:
         path = declaration_file(entry.value.partition(":")[0])
         if path is None:
             continue
-        data = _parsed(path, path.read_text("utf-8"))
+        data = _parsed(path, _text(path))
         targets = data.get("for", {})
         tables = [data]
         if isinstance(targets, dict):
@@ -3854,7 +3878,7 @@ def top_level_names(path: Path) -> frozenset[str]:
     Its functions, classes, assignments and imports, those inside a
     top-level ``if`` or ``try`` among them. Parsed once per content.
     """
-    text = path.read_text("utf-8")
+    text = _text(path)
     key = (path, text)
     found = _DEFINED.get(key)
     if found is None:
@@ -4003,7 +4027,7 @@ def registry_specs(package: str) -> tuple[RegistryKindSpec, ...]:
     path = declaration_file(package)
     if path is None:
         return ()
-    return registry_specs_of(_parsed(path, path.read_text("utf-8")), path)
+    return registry_specs_of(_parsed(path, _text(path)), path)
 
 
 def registry_specs_of(data: dict[str, Any], path: Path) -> tuple[RegistryKindSpec, ...]:
@@ -4255,9 +4279,7 @@ def destination_specs(
     path = declaration_file(package)
     if path is None:
         return (), ()
-    return destination_specs_of(
-        _parsed(path, path.read_text("utf-8")), path, extension=extension
-    )
+    return destination_specs_of(_parsed(path, _text(path)), path, extension=extension)
 
 
 def destination_specs_of(
@@ -4386,7 +4408,7 @@ def destination_contract_keys(package: str) -> tuple[Declared, ...]:
     path = declaration_file(package)
     if path is None:
         return ()
-    return destination_contract_keys_of(_parsed(path, path.read_text("utf-8")), path)
+    return destination_contract_keys_of(_parsed(path, _text(path)), path)
 
 
 def destination_contract_keys_for_specs(
@@ -4530,7 +4552,7 @@ def registry_contract_keys(package: str) -> tuple[Declared, ...]:
     path = declaration_file(package)
     if path is None:
         return ()
-    return registry_contract_keys_of(_parsed(path, path.read_text("utf-8")), path)
+    return registry_contract_keys_of(_parsed(path, _text(path)), path)
 
 
 def registry_contract_keys_for_specs(
@@ -4560,7 +4582,7 @@ def contract_keys(package: str) -> tuple[Declared, ...]:
     path = declaration_file(package)
     if path is None:
         return ()
-    return contract_keys_of(_parsed(path, path.read_text("utf-8")), path)
+    return contract_keys_of(_parsed(path, _text(path)), path)
 
 
 def contract_keys_of(

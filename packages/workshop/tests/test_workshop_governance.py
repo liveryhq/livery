@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1745,6 +1746,36 @@ def test_explain_privileged_diff_reports_exact_boundaries_without_owners(
     assert strip_security_warning_banner(f"{banner}\n") == ""
     assert strip_security_warning_banner("Plain body") == "Plain body"
     assert strip_security_warning_banner("") == ""
+
+
+def test_the_privileged_paths_and_their_parts_come_from_one_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A queue tick judges each queued diff, so one judgement walks packages once."""
+    from livery.workshop import _governance, _packages, _roots
+
+    (tmp_path / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n", encoding="utf-8"
+    )
+    member = tmp_path / "packages" / "kit"
+    (member / "src").mkdir(parents=True)
+    (member / "workshop.toml").write_text('name = "acme-kit"\n', encoding="utf-8")
+    (member / "src" / "extension.toml").write_text(
+        '[governance]\nlabels = ["x"]\n', encoding="utf-8"
+    )
+    walks: list[Path] = []
+    directories = _roots.package_directories
+
+    def counted(root: Path, *args: Any, **kwargs: Any) -> Any:
+        walks.append(root)
+        return directories(root, *args, **kwargs)
+
+    monkeypatch.setattr(_roots, "package_directories", counted)
+    monkeypatch.setattr(_packages, "package_directories", counted, raising=False)
+    paths, isolated, declared = _governance._privileged_paths_unjudged(tmp_path)
+    assert len(walks) == 1
+    assert declared == ("/packages/kit/src/extension.toml",)
+    assert set(isolated) | set(declared) <= set(paths)
 
 
 def test_explain_privileged_diff_excludes_non_runtime_tier1_package_files(
