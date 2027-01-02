@@ -4651,6 +4651,8 @@ struct CollectWalkCtx<'b, 'a, 'f> {
     exec_set: BTreeSet<String>,
     use_stat_cache: bool,
     cached: BTreeMap<String, StatCacheEntry>,
+    /// The objects of `cached` that the store has and keeps during the batch.
+    stored: HashSet<[u8; DIGEST_SIZE]>,
     synced_at_ns: u64,
     effective_threshold: Option<u64>,
     sparse_paths: Vec<String>,
@@ -4705,7 +4707,7 @@ impl CollectWalkCtx<'_, '_, '_> {
         let (digest, size, is_chunked) = if self.use_stat_cache
             && let Some(prev) = self.cached.get(rel)
             && stat_entry_matches(&disk.meta, prev, is_exec, self.synced_at_ns)
-            && self.batch.record_and_verify_existing_local(prev.digest)?
+            && self.stored.contains(&prev.digest)
         {
             if let Some(be) = base_entry
                 && be.digest() == Some(&prev.digest)
@@ -5169,6 +5171,16 @@ pub(crate) fn collect_into_batch(
         Some(ref mut f) => Some(&mut **f),
         None => None,
     };
+    let is_walked = |rel: &str| {
+        let top = rel.split_once('/').map_or(rel, |(top, _)| top);
+        allow_names.as_ref().is_none_or(|names| names.contains(top))
+    };
+    let stored = batch.record_stored(
+        cached
+            .iter()
+            .filter(|(rel, _)| is_walked(rel))
+            .map(|(_, entry)| entry.digest),
+    )?;
     let mut ctx = CollectWalkCtx {
         batch,
         at,
@@ -5179,6 +5191,7 @@ pub(crate) fn collect_into_batch(
         exec_set,
         use_stat_cache: opts.use_stat_cache,
         cached,
+        stored,
         synced_at_ns,
         effective_threshold,
         sparse_paths,
