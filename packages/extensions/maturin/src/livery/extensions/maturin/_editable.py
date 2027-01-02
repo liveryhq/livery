@@ -394,11 +394,43 @@ def extra_test_reads_provider(
     return (_bound_extra_reads,)
 
 
+def built_test_files(root: Path, package: Any) -> dict[str, tuple[str, ...]]:
+    """The compiled modules in *package*'s closure, each with the tool that builds it.
+
+    `extra_test_reads` names the sources of every one of them.
+    """
+    root_resolved = root.resolve()
+    return {
+        built.relative_to(root_resolved).as_posix(): ("rust",)
+        for member in dependency_closure(root, package)
+        if holds_maturin(member)
+        for path in compiled_extensions(member)
+        if (built := path.resolve()).is_relative_to(root_resolved)
+    }
+
+
+def built_test_files_provider(
+    root: Path | str = ".",
+) -> tuple[Callable[[Path, Any], dict[str, tuple[str, ...]]], ...]:
+    """Answer ``python.test.built-files`` with `built_test_files`."""
+    del root
+    saved_ctx = contextvars.copy_context()
+
+    def _bound_built_files(r: Path, pkg: Any) -> dict[str, tuple[str, ...]]:
+        if is_host_bound():
+            return built_test_files(r, pkg)
+        return saved_ctx.copy().run(built_test_files, r, pkg)
+
+    return (_bound_built_files,)
+
+
 __all__ = [
     "COMPILED_SUFFIXES",
     "STAMP_DIR",
     "STEP",
     "PackageInfo",
+    "built_test_files",
+    "built_test_files_provider",
     "compiled_extensions",
     "dependency_closure",
     "ensure_fresh",

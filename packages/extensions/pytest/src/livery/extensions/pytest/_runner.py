@@ -850,6 +850,13 @@ EXTRA_TEST_READS: Query[tuple[Callable[[Path, Package], tuple[str, ...]], ...]] 
 )
 
 
+#: Query for the files extensions build from sources they already declare, for
+#: one package: each built file's path from the root, and the tools that build it.
+BUILT_TEST_FILES: Query[
+    tuple[Callable[[Path, Package], Mapping[str, tuple[str, ...]]], ...]
+] = Query("python.test.built-files", owner="pytest")
+
+
 #: Held while a run works out an answer its items share. The first files of a
 #: run end together, and each would otherwise work out the same answer.
 #: Reentrant, since an answer may ask for another.
@@ -897,6 +904,31 @@ def _asked_test_reads(root: Path, package: Package) -> tuple[str, ...]:
     return tuple(patterns)
 
 
+def _without_built_files(
+    raw: RawReads, root: Path, package: Package
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """*raw*'s files without the built ones, and its tools with their builders.
+
+    A built file exists only on a machine that built it. The job that plans
+    the tests builds nothing, so a result that named the file would match on
+    no later run. The sources and the tools decide what the file holds, and
+    the planning job knows both.
+    """
+    files = dict(raw.files)
+    tools = set(raw.native_tools)
+    if not (root / "workshop.toml").is_file():
+        return files, raw.native_tools
+    with _ASKING:
+        answers = [provider(root, package) for provider in ask(root, BUILT_TEST_FILES)]
+    tracked, _dirs = tracked_repo_paths(root)
+    for answer in answers:
+        for path, builders in answer.items():
+            if path in files and path not in tracked:
+                del files[path]
+                tools.update(builders)
+    return files, tuple(sorted(tools))
+
+
 def _merge_extra_reads(
     raw: RawReads,
     root: Path,
@@ -910,6 +942,9 @@ def _merge_extra_reads(
     extra_cache: dict[str, tuple[str, ...]] | None = None,
 ) -> Footprint:
     """Combine hook-observed *raw* reads with runner configs and ``[tests] reads``."""
+    observed, native_tools = raw.files, raw.native_tools
+    if package is not None and any(name.endswith((".so", ".pyd")) for name in observed):
+        observed, native_tools = _without_built_files(raw, root, package)
     cfg_files, cfg_absent = runner_config_reads(root, item, package=package)
     cfg_pieces, cfg_piece_absent = runner_config_pieces(
         root, package=package, reached_packages=reached_packages
@@ -926,7 +961,7 @@ def _merge_extra_reads(
         )
     else:
         decl_files, decl_absent, decl_dirs = {}, (), {}
-    files = {**raw.files, **cfg_files, **decl_files}
+    files = {**observed, **cfg_files, **decl_files}
     absent = tuple(
         sorted(
             (
@@ -959,9 +994,9 @@ def _merge_extra_reads(
     tool_versions: dict[str, str] = (
         cast(
             "dict[str, str]",
-            _host_unit_op(root, "tool-versions", {"tools": list(raw.native_tools)}),
+            _host_unit_op(root, "tool-versions", {"tools": list(native_tools)}),
         )
-        if raw.native_tools
+        if native_tools
         else {}
     )
     return Footprint(
@@ -969,7 +1004,7 @@ def _merge_extra_reads(
         absent=absent,
         dirs=dirs,
         dists=raw.dists,
-        native_tools=raw.native_tools,
+        native_tools=native_tools,
         native_tool_versions=tool_versions,
         unrecorded=raw.unrecorded,
         fallback_fingerprint=fallback_fp,
