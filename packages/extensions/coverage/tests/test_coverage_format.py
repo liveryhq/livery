@@ -1639,3 +1639,29 @@ def test_decode_cache_reuses_static_structures_and_handles_unsorted_branches(
     }
     with pytest.raises(fmt.PartError, match="repeats branch 0 of line 2"):
         fmt.decode(dup, source="dup")
+
+
+@pytest.mark.parametrize(
+    ("pairs", "within"),
+    [
+        ([], True),
+        ([[1, 0], [9, 1]], True),
+        ([[1, 0], (9, 1)], False),
+        ([[1, 0], [9, 1, 1]], False),
+        ([[1, 0], [9, True]], False),
+        ([[1, 0], [0, 1]], False),
+        ([[1, 0], [9, -1]], False),
+        ([[1, 0], [9, 2]], False),
+    ],
+)
+def test_lines_and_their_sets_are_judged_together(
+    pairs: list[object], within: bool
+) -> None:
+    assert fmt._all_pairs_within(pairs, 2) is within
+
+
+def test_an_off_pair_after_good_ones_is_the_one_refused() -> None:
+    kept, facts = fmt.stored(_rich())
+    kept["files"]["packages/x/a.py"]["reached"]["lines"] = [[1, 0], [2, 99]]
+    with pytest.raises(PartError, match=r"reached\.lines\[1\]\[1\]: is 99"):
+        fmt.from_stored(kept, facts, source="the row", contexts=False)

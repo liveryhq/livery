@@ -119,7 +119,55 @@ def _require_str_tuple(
     )
 
 
+#: The types a copy shares as they are. Exact types only: a subclass takes the
+#: path that checks each value.
+_ATOMS = frozenset({type(None), bool, int, str, bytes})
+
+
+_STRINGS = frozenset({str})
+
+
+class _NeedsCheck(Exception):
+    """A value the quick copy does not judge; the checked copy decides."""
+
+
 def _clone_cbor_value(value: Any, *, context: str) -> Any:
+    """Copy *value*, refusing what CBOR cannot hold and naming where it is.
+
+    A host answer can hold tens of millions of values, so the copy first runs
+    without the name of each place. Only a value that copy does not judge
+    brings the checked copy, which builds the names and refuses.
+    """
+    try:
+        return _clone_plain(value)
+    except _NeedsCheck:
+        return _clone_checked(value, context=context)
+
+
+def _clone_plain(value: Any) -> Any:
+    """Copy *value*, or raise `_NeedsCheck` at the first value to look at closer."""
+    kind = type(value)
+    if kind in _ATOMS:
+        return value
+    if kind is dict:
+        if not _STRINGS.issuperset(map(type, value)):
+            raise _NeedsCheck
+        if _ATOMS.issuperset(map(type, value.values())):
+            return value.copy()
+        return {
+            key: held if type(held) in _ATOMS else _clone_plain(held)
+            for key, held in value.items()
+        }
+    if kind is list or kind is tuple:
+        if _ATOMS.issuperset(map(type, value)):
+            return list(value)
+        return [held if type(held) in _ATOMS else _clone_plain(held) for held in value]
+    if (kind is float and math.isfinite(value)) or is_value_record(value):
+        return value
+    raise _NeedsCheck
+
+
+def _clone_checked(value: Any, *, context: str) -> Any:
     if value is None or isinstance(value, (bool, int, str, bytes)):
         return value
     if isinstance(value, float):
@@ -131,11 +179,15 @@ def _clone_cbor_value(value: Any, *, context: str) -> Any:
         return value
     if isinstance(value, (list, tuple)):
         return [
-            _clone_cbor_value(item, context=f"{context}[{idx}]")
+            _clone_checked(item, context=f"{context}[{idx}]")
             for idx, item in enumerate(value)
         ]
     if isinstance(value, Mapping):
-        return _clone_cbor_mapping(value, context=context)
+        mapping = _require_mapping(value, context=context)
+        return {
+            key: _clone_checked(held, context=f"{context}.{key}")
+            for key, held in mapping.items()
+        }
     if is_value_record(value):
         return value
     raise SdkError(
@@ -146,10 +198,16 @@ def _clone_cbor_value(value: Any, *, context: str) -> Any:
 
 def _clone_cbor_mapping(value: object, *, context: str) -> dict[str, Any]:
     mapping = _require_mapping(value, context=context)
-    return {
-        key: _clone_cbor_value(val, context=f"{context}.{key}")
-        for key, val in mapping.items()
-    }
+    try:
+        return {
+            key: held if type(held) in _ATOMS else _clone_plain(held)
+            for key, held in mapping.items()
+        }
+    except _NeedsCheck:
+        return {
+            key: _clone_checked(held, context=f"{context}.{key}")
+            for key, held in mapping.items()
+        }
 
 
 def _clone_str_mapping(value: object, *, context: str) -> dict[str, str]:

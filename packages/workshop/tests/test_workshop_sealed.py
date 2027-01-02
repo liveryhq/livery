@@ -33,13 +33,13 @@ def _bundle(units: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_a_sealed_value_opens_to_what_it_was() -> None:
-    """JSON holds most values; one with raw bytes in it is kept as CBOR."""
+    """A unit is its own CBOR, one with raw bytes or a tuple in it included."""
     plain = _unit("a.py", [1, 2])
-    assert _sealed.sealed(plain)[:1] == b"{"
+    assert _sealed.sealed(plain) == cbor.encode(plain)
     assert _sealed.opened(_sealed.sealed(plain)) == plain
     raw = {"payload": b"\x00\xff", "n": 1}
-    assert _sealed.sealed(raw)[:1] != b"{"
     assert _sealed.opened(_sealed.sealed(raw)) == raw
+    assert _sealed.opened(_sealed.sealed({"at": (1, 2)})) == {"at": [1, 2]}
     # A value that is no map is left as it is, and sealing twice changes nothing.
     assert _sealed.sealed([1]) == [1]
     assert _sealed.sealed(_sealed.sealed(plain)) == _sealed.sealed(plain)

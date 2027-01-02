@@ -1061,7 +1061,9 @@ def _clamp_presence_entry(entry: Entry) -> Entry:
         excluded=entry.excluded,
         spans=entry.spans,
         branches=tuple(
-            Branch(b.source, b.target, b.index, 1 if b.taken > 0 else 0, b.why)
+            b
+            if 0 <= b.taken <= 1
+            else Branch(b.source, b.target, b.index, 1 if b.taken > 0 else 0, b.why)
             for b in entry.branches
         ),
         branch_counts=entry.branch_counts,

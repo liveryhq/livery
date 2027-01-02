@@ -10,8 +10,10 @@ branch's record or main's.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+import gc
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
@@ -402,8 +404,28 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             "the union reads the run's per-run refs, and outside CI there is no"
             " run: the legs' parts are unioned and judged inside CI alone"
         )
-    with git.remote_snapshot(state_store(root), fetch=_read_prefixes(run)):
+    with (
+        _collector_paused(),
+        git.remote_snapshot(state_store(root), fetch=_read_prefixes(run)),
+    ):
         return _combine_union(root, packages, run)
+
+
+@contextmanager
+def _collector_paused() -> Generator[None]:
+    """Keep the garbage collector from running; it runs again afterwards if it did.
+
+    The union holds tens of millions of small objects until it is written, and
+    almost none of them form a cycle. Each pass of the collector walks them and
+    frees nothing, which is a third of the union's time.
+    """
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_on:
+            gc.enable()
 
 
 def _read_prefixes(run: RunContext) -> tuple[str, ...]:
@@ -926,13 +948,19 @@ def _combine_union(
                     path: row for path, (base, row) in carried.items() if base != target
                 },
             }
+            own_row_names = own.all_row_names()
             like = _numbered_like(
                 root,
                 held,
                 bases,
                 target,
                 leg.label,
-                paths=rows_to_write.keys(),
+                # A row the target holds is numbered by the target's own.
+                paths=[
+                    path
+                    for path in rows_to_write
+                    if row_name(path) not in own_row_names
+                ],
                 rollups_only=use_rollups,
             )
             leg_rollups: dict[str, Rollup] = {}

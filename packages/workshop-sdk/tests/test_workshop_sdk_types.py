@@ -5,7 +5,10 @@ from __future__ import annotations
 import dataclasses
 import math
 import pickle
+import re
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -22,6 +25,7 @@ from livery.workshop_sdk import (
     SdkError,
     StepInput,
     UnitResult,
+    _types,
 )
 
 
@@ -259,3 +263,63 @@ def test_cbor_payload_rejects_non_serializable_values_and_bad_containers() -> No
         with pytest.raises(SdkError) as exc_info:
             ActionRequest(action="run", payload={"bad": [forbidden]})
         assert exc_info.value.code == "invalid_payload"
+
+
+class _Text(str):
+    """A string type a host may answer with."""
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        1.5,
+        "text",
+        b"\x00",
+        [],
+        {},
+        [1, 2, 3],
+        {"a": 1, "b": None},
+        {"a": {"b": [1, {"c": b"x"}]}, "d": [[], {}], "e": 2.5},
+        {"text": _Text("kept")},
+        MappingProxyType({"a": MappingProxyType({"b": [True]})}),
+    ],
+)
+def test_a_copied_answer_is_equal_and_shares_no_container(value: object) -> None:
+    copied = _types._clone_cbor_value(value, context="answer")
+    assert copied == value
+
+    def containers(item: object) -> set[int]:
+        if isinstance(item, Mapping):
+            inner = list(item.values())
+        elif isinstance(item, list):
+            inner = item
+        else:
+            return set()
+        return {id(item)}.union(*(containers(held) for held in inner))
+
+    assert containers(copied).isdisjoint(containers(value))
+
+
+def test_a_copied_tuple_becomes_a_list() -> None:
+    assert _types._clone_cbor_value((1, ("a", [2])), context="answer") == [
+        1,
+        ["a", [2]],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ({"a": [1, {2}]}, "answer.a[1] contains non-CBOR value of type set"),
+        ({"a": {"b": float("nan")}}, "answer.a.b float must be finite, got nan"),
+        ({"a": [{1: "x"}]}, "answer.a[0] keys must be strings, got int"),
+        ([object()], "answer[0] contains non-CBOR value of type object"),
+    ],
+)
+def test_a_refused_answer_names_where_the_value_is(value: object, reason: str) -> None:
+    with pytest.raises(SdkError, match=re.escape(reason)):
+        _types._clone_cbor_value(value, context="answer")
+    if isinstance(value, dict):
+        with pytest.raises(SdkError, match=re.escape(reason)):
+            _types._clone_cbor_mapping(value, context="answer")

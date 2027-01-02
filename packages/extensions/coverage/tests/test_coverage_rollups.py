@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import gzip
 import json
 import subprocess
@@ -1128,3 +1129,76 @@ def test_rollup_edge_cases_invalidation_revert_and_absent_paths(
     monkeypatch.setattr(_record, "recorded", _rec_with_bad_facts)
     with pytest.raises(Failed, match="boom facts"):
         _union.combine_union(work, packages)
+
+
+def test_mains_rows_are_read_for_the_units_the_branch_has_no_row_of(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A branch's second run numbers its tests by its own rows, and reads no other."""
+    skip_unless_installed("docs")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    packages = _packages(work)
+    sha = git.head_sha(work)
+    paths = {
+        f"packages/{name}/tests/test_{letter}.py": f"packages/{name}/src/{name}/mod.py"
+        for name in ("base", "top")
+        for letter in ("a", "b")
+    }
+    units = {
+        path: _item_unit(work, path, {mod: [1]}, closure=path, run_id="300", sha=sha)
+        for path, mod in paths.items()
+    }
+    main_run = _ci_context.RunContext("gitea", "300", "push", "refs/heads/main")
+    assert _record.put_record(work, main_run, leg=UBUNTU, fresh=units) == ""
+
+    read: list[list[str]] = []
+    numbered_like = _union._numbered_like
+
+    def _seen(*args: Any, **named: Any) -> dict[str, _record.Unit]:
+        found = numbered_like(*args, **named)
+        if UBUNTU in args:
+            read.append(sorted(found))
+        return found
+
+    monkeypatch.setattr(_union, "_numbered_like", _seen)
+    monkeypatch.setattr(_union, "_moved_on", lambda *a, **kw: ("", ""))
+    from livery.workshop._shard import write_plan_meta
+
+    for run_id in ("301", "302"):
+        _clear_run_legs(work)
+        pr_run = _ci_context.RunContext(
+            "gitea",
+            run_id,
+            "pull_request",
+            "refs/pull/3/merge",
+            head_ref="feat/twice",
+            head_sha=sha,
+        )
+        _stage_leg(
+            work,
+            pr_run,
+            leg=UBUNTU,
+            scope="full",
+            packages=tuple(pkg.path for pkg in packages),
+            units=units,
+            item_keys={path: path for path in units},
+        )
+        write_plan_meta(work, run_id, {UBUNTU: 1})
+        monkeypatch.setattr(
+            "livery.workshop._ci_context.ci_run", lambda run=pr_run: run
+        )
+        assert _union.combine_union(work, packages) == packages
+    assert read == [sorted(units), []]
+
+
+@pytest.mark.parametrize("was_on", [True, False])
+def test_the_collector_is_left_as_it_was_after_a_union(was_on: bool) -> None:
+    before = gc.isenabled()
+    try:
+        (gc.enable if was_on else gc.disable)()
+        with pytest.raises(LookupError), _union._collector_paused():
+            assert not gc.isenabled()
+            raise LookupError
+        assert gc.isenabled() is was_on
+    finally:
+        (gc.enable if before else gc.disable)()
