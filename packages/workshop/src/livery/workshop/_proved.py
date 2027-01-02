@@ -32,7 +32,15 @@ import platform as _platform
 import re
 import sys
 import threading
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,19 +48,21 @@ from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypeVar
 
 from livery import git
 from livery.workshop._footprint import (
-    Footprint as Footprint,
-)
-from livery.workshop._footprint import (
-    ItemReadSet as ItemReadSet,
-)
-from livery.workshop._footprint import (
+    ANSWERED,
     PieceDigester,
     clean_relpath,
     decode_footprint_blob,
     decode_footprint_cbor,
     digest_piece,
     encode_footprint_cbor,
+    same_tool,
     workspace_piece_digesters,
+)
+from livery.workshop._footprint import (
+    Footprint as Footprint,
+)
+from livery.workshop._footprint import (
+    ItemReadSet as ItemReadSet,
 )
 from livery.workshop._footprint import (
     _gitignore_dir_names as _gitignore_dir_names,  # pyright: ignore[reportPrivateUsage]
@@ -660,15 +670,108 @@ def unrecorded_fallback_fingerprint(
                 cached = _file_digest(root, rel)
                 f_cache[rel] = cached
             parts.append(f"file:{rel}={cached}")
-    for dist, ver in sorted(versions.items()):
-        parts.append(f"dist:{dist}={ver}")
+    parts.extend(_dist_parts(root, versions))
     result = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
     if fallback_cache is not None:
         fallback_cache[cache_key] = result
     return result
 
 
-_UV_LOCK_PARSED_CACHE: dict[tuple[Path, int, int], dict[str, Any]] = {}
+_UV_LOCK_PARSED_CACHE: dict[tuple[Path, int, int], list[Any]] = {}
+
+
+def _uv_lock_packages(root: Path) -> list[Any]:
+    """The ``[[package]]`` entries of ``uv.lock``; empty when it cannot be read."""
+    lock_path = root / "uv.lock"
+    try:
+        st = lock_path.stat()
+    except OSError:
+        return []
+    cache_key = (lock_path, st.st_mtime_ns, st.st_size)
+    held = _UV_LOCK_PARSED_CACHE.get(cache_key)
+    if held is None:
+        try:
+            loaded = read_toml_file(lock_path, "package")
+        except (OSError, UnicodeDecodeError, TOMLDecodeError):
+            return []
+        held = loaded if isinstance(loaded, list) else []
+        if len(_UV_LOCK_PARSED_CACHE) >= 8:
+            _UV_LOCK_PARSED_CACHE.clear()
+        _UV_LOCK_PARSED_CACHE[cache_key] = held
+    return held
+
+
+def _locked_source(entry: Mapping[str, Any]) -> str | None:
+    """Where in the workspace a ``uv.lock`` *entry* has its source, or ``None``.
+
+    ``"."`` is the workspace root. ``None`` is a distribution uv downloads.
+    """
+    source = entry.get("source")
+    if isinstance(source, Mapping):
+        for kind in ("virtual", "editable", "directory"):
+            if kind in source:
+                return str(source[kind])
+    return None
+
+
+def _locked_dependencies(entry: Mapping[str, Any]) -> Iterator[str]:
+    """The normalized name of every dependency of a ``uv.lock`` *entry*."""
+    lists: list[Any] = [entry.get("dependencies")]
+    for section in ("optional-dependencies", "dev-dependencies"):
+        groups = entry.get(section)
+        if isinstance(groups, Mapping):
+            lists.extend(groups.values())
+    for held in lists:
+        for dependency in held if isinstance(held, list) else ():
+            if isinstance(dependency, Mapping) and dependency.get("name"):
+                yield _norm_dist_name(str(dependency["name"]))
+
+
+def _dist_parts(root: Path, installed: Mapping[str, str]) -> list[str]:
+    """What the distributions add to an unrecorded item's fallback fingerprint.
+
+    First the versions ``uv.lock`` pins for what the workspace root itself
+    asks for, such as pytest, and for what those need, whatever the
+    platform. A package's own dependencies are in the digest of its lock
+    closure. Then each *installed* distribution the lock does not pin at
+    that version. Without a lock, every installed distribution counts.
+
+    A job installs the part of the lock its platform and its tests need,
+    and the job that plans the tests works for every platform. Naming what
+    is installed would give each of them another fingerprint for one
+    checkout. A distribution the lock takes from the workspace is left out,
+    because its files are in the fingerprint where they matter.
+    """
+    versions: dict[str, set[str]] = {}
+    needs: dict[str, set[str]] = {}
+    workspace: set[str] = set()
+    wanted: list[str] = []
+    for entry in _uv_lock_packages(root):
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("name"), str):
+            continue
+        name = _norm_dist_name(entry["name"])
+        source = _locked_source(entry)
+        if source is None:
+            versions.setdefault(name, set()).add(str(entry.get("version", "")))
+            needs.setdefault(name, set()).update(_locked_dependencies(entry))
+            continue
+        workspace.add(name)
+        if source == ".":
+            wanted.extend(_locked_dependencies(entry))
+    asked: set[str] = set()
+    while wanted:
+        name = wanted.pop()
+        if name in versions and name not in asked:
+            asked.add(name)
+            wanted.extend(needs[name])
+    parts = [
+        f"locked:{name}={','.join(sorted(versions[name]))}" for name in sorted(asked)
+    ]
+    for raw, version in sorted(installed.items()):
+        name = _norm_dist_name(raw)
+        if name not in workspace and version not in versions.get(name, ()):
+            parts.append(f"dist:{name}={version}")
+    return parts
 
 
 def _version_tuple(raw: str) -> tuple[int, ...] | None:
@@ -813,25 +916,8 @@ def uv_lock_distributions_for_platform(
     """
     from collections import deque
 
-    lock_path = root / "uv.lock"
-    try:
-        st = lock_path.stat()
-    except OSError:
-        return None
-    cache_key = (lock_path, st.st_mtime_ns, st.st_size)
-    data = _UV_LOCK_PARSED_CACHE.get(cache_key)
-    if data is None:
-        try:
-            raw_pkgs_loaded = read_toml_file(lock_path, "package")
-        except (OSError, UnicodeDecodeError, TOMLDecodeError):
-            return None
-        loaded = {"package": raw_pkgs_loaded} if raw_pkgs_loaded is not None else {}
-        if len(_UV_LOCK_PARSED_CACHE) >= 8:
-            _UV_LOCK_PARSED_CACHE.clear()
-        _UV_LOCK_PARSED_CACHE[cache_key] = loaded
-        data = loaded
-    raw_pkgs = data.get("package")
-    if not isinstance(raw_pkgs, list) or not raw_pkgs:
+    raw_pkgs = _uv_lock_packages(root)
+    if not raw_pkgs:
         return None
     env = _marker_env_for_platform(platform)
     by_name: dict[str, list[Mapping[str, Any]]] = {}
@@ -847,10 +933,7 @@ def uv_lock_distributions_for_platform(
             continue
         norm = _norm_dist_name(name)
         by_name.setdefault(norm, []).append(entry)
-        src = entry.get("source")
-        if isinstance(src, Mapping) and (
-            "virtual" in src or "editable" in src or "directory" in src
-        ):
+        if _locked_source(entry) is not None:
             roots.append(entry)
     if not roots:
         roots = [e for entries in by_name.values() for e in entries]
@@ -1224,7 +1307,7 @@ class HermeticToolInfo:
         if self.digest and self.digest not in self.version:
             parts.append(self.digest)
         if self.answered:
-            parts.append(f"answered={self.answered}")
+            parts.append(f"{ANSWERED}{self.answered}")
         return ":".join(parts)
 
     def to_cbor_map(self) -> dict[str, Any]:
@@ -1293,24 +1376,7 @@ def _read_hermetic_tools(
     if root is None:
         return _ZERO_FP32, {}
 
-    tools_out: dict[str, HermeticToolInfo] = {}
-    lock = root / "toolroom.lock"
-    if lock.is_file():
-        try:
-            tools_table = read_toml_file(lock, "tools")
-        except (OSError, TOMLDecodeError, UnicodeDecodeError):
-            tools_table = None
-        if isinstance(tools_table, Mapping):
-            for name, entry in sorted(tools_table.items()):
-                if not isinstance(entry, Mapping):
-                    continue
-                version = str(entry.get("version", ""))
-                graph = entry.get("graph")
-                digest = (
-                    str(graph.get("digest", "")) if isinstance(graph, Mapping) else ""
-                )
-                tools_out[str(name)] = HermeticToolInfo(version=version, digest=digest)
-
+    tools_out = _tool_identities(root)
     toolroom_fp = _ZERO_FP32
     with contextlib.suppress(Exception):
         from livery.toolroom import Env
@@ -1321,22 +1387,6 @@ def _read_hermetic_tools(
             toolroom_fp = raw_fp
         elif isinstance(raw_fp, str) and raw_fp:
             toolroom_fp = _normalize_fp_bytes(raw_fp)
-        for r_name, receipt in sorted(tenv.receipts().items()):
-            prev = tools_out.get(r_name)
-            r_ver: object = getattr(receipt, "version", None)
-            ver = (prev.version if prev and prev.version else "") or (
-                r_ver if isinstance(r_ver, str) else ""
-            )
-            r_dig: object = getattr(receipt, "digest", None)
-            dig = (prev.digest if prev and prev.digest else "") or (
-                r_dig if isinstance(r_dig, str) else ""
-            )
-            r_ans: object = getattr(receipt, "answered", None)
-            ans = r_ans if isinstance(r_ans, str) else ""
-            if ver or dig or ans:
-                tools_out[r_name] = HermeticToolInfo(
-                    version=ver, answered=ans, digest=dig
-                )
     if toolroom_fp == _ZERO_FP32 and tools_out:
         toolroom_fp = hashlib.sha256(
             "\n".join(f"{k}={v.token}" for k, v in sorted(tools_out.items())).encode(
@@ -1642,7 +1692,7 @@ def diff_hermetic_descriptors(
     for tool in tool_keys:
         old_tok = _lookup_hermetic_tool_token(tool, recorded.tools, tool_aliases)
         new_tok = _lookup_hermetic_tool_token(tool, current.tools, tool_aliases)
-        if old_tok != new_tok:
+        if not same_tool(old_tok, new_tok):
             diffs.append(
                 f"tool:{tool}: {old_tok or '(unlocked)'} -> {new_tok or '(unlocked)'}"
             )
@@ -1764,7 +1814,7 @@ def hermetic_matches(
             actual_tok = _lookup_hermetic_tool_token(
                 tool, current_desc.tools, tool_aliases
             )
-            if expected_tok != actual_tok:
+            if not same_tool(expected_tok, actual_tok):
                 res = (False, f"tool:{tool}")
                 if pair_memo is not None:
                     pair_memo[p_key] = res
@@ -7160,8 +7210,8 @@ def active_escaped_packages(
 # --- Step fingerprinting ------------------------------------------------------
 
 
-def _read_toolroom_versions(root: Path) -> dict[str, str]:
-    """Each tool's version with the digests that say which build of it runs.
+def _tool_identities(root: Path) -> dict[str, HermeticToolInfo]:
+    """Each tool's version, and the digests that say which build of it runs.
 
     A tool ``toolroom.lock`` pins by download takes its digests from the
     lock, for every host at once, and never from this machine's receipts.
@@ -7170,7 +7220,7 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
     them. Receipts supply the rest: a tool the lock pins no download for,
     and what a host's own tool answered.
     """
-    out: dict[str, str] = {}
+    out: dict[str, HermeticToolInfo] = {}
     pinned: set[str] = set()
     lock = root / "toolroom.lock"
     if lock.is_file():
@@ -7195,28 +7245,31 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
                     )
                     built = hashlib.sha256(downloads.encode("utf-8")).hexdigest()
                     digest = f"{digest}:{built}" if digest else built
-                out[str(name)] = f"{version}:{digest}" if digest else version
+                out[str(name)] = HermeticToolInfo(version=version, digest=digest)
     with contextlib.suppress(Exception):
         from livery.toolroom import Env
 
-        receipts = Env.for_project(root).receipts()
-        for r_name, receipt in receipts.items():
-            parts: list[str] = []
+        for name, receipt in Env.for_project(root).receipts().items():
+            locked = out.get(name, HermeticToolInfo(version=""))
             r_ver: object = getattr(receipt, "version", None)
-            base_val = out.get(r_name, "") or (r_ver if isinstance(r_ver, str) else "")
-            if base_val:
-                parts.append(base_val)
             r_dig: object = getattr(receipt, "digest", None)
-            r_digest = r_dig if isinstance(r_dig, str) else ""
-            if r_digest and r_name not in pinned and r_digest not in base_val:
-                parts.append(r_digest)
             r_ans: object = getattr(receipt, "answered", None)
-            answered = r_ans if isinstance(r_ans, str) else ""
-            if answered:
-                parts.append(f"answered={answered}")
-            if parts:
-                out[r_name] = ":".join(parts)
+            digest = locked.digest
+            if isinstance(r_dig, str) and r_dig and name not in pinned:
+                digest = ":".join(dict.fromkeys(d for d in (digest, r_dig) if d))
+            found = HermeticToolInfo(
+                version=locked.version or (r_ver if isinstance(r_ver, str) else ""),
+                answered=r_ans if isinstance(r_ans, str) else "",
+                digest=digest,
+            )
+            if found.token:
+                out[name] = found
     return out
+
+
+def _read_toolroom_versions(root: Path) -> dict[str, str]:
+    """Each tool's identity as one string, as `_tool_identities` reads it."""
+    return {name: info.token for name, info in _tool_identities(root).items()}
 
 
 # `_file_digest` is re-exported from `livery.workshop._footprint` above.

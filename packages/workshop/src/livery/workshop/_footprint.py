@@ -591,6 +591,30 @@ def inside(
     return (not violations, tuple(violations))
 
 
+#: What precedes a host tool's own answer in a tool's identity.
+ANSWERED = "answered="
+
+
+def same_tool(recorded: str, current: str) -> bool:
+    """Whether two tool identities name one tool.
+
+    An identity is the locked version, the digests of its build, and, for a
+    tool the host supplies, the version that tool answered with. Only a job
+    that set the tool up knows the answer. The job that plans the tests sets
+    up none, so its identity for ``git`` has no answer, and that says nothing
+    about which ``git`` a test will run. An answer is therefore compared only
+    when *current* has one. A record without an answer is then held to the
+    locked version, which is the one it was checked against.
+
+    Args:
+        recorded: The identity a stored result carries.
+        current: The identity this job computes.
+    """
+    was, _, had = recorded.partition(f":{ANSWERED}")
+    now, _, has = current.partition(f":{ANSWERED}")
+    return was == now and (not has or (had or was.partition(":")[0]) == has)
+
+
 def footprint_matches_cached(
     footprint: Footprint,
     root: Path,
@@ -680,7 +704,7 @@ def footprint_matches_cached(
                 if tool_lookup is not None
                 else current_tools.get(tool, "")
             )
-            if actual_tool != expected_tool:
+            if not same_tool(expected_tool, actual_tool):
                 return False, f"tool:{tool}"
     return True, ""
 

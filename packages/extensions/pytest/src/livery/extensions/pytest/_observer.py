@@ -47,6 +47,7 @@ PTH_CONTENT = (
 _DEFAULT_ENV_DIR = ".toolroom"
 _IGNORED_DIRS: frozenset[str] = frozenset(
     {
+        _DEFAULT_ENV_DIR,
         ".git",
         ".workshop",
         ".venv",

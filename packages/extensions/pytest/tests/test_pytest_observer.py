@@ -214,6 +214,48 @@ def test_an_open_of_a_missing_path_is_recorded_as_absent(tmp_path: Path) -> None
     )
 
 
+def test_the_tool_environment_is_no_part_of_what_a_test_read(tmp_path: Path) -> None:
+    """A job writes ``.toolroom`` for its own tools, so its files name no input.
+
+    The job that plans the tests installs no tool and has no such directory.
+    A record that named a file in it would match in no other job.
+    """
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    (root / ".toolroom").mkdir()
+    state = root / ".toolroom" / "state.cbor"
+    state.write_bytes(b"one job's tools")
+    (root / "data.txt").write_text("input", encoding="utf-8")
+    (root / "tests" / "test_state.py").write_text(
+        "from pathlib import Path\n"
+        "def test_reads() -> None:\n"
+        '    assert Path(".toolroom/state.cbor").read_bytes()\n'
+        '    assert not Path(".toolroom/other.cbor").exists()\n'
+        '    assert list(Path(".toolroom").iterdir())\n'
+        '    assert Path("data.txt").read_text()\n',
+        encoding="utf-8",
+    )
+
+    (outcome,) = _runner.run_items(
+        root,
+        ["tests/test_state.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+    )
+    assert outcome.verdict == "green", outcome.stdout + outcome.stderr
+    read = outcome.read_set
+    assert read is not None and not read.unrecorded
+    assert "data.txt" in read.files
+    named = (*read.files, *read.absent, *read.dirs)
+    assert [path for path in named if ".toolroom" in path] == []
+
+    state.write_bytes(b"another job's tools")
+    assert item_read_set_matches(read, root) == (True, "")
+    state.unlink()
+    state.parent.rmdir()
+    assert item_read_set_matches(read, root) == (True, "")
+
+
 # --- 5. Canonical path spelling across platforms -----------------------------
 
 

@@ -138,6 +138,10 @@ Depends on: Phase 1, Phase 2, Phase 3
 - **2026-12-29:** Structure hermeticity and narrowing as a continuous two-loop ratchet: an adversarially perturbed scheduled audit loop catching escapes automatically, and a wall-time-weighted `fm ci.narrowing --replay` leaderboard paired with monotonic zero-whole-manifest-read and zero-`unrecorded` ratchets.
 - **2026-12-29:** Standardize Windows `toolroom-fs` planning on `WinFsp` (alongside existing `strongroom` NTFS hardlink and ReFS block-clone views) and retire `ProjFS` from `toolroom-fs` design because NTFS placeholder hydration blinds warm-read and `absent` tracing and refuses `exFAT`.
 - **2026-12-31:** Keep `livery.extensions.pytest._layout` stdlib-only during early `pytest11` plugin bootstrap by emitting `sys.audit("livery.piece.*", ...)` directly around `tomllib` (enforced by `lint.toml-reads` verifying `livery.piece.*` audit emission) so scoped pytest sessions continue loading zero `livery.workshop` modules.
+- **2027-01-01:** A stored result must match in every job that works on the same checkout, so nothing in its identity comes from what one job installed. CI selected 251 Ubuntu test files (1,272 s) for a pull request of two Rust lines, and one of them (5 s) had a real reason. Three causes, each now pinned by a test:
+  - A host tool's answer (`git`) was compared although the job that plans the tests installs no tool and has no answer. It is compared only by a job that has one (155 files with `git` alone, 454 s).
+  - A test that looked at `.toolroom/state.cbor` recorded it as an input. The recorder leaves `.toolroom/` out (41 files, 415 s).
+  - The fallback fingerprint of an item without a complete record named the installed distributions: 114 in a test job, 132 in the plan. It names what `uv.lock` pins for the package and for the workspace root, and an installed distribution only where it differs from the lock (19 files, 282 s).
 
 ## Open
 
