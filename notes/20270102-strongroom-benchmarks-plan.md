@@ -86,7 +86,25 @@ for phase 5.
 | Read the tool index over HTTP | 692 ms | 1426 ms | 2.06 | 11.6 MB | 10.3 MB |
 | Save 5,000 proof records, 50 at a time | 5637 ms | 5963 ms | 1.06 | 35.1 MB | 22.9 MB |
 | Look up 5,000 proof records | 1599 ms | 320 ms | 0.20 | 28.9 MB | 8.2 MB |
-| Delete half of them and clean up | 2161 ms | 1330 ms | 0.62 | 114.9 MB | 128.5 MB |
+| Delete half of them and clean up | 210 ms | 239 ms | 1.14 | 24.7 MB | 26.7 MB |
+
+- **Results on Linux** (the same machine in a container, `aarch64`, ext4, median of ten
+  runs; the compiler has 153 files and 505 MB there):
+
+| Event | Python | Rust | Rust / Python | Memory, Python | Memory, Rust |
+|---|---|---|---|---|---|
+| Save the Rust compiler in a new store | 770 ms | 1577 ms | 2.05 | 7.6 MB | 6.7 MB |
+| Place it in a new folder | 68 ms | 142 ms | 2.07 | 6.5 MB | 6.7 MB |
+| Check the folder that has it | 205 ms | 1135 ms | 5.54 | 7.4 MB | 5.5 MB |
+| Read the tool index over HTTP | 162 ms | 317 ms | 1.95 | 11.7 MB | 11.1 MB |
+| Save 5,000 proof records, 50 at a time | 3420 ms | 1912 ms | 0.56 | 32.4 MB | 16.7 MB |
+| Look up 5,000 proof records | 1749 ms | 221 ms | 0.13 | 28.3 MB | 9.0 MB |
+| Delete half of them and clean up | 210 ms | 146 ms | 0.70 | 23.0 MB | 21.8 MB |
+
+- The clean-up passes `live_digests` of the sweep to the compaction. With
+  `kept_digests`, which also has the dead records that share a pack with a live one, the
+  store keeps 15.3 MB instead of 1.3 MB and the clean-up takes ten times as long.
+  `_sweep_and_compact` in `_local_strongroom.py` passes `kept_digests`.
 
 - **Causes, each found with a profiler.** The last column is from a trial copy of the
   crate, without Python. Nothing in the crate is changed yet.
@@ -101,6 +119,8 @@ for phase 5.
 
 - The Rust strongroom refuses to save a folder that the Python one has placed, because
   the marker file has another form. Our tools need new stores and folders at the switch.
+- On Windows the Rust strongroom records the path of a placed folder in its long form,
+  `\\?\D:\...`. Code that compares `ViewRecord.at` with a path as text finds nothing.
 
 ### Phase 2: the crate's benchmarks
 

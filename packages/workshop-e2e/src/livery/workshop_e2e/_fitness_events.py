@@ -221,10 +221,11 @@ class PythonSide:
             store,
             namespaces=[Namespace(_NAMESPACE, mutation="volatile", history="none")],
         )
-        kept = sweep(opened.engine, opened.ref_engine, grace_ns=0).kept_digests
+        # `kept_digests` also has what shares a pack with a live object.
+        live = sweep(opened.engine, opened.ref_engine, grace_ns=0).live_digests
         compact(
             opened.engine,
-            live_digests=set(kept),
+            live_digests=set(live),
             grace_ns=0,
             train_dict=True,
             auto_delta=True,
@@ -256,8 +257,8 @@ class RustSide:
         from livery.strongroom_rust import Store
 
         with Store.open(store) as opened:
-            known = any(record.at == str(at) for record in opened.views())
-            return known and opened.open_view(at).status().is_clean
+            # Opening refuses a folder that does not belong to this store.
+            return opened.open_view(at).status().is_clean
 
     def publish(self, store: Path, documents: Sequence[bytes]) -> list[str]:
         """Save *documents* in a new store that a web server can serve."""
@@ -339,8 +340,8 @@ class RustSide:
     def clean(self, store: Path) -> None:
         """Delete what no ref needs, and pack the rest again."""
         with self._open(store) as opened:
-            kept = opened.sweep().kept_digests
-            opened.compact(live_digests=kept, train_dict=True, auto_delta=True)
+            live = opened.sweep().live_digests
+            opened.compact(live_digests=live, train_dict=True, auto_delta=True)
 
 
 SIDES: Mapping[str, Callable[[], Side]] = {"python": PythonSide, "rust": RustSide}
