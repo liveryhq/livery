@@ -73,7 +73,7 @@ def _make_maturin_member(
         else ""
     )
     (pkg_dir / "pyproject.toml").write_text(
-        '[build-system]\nrequires = ["maturin>=1.8,<2"]\nbuild-backend = "maturin"\n'
+        '[build-system]\nrequires = ["maturin>=1.10,<2"]\nbuild-backend = "maturin"\n'
         f'[project]\nname = "{name}"\nversion = "0.2.0"\n'
         f'requires-python = "{requires_python}"\n'
         f'[tool.maturin]\nmodule-name = "{module_name}"\n{feat_line}',
@@ -197,7 +197,8 @@ def test_maturin_module_preset_creates_pep420_two_crate_shape(
     assert (dest / "src" / "livery" / "demo" / "__init__.py").is_file()
     assert (dest / "src" / "livery" / "demo" / "_native.pyi").is_file()
     pyproject = tomllib.loads((dest / "pyproject.toml").read_text("utf-8"))
-    assert pyproject["build-system"]["requires"] == ["maturin>=1.8,<2"]
+    assert pyproject["build-system"]["requires"] == ["maturin>=1.10,<2"]
+    assert pyproject["tool"]["maturin"]["editable-profile"] == "dev"
     assert pyproject["build-system"]["build-backend"] == "maturin"
     assert pyproject["tool"]["maturin"]["module-name"] == "livery.demo._native"
     assert pyproject["tool"]["uv"]["cache-keys"] == [

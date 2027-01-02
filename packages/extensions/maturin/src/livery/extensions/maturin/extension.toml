@@ -75,7 +75,7 @@ version-files = "livery.extensions.maturin._stamp:version_files"
 "package.identity" = "livery.extensions.maturin._ci:package_identity"
 
 [queries."python.dev-group"]
-value = ["maturin>=1.8,<2", "mypy>=1.14"]
+value = ["maturin>=1.10,<2", "mypy>=1.14"]
 
 [phases.sync.maturin]
 main = "livery.extensions.maturin._editable:sync_cache_keys"
