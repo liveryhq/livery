@@ -9,3 +9,12 @@ publish = false
 
 [tests]
 selection = "on"
+
+# What a call from Python to Rust costs. It runs against a wheel built for
+# release, because the module in the environment is built for tests.
+[[benchmarks.programs]]
+name = "calls"
+command = [
+    "uv", "run", "--isolated", "--no-project", "--with", ".",
+    "python", "benches/calls.py",
+]

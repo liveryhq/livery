@@ -107,7 +107,7 @@ for phase 5.
   `_sweep_and_compact` in `_local_strongroom.py` passes `kept_digests`.
 
 - **Causes, each found with a profiler.** The last column is from a trial copy of the
-  crate, without Python. Nothing in the crate is changed yet.
+  crate, without Python. Phase 4 says what is fixed.
 
 | Cause | Where | Slow event | With a trial fix |
 |---|---|---|---|
@@ -180,7 +180,7 @@ for phase 5.
 | Peak memory to compact 50,000 objects | 68 MiB |
 
 - **What looks wrong, beside the causes of phase 1.** Each cause was found with a
-  profiler or by counting. Nothing in the crate is changed yet.
+  profiler or by counting. Phase 4 says what is fixed.
 
 | Result | Cause |
 |---|---|
@@ -194,7 +194,8 @@ for phase 5.
 
 ### Phase 3: the benchmark extensions and CI
 
-- Status: pending
+- Status: active. Two pull requests: `fm bench` with both extensions, which is done, then
+  CI, the history and Windows.
 - Depends on: phase 2
 - Deliverables:
   - Two extensions, split like `coverage` and `nextest`, so that another language can
@@ -208,9 +209,9 @@ for phase 5.
   - A short set in `packages/python/strongroom` that measures the cost of calling Rust
     from Python: many small reads, a large read, and a listing. It is the second tool
     that hands over results in the shared form.
-  - `cargo-criterion` as a toolroom tool. Its JSON output is the one that Criterion
-    documents for other programs; the files Criterion writes by itself are private and
-    change without notice.
+  - The numbers come from the files that Criterion saves. Criterion calls them private,
+    but their form is the same in 0.3.6, 0.5.1 and 0.8.2, and `Cargo.lock` fixes the
+    version. A file with another form stops the run.
   - `fm bench <package> --base=<commit>` measures two commits on one machine and says
     which benchmarks changed.
   - A CI workflow started by hand, for one package, on Linux, macOS or Windows. Nothing
@@ -223,7 +224,7 @@ for phase 5.
 - **Acceptance:**
   - One CI run per operating system for `packages/rust/strongroom` finishes green, and
     its rows are on the ref.
-  - `fm bench packages/rust/strongroom --base=<commit with an added delay>` reports the
+  - `fm bench packages/rust/strongroom --base=<commit without an added delay>` reports the
     change. A run against the same commit reports none.
   - `fm test packages/extensions/benchmarks packages/extensions/criterion` passes,
     including a benchmark that crashes, output that cannot be read, and a second,
@@ -231,10 +232,52 @@ for phase 5.
 
 ### Phase 4: fix what was found
 
-- Status: pending
-- Depends on: phases 1 and 3
-- Deliverables: one pull request per regression Willem picks, each with the numbers
-  before and after.
+- Status: active. The fixes below are on `main`. The tool index and the Windows numbers
+  are open.
+- Depends on: phase 1. The Windows numbers need phase 3.
+- Deliverables: each cause of phases 1 and 2 is fixed in the crate, and the comparison is
+  measured again.
+- **Fixed:**
+  - `sha2` 0.11 hashes with the instructions of ARM processors.
+  - Placing a folder flushes nothing. The files can be placed again from the store.
+  - Making a placed folder read-only leaves files alone that are read-only already, and
+    how long a new file stays in doubt depends on how exact its time is. A check reads
+    only changed files.
+  - The stat cache and the list of a writer's objects are not flushed.
+  - Bytes that are written to the store are hashed once.
+  - The small files of a folder are fetched together: 8 requests for 201 files, where it
+    was 216.
+  - A look-up asks the operating system less often whether the index changed.
+- **The comparison on this Mac again** (median of ten runs, commit `8751d7b826`):
+
+| Event | Python | Rust | Rust / Python | Memory, Python | Memory, Rust |
+|---|---|---|---|---|---|
+| Save the Rust compiler in a new store | 1701 ms | 1036 ms | 0.61 | 10.4 MB | 7.4 MB |
+| Place it in a new folder | 60 ms | 34 ms | 0.57 | 6.5 MB | 5.9 MB |
+| Check the folder that has it | 42 ms | 5 ms | 0.11 | 5.2 MB | 3.4 MB |
+| Read the tool index over HTTP | 661 ms | 1636 ms | 2.47 | 11.4 MB | 10.3 MB |
+| Save 5,000 proof records, 50 at a time | 5606 ms | 4187 ms | 0.75 | 35.2 MB | 23.2 MB |
+| Look up 5,000 proof records | 1597 ms | 258 ms | 0.16 | 29.0 MB | 8.4 MB |
+| Delete half of them and clean up | 220 ms | 225 ms | 1.02 | 24.7 MB | 26.8 MB |
+
+- **And on Linux** (the same container as in phase 1):
+
+| Event | Python | Rust | Rust / Python | Memory, Python | Memory, Rust |
+|---|---|---|---|---|---|
+| Save the Rust compiler in a new store | 716 ms | 652 ms | 0.91 | 7.7 MB | 6.5 MB |
+| Place it in a new folder | 68 ms | 12 ms | 0.18 | 6.5 MB | 6.7 MB |
+| Check the folder that has it | 206 ms | 177 ms | 0.86 | 7.4 MB | 5.6 MB |
+| Read the tool index over HTTP | 167 ms | 308 ms | 1.84 | 11.7 MB | 11.0 MB |
+| Save 5,000 proof records, 50 at a time | 3555 ms | 1330 ms | 0.37 | 32.4 MB | 16.7 MB |
+| Look up 5,000 proof records | 1719 ms | 186 ms | 0.11 | 28.3 MB | 9.2 MB |
+| Delete half of them and clean up | 211 ms | 122 ms | 0.58 | 23.1 MB | 21.9 MB |
+
+- **Open: the tool index.** The event fetches 70 separate documents, one after the other.
+  Each is saved with its own pack, its own index file and its own entry in the store's
+  index, and each of these is flushed.
+- **Known limits:** on Linux a placed file that is a hard link gets a new change time when
+  another link to it is made or removed, so a check reads it again. A placed file that a
+  power loss damaged is not reported by a check that trusts the recorded details.
 - **Acceptance:** Willem reads the report for macOS, Linux and Windows and says that the
   wrapper can be published and our tools can move.
 
@@ -266,6 +309,12 @@ for phase 5.
   as they are for coverage and proofs. `benchmarks` has the shared part, and one
   extension per benchmark tool feeds it, `criterion` first.
 - 2027-01-02: #2622 is part of the Windows measurements.
+- 2027-01-02: `cargo-criterion` is not used. Its last release is from 2021, it has no
+  programs to download for our platforms from its authors, and it only translates what
+  Criterion saves anyway. `cargo bench` runs the benchmarks.
+- 2027-01-02: phase 3 is two pull requests, because more would cost more than they give.
+- 2027-01-02: a package can list a plain program as a benchmark. The program writes its
+  results to a file in the shared form. Calls from Python to Rust are measured this way.
 - 2027-01-02: the short set for calling Rust from Python moves from phase 2 to phase 3.
   It needs the shared form for results, which phase 3 makes.
 

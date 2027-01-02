@@ -1,0 +1,39 @@
+[build-system]
+requires = ["uv_build>=0.11,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "livery-extensions-benchmarks"
+version = "0.1.0"
+description = "Benchmarks for the livery workshop: fm bench measures one package, whatever benchmark tool it uses, and compares two commits."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.11"
+authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = [
+    "livery-footman>=0.67.4,<0.68.0a0",
+    "livery-git>=0.7.5,<0.8.0a0",
+    "livery-workshop-sdk>=0.1.0,<0.2.0a0",
+]
+
+[project.optional-dependencies]
+test = ["livery-workshop>=0.25.0,<0.26.0a0"]
+
+[project.urls]
+Repository = "https://github.com/liveryhq/livery"
+
+[project.entry-points."footman.tasks"]
+"livery.extensions.benchmarks" = "livery.extensions.benchmarks._tasks"
+
+[project.entry-points."workshop.extensions"]
+benchmarks = "livery.extensions.benchmarks"
+
+[tool.uv.build-backend]
+module-name = "livery.extensions.benchmarks"

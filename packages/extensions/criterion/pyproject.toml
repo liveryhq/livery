@@ -1,0 +1,37 @@
+[build-system]
+requires = ["uv_build>=0.11,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "livery-extensions-criterion"
+version = "0.1.0"
+description = "Criterion benchmarks for the livery workshop: fm bench runs a Rust crate's benchmarks with cargo."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.11"
+authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = [
+    "livery-extensions-benchmarks",
+    "livery-extensions-rust>=0.3.0,<0.4.0a0",
+    "livery-workshop-sdk>=0.1.0,<0.2.0a0",
+]
+
+[project.optional-dependencies]
+test = ["livery-workshop>=0.25.0,<0.26.0a0"]
+
+[project.urls]
+Repository = "https://github.com/liveryhq/livery"
+
+[project.entry-points."workshop.extensions"]
+criterion = "livery.extensions.criterion"
+
+[tool.uv.build-backend]
+module-name = "livery.extensions.criterion"
+namespace = true

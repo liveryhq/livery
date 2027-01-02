@@ -49,6 +49,8 @@ unsafe impl GlobalAlloc for Counting {
 static GLOBAL: Counting = Counting;
 
 /// Run `work` and print one line: its name, peak memory, number of allocations and time.
+///
+/// The memory and the allocations also go to the file that `fm bench` names.
 fn measure<T>(name: &str, work: impl FnOnce() -> T) -> T {
     let before = LIVE.load(Ordering::SeqCst);
     PEAK.store(before, Ordering::SeqCst);
@@ -58,6 +60,19 @@ fn measure<T>(name: &str, work: impl FnOnce() -> T) -> T {
     let time = started.elapsed();
     let peak = PEAK.load(Ordering::SeqCst) - before;
     let calls = CALLS.load(Ordering::SeqCst) - calls;
+    if let Some(at) = std::env::var_os("WORKSHOP_BENCH_RESULTS") {
+        let mut file = fs::File::options()
+            .append(true)
+            .create(true)
+            .open(at)
+            .unwrap();
+        for (metric, unit, value) in [("memory", "bytes", peak), ("allocations", "count", calls)] {
+            let row = serde_json::json!({
+                "name": name, "metric": metric, "unit": unit, "value": value
+            });
+            writeln!(file, "{row}").unwrap();
+        }
+    }
     println!(
         "{name:<44} {:>10.2} MiB {calls:>10} allocations {:>10.1} ms",
         peak as f64 / MIB as f64,

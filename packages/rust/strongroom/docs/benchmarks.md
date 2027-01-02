@@ -4,17 +4,18 @@
 before and after a change that is meant to make something faster, or that might make
 something slower. The benchmarks only report. No number makes them fail.
 
-`fm shell` opens a shell that has the workspace's Rust tools. In it:
-
 ```sh
 # Everything. This takes about ten minutes.
-cargo bench -p livery-strongroom
+fm bench packages/rust/strongroom
 
 # One area, and in it only the results whose name has "place-folder".
-cargo bench -p livery-strongroom --bench folders -- place-folder
+fm bench packages/rust/strongroom --part=folders --only=place-folder
 
 # A rough answer in about three minutes.
-cargo bench -p livery-strongroom -- --quick
+fm bench packages/rust/strongroom --quick
+
+# What the working tree changes, compared with main.
+fm bench packages/rust/strongroom --base=main --part=folders
 ```
 
 | Name | What it measures |
@@ -29,8 +30,7 @@ cargo bench -p livery-strongroom -- --quick
 | `parallel` | 1 to 16 threads, and 1 to 16 programs, on one store |
 | `memory` | The peak memory and the number of allocations of 17 larger pieces of work |
 
-To compare two commits, run the first with `-- --save-baseline before`, and the second
-with `-- --baseline before`. `memory` has no such comparison.
+`cargo bench -p livery-strongroom` runs them too, in the shell that `fm shell` opens.
 
 The stores and folders are in the temporary folder of the system. Set
 `STRONGROOM_BENCH_DIR` to a folder on another disk to measure that disk. Most benchmarks
