@@ -8,6 +8,8 @@ from livery import git
 from livery.footman import doc, group
 from livery.workshop_e2e._e2e import _WORKSHOP_TESTS
 from livery.workshop_e2e._e2e import e2e as _e2e_impl
+from livery.workshop_e2e._fitness import DEFAULT_RUNS
+from livery.workshop_e2e._fitness import ci_fitness as _fitness_impl
 from livery.workshop_e2e._scale import DEFAULT_COUNTS
 from livery.workshop_e2e._scale import ci_scale as _scale_impl
 
@@ -66,3 +68,21 @@ def ci_scale(
 ) -> None:
     """Time sync, drift.check and check over a generated workspace."""
     _scale_impl(python=python, cpp=cpp, nanobind=nanobind, keep=keep)
+
+
+@ci.task(name="fitness")
+def ci_fitness(
+    runs: Annotated[int, doc("how often each event is counted, per side")] = (
+        DEFAULT_RUNS
+    ),
+    event: Annotated[str, doc("measure this event alone")] = "",
+    folder: Annotated[
+        str, doc("the folder to save and place; the Rust toolchain when empty")
+    ] = "",
+    at: Annotated[
+        str, doc("measure on the disk of this folder; the temporary one when empty")
+    ] = "",
+    json_to: Annotated[str, doc("also write every measurement to this file")] = "",
+) -> None:
+    """Compare the Rust strongroom with the pure Python one, by whole events."""
+    _fitness_impl(runs=runs, event=event, folder=folder, at=at, json_to=json_to)
