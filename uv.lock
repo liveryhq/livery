@@ -54,6 +54,7 @@ members = [
     "livery-lodge",
     "livery-os",
     "livery-strongroom",
+    "livery-strongroom-rust",
     "livery-toolroom",
     "livery-toolroom-registry",
     "livery-tools",
@@ -1181,6 +1182,7 @@ dev = [
     { name = "livery-lodge", extra = ["test"] },
     { name = "livery-os" },
     { name = "livery-strongroom" },
+    { name = "livery-strongroom-rust" },
     { name = "livery-toolroom", extra = ["test"] },
     { name = "livery-toolroom-registry", extra = ["test"] },
     { name = "livery-tools", extra = ["test"] },
@@ -1247,6 +1249,7 @@ dev = [
     { name = "livery-lodge", extras = ["test"], editable = "packages/lodge" },
     { name = "livery-os", editable = "packages/python/os" },
     { name = "livery-strongroom", editable = "packages/strongroom" },
+    { name = "livery-strongroom-rust", editable = "packages/python/strongroom" },
     { name = "livery-toolroom", extras = ["test"], editable = "packages/toolroom" },
     { name = "livery-toolroom-registry", extras = ["test"], editable = "packages/toolroom-registry" },
     { name = "livery-tools", extras = ["test"], editable = "packages/tools" },
@@ -2622,6 +2625,11 @@ requires-dist = [
     { name = "blake3", marker = "extra == 'blake3'", specifier = ">=1.0" },
 ]
 provides-extras = ["blake3"]
+
+[[package]]
+name = "livery-strongroom-rust"
+version = "0.1.0"
+source = { editable = "packages/python/strongroom" }
 
 [[package]]
 name = "livery-toolroom"

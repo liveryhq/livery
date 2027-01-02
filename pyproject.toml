@@ -71,6 +71,7 @@ members = [
     "packages/git",
     "packages/lodge",
     "packages/python/os",
+    "packages/python/strongroom",
     "packages/strongroom",
     "packages/toolroom",
     "packages/toolroom-registry",
@@ -124,6 +125,7 @@ livery-forge = { workspace = true }
 livery-git = { workspace = true }
 livery-lodge = { workspace = true }
 livery-os = { workspace = true }
+livery-strongroom-rust = { workspace = true }
 livery-strongroom = { workspace = true }
 livery-toolroom = { workspace = true }
 livery-toolroom-registry = { workspace = true }
@@ -190,6 +192,7 @@ dev = [
     "livery-git[test]",
     "livery-lodge[test]",
     "livery-os",
+    "livery-strongroom-rust",
     "livery-strongroom",
     "livery-toolroom[test]",
     "livery-toolroom-registry[test]",
