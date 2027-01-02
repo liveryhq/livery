@@ -9,9 +9,12 @@
   - Staged buffers and temp files remain private to the `WriteBatch` until
     `commit()` or `commit_refs()`; dropping or calling `abort(self)` on an
     uncommitted batch cleans up its staging with zero cross-batch side effects.
-  - On commit, `.roots` flushes durably before sealing, and the objects staged for
-    packs go in one or more immutable `.pack`/`.idx` files split at
-    `policy.pack_target` (`64 MiB`).
+  - On commit, all recorded objects are in `.roots` before the batch takes the seal
+    lock. The file is not flushed to the disk, because a batch does not survive a
+    power loss. The lease is flushed, because a sweep refuses to run while there is
+    one that it cannot read.
+  - The objects staged for packs go in one or more immutable `.pack`/`.idx` files
+    split at `policy.pack_target` (`64 MiB`).
   - A batch compresses an object for a pack when it stages it, and keeps at most
     `policy.pack_target` of those payloads in memory. Before it goes over that, it
     writes them to a pack file in `index/writers/`. The commit moves these files
