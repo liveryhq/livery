@@ -1297,6 +1297,18 @@ fn seal_readonly_and_remove_sealed_all_preserve_hardlinks_and_clean_trees() {
     fs::write(&standalone, b"sealed-data").unwrap();
     seal_readonly(&standalone).unwrap();
     assert!(fs::metadata(&standalone).unwrap().permissions().readonly());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let changed = || {
+            let meta = fs::metadata(&standalone).unwrap();
+            (meta.ctime(), meta.ctime_nsec())
+        };
+        let before = changed();
+        thread::sleep(Duration::from_millis(20));
+        seal_readonly(&standalone).unwrap();
+        assert_eq!(changed(), before, "sealing a sealed file must not touch it");
+    }
     // Sealing an already-sealed file is idempotent.
     seal_readonly(&standalone).unwrap();
     remove_sealed_all(&standalone).unwrap();

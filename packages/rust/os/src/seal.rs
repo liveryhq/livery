@@ -39,6 +39,8 @@ pub(crate) const fn unsealed_posix_dir_mode(current_mode: u32) -> u32 {
 
 /// Recursively seal `path` read-only without following symlinks.
 ///
+/// What is sealed already is left alone, so its change time stays as it was.
+///
 /// Regular files become `0o444` (or `0o555` if executable) on POSIX and read-only on
 /// Windows. Directories are sealed bottom-up (children before parents) to `0o555` on
 /// POSIX and read-only on Windows. Symlinks are skipped untouched.
@@ -84,7 +86,11 @@ pub fn seal_readonly(path: impl AsRef<Path>) -> Result<()> {
 #[cfg(unix)]
 fn seal_file(path: &Path, meta: &fs::Metadata) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = sealed_posix_file_mode(meta.permissions().mode());
+    let current = meta.permissions().mode();
+    let mode = sealed_posix_file_mode(current);
+    if current & 0o7777 == mode {
+        return Ok(());
+    }
     map_io(
         fs::set_permissions(path, fs::Permissions::from_mode(mode)),
         "seal_file",
@@ -105,6 +111,10 @@ fn seal_file(path: &Path, meta: &fs::Metadata) -> Result<()> {
 #[cfg(unix)]
 fn seal_dir(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    let meta = map_io(fs::symlink_metadata(path), "seal_dir::lstat", path)?;
+    if meta.permissions().mode() & 0o7777 == 0o555 {
+        return Ok(());
+    }
     map_io(
         fs::set_permissions(path, fs::Permissions::from_mode(0o555)),
         "seal_dir",

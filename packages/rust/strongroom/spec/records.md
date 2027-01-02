@@ -31,7 +31,9 @@ text timestamps):
 - Stat cache (`index/stat/<sha256(resolved_at)>.cbor`): `{synced_at_ns: uint,
   entries: {rel_path: [size, mtime_ns, ctime_ns, ino, digest, flags]}}` (`bit 0`
   executable, `bit 1` `SRR1` chunked). A cache hit requires
-  `max(mtime_ns, ctime_ns) + 2 s < synced_at_ns` for the file on disk, plus
+  `max(mtime_ns, ctime_ns) + step < synced_at_ns` for the file on disk, where
+  `step` is 2 s when one of the two is in whole seconds, else 10 ms when one is
+  in whole hundredths of a second, else 0. It also requires a
   matching size, exec bit, `mtime_ns`, and `(ctime_ns, ino)` when `ino != 0`.
 
 ## Unknown keys

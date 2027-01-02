@@ -124,11 +124,15 @@ a zero-copy `TreeRef<'a>` / `ProllyNodeRef<'a>` cursor over the view's base tree
   system may round its timestamps down or have a clock of its own. `collect()`
   and `View::update()` take it before they walk the directory. `Store::view()`
   takes it after the last write and before the view is published, when nobody
-  else can have edited a file. It is `0`, which proves nothing, when no file can
-  be created.
+  else can have edited a file. It waits there for the next step of the clock, for
+  at most 20 ms, when more than 16 MiB of files were placed in the current one.
+  It is `0`, which proves nothing, when no file can be created.
 - An entry proves a file unchanged only when its `mtime_ns` and `ctime_ns` are
-  both more than 2 s older than `synced_at_ns`. Any younger file is hashed again,
-  because a second edit inside one timestamp step changes no timestamp.
+  both older than `synced_at_ns`. Every other file is hashed again, because a
+  second edit inside one timestamp step changes no timestamp. A timestamp in
+  whole seconds can come from a file system that counts in steps of 1 s or 2 s,
+  and must be more than 2 s older. One in whole hundredths of a second must be
+  more than 10 ms older.
   `View::update()` keeps only entries of files it found unchanged in the same
   call. `View::status()` never mutates the store.
 - `KIND_CONFLICT` checkout writes deterministic `diff3` text markers,
