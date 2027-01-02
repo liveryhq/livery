@@ -1,0 +1,1 @@
+{"branch": "fix-github-app-narrowing-and-canary", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "50743022007", "schema": 1, "sha": "dcad73358b693e0d2149f0015753a579d59545a5", "tree": "1b14e8138509fc5068ae15978dae9a33c42186ed", "when": "2026-12-21T06:40:50.146310+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-desk-check-branch-narrowing", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52201371085", "schema": 1, "sha": "bbefc33cf64a98a0e0fe6661c7e4f55bf02f4c4c", "tree": "ab53c06f6dc24a93f788da5040d0e0dd51e3003e", "when": "2026-12-28T01:32:23.195365+00:00"}

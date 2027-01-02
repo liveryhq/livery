@@ -1,0 +1,1 @@
+{"branch": "feat-footman-fail-fast-and-kill-zero-lint", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50226482581", "schema": 1, "sha": "881e9466b33362ebdde5aa5f028f1c3a82cfae8b", "tree": "8629a88bae83df328b2d7189c8d5c9889b10db74", "when": "2026-12-18T05:02:20.169524+00:00"}

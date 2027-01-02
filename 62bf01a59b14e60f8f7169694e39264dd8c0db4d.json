@@ -1,0 +1,1 @@
+{"branch": "fix-skip-tools-native-sync", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52155268078", "schema": 1, "sha": "3f7847123f32fc1a2e53029e4144ca8a187914ed", "tree": "62bf01a59b14e60f8f7169694e39264dd8c0db4d", "when": "2026-12-27T19:02:52.979938+00:00"}

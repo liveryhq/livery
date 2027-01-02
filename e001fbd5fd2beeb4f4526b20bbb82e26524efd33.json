@@ -1,0 +1,1 @@
+{"branch": "feat-manylinux-2-28-and-macos-desk-wheels", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52771203337", "schema": 1, "sha": "66f9ea06a82139486bf3a73800fbbf63e6d9a55b", "tree": "e001fbd5fd2beeb4f4526b20bbb82e26524efd33", "when": "2026-12-30T14:52:07.098448+00:00"}

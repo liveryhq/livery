@@ -1,0 +1,1 @@
+{"branch": "feat-observatory-url-hash-state", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51882197336", "schema": 1, "sha": "bbfe29bc4485dcc495055b6f926058ea45515e44", "tree": "2b7e31ac0962c37b88e02c570085f32fa596d6bb", "when": "2026-12-26T02:17:08.563753+00:00"}

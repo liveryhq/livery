@@ -1,0 +1,1 @@
+{"branch": "feat-2591-the-nightly-e2e-run-drops-a-source-direc", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53121512337", "schema": 1, "sha": "5967ee58b1b6b72ab0a0a894a4d285b26b3aadf3", "tree": "f7f34cc40064e36bbd6e54af11d0138e7c7af28e", "when": "2027-01-01T10:19:14.931557+00:00"}

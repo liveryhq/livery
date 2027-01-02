@@ -1,0 +1,1 @@
+{"branch": "fix-2217-fix-isolated-wheel-test-monkeypatch-leak", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49583818121", "schema": 1, "sha": "925eab47d836a3a98ab00baf66079491f57098f8", "tree": "9abacb645c272980100e3a2a2de6c55cfe03e437", "when": "2026-12-15T16:56:47.978049+00:00"}

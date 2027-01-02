@@ -1,0 +1,1 @@
+{"branch": "chore-toolroom-keys-v1", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50130623832", "schema": 1, "sha": "ae2d9a3c3c4e1e74106a5f164b8850507326186e", "tree": "dd8ba72701db8f54a38403ca4a54ee4764576502", "when": "2026-12-17T19:01:44.096961+00:00"}

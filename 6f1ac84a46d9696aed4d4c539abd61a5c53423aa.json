@@ -1,0 +1,1 @@
+{"branch": "feat-rust-architecture-and-pipeline", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52450449949", "schema": 1, "sha": "3ea2d0286759d05bd34914dc0f24f6399649935d", "tree": "6f1ac84a46d9696aed4d4c539abd61a5c53423aa", "when": "2026-12-29T04:52:34.085611+00:00"}

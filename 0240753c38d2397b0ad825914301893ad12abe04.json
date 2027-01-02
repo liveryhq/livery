@@ -1,0 +1,1 @@
+{"branch": "docs-livery-os-and-strongroom-freeze-plan", "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52468053603", "schema": 1, "sha": "c1c47cf6f69ef5aa0c215f18bf65583da83ea366", "tree": "0240753c38d2397b0ad825914301893ad12abe04", "when": "2026-12-29T06:54:37.868828+00:00"}

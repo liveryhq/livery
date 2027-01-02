@@ -1,0 +1,1 @@
+{"branch": "feat-strongroom-cddl-rust", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53201766246", "schema": 1, "sha": "d9413ab6f90f84fbf733233b813b5109c2880d2c", "tree": "57d689b7b436b2331034ba8eedafcca790b050df", "when": "2027-01-01T22:15:13.253515+00:00"}

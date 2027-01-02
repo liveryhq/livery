@@ -1,0 +1,1 @@
+{"branch": "refactor-strongroom-public-api", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53211008251", "schema": 1, "sha": "f7ed5060f8b4fbd20eea918224f0392708417e98", "tree": "98194e21998d026bce91b4412654df7c59bd4a95", "when": "2027-01-01T22:49:54.495702+00:00"}

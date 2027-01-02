@@ -1,0 +1,1 @@
+{"branch": "refactor-move-pyo3-cov-filter-to-maturin", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52742570197", "schema": 1, "sha": "ef73617df9e152a0e495719258e3e412a551dd1c", "tree": "7c029e3cbac518b3c7684263fa1ec91ee6e1e9c1", "when": "2026-12-30T12:04:38.258018+00:00"}

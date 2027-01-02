@@ -1,0 +1,1 @@
+{"branch": "fix-strongroom-place-without-flush", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53270968920", "schema": 1, "sha": "bfd86132605f6558e75b617f0db305f5ed5b666e", "tree": "50fce37199c0c9659888f5fa2e14df78cb0c314a", "when": "2027-01-02T08:28:15.919828+00:00"}

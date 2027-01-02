@@ -1,0 +1,1 @@
+{"branch": "feat-bench", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53281385087", "schema": 1, "sha": "ee32518fd78faf742aef11c93bbad4514363bfe5", "tree": "944bad58132c45e549cc65190957cdf43957e675", "when": "2027-01-02T10:05:43.750074+00:00"}

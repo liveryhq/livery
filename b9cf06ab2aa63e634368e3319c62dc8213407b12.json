@@ -1,0 +1,1 @@
+{"branch": "feat-release-wheel-gate-and-merge-reexec", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52493047633", "schema": 1, "sha": "c92dc01700ec5a3243f2bfffb92f2306d80962f0", "tree": "b9cf06ab2aa63e634368e3319c62dc8213407b12", "when": "2026-12-29T09:52:40.381218+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-stage1-r2-deploys-and-docs-polish", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50267170651", "schema": 1, "sha": "94fe2bdca11c11a7d9c7a4c1b695551004fdf38d", "tree": "df762900712865766a3eafda011b9854ca156ecd", "when": "2026-12-18T09:56:19.834885+00:00"}

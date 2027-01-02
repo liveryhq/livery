@@ -1,0 +1,1 @@
+{"branch": "feat-2576-coverage-union-refuses-a-pull-request-th", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53120413595", "schema": 1, "sha": "f8d30e2837716cb63fc5556183a67e05c894b051", "tree": "007ae6d8b3b3e26dfc507f7418c9f472508f912f", "when": "2027-01-01T10:04:13.708041+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-piecewise-toml-and-hermetic-cbor", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53025573797", "schema": 1, "sha": "ff989388acac7a46a3db934d473c3f66e060dbdd", "tree": "95cab41bc848ee71830312b8d39765e437f1a4d5", "when": "2026-12-31T19:52:28.504520+00:00"}

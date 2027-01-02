@@ -1,0 +1,1 @@
+{"branch": "feat-2544-retire-cibuildwheel-across-maturin-sciki", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53132920416", "schema": 1, "sha": "0150e321bbf5a93f7402bc6b8acee90babcd2ad0", "tree": "855ed6ef081cee359e52d226f4915e76c0747cb8", "when": "2027-01-01T12:14:04.376640+00:00"}

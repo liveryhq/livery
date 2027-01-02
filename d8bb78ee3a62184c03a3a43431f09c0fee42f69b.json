@@ -1,0 +1,1 @@
+{"branch": "chore-toolroom-release-and-examples", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52722018985", "schema": 1, "sha": "ebfe88c072bb8c517b626797e128f54a95f11aa1", "tree": "d8bb78ee3a62184c03a3a43431f09c0fee42f69b", "when": "2026-12-30T09:51:16.595500+00:00"}

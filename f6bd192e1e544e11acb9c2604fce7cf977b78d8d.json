@@ -1,0 +1,1 @@
+{"branch": "fix-canary-ci-fix-and-doctor-grants", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49797214841", "schema": 1, "sha": "1975f7a4f96cfd7ab20fe3586f20053c90e67b8f", "tree": "f6bd192e1e544e11acb9c2604fce7cf977b78d8d", "when": "2026-12-16T12:45:52.639554+00:00"}

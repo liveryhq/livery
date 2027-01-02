@@ -1,0 +1,1 @@
+{"branch": "feat-cmake-first-libraries", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48784446249", "schema": 1, "sha": "b9c4e952f5d1138e1d6d359d5ea349e797967336", "tree": "fdd66bbfd50e254eb39d29522293f7c91da6f4c0", "when": "2026-12-11T12:58:25.876648+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "fix-strongroom-trust-placed-files", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53271402629", "schema": 1, "sha": "8257b4fd8bd8557206d6e062a1be27d30a4bb9b5", "tree": "26206d710f58adcc67e5283b3f919c88712593f2", "when": "2027-01-02T08:35:22.944002+00:00"}

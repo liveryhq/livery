@@ -1,0 +1,1 @@
+{"branch": "docs-review-and-plan-notes", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52781151556", "schema": 1, "sha": "a29a4b6b37730bb4e49d3fb331967db238c55c12", "tree": "a40138804972a085aa0eb6eb08832e82bb4f1fc4", "when": "2026-12-30T15:37:23.138246+00:00"}

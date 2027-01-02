@@ -1,0 +1,1 @@
+{"branch": "fix-faster-native-test-builds", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53246308255", "schema": 1, "sha": "cf5218f457d2306b3a9b9357bbeaad0922ef1c09", "tree": "e845f5309af20e49ddf50b191011086075c4b5c8", "when": "2027-01-02T04:26:53.773419+00:00"}

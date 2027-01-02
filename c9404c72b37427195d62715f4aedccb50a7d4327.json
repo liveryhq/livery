@@ -1,0 +1,1 @@
+{"branch": "fix-strongroom-review-hardening", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52657121162", "schema": 1, "sha": "4cda49012563993b51de90bc34f8499112b85b7c", "tree": "c9404c72b37427195d62715f4aedccb50a7d4327", "when": "2026-12-30T02:01:49.823669+00:00"}

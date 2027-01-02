@@ -1,0 +1,1 @@
+{"branch": "feat-toolroom-host-abi-taxonomy", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52501531609", "schema": 1, "sha": "a3d592d06ac90c58353ed26d96ea5252ae3f4681", "tree": "763013914482236f4bd4fd45e7a8b77b8d43de41", "when": "2026-12-29T10:56:12.459482+00:00"}

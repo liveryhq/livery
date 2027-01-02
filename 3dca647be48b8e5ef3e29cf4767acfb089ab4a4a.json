@@ -1,0 +1,1 @@
+{"branch": "fix-astro-step-inputs-for-targeted-build", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49685860596", "schema": 1, "sha": "cac30e30b15056eb646978c32c9a722568410de8", "tree": "3dca647be48b8e5ef3e29cf4767acfb089ab4a4a", "when": "2026-12-16T00:51:31.238793+00:00"}

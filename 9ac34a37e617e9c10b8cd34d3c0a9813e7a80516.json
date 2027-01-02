@@ -1,0 +1,1 @@
+{"branch": "fix-security-s2", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49989915409", "schema": 1, "sha": "0626ef4fb68651216cd7e4216b1f6676cd1fa82b", "tree": "9ac34a37e617e9c10b8cd34d3c0a9813e7a80516", "when": "2026-12-17T06:29:04.316812+00:00"}

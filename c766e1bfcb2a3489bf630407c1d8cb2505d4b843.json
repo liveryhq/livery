@@ -1,0 +1,1 @@
+{"branch": "feat-strongroom-conflict-diff-merge", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52646000628", "schema": 1, "sha": "bd1b6690427839696b14852379c6f2a6a5c2cd52", "tree": "c766e1bfcb2a3489bf630407c1d8cb2505d4b843", "when": "2026-12-30T00:41:57.647722+00:00"}

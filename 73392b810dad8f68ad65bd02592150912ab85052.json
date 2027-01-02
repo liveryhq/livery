@@ -1,0 +1,1 @@
+{"branch": "docs-runner-persistence-cache-plan", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51872162802", "schema": 1, "sha": "72404aa7b5ce5a26953f4578308266352d720e8d", "tree": "73392b810dad8f68ad65bd02592150912ab85052", "when": "2026-12-26T00:41:06.831315+00:00"}

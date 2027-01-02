@@ -1,0 +1,1 @@
+{"branch": "fix-coverage-leg-perf", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50278544263", "schema": 1, "sha": "6b5fdbc34aa2ed593a434583fa5b4bc69b0443ee", "tree": "e7df38f86f3335e078b179bcf0dd0943eb0f6cd2", "when": "2026-12-18T10:59:11.255416+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "workflow-release-ci-extensions-changelog-extensions-workflow-workshop", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52356175101", "schema": 1, "sha": "b8f402f698169afe6601c2c9c65f333d9072e1a6", "tree": "5f5d060876155929f0c9307d0fe57bb5bd60f9a6", "when": "2026-12-28T18:29:08.056636+00:00"}

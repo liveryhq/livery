@@ -1,0 +1,1 @@
+{"branch": "feat-workspace-license-and-msrv", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52395607993", "schema": 1, "sha": "4acf9147a2860cd6ec54829a044b7688b2aad25d", "tree": "c9854dd531f13481801471a4a5adf9bf5d5a3f83", "when": "2026-12-28T22:21:51.154022+00:00"}

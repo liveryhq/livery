@@ -1,0 +1,1 @@
+{"branch": "fix-kani-linux-and-diff-scope", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52672074436", "schema": 1, "sha": "565d2255cdf5522710d7a32dfdf189a882a8103b", "tree": "9fe6d39a0de93e6b06f8c35342dd674da799a348", "when": "2026-12-30T03:44:30.067782+00:00"}

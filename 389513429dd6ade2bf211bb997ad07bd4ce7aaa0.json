@@ -1,0 +1,1 @@
+{"branch": "docs-why-cbor", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52324984581", "schema": 1, "sha": "e3357a6a213bc9c6838927f7f3ab9b036a5bd0fe", "tree": "389513429dd6ade2bf211bb997ad07bd4ce7aaa0", "when": "2026-12-28T15:30:05.472080+00:00"}

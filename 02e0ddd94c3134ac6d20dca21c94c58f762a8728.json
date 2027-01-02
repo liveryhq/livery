@@ -1,0 +1,1 @@
+{"branch": "feat-observatory-perfetto-usability", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51879562829", "schema": 1, "sha": "148d6f62b980c3648f446b0cc35e0f4d789b3fa4", "tree": "02e0ddd94c3134ac6d20dca21c94c58f762a8728", "when": "2026-12-26T01:53:55.914796+00:00"}

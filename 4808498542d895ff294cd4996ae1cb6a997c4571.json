@@ -1,0 +1,1 @@
+{"branch": "fix-locked-sync-and-static-rustdoc-tools", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51845928831", "schema": 1, "sha": "89346096334eacb64622404cf8bb18a5925a5481", "tree": "4808498542d895ff294cd4996ae1cb6a997c4571", "when": "2026-12-25T21:01:44.887468+00:00"}

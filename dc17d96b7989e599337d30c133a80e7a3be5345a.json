@@ -1,0 +1,1 @@
+{"branch": "fix-rmtree-sealed-scratch", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52654020787", "schema": 1, "sha": "ac41587a9dae6e6c3b07b16f9901434e818f1e0c", "tree": "dc17d96b7989e599337d30c133a80e7a3be5345a", "when": "2026-12-30T01:41:35.220529+00:00"}

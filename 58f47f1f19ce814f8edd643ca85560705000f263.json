@@ -1,0 +1,1 @@
+{"branch": "feat-examples-lifecycle-p1", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52123533493", "schema": 1, "sha": "0358c830b009e116677a9ab653a6a546fcb68a45", "tree": "58f47f1f19ce814f8edd643ca85560705000f263", "when": "2026-12-27T15:16:59.186358+00:00"}

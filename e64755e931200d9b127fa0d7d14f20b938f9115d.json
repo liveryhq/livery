@@ -1,0 +1,1 @@
+{"branch": "feat-cbor-const-writer-and-spec", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52653615161", "schema": 1, "sha": "755578ca505c8631844155f7c6abc0819d758a00", "tree": "e64755e931200d9b127fa0d7d14f20b938f9115d", "when": "2026-12-30T01:37:46.955515+00:00"}

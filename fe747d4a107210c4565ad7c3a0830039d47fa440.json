@@ -1,0 +1,1 @@
+{"branch": "fix-strongroom-hash-once", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53271819417", "schema": 1, "sha": "2c68095e3340f49a3e4c56dadd1ac12fe1eb1d79", "tree": "fe747d4a107210c4565ad7c3a0830039d47fa440", "when": "2027-01-02T08:37:42.006340+00:00"}

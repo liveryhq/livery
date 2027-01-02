@@ -1,0 +1,1 @@
+{"branch": "feat-strongroom-dedup-and-crash-safety", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52500083194", "schema": 1, "sha": "3b49f4b31f0759abff1507cb9a82fe4bc30307cd", "tree": "248b0458c4a562234020bee2dde007729808cd58", "when": "2026-12-29T10:36:15.344394+00:00"}

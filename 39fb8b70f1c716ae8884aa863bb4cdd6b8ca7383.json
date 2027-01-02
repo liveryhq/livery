@@ -1,0 +1,1 @@
+{"branch": "fix-multiforge-release-and-gitlab-security", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51986826039", "schema": 1, "sha": "0283a8ddd4ac281a01d0d4fac458a0b5a2b56e08", "tree": "39fb8b70f1c716ae8884aa863bb4cdd6b8ca7383", "when": "2026-12-26T18:25:01.015122+00:00"}

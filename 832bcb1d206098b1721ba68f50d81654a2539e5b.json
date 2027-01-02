@@ -1,0 +1,1 @@
+{"branch": "fix-strongroom-clean-up-file-calls", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53301185117", "schema": 1, "sha": "0b3d1e2372e43a6312dbb5005da5a62277def5ea", "tree": "832bcb1d206098b1721ba68f50d81654a2539e5b", "when": "2027-01-02T13:10:37.241017+00:00"}

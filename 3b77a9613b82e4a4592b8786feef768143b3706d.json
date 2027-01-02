@@ -1,0 +1,1 @@
+{"branch": "workflow-release-rust-cbor-rust-os-rust-strongroom", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53086839138", "schema": 1, "sha": "81f32784dd47d0e45d7b43734da3f8d5acaf34e9", "tree": "3b77a9613b82e4a4592b8786feef768143b3706d", "when": "2027-01-01T04:44:15.963666+00:00"}

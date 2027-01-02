@@ -1,0 +1,1 @@
+{"branch": "feat-input-driven-ci-and-stamping", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50260766142", "schema": 1, "sha": "d2de81b0b80656ec59db1d8f6dbbe10bc3e09812", "tree": "691eca36778d8463f524cb98850d044fa083987e", "when": "2026-12-18T09:16:46.892997+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-pytest-observer-and-dir-digest", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50278813595", "schema": 1, "sha": "2d5875ec354eb3e8589956dbdb98b11c4bc39d1b", "tree": "d071bd5d67e5a49dbc198639d44e130367c0ced6", "when": "2026-12-18T11:06:24.626170+00:00"}

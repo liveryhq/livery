@@ -1,0 +1,1 @@
+{"branch": "feat-plan4-wave2-ci-speed", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50448396031", "schema": 1, "sha": "34023c1ac49e969b6aaaac7dfc08ef2b2f6b7719", "tree": "047d1a64edea4a5aa35f714fdba2606d3720ab76", "when": "2026-12-19T05:37:39.745467+00:00"}

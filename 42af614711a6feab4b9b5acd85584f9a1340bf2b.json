@@ -1,0 +1,1 @@
+{"branch": "chore-close-friction-fixes-plan", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52324348347", "schema": 1, "sha": "94bf576021effb4936366c4886b237d7f90f38f2", "tree": "42af614711a6feab4b9b5acd85584f9a1340bf2b", "when": "2026-12-28T15:25:11.035276+00:00"}

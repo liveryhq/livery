@@ -1,0 +1,1 @@
+{"branch": "feat-2193-monorepo-scalability-notes-examples-plan", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49388832082", "schema": 1, "sha": "855c0d54b602ab1930196d90b301735f8d940572", "tree": "86a2e5f887f1d8c930477a70dd8b9dcaf0a332dd", "when": "2026-12-14T21:27:11.634434+00:00"}

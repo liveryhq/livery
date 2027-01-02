@@ -1,0 +1,1 @@
+{"branch": "fix-audit-trigger-and-read-only-spool", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "50669883918", "schema": 1, "sha": "4041bef49fdfc6f9975d8277c4a2fdb13506ef42", "tree": "4388c0c882fde5ed773cdfcc75dde438195c3483", "when": "2026-12-20T19:44:39.354026+00:00"}

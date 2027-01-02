@@ -1,0 +1,1 @@
+{"branch": "fix-2183-keep-unjudged-active-across-isolated-pub", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49283183495", "schema": 1, "sha": "90414ef80400e13e1d250d44727eabcf3cafed8e", "tree": "6862e12cc5e7a244b0270ff39a638be02cba12eb", "when": "2026-12-14T12:22:20.909505+00:00"}

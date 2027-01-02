@@ -1,0 +1,1 @@
+{"branch": "fix-coverage-carry-memoization", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50268396562", "schema": 1, "sha": "4e80796ef24fc0daf9ce33f565f6e90d38168483", "tree": "ae831f8d88246680fb0f65a8e4d1d6a539ab5e9c", "when": "2026-12-18T09:56:40.931266+00:00"}

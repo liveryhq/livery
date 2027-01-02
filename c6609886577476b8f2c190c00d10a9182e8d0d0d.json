@@ -1,0 +1,1 @@
+{"branch": "feat-extension-caches-rust-conan", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51888525298", "schema": 1, "sha": "5085723b72b1413b3f269bd479acb4766fc0fb9e", "tree": "c6609886577476b8f2c190c00d10a9182e8d0d0d", "when": "2026-12-26T03:21:06.274628+00:00"}

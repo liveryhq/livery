@@ -1,0 +1,1 @@
+{"branch": "docs-rust-crate-docs", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53055284173", "schema": 1, "sha": "62967d1b57d984ffcee357dec844e4ac69705f82", "tree": "1f37b59afbee897fe102f9663594edc2ce61dd44", "when": "2026-12-31T23:46:36.620391+00:00"}

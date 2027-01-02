@@ -1,0 +1,1 @@
+{"branch": "feat-extensions-tags-and-registry", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50220460730", "schema": 1, "sha": "37146c309f34bca0fb77c4ff6433754adcc2b387", "tree": "8f2cda0faa1dbd11feccc3ebed4e05ccb16e0e70", "when": "2026-12-18T04:11:15.036657+00:00"}

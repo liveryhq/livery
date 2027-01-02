@@ -1,0 +1,1 @@
+{"branch": "feat-depgraph-p3-manifests", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51478867638", "schema": 1, "sha": "1a39f88613517080e84567af4464c311f30e15b8", "tree": "c17019824572cde6c2e6031dcd16d3d6cc5001f1", "when": "2026-12-24T01:19:17.624068+00:00"}

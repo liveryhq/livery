@@ -1,0 +1,1 @@
+{"branch": "fix-narrowing-report-prefer-head-match", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48440578894", "schema": 1, "sha": "51a5264b3add3862913a3320a61aee5a80a78cd2", "tree": "de42bcd07d48456a1eaf6c95f8c8f47e37a04302", "when": "2026-12-10T00:46:58.174670+00:00"}

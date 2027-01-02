@@ -1,0 +1,1 @@
+{"branch": "feat-merge-dest-artifacts-and-degraded-queue", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49656283574", "schema": 1, "sha": "fda33eba40b7ca3bdc3b24211c215a49d532adbe", "tree": "1ee45606c1717088ccec7357246b1d7d57c42cc4", "when": "2026-12-15T22:12:49.615544+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-strongroom-blob-map-and-auto-delta", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51938067546", "schema": 1, "sha": "8a128a6b43909d27acd78952c381f4f527fcae29", "tree": "bf0dd5ca7f28db25133a598bc4f9189af99d5a78", "when": "2026-12-26T11:13:27.846349+00:00"}

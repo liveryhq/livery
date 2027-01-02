@@ -1,0 +1,1 @@
+{"branch": "fix-multiforge-gitlab-caches-and-gitea-uv", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51944075148", "schema": 1, "sha": "c965de91cd813b0f61db669d9ec83158655e3396", "tree": "41b95c8cde734b1b501b905010dbe9a3bef11258", "when": "2026-12-26T12:07:06.371946+00:00"}

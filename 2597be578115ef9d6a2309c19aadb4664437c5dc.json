@@ -1,0 +1,1 @@
+{"branch": "chore-publish-environment", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52306620141", "schema": 1, "sha": "8c5c5eee4673d7e42da3143c323b99524b19f673", "tree": "2597be578115ef9d6a2309c19aadb4664437c5dc", "when": "2026-12-28T14:12:24.139434+00:00"}

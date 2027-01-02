@@ -1,0 +1,1 @@
+{"branch": "fix-workshop-isolated-license-test-skips", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52430778444", "schema": 1, "sha": "a57fb626ddf0a2f86c314009e059a2a794dda47a", "tree": "bc814089c476de19416cfdd609d2b4f8a2f1720f", "when": "2026-12-29T02:21:12.224357+00:00"}

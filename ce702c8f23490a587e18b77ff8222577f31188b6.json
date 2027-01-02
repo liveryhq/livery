@@ -1,0 +1,1 @@
+{"branch": "feat-strongroom-oplog-dag-pack", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52655084784", "schema": 1, "sha": "9c265d192c86c387c019c11b6cabadc3a4cb0545", "tree": "ce702c8f23490a587e18b77ff8222577f31188b6", "when": "2026-12-30T01:45:22.593566+00:00"}

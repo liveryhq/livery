@@ -1,0 +1,1 @@
+{"branch": "fix-observatory-perfetto-iframe-reload", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51871031172", "schema": 1, "sha": "4bd5b790d5cd59b4c15cf8d5268dbbbc24e4b692", "tree": "691fed52c8ffca7c73c923a2af0e039e4d907986", "when": "2026-12-26T00:35:20.181598+00:00"}

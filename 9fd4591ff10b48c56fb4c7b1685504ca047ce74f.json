@@ -1,0 +1,1 @@
+{"branch": "workflow-release-extensions-conan-extensions-nanobind-strongroom", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51779089764", "schema": 1, "sha": "4efbb6bad7a74747d33501a78d4a6b573116712c", "tree": "9fd4591ff10b48c56fb4c7b1685504ca047ce74f", "when": "2026-12-25T11:51:38.931611+00:00"}

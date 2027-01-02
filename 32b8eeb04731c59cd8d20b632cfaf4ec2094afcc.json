@@ -1,0 +1,1 @@
+{"branch": "fix-2598-the-nightly-audit-is-red-two-legs-time-o", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53145410610", "schema": 1, "sha": "12fa0fecf148712571f7d898a523972ab8a908ff", "tree": "32b8eeb04731c59cd8d20b632cfaf4ec2094afcc", "when": "2027-01-01T14:09:29.783540+00:00"}

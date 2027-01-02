@@ -1,0 +1,1 @@
+{"branch": "fix-pending-release-waves-legacy-squash", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49945174353", "schema": 1, "sha": "ab5567bf5416e1ffdc58143675df0d1747e67796", "tree": "0602ec7f6d32dea9e226fb956cb5726f7b5d1d29", "when": "2026-12-17T01:04:25.472837+00:00"}

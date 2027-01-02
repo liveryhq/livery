@@ -1,0 +1,1 @@
+{"branch": "fix-maturin-binary-stamp-and-profraw-hygiene", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51817934661", "schema": 1, "sha": "3cbc9ff19c8a472ac0f9ed4b12a5539e4e2e5202", "tree": "a5c8af09cbd24e7d4ad78ed6e05480279e003257", "when": "2026-12-25T17:06:17.918104+00:00"}

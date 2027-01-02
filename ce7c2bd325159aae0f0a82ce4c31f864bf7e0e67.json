@@ -1,0 +1,1 @@
+{"branch": "fix-rustdoc-conan-scope", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52408398665", "schema": 1, "sha": "4a08b5236414b872cb35959fdda9560bf7225285", "tree": "ce7c2bd325159aae0f0a82ce4c31f864bf7e0e67", "when": "2026-12-28T23:40:03.163863+00:00"}

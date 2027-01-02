@@ -1,0 +1,1 @@
+{"branch": "fix-nextest-test-group", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52231938761", "schema": 1, "sha": "a416c75c268d453b24e75730c85853b656adee69", "tree": "cc97233a9de07ce60fcb4b8138de009261179177", "when": "2026-12-28T06:32:35.908709+00:00"}

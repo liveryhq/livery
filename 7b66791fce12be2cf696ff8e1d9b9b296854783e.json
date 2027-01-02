@@ -1,0 +1,1 @@
+{"branch": "feat-use-released-cbor", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53218532724", "schema": 1, "sha": "ec25c57bccdea7a4a2f7fa86cefd2a12fb41cc0d", "tree": "7b66791fce12be2cf696ff8e1d9b9b296854783e", "when": "2027-01-02T00:07:24.814560+00:00"}

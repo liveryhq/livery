@@ -1,0 +1,1 @@
+{"branch": "feat-2588-the-gate-refuses-a-green-pull-request-wh", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53108932994", "schema": 1, "sha": "09d935c77c9888b12c92c05789aea744e19511db", "tree": "17b49d1473e426f67fb0cb3ba72e4e88cef57ee0", "when": "2027-01-01T08:14:28.978924+00:00"}

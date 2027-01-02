@@ -1,0 +1,1 @@
+{"branch": "feat-toolroom-stage2-p5-spec", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52224809804", "schema": 1, "sha": "edb9884ec7810d0974a9de5d4be38665c73e07b2", "tree": "e40c0e557fa795de0c423d9342152fcb9251afe0", "when": "2026-12-28T04:44:31.472037+00:00"}

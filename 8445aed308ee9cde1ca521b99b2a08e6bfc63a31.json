@@ -1,0 +1,1 @@
+{"branch": "fix-mkdocstrings-py311-test", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "50675251504", "schema": 1, "sha": "006d85a618bfeb207fc7e811cf45b3444be9b4d2", "tree": "8445aed308ee9cde1ca521b99b2a08e6bfc63a31", "when": "2026-12-20T20:25:26.590183+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "fix-hybrid-unit-skip-and-gitlab-canary", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52420654501", "schema": 1, "sha": "a69b3a39b8ff20fe7df110a53aed4a9683f91dcb", "tree": "8315dcc8eaac7f56b8e7775f68dde1dc8277cc4d", "when": "2026-12-29T01:07:23.691335+00:00"}

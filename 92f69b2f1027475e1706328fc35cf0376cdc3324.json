@@ -1,0 +1,1 @@
+{"branch": "fix-faster-coverage-merge", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53232201325", "schema": 1, "sha": "a23c6163bc51a71f18a7324a372d4ba82e75f2c0", "tree": "92f69b2f1027475e1706328fc35cf0376cdc3324", "when": "2027-01-02T02:15:19.969659+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "fix-cbor-py311-test-comparison", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52797890135", "schema": 1, "sha": "e11aca49730cd78617044e23e04dead2c0120c22", "tree": "1888e7da804f88d890b289912a4e85c6e222e721", "when": "2026-12-30T17:26:46.954949+00:00"}

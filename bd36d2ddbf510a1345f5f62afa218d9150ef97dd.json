@@ -1,0 +1,1 @@
+{"branch": "fix-scoped-rust-env-and-locked-workshop", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52450205728", "schema": 1, "sha": "0c2b03b484c7d4cc598e5dbe0cd5dfe40fbe2787", "tree": "bd36d2ddbf510a1345f5f62afa218d9150ef97dd", "when": "2026-12-29T04:49:15.809465+00:00"}

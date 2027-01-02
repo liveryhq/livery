@@ -1,0 +1,1 @@
+{"branch": "fix-strongroom-batch-merge-base", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53202262734", "schema": 1, "sha": "24a5f39a42cdc7c0b479c7a6c5a41cb9de44e72b", "tree": "b74a6272bb74af347d8d64fc2949a1936be057c2", "when": "2027-01-01T22:01:34.281089+00:00"}

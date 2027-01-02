@@ -1,0 +1,1 @@
+{"branch": "feat-toolroom-record-and-surface-ir", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52607814357", "schema": 1, "sha": "80c6ff00b0248093df9bad2de098a4c0ae347460", "tree": "dc761baac2e6cc9dedcc87243fadb7c5e8f7b30d", "when": "2026-12-29T20:41:55.390883+00:00"}

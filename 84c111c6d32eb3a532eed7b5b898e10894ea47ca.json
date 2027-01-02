@@ -1,0 +1,1 @@
+{"branch": "fix-strongroom-fetch-chunks-together", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53198338657", "schema": 1, "sha": "9f1a8349ada69eba114e1239bc20192d5602001b", "tree": "84c111c6d32eb3a532eed7b5b898e10894ea47ca", "when": "2027-01-01T21:26:09.106682+00:00"}

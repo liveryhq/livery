@@ -1,0 +1,1 @@
+{"branch": "feat-footman-cli-parsing-safety", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50208180070", "schema": 1, "sha": "5b43bdfcb780125768e186425533580af6dc79ae", "tree": "a95622d7e3160c04573122a6d7679969f328c665", "when": "2026-12-18T02:35:11.463264+00:00"}

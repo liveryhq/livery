@@ -1,0 +1,1 @@
+{"branch": "docs-strongroom-error-codes-plan", "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52471571787", "schema": 1, "sha": "d2c03f2430c0b938c109577f1ffffb53d517559b", "tree": "0c52e1928b902fd0709d846900ed2734c6cfd376", "when": "2026-12-29T07:19:38.458240+00:00"}

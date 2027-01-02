@@ -1,0 +1,1 @@
+{"branch": "feat-verified-release-assets-p1", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48941271475", "schema": 1, "sha": "997ce3684d8429ffcaba13e4a2e8b7f91ec81880", "tree": "9c81171e557bedca82c6a935d77c601230f3f7e0", "when": "2026-12-12T06:40:18.251473+00:00"}

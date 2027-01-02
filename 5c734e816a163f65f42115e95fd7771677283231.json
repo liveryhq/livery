@@ -1,0 +1,1 @@
+{"branch": "fix-workshop-isolated-test-hermeticity", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49787603898", "schema": 1, "sha": "d4f2d056f188f3592adb99e6e6096869e690e822", "tree": "5c734e816a163f65f42115e95fd7771677283231", "when": "2026-12-16T11:52:13.492767+00:00"}

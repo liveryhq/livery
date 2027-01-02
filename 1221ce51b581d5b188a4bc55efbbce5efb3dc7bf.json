@@ -1,0 +1,1 @@
+{"branch": "docs-archive-finished-notes", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52253370083", "schema": 1, "sha": "7096f5ea423484bd87d003a4bb2cc2cc782a1f25", "tree": "1221ce51b581d5b188a4bc55efbbce5efb3dc7bf", "when": "2026-12-28T08:12:04.644645+00:00"}

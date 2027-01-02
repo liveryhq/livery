@@ -1,0 +1,1 @@
+{"branch": "livery-queue-batch-09bfdd85f19e", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50222846092", "schema": 1, "sha": "65d06a448ccc1a820af932bcde875fdaf156e501", "tree": "f910d5968e9f3b8e6e9fb57fd6a8d00445ec015a", "when": "2026-12-18T04:35:26.359600+00:00"}

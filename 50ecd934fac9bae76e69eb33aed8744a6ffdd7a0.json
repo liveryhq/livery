@@ -1,0 +1,1 @@
+{"branch": "feat-canary-heal-rerun-and-main-degrade", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52192389335", "schema": 1, "sha": "8d76f689081a372d2ade0838960a076d799fbcc3", "tree": "50ecd934fac9bae76e69eb33aed8744a6ffdd7a0", "when": "2026-12-28T00:53:57.684520+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-strongroom-benches", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53262896489", "schema": 1, "sha": "723cf224370ccdbd004aa26259013cc2ffcc06af", "tree": "f8d4dc370b1c2d5b775fd8db0c514c13f34f0bec", "when": "2027-01-02T07:10:51.712025+00:00"}

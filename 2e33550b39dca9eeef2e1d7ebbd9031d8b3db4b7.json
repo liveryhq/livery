@@ -1,0 +1,1 @@
+{"branch": "workflow-release-extensions-changelog-extensions-rust-workshop", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51994487469", "schema": 1, "sha": "a6ee3bfc73ca55f799f3be86a514761252ca8905", "tree": "2e33550b39dca9eeef2e1d7ebbd9031d8b3db4b7", "when": "2026-12-26T19:27:31.890705+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-cbor-zero-alloc-streaming", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52485335842", "schema": 1, "sha": "c7e54bbc8fc152c7b26737446fd70bbccb20eddd", "tree": "3d8ea21c12fc5b3250d635f5cc04276445591049", "when": "2026-12-29T09:00:01.074695+00:00"}

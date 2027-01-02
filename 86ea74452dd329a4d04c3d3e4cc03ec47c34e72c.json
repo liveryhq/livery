@@ -1,0 +1,1 @@
+{"branch": "docs-closeout-depgraph-and-optional-contracts", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51786168007", "schema": 1, "sha": "e8d1798ffd6e591831e0f0f5a5faf92e88c181a2", "tree": "86ea74452dd329a4d04c3d3e4cc03ec47c34e72c", "when": "2026-12-25T12:38:18.592792+00:00"}

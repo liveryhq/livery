@@ -1,0 +1,1 @@
+{"branch": "feat-strongroom-python-wrapper", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53216068276", "schema": 1, "sha": "6092e6f615ec9ea29a2d61c29dd887cd6f3d20fd", "tree": "e173a4848cb64b8c5e76e0c616cec1bdee9ba235", "when": "2027-01-01T23:50:04.356803+00:00"}

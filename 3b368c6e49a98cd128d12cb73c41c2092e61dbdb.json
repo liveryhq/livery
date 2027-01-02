@@ -1,0 +1,1 @@
+{"branch": "feat-honest-coverage-and-records", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50291091245", "schema": 1, "sha": "5404f9b60b0cb9ba36f5cc1edf40894a44f8e649", "tree": "3b368c6e49a98cd128d12cb73c41c2092e61dbdb", "when": "2026-12-18T12:23:27.885118+00:00"}

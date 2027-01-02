@@ -1,0 +1,1 @@
+{"branch": "fix-static-only-pr-coverage-union", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52240170617", "schema": 1, "sha": "915cc1a91ef5c56c702d01b552a1314f018c78b0", "tree": "53b5712f940a59bc50f4443779ff968194e7bb33", "when": "2026-12-28T06:55:00.903729+00:00"}

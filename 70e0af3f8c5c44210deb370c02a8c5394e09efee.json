@@ -1,0 +1,1 @@
+{"branch": "workflow-release-extensions-python-extensions-workflow-forge-workshop", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52140174275", "schema": 1, "sha": "96df3f3ce23143560ebf7eb9b8cdeabf9edd9e53", "tree": "70e0af3f8c5c44210deb370c02a8c5394e09efee", "when": "2026-12-27T17:03:48.673732+00:00"}

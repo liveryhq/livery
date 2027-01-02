@@ -1,0 +1,1 @@
+{"branch": "fix-narrowing-dormancy-and-ghost-prune", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49073368223", "schema": 1, "sha": "a7f719c65ce7860bdcfd25c60bbe7a271cae32bf", "tree": "fc9a7f59c41efdf0e9b6ca5b3ddc4ff03bed366e", "when": "2026-12-13T06:01:42.579659+00:00"}

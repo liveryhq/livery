@@ -1,0 +1,1 @@
+{"branch": "docs-strongroom-pre-rust-plan", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52637291421", "schema": 1, "sha": "49317cd2679a372b50d688ac441152a961559ff9", "tree": "4c476aa49a74ccfeb1b9692a772d559ea0539073", "when": "2026-12-29T23:36:19.949406+00:00"}

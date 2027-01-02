@@ -1,0 +1,1 @@
+{"branch": "fix-coverage-ref-compact-json", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52973288319", "schema": 1, "sha": "c7733b9bf43a659a516c432bd5728ce1cb7811f7", "tree": "dfc76002944ac962c308a097f61bf29bd6be075c", "when": "2026-12-31T13:51:39.000911+00:00"}

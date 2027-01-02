@@ -1,0 +1,1 @@
+{"branch": "feat-opt-contracts-p4", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51666361470", "schema": 1, "sha": "0570d41d30640df10bccecb7ad04a67ec68d70c0", "tree": "2d2ddd62e7d910b575c08d402e2cad4c3303b2fa", "when": "2026-12-24T21:21:21.172599+00:00"}

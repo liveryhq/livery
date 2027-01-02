@@ -1,0 +1,1 @@
+{"branch": "feat-rust-cbor", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52354406483", "schema": 1, "sha": "a9143a25d8ec16397650fa9ba9e9c2ec72615433", "tree": "f485e405b069eccb996fc3cb52f02274c8067213", "when": "2026-12-28T18:17:43.914137+00:00"}

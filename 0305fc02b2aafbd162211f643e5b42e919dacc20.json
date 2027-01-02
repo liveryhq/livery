@@ -1,0 +1,1 @@
+{"branch": "feat-kani-cbor-verification", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52451367886", "schema": 1, "sha": "f3be4c225dd540fe4b48807dad307cecb0af1129", "tree": "0305fc02b2aafbd162211f643e5b42e919dacc20", "when": "2026-12-29T04:58:14.038621+00:00"}

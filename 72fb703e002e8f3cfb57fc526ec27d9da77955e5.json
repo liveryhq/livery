@@ -1,0 +1,1 @@
+{"branch": "fix-tier1-isolated-publish-extension-detect", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52373712174", "schema": 1, "sha": "7b250dbc43889654fadcf9831c8be04a1598fa67", "tree": "72fb703e002e8f3cfb57fc526ec27d9da77955e5", "when": "2026-12-28T20:11:24.381496+00:00"}

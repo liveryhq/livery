@@ -1,0 +1,1 @@
+{"branch": "fix-cbor-zero-alloc-test-race", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52490125638", "schema": 1, "sha": "060cd5b816a3ca47f31e0f6a18f4b69859571ec2", "tree": "5bb5f982e6e8db17f752b2ffb92390dec3874328", "when": "2026-12-29T09:28:00.033171+00:00"}

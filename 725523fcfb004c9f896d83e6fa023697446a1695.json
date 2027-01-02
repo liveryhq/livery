@@ -1,0 +1,1 @@
+{"branch": "feat-record-result-lookups", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53234835095", "schema": 1, "sha": "98df5be9c7573064b4cc23a36fc17afde7843d02", "tree": "725523fcfb004c9f896d83e6fa023697446a1695", "when": "2027-01-02T02:41:03.210119+00:00"}

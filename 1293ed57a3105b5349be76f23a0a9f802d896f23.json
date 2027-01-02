@@ -1,0 +1,1 @@
+{"branch": "workflow-release-rust-cbor", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52601256243", "schema": 1, "sha": "7ac7e4ac3dc74becf3d5da7aef1334c9eb965c1b", "tree": "1293ed57a3105b5349be76f23a0a9f802d896f23", "when": "2026-12-29T20:09:09.799809+00:00"}

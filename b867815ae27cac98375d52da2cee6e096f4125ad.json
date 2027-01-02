@@ -1,0 +1,1 @@
+{"branch": "fix-2275-fix-forge-gitlab-ci-pipeline-variables-m", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50043605949", "schema": 1, "sha": "11e3cd6c43213ff5b95c1a4bfe23afeee8df3cf6", "tree": "b867815ae27cac98375d52da2cee6e096f4125ad", "when": "2026-12-17T12:26:51.548317+00:00"}

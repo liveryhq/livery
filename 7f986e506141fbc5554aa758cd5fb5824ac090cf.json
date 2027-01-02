@@ -1,0 +1,1 @@
+{"branch": "fix-strongroom-fetch-together", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53272840299", "schema": 1, "sha": "780a13689a76d88c6aa39d0f54bdecfbc085b774", "tree": "7f986e506141fbc5554aa758cd5fb5824ac090cf", "when": "2027-01-02T08:46:27.362845+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "fix-rust-narrowing-seams", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52392616418", "schema": 1, "sha": "5b983074f3dae7083035c9a5091966b41bd620b5", "tree": "47e445fb61566c664e898f4823d98775acca94cf", "when": "2026-12-28T21:59:04.770472+00:00"}

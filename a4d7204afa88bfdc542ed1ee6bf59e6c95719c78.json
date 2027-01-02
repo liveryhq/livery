@@ -1,0 +1,1 @@
+{"branch": "fix-coverage-isolated-test-ci-context", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52434739587", "schema": 1, "sha": "bcba836b3ee8eeb2801ea987bf5e5de2dac8d509", "tree": "a4d7204afa88bfdc542ed1ee6bf59e6c95719c78", "when": "2026-12-29T02:47:46.800431+00:00"}

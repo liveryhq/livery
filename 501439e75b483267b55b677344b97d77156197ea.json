@@ -1,0 +1,1 @@
+{"branch": "fix-gitlab-workflow-name-and-cliff-api-url", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52351971160", "schema": 1, "sha": "0698974a44aa5eb8f02796acf173ef7f4b099d6c", "tree": "501439e75b483267b55b677344b97d77156197ea", "when": "2026-12-28T18:05:07.689241+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "fix-nanobind-timeout-and-flaky-attribution", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51684972864", "schema": 1, "sha": "79c1ae05e390f287a2266e783fd8f915b51c7e37", "tree": "dc6aa2230e409d655a0c199d8017994dc8e5069f", "when": "2026-12-24T23:28:01.413149+00:00"}

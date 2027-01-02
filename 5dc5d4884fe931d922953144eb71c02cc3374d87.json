@@ -1,0 +1,1 @@
+{"branch": "docs-toolroom-spec-freeze", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52628568210", "schema": 1, "sha": "bfff0fad44e8cb5deb316da38d5135112ab2054d", "tree": "5dc5d4884fe931d922953144eb71c02cc3374d87", "when": "2026-12-29T22:50:16.387864+00:00"}

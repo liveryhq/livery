@@ -1,0 +1,1 @@
+{"branch": "workflow-release-workshop", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52377500393", "schema": 1, "sha": "ce7318a73b3e5d2751da6395771f8ee08efb8b14", "tree": "43740e26e0b0afb2e3af709ada04ede237eaec41", "when": "2026-12-28T20:30:33.116074+00:00"}

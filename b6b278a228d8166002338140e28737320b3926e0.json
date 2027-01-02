@@ -1,0 +1,1 @@
+{"branch": "feat-strongroom-views-status-conflicts", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52674909883", "schema": 1, "sha": "9bff36d4c661745212ae3334298751740ed45cee", "tree": "b6b278a228d8166002338140e28737320b3926e0", "when": "2026-12-30T04:10:04.979356+00:00"}

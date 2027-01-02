@@ -1,0 +1,1 @@
+{"branch": "main", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50316318966", "schema": 1, "sha": "79c3ecf0803bf97ece38f8ab75d93a8dd4b104e2", "tree": "cd1d6b98a118f8f59c88006d5ab2bcb545724e28", "when": "2026-12-18T14:47:47.419528+00:00"}

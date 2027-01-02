@@ -1,0 +1,1 @@
+{"branch": "refactor-strongroom-layout1-spec-freeze", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52579307664", "schema": 1, "sha": "e440210760a76f2ab0606cf17be899990f34d666", "tree": "fa40a0720eb10cfd66b92c3f247112aff3bd651e", "when": "2026-12-29T19:36:07.851601+00:00"}

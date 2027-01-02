@@ -1,0 +1,1 @@
+{"branch": "fix-conan-uv-cache-and-nanobind-timeouts", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51876677754", "schema": 1, "sha": "a2557cb295647a7a4701d78599d0b83a711387a5", "tree": "31063c1b76fd16d710ef5f8f6cff05d187faac15", "when": "2026-12-26T01:29:53.942058+00:00"}

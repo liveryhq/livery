@@ -1,0 +1,1 @@
+{"branch": "docs-optional-package-contracts-plan", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51478776279", "schema": 1, "sha": "9f14468bbd6d44d1671fa04d099368d3a0d45e43", "tree": "cebcfac82b3b5e6e399973e3b4c3e0e5f71da698", "when": "2026-12-24T01:05:00.261271+00:00"}

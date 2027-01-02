@@ -1,0 +1,1 @@
+{"branch": "fix-maturin-cibw-workspace-lints", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52832957247", "schema": 1, "sha": "bb78ffed538cb24c05b7a6213b82a826c1cfdcc9", "tree": "b9e708df56e75acad54c82b5fd88fcff4e7304e2", "when": "2026-12-30T20:42:54.770287+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-workshop-sdk-core", "kind": "direct", "legs": ["test-macos-latest-3.14", "test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52943589308", "schema": 1, "sha": "046517006ca934602ba964b05d4a3a6b7a9ae086", "tree": "716800e51bf078b3bba07a158f9829012ae4907c", "when": "2026-12-31T10:23:32.492605+00:00"}

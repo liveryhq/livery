@@ -1,0 +1,1 @@
+{"branch": "docs-rust-vfs-invariants", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52613381071", "schema": 1, "sha": "1f628d3feb1d78fe54459b47348fa9f60499292a", "tree": "61edcdc70c161e1dee192cefe0ed4ab700d94a0b", "when": "2026-12-29T21:05:51.155845+00:00"}

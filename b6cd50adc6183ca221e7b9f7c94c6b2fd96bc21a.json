@@ -1,0 +1,1 @@
+{"branch": "feat-lodge-runner-cache-modes", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "51897392409", "schema": 1, "sha": "76e36360b1cd2de1a8f553f1bb53a434f3f7e8cd", "tree": "b6cd50adc6183ca221e7b9f7c94c6b2fd96bc21a", "when": "2026-12-26T04:44:00.146607+00:00"}

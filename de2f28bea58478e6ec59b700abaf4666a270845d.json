@@ -1,0 +1,1 @@
+{"branch": "fix-strongroom-faster-hashing", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "53259846364", "schema": 1, "sha": "6246ce60aa332ef000cb97b815e23348bb73f650", "tree": "de2f28bea58478e6ec59b700abaf4666a270845d", "when": "2027-01-02T06:39:13.898756+00:00"}

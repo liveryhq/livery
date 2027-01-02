@@ -1,0 +1,1 @@
+{"branch": "feat-2188-state-store-deletable-main-check-and-cle", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49339165879", "schema": 1, "sha": "3c8437c536076b02c876dff5c1820f2914f2ab54", "tree": "46ce47d0bb5bcea60134dfc3d0a6a7a24c65fc27", "when": "2026-12-14T17:09:39.493774+00:00"}

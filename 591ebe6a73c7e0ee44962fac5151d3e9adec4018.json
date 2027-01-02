@@ -1,0 +1,1 @@
+{"branch": "fix-python311-buffer-typealias", "degraded": ["macos-latest"], "kind": "direct", "legs": ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"], "run": "52790740190", "schema": 1, "sha": "5d3d98d9dae7b43b42521df4e9f6ede5bdfe27c7", "tree": "591ebe6a73c7e0ee44962fac5151d3e9adec4018", "when": "2026-12-30T16:32:48.882989+00:00"}
