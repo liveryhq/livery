@@ -174,6 +174,33 @@ def test_a_changed_folder_has_another_digest(folder: Path) -> None:
     assert events.folder_digest(folder) != before
 
 
+def test_output_that_the_console_cannot_show_is_read(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text("not toml \u010d \u2717", encoding="utf-8")
+    package = tmp_path / _fitness.RUST_PACKAGE
+    package.mkdir(parents=True)
+    (package / "pyproject.toml").write_text("[\u010d", encoding="utf-8")
+    with pytest.raises(_FAILURES, match="\u010d"):
+        _fitness.build_rust(tmp_path, tmp_path)
+
+
+def test_only_the_rust_side_is_measured_on_a_disk_with_long_file_numbers(
+    tmp_path: Path,
+    folder: Path,
+    in_process: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _fitness.sides_on(folder) == _SIDES
+    numbered = SimpleNamespace(stat=lambda: SimpleNamespace(st_ino=2**64))
+    alone: Any = _fitness.sides_on(numbered)  # type: ignore[arg-type]
+    assert alone == ["rust"]
+    monkeypatch.setattr(_fitness, "sides_on", lambda _folder: ["rust"])
+    _fitness.ci_fitness(runs=1, event="index", folder=str(folder), at=str(tmp_path))
+    out = capsys.readouterr().out
+    assert "| Read the tool index over HTTP | - |" in out
+    assert "Only the Rust side was measured" in out
+
+
 # --- the events ---------------------------------------------------------------
 
 

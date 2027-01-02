@@ -393,3 +393,275 @@ fn what_can_be_made_again_is_not_flushed_and_a_lease_is() {
         );
     }
 }
+
+/// A store whose `live` ref is a map with `count` values, of which half are needed.
+fn store_with_garbage(at: &Path, count: usize) -> (Store, Vec<Digest>) {
+    let store = Store::create(at, Algorithm::Sha256, &options()).unwrap();
+    let digests: Vec<_> = (0..count / 20)
+        .flat_map(|part| {
+            let mut batch = store.batch().unwrap();
+            let saved: Vec<_> = (0..20)
+                .map(|index| batch.put(format!("{part} {index}").as_bytes()).unwrap())
+                .collect();
+            batch.commit().unwrap();
+            saved
+        })
+        .collect();
+    let entries: Vec<_> = digests
+        .iter()
+        .step_by(2)
+        .map(|d| (d.as_bytes().to_vec(), Value::Bytes(d.as_bytes().to_vec())))
+        .collect();
+    let mut batch = store.batch().unwrap();
+    let root = batch.build_map(MapKind::BlobMap, entries).unwrap();
+    batch
+        .set_ref("t", root, BTreeMap::new(), RefExpect::Any)
+        .unwrap();
+    batch
+        .commit_refs("live", &RefCommitOptions::default())
+        .unwrap();
+    age_objects(&store);
+    // A new handle has nothing in memory.
+    (Store::open(at, &options()).unwrap(), digests)
+}
+
+#[test]
+fn a_clean_up_does_not_ask_the_file_system_about_every_object() {
+    let tmp = TempDir::new("calls");
+    let [fewer, more] = [1000, 3000].map(|count| {
+        let (store, digests) = store_with_garbage(&tmp.0.join(format!("s{count}")), count);
+        for calls in [&INDEX_CHECKS, &ERASED_CHECKS, &PACK_OPENS] {
+            calls.with(|n| n.set(0));
+        }
+        let with = CompactOptions {
+            live_digests: Some(store.sweep(&SweepOptions::default()).unwrap().live_digests),
+            ..CompactOptions::default()
+        };
+        store.compact(&with).unwrap();
+        let calls = [&INDEX_CHECKS, &ERASED_CHECKS, &PACK_OPENS]
+            .map(|calls| calls.with(std::cell::Cell::get));
+        let states: Vec<_> = digests[..2]
+            .iter()
+            .map(|d| store.state(*d).unwrap())
+            .collect();
+        assert_eq!(states, [ObjectState::Present, ObjectState::Absent]);
+        calls
+    });
+    // The number of packs grew from 50 to 150, and the number of objects by 2,000.
+    assert!(more[0] - fewer[0] < 300, "index checks: {fewer:?} {more:?}");
+    assert!(
+        more[1] - fewer[1] < 1000,
+        "erased checks: {fewer:?} {more:?}"
+    );
+    assert!(more[2] - fewer[2] < 300, "pack opens: {fewer:?} {more:?}");
+}
+
+/// Digests that start with the same byte.
+fn in_one_folder(count: u8) -> Vec<[u8; DIGEST_SIZE]> {
+    (0..count)
+        .map(|index| {
+            let mut digest = [index; DIGEST_SIZE];
+            digest[0] = 0xAB;
+            digest
+        })
+        .collect()
+}
+
+fn erase(store: &Store, raw: [u8; DIGEST_SIZE]) {
+    let by = Subject::new(SubjectKind::Person, "tester").unwrap();
+    let digest = Digest::from_bytes(Algorithm::Sha256, &raw).unwrap();
+    store.erase(digest, &by, "test").unwrap();
+}
+
+#[test]
+fn erased_objects_are_found_one_by_one_and_from_a_list() {
+    let tmp = TempDir::new("erased");
+    let on_disk = Store::create(tmp.0.join("s"), Algorithm::Sha256, &options()).unwrap();
+    let memory: std::sync::Arc<dyn Tier> = std::sync::Arc::new(MemoryTier::new());
+    let in_memory = Store::create_in(memory, Algorithm::Sha256, &options()).unwrap();
+    for (store, asks) in [(on_disk, 2), (in_memory, 8)] {
+        let digests = in_one_folder(8);
+        let before = store.engine().erased_objects();
+        assert!(digests.iter().all(|d| !before.has(d)));
+        for erased in digests.iter().step_by(2) {
+            erase(&store, *erased);
+        }
+        ERASED_CHECKS.with(|n| n.set(0));
+        let erased = store.engine().erased_objects();
+        let found: Vec<_> = digests.iter().map(|d| erased.has(d)).collect();
+        assert_eq!(found, [true, false].repeat(4));
+        assert_eq!(ERASED_CHECKS.with(std::cell::Cell::get), asks);
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_listed_is_asked_for_each_object() {
+    let tmp = TempDir::new("unlisted");
+    let store = Store::create(tmp.0.join("s"), Algorithm::Sha256, &options()).unwrap();
+    let objects = store.root().join("objects").join("sha256");
+    fs::create_dir_all(&objects).unwrap();
+    fs::write(objects.join("ab"), b"not a folder").unwrap();
+    ERASED_CHECKS.with(|n| n.set(0));
+    let erased = store.engine().erased_objects();
+    assert!(in_one_folder(8).iter().all(|d| !erased.has(d)));
+    assert_eq!(ERASED_CHECKS.with(std::cell::Cell::get), 8);
+}
+
+#[test]
+fn an_object_erased_during_a_walk_is_left_out_and_a_missing_one_is_refused() {
+    let tmp = TempDir::new("erased-late");
+    let store = Store::create(tmp.0.join("s"), Algorithm::Sha256, &options()).unwrap();
+    let engine = store.engine();
+    let tree = put_tree(&store, &Tree::new(Vec::new()).unwrap());
+    let roots = [(*tree.as_bytes(), WalkTag::Directory)];
+    let erased = engine.erased_objects();
+    // Two others in its folder, so that the third question lists it.
+    for last in 0..3 {
+        let mut asked = *tree.as_bytes();
+        asked[DIGEST_SIZE - 1] = last;
+        assert!(!erased.has(&asked));
+    }
+    let walk = |roots: &[([u8; DIGEST_SIZE], WalkTag)]| {
+        walk_reachable_into(
+            engine,
+            &erased,
+            roots,
+            &std::collections::BTreeSet::new(),
+            None,
+            MissingNodes::Refuse,
+            &mut None,
+            &mut std::collections::BTreeSet::new(),
+            &mut HashSet::new(),
+            &mut WalkEnds::default(),
+        )
+    };
+    walk(&roots).unwrap();
+    erase(&store, *tree.as_bytes());
+    assert!(!erased.has(tree.as_bytes()), "the list is from before");
+    walk(&roots).unwrap();
+    let missing = [([9; DIGEST_SIZE], WalkTag::Directory)];
+    assert_eq!(walk(&missing).unwrap_err().code(), "object_missing");
+}
+
+/// A stored map of `kind` whose values are `count` stored objects. Nothing leads to it, and
+/// its nodes share a pack with an object that a ref keeps.
+fn unnamed_map(store: &Store, kind: MapKind, count: usize) -> (Digest, Vec<Digest>) {
+    let mut batch = store.batch().unwrap();
+    let values: Vec<_> = (0..count)
+        .map(|index| batch.put(format!("value {index}").as_bytes()).unwrap())
+        .collect();
+    batch.commit().unwrap();
+    let mut batch = store.batch().unwrap();
+    let keep = batch.put(b"keep me").unwrap();
+    let entries: Vec<_> = values.iter().enumerate().map(entry_of).collect();
+    let root = batch.build_map(kind, entries).unwrap();
+    batch
+        .set_ref("keep", keep, BTreeMap::new(), RefExpect::Any)
+        .unwrap();
+    batch
+        .commit_refs("live", &RefCommitOptions::default())
+        .unwrap();
+    age_objects(store);
+    (root, values)
+}
+
+fn entry_of((index, value): (usize, &Digest)) -> (Vec<u8>, Value) {
+    (
+        format!("key {index:05}").into_bytes(),
+        Value::Bytes(value.as_bytes().to_vec()),
+    )
+}
+
+/// Change one key of the map `root`, and queue a ref to the result.
+fn edit_one(batch: &mut WriteBatch<'_>, root: Digest, kind: MapKind) -> Digest {
+    let value = batch.put(b"another value").unwrap();
+    let (key, value) = entry_of((7, &value));
+    let edited = batch
+        .edit_map(Some(root), kind, &[MapMutation::Set { key, value }])
+        .unwrap();
+    batch
+        .set_ref("t", edited, BTreeMap::new(), RefExpect::Any)
+        .unwrap();
+    edited
+}
+
+/// How many objects the open batches of `store` have recorded.
+fn recorded(store: &Store) -> usize {
+    fs::read_dir(store.root().join("index").join("writers"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "roots"))
+        .map(|path| fs::read(path).unwrap().len() / DIGEST_SIZE)
+        .sum()
+}
+
+#[test]
+fn an_edit_records_the_old_map_and_a_sweep_keeps_what_it_names() {
+    let tmp = TempDir::new("edit");
+    let store = Store::create(tmp.0.join("s"), Algorithm::Sha256, &options()).unwrap();
+    let (root, values) = unnamed_map(&store, MapKind::BlobMap, 2000);
+    let other = Store::open(tmp.0.join("s"), &options()).unwrap();
+    let mut batch = other.batch().unwrap();
+    let edited = edit_one(&mut batch, root, MapKind::BlobMap);
+    edit_one(&mut batch, edited, MapKind::BlobMap);
+    assert_eq!(recorded(&store), 1);
+    store.sweep(&SweepOptions::default()).unwrap();
+    batch
+        .commit_refs("live", &RefCommitOptions::default())
+        .unwrap();
+    store.sweep(&SweepOptions::default()).unwrap();
+    for value in values.iter().enumerate().filter(|(index, _)| *index != 7) {
+        assert_eq!(store.state(*value.1).unwrap(), ObjectState::Present);
+    }
+}
+
+#[test]
+fn a_commit_fails_when_a_sweep_removed_a_value_of_the_map_it_edited() {
+    let tmp = TempDir::new("edit-late");
+    let store = Store::create(tmp.0.join("s"), Algorithm::Sha256, &options()).unwrap();
+    let (root, values) = unnamed_map(&store, MapKind::BlobMap, 2000);
+    let other = Store::open(tmp.0.join("s"), &options()).unwrap();
+    let pending: Mutex<Option<WriteBatch<'_>>> = Mutex::new(None);
+    sweep_with_hook(&store, &|| {
+        let mut batch = other.batch().unwrap();
+        // The sweep has the lock that `edit_map` takes to check the root.
+        batch.record_root_raw(*root.as_bytes()).unwrap();
+        *pending.lock().unwrap() = Some(batch);
+    });
+    assert_eq!(other.state(root).unwrap(), ObjectState::Present);
+    assert_eq!(other.state(values[0]).unwrap(), ObjectState::Absent);
+    let mut batch = pending.lock().unwrap().take().unwrap();
+    edit_one(&mut batch, root, MapKind::BlobMap);
+    let refused = batch.commit_refs("live", &RefCommitOptions::default());
+    assert_eq!(refused.unwrap_err().code(), "object_missing");
+}
+
+#[test]
+fn an_edit_records_each_value_that_a_sweep_does_not_find_through_the_old_map() {
+    let tmp = TempDir::new("edit-each");
+    // A sweep does not follow the values of a generic map.
+    let store = Store::create(tmp.0.join("s"), Algorithm::Sha256, &options()).unwrap();
+    let (root, values) = unnamed_map(&store, MapKind::Generic, 20);
+    let mut batch = store.batch().unwrap();
+    edit_one(&mut batch, root, MapKind::Generic);
+    assert_eq!(recorded(&store), values.len());
+    drop(batch);
+
+    // It does not look into a map that was saved as a blob.
+    let blobs = Store::create(tmp.0.join("b"), Algorithm::Sha256, &options()).unwrap();
+    let (root, _) = unnamed_map(&store, MapKind::BlobMap, 20);
+    for value in &values {
+        put(&blobs, &store.get(*value).unwrap());
+    }
+    assert_eq!(put(&blobs, &store.get(root).unwrap()), root);
+    age_objects(&blobs);
+    let other = Store::open(blobs.root(), &options()).unwrap();
+    let mut batch = other.batch().unwrap();
+    edit_one(&mut batch, root, MapKind::BlobMap);
+    assert_eq!(recorded(&blobs), values.len());
+    blobs.sweep(&SweepOptions::default()).unwrap();
+    batch
+        .commit_refs("live", &RefCommitOptions::default())
+        .unwrap();
+    assert_eq!(blobs.state(values[0]).unwrap(), ObjectState::Present);
+}

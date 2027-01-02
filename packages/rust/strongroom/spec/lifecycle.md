@@ -32,6 +32,9 @@
   - Every structured object a batch stages records the stored objects it names in
     `.roots`. Under the seal lock the batch checks that each recorded object is
     still there, and refuses the commit with `object_missing` when one is gone.
+  - An edit of a stored map records the root of that map. It does not record what the
+    old nodes name, because a sweep keeps that with the root. The values of a generic
+    map are recorded, because a sweep does not follow them.
   - An object that nothing leads to can outlive what it names, because a pack
     stays while it has one live object. Sweep and compact list such structured
     objects in `index/unreached`. When a batch has recorded one of them, the

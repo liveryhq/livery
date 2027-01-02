@@ -1715,16 +1715,17 @@ pub(crate) fn rebuild_dag_from_local_store_locked(
 ) -> Result<Arc<DagView>> {
     engine.clear_dag_files_locked()?;
     let midx = engine.load_or_sync_full_midx_locked()?;
+    let erased = engine.erased_objects();
     let mut pending: HashMap<[u8; DIGEST_SIZE], Version> = HashMap::new();
     let mut roots: Vec<[u8; DIGEST_SIZE]> = Vec::new();
     for (d, v) in extra_versions {
-        if !engine.is_erased(d) {
+        if !erased.has(d) {
             pending.insert(*d, v.clone());
             roots.push(*d);
         }
     }
     for rec in midx.iter() {
-        if rec.kind_hint() != KIND_HINT_STRUCTURED || engine.is_erased(rec.digest()) {
+        if rec.kind_hint() != KIND_HINT_STRUCTURED || erased.has(rec.digest()) {
             continue;
         }
         if pending.contains_key(rec.digest()) {
@@ -1779,6 +1780,7 @@ where
         return prune_dag_locked(engine, is_live);
     };
 
+    let erased = engine.erased_objects();
     let mut new_dag = DagIndex::new();
     let mut old_to_new: Vec<Option<u32>> = vec![None; total];
     let mut changed = view.overlay.len() > 0;
@@ -1792,7 +1794,7 @@ where
             let _ = rebuild_dag_from_local_store_locked(engine, &[])?;
             return prune_dag_locked(engine, is_live);
         };
-        if engine.is_erased(&digest) || !is_live(&digest) {
+        if erased.has(&digest) || !is_live(&digest) {
             changed = true;
             continue;
         }
