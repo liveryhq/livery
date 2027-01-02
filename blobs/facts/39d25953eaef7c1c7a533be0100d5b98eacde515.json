@@ -1,0 +1,1 @@
+{"excluded":"62-64","regions":[["class","Query",17,""],["class","RequirementWriter",33,"49-62"],["function","RequirementWriter.__call__",46,"49-62"],["function","_noop_lock_update",65,"66-67"],["class","WorkspaceLock",71,""]],"spans":[[18,27],[34,44],[46,48],[49,61],[72,90],[97,99]],"statements":"3,5-8,10-11,13,16-17,29-30,33,46,65-67,70-71,92-97,100-101,104-105"}
