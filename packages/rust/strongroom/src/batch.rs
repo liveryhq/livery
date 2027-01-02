@@ -261,23 +261,6 @@ impl<'a> WriteBatch<'a> {
         Ok(())
     }
 
-    fn flush_roots_log(&mut self) -> Result<()> {
-        let engine = Arc::clone(self.engine());
-        match &mut self.roots_log {
-            #[cfg(feature = "fs")]
-            RootsLog::File { file, .. } => {
-                sync_file(file, engine.durability().to_os_durability())?;
-            }
-            RootsLog::Tier { key, buf, dirty } => {
-                if *dirty {
-                    engine.tier().put(key, buf, false, None)?;
-                    *dirty = false;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Record `digest` in `.roots`, make it visible to other handles, and fence against any in-flight
     /// `sweep()` or `compact()` holding `index/seal.lock`, returning `Ok(true)` only if
     /// `digest` is still physically present in the local store.
@@ -338,11 +321,15 @@ impl<'a> WriteBatch<'a> {
 
     /// Make the recorded roots visible to a sweep.
     ///
-    /// A root in the log file is visible once it is written. Syncing it would only matter
-    /// after a power loss, which ends this batch too.
+    /// A root in the log file is visible once it is written. The file is never flushed to
+    /// the disk, because a power loss ends this batch too.
     fn show_roots_log(&mut self) -> Result<()> {
-        if matches!(self.roots_log, RootsLog::Tier { .. }) {
-            self.flush_roots_log()?;
+        let engine = Arc::clone(self.engine());
+        if let RootsLog::Tier { key, buf, dirty } = &mut self.roots_log
+            && *dirty
+        {
+            engine.tier().put(key, buf, false, None)?;
+            *dirty = false;
         }
         Ok(())
     }
@@ -597,7 +584,7 @@ impl<'a> WriteBatch<'a> {
     fn settle_stored_objects(&mut self) -> Result<()> {
         let stored = std::mem::take(&mut self.dedup_small_fallback);
         self.fallback_bytes = 0;
-        self.flush_roots_log()?;
+        self.show_roots_log()?;
         let guard = self.engine().acquire_seal_lock()?;
         let mut index = self.engine().index_snapshot();
         let gone: Vec<_> = stored
@@ -1230,12 +1217,12 @@ impl<'a> WriteBatch<'a> {
         }
     }
 
-    /// Durably flush `.roots`, acquire `index/seal.lock`, enforce tombstones across all
+    /// Make `.roots` visible, acquire `index/seal.lock`, enforce tombstones across all
     /// staged loose and small objects, publish loose files and `policy.pack_target()`-rolled
     /// `.pack`/`.idx` files, and update `index/midx` + `index/dag`.
     pub(crate) fn seal_staged_objects(&mut self) -> Result<Vec<String>> {
         let engine = Arc::clone(self.engine());
-        self.flush_roots_log()?;
+        self.show_roots_log()?;
         self.packed.finish()?;
 
         let loose_drained: Vec<([u8; DIGEST_SIZE], StagedLoose)> =
