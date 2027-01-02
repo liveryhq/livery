@@ -19,6 +19,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "livery-strongroom>=0.6.0,<0.7.0a0",
+    "livery-strongroom-rust",
     "livery-footman>=0.67.0,<0.68.0a0",
     "livery-forge>=0.17.0,<0.18.0a0",
     "livery-git>=0.7.0,<0.8.0a0",

@@ -1,0 +1,210 @@
+# Benchmarks for the Rust strongroom
+
+Status: active
+
+Before our tools move from the pure Python strongroom to the Rust one, we measure
+whether the Rust one is good enough. If it has a bad regression in time or memory,
+we find it here and not in CI.
+
+There are two sets of benchmarks, with different jobs:
+
+- **The comparison** times a few whole events, such as placing the Rust compiler in
+  a new folder, with the pure Python strongroom and with the Rust one. It answers one
+  question: can our tools move? Willem decides that from the numbers. It stays small,
+  because the two have diverged and details cannot be compared.
+- **The crate's benchmarks** measure the Rust strongroom in detail. They find where
+  time and memory go, and they show later changes that make it slower.
+
+## Order
+
+1. Comparison on this Mac and on Linux. This gives the first answer.
+2. The crate's benchmarks.
+3. The benchmark extensions: one command for one package, and a CI run on demand.
+   This also gives the Windows numbers.
+4. Fix what Willem picks from the results of phases 1 to 3.
+5. Diagrams in the observatory.
+
+Publishing the wrapper and moving our tools over wait for phase 4. They do not wait
+for phase 5.
+
+## Ground-truth contracts (do not violate)
+
+1. The Rust strongroom is the reference, with `layout = 1`. Nothing is changed in the
+   pure Python strongroom to make a comparison easier or fairer.
+2. Every measured event checks its result: the files that come out have the bytes that
+   went in. A fast wrong answer is a failure.
+3. Time and peak memory are both measured, in separate runs, because counting
+   allocations makes the code slower.
+4. Two things that are compared run on the same machine, one after the other and
+   alternating. Numbers from different machines are never compared.
+5. Benchmarks never run as part of `fm check`, on a pull request, or in the merge
+   queue. In CI they run on demand and alone. The gate only checks that they compile.
+6. No pytest test asserts a duration.
+7. Every result names its commit, operating system, processor, and file system.
+8. A way of placing files is measured on a real volume of that kind, never on a
+   stand-in.
+
+## Phases
+
+### Phase 1: the comparison
+
+- Status: pending
+- Depends on: none
+- Deliverables: `fm ci.fitness` in `packages/workshop-e2e`, beside `fm ci.scale`, with
+  these events. Each side writes and reads its own store.
+
+| Event | What it stands for |
+|---|---|
+| Save the Rust compiler into an empty store (236 files, 569 MB) | installing a tool |
+| Place it in a new folder from a store that has it | entering a new worktree |
+| Check a folder that already has it | making sure that an installed tool is unchanged |
+| Read the tool index from a local HTTP server into an empty store | the first tool lookup on a new machine |
+| Save 5,000 small proof records, 50 at a time | the end of an `fm check`, a hundred times |
+| Look up each of them | the start of an `fm check`, which skips proved work |
+| Delete half of those records and clean the store up | the periodic clean-up |
+
+- The comparison uses the two libraries directly. It does not change toolroom or the
+  workshop, which move over later.
+- Each event runs in a new process, at least ten times per side, alternating. The
+  report gives the median, the spread and the peak memory.
+- There is no pass rule in the code. The command reports, and Willem judges. It exits
+  with an error only when an event fails or returns wrong bytes.
+- **Acceptance:**
+  - `fm ci.fitness` prints both sides of every event on this Mac (APFS) and in a Linux
+    container.
+  - `fm test packages/workshop-e2e` passes. It has a test in which one side returns
+    wrong bytes, and the comparison refuses the result.
+
+- **Results on this Mac** (14-core Apple processor, APFS, `d42304ae14`, median of ten
+  runs, memory is what the event added to the process):
+
+| Event | Python | Rust | Rust / Python | Memory, Python | Memory, Rust |
+|---|---|---|---|---|---|
+| Save the Rust compiler in a new store | 1718 ms | 2105 ms | 1.22 | 10.8 MB | 7.2 MB |
+| Place it in a new folder | 63 ms | 997 ms | 15.84 | 6.7 MB | 5.7 MB |
+| Check the folder that has it | 43 ms | 1273 ms | 29.91 | 5.3 MB | 4.4 MB |
+| Read the tool index over HTTP | 692 ms | 1426 ms | 2.06 | 11.6 MB | 10.3 MB |
+| Save 5,000 proof records, 50 at a time | 5637 ms | 5963 ms | 1.06 | 35.1 MB | 22.9 MB |
+| Look up 5,000 proof records | 1599 ms | 320 ms | 0.20 | 28.9 MB | 8.2 MB |
+| Delete half of them and clean up | 2161 ms | 1330 ms | 0.62 | 114.9 MB | 128.5 MB |
+
+- **Causes, each found with a profiler.** The last column is from a trial copy of the
+  crate, without Python. Nothing in the crate is changed yet.
+
+| Cause | Where | Slow event | With a trial fix |
+|---|---|---|---|
+| `sha2` 0.10 does not use the hash instructions of ARM processors: 489 MB/s, and Python has 3,010 MB/s. Version 0.11 uses them, with no change in our code | `packages/rust/strongroom/Cargo.toml` | Save, check | Save: 1,580 ms |
+| Placing a folder flushes every new file to the disk, 5 ms each. The Python one does not. The files can be placed again from the store | `create_view_at` in `views.rs` | Place | 65 ms |
+| Making the folders read-only also changes every file, after the details of the files were recorded. The record never matches, so every check hashes all files | `seal_dirs_readonly_recursive` in `views.rs` | Check | 3 to 8 ms, with the next one |
+| A file that was written less than 2 s before the folder was ready counts as unproved forever, and a fast placement is ready in less | `STAT_MARGIN_NS` in `views.rs` | Check | 3 to 8 ms, with the one above |
+| A fetched object is flushed to the disk about three times, one object after the other | `persist_fetched_object` in `objects.rs` | Index | not tried |
+
+- The Rust strongroom refuses to save a folder that the Python one has placed, because
+  the marker file has another form. Our tools need new stores and folders at the switch.
+
+### Phase 2: the crate's benchmarks
+
+- Status: pending
+- Depends on: none
+- Deliverables: `packages/rust/strongroom/benches/`, one file per area, written with
+  Criterion. A second binary measures peak memory and the number of allocations with a
+  counting allocator.
+
+| Area | What is varied |
+|---|---|
+| Reading and writing objects | 100 bytes to 1 GB; whole, streamed, and part of a file; packed and loose |
+| Finding an object | 1,000 to 1,000,000 objects; present and absent |
+| Chunking, hashing, compression | each algorithm; text, program files, random bytes; a small edit in a large file |
+| Saving and placing directories | many small files, few large ones, deep trees; clone, hard link and copy; unchanged and one changed |
+| Maps and refs | 100 to 1,000,000 keys; one change, many changes, listing, comparing |
+| Merges and history | size of the change; length of the history |
+| Clean-up and compaction | share of the store that is garbage |
+| Remote stores | many small objects, one large one; added delay per request |
+| Several at once | 1, 2, 4, 8 and 16 threads, and separate processes |
+
+- A short set in `packages/python/strongroom` measures the cost of calling Rust from
+  Python: many small reads, a large read, and a listing.
+- Benchmarks use public names. They reach the hidden `internals` module only for
+  chunking, hashing and compression.
+- **Acceptance:**
+  - `cargo bench` for the crate finishes in 15 minutes or less on this Mac. A `--quick`
+    run finishes in about one minute.
+  - The report says how much two runs of the same commit differ, per benchmark.
+  - The note gets a table of the first results, and a list of the results that look
+    wrong with a cause for each.
+
+### Phase 3: the benchmark extensions and CI
+
+- Status: pending
+- Depends on: phase 2
+- Deliverables:
+  - Two extensions, split like `coverage` and `nextest`, so that another language can
+    be added without changing the first one. They need no new name on PyPI until we
+    decide to publish them.
+    - `packages/extensions/benchmarks` has `fm bench <package>`, the form in which every
+      benchmark tool hands over its results, the CI run, the saved history and the
+      comparison of two commits. It knows no language and no benchmark tool.
+    - `packages/extensions/criterion` runs a crate's Criterion benchmarks and hands over
+      the results.
+  - `cargo-criterion` as a toolroom tool. Its JSON output is the one that Criterion
+    documents for other programs; the files Criterion writes by itself are private and
+    change without notice.
+  - `fm bench <package> --base=<commit>` measures two commits on one machine and says
+    which benchmarks changed.
+  - A CI workflow started by hand, for one package, on Linux, macOS or Windows. Nothing
+    else runs in it.
+  - Results saved as a series on a git ref, next to the `metrics` series.
+  - Windows runs on NTFS and on a real Dev Drive, for #2622: how long a clone takes, how
+    much the virtual disk grows per clone, how long setting the final file size takes,
+    and a copy that is flushed to disk.
+  - The comparison of phase 1 in the same workflow.
+- **Acceptance:**
+  - One CI run per operating system for `packages/rust/strongroom` finishes green, and
+    its rows are on the ref.
+  - `fm bench packages/rust/strongroom --base=<commit with an added delay>` reports the
+    change. A run against the same commit reports none.
+  - `fm test packages/extensions/benchmarks packages/extensions/criterion` passes,
+    including a benchmark that crashes, output that cannot be read, and a second,
+    made-up benchmark tool that hands over results without Criterion.
+
+### Phase 4: fix what was found
+
+- Status: pending
+- Depends on: phases 1 and 3
+- Deliverables: one pull request per regression Willem picks, each with the numbers
+  before and after.
+- **Acceptance:** Willem reads the report for macOS, Linux and Windows and says that the
+  wrapper can be published and our tools can move.
+
+### Phase 5: diagrams in the observatory
+
+- Status: pending
+- Depends on: phase 3
+- Deliverables: a page per package with time and memory per benchmark over commits. Each
+  line has results from one kind of processor only, because CI machines differ.
+- **Acceptance:** `fm observatory.build` makes the page from the saved series, and
+  `fm test packages/extensions/observatory` passes.
+
+## Temporary, replaced by
+
+| Temporary | Replaced by |
+|---|---|
+| The pure Python side of `fm ci.fitness` | Removed with the pure Python strongroom. The events stay, with the Rust side alone. |
+
+## Decision record
+
+- 2026-12-31: benchmarks cover time and memory, can run for a single package, run in CI
+  on demand and alone, and keep their history on refs for the observatory.
+- 2027-01-02: fitness is tested before the wrapper is published, because a bad
+  regression found after the switch would slow every CI run that should fix it.
+- 2027-01-02: the Python comparison is limited to whole events. The two implementations
+  have diverged and that is not fixed. The crate's benchmarks are the detailed ones.
+- 2027-01-02: the benchmarks report and Willem judges the numbers. No limit is built in.
+- 2027-01-02: the structure and the display of benchmarks are shared by all languages,
+  as they are for coverage and proofs. `benchmarks` has the shared part, and one
+  extension per benchmark tool feeds it, `criterion` first.
+- 2027-01-02: #2622 is part of the Windows measurements.
+
+## Open
+
+None.
