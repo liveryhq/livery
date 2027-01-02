@@ -84,5 +84,5 @@ def dev_drive() -> Generator[tuple[Path, Path]]:
         if disk.exists():
             code, _, said = _powershell("Dismount-VHD -Path 'DISK'", disk)
             if code != 0:
-                print(f"  the Dev Drive in {disk} is still there: {said}")
+                print(f"  Windows could not remove the drive in {disk}: {said}")
         shutil.rmtree(home, ignore_errors=True)

@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 from livery.extensions.benchmarks import _dev_drive
-from livery.extensions.benchmarks._machine import file_system, mounted_as, processor
+from livery.extensions.benchmarks._machine import (
+    file_system,
+    model_in,
+    mounted_as,
+    processor,
+    text_of,
+)
 from livery.footman import Failed, run
 
 MOUNTS = """\
@@ -39,6 +45,17 @@ def test_the_deepest_and_last_mount_names_the_file_system(
 
 def test_nothing_is_mounted_where_the_list_is_empty() -> None:
     assert mounted_as("/data", "") == ""
+
+
+def test_a_file_that_cannot_be_read_has_no_text(tmp_path: Path) -> None:
+    assert text_of(tmp_path / "absent") == ""
+
+
+def test_the_first_model_names_the_processor() -> None:
+    assert model_in("processor : 0\nmodel name\t: One  CPU\nmodel name\t: Two") == (
+        "One  CPU"
+    )
+    assert model_in("processor : 0\nBogoMIPS : 50.00\n") == ""
 
 
 def test_this_machine_is_named(tmp_path: Path) -> None:
@@ -81,3 +98,23 @@ def test_a_dev_drive_is_made_for_the_block_and_gone_after_it() -> None:
         assert disk.stat().st_size > before
     assert not disk.exists()
     assert not folder.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="asks Windows for a volume")
+def test_a_drive_that_windows_does_not_make_is_reported_and_leaves_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if not _dev_drive.may_make_one():
+        pytest.skip("making a drive takes an administrator")
+    monkeypatch.setattr(
+        _dev_drive, "_MAKE", "Set-Content -Path 'DISK' -Value 'no disk'; exit 3"
+    )
+    with (
+        pytest.raises(Failed, match=r"made no Dev Drive \(exit 3\)"),
+        _dev_drive.dev_drive(),
+    ):
+        pass
+    said = capsys.readouterr().out
+    assert "could not remove the drive in " in said
+    disk = Path(said.split("the drive in ")[1].split("drive.vhdx")[0])
+    assert not disk.exists()
