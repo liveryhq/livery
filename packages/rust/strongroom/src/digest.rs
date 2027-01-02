@@ -444,9 +444,17 @@ impl AsRef<[u8]> for Digest {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many bytes this thread hashed.
+    pub(crate) static HASHED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Compute the raw 32-byte digest of `data` under `algorithm`.
 pub fn compute_digest_bytes(data: &[u8], algorithm: Algorithm) -> Result<[u8; DIGEST_SIZE]> {
     algorithm.ensure_enabled()?;
+    #[cfg(test)]
+    HASHED_BYTES.with(|n| n.set(n.get() + data.len() as u64));
     match algorithm {
         Algorithm::Sha256 => {
             let mut hasher = Sha256::new();
@@ -506,6 +514,8 @@ impl StreamHasher {
     }
 
     pub(crate) fn update(&mut self, data: &[u8]) {
+        #[cfg(test)]
+        HASHED_BYTES.with(|n| n.set(n.get() + data.len() as u64));
         match self {
             Self::Sha256(hasher) => hasher.update(data),
             #[cfg(feature = "blake3")]
@@ -610,6 +620,8 @@ impl Blake3OutboardState {
 
     /// Feed additional content bytes into the accumulator.
     pub(crate) fn update(&mut self, data: &[u8]) {
+        #[cfg(test)]
+        HASHED_BYTES.with(|n| n.set(n.get() + data.len() as u64));
         if data.is_empty() {
             return;
         }

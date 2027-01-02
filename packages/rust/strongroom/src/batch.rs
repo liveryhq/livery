@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 #[cfg(feature = "fs")]
 use std::fs::{self, File, OpenOptions};
+use std::io::Read;
 #[cfg(feature = "fs")]
 use std::io::Write;
-use std::io::{Cursor, Read};
 #[cfg(feature = "fs")]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -413,16 +413,93 @@ impl<'a> WriteBatch<'a> {
         expected: Option<&[u8; DIGEST_SIZE]>,
         kind_hint: u8,
     ) -> Result<[u8; DIGEST_SIZE]> {
-        let digest = self.admit(data, expected, kind_hint)?;
-        if (data.len() as u64) <= self.engine().policy().pack_threshold()
-            || self.is_packed_blob(&digest, kind_hint)
-        {
+        let is_small = data.len() as u64 <= self.engine().policy().pack_threshold();
+        let (digest, outboard) = if is_small {
+            (self.engine().digest_of(data)?, None)
+        } else {
+            self.digest_with_outboard(data)?
+        };
+        self.admit(&digest, data, expected, kind_hint)?;
+        if is_small || self.is_packed_blob(&digest, kind_hint) {
             self.stage_for_pack(digest, data, kind_hint)?;
-            return Ok(digest);
+        } else {
+            self.stage_loose(digest, data, kind_hint, outboard)?;
         }
-        let mut cursor = Cursor::new(data);
-        let (d, _) = self.put_unchunked_stream(&mut cursor, expected, kind_hint)?;
-        Ok(*d.as_bytes())
+        Ok(digest)
+    }
+
+    /// Return the digest of `data`, and the hashes of its parts when the algorithm keeps them.
+    fn digest_with_outboard(&self, data: &[u8]) -> Result<([u8; DIGEST_SIZE], Option<Vec<u8>>)> {
+        #[cfg(feature = "blake3")]
+        if self.engine().algorithm() == Algorithm::Blake3 {
+            let mut state = Blake3OutboardState::new();
+            state.update(data);
+            let (digest, outboard) = state.finalize();
+            return Ok((digest, Some(outboard)));
+        }
+        Ok((self.engine().digest_of(data)?, None))
+    }
+
+    /// Stage `data`, which has `digest`, as a loose file, unless this batch or the store has
+    /// it already.
+    fn stage_loose(
+        &mut self,
+        digest: [u8; DIGEST_SIZE],
+        data: &[u8],
+        kind_hint: u8,
+        outboard: Option<Vec<u8>>,
+    ) -> Result<()> {
+        if let Some(existing) = self.staged_loose.get_mut(&digest) {
+            existing.kind_hint = existing.kind_hint.max(kind_hint);
+            return Ok(());
+        }
+        #[cfg(feature = "fs")]
+        let local_root = self.engine().local_tier().map(|lt| lt.root().to_path_buf());
+        #[cfg(feature = "fs")]
+        let is_damaged = self.engine().local_tier().is_some_and(|lt| {
+            let path = self.engine().loose_path_in(lt, &digest);
+            path.is_file() && !file_has_bytes(&path, data)
+        });
+        #[cfg(not(feature = "fs"))]
+        let is_damaged = false;
+        if !is_damaged
+            && !self.needs_relabel(&digest, kind_hint)
+            && self.record_and_verify_existing_local(digest)?
+        {
+            return Ok(());
+        }
+        #[cfg(feature = "fs")]
+        let staged = match local_root {
+            Some(root) => StagedLooseData::TempFile(self.write_stage(&root, data)?),
+            None => StagedLooseData::Memory(data.to_vec()),
+        };
+        #[cfg(not(feature = "fs"))]
+        let staged = StagedLooseData::Memory(data.to_vec());
+        self.staged_loose.insert(
+            digest,
+            StagedLoose {
+                data: staged,
+                size: data.len() as u64,
+                kind_hint,
+                outboard,
+            },
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "fs")]
+    fn write_stage(&mut self, root: &Path, data: &[u8]) -> Result<PathBuf> {
+        let path = self.next_stage_path(root);
+        let durability = self.engine().durability().to_os_durability();
+        let written = open_stage(&path).and_then(|mut file| {
+            io_at(file.write_all(data), "write_stage", &path)?;
+            Ok(sync_file(&file, durability)?)
+        });
+        if let Err(err) = written {
+            let _ = unlink_retry(&path);
+            return Err(err);
+        }
+        Ok(path)
     }
 
     /// Stage a chunk or a recipe of a chunked file. It goes in a pack whatever its size,
@@ -432,7 +509,8 @@ impl<'a> WriteBatch<'a> {
     /// staged as [`Self::put_raw`] does.
     #[cfg(feature = "fs")]
     fn put_part(&mut self, data: &[u8], kind_hint: u8) -> Result<[u8; DIGEST_SIZE]> {
-        let digest = self.admit(data, None, kind_hint)?;
+        let digest = self.engine().digest_of(data)?;
+        self.admit(&digest, data, None, kind_hint)?;
         let size = data.len() as u64;
         if size > self.engine().max_pack_entry_bytes()
             || (size > self.engine().policy().pack_threshold()
@@ -444,34 +522,34 @@ impl<'a> WriteBatch<'a> {
         Ok(digest)
     }
 
-    /// Return the digest of `data` after the checks that every staged object passes.
+    /// Make the checks that every staged object passes. `digest` is the one of `data`.
     fn admit(
         &mut self,
+        digest: &[u8; DIGEST_SIZE],
         data: &[u8],
         expected: Option<&[u8; DIGEST_SIZE]>,
         kind_hint: u8,
-    ) -> Result<[u8; DIGEST_SIZE]> {
-        let digest = self.engine().digest_of(data)?;
+    ) -> Result<()> {
         if let Some(exp) = expected
-            && &digest != exp
+            && digest != exp
         {
             return Err(StoreError::Integrity {
                 message: format!(
                     "put bytes digest {} does not match expected {}",
-                    hex_encode(&digest),
+                    hex_encode(digest),
                     hex_encode(exp)
                 ),
             });
         }
-        if self.engine().is_erased(&digest) {
+        if self.engine().is_erased(digest) {
             return Err(StoreError::ErasedObject {
-                message: format!("object {} is erased", hex_encode(&digest)),
+                message: format!("object {} is erased", hex_encode(digest)),
             });
         }
         if kind_hint == KIND_HINT_STRUCTURED {
-            self.protect_children(&digest, data)?;
+            self.protect_children(digest, data)?;
         }
-        Ok(digest)
+        Ok(())
     }
 
     /// Whether a structured object is in a pack under the label of a blob.
@@ -599,7 +677,6 @@ impl<'a> WriteBatch<'a> {
         &mut self,
         reader: &mut dyn Read,
         expected: Option<&[u8; DIGEST_SIZE]>,
-        kind_hint: u8,
     ) -> Result<(Digest, u64)> {
         let threshold =
             usize::try_from(self.engine().policy().pack_threshold()).unwrap_or(usize::MAX - 1);
@@ -624,16 +701,16 @@ impl<'a> WriteBatch<'a> {
         }
 
         if head.len() <= threshold {
-            let raw_d = self.put_raw(&head, expected, kind_hint)?;
+            let raw_d = self.put_raw(&head, expected, KIND_HINT_BLOB)?;
             return Ok((self.engine().wrap_digest(raw_d), head.len() as u64));
         }
 
         #[cfg(feature = "fs")]
         if let Some(lt_root) = self.engine().local_tier().map(|lt| lt.root().to_path_buf()) {
-            return self.put_unchunked_stream_local(reader, head, expected, kind_hint, &lt_root);
+            return self.put_unchunked_stream_local(reader, head, expected, &lt_root);
         }
 
-        self.put_unchunked_stream_memory(reader, head, expected, kind_hint)
+        self.put_unchunked_stream_memory(reader, head, expected)
     }
 
     #[cfg(feature = "fs")]
@@ -642,19 +719,11 @@ impl<'a> WriteBatch<'a> {
         reader: &mut dyn Read,
         mut head: Vec<u8>,
         expected: Option<&[u8; DIGEST_SIZE]>,
-        kind_hint: u8,
         lt_root: &Path,
     ) -> Result<(Digest, u64)> {
         let stage_path = self.next_stage_path(lt_root);
-        let res = (|| -> Result<([u8; DIGEST_SIZE], u64, Option<Vec<u8>>)> {
-            let mut stage_file = io_at(
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&stage_path),
-                "open_stage",
-                &stage_path,
-            )?;
+        let res = (|| -> Result<(Hashed, File)> {
+            let mut stage_file = open_stage(&stage_path)?;
 
             let mut primary_sha =
                 (self.engine().algorithm() == Algorithm::Sha256).then(Sha256::new);
@@ -690,9 +759,6 @@ impl<'a> WriteBatch<'a> {
                 io_at(stage_file.write_all(slice), "write_stage", &stage_path)?;
                 total_size += n as u64;
             }
-            sync_file(&stage_file, self.engine().durability().to_os_durability())?;
-            drop(stage_file);
-
             let (digest, outboard): ([u8; DIGEST_SIZE], Option<Vec<u8>>) =
                 if let Some(h) = primary_sha {
                     (h.finalize().into(), None)
@@ -710,10 +776,10 @@ impl<'a> WriteBatch<'a> {
                         ));
                     }
                 };
-            Ok((digest, total_size, outboard))
+            Ok(((digest, total_size, outboard), stage_file))
         })();
 
-        let (digest, total_size, outboard) = match res {
+        let ((digest, total_size, outboard), stage_file) = match res {
             Ok(v) => v,
             Err(err) => {
                 let _ = unlink_retry(&stage_path);
@@ -724,6 +790,7 @@ impl<'a> WriteBatch<'a> {
         if let Some(exp) = expected
             && &digest != exp
         {
+            drop(stage_file);
             let _ = unlink_retry(&stage_path);
             return Err(StoreError::Integrity {
                 message: format!(
@@ -734,15 +801,14 @@ impl<'a> WriteBatch<'a> {
             });
         }
         if self.engine().is_erased(&digest) {
+            drop(stage_file);
             let _ = unlink_retry(&stage_path);
             return Err(StoreError::ErasedObject {
                 message: format!("object {} is erased", hex_encode(&digest)),
             });
         }
-        if let Some(existing) = self.staged_loose.get_mut(&digest) {
-            if kind_hint == KIND_HINT_STRUCTURED {
-                existing.kind_hint = KIND_HINT_STRUCTURED;
-            }
+        if self.staged_loose.contains_key(&digest) {
+            drop(stage_file);
             let _ = unlink_retry(&stage_path);
             return Ok((self.engine().wrap_digest(digest), total_size));
         }
@@ -750,20 +816,21 @@ impl<'a> WriteBatch<'a> {
             let lp = self.engine().loose_path_in(lt, &digest);
             lp.is_file() && !self.engine().file_matches_digest(&lp, &digest)
         });
-        if !loose_corrupt
-            && !self.needs_relabel(&digest, kind_hint)
-            && self.record_and_verify_existing_local(digest)?
-        {
+        if !loose_corrupt && self.record_and_verify_existing_local(digest)? {
+            drop(stage_file);
             let _ = unlink_retry(&stage_path);
             return Ok((self.engine().wrap_digest(digest), total_size));
         }
+        // Only a file that the batch keeps needs to reach the disk.
+        sync_file(&stage_file, self.engine().durability().to_os_durability())?;
+        drop(stage_file);
 
         self.staged_loose.insert(
             digest,
             StagedLoose {
                 data: StagedLooseData::TempFile(stage_path),
                 size: total_size,
-                kind_hint,
+                kind_hint: KIND_HINT_BLOB,
                 outboard,
             },
         );
@@ -775,7 +842,6 @@ impl<'a> WriteBatch<'a> {
         reader: &mut dyn Read,
         mut buf: Vec<u8>,
         expected: Option<&[u8; DIGEST_SIZE]>,
-        kind_hint: u8,
     ) -> Result<(Digest, u64)> {
         let mut chunk = vec![0u8; 64 * 1024];
         loop {
@@ -829,12 +895,8 @@ impl<'a> WriteBatch<'a> {
                 message: format!("object {} is erased", hex_encode(&digest)),
             });
         }
-        if let Some(existing) = self.staged_loose.get_mut(&digest) {
-            existing.kind_hint = existing.kind_hint.max(kind_hint);
-            return Ok((self.engine().wrap_digest(digest), total_size));
-        }
-        if !self.needs_relabel(&digest, kind_hint)
-            && self.record_and_verify_existing_local(digest)?
+        if self.staged_loose.contains_key(&digest)
+            || self.record_and_verify_existing_local(digest)?
         {
             return Ok((self.engine().wrap_digest(digest), total_size));
         }
@@ -843,7 +905,7 @@ impl<'a> WriteBatch<'a> {
             StagedLoose {
                 data: StagedLooseData::Memory(buf),
                 size: total_size,
-                kind_hint,
+                kind_hint: KIND_HINT_BLOB,
                 outboard,
             },
         );
@@ -896,7 +958,7 @@ impl<'a> WriteBatch<'a> {
             )?;
             return Ok((d, size, true));
         }
-        let (d, sz) = self.put_unchunked_stream(&mut file, None, KIND_HINT_BLOB)?;
+        let (d, sz) = self.put_unchunked_stream(&mut file, None)?;
         Ok((d, sz, false))
     }
 
@@ -942,7 +1004,7 @@ impl<'a> WriteBatch<'a> {
     /// Stream `reader` into private staging as a raw blob (`KIND_HINT_BLOB`) and return its
     /// content [`Digest`].
     pub fn put_reader(&mut self, reader: &mut dyn Read) -> Result<Digest> {
-        let (digest, _) = self.put_unchunked_stream(reader, None, KIND_HINT_BLOB)?;
+        let (digest, _) = self.put_unchunked_stream(reader, None)?;
         Ok(digest)
     }
 
@@ -1381,6 +1443,39 @@ impl Drop for WriteBatch<'_> {
     fn drop(&mut self) {
         self.cleanup_lease_and_staging();
     }
+}
+
+/// The digest and the length of some content, and the hashes of its parts when the algorithm
+/// keeps them.
+#[cfg(feature = "fs")]
+type Hashed = ([u8; DIGEST_SIZE], u64, Option<Vec<u8>>);
+
+#[cfg(feature = "fs")]
+fn open_stage(path: &Path) -> Result<File> {
+    io_at(
+        OpenOptions::new().write(true).create_new(true).open(path),
+        "open_stage",
+        path,
+    )
+}
+
+/// Whether the file at `path` can be read and has the bytes `data`.
+#[cfg(feature = "fs")]
+fn file_has_bytes(path: &Path, data: &[u8]) -> bool {
+    let Ok(mut file) = livery_os::open_readonly_shared(path) else {
+        return false;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|meta| meta.len() == data.len() as u64)
+    {
+        return false;
+    }
+    let mut part = vec![0u8; STREAM_CHUNK_SIZE.min(data.len())];
+    data.chunks(STREAM_CHUNK_SIZE).all(|expected| {
+        let part = &mut part[..expected.len()];
+        file.read_exact(part).is_ok() && part == expected
+    })
 }
 
 /// Internal [`BlockStore`] adapter reading and staging `SRP1` / `SRT1` nodes inside an

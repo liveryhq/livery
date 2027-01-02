@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use livery_os::remove_sealed_all;
 
 use super::*;
+use crate::digest::HASHED_BYTES;
 use crate::pack_stage::{PackStage, encode_entry};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -591,4 +592,29 @@ fn compact_drops_the_chunks_of_an_old_version_without_an_index_directory() {
     assert_eq!(store.objects().unwrap().len(), live.len());
     assert!(read_chunked(&store, root) == data);
     store.scrub().unwrap();
+}
+
+#[test]
+fn a_large_object_is_hashed_once_whether_it_is_new_or_not() {
+    let algorithms = [
+        Algorithm::Sha256,
+        #[cfg(feature = "blake3")]
+        Algorithm::Blake3,
+    ];
+    for algorithm in algorithms {
+        let tmp = TempDir::new("hash-once");
+        let store = Store::create(tmp.0.join("store"), algorithm, &small_packs()).unwrap();
+        let data = noise(31, MIB);
+        let hashed = || HASHED_BYTES.with(std::cell::Cell::get);
+        for _ in 0..2 {
+            let mut batch = store.batch().unwrap();
+            let before = hashed();
+            let digest = batch.put(&data).unwrap();
+            // The second copy in one batch needs its digest too.
+            assert_eq!(batch.put(&data).unwrap(), digest);
+            assert_eq!(hashed() - before, 2 * data.len() as u64);
+            batch.commit().unwrap();
+            assert!(store.get(digest).unwrap() == data);
+        }
+    }
 }

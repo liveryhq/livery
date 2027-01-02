@@ -2500,14 +2500,14 @@ fn objects_batch_reader_recipes_caches_and_corruption_healing() {
     );
     assert_eq!(
         b_err
-            .put_unchunked_stream(&mut FailingReader::new(vec![1, 2, 3]), None, 0)
+            .put_unchunked_stream(&mut FailingReader::new(vec![1, 2, 3]), None)
             .unwrap_err()
             .code(),
         "io"
     );
     assert_eq!(
         b_err
-            .put_unchunked_stream(&mut FailingReader::new(vec![0xAB; 2200]), None, 1)
+            .put_unchunked_stream(&mut FailingReader::new(vec![0xAB; 2200]), None)
             .unwrap_err()
             .code(),
         "io"
@@ -2517,7 +2517,6 @@ fn objects_batch_reader_recipes_caches_and_corruption_healing() {
             .put_unchunked_stream(
                 &mut Cursor::new(vec![0x4Du8; 3200]),
                 Some(&[0x00; DIGEST_SIZE]),
-                1,
             )
             .unwrap_err()
             .code(),
@@ -2599,7 +2598,7 @@ fn objects_batch_reader_recipes_caches_and_corruption_healing() {
     assert_eq!(store.get(d_loose).unwrap_err().code(), "digest_mismatch");
     let mut b_heal = store.batch().unwrap();
     let _ = b_heal
-        .put_unchunked_stream(&mut Cursor::new(&loose_blob), Some(&d_loose_raw), 0)
+        .put_unchunked_stream(&mut Cursor::new(&loose_blob), Some(&d_loose_raw))
         .unwrap();
     b_heal.commit().unwrap();
     assert_eq!(store.get(d_loose).unwrap(), loose_blob);
@@ -4087,7 +4086,6 @@ fn memory_tier_batch_streaming_blake3_outboards_eviction_and_erasure() {
             .put_unchunked_stream(
                 &mut Cursor::new(vec![b'M'; 120]),
                 Some(&[0xEE; DIGEST_SIZE]),
-                KIND_HINT_BLOB,
             )
             .unwrap_err()
             .code(),
