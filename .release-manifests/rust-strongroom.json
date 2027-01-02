@@ -1,0 +1,11 @@
+{
+ "schema": 1,
+ "mined-at": "371ace72549c72f97fc2025645de49951e5a4d79",
+ "members": [
+  {
+   "dir": "rust/strongroom",
+   "name": "livery-strongroom",
+   "version": "0.2.0"
+  }
+ ]
+}
