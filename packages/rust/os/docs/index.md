@@ -24,5 +24,5 @@ It also finds user directories, names the current platform, lowers the priority 
 background work and formats UTC timestamps.
 
 The [crate documentation](https://docs.rs/livery-os) has the installation steps,
-examples and the full reference. [Verification](verification.md) is for people changing
-the crate.
+examples and the full reference. [Benchmarks](benchmarks.md) and
+[Verification](verification.md) are for people changing the crate.

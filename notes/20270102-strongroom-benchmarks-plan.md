@@ -48,7 +48,7 @@ for phase 5.
 
 ### Phase 1: the comparison
 
-- Status: pending
+- Status: landed
 - Depends on: none
 - Deliverables: `fm ci.fitness` in `packages/workshop-e2e`, beside `fm ci.scale`, with
   these events. Each side writes and reads its own store.
@@ -124,7 +124,7 @@ for phase 5.
 
 ### Phase 2: the crate's benchmarks
 
-- Status: pending
+- Status: landed
 - Depends on: none
 - Deliverables: `packages/rust/strongroom/benches/`, one file per area, written with
   Criterion. A second binary measures peak memory and the number of allocations with a
@@ -142,16 +142,55 @@ for phase 5.
 | Remote stores | many small objects, one large one; added delay per request |
 | Several at once | 1, 2, 4, 8 and 16 threads, and separate processes |
 
-- A short set in `packages/python/strongroom` measures the cost of calling Rust from
-  Python: many small reads, a large read, and a listing.
+- `packages/rust/os/benches/` measures a clone, a hard link and a copy of one file, for
+  #2622.
 - Benchmarks use public names. They reach the hidden `internals` module only for
   chunking, hashing and compression.
 - **Acceptance:**
   - `cargo bench` for the crate finishes in 15 minutes or less on this Mac. A `--quick`
-    run finishes in about one minute.
+    run finishes in about three minutes.
   - The report says how much two runs of the same commit differ, per benchmark.
   - The note gets a table of the first results, and a list of the results that look
     wrong with a cause for each.
+
+- **Two full runs on this Mac** took 12 minutes each, and a `--quick` run about three.
+  Half of the 185 results differed by 1.4% or less, and nine in ten by about 10% or less. The largest
+  differences are in plain writes of 5 and 60 MB, which the disk decides. Other programs
+  used the machine: an earlier pair of runs, with the same benchmarks for most areas,
+  differed by more than 10% in 52 of 183 results. The memory and the number of
+  allocations were the same each time. A comparison of two commits needs a machine that
+  does nothing else.
+
+| What | Result |
+|---|---|
+| SHA-256, BLAKE3, cutting into chunks | 0.49, 2.3 and 3.3 GB/s |
+| Write one object of 10 KB, 1 MiB, 64 MiB | 0.81, 5.5 and 292 ms |
+| The same 10 KB, flushed to the disk | 22 ms |
+| Read one object of 10 KB from a pack | 5.7 µs |
+| Find an object among 1,000, 100,000 and 1,000,000 | 7, 10 and 11 µs |
+| Open a store of 100,000 and 1,000,000 objects and read one | 24 and 131 ms |
+| Save 2,000 small files, new and unchanged | 113 and 158 ms |
+| Place them, read-only and writable | 142 and 99 ms |
+| Read one key of 10,000 and 1,000,000 | 50 and 147 µs |
+| Change 1 and 100 keys of 1,000,000 | 2.3 and 330 ms |
+| Merge two trees of 5,000 files with 100 changes each | 91 ms |
+| Save 200 objects from 1 and 16 threads each | 12 and 130 ms |
+| Fetch a folder of 201 files, with 0, 5 and 50 ms of wait per request | 0.12, 0.6 and 4.0 s |
+| Peak memory to save a file of 1 GiB, whole and in chunks | 1.2 and 69 MiB |
+| Peak memory to compact 50,000 objects | 68 MiB |
+
+- **What looks wrong, beside the causes of phase 1.** Each cause was found with a
+  profiler or by counting. Nothing in the crate is changed yet.
+
+| Result | Cause |
+|---|---|
+| 16 threads read 220,000 objects a second, and one thread 184,000. Changing 100 keys of 10,000 takes 73 ms, and building the whole map takes 79 ms | Each look-up asks the operating system three times whether the index files changed, and once for a deletion mark (`refresh_midx_view`, `is_erased`). That is most of the time in both |
+| Saving an unchanged folder of small files takes longer than saving it the first time | Each file takes and releases the lock of the whole store, and writes the owner's record into it (`record_and_verify_existing_local`) |
+| Writing 1 MiB that the store already has takes 7.7 ms, and new data 5.5 ms | The bytes are hashed three times, and new data twice (`put_raw`, `put_unchunked_stream`) |
+| Fetching a folder makes one request per file, though its small files are in one pack | No step asks for the parts of a pack together. `Store::prefetch` fetches only the lists of files |
+| Placing 40 nested folders takes 56 ms read-only, and 7 ms writable | Making a folder read-only goes through everything below it, for each level (`seal_dirs_readonly_recursive`, as in phase 1) |
+| Compressing with a dictionary takes 19 µs for 1 KiB, and 4 µs without | The dictionary is hashed at each call to find its prepared form |
+| Opening a store of 1,000,000 objects takes 131 ms | The index files are hashed whole. SHA-256 with the processor's instructions would take a sixth of that |
 
 ### Phase 3: the benchmark extensions and CI
 
@@ -166,6 +205,9 @@ for phase 5.
       comparison of two commits. It knows no language and no benchmark tool.
     - `packages/extensions/criterion` runs a crate's Criterion benchmarks and hands over
       the results.
+  - A short set in `packages/python/strongroom` that measures the cost of calling Rust
+    from Python: many small reads, a large read, and a listing. It is the second tool
+    that hands over results in the shared form.
   - `cargo-criterion` as a toolroom tool. Its JSON output is the one that Criterion
     documents for other programs; the files Criterion writes by itself are private and
     change without notice.
@@ -224,6 +266,8 @@ for phase 5.
   as they are for coverage and proofs. `benchmarks` has the shared part, and one
   extension per benchmark tool feeds it, `criterion` first.
 - 2027-01-02: #2622 is part of the Windows measurements.
+- 2027-01-02: the short set for calling Rust from Python moves from phase 2 to phase 3.
+  It needs the shared form for results, which phase 3 makes.
 
 ## Open
 

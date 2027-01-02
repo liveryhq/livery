@@ -11,5 +11,9 @@ name = "workshop.e2e"
 # Internal workshop self-testing tooling, never published to PyPI.
 publish = false
 
+[toolroom]
+# The lodge tests point a real conan at the forge of each pass.
+requires = ["conan"]
+
 [tests]
 selection = "on"

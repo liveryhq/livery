@@ -23,5 +23,5 @@ and unfinished batches still need, and deletes the rest.
 The [crate documentation](https://docs.rs/livery-strongroom) has the installation steps,
 a guide with examples and the full reference. The
 [specification](https://github.com/liveryhq/livery/tree/main/packages/rust/strongroom/spec)
-describes the format on disk. [Verification](verification.md) is for people changing the
-crate.
+describes the format on disk. [Benchmarks](benchmarks.md) and
+[Verification](verification.md) are for people changing the crate.

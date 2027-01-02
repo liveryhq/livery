@@ -32,7 +32,9 @@ use crate::merge::{MergeOptions, MergeResult, merge_trees_in_batch, merge_versio
 use crate::midx::LOOSE_PACK_ID;
 #[cfg(feature = "fs")]
 use crate::objects::STREAM_CHUNK_SIZE;
-use crate::objects::{KIND_HINT_BLOB, KIND_HINT_STRUCTURED, ObjectEngine, ObjectLocation};
+use crate::objects::{
+    IndexSnapshot, KIND_HINT_BLOB, KIND_HINT_STRUCTURED, ObjectEngine, ObjectLocation,
+};
 use crate::pack::PackInputEntry;
 use crate::pack_stage::{PackStage, encode_entry};
 use crate::prolly::{DEFAULT_BOUNDARY_MASK, MapKind};
@@ -287,20 +289,70 @@ impl<'a> WriteBatch<'a> {
             return Ok(true);
         }
         self.record_root_raw(digest)?;
-        // A root in the log file is visible to every sweep once it is written. Syncing it
-        // would only matter after a power loss, which ends this batch too.
-        if matches!(self.roots_log, RootsLog::Tier { .. }) {
-            self.flush_roots_log()?;
-        }
+        self.show_roots_log()?;
         let guard = self.engine().acquire_seal_lock()?;
-        let present = self.is_stored_locked(&digest);
+        let present = self.is_stored_locked(&digest, &mut self.engine().index_snapshot());
         guard.release();
         Ok(present)
     }
 
+    /// Return those of `digests` that are stored, and keep every sweep away from them.
+    ///
+    /// This does for many objects, under one lock, what
+    /// [`Self::record_and_verify_existing_local`] does for one. An object that is not
+    /// stored is forgotten again, because the caller may not need it, and the commit
+    /// refuses a recorded object that is gone.
+    #[cfg(feature = "fs")]
+    pub(crate) fn record_stored(
+        &mut self,
+        digests: impl IntoIterator<Item = [u8; DIGEST_SIZE]>,
+    ) -> Result<HashSet<[u8; DIGEST_SIZE]>> {
+        let mut stored = HashSet::new();
+        let mut asked = HashMap::new();
+        for digest in digests {
+            if self.is_staged(&digest) {
+                stored.insert(digest);
+            } else if let std::collections::hash_map::Entry::Vacant(e) = asked.entry(digest) {
+                e.insert(self.recorded_roots.contains(&digest));
+                self.record_root_raw(digest)?;
+            }
+        }
+        if asked.is_empty() {
+            return Ok(stored);
+        }
+        self.show_roots_log()?;
+        let guard = self.engine().acquire_seal_lock()?;
+        let mut index = self.engine().index_snapshot();
+        let (found, gone): (Vec<_>, Vec<_>) = asked
+            .into_iter()
+            .partition(|(digest, _)| self.is_stored_locked(digest, &mut index));
+        guard.release();
+        stored.extend(found.into_iter().map(|(digest, _)| digest));
+        for (digest, was_recorded) in gone {
+            if !was_recorded {
+                self.recorded_roots.remove(&digest);
+            }
+        }
+        Ok(stored)
+    }
+
+    /// Make the recorded roots visible to a sweep.
+    ///
+    /// A root in the log file is visible once it is written. Syncing it would only matter
+    /// after a power loss, which ends this batch too.
+    fn show_roots_log(&mut self) -> Result<()> {
+        if matches!(self.roots_log, RootsLog::Tier { .. }) {
+            self.flush_roots_log()?;
+        }
+        Ok(())
+    }
+
     /// Whether `digest` is stored, with the right bytes when it is a loose file (caller
     /// holds `index/seal.lock`).
-    fn is_stored_locked(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+    fn is_stored_locked(&self, digest: &[u8; DIGEST_SIZE], index: &mut IndexSnapshot<'_>) -> bool {
+        if index.is_in_pack(digest) {
+            return !self.engine().is_erased(digest);
+        }
         match self.engine().stat_raw(digest).location() {
             ObjectLocation::Packed => true,
             ObjectLocation::Loose => self.is_loose_intact(digest),
@@ -328,11 +380,13 @@ impl<'a> WriteBatch<'a> {
     /// alone: a store may hold a tree without all of its files.
     fn protect_children(&mut self, digest: &[u8; DIGEST_SIZE], data: &[u8]) -> Result<()> {
         let engine = Arc::clone(self.engine());
+        let mut index = None;
         for child in crate::bundle::structured_children(&engine, digest, data)? {
-            if !self.recorded_roots.contains(&child)
-                && !self.is_privately_staged(&child)
-                && engine.has_local(&child)
-            {
+            if self.recorded_roots.contains(&child) || self.is_privately_staged(&child) {
+                continue;
+            }
+            let index = index.get_or_insert_with(|| engine.index_snapshot());
+            if index.has(&child) {
                 self.record_root_raw(child)?;
             }
         }
@@ -545,10 +599,12 @@ impl<'a> WriteBatch<'a> {
         self.fallback_bytes = 0;
         self.flush_roots_log()?;
         let guard = self.engine().acquire_seal_lock()?;
+        let mut index = self.engine().index_snapshot();
         let gone: Vec<_> = stored
             .into_iter()
             .filter(|(digest, object)| {
-                !self.is_stored_locked(digest) || self.needs_relabel(digest, object.kind_hint)
+                !self.is_stored_locked(digest, &mut index)
+                    || self.needs_relabel(digest, object.kind_hint)
             })
             .collect();
         guard.release();
@@ -1277,18 +1333,19 @@ impl<'a> WriteBatch<'a> {
             let mut sealed_packs = self.packed.publish_locked(&engine)?;
             let pending = self.packed.take_pending();
             engine.drop_vanished_packs_locked(pending.iter().map(PackInputEntry::digest))?;
+            let mut index = engine.index_snapshot();
             let mut pack_inputs = Vec::with_capacity(pending.len());
             for entry in pending {
                 let d = *entry.digest();
-                let already_packed = engine
-                    .lookup_midx(&d)
+                let already_packed = index
+                    .lookup(&d)
                     .is_some_and(|(rec, _)| rec.pack_id() != LOOSE_PACK_ID);
                 if !already_packed || self.needs_relabel(&d, entry.kind_hint()) {
                     pack_inputs.push(entry);
                 }
             }
             for (d, stored) in fallback_drained {
-                if !engine.has_local(&d) || self.needs_relabel(&d, stored.kind_hint) {
+                if !index.has(&d) || self.needs_relabel(&d, stored.kind_hint) {
                     let policy = engine.policy();
                     pack_inputs.push(encode_entry(policy, d, &stored.plain, stored.kind_hint)?);
                 }

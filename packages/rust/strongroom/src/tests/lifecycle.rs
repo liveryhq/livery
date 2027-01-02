@@ -1,7 +1,7 @@
 //! Batches that run while a sweep is at a chosen point.
 
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -258,4 +258,114 @@ fn roots_without_a_lease_expire_after_a_day() {
     drop(file);
     store.sweep(&SweepOptions::default()).unwrap();
     assert!(!orphan.exists());
+}
+
+/// Return how often `work` asked whether the index changed, and how often it took the lock.
+fn index_work(work: impl FnOnce()) -> (usize, usize) {
+    INDEX_CHECKS.with(|n| n.set(0));
+    SEAL_LOCKS.with(|n| n.set(0));
+    work();
+    (
+        INDEX_CHECKS.with(std::cell::Cell::get),
+        SEAL_LOCKS.with(std::cell::Cell::get),
+    )
+}
+
+#[test]
+fn a_packed_object_is_read_without_a_look_at_the_index_files() {
+    let tmp = TempDir::new("recall");
+    let store = Store::create(tmp.0.join("s"), Algorithm::Sha256, &options()).unwrap();
+    let digest = put(&store, b"packed");
+    let (checks, _) = index_work(|| {
+        assert_eq!(store.get(digest).unwrap(), b"packed");
+        assert_eq!(store.open_object(digest).unwrap().len(), 6);
+        assert_eq!(store.state(digest).unwrap(), ObjectState::Present);
+    });
+    assert_eq!(checks, 0);
+}
+
+#[test]
+fn a_second_handle_sees_what_the_first_one_removed() {
+    let tmp = TempDir::new("recall-gone");
+    let store = Store::create(tmp.0.join("s"), Algorithm::Sha256, &options()).unwrap();
+    let swept = put(&store, b"swept");
+    let erased = put(&store, b"erased");
+    age_objects(&store);
+    let other = Store::open(store.root(), &options()).unwrap();
+    for digest in [swept, erased] {
+        assert_eq!(other.state(digest).unwrap(), ObjectState::Present);
+    }
+
+    let by = Subject::new(SubjectKind::Person, "tester").unwrap();
+    store.erase(erased, &by, "test").unwrap();
+    store.sweep(&SweepOptions::default()).unwrap();
+    assert_eq!(other.state(swept).unwrap(), ObjectState::Absent);
+    assert_eq!(other.get(swept).unwrap_err().code(), "object_missing");
+    assert_eq!(other.state(erased).unwrap(), ObjectState::Erased);
+    assert_eq!(other.get(erased).unwrap_err().code(), "object_erased");
+
+    // What the first handle stores later is found as well.
+    let later = put(&store, b"later");
+    assert_eq!(other.get(later).unwrap(), b"later");
+}
+
+#[test]
+fn objects_found_as_a_group_are_kept_and_the_others_are_forgotten() {
+    let tmp = TempDir::new("group");
+    let store = Store::create(tmp.0.join("s"), Algorithm::Sha256, &options()).unwrap();
+    let stored = put(&store, b"stored");
+    let raw = *stored.as_bytes();
+    let absent = [7; DIGEST_SIZE];
+    age_objects(&store);
+
+    let mut batch = store.batch().unwrap();
+    let found = batch.record_stored([raw, absent, raw]).unwrap();
+    assert_eq!(found, HashSet::from([raw]));
+    store.sweep(&SweepOptions::default()).unwrap();
+    assert_eq!(store.get(stored).unwrap(), b"stored");
+    // The commit refuses a recorded object that is gone, and the absent one never was here.
+    batch.commit().unwrap();
+
+    let mut batch = store.batch().unwrap();
+    batch.record_root_raw(absent).unwrap();
+    assert!(batch.record_stored([absent]).unwrap().is_empty());
+    assert_eq!(batch.commit().unwrap_err().code(), "object_missing");
+}
+
+#[test]
+fn an_unchanged_folder_is_saved_with_a_fixed_number_of_locks_and_index_checks() {
+    let tmp = TempDir::new("unchanged");
+    let folders = [3, 150].map(|count: usize| {
+        let root = tmp.0.join(format!("s{count}"));
+        let store = Store::create(root, Algorithm::Sha256, &options()).unwrap();
+        let folder = tmp.0.join(format!("folder{count}"));
+        fs::create_dir(&folder).unwrap();
+        for index in 0..count {
+            fs::write(folder.join(format!("f{index:03}")), format!("file {index}")).unwrap();
+        }
+        (store, folder)
+    });
+    // The cache proves only a file that is older than the save.
+    std::thread::sleep(Duration::from_millis(2100));
+    let work = folders.map(|(store, folder)| {
+        let save = || {
+            let mut batch = store.batch().unwrap();
+            let saved = batch.collect(&folder, &mut CollectOptions::new()).unwrap();
+            batch.commit().unwrap();
+            saved.digest
+        };
+        let first = save();
+        let work = index_work(|| assert_eq!(save(), first));
+
+        // Files whose objects are gone are read and stored again.
+        age_objects(&store);
+        store.sweep(&SweepOptions::default()).unwrap();
+        let file = compute_digest_bytes(b"file 1", Algorithm::Sha256).unwrap();
+        let file = Digest::from_array(Algorithm::Sha256, file).unwrap();
+        assert_eq!(store.state(file).unwrap(), ObjectState::Absent);
+        assert_eq!(save(), first);
+        assert_eq!(store.get(file).unwrap(), b"file 1");
+        work
+    });
+    assert_eq!(work[0], work[1]);
 }
