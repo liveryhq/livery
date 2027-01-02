@@ -274,10 +274,10 @@ class RustSide:
         """Read objects from the store at *url* through a new, empty store."""
         from livery.strongroom_rust import Digest, HttpSource, Store
 
+        wanted = [Digest.parse(digest) for digest in digests]
         with Store.create(store, sources=[HttpSource(url)]) as opened:
-            return [
-                opened.fetch(Digest.parse(digest)).read_bytes() for digest in digests
-            ]
+            opened.fetch_many(wanted)
+            return [opened.get(digest) for digest in wanted]
 
     def _open(self, store: Path, *, create: bool = False) -> RustStore:
         from livery.strongroom_rust import Namespace, NamespaceConfig, Store

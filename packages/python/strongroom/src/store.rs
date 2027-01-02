@@ -643,6 +643,13 @@ impl PyStore {
         to_py_path(py, &path)
     }
 
+    /// Bring all of *digests* here, in fewer requests than a `fetch` of each.
+    fn fetch_many(&self, py: Python<'_>, digests: Digests) -> PyResult<()> {
+        self.needs_disk("fetching objects")?;
+        let digests = resolve_all(digests, self.get_store()?.algorithm());
+        self.run(py, move |store| store.fetch_many(&digests))
+    }
+
     /// Return the digests of all objects in order.
     fn objects(&self, py: Python<'_>) -> PyResult<Vec<PyDigest>> {
         Ok(digests(self.run(py, Store::objects)?))

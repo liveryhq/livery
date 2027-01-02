@@ -981,10 +981,11 @@ impl LocalTier {
     }
 
     /// A stat cache only saves reading files again, and one that a power loss damaged is
-    /// built again. So it is never flushed. A writer lease is: a sweep refuses to run while
-    /// there is one that it cannot read.
+    /// built again. The unpacked copy of an object is verified each time it is used, and made
+    /// again when it is damaged. So neither is ever flushed. A writer lease is: a sweep
+    /// refuses to run while there is one that it cannot read.
     pub(crate) fn durability_of(&self, key: &str) -> Durability {
-        if key.starts_with("index/stat/") {
+        if key.starts_with("index/stat/") || key.starts_with("index/extracted/") {
             return Durability::Os;
         }
         self.durability.to_os_durability()

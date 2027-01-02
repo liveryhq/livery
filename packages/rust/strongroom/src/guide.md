@@ -171,6 +171,11 @@ HTTP server. See `StoreOptions::sources`. An object from such a source is read i
 memory as a whole, so it has to fit there. `StoreOptions::source_limits` sets how
 much a source may send.
 
+Each object that a read does not find here is fetched and saved by itself. When you know
+which objects you will read, name them all to `Store::fetch_many` first. It fetches
+objects that lie close together in one request and saves them together. `Store::view`
+does this for the files it places.
+
 ## The main types
 
 | Type | What you do with it |

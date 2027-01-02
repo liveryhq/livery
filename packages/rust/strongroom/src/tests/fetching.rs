@@ -433,6 +433,113 @@ fn a_file_above_the_pack_threshold_is_fetched_as_a_loose_file() {
     assert_eq!(loose_count(&far), 4);
 }
 
+/// Save `count` objects of about 2 KB in `store`.
+fn small_objects(store: &Store, count: u64) -> Vec<Digest> {
+    let mut batch = store.batch().unwrap();
+    let digests = (0..count)
+        .map(|seed| batch.put(&noise(700 + seed, 2000)).unwrap())
+        .collect();
+    batch.commit().unwrap();
+    digests
+}
+
+/// The number of pack parts that `work` reads.
+fn parts_read(work: impl FnOnce()) -> usize {
+    let before = RANGE_READS.with(std::cell::Cell::get);
+    work();
+    RANGE_READS.with(std::cell::Cell::get) - before
+}
+
+#[test]
+fn many_objects_are_fetched_and_saved_together() {
+    let tmp = TempDir::new("fetch-many");
+    let origin = store_at(&tmp, "origin", &StoreOptions::default());
+    let mut wanted = small_objects(&origin, 200);
+    // One that is a loose file, one that is asked for twice, and one that is here already.
+    let mut batch = origin.batch().unwrap();
+    wanted.push(batch.put(&noise(9, 300_000)).unwrap());
+    batch.commit().unwrap();
+    wanted.push(wanted[3]);
+    let far = store_at(&tmp, "far", &reading_from(&origin, StoreOptions::default()));
+    far.get(wanted[7]).unwrap();
+    let packs = pack_files(&far).len();
+
+    assert!(parts_read(|| far.fetch_many(&wanted).unwrap()) <= 2);
+    assert_eq!(pack_files(&far).len(), packs + 1);
+    assert_eq!(loose_count(&far), 1);
+    assert_eq!(writers_left(&far), 0);
+    assert_eq!(parts_read(|| far.fetch_many(&wanted).unwrap()), 0);
+    far.fetch_many(&[]).unwrap();
+
+    drop(far);
+    let alone = Store::open(tmp.0.join("far"), &StoreOptions::default()).unwrap();
+    alone.fetch_many(&wanted).unwrap();
+    for digest in wanted {
+        assert_eq!(alone.get(digest).unwrap(), origin.get(digest).unwrap());
+    }
+}
+
+#[test]
+fn an_object_that_cannot_be_fetched_is_named_and_the_others_are_kept() {
+    let tmp = TempDir::new("fetch-many-absent");
+    let origin = store_at(&tmp, "origin", &StoreOptions::default());
+    let there = small_objects(&origin, 20);
+    let absent = digest_of(b"nowhere", Algorithm::Sha256).unwrap();
+    let far = store_at(&tmp, "far", &reading_from(&origin, StoreOptions::default()));
+    let wanted: Vec<_> = std::iter::once(absent).chain(there.clone()).collect();
+    let err = far.fetch_many(&wanted).unwrap_err();
+    assert!(matches!(err, StoreError::MissingObject { .. }), "{err}");
+    assert!(err.to_string().contains(&absent.to_string()), "{err}");
+    for digest in &there {
+        assert!(far.engine().has_local(digest.as_bytes()));
+    }
+
+    // An erased object is never fetched again.
+    let person = Subject::new(SubjectKind::Person, "tester").unwrap();
+    far.erase(there[5], &person, "a test").unwrap();
+    let err = far.fetch_many(&there).unwrap_err();
+    assert!(matches!(err, StoreError::ErasedObject { .. }), "{err}");
+    assert!(!far.engine().has_local(there[5].as_bytes()));
+}
+
+#[test]
+fn an_object_in_a_folder_that_is_only_referred_to_stays_there() {
+    let tmp = TempDir::new("fetch-many-reference");
+    let origin = store_at(&tmp, "origin", &StoreOptions::default());
+    let mut batch = origin.batch().unwrap();
+    let loose = batch.put(&noise(10, 300_000)).unwrap();
+    batch.commit().unwrap();
+    let folder = FolderSource::new(origin.root(), FillPolicy::Reference);
+    let options = StoreOptions {
+        sources: vec![Source::Folder(folder)],
+        ..StoreOptions::default()
+    };
+    let far = store_at(&tmp, "far", &options);
+    far.fetch_many(&[loose]).unwrap();
+    assert!(!far.engine().has_local(loose.as_bytes()));
+    assert_eq!(far.fetch(loose, None).unwrap(), origin.path(loose).unwrap());
+}
+
+/// A lease costs a flush to the disk, and the seal lock already keeps a sweep away.
+#[test]
+fn one_object_is_saved_without_a_writer_lease() {
+    let tmp = TempDir::new("fetch-no-lease");
+    let origin = store_at(&tmp, "origin", &StoreOptions::default());
+    let small = small_objects(&origin, 1)[0];
+    let mut batch = origin.batch().unwrap();
+    let large = batch.put(&noise(11, 300_000)).unwrap();
+    batch.commit().unwrap();
+    let far = store_at(&tmp, "far", &reading_from(&origin, StoreOptions::default()));
+    // No lease can be written where a file has the name of their folder.
+    let leases = far.root().join("index/writers");
+    fs::remove_dir(&leases).unwrap();
+    fs::write(&leases, "").unwrap();
+    for digest in [small, large] {
+        far.fetch(digest, None).unwrap();
+        assert!(far.engine().has_local(digest.as_bytes()));
+    }
+}
+
 #[test]
 fn a_folder_is_placed_when_nothing_can_be_saved() {
     let tmp = TempDir::new("fetch-unsaved");

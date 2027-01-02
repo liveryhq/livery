@@ -59,6 +59,7 @@ def test_a_store_works_in_any_tier(make: type[sr.MemoryTier | DictTier]) -> None
     for needs_a_file in (
         lambda: store.path(tree),
         lambda: store.fetch(tree),
+        lambda: store.fetch_many([tree]),
         lambda: store.write_listing(),
         lambda: store.view(tree, "x"),
         lambda: store.open_view("x"),
@@ -152,6 +153,20 @@ def test_a_mirror_gives_what_a_store_misses(
     assert local.fetch(target).read_bytes() == origin.get(target)
     with pytest.raises(TypeError, match="FolderSource"):
         sr.Store.create(tmp_path / "u", sources=[url])  # type: ignore[list-item]
+
+
+def test_many_objects_come_together(
+    served: tuple[sr.Store, str], tmp_path: Path
+) -> None:
+    origin, url = served
+    wanted = origin.objects()
+    store = sr.Store.create(tmp_path / "s", sources=[sr.HttpSource(url)])
+    store.fetch_many(wanted)
+    assert set(store.objects()) == set(wanted)
+    store.fetch_many([])
+    absent = sr.Digest.parse("sha256:" + "0" * 64)
+    with pytest.raises(sr.MissingObject, match=str(absent)):
+        store.fetch_many([absent, *wanted])
 
 
 def test_a_progress_callback_cannot_stop_the_store(

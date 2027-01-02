@@ -1,7 +1,7 @@
 //! The missing chunks and recipes of one file, fetched from sources and saved together.
 //!
-//! [`ObjectEngine::get`] saves each object it fetches by itself, which takes a lease, the seal
-//! lock and an index update, and makes a file. A large file has thousands of chunks, so a
+//! [`ObjectEngine::get`] saves each object it fetches by itself, which takes the seal lock and
+//! an index update, and makes a file. A large file has thousands of chunks, so a
 //! checkout fetches them here first and then reads them from this store. Most of them come in
 //! a few requests through [`fetch_together`]; the rest is asked for one by one.
 

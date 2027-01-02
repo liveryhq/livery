@@ -28,6 +28,8 @@ use crate::digest::digest_stream;
 use crate::digest::{Algorithm, DIGEST_SIZE, Digest};
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::{Profile, validate_name};
+#[cfg(feature = "fs")]
+use crate::fetched_group::{MAX_GROUP_LEN, fetch_together};
 #[cfg(all(feature = "fs", feature = "http"))]
 use crate::http::fetch_url;
 #[cfg(feature = "http")]
@@ -930,8 +932,69 @@ impl Store {
             return Ok(ref_path);
         }
 
-        let mut failure = match self.engine.ensure_local(&raw) {
-            Ok(()) => return self.path(digest),
+        self.fetch_missing(digest, &raw, origin)?;
+        self.path(digest)
+    }
+
+    /// Bring all of `digests` into this store, in fewer requests than a [`Store::fetch`] of
+    /// each.
+    ///
+    /// Use it before reading many objects that a source has. Objects that lie close together
+    /// in a pack of the source come in one request, and what was fetched is saved together.
+    /// [`Store::get`] and [`Store::path`] then find the objects here. An object that is here
+    /// already costs no request.
+    ///
+    /// Of a chunked file this fetches the recipe and not the chunks. An object in a
+    /// [`crate::FolderSource`] with [`FillPolicy::Reference`] stays there, as with
+    /// [`Store::fetch`].
+    ///
+    /// # Errors
+    ///
+    /// Fails for the first object in `digests` that was erased, that no source has, or that
+    /// cannot be saved. The objects that were fetched before that stay in the store.
+    #[cfg(feature = "fs")]
+    pub fn fetch_many(&self, digests: &[Digest]) -> Result<()> {
+        /// How many requests are sent at the same time.
+        const WORKERS: usize = 4;
+
+        // A longer object is saved as a loose file, and comes in a request of its own.
+        let max_len = self.engine.policy().pack_threshold();
+        for group in digests.chunks(MAX_GROUP_LEN) {
+            let mut missing = Vec::new();
+            let mut index = self.engine.index_snapshot();
+            for &digest in group {
+                let raw = self.raw_digest(digest)?;
+                if !index.has(&raw) && self.try_reference_folder_path(&raw)?.is_none() {
+                    missing.push((digest, raw));
+                }
+            }
+            let wanted = missing.iter().map(|(_, raw)| (*raw, max_len)).collect();
+            fetch_together(&self.engine, wanted, WORKERS);
+            let mut index = self.engine.index_snapshot();
+            for (digest, raw) in missing {
+                if self.engine.is_erased(&raw) {
+                    return Err(StoreError::ErasedObject {
+                        message: format!("object {digest} is erased"),
+                    });
+                }
+                if !index.has(&raw) {
+                    self.fetch_missing(digest, &raw, None)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Save an object that is not here, from a source or from an origin that has it.
+    #[cfg(feature = "fs")]
+    fn fetch_missing(
+        &self,
+        digest: Digest,
+        raw: &[u8; DIGEST_SIZE],
+        origin: Option<&OriginHint>,
+    ) -> Result<()> {
+        let mut failure = match self.engine.ensure_local(raw) {
+            Ok(()) => return Ok(()),
             Err(StoreError::MissingObject { .. }) => None,
             Err(
                 err @ (StoreError::Integrity { .. }
@@ -951,8 +1014,8 @@ impl Store {
                 .chain(configured)
                 .filter(|hint| hint.digest() == digest);
             for hint in hints {
-                let Some(err) = self.fetch_origin(&raw, hint)? else {
-                    return self.path(digest);
+                let Some(err) = self.fetch_origin(raw, hint)? else {
+                    return Ok(());
                 };
                 if let Some(ref sink) = self.progress {
                     sink(&format!("{}: {err}", hint.url()));
