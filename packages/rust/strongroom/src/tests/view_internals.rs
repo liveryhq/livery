@@ -111,13 +111,34 @@ fn an_edit_within_one_timestamp_step_is_found() {
 }
 
 #[test]
-fn a_stat_entry_proves_nothing_within_the_margin() {
-    let tmp = TempDir::new("margin");
+fn a_stat_entry_proves_a_file_older_than_one_timestamp_step() {
+    // The part of the modification time below a second, and the step it can come from.
+    for (subsecond_ns, step_ns) in [
+        (0, 2_000_000_000),
+        (120_000_000, 10_000_000),
+        (123_456_700, 0),
+    ] {
+        check_margin(subsecond_ns, step_ns);
+    }
+}
+
+fn check_margin(subsecond_ns: u32, step_ns: u64) {
+    let tmp = TempDir::new(&format!("margin-{step_ns}"));
     let store = new_store(&tmp);
     let root = put_files(&store, &[("a".to_owned(), "aaaa")]);
     let at = tmp.0.join("v");
     let (view, _) = store.view(root, &at, &ViewOptions::new()).unwrap();
     fs::write(at.join("a"), "bbbb").unwrap();
+    let handle = fs::OpenOptions::new()
+        .write(true)
+        .open(at.join("a"))
+        .unwrap();
+    let whole = handle.metadata().unwrap().modified().unwrap();
+    let whole = whole.duration_since(UNIX_EPOCH).unwrap().as_secs() - 1;
+    handle
+        .set_modified(UNIX_EPOCH + Duration::new(whole, subsecond_ns))
+        .unwrap();
+    drop(handle);
     let meta = fs::symlink_metadata(at.join("a")).unwrap();
 
     // The cache claims the old content for the file as it is now, so a clean status shows
@@ -130,9 +151,9 @@ fn a_stat_entry_proves_nothing_within_the_margin() {
     cache.entries.insert("a".to_owned(), entry);
     for (synced_at_ns, trusted) in [
         (0, false),
-        (last_touched + 1, false),
-        (last_touched + 2_000_000_000, false),
-        (last_touched + 2_000_000_001, true),
+        (last_touched, false),
+        (last_touched + step_ns, false),
+        (last_touched + step_ns + 1, true),
     ] {
         cache.synced_at_ns = synced_at_ns;
         fs::write(&path, cache.encode()).unwrap();
@@ -143,6 +164,47 @@ fn a_stat_entry_proves_nothing_within_the_margin() {
             "{}",
             synced_at_ns.saturating_sub(last_touched)
         );
+    }
+}
+
+/// Return how many files of the view at `at` the stat cache proves unchanged.
+fn proven(store: &Store, at: &Path) -> usize {
+    let cache = StatCache::decode_lossy(&fs::read(cache_file(store)).unwrap()).unwrap();
+    let is_proven = |(name, entry): &(&String, &StatCacheEntry)| {
+        let meta = fs::symlink_metadata(at.join(name)).unwrap();
+        stat_entry_matches(&meta, entry, entry.executable, cache.synced_at_ns)
+    };
+    cache.entries.iter().filter(is_proven).count()
+}
+
+#[test]
+fn a_placed_file_is_proven_unchanged_from_the_start() {
+    for writable in [false, true] {
+        let tmp = TempDir::new(&format!("proven-{writable}"));
+        let store = new_store(&tmp);
+        let big = "x".repeat(17 * 1024 * 1024);
+        let root = put_files(
+            &store,
+            &[("big".to_owned(), &big), ("small".to_owned(), "x")],
+        );
+        let at = tmp.0.join("v");
+        let mut options = ViewOptions::new();
+        options.writable = writable;
+        let (mut view, _) = store.view(root, &at, &options).unwrap();
+        // The small file may have been placed in the last step of the clock.
+        assert!(proven(&store, &at) >= 1, "writable: {writable}");
+
+        let more = put_files(
+            &store,
+            &[
+                ("big".to_owned(), &big),
+                ("new".to_owned(), "y"),
+                ("small".to_owned(), "x"),
+            ],
+        );
+        view.update(more, None, false).unwrap();
+        // An update proves the files that it found unchanged.
+        assert!(proven(&store, &at) >= 2, "writable: {writable}");
     }
 }
 

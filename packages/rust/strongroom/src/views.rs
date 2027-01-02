@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use livery_cbor::Reader;
 use livery_os::{
@@ -61,8 +61,11 @@ const COMPARE_CHUNK_BYTES: usize = 65_536;
 /// Worker threads that stage the new files of a [`View::update`].
 const UPDATE_WORKERS: usize = 4;
 
-/// Coarsest file timestamp step a stat cache entry has to survive (`2 s`, as on FAT).
-const STAT_MARGIN_NS: i128 = 2_000_000_000;
+/// Longest wait for the clock of a volume to pass the files that were just placed.
+const CLOCK_WAIT: Duration = Duration::from_millis(20);
+
+/// Most bytes worth hashing at each check in place of one wait of [`CLOCK_WAIT`].
+const CHEAP_TO_HASH: u64 = 16 * 1024 * 1024;
 
 #[inline]
 fn map_io<T>(res: io::Result<T>, op: &'static str, path: &Path) -> Result<T> {
@@ -1036,11 +1039,27 @@ pub(crate) fn make_stat_entry(
     }
 }
 
+/// Return the step in which the file system of a file may round its timestamps down.
+///
+/// FAT counts in 2 s, HFS+ in 1 s and exFAT in 10 ms. `synced_at_ns` comes from the same
+/// volume, but a network drive may round a time only later, when it is read again. Every
+/// other file system keeps the time as its clock gave it, and needs no margin.
+fn timestamp_step_ns(meta: &fs::Metadata) -> i128 {
+    let step = |ns: i128| match ns {
+        0 => 0,
+        _ if ns % 1_000_000_000 == 0 => 2_000_000_000,
+        _ if ns % 10_000_000 == 0 => 10_000_000,
+        _ => 0,
+    };
+    step(mtime_ns(meta)).max(step(ctime_ns_and_ino(meta).0))
+}
+
 /// Return whether `meta` proves that the file still has the content `cached` describes.
 ///
-/// A second edit inside one timestamp step leaves every timestamp as it was, so a file last
-/// touched less than [`STAT_MARGIN_NS`] before `synced_at_ns` proves nothing.
-fn stat_entry_matches(
+/// A second edit inside one timestamp step leaves every timestamp as it was. So a file proves
+/// something only when the clock of its volume had moved on by `synced_at_ns`, because every
+/// later edit then gets a later timestamp.
+pub(crate) fn stat_entry_matches(
     meta: &fs::Metadata,
     cached: &StatCacheEntry,
     executable: bool,
@@ -1051,7 +1070,7 @@ fn stat_entry_matches(
     meta.len() == cached.size
         && executable == cached.executable
         && mtime == cached.mtime_ns
-        && last_touched + STAT_MARGIN_NS < i128::from(synced_at_ns)
+        && last_touched + timestamp_step_ns(meta) < i128::from(synced_at_ns)
         && inode_entry_matches(meta, cached)
 }
 
@@ -1100,6 +1119,31 @@ fn volume_now_ns(engine: &ObjectEngine, dir: &Path) -> u64 {
         }
     }
     0
+}
+
+/// Return [`volume_now_ns`] for a tree that nobody else can edit yet, with the files `placed`
+/// in it.
+///
+/// A clock can move in steps of several milliseconds, and a file placed in the current one
+/// would be hashed at every check. When such files are large, this waits for the next step.
+fn volume_time_after<'e>(
+    engine: &ObjectEngine,
+    dir: &Path,
+    placed: impl Iterator<Item = &'e StatCacheEntry> + Clone,
+) -> u64 {
+    let started = Instant::now();
+    loop {
+        let now = volume_now_ns(engine, dir);
+        let unproven: u64 = placed
+            .clone()
+            .filter(|entry| entry.mtime_ns.max(entry.ctime_ns) >= i128::from(now))
+            .map(|entry| entry.size)
+            .sum();
+        if unproven <= CHEAP_TO_HASH || now == 0 || started.elapsed() >= CLOCK_WAIT {
+            return now;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[cfg(unix)]
@@ -1364,27 +1408,6 @@ pub(crate) fn materialize_blob(
     }
     chmod_view_file(dst, executable, writable)?;
     Ok(MadeRung::Copy)
-}
-
-fn seal_dirs_readonly_recursive(root: &Path) -> Result<()> {
-    let mut dirs = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(cur) = stack.pop() {
-        dirs.push(cur.clone());
-        let rd = map_io(fs::read_dir(&cur), "read_dir", &cur)?;
-        for entry_res in rd {
-            let entry = map_io(entry_res, "read_dir_entry", &cur)?;
-            let p = entry.path();
-            let meta = map_io(fs::symlink_metadata(&p), "lstat", &p)?;
-            if meta.is_dir() {
-                stack.push(p);
-            }
-        }
-    }
-    for dir in dirs.iter().rev() {
-        seal_readonly(dir)?;
-    }
-    Ok(())
 }
 
 fn unseal_dirs_writable_recursive(root: &Path) -> Result<()> {
@@ -3759,11 +3782,11 @@ pub(crate) fn create_view_at(
         &stage_marker,
     )?;
     if !writable {
-        seal_dirs_readonly_recursive(&stage)?;
+        seal_readonly(&stage)?;
     }
     // Nobody can edit the files before the next line publishes them, so the time after the
     // last write is a safe reference, and it proves the files of a long checkout.
-    let synced_at_ns = volume_now_ns(engine, &stage);
+    let synced_at_ns = volume_time_after(engine, &stage, seeded_cache.values());
     staged_dir.commit_new()?;
     save_stat_cache(engine, at, seeded_cache, synced_at_ns)?;
     Ok((marker, stats))
@@ -4469,7 +4492,7 @@ pub(crate) fn update_view_at(
     })();
 
     if !marker.writable() {
-        let _ = seal_dirs_readonly_recursive(at);
+        let _ = seal_readonly(at);
     }
     let updated_marker = update_res?;
     save_stat_cache(engine, at, next_cache, synced_at_ns)?;
@@ -4604,7 +4627,7 @@ pub(crate) fn resolve_conflict_at(
     })();
 
     if !marker.writable() {
-        let _ = seal_dirs_readonly_recursive(at);
+        let _ = seal_readonly(at);
     }
     res
 }
@@ -5220,7 +5243,7 @@ pub(crate) fn collect_into_batch(
         }
         let wres = write_view_marker(at, &updated_marker);
         if !vm.writable() {
-            let _ = seal_dirs_readonly_recursive(at);
+            let _ = seal_readonly(at);
         }
         wres?;
         sync_view_record_conflicts(&engine, &updated_marker)?;
