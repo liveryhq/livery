@@ -723,6 +723,7 @@ def _combine_union(
         reused_rollup_pkgs: set[str] = set()
         reused_rollup_units = 0
         satisfied_paths: set[str] = set()
+        leg_reads: dict[str, tuple[str, str]] = {}
         for pkg_path, pkg_units_list in pkg_groups.items():
             matched = _rollup_for_package(
                 pkg_path,
@@ -747,6 +748,9 @@ def _combine_union(
             )
             reused_rollup_pkgs.add(pkg_path)
             reused_rollup_units += len(rollup.units)
+            leg_reads.update(
+                dict.fromkeys(rollup.units, ("a package's merged parts", ""))
+            )
             satisfied_paths.update(cu.path for cu in pkg_units_list)
             leg_valid.update(rollup.units)
             reused += len(rollup.units)
@@ -938,6 +942,15 @@ def _combine_union(
                 f"  coverage: {suite.path} on {leg.label}: reused from run"
                 f" {row.run} ({len(row.files)} files), {base}'s record{kept}"
             )
+            if not kept:
+                where = "the current part"
+            elif row.closure == key:
+                where = "a replaced part"
+            else:
+                where = "a part with other inputs"
+            leg_reads[suite.path] = (where, row.since)
+        if leg_reads and not run.is_fork_pr:
+            _leave_lookups(root, leg.label, reads=leg_reads)
         if target:
             if leg.label in degraded_absent_legs and target == "main":
                 continue
@@ -1142,7 +1155,30 @@ def _combine_union(
             f"  coverage record: {target}/{label}: {len(fresh)} fresh,"
             f" {len(carried)} carried, {len(removed)} removed"
         )
+        _leave_lookups(
+            root, label, writes={path: unit.closure for path, unit in fresh.items()}
+        )
     return tuple(packages)
+
+
+def _leave_lookups(
+    root: Path,
+    leg: str,
+    *,
+    writes: Mapping[str, str] | None = None,
+    reads: Mapping[str, tuple[str, str]] | None = None,
+) -> None:
+    """Leave the parts *leg* stored and reused for the run's lookup log."""
+    _host_parts_op(
+        root,
+        "leave-lookups",
+        {
+            "store": "coverage",
+            "leg": leg,
+            "writes": dict(writes or {}),
+            "reads": {unit: list(read) for unit, read in (reads or {}).items()},
+        },
+    )
 
 
 def _leave_ratchet_candidates(

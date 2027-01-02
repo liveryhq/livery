@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -864,6 +865,9 @@ def test_a_package_the_change_does_not_reach_keeps_its_last_measurement(
 
     assert _union(branch, ()) == (base,)
     assert "since the change does not reach it" in capsys.readouterr().out
+    left = json.loads((work / ".workshop/run-lookups/coverage.json").read_text())
+    reads = left["legs"][git.slug(UBUNTU)]["reads"].values()
+    assert {where for where, _when in reads} == {"a part with other inputs"}
     assert coverage_floors.measured_coverage(work, (base,)) == {"packages/base": 100.0}
 
 
@@ -1095,7 +1099,6 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Sharded and unsharded legs reuse legacy owner_closure rows strictly by K."""
-    import json
     from datetime import UTC, datetime, timedelta
 
     from livery.extensions.coverage import _parts as coverage_parts
@@ -1387,8 +1390,6 @@ def test_item_observations_join_the_leg_spool_beside_unit_observations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Item observations join the leg's unit observations in proved-sharded.json."""
-    import json
-
     from livery.workshop import _metrics
     from livery.workshop_sdk import TRIGGER_VARIABLE
 
@@ -1639,8 +1640,6 @@ def test_affected_hybrid_unit_skipped_selection_carries_without_coverage_py(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A skipped hybrid item is carried by its key, and coverage.py reduces nothing."""
-    import json
-
     from extensions_coverage_meter import GCOV
     from livery.extensions.coverage import _parts as coverage_parts
     from livery.workshop import answer

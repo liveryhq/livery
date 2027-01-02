@@ -1960,6 +1960,45 @@ explains which recorded test items the current branch's changes would
 select and which changed files or directories trigger each, `--top=N`
 caps each section, and `--json` prints structured output.
 
+## Which stored results runs found
+
+A run skips a test unit when the store already holds its result: a green
+proof, and the coverage measured with it. Every CI run records what it
+looked up. The plan job notes each unit it found, with the age of the
+result, and each unit it did not, with its reason. The gate job adds the
+keys it stored and writes one file per run to `lookups/<day>`. The janitor
+drops a day after 30 days. A pull request from a fork records nothing.
+
+`fm ci.lookups` reads the last `--days` days (7 by default) and says why
+each missing result was missing:
+
+- `new`: no run in the log measured the unit before.
+- `changed`: the unit was measured before, but never with these inputs.
+- `expired`: the result was stored where the run looks, and then dropped.
+- `in progress`: another run was already measuring it.
+- `elsewhere`: only a branch the run does not read had stored it.
+- `failed before`: the last result was not green.
+- `unusable`: the stored row could not be used.
+- `forced`: the run did not ask, because it was a full run or the package
+  has test selection off.
+- `not stored`: the run stored no result for the unit, so the key it
+  needed is unknown. A red or cancelled test does this.
+
+Each kind is counted in units and in seconds, for the proofs and for the
+coverage. The seconds are what the unit usually takes. `--top=N` sets how
+many lines two lists have: the changed inputs that made the most seconds
+run, and the longest units that ran although a result existed or was being
+measured.
+
+The last lines replay the log for a few keeping times. Each says how many
+hits that time would have lost, and how many expired results it would have
+kept. A unit's newest result stays at any age, so only a result that a
+newer one replaced can be lost.
+
+Two limits apply. A result stored before the log begins is unknown to it,
+so its unit counts as `changed`. A platform whose every package is skipped
+gets no job and no lookups.
+
 ## The state store
 
 Every row the workshop keeps across runs is a row of the state

@@ -33,6 +33,7 @@ import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeAlias, cast
 
@@ -52,6 +53,14 @@ from livery.workshop._degrade import (
     active_degraded_runners,
     apply_degraded_runners,
     is_degradable_run,
+)
+from livery.workshop._lookups import (
+    ESCAPED,
+    FULL_RUN,
+    SELECTION_OFF,
+    LegLookups,
+    Match,
+    leg_lookups,
 )
 from livery.workshop._metrics import SERIES
 from livery.workshop._packages import (
@@ -91,6 +100,7 @@ from livery.workshop._proved import (
     promote_proved_tree_to_main,
     read_batch_provenance,
     read_proved_tree,
+    result_bases,
     shadow_select_items,
     unit_id,
 )
@@ -201,6 +211,7 @@ class LegPlan:
     durations_loaded: bool = False
     sync_tools: tuple[str, ...] = ()
     skip_native_sync: bool = False
+    lookups: LegLookups = field(default_factory=LegLookups)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a JSON-compatible dictionary."""
@@ -226,6 +237,7 @@ class LegPlan:
             "durations_loaded": self.durations_loaded,
             "sync_tools": list(self.sync_tools),
             "skip_native_sync": self.skip_native_sync,
+            "lookups": self.lookups.to_dict(),
         }
 
     @classmethod
@@ -282,6 +294,7 @@ class LegPlan:
             durations_loaded=bool(data.get("durations_loaded", False)),
             sync_tools=tuple(str(t) for t in data.get("sync_tools") or ()),
             skip_native_sync=bool(data.get("skip_native_sync", False)),
+            lookups=LegLookups.from_dict(data.get("lookups") or {}),
         )
 
 
@@ -2921,6 +2934,8 @@ def _evaluate_leg_plan(
     skipped_fps_by_step: dict[str, dict[str, str]] = {}
     flat_skipped_fps: dict[str, str] = {}
     selected_all: set[str] = set()
+    miss_reasons: dict[str, str] = {}
+    matched_proofs: dict[str, Match] = {}
     note = ""
     if leg_items_by_step:
         if not policy.use_proved:
@@ -2936,6 +2951,7 @@ def _evaluate_leg_plan(
                 if step_sel:
                     selected_by_step[step_name] = tuple(step_sel)
                     selected_all.update(step_sel)
+                    miss_reasons.update(dict.fromkeys(step_sel, FULL_RUN))
             note = (
                 "workflow_dispatch runs full gate"
                 if active_run is not None and active_run.event == "workflow_dispatch"
@@ -2976,6 +2992,12 @@ def _evaluate_leg_plan(
                         selectable.extend(suite_items)
                     else:
                         step_selected.update(suite_items)
+                        miss_reasons.update(
+                            dict.fromkeys(
+                                suite_items,
+                                ESCAPED if suite_path in escaped else SELECTION_OFF,
+                            )
+                        )
                 if selectable or unit_skipped:
                     sel, why = shadow_select_items(
                         root,
@@ -2991,6 +3013,8 @@ def _evaluate_leg_plan(
                         dir_cache=dir_digests,
                         installed_dists=installed_dists,
                     )
+                    miss_reasons.update(sel.reasons)
+                    matched_proofs.update(sel.matched)
                     if why:
                         step_selected.update(selectable)
                     else:
@@ -3078,6 +3102,16 @@ def _evaluate_leg_plan(
         durations_loaded=dur_loaded,
         sync_tools=tuple(leg_tools),
         skip_native_sync=skip_native,
+        lookups=leg_lookups(
+            at=datetime.now(UTC),
+            bases=result_bases(
+                root, active_run, extra_bases=policy.extra_bases, store=store
+            ),
+            selected=selected_all,
+            skipped=flat_skipped_fps,
+            reasons=miss_reasons,
+            matched=matched_proofs,
+        ),
     )
     return (
         plan,

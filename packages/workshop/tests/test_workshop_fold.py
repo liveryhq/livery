@@ -11,6 +11,7 @@ import json
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -968,6 +969,7 @@ def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
 ) -> None:
     """Rerun scaling shards (3->2 or 2->1) drops stale plan refs and flushes proved."""
     from livery.workshop import _proved
+    from livery.workshop._footprint import ItemReadSet
     from livery.workshop._shard import write_plan_meta
 
     _contract(work, 'shards = { "windows-latest" = 3 }')
@@ -991,10 +993,13 @@ def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
         sha="d" * 40,
         branch="main",
     )
+    read = ItemReadSet(files={FILES[0]: "c" * 64})
+    item = replace(obs, target=FILES[0], fingerprint="b" * 64, read_set=read)
+    red = replace(item, target=FILES[1], verdict=_proved.RED)
     deferred = {
         "base": _proved.MAIN,
         "leg": git.slug(WINDOWS),
-        "observations": [obs.to_dict()],
+        "observations": [obs.to_dict(), item.to_dict(), red.to_dict()],
     }
     _put(
         work,
@@ -1016,12 +1021,19 @@ def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
     _fold.fold_run(work, RUN, folders=FOLDERS)
     out = capsys.readouterr().out
     assert f"  fold: {WINDOWS}: 2 shard(s) folded, 3 item(s) ran" in out
-    assert f"flushed 1 proved sharded unit(s) to proved/main/{git.slug(WINDOWS)}" in out
+    assert f"flushed 3 proved sharded unit(s) to proved/main/{git.slug(WINDOWS)}" in out
     assert _refs(work) == {_leg_ref(WINDOWS)}
     rows, why = _proved.read_unit_rows(
         work, base=_proved.MAIN, leg=git.slug(WINDOWS), store=state_store(work)
     )
-    assert why == "" and [r.unit for r in rows] == ["test.pytest@packages/a"]
+    assert why == "" and sorted(r.unit for r in rows) == [
+        "test.pytest@packages/a",
+        f"test.pytest@{FILES[0]}",
+        f"test.pytest@{FILES[1]}",
+    ]
+    # The lookup log names the test file's key, and not the package's.
+    left = json.loads((work / ".workshop/run-lookups/proofs.json").read_text("utf-8"))
+    assert left["legs"][git.slug(WINDOWS)]["writes"] == {FILES[0]: "b" * 16}
 
     # 2. Attempt 2 scales down from 2 shards to 1 unsharded leg.
     _clear(work)
