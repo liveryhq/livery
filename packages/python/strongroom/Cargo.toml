@@ -24,6 +24,6 @@ workspace = true
 
 [dependencies]
 livery-cbor = { path = "../../rust/cbor", version = "0.4.1" }
-livery-strongroom = { path = "../../rust/strongroom", version = "0.1.0" }
+livery-strongroom = { path = "../../rust/strongroom", version = "0.2.0" }
 pyo3 = "0.27"
 self_cell = "1.3"

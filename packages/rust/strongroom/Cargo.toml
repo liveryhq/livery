@@ -2,7 +2,7 @@
 # workspace's own. Edit it directly: nothing rewrites it.
 [package]
 name = "livery-strongroom"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Content-addressed store for files, directory trees and versioned data, with snapshots, checkouts and sync."
