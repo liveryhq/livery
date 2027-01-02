@@ -23,6 +23,7 @@ import re
 import stat
 import sys
 import time
+import zlib
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -170,6 +171,11 @@ def opened(root: Path) -> Generator[Repo]:
         NotGitRepository: When *root* is not inside a repository.
     """
     repo = Repo(str(root))
+    objects = repo.object_store
+    if objects.loose_compression_level == zlib.Z_DEFAULT_COMPRESSION:
+        # The repository sets no level, where git itself writes loose objects at
+        # the fastest one: a push or a repack compresses them again.
+        objects.loose_compression_level = zlib.Z_BEST_SPEED
     try:
         yield repo
     finally:

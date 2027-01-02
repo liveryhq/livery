@@ -1,13 +1,15 @@
-"""How a pack index is opened: read whole, or mapped when it is very large."""
+"""How a pack index is opened, and how hard a loose object is compressed."""
 
 from __future__ import annotations
 
 import mmap
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
 import pytest
+from dulwich.objects import Blob
 
 from livery import git
 from livery.git import _objects
@@ -81,3 +83,22 @@ def test_on_macos_an_object_read_maps_the_pack_and_not_its_index(
     root = seeded(_packed, tmp_path / "repo")
     assert git.object_id(root, "HEAD:")
     assert mapped == [_index(root).with_suffix(".pack").stat().st_size]
+
+
+def _loose_level_byte(root: Path, text: bytes) -> int:
+    """The second byte of a new loose object's file, where zlib names its level."""
+    with _objects.opened(root) as repo:
+        blob = Blob.from_string(text)
+        repo.object_store.add_object(blob)
+        name = blob.id.decode()
+    return (root / ".git" / "objects" / name[:2] / name[2:]).read_bytes()[1]
+
+
+def test_a_loose_object_is_written_at_the_level_git_writes_it_at(
+    tmp_path: Path,
+) -> None:
+    root = seeded(_packed, tmp_path / "repo")
+    assert _loose_level_byte(root, b"new\n") == zlib.compress(b"", 1)[1]
+    # A level the repository sets stands.
+    git.run(root, "config", "core.looseCompression", "9")
+    assert _loose_level_byte(root, b"newer\n") == zlib.compress(b"", 9)[1]

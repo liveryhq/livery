@@ -128,6 +128,7 @@ import difflib
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import (
     Callable,
     Collection,
@@ -138,6 +139,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import chain
 from typing import Any, cast
 
 #: The version of the line format this module reads and writes. A part
@@ -1258,9 +1260,10 @@ class _Reader:
         table = self.table(raw, path)
         self.known(table, path, ("sets", "lines"))
         num_sets = self.validate_sets(table, path, contexts)
-        for index, item in enumerate(
-            self.listed(table.get("lines", []), (*path, "lines"))
-        ):
+        pairs = self.listed(table.get("lines", []), (*path, "lines"))
+        if _all_pairs_within(pairs, num_sets):
+            return
+        for index, item in enumerate(pairs):
             if (
                 type(item) is list
                 and len(item) == 2
@@ -1311,6 +1314,27 @@ class _Reader:
                 (*at, 1), f"is {held_at}, and the part has {num_sets} sets"
             )
         return found
+
+
+def _all_pairs_within(pairs: Sequence[object], num_sets: int) -> bool:
+    """Whether every one of *pairs* is a line from 1 and a set below *num_sets*.
+
+    It judges the whole list at once and names nothing: on ``False`` the caller
+    looks at each pair to find the one to refuse.
+    """
+    if not pairs:
+        return True
+    if set(map(type, pairs)) != {list}:
+        return False
+    rows = cast("Sequence[list[object]]", pairs)
+    if set(map(len, rows)) != {2}:
+        return False
+    flat = list(chain.from_iterable(rows))
+    if set(map(type, flat)) != {int}:
+        return False
+    numbers = cast("list[int]", flat)
+    sets = numbers[1::2]
+    return min(numbers[::2]) >= 1 and min(sets) >= 0 and max(sets) < num_sets
 
 
 # --- the numbering of contexts ----------------------------------------------------
@@ -1752,9 +1776,11 @@ def _merged(readings: list[tuple[dict[int, Lines], Entry]]) -> Entry:
     """One file's readings at one digest and by one measurer, merged."""
     statements: set[int] = set()
     excluded: set[int] = set()
-    counts: dict[int, int] = {}
+    counts: Counter[int] = Counter()
     spans: set[tuple[int, int]] = set()
     branches: dict[tuple[int, int], Branch] = {}
+    taken: dict[tuple[int, int], int] = {}
+    why: dict[tuple[int, int], str] = {}
     branch_counts: dict[int, tuple[int, int]] = {}
     regions: dict[tuple[str, str, int], Region] = {}
     counted: dict[tuple[int, int, int, int], int] = {}
@@ -1762,13 +1788,13 @@ def _merged(readings: list[tuple[dict[int, Lines], Entry]]) -> Entry:
     # Readings decoded from one set of fixed facts share its collections. One
     # merged already, and holding no run, adds nothing the second time. Each
     # is held by *readings*, so its id names it for the whole merge.
+    # A branch that never ran is shared in the same way.
     merged: set[int] = set()
 
-    def _adds(collection: Collection[Any], *, runs: bool = False) -> bool:
+    def _adds(collection: Collection[Any]) -> bool:
         if id(collection) in merged:
             return False
-        if not runs:
-            merged.add(id(collection))
+        merged.add(id(collection))
         return True
 
     for held, entry in readings:
@@ -1776,35 +1802,38 @@ def _merged(readings: list[tuple[dict[int, Lines], Entry]]) -> Entry:
             statements.update(entry.statements)
         if _adds(entry.excluded):
             excluded.update(entry.excluded)
-        for line, runs in entry.counts.items():
-            counts[line] = counts.get(line, 0) + runs
+        if set(entry.counts.values()) == {1}:
+            # One run for each line, as a measurer of presence reads them: the
+            # counter takes the lines alone, many times faster than one by one.
+            counts.update(entry.counts.keys())
+        else:
+            for line, runs in entry.counts.items():
+                counts[line] += runs
         if _adds(entry.spans):
             spans.update(entry.spans)
-        for branch in (
-            entry.branches
-            if _adds(entry.branches, runs=any(b.taken for b in entry.branches))
-            else ()
-        ):
-            key = (branch.source, branch.index)
-            known = branches.get(key)
-            if known is None:
+        if id(entry.branches) not in merged:
+            ran_any = False
+            for branch in entry.branches:
+                if branch.taken:
+                    ran_any = True
+                elif id(branch) in merged:
+                    continue
+                else:
+                    merged.add(id(branch))
+                key = (branch.source, branch.index)
                 branches[key] = branch
-                continue
-            branches[key] = Branch(
-                branch.source,
-                branch.target,
-                branch.index,
-                known.taken + branch.taken,
-                known.why or branch.why,
-            )
+                taken[key] = taken.get(key, 0) + branch.taken
+                if branch.why:
+                    why.setdefault(key, branch.why)
+            if not ran_any:
+                merged.add(id(entry.branches))
         for line, total, ran in entry.branch_counts:
             was_total, was_ran = branch_counts.get(line, (0, 0))
             branch_counts[line] = (max(was_total, total), max(was_ran, ran))
-        for region in (
-            entry.regions
-            if _adds(entry.regions, runs=any(r.calls for r in entry.regions))
-            else ()
-        ):
+        called = id(entry.regions) not in merged and any(
+            region.calls for region in entry.regions
+        )
+        for region in entry.regions if called or _adds(entry.regions) else ():
             key_of = (region.kind, region.name, region.start)
             seen = regions.get(key_of)
             if seen is None:
@@ -1825,10 +1854,21 @@ def _merged(readings: list[tuple[dict[int, Lines], Entry]]) -> Entry:
     return Entry(
         digest=readings[0][1].digest,
         statements=frozenset(statements),
-        counts=counts,
+        counts=dict(counts),
         excluded=frozenset(excluded),
         spans=tuple(sorted(spans)),
-        branches=tuple(sorted(branches.values(), key=_branch_order)),
+        branches=tuple(
+            branch
+            if branch.taken == taken[key] and branch.why == why.get(key, "")
+            else Branch(
+                branch.source,
+                branch.target,
+                branch.index,
+                taken[key],
+                why.get(key, ""),
+            )
+            for key, branch in sorted(branches.items())
+        ),
         branch_counts=tuple(
             (line, total, ran) for line, (total, ran) in sorted(branch_counts.items())
         ),
@@ -2114,7 +2154,8 @@ class _DecodedFacts:
     excluded: Lines = frozenset()
     spans: tuple[tuple[int, int], ...] = ()
     branches: tuple[Branch, ...] = ()
-    branch_places: tuple[int, ...] = ()
+    #: Where in `branches` the branch of each stored place is.
+    branch_at: Mapping[int, int] = field(default_factory=dict)
     branch_counts: tuple[tuple[int, int], ...] = ()
     regions: tuple[Region, ...] = ()
     ranges: tuple[Range, ...] = ()
@@ -2145,7 +2186,7 @@ def _decode_fixed_facts(
     ]
     branches = reader.branches(joined_b, (*path, "branches"), measurer)
     raw_b_place = {(f[0], f[2]): idx + 1 for idx, f in enumerate(joined_b)}
-    branch_places = tuple(raw_b_place[(b.source, b.index)] for b in branches)
+    branch_at = {raw_b_place[(b.source, b.index)]: at for at, b in enumerate(branches)}
 
     raw_bcounts = reader.listed(
         fixed.get("branch-counts", []), ("facts", "branch-counts")
@@ -2183,7 +2224,7 @@ def _decode_fixed_facts(
         excluded=excluded,
         spans=spans,
         branches=branches,
-        branch_places=branch_places,
+        branch_at=branch_at,
         branch_counts=bcounts,
         regions=regions,
         ranges=ranges_out,
@@ -2339,16 +2380,16 @@ def from_stored(
                     (*path, "counts"),
                     f"names lines that are no statements: {ranges(strays)}",
                 )
-        branches = (
-            df.branches
-            if not taken
-            else tuple(
-                Branch(b.source, b.target, b.index, taken[pl], b.why)
-                if pl in taken
-                else b
-                for pl, b in zip(df.branch_places, df.branches, strict=True)
-            )
-        )
+        branches = df.branches
+        if taken:
+            # Most branches of a file were not taken by one test, so the file's
+            # own branches are copied whole and only the taken ones replaced.
+            patched = list(branches)
+            for place, runs in taken.items():
+                at = df.branch_at[place]
+                b = patched[at]
+                patched[at] = Branch(b.source, b.target, b.index, runs, b.why)
+            branches = tuple(patched)
         if not df.branch_counts:
             branch_counts: tuple[tuple[int, int, int], ...] = ()
         else:
