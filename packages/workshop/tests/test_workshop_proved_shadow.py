@@ -1686,3 +1686,62 @@ def test_proved_decision_scopes_context_to_given_root(
     )
 
     assert seen_roots == [with_contract, None]
+
+
+def test_an_unrecorded_items_fingerprint_is_the_same_in_every_job(
+    tmp_path: Path,
+) -> None:
+    root = _make_closure_workspace(tmp_path)
+    item = "packages/app/tests/test_app.py"
+
+    def fingerprint(**installed: str) -> str:
+        return _proved.unrecorded_fallback_fingerprint(
+            root, item, mode="closure", installed_dists=installed
+        )
+
+    def lock(pytest_version: str, pluggy: str = "1.0", other: str = "2.0") -> None:
+        def entry(name: str, version: str, source: str, *needs: str) -> str:
+            listed = ", ".join(f'{{ name = "{need}" }}' for need in needs)
+            return (
+                f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+                f"source = {source}\ndependencies = [{listed}]\n\n"
+            )
+
+        registry = '{ registry = "https://pypi.org/simple" }'
+        (root / "uv.lock").write_text(
+            "version = 1\n\n"
+            + entry("demo", "0", '{ virtual = "." }', "demo-native", "pytest")
+            + entry("demo-native", "1.0", '{ editable = "packages/native" }', "other")
+            + entry("pytest", pytest_version, registry, "colorama", "pluggy")
+            + entry("colorama", "0.4.6", registry)
+            + entry("pluggy", pluggy, registry, "pytest")
+            + entry("other", other, registry),
+            encoding="utf-8",
+        )
+
+    # Without a lock, what is installed is all there is to compare.
+    (root / "uv.lock").unlink(missing_ok=True)
+    assert fingerprint(pytest="8.0.0") != fingerprint(pytest="8.1.0")
+    (root / "uv.lock").write_text("= broken\n", encoding="utf-8")
+    assert fingerprint(pytest="8.0.0") != fingerprint(pytest="8.1.0")
+
+    # A platform's own distribution, a workspace member one job leaves out, and
+    # the plan's list of the whole lock give one checkout one fingerprint.
+    lock("8.0.0")
+    linux = fingerprint(pytest="8.0.0")
+    assert fingerprint(pytest="8.0.0", colorama="0.4.6") == linux
+    assert fingerprint(pytest="8.0.0", demo_native="1.0") == linux
+    assert fingerprint() == linux
+
+    # An install the lock does not pin, and a lock that moves, each change it.
+    assert fingerprint(pytest="8.1.0") != linux
+    assert fingerprint(pytest="8.0.0", stray="1.0") != linux
+    lock("8.1.0")
+    assert fingerprint(pytest="8.1.0") != linux
+
+    # So does what the root's own dependencies need, but not what another
+    # package of the workspace needs.
+    lock("8.0.0", pluggy="1.1")
+    assert fingerprint() != linux
+    lock("8.0.0", other="2.1")
+    assert fingerprint() == linux

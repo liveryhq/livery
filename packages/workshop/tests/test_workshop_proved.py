@@ -1524,3 +1524,52 @@ def test_a_locked_tools_version_is_the_same_whatever_the_machine_installed(
     # The same version locked at another download is another build of it.
     moved = _proved._read_toolroom_versions(checkout("moved", elsewhere="d" * 64))
     assert moved["rust"] != without["rust"]
+    # A descriptor spells a tool as the versions do, whichever way it is read.
+    described = _proved._read_hermetic_tools(installed)[1]
+    assert {name: info.token for name, info in described.items()} == having
+
+
+@pytest.mark.parametrize(
+    ("recorded", "current", "same"),
+    [
+        # The job that plans the tests sets no tool up, so it has no answer.
+        ("2.56.1:answered=2.56.1", "2.56.1", True),
+        ("2.56.1:answered=2.55.0", "2.56.1", True),
+        ("2.56.1", "2.56.1:answered=2.56.1", True),
+        # Another host's answer, or one the record never had, is another tool.
+        ("2.56.1:answered=2.56.1", "2.56.1:answered=2.55.0", False),
+        ("2.56.1", "2.56.1:answered=2.55.0", False),
+        # The locked version and the build decide before any answer.
+        ("2.55.0:answered=2.56.1", "2.56.1", False),
+        ("2.55.0:answered=2.56.1", "2.56.1:answered=2.56.1", False),
+        ("1.0:aa", "1.0:bb", False),
+        ("1.0:aa:answered=1.0", "1.0:aa", True),
+        ("1.0", "", False),
+        ("", "1.0", False),
+        ("", "", True),
+    ],
+)
+def test_a_host_tools_answer_is_compared_only_by_a_job_that_has_one(
+    recorded: str, current: str, same: bool
+) -> None:
+    from livery.workshop._footprint import same_tool
+
+    assert same_tool(recorded, current) is same
+
+    def descriptor(token: str) -> _proved.HermeticDescriptor:
+        return _proved.HermeticDescriptor(
+            platform=_proved.Platform("linux", "img", "3.14.1"),
+            tools=_proved._read_hermetic_tools(None, tool_versions={"git": token})[1],
+        )
+
+    was, now = descriptor(recorded), descriptor(current)
+    matched, why = _proved.hermetic_matches(
+        was.hermetic_fp,
+        now,
+        descriptor_loader=lambda _fp: was,
+        exact_image=True,
+        touched_tools=("git",),
+    )
+    assert (matched, why) == ((True, "") if same else (False, "tool:git"))
+    lines = _proved.diff_hermetic_descriptors(was, now, touched_tools=("git",))
+    assert bool(lines) is not same
