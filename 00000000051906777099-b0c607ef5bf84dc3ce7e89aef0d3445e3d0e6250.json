@@ -1,0 +1,1 @@
+{"commit": "b0c607ef5bf84dc3ce7e89aef0d3445e3d0e6250", "runs": {"51905358130": {"event": "push", "ref": "workflow-release-ci-extensions-conan-extensions-rust-lodge-workshop", "run": "51905358130"}, "51906777099": {"event": "workflow_run", "ref": "main", "run": "51906777099"}}, "schema": 1, "when": "2026-12-26T06:06:12.388326+00:00"}

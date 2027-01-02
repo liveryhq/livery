@@ -1,0 +1,1 @@
+{"commit": "0f27b323970eb2391ceb5c72bb0488fab288d228", "runs": {"51947049302": {"event": "push", "ref": "workflow-release-ci-strongroom-workshop", "run": "51947049302"}, "51948244456": {"event": "workflow_run", "ref": "main", "run": "51948244456"}}, "schema": 1, "when": "2026-12-26T12:34:14.144644+00:00"}

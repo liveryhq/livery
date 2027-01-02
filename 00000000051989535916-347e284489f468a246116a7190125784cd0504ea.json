@@ -1,0 +1,1 @@
+{"commit": "347e284489f468a246116a7190125784cd0504ea", "runs": {"51986826039": {"event": "push", "ref": "fix-multiforge-release-and-gitlab-security", "run": "51986826039"}, "51989535916": {"event": "workflow_run", "ref": "main", "run": "51989535916"}}, "schema": 1, "when": "2026-12-26T18:27:23.090968+00:00"}

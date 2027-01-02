@@ -1,0 +1,1 @@
+{"commit": "a3b846eb14cf9cd6657ee9419ead1ae936b89776", "runs": {"52973288319": {"event": "push", "ref": "fix-coverage-ref-compact-json", "run": "52973288319"}, "52976503311": {"event": "workflow_run", "ref": "main", "run": "52976503311"}}, "schema": 1, "when": "2026-12-31T13:55:43.314072+00:00"}

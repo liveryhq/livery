@@ -1,0 +1,1 @@
+{"commit": "c49772aa15b9cb8e7aa828619c35314428790514", "runs": {"52392616418": {"event": "push", "ref": "fix-rust-narrowing-seams", "run": "52392616418"}, "52394433991": {"event": "workflow_run", "ref": "main", "run": "52394433991"}}, "schema": 1, "when": "2026-12-28T22:00:25.614556+00:00"}

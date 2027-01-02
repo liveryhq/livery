@@ -1,0 +1,1 @@
+{"commit": "b588bc64b9dd44b496bfce9810e2b7702f7b1a28", "runs": {"52434739587": {"event": "push", "ref": "fix-coverage-isolated-test-ci-context", "run": "52434739587"}, "52435876152": {"event": "workflow_run", "ref": "main", "run": "52435876152"}}, "schema": 1, "when": "2026-12-29T02:49:37.694227+00:00"}

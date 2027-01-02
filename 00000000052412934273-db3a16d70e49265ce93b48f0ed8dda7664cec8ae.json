@@ -1,0 +1,1 @@
+{"commit": "db3a16d70e49265ce93b48f0ed8dda7664cec8ae", "runs": {"52411079411": {"event": "push", "ref": "workflow-release-extensions-rust", "run": "52411079411"}, "52412934273": {"event": "workflow_run", "ref": "main", "run": "52412934273"}}, "schema": 1, "when": "2026-12-29T00:00:49.263067+00:00"}

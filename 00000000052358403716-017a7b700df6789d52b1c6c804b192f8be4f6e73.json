@@ -1,0 +1,1 @@
+{"commit": "017a7b700df6789d52b1c6c804b192f8be4f6e73", "runs": {"52356175101": {"event": "push", "ref": "workflow-release-ci-extensions-changelog-extensions-workflow-workshop", "run": "52356175101"}, "52358403716": {"event": "workflow_run", "ref": "main", "run": "52358403716"}}, "schema": 1, "when": "2026-12-28T18:30:48.077595+00:00"}

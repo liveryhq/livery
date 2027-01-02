@@ -1,0 +1,1 @@
+{"commit": "c64e5d82ff8c25c65994545cc95f06aa61e16a27", "runs": {"52601256243": {"event": "push", "ref": "workflow-release-rust-cbor", "run": "52601256243"}, "52603806605": {"event": "workflow_run", "ref": "main", "run": "52603806605"}}, "schema": 1, "when": "2026-12-29T20:11:09.314942+00:00"}

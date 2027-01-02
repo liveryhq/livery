@@ -1,0 +1,1 @@
+{"commit": "7f8923ec66dfc12e5c7a1541aeb041d35ce16afe", "runs": {"53108932994": {"event": "push", "ref": "feat-2588-the-gate-refuses-a-green-pull-request-wh", "run": "53108932994"}, "53111713616": {"event": "workflow_run", "ref": "main", "run": "53111713616"}}, "schema": 1, "when": "2027-01-01T08:17:49.902473+00:00"}

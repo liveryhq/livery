@@ -1,0 +1,1 @@
+{"commit": "ee3263b1fcfe1d89dc866abcbd2b80eddd00460c", "runs": {"50840474302": {"event": "push", "ref": "fix-ci-workshop-config-fetch", "run": "50840474302"}, "50846685348": {"event": "workflow_run", "ref": "main", "run": "50846685348"}}, "schema": 1, "when": "2026-12-21T16:32:41.310960+00:00"}

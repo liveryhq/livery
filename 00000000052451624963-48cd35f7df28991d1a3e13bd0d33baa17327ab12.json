@@ -1,0 +1,1 @@
+{"commit": "48cd35f7df28991d1a3e13bd0d33baa17327ab12", "runs": {"52450205728": {"event": "push", "ref": "fix-scoped-rust-env-and-locked-workshop", "run": "52450205728"}, "52451624963": {"event": "workflow_run", "ref": "main", "run": "52451624963"}}, "schema": 1, "when": "2026-12-29T04:51:37.808220+00:00"}

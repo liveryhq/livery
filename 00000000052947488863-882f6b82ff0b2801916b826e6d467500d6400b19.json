@@ -1,0 +1,1 @@
+{"commit": "882f6b82ff0b2801916b826e6d467500d6400b19", "runs": {"52943589308": {"event": "push", "ref": "feat-workshop-sdk-core", "run": "52943589308"}, "52947488863": {"event": "workflow_run", "ref": "main", "run": "52947488863"}}, "schema": 1, "when": "2026-12-31T10:26:32.492552+00:00"}

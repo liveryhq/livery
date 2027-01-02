@@ -1,0 +1,1 @@
+{"commit": "9e369d2db673d08e3a7893d9d7c397d9f8423b70", "runs": {"50664217889": {"event": "push", "ref": "feat-cov-issues-100", "run": "50664217889"}, "50665299274": {"event": "workflow_dispatch", "ref": "main", "run": "50665299274"}}, "schema": 1, "when": "2026-12-20T18:48:19.106388+00:00"}

@@ -1,0 +1,1 @@
+{"commit": "32471af269f8a9e5bd57c3ee08d94407fbd47520", "runs": {"51600175348": {"event": "push", "ref": "fix-toolroom-strict-receipts", "run": "51600175348"}, "51604979547": {"event": "workflow_run", "ref": "main", "run": "51604979547"}}, "schema": 1, "when": "2026-12-24T14:32:11.050883+00:00"}
