@@ -117,6 +117,7 @@ if TYPE_CHECKING:
     from livery.workshop._triggers import (
         CIHostKind,
         HostContribution,
+        Input,
         JobContribution,
         TriggerContribution,
         WorkshopCredentialSpec,
@@ -1891,10 +1892,50 @@ class _Reader:
                 pull_request_types=pr_types,
                 push_paths=push_paths,
                 concurrency=concurrency,
+                inputs=self._trigger_inputs(table, events, where),
                 note=str(table.get("note", "")),
             )
             found.append(TriggerContribution(trigger, extension=self.extension))
         return tuple(found)
+
+    def _trigger_inputs(
+        self, table: dict[str, Any], events: tuple[str, ...], where: tuple[str, ...]
+    ) -> tuple[Input, ...]:
+        """Parse ``[ci.triggers.<name>.inputs.<input>]`` declarations."""
+        from livery.workshop._triggers import INPUT_NAME, Input
+
+        declared = table.get("inputs", {})
+        if declared and "workflow_dispatch" not in events:
+            raise self.refuse(
+                (*where, "inputs"), "inputs requires 'workflow_dispatch' in events"
+            )
+        found: list[Input] = []
+        for name, item in declared.items():
+            if not INPUT_NAME.match(name):
+                raise self.refuse(
+                    (*where, "inputs", name),
+                    f"{name!r} is not a valid input name: use one word of lower-case"
+                    " letters and digits, and not one that entries already read, such"
+                    " as os",
+                )
+            found.append(
+                Input(
+                    name,
+                    str(item.get("description", "")),
+                    required=bool(item.get("required", False)),
+                    default=str(item.get("default", "")),
+                )
+            )
+        return tuple(found)
+
+    def _minutes(self, entry: dict[str, Any], where: tuple[str, ...]) -> int:
+        """A job's own time limit, ``0`` for none."""
+        minutes = int(entry.get("timeout-minutes", 0))
+        if "timeout-minutes" in entry and minutes < 1:
+            raise self.refuse(
+                (*where, "timeout-minutes"), "must be a positive number of minutes"
+            )
+        return minutes
 
     def ci_credentials(
         self, data: dict[str, Any], prefix: tuple[str, ...]
@@ -2219,6 +2260,8 @@ class _Reader:
             publishes=str(entry.get("publishes", "")),
             paths=tuple(str(path) for path in entry.get("paths", ())),
             retention_days=int(entry.get("retention-days", 0)),
+            runner_input=str(entry.get("runner-input", "")),
+            timeout_minutes=self._minutes(entry, where),
             collects=str(entry.get("collects", "")),
             environment=str(entry.get("environment", "")),
             environment_url=str(entry.get("environment-url", "")),
@@ -4045,7 +4088,8 @@ def task_docs(directory: Path) -> dict[str, str]:
     decorated ``@<name>.task`` defines a task in that group, named by
     the decorator's ``name=`` or else as footman names it: the
     function's name, a trailing underscore dropped, underscores as
-    dashes. A group another module defines is followed through
+    dashes. One decorated ``@<name>.default`` is what the group itself
+    runs, and has the group's name. A group another module defines is followed through
     ``from ... import``. Nothing is imported.
     """
     package = ".".join(directory.parts[-1:])
@@ -4081,7 +4125,7 @@ def task_docs(directory: Path) -> dict[str, str]:
                 target = call.func if call is not None else decorator
                 if not (
                     isinstance(target, ast.Attribute)
-                    and target.attr == "task"
+                    and target.attr in ("task", "default")
                     and isinstance(target.value, ast.Name)
                 ):
                     continue
@@ -4099,7 +4143,8 @@ def task_docs(directory: Path) -> dict[str, str]:
                     node.name.rstrip("_").replace("_", "-"),
                 )
                 doc = (ast.get_docstring(node) or "").strip()
-                tasks[f"{group}.{named}"] = doc.splitlines()[0] if doc else ""
+                address = group if target.attr == "default" else f"{group}.{named}"
+                tasks[address] = doc.splitlines()[0] if doc else ""
     return tasks
 
 

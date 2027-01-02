@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any, cast
 
@@ -1244,14 +1245,6 @@ def test_remaining_host_queries_digesters_step_returns_and_cli_binding(
     )
     assert skip_res.mode == "skipped" and skip_res.skip_reason == "disabled"
 
-    # extension_for_task_handle & bind_for_cli_task
-    monkeypatch.chdir(root)
-    assert isinstance(_sdk_host.extension_for_task_handle(lambda: None), str)
-    with _sdk_host.bind_for_cli_task(lambda: None):
-        assert sdk.is_host_bound() is True
-        with _sdk_host.bind_for_cli_task(lambda: None):
-            assert sdk.is_host_bound() is True
-
 
 def test_sdk_host_edge_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1266,14 +1259,8 @@ def test_sdk_host_edge_branches(
     outside = tmp_path / "no_ws"
     outside.mkdir()
     monkeypatch.chdir(outside)
-    with _sdk_host.bind_for_cli_task(lambda: None):
+    with _sdk_host.bind_for_cli_task(None):
         assert sdk.is_host_bound() is False
-
-    fake_fn = SimpleNamespace(__module__="livery.extensions.ssh._tasks")
-    assert _sdk_host.extension_for_task_handle(SimpleNamespace(fn=fake_fn)) in (
-        "ssh",
-        "",
-    )
 
     fake_decl = SimpleNamespace(
         requires=(),
@@ -2207,7 +2194,6 @@ def test_sdk_host_remaining_error_and_digester_branches(
         {"uv", *_sdk_host._BUILTIN_HOST_TOOLS, "demo"}
     )
     assert _sdk_host._extract_dotted({"a": 1}, "") == (True, {"a": 1})
-    assert _sdk_host.extension_for_task_handle(object()) == ""
     assert _sdk_host.normalize_query_answer("package.detect", 123, subject=root) == 123
 
     ctx_dummy = PhaseContext(
@@ -2331,3 +2317,46 @@ def test_sdk_host_remaining_error_and_digester_branches(
         )
     with pytest.raises(DeclarationError, match="not a key"):
         _declaration._keys("root", {"k": "bad"}, (), decl_path)
+
+
+def test_a_command_writes_the_series_of_its_extension_and_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from livery.footman import Group
+    from livery.footman.testing import Runner
+    from livery.workshop import _tasks
+
+    root = _init_minimal_workspace(tmp_path)
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    declared = SimpleNamespace(store_read=("acme/runs",), store_write=("acme/runs",))
+    monkeypatch.setattr(
+        _sdk_host, "_module_prefix_to_extension", lambda: {"acme.extension": "acme"}
+    )
+    monkeypatch.setattr(
+        "livery.workshop._extensions.installed_declaration",
+        lambda name: declared if name == "acme" else None,
+    )
+    saved: list[object] = []
+
+    def save(series: str) -> None:
+        sdk.write_series(series, {"one": {"n": 1}}, message="one run")
+        saved.extend(row["n"] for row in sdk.read_series(series))
+
+    def other(series: str) -> None:
+        save(series)
+
+    save.__module__ = "acme.extension._tasks"
+    other.__module__ = "acme_tools"
+    commands = Group("root")
+    commands.wrap_task(_tasks.sdk_host_task_binding)
+    commands.task(save)
+    commands.task(other)
+    for refused in ("other acme/runs", "save else/runs"):
+        done = Runner().invoke(refused, tasks=commands, cwd=root)
+        assert not done.ok
+        assert "is not declared in [capabilities] store-write" in done.stderr
+    done = Runner().invoke("save acme/runs", tasks=commands, cwd=root)
+    assert done.ok, done.stderr
+    assert saved == [1]

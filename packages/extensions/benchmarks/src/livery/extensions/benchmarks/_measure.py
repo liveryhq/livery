@@ -51,7 +51,14 @@ def checkout(root: Path, commit: str) -> Generator[Path]:
 
 
 def _run_part(
-    tool: str, runner: Tool, side: Side, package: str, part: str, only: str, quick: bool
+    tool: str,
+    runner: Tool,
+    side: Side,
+    package: str,
+    part: str,
+    only: str,
+    quick: bool,
+    env: Mapping[str, str],
 ) -> dict[Key, Result]:
     with tempfile.TemporaryDirectory(prefix="bench-") as scratch:
         try:
@@ -64,6 +71,7 @@ def _run_part(
                     quick=quick,
                     build=side.build,
                     scratch=Path(scratch),
+                    env=env,
                 )
             )
         except ValueError as error:
@@ -86,12 +94,14 @@ def measure(
     part: str = "",
     only: str = "",
     quick: bool = False,
+    env: Mapping[str, str] | None = None,
     say: Callable[[str], None] = print,
 ) -> list[dict[Key, list[Result]]]:
     """Run *package*'s benchmarks in each of *sides* and return the results of each.
 
     The sides take turns for each part, and the one that goes first changes every
-    round. So a change in the machine's speed reaches them all.
+    round. So a change in the machine's speed reaches them all. The benchmarks get the
+    variables in *env*.
     """
     found: list[dict[Key, list[Result]]] = [{} for _ in sides]
     owned = [
@@ -122,7 +132,7 @@ def measure(
                 note = f", round {turn + 1} of {rounds}" if rounds > 1 else ""
                 say(f"  {tool} {name}: {side.label}{note}")
                 for key, result in _run_part(
-                    tool, tools[tool], side, package, name, only, quick
+                    tool, tools[tool], side, package, name, only, quick, env or {}
                 ).items():
                     found[index].setdefault(key, []).append(result)
     if not any(found):

@@ -17,3 +17,9 @@ requires = ["conan"]
 
 [tests]
 selection = "on"
+
+# The comparison of the two strongrooms. fm puts the Rust compiler, which
+# the comparison saves and places, on PATH.
+[[benchmarks.programs]]
+name = "fitness"
+command = ["fm", "ci.fitness"]

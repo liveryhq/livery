@@ -225,3 +225,25 @@ def test_the_report_divides_rust_by_python() -> None:
     text = _fitness.report([row("python", 200, 9), row("rust", 50, 3)])
     assert "| 200 ms (200 to 200) | 50 ms (50 to 50) | 0.25 | 2.0 MB | 2.0 MB |" in text
     assert "rust: 3 HTTP requests" in text
+
+
+def test_the_results_are_handed_over_in_the_form_fm_bench_reads(tmp_path: Path) -> None:
+    samples = tuple(_fitness.Sample(ms, 10, 0, 0, "") for ms in (3.0, 1.0, 2.0))
+    to = tmp_path / "results.jsonl"
+    to.write_text("{}\n")
+    _fitness.hand_over([_fitness.Row("place", "rust", samples)], to)
+    _, time, memory = map(json.loads, to.read_text().splitlines())
+    assert time == {
+        "name": "Place it in a new folder (rust)",
+        "metric": "time",
+        "unit": "ns",
+        "value": 2e6,
+        "low": 1e6,
+        "high": 3e6,
+        "samples": 3,
+    }
+    assert (memory["metric"], memory["unit"], memory["value"]) == (
+        "memory",
+        "bytes",
+        10,
+    )

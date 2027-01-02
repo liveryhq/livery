@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from livery.ci import (
     DispatchTrigger,
+    Eq,
+    EventRef,
+    FormatExpr,
     GithubActions,
     GitlabCI,
+    InputRef,
     JobSpec,
     PipelineSpec,
     PushTrigger,
@@ -17,13 +22,14 @@ from livery.ci import (
     TriggerSpec,
     WorkflowSpec,
 )
-from livery.footman import suggest
+from livery.footman import Failed, suggest
 from livery.forge import (
     EnvironmentConfig,
     RepoConfig,
 )
 from livery.forge.testing import FakeForge
 from livery.workshop import (
+    _ci_generate,
     _ci_tasks,
     _declaration,
     _governance,
@@ -279,6 +285,45 @@ def test_push_paths_retention_days_and_dynamic_trigger_autocomplete(
         ".github/workflows/**",
     )
 
+    (by_hand,) = reader.ci_triggers(
+        {
+            "ci": {
+                "triggers": {
+                    "measure": {
+                        "events": ["workflow_dispatch"],
+                        "inputs": {
+                            "package": {
+                                "description": "what to measure",
+                                "required": True,
+                            },
+                            "runner": {"default": "ubuntu-latest"},
+                        },
+                    }
+                }
+            }
+        },
+        (),
+    )
+    assert by_hand.trigger.inputs == (
+        _triggers.Input("package", "what to measure", required=True),
+        _triggers.Input("runner", "", default="ubuntu-latest"),
+    )
+    for table, why in (
+        ({"events": ["push"], "inputs": {"a": {}}}, "requires 'workflow_dispatch'"),
+        ({"events": ["workflow_dispatch"], "inputs": {"a-b": {}}}, "valid input name"),
+        ({"events": ["workflow_dispatch"], "inputs": {"os": {}}}, "valid input name"),
+    ):
+        with pytest.raises(_declaration.DeclarationError, match=why):
+            reader.ci_triggers({"ci": {"triggers": {"bad": table}}}, ())
+    with pytest.raises(_declaration.DeclarationError, match="positive number"):
+        reader.job(
+            "measure",
+            "measure",
+            {"timeout-minutes": 0},
+            ("ci", "jobs"),
+            extra_triggers={"measure": by_hand.trigger},
+        )
+
     with pytest.raises(_declaration.DeclarationError, match="requires 'push'"):
         reader.ci_triggers(
             {
@@ -381,3 +426,69 @@ def test_govern_entry_bypasses_if_changed_on_manual_dispatch(
         _govern_entry.run_govern(root, if_changed=True, in_ci=False)
         assert applied == [root]
         assert "manual dispatch" in capsys.readouterr().out
+
+
+def test_a_job_runs_on_the_runner_that_an_input_names_and_has_its_own_time_limit() -> (
+    None
+):
+    facts: dict[str, Any] = {"timeout_minutes": 30}
+
+    def rendered(*inputs: _triggers.Input, job: _triggers.Job) -> Any:
+        trigger = _triggers.Trigger(
+            "measure",
+            "measure.yml",
+            ("workflow_dispatch",),
+            jobs=(job,),
+            inputs=inputs,
+        )
+        workflow = _ci_generate._compile_generic_workflow(
+            facts, "fm", trigger, (trigger,), host_kind="github-actions"
+        )
+        assert workflow is not None
+        return workflow.jobs[0]
+
+    runner = _triggers.Input("runner", "where", default="ubuntu-latest")
+    plain = rendered(runner, job=_triggers.Job("measure"))
+    assert (plain.runs_on, plain.timeout_minutes) == ("ubuntu-latest", 30)
+    chosen = rendered(
+        runner,
+        job=_triggers.Job("measure", runner_input="runner", timeout_minutes=90),
+    )
+    assert (chosen.runs_on, chosen.timeout_minutes) == (InputRef("runner"), 90)
+    assert chosen.display_name == FormatExpr(("measure (", InputRef("runner"), ")"))
+    (call,) = [step for step in chosen.steps if getattr(step, "name", "") == "Measure"]
+    assert call.run.endswith(' --job=measure --os="$WORKSHOP_LEG_OS"')
+    assert ("WORKSHOP_LEG_OS", InputRef("runner")) in call.env
+    for inputs in ((), (_triggers.Input("runner", "where"),)):
+        with pytest.raises(Failed, match="runs on its input 'runner'"):
+            rendered(*inputs, job=_triggers.Job("measure", runner_input="runner"))
+
+
+@pytest.mark.parametrize(
+    ("host", "ref"),
+    [("github-actions", "refs/heads/trunk"), ("gitlab-ci", "trunk")],
+)
+def test_a_job_can_run_on_the_default_branch_alone(
+    host: _triggers.CIHostKind, ref: str
+) -> None:
+    job = _triggers.Job("save", if_condition="default-branch")
+    trigger = _triggers.Trigger("save", "save.yml", ("workflow_dispatch",), jobs=(job,))
+    workflow = _ci_generate._compile_generic_workflow(
+        {"default_branch": "trunk"}, "fm", trigger, (trigger,), host_kind=host
+    )
+    assert workflow is not None
+    assert workflow.jobs[0].condition == Eq(EventRef("ref"), ref)
+
+
+def test_runs_that_were_asked_for_different_things_do_not_wait_for_each_other() -> None:
+    package = _triggers.Input("package", "what to measure")
+    by_hand = _triggers.Trigger(
+        "measure", "measure.yml", ("workflow_dispatch",), inputs=(package,)
+    )
+    assert _ci_generate._one_at_a_time(by_hand).group == FormatExpr(
+        ("measure", "-", InputRef("package"))
+    )
+    daily = _triggers.Trigger(
+        "measure", "measure.yml", ("schedule", "workflow_dispatch"), inputs=(package,)
+    )
+    assert _ci_generate._one_at_a_time(daily).group == "measure"

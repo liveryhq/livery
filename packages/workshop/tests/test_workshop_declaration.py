@@ -1073,6 +1073,8 @@ def test_the_tasks_an_extension_defines_are_read_from_its_sources(
         "from livery.footman import group\n\n"
         'acme = group("acme", help="the acme verbs")\n'
         'deep = acme.group("deep")\n\n\n'
+        "@acme.default\n"
+        "def everything() -> None: ...\n\n\n"
         '@acme.task(name="build")\n'
         "def acme_build() -> None: ...\n\n\n"
         "@acme.task\n"
@@ -1092,6 +1094,7 @@ def test_the_tasks_an_extension_defines_are_read_from_its_sources(
         'first = found.group(0) if found else ""\n'
     )
     assert defined_tasks(package) == {
+        "acme",
         "acme.build",
         "acme.publish-site",
         "acme.deep.dig",
@@ -1100,6 +1103,7 @@ def test_the_tasks_an_extension_defines_are_read_from_its_sources(
     assert defined_tasks(tmp_path / "acme_tasks" / "_none_here") == frozenset()
     # A task's doc line is its docstring's first line, empty without one.
     assert task_docs(package) == {
+        "acme": "",
         "acme.build": "",
         "acme.publish-site": "",
         "acme.deep.dig": "Dig one level deeper.",

@@ -1,3 +1,9 @@
 [release]
 # No index has this name, and a release would claim it.
 publish = false
+
+[coverage]
+# The lines that only macOS runs, in _machine.py, are about 2% of the
+# package. CI counts them only while it runs on macOS. Remove this floor
+# when it does: everything else is covered.
+floor = 97

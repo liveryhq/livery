@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
+from collections.abc import Generator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -43,6 +46,8 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(_tasks, "cwd", lambda: tmp_path)
     monkeypatch.setattr(git, "head_sha", lambda _root: "a" * 40)
     monkeypatch.setattr(git, "is_clean", lambda _root: True)
+    when = datetime(2026, 1, 2, tzinfo=UTC)
+    monkeypatch.setattr(git, "commit_time", lambda _root: when)
     return tmp_path
 
 
@@ -78,6 +83,8 @@ def test_the_verb_refuses_what_it_cannot_measure(
     monkeypatch.setattr(git, "sha_of", lambda _root, _ref: "")
     with pytest.raises(Failed, match="nowhere names no commit here"):
         _tasks.bench("packages/acme", base="nowhere")
+    with pytest.raises(Failed, match="--drive takes dev, not D:"):
+        _tasks.bench("packages/acme", drive="D:")
     monkeypatch.setattr(_tasks, "find_workspace_root", lambda _start: None)
     with pytest.raises(Failed, match="no workspace"):
         _tasks.bench("packages/acme")
@@ -91,7 +98,10 @@ def test_the_verb_prints_and_writes_the_results(
     report = json.loads((workspace / "out.json").read_text())
     assert report["package"] == "packages/acme"
     assert report["commit"] == "a" * 40
+    assert report["commit-time"] == "2026-01-02T00:00:00+00:00"
     assert report["changed-files"] is False
+    assert report["processor"]
+    assert report["file-system"]
     assert [row["name"] for row in report["results"]] == ["add", "sub"]
     assert "base" not in report
 
@@ -122,6 +132,31 @@ def test_the_verb_compares_with_another_commit(
     assert report["base"]["commit"] == "b" * 40
     assert report["base"]["results"][0]["value"] == 10
     assert report["results"][0]["value"] == 20
+
+
+def test_the_benchmarks_write_to_the_drive_that_was_made_for_them(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gone: list[bool] = []
+
+    @contextlib.contextmanager
+    def made() -> Generator[tuple[Path, Path]]:
+        folder = workspace / "drive"
+        folder.mkdir()
+        yield folder, workspace / "drive.vhdx"
+        gone.append(True)
+
+    def run(request: Request) -> tuple[Result, ...]:
+        assert request.env["TMP"] == request.env["TEMP"] == str(workspace / "drive")
+        assert request.env["WORKSHOP_BENCH_DISK"] == str(workspace / "drive.vhdx")
+        return (Result("add", "time", "ns", 1, 1, 1),)
+
+    abacus = Tool(parts=lambda _tree, _package: ("beads",), run=run)
+    monkeypatch.setattr(_tasks, "ask", lambda _root, _query: {"abacus": abacus})
+    monkeypatch.setattr(_tasks, "dev_drive", made)
+    _tasks.bench("packages/acme", part="beads", drive="dev")
+    assert gone == [True]
+    assert f"in {workspace / 'drive'} (" in capsys.readouterr().out
 
 
 def test_the_verb_fails_when_a_benchmark_fails(workspace: Path) -> None:

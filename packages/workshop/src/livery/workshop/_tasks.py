@@ -14,7 +14,7 @@ invoked there.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Annotated
+from typing import Annotated, Any
 
 from livery.footman import (
     Invocation,
@@ -175,7 +175,7 @@ def forge_dry_run_fence(inv: Invocation, task_handle: object) -> Iterator[None]:
 
 
 @wrap_task
-def sdk_host_task_binding(inv: Invocation, task_handle: object) -> Iterator[None]:
+def sdk_host_task_binding(inv: Invocation, task_handle: Any) -> Iterator[None]:
     """Bind a `WorkshopSdkHost` around Footman CLI tasks running in a workspace."""
     from livery.workshop import _sdk_host
 

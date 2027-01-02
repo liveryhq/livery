@@ -907,7 +907,8 @@ doc = "CI hosts this job supports (github-actions, gitlab-ci, gitea-actions); ev
 
 [contract.extension.ci.jobs."*"."*".if]
 types = ["str"]
-doc = "optional host condition expression gating the job"
+values = ["default-branch"]
+doc = "default-branch runs the job only in a run of the default branch, the one a protected environment accepts; always when absent"
 
 [contract.extension.ci.jobs."*"."*".per-host]
 types = ["table"]
@@ -1096,6 +1097,14 @@ doc = "the artifact the job uploads after its entries, by name, so a job of the 
 types = ["int"]
 doc = "days the forge retains the uploaded artifact before automatic expiry; 0 uses the forge default"
 
+[contract.extension.ci.jobs."*"."*".runner-input]
+types = ["str"]
+doc = "the input of the trigger that names the runner label the job runs on, for a trigger started by hand; the workspace's first runner when absent"
+
+[contract.extension.ci.jobs."*"."*".timeout-minutes]
+types = ["int"]
+doc = "minutes after which the forge stops the job; [ci] timeout-minutes when absent"
+
 [contract.extension.ci.jobs."*"."*".note]
 types = ["str"]
 doc = "the comment the rendered CI file carries above the job"
@@ -1164,6 +1173,17 @@ doc = "whether newer runs cancel in-progress runs; false when absent"
 [contract.extension.ci.triggers."*".cron]
 types = ["str"]
 doc = "UTC cron schedule when events includes schedule"
+
+[contract.extension.ci.triggers."*".inputs]
+types = ["table"]
+doc = "what a person passes when they start the trigger by hand, by input name; an entry of the trigger's jobs reads one as {name}"
+
+[contract.extension.ci.triggers."*".inputs."*"]
+types = ["table"]
+doc = "one input"
+description = { types = ["str"], doc = "what the input is, as the forge shows it" }
+default = { types = ["str"], doc = "the value when none is passed; empty when absent" }
+required = { types = ["bool"], doc = "whether the trigger cannot start without it; false when absent" }
 
 [contract.extension.ci.triggers."*".note]
 types = ["str"]

@@ -664,6 +664,7 @@ def dispatch_flow(
     timeout: float = 1800,
     register_timeout: float = 60,
     only: str = "",
+    given: tuple[str, ...] = (),
 ) -> int:
     """Start *trigger* on *ref* by hand; follow it to its verdict; return the exit.
 
@@ -672,6 +673,8 @@ def dispatch_flow(
     comma-separated, for a trigger that takes the input: a rehearsal
     names the loop alone. A name the trigger does not run, or *only* on
     a trigger without the input, refuses before anything is dispatched.
+    *given* has the trigger's other inputs, ``name=value`` each. One it
+    does not take refuses, and so does a required one that is missing.
 
     The dispatch is confirmed by its own run: the one the forge's
     answer names, or else the one dispatched run of *ref* that was
@@ -725,6 +728,23 @@ def dispatch_flow(
             fail("--only reads the workspace's schedule: run it inside a workspace")
         asked = asked_tasks(root, trigger, only)
         inputs[ONLY] = ",".join(asked)
+    takes_inputs = {item.name: item for item in names[trigger].inputs}
+    for pair in given:
+        name, equals, value = pair.partition("=")
+        if not equals or name not in takes_inputs or name == ONLY:
+            takes_these = ", ".join(key for key in takes_inputs if key != ONLY)
+            fail(
+                f"--inputs takes name=value, not {pair!r}: the {trigger} trigger has"
+                f" {takes_these or 'no inputs'}"
+            )
+        inputs[name] = value
+    absent = [
+        item.name
+        for item in takes_inputs.values()
+        if item.required and not inputs.get(item.name)
+    ]
+    if absent:
+        fail(f"the {trigger} trigger needs --inputs={'=...,'.join(absent)}=...")
     workflow = workflow_of(trigger, root)
     seen = {run.id for run in trigger_runs(repo, trigger)}
     try:
@@ -825,6 +845,9 @@ def ci_dispatch(
             " --only; empty runs everything"
         ),
     ] = "",
+    inputs: Annotated[
+        str, doc("the trigger's own inputs, name=value, comma-separated")
+    ] = "",
 ) -> None:
     """Start a trigger on the forge by hand and follow it to its verdict.
 
@@ -852,6 +875,7 @@ def ci_dispatch(
         interval=interval,
         timeout=timeout,
         only=only,
+        given=tuple(pair for pair in inputs.split(",") if pair),
     )
     if code:
         raise SystemExit(code)

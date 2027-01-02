@@ -38,7 +38,7 @@ def _run(request: Request) -> tuple[Result, ...]:
     done = run(
         _commands(request.tree, request.package)[request.part],
         cwd=request.tree / request.package,
-        env={**os.environ, RESULTS_VARIABLE: str(results)},
+        env={**os.environ, **request.env, RESULTS_VARIABLE: str(results)},
         nofail=True,
         recorded=False,
     )
