@@ -1728,6 +1728,12 @@ def test_a_suite_whose_row_moved_on_mid_run_is_unioned_from_the_kept_row(
             f"coverage: {path} on check-a: reused from run 5 (1 files), main's"
             " record, a row kept after its record moved on" in out
         )
+    left = json.loads((tmp_path / ".workshop/run-lookups/coverage.json").read_text())
+    reads = left["legs"]["check-a"]["reads"]
+    assert {path: where for path, (where, _when) in reads.items()} == {
+        "packages/x": "a replaced part",
+        "packages/y": "a replaced part",
+    }
     assert coverage_floors.measured_coverage(tmp_path, (x, y)) == {
         "packages/x": 100.0,
         "packages/y": 100.0,
@@ -1841,6 +1847,10 @@ def test_a_leg_a_pull_request_does_not_run_is_carried_whole_from_the_records(
         ("feat/x", "check-a", ["packages/x"], []),
         ("feat/x", "check-b", ["packages/x"], []),
     ]
+    left = json.loads((tmp_path / ".workshop/run-lookups/coverage.json").read_text())
+    assert left["legs"]["check-a"]["writes"] == {"packages/x": fresh.closure[:16]}
+    ((where, _when),) = left["legs"]["check-b"]["reads"].values()
+    assert where == "the current part"
 
 
 def _committed(root: Path, name: str, content: bytes) -> None:

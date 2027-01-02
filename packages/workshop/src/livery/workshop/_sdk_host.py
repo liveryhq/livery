@@ -3141,6 +3141,21 @@ def _handle_workshop_parts_query(
         removed = [str(r) for r in (spec.get("remove") or ())]
         msg = str(spec.get("message") or f"proved-parts({ns})")
         return git.put(store, series.ref, raw_files, remove=removed, message=msg)
+    if op == "leave-lookups":
+        from livery.workshop._ci_context import run_context
+        from livery.workshop._lookups import leave
+
+        run = run_context()
+        if run is not None:
+            leave(
+                root,
+                run,
+                str(spec["store"]),
+                platform_leg(str(spec["leg"])),
+                writes=spec.get("writes") or {},
+                reads=spec.get("reads") or {},
+            )
+        return True
     if op == "leave-ratchet":
         from livery.workshop._proved import leave_ratchet_series
 

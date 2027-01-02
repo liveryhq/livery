@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from livery import git
 from livery.workshop import (
     _diagnostics,
+    _lookups,
     _metrics,
     _proved,
     _shard,
@@ -45,6 +46,7 @@ BASE: tuple[git.Series | git.Keyed, ...] = (
     _proved.TREES,
     _proved.QUEUE_BATCHES,
     _proved.LOCAL_ESCAPES,
+    _lookups.LOOKUPS,
     _diagnostics.SERIES,
     _traces.TRACES,
     _traces.ABOUT,

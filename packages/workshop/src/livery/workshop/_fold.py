@@ -539,7 +539,7 @@ def _flush_deferred_proved(
     all unsharded-step observations while dropping green package-level
     observations of sharded steps so half-tested suites are never marked green.
     """
-    from livery.workshop import _proved
+    from livery.workshop import _lookups, _proved
 
     if run is not None and run.is_fork_pr:
         if any(ref.deferred_proved for ref in chosen):
@@ -612,6 +612,18 @@ def _flush_deferred_proved(
         if why:
             print(f"  fold: proved flush ({base}/{leg}) failed ({why})")
         else:
+            if run is not None:
+                _lookups.leave(
+                    root,
+                    run,
+                    _lookups.PROOFS,
+                    leg,
+                    writes={
+                        obs.target: obs.fingerprint
+                        for obs in observations
+                        if obs.read_set is not None and obs.verdict == _proved.GREEN
+                    },
+                )
             kind = "partial " if partial else ""
             print(
                 f"  fold: flushed {len(observations)} {kind}proved sharded unit(s) to"

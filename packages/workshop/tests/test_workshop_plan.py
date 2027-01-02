@@ -1354,6 +1354,12 @@ def test_a_suite_skipped_whole_keeps_the_keys_of_its_proved_items(
     assert leg.skipped_fingerprints == {
         step.name: {items["beta"]: proved.fingerprint()}
     }
+    # The leg's lookups: alpha's item had no row, beta's was found.
+    assert leg.lookups.bases == (git.slug("refs/pull/4/merge"), "main")
+    assert leg.lookups.misses == {items["alpha"]: ("no row", "")}
+    assert list(leg.lookups.hits) == [items["beta"]]
+    assert not leg.lookups.hits[items["beta"]].superseded
+    assert _plan.LegPlan.from_dict(leg.to_dict()) == leg
 
 
 def test_shard_consumes_run_plan_without_refetching_refs(

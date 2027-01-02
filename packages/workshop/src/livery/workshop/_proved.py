@@ -83,6 +83,7 @@ from livery.workshop._footprint import (
     tracked_repo_paths as tracked_repo_paths,
 )
 from livery.workshop._fragment_engine import RENDERED_MANIFEST
+from livery.workshop._lookups import Match
 from livery.workshop._packages import RUNTIME_LANGUAGE
 from livery.workshop._shipped_files import PROJECT_FILE
 from livery.workshop._variants import BASE_LEG, OS, PYTHON, runner_values
@@ -3336,6 +3337,22 @@ def _resolve_extra_bases(
     return _normalize_extra_bases(collected, exclude=exclude)
 
 
+def result_bases(
+    root: Path,
+    run: RunContext | None,
+    *,
+    extra_bases: Sequence[str] = (),
+    store: git.StateStore | None = None,
+) -> tuple[str, ...]:
+    """Every branch whose stored results *run* reads, as its refs spell them.
+
+    Its own, main, and for a merge queue's batch the branches it combines.
+    """
+    own = leg_base(run) if run is not None else MAIN
+    extra = _resolve_extra_bases(root, run, extra_bases=extra_bases, store=store)
+    return tuple(dict.fromkeys((own, MAIN, *extra)))
+
+
 def leg_key(run: RunContext) -> str:
     """The platform leg key for *run*, stripping any shard suffix."""
     from livery.workshop._shard import platform_leg
@@ -5695,12 +5712,15 @@ class ItemSelection:
         reasons: Per-item explanation (``"proved"`` for skipped items, or the
             first mismatch / refusal reason for selected items).
         fingerprints: Matched proved row fingerprint for each skipped item.
+        matched: The stored proof each item's inputs match, also for an item
+            selected because another part of its result is missing.
     """
 
     selected: tuple[str, ...]
     skipped: tuple[str, ...]
     reasons: Mapping[str, str]
     fingerprints: Mapping[str, str] = field(default_factory=dict)
+    matched: Mapping[str, Match] = field(default_factory=dict)
 
 
 #: Workspace-relative record of which test items actually ran or were skipped
@@ -6514,6 +6534,7 @@ def shadow_select_items(
     skipped: list[str] = []
     reasons: dict[str, str] = {}
     fingerprints: dict[str, str] = {}
+    matched: dict[str, Match] = {}
     for item in normalized:
         proved, reason, fp = _check_item_proved(
             rows_by_unit.get(unit_id(step, item), ()),
@@ -6541,6 +6562,7 @@ def shadow_select_items(
         if proved:
             skipped.append(item)
             fingerprints[item] = fp
+            matched[item] = _match(rows_by_unit[unit_id(step, item)], fp)
         else:
             selected.append(item)
 
@@ -6628,8 +6650,32 @@ def shadow_select_items(
             skipped=tuple(skipped),
             reasons=reasons,
             fingerprints=fingerprints,
+            matched=matched,
         ),
         "",
+    )
+
+
+def _match(
+    candidates: Sequence[tuple[UnitRow, Mapping[str, ItemReadSet]]], fingerprint: str
+) -> Match:
+    """The proof *fingerprint* names among *candidates*, and how old it is.
+
+    It is superseded when every row holding it also holds a newer entry with
+    another fingerprint.
+    """
+    holding = [
+        (entries, row.entries)
+        for row, _read_sets in candidates
+        if (entries := [e for e in row.entries if e.fingerprint == fingerprint])
+    ]
+    return Match(
+        key=fingerprint,
+        when=max((e.when for entries, _ in holding for e in entries), default=""),
+        superseded=all(
+            max(e.when for e in every) > max(e.when for e in entries)
+            for entries, every in holding
+        ),
     )
 
 

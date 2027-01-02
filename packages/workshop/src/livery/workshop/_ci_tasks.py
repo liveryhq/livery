@@ -41,6 +41,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -2772,13 +2773,18 @@ def metrics_collect_flow(
     """Collect the run's rows into the metrics series; print every line."""
     from livery.git import remote_snapshot
     from livery.workshop._ci_context import run_context
+    from livery.workshop._lookups import LOOKUPS, publish
     from livery.workshop._metrics import collect
 
     run = run_context()
     if run is None:
         print("  not a CI run: the run's timing rows are collected by CI only")
         return
-    with remote_snapshot(state_store(root), fetch=(f"run/{run.run_id}/", "metrics")):
+    now = datetime.now(UTC)
+    today = LOOKUPS.series(now.strftime("%Y-%m-%d")).name
+    with remote_snapshot(
+        state_store(root), fetch=(f"run/{run.run_id}/", "metrics", today)
+    ):
         for line in collect(
             root,
             repo,
@@ -2789,6 +2795,8 @@ def metrics_collect_flow(
             current_job=current_job,
         ):
             print(line)
+        if recorded := publish(root, run, now=now):
+            print(recorded)
 
 
 @metrics.task(name="collect")
@@ -3345,6 +3353,39 @@ def ci_flaky(
     for line in lines:
         print(line)
     return payload
+
+
+@ci.task(name="lookups", effect="query")
+def ci_lookups(
+    days: Annotated[int, doc("how many days of runs to read")] = 7,
+    top: Annotated[
+        int, doc("how many changed inputs and avoidable units to name; 0 names none")
+    ] = 10,
+) -> dict[str, object]:
+    """Say which stored test results CI runs found, and why the others were missing.
+
+    Reads the lookups every gate job records for 30 days. A miss is new
+    (the unit was never measured), changed (never with these inputs),
+    expired (the result was stored and dropped), in progress (another run
+    was measuring it), elsewhere (only a branch the run does not read had
+    it), failed before, unusable, forced (a full run asks for nothing), or
+    not stored. For the changed ones the report names the inputs that made
+    the most seconds run. The last lines replay the log: for each keeping time, the
+    hits it would lose and the expired results it would keep. Pass global
+    ``fm --json ci.lookups`` to read the numbers in ``returned``.
+    """
+    from livery.workshop._lookups import read_runs, report
+
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    runs, why = read_runs(state_store(root), days=days, now=datetime.now(UTC))
+    if why:
+        fail(f"the lookups could not be read ({why}); check the remote and retry")
+    lines, data = report(runs, top=top)
+    for line in lines:
+        print(line)
+    return data
 
 
 @ci.task(name="narrowing", effect="query")
