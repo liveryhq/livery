@@ -1,0 +1,1 @@
+{"completed_at": "2026-12-28T15:02:39.607153+00:00", "period": "2026-W53", "run": "52319378846", "schema": 1, "sha": "1dbb60489f3c1d1e3fdd9cb73d0e71a41705ccfb", "trigger": "release-rehearse", "verdict": "green", "when": "2026-12-28T15:02:39.607418+00:00", "workflow": "release-rehearse.yml"}

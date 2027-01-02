@@ -1,0 +1,1 @@
+{"completed_at": "2026-12-28T14:53:59.184388+00:00", "period": "2026-2W26", "run": "52319675681", "schema": 1, "sha": "1dbb60489f3c1d1e3fdd9cb73d0e71a41705ccfb", "trigger": "toolroom-refresh", "verdict": "green", "when": "2026-12-28T14:53:59.184716+00:00", "workflow": "toolroom-refresh.yml"}
