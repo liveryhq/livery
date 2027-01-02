@@ -403,9 +403,10 @@ def decode_footprint_blob(data: bytes | Mapping[str, Any]) -> Footprint:
 def _is_ignored_dir_entry(name: str) -> bool:
     """Whether *name* is an ephemeral VCS, cache, build, or profile entry.
 
-    A compiled extension module is a build entry: it lies in its package's
-    source directory on a machine that built it and on no other, so a
-    listing that named it would differ between the two.
+    A compiled extension module is a build entry, and so is the ``.pdb``
+    file of debug symbols that Windows puts beside it. They lie in their
+    package's source directory on a machine that built them and on no other,
+    so a listing that named them would differ between the two.
     """
     return (
         name in _IGNORED_ENTRIES
@@ -413,7 +414,7 @@ def _is_ignored_dir_entry(name: str) -> bool:
         or name == ".coverage"
         or name.startswith(".coverage.")
         or name.startswith("fm-profile")
-        or name.endswith((".so", ".pyd"))
+        or name.endswith((".so", ".pyd", ".pdb"))
     )
 
 

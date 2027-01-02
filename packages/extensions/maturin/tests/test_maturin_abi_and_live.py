@@ -270,7 +270,7 @@ def _write_two_crate_live_workspace(
         '[tool.uv.workspace]\nmembers = ["packages/demo-ext"]\n'
         "[tool.uv.sources]\nlivery-demo-ext = { workspace = true }\n"
         "[dependency-groups]\n"
-        'dev = ["pytest", "mypy", "coverage", "maturin>=1.8,<2"]\n',
+        'dev = ["pytest", "mypy", "coverage", "maturin>=1.10,<2"]\n',
         encoding="utf-8",
     )
     _cargo_generate_lockfile(root)
@@ -341,7 +341,7 @@ def test_live_editable_rebuild_stubtest_drift_and_combined_coverage(
             "pytest",
             "mypy",
             "coverage",
-            "maturin>=1.8,<2",
+            "maturin>=1.10,<2",
         ],
         check=True,
         capture_output=True,
