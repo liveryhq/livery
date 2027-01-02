@@ -1,0 +1,1 @@
+{"base_sha": "027e6751d1ad2c9108d4935e18eccde7c943ca8c", "batch_id": "87e2f1e724ff", "branch": "livery-queue/batch-87e2f1e724ff", "expected_trees": ["60da440b13116f5113c618d42a1d9e5d9b35d0a4"], "extra_bases": [], "member_bases": ["feat-store-and-workflow-ergonomics"], "members": [2210], "parent_batch": "", "schema": 1, "when": "2026-12-15T12:37:30.488319+00:00"}

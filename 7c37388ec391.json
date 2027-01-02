@@ -1,0 +1,1 @@
+{"base_sha": "23dd5b712fe6a8abc0903bdae8736b931a6b15cb", "batch_id": "7c37388ec391", "branch": "livery-queue/batch-7c37388ec391", "expected_trees": ["a38605a8b8ad7f023a6b632d18769029bca745f0"], "extra_bases": [], "member_bases": ["feat-pytest-observer-and-dir-digest"], "members": [2327], "parent_batch": "", "schema": 1, "when": "2026-12-18T11:07:26.330738+00:00"}

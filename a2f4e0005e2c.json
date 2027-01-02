@@ -1,0 +1,1 @@
+{"base_sha": "e61bfb791899ef9a63e462177c427f13f070df93", "batch_id": "a2f4e0005e2c", "branch": "livery-queue/batch-a2f4e0005e2c", "expected_trees": ["bdad817c39371517877216fff5be34711644ec49"], "extra_bases": [], "member_bases": ["fix-fingerprint-over-invalidation"], "members": [2314], "parent_batch": "", "schema": 1, "when": "2026-12-18T06:46:06.154352+00:00"}

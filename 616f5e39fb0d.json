@@ -1,0 +1,1 @@
+{"base_sha": "d89a981ea3d852a31573ba8b5bd9624463cbb038", "batch_id": "616f5e39fb0d", "branch": "livery-queue/batch-616f5e39fb0d", "expected_trees": ["9f789924ac7280050a04a012817c8f2757a5b244"], "extra_bases": [], "member_bases": ["feat-cmake-first-libraries"], "members": [2139], "parent_batch": "", "schema": 1, "when": "2026-12-11T12:59:08.469520+00:00"}

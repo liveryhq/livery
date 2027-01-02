@@ -1,0 +1,1 @@
+{"base_sha": "cccf80b761bbede3ca605da2f0f8eca2ff7aa65f", "batch_id": "b36f284a04dc", "branch": "livery-queue/batch-b36f284a04dc", "expected_trees": ["f509c5da522621160870e9bc8325618ee587d99d"], "extra_bases": [], "member_bases": ["feat-lodge-local-deploys-p4"], "members": [2140], "parent_batch": "", "schema": 1, "when": "2026-12-11T14:17:59.432064+00:00"}

@@ -1,0 +1,1 @@
+{"base_sha": "e9418c0a34e336b0b67a59fb9e8467bf792099d2", "batch_id": "3e6630933b6d", "branch": "livery-queue/batch-3e6630933b6d", "expected_trees": ["6e167aa46a92da571b1095b88e5ef9e909ba1a7d"], "extra_bases": [], "member_bases": ["feat-tools-publish-extension"], "members": [2094], "parent_batch": "", "schema": 1, "when": "2026-12-12T06:04:56.135112+00:00"}

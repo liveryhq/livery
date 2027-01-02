@@ -1,0 +1,1 @@
+{"base_sha": "1d74ae090e271929084b5ff05fefa9b25dddcc14", "batch_id": "bb5c1a13ed39", "branch": "livery-queue/batch-bb5c1a13ed39", "expected_trees": ["cec6ba6f8ce70a41b1dfb716f92d0bae3b7d424b"], "extra_bases": [], "member_bases": ["fix-narrowing-requires-and-phase-scoping"], "members": [2168], "parent_batch": "", "schema": 1, "when": "2026-12-13T05:09:10.576933+00:00"}

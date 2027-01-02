@@ -1,0 +1,1 @@
+{"base_sha": "d6498ea1bf9f6812bb4e320b686816e634c9755e", "batch_id": "59e94867b054", "branch": "livery-queue/batch-59e94867b054", "expected_trees": ["c7d0160c8abeec93fb9eca332481d869af356d5b"], "extra_bases": [], "member_bases": ["feat-scikit-build-core"], "members": [2134], "parent_batch": "", "schema": 1, "when": "2026-12-11T02:08:28.059816+00:00"}

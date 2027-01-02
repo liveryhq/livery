@@ -1,0 +1,1 @@
+{"base_sha": "b0617e84ad502c0289dfd1be5190f2e40360d2ce", "batch_id": "f60d4e5adfba", "branch": "livery-queue/batch-f60d4e5adfba", "expected_trees": ["50f2d9364067a76462912961cdd298eb61c92dd1"], "extra_bases": [], "member_bases": ["feat-unit-keys-path-narrowing-and-drift"], "members": [2320], "parent_batch": "", "schema": 1, "when": "2026-12-18T08:23:02.860021+00:00"}

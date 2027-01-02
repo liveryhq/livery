@@ -1,0 +1,1 @@
+{"base_sha": "6c1b8e96410fa9ba08c7a3806e2aeefb0b65980a", "batch_id": "6680c0f76d3b", "branch": "livery-queue/batch-6680c0f76d3b", "expected_trees": ["b8087ee8c89bce0de2c474bd5b248aa8eaa10422"], "extra_bases": [], "member_bases": ["feat-monorepo-scalability"], "members": [2202], "parent_batch": "", "schema": 1, "when": "2026-12-15T05:47:43.525988+00:00"}

@@ -1,0 +1,1 @@
+{"base_sha": "07ea7a60f2a53209b601a3d17b46eae202669199", "batch_id": "91a5d5054e4a", "branch": "livery-queue/batch-91a5d5054e4a", "expected_trees": ["31ec259f239837024e750ed449b62faa09e5e5bc"], "extra_bases": [], "member_bases": ["fix-gitlab-matrix-job-matching"], "members": [2126], "parent_batch": "", "schema": 1, "when": "2026-12-10T07:59:29.231200+00:00"}

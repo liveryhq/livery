@@ -1,0 +1,1 @@
+{"base_sha": "8dcfc3713273cf00925566647bdf703ba1038f77", "batch_id": "6d2b8b33e29c", "branch": "livery-queue/batch-6d2b8b33e29c", "expected_trees": ["da2b438fed45eebd26c9f62a8dfbfc9443482db8"], "extra_bases": [], "member_bases": ["docs-phase7-version-verified-status"], "members": [2255], "parent_batch": "", "schema": 1, "when": "2026-12-16T21:08:37.038461+00:00"}

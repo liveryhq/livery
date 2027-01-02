@@ -1,0 +1,1 @@
+{"base_sha": "26c104897d5b74ec5792fdd2720c88e0071e2fc6", "batch_id": "dd0ee989f981", "branch": "livery-queue/batch-dd0ee989f981", "expected_trees": ["d18e34698a14bf81d09e9cb50b395eed853b9dec"], "extra_bases": [], "member_bases": ["feat-local-floor-and-test-env-isolation"], "members": [2221], "parent_batch": "", "schema": 1, "when": "2026-12-15T18:15:38.720339+00:00"}
