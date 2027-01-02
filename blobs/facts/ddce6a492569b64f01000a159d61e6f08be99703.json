@@ -1,0 +1,1 @@
+{"branches":[[39,40,0,"line 39 didn't jump to line 40 because the condition on line 39 was never true"],[39,41,1,"line 39 didn't jump to line 41 because the condition on line 39 was always true"]],"regions":[["function","row_name",20,"21-24"],["function","save",27,"28-51"]],"spans":[[28,32],[44,48]],"statements":"3,5-9,11-12,15,17,20,22-24,27,33-44,49-51"}
